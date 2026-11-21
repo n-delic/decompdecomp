@@ -412,6 +412,14 @@ class Lanes:
                 with self.lock:
                     self.started -= 1
                 lane.close()
+                self._recover()
+
+    def _recover(self):
+        """A lane closed mid-turn (stuck after a Stop, then killed) left its trial in a project's file: put it back
+        (trial_journal). The lane has exited by now, so its notes are a dead process's."""
+        forks = getattr(self.net, 'forks', None)
+        if forks is not None and hasattr(forks, 'recover_trials'):
+            forks.recover_trials()
 
     def trim(self, idle_seconds=IDLE_SECONDS):
         """Close the lanes that have waited for a turn longer than `idle_seconds`, with their proposal workers.
@@ -451,6 +459,7 @@ class Lanes:
 
     def close(self):
         self.trim(0)
+        self._recover()  # (trim closed the lanes: what they left mid-trial goes back)
 
 
 class _Cancelled(Exception):
