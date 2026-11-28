@@ -85,7 +85,7 @@ def test_caller_setup_is_shown_for_mixed_entry_lead():
     with net.store.tx() as db:
         db.execute("UPDATE functions SET asm=? WHERE id=1",('lw $v0, 0($a0)\nmul.s $fv0, $fa0, $ft0\njr $ra',))
         db.execute("INSERT INTO functions(project_id,name,n_insns,vram,asm) VALUES(1,'caller',4,8192,?)",('move $a0, $s0\nmov.s $f12, $f2\njal f\nnop',))
-    net.xrefs=lambda p:{'called_by':{4096:{8192}}}
+    net.xrefs=lambda p, *_:{'called_by':{4096:{8192}}}
     text=analysis.brief(net,proj,net.store.one('SELECT * FROM functions WHERE id=1'))
     assert 'Caller caller:' in text and 'mov.s $f12, $f2' in text and 'no ABI is inferred' in text
 

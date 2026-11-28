@@ -280,10 +280,10 @@ def brief(net, proj, fn, source):
     text = '\n'.join(d.text for d in declarations)
     if text:lines += ['Declarations and types already in use:', text[:5000]]
     if net.is_rom(proj):
-        xrefs, syms = net.xrefs(proj), net.symbols(proj['id'])
+        xrefs, syms = net.xrefs(proj, fn), net.symbols(proj['id'])
         for label,key in [('Calls','calls'),('Called by','called_by')]:
             addresses = sorted(xrefs[key].get(fn['vram'],()))[:NEIGHBOURS]
-            if addresses:lines.append(label+': '+', '.join(syms.label(a) for a in addresses))
+            if addresses:lines.append(label+': '+', '.join(net.xref_label(proj,fn,a,xrefs) for a in addresses))
         data = sorted(xrefs['uses'].get(fn['vram'],()))[:NEIGHBOURS]
         for address in data:
             try:lines.append(net.read_data(proj['slug'],syms.name_at(address)[0],32)[:600])

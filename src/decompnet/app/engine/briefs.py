@@ -569,13 +569,33 @@ class BriefMixin:
         suggestions = hints(source, fn['name']) if fn['status'] == 'open' and source else []
         return ('\n\nDraft lifetime hints (advisory; original names retained):\n' + '\n'.join(suggestions)) if suggestions else ''
 
-    def xrefs(self, proj) -> dict:
-        """calls / called_by / uses / used_by, all keyed by address."""
+    def xrefs(self, proj, function=None) -> dict:
+        """Calls and data uses, scoped to the owning ROM bank when requested."""
+        if function is not None:
+            from . import layout_scope, scoped_xrefs
+            base = self.xrefs(proj)
+            segments = self.cfg(proj).get('segments', [])
+            _, ambiguous, chosen = layout_scope.select(segments, [], function, base.get('layout_ambiguous'))
+            base['layout_ambiguous'] = ambiguous
+            if not ambiguous:
+                return base
+            unknown = (function['name'] if chosen is None and any(
+                s['vram'] <= function['vram'] < s['vram']+s['rom_end']-s['rom_start'] for s in ambiguous) else None)
+            key = ('bank_xrefs', chosen, unknown)
+            if key not in base:
+                rows = self.project_store(proj['id']).all(
+                    "SELECT name, vram, rom_offset, size, relocs FROM functions WHERE project_id=? AND gone_mark IS NULL",
+                    proj['id'])
+                base[key] = scoped_xrefs.build(segments, rows, function)
+                keys = [k for k in base if isinstance(k, tuple) and k[0] == 'bank_xrefs']
+                for old in keys[:-8]:
+                    del base[old]
+            return base[key]
         if proj["id"] in self._xrefs:
             return self._xrefs[proj["id"]]
-        funcs = self.project_store(proj['id']).all("SELECT name, vram, size, relocs FROM functions WHERE project_id=?", proj["id"])
+        funcs = self.project_store(proj['id']).all("SELECT id, name, vram, size, relocs FROM functions WHERE project_id=?", proj["id"])
         starts = {f["vram"] for f in funcs}
-        calls, called_by, uses, used_by = {}, {}, {}, {}
+        calls, called_by, uses, used_by, used_by_ids = {}, {}, {}, {}, {}
         for f in funcs:
             for off, rtype, addr in json.loads(f["relocs"]):
                 if f["vram"] <= addr < f["vram"] + f["size"]:
@@ -586,8 +606,16 @@ class BriefMixin:
                 elif rtype not in (match.R_MIPS_26, 10):  # 10: a Thumb call (GBA) to something not known as a function
                     uses.setdefault(f["vram"], set()).add(addr)
                     used_by.setdefault(addr, set()).add(f["vram"])
-        self._xrefs[proj["id"]] = {"calls": calls, "called_by": called_by, "uses": uses, "used_by": used_by}
+                    used_by_ids.setdefault(addr, set()).add(f["id"])
+        self._xrefs[proj["id"]] = {"calls": calls, "called_by": called_by, "uses": uses, "used_by": used_by,
+                                  "used_by_ids": used_by_ids}
         return self._xrefs[proj["id"]]
+
+    def xref_label(self, proj, function, address, refs=None):
+        refs = refs if refs is not None else self.xrefs(proj, function)
+        if (function['vram'], address) in refs.get('ambiguous', ()):
+            return f'0x{address:08X} (ambiguous overlay)'
+        return refs.get('names', {}).get(address) or self.symbols(proj['id']).label(address)
 
     def classes(self, proj) -> classes.Classes | None:
         """The C++ classes found in a MIPS game's code (classes.py), kept with the cross-references (renames keep
@@ -737,7 +765,7 @@ class BriefMixin:
             return []
         self.warm_briefs(proj)
         syms = self.symbols(proj["id"])
-        x = self.xrefs(proj)
+        x = self.xrefs(proj, fn)
         segment = fn["unit"] in {s.get("name") for s in self.cfg(proj).get("segments", [])}  # else its source file
         lines = ["", "### Where it lives",
                  f"address 0x{fn['vram']:08X}, ROM offset 0x{fn['rom_offset']:X}, "
@@ -745,9 +773,9 @@ class BriefMixin:
         calls = sorted(x["calls"].get(fn["vram"], ()))
         callers = sorted(x["called_by"].get(fn["vram"], ()))
         if calls:
-            lines.append("calls: " + ", ".join(syms.label(a) for a in calls[:30]))
+            lines.append("calls: " + ", ".join(self.xref_label(proj, fn, a, x) for a in calls[:30]))
         if callers:
-            lines.append("called by: " + ", ".join(syms.label(a) for a in callers[:30]))
+            lines.append("called by: " + ", ".join(self.xref_label(proj, fn, a, x) for a in callers[:30]))
             from .. import call_evidence
             hint = call_evidence.brief_line(self, proj, fn, self._context(proj["id"], fn["unit"])["header"])
             if hint:

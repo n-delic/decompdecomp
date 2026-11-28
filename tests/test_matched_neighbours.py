@@ -31,7 +31,7 @@ class Net:
     def project_store(self, _):
         return self.store
 
-    def xrefs(self, _):
+    def xrefs(self, _, function=None):
         return {"calls": {}, "called_by": {0x300: {0x100}}, "uses": {0x300: {0x9000, 0x9004}},
                 "used_by": {0x9000: {0x300, 0x400}, 0x9004: {0x300, 0x400}}}
 

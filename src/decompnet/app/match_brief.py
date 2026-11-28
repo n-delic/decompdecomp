@@ -52,7 +52,10 @@ def _claimed(net, proj) -> set[int]:
 
 def _near(net, proj, fn, rows) -> int:
     """How many matched functions sit beside `fn`: callers, callees and the five before and after it."""
-    x = net.xrefs(proj)
+    x = net.xrefs(proj, fn)
+    names = x.get('names')
+    if names:
+        rows = [row for row in rows if names.get(row['vram']) == row['name']]
     status = {row["vram"]: row["status"] for row in rows}
     at = next((i for i, row in enumerate(rows) if row["id"] == fn["id"]), 0)
     near = {row["vram"] for row in rows[max(0, at - 5):at + 6]}

@@ -94,11 +94,17 @@ def _is_void(type_text):
 
 def _caller_rows(net, proj, fn):
     store = net.project_store(proj['id'])
-    addresses = sorted(net.xrefs(proj).get('called_by', {}).get(fn['vram'], ()))
+    refs = net.xrefs(proj, fn)
+    addresses = sorted(refs.get('called_by', {}).get(fn['vram'], ()))
     rows = []
     for address in addresses:
-        found = store.all('SELECT * FROM functions WHERE project_id=? AND vram=? AND gone_mark IS NULL LIMIT 2',
-                          proj['id'], address)
+        name = refs.get('names', {}).get(address)
+        if name:
+            found = store.all('SELECT * FROM functions WHERE project_id=? AND name=? AND gone_mark IS NULL',
+                              proj['id'], name)
+        else:
+            found = store.all('SELECT * FROM functions WHERE project_id=? AND vram=? AND gone_mark IS NULL LIMIT 2',
+                              proj['id'], address)
         if len(found) == 1:
             rows.append(found[0])
     return rows, len(addresses)

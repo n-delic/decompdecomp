@@ -58,14 +58,14 @@ def test_loaded_result_requires_a_real_caller_and_never_enables_unbacked_rewrite
     assert mips_returns.result(target.replace('lw $v0','ld $v0')) is None
     assert mips_returns.result(target.replace('sw $t9, 0($a0)','move $v0, $zero')) is None
     fn=dict(name='f',vram=123);proj=dict(id=1,arch='mips')
-    net=SimpleNamespace(xrefs=lambda p:dict(called_by={123:{10}}),
+    net=SimpleNamespace(xrefs=lambda p, *_:dict(called_by={123:{10}}),
         _asm_text=lambda row,p:target if row is fn else CALLER,
         store=SimpleNamespace(all=lambda *a:[dict(name='caller')]))
     net.project_store = lambda project:net.store
     context=return_contract_evidence.m2c_context(net,proj,fn,'original','')
     assert 'int f();' in context
     assert return_contract_evidence.m2c_context(net,proj,fn,'original','void f(void);')=='original'
-    net.xrefs=lambda p:dict(called_by={})
+    net.xrefs=lambda p, *_:dict(called_by={})
     assert return_contract_evidence.m2c_context(net,proj,fn,'original','')=='original'
 
 
@@ -135,7 +135,7 @@ def test_output_stalls_redirect_to_contract_shape_families_without_discarding_wo
 
 def test_m2c_context_hint_is_caller_backed_and_never_changes_shared_prototypes():
     fn=dict(name='f',vram=123);proj=dict(id=1,arch='mips')
-    net=SimpleNamespace(xrefs=lambda p:dict(called_by={123:{10}}),
+    net=SimpleNamespace(xrefs=lambda p, *_:dict(called_by={123:{10}}),
         _asm_text=lambda row,p:TARGET if row is fn else CALLER,
         store=SimpleNamespace(all=lambda *a:[dict(name='caller')]))
     net.project_store = lambda project:net.store
@@ -262,7 +262,7 @@ def test_matched_signature_review_has_the_actual_call_and_consumption():
     fn = dict(name='f',vram=123,status='matched',matched_source=SOURCE)
     proj = dict(id=1,arch='mips')
     reference = {'name':'caller', 'asm':CALLER}
-    net = SimpleNamespace(xrefs=lambda p:dict(called_by={123:{10}}),
+    net = SimpleNamespace(xrefs=lambda p, *_:dict(called_by={123:{10}}),
                           _asm_text=lambda row,p:TARGET if row is fn else row['asm'],
                           project_store=lambda p:SimpleNamespace(all=lambda *args:[reference]))
     result = return_contract_evidence.matched_review(net,proj,fn)

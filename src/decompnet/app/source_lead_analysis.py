@@ -188,16 +188,20 @@ def brief(net, proj, fn):
             lines.append('Incoming float/integer entry lead: '+', '.join(abi['floating']+abi['integer'])+
                          '. An exposed ordinary-C signature may reserve different argument slots. Inspect original static-helper/caller context before broad permutation; no ABI is inferred or rewritten.')
             if hasattr(net,'xrefs'):
-                callers=sorted(net.xrefs(proj)['called_by'].get(fn['vram'],()))[:4]
+                from . import xref_evidence
+                refs=net.xrefs(proj,fn)
+                callers=sorted(refs['called_by'].get(fn['vram'],()))[:4]
                 for address in callers:
-                    row=net.project_store(proj['id']).one('SELECT name,asm FROM functions WHERE project_id=? AND vram=?',proj['id'],address)
+                    row=xref_evidence.row(net,proj,refs,address)
                     if row:
                         code=(row['asm'] or '').splitlines();at=next((i for i,line in enumerate(code) if re.search(r'\bjal\s+'+re.escape(fn['name'])+r'\b',line)),None)
                         lines.append('Caller '+row['name']+(':\n'+'\n'.join(code[max(0,at-3):at+2]) if at is not None else ' (inspect its call-site argument setup).'))
     if proj['arch']=='mips' and hasattr(net,'xrefs'):
         from ..arch.mips_runtime import specialized_argument_setup
-        for address in sorted(net.xrefs(proj)['called_by'].get(fn['vram'],()))[:8]:
-            caller=net.project_store(proj['id']).one('SELECT name,asm FROM functions WHERE project_id=? AND vram=?',proj['id'],address)
+        from . import xref_evidence
+        refs=net.xrefs(proj,fn)
+        for address in sorted(refs['called_by'].get(fn['vram'],()))[:8]:
+            caller=xref_evidence.row(net,proj,refs,address)
             evidence=specialized_argument_setup(fn['asm'] or '',caller['asm'] or '',fn['name']) if caller else None
             if evidence:
                 lines.append('Specialized internal argument lead: '+', '.join(evidence['registers'])+
