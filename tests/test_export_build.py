@@ -82,6 +82,10 @@ def test_check_accepts_the_c_symbol_and_old_splitter_name(tmp_path, monkeypatch)
     assert module.check('old_entry')
     assert module.check('renamed_entry')
     assert not module.B['functions'][0].get('entry_only')
+    module.B['functions'][0]['shared_delay'] = {'size': 12, 'relocs': []}
+    monkeypatch.setattr(sys.modules['export_entry'], 'shared_delay_target', lambda _image, _b, _fn, target: target)
+    assert module.check('old_entry')
+    assert module.B['functions'][0]['entry_only']
 
 
 def test_check_rejects_unverified_data_and_preserves_manifest(tmp_path, monkeypatch, capsys):

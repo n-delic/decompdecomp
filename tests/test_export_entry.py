@@ -35,6 +35,57 @@ def object_file():
     return bytes(data)
 
 
+def test_shared_delay_slot_emits_only_verified_compiler_prefix(tmp_path, monkeypatch):
+    code = bytes.fromhex('8c82000803e00008ac800030')
+    image = code + bytes(8)
+    (tmp_path / 'rom').write_bytes(image)
+    fn = {'name': 'entry', 'asm': 'target.s', 'seg': 'game', 'rom': 0, 'vram': 0x80001000,
+          'shared_delay': {'size': 12, 'relocs': []}}
+    next_fn = {'name': 'next', 'rom': 8, 'vram': 0x80001008}
+    manifest = {'image': 'rom', 'sha1': hashlib.sha1(image).hexdigest(), 'symbols': {},
+                'functions': [fn, next_fn], 'segments': [{'kind': 'code', 'start': 0, 'end': len(image),
+                                                          'vram': 0x80001000}], 'big_endian': True}
+    path = tmp_path / 'entry.o'
+    path.write_bytes(object_file())
+    monkeypatch.setattr(export_entry.split, 'parse_function', lambda *args: None)
+    monkeypatch.setattr(export_entry.match, 'target_from_split',
+                        lambda *args: SimpleNamespace(code=code[:8], vram=0x80001000))
+    def link(_obj, _name, target, _symbols, _read):
+        assert target.code == code
+        return LinkResult(None, True, [], {}, linked_code=code)
+    monkeypatch.setattr(export_entry.match, 'link', link)
+    export_entry.write(tmp_path, manifest, fn, path)
+    assert ELFFile(BytesIO(path.read_bytes())).get_section_by_name('.text').data() == code[:8]
+    path.write_bytes(object_file())
+    monkeypatch.setattr(export_entry.match, 'link',
+                        lambda *_: LinkResult(None, False, ['changed shared instruction'], {}, linked_code=code))
+    with pytest.raises(ValueError, match='freshly verified'):
+        export_entry.write(tmp_path, manifest, fn, path)
+    assert path.read_bytes() == object_file()
+    next_fn['rom'] = 12
+    with pytest.raises(ValueError, match='shared delay-slot entry'):
+        export_entry.write(tmp_path, manifest, fn, path)
+    assert path.read_bytes() == object_file()
+
+
+def test_shared_delay_spec_requires_original_bytes_and_matching_next_entry():
+    from decompnet.rom.export import _mark_shared_delays, _shared_delay_spec
+
+    code = bytes.fromhex('8c82000803e00008ac800030')
+    row = {'rom_offset': 0, 'vram': 0x80001000, 'size': 12, 'target': code, 'relocs': '[]'}
+    console = SimpleNamespace(arch='mips', big_endian=True)
+    positions = {(0x80001008, 8)}
+    assert _shared_delay_spec(row, code, positions, console) == {'size': 12, 'relocs': []}
+    assert _shared_delay_spec(row, code, set(), console) is None
+    assert _shared_delay_spec(row, bytes(12), positions, console) is None
+    assert _shared_delay_spec(row, code, positions, SimpleNamespace(arch='x86', big_endian=True)) is None
+    functions = [{'name': 'open_entry', 'rom': 0, 'vram': 0x80001000},
+                 {'name': 'next', 'rom': 8, 'vram': 0x80001008}]
+    _mark_shared_delays(functions, {(0x80001000, 0): row}, code, console)
+    assert functions[0]['shared_delay'] == {'size': 12, 'relocs': []}
+    assert 'shared_delay' not in functions[1]
+
+
 def test_materialized_entry_has_only_compiler_code_and_retains_abi_flags():
     code=bytes.fromhex('03e0000824020003');obj=export_entry.object_for(object_file(),'entry',code)
     elf=ELFFile(BytesIO(obj))
