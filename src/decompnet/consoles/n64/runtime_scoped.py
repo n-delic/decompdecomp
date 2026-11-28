@@ -34,7 +34,8 @@ def executed_bodies(image, candidates):
                     or not 0x80000400 <= address < address + size <= 0x80800000
                     or not 0x80000400 <= site < 0x80800000):
                 continue
-            if called_extent(image, start, start + size, address, cpu='vr4300') == size:
+            if (called_extent(image, start, start + size, address, cpu='vr4300') == size
+                    or leaf_extent(image, start, start + size, address, cpu='vr4300') == size):
                 result.add((start, start + size, address))
     return sorted(body for body in result if not any(other != body and other[0] < body[1] and body[0] < other[1]
                                                      for other in result))

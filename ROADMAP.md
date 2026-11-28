@@ -203,7 +203,7 @@
   is stronger review evidence, but need not be the last edge taken. Full scans also review plausible instructions
   scheduled before a frame; only the address actually called can become a recovery. Neither a RAM copy nor sampled execution
   alone proves all game states were covered. **Add missed functions** can use an unreviewed or confirmed current audit's exact
-  execution capture and verified call target when the complete body also closes at that runtime mapping; it stages the
+  execution capture and verified call target when the complete framed or leaf body also closes at that runtime mapping; it stages the
   result and retains only scopes and functions whose split preserves the existing project. Initial imports have no saved
   audit yet; collecting equivalent execution evidence during import remains planned. **Add missed functions** follows calls to a fixed point and can recover
   uniquely mapped scoped bodies after a temporary export split preserves existing project entries and each new body;
