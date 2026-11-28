@@ -143,7 +143,7 @@ def test_discovery_benchmark_counts_verification_without_seed_or_rebuild(tmp_pat
         db.execute("UPDATE projects SET arch='mips',config=?",(json.dumps({'kind':'rom','platform':'n64','compiler':{'toolchain':'gcc-2.7.2-kmc','flags':['-O2']}}),))
         db.execute('UPDATE functions SET best_source=?,best_score=40,asm=?',(SOURCE,TARGET))
     monkeypatch.setattr('decompnet.app.boundary_repairs.blocked',lambda *a:set())
-    net._asm_text=lambda fn,proj:fn['asm'];net.xrefs=lambda _: {'called_by':{}}
+    net._asm_text=lambda fn,proj:fn['asm'];net.xrefs=lambda _, *args: {'called_by':{}}
     calls=[]
     def judge(*args):
         source=args[-1];calls.append(source)

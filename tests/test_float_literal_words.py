@@ -197,3 +197,10 @@ def test_a_constant_with_no_symbol_is_read_at_the_address_its_name_says():
     net = _net()
     net.symbols = lambda project_id: SymbolTable([])
     assert float_literal_words.read(net, PROJ, FN) == {'D_8000930C': 0x43FA0000}
+
+
+def test_a_second_function_at_the_same_address_still_makes_a_word_shared():
+    net = _net()
+    net.xrefs = lambda proj: {'used_by': net.used_by, 'used_by_ids': {0x8000930C: {1, 2}}}
+    assert float_literal_words.read(net, PROJ, dict(FN, id=1)) == {}
+    assert net.reads == 0

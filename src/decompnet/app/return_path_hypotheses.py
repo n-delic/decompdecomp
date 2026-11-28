@@ -21,9 +21,11 @@ def evidence(net,proj,fn, *, include_callers=True):
     if not proof:return None
     references=[]
     if include_callers and hasattr(net,'xrefs'):
-        addresses=sorted(net.xrefs(proj).get('called_by',{}).get(fn['vram'],()))[:8]
+        from . import xref_evidence
+        refs=net.xrefs(proj,fn)
+        addresses=sorted(refs.get('called_by',{}).get(fn['vram'],()))[:8]
         for address in addresses:
-            row=net.project_store(proj['id']).one('SELECT * FROM functions WHERE project_id=? AND vram=?',proj['id'],address)
+            row=xref_evidence.row(net,proj,refs,address)
             if not row:continue
             caller=net._asm_text(row,proj)
             sample=reader(asm,caller,fn['name'])

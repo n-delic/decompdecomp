@@ -105,7 +105,7 @@ def gather(net, proj, fn, limit=LIMIT, rows=None) -> list[dict]:
     judge's rows for a candidate, which add the functions sharing the mismatched region's shape)."""
     if fn['vram'] is None:
         return []
-    x = net.xrefs(proj)
+    x = net.xrefs(proj, fn)
     store = net.project_store(proj['id'])
     score, relations = {}, {}
 
@@ -152,7 +152,8 @@ def gather(net, proj, fn, limit=LIMIT, rows=None) -> list[dict]:
         return []
     found = {r['vram']: r for r in store.all(
         "SELECT name, vram, n_insns, matched_source FROM functions WHERE project_id=? AND status='matched' AND vram IN "
-        "(SELECT value FROM json_each(?))", proj['id'], json.dumps(sorted(score)))}
+        "(SELECT value FROM json_each(?))", proj['id'], json.dumps(sorted(score)))
+        if not x.get('names') or x['names'].get(r['vram']) == r['name']}
     ranked = sorted((v for v in score if v in found and found[v]['matched_source']), key=lambda v: (-score[v], v))
     return [{'name': found[v]['name'], 'vram': v, 'n_insns': found[v]['n_insns'], 'relations': relations[v],
              'source': found[v]['matched_source'], 'at': at.get(v)} for v in ranked[:limit]]

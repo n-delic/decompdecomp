@@ -84,7 +84,9 @@ def _read(net, proj, fn, names):
         if not net.is_rom(proj) or proj['arch'] != 'mips':
             return {}
         symbols = net.symbols(proj['id'])
-        used_by = net.xrefs(proj)['used_by']
+        references = net.xrefs(proj)
+        used_by = references['used_by']
+        used_by_ids = references.get('used_by_ids')
         reader = net.reader(proj, fn)
         endian = '>' if net.cfg(proj).get('big_endian', True) else '<'
     except Exception:  # (a project without its ROM or symbols: no words, never a failed draft)
@@ -95,6 +97,8 @@ def _read(net, proj, fn, names):
         address = symbols.resolve(name)
         if not isinstance(address, int) or used_by.get(address, set()) - {fn['vram']}:
             continue
+        if used_by_ids is not None and used_by_ids.get(address, set()) - {fn['id']}:
+            continue  # another bank may have the same runtime address
         try:
             data = reader(address, size)
         except Exception:  # (an address several overlays cover: no guess)

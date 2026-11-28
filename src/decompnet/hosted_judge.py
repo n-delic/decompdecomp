@@ -316,15 +316,17 @@ def signatures_for(net, proj, fn, source, call_signatures=None):
     callees = {r["name"]: r["matched_source"] for r in store.all(
         "SELECT name, matched_source FROM functions WHERE project_id=? AND status='matched' AND matched_source IS NOT "
         "NULL AND name IN (SELECT value FROM json_each(?))", proj["id"], json.dumps(names))}
-    callers = {}
+    callers, refs = {}, {}
     if fn["vram"] is not None:
         try:
-            near = sorted(net.xrefs(proj)["called_by"].get(fn["vram"], ()))
+            refs = net.xrefs(proj, fn)
+            near = sorted(refs["called_by"].get(fn["vram"], ()))
         except Exception:  # noqa: BLE001  (a project with no cross-references still gets the callee checks)
-            near = []
+            refs, near = {}, []
         callers = {r["name"]: r["matched_source"] for r in store.all(
-            "SELECT name, matched_source FROM functions WHERE project_id=? AND status='matched' AND matched_source IS "
-            "NOT NULL AND vram IN (SELECT value FROM json_each(?))", proj["id"], json.dumps(near))}
+            "SELECT name, vram, matched_source FROM functions WHERE project_id=? AND status='matched' AND matched_source IS "
+            "NOT NULL AND vram IN (SELECT value FROM json_each(?))", proj["id"], json.dumps(near))
+            if not refs.get('names') or refs['names'].get(r['vram']) == r['name']}
     # A saved source can call a callee by the address name it had before the project renamed it (`func_80015F0C(0)` for
     # `allocTextNodeObject(void)`): it still links, but the name lookup above misses its matched C, and a stray argument
     # m2c gave it went unreported (200 points of an effect spawner's diff). Read those by address, under the source's name.
@@ -335,7 +337,8 @@ def signatures_for(net, proj, fn, source, call_signatures=None):
                 "SELECT name, vram, matched_source FROM functions WHERE project_id=? AND status='matched' AND "
                 "matched_source IS NOT NULL AND vram IN (SELECT value FROM json_each(?))", proj["id"],
                 json.dumps(sorted(stale))):
-            if r["vram"] in stale and r["name"] != stale[r["vram"]]:
+            if (r["vram"] in stale and r["name"] != stale[r["vram"]]
+                    and (not refs.get('names') or refs['names'].get(r['vram']) == r['name'])):
                 callees[stale[r["vram"]]] = _re.sub(rf"\b{_re.escape(r['name'])}\b", stale[r["vram"]], r["matched_source"])
     asm = fn["asm"] or ""
     addresses = sorted({int(h, 16) for h in _re.findall(r"\bjal\s+func_([0-9A-Fa-f]{8})\b", asm)})

@@ -8,12 +8,11 @@ from . import return_contract_repairs
 def _callers(net, proj, fn):
     if not hasattr(net, 'xrefs'):
         return
-    addresses = sorted(net.xrefs(proj).get('called_by', {}).get(fn['vram'], ()))[:8]
-    store = net.project_store(proj['id'])
+    from . import xref_evidence
+    refs = net.xrefs(proj, fn)
+    addresses = sorted(refs.get('called_by', {}).get(fn['vram'], ()))[:8]
     for address in addresses:
-        rows = store.all('SELECT * FROM functions WHERE project_id=? AND vram=? LIMIT 2', proj['id'], address)
-        if len(rows) == 1:
-            row = rows[0]
+        if row := xref_evidence.row(net, proj, refs, address):
             yield row['name'], net._asm_text(row, proj)
 
 

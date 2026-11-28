@@ -637,8 +637,7 @@ class GuiMixin:
         saved_history = history(self.project_store(fn['project_id']), fn, net=self)
         latest = None if fn['matched_source'] or fn['best_source'] else self.project_store(fn['project_id']).one(
             "SELECT source, score FROM attempts WHERE function_id=? AND (source_hash IS NOT NULL OR source IS NOT NULL) ORDER BY id DESC LIMIT 1", fn['id'])
-        x = self.xrefs(proj)
-        syms = self.symbols(proj["id"])
+        x = self.xrefs(proj, fn)
         if not (fn["matched_source"] or fn["best_source"] or latest) and fn["status"] == "open":
             self._seed_for(fn, proj)  # (made again first when what it's made from changed)
             fn = self._function(fn["name"], slug)
@@ -672,8 +671,8 @@ class GuiMixin:
             "source_kind": "matched" if fn["matched_source"] else "best" if fn["best_source"] else
                            "draft" if initial_report.get("compiled_source") else "latest" if latest else "draft" if fn["seed"] else None,
             **saved_history,
-            "calls": [syms.label(a) for a in sorted(x["calls"].get(fn["vram"], ()))],
-            "called_by": [syms.label(a) for a in sorted(x["called_by"].get(fn["vram"], ()))],
+            "calls": [self.xref_label(proj, fn, a, x) for a in sorted(x["calls"].get(fn["vram"], ()))],
+            "called_by": [self.xref_label(proj, fn, a, x) for a in sorted(x["called_by"].get(fn["vram"], ()))],
             "cross_game_hints": self.twins.suggestions(slug, fn["name"]) if include_hints and fn["status"] == "open" else [],
         }
 
