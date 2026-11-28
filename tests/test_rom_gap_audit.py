@@ -20,6 +20,18 @@ def fixture():
     return bytes(image),[dict(rom_start=0x1000,rom_end=0x1010,vram=0x80001000)], [dict(name='caller',rom=0x1000,size=16,vram=0x80001000)]
 
 
+def test_full_audit_includes_possible_instructions_before_a_frame_for_review():
+    image = bytearray(0x1100)
+    body = words(0x3c028013, 0x8043f583, 0x27bdfff0, *[0x24020001 + i for i in range(12)],
+                 0x03e00008, 0x27bd0010)
+    image[0x1020:0x1020 + len(body)] = body
+    segments = [dict(rom_start=0x1000, rom_end=0x1100, vram=0x80001000)]
+    result = audit(bytes(image), segments, [], full_scan=True)
+    lead = next(row for row in result['candidates'] if row['rom_offset'] == 0x1020)
+    assert lead['direct_flow_closed'] and lead['review_only']
+    assert lead['evidence'] == 'possible instructions before frame'
+
+
 def test_unrecorded_entry_code_exposes_only_reachable_closed_calls_for_review():
     image = bytearray(0x1100)
     image[0x1000:0x1010] = words(0x0c000408, 0, 0x0000000d, 0)  # call, then stop at break

@@ -66,6 +66,7 @@ def _run(net,slug,log,*,full_scan,candidate_store):
                     {'vram':item['vram'],'snapshots':item['snapshots'],
                      'executed':bool(item.get('executed')),
                      **({'direct_call_site':item['direct_call_site']} if 'direct_call_site' in item else {}),
+                     **({'indirect_call_site':item['indirect_call_site']} if 'indirect_call_site' in item else {}),
                      **({'execution_retrace':item['execution_retrace']} if item.get('executed') else {})})
         from ..arch.audit_spool import editable
         for row in editable(result['candidates']):
@@ -75,7 +76,7 @@ def _run(net,slug,log,*,full_scan,candidate_store):
                                       'co_resident_snapshots':indexed[key]['co_resident_snapshots']}
             if found:=locations.get((row['rom_offset'],row['extent_bytes'])):
                 row['runtime_locations']=found
-        result['candidates'].sort(key=lambda r:(not any('direct_call_site' in x for x in r.get('runtime_locations',[])),
+        result['candidates'].sort(key=lambda r:(not any('direct_call_site' in x or 'indirect_call_site' in x for x in r.get('runtime_locations',[])),
             not any(x.get('executed') for x in r.get('runtime_locations',[])),
             not bool(r.get('runtime_scope')),not bool(r.get('runtime_locations')),not bool(r['incoming']),
             not r['direct_flow_closed'],not any(i.get('mapping_relation')=='same' for i in r['incoming']),

@@ -58,7 +58,7 @@ def runtime_checkpoint(net,pid,revision_id,image):
     """Keep completed breakpoint checks across cancellation, tied to the exact audit input."""
     store=net.project_store(pid)
     checkpoint_key=f'code-audit-runtime:{pid}'
-    identity='2:'+hashlib.sha256(image).hexdigest()+':'+revision_id
+    identity='3:'+hashlib.sha256(image).hexdigest()+':'+revision_id
     row=store.one('SELECT value FROM settings WHERE key=?',checkpoint_key)
     try:
         saved=json.loads(row['value']) if row else {}
@@ -72,10 +72,12 @@ def runtime_checkpoint(net,pid,revision_id,image):
             value=entries.get(entry_key)
             return value if isinstance(value,dict) and type(value.get('executed')) is bool and (
                 not value['executed'] or type(value.get('execution_retrace')) is int) and (
-                'direct_call_site' not in value or type(value['direct_call_site']) is int) else None
+                'direct_call_site' not in value or type(value['direct_call_site']) is int) and (
+                'indirect_call_site' not in value or type(value['indirect_call_site']) is int) else None
         entries[entry_key]={'executed':bool(item.get('executed'))}
         if item.get('executed'):entries[entry_key]['execution_retrace']=item['execution_retrace']
         if 'direct_call_site' in item:entries[entry_key]['direct_call_site']=item['direct_call_site']
+        if 'indirect_call_site' in item:entries[entry_key]['indirect_call_site']=item['indirect_call_site']
         with store.tx() as db:
             db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',
                        (checkpoint_key,json.dumps({'identity':identity,'entries':entries})))
@@ -102,19 +104,19 @@ def load(net,pid):
 
 
 def execution_candidates(net, pid):
-    """Read current unreviewed or confirmed candidates with recorded direct-call evidence."""
+    """Read current candidates with recorded call evidence."""
     state = load(net, pid)
     if not state.get('report'):
         return []
     if state.get('paged'):
         rows = net.project_store(pid).all(
-            "SELECT payload FROM code_audit_candidates WHERE project_id=? AND instr(payload, '\"direct_call_site\"')>0 "
+            "SELECT payload FROM code_audit_candidates WHERE project_id=? AND (instr(payload, '\"direct_call_site\"')>0 OR instr(payload, '\"indirect_call_site\"')>0) "
             "AND (review_state IS NULL OR review_state IN ('unreviewed','confirmed_code')) ORDER BY ordinal", pid)
         return [json.loads(row['payload']) for row in rows]
     reviews = state.get('reviews', {})
     return [row for row in state['report'].get('candidates', [])
             if reviews.get(row.get('review_id'), {}).get('state', 'unreviewed') in ('unreviewed', 'confirmed_code')
-            and any(isinstance(location, dict) and 'direct_call_site' in location
+            and any(isinstance(location, dict) and ('direct_call_site' in location or 'indirect_call_site' in location)
                     for location in row.get('runtime_locations') or ())]
 
 

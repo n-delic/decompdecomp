@@ -12,7 +12,7 @@ from ...rom.split import Segment
 
 
 def executed_bodies(image, candidates):
-    """Select current audit leads whose complete closed body was captured executing at a direct-call target."""
+    """Select closed bodies captured at a verified direct or indirect call target."""
     result = set()
     for row in candidates:
         if not isinstance(row, dict):
@@ -27,7 +27,7 @@ def executed_bodies(image, candidates):
         for location in row.get('runtime_locations') or ():
             if not isinstance(location, dict):
                 continue
-            address, site, retrace = (location.get('vram'), location.get('direct_call_site'),
+            address, site, retrace = (location.get('vram'), location.get('direct_call_site', location.get('indirect_call_site')),
                                       location.get('execution_retrace'))
             if (location.get('executed') is not True or type(address) is not int or type(site) is not int
                     or type(retrace) is not int or retrace < 0 or address % 4 or site % 4
@@ -110,6 +110,14 @@ def observe(root, cfg, image, segments, functions, log, *, candidates=(), checkp
                             item['execution_retrace'] = hit.vi
                             if call_site := _return_call_site(ram, getattr(hit, 'ra', 0), address):
                                 item['direct_call_site'] = call_site
+                            else:
+                                try:
+                                    state = emulator.read_recording(capture / f'{address:08X}_0')
+                                    call_site = _indirect_call_site(ram, getattr(hit, 'ra', 0), address, state.gpr)
+                                except (OSError, ValueError, IndexError):
+                                    call_site = None
+                                if call_site:
+                                    item['indirect_call_site'] = call_site
                         # An incomplete run or missing capture cannot establish a negative.
                         if checkpoint and (ram is not None or (not hit and not trace.timed_out
                                                               and trace.vis >= 1800)):
@@ -147,6 +155,22 @@ def _return_call_site(ram, return_address, target):
     word = int.from_bytes(ram[offset:offset + 4], 'big')
     destination = ((address + 4) & 0xf0000000) | ((word & 0x03ffffff) << 2)
     return address if word >> 26 == 3 and destination == target else None
+
+
+def _indirect_call_site(ram, return_address, target, registers):
+    """Accept a JALR only when its unchanged source register held the captured entry address."""
+    if type(return_address) is not int or return_address < 8 or return_address % 4:
+        return None
+    address = (return_address - 8) & 0xffffffff
+    offset = address & 0x1fffffff
+    if offset + 8 > len(ram):
+        return None
+    word, delay = struct.unpack_from('>II', ram, offset)
+    source, destination = (word >> 21) & 31, (word >> 11) & 31
+    if (word >> 26 != 0 or word & 63 != 9 or word & 0x001f07c0 or destination != 31 or source in (0, 31)
+            or delay != 0 or source >= len(registers) or registers[source] & 0xffffffff != target):
+        return None
+    return address
 
 
 def located(rom, candidates, dumps, *, check=lambda: None, progress=lambda _: None):

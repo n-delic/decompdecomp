@@ -1196,8 +1196,11 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
                 extra = {body for body in extra if safe(body)}
             found.extend(sorted(extra))
     executed = {body for body in executed_bodies if not any(a < body[1] and body[0] < b for a, b, _ in taken)}
+    executed_inside = {body for body in executed_bodies if body not in executed and _cut_ok(cfg, body)
+                       and not any(a < body[1] and body[0] < b for a, b, _ in known_functions)}
+    inside = sorted(set(inside) | executed_inside)
     if executed:
-        log(f'Checking {len(executed)} closed bodies captured executing at direct-call targets.')
+        log(f'Checking {len(executed)} closed bodies captured executing at call targets.')
         runtime_banks.extend(sorted(executed))
         overlap_banks.extend(sorted(executed))
     new = sorted({r for r in found if not any(a < r[1] and r[0] < b for a, b, _ in taken)} | executed)

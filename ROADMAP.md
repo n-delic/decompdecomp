@@ -199,9 +199,11 @@
   different. It checks breakpoints in bounded pages and records execution only when the captured RAM at that
   breakpoint still matches the complete body. Completed checks survive Stop and are reused only for the same
   original image, analysis image and project layout. A captured return address that points to a direct call
-  to the entry is stronger review evidence, but need not be the last edge taken. Neither a RAM copy nor sampled execution
+  to the entry, or an indirect call with a no-op delay slot and a captured target register equal to the entry,
+  is stronger review evidence, but need not be the last edge taken. Full scans also review plausible instructions
+  scheduled before a frame; only the address actually called can become a recovery. Neither a RAM copy nor sampled execution
   alone proves all game states were covered. **Add missed functions** can use an unreviewed or confirmed current audit's exact
-  execution capture and direct-call target when the complete body also closes at that runtime mapping; it stages the
+  execution capture and verified call target when the complete body also closes at that runtime mapping; it stages the
   result and retains only scopes and functions whose split preserves the existing project. Initial imports have no saved
   audit yet; collecting equivalent execution evidence during import remains planned. **Add missed functions** follows calls to a fixed point and can recover
   uniquely mapped scoped bodies after a temporary export split preserves existing project entries and each new body;
