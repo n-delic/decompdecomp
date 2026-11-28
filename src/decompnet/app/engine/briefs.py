@@ -617,40 +617,114 @@ class BriefMixin:
             return f'0x{address:08X} (ambiguous overlay)'
         return refs.get('names', {}).get(address) or self.symbols(proj['id']).label(address)
 
-    def classes(self, proj) -> classes.Classes | None:
-        """The C++ classes found in a MIPS game's code (classes.py), kept with the cross-references (renames keep
-        addresses; splits and cuts drop both). None: not MIPS code."""
+    def classes(self, proj, function=None) -> classes.Classes | None:
+        """Recover classes in the owning ROM bank without combining overlay occupants."""
         if not self.is_rom(proj) or arch.CLASSES not in self.console(proj).features:
             return None
+        from . import layout_scope
         x = self.xrefs(proj)
-        if "classes" not in x:
-            rows = self.project_store(proj['id']).all("SELECT vram, target, relocs FROM functions WHERE project_id=? AND target IS NOT NULL",
-                                  proj["id"])
-            x["classes"] = classes.recover(((r["vram"], r["target"], json.loads(r["relocs"])) for r in rows),
-                                           self.reader(proj), bool(self.cfg(proj).get("big_endian", True)))
-        return x["classes"]
+        segments = self.cfg(proj).get('segments', [])
+        context = function or {'name': '', 'vram': -1, 'rom_offset': None}
+        _, ambiguous, chosen = layout_scope.select(segments, [], context, x.get('layout_ambiguous'))
+        x['layout_ambiguous'] = ambiguous
+        unknown = (context['name'] if chosen is None and any(
+            seg['vram'] <= context['vram'] < seg['vram']+seg['rom_end']-seg['rom_start']
+            for seg in ambiguous) else None)
+        key = ('bank_classes', chosen, unknown) if ambiguous else 'classes'
+        if key not in x:
+            rows = self.project_store(proj['id']).all(
+                "SELECT name, vram, rom_offset, target, relocs FROM functions WHERE project_id=? AND target IS NOT NULL",
+                proj['id'])
+            selected = layout_scope.select(segments, rows, context, ambiguous)[0] if ambiguous else rows
+            endian = bool(self.cfg(proj).get('big_endian', True))
+            # The unscoped listing may read only uniquely mapped data; a bank's
+            # own view may read that bank's data through its ROM offset.
+            read = self.reader(proj, function or {'rom_offset': None})
+            def safe_read(address, size):
+                try:
+                    return read(address, size)
+                except NetworkError:
+                    return None
+            if ambiguous:
+                scans = {}
+                starts = {row['vram'] for row in selected}
+                for row in selected:
+                    scan = classes.scan(row['target'], json.loads(row['relocs']), endian)
+                    own = any(seg['rom_start'] <= (row['rom_offset'] or -1) < seg['rom_end']
+                              and (seg.get('exclusive_ram_id'), seg['vram']-seg['rom_start']) == chosen
+                              for seg in segments)
+                    if not own:
+                        def in_slot(address):
+                            return any(seg['vram'] <= address < seg['vram']+seg['rom_end']-seg['rom_start']
+                                       for seg in ambiguous)
+                        def unambiguous_table(address):
+                            if in_slot(address):
+                                return False
+                            data = safe_read(address, 12 + 8 * classes._MAX_SLOTS) or b''
+                            order = '>' if endian else '<'
+                            layouts = [classes._slots(data, header, stride, starts, order, address)
+                                       for header, stride in classes._LAYOUTS]
+                            return not any(in_slot(slot) for slot in max(layouts, key=len))
+                        # A resident constructor's table can contain a shared
+                        # slot too; its current occupant is not known here.
+                        scan.stores = [item for item in scan.stores if unambiguous_table(item[0])]
+                        scan.this_calls = [addr for addr in scan.this_calls
+                                           if not in_slot((row['vram'] & 0xF0000000) | addr)]
+                    scans[row['vram']] = scan
+                found = classes.from_scans(scans, safe_read, endian)
+                classes.add_fields(found, scans)
+            else:
+                found = classes.recover(((r['vram'], r['target'], json.loads(r['relocs'])) for r in selected),
+                                        safe_read, endian)
+            found._rom_labels = {r['vram']: r['name'] for r in selected}
+            found._rom_ambiguous = ambiguous
+            x[key] = found
+            keys = [k for k in x if isinstance(k, tuple) and k[0] == 'bank_classes']
+            for old in keys[:-8]:
+                del x[old]
+        return x[key]
+
+    def _class_label(self, proj, found, address):
+        names = getattr(found, '_rom_labels', {})
+        if address in names:
+            return names[address]
+        if any(seg['vram'] <= address < seg['vram']+seg['rom_end']-seg['rom_start']
+               for seg in getattr(found, '_rom_ambiguous', ())):
+            return f'D_{address:08X}'  # symbols at the same address may name another bank
+        return self.symbols(proj['id']).label(address)
 
     def get_class(self, project: str | None, what: str = "") -> str:
         if (fork := self.fork_slug(project)):
             return self.forks.get_class(fork, what)
         proj = self._project(project)
-        found = self.classes(proj)
-        if found is None:
-            raise NetworkError(classes.WHERE)
         syms = self.symbols(proj["id"])
         what = what.strip()
-        if not what or not found.by_vtable:
-            return classes.listing(found, syms.label)
+        fn = (self.project_store(proj['id']).one(
+            "SELECT * FROM functions WHERE project_id=? AND name=? AND gone_mark IS NULL", proj['id'], what)
+              if what else None)
+        found = self.classes(proj, fn)
+        if found is None:
+            raise NetworkError(classes.WHERE)
+        label = lambda address: self._class_label(proj, found, address)
+        if not what:
+            text = classes.listing(found, label)
+            return text + ("\nFor a banked function, ask by its function name to inspect that bank."
+                           if self.xrefs(proj).get('layout_ambiguous') else "")
         m = _ADDRESS.match(what)
         addr = int(m.group(1), 16) if m else syms.resolve(what)
-        if addr is None:
-            fn = self.project_store(proj['id']).one("SELECT vram FROM functions WHERE project_id=? AND name=?", proj["id"], what)
-            addr = fn["vram"] if fn else None
+        if addr is None and fn is not None:
+            addr = fn['vram']
+        if fn is None and addr is not None and any(
+                seg['vram'] <= addr < seg['vram']+seg['rom_end']-seg['rom_start']
+                for seg in self.xrefs(proj).get('layout_ambiguous', ())):
+            raise NetworkError(f"0x{addr:X} belongs to multiple ROM banks. Give a function name to select its bank.")
+        if not found.by_vtable:
+            return classes.listing(found, label)
         hits = found.find(addr) if addr is not None else []
         if not hits:
             raise NetworkError(f"`{what}` isn't a vtable, or a virtual function, constructor or destructor of one of the "
                                f"{len(found.by_vtable)} classes found in this game's code: get_class() lists them")
-        return "\n\n".join(classes.describe(c, found, syms.label, focus=addr) for c in hits[:3])
+        return "\n\n".join(classes.describe(c, found, label, focus=addr) for c in hits[:3])
 
     def _call_hints_brief(self, fn, proj) -> list[str]:
         """What the console passed in recorded calls of this function (app/call_hints.py), when it was recorded."""
@@ -665,22 +739,22 @@ class BriefMixin:
         """What get_function says about a virtual function, constructor or destructor: its class and the fields of
         `this` it uses, so agents write this->field at the right offsets."""
         try:
-            found = self.classes(proj)
+            found = self.classes(proj, fn)
         except Exception:  # a heuristic: it never stands between an agent and the function
             logging.getLogger("decompdecomp").exception("finding C++ classes failed")
             return []
-        return classes.brief_lines(found, fn["vram"], self.symbols(proj["id"]).label)
+        return classes.brief_lines(found, fn["vram"], lambda address: self._class_label(proj, found, address))
 
-    def _own_class(self, proj, vram: int) -> tuple[classes.Class | None, str]:
+    def _own_class(self, proj, fn) -> tuple[classes.Class | None, str]:
         """The class a function is a method of, and what it is there ("virtual function 3"), when the class recovery
         is sure: one class, or one class whose subclasses inherit it (a virtual function a subclass doesn't override
         is in its vtable too, at the same slot). And only a class whose vtable starts like a C++ compiler's (a zero
         in its two header words: the offset, or no type information): a C game's table of functions starts with
         functions."""
-        cls, role = classes.owner(self.classes(proj), vram)
+        cls, role = classes.owner(self.classes(proj, fn), fn["vram"])
         if cls is None:
             return None, ""
-        head = self.reader(proj)(cls.vtable, VTABLE_HEADER_BYTES)
+        head = self.reader(proj, fn)(cls.vtable, VTABLE_HEADER_BYTES)
         e = ">" if self.cfg(proj).get("big_endian", True) else "<"
         if head is None or 0 not in struct.unpack(e + "2I", head):
             return None, ""
@@ -709,12 +783,12 @@ class BriefMixin:
         try:
             if not self._builds_cplusplus(proj, fn["vram"]):
                 return fn["seed"]
-            cls, role = self._own_class(proj, fn["vram"])
+            cls, role = self._own_class(proj, fn)
             if cls is None:
                 return fn["seed"]
             # the fields this function uses: a class's can be hundreds (GTA San Andreas: up to 0x400 bytes seen)
             fields = [(offset, f.size, f.ctype()) for offset, f in sorted(cls.fields.items()) if fn["vram"] in f.users]
-            label = self.symbols(proj["id"]).label(cls.vtable)
+            label = self._class_label(proj, self.classes(proj, fn), cls.vtable)
             return seeds.method_draft(fn["seed"], fn["name"], label, fields[:MAX_SHOWN_FIELDS], cls.vptr, role,
                                       more=len(fields) > MAX_SHOWN_FIELDS) or fn["seed"]
         except Exception:  # a way of showing the draft: it never stands between an agent and it
