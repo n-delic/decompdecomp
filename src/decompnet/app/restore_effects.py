@@ -34,9 +34,8 @@ def _run(net,pid,pending,logger):
                    "AND id IN (SELECT value FROM json_each(?))",pid,json.dumps(sorted(pending['matched'])))
     logger.progress({'phase':'Indexing restored matches','done':0,'total':len(rows)})
     if pending.get('incremental'):
-        for row in rows:
-            logger.check_cancel();maintenance.checkpoint()
-            net.twins.index_function(proj,row['id'])
+        logger.check_cancel();maintenance.checkpoint()
+        net.twins.index_functions(proj,[row['id'] for row in rows])
     elif rows:net.twins.index_project(proj)
     if rows and (library:=getattr(net,'match_library',None)):library.archive_project(proj,logger,rows=rows)
     for index,row in enumerate(rows):

@@ -121,3 +121,65 @@ def test_local_reuse_pass_reports_active_function_and_counts_skipped_candidates(
     assert job.progress['done'] == job.progress['total'] == 1
     assert job.progress['function'] == ''
     assert job.tried == 0  # processed includes skipped candidates; compiled attempts stay separate
+
+
+def test_batched_twin_indexing_chunks_writes_and_skips_unchanged(tmp_path, monkeypatch):
+    from decompnet.app import twins
+
+    net = RomNetwork(tmp_path / 'batch.sqlite', tmp_path)
+    cfg = {'kind': 'rom', 'platform': 'n64', 'compiler': {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O2']}}
+    fids = []
+    with net.store.tx() as db:
+        pid = db.execute('INSERT INTO projects(slug,name,arch,root,config) VALUES(?,?,?,?,?)',
+                         ('batch', 'Example', 'mips', str(tmp_path), json.dumps(cfg))).lastrowid
+        for i in range(5):
+            fid = db.execute(
+                "INSERT INTO functions(project_id,name,status,size,n_insns,vram,matched_source,matched_at) "
+                "VALUES(?,?,'matched',16,4,?,?,?)",
+                (pid, f'fn_{i}', 0x80001000 + i * 16, f'void fn_{i}(void) {{}}', 100.0 + i),
+            ).lastrowid
+            fids.append(fid)
+    proj = net.store.one('SELECT * FROM projects WHERE id=?', pid)
+    prints = {fid: twins.Print(f'fp-{fid}', [], 16) for fid in fids}
+    monkeypatch.setattr(net.twins, '_rom_prints', lambda _: prints)
+
+    store = net.project_store(pid)
+    real_tx = store.tx
+    tx_calls = 0
+
+    def counting_tx(*args, **kwargs):
+        nonlocal tx_calls
+        tx_calls += 1
+        return real_tx(*args, **kwargs)
+
+    monkeypatch.setattr(store, 'tx', counting_tx)
+
+    # Batched indexing of 5 functions with batch_size=2 uses 3 write transactions (not 5).
+    written = net.twins.index_functions(proj, fids, batch_size=2)
+    assert written == 5
+    assert tx_calls == 3
+    rows = store.all('SELECT function_id, fingerprint FROM cross_game_index WHERE project_id=? ORDER BY function_id', pid)
+    assert [(r['function_id'], r['fingerprint']) for r in rows] == [(fid, f'fp-{fid}') for fid in fids]
+
+    # Re-indexing already up-to-date functions acquires zero write transactions.
+    tx_calls = 0
+    assert net.twins.index_functions(proj, fids) == 0
+    net.twins.index_function(proj, fids[0])
+    assert tx_calls == 0
+
+    # index_project after clearing in-memory stamp also skips writing when DB index is current.
+    net.twins._index_stamps.pop(pid, None)
+    assert net.twins.index_project(proj) == 5
+    assert tx_calls == 0
+
+    # Reopening one function deletes only that entry; repeating the delete is a no-op.
+    with real_tx() as db:
+        db.execute("UPDATE functions SET status='open', matched_source=NULL WHERE id=?", (fids[0],))
+    tx_calls = 0
+    assert net.twins.index_functions(proj, fids) == 1
+    assert tx_calls == 1
+    assert store.one('SELECT 1 FROM cross_game_index WHERE function_id=?', fids[0]) is None
+
+    tx_calls = 0
+    net.twins.index_function(proj, fids[0])
+    assert tx_calls == 0

@@ -1262,36 +1262,75 @@ class Twins:
         with self._index_lock:
             return self._index_project(proj)
 
-    def _index_project(self, proj) -> int:
+    INDEX_WRITE_BATCH = 200
+
+    def _apply_index_changes(self, project_id: int, deletes: list[int], upserts: list[tuple], *,
+                             batch_size: int = INDEX_WRITE_BATCH) -> int:
+        if not deletes and not upserts:
+            return 0
+        batch_size = max(1, batch_size)
+        store = self.net.project_store(project_id)
+        if len(deletes) + len(upserts) <= batch_size:
+            with store.tx() as db:
+                if deletes:
+                    db.executemany("DELETE FROM cross_game_index WHERE function_id=?", [(fid,) for fid in deletes])
+                if upserts:
+                    db.executemany("INSERT OR REPLACE INTO cross_game_index VALUES(?,?,?,?,?,?)", upserts)
+            return len(deletes) + len(upserts)
+        written = 0
+        for start in range(0, len(deletes), batch_size):
+            chunk = deletes[start:start + batch_size]
+            with store.tx() as db:
+                db.executemany("DELETE FROM cross_game_index WHERE function_id=?", [(fid,) for fid in chunk])
+            written += len(chunk)
+        for start in range(0, len(upserts), batch_size):
+            chunk = upserts[start:start + batch_size]
+            with store.tx() as db:
+                db.executemany("INSERT OR REPLACE INTO cross_game_index VALUES(?,?,?,?,?,?)", chunk)
+            written += len(chunk)
+        return written
+
+    def _index_project(self, proj, *, batch_size: int = INDEX_WRITE_BATCH) -> int:
         cfg = self.net.cfg(proj)
         # These predicates need presence, not source text. The detail view would
         # decompress every matched body just to count/reindex metadata.
-        counts = self.net.project_store(proj['id']).one("SELECT COUNT(*) AS n,MAX(matched_at) AS latest FROM main.functions "
-                                    "WHERE project_id=? AND status='matched' AND matched_source IS NOT NULL", proj["id"])
+        store = self.net.project_store(proj['id'])
+        counts = store.one("SELECT COUNT(*) AS n,MAX(matched_at) AS latest FROM main.functions "
+                           "WHERE project_id=? AND status='matched' AND matched_source IS NOT NULL", proj["id"])
         stamp = (self.net._layout_key(proj), self._compiler_key(cfg["compiler"]),
                  self._compiler_key({"ranges": cfg.get("compiler_ranges") or [],'functions':cfg.get('function_compilers') or {}}), counts["n"], counts["latest"])
         if self._index_stamps.get(proj["id"]) == stamp:
             return counts["n"]
         prints = self.prints(proj)
-        rows = self.net.project_store(proj['id']).all("SELECT id,name,vram,rom_offset,matched_at FROM main.functions WHERE project_id=? AND status='matched' "
-                                  "AND matched_source IS NOT NULL", proj["id"])
-        entries = [(r["id"], proj["id"], prints[r["id"]].key,
-                    self._compiler_key(compiler_for(cfg, r["vram"], r)), prints[r["id"]].size,
-                    r["matched_at"] or 0) for r in rows if r["id"] in prints and not prints[r["id"]].asm]
-        with self.net.project_store(proj['id']).tx() as db:
-            db.execute("DELETE FROM cross_game_index WHERE project_id=?", (proj["id"],))
-            db.executemany("INSERT INTO cross_game_index VALUES(?,?,?,?,?,?)", entries)
+        rows = store.all("SELECT id,name,vram,rom_offset,matched_at FROM main.functions WHERE project_id=? AND status='matched' "
+                         "AND matched_source IS NOT NULL", proj["id"])
+        desired = {
+            r["id"]: (r["id"], proj["id"], prints[r["id"]].key,
+                      self._compiler_key(compiler_for(cfg, r["vram"], r)), prints[r["id"]].size,
+                      float(r["matched_at"] or 0))
+            for r in rows if r["id"] in prints and not prints[r["id"]].asm
+        }
+        existing = {
+            r["function_id"]: (r["function_id"], r["project_id"], r["fingerprint"], r["compiler"], r["size"], float(r["matched_at"]))
+            for r in store.all("SELECT function_id,project_id,fingerprint,compiler,size,matched_at FROM cross_game_index WHERE project_id=?", proj["id"])
+        }
+        deletes = [fid for fid in existing if fid not in desired]
+        upserts = [entry for fid, entry in desired.items() if existing.get(fid) != entry]
+        self._apply_index_changes(proj["id"], deletes, upserts, batch_size=batch_size)
         self._index_stamps[proj["id"]] = stamp
-        return len(entries)
+        return len(desired)
 
     def index_function(self, proj, fid: int) -> None:
+        self.index_functions(proj, (fid,))
+
+    def index_functions(self, proj, fids, *, batch_size: int = INDEX_WRITE_BATCH) -> int:
         for snapshot in getattr(self, "_shared_discovery", {}).values():
             snapshot["at"] = 0  # new evidence is visible in the next bounded discovery pass
         if not self.net.is_rom(proj):
-            return
+            return 0
         with self._index_lock:
             try:
-                self._index_function(proj, fid)
+                return self._index_functions(proj, fids, batch_size=batch_size)
             except sqlite3.OperationalError as error:
                 if getattr(error,'sqlite_errorcode',0) & 255 not in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):
                     raise
@@ -1299,6 +1338,7 @@ class Twins:
                 # index_project before its next use; contention must not report a lost match.
                 self._index_stamps.pop(proj['id'],None)
                 log.info('twins: index refresh deferred for %s while the database is busy',proj['slug'])
+                return 0
 
     def clear_index(self, project_id: int) -> None:
         """An import replaced the function layout; discard signatures before they can be suggested."""
@@ -1307,17 +1347,51 @@ class Twins:
             self._index_stamps.pop(project_id, None)
 
     def _index_function(self, proj, fid: int) -> None:
-        row = self.net.project_store(proj['id']).one("SELECT id,name,vram,rom_offset,matched_at,status,matched_source FROM functions WHERE id=?", fid)
-        p = self.prints(proj).get(fid)
+        self._index_functions(proj, (fid,))
+
+    def _index_functions(self, proj, fids, *, batch_size: int = INDEX_WRITE_BATCH) -> int:
+        unique_fids = list(dict.fromkeys(fids))
+        if not unique_fids:
+            return 0
+        batch_size = max(1, batch_size)
+        store = self.net.project_store(proj['id'])
+        prints = self.prints(proj)
         cfg = self.net.cfg(proj)
-        with self.net.project_store(proj['id']).tx() as db:
-            if row is None or row["status"] != "matched" or not row["matched_source"] or p is None or p.asm or not cfg.get("compiler"):
-                db.execute("DELETE FROM cross_game_index WHERE function_id=?", (fid,))
+        rows = {}
+        existing = {}
+        for start in range(0, len(unique_fids), batch_size):
+            chunk_json = json.dumps(unique_fids[start:start + batch_size])
+            for r in store.all(
+                "SELECT id,name,vram,rom_offset,matched_at,status,"
+                "CASE WHEN matched_source IS NOT NULL AND matched_source != '' THEN 1 ELSE 0 END AS has_source "
+                "FROM main.functions WHERE id IN (SELECT value FROM json_each(?))",
+                chunk_json,
+            ):
+                rows[r["id"]] = r
+            for r in store.all(
+                "SELECT function_id,project_id,fingerprint,compiler,size,matched_at "
+                "FROM cross_game_index WHERE function_id IN (SELECT value FROM json_each(?))",
+                chunk_json,
+            ):
+                existing[r["function_id"]] = (
+                    r["function_id"], r["project_id"], r["fingerprint"], r["compiler"], r["size"], float(r["matched_at"])
+                )
+        deletes = []
+        upserts = []
+        has_compiler = bool(cfg.get("compiler"))
+        for fid in unique_fids:
+            row = rows.get(fid)
+            p = prints.get(fid)
+            if row is None or row["status"] != "matched" or not row["has_source"] or p is None or p.asm or not has_compiler:
+                if fid in existing:
+                    deletes.append(fid)
             else:
-                db.execute("INSERT OR REPLACE INTO cross_game_index VALUES(?,?,?,?,?,?)",
-                           (fid, proj["id"], p.key,
-                            self._compiler_key(compiler_for(cfg, row["vram"], row)), p.size,
-                            row["matched_at"] or 0))
+                entry = (fid, proj["id"], p.key,
+                         self._compiler_key(compiler_for(cfg, row["vram"], row)), p.size,
+                         float(row["matched_at"] or 0))
+                if existing.get(fid) != entry:
+                    upserts.append(entry)
+        return self._apply_index_changes(proj["id"], deletes, upserts, batch_size=batch_size)
 
     def cross_game_results(self, slug: str, *, all_matches=False) -> dict:
         """What exact transfers tried, including failures and where accepted C came from."""
