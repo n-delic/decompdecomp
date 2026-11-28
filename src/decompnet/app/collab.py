@@ -1328,7 +1328,11 @@ def project_game(net, slug: str) -> Path:
         _, fp, own = net.forks.get(slug)
         relative = fp.needs(own.get('version')).get('path')
     else:
-        relative = cfg.get('rom', {}).get('file')
+        # `file` can be an analysis image (the game with donor overlay banks appended, or a flat image a split
+        # made): the host's identity is the game the user picked, kept as `program` (`donor_analysis_base` in
+        # older donor projects).
+        rom_cfg = cfg.get('rom', {})
+        relative = rom_cfg.get('program') or rom_cfg.get('donor_analysis_base') or rom_cfg.get('file')
     if relative and (root / relative).is_file():
         return root / relative
     if relative and net.fork_slug(slug) and (root / relative).is_dir():

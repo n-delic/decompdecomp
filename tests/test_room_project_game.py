@@ -24,6 +24,22 @@ def test_existing_rom_copy_resolves_without_external_original(tmp_path):
         collab.project_game(net, 'game')
 
 
+def test_rom_copy_is_the_picked_game_not_the_analysis_image(tmp_path):
+    """Donor overlays append banks to `rom.file` (a 64 MiB cartridge grew past 64 MiB and the join refused it)."""
+    net, _ = _game(tmp_path, [('f', 4, 'open')])
+    root = tmp_path / 'stored'
+    root.mkdir()
+    (root / 'donor-analysis-0123.z64').write_bytes(b'image with banks')
+    game = root / 'game.z64'
+    game.write_bytes(b'own copy')
+    for rom in ({'file': 'donor-analysis-0123.z64', 'program': 'game.z64'},
+                {'file': 'donor-analysis-0123.z64', 'donor_analysis_base': 'game.z64'}):
+        with net.store.tx() as db:
+            db.execute('UPDATE projects SET root=?,config=? WHERE slug=?',
+                       (str(root), json.dumps({'kind': 'rom', 'rom': rom}), 'game'))
+        assert collab.project_game(net, 'game') == game
+
+
 def test_source_project_uses_declared_copy_or_verified_extracted_program(tmp_path, monkeypatch):
     net, _ = _game(tmp_path, [('f',4,'open')])
     proj = net.project_row('game')
