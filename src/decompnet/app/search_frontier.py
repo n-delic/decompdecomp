@@ -4,10 +4,12 @@ This is search guidance only. Displayed rows never prove byte identity, and alte
 replace the saved source. A normal judge must verify any later improvement.
 """
 import hashlib
+import json
+import subprocess
 from collections import Counter
 from difflib import SequenceMatcher
 
-from . import allocation_evidence, frame_plateau, permuter_focus, region_repairs
+from . import allocation_evidence, frame_plateau, mcp_gateway, permuter_focus, region_repairs
 
 WIDTH = 6
 REGIONAL_SLOTS = 2
@@ -150,6 +152,97 @@ def shape_axes(rows):
     return registers,order
 
 
+def _json_safe(value):
+    if isinstance(value, tuple):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, list):
+        return [_json_safe(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    return value
+
+
+def _select_frontier_rust(pool, *, node, rows, arch, baseline, baseline_score):
+    """Run `decomp-mcp-gateway deep-frontier` for beam selection; return None on missing binary or error."""
+    exe = mcp_gateway.program()
+    if exe is None:
+        return None
+    axes = shape_axes(baseline)
+    base_missing = missing_operations(baseline) if baseline_score is not None else 0
+    payload_nodes = []
+    for n in pool:
+        n_rows = rows if n is node else n.get('rows', [])
+        regions = n.get('regions')
+        region_shape = (
+            [[str(k), int(v)] for k, v in sorted(regions['losses'].items())]
+            if regions and isinstance(regions, dict) and 'losses' in regions
+            else None
+        )
+        fg = frame_plateau.gap(n['rows'], arch)
+        payload_nodes.append({
+            'score': int(n['score']),
+            'fitness': int(n['fitness']),
+            'frame_distance': int(n['frame_distance']),
+            'damage': int(n.get('damage', n.get('region_damage', 0))),
+            'layout': [int(x) for x in n.get('layout', ())],
+            'axes': [int(n['axes'][0]), int(n['axes'][1])] if n.get('axes') is not None else None,
+            'frame_gap': int(fg) if fg is not None else None,
+            'mask_recovery': bool(
+                baseline_score is not None and n['score'] <= baseline_score * 4 and mask_recovery(baseline, n['rows'], arch)
+            ),
+            'pipeline_recovery': bool(
+                baseline_score is not None and n['score'] <= baseline_score * 4 and pipeline_recovery(baseline, n['rows'], arch)
+            ),
+            'allocation_bridge': bool(
+                baseline_score is not None and n['score'] <= baseline_score * 2 and allocation_bridge(baseline, n['rows'], arch)
+            ),
+            'position_differences': (
+                int(n['summary']['position_differences'])
+                if n.get('summary') and n['summary'].get('position_differences') is not None
+                else None
+            ),
+            'missing_operations': int(n['missing_operations']),
+            'repaired_len': len(n.get('repaired') or ()),
+            'structure_recovery': bool(
+                baseline_score is not None and n['score'] <= baseline_score * 2 and structure_recovery(baseline, n_rows, arch)
+            ),
+            'region_gain': int(n.get('region_gain', 0)),
+            'region_shape': region_shape,
+            'kind': _json_safe(n.get('kind')),
+            'allocation': _json_safe(n.get('allocation')),
+            'output': str(n.get('output', '')),
+        })
+    payload = {
+        'op': 'select_frontier',
+        'width': WIDTH,
+        'regional_slots': REGIONAL_SLOTS,
+        'baseline_score': int(baseline_score) if baseline_score is not None else None,
+        'baseline_axes': [int(axes[0]), int(axes[1])] if axes is not None else None,
+        'baseline_missing_operations': int(base_missing),
+        'nodes': payload_nodes,
+    }
+    try:
+        proc = subprocess.run(
+            [str(exe), 'deep-frontier'],
+            input=json.dumps(payload),
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        raw = json.loads(proc.stdout)
+        indices = raw.get('selected_indices')
+        if not isinstance(indices, list) or any(not isinstance(i, int) or not (0 <= i < len(pool)) for i in indices):
+            return None
+        return [pool[i] for i in indices]
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 class Frontier:
     def __init__(self):
         self.nodes = []
@@ -176,6 +269,12 @@ class Frontier:
                 'axes':shape_axes(rows),
                 'output': hashlib.sha256(repr(rows or source).encode()).hexdigest()}
         pool = [n for n in self.nodes if n['source'] != source]+[node]
+        rust_selected = _select_frontier_rust(
+            pool, node=node, rows=rows, arch=arch, baseline=baseline, baseline_score=baseline_score
+        )
+        if rust_selected is not None:
+            self.nodes = rust_selected
+            return
         numeric = sorted(pool, key=lambda n: (n['score'], n['fitness'], n['frame_distance']))
         structural = sorted(pool, key=lambda n: (n['damage'], n['fitness'], n['frame_distance'], n['score']))
         # Preserve distinct failure shapes: a moved load can be a useful sibling of a register miss.

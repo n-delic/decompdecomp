@@ -72,10 +72,45 @@ def escalation(stalled):
     return 1 + STALL_STEP * min(max(0, stalled or 0), STALL_MAX)
 
 
+def _stalled_passes_rust(db_path, function_id):
+    """Query `deep_permutation_passes` via `decomp-mcp-gateway deep-frontier`; return None if unavailable."""
+    import subprocess
+
+    from . import mcp_gateway
+
+    exe = mcp_gateway.program()
+    if exe is None or not db_path:
+        return None
+    payload = {'op': 'stalled_passes', 'db_path': str(db_path), 'function_id': int(function_id)}
+    try:
+        proc = subprocess.run(
+            [str(exe), 'deep-frontier'],
+            input=json.dumps(payload),
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+        return max(0, int(data.get('stalled_passes', 0)))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 def stalled_passes(net, proj, fn):
     """Passes in a row that finished `fn` with no improvement; 0 when it improved, is new, or nothing is recorded."""
     try:
-        row = net.project_store(proj['id']).one('SELECT result FROM deep_permutation_passes WHERE function_id=?', fn['id'])
+        store = net.project_store(proj['id'])
+        db_path = getattr(store, 'path', None)
+        if db_path:
+            rust_value = _stalled_passes_rust(db_path, fn['id'])
+            if rust_value is not None:
+                return rust_value
+        row = store.one('SELECT result FROM deep_permutation_passes WHERE function_id=?', fn['id'])
         return max(0, int(json.loads(row['result']).get('stalled_passes', 0))) if row else 0
     except Exception:  # (advice for the search: a missing table or an old record is just "not stalled")
         return 0

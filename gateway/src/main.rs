@@ -27,6 +27,7 @@ mod scoring;
 mod twins_prints;
 mod automatic_boundaries;
 mod candidate_runner;
+mod deep_frontier;
 mod mips_link;
 mod mips_elf;
 mod mips_ecoff;
@@ -1112,6 +1113,9 @@ fn main() {
     }
     if args.as_slice() == ["candidate-runner"] {
         std::process::exit(candidate_runner::serve());
+    }
+    if args.as_slice() == ["deep-frontier"] {
+        std::process::exit(deep_frontier::serve());
     }
     gateway_main(args);
 }
