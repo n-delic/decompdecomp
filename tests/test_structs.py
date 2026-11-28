@@ -253,3 +253,51 @@ def test_a_game_with_debug_information_gets_its_real_type(tmp_path):
     text = net.guess_struct(slug, "entity_update_physics", "arg0")
     assert "`Entity *`: the real type" in text and "struct Entity {" in text, text
     assert "### Likely struct layouts" not in net.get_function("entity_update_physics", slug)
+
+
+def test_rom_layouts_keep_overlapping_banks_separate(tmp_path):
+    """Two loaded banks at one address must not lend fields or names to each other."""
+    root = tmp_path / 'game'
+    root.mkdir()
+    net = RomNetwork(tmp_path / 'app.db', tmp_path)
+    segments = [dict(name='a', rom_start=0x100, rom_end=0x200, vram=0x80001000, exclusive_ram_id='slot'),
+                dict(name='b', rom_start=0x200, rom_end=0x300, vram=0x80001000, exclusive_ram_id='slot')]
+    cfg = {'kind': 'rom', 'platform': 'n64', 'big_endian': False, 'segments': segments,
+           'rom': {'file': 'game.z64', 'sha1': 'test'}}
+    with net.store.tx() as db:
+        pid = db.execute('INSERT INTO projects(slug,name,root,arch,config) VALUES(?,?,?,?,?)',
+                         ('game', 'Game', str(root), 'mips', json.dumps(cfg))).lastrowid
+        for name, offset, body in [('bank_a', 0x100, code(JR_RA, NOP)),
+                                   ('bank_b', 0x200, code(i(LW, A0, V0, 0x14), JR_RA, NOP))]:
+            db.execute('INSERT INTO functions(project_id,name,unit,vram,rom_offset,size,n_insns,target,relocs,status) '
+                       'VALUES(?,?,?,?,?,?,?,?,?,?)',
+                       (pid, name, name, 0x80001000, offset, len(body), len(body)//4, body, '[]', 'open'))
+    # Resident code can call the slot with different occupants loaded; its
+    # argument evidence must not be attributed to either particular bank.
+    caller = code(i(LW, A0, V0, 8), jal(0x80001000), NOP, JR_RA, NOP)
+    with net.store.tx() as db:
+        db.execute('INSERT INTO functions(project_id,name,unit,vram,rom_offset,size,n_insns,target,relocs,status) '
+                   'VALUES(?,?,?,?,?,?,?,?,?,?)',
+                   (pid, 'resident', 'resident', 0x80002000, 0x400, len(caller), len(caller)//4,
+                    caller, json.dumps([[4, mips_fields.R_MIPS_26, 0x80001000]]), 'open'))
+    assert 'No loads or stores' in net.guess_struct('game', 'bank_a')
+    text = net.guess_struct('game', 'bank_b')
+    assert 'S_bank_b_arg0' in text and '/* 0x14 */ s32' in text
+    assert 'No loads or stores' in net.guess_struct('game', 'bank_a')  # caches are bank-specific
+    # A disjoint segment with the same slot and ROM-to-RAM delta belongs to
+    # the same bank, so its call into bank_a is safe to use.
+    cfg['segments'].append(dict(name='a_tail', rom_start=0x300, rom_end=0x400,
+                                vram=0x80001200, exclusive_ram_id='slot'))
+    sibling = code(i(LW, A0, V0, 0x10), jal(0x80001000), NOP, JR_RA, NOP)
+    with net.store.tx() as db:
+        db.execute('UPDATE projects SET config=? WHERE id=?', (json.dumps(cfg), pid))
+        body = code(i(LW, A0, V0, 4), JR_RA, NOP)
+        db.execute('UPDATE functions SET target=?, size=?, n_insns=? WHERE project_id=? AND name=?',
+                   (body, len(body), len(body)//4, pid, 'bank_a'))
+        db.execute('INSERT INTO functions(project_id,name,unit,vram,rom_offset,size,n_insns,target,relocs,status) '
+                   'VALUES(?,?,?,?,?,?,?,?,?,?)',
+                   (pid, 'bank_a_tail', 'a_tail', 0x80001200, 0x300, len(sibling), len(sibling)//4,
+                    sibling, json.dumps([[4, mips_fields.R_MIPS_26, 0x80001000]]), 'open'))
+    net._xrefs.clear()
+    assert '/* 0x10 */ s32' in net.guess_struct('game', 'bank_a')
+    assert '/* 0x10 */' not in net.guess_struct('game', 'bank_b')

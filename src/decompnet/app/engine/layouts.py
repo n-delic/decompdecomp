@@ -97,22 +97,55 @@ def where_read() -> str:
 
 
 class LayoutMixin:
-    def structs(self, proj) -> structs.Structs | None:
+    def structs(self, proj, function=None) -> structs.Structs | None:
         """The types found in a game's code (structs.py), kept with the cross-references like the classes (renames
         keep addresses; splits and cuts drop both). About 2 s on GTA San Andreas, once. None: no reader for its
         processor."""
         if not self.is_rom(proj) or arch.STRUCTS not in self.console(proj).features:
             return None
+        from . import layout_scope
+        segments = self.cfg(proj).get('segments', [])
         x = self.xrefs(proj)
-        if "structs" not in x:
-            rows = self.project_store(proj['id']).all("SELECT vram, target, relocs FROM functions WHERE project_id=? AND target IS NOT NULL",
-                                  proj["id"])
+        _, ambiguous, chosen = (layout_scope.select(segments, [], function, x.get('layout_ambiguous'))
+                                if function is not None else ([], [], None))
+        if function is not None:
+            x['layout_ambiguous'] = ambiguous
+        unknown = (function['name'] if chosen is None and function is not None
+                   and any(s['vram'] <= function['vram'] < s['vram']+s['rom_end']-s['rom_start']
+                           for s in ambiguous) else None)
+        cache_key = ('structs', chosen, unknown) if ambiguous else 'structs'
+        if cache_key not in x:
+            rows = self.project_store(proj['id']).all(
+                "SELECT name, vram, rom_offset, target, relocs FROM functions WHERE project_id=? AND target IS NOT NULL",
+                proj["id"])
+            selected = layout_scope.select(segments, rows, function, ambiguous)[0] if function is not None else rows
             syms = self.symbols(proj["id"])
             read = functools.partial(arch.get(self.console(proj).arch).field_accesses,
                                      big_endian=bool(self.cfg(proj).get("big_endian", True)))
-            x["structs"] = structs.recover(((r["vram"], r["target"], json.loads(r["relocs"])) for r in rows), read,
-                                           lambda a: a - syms.name_at(a)[1])
-        return x["structs"]
+            # Calls into an overlapping slot from resident code cannot name
+            # which bank was loaded. The chosen bank's own calls remain valid.
+            by_address = {row['vram']: row for row in selected}
+            def scoped_read(address, code, relocs, **kwargs):
+                facts = read(address, code, relocs, **kwargs)
+                row = by_address[address]
+                in_bank = any(s['rom_start'] <= (row['rom_offset'] or -1) < s['rom_end']
+                              and (s.get('exclusive_ram_id'), s['vram']-s['rom_start']) == chosen
+                              for s in segments)
+                if not in_bank:
+                    facts.calls = [(callee, arg, term) for callee, arg, term in facts.calls
+                                   if not any(s['vram'] <= callee < s['vram']+s['rom_end']-s['rom_start']
+                                              for s in ambiguous)]
+                return facts
+            found = structs.recover(((r["vram"], r["target"], json.loads(r["relocs"])) for r in selected),
+                                    scoped_read if ambiguous else read, lambda a: a - syms.name_at(a)[1])
+            found._rom_names = {r['name'] for r in selected}
+            found._rom_labels = {r['vram']: r['name'] for r in selected}
+            x[cache_key] = found
+            # A game can have hundreds of banks; retain only a few analyses.
+            keys = [key for key in x if isinstance(key, tuple) and key[0] == 'structs']
+            for key in keys[:-8]:
+                del x[key]
+        return x[cache_key]
 
     def _struct_key(self, fn, argument: str, syms) -> tuple[tuple, list[int], str]:
         """(structs key, pointer fields to follow, what to call it) for what an agent asks about: arg0..arg3, return,
@@ -142,10 +175,11 @@ class LayoutMixin:
         known = self._debug_type(fn, key, path, what, proj)
         if known:
             return known
-        found = self.structs(proj)
+        found = self.structs(proj, fn)
         if found is None:
             raise NetworkError(f"{where_read()}, not this game's")
-        lines = guess_text(found, key, path, what, fn["name"], argument, syms.label,
+        label = lambda address: found._rom_labels.get(address, syms.label(address))
+        lines = guess_text(found, key, path, what, fn["name"], argument, label,
                            "add what holds to context.h with edit_context")
         t = found.type_of(key, path)
         lay = found.layout(t) if t is not None else None
@@ -162,7 +196,7 @@ class LayoutMixin:
             return []
         rows = self.project_store(proj['id']).all(f"SELECT name, vram, matched_source FROM functions WHERE project_id=? AND status='matched' "
                               f"AND vram IN ({','.join('?' * len(vrams))})", proj["id"], *vrams)
-        by_vram = {r["vram"]: r for r in rows}
+        by_vram = {r["vram"]: r for r in rows if r["name"] in found._rom_names}
         seen: dict[str, list[str]] = {}
         for f, n in takes:
             r = by_vram.get(f)
@@ -208,10 +242,12 @@ class LayoutMixin:
         try:
             if "meta" in fn.keys() and json.loads(fn["meta"] or "{}").get("debug"):
                 return []
-            found = self.structs(proj)
+            found = self.structs(proj, fn)
             if found is None:
                 return []
-            return brief_lines(found, fn["vram"], fn["name"], self.symbols(proj["id"]).label)
+            syms = self.symbols(proj["id"])
+            return brief_lines(found, fn["vram"], fn["name"],
+                               lambda address: found._rom_labels.get(address, syms.label(address)))
         except Exception:  # a heuristic: it never stands between an agent and the function
             logging.getLogger("decompdecomp").exception("guessing struct layouts failed")
             return []

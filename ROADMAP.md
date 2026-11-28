@@ -125,6 +125,8 @@
   caller and two distinct closed callees coexist byte for byte in two snapshots, with no competing mapping.
   Initial imports use the same check before the final split, after a private preliminary split proves the tail
   has no existing functions to displace.
+- Planned: make caller, callee and data cross-references select the caller’s ROM bank.
+  They currently group references by runtime address and can mix occupants of an overlay slot.
 - Done: the N64 missed-function search can recover a verified body inside a handwritten boot
   assembly unit while keeping the surrounding assembly. Planned: apply the same verified
   recovery automatically during the initial import.
