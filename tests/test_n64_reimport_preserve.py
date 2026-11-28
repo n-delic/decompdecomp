@@ -297,3 +297,55 @@ def test_payload_only_alignment_entry_requires_full_surroundings_and_no_incoming
     assert not probe(called)
     called[0x300:0x304] = bytes.fromhex('0c00004b')
     assert not probe(called)
+
+
+def test_previously_called_leaf_before_its_same_bank_can_be_staged(tmp_path, monkeypatch):
+    from decompnet import consoles
+
+    lo, hi, vram = 0x100, 0x10c, 0x80001000
+    image = bytearray(0x200)
+    image[lo:hi] = bytes.fromhex('24020001 03e00008 00000000')
+    call = (0x0c000000 | ((vram >> 2) & 0x3ffffff)).to_bytes(4, 'big') + bytes(4)
+    image[0x110:0x118] = call
+    image[0x120:0x128] = call
+    image = bytes(image)
+    cfg = {'segments': [{'type':'bin', 'start':0},
+                        {'name':'bank', 'type':'code', 'start':hi, 'vram':vram+hi-lo,
+                         'exclusive_ram_id':'slot', 'subsegments':[[hi,'c','bank']]}, [0x200]]}
+    old_cfg = {'segments':[dict(rom_start=lo, rom_end=hi, vram=vram, exclusive_ram_id='slot')]}
+    row = dict(name='old', rom_offset=lo, vram=vram, size=hi-lo, target=image[lo:hi])
+    funcs = [split.function_from_bytes('caller1', call, 0x110, vram+0x10, 'bank', True),
+             split.function_from_bytes('caller2', call, 0x120, vram+0x20, 'bank', True)]
+    result = SimpleNamespace(functions=funcs, data=[])
+    console = consoles.get('n64')
+    candidate = reimport_preserve._adjacent_bank_entry(cfg, old_cfg, result, image, [row], console, lambda:None)
+    assert candidate is not None
+    proposed, chosen = candidate
+    restored = next(s for s in proposed['segments'] if isinstance(s,dict) and s['start'] == lo)
+    assert chosen['name'] == 'old' and restored['vram'] == vram and restored['exclusive_ram_id'] == 'slot'
+    assert reimport_preserve._adjacent_bank_entry(cfg, old_cfg, SimpleNamespace(functions=funcs[:1], data=[]),
+                                                  image, [row], console, lambda:None) is None
+    wrong = {'segments':[dict(old_cfg['segments'][0], exclusive_ram_id='different')]}
+    assert reimport_preserve._adjacent_bank_entry(cfg, wrong, result, image, [row], console, lambda:None) is None
+    other = {'segments': [cfg['segments'][0], cfg['segments'][1],
+                          {'name':'other', 'type':'code', 'start':0x120, 'vram':vram+0x20,
+                           'exclusive_ram_id':'other', 'subsegments':[[0x120,'c','other']]}, [0x200]]}
+    assert reimport_preserve._adjacent_bank_entry(other, old_cfg, result, image, [row], console, lambda:None) is None
+    gone = dict(row, gone_mark=123)
+    assert reimport_preserve._adjacent_bank_entry(cfg, old_cfg, result, image, [gone], console, lambda:None) is None
+    changed = dict(row, target=bytes(12))
+    assert reimport_preserve._adjacent_bank_entry(cfg, old_cfg, result, image, [changed], console, lambda:None) is None
+    protected = SimpleNamespace(rom=lo+4, size=4, boundary_proven=True)
+    assert reimport_preserve._adjacent_bank_entry(cfg, old_cfg, SimpleNamespace(functions=funcs, data=[protected]),
+                                                  image, [row], console, lambda:None) is None
+    path = tmp_path/'game.yaml'
+    path.write_text(yaml.safe_dump(cfg))
+    result.config_path = path
+    result.segments = split.segments_from_config(path)
+    net = SimpleNamespace(cfg=lambda project:old_cfg, console=lambda project:console)
+    monkeypatch.setattr(runtime_staging, 'verify', lambda *args, **kwargs:False)
+    assert reimport_preserve.preserve(net, {}, result, image, [row], lambda *_:None) == 0
+    assert not any(fn.name == 'old' for fn in result.functions)
+    monkeypatch.setattr(runtime_staging, 'verify', lambda *args, **kwargs:True)
+    assert reimport_preserve.preserve(net, {}, result, image, [row], lambda *_:None) == 1
+    assert any(fn.name == 'old' and fn.rom == lo and fn.size == hi-lo for fn in result.functions)
