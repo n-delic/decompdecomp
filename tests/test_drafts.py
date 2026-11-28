@@ -260,7 +260,7 @@ def test_a_method_of_a_known_class_is_drafted_as_cplusplus(net, monkeypatch):
     found.by_vtable[derived] = classes.Class(derived, 8, [fn["vram"]], parent=base)
     found.by_vtable[base].fields[4] = classes.Field(4, 4, "s32", users={fn["vram"]})
     found.roles[fn["vram"]] += [(base, "slot 0"), (derived, "slot 0")]  # inherited: the base's
-    monkeypatch.setattr(net, "classes", lambda proj: found)
+    monkeypatch.setattr(net, "classes", lambda proj, function=None: found)
     header = {base: b"\0" * 8, derived: b"\0" * 8}
     monkeypatch.setattr(net, "reader", lambda proj: lambda addr, n: header.get(addr))
     draft = DRAFT.replace("func_80000400", fn["name"])
@@ -294,8 +294,8 @@ def test_a_method_draft_is_shown_only_where_the_functions_compiler_builds_cplusp
     found = classes.Classes()
     found.by_vtable[vram] = classes.Class(vram, 8, [vram])
     found.roles[vram].append((vram, "slot 0"))
-    monkeypatch.setattr(net, "classes", lambda proj: found)
-    monkeypatch.setattr(net, "reader", lambda proj: lambda addr, n: b"\0" * 8)
+    monkeypatch.setattr(net, "classes", lambda proj, function=None: found)
+    monkeypatch.setattr(net, "reader", lambda proj, function=None: lambda addr, n: b"\0" * 8)
     shown = net._draft_shown(fn, proj)
     if cplusplus:
         assert f"::{name}(s32 arg1)" in shown and "this->unk4" in shown

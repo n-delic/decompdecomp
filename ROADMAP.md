@@ -125,9 +125,10 @@
   caller and two distinct closed callees coexist byte for byte in two snapshots, with no competing mapping.
   Initial imports use the same check before the final split, after a private preliminary split proves the tail
   has no existing functions to displace.
-- Planned: finish auditing address-based class recovery and cross-reference consumers for overlapping ROM banks.
-  Function briefs, caller evidence, matched-neighbour hints and polish evidence select the caller's bank;
+- Planned: finish auditing address-based consumers for overlapping ROM banks. Function briefs, caller
+  evidence, class and struct inference, matched-neighbour hints and polish evidence select the caller's bank;
   the conservative global index is retained for operations that must detect every possible reference.
+  The global class list omits ambiguous bank-only classes; ask by function name to inspect one bank.
 - Done: the N64 missed-function search can recover a verified body inside a handwritten boot
   assembly unit while keeping the surrounding assembly. Planned: apply the same verified
   recovery automatically during the initial import.
