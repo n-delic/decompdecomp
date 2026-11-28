@@ -380,14 +380,15 @@ class _Linker:
                 self.problem(f"can't place a pointer inside your data at {sec.name}+0x{off + at:X}")
                 return
             mine[at:at + 4] = (dest & 0xFFFFFFFF).to_bytes(4, self.target.order)
-        width = None if self._holds_addresses(shndx, off, length) else self.widths.get((shndx, off))
+        holds = self._holds_addresses(shndx, off, length)
+        width = None if holds else self.widths.get((shndx, off))
         n = self.significant(bytes(mine), addr, width)
         rom = self.read(addr, n)
         if rom is None:
-            # #335: a datum the candidate reaches only through an address in the ROM's code has no name the game
-            # knows, and skipping it left it unverified: a wrong table entry could match that way. Data the
-            # candidate names with one of the game's symbols is still skipped, as before.
-            if (shndx, off) in self.unnamed:
+            # #335: a table of addresses the candidate reaches only through an address in the ROM's code, where the
+            # ROM stores nothing, was skipped unverified: a wrong entry could match that way (a jump table is never
+            # .bss). Other data with no ROM bytes is still skipped, as before: a value the game keeps in .bss.
+            if holds and (shndx, off) in self.unnamed:
                 self.problem(f"the ROM has no bytes at {self.symbols.label(addr)} for your data: the ROM's code "
                              f"points there, but nothing is stored there to compare it with")
             return

@@ -200,6 +200,16 @@ def test_a_table_at_an_unnamed_address_with_no_rom_bytes_is_a_problem():
     assert not result.exact and any("no bytes at" in p for p in result.problems), result.problems
 
 
+def test_an_unnamed_value_with_no_rom_bytes_is_still_skipped():
+    """Only a table of addresses is a problem where the ROM has no bytes: a value the code loads there can be the
+    game's .bss (an initialized static the candidate wrote for it), and stays as it was before #335."""
+    obj = _object(">", [0x0BADF00D, 0xCAFEBABE], "pair", [], code=FLAT_CODE)
+    target, image = _target(">", [0x0BADF00D, 0xCAFEBABE], code=FLAT_CODE)
+    del image[TABLE]
+    result = match.link(obj, NAME, target, _names(), _read(image))
+    assert result.exact, result.problems
+
+
 def test_a_named_datum_with_no_rom_bytes_is_still_skipped():
     """A named datum can be the game's .bss, which is not in the ROM: it is still not compared, so a project keeps
     matching the code that uses it (#335)."""
