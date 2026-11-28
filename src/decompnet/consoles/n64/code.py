@@ -856,6 +856,36 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
                     coverage.write_text(json.dumps(list(dict.fromkeys([*notes, message]))), encoding='utf-8')
             else:
                 log('Kept the original code mappings: relocation-backed fragments conflict with resident code.')
+    if not packed and taken:
+        from . import named_map_overlays
+        resident = [(s.rom_start, s.rom_end, s.vram) for s in known]
+        if records := named_map_overlays.read(original_rom, resident, getattr(log, 'check_cancel', lambda: None)):
+            recovered = named_map_overlays.recover(original_rom, records, log)
+            recovered.extend((lo, hi, base) for lo, hi, base in found
+                             if any(row.start <= lo < hi <= row.end and base == row.vram+lo-row.start
+                                    for row in records))
+            mapped = [row for row in records if any(row.start <= lo < row.end for lo, _, _ in recovered)]
+            remaining = named_map_overlays.exclude(found, records)
+            previous = config.read_text(encoding='utf-8')
+            added = mapped and raw_slots.add(config, original_rom, remaining + recovered, mapped, log,
+                                             preserve_gaps=True)
+            if added:
+                updated = yaml.safe_load(config.read_text(encoding='utf-8'))
+                if named_map_overlays.preserve_scopes(updated, remaining, scoped):
+                    config.write_text(yaml.safe_dump(updated, sort_keys=False), encoding='utf-8')
+                else:
+                    config.write_text(previous, encoding='utf-8')
+                    added = False
+                    log('Kept the original code mappings: the named banks conflict with existing scopes.')
+            if added:
+                missing = len(records)-len(mapped)
+                if missing:
+                    message = f'Left {missing} declared banks as raw bytes: no closed code was proven in them.'
+                    log(message)
+                    notes_path = workdir/'analysis-coverage.json'
+                    notes = json.loads(notes_path.read_text()) if notes_path.is_file() else []
+                    notes_path.write_text(json.dumps([*notes, message]), encoding='utf-8')
+                return original
     if scoped:
         import copy
         unscoped_cfg = copy.deepcopy(cfg)
