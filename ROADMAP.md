@@ -117,6 +117,8 @@
   Existing projects can also add verified functions in independently corroborated overlapping banks: the search stages the
   affected scopes together and retains them only if the old functions and new bodies split exactly.
   Disjoint observed fragments that overlap the same existing bank share its exclusive scope.
+  Reimport also keeps an unchanged, closed leaf immediately before its previous bank when two distinct
+  functions in that same bank call it and staged splitting preserves all existing entries.
   The search also recovers an exact, complete SDK body immediately before a function when its neighbouring
   functions establish the same mapping, including routines whose first instruction precedes their stack frame.
   It can recover a closed body in a data subsegment when an existing function on the same mapping calls it,

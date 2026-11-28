@@ -429,6 +429,66 @@ def _matched_module_entries(result, image, rows):
     return added
 
 
+def _adjacent_bank_entry(cfg, old_cfg, result, image, rows, console, check, *, excluded=frozenset()):
+    """Find a closed old leaf directly before its unchanged, independently calling bank."""
+    from ...arch.mips_code_recovery import leaf_extent
+    from ...arch.mips_references import references
+
+    segments = sorted(cfg.get('segments', []), key=lambda s: s[0] if isinstance(s, list) else s['start'])
+    current = [fn for fn in result.functions if fn.rom is not None and fn.vram is not None]
+    mappings = split.segments_from_config_data(cfg)
+    existing = [(fn.rom, fn.rom+fn.size) for fn in current]
+    proven = [(d.rom, d.rom+d.size) for d in getattr(result, 'data', ())
+              if getattr(d, 'boundary_proven', False) and d.rom is not None]
+    names = {fn.name for fn in current}
+    for raw in rows:
+        check()
+        row = dict(raw)
+        lo, size, vram, target = (row.get(k) for k in ('rom_offset', 'size', 'vram', 'target'))
+        if (row.get('gone_mark') is not None or row.get('name') in names or (lo, vram) in excluded
+                or type(lo) is not int or type(size) is not int or type(vram) is not int
+                or size < 8 or size % 4 or lo < 0 or lo+size > len(image) or not isinstance(target, bytes)
+                or target != image[lo:lo+size] or any(a < lo+size and lo < b for a,b in existing+proven)):
+            continue
+        hi = lo+size
+        old = [s for s in old_cfg.get('segments', []) if s.get('exclusive_ram_id')
+               and s['rom_start'] <= lo < hi <= s['rom_end'] and s['vram']+lo-s['rom_start'] == vram]
+        parent = next((s for s in segments if isinstance(s,dict) and s.get('start') == hi
+                       and s.get('type') == 'code' and s.get('vram') == vram+size
+                       and s.get('exclusive_ram_id')), None)
+        if len(old) != 1 or parent is None or old[0]['exclusive_ram_id'] != parent['exclusive_ram_id']:
+            continue
+        index = segments.index(parent)
+        previous = segments[index-1] if index else None
+        if not isinstance(previous,dict) or previous.get('type') != 'bin' or previous['start'] > lo:
+            continue
+        if leaf_extent(image, lo, hi, vram, big_endian=console.big_endian, cpu=console.cpu_variant,
+                       asm_check=console.asm_reason) != size:
+            continue
+        callers = set()
+        for fn in current:
+            if (fn.vram-fn.rom != vram-lo or fn.rom < hi or fn.rom+fn.size > len(image)
+                    or not any(seg.rom_start <= fn.rom < fn.rom+fn.size <= seg.rom_end
+                               and seg.exclusive_ram_id == parent['exclusive_ram_id'] for seg in mappings)):
+                continue
+            if any(dest == vram and kind == 'call' for dest, _, kind in
+                   references(image, fn.rom, fn.rom+fn.size, fn.vram)):
+                callers.add(fn.rom)
+            if len(callers) >= 2:
+                break
+        if len(callers) < 2:
+            continue
+        proposed = copy.deepcopy(cfg)
+        name = f'preserved_{vram:08X}_{lo:06X}'
+        entry = dict(name=name, type='code', start=lo, vram=vram, subsegments=[[lo, 'c', name]],
+                     exclusive_ram_id=parent['exclusive_ram_id'], symbol_name_format=f'$VRAM_{name}',
+                     symbol_name_format_no_rom=f'$VRAM_{name}')
+        proposed['segments'].append(entry)
+        proposed['segments'].sort(key=lambda s: s[0] if isinstance(s, list) else s['start'])
+        return proposed, row
+    return None
+
+
 def preserve(net, project, result, image, rows, log=print):
     """Stage non-overlapping old entries the new split missed, then keep their original identities."""
     from ...rom.export import _export_segments, _fallthrough_entries, _segments, _symbol_lines
@@ -436,9 +496,38 @@ def preserve(net, project, result, image, rows, log=print):
 
     check = getattr(log, 'check_cancel', lambda: None)
     cfg = yaml.safe_load(result.config_path.read_text(encoding='utf-8'))
-    restored = _matched_module_entries(result, image, rows)
-    if restored:
-        log(f'Kept {restored} matched module entries with unchanged bytes and no overlapping functions.')
+    restored = 0
+    if net is not None and project is not None:
+        attempted = set()
+        while proposal := _adjacent_bank_entry(cfg, net.cfg(project), result, image, rows, net.console(project), check,
+                                               excluded=attempted):
+            proposed, row = proposal
+            attempted.add((row['rom_offset'], row['vram']))
+            current = [dict(name=fn.name, rom_offset=fn.rom, size=fn.size, vram=fn.vram,
+                            target=b''.join(line.word.to_bytes(4, 'big') for line in fn.lines))
+                       for fn in result.functions if fn.rom is not None]
+            body = dict(rom_start=row['rom_offset'], rom_end=row['rom_offset']+row['size'], vram=row['vram'])
+            def prepare_adjacent(config, selected, current=current, row=row):
+                population = current + ([row] if selected else [])
+                config = _export_segments(config, population)
+                lines = _symbol_lines(net, project, population, segments=_segments(config),
+                                      unsized=_fallthrough_entries(population, net.console(project)))
+                return config, lines, current
+            log('Checking a previously verified entry beside its original bank.')
+            if runtime_staging.verify(result.config_path, image, proposed, [body], log, prepare=prepare_adjacent):
+                check()
+                split.write_config_atomic(result.config_path, yaml.safe_dump(proposed, sort_keys=False))
+                name = f"preserved_{row['vram']:08X}_{row['rom_offset']:06X}"
+                result.functions.append(split.function_from_bytes(row['name'], row['target'], row['rom_offset'],
+                                                                  row['vram'], name, True))
+                result.segments = split.segments_from_config(result.config_path)
+                cfg = proposed
+                restored += 1
+                log('Kept the independently called, byte-verified entry in its original bank.')
+    modules = _matched_module_entries(result, image, rows)
+    restored += modules
+    if modules:
+        log(f'Kept {modules} matched module entries with unchanged bytes and no overlapping functions.')
     joined = _joined_bodies(result, image, rows)
     _require_preserved_joins(result, image, rows)
     restored += joined
