@@ -219,7 +219,9 @@
 
 - Full MIPS coverage scans trace indirect calls in every detected function, with a bounded search per function.
   Completed groups are checkpointed against the image, layout and tracing implementation, so Stop and resume do
-  not discard earlier callback evidence. A function that exceeds its own bound is still reported as incomplete.
+  not discard earlier callback evidence. Branches inside their own function no longer generate spurious candidates
+  under unrelated overlay mappings; calls and transfers outside the function remain reviewable. A function that
+  exceeds its own bound is still reported as incomplete.
 
 - N64 imports also recognize cartridge tables of headerless, chunked MIO0 executables whose back-references can
   reach earlier chunks. A decoded program is included only when a called entry and a long prefix match the game's

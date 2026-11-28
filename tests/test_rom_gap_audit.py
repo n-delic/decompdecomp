@@ -20,6 +20,25 @@ def fixture():
     return bytes(image),[dict(rom_start=0x1000,rom_end=0x1010,vram=0x80001000)], [dict(name='caller',rom=0x1000,size=16,vram=0x80001000)]
 
 
+def test_internal_branch_does_not_create_a_candidate_in_an_alternative_mapping():
+    image = bytearray(0x2100)
+    image[0x1000:0x1010] = words(0x10000001, 0, 0x03e00008, 0)  # branch inside caller
+    segments = [dict(rom_start=0x1000, rom_end=0x1010, vram=0x80001000),
+                dict(rom_start=0x2000, rom_end=0x2010, vram=0x80001000)]
+    functions = [dict(name='caller', rom=0x1000, size=16, vram=0x80001000),
+                 dict(name='overlay', rom=0x2000, size=4, vram=0x80001000)]
+    result = audit(bytes(image), segments, functions, full_scan=True)
+    assert not any(row['rom_offset'] == 0x2008 for row in result['candidates'])
+
+    # A link may name an intentional second entry, so it remains reviewable.
+    image[0x1000:0x1004] = words(0x0c000402)
+    result = audit(bytes(image), segments, functions, full_scan=True)
+    assert any(row['rom_offset'] == 0x2008 for row in result['candidates'])
+    image[0x1000:0x1004] = words(0x04110001)  # bgezal $zero: also writes the return address
+    result = audit(bytes(image), segments, functions, full_scan=True)
+    assert any(row['rom_offset'] == 0x2008 for row in result['candidates'])
+
+
 def test_full_audit_includes_possible_instructions_before_a_frame_for_review():
     image = bytearray(0x1100)
     body = words(0x3c028013, 0x8043f583, 0x27bdfff0, *[0x24020001 + i for i in range(12)],
