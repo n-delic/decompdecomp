@@ -87,6 +87,24 @@ def test_recoverable_audit_body_needs_execution_direct_call_and_closed_extent():
     assert executed_bodies(image, [{**candidate, 'runtime_locations': [indirect]}]) == [(0x1000, 0x1040, 0x80002000)]
 
 
+def test_executed_leaf_requires_call_evidence_and_a_complete_leaf_body():
+    from decompnet.consoles.n64.runtime_scoped import executed_bodies
+
+    body = words(*[0x24020001 + i for i in range(14)], 0x03e00008, 0)
+    image = bytes(0x1000) + body + bytes(0x100)
+    location = {'vram': 0x80002000, 'executed': True, 'direct_call_site': 0x80003000,
+                'execution_retrace': 100}
+    candidate = {'rom_offset': 0x1000, 'extent_bytes': len(body), 'direct_flow_closed': True,
+                 'runtime_locations': [location]}
+    assert executed_bodies(image, [candidate]) == [(0x1000, 0x1040, 0x80002000)]
+    assert not executed_bodies(image, [{**candidate, 'runtime_locations': [{**location, 'executed': False}]}])
+    assert not executed_bodies(image, [{**candidate, 'runtime_locations': [{k: v for k, v in location.items()
+                                                                           if k != 'direct_call_site'}]}])
+    assert not executed_bodies(image + body, [candidate])
+    nonleaf = image[:0x1000] + words(0x0c000c00) + image[0x1004:]
+    assert not executed_bodies(nonleaf, [candidate])
+
+
 def test_indirect_call_requires_jalr_register_and_unmodified_delay_slot():
     from decompnet.consoles.n64.runtime_scoped import _indirect_call_site
 
