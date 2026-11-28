@@ -3,6 +3,7 @@
 A meaningful name selects candidates, never establishes identity or a match. ROM contexts are
 private and promoted only on improvement; imported destinations keep their own build/header setup.
 """
+import functools
 import hashlib
 import json
 import re
@@ -15,6 +16,7 @@ from ..project import compiler_for
 from ..repair_feedback import trial as repair_trial
 from ..rom.symbols import AUTO_NAME
 from . import donor_sources, draft_repairs, free_candidates, repair_ranking, shared_reuse, source_preparation
+from .cross_fanout import Fanout, count
 from .permute import Permuter
 from .similar_matches import trial_key
 
@@ -70,7 +72,7 @@ def prepared(net,proj,b,a,source,header,label,job):
         raise NetworkError(old['reason'])
     if free_candidates.exhausted(job):
         raise NetworkError('Named donor preparation budget reached; run Autopilot again.')
-    job.reuse_attempts+=1  # preprocessing consumes this pass's CPU budget too
+    count(job,reuse_attempts=1)  # preprocessing consumes this pass's CPU budget too
     try:
         pair=donor_sources.preprocess(net,proj,b,source,header)
     except NetworkError as error:
@@ -137,16 +139,15 @@ def run(twins,slug,job=None,*,only=None):
                 "SELECT id,name FROM main.functions WHERE project_id=? AND status='matched' AND "
                 "name IN (SELECT value FROM json_each(?)) ORDER BY id", other['id'], names):
                 by_name[row['name']].append((other, row['id']))
-    for index, selected in enumerate(eligible):
-        publish_progress(job, 'Checking same-name source candidates', function=selected['name'], done=index, total=len(eligible))
-        if exhausted():
-            break
+    def check(selected):
+        """The same-name donors of one function, tried in order; how many matched (0 or 1). Runs in the fan-out."""
+        found = 0
         fid = selected['id']
         if not manual:
             with store.tx() as db:
                 db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', ('named-donor-cursor:' + str(proj['id']), str(fid)))
         if store.one('SELECT 1 FROM claims WHERE function_id=? AND expires_at>?', fid, time.time()):
-            continue
+            return found
         if manual:
             donors = by_name[selected['name']]
         else:
@@ -163,10 +164,10 @@ def run(twins,slug,job=None,*,only=None):
                     db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (cursor_key, str((offset + MAX_DONORS) % len(donors))))
                 donors = donors[:MAX_DONORS]
         if not donors:
-            continue
+            return found
         b = store.one("SELECT * FROM functions WHERE id=? AND status='open' AND name=?", fid, selected['name'])
         if b is None:
-            continue
+            return found
         for other, donor_id in donors:
             if exhausted():
                 break
@@ -209,7 +210,7 @@ def run(twins,slug,job=None,*,only=None):
                             score=json.loads(old['feedback'] or '{}').get('score')
                             if score is None or current['best_score'] is not None and score>=current['best_score']:
                                 continue
-                        job.reuse_attempts+=1;job.cross_candidates+=1;job.cross_tried+=1
+                        count(job,reuse_attempts=1,cross_candidates=1,cross_tried=1)
                         score=None
                         try:
                             with repair_trial({'kind':'same-name donor','family':family,'source_project':other['slug'],'source_function':a['name']}):
@@ -231,7 +232,7 @@ def run(twins,slug,job=None,*,only=None):
                                        (b['id'],key,outcome,reason,json.dumps({'score':score})))
                         record(net,fresh,current,other,a,outcome,reason)
                         if outcome=='match':
-                            matched+=1;job.cross_matched+=1;job.reuse_matched+=1;job.reuse_bytes+=b['size'] or 0
+                            found+=1;count(job,cross_matched=1,reuse_matched=1,reuse_bytes=b['size'] or 0)
                             break
                         # One bounded deterministic follow-up. Do not use random AI or change flags.
                         if not repaired and score is not None:
@@ -247,4 +248,12 @@ def run(twins,slug,job=None,*,only=None):
                 finally:
                     worker._let_go(agent,b)
             if not store.one("SELECT 1 FROM functions WHERE id=? AND status='open'", b['id']):break
-    return matched
+        return found
+
+    with Fanout(job, purpose='Cross-game same-name trials', project=slug) as fanout:
+        for index, selected in enumerate(eligible):
+            publish_progress(job, 'Checking same-name source candidates', function=selected['name'], done=index, total=len(eligible))
+            if exhausted() or fanout.stopped():
+                break
+            fanout.submit(selected['id'], functools.partial(check, selected))
+    return matched + fanout.matched

@@ -1,0 +1,132 @@
+"""Destination-judged trials of one cross-game stage, run several at a time.
+
+The same-code and same-name stages of a search of other games used to try one candidate at a time, so a machine
+with 18 cores compiled on one of them while the similar-code stage after it used them all. Every trial is a compile
+and the judge on one destination function; trials on different functions are independent, and the judge already
+takes concurrent attempts (agents, autopilot and the donor lanes all record attempts at once). So a stage submits
+each trial here with the function it judges: trials on one function stay in order (a match ends the rest, which then
+see it is no longer open), trials on different functions run `width` at a time. Width 1 runs each trial inline,
+exactly as before, which is what automatic passes keep.
+"""
+from __future__ import annotations
+
+import threading
+from collections import defaultdict
+
+_COUNTS = threading.Lock()
+
+
+def count(job, **deltas):
+    """Add to a job's counters; trials running at once would otherwise lose increments."""
+    if job is None:
+        return
+    with _COUNTS:
+        for name, delta in deltas.items():
+            setattr(job, name, getattr(job, name, 0) + delta)
+
+
+def width(job):
+    """How many trials a stage runs at once: only a search the user started fans out (its CPU settings), never an
+    automatic pass, whose budget and share of the machine stay as they were."""
+    if job is None or not getattr(job, 'cross_exhaustive', False):
+        return 1
+    from .. import compiler
+    from . import similar_phase, workers
+    return max(1, similar_phase.donor_width(job, 1 << 30, workers.WORKERS, compiler.concurrency_limit()))
+
+
+class Fanout:
+    def __init__(self, job, *, purpose, project='', size=None):
+        self.job = job
+        self.width = width(job) if size is None else max(1, size)
+        self.matched = 0
+        self._lock = threading.Lock()
+        self._destinations = defaultdict(threading.Lock)
+        self._error = None
+        self._pool = None
+        self._outstanding = 0
+        self._idle = threading.Condition(self._lock)
+        if self.width > 1:
+            from .purpose_work import Executor
+            stop = getattr(job, 'stop', None)
+            self._pool = Executor(max_workers=self.width, purpose=purpose, project=project,
+                                  stop=stop.set if stop is not None else None)
+            # Enough queued to keep every worker busy, without reading every candidate up front.
+            self._room = threading.Semaphore(2 * self.width)
+
+    def stopped(self):
+        stop = getattr(self.job, 'stop', None)
+        return (stop is not None and stop.is_set()) or self._error is not None
+
+    def _add(self, matched):
+        if matched:
+            with self._lock:
+                self.matched += int(matched)
+
+    def submit(self, destination, trial):
+        """Run `trial()` (it returns how many functions it matched) for the function `destination`."""
+        if self._pool is None:
+            self._add(trial())
+            return
+        while not self._room.acquire(timeout=.1):
+            if self.stopped():
+                return
+        if self.stopped():
+            self._room.release()
+            return
+        # The stage's "the user is waiting" flag is per thread (maintenance.foreground); its compile session is not
+        # passed on, since a session is one thread's batch.
+        from . import maintenance
+        foreground = getattr(maintenance._local, 'foreground', None)
+
+        def run():
+            try:
+                if self.stopped():
+                    return
+                with self._lock:
+                    order = self._destinations[destination]
+                with order, maintenance.foreground(foreground):
+                    self._add(trial())
+            except BaseException as error:  # raised to the stage by close(), as an inline trial would be
+                with self._lock:
+                    self._error = self._error or error
+
+        def done(_future):  # also when Stop cancelled it before it ran
+            self._room.release()
+            with self._idle:
+                self._outstanding -= 1
+                self._idle.notify_all()
+        with self._idle:
+            self._outstanding += 1
+        try:
+            future = self._pool.submit(run)
+        except RuntimeError:  # the pool was shut down by Stop
+            done(None)
+            return
+        future.add_done_callback(done)
+
+    def drain(self):
+        """Wait until every trial submitted so far has finished (before a step that changes the functions)."""
+        with self._idle:
+            while self._outstanding:
+                self._idle.wait(.1)
+
+    def close(self):
+        """Wait for every submitted trial; the matches they made. Raises the first trial's error."""
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+            self._pool = None
+        if self._error is not None:
+            raise self._error
+        return self.matched
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, value, traceback):
+        if kind is None:
+            self.close()
+        elif self._pool is not None:
+            self._pool.shutdown(wait=True)
+            self._pool = None
+        return False

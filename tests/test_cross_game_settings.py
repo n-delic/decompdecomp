@@ -45,3 +45,56 @@ def test_donor_options_validate():
             maintenance_tasks.donor_options(0, False, bad)
     with pytest.raises(NetworkError):
         maintenance_tasks.donor_options(1, "yes")
+
+
+def test_fanout_runs_trials_at_once_but_keeps_one_function_in_order():
+    import threading
+    import time
+
+    from decompnet.app.cross_fanout import Fanout, count
+
+    stop = threading.Event()
+    run = job(stop=stop, cross_exhaustive=True, donor_workers=4, cross_tried=0)
+    active, peak, order, lock = [0], [0], [], threading.Lock()
+
+    def trial(fid, n):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        time.sleep(.05)
+        with lock:
+            active[0] -= 1
+            order.append((fid, n))
+        count(run, cross_tried=1)
+        return 1 if n == 0 else 0
+
+    with Fanout(run, purpose='test fan-out') as fanout:
+        assert fanout.width == 4
+        for n in range(3):
+            for fid in range(4):
+                fanout.submit(fid, lambda fid=fid, n=n: trial(fid, n))
+    assert fanout.matched == 4
+    assert run.cross_tried == 12
+    assert peak[0] > 1
+    for fid in range(4):
+        assert [n for f, n in order if f == fid] == [0, 1, 2]
+
+
+def test_fanout_is_inline_for_automatic_passes_and_raises_trial_errors():
+    import threading
+
+    from decompnet.app.cross_fanout import Fanout
+
+    automatic = job(stop=threading.Event())
+    with Fanout(automatic, purpose='test fan-out') as fanout:
+        assert fanout.width == 1
+        fanout.submit(1, lambda: threading.current_thread() is threading.main_thread())
+    assert fanout.matched == 1
+
+    manual = job(stop=threading.Event(), cross_exhaustive=True, donor_workers=3)
+
+    def broken():
+        raise NetworkError('compile failed')
+    with pytest.raises(NetworkError):
+        with Fanout(manual, purpose='test fan-out') as fanout:
+            fanout.submit(1, broken)
