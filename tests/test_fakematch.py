@@ -29,6 +29,11 @@ def body(*lines: str) -> str:
     ("a++; { }", fakematch.EMPTY_BLOCK),
     ("a++; ;", fakematch.BARE_SEMICOLON),
     ("a = a;", fakematch.SELF_ASSIGN),
+    ("if (a) a = a;", fakematch.SELF_ASSIGN),
+    ("if (a) b++; else b = b;", fakematch.SELF_ASSIGN),
+    ("switch (a) { case 1: a = a; }", fakematch.SELF_ASSIGN),
+    ("s->x = s->x;", fakematch.SELF_ASSIGN),
+    ("t[a] = t[a];", fakematch.SELF_ASSIGN),
     ("b = a + 0;", fakematch.PLUS_ZERO),
     ("b = a * 1;", fakematch.TIMES_ONE),
     ('asm("nop");', fakematch.ASM),
@@ -50,6 +55,10 @@ def test_each_trick_is_named_on_its_line(line, what):
     "b = (a == a);",
     "s32 t[2] = { 0 };",
     'register s32 r asm("r4") = a;',  # a register variable, where the project uses them
+    'register s32 r asm("$a0") = a;',
+    'register s32 r asm("$4") = a;',  # MIPS's numeric form
+    'register s32 r asm("$31");',
+    "for (a = a; a; a--) ;",  # not a statement of its own
     "/* volatile s32 x; if (0) { } */",  # comments and strings aren't code
     'b = (s32)"x = x;";',
 ])
@@ -68,12 +77,58 @@ def test_only_function_bodies_are_looked_at():
     assert fakematch.findings(source) == []
 
 
+def test_only_the_branch_of_a_conditional_the_compiler_sees_is_looked_at():
+    """`#if 0` code never reaches the compiler, so it can't steer it; and the braces of both branches of an `#ifdef`
+    counted together lost track of where a function ended, hiding the rest of it."""
+    source = """#if 0
+void g(void) { volatile s32 x; }
+#endif
+#ifdef DEBUG
+void h(s32 a) {
+#else
+void h(s32 a, s32 b) {
+#endif
+    volatile s32 y;
+}
+#if 0
+#else
+void k(void) { s32 z; z = z; }
+#endif
+"""
+    assert [(f.line, f.what) for f in fakematch.findings(source)] == [
+        (9, fakematch.VOLATILE[0]), (13, fakematch.SELF_ASSIGN[0])]
+
+
+def test_functions_inside_extern_c_and_namespaces_are_looked_at():
+    source = """extern "C" {
+void k(void) { volatile s32 z; }
+}
+namespace game::audio {
+void m(void) { s32 q; q = q; }
+}
+"""
+    assert [(f.line, f.what) for f in fakematch.findings(source)] == [
+        (2, fakematch.VOLATILE[0]), (5, fakematch.SELF_ASSIGN[0])]
+
+
+def test_the_fork_judge_takes_the_same_register_variables_as_genuine():
+    """One pattern (fakematch.REGISTER_VARIABLE) for both: MIPS's `asm("$4")` was refused as inline assembly."""
+    from decompnet.app.forkengine import _CHEAT, _strip_comments
+    for form in ('"r4"', '"$a0"', '"$4"', '"$31"'):
+        assert not _CHEAT.search(_strip_comments(f"register int x asm({form});")), form
+    assert _CHEAT.search(_strip_comments('asm("nop");'))
+
+
 def test_a_variant_adds_a_trick_only_when_it_has_more_than_its_base():
     base = body("b = a + 0;")
     assert not fakematch.added(base, body("b = a + 0;", "a++;"))
     assert fakematch.added(base, body("b = a + 0;", "b = b + 0;"))  # one more of the same kind
     assert fakematch.added(base, body("volatile s32 v = b;", "b = a + 0;"))
     assert not fakematch.added(body("volatile s32 v = b;"), body("s32 v = b;"))  # taking one out is the goal
+    # `register` is genuine where a codebase uses it, so a match isn't told about it; adding one steers allocation
+    assert fakematch.findings(body("register s32 c = b;")) == []
+    assert fakematch.added(body("s32 c = b;"), body("register s32 c = b;"))
+    assert not fakematch.added(body("register s32 c = b;"), body("register s32 c = b + 1;"))
 
 
 def test_a_match_note_names_the_tricks_and_says_how_to_replace_them():

@@ -75,8 +75,9 @@ _CHEAT = re.compile(r"\b(__asm__|__asm|asm|_asm)\b|INCLUDE_ASM|GLOBAL_ASM|INCLUD
 
 
 # `register int x asm("r4");` binds a variable to a register: an accepted matching technique (pret's GBA
-# projects use it), not assembly code, so it doesn't count as inline asm.
-_REGVAR = re.compile(r"\b(?:asm|__asm__|__asm)\s*\(\s*\"\$?[a-z]{1,2}\d{0,2}\"\s*\)", re.I)
+# projects use it), not assembly code, so it doesn't count as inline asm. MIPS's numeric `asm("$4")` is one too. The
+# fakematch check (fakematch.py) reads register variables with the same pattern.
+_REGVAR = fakematch.REGISTER_VARIABLE
 
 
 # A typed extern with an assembler *name* changes linkage only; it emits no assembly.
@@ -3181,6 +3182,17 @@ class ForkEngine:
             # the same file as an earlier compile of this function made, nothing it depends on changed since: that
             # compile's result, not another build
             agents_try = keep and quiet is None and not was_matched
+            if was_matched:
+                # a rewrite of a matched function replaces it when it still matches (FORK_AGAIN sends helpers here):
+                # one that adds a trick the matching definition doesn't have would be committed as the function's
+                # C, so it's refused before anything is written or built
+                _, old_span = self._find(before, names)
+                matching = before[old_span[0]:old_span[1]] if old_span else ""
+                if fakematch.added(matching, code):
+                    raise NetworkError(f"{fn['name']} already matches, and your version adds a trick that steers the "
+                                       "compiler, which the matching one doesn't have:\n"
+                                       + fakematch.listing(fakematch.findings(code)) + "\nThe matching one stays. "
+                                       "Send a version without the trick (guide(\"rules\")).")
             # (an LTCG project's driver and stand-ins are part of what the unit builds with: harness/<unit>.*.cpp)
             harness = "".join(p.read_text(errors="replace", encoding="utf-8")
                               for p in sorted((fp.root / "harness").glob(f"{unit.name}.*.cpp")))

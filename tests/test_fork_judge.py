@@ -19,6 +19,7 @@ import pytest
 from decompnet import toolchains
 from decompnet.app.engine import RomNetwork
 from decompnet.compiler import run_in
+from decompnet.network import NetworkError
 from decompnet.project import compiler_config
 
 from .handmade import write_compiler
@@ -178,6 +179,18 @@ def test_resubmitting_a_matched_function_is_never_rejected(fork):
     net, slug, agent = fork
     out = net.compile_and_diff(agent, "offset", OFFSET, slug)
     assert "still matches" in out, out
+
+
+def test_a_rewrite_of_a_matched_function_that_adds_a_trick_is_refused(fork):
+    """A rewrite of a matched function replaces it when it still matches (what a helper told about a fakematch is
+    sent to do): one that adds a trick would be committed as the function's C."""
+    net, slug, agent = fork
+    path = Path(net.project_row(slug)["root"]) / "src" / "lit.c"
+    before = path.read_text(encoding="utf-8")
+    trick = OFFSET.replace("    return", "    x = x;\n    return")
+    with pytest.raises(NetworkError, match="adds a trick"):
+        net.compile_and_diff(agent, "offset", trick, slug)
+    assert path.read_text(encoding="utf-8") == before
 
 
 def test_a_wrong_constant_is_not_a_match(fork):

@@ -48,35 +48,69 @@ _CONSTANT_IF = re.compile(r"\bif\s*\(\s*[01]\s*\)")
 _IF = re.compile(r"\bif\s*\(")
 _ELSE_EMPTY = re.compile(r"\belse\s*(?:\{\s*\}|;)")
 _EMPTY_BLOCK = re.compile(r"\{\s*\}")
-_SELF_ASSIGN = re.compile(r"(?:^|(?<=[;{}]))\s*([A-Za-z_]\w*)\s*=\s*\1\s*;")
+# `x = x;`, `s->x = s->x;`, `a[i] = a[i];`, where a statement starts (_scan checks what comes before it)
+_SELF_ASSIGN = re.compile(r"([A-Za-z_]\w*(?:\s*(?:->|\.)\s*[A-Za-z_]\w*|\s*\[[^\]\[;]*\])*)\s*=\s*\1\s*;")
+_STATEMENT_START = re.compile(r"(?:^|[;{}:)]|\belse|\bdo)\s*$")
 _PLUS_ZERO = re.compile(r"(?<=[\w)\]])\s*\+\s*0(?![\w.])")
 _TIMES_ONE = re.compile(r"(?<=[\w)\]])\s*\*\s*1(?![\w.])")
 _ASM = re.compile(r"\b(?:asm|__asm|__asm__)\b")
-# `register u32 x asm("r4")`: a register variable, genuine where the project uses them (guide("fork"))
-_REGISTER_VARIABLE = re.compile(r"(?:asm|__asm__|__asm)\s*\(\s*\"\$?[a-z]{1,2}\d{0,2}\"\s*\)", re.I)
+# `register u32 x asm("r4")`, `asm("$a0")`, MIPS's `asm("$4")`: a register variable, genuine where the project uses
+# them (guide("fork")); app/forkengine.py's inline-assembly check uses the same pattern
+REGISTER_VARIABLE = re.compile(r"\b(?:asm|__asm__|__asm)\s*\(\s*\"\$?(?:[a-z]{1,2}\d{0,2}|\d{1,2})\"\s*\)", re.I)
+# `register` itself is genuine where a codebase uses it (IDO, GCC at -O0), so a match isn't told about it; a rewrite
+# that adds one (decomp-permuter's do) steers allocation, and `added` counts it
+_REGISTER = re.compile(r"\bregister\b")
+_CONDITIONAL = re.compile(r"^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
+_WRAPPER = re.compile(r"(?:\bextern|\bnamespace(?:\s+[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)?)\s*$")
 _VOLATILE = re.compile(r"\bvolatile\b")
 
 
+def _one_branch(clean: str) -> str:
+    """`clean` with one branch of each conditional kept and the others blanked: the first, or after `#if 0` the next.
+    Code the compiler never sees can't steer it, and braces counted in both branches of an `#ifdef` / `#else` would
+    lose track of where a function ends."""
+    lines = clean.split("\n")
+    stack = []  # per open conditional: [this branch is kept, a branch was kept already]
+    for i, line in enumerate(lines):
+        m = _CONDITIONAL.match(line)
+        outer = all(keep for keep, _ in stack)
+        if m and m[1] in ("if", "ifdef", "ifndef"):
+            keep = not (m[1] == "if" and re.fullmatch(r"\s*0\s*", m[2]))
+            stack.append([keep, keep])
+        elif m and m[1] in ("elif", "else") and stack:
+            stack[-1] = [not stack[-1][1], True]
+        elif m and m[1] == "endif" and stack:
+            stack.pop()
+        elif not outer:
+            lines[i] = " " * len(line)
+    return "\n".join(lines)
+
+
 def _without_preprocessor(clean: str) -> str:
-    """`clean` with every preprocessor line (and its continuations) blanked: a macro's own `do { } while (0)` is the
-    idiom, not a trick."""
-    return _PREPROCESSOR.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), clean)
+    """`clean` with one branch of each conditional, and every preprocessor line (and its continuations) blanked: a
+    macro's own `do { } while (0)` is the idiom, not a trick."""
+    return _PREPROCESSOR.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), _one_branch(clean))
 
 
 def _bodies(clean: str) -> list[tuple[int, int]]:
-    """(start, end) of each function body's inside: a file-scope `{` right after a parameter list's `)` (or after
-    K&R parameter declarations' `;`). Struct, union and enum bodies and initialisers aren't bodies."""
-    spans, depth, start = [], 0, 0
+    """(start, end) of each function body's inside: a `{` right after a parameter list's `)` (or after K&R
+    parameter declarations' `;`), at file scope or inside `extern "C" { }` and namespaces. Struct, union and enum
+    bodies and initialisers aren't bodies."""
+    spans, stack = [], []  # per open brace: ("wrap", _) extern "C" or a namespace, ("body", start), or ("other", _)
     for i, c in enumerate(clean):
         if c == "{":
-            if depth == 0:
-                before = clean[:i].rstrip()
-                before = re.sub(r"(?:\bconst|\bthrow\s*\([^)]*\)|\bnoexcept)\s*$", "", before).rstrip()
-                start = i + 1 if before.endswith((")", ";")) else -1
-            depth += 1
-        elif c == "}" and depth:
-            depth -= 1
-            if depth == 0 and start >= 0:
+            if stack and stack[-1][0] != "wrap":
+                stack.append(("other", 0))
+                continue
+            before = clean[:i].rstrip()
+            if _WRAPPER.search(before):  # (`extern "C"`'s string is blanked: `extern` is what's left)
+                stack.append(("wrap", 0))
+                continue
+            before = re.sub(r"(?:\bconst|\bthrow\s*\([^)]*\)|\bnoexcept)\s*$", "", before).rstrip()
+            stack.append(("body", i + 1) if before.endswith((")", ";")) else ("other", 0))
+        elif c == "}" and stack:
+            kind, start = stack.pop()
+            if kind == "body":
                 spans.append((start, i))
     return spans
 
@@ -135,7 +169,8 @@ def _scan(body: str) -> list[tuple[int, tuple[str, str]]]:
         # `; ;` or `{ ;`, outside a for header; `case X: ;`, `label: ;` and `while (...) ;` are the language's own
         if c == ";" and depth[i] == 0 and _prev(body, i) in (";", "{"):
             found.append((i, BARE_SEMICOLON))
-    found += [(m.start(1), SELF_ASSIGN) for m in _SELF_ASSIGN.finditer(body)]
+    found += [(m.start(1), SELF_ASSIGN) for m in _SELF_ASSIGN.finditer(body)
+              if depth[m.start(1)] == 0 and _STATEMENT_START.search(body[:m.start(1)])]
     found += [(m.start(), PLUS_ZERO) for m in _PLUS_ZERO.finditer(body)]
     found += [(m.start(), TIMES_ONE) for m in _TIMES_ONE.finditer(body)]
     found += [(m.start(), ASM) for m in _ASM.finditer(body)]
@@ -150,18 +185,25 @@ def findings(source: str) -> list[Finding]:
     for start, end in _bodies(clean):
         body = clean[start:end]
         for at, (what, hides) in _scan(body):
-            if (what, hides) == ASM and _REGISTER_VARIABLE.match(source, start + at):
+            if (what, hides) == ASM and REGISTER_VARIABLE.match(source, start + at):
                 continue
             out.append(Finding(source.count("\n", 0, start + at) + 1, what, hides))
     return sorted(set(out), key=lambda f: (f.line, f.what))
 
 
 def added(base: str, variant: str) -> bool:
-    """True when `variant` has a fakematch pattern `base` didn't have (more of one kind counts): a rewrite that
-    steers the compiler with a trick rather than one that reads like the original."""
-    had = Counter(f.what for f in findings(base))
-    has = Counter(f.what for f in findings(variant))
+    """True when `variant` has a fakematch pattern `base` didn't have (more of one kind counts), or more `register`
+    locals: a rewrite that steers the compiler with a trick rather than one that reads like the original."""
+    had, has = _steering(base), _steering(variant)
     return any(n > had[what] for what, n in has.items())
+
+
+def _steering(source: str) -> Counter:
+    """How many of each trick `source` has, for `added`: its findings, and `register` in its function bodies."""
+    counts = Counter(f.what for f in findings(source))
+    clean = _without_preprocessor(_blank(source))
+    counts["register"] = sum(len(_REGISTER.findall(clean[a:b])) for a, b in _bodies(clean))
+    return counts
 
 
 def listing(found: list[Finding]) -> str:

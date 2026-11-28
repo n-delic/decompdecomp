@@ -51,7 +51,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Named Claude accounts, assigned per helper; recorded usage per account | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Shared knowledge (two models agree) | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Tidy each source file once it's polished (shared types in one header, names, dead declarations) | — | — | — | — | — | — | — | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Fakematch check: tricks that steer the compiler named in matches and polishing, kept out of the permuter (`fakematch.py`) | ✓ | ✓ | ✓ | ✓ | ✓ matches (no polishing yet) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Fakematch check: tricks that steer the compiler named in matches and polishing, kept out of the permuter (`fakematch.py`) | not run yet | not run yet | not run yet | not run yet | not run yet | not run yet | not run yet | not run yet | not run yet | not run yet | not run yet | not run yet |
 | Polish matched code (still matching) | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Real names for the game's symbols (`rename_symbol`) | ✓ | ✓ | ✓ | ✓ | ✓ functions | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | dtk and ds-decomp projects |
 | Save and restore (`progress/`, Open a saved project); remember each project's save destination | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | partly: the project's git, best attempts saved; a new copy starts without them | partly: the project's git, best attempts saved; a new copy starts without them | the project's git; best attempts saved; the PE view made again from your XBE or disc | partly: the project's git, best attempts saved; a new copy starts without them | the project's git; best attempts saved |
@@ -901,6 +901,14 @@ In a fork built with ninja, a unit whose build fails at a step before its object
 generated source) counts as not building: `ninja -t query` says what each failed step goes into. A make-built fork
 has no such query, so only the failed target itself is counted, and an edit that breaks such a step there can still
 be kept as breaking nothing. Make's own dry run (`make -n -W <file>`) or its database (`make -p`) could say the same.
+
+### The fakematch check on every console
+
+The check is shared code (both engines' match results, polishing, the permuter), and its unit tests run on
+hand-written C. It hasn't been run on any console's demo game yet, so its row in the table says so. Run it on each
+demo (`projects/demo-<id>`): a match through a trick is saved and named, polishing refuses one it adds, and the
+permuter skips variants that add one. Tick each column once it's run. MIPS games' register variables (`asm("$4")`)
+are the first thing to check.
 
 ### Matched under the rules: a second count
 

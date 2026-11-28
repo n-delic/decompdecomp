@@ -26,5 +26,7 @@ typedef struct Actor {
 5. The size shows in array indexing (`mult` by a constant, or `sll` + `addu` sequences for stride) and
    in `sizeof` loops.
 6. Put the struct in context.h with `edit_context` once it works, so every agent uses the same one, and
-   rename the global with `rename_symbol`. Unknown fields: `unk_1C` style names are fine. Never a padding member
-   or array sized to push known fields into place: a wrong base struct or missing fields are the usual cause.
+   rename the global with `rename_symbol`. Unknown fields: `unk_1C` style names are fine.
+7. A placeholder like `unk_08[0x14]` above is right: it covers a range the code never reads, and its size is the
+   gap between the offsets the code does read. What's wrong is padding that makes a layout fit when known fields
+   don't land where the code reads them. That points to a wrong base struct or missing fields: fix those.

@@ -6,20 +6,30 @@ would a programmer on the original team have typed this, and can a reader see wh
 ## Fakematches
 
 A fakematch reaches the right bytes through a trick that steers the compiler. It is a clue to the real source, not
-the source. compile_and_diff names the tricks it can see when a match has them. Each one usually hides something:
+the source. Each one usually hides something.
+
+compile_and_diff and polishing name the tricks in this first table when a match has them:
 
 | trick | what it usually hides | write instead |
 | :-- | :-- | :-- |
-| `volatile` on a local or on ordinary data | a wrong type, an aliasing pointer, a missing call | the real type; the helper |
-| a dummy local, or one read only to use a register | a value the original kept; an inline helper | the variable with its meaning; the helper |
+| `volatile` on a local | a wrong type, an aliasing pointer, a missing call | the real type; the helper |
 | an empty `{ }`, `if (x) { }`, `else ;`, a bare `;` | a scoped local, a macro, a removed debug call | the real block or macro |
 | `do { ... } while (0)` in a function body | a macro the original called | the macro |
 | `if (0)`, `x = x;`, `x + 0`, `x * 1` | a sequence point, a type width, a helper | the real expression |
+
+Nothing checks these. Look for them yourself:
+
+| trick | what it usually hides | write instead |
+| :-- | :-- | :-- |
+| `volatile` on ordinary data (a global, a member) | a wrong type, an aliasing pointer, a missing call | the real type; the helper |
+| a dummy local, or one read only to use a register | a value the original kept; an inline helper | the variable with its meaning; the helper |
 | one variable reused for unrelated values | two variables sharing a slot | one local per meaning |
 | `*(int *)((char *)p + 0x1C)` | a struct member | `p->field` (guide `structs`) |
 | a cast to the same type, or a chain of casts | a wrong declared type | the right declared type |
 | a temporary with no meaning (`tmp`, `t1`) | an intermediate value with a meaning, or an inlined accessor | a named value, or the accessor |
 | `register` on a few locals, in code that doesn't use it elsewhere | a different declaration order or type | the original order |
+
+(A polished version, or a permuter variant, that adds `register` to a function is refused too.)
 
 These are genuine, however dense they look: `*dst++ = *src++`, `while (--n)`, `if (!(p = find()))`, `goto fail` to
 one cleanup label, a long `switch`, the same check written twice because the original had a bug, `volatile` through
@@ -43,7 +53,8 @@ a pointer to a hardware register. Keep the original's bugs; say so in a comment.
    `goto fail`, loop form.
 3. **Operands and data.** A constant, an offset, a type width, a symbol differ. Fix types and declarations.
 4. **Registers and order.** Everything else agrees. Check types, lifetimes and helper boundaries; only then
-   reorder statements. The permuter works on this class only.
+   reorder statements. The permuter is meant for this class only, but its rewrites go further: they reorder
+   statements, add temporaries and casts, and change types. Read a match it finds as a clue, like any trick.
 
 Don't move to the next class while an earlier one still differs.
 
