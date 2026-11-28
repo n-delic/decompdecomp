@@ -326,8 +326,8 @@ wheels = [
 [[package]]
 name = "decompassets"
 version = "0.71.0"
-source = { url = "https://github.com/RetroReversing/decomp-assets/archive/refs/tags/v0.345.0.tar.gz" }
-sdist = { hash = "sha256:02601a774ebb69b9ebb66a87099c5acd01260868b6481851df61533e2e920ade" }
+source = { url = "https://github.com/RetroReversing/decomp-assets/archive/refs/tags/v0.346.0.tar.gz" }
+sdist = { hash = "sha256:42d1215ddf423662f723564d3ad81f5e8c09eb6191cfeb5cd3bddee6f176ac80" }
 
 [[package]]
 name = "decompnet"
@@ -366,7 +366,7 @@ dev = [
 requires-dist = [
     { name = "capstone", specifier = ">=5.0.9" },
     { name = "cython", specifier = ">=3.1" },
-    { name = "decompassets", url = "https://github.com/RetroReversing/decomp-assets/archive/refs/tags/v0.345.0.tar.gz" },
+    { name = "decompassets", url = "https://github.com/RetroReversing/decomp-assets/archive/refs/tags/v0.346.0.tar.gz" },
     { name = "decomprepair", url = "https://github.com/RetroReversing/decomp-repair/archive/refs/tags/v0.6.584.tar.gz" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "mcp", specifier = ">=2.3.0" },
