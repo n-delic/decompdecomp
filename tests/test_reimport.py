@@ -486,8 +486,7 @@ def test_reimport_pairs_saved_matches_by_overlay_and_address(tmp_path, monkeypat
             line = split.AsmLine(index * 4, 0x80300000, 0x24020000 + index, 'addiu', f'v0, zero, {index}')
             functions.append(split.RomFunction(f'func_80300000_{unit}', 0x80300000, index * 4, unit,
                                                 [line], work / (unit + '.s')))
-        if unit_changed:
-            (work/'splat.yaml').write_text('segments: []\n')
+        (work/'splat.yaml').write_text('segments: []\n')
         if derived:(work/'analysis.bin').write_bytes(b'derived image')
         return split.SplitResult(functions, [], [], {}, work / 'splat.yaml', 'KMC', '', image='analysis.bin' if derived else 'rom.z64')
     monkeypatch.setattr(split, 'split_rom', replacement)
@@ -749,6 +748,7 @@ def test_reimport_aborts_if_entries_change_after_preservation_stage(tmp_path, mo
     def replacement(work, *args, **kwargs):
         line = split.AsmLine(0,0x80001000,0,'nop','')
         fn = split.RomFunction('new',0x80001000,0,'code',[line],work/'new.s')
+        (work/'splat.yaml').write_text('segments: []\n')
         return split.SplitResult([fn],[],[split.Segment('code',0,16,0x80001000)],{},work/'splat.yaml','KMC','',image='rom.z64')
 
     def changed_during_stage(network, project, result, data, rows, log):
