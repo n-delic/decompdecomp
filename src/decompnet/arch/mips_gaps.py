@@ -239,6 +239,12 @@ def audit(image, segments, functions, *, big_endian=True, cpu="", progress=lambd
             elif op in (1,4,5,6,7,20,21,22,23) or (op==17 and (w>>21)&31==8):
                 d=w&0xffff;target=pc+4+(d-0x10000 if d&0x8000 else d)*4
             else:continue
+            # A non-linking branch back into its own function stays in that
+            # function's active mapping. Trying every other overlay mapping
+            # otherwise turns ordinary loops into thousands of raw-gap leads.
+            link_branch = op == 1 and (w >> 16) & 31 in (16, 17, 18, 19)
+            if op != 3 and not link_branch and fn['vram'] <= target < fn['vram'] + fn['size']:
+                continue
             for mapping in ordered_mappings:
                 row=seed(target-mapping,target,'incoming direct transfer')
                 if row is None:continue
