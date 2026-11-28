@@ -592,6 +592,21 @@ def test_executed_body_and_enclosing_observation_can_share_a_scope(tmp_path, mon
     assert missed_functions(config, rom, log=lambda *_: None, known_functions=known, executed_bodies=[body]) == [body]
 
 
+def test_executed_body_inside_a_code_segment_is_staged_without_replacing_existing_functions(tmp_path, monkeypatch):
+    from decompnet.consoles.n64 import code, emulator
+
+    cfg = splat_config()
+    cfg['segments'] = [s for s in cfg['segments'] if not isinstance(s, dict) or s.get('start') != 0x1010]
+    config = tmp_path / 'game.yaml'
+    config.write_text(yaml.safe_dump(cfg))
+    known = [(0x1000, 0x1010, 0x80001000), (0x1020, 0x1028, 0x80001020)]
+    body = (0x1010, 0x1020, 0x80001010)
+    monkeypatch.setattr(code, 'complete_gaps', lambda *a, **kw: [])
+    monkeypatch.setattr(code, '_bodies_inside_code', lambda *a, **kw: [])
+    monkeypatch.setattr(emulator, 'installed', lambda: None)
+    assert missed_functions(config, image(), log=lambda *_: None, known_functions=known, executed_bodies=[body]) == [body]
+
+
 @pytest.mark.parametrize('setting', [{'bss_size': 0x20}, {'symbol_name_format': 'custom_$VRAM'}])
 def test_runtime_overlap_keeps_existing_layout_and_custom_names(tmp_path, monkeypatch, setting):
     from decompnet.consoles.n64 import code, emulator, loaded_code, loader_code

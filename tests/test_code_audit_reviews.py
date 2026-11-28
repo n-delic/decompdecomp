@@ -35,10 +35,11 @@ def test_reviews_persist_and_refresh_only_for_identical_image_and_extent(tmp_pat
 
 
 @pytest.mark.parametrize('paged', [False, True])
-def test_execution_candidates_use_the_complete_current_report_and_respect_dismissals(tmp_path, monkeypatch, paged):
+@pytest.mark.parametrize('site_key', ['direct_call_site', 'indirect_call_site'])
+def test_execution_candidates_use_the_complete_current_report_and_respect_dismissals(tmp_path, monkeypatch, paged, site_key):
     net, pid, report = fixture(tmp_path)
     monkeypatch.setattr(reviews, 'PAGED_THRESHOLD', 0 if paged else 1000)
-    evidence = {'vram': 0x80002000, 'executed': True, 'direct_call_site': 0x80003000, 'execution_retrace': 10}
+    evidence = {'vram': 0x80002000, 'executed': True, site_key: 0x80003000, 'execution_retrace': 10}
     report['candidates'] = [dict(rom_offset=16 + i * 4, vram=4096 + i * 4, gap_start=16, gap_end=48,
                                  extent_bytes=4, runtime_locations=[evidence]) for i in range(3)]
     saved = reviews.record(net, pid, report, bytes(64))
@@ -145,14 +146,15 @@ def test_large_report_does_not_depend_on_single_sqlite_value_limit(tmp_path):
         store.conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH,previous)
 
 
-def test_runtime_checkpoints_are_scoped_to_image_and_layout(tmp_path):
+@pytest.mark.parametrize('site_key', ['direct_call_site', 'indirect_call_site'])
+def test_runtime_checkpoints_are_scoped_to_image_and_layout(tmp_path, site_key):
     net,pid,_=fixture(tmp_path)
-    item={'rom_start':16,'rom_end':80,'vram':4096,'executed':True,'execution_retrace':58,'direct_call_site':8192}
+    item={'rom_start':16,'rom_end':80,'vram':4096,'executed':True,'execution_retrace':58,site_key:8192}
     checkpoint=reviews.runtime_checkpoint(net,pid,'layout',bytes(128))
     assert checkpoint(item) is None
     checkpoint(item,save=True)
     assert reviews.runtime_checkpoint(net,pid,'layout',bytes(128))(item)=={
-        'executed':True,'execution_retrace':58,'direct_call_site':8192}
+        'executed':True,'execution_retrace':58,site_key:8192}
     assert reviews.runtime_checkpoint(net,pid,'changed',bytes(128))(item) is None
     assert reviews.runtime_checkpoint(net,pid,'layout',b'x'*128)(item) is None
     assert checkpoint({**item,'vram':4100}) is None

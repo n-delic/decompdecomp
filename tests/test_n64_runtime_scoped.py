@@ -82,6 +82,24 @@ def test_recoverable_audit_body_needs_execution_direct_call_and_closed_extent():
     assert not executed_bodies(image, [{**candidate, 'direct_flow_closed': False}])
     assert not executed_bodies(image + body, [candidate])
     assert not executed_bodies(image, [{**candidate, 'runtime_locations': [location, {**location, 'vram': 0x80004000}]}])
+    indirect = {k: v for k, v in location.items() if k != 'direct_call_site'}
+    indirect['indirect_call_site'] = 0x80003000
+    assert executed_bodies(image, [{**candidate, 'runtime_locations': [indirect]}]) == [(0x1000, 0x1040, 0x80002000)]
+
+
+def test_indirect_call_requires_jalr_register_and_unmodified_delay_slot():
+    from decompnet.consoles.n64.runtime_scoped import _indirect_call_site
+
+    ram = bytearray(0x1000)
+    ram[0x300:0x308] = words(0x0040f809, 0)  # jalr $v0; nop
+    regs = [0] * 32
+    regs[2] = 0xffffffff80000200
+    assert _indirect_call_site(ram, 0x80000308, 0x80000200, regs) == 0x80000300
+    regs[2] = 0x80000204
+    assert _indirect_call_site(ram, 0x80000308, 0x80000200, regs) is None
+    regs[2] = 0x80000200
+    ram[0x304:0x308] = words(0x24420004)
+    assert _indirect_call_site(ram, 0x80000308, 0x80000200, regs) is None
 
 
 def test_observed_execution_requires_breakpoint_capture_of_the_exact_body(tmp_path, monkeypatch):

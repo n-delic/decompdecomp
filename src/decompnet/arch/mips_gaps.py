@@ -317,6 +317,22 @@ def audit(image, segments, functions, *, big_endian=True, cpu="", progress=lambd
                 if info['return_sites'] and info['decoded_instructions']>=4:
                     candidates[key]=dict(rom_offset=at,vram=at+mapping,gap_start=lo,gap_end=hi,
                                          region=region_name,evidence='frame/return pattern only',incoming=[],pointer_references=[],**info);hints+=1
+                    if full_scan and info['direct_flow_closed']:
+                        # A compiler can schedule instructions before the stack frame. These are
+                        # review leads until an observed call establishes the actual entry.
+                        from .mips_code_recovery import called_extent
+
+                        end = at + info['extent_bytes']
+                        for lead in range((max(lo, at - 32) + 3) & ~3, at, 4):
+                            size = called_extent(image, lead, end, lead + mapping,
+                                                 big_endian=big_endian, cpu=cpu)
+                            if size != end - lead:
+                                continue
+                            lead_key = (lead, lead + mapping)
+                            if lead_key not in candidates:
+                                candidates[lead_key] = dict(rom_offset=lead, vram=lead + mapping,
+                                    gap_start=lo, gap_end=hi, region=region_name,
+                                    evidence='possible instructions before frame', incoming=[], pointer_references=[])
         completed_bytes+=hi-lo
     from .audit_spool import editable
     rows=candidates if candidate_store is not None else []
