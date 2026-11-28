@@ -80,6 +80,28 @@ def verify_target(image, manifest, fn, target):
         raise ValueError('The target address does not match the verified image mapping.')
 
 
+def shared_delay_target(image, manifest, fn, target):
+    """Restore a shared delay slot omitted from splat's shorter assembly entry."""
+    spec = fn.get('shared_delay')
+    if not spec:
+        return target
+    size, offset, address = spec.get('size'), fn.get('rom'), fn.get('vram')
+    if (type(size) is not int or size < 12 or size % 4 or type(offset) is not int or offset < 0
+            or type(address) is not int or offset + size > len(image)
+            or target.vram != address or target.code != image[offset:offset + size - 4]
+            or not any(f.get('rom') == offset + size - 4 and f.get('vram') == address + size - 4
+                       for f in manifest['functions'])
+            or int.from_bytes(image[offset + size - 8:offset + size - 4],
+                              'big' if manifest['big_endian'] else 'little') != 0x03e00008):
+        raise ValueError('The shared delay-slot entry no longer matches the verified image and next function.')
+    try:
+        relocs = match.RomTarget.relocs_from_json(spec['relocs'])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError('The shared delay-slot relocation record is invalid.') from error
+    return match.RomTarget(fn['name'], address, image[offset:offset + size], relocs,
+                           manifest['big_endian'], manifest.get('gp') or 0)
+
+
 def write(root, manifest, fn, path):
     """Rejudge the current compiled object against the verified image before extracting its entry."""
     image,read=verified_image_reader(root,manifest)
@@ -89,6 +111,7 @@ def write(root, manifest, fn, path):
                       [Symbol(f['name'],f['vram'],0,'func') for f in manifest['functions']])
     target=match.target_from_split(split.parse_function(root/fn['asm'],fn['seg'],manifest['big_endian']),table.resolve,
                                    manifest['big_endian'],manifest.get('gp') or 0)
+    target=shared_delay_target(image,manifest,fn,target)
     verify_target(image,manifest,fn,target)
     name=fn.get('symbol') or fn['name']  # the C's name for it (export.py: splat's may be the automatic one)
     from decompnet.consoles import get
@@ -102,4 +125,6 @@ def write(root, manifest, fn, path):
     if linked.missing_data_reads:
         details=', '.join(f'0x{addr:08X}–0x{addr+n:08X} ({n} bytes)' for addr,n in sorted(set(linked.missing_data_reads))[:16])
         raise ValueError(f'{name}: unverified constant reads: {details}. End addresses are exclusive. Supply reviewed data_mappings in build.json; do not guess a ROM address delta.')
-    path.write_bytes(object_for(obj,name,linked.linked_code))
+    # The next independently emitted entry supplies the common delay word.
+    code = linked.linked_code[:-4] if fn.get('shared_delay') else linked.linked_code
+    path.write_bytes(object_for(obj,name,code))

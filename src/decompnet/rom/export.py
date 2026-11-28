@@ -54,6 +54,30 @@ def _needs_entry_only(linked, problem, single, donor_unit):
     return bool(problem or not single or donor_unit or linked.inferred_library_calls)
 
 
+def _shared_delay_spec(row, image, positions, console):
+    """A return's delay slot can also be the next function's entry."""
+    if console.arch != 'mips':
+        return None
+    offset, address, size = row['rom_offset'], row['vram'], row['size']
+    code = row['target'] or b''
+    if (not isinstance(offset, int) or not isinstance(address, int) or not isinstance(size, int)
+            or offset < 0 or size < 12 or size % 4 or len(code) != size
+            or image[offset:offset + size] != code
+            or (address + size - 4, offset + size - 4) not in positions
+            or int.from_bytes(code[-8:-4], 'big' if console.big_endian else 'little') != 0x03e00008):
+        return None
+    return {'size': size, 'relocs': json.loads(row['relocs'] or '[]')}
+
+
+def _mark_shared_delays(functions, rows, image, console):
+    """Keep overlap metadata even for assembly entries that may be matched later."""
+    positions = {(f['vram'], f['rom']) for f in functions}
+    for fn in functions:
+        row = rows.get((fn['vram'], fn['rom']))
+        if row and (shared := _shared_delay_spec(row, image, positions, console)):
+            fn['shared_delay'] = shared
+
+
 def _entry_reads_available(reads, image, segments, mappings):
     """Only extract entries whose judge reads the standalone image can reproduce."""
     ranges = [dict(rom_start=s['start'], rom_end=s['end'] or len(image), vram=s['vram'])
@@ -652,6 +676,7 @@ def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -
 
     entry_segments = _segments(_export_segments(split_config, known))
     entry_mappings = cfg.get("audit_data_mappings") or []
+    _mark_shared_delays(functions, rows, image, console)
     objects, private, as_fallback = [], [], []
     check = getattr(log, 'check_cancel', lambda: None)
     candidates = (matched_rows[(f["vram"], f["rom"])] for f in functions if (f["vram"], f["rom"]) in matched_rows)
@@ -684,7 +709,8 @@ def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -
                 f["kind"] = "asm"
                 continue
             bases, problem = _section_bases(linked.placements)
-            if _needs_entry_only(linked, problem, single, donor_unit):
+            shared_delay = f.get('shared_delay')
+            if _needs_entry_only(linked, problem, single, donor_unit) or shared_delay:
                 # Calls inferred from one target cannot be global symbols: another bank
                 # can bind the same compiler helper name to a different address.
                 # Recompile and judge this entry every build; the builder can retain
@@ -698,6 +724,8 @@ def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -
                 except (ValueError,TypeError) as error:
                     as_fallback.append((f['name'],problem or str(error)));f['kind']='asm';continue
                 f['entry_only']=True
+                if shared_delay:
+                    f['shared_delay'] = shared_delay
                 bases={}
             src = out / "src" / f["seg"] / f"{f['name']}.{'cpp' if compiled.language == 'c++' else 'c'}"  # as it compiled
             src.parent.mkdir(parents=True, exist_ok=True)
@@ -833,6 +861,8 @@ def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -
     fn_json = []
     for f in functions:
         entry = {"name": f["name"], "seg": f["seg"], "vram": f["vram"], "rom": f["rom"], "asm": f["asm"]}
+        if f.get('shared_delay'):
+            entry['shared_delay'] = f['shared_delay']
         if f["kind"] == "c":
             entry["c"] = f["src"]
             # Splitter filenames can retain an old name after the C entry was renamed.

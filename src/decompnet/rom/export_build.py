@@ -729,13 +729,14 @@ def check(name: str) -> bool:
     big = B["big_endian"]
     rf = split.parse_function(ROOT / fn["asm"], fn["seg"], big)
     target = match.target_from_split(rf, table.resolve, big, B.get("gp") or 0)
-    from export_entry import verified_image_reader, verify_target
+    from export_entry import shared_delay_target, verified_image_reader, verify_target
     try:
         image, read = verified_image_reader(ROOT, B)
     except (OSError, ValueError) as error:
         print(f"{name}: {error}")
         return False
     try:
+        target = shared_delay_target(image, B, fn, target)
         verify_target(image, B, fn, target)
     except ValueError as error:
         print(f"{name}: {error}")
@@ -770,7 +771,7 @@ def check(name: str) -> bool:
     fn["c"] = src
     from decompnet.rom.export import _section_bases, _single_definition
     _,problem=_section_bases(linked.placements)
-    if problem or not _single_definition(res.obj,symbol):
+    if problem or not _single_definition(res.obj,symbol) or fn.get('shared_delay'):
         # A full-image rebuild still has to pass before this becomes accepted C.
         fn['entry_only']=True
         fn['own']={}
