@@ -519,6 +519,34 @@ def unentered_rsp_markers(image, ranges):
         yield at, at+4
 
 
+def unentered_audio_rsp_padding(image, ranges):
+    """An unentered word after a return immediately before verified RSP audio text."""
+    from ...arch.mips_references import references
+    from .rsp_prefix import audio_spans
+
+    candidates = {}
+    for start, _ in audio_spans(image):
+        at = start-4
+        if at < 8 or image[at-8:at] != bytes.fromhex('03e0000800000000'):
+            continue
+        owners = [(lo, hi, base) for lo, hi, base in ranges if lo <= at and at+4 <= hi]
+        if len(owners) != 1:
+            continue
+        lo, _, base = owners[0]
+        address = base+at-lo
+        if (sum(v <= address < v+hi-lo for lo, hi, v in ranges) != 1
+                or address.to_bytes(4, 'big') in image):
+            continue
+        candidates[address] = at
+    if not candidates:
+        return
+    for lo, hi, base in ranges:
+        for target, _, _ in references(image, lo, min(hi, len(image)), base):
+            candidates.pop(target, None)
+    for at in candidates.values():
+        yield at, at+4
+
+
 def apply(config, image, log=print):
     """Split mapped text subsegments at verified inline data boundaries."""
     code = split.code_ranges(config)
@@ -526,7 +554,7 @@ def apply(config, image, log=print):
                       *_leading_code_pointer_tables(image, code), *_unentered_call_words(image, code),
                       *_unentered_invalid_jump_prefixes(image, code), *_unentered_call_fragments(image, code),
                       *_unentered_leaf_call_prefixes(image, code),
-                      *unentered_rsp_markers(image, code),
+                      *unentered_rsp_markers(image, code), *unentered_audio_rsp_padding(image, code),
                       *_unentered_source_fragments(image, code)])
     if not regions:
         return
