@@ -87,6 +87,9 @@ function navRowSpec({p, pct, showPct}) {
     inner: `<span class="np-top"><span class="np-name">${esc(p.title)}</span></span><span class="np-meta"><span>can't be opened: hover for why</span></span>`,
   };
   const short = p.platform_short || p.platform_name || "?";
+  const pub = p.kind === "fork" && p.origin !== "scratch"
+    ? `<span class="np-pub" title="Public decomp" aria-label="Public decomp"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="4" cy="3.5" r="2"/><circle cx="12" cy="3.5" r="2"/><circle cx="8" cy="12.5" r="2"/><path d="M3.25 5h1.5v1.5a.75.75 0 0 0 .75.75h5a.75.75 0 0 0 .75-.75V5h1.5v1.5a2.25 2.25 0 0 1-2.25 2.25H8.75V11h-1.5V8.75H5.5A2.25 2.25 0 0 1 3.25 6.5V5Z"/></svg></span>`
+    : "";
   const deep = p.deep_permuter ? `<span class="np-deep" title="Deep permuter running">deep</span>` : "";
   const state = p.working ? `<span class="dot on" title="${p.working} agent${p.working === 1 ? "" : "s"} working"></span>`
     : p.autopilot === "running" ? `<span class="dot work" title="${p.autopilot_phase === "queued" ? "autopilot waiting for its turn" : "autopilot running"}"></span>` : "";
@@ -94,7 +97,7 @@ function navRowSpec({p, pct, showPct}) {
     broken: false,
     title: p.progress_error || p.title,
     inner: `<span class="np-top"><span class="swatch pc-${colourOf(p.slug)}" aria-hidden="true"></span><span class="np-name">${esc(p.title)}</span>${state}${deep}${p.room ? `<span class="np-room" title="${p.room === "host" ? "you share this project" : "in a team room"}">●●</span>` : ""}</span>`
-      + `<span class="np-meta"><span>${p.progress_error ? "progress needs attention" : esc(short)}</span><span class="grow"></span><span>${showPct ? pctNum(pct) + "%" : "set up"}</span></span>`
+      + `<span class="np-meta"><span>${p.progress_error ? "progress needs attention" : esc(short)}</span>${pub}<span class="grow"></span><span>${showPct ? pctNum(pct) + "%" : "set up"}</span></span>`
       + `<span class="np-bar"><i data-w="${pct.toFixed(2)}"></i></span>`,
   };
 }
