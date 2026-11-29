@@ -125,4 +125,18 @@ function modes() {
   ctx.ov={kind:'rom'};vm.runInContext(block,ctx);
   assert.equal(els.repositoryAutoCommitGroup.hidden,true,'overview cannot reveal Git settings before setup confirms a repository');assert.equal(els.repositorySyncActions.hidden,false);
 }
-(async()=>{modes();await run();await run({failure:true});await run({switchProject:true});await reconnect();await reconnect({failure:true});await pull();await pull(true);})().catch(e=>{console.error(e);process.exit(1);});
+function originLink() {
+  const els={},$=id=>els[id]??={value:'/repo',textContent:'',href:'',hidden:true,disabled:false};
+  const ctx={$,S:{slug:'game',tab:'settings'},Date,encodeURIComponent,esc:escape,setInterval(){},dialog(){},api(){},beginWork(){return()=>{};},showJobError(){},updateWorkProgress(){},followJob(){}};
+  vm.createContext(ctx);vm.runInContext(source,ctx);
+  ctx.renderRepositoryPush({github_origin:'RetroReversing/my-game',destination:'origin/main',unpushed:0,commits:[]});
+  assert.equal($('repositoryOriginRow').hidden,false);
+  assert.equal($('repositoryOriginLink').href,'https://github.com/RetroReversing/my-game');
+  assert.equal($('repositoryOriginLink').textContent,'github.com/RetroReversing/my-game ↗');
+  ctx.renderRepositoryPush({github_origin:'bad/repo?x=1',destination:'origin/main',unpushed:0,commits:[]});
+  assert.equal($('repositoryOriginRow').hidden,true);
+  assert.equal($('repositoryOriginLink').href,'');
+  ctx.renderRepositoryPush(null);
+  assert.equal($('repositoryOriginRow').hidden,true);
+}
+(async()=>{modes();originLink();await run();await run({failure:true});await run({switchProject:true});await reconnect();await reconnect({failure:true});await pull();await pull(true);})().catch(e=>{console.error(e);process.exit(1);});

@@ -4,8 +4,16 @@ let repositoryPushRequest = 0, repositoryPushPending = false, repositoryPushBusy
 let repositoryPullReview = null;
 let repositoryPushFollowing = null, repositoryForkFollowing = null;
 function currentRepositoryPushKey() { return `${S.slug || ""}\n${(typeof repositorySaveRoot === "undefined" ? $("repositoryFolder").value.trim() : repositorySaveRoot)}`; }
+const GITHUB_ORIGIN_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
 function renderRepositoryPush(state) {
   repositoryPushState = state;
+  const origin = state?.github_origin && GITHUB_ORIGIN_RE.test(state.github_origin) ? state.github_origin : "";
+  const originRow = $("repositoryOriginRow"), originLink = $("repositoryOriginLink");
+  if (originRow && originLink) {
+    originRow.hidden = !origin;
+    originLink.href = origin ? `https://github.com/${origin}` : "";
+    originLink.textContent = origin ? `github.com/${origin} ↗` : "";
+  }
   $("repositoryForkGo").hidden = !state?.github_origin && !state?.fork_job;
   $("repositoryForkGo").disabled = repositoryPushBusy || !!repositoryForkFollowing;
   const status = $("repositoryPushState"), details = $("repositoryUnpushedDetails");
