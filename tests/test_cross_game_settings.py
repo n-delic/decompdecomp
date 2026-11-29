@@ -98,3 +98,32 @@ def test_fanout_is_inline_for_automatic_passes_and_raises_trial_errors():
     with pytest.raises(NetworkError):
         with Fanout(manual, purpose='test fan-out') as fanout:
             fanout.submit(1, broken)
+
+
+def test_fanout_batches_and_flushes_async_db_writes():
+    import threading
+    from contextlib import contextmanager
+
+    from decompnet.app.cross_fanout import Fanout
+
+    batches = []
+
+    class FakeDB:
+        def executemany(self, sql, rows):
+            batches.append((sql.split()[2], list(rows)))
+
+    class FakeStore:
+        @contextmanager
+        def tx(self):
+            yield FakeDB()
+
+    store = FakeStore()
+    run = job(stop=threading.Event(), cross_exhaustive=True, donor_workers=4)
+    with Fanout(run, purpose='test async writes') as fanout:
+        for i in range(10):
+            fanout.submit(i, lambda i=i: (fanout.record_attempt(
+                store, (1, i, 2, i, 'miss', 'why', 0.0), (i, 'h', 1, 0.0, 'why')), 0)[1])
+    attempts = [row for table, rows in batches if 'cross_game_attempts' in table for row in rows]
+    misses = [row for table, rows in batches if 'twin_misses' in table for row in rows]
+    assert len(attempts) == 10
+    assert len(misses) == 10

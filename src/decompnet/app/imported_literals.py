@@ -141,11 +141,10 @@ def run(twins, agent, proj, other, donors, prints, units, settings, job, *, chec
                     adapt=partial(_adapt, name=row_full['name'], donor=code, target=target, big=big))
             except (NetworkError, OSError, ValueError) as error:
                 outcome, why = 'skip', str(error)
-            with store.tx() as db:
-                db.execute("INSERT INTO cross_game_attempts(project_id,function_id,source_project_id,"
-                           "source_function_id,outcome,reason,created_at) VALUES(?,?,?,?,?,?,?)",
-                           (proj['id'], row_full['id'], other['id'], donor['id'], outcome,
-                            ('Imported literal change: ' + why)[:WHY_CHARS], time.time()))
+            fanout.record_attempt(
+                store,
+                (proj['id'], row_full['id'], other['id'], donor['id'], outcome,
+                 ('Imported literal change: ' + why)[:WHY_CHARS], time.time()))
             if outcome == 'match':
                 count(job, cross_matched=1,
                       **({'reuse_matched': 1, 'reuse_bytes': row_full['size']} if hasattr(job, 'reuse_limit') else {}))

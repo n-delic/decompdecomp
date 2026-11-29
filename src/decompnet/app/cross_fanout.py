@@ -10,6 +10,7 @@ exactly as before, which is what automatic passes keep.
 """
 from __future__ import annotations
 
+import queue
 import threading
 import time
 from collections import defaultdict
@@ -102,8 +103,66 @@ class Fanout:
             self._room = threading.Semaphore(2 * self.width)
             slots = max(self.width, int(getattr(job, 'donor_compile_slots', 0) or 0) or self.width)
             self._compile_gate = threading.BoundedSemaphore(min(256, slots))
+            self._writes = queue.Queue()
+            self._writer = threading.Thread(target=self._write_loop, name='cross-game-db-writer', daemon=True)
+            self._writer.start()
         else:
             self._compile_gate = None
+            self._writes = None
+            self._writer = None
+
+    def record_attempt(self, store, attempt_row, miss_row=None):
+        """Queue a cross_game_attempts (and optional twin_misses) write so compile workers never block on SQLite."""
+        if self._writes is None:
+            self._flush_batch(store, [(attempt_row, miss_row)])
+            return
+        self._writes.put((store, attempt_row, miss_row))
+
+    @staticmethod
+    def _flush_batch(store, items):
+        with store.tx() as db:
+            db.executemany(
+                "INSERT INTO cross_game_attempts(project_id,function_id,source_project_id,"
+                "source_function_id,outcome,reason,created_at) VALUES(?,?,?,?,?,?,?)",
+                [attempt for attempt, _ in items])
+            misses = [miss for _, miss in items if miss is not None]
+            if misses:
+                db.executemany(
+                    "INSERT OR REPLACE INTO twin_misses(function_id,source_hash,project_id,at,why) "
+                    "VALUES(?,?,?,?,?)", misses)
+
+    def _write_loop(self):
+        while True:
+            item = self._writes.get()
+            if item is None:
+                self._writes.task_done()
+                return
+            batches = defaultdict(list)
+            count_items = 0
+            while True:
+                store, attempt_row, miss_row = item
+                batches[store].append((attempt_row, miss_row))
+                count_items += 1
+                if count_items >= 64:
+                    break
+                try:
+                    nxt = self._writes.get_nowait()
+                except queue.Empty:
+                    break
+                if nxt is None:
+                    self._writes.put(None)
+                    self._writes.task_done()
+                    break
+                item = nxt
+            try:
+                for store, rows in batches.items():
+                    self._flush_batch(store, rows)
+            except BaseException as error:
+                with self._lock:
+                    self._error = self._error or error
+            finally:
+                for _ in range(count_items):
+                    self._writes.task_done()
 
     def stopped(self):
         stop = getattr(self.job, 'stop', None)
@@ -173,12 +232,22 @@ class Fanout:
         with self._idle:
             while self._outstanding:
                 self._idle.wait(.1)
+        if self._writes is not None:
+            self._writes.join()
+
+    def _stop_writer(self):
+        if self._writes is not None and self._writer is not None:
+            self._writes.put(None)
+            self._writer.join()
+            self._writer = None
+            self._writes = None
 
     def close(self):
         """Wait for every submitted trial; the matches they made. Raises the first trial's error."""
         if self._pool is not None:
             self._pool.shutdown(wait=True)
             self._pool = None
+        self._stop_writer()
         if self._error is not None:
             raise self._error
         return self.matched
@@ -189,7 +258,9 @@ class Fanout:
     def __exit__(self, kind, value, traceback):
         if kind is None:
             self.close()
-        elif self._pool is not None:
-            self._pool.shutdown(wait=True)
-            self._pool = None
+        else:
+            if self._pool is not None:
+                self._pool.shutdown(wait=True)
+                self._pool = None
+            self._stop_writer()
         return False

@@ -1219,13 +1219,13 @@ class Twins:
                     if bounded and exhausted(job):
                         break
                     fanout.submit(b_id, functools.partial(self._rom_trial, agent, proj, other, a, pa, b_id, mine,
-                                                          source_symbols, target_symbols, header, job))
+                                                          source_symbols, target_symbols, header, job, fanout))
                 else:
                     continue
                 break
         return matched + fanout.matched
 
-    def _rom_trial(self, agent, proj, other, a, pa, b_id, mine, source_symbols, target_symbols, header, job):
+    def _rom_trial(self, agent, proj, other, a, pa, b_id, mine, source_symbols, target_symbols, header, job, fanout=None):
         """One same-code candidate from a ROM donor on one function; 1 if it matched."""
         from .cross_fanout import count
         from .cross_game_progress import report
@@ -1248,13 +1248,18 @@ class Twins:
         count(job, cross_tried=1, **({'reuse_attempts': 1} if bounded else {}))
         report(job, 'Compiling candidate', game=other['name'], function=b['name'], donor=a['name'])
         outcome, why = self._attempt_twin(agent, proj, a, b, source, origin=f" in {other['name']}", mapping=names)
-        with self.net.project_store(proj['id']).tx() as db:
-            db.execute("INSERT INTO cross_game_attempts(project_id,function_id,source_project_id,"
-                       "source_function_id,outcome,reason,created_at) VALUES(?,?,?,?,?,?,?)",
-                       (proj["id"], b_id, other["id"], a["function_id"], outcome, why[:WHY_CHARS], time.time()))
-            if outcome == "miss":
-                db.execute("INSERT OR REPLACE INTO twin_misses(function_id, source_hash, project_id, at, why) "
-                           "VALUES(?,?,?,?,?)", (b_id, self._miss_key(source), proj["id"], time.time(), why))
+        now = time.time()
+        attempt_row = (proj["id"], b_id, other["id"], a["function_id"], outcome, why[:WHY_CHARS], now)
+        miss_row = (b_id, self._miss_key(source), proj["id"], now, why) if outcome == "miss" else None
+        if fanout is not None:
+            fanout.record_attempt(self.net.project_store(proj['id']), attempt_row, miss_row)
+        else:
+            with self.net.project_store(proj['id']).tx() as db:
+                db.execute("INSERT INTO cross_game_attempts(project_id,function_id,source_project_id,"
+                           "source_function_id,outcome,reason,created_at) VALUES(?,?,?,?,?,?,?)", attempt_row)
+                if miss_row is not None:
+                    db.execute("INSERT OR REPLACE INTO twin_misses(function_id, source_hash, project_id, at, why) "
+                               "VALUES(?,?,?,?,?)", miss_row)
         if outcome != "match":
             return 0
         count(job, cross_matched=1, **({'reuse_matched': 1, 'reuse_bytes': b["size"]} if bounded else {}))
@@ -1794,13 +1799,10 @@ class Twins:
                     agent, proj, a, b, source, origin=f" in {other['name']}", mapping=names)
                 if fallback == 'match' or not why:
                     outcome, why = fallback, detail
-            with self.net.project_store(proj['id']).tx() as db:
-                db.execute("INSERT INTO cross_game_attempts(project_id,function_id,source_project_id,"
-                           "source_function_id,outcome,reason,created_at) VALUES(?,?,?,?,?,?,?)",
-                           (proj["id"], b_id, other["id"], a["id"], outcome, why[:WHY_CHARS], time.time()))
-                if fallback == "miss":
-                    db.execute("INSERT OR REPLACE INTO twin_misses(function_id,source_hash,project_id,at,why) "
-                               "VALUES(?,?,?,?,?)", (b_id, self._miss_key(source), proj["id"], time.time(), detail))
+            now = time.time()
+            attempt_row = (proj["id"], b_id, other["id"], a["id"], outcome, why[:WHY_CHARS], now)
+            miss_row = (b_id, self._miss_key(source), proj["id"], now, detail) if fallback == "miss" else None
+            fanout.record_attempt(self.net.project_store(proj['id']), attempt_row, miss_row)
             if outcome != "match":
                 return 0
             count(job, cross_matched=1, **({'reuse_matched': 1, 'reuse_bytes': b["size"]} if bounded else {}))
