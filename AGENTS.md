@@ -146,6 +146,8 @@ applies), `app/tools.py` (the MCP tools helpers get and their prompt; MCP is onl
 helpers it starts), `app/window.py` + `app/gtkwindow.py` + `app/macwindow.py` + `app/tray.py` (the window: Linux uses
 system GTK/WebKitGTK, macOS uses Cocoa/WebKit through the app's Python; the page answers only a window with the
 secret in its user agent; Linux and Windows have a tray icon; tests set `DECOMP_WINDOW=0` and `DECOMP_TRAY=0`),
+`app/sessions.py` (`decomp serve`'s browser pairing: one-time codes and session cookies, the one exception to the
+window's secret),
 `app/prompt_settings.py` (global and per-helper prompt overrides), `app/tool_policy.py` (which MCP tools helpers may use),
 `app/manual_mcp.py` (project-scoped credentials for manual MCP clients),
 `app/edition.py` (release or development copy), `app/saves.py` (a ROM project's work as plain files, and a project

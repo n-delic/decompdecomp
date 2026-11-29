@@ -39,8 +39,9 @@ def register(app: App) -> None:
 
     @mcp.custom_route("/", methods=["GET"])
     async def index(request: Request) -> Response:
+        host = request.headers.get("host")  # (an update's restart reloads here through the tunnel's port: sessions.py)
         paired = app.sessions is not None and app.sessions.paired(request)
-        if not paired and request.headers.get("host") not in allowed_hosts:
+        if not paired and host not in allowed_hosts and (app.sessions is None or sessions.cookie_for(host) is None):
             return JSONResponse({"error": "bad host"}, status_code=403)
         if not paired and not secrets.compare_digest(window.request_token(request), secret):
             if app.sessions is not None:  # `decomp serve`: a browser that hasn't paired yet
@@ -68,9 +69,9 @@ def register(app: App) -> None:
 
     @mcp.custom_route("/api/pair", methods=["POST"])
     async def new_link(request: Request) -> Response:
-        """A fresh one-time code, for `decomp serve` run again beside the running one (cli.py): where its own
-        terminal can't show the TUI's `b`, or the first link went unused for too long. Only `decomp`'s own commands
-        ask (the secret from server.json), not a paired browser."""
+        """A fresh one-time code, for `decomp serve` run again beside the running one (cli.py): the first link went
+        unused for too long, or another browser needs one. Only `decomp`'s own commands ask (the secret from
+        server.json), not a paired browser."""
         if request.headers.get("host") not in allowed_hosts:
             return JSONResponse({"error": "bad host"}, status_code=403)
         if not secrets.compare_digest(window.request_token(request), secret) or request.headers.get("x-decomp") != "1":

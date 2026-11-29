@@ -67,6 +67,8 @@ def register(app: App) -> None:
         """`decomp` run again while the app runs, or the tray icon: open the window, or bring it to the front."""
         if (bad := guard(request, write=True)):
             return bad
+        if app.sessions is not None:  # `decomp serve`: no window to open (cli.py says so)
+            return JSONResponse({"window": False, "serve": True})
         return JSONResponse({"window": await call(window.open_app)})
 
     @mcp.custom_route("/api/close", methods=["GET", "POST"])

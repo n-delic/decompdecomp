@@ -349,8 +349,8 @@ def test_only_decomps_own_commands_get_a_fresh_code(serving):
 
 
 def test_serve_again_shows_a_fresh_link_to_the_running_one(tmp_path):
-    """Where the TUI's `b` isn't there (no terminal), or the first link went unused: `decomp serve` again prints a
-    fresh link to the app already running, and starts nothing."""
+    """When the first link went unused, or another browser needs one: `decomp serve` again prints a fresh link to
+    the app already running, and starts nothing."""
     home = tmp_path / "home"
     serve = Serve(home)
     try:
@@ -372,4 +372,21 @@ def test_a_browser_that_hasnt_paired_is_told_how(serving):
     stranger = TestClient(browser.app, base_url=f"http://127.0.0.1:{PORT}")
     page = stranger.get("/")
     assert page.status_code == 401 and "one-time link" in page.text and "window of its own" not in page.text
-    assert "run <code>decomp serve</code> again" in page.text  # (with no terminal there's no TUI to ask)
+    assert "run <code>decomp serve</code> again" in page.text
+
+
+def test_a_browser_that_hasnt_paired_is_told_how_through_a_tunnel_too(serving):
+    """An update's restart ends every session and the page reloads through the tunnel's port: the browser is told how
+    to pair again there, not refused as a bad host. Other names are still refused."""
+    browser, _ = serving
+    page = TestClient(browser.app, base_url="http://localhost:7777").get("/")
+    assert page.status_code == 401 and "one-time link" in page.text
+    assert TestClient(browser.app, base_url="http://attacker.example:7777").get("/").status_code == 403
+
+
+def test_decomp_run_again_beside_serve_is_told_theres_no_window(serving):
+    """`decomp` (not `serve`) beside a running `decomp serve` asks it to open its window: it has none, and says it
+    serves browsers instead (cli.py), not that its window couldn't open."""
+    browser, _ = serving
+    own = {"User-Agent": f"{window.TOKEN_AGENT}{SECRET}", "X-Decomp": "1"}
+    assert browser.post("/api/window", json={}, headers=own).json() == {"window": False, "serve": True}

@@ -179,19 +179,32 @@ def run(args, serve: bool = False) -> int:
     prev = None if restarted else replace_older(state_file)
     if prev and serve:  # one app per home: `decomp serve` again shows a fresh link to the running one
         try:
-            code = _call(prev, "/api/pair", {}).get("code")
-        except (OSError, ValueError):
-            code = None
-        print(f"{edition.NAME} is already running" + (
-            f"; a fresh one-time link for the browser:\n  {link(prev['port'], code)}" if code else
-            " with a window of its own: it doesn't pair browsers (stop it with `decomp stop` to serve instead)"))
-        return 0
+            code, why = _call(prev, "/api/pair", {}).get("code"), "it gave no code"
+        except urllib.error.HTTPError as e:  # (404: the app with its own window, which has no sessions)
+            code, why = None, "window" if e.code == 404 else f"it answered {e.code} {e.reason}"
+        except (OSError, ValueError) as e:
+            code, why = None, f"it didn't answer ({e})"
+        if code:
+            print(f"{edition.NAME} is already running; a fresh one-time link for the browser:\n"
+                  f"  {link(prev['port'], code)}")
+            return 0
+        if why == "window":
+            print(f"{edition.NAME} is already running with a window of its own: it doesn't pair browsers "
+                  "(stop it with `decomp stop` to serve instead)")
+            return 0
+        print(f"{edition.NAME} is already running, but it couldn't make a link: {why}", file=sys.stderr)
+        return 1
     if prev:
         try:
-            shown = _call(prev, "/api/window", {}).get("window")
+            shown = _call(prev, "/api/window", {})
         except (OSError, ValueError):
-            shown = False
-        print(f"{edition.NAME} is already running" + ("" if shown else ": its window couldn't open (see above)"))
+            shown = {}
+        if shown.get("serve"):  # `decomp serve` runs it, with no window to open
+            print(f"{edition.NAME} is already running with no window (`decomp serve`): run `decomp serve` again for "
+                  "a link that pairs a browser")
+        else:
+            print(f"{edition.NAME} is already running"
+                  + ("" if shown.get("window") else ": its window couldn't open (see above)"))
         return 0
     if not serve and window.wanted() and (why := window.missing()):
         log.error("no window: %s", why)

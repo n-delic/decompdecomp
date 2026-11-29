@@ -26,7 +26,7 @@ import time
 
 COOKIE = "decomp_session"  # the browser's paired session, with the tunnel's port after it (cookie_for)
 TUNNEL = re.compile(r"(?:127\.0\.0\.1|localhost)(?::(\d{1,5}))?")  # the Host a browser sends through an SSH tunnel
-WAITING_CODES = 8  # `b` in the TUI shows one after another; more than this waiting is a stuck terminal
+WAITING_CODES = 8  # `decomp serve` run again makes one each time; more than this waiting is a stuck script
 CODE_SECONDS = 15 * 60  # how long a code shown and not used still works
 
 

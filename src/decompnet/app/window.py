@@ -91,7 +91,8 @@ def missing() -> str | None:
         return None
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):  # over ssh, or a text console
         return ("decompdecomp opens its own window, and there's no desktop here to show it on. "
-                "Start decompdecomp from a terminal in your desktop session (or from the apps menu).")
+                "Start decompdecomp from a terminal in your desktop session (or from the apps menu), or run "
+                "`decomp serve` to use it from a browser through an SSH tunnel.")
     probe = 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("WebKit2", "4.1")'
     try:
         ok = subprocess.run([SYSTEM_PYTHON, "-I", "-c", probe], capture_output=True, timeout=CHECK_SECONDS).returncode == 0
