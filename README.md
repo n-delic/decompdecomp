@@ -89,8 +89,8 @@ On Apple Silicon, install Rosetta before setup:
 softwareupdate --install-rosetta
 ```
 
-For PS2 Sony EE-GCC, run `brew install colima docker`, then choose **Prepare Linux runner** in Compilers & tools ([setup](docs/linux-compiler-vm.md)). Linux-only PS1 compilers need
-a Linux computer. Xcode Command Line Tools (`xcode-select --install`) are needed for some Mac tools.
+For PS2 Sony EE-GCC, run `brew install colima docker`, then choose **Prepare Linux runner** in Compilers & tools ([setup](docs/linux-compiler-vm.md)).
+Linux-only PS1 compilers need a Linux computer. Xcode Command Line Tools (`xcode-select --install`) are needed for some Mac tools.
 
 ## Start
 Type `decomp`, or open decompdecomp from your apps menu. It opens in its own window. On a server with no desktop, run `decomp serve` instead: it prints
@@ -100,9 +100,9 @@ a one-time link that pairs a browser reaching it through an SSH tunnel.
    PlayStation 2 game, the app offers to install that console's compilers first. Tick the box only if you accept the proprietary ones.
 2. **Start helper agents.** Click **Start agents**. Choose any API model (DeepSeek, OpenRouter, OpenAI, or a local model), or a CLI helper agent: Claude Code,
    Codex, Cursor Agent, Kimi Code, opencode, Antigravity CLI, ZCode CLI or Oh My Pi. Run several; they work on different functions at the same time.
-3. **Watch the map.** Each square is a function and turns green when it matches. The autopilot matches the easy functions at no cost before any helper agent
-   starts. For a difficult function with saved C, open its **Deep permuter** tab. Give a time and variant limit. It tries local rewrites with the same compiler and
-   byte check, saves each better result, and uses no AI tokens.
+3. **Watch the map.** Each square is a function and turns green when it matches. The autopilot matches the easy functions at no cost before
+   any helper agent starts. For a difficult function with saved C, open its **Deep permuter** tab. Give a time and variant limit. It tries local
+   rewrites with the same compiler and byte check, saves each better result, and uses no AI tokens.
 4. **Export.** Use **Export** in the project header. You get a decomp project that builds your game again, byte for byte.
 
 No whole game has been decompiled yet. The export uses matched C and assembly for the rest, so it still builds the game.
