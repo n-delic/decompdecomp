@@ -141,6 +141,8 @@ def signature(net, proj, fn, minutes, variants, compiler_profiles=None, shared=N
     inputs = ('deep-pass-profiles-v1', count, target, fn['best_source'], minutes, variants)
     if rank_candidates:
         inputs += ('cpu-constant-order-v1',)
+    if (cfg or (sweeps.config(proj['slug']) if sweeps else {})).get('all_repairs', False):
+        inputs += ('all-repairs-v1',)
     fork = shared['fork'] if shared is not None and 'fork' in shared else net.fork_slug(proj['slug'])
     if not fork and (stamp := targeted_retry.stamp(proj, fn, residual, rules)):
         inputs += (stamp,)
@@ -306,7 +308,7 @@ class Sweeps:
         with looking(self.net):  # (its settings row: no saved files needed)
             proj = self.net.project_row(slug)
         row = self._store(slug).one('SELECT value FROM settings WHERE key=?', f'deep-sweep:{proj["id"]}')
-        return {'threads': 0, 'threads_per_function': 1, 'compiler_profiles': 1, 'loop': True, 'rank_candidates': False, 'function_order': 'smart'} | (json.loads(row['value']) if row else {'enabled': False, 'minutes': 5, 'max_variants': DEFAULT_VARIANTS})
+        return {'threads': 0, 'threads_per_function': 1, 'compiler_profiles': 1, 'loop': True, 'rank_candidates': False, 'all_repairs': False, 'function_order': 'smart'} | (json.loads(row['value']) if row else {'enabled': False, 'minutes': 5, 'max_variants': DEFAULT_VARIANTS})
 
     def save(self, slug, cfg):
         with looking(self.net):
@@ -514,13 +516,15 @@ class Sweeps:
                                    'completed': completed, 'errors': errors, 'attention': attention, 'state': job.get('state', 'idle'), **current,
                                    'progress': job.get('progress', {}), 'error': job.get('error')}
 
-    def start(self, slug, minutes=5, max_variants=DEFAULT_VARIANTS, repeat=False, threads=0, compiler_profiles=1, loop=True, threads_per_function=1, maximum_throughput=False, compile_slots=0, rank_candidates=False, function_order='smart'):
+    def start(self, slug, minutes=5, max_variants=DEFAULT_VARIANTS, repeat=False, threads=0, compiler_profiles=1, loop=True, threads_per_function=1, maximum_throughput=False, compile_slots=0, rank_candidates=False, function_order='smart', *, all_repairs=False):
         throughput = deep_throughput.options(maximum_throughput, compile_slots)
         from . import deep_profiles
         if not isinstance(loop, bool):
             raise NetworkError('Loop indefinitely must be true or false.')
         if not isinstance(rank_candidates, bool):
             raise NetworkError('CPU constant ranking must be true or false.')
+        if not isinstance(all_repairs, bool):
+            raise NetworkError('Try every known repair must be true or false.')
         if function_order not in FUNCTION_ORDERS:
             raise NetworkError('Choose which functions to search first: ' + ', '.join(FUNCTION_ORDERS) + '.')
         deep_profiles.validate(compiler_profiles)
@@ -546,7 +550,7 @@ class Sweeps:
                                "(SELECT id FROM functions WHERE project_id=? AND status='open')", (pid,))
                     deep_source_recovery.reset(db, pid)
             self.save(slug, {'runtime_seconds': self.config(slug).get('runtime_seconds', 0),
-                             'enabled': True, 'minutes': minutes, 'max_variants': max_variants, 'threads': threads, 'threads_per_function': threads_per_function, 'compiler_profiles': compiler_profiles, 'metrics_started': True, 'loop': loop, 'rank_candidates': rank_candidates, 'function_order': function_order, **throughput})
+                             'enabled': True, 'minutes': minutes, 'max_variants': max_variants, 'threads': threads, 'threads_per_function': threads_per_function, 'compiler_profiles': compiler_profiles, 'metrics_started': True, 'loop': loop, 'rank_candidates': rank_candidates, 'all_repairs': all_repairs, 'function_order': function_order, **throughput})
             job = self.jobs.start('deep-permutation-pass', lambda log: self.timed_run(slug, minutes, max_variants, log, threads, loop),
                                   project=slug, cancel_message='Deep pass stopped. Verified improvements and completed passes are saved.')
             self.active[slug] = {'job': job}
@@ -950,6 +954,8 @@ class Sweeps:
                        {} if count == 1 else {'compiler_profiles': count})
             if cfg.get('rank_candidates', False):
                 options['rank_candidates'] = True
+            if cfg.get('all_repairs', False):
+                options['all_repairs'] = True
             if expanded_budget:
                 options['expanded_budget'] = True
             lanes = getattr(log, 'deep_lanes', None)

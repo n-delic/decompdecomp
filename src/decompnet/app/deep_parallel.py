@@ -38,7 +38,7 @@ class Lane:
             self.ready.set()
 
 
-def run(net, slug, name, minutes, variants, log, profiles, count, *, rank_candidates=False):
+def run(net, slug, name, minutes, variants, log, profiles, count, *, rank_candidates=False, all_repairs=False):
     from . import deep_permuter, workers
     proj, before = deep_permuter.validate_function(net, slug, name)
     from ..candidate_scope import key
@@ -103,6 +103,8 @@ def run(net, slug, name, minutes, variants, log, profiles, count, *, rank_candid
             check()
             allowance = variants//count + (index < variants % count)
             order = {'rank_candidates': True} if rank_candidates else {}
+            if all_repairs:
+                order['all_repairs'] = True
             return deep_permuter._run(net, slug, name, minutes, allowance, output, profiles, lane=lane, **order)
         except deep_permuter.SearchLimit as error:
             return dict(updates.get(index, {}), reason=str(error))

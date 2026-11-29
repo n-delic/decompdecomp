@@ -2046,7 +2046,7 @@ def test_function_deep_job_can_be_reattached_and_duplicate_start_is_reused(app, 
 def test_deep_sweep_routes_validate_start_stop_and_status(app, monkeypatch):
     client, net, _ = app
     calls = []
-    monkeypatch.setattr(net.deep_sweeps, 'start', lambda *args: calls.append(args) or {'job':'sweep','enabled':True})
+    monkeypatch.setattr(net.deep_sweeps, 'start', lambda *args, **kwargs: calls.append(args) or {'job':'sweep','enabled':True})
     monkeypatch.setattr(net.deep_sweeps, 'stop', lambda slug: {'enabled':False,'project':slug})
     monkeypatch.setattr(net.deep_sweeps, 'status', lambda slug, full=False: {'project':slug,'completed':2})
     assert client.get('/api/permuter/pass?slug=example').json()['completed'] == 2
@@ -3789,7 +3789,7 @@ def test_deep_maximum_options_reach_jobs_and_reject_invalid_limits(app, monkeypa
     for change in ({'compile_slots':257},{'maximum_throughput':'yes'}):
         assert client.post('/api/permuter/function',json=payload|change,headers={'X-Decomp':'1'}).status_code==400
     starts=[]
-    monkeypatch.setattr(net.deep_sweeps,'start',lambda *args:starts.append(args) or {'job':'maximum-pass'})
+    monkeypatch.setattr(net.deep_sweeps,'start',lambda *args,**kwargs:starts.append(args) or {'job':'maximum-pass'})
     assert client.post('/api/permuter/pass',json=payload,headers={'X-Decomp':'1'}).status_code==200
     # start() takes rank_candidates (default False) and function_order (default 'smart') last, after maximum_throughput and compile_slots.
     assert starts[0][-4:]==(True,10,False,'smart')

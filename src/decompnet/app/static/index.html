@@ -792,6 +792,7 @@
             <option value="random">In random order</option>
           </select><small>The order a pass takes the project's open functions in. A function without a score yet is searched last (after its baseline is measured).</small></label>
           <h3>CPU use</h3>
+          <label class="deep-sweep-repeat"><input id="deepSweepAllRepairs" type="checkbox"><span>Try every known repair<small>Ignore the minutes and candidate limits: visit every targeted repair the search knows for each function, with no random rewrites.</small></span></label>
           <label class="deep-sweep-repeat"><input id="deepSweepRankCandidates" type="checkbox"><span>CPU constant ranking (experimental)<small>Try random edits with constants closer to the target first when MIPS immediate pairs are available.</small></span></label>
           <label class="deep-sweep-repeat"><input id="deepSweepMaximum" type="checkbox"><span>Maximum throughput<small>Use all detected CPU cores, dedicated candidate generators and a shared compiler pool.</small></span></label>
           <div class="local-search-option-pair"><label class="field"><span>Concurrent compiles (1–256)</span><input id="deepSweepCompileSlots" type="number" min="1" max="256" placeholder="auto"><small>Shared across all search workers. Blank uses the automatic allowance for the selected mode.</small></label><label class="field"><span>Functions at a time (1 or more)</span><input id="deepSweepThreads" type="number" min="1" placeholder="auto"><small>Leave blank for automatic.</small></label></div>

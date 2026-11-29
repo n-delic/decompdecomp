@@ -1365,6 +1365,25 @@ def test_cpu_ranking_reopens_completed_sweep_and_reaches_search(sweep, monkeypat
         obj.start('game', rank_candidates='yes')
 
 
+def test_all_repairs_reopens_completed_sweep_and_reaches_search(sweep, monkeypatch):
+    obj, net, _, _ = sweep
+    assert obj.run('game', 1, 10, Log())['functions_tested'] == 2
+    obj.save('game', obj.config('game') | {'all_repairs': True})
+    assert obj.history('game', net._function('f0', 'game'))['stale']
+    assert obj.control('game')['all_repairs'] is True
+    calls = []
+
+    def search(net, slug, name, minutes, variants, log, *, all_repairs):
+        calls.append((name, all_repairs))
+        return {'tested': 1, 'matched': False}
+
+    monkeypatch.setattr(deep_permuter, 'run', search)
+    assert obj.run('game', 1, 10, Log())['functions_tested'] == 2
+    assert calls == [('f0', True), ('f1', True)]
+    with pytest.raises(NetworkError, match='every known repair'):
+        obj.start('game', all_repairs='yes')
+
+
 def rows_and_details():
     rows = [{'id': i, 'name': f'f{i}', 'size': size} for i, size in enumerate([400, 40, 4000, 80, 16, 800], start=1)]
     details = {1: {'best_score': 300, 'n_insns': 100, 'vram': 0x6000}, 2: {'best_score': 5, 'n_insns': 10, 'vram': 0x1000},
