@@ -10,6 +10,7 @@ from elftools.elf.elffile import ELFFile
 
 from ..elfobj import _function_symbols, section_target
 from ..network import IN_BUILD
+from ..project import settings
 from ..rom import match
 from ..rom.symbols import Symbol
 from .source_assembly import fingerprint, verified
@@ -444,7 +445,7 @@ def _linked_relocs(relocs):
 
 def known_proof(console, proj, fn):
     """Bind a curated SDK identity to the current function and its analysis image."""
-    cfg = json.loads(proj['config'])
+    cfg = settings(proj['config'])  # (shared parse: called per asm function under the project lock)
     code = bytes(fn['target'] or b'')
     found = known_identity(console, cfg, code, has_relocs=bool(_linked_relocs(json.loads(fn['relocs'] or '[]'))))
     if not found or fn['size'] != len(code):

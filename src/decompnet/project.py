@@ -14,7 +14,7 @@ from .compiler import CompilerConfig
 # Settings parsed, by their text: a PC game's are about 200 KB, and one request read them 4 to 12 times (a range
 # check after a match, 462 times); a deep search read a MIPS game's 366 KB again for every candidate, about 3 ms
 # each time. A few versions are kept: each change of a project's settings is a new text.
-SETTINGS_KEPT = 8
+SETTINGS_KEPT = 16  # (a game with 200 asm functions re-read its 1 MB settings 800 times in one sync; with 8, a few busy projects evicted each other)
 _settings: dict[str, dict] = {}
 _settings_lock = threading.Lock()
 

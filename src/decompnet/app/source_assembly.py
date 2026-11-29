@@ -11,13 +11,13 @@ from pathlib import Path
 from .. import toolchains
 from ..compiler import compile_assembly
 from ..network import IN_BUILD, NetworkError
-from ..project import compiler_config, compiler_for
+from ..project import compiler_config, compiler_for, settings
 
 SUFFIXES={'.s','.asm'}
 
 
 def fingerprint(proj, fn):
-    cfg=json.loads(proj['config']);profile=compiler_for(cfg,fn['vram'], fn)
+    cfg=settings(proj['config']);profile=compiler_for(cfg,fn['vram'], fn)  # (shared parse: this ran per function under the project lock, 4 ms each on a 1 MB config)
     return hashlib.sha256(repr((cfg.get('rom',{}).get('sha1'),fn['vram'],fn['size'],
                                bytes(fn['target'] or b''),dict(fn).get('relocs'),cfg.get('gp'),cfg.get('big_endian'),profile)).encode()).hexdigest()
 
@@ -29,7 +29,7 @@ def verified(proj, fn):
         from .. import consoles
         from ..forks.sdk_evidence import reverify
         try:
-            cfg = json.loads(proj['config'])
+            cfg = settings(proj['config'])
             symbol = json.loads(fn['meta'] or '{}').get('symbol')
             return (fn['status'] == 'asm' and proof.get('verified') is True and isinstance(symbol, str)
                     and reverify(consoles.of(cfg), Path(proj['root']), fn['unit'], symbol, int(fn['size']), proof))
@@ -38,7 +38,7 @@ def verified(proj, fn):
     if proof.get('verification_method')=='builtin-sdk-digest':
         from .. import consoles
         from .sdk_assembly import known_proof
-        current=known_proof(consoles.of(json.loads(proj['config'])),proj,fn)
+        current=known_proof(consoles.of(settings(proj['config'])),proj,fn)
         if not current or current['target_sha256']!=proof.get('target_sha256') or current['names']!=proof.get('names'):return False
     elif proof.get('verification_method') in ('sdk-signature','user-confirmed'):
         pass  # library detection's evidence: the target fingerprint below still has to be the one it saw
