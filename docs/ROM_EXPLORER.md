@@ -223,8 +223,8 @@ mapping remains planned before these tools can reach project-mode consoles.
 N64 scene scans can identify local mesh parts in supported ring-LZ records when a
 captured descriptor links vertex and polygon tables and both complete tables match
 unique cartridge records. The model browser exposes connected, nonplanar parts;
-joint placement, materials and animation are not reconstructed. Ambiguous records
-are left out. A later scene can be captured with the controller-guided scan.
+joint placement, materials and animation are not reconstructed. When compressed polygon records share geometry, captured table IDs can identify
+the matching record. Records that remain ambiguous are left out. A later scene can be captured with the controller-guided scan.
 
 ### Automatic native textures
 
