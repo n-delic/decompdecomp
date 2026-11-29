@@ -379,12 +379,19 @@ def expand_macros(header: str) -> str:
     return "\n".join(lines)
 
 
+# a string or character literal, whose brackets and commas aren't the call's (`f(char s[sizeof("(")])`)
+_LITERAL = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'')
+
+
 def _call_args(text: str, at: int) -> tuple[list[str], int] | None:
     """The arguments of the call whose `(` is at `at` (split at its own commas), and where it ends; None if it
     doesn't close on this text."""
-    depth, args, start = 0, [], at + 1
-    for i in range(at, len(text)):
+    depth, args, start, i = 0, [], at + 1, at
+    while i < len(text):
         ch = text[i]
+        if ch in "\"'" and (literal := _LITERAL.match(text, i)):
+            i = literal.end()
+            continue
         if ch in "([{":
             depth += 1
         elif ch in ")]}":
@@ -394,6 +401,7 @@ def _call_args(text: str, at: int) -> tuple[list[str], int] | None:
         elif ch == "," and depth == 1:
             args.append(text[start:i])
             start = i + 1
+        i += 1
     return None
 
 
