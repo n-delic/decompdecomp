@@ -344,6 +344,61 @@ def _unentered_call_fragments(image, ranges):
                 yield at, at+12
                 break
 
+def _unentered_leaf_call_prefixes(image, ranges):
+    """A dead call after a return can falsely enter a closed leaf's interior."""
+    from ...arch.mips import is_frame
+    from ...arch.mips_code_recovery import called_extent, leaf_extent
+    from ...arch.mips_references import references
+
+    candidates = []
+    for lo, hi, base in ranges:
+        for match in re.finditer(rb'\x03\xe0\x00\x08....', image[lo:min(hi, len(image))], re.S):
+            at = lo + match.end()
+            if at % 4 or at + 16 > min(hi, len(image)):
+                continue
+            restore = int.from_bytes(image[at-4:at], 'big')
+            if restore >> 16 != 0x27bd or not 0 < (restore & 0xffff) <= 0x400:
+                continue
+            first, second, call, frame = struct.unpack_from('>4I', image, at)
+            if first >> 26 == second >> 26 == 33 and call >> 26 == 3 and is_frame(frame):
+                candidates.append((lo, hi, base, at, call))
+    if not candidates:
+        return
+    entries, calls, sources_by_target = set(), {}, {}
+    for lo, hi, base in ranges:
+        for target, source, kind in references(image, lo, min(hi, len(image)), base):
+            entries.add(target)
+            sources_by_target.setdefault(target, set()).add(source)
+            if kind == 'call':
+                calls.setdefault(target, set()).add(source)
+    for lo, hi, base, at, call in candidates:
+        address = base + at - lo
+        if (not called_extent(image, at+12, min(hi, len(image)), address+12, cpu='vr4300')
+                or any(address+i in entries or (address+i).to_bytes(4, 'big') in image for i in (0, 4, 8))
+                or any(sum(a <= at+i < b for a, b, _ in ranges) != 1 for i in (0, 4, 8))
+                or any(sum(v <= address+i < v+b-a for a, b, v in ranges) != 1 for i in (0, 4, 8))):
+            continue
+        target = ((address+12) & 0xf0000000) | ((call & 0x3ffffff) << 2)
+        if (target.to_bytes(4, 'big') in image
+                or any(source != at+8 for source in sources_by_target.get(target, ()))):
+            continue
+        owners = [(a, b, v) for a, b, v in ranges if v <= target < v+b-a]
+        if len(owners) != 1:
+            continue
+        a, b, v = owners[0]
+        target_offset = a + target - v
+        for entry, sources in calls.items():
+            if not v <= entry < target or target-entry > 0x1000 or len(sources) < 2:
+                continue
+            start = a + entry - v
+            size = leaf_extent(image, start, min(b, len(image)), entry, cpu='vr4300')
+            if (size and start < target_offset < start+size
+                    and sum(not start <= source < start+size and not at <= source < at+12
+                            for source in sources) >= 2):
+                yield at, at+12
+                break
+
+
 def _unentered_invalid_jump_prefixes(image, ranges):
     """A text range can begin with data before an independently closed frame."""
     from ...arch.mips import is_frame
@@ -463,6 +518,7 @@ def apply(config, image, log=print):
     regions = sorted([*spans(image), *_startup_padding(image, code), *_stack_padding(image, code),
                       *_leading_code_pointer_tables(image, code), *_unentered_call_words(image, code),
                       *_unentered_invalid_jump_prefixes(image, code), *_unentered_call_fragments(image, code),
+                      *_unentered_leaf_call_prefixes(image, code),
                       *unentered_rsp_markers(image, code),
                       *_unentered_source_fragments(image, code)])
     if not regions:

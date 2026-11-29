@@ -246,6 +246,23 @@ def test_dead_call_fragment_cannot_split_a_closed_called_frame():
         assert not list(inline_data._unentered_call_fragments(damaged, ranges))
 
 
+def test_unentered_call_prefix_cannot_split_a_closed_called_leaf():
+    import struct
+
+    image = bytearray(512)
+    jal = lambda offset: 0x0c000000 | ((0x80000000+offset) >> 2) & 0x3ffffff
+    struct.pack_into('>3I', image, 0, jal(256), 0, jal(256))
+    struct.pack_into('>9I', image, 32, 0x03e00008, 0x27bd0018, 0x8670002c, 0x86640040,
+                     jal(260), 0x27bdffe8, 0xafbf0010, 0x03e00008, 0x27bd0018)
+    struct.pack_into('>4I', image, 256, 0x24840001, 0x24820001, 0x03e00008, 0)
+    ranges = [(0, len(image), 0x80000000)]
+    assert list(inline_data._unentered_leaf_call_prefixes(image, ranges)) == [(40, 52)]
+    for at, value in ((12, jal(44)), (12, 0x8000002c), (12, jal(260)), (8, 0), (36, 0), (264, 0)):
+        damaged = bytearray(image)
+        struct.pack_into('>I', damaged, at, value)
+        assert not list(inline_data._unentered_leaf_call_prefixes(damaged, ranges))
+
+
 def test_unentered_invalid_jump_before_closed_frame_is_data():
     import struct
 
