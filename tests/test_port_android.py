@@ -61,7 +61,8 @@ def test_the_apk_is_signed_with_v2_and_holds_the_game_the_activity_and_the_rom(t
     apk = (dest / "Rally64.apk").read_bytes()
     with zipfile.ZipFile(dest / "Rally64.apk") as z:
         assert sorted(z.namelist()) == ["AndroidManifest.xml", "lib/arm64-v8a/libgame.so", "lib/arm64-v8a/libglue.so",
-                                        "lib/arm64-v8a/librom.so"]
+                                        "lib/arm64-v8a/librom.so", "lib/arm64-v8a/libtouch.so"]
+        assert z.read("lib/arm64-v8a/libtouch.so")[:4] == b"DDT1"
         assert z.read("lib/arm64-v8a/librom.so") == rom.read_bytes()
     eocd = apk.rindex(b"PK\x05\x06")
     cd, = struct.unpack_from("<I", apk, eocd + 16)

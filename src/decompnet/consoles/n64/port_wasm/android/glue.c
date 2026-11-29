@@ -11,6 +11,10 @@
  *
  * Buttons as the N64's: A is A, B, X and Y are B, the left stick and the d-pad steer, the right stick is the C
  * buttons, L1 is L, R1 is R, L2 and R2 are Z, START is START, SELECT is C-down. BACK quits.
+ *
+ * Touch controls (port/wasm/touch.py, the Porting tab's editor): lib/arm64-v8a/libtouch.so holds the layout, each
+ * control drawn over the game at its own opacity untouched and pressed. Buttons press while any finger is on them (a
+ * finger can slide from one to the next); a stick or d-pad keeps the finger that first touched it.
  */
 typedef unsigned long size_t;
 typedef long ssize_t;
@@ -40,6 +44,7 @@ int chmod(const char *, unsigned);
 int usleep(unsigned);
 void _exit(int);
 void *malloc(size_t);
+void *realloc(void *, size_t);
 void free(void *);
 void *memcpy(void *, const void *, size_t);
 void *memset(void *, int, size_t);
@@ -73,6 +78,12 @@ int32_t AInputEvent_getType(const AInputEvent *);
 int32_t AKeyEvent_getAction(const AInputEvent *);
 int32_t AKeyEvent_getKeyCode(const AInputEvent *);
 float AMotionEvent_getAxisValue(const AInputEvent *, int32_t, size_t);
+int32_t AInputEvent_getSource(const AInputEvent *);
+int32_t AMotionEvent_getAction(const AInputEvent *);
+size_t AMotionEvent_getPointerCount(const AInputEvent *);
+int32_t AMotionEvent_getPointerId(const AInputEvent *, size_t);
+float AMotionEvent_getX(const AInputEvent *, size_t);
+float AMotionEvent_getY(const AInputEvent *, size_t);
 
 typedef struct AAudioStreamBuilder AAudioStreamBuilder;
 typedef struct AAudioStream AAudioStream;
@@ -135,6 +146,8 @@ static pid_t game = -1;
 static int frames_fd = -1, buttons_fd = -1;
 static pthread_t reader;
 
+static void load_touch(const char *path);
+
 static void start_game(void) {
     Dl_info self;
     if (!dladdr((const void *)start_game, &self) || !self.dli_fname) { LOG("can't find the app's own folder"); return; }
@@ -146,6 +159,9 @@ static void start_game(void) {
     dir[n] = 0;
     snprintf(program, sizeof program, "%slibgame.so", dir);
     snprintf(rom, sizeof rom, "%slibrom.so", dir);
+    static char layout[1100];
+    snprintf(layout, sizeof layout, "%slibtouch.so", dir);
+    load_touch(layout);
     snprintf(save, sizeof save, "%s/game.eep", activity->internalDataPath);
     snprintf(log, sizeof log, "%s/play.log", activity->internalDataPath);
     int frames[2], buttons[2];
@@ -183,6 +199,101 @@ static ANativeWindow *window;
 static int drawing; /* the reader is using `window`: onNativeWindowDestroyed waits for it */
 static int geometry_w, geometry_h;
 
+/* ---------------------------------------------------------------- touch controls */
+
+typedef struct {
+    uint8_t kind, output, alpha, alpha_pressed; /* kind: 0 button, 1 stick, 2 d-pad; output: 0 d-pad, 1 stick */
+    float x, y, w, h;                            /* centre in screen fractions, size in screen heights */
+    uint16_t mask, img_w, img_h;
+    const uint8_t *rgba;
+    int pressed, pointer;                        /* pointer: the finger a stick or d-pad keeps, or -1 */
+    float dx, dy;                                /* a stick's or d-pad's push, -1..1 (down is +) */
+} Control;
+static Control *controls;
+static int control_count, touch_enabled, touch_hide_with_pad, pad_used;
+static float screen_w, screen_h; /* the window in touch coordinates (onContentRectChanged) */
+static uint16_t touch_mask;
+static float touch_x, touch_y;
+static int touch_stick;
+
+static void load_touch(const char *path) {
+    int fd = open(path, 0);
+    if (fd < 0) return;
+    size_t size = 0, room = 1 << 20;
+    uint8_t *data = malloc(room);
+    for (ssize_t r; data && (r = read(fd, data + size, room - size)) > 0;) {
+        size += (size_t)r;
+        if (size == room) data = realloc(data, room *= 2);
+    }
+    close(fd);
+    if (!data || size < 12 || data[0] != 'D' || data[1] != 'D' || data[2] != 'T' || data[3] != '1') return;
+    uint32_t flags, count;
+    memcpy(&flags, data + 4, 4);
+    memcpy(&count, data + 8, 4);
+    if (count > 64) return;
+    controls = malloc(sizeof *controls * (count ? count : 1));
+    size_t at = 12;
+    for (uint32_t i = 0; i < count; i++) {
+        Control *c = &controls[i];
+        if (at + 28 > size) return;
+        c->kind = data[at]; c->output = data[at + 1]; c->alpha = data[at + 2]; c->alpha_pressed = data[at + 3];
+        memcpy(&c->x, data + at + 4, 4); memcpy(&c->y, data + at + 8, 4);
+        memcpy(&c->w, data + at + 12, 4); memcpy(&c->h, data + at + 16, 4);
+        memcpy(&c->mask, data + at + 20, 2); memcpy(&c->img_w, data + at + 22, 2); memcpy(&c->img_h, data + at + 24, 2);
+        at += 28;
+        size_t bytes = (size_t)c->img_w * c->img_h * 4;
+        if (at + bytes > size) return;
+        c->rgba = data + at;
+        at += bytes;
+        c->pointer = -1;
+        control_count = (int)i + 1;
+    }
+    touch_enabled = flags & 1;
+    touch_hide_with_pad = (flags & 2) != 0;
+    LOG("%d touch controls", control_count);
+}
+
+static void blend(uint32_t *px, const uint8_t *s, int alpha) {
+    int a = s[3] * alpha / 255;
+    if (!a) return;
+    uint32_t d = *px;
+    int r = (s[0] * a + (int)(d & 0xff) * (255 - a)) / 255, g = (s[1] * a + (int)(d >> 8 & 0xff) * (255 - a)) / 255,
+        b = (s[2] * a + (int)(d >> 16 & 0xff) * (255 - a)) / 255;
+    *px = 0xff000000u | (uint32_t)b << 16 | (uint32_t)g << 8 | (uint32_t)r;
+}
+
+/* An image (iw x ih RGBA) into the rectangle centred on cx, cy, sized pw x ph, in the window buffer */
+static void blit(ANativeWindow_Buffer *buf, const uint8_t *rgba, int iw, int ih, float cx, float cy, float pw, float ph,
+                 int alpha) {
+    int x0 = (int)(cx - pw / 2), y0 = (int)(cy - ph / 2), w = (int)pw, h = (int)ph;
+    if (w <= 0 || h <= 0) return;
+    for (int y = y0 < 0 ? 0 : y0; y < y0 + h && y < buf->height; y++) {
+        uint32_t *row = (uint32_t *)buf->bits + (size_t)y * buf->stride;
+        const uint8_t *src = rgba + (size_t)((y - y0) * ih / h) * iw * 4;
+        for (int x = x0 < 0 ? 0 : x0; x < x0 + w && x < buf->width; x++) blend(&row[x], src + (x - x0) * iw / w * 4, alpha);
+    }
+}
+
+static void draw_touch(ANativeWindow_Buffer *buf) {
+    if (!touch_enabled || (touch_hide_with_pad && pad_used)) return;
+    float W = (float)buf->width, H = (float)buf->height;
+    for (int i = 0; i < control_count; i++) {
+        Control *c = &controls[i];
+        float cx = c->x * W, cy = c->y * H, pw = c->w * H, ph = c->h * H;
+        blit(buf, c->rgba, c->img_w, c->img_h, cx, cy, pw, ph, c->pressed ? c->alpha_pressed : c->alpha);
+        if (c->kind == 1 && c->pressed) { /* the knob, where the finger pushes it */
+            static uint8_t knob[32 * 32 * 4];
+            if (!knob[16 * 128 + 64 + 3])
+                for (int y = 0; y < 32; y++)
+                    for (int x = 0; x < 32; x++) {
+                        int dx = x * 2 - 31, dy = y * 2 - 31;
+                        if (dx * dx + dy * dy <= 31 * 31) { uint8_t *p = &knob[(y * 32 + x) * 4]; p[0] = p[1] = p[2] = 240; p[3] = 255; }
+                    }
+            blit(buf, knob, 32, 32, cx + c->dx * pw / 2, cy + c->dy * ph / 2, pw * 0.4f, ph * 0.4f, c->alpha_pressed);
+        }
+    }
+}
+
 static void draw(const uint8_t *rgb, int w, int h) {
     STORE(&drawing, 1);
     ANativeWindow *win = LOAD(&window);
@@ -211,6 +322,7 @@ static void draw(const uint8_t *rgb, int w, int h) {
                 row[x] = 0xff000000u | (uint32_t)s[2] << 16 | (uint32_t)s[1] << 8 | s[0];
             }
         }
+        draw_touch(&buf);
         ANativeWindow_unlockAndPost(win);
     }
     STORE(&drawing, 0);
@@ -315,6 +427,7 @@ static void send_buttons(void) {
     int up = KEY(S_UP) || hat_y < -0.5f, down = KEY(S_DOWN) || hat_y > 0.5f;
     int left = KEY(S_LEFT) || hat_x < -0.5f, right = KEY(S_RIGHT) || hat_x > 0.5f;
     uint16_t b = 0;
+    b |= touch_mask;
     if (KEY(S_A)) b |= 0x8000;
     if (KEY(S_B) || KEY(S_X) || KEY(S_Y)) b |= 0x4000;
     if (KEY(S_L2) || KEY(S_R2) || trig_l > 0.5f || trig_r > 0.5f) b |= 0x2000;
@@ -332,6 +445,7 @@ static void send_buttons(void) {
     float fx = axis_x * 80, fy = -axis_y * 80;
     if (left) fx = -80; else if (right) fx = 80;
     if (up) fy = 80; else if (down) fy = -80;
+    if (touch_stick) { fx = touch_x * 80; fy = -touch_y * 80; }
     if (fx > -6 && fx < 6) fx = 0; /* the stick's dead zone */
     if (fy > -6 && fy < 6) fy = 0;
     uint8_t state[4] = {(uint8_t)b, (uint8_t)(b >> 8), (uint8_t)(int8_t)fx, (uint8_t)(int8_t)fy};
@@ -339,6 +453,58 @@ static void send_buttons(void) {
         || buttons_fd < 0) return;
     memcpy(last_sent, state, 4);
     send(buttons_fd, state, 4, MSG_NOSIGNAL);
+}
+
+/* Every finger on the screen, against every control: what's pressed and where the sticks are pushed */
+static void touched(AInputEvent *ev) {
+    int action = AMotionEvent_getAction(ev), kind = action & 0xff, lifted = -1;
+    size_t n = AMotionEvent_getPointerCount(ev);
+    if (kind == 1 || kind == 3) n = 0;                                   /* UP, CANCEL: no finger left */
+    if (kind == 6) lifted = AMotionEvent_getPointerId(ev, (size_t)(action >> 8 & 0xff)); /* POINTER_UP */
+    pad_used = 0;
+    float H = screen_h > 0 ? screen_h : 1, W = screen_w > 0 ? screen_w : 1;
+    uint16_t mask = 0;
+    int stick = 0;
+    float sx = 0, sy = 0;
+    for (int i = 0; i < control_count; i++) controls[i].pressed = 0;
+    for (int i = 0; i < control_count; i++) { /* a stick or d-pad lets go when its finger does */
+        Control *c = &controls[i];
+        int kept = 0;
+        for (size_t p = 0; p < n; p++)
+            if (AMotionEvent_getPointerId(ev, p) == c->pointer && c->pointer != lifted) kept = 1;
+        if (!kept) c->pointer = -1;
+    }
+    for (size_t p = 0; p < n; p++) {
+        int id = AMotionEvent_getPointerId(ev, p);
+        if (id == lifted) continue;
+        float tx = AMotionEvent_getX(ev, p), ty = AMotionEvent_getY(ev, p);
+        int held = 0;
+        for (int i = 0; i < control_count; i++) if (controls[i].pointer == id) held = 1;
+        for (int i = 0; i < control_count; i++) {
+            Control *c = &controls[i];
+            float cx = c->x * W, cy = c->y * H, hw = c->w * H / 2, hh = c->h * H / 2;
+            float dx = (tx - cx) / hw, dy = (ty - cy) / hh;
+            if (c->kind == 0) {
+                if (!held && dx >= -1.1f && dx <= 1.1f && dy >= -1.1f && dy <= 1.1f) { c->pressed = 1; mask |= c->mask; }
+                continue;
+            }
+            if (c->pointer == -1 && !held && (kind == 0 || kind == 5) && dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1)
+                c->pointer = id, held = 1;
+            if (c->pointer != id) continue;
+            if (dx > 1) dx = 1; if (dx < -1) dx = -1; if (dy > 1) dy = 1; if (dy < -1) dy = -1;
+            c->pressed = 1;
+            if (c->kind == 1) { c->dx = dx; c->dy = dy; stick = 1; sx = dx; sy = dy; continue; }
+            float ax = dx > 0.35f ? 1 : dx < -0.35f ? -1 : 0, ay = dy > 0.35f ? 1 : dy < -0.35f ? -1 : 0;
+            c->dx = ax; c->dy = ay;
+            if (c->output == 1) { if (ax || ay) { stick = 1; sx = ax; sy = ay; } }
+            else mask |= (ay < 0 ? 0x0800 : 0) | (ay > 0 ? 0x0400 : 0) | (ax < 0 ? 0x0200 : 0) | (ax > 0 ? 0x0100 : 0);
+        }
+    }
+    touch_mask = mask;
+    touch_stick = stick;
+    touch_x = sx;
+    touch_y = sy;
+    send_buttons();
 }
 
 static int handle(AInputEvent *ev) {
@@ -351,6 +517,7 @@ static int handle(AInputEvent *ev) {
         }
         for (unsigned i = 0; i < sizeof key_codes / sizeof *key_codes; i++)
             if (key_codes[i] == code) {
+                pad_used = 1;
                 if (action == AKEY_EVENT_ACTION_DOWN) keys |= 1u << i;
                 else if (action == AKEY_EVENT_ACTION_UP) keys &= ~(1u << i);
                 send_buttons();
@@ -358,7 +525,12 @@ static int handle(AInputEvent *ev) {
             }
         return 0;
     }
+    if (type == AINPUT_EVENT_TYPE_MOTION && AInputEvent_getSource(ev) & 0x2) { /* SOURCE_CLASS_POINTER: a finger */
+        touched(ev);
+        return 1;
+    }
     if (type == AINPUT_EVENT_TYPE_MOTION) {
+        pad_used = 1;
         axis_x = AMotionEvent_getAxisValue(ev, 0, 0);    /* AXIS_X */
         axis_y = AMotionEvent_getAxisValue(ev, 1, 0);    /* AXIS_Y */
         axis_cx = AMotionEvent_getAxisValue(ev, 11, 0);  /* AXIS_Z: the right stick */
@@ -399,9 +571,18 @@ static void *read_input(void *q) {
 
 /* ---------------------------------------------------------------- the activity */
 
+typedef struct { int32_t left, top, right, bottom; } ARect;
+static void on_content_rect(ANativeActivity *a, const void *r) {
+    (void)a;
+    const ARect *rect = r;
+    screen_w = (float)(rect->right - rect->left);
+    screen_h = (float)(rect->bottom - rect->top);
+}
+
 static void on_window_created(ANativeActivity *a, ANativeWindow *w) {
     (void)a;
     geometry_w = geometry_h = 0;
+    if (screen_w <= 0) { screen_w = (float)ANativeWindow_getWidth(w); screen_h = (float)ANativeWindow_getHeight(w); }
     STORE(&window, w);
 }
 
@@ -463,6 +644,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     a->callbacks->onPause = on_pause;
     a->callbacks->onResume = on_resume;
     a->callbacks->onDestroy = on_destroy;
+    a->callbacks->onContentRectChanged = on_content_rect;
     ANativeActivity_setWindowFlags(a, AWINDOW_FLAG_KEEP_SCREEN_ON | AWINDOW_FLAG_FULLSCREEN, 0);
     if (game > 0) return;
     start_game();

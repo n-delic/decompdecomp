@@ -33,6 +33,7 @@ from pathlib import Path
 from ... import consoles, toolchains
 from ...network import NetworkError
 from . import build as native
+from . import touch
 
 TARGET = ["-target", "aarch64-linux-musl"]
 FLAGS = ["-O2", "-g0", "-fno-strict-aliasing", "-fwrapv", "-fno-delete-null-pointer-checks", "-Wno-everything"]
@@ -43,7 +44,7 @@ PAGE = ["-Wl,-z,max-page-size=16384"]  # Android 15's 16 KB pages
 # the calls glue.c makes, by the device library that answers them
 STUBS = {
     "libc.so": ["socketpair", "fork", "execve", "read", "send", "open", "close", "dup2", "kill", "waitpid", "chmod",
-                "usleep", "_exit", "malloc", "free", "memcpy", "memset", "strlen", "snprintf", "pthread_create",
+                "usleep", "_exit", "malloc", "realloc", "free", "memcpy", "memset", "strlen", "snprintf", "pthread_create",
                 "pthread_join"],
     "libdl.so": ["dladdr"],
     "liblog.so": ["__android_log_print"],
@@ -52,6 +53,8 @@ STUBS = {
                       "ALooper_wake", "AInputQueue_attachLooper", "AInputQueue_detachLooper", "AInputQueue_getEvent",
                       "AInputQueue_preDispatchEvent", "AInputQueue_finishEvent", "AInputEvent_getType",
                       "AKeyEvent_getAction", "AKeyEvent_getKeyCode", "AMotionEvent_getAxisValue",
+                      "AInputEvent_getSource", "AMotionEvent_getAction", "AMotionEvent_getPointerCount",
+                      "AMotionEvent_getPointerId", "AMotionEvent_getX", "AMotionEvent_getY",
                       "ANativeActivity_finish", "ANativeActivity_setWindowFlags"],
     "libaaudio.so": ["AAudio_createStreamBuilder", "AAudioStreamBuilder_setSampleRate",
                      "AAudioStreamBuilder_setChannelCount", "AAudioStreamBuilder_setFormat",
@@ -359,7 +362,7 @@ def sign(apk: bytes, key: dict) -> bytes:
 # ---------------------------------------------------------------- the package
 
 def package(program: Path, glue: Path, dest: Path, title: str, rom_file: Path | None, key: dict | None = None,
-            version: int = 1) -> Path:
+            version: int = 1, touch_layout: dict | None = None) -> Path:
     """The APK in `dest` (replaced): <Folder>.apk, signed, holding the game, the activity and the user's ROM, and a
     README."""
     if rom_file is None:
@@ -374,6 +377,7 @@ def package(program: Path, glue: Path, dest: Path, title: str, rom_file: Path | 
         z.write(glue, "lib/arm64-v8a/libglue.so")
         z.write(program, "lib/arm64-v8a/libgame.so")
         z.write(rom_file, "lib/arm64-v8a/librom.so")
+        z.writestr("lib/arm64-v8a/libtouch.so", touch.pack(touch_layout))  # the on-screen controls (touch.py)
     apk = dest / (folder + ".apk")
     apk.write_bytes(sign(unsigned.read_bytes(), key or signing_key()))
     unsigned.unlink()
@@ -406,6 +410,9 @@ Buttons
 
 A is A, B, X and Y are B, the left stick and the d-pad steer, the right stick is the C buttons, L1 is L, R1 is R, L2
 and R2 are Z, START is START, SELECT is C-down. BACK quits; the game's own saves are kept by the app.
+
+Without a controller, the touch controls on the screen play it (set them up in decompdecomp's Porting tab, Touch
+controls); they can hide while a controller is used.
 
 If it closes at once, the game's log is play.log in the app's private files (adb shell run-as {package} cat
 files/play.log), and `adb logcat -s decompdecomp` shows the app's side.

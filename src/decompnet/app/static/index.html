@@ -708,6 +708,32 @@
         <div class="note export-next" id="portExportNext" hidden></div>
       </div>
     </section>
+    <section class="panel" id="touchPanel" hidden>
+      <div class="pad">
+        <details id="touchDetails">
+          <summary><h3 style="display:inline">Touch controls (Android)</h3> <span class="small muted">— the buttons drawn on a phone's screen; any controller still works</span></summary>
+          <div class="row touch-toolbar">
+            <label class="check"><input type="checkbox" id="touchEnabled"><span>Show touch controls</span></label>
+            <label class="check"><input type="checkbox" id="touchHidePad"><span>Hide them while a controller is used</span></label>
+            <label class="small">Preview screen
+              <select id="touchAspect"><option value="16/9">16:9 (Retroid Pocket, most)</option><option value="20/9">20:9 (phone)</option><option value="4/3">4:3 (tablet)</option></select></label>
+            <label class="check"><input type="checkbox" id="touchShowPressed"><span>Show as pressed</span></label>
+          </div>
+          <div class="touch-editor">
+            <div class="touch-stage" id="touchStage" aria-label="Screen preview: drag controls to move them, drag a corner to resize"><div class="touch-game">game</div></div>
+            <div class="touch-inspector" id="touchInspector"></div>
+          </div>
+          <div class="row port-actions">
+            <button class="ghost small-btn" id="touchAddButton" type="button">Add button</button>
+            <button class="ghost small-btn" id="touchAddStick" type="button">Add stick</button>
+            <button class="ghost small-btn" id="touchAddDpad" type="button">Add d-pad</button>
+            <button class="ghost small-btn" id="touchReset" type="button">Reset to default</button>
+            <button class="primary small-btn" id="touchSave" type="button">Save touch controls</button>
+          </div>
+          <p class="small muted" id="touchStatus" role="status"></p>
+        </details>
+      </div>
+    </section>
     <section class="panel">
       <div class="pad">
         <h3 id="portReady">Next, in order</h3>
@@ -1537,6 +1563,7 @@
 <script defer src="/assets/js/rom-explorer.js"></script>
 <script defer src="/assets/js/asset-agents.js"></script>
 <script defer src="/assets/js/port.js"></script>
+<script defer src="/assets/js/touch.js"></script>
 <script defer src="/assets/js/boundary-repairs.js"></script>
 <script defer src="/assets/js/repository-setup.js"></script>
 <script defer src="/assets/js/repository-push.js"></script>

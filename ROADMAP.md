@@ -1638,7 +1638,8 @@ Built (Export… → For Retroid Pocket / Android, `port/wasm/android.py`): an i
 (`android/glue.c`, built freestanding against stub libraries) that shows its frames, plays its sound through AAudio and
 passes the gamepad on; the binary manifest and the v2 signature are written in Python, signed with one key per data
 folder so new exports install over old ones. Left: the first run on a device; immersive mode (the navigation bar
-hidden needs Java); an icon; a ROM chosen with Android's file picker so the APK could be shared without one; 32-bit
+hidden needs Java); an icon; touch controls (built: the Porting tab's editor, `port/wasm/touch.py`) still to try
+on a phone, and for the browser and iOS builds too; a ROM chosen with Android's file picker so the APK could be shared without one; 32-bit
 ARM (older Android handhelds); a GPU renderer instead of the CPU's frames.
 
 ### A finished game runs as a WebAssembly build

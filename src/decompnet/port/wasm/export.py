@@ -267,8 +267,17 @@ def _game_c_only(inputs: dict) -> dict:
     return {k: v for k, v in inputs.items() if k != "recomp"}
 
 
+def _touch_layout(net, slug: str) -> dict | None:
+    """The project's touch controls (touch.py), or the default ones where it can't be read."""
+    from . import touch
+    try:
+        return touch.read(net, slug)
+    except Exception:  # noqa: BLE001  a project without a database row (a test, the command line): the default
+        return None
+
+
 def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: dict, rom_file: Path | None,
-         inputs: dict, simd: bool = False, log=print) -> tuple[Path, Path]:
+         inputs: dict, simd: bool = False, log=print, touch_layout: dict | None = None) -> tuple[Path, Path]:
     """Build the game in the save `repo` (only what changed) and pack it as `kind` into `dest` (replaced): (the
     folder, what to open in it). `inputs`: what the build takes besides the save (play.inputs); `rom`: the game's
     title, region and SHA-1, for the handhelds' READMEs; `rom_file`: the ROM the Miyoo Mini's and the Steam Deck's
@@ -301,7 +310,7 @@ def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: di
         program, glue = android.build(repo, console=console, log=log, steps=steps, runtime_image=rom_file, **inputs)
         build.Progress(log, steps).start(PACKING)
         log("packing and signing the Android APK")
-        folder = android.package(program, glue, dest, title, rom_file)
+        folder = android.package(program, glue, dest, title, rom_file, touch_layout=touch_layout)
         return folder, folder / "README.txt"
     if kind == "retroid":
         steps = (*retroid.STEPS, PACKING)
@@ -348,7 +357,8 @@ def export(net, slug: str, kind: str, log=print, simd: bool = False) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     build._write(out / ".gitignore", "*\n")  # built from the game: never committed
     folder, path = make(repo, kind, out / kind, console=console, title=title, rom=cfg.get("rom", {}),
-                        rom_file=rom_file, inputs=inputs, simd=simd, log=log)
+                        rom_file=rom_file, inputs=inputs, simd=simd, log=log,
+                        touch_layout=_touch_layout(net, slug) if kind == "android" else None)
     files = sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
     size = sum((folder / f).stat().st_size for f in files)
     log(f"exported {KINDS[kind]} to {path} ({len(files)} files, {size / 1e6:.1f} MB)"
