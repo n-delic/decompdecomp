@@ -280,14 +280,14 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                             known.add(marker)
                     if 'texture_count' in merged[key]:
                         merged[key]['texture_count'] = len(previous)
-                elif key in merged and asset.get('layout') in ('runtime-zip-model', 'runtime-erz-model', 'runtime-edl-model', 'runtime-deflate-model', 'runtime-chunked-model', 'runtime-zlib-model', 'runtime-packed-model', 'runtime-variable-lz-model', 'runtime-generated-lz-model'):
+                elif key in merged and asset.get('layout') in ('runtime-zip-model', 'runtime-erz-model', 'runtime-edl-model', 'runtime-deflate-model', 'runtime-chunked-model', 'runtime-zlib-model', 'runtime-packed-model', 'runtime-variable-lz-model', 'runtime-generated-lz-model', 'runtime-rnc-chunk-model'):
                     previous = merged[key]['meshes']
                     def identity(item, layout=asset['layout']):
                         if layout in ('runtime-zip-model', 'runtime-erz-model'):
                             return item['vertex_offset'], item['commands']
                         if layout == 'runtime-edl-model':
                             return tuple(item['source']), tuple(tuple(face) for face in item['faces'])
-                        if layout == 'runtime-generated-lz-model':
+                        if layout in ('runtime-generated-lz-model', 'runtime-rnc-chunk-model'):
                             return item['data'], tuple(tuple(face) for face in item['faces'])
                         if layout == 'runtime-chunked-model':
                             return item['vertex'], item.get('captured', (item['command'], item.get('command_size'))) 
