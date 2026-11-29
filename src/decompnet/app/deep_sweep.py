@@ -453,7 +453,11 @@ class Sweeps:
         from .deep_room import unavailable
         proj=self.net.project_row(slug)
         rows=self._store(slug).all("SELECT function_id,state,error FROM deep_permutation_passes WHERE state IN ('error','rotated') AND function_id IN (SELECT id FROM functions WHERE project_id=?)",proj['id'])
-        ids=[r['function_id'] for r in rows if r['state']=='rotated' or unavailable(r['error']) or 'No module named' in (r['error'] or '')]
+        # A pass that ended because its proposal worker was killed ("Local proposal generator stopped (killed by signal
+        # 11)", 205 of them on one game's run) never reached its repairs; a worker that dies now skips the repair that
+        # crashed it (proposal_crashes.py), so the pass is asked again instead of waiting in the attention list.
+        ids=[r['function_id'] for r in rows if r['state']=='rotated' or unavailable(r['error']) or 'No module named' in (r['error'] or '')
+             or 'local proposal generator stopped' in (r['error'] or '').lower()]
         if ids:
             with self._store(slug).tx() as db:
                 db.executemany("UPDATE deep_permutation_passes SET state='pending',error='' WHERE function_id=?",[(fid,) for fid in ids])

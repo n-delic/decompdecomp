@@ -842,6 +842,20 @@ def test_old_host_outage_errors_are_retryable_not_attention(sweep):
     assert row['state']=='pending' and row['error']==''
 
 
+def test_a_pass_that_lost_its_proposal_worker_is_asked_again(sweep):
+    """205 passes on one game ended 'Local proposal generator stopped (killed by signal 11)' before any repair ran. The
+    worker now skips the repair that crashes it, so these go back in the queue; other failures stay where they are."""
+    obj,net,*_=sweep
+    proj=net.project_row('game')
+    rows=net.store.all('SELECT * FROM functions WHERE project_id=? LIMIT 2',proj['id'])
+    obj.record(rows[0],'old-scope','error',1,10,error='Local proposal generator stopped (killed by signal 11; last output: x). Retry the repair.')
+    obj.record(rows[1],'old-scope','error',1,10,error='The saved C does not compile in the current context; fix its declarations before deep search.')
+    obj.recover_room_transport('game')
+    states={r['function_id']:(r['state'],r['error']) for r in net.store.all('SELECT function_id,state,error FROM deep_permutation_passes')}
+    assert states[rows[0]['id']]==('pending','')
+    assert states[rows[1]['id']][0]=='error'
+
+
 def test_room_status_is_read_only_even_with_old_transport_errors_and_a_writer(sweep,monkeypatch):
     import sqlite3
     obj,net,_,_=sweep
