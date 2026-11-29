@@ -469,6 +469,61 @@ def _closed_loop_tails(functions, image, order, console, owner, explicit, refere
     return [replacements[id(fn)] for fn in functions], removed
 
 
+
+def _unentered_call_before_prologue(functions, data, image, console, segments, owner, explicit, pointers, references):
+    """Keep an independently entered closed body after an unentered post-return word."""
+    from ..arch.mips_references import references as raw_references
+    from .split import DataSymbol
+
+    order = 'big' if console.big_endian else 'little'
+    ordered = sorted(functions, key=lambda fn: (owner(fn), fn.rom))
+    names = {fn.name for fn in functions}
+    candidates = {fn.vram+4 for previous, fn in zip(ordered, ordered[1:])
+                  if len(previous.lines) >= 2 and fn.lines and previous.rom+previous.size == fn.rom
+                  and previous.lines[-2].word == JR_RA and fn.lines[0].word >> 26 == 3}
+    targets = candidates | {entry-4 for entry in candidates}
+    source_lines = {line.rom for fn in functions for line in fn.lines}
+    address_refs = defaultdict(set)
+    if candidates and console.big_endian:
+        for segment in segments:
+            for target, source, kind in raw_references(
+                    image, segment.rom_start, min(segment.rom_end, len(image)), segment.vram):
+                if target in targets and source in source_lines:
+                    address_refs[target].add(source)
+    replacements, removed = {}, set()
+    for previous, fn in zip(ordered, ordered[1:]):
+        if (owner(fn)[0] < 0 or owner(fn) != owner(previous)
+                or previous.rom+previous.size != fn.rom or previous.vram+previous.size != fn.vram
+                or len(previous.lines) < 2 or len(fn.lines) < 3
+                or previous.lines[-2].word != JR_RA or fn.lines[0].word >> 26 != 3
+                or fn.name != f'func_{fn.vram:08X}' or fn.entry_aliases
+                or fn.vram in explicit or fn.vram in pointers or references.get(fn.vram)
+                or address_refs.get(fn.vram)
+                or fn.vram in fn.labels or fn.vram.to_bytes(4, order) in image):
+            continue
+        restore = previous.lines[-1].word
+        if restore >> 16 != 0x27bd or not 0 < (restore & 0xffff) <= 0x400:
+            continue
+        entry = fn.vram+4
+        if (f'func_{entry:08X}' in names or not (any(
+                not fn.rom <= source < fn.rom+fn.size for source, _ in references.get(entry, ()))
+                or any(not fn.rom <= source < fn.rom+fn.size for source in address_refs.get(entry, ())))
+                or any(d.rom is not None and d.rom < fn.rom+4 and fn.rom < d.rom+d.size for d in data)
+                or sum(s.rom_start < fn.rom+fn.size and fn.rom < s.rom_end for s in segments) != 1
+                or sum(s.vram < fn.vram+fn.size and fn.vram < s.vram+s.rom_end-s.rom_start
+                       for s in segments) != 1):
+            continue
+        if image[fn.rom:fn.rom+fn.size] != b''.join(line.word.to_bytes(4, order) for line in fn.lines):
+            continue
+        if called_extent(image, fn.rom+4, fn.rom+fn.size, entry, big_endian=console.big_endian,
+                         cpu=console.cpu_variant, asm_check=console.asm_reason) != fn.size-4:
+            continue
+        replacements[id(fn)] = replace(fn, name=f'func_{entry:08X}', vram=entry, rom=fn.rom+4,
+                                        lines=fn.lines[1:], labels={a for a in fn.labels if a >= entry})
+        data.append(DataSymbol(f'D_{fn.vram:08X}', fn.vram, fn.rom, 4, 'data', boundary_proven=True))
+        removed.add(fn.rom)
+    return [replacements.get(id(fn), fn) for fn in functions], removed
+
 def repair(functions, data, image, console, segments, *, symbols=(), log=print, inline_data=()):
     """Keep all original instructions while joining/splitting strictly validated bodies."""
     if console.arch!='mips':return functions
@@ -531,6 +586,19 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
         functions, image, console, starts, slots, store_tails, shared, names,
     )
     pointers = _discard_payload_pointers(pointers, image, order, console.import_nonpointer_ranges(image,segments))
+    functions, dead_prefixes = _unentered_call_before_prologue(
+        functions, data, image, console, segments, owner, explicit, pointers, references)
+    if dead_prefixes:
+        starts = {fn.vram for fn in functions}
+        names = {fn.name: fn.vram for fn in functions}
+        for fn in functions:
+            if fn.rom-4 in dead_prefixes:
+                names[f'D_{fn.vram:08X}'] = fn.vram
+        lines_by_rom = {line.rom: line for fn in functions for line in fn.lines}
+        pointers, references, direct_calls, transfer_targets, reference_bodies = _scan_image_and_references(
+            functions, image, console, starts, slots, store_tails, shared, names)
+        pointers = _discard_payload_pointers(pointers, image, order, console.import_nonpointer_ranges(image,segments))
+        log(f'Preserved {len(dead_prefixes)} unentered words before independently entered functions as data.')
     named_or_pointed = explicit | pointers
     for dest,offset,segment in shared:
         references[dest].discard((offset,segment))
