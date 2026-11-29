@@ -571,6 +571,11 @@ class Nintendo64(Console):
 
         return is_data(image, offset)
 
+    def import_encoded_payload(self, image, offset, *, check=lambda: None):
+        from decompassets.n64.runtime_ring12_indexed import containing_record
+
+        return containing_record(image, offset, check=check)
+
     def import_nonpointer_ranges(self, image, segments):
         from .packed_pointers import audio_payloads
 
