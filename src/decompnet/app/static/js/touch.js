@@ -1,6 +1,6 @@
-/* Touch controls for the Android export (port/wasm/touch.py): a screen preview where each control can be dragged,
- * resized, mapped to N64 buttons and given a look (a built-in shape or the user's own picture) and its opacity
- * untouched and pressed. The look is drawn here, as image_png, which is what the APK shows. */
+/* Touch controls for Android, iPhone / iPad, web and future touchscreen exports (port/wasm/touch.py): a screen preview
+ * where each control can be dragged, resized, mapped to N64 buttons and given a look (a built-in shape or the user's
+ * own picture) and its opacity untouched and pressed. The look is drawn here, as image_png, which exports show. */
 let touchState = null;
 const TOUCH_BUTTON_ORDER = ["A", "B", "Z", "START", "L", "R", "C-UP", "C-DOWN", "C-LEFT", "C-RIGHT",
   "D-UP", "D-DOWN", "D-LEFT", "D-RIGHT"];
@@ -136,7 +136,7 @@ function touchBind(state) {
       await touchRefreshLooks(st);
       const reply = await api("/api/port-touch", {method: "POST", body: {slug: st.slug, layout: st.layout}});
       st.layout = reply.layout; st.dirty = false;
-      $("touchStatus").textContent = "Saved. The next Android export carries these controls.";
+      $("touchStatus").textContent = "Saved. The next Android, iPhone / iPad or web export carries these controls.";
       touchRender(st);
     } catch (error) {
       $("touchStatus").textContent = "Couldn't save: " + error.message;

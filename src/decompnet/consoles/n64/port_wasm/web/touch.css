@@ -17,3 +17,15 @@
 .touch-device #keys { display: none; }
 .touch-device main { padding: 8px; }
 .touch-device canvas { width: min(100%, calc(46vh * 4 / 3)); max-height: 46vh; object-fit: contain; }
+/* Custom touch layout (`touch.json`, from the Porting tab's Touch controls editor): positioned over the viewport. */
+.touch-device #touch.touch-custom { position: fixed; inset: 0; margin: 0; display: block; pointer-events: none; z-index: 4; }
+#play:fullscreen #touch.touch-custom { position: absolute; inset: 0; }
+#touch.touch-custom[hidden] { display: none; }
+#touch.touch-custom.touch-pad-hidden { opacity: 0; pointer-events: none; }
+#touch.touch-custom .touch-item { position: absolute; transform: translate(-50%, -50%); pointer-events: auto;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  transition: opacity 60ms linear; }
+#touch.touch-custom .touch-item img { width: 100%; height: 100%; display: block; pointer-events: none; }
+#touch.touch-custom .touch-knob { position: absolute; left: 50%; top: 50%; width: 40%; height: 40%;
+  margin-left: -20%; margin-top: -20%; border-radius: 50%; background: rgba(255, 255, 255, .6); pointer-events: none; }
+.touch-device.has-custom-touch canvas { width: min(100%, calc((100dvh - 56px) * 4 / 3)); max-height: calc(100dvh - 56px); }

@@ -333,9 +333,9 @@ def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: di
     build.Progress(log, steps).start(PACKING)
     if kind == "ios":
         log("packing the offline iPhone/iPad Xcode project")
-        return dest, ios.package(folder, dest, title)
+        return dest, ios.package(folder, dest, title, touch_layout=touch_layout)
     log("copying the browser build")
-    folder = web.export(folder, dest)
+    folder = web.export(folder, dest, touch_layout=touch_layout)
     _write(folder / "README.txt", README_WEB.format(title=title) + (README_WEB_SIMD if simd else ""))
     return folder, folder / "index.html"
 
@@ -345,7 +345,7 @@ def export(net, slug: str, kind: str, log=print, simd: bool = False) -> dict:
     "folder", "path" (what to open), "files"}. `simd`: a browser build also carries the faster build for browsers
     with WebAssembly SIMD (web.SIMD), which the page plays where it can. The project's repository also gets the
     workflow that makes the same export on GitHub for each release (workflows.py)."""
-    from . import android, build, ios, miyoo, play, retroid, steamdeck, workflows
+    from . import android, build, ios, miyoo, play, retroid, steamdeck, touch, workflows
 
     if kind not in KINDS:
         raise NetworkError(f"export as one of: {', '.join(KINDS)}")
@@ -358,7 +358,7 @@ def export(net, slug: str, kind: str, log=print, simd: bool = False) -> dict:
     build._write(out / ".gitignore", "*\n")  # built from the game: never committed
     folder, path = make(repo, kind, out / kind, console=console, title=title, rom=cfg.get("rom", {}),
                         rom_file=rom_file, inputs=inputs, simd=simd, log=log,
-                        touch_layout=_touch_layout(net, slug) if kind == "android" else None)
+                        touch_layout=_touch_layout(net, slug) if kind in touch.EXPORT_KINDS else None)
     files = sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
     size = sum((folder / f).stat().st_size for f in files)
     log(f"exported {KINDS[kind]} to {path} ({len(files)} files, {size / 1e6:.1f} MB)"
@@ -485,6 +485,7 @@ def export_from_save(repo: Path, kind: str, out: Path, ultralib: bool = False, l
               "library_names": dict(data.get("library_names") or {}), "recomp": None}
     title = data.get("title") or repo.name
     folder, path = make(repo, kind, Path(out).resolve(), console=data.get("console") or "n64", title=title,
-                        rom=data.get("rom") or {}, rom_file=None, inputs=inputs, simd=bool(data.get("simd")), log=log)
+                        rom=data.get("rom") or {}, rom_file=None, inputs=inputs, simd=bool(data.get("simd")), log=log,
+                        touch_layout=data.get("touch"))
     log(f"exported {KINDS[kind]} to {path}")
     return folder

@@ -54,6 +54,7 @@ let menu = null; // the settings menu, made below (it needs the page's controls)
 const touch = touchController($("touch"));
 // Keep controls available after rotation and when a touch device also has a mouse or trackpad.
 if (navigator.maxTouchPoints > 0) document.documentElement.classList.add("touch-device");
+fetch("touch.json").then((r) => (r.ok ? r.json() : null)).then((l) => { if (l) touch.apply(l); }).catch(() => {});
 addEventListener("keydown", (e) => { if (e.code in KEYS && !$("play").hidden && !(menu && menu.model.open)) { e.preventDefault(); down.add(e.code); } });
 addEventListener("keyup", (e) => { if (e.code in KEYS) { e.preventDefault(); down.delete(e.code); } });
 addEventListener("blur", () => down.clear());
@@ -68,11 +69,14 @@ function input() {
   let y = fingers.y || (down.has("ArrowUp") ? 80 : 0) - (down.has("ArrowDown") ? 80 : 0);
   for (const gp of pads) {
     if (!gp) continue;
-    gp.buttons.forEach((v, i) => { if ((v.pressed || v.value > 0.5) && PAD[i]) b |= PAD[i]; });
+    let used = false;
+    gp.buttons.forEach((v, i) => { if ((v.pressed || v.value > 0.5) && PAD[i]) { b |= PAD[i]; used = true; } });
     const [ax = 0, ay = 0, cx = 0, cy = 0] = gp.axes;
-    if (Math.abs(ax) > 0.15) x = Math.round(ax * 80);
-    if (Math.abs(ay) > 0.15) y = Math.round(-ay * 80);
-    if (cx > 0.5) b |= 0x0001; if (cx < -0.5) b |= 0x0002; if (cy > 0.5) b |= 0x0004; if (cy < -0.5) b |= 0x0008;
+    if (Math.abs(ax) > 0.15) { x = Math.round(ax * 80); used = true; }
+    if (Math.abs(ay) > 0.15) { y = Math.round(-ay * 80); used = true; }
+    if (cx > 0.5) { b |= 0x0001; used = true; } if (cx < -0.5) { b |= 0x0002; used = true; }
+    if (cy > 0.5) { b |= 0x0004; used = true; } if (cy < -0.5) { b |= 0x0008; used = true; }
+    if (used) touch.setGamepadActive(true);
   }
   return ((b & 0xffff) << 16 | (x & 0xff) << 8 | (y & 0xff)) >>> 0;
 }

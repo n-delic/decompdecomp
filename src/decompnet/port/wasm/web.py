@@ -344,8 +344,9 @@ def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out
     return web
 
 
-def export(web: Path, dest: Path) -> Path:
-    """The browser build's files (no ROM, no saves) copied to `dest` (replaced), ready to serve."""
+def export(web: Path, dest: Path, touch_layout: dict | None = None) -> Path:
+    """The browser build's files (no ROM, no saves) copied to `dest` (replaced), ready to serve.
+    `touch_layout`: when given, written as `touch.json` (touch.py) for phones and tablets (and iOS)."""
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
@@ -353,10 +354,13 @@ def export(web: Path, dest: Path) -> Path:
         simd = json.loads((web / "build.json").read_text(encoding="utf-8")).get("simd")
     except (OSError, ValueError, AttributeError):  # no build.json, or not one this writes: no SIMD modules
         simd = False
-    for name in ("index.html", "play.js", "gl.js", "touch.js", "settings.js", "runtime.js", "build.json", "game-web.wasm", "host-web.wasm", ASYNCIFY,
-                 *(SIMD.values() if simd else ())):  # (an earlier build's SIMD modules stay out unless asked for)
+    for name in ("index.html", "play.js", "gl.js", "touch.js", "touch.json", "settings.js", "runtime.js", "build.json",
+                 "game-web.wasm", "host-web.wasm", ASYNCIFY, *(SIMD.values() if simd else ())):
         if (web / name).is_file():
             shutil.copyfile(web / name, dest / name)
     for extra in web.glob("*.css"):
         shutil.copyfile(extra, dest / extra.name)
+    if touch_layout is not None:
+        from . import touch
+        native._write(dest / "touch.json", json.dumps(touch.for_web(touch_layout)) + "\n")
     return dest

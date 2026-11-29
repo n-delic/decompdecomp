@@ -25,7 +25,7 @@ def instructions(folder: Path) -> list[str]:
             "Sound on for audio. The ROM and saves stay on this device."]
 
 
-def package(browser: Path, dest: Path, title: str) -> Path:
+def package(browser: Path, dest: Path, title: str, touch_layout: dict | None = None) -> Path:
     """Wrap the finished browser build in an iOS project, without a ROM or a signing identity."""
     from . import export, web
 
@@ -33,7 +33,7 @@ def package(browser: Path, dest: Path, title: str) -> Path:
         shutil.rmtree(dest)
     app = dest / "Game"
     app.mkdir(parents=True)
-    web.export(browser, app / "Web")
+    web.export(browser, app / "Web", touch_layout=touch_layout)
     for name in ("App.swift", "LocalServer.swift"):
         shutil.copyfile(TEMPLATE / name, app / name)
     project = dest / "Game.xcodeproj"

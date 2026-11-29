@@ -1,6 +1,9 @@
-"""On-screen touch controls for the Android export (docs/PORTING.md, "Touch controls"): the layout the Porting tab's
-editor makes (port.js, "Touch controls"), kept in the project database, and its packed form for the APK (`pack`),
-which android/glue.c reads and draws over the game.
+"""On-screen touch controls for every touchscreen export (Android, iPhone / iPad, web, and future touchscreen devices;
+docs/PORTING.md, "Touch controls"): the layout the Porting tab's editor makes (js/touch.js), kept in the project
+database, and its exported forms:
+- `pack(layout)`: the binary blob (`DDT1`) for native hosts (Android's `libtouch.so`, read by `android/glue.c`);
+- `for_web(layout)`: the self-contained JSON (`touch.json`, with each control's PNG) for web, iOS and any future
+  WebView target (read by `web/touch.js`).
 
 A layout: {"version": 1, "enabled", "hide_with_gamepad", "controls": [control, ...]}. A control:
 - "kind": "button" (presses `mask`, N64 buttons), "stick" (the analog stick, from where the finger is), or "dpad"
@@ -8,7 +11,7 @@ A layout: {"version": 1, "enabled", "hide_with_gamepad", "controls": [control, .
 - "x", "y": its centre, as fractions of the screen's width and height; "w", "h": its size, in screen heights, so a
   round button stays round on any screen;
 - "shape", "color", "label": a built-in look (`SHAPES`), drawn by the editor; or "image": the user's own picture (a
-  PNG data URL); "image_png" is the look as the editor last drew it, what the APK shows;
+  PNG data URL); "image_png" is the look as the editor last drew it, what the export shows;
 - "opacity", "opacity_pressed": 0-100, how solid it is untouched and pressed.
 """
 
@@ -28,6 +31,7 @@ BUTTONS = {"A": 0x8000, "B": 0x4000, "Z": 0x2000, "START": 0x1000, "D-UP": 0x080
            "C-LEFT": 0x0002, "C-RIGHT": 0x0001}
 KINDS = ("button", "stick", "dpad")
 SHAPES = ("circle", "rounded", "pedal", "stick", "dpad")
+EXPORT_KINDS = ("android", "ios", "web")  # every touchscreen-capable export consumes this layout
 MAX_CONTROLS, MAX_IMAGE = 40, 256
 KEY = "port-touch-controls:{}"
 
@@ -99,15 +103,20 @@ def normalize(layout) -> dict:
             "hide_with_gamepad": bool(layout.get("hide_with_gamepad", True)), "controls": controls}
 
 
-def read(net, slug: str) -> dict:
+def read_saved(net, slug: str) -> dict | None:
+    """The project's saved touch layout, or None if the user has never customized it."""
     project = net.project_row(slug, sync=False)
     row = net.project_store(project["id"]).one("SELECT value FROM settings WHERE key=?", KEY.format(project["id"]))
     if not row:
-        return normalize(default_layout())
+        return None
     try:
         return normalize(json.loads(row["value"]))
     except (ValueError, NetworkError):
-        return normalize(default_layout())
+        return None
+
+
+def read(net, slug: str) -> dict:
+    return read_saved(net, slug) or normalize(default_layout())
 
 
 def save(net, slug: str, layout) -> dict:
@@ -245,6 +254,32 @@ def picture(c: dict) -> tuple[int, int, bytes]:
         except (NetworkError, ValueError, zlib.error, struct.error):
             pass
     return render_builtin(c)
+
+
+def encode_png(w: int, h: int, rgba: bytes) -> bytes:
+    """Encode 8-bit RGBA pixels as a PNG (for headless/CLI web & iOS exports whose editor hasn't rendered looks)."""
+    rows = b"".join(b"\x00" + rgba[y * w * 4:(y + 1) * w * 4] for y in range(h))
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def for_web(layout: dict | None) -> dict:
+    """A self-contained JSON layout for web, iOS and any future HTML/WebView touchscreen target (`touch.json`):
+    every control carries its rendered `image_png` data URL and drops redundant `image` data."""
+    clean = normalize(layout or default_layout())
+    controls = []
+    for c in clean["controls"]:
+        url = c.get("image_png") or c.get("image")
+        if not url:
+            w, h, rgba = render_builtin(c)
+            url = "data:image/png;base64," + base64.b64encode(encode_png(w, h, rgba)).decode("ascii")
+        controls.append({k: v for k, v in c.items() if k not in ("image", "image_png")} | {"image_png": url})
+    return {"version": clean["version"], "enabled": clean["enabled"],
+            "hide_with_gamepad": clean["hide_with_gamepad"], "controls": controls}
 
 
 def pack(layout: dict | None) -> bytes:

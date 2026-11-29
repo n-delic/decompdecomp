@@ -408,7 +408,7 @@ def register(app: App) -> None:
                 "mac": sys.platform == "darwin", "job": jobs.active(("play-export",), project=slug)}
 
     def port_touch(slug, request, data):
-        """The Android export's on-screen touch controls (port/wasm/touch.py): read, saved, or back to the default."""
+        """The touchscreen exports' on-screen touch controls (port/wasm/touch.py): read, saved, or back to default."""
         from ...port.wasm import touch
 
         if request.method == "POST":

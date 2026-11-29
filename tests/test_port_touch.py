@@ -104,3 +104,41 @@ def test_the_layout_is_kept_per_project(tmp_path):
     assert touch.read(net, "rally") == touch.normalize(touch.default_layout())
     saved = touch.save(net, "rally", {"controls": [{"kind": "stick", "x": 0.2}], "enabled": False})
     assert touch.read(net, "rally") == saved and saved["enabled"] is False
+
+
+def test_encode_png_round_trips_and_for_web_renders_missing_images():
+    rgba = bytes([10, 20, 30, 255, 40, 50, 60, 128]) * 2
+    assert touch.decode_png(touch.encode_png(2, 2, rgba)) == (2, 2, rgba)
+    web_layout = touch.for_web({"enabled": True, "hide_with_gamepad": True, "controls": [
+        {"kind": "button", "label": "GAS", "shape": "pedal", "mask": touch.BUTTONS["A"],
+         "opacity": 20, "opacity_pressed": 90},
+    ]})
+    ctrl = web_layout["controls"][0]
+    assert ctrl["image_png"].startswith("data:image/png;base64,") and "image" not in ctrl
+    w, h, pixels = touch.decode_png(base64.b64decode(ctrl["image_png"].split(",", 1)[1]))
+    assert h == 128 and len(pixels) == w * h * 4
+
+
+def test_web_and_ios_exports_bundle_custom_touch_json(tmp_path):
+    import json
+
+    from decompnet.port.wasm import ios, web
+
+    browser = tmp_path / "browser"
+    browser.mkdir()
+    for name in ("index.html", "play.js", "gl.js", "runtime.js", "touch.js", "settings.js", "touch.css", "build.json"):
+        (browser / name).write_text("{}" if name.endswith(".json") else name)
+    layout = {"enabled": True, "hide_with_gamepad": True, "controls": [
+        {"kind": "button", "label": "GAS", "x": 0.9, "y": 0.7, "w": 0.12, "h": 0.3, "mask": touch.BUTTONS["A"],
+         "shape": "pedal", "opacity": 20, "opacity_pressed": 90},
+    ]}
+    web_out = web.export(browser, tmp_path / "web-out", touch_layout=layout)
+    web_touch = json.loads((web_out / "touch.json").read_text())
+    assert web_touch["controls"][0]["label"] == "GAS" and web_touch["controls"][0]["opacity"] == 20
+    ios.package(browser, tmp_path / "ios-out", "Rally 64", touch_layout=layout)
+    ios_touch = json.loads((tmp_path / "ios-out" / "Game" / "Web" / "touch.json").read_text())
+    assert ios_touch["controls"][0]["label"] == "GAS" and ios_touch["controls"][0]["opacity_pressed"] == 90
+
+
+def test_all_touchscreen_exports_share_export_kinds():
+    assert set(touch.EXPORT_KINDS) >= {"android", "ios", "web"}

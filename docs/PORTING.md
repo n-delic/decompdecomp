@@ -461,12 +461,14 @@ The host is the console's (`PortKit.wasm`; N64: `consoles/n64/port_wasm/host.c`)
     binary `AndroidManifest.xml` and the APK Signature Scheme v2 signature are written in Python, with an RSA key and
     certificate made once in `<data folder>/.decomp/android-signing-key.json`, so a new export installs over the old
     one with its saves. The APK holds the ROM, so no release workflow makes it. On a device it is untried;
-  - *Touch controls* (Porting tab, "Touch controls (Android)", `js/touch.js`; `port/wasm/touch.py`): buttons,
-    sticks and d-pads placed anywhere on a preview screen (16:9, 20:9 or 4:3), each mapped to one or more N64
+  - *Touch controls* (Porting tab, "Touch controls", `js/touch.js`; `port/wasm/touch.py`): shared across every
+    touchscreen export (`touch.EXPORT_KINDS`: Android, iPhone / iPad, web, and future touchscreen targets). Buttons,
+    sticks and d-pads placed anywhere on a preview screen (16:9, 19.5:9, 20:9 or 4:3), each mapped to one or more N64
     buttons (a d-pad to the d-pad or the stick), with a built-in look (circle, rounded, pedal, stick, d-pad; colour
     and label) or the user's own picture, and an opacity untouched and pressed. Kept per project in its database;
-    the editor draws each look as a PNG, which the export packs with the layout as `lib/arm64-v8a/libtouch.so` for
-    `glue.c` to draw over the game and hit-test with every finger. They can hide while a controller is used.
+    native exports pack the layout as `DDT1` (`lib/arm64-v8a/libtouch.so` for Android's `glue.c`), while web, iOS and
+    future WebView exports ship `touch.json` (`touch.for_web`, read by `web/touch.js`), and GitHub release workflows
+    carry a saved layout via `port/wasm/export.json`. They can hide while a controller is used.
 - `PORT_LIVE=8642`: the game played in a browser (`live.c`). The host serves `http://127.0.0.1:8642/`, this
   machine only, which shows each frame and sends the keyboard or a gamepad to the first controller (arrows steer, X is A,
   Z is B, Enter is Start; a gamepad in the browser's standard layout), and can go full screen. A key held wins over `PORT_INPUT`, so a script can bring the game to a race and leave it to

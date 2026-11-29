@@ -40,15 +40,23 @@ def pin() -> str:
 def manifest(net, slug: str, cfg: dict, inputs: dict, simd: bool) -> dict:
     """What a runner's build takes besides the save, from the project as the user's export took it."""
     from ...app.sdk_assembly import ultralib_set_aside
+    from . import touch
     with net.progress.view():
         proj = net._project(slug)
     rom = cfg.get("rom", {})
-    return {"console": cfg.get("platform", "n64"), "title": rom.get("title") or slug,
-            "rom": {k: rom.get(k) for k in ("title", "region", "sha1") if rom.get(k)},
-            "leave_out": sorted(inputs.get("leave_out") or ()), "library_names": dict(sorted((inputs.get("library_names")
-                                                                                          or {}).items())),
-            "ultralib": {name: list(found) for name, found in sorted(ultralib_set_aside(net, proj).items())},
-            "simd": bool(simd)}
+    out = {"console": cfg.get("platform", "n64"), "title": rom.get("title") or slug,
+           "rom": {k: rom.get(k) for k in ("title", "region", "sha1") if rom.get(k)},
+           "leave_out": sorted(inputs.get("leave_out") or ()), "library_names": dict(sorted((inputs.get("library_names")
+                                                                                         or {}).items())),
+           "ultralib": {name: list(found) for name, found in sorted(ultralib_set_aside(net, proj).items())},
+           "simd": bool(simd)}
+    try:
+        saved_touch = touch.read_saved(net, slug)
+    except Exception:  # noqa: BLE001  tests or stores without a settings table
+        saved_touch = None
+    if saved_touch is not None:
+        out["touch"] = touch.for_web(saved_touch)
+    return out
 
 
 def read_manifest(repo: Path) -> dict:
