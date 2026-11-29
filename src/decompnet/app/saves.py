@@ -552,7 +552,7 @@ def _check_progress_folder(folder: Path, *, chosen: bool = False) -> None:
         if not folder.is_dir():
             raise NetworkError("The progress folder's link points to a place that isn't a folder. "
                                "Fix the link and try again.")
-    for name in ("README.md", save_readme.CARD):
+    for name in ("README.md", *save_readme.CARDS):
         path = folder / name
         if path.is_symlink():
             raise NetworkError("Progress paths cannot use symbolic links. Replace the link and try again.")

@@ -49,7 +49,7 @@ def _merge_mapping(base, local, remote):
 
 
 def _entries(root, revision, prefix):
-    paths = ('src', 'best', 'include', 'README.md', save_readme.CARD, *saves.TOP_FILES)
+    paths = ('src', 'best', 'include', 'README.md', *save_readme.CARDS, *saves.TOP_FILES)
     raw = git(root, '--literal-pathspecs', 'ls-tree', '-rz', revision, '--', *(prefix + name for name in paths))
     entries = {}
     for item in filter(None, raw.split('\0')):
@@ -140,14 +140,20 @@ def _report(manifest):
     return save_readme.progress_content(states, best, platform or '')
 
 
+def _report_cards(manifest):
+    _, platform, _, states = saves._readme_key(manifest)
+    best = sum('matched_by' not in info for info in manifest['functions'].values())
+    return save_readme.progress_cards(states, best, platform or '')
+
+
 def _report_blobs(root, prefix, entries, conflicts, manifests, merged):
-    """Replace only the generated README block and an SVG we can identify as generated."""
-    readme, card = prefix + 'README.md', prefix + save_readme.CARD
+    """Replace only the generated README block and SVGs we can identify as generated."""
+    readme, card, grid_card = prefix + 'README.md', prefix + save_readme.CARD, prefix + save_readme.GRID_CARD
     blobs = {}
-    if not (conflicts & {readme, card}):
+    if not (conflicts & {readme, card, grid_card}):
         return blobs
-    progress, svg = _report(merged)
-    for path in conflicts & {readme, card}:
+    progress, svg, grid_svg = _report_cards(merged)
+    for path in conflicts & {readme, card, grid_card}:
         if any(side.get(path, (None,))[0] != '100644' for side in entries):
             continue
         texts = [repository_sync.git(root, 'cat-file', 'blob', side[path][1]).decode() for side in entries]
@@ -159,10 +165,14 @@ def _report_blobs(root, prefix, entries, conflicts, manifests, merged):
                 continue
             blocks = [_PROGRESS_BLOCK.sub(save_readme.block('progress', ''), text) for text in texts]
             text = save_readme._replace(_three_way(*blocks), 'progress', progress)
-        else:
-            if any(text != _report(manifest)[1] for text, manifest in zip(texts, manifests)):
+        elif path == card:
+            if any(text != _report_cards(manifest)[1] for text, manifest in zip(texts, manifests)):
                 continue
             text = svg
+        else:
+            if any(text != _report_cards(manifest)[2] for text, manifest in zip(texts, manifests)):
+                continue
+            text = grid_svg
         blobs[path] = text.encode()
     return blobs
 
