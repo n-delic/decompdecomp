@@ -73,7 +73,34 @@ def register(app: App) -> None:
             return JSONResponse(await call(net.match_library.summary, str(request.query_params.get('search',''))[:200]))
         except (ValueError,KeyError,NetworkError) as error:return fail(error)
 
+    @mcp.custom_route('/api/library-sweep', methods=['GET','POST'])
+    async def api_library_sweep(request):
+        """Identical code from other games, tried in every game at once (library_sweep.py). GET: the running one."""
+        library_sweep, maintenance_tasks, twins = await app.imports(
+            'decompnet.app', ('library_sweep', 'maintenance_tasks', 'twins'))
+        if bad := guard(request, write=request.method=='POST'):
+            return bad
+        try:
+            if request.method=='GET':
+                return JSONResponse({'job':await app.control(lambda: jobs.active((library_sweep.KIND,)))})
+            data=await body(request)
+            job=twins.Job(autopilot=False)
+            job.promote()
+            job.donor_workers,job.donor_maximum,job.donor_compile_slots=maintenance_tasks.donor_options(
+                data.get('workers',0),data.get('maximum_throughput',False),data.get('compile_slots',0))
 
+            def work(log):
+                job.stop=log.cancel_event
+                job.cross_report=log.progress
+                return maintenance_tasks.library_sweep(net,job,log)
+
+            def start():
+                if running := jobs.active((library_sweep.KIND,)):
+                    return running['id']
+                return jobs.start(library_sweep.KIND,work,
+                                  cancel_message='Identical-code search stopped. Verified matches are saved.')
+            return JSONResponse({'job':await app.control(start)})
+        except (ValueError,KeyError,NetworkError) as error:return fail(error)
 
     @mcp.custom_route('/api/settings-jobs', methods=['GET'])
     async def api_settings_jobs(request):

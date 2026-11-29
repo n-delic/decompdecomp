@@ -837,6 +837,10 @@
       </header>
       <div id="crossGameBody" class="pad local-search-body">
         <p class="local-search-intro">Try matching code from your other games and local SDKs. Autopilot pauses while the search runs.</p>
+        <div class="all-games-sweep" id="allGamesSweep">
+          <div class="row"><p class="small muted grow"><b>Fast, every game:</b> try code already matched in one of your games on the identical functions of all your games at once. Exact code only; misses already tried are skipped.</p><button type="button" class="ghost small-btn" id="allGamesSweepRun">Match identical code in all games</button><button type="button" class="ghost small-btn" id="allGamesSweepStop" hidden>Stop</button></div>
+          <div id="allGamesSweepWork" hidden><p id="allGamesSweepStatus" class="small muted" role="status"></p><details class="transfer-technical"><summary>Technical output</summary><pre class="joblog" id="allGamesSweepLog"></pre></details></div>
+        </div>
         <div class="deep-dashboard">
           <div class="transfer-summary" id="crossGameSummary"></div>
           <p class="small muted" id="crossGameEmpty">No searches yet.</p>

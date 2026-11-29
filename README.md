@@ -1477,6 +1477,13 @@ byte order, including assembly-only targets and enabled local SDK signatures. Th
 shared code, candidates ready to test, and functions needing writable C scaffolding. Detection is not recovered C.
 Function details group name suggestions from both kinds of projects and SDKs.
 
+**Matches from other games → Match identical code in all games** is the fast lane: one click tries verified C from
+the local match library on every game's open functions whose code is identical (addresses masked), in all your
+projects at once, with one pool of compiles shared across them. It skips the slower same-name, unfinished-donor and
+similar-code stages, and C already tried on a function and rejected is not compiled again, so running it again costs
+only what is new. Every candidate still passes the receiving game's own judge. It uses the search options' CPU
+settings.
+
 Verified C can move in either direction, including between imported projects. The receiving project's compiler
 and ordinary byte/objdiff judge decide; donor compiler settings do not exclude an exact-code lead. Unsupported
 source-less builds show a blocker. Supported existing C object rules are probed before adding candidate files;
