@@ -79,7 +79,11 @@ def test_recoverable_audit_body_needs_execution_direct_call_and_closed_extent():
     assert not executed_bodies(image, [{**candidate, 'runtime_locations': [{**location, 'executed': False}]}])
     assert not executed_bodies(image, [{**candidate, 'runtime_locations': [{k: v for k, v in location.items()
                                                                            if k != 'direct_call_site'}]}])
-    assert not executed_bodies(image, [{**candidate, 'direct_flow_closed': False}])
+    # Flow under an earlier guessed mapping is not a verdict on the captured address.
+    assert executed_bodies(image, [{**candidate, 'vram': 0x80400000, 'direct_flow_closed': False}]) == [
+        (0x1000, 0x1040, 0x80002000)]
+    bad = image[:0x1000] + words(0x08004000) + image[0x1004:]
+    assert not executed_bodies(bad, [{**candidate, 'direct_flow_closed': False}])
     assert not executed_bodies(image + body, [candidate])
     assert not executed_bodies(image, [{**candidate, 'runtime_locations': [location, {**location, 'vram': 0x80004000}]}])
     indirect = {k: v for k, v in location.items() if k != 'direct_call_site'}
@@ -103,6 +107,23 @@ def test_executed_leaf_requires_call_evidence_and_a_complete_leaf_body():
     assert not executed_bodies(image + body, [candidate])
     nonleaf = image[:0x1000] + words(0x0c000c00) + image[0x1004:]
     assert not executed_bodies(nonleaf, [candidate])
+
+
+def test_executed_body_closes_at_the_captured_mapping_instead_of_the_guessed_one():
+    from decompnet.arch.mips_gaps import extent
+    from decompnet.consoles.n64.runtime_scoped import executed_bodies
+
+    # The absolute jump is inside the actual bank but outside the earlier guessed bank.
+    body = words(0x27bdfff0, 0x08000808, 0, *([0] * 5), *[0x24020001 + i for i in range(6)],
+                 0x03e00008, 0x27bd0010)
+    image = bytes(0x1000) + body + bytes(0x80)
+    guessed = extent(image, 0x1000, 0x1040, 0x80400000, 'big', 'vr4300')
+    observed = extent(image, 0x1000, 0x1040, 0x80002000, 'big', 'vr4300')
+    assert not guessed['direct_flow_closed'] and observed['direct_flow_closed']
+    candidate = {'rom_offset': 0x1000, 'vram': 0x80400000, 'extent_bytes': len(body),
+                 'direct_flow_closed': False, 'runtime_locations': [{'vram': 0x80002000, 'executed': True,
+                 'indirect_call_site': 0x80003000, 'execution_retrace': 100}]}
+    assert executed_bodies(image, [candidate]) == [(0x1000, 0x1040, 0x80002000)]
 
 
 def test_indirect_call_requires_jalr_register_and_unmodified_delay_slot():

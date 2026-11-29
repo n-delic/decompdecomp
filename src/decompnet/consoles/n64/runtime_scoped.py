@@ -18,8 +18,10 @@ def executed_bodies(image, candidates):
         if not isinstance(row, dict):
             continue
         start, size = row.get('rom_offset'), row.get('extent_bytes')
-        if (row.get('direct_flow_closed') is not True or type(start) is not int or type(size) is not int
-                or start < 0 or start % 4 or size < 64 or size % 4 or start + size > len(image)):
+        # The review row's guessed mapping may be wrong. The observed mapping
+        # is checked independently below, including the complete control flow.
+        if (type(start) is not int or type(size) is not int or start < 0 or start % 4
+                or size < 64 or size % 4 or start + size > len(image)):
             continue
         prefix = image[start:start + 64]
         if image.find(prefix) != start or image.find(prefix, start + 1) >= 0:
