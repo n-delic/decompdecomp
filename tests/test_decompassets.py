@@ -221,3 +221,25 @@ def test_ea_xa_sound_bank_reaches_console_preview():
     bank, = bnkb_audio.regions(image)
     result = get("n64").asset_preview(image, bank, {})
     assert result["media"] == "audio" and result["details"]["original_samples"] == 28
+
+
+def test_ring12_runtime_mesh_reaches_console_preview():
+    import hashlib
+    import struct
+
+    from decompnet.consoles import get
+
+    points = ((1, 2, 3), (20, 2, 3), (1, 30, 3), (1, 2, 40), (20, 30, 40))
+    data = bytes(0x40) + b''.join(struct.pack('>3hH2h4B', *p, 0, 0, 0, 255, 255, 255, 255) for p in points)
+    packed = bytearray()
+    for at in range(0, len(data), 8):
+        chunk = data[at:at+8]
+        packed.append((1 << len(chunk))-1)
+        packed.extend(chunk)
+    packed.extend(b'\0\0\0' if len(data) % 8 == 0 else b'\0\0')
+    commands = bytes.fromhex('0400144f80000040b100020400000608b100040600020806')
+    asset = dict(layout='runtime-ring12-model', offset=0, size=len(packed),
+                 digest=hashlib.sha256(packed).hexdigest(), label='Local mesh',
+                 meshes=[dict(commands=commands.hex())], preview_settings=dict(source='rom', offset=0))
+    result = get('n64').asset_preview(bytes(packed), asset, {})
+    assert result['media'] == 'model' and result['triangles'] == 4

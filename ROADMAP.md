@@ -1975,6 +1975,8 @@ planned; asset format descriptions are advisory text.
 
 ### ROM Explorer
 
+Runtime-guided N64 scans can preview local non-flat triangle batches whose submitted vertex loads match indexed ring-LZ resources; scene transforms, materials and animation remain separate.
+
 Indexed LZ banks expose named textures, including RDP textures drawn in separately paletted strips. Their object
 records expose local F3DEX2 meshes and levels of detail, and packed Standard MIDI banks offer stereo playback.
 
