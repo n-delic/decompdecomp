@@ -1972,3 +1972,34 @@ def test_unentered_transfers_split_from_splat_combined_body(protect):
         assert removed == {8}
         assert [(f.vram, f.size) for f in result] == [(BASE, 8), (entry, 12)]
         assert data[0].rom == 8 and data[0].size == 12
+
+
+@pytest.mark.parametrize('case', ['valid', 'entered', 'pointer', 'explicit', 'no_caller', 'no_invalid_delay',
+                                  'unclosed_before', 'unclosed_after', 'overlap', 'data_overlap'])
+def test_unentered_invalid_delay_between_closed_functions(case):
+    from decompnet.rom.automatic_boundaries import _unentered_invalid_delay_fragments
+
+    # Include an external JAL after the following function to prove its entry.
+    words = [0x27bdffe8, 0x03e00008, 0x27bd0018,
+             0x8603009e, 0x8642009e, 0x54620003, 0x03e00008, 0,
+             0x24020001, 0x03e00008, 0,
+             0x0c000408, 0]
+    if case == 'no_invalid_delay': words[6] = 0
+    if case == 'unclosed_before': words[1] = 0
+    if case == 'unclosed_after': words[9] = 0
+    image, functions, segments = fixture(words, cuts=(0, 12, 32, 44, 52))
+    prefix, following = BASE+12, BASE+32
+    refs, pointers, explicit, data = {following: {(44, 'code')}}, set(), set(), []
+    if case == 'entered': refs[prefix+4] = {(44, 'code')}
+    if case == 'pointer': pointers.add(prefix+8)
+    if case == 'explicit': explicit.add(prefix)
+    if case == 'no_caller': refs.clear()
+    if case == 'overlap': segments.append(Segment('overlay', 0, len(image), BASE))
+    if case == 'data_overlap': data.append(DataSymbol('existing', prefix, 12, 4, 'data'))
+    result, removed = _unentered_invalid_delay_fragments(functions, data, image, consoles.get('n64'), segments,
+        lambda _: (0, ''), explicit, pointers, refs, {following})
+    if case == 'valid':
+        assert removed == {12} and [fn.vram for fn in result] == [BASE, following, BASE+44]
+        assert data[0].rom == 12 and data[0].size == 20 and data[0].boundary_proven
+    else:
+        assert not removed and result == functions

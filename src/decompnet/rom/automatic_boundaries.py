@@ -615,6 +615,63 @@ def _unentered_thread_prefixes(functions, data, image, console, segments, owner,
         result.extend(item if isinstance(item, list) else [item])
     return result, removed
 
+
+def _unentered_invalid_delay_fragments(functions, data, image, console, segments, owner, explicit,
+                                       pointers, references, direct_calls):
+    """Preserve unentered invalid delay-slot fragments between independently closed bodies."""
+    from ..arch.mips_gaps import extent
+    from ..arch.mips_references import references as raw_references
+    from .split import DataSymbol
+
+    if not console.big_endian:
+        return functions, set()
+    ordered = sorted(functions, key=lambda fn: (owner(fn), fn.rom))
+    candidates = [fn for prev, fn, nxt in zip(ordered, ordered[1:], ordered[2:])
+                  if len(prev.lines) >= 2 and len(fn.lines) >= 3 and nxt.lines
+                  and prev.rom+prev.size == fn.rom and fn.rom+fn.size == nxt.rom
+                  and prev.lines[-2].word == JR_RA
+                  and any(_has_delay_slot(fn.lines[i].word) and _has_delay_slot(fn.lines[i+1].word)
+                          for i in range(len(fn.lines)-1))]
+    targets = {address for fn in candidates for address in range(fn.vram, fn.vram+fn.size, 4)}
+    source_lines = {line.rom for fn in functions for line in fn.lines}
+    raw = defaultdict(set)
+    if targets:
+        for segment in segments:
+            for target, source, kind in raw_references(
+                    image, segment.rom_start, min(segment.rom_end, len(image)), segment.vram):
+                if target in targets and source in source_lines:
+                    raw[target].add(source)
+    removed = set()
+    for previous, fn, following in zip(ordered, ordered[1:], ordered[2:]):
+        if (fn not in candidates or owner(fn)[0] < 0 or owner(fn) != owner(previous) or owner(fn) != owner(following)
+                or previous.vram+previous.size != fn.vram or fn.vram+fn.size != following.vram
+                or not 12 <= fn.size <= 32 or fn.name != f'func_{fn.vram:08X}' or fn.entry_aliases
+                or following.vram not in direct_calls or not any(
+                    not fn.rom <= source < fn.rom+fn.size and image[source:source+1] and image[source] >> 2 == 3
+                    for source, _ in references.get(following.vram, ()))
+                or any(address in explicit or address in pointers or references.get(address) or raw.get(address)
+                       or address in fn.labels or address.to_bytes(4, 'big') in image
+                       for address in range(fn.vram, fn.vram+fn.size, 4))
+                or any(d.rom is not None and d.rom < fn.rom+fn.size and fn.rom < d.rom+d.size for d in data)
+                or sum(s.rom_start < previous.rom+previous.size+fn.size+following.size
+                       and previous.rom < s.rom_end for s in segments) != 1
+                or sum(s.vram < previous.vram+previous.size+fn.size+following.size
+                       and previous.vram < s.vram+s.rom_end-s.rom_start for s in segments) != 1):
+            continue
+        restore = previous.lines[-1].word
+        if restore >> 16 != 0x27bd or not 0 < (restore & 0xffff) <= 0x400:
+            continue
+        if image[fn.rom:fn.rom+fn.size] != b''.join(line.word.to_bytes(4, 'big') for line in fn.lines):
+            continue
+        before = extent(image, previous.rom, previous.rom+previous.size, previous.vram, 'big', console.cpu_variant)
+        after = extent(image, following.rom, following.rom+following.size, following.vram, 'big', console.cpu_variant)
+        if (not before['direct_flow_closed'] or before['extent_bytes'] != previous.size
+                or not after['direct_flow_closed'] or after['extent_bytes'] < 8):
+            continue
+        data.append(DataSymbol(f'D_{fn.vram:08X}', fn.vram, fn.rom, fn.size, 'data', boundary_proven=True))
+        removed.add(fn.rom)
+    return [fn for fn in functions if fn.rom not in removed], removed
+
 def repair(functions, data, image, console, segments, *, symbols=(), log=print, inline_data=()):
     """Keep all original instructions while joining/splitting strictly validated bodies."""
     if console.arch!='mips':return functions
@@ -681,7 +738,9 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
         functions, data, image, console, segments, owner, explicit, pointers, references)
     functions, dead_thread_prefixes = _unentered_thread_prefixes(
         functions, data, image, console, segments, owner, explicit, pointers, references)
-    if dead_prefixes or dead_thread_prefixes:
+    functions, dead_invalid = _unentered_invalid_delay_fragments(
+        functions, data, image, console, segments, owner, explicit, pointers, references, direct_calls)
+    if dead_prefixes or dead_thread_prefixes or dead_invalid:
         starts = {fn.vram for fn in functions}
         names = {fn.name: fn.vram for fn in functions}
         for fn in functions:
@@ -692,6 +751,8 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
             functions, image, console, starts, slots, store_tails, shared, names)
         pointers = _discard_payload_pointers(pointers, image, order, console.import_nonpointer_ranges(image,segments))
         log(f'Preserved {len(dead_prefixes)+3*len(dead_thread_prefixes)} unentered words before independently entered functions as data.')
+        if dead_invalid:
+            log(f'Preserved {len(dead_invalid)} unentered invalid-delay fragments as data.')
     named_or_pointed = explicit | pointers
     for dest,offset,segment in shared:
         references[dest].discard((offset,segment))
