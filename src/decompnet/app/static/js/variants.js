@@ -124,6 +124,7 @@ async function loadVariants(slug) {
     const projects = await api('/api/projects?brief=1');
     if (S.slug !== slug || S.tab !== 'variants' || variantViews.get(slug) !== state) return;
     $('variantAttachProject').innerHTML = projects.filter(p => p.slug !== slug && !data.variants.some(v => v.project === p.slug)).map(p => `<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('');
+    projectPicker($('variantAttachProject'));
     const running = data.jobs.find(j => j.state === 'running');
     if (running && !state.following) {
       state.loading = false;

@@ -587,3 +587,132 @@ function disclosureContext(id, text) {
   const el = $(id);
   if (el) el.textContent = `— ${text}`;
 }
+
+/* Searchable project/game dropdown backed by a native <select> so existing .value, onchange, disabled and
+   fieldset:disabled semantics keep working. Every dropdown that lists projects should call projectPicker(select). */
+function projectPicker(select, { placeholder = "Search projects…" } = {}) {
+  if (!select) return null;
+  if (select._projectPicker) { select._projectPicker.sync(); return select._projectPicker; }
+  const wrap = document.createElement("div");
+  wrap.className = "project-picker";
+  select.parentNode.insertBefore(wrap, select);
+  wrap.append(select);
+  select.classList.add("sr-only");
+  select.tabIndex = -1;
+  select.setAttribute("aria-hidden", "true");
+
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "project-picker-trigger";
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+  const labelSpan = document.createElement("span");
+  labelSpan.className = "project-picker-label";
+  const caret = document.createElement("span");
+  caret.className = "project-picker-caret";
+  caret.setAttribute("aria-hidden", "true");
+  caret.textContent = "▾";
+  trigger.append(labelSpan, caret);
+
+  const menu = document.createElement("div");
+  menu.className = "project-picker-menu";
+  menu.hidden = true;
+  const search = document.createElement("input");
+  search.type = "search";
+  search.className = "project-picker-search";
+  search.placeholder = placeholder;
+  search.setAttribute("aria-label", placeholder);
+  search.autocomplete = "off";
+  const list = document.createElement("ul");
+  list.className = "project-picker-list";
+  list.setAttribute("role", "listbox");
+  menu.append(search, list);
+  wrap.append(trigger, menu);
+
+  let open = false, activeIndex = -1, visible = [];
+  const isDisabled = () => select.disabled || !!select.closest("fieldset:disabled");
+  const syncLabel = () => {
+    const selected = select.selectedOptions[0] || select.options[0];
+    labelSpan.textContent = selected ? selected.textContent : "";
+    trigger.disabled = isDisabled();
+  };
+  const renderList = () => {
+    const q = search.value.trim().toLowerCase();
+    const opts = [...select.options];
+    visible = q ? opts.filter((o) => o.textContent.toLowerCase().includes(q) || o.value.toLowerCase().includes(q)) : opts;
+    list.innerHTML = "";
+    if (!visible.length) {
+      const empty = document.createElement("li");
+      empty.className = "project-picker-empty";
+      empty.textContent = "No matching projects";
+      list.append(empty);
+      activeIndex = -1;
+      return;
+    }
+    activeIndex = Math.max(0, visible.findIndex((o) => o.value === select.value));
+    visible.forEach((opt, i) => {
+      const li = document.createElement("li");
+      li.className = "project-picker-option" + (opt.value === select.value ? " selected" : "") + (i === activeIndex ? " active" : "");
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", opt.value === select.value ? "true" : "false");
+      li.textContent = opt.textContent;
+      li.onmouseenter = () => setActive(i);
+      li.onmousedown = (e) => { e.preventDefault(); choose(opt.value); };
+      list.append(li);
+    });
+  };
+  const setActive = (i) => {
+    if (!visible.length) return;
+    activeIndex = (i + visible.length) % visible.length;
+    [...list.children].forEach((li, idx) => li.classList.toggle("active", idx === activeIndex));
+    list.children[activeIndex]?.scrollIntoView({ block: "nearest" });
+  };
+  const close = (refocus = false) => {
+    if (!open) return;
+    open = false;
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    document.removeEventListener("mousedown", onOutside, true);
+    if (refocus) trigger.focus();
+  };
+  const openMenu = () => {
+    if (isDisabled()) return;
+    open = true;
+    menu.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+    search.value = "";
+    renderList();
+    search.focus();
+    document.addEventListener("mousedown", onOutside, true);
+  };
+  const choose = (value) => {
+    const changed = select.value !== value;
+    select.value = value;
+    syncLabel();
+    close(true);
+    if (changed) {
+      select.dispatchEvent(new Event("input", { bubbles: true }));
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  };
+  const onOutside = (e) => { if (!wrap.contains(e.target)) close(false); };
+
+  trigger.onclick = () => (open ? close(false) : openMenu());
+  trigger.onkeydown = (e) => {
+    if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") { e.preventDefault(); openMenu(); }
+  };
+  search.oninput = renderList;
+  search.onkeydown = (e) => {
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(true); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); setActive(activeIndex + 1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setActive(activeIndex - 1); }
+    else if (e.key === "Enter") { e.preventDefault(); if (visible[activeIndex]) choose(visible[activeIndex].value); }
+  };
+  select.addEventListener("change", syncLabel);
+  if (typeof MutationObserver !== "undefined") {
+    new MutationObserver(() => { syncLabel(); if (open) renderList(); })
+      .observe(select, { childList: true, attributes: true, attributeFilter: ["disabled"] });
+  }
+  syncLabel();
+  return (select._projectPicker = { sync: () => { syncLabel(); if (open) renderList(); }, close });
+}

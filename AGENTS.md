@@ -438,3 +438,9 @@ without a ZIP unless requested. For Apple Silicon, always deliver to the stable 
 the previous exported app instead of creating version/commit-named folders. State the
 architecture, version and source commit in the response. This export must not replace
 or restart the installed Applications app unless explicitly requested.
+
+## Project dropdowns must be searchable
+
+Users often have dozens or hundreds of projects. Any dropdown (`<select>`) that lists projects, games, or imported
+decomps MUST use the shared searchable picker component `projectPicker(select, { placeholder })` in
+`src/decompnet/app/static/js/base.js` instead of a plain `<select>`.

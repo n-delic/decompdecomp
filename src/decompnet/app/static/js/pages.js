@@ -37,6 +37,7 @@ async function drawPairings() {
         <button class="primary small-btn" data-approve type="button">Approve</button>
         <button class="ghost small-btn" data-deny type="button">Refuse</button></div></div>`).join("");
   box.querySelectorAll(".ep-card").forEach((c) => {
+    projectPicker(c.querySelector("[data-project]"));
     const id = c.dataset.id, name = c.querySelector("b").textContent;
     c.querySelector("[data-approve]").onclick = async () => {
       try {
@@ -364,6 +365,7 @@ async function showSettingsPage() {
   loadCompilerService().catch(error=>{$("compilerService").innerHTML=`<p class="small">${esc(error.message)}</p>`;});
   const projects = await api('/api/projects');
   $("browserBridgeProject").innerHTML = projects.map(p => `<option value="${esc(p.slug)}">${esc(p.title || p.name || p.slug)}</option>`).join('');
+  projectPicker($("browserBridgeProject"));
   const browserAction = async action => {
     try {
       const result = await api('/api/browser-bridge/authorize', {method:'POST', body:{action,slug:$("browserBridgeProject").value,origin:$("browserBridgeOrigin").value.trim()}});
@@ -832,6 +834,7 @@ async function loadManualMcp() {
   select.disabled=!projects.length;
   if(!projects.length)select.innerHTML='<option value="">No open projects</option>';
   select.value=projects.some(p=>p.slug===previous) ? previous : projects[0]?.slug || "";
+  projectPicker(select);
   $("mcpCreate").disabled = !select.value;
   select.onchange = () => { $("mcpCreate").disabled=!select.value; $("mcpConfig").replaceChildren(); refreshManualMcp(); };
   $("mcpRefresh").onclick = loadManualMcp;

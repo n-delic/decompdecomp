@@ -2072,6 +2072,7 @@ async function openDonorCode() {
   const pane=body.querySelector("[data-donor-code]");
   const active=()=>S.slug===slug && pane.isConnected && S.dialogKind==="donor-code";
   const select=pane.querySelector("[data-donor]"), preview=pane.querySelector("[data-preview]");
+  projectPicker(select, { placeholder: "Search imported decomps…" });
   const add=pane.querySelector("[data-apply]"), stop=pane.querySelector("[data-stop]");
   const results=pane.querySelector("[data-results]"), log=pane.querySelector("[data-log]");
   let report=null;
