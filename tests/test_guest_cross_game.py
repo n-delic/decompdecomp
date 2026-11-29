@@ -123,3 +123,23 @@ def test_try_quietly_forwards_match_to_room_host(monkeypatch):
     res = DummyNet()._try_quietly(agent, proj, fn, "void func_1(void) {}", exact_only=True)
     assert res["matched"] is True
     assert sent == [("func_1", "void func_1(void) {}", {"ok": True})]
+
+
+def test_try_quietly_converts_read_pending_to_network_error(monkeypatch):
+    """ReadPending from boundary_repairs.blocked becomes NetworkError so fanout trials skip instead of crashing."""
+    import pytest
+
+    from decompnet.app.engine.autopilot import AutopilotMixin
+    from decompnet.network import NetworkError
+    from decompnet.read_cache import ReadPending
+
+    def pending(*a, **kw):
+        raise ReadPending("Shared metadata is still being prepared. Try again shortly.")
+
+    monkeypatch.setattr("decompnet.app.boundary_repairs.blocked", pending)
+    fn = {"id": 1, "project_id": 1, "name": "func_1", "unit": "u", "status": "open", "best_score": 50}
+    proj = {"id": 1, "slug": "guest-game", "arch": "mips"}
+    agent = SimpleNamespace(id=1, name="autopilot")
+
+    with pytest.raises(NetworkError, match="Shared metadata is still being prepared"):
+        AutopilotMixin()._try_quietly(agent, proj, fn, "void func_1(void) {}", exact_only=True)

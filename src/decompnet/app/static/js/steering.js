@@ -1030,20 +1030,46 @@ function renderAutopilot(ov) {
 
 let crossGameDrawerResults = null;
 
-/* "Match identical code in all games" (library_sweep.py): one job for the whole home, so it is followed whichever
+/* "Matches across all games" (library_sweep.py): one job for the whole home, so it is followed whichever
    project is open. Starting it while one runs (after the window reopened) follows the running one instead of starting
    another. It uses the search options' CPU settings. */
-const allGamesSweep = {following: false};
+const allGamesSweep = {following: false, stats: null};
+function renderAllGamesSweepSummary(stats) {
+  const summary = $("allGamesSweepSummary"), empty = $("allGamesSweepEmpty");
+  if (!summary) return;
+  if (!stats) { summary.innerHTML = ''; if (empty) empty.hidden = false; return; }
+  if (empty) empty.hidden = true;
+  const cells = [
+    `<div class="deep-metric"><b class="cross-match-count">${(stats.matched || 0).toLocaleString()}</b><span>Matched</span></div>`,
+    `<div class="deep-metric"><b>${(stats.tried || 0).toLocaleString()}</b><span>Compiled</span></div>`,
+    `<div class="deep-metric"><b>${(stats.skipped || 0).toLocaleString()}</b><span>Already tried</span></div>`,
+  ];
+  if (stats.games != null) cells.push(`<div class="deep-metric"><b>${stats.games.toLocaleString()}</b><span>Games</span></div>`);
+  summary.innerHTML = `<div class="deep-sweep-counts" aria-label="Matches across all games results">${cells.join('')}</div>`;
+}
 function renderAllGamesSweep() {
-  const run = $("allGamesSweepRun"), stop = $("allGamesSweepStop");
+  const panel = $("allGamesSweepPanel"), run = $("allGamesSweepRun"), stop = $("allGamesSweepStop"), toggle = $("allGamesSweepToggle"), body = $("allGamesSweepBody");
   if (!run) return;
+  if (panel) panel.hidden = false;
+  if (toggle && body && !toggle._wired) {
+    toggle._wired = true;
+    toggle.onclick = () => {
+      const open = toggle.getAttribute('aria-expanded') !== 'true';
+      toggle.setAttribute('aria-expanded', String(open));
+      body.hidden = !open;
+    };
+  }
   run.onclick = () => { if (!allGamesSweep.following) followAllGamesSweep(null); };
   run.hidden = allGamesSweep.following; stop.hidden = !allGamesSweep.following;
+  renderAllGamesSweepSummary(allGamesSweep.stats);
 }
 async function followAllGamesSweep(existing) {
-  const run = $("allGamesSweepRun"), stop = $("allGamesSweepStop"), log = $("allGamesSweepLog"), status = $("allGamesSweepStatus");
+  const run = $("allGamesSweepRun"), stop = $("allGamesSweepStop"), log = $("allGamesSweepLog"), status = $("allGamesSweepStatus"), state = $("allGamesSweepState");
   allGamesSweep.following = true;
+  allGamesSweep.stats = {matched: 0, tried: 0, skipped: 0};
+  renderAllGamesSweepSummary(allGamesSweep.stats);
   run.hidden = true; stop.hidden = false; stop.disabled = true; stop.textContent = 'Starting…';
+  if (state) state.textContent = 'Searching…';
   $("allGamesSweepWork").hidden = false;
   status.textContent = 'Finding identical code in your games…';
   showJobError(log, '');
@@ -1059,16 +1085,22 @@ async function followAllGamesSweep(existing) {
     const result = await followJob(job, log, (_lines, snapshot) => {
       const p = snapshot.progress || {}, elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
       const counted = Number(p.total) > 0 && p.done != null;
+      allGamesSweep.stats = {matched: p.confirmed || 0, tried: p.attempts || 0, skipped: p.cached_skips || 0};
+      renderAllGamesSweepSummary(allGamesSweep.stats);
       status.textContent = `${p.phase || 'Working'}${counted ? ` · ${Number(p.done).toLocaleString()} / ${Number(p.total).toLocaleString()}` : ''}${p.game ? ` · ${p.game}` : ''}`
-        + ` · ${(p.confirmed || 0).toLocaleString()} verified · ${(p.attempts || 0).toLocaleString()} compiled · ${(p.cached_skips || 0).toLocaleString()} already tried`
         + ` · ${Math.floor(elapsed / 60)}m ${elapsed % 60}s`;
     });
+    allGamesSweep.stats = {matched: result.matched || 0, tried: result.tried || 0, skipped: result.skipped || 0, games: (result.games || []).length};
+    renderAllGamesSweepSummary(allGamesSweep.stats);
     const games = (result.games || []).slice(0, 5).map(g => `${g.name} ${g.matched}`).join(', ');
-    status.textContent = `${result.matched.toLocaleString()} verified ${result.matched === 1 ? 'match' : 'matches'} in ${(result.games || []).length} games${games ? ` (${games}${result.games.length > 5 ? ', …' : ''})` : ''} · ${result.tried.toLocaleString()} compiled · ${result.skipped.toLocaleString()} already tried · ${result.functions.toLocaleString()} functions with identical code elsewhere.`;
+    status.textContent = `${result.matched.toLocaleString()} verified ${result.matched === 1 ? 'match' : 'matches'} in ${(result.games || []).length} games${games ? ` (${games}${result.games.length > 5 ? ', …' : ''})` : ''} · ${result.functions.toLocaleString()} functions with identical code elsewhere.`;
+    if (state) state.textContent = 'Complete';
     toast(`${result.matched} matches from identical code in your other games.`, 'match');
     if (S.slug) { await poll(false); refreshMap(); }
   } catch (error) {
-    status.textContent = /stopp|cancel/i.test(error.message) ? 'Stopped. Verified matches are saved.' : 'The search could not finish.';
+    const stopped = /stopp|cancel/i.test(error.message);
+    status.textContent = stopped ? 'Stopped. Verified matches are saved.' : 'The search could not finish.';
+    if (state) state.textContent = stopped ? 'Stopped' : 'Search could not finish';
     showJobError(log, error.message);
   } finally {
     allGamesSweep.following = false;

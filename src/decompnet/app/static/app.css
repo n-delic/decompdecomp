@@ -1363,7 +1363,7 @@ details.more[open] > summary::before { content: "− "; }
 .ptab[data-pane="agents"] .agents-grid .sessions { overflow: visible; flex: none; }
 
 /* Cross-game transfers: a result, its provenance, and one clear score change per row. */
-#crossGamePanel .panel-head { flex-wrap: wrap; gap: 12px; }
+#crossGamePanel .panel-head, #allGamesSweepPanel .panel-head { flex-wrap: wrap; gap: 12px; }
 .transfer-filter { max-width: 100%; }
 .transfer-controls { padding: 16px; border-bottom: 1px solid var(--line); }
 .transfer-budgets { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
@@ -1960,7 +1960,7 @@ body:has(.pwa-status:not([hidden])) { padding-bottom:80px; }
 #fnBoundaryRepair { margin-bottom:16px; }
 
 /* Cross-game reuse: one search dashboard, compact limits, readable saved results. */
-#crossGamePanel .panel-head h2 { flex:1; }
+#crossGamePanel .panel-head h2, #allGamesSweepPanel .panel-head h2 { flex:1; }
 .transfer-local-badge { font-size:10px; color:var(--muted); padding:4px 9px; border:1px solid var(--line-soft); border-radius:99px; white-space:nowrap; }
 .transfer-intro { padding:18px 20px 0; margin:0; color:var(--muted); font-size:12px; line-height:1.7; }
 .transfer-dashboard { margin:16px 20px 18px; }
@@ -2080,7 +2080,7 @@ body:has(.pwa-status:not([hidden])) { padding-bottom:80px; }
 .transfer-diagnostic p { margin:8px 0 0; max-width:90ch; line-height:1.7; }
 .transfer-advanced > p { max-width:60ch; font-size:11px; line-height:1.6; }
 /* Respond to the panel's available width, including narrow app windows. */
-#crossGamePanel { container-type:inline-size; }
+#crossGamePanel, #allGamesSweepPanel { container-type:inline-size; }
 @container (max-width:600px) {
   .transfer-row { grid-template-columns:minmax(0,1fr) minmax(110px,.65fr); gap:8px 16px; }
   .transfer-source { grid-column:1; grid-row:2; }
@@ -2184,14 +2184,14 @@ body:has(.pwa-status:not([hidden])) { padding-bottom:80px; }
 .account-link:hover b { text-decoration: underline; }
 
 /* Cross-game reuse shares the deep-permuter metric buttons, with one stage indicator. */
-#crossGamePanel .transfer-dashboard { border:0; padding:0; background:transparent; }
-#crossGamePanel .transfer-summary { margin:0; border:0; padding:0; }
-#crossGamePanel .deep-sweep-counts { border:0; background:transparent; }
-#crossGamePanel .deep-metric { background:transparent; border:0; border-left:1px solid var(--line-soft); padding:2px 20px; }
-#crossGamePanel .deep-metric:first-child { border:0; padding-left:0; }
-#crossGamePanel .deep-metric b { font-size:30px; letter-spacing:-.04em; }
-#crossGamePanel .deep-metric .cross-match-count { color:var(--match); }
-#crossGamePanel .deep-metric:hover { background:var(--bg-alt); }
+#crossGamePanel .transfer-dashboard, #allGamesSweepPanel .transfer-dashboard { border:0; padding:0; background:transparent; }
+#crossGamePanel .transfer-summary, #allGamesSweepPanel .transfer-summary { margin:0; border:0; padding:0; }
+#crossGamePanel .deep-sweep-counts, #allGamesSweepPanel .deep-sweep-counts { border:0; background:transparent; }
+#crossGamePanel .deep-metric, #allGamesSweepPanel .deep-metric { background:transparent; border:0; border-left:1px solid var(--line-soft); padding:2px 20px; }
+#crossGamePanel .deep-metric:first-child, #allGamesSweepPanel .deep-metric:first-child { border:0; padding-left:0; }
+#crossGamePanel .deep-metric b, #allGamesSweepPanel .deep-metric b { font-size:30px; letter-spacing:-.04em; }
+#crossGamePanel .deep-metric .cross-match-count, #allGamesSweepPanel .deep-metric .cross-match-count { color:var(--match); }
+#crossGamePanel .deep-metric:hover, #allGamesSweepPanel .deep-metric:hover { background:var(--bg-alt); }
 #dialogBody > .transfer-list { margin-top:18px; }
 
 #dialogBody .transfer-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }

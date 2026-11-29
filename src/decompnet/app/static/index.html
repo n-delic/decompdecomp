@@ -837,10 +837,6 @@
       </header>
       <div id="crossGameBody" class="pad local-search-body">
         <p class="local-search-intro">Try matching code from your other games and local SDKs. Autopilot pauses while the search runs.</p>
-        <div class="all-games-sweep" id="allGamesSweep">
-          <div class="row"><p class="small muted grow"><b>Fast, every game:</b> try code already matched in one of your games on the identical functions of all your games at once. Exact code only; misses already tried are skipped.</p><button type="button" class="ghost small-btn" id="allGamesSweepRun">Match identical code in all games</button><button type="button" class="ghost small-btn" id="allGamesSweepStop" hidden>Stop</button></div>
-          <div id="allGamesSweepWork" hidden><p id="allGamesSweepStatus" class="small muted" role="status"></p><details class="transfer-technical"><summary>Technical output</summary><pre class="joblog" id="allGamesSweepLog"></pre></details></div>
-        </div>
         <div class="deep-dashboard">
           <div class="transfer-summary" id="crossGameSummary"></div>
           <p class="small muted" id="crossGameEmpty">No searches yet.</p>
@@ -850,6 +846,24 @@
             <progress id="crossGamePhaseBar" class="transfer-phase-bar" max="1" aria-label="Current search stage progress" hidden></progress>
             <p id="crossGameRunStatus" class="small muted" role="status"></p>
             <details class="transfer-technical"><summary>Technical output</summary><p id="crossGameLeadStatus" class="small muted"></p><pre class="joblog" id="crossGameLog"></pre></details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel local-search-card" id="allGamesSweepPanel" hidden>
+      <header class="panel-head local-search-head">
+        <div class="local-search-title"><h2><button type="button" class="transfer-toggle" id="allGamesSweepToggle" aria-expanded="true" aria-controls="allGamesSweepBody"><span aria-hidden="true" class="transfer-chevron"></span>Matches across all games</button></h2><span class="local-search-state" id="allGamesSweepState" role="status">Ready to search</span></div>
+        <div class="row"><button type="button" class="primary small-btn" id="allGamesSweepRun">Start search</button><button type="button" id="allGamesSweepStop" class="primary small-btn" hidden>Stop</button></div>
+      </header>
+      <div id="allGamesSweepBody" class="pad local-search-body">
+        <p class="local-search-intro">Try code already matched in one of your games on the identical functions of all your games at once. Exact code only; misses already tried are skipped.</p>
+        <div class="deep-dashboard">
+          <div class="transfer-summary" id="allGamesSweepSummary"></div>
+          <p class="small muted" id="allGamesSweepEmpty">No searches yet.</p>
+          <div id="allGamesSweepWork" class="local-search-progress" hidden>
+            <p id="allGamesSweepStatus" class="small muted" role="status"></p>
+            <details class="transfer-technical"><summary>Technical output</summary><pre class="joblog" id="allGamesSweepLog"></pre></details>
           </div>
         </div>
       </div>

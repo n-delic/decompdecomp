@@ -33,6 +33,7 @@ from .. import arch, similarity
 from ..elfobj import MASKS_BY_ARCH, Reloc, mask_relocs
 from ..network import NetworkError
 from ..project import compiler_for
+from ..read_cache import ReadPending
 from ..repair_feedback import inherit_capture_policy, without_capture
 from .purpose_work import Executor
 
@@ -1943,7 +1944,7 @@ class Twins:
                 # Saved files follow through the progress watcher, as for autopilot's drafts: syncing them before and
                 # after each try took most of a try's time on a big game.
                 res = self.net.try_quietly(agent, proj, b, note + source, synchronize=False)
-        except NetworkError as e:
+        except (NetworkError, ReadPending) as e:
             log.info("twins: %s from %s: %s", b["name"], a["name"], str(e)[:WHY_CHARS])
             return "skip", ""
         if feedback is not None:
