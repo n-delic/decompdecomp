@@ -114,11 +114,11 @@ def imported(net, proj, fn, cache=None):
         if cache is not None:
             if lock is not None:
                 with lock:
-                    if len(cache) >= 64:
+                    if len(cache) >= 512:
                         cache.pop(next(iter(cache)))
                     cache[path] = original, header, defines
             else:
-                if len(cache) >= 64:
+                if len(cache) >= 512:
                     cache.pop(next(iter(cache)))
                 cache[path] = original, header, defines
     # Imported symbol spelling can differ from its C spelling (e.g. COFF leading underscores).

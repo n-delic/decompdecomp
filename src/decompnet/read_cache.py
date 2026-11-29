@@ -33,6 +33,10 @@ class ReadCache:
             return build()
         with self.lock:
             entry = self.entries.setdefault(key, {'lock': threading.RLock(), 'users': 0})
+            if ('value' in entry and entry['version'] == version and
+                    (ttl is None or time.monotonic() < entry['expires'])):
+                self.entries.move_to_end(key)
+                return entry['value']
             entry['users'] += 1
             self.entries.move_to_end(key)
             self._trim()
@@ -48,7 +52,8 @@ class ReadCache:
                     entry['builder'] = threading.get_ident()
                     try:
                         value = build()  # failures never replace the last successful result
-                        entry.update(version=version, value=value, expires=time.monotonic() + (ttl or 0))
+                        with self.lock:
+                            entry.update(version=version, value=value, expires=time.monotonic() + (ttl or 0))
                     finally:
                         entry.pop('builder', None)
                 return entry['value']

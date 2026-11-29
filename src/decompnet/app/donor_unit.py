@@ -31,13 +31,13 @@ def _cache_snapshot(cache, key, prepare):
         saved = prepare()
         with lock:
             if key not in cache:
-                if len(cache) >= 64:
+                if len(cache) >= 512:
                     cache.pop(next(iter(cache)))
                 cache[key] = saved
             return cache[key]
     if key not in cache:
         saved = prepare()
-        if len(cache) >= 64:
+        if len(cache) >= 512:
             cache.pop(next(iter(cache)))
         cache[key] = saved
     return cache[key]
