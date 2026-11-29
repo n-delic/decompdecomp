@@ -183,6 +183,8 @@ def run(args) -> int:
     log = file_log(internal / "logs" / "decomp.log")  # from the first line on: whatever stops the app is in it
     from . import build_info
     log.info("%s %s starting (%s)", edition.NAME, build_info.label(), sys.executable)
+    from . import gc_tuning
+    gc_tuning.install(log)
     if why := native_library.unavailable(native_library.package_folder()):
         log.info("the repair library is not compiled here: %s", why)
     from .. import spawner
