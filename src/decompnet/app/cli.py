@@ -225,6 +225,9 @@ def run(args, serve: bool = False) -> int:
     pair = sessions.Sessions() if serve else None
     mcp, manager, security, quit_app = build(net, internal, port, secret, pair=pair)
     app = mcp.streamable_http_app(transport_security=security, max_request_body_size=REQUEST_BODY_LIMIT, host="127.0.0.1")
+    server = uvicorn.Server(server_config(app))
+    if serve:  # on a server, run in screen or tmux: a signal from outside stops it as Quit does, not where it stands
+        _stop_on_signals(server)
     if not serve:
         # with a tray icon, helpers kept working without the window have a way back to it
         window.IN_TRAY = tray.start(window.open_app, quit_app)
@@ -240,7 +243,7 @@ def run(args, serve: bool = False) -> int:
               + "\n(`decomp serve` again, in another shell, shows a fresh one)"
               + ("\nupdated and restarted" if restarted else "\nstop with Ctrl-C"), flush=True)
     try:
-        uvicorn.Server(server_config(app)).run(sockets=[sock])
+        server.run(sockets=[sock])
     except Exception:  # quit_app ends the process at once: say why first, or the app just vanishes
         log.exception("the server stopped")
         traceback.print_exc()
@@ -351,6 +354,22 @@ def shortcut(args) -> int:
 
     print(install_launcher())
     return 0
+
+
+def _stop_on_signals(server) -> None:
+    """`kill` (SIGTERM), the terminal going away (SIGHUP) and Windows' Ctrl-Break (SIGBREAK) end `decomp serve` the
+    way Quit does: the server stops, and run's `finally` calls quit_app (helpers stopped, progress saved). Left alone,
+    SIGHUP ended the process where it stood; uvicorn takes SIGTERM itself but raises it again once the server is
+    down, with the handler that was there before it, the default one, which ended the process before quit_app ran.
+    This handler is the one it finds there now."""
+    import signal
+
+    def stop(signum, frame) -> None:
+        server.should_exit = True  # (again after uvicorn's own stop, when it raises the signal once more: no harm)
+
+    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), stop)
 
 
 def link(port: int, code: str) -> str:

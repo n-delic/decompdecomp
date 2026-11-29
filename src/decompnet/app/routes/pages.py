@@ -27,7 +27,9 @@ UNPAIRED_PAGE = ("<h1 style='font-size:1.4rem'>Pair this browser with decompdeco
                  "<p>Get a link on the server: run <code>decomp serve</code> again in another shell there, and it "
                  "prints a fresh one. Open it here; if your end of the SSH tunnel isn't the server's port, change the "
                  "port in the link to yours.</p>"
-                 "<p>A link works once, within 15 minutes. After decompdecomp restarts, pair again.</p>")
+                 "<p>A link works once, within 15 minutes. After decompdecomp restarts, pair again. A paired "
+                 "browser stays paired through the port and the name (127.0.0.1 or localhost) it paired on: "
+                 "through another tunnel port, or the other name, pair again.</p>")
 OLD_PAGE_WINDOWS = ("<p><b>This version of decompdecomp doesn't run on Windows.</b> Windows comes back in 1.0.4. Your projects "
                     "are safe, and update checks are now off, so 1.0.2 won't update itself again.</p>"
                     "<p>Go back to 1.0.2: in PowerShell, run</p><pre style='white-space:pre-wrap'>"

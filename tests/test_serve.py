@@ -2,21 +2,24 @@
 (sessions.py). The auth matrix runs in-process against build(); starting for real, with no DISPLAY, runs the actual
 `decomp serve` as a subprocess, the way a server would."""
 
+import argparse
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 from pathlib import Path
 
 import httpx
 import pytest
 from starlette.testclient import TestClient
 
+from decompnet.app import cli, window
 from decompnet.app import sessions as sessions_module
-from decompnet.app import window
 from decompnet.app.engine import RomNetwork
 from decompnet.app.server import build
 from decompnet.app.sessions import COOKIE, Sessions, tunnel_port
@@ -390,3 +393,68 @@ def test_decomp_run_again_beside_serve_is_told_theres_no_window(serving):
     browser, _ = serving
     own = {"User-Agent": f"{window.TOKEN_AGENT}{SECRET}", "X-Decomp": "1"}
     assert browser.post("/api/window", json={}, headers=own).json() == {"window": False, "serve": True}
+
+
+def refused(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("http://127.0.0.1:1/", code, "Not Found" if code == 404 else "Server Error", {}, None)
+
+
+def beside_a_running_app(monkeypatch, tmp_path, answer, serve: bool):
+    """cli.run with an app already running in its home, which answers `answer` (or raises it)."""
+    asked = []
+
+    def call(info, path, body=None, timeout=10):
+        asked.append(path)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setenv("DECOMP_HOME", str(tmp_path))
+    monkeypatch.setattr(cli, "use_own_wine_prefix", lambda: None)
+    monkeypatch.setattr("decompnet.app.support.file_log", lambda path: __import__("logging").getLogger("decompdecomp"))
+    monkeypatch.setattr(cli, "replace_older", lambda state_file: {"port": 1, "secret": SECRET})
+    monkeypatch.setattr(cli, "_call", call)
+    code = cli.run(argparse.Namespace(port=6464), serve=serve)
+    assert asked == ["/api/pair" if serve else "/api/window"]
+    return code
+
+
+@pytest.mark.parametrize("answer, said, where, code", [
+    ({"code": "c0de"}, "a fresh one-time link for the browser:\n  http://127.0.0.1:1/pair?code=c0de", "out", 0),
+    (refused(404), "with a window of its own: it doesn't pair browsers", "out", 0),  # (it has no sessions)
+    (refused(500), "couldn't make a link: it answered 500 Server Error", "err", 1),
+    (urllib.error.URLError("refused"), "couldn't make a link: it didn't answer", "err", 1),
+    ({}, "couldn't make a link: it gave no code", "err", 1)])
+def test_serve_again_says_what_the_running_app_answered(monkeypatch, tmp_path, capsys, answer, said, where, code):
+    """`decomp serve` beside a running app (cli.run): a fresh link from a `decomp serve`, a plain no from the app with
+    a window (404), and the reason, with exit 1, when anything else goes wrong."""
+    assert beside_a_running_app(monkeypatch, tmp_path, answer, serve=True) == code
+    assert said in getattr(capsys.readouterr(), where)
+
+
+@pytest.mark.parametrize("answer, said, unsaid", [
+    ({"window": False, "serve": True}, "with no window (`decomp serve`): run `decomp serve` again", "couldn't open"),
+    ({"window": True}, "is already running", "couldn't open"),
+    ({"window": False}, "its window couldn't open", "decomp serve"),
+    (urllib.error.URLError("refused"), "its window couldn't open", "decomp serve")])
+def test_decomp_beside_a_running_app_says_what_it_is(monkeypatch, tmp_path, capsys, answer, said, unsaid):
+    """`decomp` (no window of its own yet) beside a running app asks it to show its window: a `decomp serve` has none
+    and says how to reach it instead, not that its window couldn't open."""
+    assert beside_a_running_app(monkeypatch, tmp_path, answer, serve=False) == 0
+    out = capsys.readouterr().out
+    assert said in out and unsaid not in out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a signal to a process: POSIX")
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGHUP"])
+def test_a_signal_stops_serve_as_quit_does(tmp_path, signame):
+    """`kill` (SIGTERM) or the terminal going away (SIGHUP) ends `decomp serve` through quit_app, which stops the
+    helpers, saves progress and exits 0. SIGHUP used to end it where it stood, and SIGTERM too: uvicorn raised it
+    again once the server was down, with the default handler."""
+    serve = Serve(tmp_path / "home")
+    try:
+        serve.link()  # (printed once its handlers are in place)
+        serve.proc.send_signal(getattr(signal, signame))
+        assert serve.proc.wait(timeout=30) == 0, "\n".join(serve.lines)  # not -15 or -1: death by the signal
+    finally:
+        serve.stop()
