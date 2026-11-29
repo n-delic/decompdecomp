@@ -110,7 +110,7 @@ def test_fanout_batches_and_flushes_async_db_writes():
 
     class FakeDB:
         def executemany(self, sql, rows):
-            batches.append((sql.split()[2], list(rows)))
+            batches.append((sql, list(rows)))
 
     class FakeStore:
         @contextmanager
