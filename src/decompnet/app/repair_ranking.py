@@ -111,6 +111,26 @@ def guarded_first(candidates, labels=None):
     return sorted(candidates,key=lambda c:GUARDED.index(family(c)) if family(c) in GUARDED else len(GUARDED))
 
 
+def round_robin(candidates, labels, default='local_repair'):
+    """Interleave one candidate per family in first-appearance order so chatty families cannot starve later ones."""
+    from itertools import zip_longest
+
+    groups = {}
+    for candidate in candidates:
+        groups.setdefault(labels.get(candidate, default), []).append(candidate)
+    return [item for batch in zip_longest(*groups.values()) for item in batch if item is not None]
+
+
+def round_robin_pairs(pairs):
+    """Interleave `(family, candidate)` pairs one per family in first-appearance order."""
+    from itertools import zip_longest
+
+    groups = {}
+    for family, candidate in pairs:
+        groups.setdefault(family, []).append((family, candidate))
+    return [item for batch in zip_longest(*groups.values()) for item in batch if item is not None]
+
+
 def order(families, rows):
     from .allocation_evidence import diagnose
     from .permuter_focus import classify, normalized

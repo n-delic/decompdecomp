@@ -578,6 +578,7 @@ class Permuter:
                 ranked = repair_ranking.demote(self.net, fn, effect_scope, ranked)
                 policy_key = adaptive_repairs.profile(self.net, proj, fn)
                 candidates.sort(key=lambda text: ranked.index(labels.get(text, 'draft_repair')) if labels.get(text, 'draft_repair') in ranked else len(ranked))
+                candidates = repair_ranking.round_robin(candidates, labels, 'draft_repair')
                 from . import proposal_progress
                 progressed, cursor = proposal_progress.order(self.net,proj,fn,fn['best_source'],[(labels.get(c,'draft_repair'),c) for c in candidates])
                 for _,candidate in progressed:

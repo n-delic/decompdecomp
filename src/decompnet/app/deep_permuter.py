@@ -691,7 +691,7 @@ class Search(Permuter):
                 proposals = result + proposals  # linked-case zero-bound labels go before the rest
             else:
                 proposals += result
-        proposals = restored + loop_shapes + proposals
+        proposals = repair_ranking.round_robin_pairs(restored + loop_shapes + proposals)
         return proposals, loop_shapes
 
     def operand_order_pass(self, agent, proj, fn, best, fork):
@@ -1825,7 +1825,10 @@ class Search(Permuter):
                 dispatch_prefix=[c for family,c in progressed if family in {'effectful_dispatch_specialization','narrow_snapshot_branches'}][:4]
                 cross_prefix = [c for family,c in progressed if family in cross_function_repairs.FAMILIES]
                 residual_prefix = [c for family,c in progressed if family in residual_trials.FAMILIES]
-                queue = list(dict.fromkeys(residual_prefix+cross_prefix+frame_prefix+complete+dispatch_prefix+[c for _,c in progressed]))
+                pinned = list(dict.fromkeys(residual_prefix+cross_prefix+frame_prefix+complete+dispatch_prefix))
+                pinned_set = set(pinned)
+                body = repair_ranking.round_robin([c for _,c in progressed if c not in pinned_set], labels)
+                queue = list(dict.fromkeys(pinned+body))
                 priority = repair_ranking.evidence_priority(rank_rows)
                 queue.sort(key=lambda candidate: priority.get(labels.get(candidate), len(priority)))
                 if loan:queue=feedback.continuation(source,queue,labels,self.local_seen)

@@ -1794,3 +1794,47 @@ def test_phase_tally_attributes_tests_and_wins_to_the_phase_that_ran_them(monkey
     assert summary['local repairs']['score_gain'] == 10
     assert summary['random rewrites'] == {'tested': 1, 'improvements': 1, 'matches': 1, 'score_gain': 30, 'seconds': summary['random rewrites']['seconds']}
     assert search.metrics()['phases'] == summary
+
+
+def test_local_repairs_round_robin_families_so_chatty_families_do_not_starve_newer_ones(monkeypatch):
+    from decompnet.app import generation_calls, repair_ranking
+
+    assert repair_ranking.round_robin(
+        ['a1', 'a2', 'a3', 'b1', 'c1', 'c2'],
+        {'a1': 'chatty', 'a2': 'chatty', 'a3': 'chatty', 'b1': 'newer', 'c1': 'third', 'c2': 'third'},
+    ) == ['a1', 'b1', 'c1', 'a2', 'c2', 'a3']
+
+    net = setup(monkeypatch)
+    proj, fn = net.project_row('game'), net.function()
+
+    def variants(source, *args, **kwargs):
+        chatty = [f'chatty_{i}' for i in range(25)]
+        kwargs['labels'].update({item: 'local_declaration_order' for item in chatty})
+        kwargs['labels']['newer_winner'] = 'brand_new_registry_family'
+        return chatty + ['newer_winner']
+
+    monkeypatch.setattr(draft_repairs, 'variants', variants)
+    seen = []
+
+    def judge(self, agent, proj, fn, candidate, best, fork):
+        seen.append(candidate)
+        if candidate == 'newer_winner':
+            with net.store.tx() as db:
+                db.execute("UPDATE functions SET best_source=?,best_score=0,status='matched'", (candidate,))
+            return 0
+        return 40
+
+    monkeypatch.setattr(Permuter, '_score', judge)
+    search = deep_permuter.Search(net, 1, 10, Log(), fn)
+    best, winner = search.local_repairs(AGENT, proj, fn, 40, None, max_trials=5)
+    assert (best, winner) == (0, 'newer_winner')
+    assert seen[:2] == ['chatty_0', 'newer_winner']
+
+    monkeypatch.setattr(generation_calls, 'IN_SERVER', True)
+    monkeypatch.setattr(generation_calls, 'library', lambda calls: [
+        [('chatty_early', f'early_{i}') for i in range(20)] if idx == 0 else
+        [('newer_tail', 'tail_winner')] if idx == len(calls) - 2 else []
+        for idx in range(len(calls))
+    ])
+    proposals, _ = search._local_proposals(fn['best_source'], proj, {**fn, 'asm': ''}, [])
+    assert ('newer_tail', 'tail_winner') in proposals[:3]
