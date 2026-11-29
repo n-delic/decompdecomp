@@ -10,7 +10,13 @@ VIS = (1200, 2400, 4000, 5000)
 
 def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _: None, status=None, context=None):
     """Return assets backed by captured RAM and unique bytes in the analysis image."""
-    from decompassets.n64 import runtime_audio, runtime_packed_graphics, runtime_ptr_audio, runtime_textures
+    from decompassets.n64 import (
+        runtime_audio,
+        runtime_packed_graphics,
+        runtime_ptr_audio,
+        runtime_ring12_indexed,
+        runtime_textures,
+    )
 
     from ...network import NetworkError
 
@@ -298,6 +304,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                     merged[key]['triangles'] = sum(item['triangles'] for item in previous)
                 else:
                     merged[key] = asset
+            direct += runtime_ring12_indexed.regions(image, snapshots, check=getattr(log, 'check_cancel', lambda: None))
             # The idle and scripted runs may see the same texture. Preserve
             # distinct captured palettes while avoiding duplicate map regions.
             unique = {}

@@ -1985,6 +1985,7 @@ They also preview runtime-resident indexed float meshes when their descriptors, 
 one cartridge mapping; scene placement, materials and animation remain separate.
 
 Runtime-guided N64 scans can preview local non-flat triangle batches whose submitted vertex loads match indexed ring-LZ resources; scene transforms, materials and animation remain separate.
+Runtime-observed CI4 and CI8 loads can also identify ring-LZ texture records when the decoded pixels and captured palette match the cartridge. Palette mode remains an explicit preview choice when it was not observed.
 
 Indexed LZ banks expose named textures, including RDP textures drawn in separately paletted strips. Their object
 records expose local F3DEX2 meshes and levels of detail, and packed Standard MIDI banks offer stereo playback.
