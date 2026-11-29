@@ -141,9 +141,33 @@ def run(net,value,log,*,projects=None):
     from ..payload_links import collect
     for store in dict.fromkeys(row['_store'] for row in rows):
         collect(store,log)
+    pruned_agents = prune_permuter_agents(net, log)
     report('Clearing old agent transcripts')
-    log(f'Cleanup complete: {deleted:,} transcript records removed from {done:,} sessions. Saved work and usage totals kept.')
+    suffix = f' {pruned_agents:,} legacy permuter agent rows pruned.' if pruned_agents else ''
+    log(f'Cleanup complete: {deleted:,} transcript records removed from {done:,} sessions.{suffix} Saved work and usage totals kept.')
     return {'sessions':done,'messages':deleted}
+
+
+def prune_permuter_agents(net, log=None):
+    """Remove historical per-function/per-lane permuter agent rows that hold no active claims."""
+    from . import maintenance
+    pruned = 0
+    while True:
+        if log is not None:
+            getattr(log, 'check_cancel', lambda: None)()
+        with net.store.tx() as db:
+            removed = db.execute(
+                "DELETE FROM agents WHERE id IN ("
+                "  SELECT a.id FROM agents a "
+                "  WHERE (a.name LIKE '%.permuter-%' OR a.name LIKE 'permuter-%') "
+                "    AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.agent_id = a.id) "
+                "  ORDER BY a.id LIMIT ?"
+                ")", (BATCH,)).rowcount
+        pruned += removed
+        if not removed:
+            break
+        maintenance.checkpoint()
+    return pruned
 
 
 def save(net,value):

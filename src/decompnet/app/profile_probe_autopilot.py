@@ -56,7 +56,7 @@ def catch_up(net, slug, function_id, minutes, variants, log) -> bool:
         log(f'{name}: {line}')
     say.check_cancel = log.check_cancel
     say.progress = lambda value: None
-    agent, _ = net.local_agent(f'permuter-{function_id}')
+    agent, _ = net.local_agent('permuter')
     search = deep_permuter.Search(net, minutes, variants, say, fn)
     search.compile_pool = getattr(log, 'compile_pool', None)
     try:

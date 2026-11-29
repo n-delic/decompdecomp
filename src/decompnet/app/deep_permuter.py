@@ -2575,7 +2575,7 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
     state = State()
     # Issuing local credentials rotates the token. Concurrent searches must not
     # invalidate each other or the background permuter, even outside rooms.
-    agent, _ = net.local_agent(f'permuter-{fn["id"]}'+(f'-lane-{lane.index}' if lane is not None else ''))
+    agent, _ = net.local_agent('permuter')
     reason = 'Current candidate families finished'
     resume_local = False
     if slug in net.links:
