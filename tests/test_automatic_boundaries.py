@@ -1872,3 +1872,50 @@ def test_terminal_filename_table_can_start_inside_false_function(case):
     result = repair(functions, data, image, consoles.get('n64'), segments, symbols=symbols)
     assert any(fn.rom == split for fn in result) == (case != 'table')
     assert any(item.rom == split and item.boundary_proven for item in data) == (case == 'table')
+
+
+@pytest.mark.parametrize('case', ['valid', 'entry_reference', 'pointer', 'explicit', 'unreferenced_body',
+                                  'unclosed_body', 'overlapping_mapping', 'named', 'data_overlap'])
+def test_unentered_call_before_independently_entered_prologue(case):
+    from decompnet.rom.automatic_boundaries import _unentered_call_before_prologue
+
+    # The JAL is beyond a return, while its delay word starts an independently
+    # referenced body. Its bytes remain data and the body begins at that word.
+    words = [0x03e00008, 0x27bd0018, 0x0c000500, *BODY]
+    image, functions, segments = fixture(words, cuts=(0, 8, len(words)*4))
+    entry = BASE+8
+    references = {entry+4: {(0x1000, 'other')}}
+    explicit, pointers, data = set(), set(), []
+    if case == 'entry_reference': references[entry] = {(0x1000, 'other')}
+    if case == 'pointer': pointers.add(entry)
+    if case == 'explicit': explicit.add(entry)
+    if case == 'unreferenced_body': references.clear()
+    if case == 'unclosed_body':
+        functions[-1].lines[-2] = replace(functions[-1].lines[-2], word=0)
+        image = image[:-8]+bytes(4)+image[-4:]
+    if case == 'overlapping_mapping': segments.append(Segment('overlay', 0, len(image), BASE))
+    if case == 'named': functions[-1].name = 'real_name'
+    if case == 'data_overlap': data.append(DataSymbol('existing', entry, 8, 4, 'data'))
+    result, removed = _unentered_call_before_prologue(
+        functions, data, image, consoles.get('n64'), segments, lambda _: (0, ''), explicit, pointers, references)
+    if case == 'valid':
+        assert removed == {8}
+        assert result[-1].vram == entry+4 and result[-1].lines == functions[-1].lines[1:]
+        assert len(data) == 1 and data[0].boundary_proven and data[0].rom == 8
+    else:
+        assert not removed
+        assert result == functions
+
+
+@pytest.mark.parametrize('target_delta', [0, 4])
+def test_unentered_call_detects_raw_address_materialization(target_delta):
+    from decompnet.rom.automatic_boundaries import _unentered_call_before_prologue
+
+    prefix = BASE+16
+    words = [0x3c048000, 0x24841010+target_delta, 0x03e00008, 0x27bd0018,
+             0x0c000500, *BODY]
+    image, functions, segments = fixture(words, cuts=(0, 16, len(words)*4))
+    result, removed = _unentered_call_before_prologue(
+        functions, [], image, consoles.get('n64'), segments, lambda _: (0, ''), set(), set(), {})
+    assert bool(removed) == (target_delta == 4)
+    assert result[-1].vram == prefix+(4 if target_delta == 4 else 0)
