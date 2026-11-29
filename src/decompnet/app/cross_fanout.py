@@ -107,11 +107,13 @@ class Fanout:
             slots = max(self.width, int(getattr(job, 'donor_compile_slots', 0) or 0) or self.width)
             self._compile_gate = threading.BoundedSemaphore(min(256, slots))
             self._writes = queue.Queue()
+            self._gateway_ports = set()
             self._writer = threading.Thread(target=self._write_loop, name='cross-game-db-writer', daemon=True)
             self._writer.start()
         else:
             self._compile_gate = None
             self._writes = None
+            self._gateway_ports = set()
             self._writer = None
 
     def record_attempt(self, store, attempt_row, miss_row=None):
@@ -193,6 +195,9 @@ class Fanout:
                 item = nxt
             try:
                 for store, rows in batches.items():
+                    port = self._gateway_port(store)
+                    if port:
+                        self._gateway_ports.add(port)
                     self._flush_batch(store, rows)
             except BaseException as error:
                 with self._lock:
@@ -264,6 +269,15 @@ class Fanout:
             return
         future.add_done_callback(done)
 
+    def _flush_gateways(self):
+        for port in list(self._gateway_ports):
+            req = urllib.request.Request(f'http://127.0.0.1:{port}/internal/db-flush', data=b'', method='POST')
+            try:
+                with urllib.request.urlopen(req, timeout=10.0):
+                    pass
+            except OSError:
+                pass
+
     def drain(self):
         """Wait until every trial submitted so far has finished (before a step that changes the functions)."""
         with self._idle:
@@ -271,6 +285,7 @@ class Fanout:
                 self._idle.wait(.1)
         if self._writes is not None:
             self._writes.join()
+        self._flush_gateways()
 
     def _stop_writer(self):
         if self._writes is not None and self._writer is not None:
@@ -278,6 +293,7 @@ class Fanout:
             self._writer.join()
             self._writer = None
             self._writes = None
+        self._flush_gateways()
 
     def close(self):
         """Wait for every submitted trial; the matches they made. Raises the first trial's error."""

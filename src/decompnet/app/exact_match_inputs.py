@@ -1,4 +1,5 @@
 """Retain a verified function's compile context without rolling back other workers' changes."""
+import hashlib
 import json
 
 from ..match_bundle import abi, compiler_identity, symbols
@@ -62,11 +63,21 @@ def publish(net, db, fn, evidence, context_version, agent):
     ctx = net._context(fn['project_id'], fn['unit'])
     context_version = ctx['version']
     if ctx['header'] != evidence['header']:
-        # Keep the successful header private to this function. Other functions continue
-        # with the latest shared header; the save/export and match bundle retain both.
-        context_version = net._next_version(db, fn['project_id'])
-        unit = f'exact_match_{fn["id"]}_{context_version}'
-        db.execute('INSERT INTO context_versions(project_id,version,header,unit,message) VALUES(?,?,?,?,?)',
-                   (fn['project_id'], context_version, evidence['header'], unit, 'Preserve verified exact-match header'))
+        # Content-address verified private headers so hundreds of functions sharing the same
+        # donor header (e.g. a 791 KB decomp header) reuse one context_versions row instead of
+        # writing hundreds of duplicate copies into SQLite.
+        digest = hashlib.sha256(evidence['header'].encode()).hexdigest()[:16]
+        unit = f'exact_header_{digest}'
+        existing = db.execute(
+            'SELECT version, header FROM context_versions WHERE project_id=? AND unit=? ORDER BY version DESC LIMIT 1',
+            (fn['project_id'], unit)).fetchone()
+        if existing is not None and existing['header'] == evidence['header']:
+            context_version = existing['version']
+        else:
+            context_version = net._next_version(db, fn['project_id'])
+            if existing is not None:
+                unit = f'exact_match_{fn["id"]}_{context_version}'
+            db.execute('INSERT INTO context_versions(project_id,version,header,unit,message) VALUES(?,?,?,?,?)',
+                       (fn['project_id'], context_version, evidence['header'], unit, 'Preserve verified exact-match header'))
         db.execute('UPDATE functions SET unit=? WHERE id=?', (unit, fn['id']))
     return context_version

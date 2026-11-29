@@ -309,7 +309,7 @@ def verify(net, proj, fn, other, donor, names, settings, agent, job, cache, *, r
 
     if not replacement and (not settings or toolchains.installed(settings['toolchain']) is None):
         return 'skip', 'The donor file compiler is unavailable.'
-    if not net.permuter._hold(agent, fn, count_turn=False, seconds=120):
+    if not net.permuter._hold(agent, fn, count_turn=False, seconds=600):
         return 'skip', 'The function is being worked on.'
     def replay(current, trial, source, header):
         if adapt is not None:
@@ -452,11 +452,19 @@ def _try(net, proj, private, fn, source, header, agent, job, *, compiled_literal
             if job.stop.is_set():
                 break
             def still_claimed():
+                if job.stop.is_set():
+                    raise NetworkError('The donor trial stopped or lost its claim before saving.')
+                if nonexclusive(agent):
+                    return
+                now = time.time()
                 claim = net.project_store(proj['id']).one(
                     'SELECT agent_id,expires_at FROM claims WHERE function_id=?', fn['id'])
-                if job.stop.is_set() or (not nonexclusive(agent) and
-                        (not claim or claim['agent_id'] != agent.id or claim['expires_at'] <= time.time())):
+                if claim and claim['agent_id'] != agent.id and claim['expires_at'] > now:
                     raise NetworkError('The donor trial stopped or lost its claim before saving.')
+                # If our own claim expired while waiting on the compiler, renew it rather than
+                # discarding a verified byte-exact match.
+                if not claim or claim['expires_at'] <= now:
+                    net.permuter._hold(agent, fn, count_turn=False, seconds=600)
 
             with net.progress.judging(proj['slug'], synchronize=False):
                 net._record(fn, agent, 0, source, 0, matched=True, via='cross-game',
