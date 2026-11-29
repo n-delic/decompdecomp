@@ -28,7 +28,7 @@ from pathlib import Path
 
 from decompnet.hostenv import NO_WINDOW, find_uv
 
-from . import limits, linuxvm, wsl
+from . import https, limits, linuxvm, wsl
 
 MANIFEST = ".decompnet-toolchain.json"
 # in each version's folder of a pack with `headers`: the other Include folders its compiler searches, one per line,
@@ -509,7 +509,7 @@ def _download(url: str, dest: Path, log) -> None:
     req = urllib.request.Request(url, headers={"User-Agent": "decompnet-toolchain-installer"})
     part = dest.with_name(f"{dest.name}.{os.getpid()}-{threading.get_ident()}.part")
     try:
-        with urllib.request.urlopen(req, timeout=120) as r, open(part, "wb") as f:
+        with urllib.request.urlopen(req, timeout=120, context=https.ssl_context()) as r, open(part, "wb") as f:
             shutil.copyfileobj(r, f)
         os.replace(part, dest)
     finally:

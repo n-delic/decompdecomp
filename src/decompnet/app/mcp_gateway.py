@@ -205,7 +205,11 @@ def install(log=print, repo: str | None = None, version: str | None = None) -> P
 def _download_release(base, existing, log, *, checksum_timeout=30, download_timeout=120, validate=None):
     import urllib.request
 
-    with urllib.request.urlopen(urllib.request.Request(base + ".sha256", headers=HEADERS), timeout=checksum_timeout) as r:
+    from ..https import ssl_context
+
+    ctx = ssl_context()
+    with urllib.request.urlopen(urllib.request.Request(base + ".sha256", headers=HEADERS),
+                                timeout=checksum_timeout, context=ctx) as r:
         fields = r.read(4096).decode("ascii", "replace").split()
     expected = fields[0].lower() if fields else ""
     if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
@@ -216,7 +220,8 @@ def _download_release(base, existing, log, *, checksum_timeout=30, download_time
                 and _sha256(candidate.read_bytes()) == expected):
             log(f"MCP gateway: up to date ({candidate})")
             return candidate
-    with urllib.request.urlopen(urllib.request.Request(base, headers=HEADERS), timeout=download_timeout) as r:
+    with urllib.request.urlopen(urllib.request.Request(base, headers=HEADERS),
+                                timeout=download_timeout, context=ctx) as r:
         data = r.read(MAX_PROGRAM + 1)
     if len(data) > MAX_PROGRAM or _sha256(data) != expected:
         raise ValueError("the gateway release didn't match its checksum")

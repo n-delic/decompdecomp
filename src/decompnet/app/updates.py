@@ -110,7 +110,9 @@ def version_key(v: str) -> tuple[int, ...]:
 def _get(url: str, timeout: float = 15) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": f"decompdecomp/{__version__} (update check)",
                                                "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    from ..https import ssl_context
+
+    with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as r:
         return r.read()
 
 

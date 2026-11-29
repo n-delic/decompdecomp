@@ -24,6 +24,7 @@ dependencies = [
     # compile decomprepair on this machine (app/native_library.py)
     "cython>=3.1",
     "setuptools>=75",
+    "certifi>=2024.8.30",
     "httpx>=0.28",
     "uvicorn>=0.30",
     "ninja>=1.11",  # builds GameCube/Wii (dtk) and other ninja-based decomp projects

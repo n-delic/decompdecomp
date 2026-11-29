@@ -19,7 +19,7 @@ def release(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_gateway, "_supports_judge", lambda _: True)
     assets, fetched = {}, []
 
-    def urlopen(request, timeout=None):
+    def urlopen(request, timeout=None, context=None):
         fetched.append(request.full_url)
         if request.full_url not in assets:
             raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, None)
