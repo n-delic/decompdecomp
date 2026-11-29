@@ -24,7 +24,9 @@ from .compiler_context import acceptable, single_source
 
 _ASSIGNMENT = re.compile(r'([A-Za-z_]\w*)\s*(:=|\?=|\+=|=)\s*(.*)')
 _REFERENCE = re.compile(r'\$\(([A-Za-z_]\w*)\)')
-_IDO = re.compile(r'(?:^|/)ido-static-recomp/build/(5\.3|7\.1)/out/cc$')
+_IDO = re.compile(r'(?:^|/)(?:ido-static-recomp/build/(5\.3|7\.1)/out/cc|ido[-_]?(5\.3|7\.1)(?:[-_][^/]*)?(?:/[^/]*)?/cc)$')
+_IDO_HINT = re.compile(r'\bido[-_]?(5\.3|7\.1)\b', re.I)
+_IDO_DRIVER = re.compile(r'(?:^|/)ido[^/]*/(?:[^/]+/)*cc$', re.I)
 _NCC = re.compile(r'(?:^|/)ido-static-recomp/build/7\.1/out/NCC$')
 _CC_RECIPE = re.compile(r'\$\(CC\) -c (.+) -o \$@ (?:build/(?:non_matching/)?)?\$<$')
 _NCC_RECIPE = re.compile(r'\$\(NCC\) -c (.+) -o \$@ \$<$')
@@ -127,8 +129,11 @@ class Settings:
         target = (unit.base.relative_to(self.root).as_posix()
                   if unit.base and unit.base.is_relative_to(self.root) else '')
         variables = self.variables.copy()
-        for assignment in self.overrides.get(target, ()):
-            self._assign(variables, assignment)
+        for pattern, assignments in self.overrides.items():
+            expanded = self._expand(pattern, self.variables)
+            if expanded == target or ('%' in expanded and re.fullmatch(re.escape(expanded).replace('%', '.+'), target)):
+                for assignment in assignments:
+                    self._assign(variables, assignment)
 
         exact = self._c_recipe_profile(target, variables) if prefer_recipe else None
         if exact:
@@ -147,10 +152,10 @@ class Settings:
                 defines = [*_DEFINE.findall(' '.join(groups)), *literal]
                 profile['flags'].extend(defines)
             return profile
-        match = _IDO.search(self._expand(variables.get('CC', ''), variables).strip())
-        if not match or not target:
+        version = self._ido_version(variables)
+        if not version or not target:
             return None
-        return self._profile(match[1], [*groups, ' '.join(literal)])
+        return self._profile(version, [*groups, ' '.join(literal)])
 
     def fallback_for_unit(self, unit, primary):
         if not unit.base or not unit.base.is_relative_to(self.root):
@@ -160,15 +165,29 @@ class Settings:
         settings = self.for_unit(unit, prefer_recipe=False)
         return settings if settings != primary else None
 
+    def _ido_version(self, variables):
+        driver = self._expand(variables.get('CC', ''), variables).strip()
+        match = _IDO.search(driver)
+        if match:
+            return match[1] or match[2]
+        if not _IDO_DRIVER.search(driver):
+            return None
+        versions = set()
+        for name, value in variables.items():
+            if 'IDO' in name or 'RECOMP' in name:
+                for hit in _IDO_HINT.findall(self._expand(value, variables)):
+                    versions.add(hit)
+        return next(iter(versions)) if len(versions) == 1 else None
+
     def _c_recipe_profile(self, target, variables):
         recipes = self.c_recipes.get(target, ())
         if len(recipes) != 1:
             return None
-        match = _IDO.search(self._expand(variables.get('CC', ''), variables).strip())
+        version = self._ido_version(variables)
         flags = self._expand(next(iter(recipes)), variables)
-        if not match or not flags or '$' in flags:
+        if not version or not flags or '$' in flags:
             return None
-        return self._profile(match[1], [flags])
+        return self._profile(version, [flags])
 
     @staticmethod
     def _expand(value, variables):

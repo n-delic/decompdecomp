@@ -2,6 +2,7 @@
 
 import json
 import re
+import threading
 from pathlib import Path
 
 from ..compiler import DONOR_UNIT_HEADER, MAX_DONOR_UNIT_BYTES, SourceRejected, check_source, preprocess_donor_unit
@@ -17,13 +18,26 @@ class PreparedSources(dict):
 
     def __init__(self):
         super().__init__()
+        self.lock = threading.Lock()
         self.replacements = {}
 
 
 def _cache_snapshot(cache, key, prepare):
+    lock = getattr(cache, 'lock', None)
+    if lock is not None:
+        with lock:
+            if key in cache:
+                return cache[key]
+        saved = prepare()
+        with lock:
+            if key not in cache:
+                if len(cache) >= 64:
+                    cache.pop(next(iter(cache)))
+                cache[key] = saved
+            return cache[key]
     if key not in cache:
         saved = prepare()
-        if len(cache) >= 4:
+        if len(cache) >= 64:
             cache.pop(next(iter(cache)))
         cache[key] = saved
     return cache[key]

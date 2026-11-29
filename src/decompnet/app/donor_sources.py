@@ -22,18 +22,25 @@ INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"\n]+)[>"][ \t]*'
                      r'(?://[^\n]*|/\*[^\n]*?\*/[ \t]*)?$', re.M)
 ID = r'[A-Za-z_]\w*'
 _ASSEMBLY_MARKER = re.compile(r'^\s*(?:GLOBAL_ASM|INCLUDE_ASM|INCLUDE_RODATA)\([^\n]*\);?[ \t]*$', re.M)
+_INCLUDE_GUARD = re.compile(
+    r'^\s*(?:/\*.*?\*/\s*|//[^\n]*\n\s*)*(?:#[ \t]*pragma[ \t]+once\b|'
+    r'#[ \t]*ifndef[ \t]+([A-Za-z_]\w*)[ \t]*(?:/\*.*?\*/[ \t]*)?(?://[^\n]*)?\r?\n'
+    r'(?:\s*(?:/\*.*?\*/\s*|//[^\n]*\n\s*)*)#[ \t]*define[ \t]+\1\b)', re.S)
 
 
 class DonorReader(Reader):
-    def flatten(self, path, seen=None, *, original_parent=None):
+    def flatten(self, path, seen=None, *, original_parent=None, guarded=None):
         seen=set() if seen is None else seen
+        guarded=set() if guarded is None else guarded
         path=path.resolve()
-        if path in seen:
+        if path in seen or path in guarded:
             return ''
         if len(seen)>=64:
             raise NetworkError('Donor includes exceed 64 levels.')
         seen.add(path)
         text=self.file(path)
+        if _INCLUDE_GUARD.match(text):
+            guarded.add(path)
         def include(hit):
             name=Path(hit[1])
             if name.is_absolute():
@@ -45,7 +52,7 @@ class DonorReader(Reader):
             if found is None and ('..' in name.parts or any(not p.is_relative_to(checkout) for p in choices)):
                 raise NetworkError('A donor include leaves the selected checkout; keep includes within it.')
             # A header used only by assembly or another compiler may legitimately be absent.
-            return self.flatten(found,seen) if found else '#error donor_header_missing\n'
+            return self.flatten(found,seen,guarded=guarded) if found else '#error donor_header_missing\n'
         text=INCLUDE.sub(include,text)
         seen.remove(path)
         if len(text.encode())>MAX_HEADER:
@@ -89,17 +96,31 @@ def imported(net, proj, fn, cache=None):
     path=readable(root,unit)
     if path is None:
         raise NetworkError('The named donor has no unambiguous source file.')
-    if cache is not None and path in cache:
-        original, header, defines = cache[path]
+    lock = getattr(cache, 'lock', None)
+    cached = None
+    if cache is not None:
+        if lock is not None:
+            with lock:
+                cached = cache.get(path)
+        else:
+            cached = cache.get(path)
+    if cached is not None:
+        original, header, defines = cached
     else:
         roots, defines = build_hints(root)
         reader = DonorReader({'root': str(root), 'include_roots': '\n'.join(map(str, roots))})
         original = reader.file(path)
         header = declarations(_ASSEMBLY_MARKER.sub('', reader.flatten(path)))
         if cache is not None:
-            if len(cache) >= 4:
-                cache.pop(next(iter(cache)))
-            cache[path] = original, header, defines
+            if lock is not None:
+                with lock:
+                    if len(cache) >= 64:
+                        cache.pop(next(iter(cache)))
+                    cache[path] = original, header, defines
+            else:
+                if len(cache) >= 64:
+                    cache.pop(next(iter(cache)))
+                cache[path] = original, header, defines
     # Imported symbol spelling can differ from its C spelling (e.g. COFF leading underscores).
     spellings=net.forks._names(net.forks._meta(fn),fn)
     symbol,span=next(((symbol,csource.find(original,symbol)) for symbol in spellings if csource.find(original,symbol)),(fn['name'],None))

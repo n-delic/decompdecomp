@@ -90,14 +90,20 @@ def run(twins, agent, proj, other, donors, prints, units, settings, job, *, chec
     rows = store.all("SELECT id,target FROM functions WHERE project_id=? AND status='open' "
                      "AND size BETWEEN 32 AND ? AND size % 4=0 ORDER BY id",
                      proj['id'], similar_matches.MAX_BYTES)
-    for row in rows:
+    import threading
+
+    from .cross_fanout import Fanout, count
+    checked_lock = threading.Lock()
+
+    def try_row(row):
         if job.stop.is_set() or (hasattr(job, 'reuse_limit') and free_candidates.exhausted(job)):
-            break
-        if not row['target'] or not (options := hits.get(shape(row['target'], big))):
-            continue
+            return 0
+        options = hits.get(shape(row['target'], big))
+        if not options:
+            return 0
         row_full = store.one("SELECT * FROM functions WHERE id=? AND status='open'", row['id'])
         if row_full is None or store.one('SELECT 1 FROM claims WHERE function_id=?', row['id']):
-            continue
+            return 0
         target_obj = net._target_obj(row_full, proj)
         target = {**dict(row_full), 'relocs': json.dumps([
             *similar_matches.relocations(row_full), *((r.offset, r.type, 0) for r in target_obj.relocs)])}
@@ -123,12 +129,11 @@ def run(twins, agent, proj, other, donors, prints, units, settings, job, *, chec
             if names is None:
                 names = renames(fingerprint, refs, name, row_full['name']) or {}
             report(job, 'Verifying imported literal change', game=other['name'], function=row_full['name'])
-            job.cross_candidates += 1
-            job.cross_tried += 1
-            if hasattr(job, 'reuse_limit'):
-                job.reuse_attempts += 1
+            count(job, cross_candidates=1, cross_tried=1,
+                  **({'reuse_attempts': 1} if hasattr(job, 'reuse_limit') else {}))
             if checked is not None:
-                checked[row_full['id']].add(donor['id'])
+                with checked_lock:
+                    checked[row_full['id']].add(donor['id'])
             try:
                 outcome, why = donor_build.verify(
                     net, proj, row_full, other, donor, names, profile, agent, job, settings.headers,
@@ -142,12 +147,19 @@ def run(twins, agent, proj, other, donors, prints, units, settings, job, *, chec
                            (proj['id'], row_full['id'], other['id'], donor['id'], outcome,
                             ('Imported literal change: ' + why)[:WHY_CHARS], time.time()))
             if outcome == 'match':
-                matched += 1
-                job.cross_matched += 1
-                if hasattr(job, 'reuse_limit'):
-                    job.reuse_matched += 1
-                    job.reuse_bytes += row_full['size']
+                count(job, cross_matched=1,
+                      **({'reuse_matched': 1, 'reuse_bytes': row_full['size']} if hasattr(job, 'reuse_limit') else {}))
+                return 1
+        return 0
+
+    with Fanout(job, purpose='Cross-game imported literal trials', project=proj['slug']) as fanout:
+        for row in rows:
+            if fanout.stopped() or (hasattr(job, 'reuse_limit') and free_candidates.exhausted(job)):
                 break
+            if not row['target'] or not hits.get(shape(row['target'], big)):
+                continue
+            fanout.submit(row['id'], partial(try_row, row))
+    matched += fanout.matched
     if checked is not None and not job.stop.is_set() and not (
             getattr(job, '_parallel_donors', False) and hasattr(job, 'cross_attempt_start')):
         from . import imported_similarity
