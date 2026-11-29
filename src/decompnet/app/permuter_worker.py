@@ -35,7 +35,7 @@ WATCHED = ("read_cache.py", "metadata_rows.py", "function_rows.py", "candidate_s
            "app/target_guard_width_diff_repairs.py", "app/target_guard_width_repairs.py",
            "app/target_edge_diff_repairs.py", "app/target_edge_repairs.py",
            "app/target_schedule_diff_repairs.py", "app/target_schedule_repairs.py",
-           "app/target_conversion_diff_repairs.py", "app/target_conversion_order_repairs.py", "passthrough_argument_repairs.py", "permuter_gen.py", "permuter_capture.py", "permuter_formatting.py", "app/maintenance_tasks.py")
+           "app/target_conversion_diff_repairs.py", "app/target_conversion_order_repairs.py", "passthrough_argument_repairs.py", "permuter_gen.py", "permuter_capture.py", "permuter_formatting.py", "app/maintenance_tasks.py", "app/library_sweep.py")
 POLL_SECONDS = 1
 STOP_SECONDS = 5
 

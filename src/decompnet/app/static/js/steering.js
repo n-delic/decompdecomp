@@ -926,6 +926,7 @@ function renderAutopilot(ov) {
   run.onclick = () => { if (!run._working) openCrossGameOptions(false, () => startCrossGame()); };
   $("crossGameOptions").onclick = () => openCrossGameOptions(!!run._working);
   renderCrossGameOptionsSummary();
+  renderAllGamesSweep();
   if(ov.twins?.state==='running' && ov.twins.cross_job && !run._working)startCrossGame(ov.twins.cross_job);
   if(S.dialogKind==='cross-game-results' && $('dialogBody').dataset.crossSlug!==ov.slug)closeDialog();
   const cross = ov.cross_game || { counts: {}, recent: [] };
@@ -1028,6 +1029,52 @@ function renderAutopilot(ov) {
 }
 
 let crossGameDrawerResults = null;
+
+/* "Match identical code in all games" (library_sweep.py): one job for the whole home, so it is followed whichever
+   project is open. Starting it while one runs (after the window reopened) follows the running one instead of starting
+   another. It uses the search options' CPU settings. */
+const allGamesSweep = {following: false};
+function renderAllGamesSweep() {
+  const run = $("allGamesSweepRun"), stop = $("allGamesSweepStop");
+  if (!run) return;
+  run.onclick = () => { if (!allGamesSweep.following) followAllGamesSweep(null); };
+  run.hidden = allGamesSweep.following; stop.hidden = !allGamesSweep.following;
+}
+async function followAllGamesSweep(existing) {
+  const run = $("allGamesSweepRun"), stop = $("allGamesSweepStop"), log = $("allGamesSweepLog"), status = $("allGamesSweepStatus");
+  allGamesSweep.following = true;
+  run.hidden = true; stop.hidden = false; stop.disabled = true; stop.textContent = 'Starting…';
+  $("allGamesSweepWork").hidden = false;
+  status.textContent = 'Finding identical code in your games…';
+  showJobError(log, '');
+  const startedAt = Date.now();
+  try {
+    const job = existing || (await api('/api/library-sweep', {method: 'POST', body: {workers: crossGameSettings.workers, maximum_throughput: crossGameSettings.maximum, compile_slots: crossGameSettings.compileSlots}})).job;
+    stop.disabled = false; stop.textContent = 'Stop';
+    stop.onclick = async () => {
+      stop.disabled = true; stop.textContent = 'Stopping…';
+      try { await api('/api/job/cancel', {method: 'POST', body: {id: job}}); }
+      catch (error) { stop.disabled = false; stop.textContent = 'Stop'; showJobError(log, error.message); }
+    };
+    const result = await followJob(job, log, (_lines, snapshot) => {
+      const p = snapshot.progress || {}, elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+      const counted = Number(p.total) > 0 && p.done != null;
+      status.textContent = `${p.phase || 'Working'}${counted ? ` · ${Number(p.done).toLocaleString()} / ${Number(p.total).toLocaleString()}` : ''}${p.game ? ` · ${p.game}` : ''}`
+        + ` · ${(p.confirmed || 0).toLocaleString()} verified · ${(p.attempts || 0).toLocaleString()} compiled · ${(p.cached_skips || 0).toLocaleString()} already tried`
+        + ` · ${Math.floor(elapsed / 60)}m ${elapsed % 60}s`;
+    });
+    const games = (result.games || []).slice(0, 5).map(g => `${g.name} ${g.matched}`).join(', ');
+    status.textContent = `${result.matched.toLocaleString()} verified ${result.matched === 1 ? 'match' : 'matches'} in ${(result.games || []).length} games${games ? ` (${games}${result.games.length > 5 ? ', …' : ''})` : ''} · ${result.tried.toLocaleString()} compiled · ${result.skipped.toLocaleString()} already tried · ${result.functions.toLocaleString()} functions with identical code elsewhere.`;
+    toast(`${result.matched} matches from identical code in your other games.`, 'match');
+    if (S.slug) { await poll(false); refreshMap(); }
+  } catch (error) {
+    status.textContent = /stopp|cancel/i.test(error.message) ? 'Stopped. Verified matches are saved.' : 'The search could not finish.';
+    showJobError(log, error.message);
+  } finally {
+    allGamesSweep.following = false;
+    run.hidden = false; stop.hidden = true; stop.textContent = 'Stop';
+  }
+}
 // CPU settings for the next search of other games. Kept for the session; a running search keeps the ones it started with.
 const crossGameSettings = {workers: 0, maximum: false, compileSlots: 0};
 function renderCrossGameOptionsSummary() {

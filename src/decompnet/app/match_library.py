@@ -3,11 +3,15 @@
 Fingerprints find candidates, never grant a match. Every transfer uses the destination's
 ordinary compiler and byte/object judge. No ROM or object bytes are stored here.
 """
+import functools
 import hashlib
 import json
 import logging
 import re
 import sqlite3
+import sys
+import threading
+import time
 import zlib
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
@@ -583,83 +587,158 @@ class Library:
                 (processor,int(big),encoded(list(fingerprints)),encoded(list(exclude)))).fetchall()
         return {(r['fingerprint'],r['size']):r['games'] for r in rows}
 
-    def reuse(self, twins, proj, job=None):
-        from ..rom.symbols import Symbol, SymbolTable
-        from .free_candidates import exhausted
+    def targets(self, twins, proj, job=None):
+        """This game's open functions with code identical (masked) to a verified function of another game in the
+        library, the surest first: metadata only, no source is read and nothing compiles."""
         from .shared_reuse import machine
-        from .twins import Print, _declared, apply, renames, rom_renames, transfer_min_bytes
+        from .twins import transfer_min_bytes
         net=self.net
-        fork=bool(net.fork_slug(proj['slug']))
-        if proj['slug'] in net.links and not getattr(job, 'cross_exhaustive', False):return 0
-        bounded=job is not None and hasattr(job,'reuse_limit')
         processor,big=machine(net,proj)
-        agent,_=net.local_agent('autopilot')
-        from ..project import compiler_for
-        from .cross_game_progress import report
-        # Archived evidence from open games is just as useful as closed-game evidence.
-        # Exclude only this game; every candidate still passes the destination judge.
         exclude={self.game_key(proj)}
-        report(job,'Reading target fingerprints',game=proj['name'])
-        prints=twins.prints(proj);matched=0
+        prints=twins.prints(proj)
         rows=net.project_store(proj['id']).all("SELECT id,name FROM functions WHERE project_id=? AND status='open'",proj['id'])
-        minimum = transfer_min_bytes(job)
+        minimum=transfer_min_bytes(job)
         targets=[r for r in rows if (p:=prints.get(r['id'])) and not p.asm and p.size>=minimum]
-        report(job,'Looking up indexed matches',done=0,total=len(targets))
         available=self.available(processor,big,{prints[r['id']].key for r in targets},exclude)
         targets=[r for r in targets if (prints[r['id']].key,prints[r['id']].size) in available]
         targets.sort(key=lambda r:(-available[(prints[r['id']].key,prints[r['id']].size)],prints[r['id']].size,r['id']))
-        if job is not None:job.cross_indexed=len(targets)
-        for index,row in enumerate(targets):
-            report(job,'Checking indexed matches',function=row['name'],done=index,total=len(targets))
-            b=net.project_store(proj['id']).one("SELECT * FROM functions WHERE id=? AND status='open'",row['id'])
-            if b is None:continue
-            if job is not None and (job.stop.is_set() or (bounded and exhausted(job))):break
-            pb=prints.get(b['id'])
-            if not pb or pb.asm or pb.size<minimum or net.project_store(proj['id']).one('SELECT 1 FROM claims WHERE function_id=?',b['id']):continue
-            candidates=self.candidates(processor,big,pb.key,pb.size,exclude)
-            if not fork:
-                own=compiler_for(net.cfg(proj),b['vram'],b)
-                own_flags=own['flags'].split() if isinstance(own['flags'],str) else own['flags']
-                def rank(item,toolchain=own['toolchain'],flags_used=own_flags):
-                    profile=json.loads(item['compiler'])
-                    flags=profile.get('flags',[])
-                    if isinstance(flags,str):flags=flags.split()
-                    return profile.get('toolchain')!=toolchain,flags!=flags_used
-                candidates.sort(key=rank)
-            for item in candidates:
-                if job is not None and (job.stop.is_set() or (bounded and exhausted(job))):return matched
-                pa=Print(**json.loads(item['print']))
-                symbols=SymbolTable([Symbol(**s) for s in json.loads(item['symbols'])])
-                names=(rom_renames(symbols,item['source'],pa,pb,pa.name,b['name'],net.symbols(proj['id']))
-                       if item['mode']=='rom' and not fork else renames(pa,pb,pa.name,pb.name or b['name']))
-                if names is None:continue
+        return targets
+
+    def reuse(self, twins, proj, job=None, *, fanout=None, targets=None, progress=None):
+        """Verified C from the library tried on this game's identical open functions, through its own judge.
+
+        Trials on different functions run at once when the job allows it (cross_fanout.Fanout: a search the user
+        started; automatic passes stay one at a time). A candidate whose C, once renamed, was already tried on the
+        function and missed is not compiled again (twin_misses, kept in the destination project's database), nor
+        is the same renamed C from a second donor game. `fanout`: submit into the caller's (the all-games sweep
+        shares one across projects; it counts the matches); `targets`: rows from targets(); `progress`: (functions
+        before these, functions in all) for the sweep's one progress bar."""
+        from .cross_fanout import Fanout
+        from .cross_game_progress import report
+        from .free_candidates import exhausted
+        net=self.net
+        if proj['slug'] in net.links and not getattr(job, 'cross_exhaustive', False):return 0
+        bounded=job is not None and hasattr(job,'reuse_limit')
+        if targets is None:
+            report(job,'Reading target fingerprints',game=proj['name'])
+            targets=self.targets(twins,proj,job)
+            report(job,'Looking up indexed matches',done=0,total=len(targets))
+        own=fanout is None
+        if job is not None and own:job.cross_indexed=len(targets)
+        if not targets:return 0
+        context=_ReuseContext(self,twins,proj,job)
+        lane=Fanout(job,purpose='Local match library trials',project=proj['slug']) if own else fanout
+        offset,total=progress or (0,len(targets))
+        try:
+            for index,row in enumerate(targets):
+                if lane.stopped() or (bounded and exhausted(job)):break
+                report(job,'Checking indexed matches',game=proj['name'],function=row['name'],done=offset+index,total=total)
+                lane.submit((proj['id'],row['id']),functools.partial(context.trial,row['id']))
+        except BaseException:
+            if own:lane.__exit__(*sys.exc_info())
+            raise
+        return lane.close() if own else 0
+
+
+class _ReuseContext:
+    """What every library trial on one destination game shares; trials may run on several threads at once."""
+
+    def __init__(self, library, twins, proj, job):
+        from .shared_reuse import machine
+        self.library,self.twins,self.proj,self.job=library,twins,proj,job
+        self.net=library.net
+        self.fork=bool(self.net.fork_slug(proj['slug']))
+        self.processor,self.big=machine(self.net,proj)
+        self.exclude={library.game_key(proj)}
+        self.prints=twins.prints(proj)
+        self.agent,_=self.net.local_agent('autopilot')
+        self.bounded=job is not None and hasattr(job,'reuse_limit')
+        self._candidates={}
+        self._lock=threading.Lock()
+
+    def stopped(self):
+        from .free_candidates import exhausted
+        job=self.job
+        return job is not None and (job.stop.is_set() or (self.bounded and exhausted(job)))
+
+    def candidates(self, key, size):
+        """The donors of one fingerprint, read once per run: a game's own twins share them."""
+        with self._lock:
+            hit=self._candidates.get((key,size))
+        if hit is None:
+            hit=self.library.candidates(self.processor,self.big,key,size,self.exclude)
+            with self._lock:
+                self._candidates[(key,size)]=hit
+        return list(hit)
+
+    def trial(self, fid):
+        """The library's candidates on one open function, best first; 1 if one matched."""
+        net,twins,proj=self.net,self.twins,self.proj
+        if self.stopped():return 0
+        store=net.project_store(proj['id'])
+        b=store.one("SELECT * FROM functions WHERE id=? AND status='open'",fid)
+        pb=self.prints.get(fid)
+        if b is None or not pb or pb.asm or store.one('SELECT 1 FROM claims WHERE function_id=?',fid):return 0
+        with twins._lock:
+            if fid in twins._trying:return 0  # (a twins pass or an agent's handoff is on it now)
+            twins._trying.add(fid)
+        try:
+            return self._trial(b,pb)
+        finally:
+            with twins._lock:
+                twins._trying.discard(fid)
+
+    def _trial(self, b, pb):
+        from ..project import compiler_for
+        from ..rom.symbols import Symbol, SymbolTable
+        from .cross_fanout import count
+        from .cross_game_progress import report
+        from .twins import Print, _declared, apply, renames, rom_renames
+        net,twins,proj,job=self.net,self.twins,self.proj,self.job
+        candidates=self.candidates(pb.key,pb.size)
+        if not self.fork:
+            own=compiler_for(net.cfg(proj),b['vram'],b)
+            own_flags=own['flags'].split() if isinstance(own['flags'],str) else own['flags']
+            def rank(item,toolchain=own['toolchain'],flags_used=own_flags):
+                profile=json.loads(item['compiler'])
+                flags=profile.get('flags',[])
+                if isinstance(flags,str):flags=flags.split()
+                return profile.get('toolchain')!=toolchain,flags!=flags_used
+            candidates.sort(key=rank)
+        header=None
+        tried=set()
+        for item in candidates:
+            if self.stopped():return 0
+            pa=Print(**json.loads(item['print']))
+            symbols=SymbolTable([Symbol(**s) for s in json.loads(item['symbols'])])
+            names=(rom_renames(symbols,item['source'],pa,pb,pa.name,b['name'],net.symbols(proj['id']))
+                   if item['mode']=='rom' and not self.fork else renames(pa,pb,pa.name,pb.name or b['name']))
+            if names is None:continue
+            if header is None:
                 header=(net._context(proj['id'],b['unit']) or {'header':''})['header']
-                source=_declared(item['header'],header,names,pa.name)+apply(item['source'],names)
-                if twins._missed(b['id'],source):
-                    if job is not None:job.cross_cached=getattr(job,'cross_cached',0)+1
-                    continue
-                if job is not None:
-                    job.cross_candidates+=1;job.cross_tried+=1
-                    if bounded:job.reuse_attempts+=1
-                from .cross_game_progress import report
-                report(job, 'Compiling candidate', game=item['game'], function=b['name'], donor=item['name'])
-                donor=net.store.one('SELECT id FROM projects WHERE slug=?',item['source_slug'])
-                live=net.project_store(donor['id']).one("SELECT f.name,p.slug,p.name AS game FROM cross_game_index i JOIN functions f ON f.id=i.function_id JOIN projects p ON p.id=i.project_id WHERE p.slug=? AND i.fingerprint=? AND i.size=? AND f.status='matched' ORDER BY f.name=? DESC LIMIT 1",item['source_slug'],pb.key,pb.size,item['name']) if donor else None
-                donor_name=live['name'] if live else item['name']
-                outcome,why=twins._attempt_twin(agent,proj,{'name':donor_name},b,source,
-                                              origin=' in '+item['game']+' (local match library)',theirs=fork)
-                import time
-                with net.project_store(proj['id']).tx() as db:
-                    db.execute('INSERT INTO library_transfers(project_id,function_id,source_game,source_name,source_slug,outcome,reason,created_at) VALUES(?,?,?,?,?,?,?,?)',
-                               (proj['id'],b['id'],live['game'] if live else item['game'],donor_name,live['slug'] if live else '',outcome,why[:2000],time.time()))
+            source=_declared(item['header'],header,names,pa.name)+apply(item['source'],names)
+            key=twins._miss_key(source)
+            if key in tried:continue  # (the same C from another donor game: one compile says it)
+            tried.add(key)
+            # Misses are kept in the destination's own database; looking in the app's database found none, so
+            # every search compiled every known miss again (28 candidates a function on one game).
+            if twins._missed(b['id'],source,project_id=proj['id']):
+                count(job,cross_cached=1)
+                continue
+            count(job,cross_candidates=1,cross_tried=1,**({'reuse_attempts':1} if self.bounded else {}))
+            report(job,'Compiling candidate',game=item['game'],function=b['name'],donor=item['name'])
+            donor=net.store.one('SELECT id FROM projects WHERE slug=?',item['source_slug'])
+            live=net.project_store(donor['id']).one("SELECT f.name,p.slug,p.name AS game FROM cross_game_index i JOIN functions f ON f.id=i.function_id JOIN projects p ON p.id=i.project_id WHERE p.slug=? AND i.fingerprint=? AND i.size=? AND f.status='matched' ORDER BY f.name=? DESC LIMIT 1",item['source_slug'],pb.key,pb.size,item['name']) if donor else None
+            donor_name=live['name'] if live else item['name']
+            outcome,why=twins._attempt_twin(self.agent,proj,{'name':donor_name},b,source,
+                                          origin=' in '+item['game']+' (local match library)',theirs=self.fork)
+            with net.project_store(proj['id']).tx() as db:
+                db.execute('INSERT INTO library_transfers(project_id,function_id,source_game,source_name,source_slug,outcome,reason,created_at) VALUES(?,?,?,?,?,?,?,?)',
+                           (proj['id'],b['id'],live['game'] if live else item['game'],donor_name,live['slug'] if live else '',outcome,why[:2000],time.time()))
                 if outcome=='miss':
-                    with net.project_store(proj['id']).tx() as db:
-                        db.execute('INSERT OR REPLACE INTO twin_misses(function_id,source_hash,project_id,at,why) VALUES(?,?,?,?,?)',
-                                   (b['id'],twins._miss_key(source),proj['id'],time.time(),why))
-                if outcome=='match':
-                    matched+=1
-                    if job is not None:
-                        job.cross_matched+=1
-                        if bounded:job.reuse_matched+=1;job.reuse_bytes+=b['size']
-                    break
-        return matched
+                    db.execute('INSERT OR REPLACE INTO twin_misses(function_id,source_hash,project_id,at,why) VALUES(?,?,?,?,?)',
+                               (b['id'],key,proj['id'],time.time(),why))
+            if outcome=='match':
+                count(job,cross_matched=1,**({'reuse_matched':1,'reuse_bytes':b['size']} if self.bounded else {}))
+                return 1
+        return 0

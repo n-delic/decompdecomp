@@ -181,6 +181,35 @@ def _search_cross_game(net, slug, job):
     return {'matched': matched, 'improved': improved, 'tried': job.cross_tried}
 
 
+def library_sweep(net, job, log_):
+    """library_sweep.run (identical code from other games, every game) in the worker, its progress and Stop in the
+    app; in the app when no worker can take it or a room is open (only the app has the rooms' state)."""
+    worker = worker_of(net) if not net.links and not net.rooms else None
+    log_('Trying verified code from your other games on identical functions in every game. '
+         'Stop at any time; verified matches are saved.')
+    result = None
+    if worker is not None:
+        payload = {"workers": getattr(job, "donor_workers", 0), "maximum": getattr(job, "donor_maximum", False),
+                   "compile_slots": getattr(job, "donor_compile_slots", 0)}
+        try:
+            result = worker.run_task("library_sweep", payload, stop=job.stop,
+                                     on_status=lambda fields: apply_fields(job, fields))
+        except Unavailable:
+            result = None
+        except NetworkError as error:
+            if job.stop.is_set():
+                result = {"matched": 0, "tried": 0, "skipped": 0, "functions": 0, "games": [], "projects": 0}
+            else:
+                log.warning("identical-code sweep: worker failed (%s); running it in the app", error)
+    if result is None:
+        from . import library_sweep as sweep
+        result = sweep.run(net, job)
+    log_.check_cancel()
+    log_(f"Done. {result['matched']} verified matches in {len(result['games'])} games · {result['tried']} compiled · "
+         f"{result['skipped']} already tried · {result['functions']} functions had identical code elsewhere.")
+    return result
+
+
 def deep_run(net, slug: str, name: str, minutes, variants, log_, *, maximum_seconds=None, parallel_claims=None):
     """deep_permuter.run in the worker, its lines and progress written to `log_`; Unavailable to run it here."""
     worker = worker_of(net)
@@ -278,6 +307,32 @@ def _run_cross_game(net, payload, stop, promote, status):
         done.set()
 
 
+def _run_library_sweep(net, payload, stop, promote, status):
+    from . import deep_lanes, maintenance
+    from . import library_sweep as sweep
+    from .twins import Job
+
+    job = Job(stop=stop, foreground=promote)
+    job.promote()
+    job._parallel_donors = deep_lanes.enabled()
+    job.donor_workers, job.donor_maximum, job.donor_compile_slots = donor_options(
+        payload.get("workers", 0), bool(payload.get("maximum", False)), payload.get("compile_slots", 0))
+    done = threading.Event()
+    _ticker(stop, done, lambda: status(_sweep_fields(job)))
+    try:
+        with maintenance.foreground(job.foreground):
+            result = sweep.run(net, job)
+        status(_sweep_fields(job))
+        return result
+    finally:
+        done.set()
+
+
+def _sweep_fields(job):
+    return {"progress": job.progress, **{name: getattr(job, name, 0) for name in
+                                          ("cross_matched", "cross_tried", "cross_cached", "cross_indexed")}}
+
+
 class _TaskLog:
     """What deep_permuter.run needs of a job log, sending its lines and progress to the app."""
 
@@ -309,7 +364,8 @@ def _run_deep(net, payload, stop, promote, status):
     return json.loads(json.dumps(result, default=str))
 
 
-TASKS = {"full_pass": _run_full_pass, "deep_run": _run_deep, "cross_game": _run_cross_game}
+TASKS = {"full_pass": _run_full_pass, "deep_run": _run_deep, "cross_game": _run_cross_game,
+         "library_sweep": _run_library_sweep}
 
 
 def run(net, kind, payload, stop, promote, status) -> dict:
