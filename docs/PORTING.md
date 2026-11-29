@@ -451,6 +451,16 @@ The host is the console's (`PortKit.wasm`; N64: `consoles/n64/port_wasm/host.c`)
     project's ROM as `rom.z64`) and a README: copied to `roms/ports/` on a ROCKNIX card, it appears under Ports.
     SDL3 comes from the system or `ports/<Game>/lib/libSDL3.so.0`. Stock Android needs an APK (ROADMAP.md, "The
     Retroid Pocket on Android"); on a device it is untried;
+  - *For Retroid Pocket / Android (APK)*: an installable APK for 64-bit ARM Android 8.0+, `port/wasm/android.py`,
+    made without the Android SDK or NDK. The game is the native build compiled by the pinned Zig as a static musl
+    program, with `android/android.c` in place of `live.c`: it sends its frames and sound over a socket and reads the
+    buttons from another. It is packed as `lib/arm64-v8a/libgame.so` (the app's library folder is the one place
+    Android lets an app start a program from) with the ROM as `librom.so`. `android/glue.c` is the NativeActivity
+    (`libglue.so`), built freestanding and linked against stub libraries naming the Android calls it makes; it starts
+    the game, draws its frames into the window at 4:3, plays its sound through AAudio and maps the gamepad. The
+    binary `AndroidManifest.xml` and the APK Signature Scheme v2 signature are written in Python, with an RSA key and
+    certificate made once in `<data folder>/.decomp/android-signing-key.json`, so a new export installs over the old
+    one with its saves. The APK holds the ROM, so no release workflow makes it. On a device it is untried;
 - `PORT_LIVE=8642`: the game played in a browser (`live.c`). The host serves `http://127.0.0.1:8642/`, this
   machine only, which shows each frame and sends the keyboard or a gamepad to the first controller (arrows steer, X is A,
   Z is B, Enter is Start; a gamepad in the browser's standard layout), and can go full screen. A key held wins over `PORT_INPUT`, so a script can bring the game to a race and leave it to

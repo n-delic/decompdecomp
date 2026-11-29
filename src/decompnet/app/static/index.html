@@ -691,8 +691,11 @@
           <label class="port-runtime" title="The game compiled for the Steam Deck (SteamOS), in a full-screen window of its own: a folder to copy to the Deck and add to Steam as a non-Steam game, with your local ROM in it. The Deck's controls, sound and saves work; SDL3 comes from the Steam client the Deck already has. It builds on any computer.">
             <input type="checkbox" id="portExportSteamDeck" value="steamdeck"><span>For Steam Deck (non-Steam game)</span>
           </label>
-          <label class="port-runtime" title="The game compiled for 64-bit ARM Linux, full screen: a port for ROCKNIX on the Retroid Pocket 5, Mini and Flip 2 (and other PortMaster handhelds), to copy to the card's ports folder, with your local ROM in it. The device's buttons, sound and saves work; SDL3 comes from ROCKNIX. Stock Android isn't supported yet. It builds on any computer.">
+          <label class="port-runtime" title="The game compiled for 64-bit ARM Linux, full screen: a port for ROCKNIX on the Retroid Pocket 5, Mini and Flip 2 (and other PortMaster handhelds), to copy to the card's ports folder, with your local ROM in it. The device's buttons, sound and saves work; SDL3 comes from ROCKNIX. For stock Android, use the APK export below. It builds on any computer.">
             <input type="checkbox" id="portExportRetroid" value="retroid"><span>For Retroid Pocket (ROCKNIX port)</span>
+          </label>
+          <label class="port-runtime" title="An installable app (APK) for the Retroid Pocket on its own Android, and any other 64-bit ARM Android 8.0+ handheld, signed with a key kept in your data folder so a new export installs over the old one. Your local ROM is inside it: keep it to yourself. The device's buttons, sound and saves work. It builds on any computer, with no Android SDK.">
+            <input type="checkbox" id="portExportAndroid" value="android"><span>For Retroid Pocket / Android (APK)</span>
           </label>
         </fieldset>
         <p class="small muted" id="portExportBuildHint" hidden>Choose N64 compatibility and the decompdecomp runtime to export.</p>

@@ -11,7 +11,7 @@ window of its own (window/sdl.c, PORT_WINDOW) full screen (PORT_FULLSCREEN), the
 SDL3 isn't in the pack: SDL is opened at run time, from the system (ROCKNIX ships it) or a copy in the folder's lib/.
 The pack (`package`) is ports/: <Folder>.sh (what the Ports menu starts) beside <folder>/ with the program, the
 project's ROM as rom.z64 (the user's own copy, for their own device; the export folder is never committed) and a
-README. Stock Android, which Retroids ship with, needs an APK: ROADMAP.md, "The Retroid Pocket on Android".
+README. Stock Android, which Retroids ship with, has its own export: android.py (an APK).
 """
 
 from __future__ import annotations
@@ -95,7 +95,7 @@ README = """{title} for the Retroid Pocket
 
 The game, compiled for 64-bit ARM Linux from its decompilation, as a port for ROCKNIX (the Retroid Pocket 5, Mini
 and Flip 2 boot it from an SD card) and other PortMaster systems. Nothing here is the game's ROM: you need your own
-copy. Stock Android isn't supported yet.
+copy. On stock Android, export the APK instead (For Retroid Pocket / Android).
 
 Install
 -------

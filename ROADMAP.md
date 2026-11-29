@@ -1632,10 +1632,14 @@ device, PortMaster's `control.txt` and gptokeyb hotkeys, artwork for the Ports m
 
 ### The Retroid Pocket on Android
 
-Retroid Pockets ship with Android, where the ROCKNIX port can't run. Needed: the same host built with a pinned
-Android NDK for `aarch64-linux-android`, SDL3's Android activity (`SDLActivity`) as the app, an APK packed and signed
-without Gradle (aapt2, zipalign, apksigner pinned in toolchains.toml), and the ROM chosen through Android's file
-picker (an APK is shareable, so it must not hold the user's ROM).
+Built (Export… → For Retroid Pocket / Android, `port/wasm/android.py`): an installable APK for 64-bit ARM Android
+8.0+, made from any computer with only the pinned Zig. The game is the native build compiled as a static musl program
+(`android/android.c` in place of `live.c`) packed as `lib/arm64-v8a/libgame.so`, started by a NativeActivity
+(`android/glue.c`, built freestanding against stub libraries) that shows its frames, plays its sound through AAudio and
+passes the gamepad on; the binary manifest and the v2 signature are written in Python, signed with one key per data
+folder so new exports install over old ones. Left: the first run on a device; immersive mode (the navigation bar
+hidden needs Java); an icon; a ROM chosen with Android's file picker so the APK could be shared without one; 32-bit
+ARM (older Android handhelds); a GPU renderer instead of the CPU's frames.
 
 ### A finished game runs as a WebAssembly build
 
