@@ -155,28 +155,54 @@ def test_large_progress_map_preserves_order_and_bounds_native_row_handoffs(proje
         for index in sorted(indices, key=lambda i: (i % 2 == 0, i)):
             state = 'aside' if index == 0 or index % 4 == 1 else (
                 'matched' if index % 4 == 0 else 'attempt' if index % 4 == 2 else 'open')
-            expected.append((f"f{index:04d}<&é", state))
+            expected.append((f"f{index:04d}<&é", state, '' if index % 2 else 'unit', 0))
     returned = []
     original = store.all
     def read(sql, *args):
         rows = original(sql, *args)
-        if 'json_group_array(json_array(ordinal,name,state))' in sql:
+        if 'json_group_array(json_array(ordinal,name,state,unit,size))' in sql:
             returned.append(len(rows))
         return rows
     monkeypatch.setattr(store, 'all', read)
     captured = []
     original_card = save_readme._card
-    def card(states, *args):
+    def card(states, *args, **kwargs):
         captured.extend(states)
-        return original_card(states, *args)
+        return original_card(states, *args, **kwargs)
     monkeypatch.setattr(save_readme, '_card', card)
     folder.mkdir()
     save_readme.update(net, net._project('p'), folder, '# Guide\n', 0)
     assert captured == expected
     assert max(returned) <= 5  # 513 functions fit in five bounded native packets.
     svg = ET.fromstring((folder / save_readme.CARD).read_text())
-    assert len(svg.findall('.//{*}g/{*}g')) == 513
+    assert len(svg.findall('.//{*}g/{*}g')) == 2  # 'unit' and '(unassigned)' tiles
     assert 'gone' not in (folder / save_readme.CARD).read_text()
+
+
+def test_treemap_groups_by_directory_and_sizes_by_bytes(project):
+    net, folder = project
+    with net.store.tx() as db:
+        db.execute("DELETE FROM functions")
+        for name, unit, size, status, score in [
+            ("hud_draw", "src/round/round_hud.c", 4096, "matched", None),
+            ("hud_init", "src/round/round_hud.c", 2048, "matched", None),
+            ("turn_step", "src/round/turn.c", 3072, "open", 120),
+            ("menu_open", "src/menu/main_menu.c", 1024, "open", None),
+        ]:
+            db.execute(
+                "INSERT INTO functions(project_id,name,unit,size,n_insns,status,best_score,meta) VALUES(1,?,?,?,?,?,?,?)",
+                (name, unit, size, size // 4, status, score, "{}"),
+            )
+    saves.save(net, "p")
+    image = (folder / save_readme.CARD).read_text(encoding="utf-8")
+    svg = ET.fromstring(image)
+    assert "Project" in image
+    assert "6,144 / 10,240 bytes" in image
+    assert "src/round · 9.0 KB" in image
+    assert "src/menu" in image
+    assert "round_hud" in image
+    tiles = svg.findall(".//{*}g/{*}g")
+    assert len(tiles) == 3  # round_hud.c, turn.c, main_menu.c
 
 
 def test_a_rebuildable_repository_root_readme_shows_the_progress_map_and_compiler(project):
