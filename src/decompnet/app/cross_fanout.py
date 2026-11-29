@@ -10,10 +10,13 @@ exactly as before, which is what automatic passes keep.
 """
 from __future__ import annotations
 
+import json
 import queue
 import threading
 import time
+import urllib.request
 from collections import defaultdict
+from pathlib import Path
 
 _COUNTS = threading.Lock()
 
@@ -119,7 +122,41 @@ class Fanout:
         self._writes.put((store, attempt_row, miss_row))
 
     @staticmethod
-    def _flush_batch(store, items):
+    def _gateway_port(store):
+        db_path = getattr(store, 'path', None)
+        if not db_path:
+            return None
+        path = Path(db_path)
+        for parent in (path.parent, path.parent.parent):
+            port_file = parent / 'mcp-gateway.port'
+            if port_file.is_file():
+                try:
+                    return int(port_file.read_text().strip())
+                except (OSError, ValueError):
+                    return None
+        return None
+
+    @classmethod
+    def _flush_batch(cls, store, items):
+        port = cls._gateway_port(store)
+        if port:
+            payload = json.dumps({
+                'db_path': str(store.path),
+                'attempts': [list(attempt) for attempt, _ in items],
+                'misses': [list(miss) for _, miss in items if miss is not None],
+            }).encode()
+            req = urllib.request.Request(
+                f'http://127.0.0.1:{port}/internal/db-write',
+                data=payload,
+                headers={'Content-Type': 'application/json'},
+                method='POST',
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=2.0) as resp:
+                    if resp.status in (200, 202):
+                        return
+            except OSError:
+                pass
         with store.tx() as db:
             db.executemany(
                 "INSERT INTO cross_game_attempts(project_id,function_id,source_project_id,"

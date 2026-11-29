@@ -43,6 +43,7 @@ mod verifier;
 mod window;
 mod window_db;
 mod window_static;
+mod write_queue;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -322,6 +323,7 @@ struct Gateway {
     claims_given: AtomicU64,
     /// Per tool, how long helpers waited for each reply (`/health` "tools").
     latency: Mutex<HashMap<String, Latency>>,
+    write_queue: write_queue::WriteQueue,
 }
 
 /// What helpers waited for one tool's replies: every reply counts, "still running" ones too.
@@ -1041,6 +1043,22 @@ async fn mcp_other() -> Response {
     response
 }
 
+async fn db_write(
+    State(gateway): State<Arc<Gateway>>,
+    axum::Json(batch): axum::Json<write_queue::WriteBatch>,
+) -> impl IntoResponse {
+    match gateway.write_queue.enqueue(batch) {
+        Ok(()) => (StatusCode::ACCEPTED, axum::Json(json!({ "queued": true }))),
+        Err(reason) => (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": reason }))),
+    }
+}
+
+async fn db_flush(State(gateway): State<Arc<Gateway>>) -> impl IntoResponse {
+    let q = gateway.write_queue.clone();
+    let _ = tokio::task::spawn_blocking(move || q.flush()).await;
+    (StatusCode::OK, axum::Json(json!({ "flushed": true })))
+}
+
 async fn health(State(gateway): State<Arc<Gateway>>) -> Response {
     let running = gateway.calls.lock().unwrap().len();
     json_response(StatusCode::OK, json!({
@@ -1173,12 +1191,21 @@ async fn gateway_main(mut args: Vec<String>) {
         acknowledged: AtomicU64::new(0),
         claims_given: AtomicU64::new(0),
         latency: Mutex::new(HashMap::new()),
+        write_queue: write_queue::WriteQueue::start(
+            config
+                .window_db
+                .as_deref()
+                .or(config.state.as_deref())
+                .and_then(|p| std::path::Path::new(p).parent().map(std::path::Path::to_path_buf)),
+        ),
     });
     gateway.replay();
     let app = Router::new()
         .route("/mcp", post(mcp_post).get(mcp_other).delete(mcp_other))
         .route("/mcp/", post(mcp_post).get(mcp_other).delete(mcp_other))
         .route("/health", get(health))
+        .route("/internal/db-write", post(db_write))
+        .route("/internal/db-flush", post(db_flush))
         .layer(DefaultBodyLimit::max(config.max_body))
         .with_state(gateway.clone());
     let listener = match tokio::net::TcpListener::bind(&config.listen).await {
