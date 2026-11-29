@@ -7,6 +7,7 @@ import queue
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import weakref
@@ -17,6 +18,7 @@ from pathlib import Path
 from .. import limits
 from ..hostenv import NO_WINDOW, stop_process_tree
 from ..network import NetworkError
+from .proposal_crashes import Crashes
 from .purpose_work import Executor
 
 MAX_CACHE = 32*1024*1024
@@ -26,14 +28,19 @@ log = logging.getLogger('decompdecomp')
 
 class WorkerStopped(NetworkError):
     """The generator process ended while a request was in flight (killed, crashed, replaced). Generation is pure, so
-    the request may be asked again of a fresh worker."""
+    the request may be asked again of a fresh worker. `stage` is the repair it was running, when it said (see
+    proposal_crashes.py)."""
+    stage = ''
 
 
 class Worker:
     def __init__(self):
+        # where the child writes the repair stage it is running, so a crash can be blamed on one (proposal_crashes.py)
+        handle,self.stage_file=tempfile.mkstemp(prefix='decomp-stage-')
+        os.close(handle)
         self.process = subprocess.Popen(limits.capped([sys.executable,str(Path(__file__).with_name('deep_proposal_worker.py'))],memory=2<<30),
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=NO_WINDOW,
-            env={**os.environ,'DECOMP_PROPOSAL_WORKER':'1'},
+            env={**os.environ,'DECOMP_PROPOSAL_WORKER':'1','DECOMP_PROPOSAL_STAGE_FILE':self.stage_file},
             start_new_session=os.name!='nt')
         self.lines = queue.Queue(maxsize=1)
         self.closed = threading.Event()
@@ -58,6 +65,11 @@ class Worker:
         last=' | '.join(list(self.errors)[-5:])
         return what+(f'; last output: {last}' if last else '')
 
+    def last_stage(self):
+        """The repair stage the child was in when it last said (empty: none, or it ended between stages)."""
+        try:return Path(self.stage_file).read_text(errors='replace').strip('\0 \n')
+        except OSError:return ''
+
     def read(self):
         try:
             for line in self.process.stdout:
@@ -68,6 +80,11 @@ class Worker:
             while not self.closed.is_set():
                 try:self.lines.put(None,timeout=.05);break
                 except queue.Full:pass
+
+    def stopped(self, how):
+        error=WorkerStopped(f'Local proposal generator stopped ({how.split(";")[0]}). Retry the repair.')
+        error.stage=self.last_stage()
+        return error
 
     def run(self, request, check, handlers=None):
         write_errors = []
@@ -105,7 +122,7 @@ class Worker:
                     if isinstance(write_errors[0],(BrokenPipeError,ConnectionError)) and not self.closed.is_set():
                         how=self.how_it_ended()  # it ended before reading the request
                         log.warning('Proposal worker %s stopped before reading a request (%s)',self.process.pid,how)
-                        raise WorkerStopped(f'Local proposal generator stopped ({how.split(";")[0]}). Retry the repair.')
+                        raise self.stopped(how)
                     raise write_errors[0]
                 try:
                     line = self.lines.get(timeout=.05)
@@ -121,7 +138,7 @@ class Worker:
                 if self.closed.is_set():raise NetworkError('Local proposal generator stopped. Retry the repair.')
                 how=self.how_it_ended()
                 log.warning('Proposal worker %s stopped during a request (%s)',self.process.pid,how)
-                raise WorkerStopped(f'Local proposal generator stopped ({how.split(";")[0]}). Retry the repair.')
+                raise self.stopped(how)
             result = json.loads(line)
             if 'error' in result:
                 raise NetworkError('Local proposal generation failed: '+result['error'])
@@ -147,6 +164,8 @@ class Worker:
         for stream in (self.process.stdin,self.process.stdout,self.process.stderr):
             try:stream.close()
             except OSError:pass
+        try:os.unlink(self.stage_file)
+        except OSError:pass
 
 
 class Pool:
@@ -173,7 +192,8 @@ class Pool:
                 check_owner()
                 if self.stop.is_set():raise RuntimeError('Proposal generation stopped')
                 check()
-            for attempt in range(RETRIES+1):
+            crashes = Crashes(request)
+            while True:
                 # A worker per *thread* leaked: the executor lends its threads back after a few idle seconds and
                 # borrows others, so every new thread started a process (~50 MB each) and the old ones stayed up
                 # until the pool closed: hundreds of them, tens of GB, in half an hour of a deep search.
@@ -187,10 +207,10 @@ class Pool:
                     with self.lock:
                         self.workers = [w for w in self.workers if not w.closed.is_set()]+[worker]
                 try:
-                    result = worker.run(request,checkpoint)
-                except WorkerStopped:  # (run closed it: the next try starts a fresh one)
-                    if attempt == RETRIES:raise
-                    log.info('Asking a fresh proposal worker again (attempt %d of %d)',attempt+2,RETRIES+1)
+                    result = worker.run(crashes.request(),checkpoint)
+                except WorkerStopped as error:  # (run closed it: the next try starts a fresh one)
+                    if not crashes.crashed(error):return crashes.empty()
+                    log.info('Asking a fresh proposal worker again (%d lost)',crashes.lost)
                     continue
                 with self.lock:
                     if not self.stop.is_set() and not worker.closed.is_set():self.idle.append(worker);return result

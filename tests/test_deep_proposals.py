@@ -1,4 +1,5 @@
 """Local repair workers share exact generation inputs, never compiler verdicts or database handles."""
+import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -232,16 +233,110 @@ def test_a_worker_that_dies_mid_request_says_how_and_the_pool_asks_a_fresh_one(m
 
 
 @pytest.mark.skipif(deep_proposals.os.name == 'nt', reason='signals')
-def test_a_request_that_keeps_killing_its_worker_fails_after_the_retries_with_the_cause(monkeypatch):
+def test_a_request_that_keeps_killing_its_worker_ends_empty_instead_of_failing_the_pass(monkeypatch, caplog):
+    """205 of 229 failed passes on one game were 'Local proposal generator stopped (killed by signal N)': a function whose
+    workers all died lost every repair it had left. It now gets an empty answer, and the pass goes on."""
     args, kwargs = request()
     started = _kill_when_asked(monkeypatch, deaths=10)
     pool = deep_proposals.Pool(1)
     try:
-        with pytest.raises(deep_proposals.WorkerStopped, match=r'killed by signal 9.*Retry the repair'):
-            pool.generate(args, kwargs, lambda: None)
+        with caplog.at_level('INFO', logger='decompdecomp'):
+            choices, labels, _ = pool.generate(args, kwargs, lambda: None)
     finally:
         pool.close()
-    assert len(started) == deep_proposals.RETRIES + 1
+    assert choices == [] and labels == {}
+    assert len(started) == deep_proposals.RETRIES + 1  # three workers that died outside any stage
+    assert 'its remaining repairs are left for another pass' in caplog.text
+
+
+def _kill_in_stage(monkeypatch, stage, deaths):
+    """Workers that write `stage` where the child marks its running repair, then die, `deaths` times; later ones are real."""
+    import sys
+    original = deep_proposals.subprocess.Popen
+    started = []
+
+    def process(command, **kwargs):
+        if len(started) < deaths:
+            started.append(1)
+            code = ('import os,signal,sys; sys.stdin.readline(); '
+                    f'open(os.environ["DECOMP_PROPOSAL_STAGE_FILE"],"w").write({stage!r}); '
+                    'os.kill(os.getpid(), signal.SIGKILL)')
+            return original([sys.executable, '-c', code], **kwargs)
+        return original(command, **kwargs)
+    monkeypatch.setattr(deep_proposals.subprocess, 'Popen', process)
+    return started
+
+
+@pytest.mark.skipif(deep_proposals.os.name == 'nt', reason='signals')
+def test_a_repair_that_crashes_the_worker_twice_is_skipped_and_the_others_go_on(monkeypatch, caplog):
+    from decompnet.app import proposal_crashes
+    args, kwargs = request()
+    sent = []
+    original = deep_proposals.Worker.run
+    monkeypatch.setattr(deep_proposals.Worker, 'run',
+                        lambda self, payload, check, handlers=None: (sent.append(json.loads(payload)[1]), original(self, payload, check, handlers))[1])
+    started = _kill_in_stage(monkeypatch, 'decomprepair.bad_family.variants', deaths=2)
+    proposal_crashes.KNOWN.clear()
+    pool = deep_proposals.Pool(1)
+    try:
+        with caplog.at_level('INFO', logger='decompdecomp'):
+            choices, _, _ = pool.generate(args, kwargs, lambda: None)
+    finally:
+        pool.close()
+    assert choices and len(started) == 2  # the third worker, which was asked to skip it, answered
+    assert 'skip' not in sent[0] and '_skip_stages' not in sent[0] and '_skip_stages' not in sent[1]
+    assert sent[-1]['_skip_stages'] == ['decomprepair.bad_family.variants']
+    assert 'decomprepair.bad_family.variants crashed the proposal worker twice' in caplog.text
+    assert proposal_crashes.KNOWN[args[1]] == {'decomprepair.bad_family.variants'}  # later requests start without it
+    proposal_crashes.KNOWN.clear()
+
+
+def test_the_child_skips_a_stage_it_was_told_to_and_says_which_stage_it_is_in(monkeypatch, tmp_path):
+    import os
+
+    from decompnet.app import repair_generation as rg
+    marker = tmp_path / 'stage'
+    marker.write_bytes(b'')
+    monkeypatch.setenv('DECOMP_PROPOSAL_STAGE_FILE', str(marker))
+    monkeypatch.setattr(rg, '_MARKER', [])
+    seen = []
+
+    def family(source):
+        seen.append(marker.read_bytes().strip(b'\0').decode())
+        return [source + '!']
+    stage = family.__module__ + '.' + family.__qualname__
+    assert rg._call(family, 'x') == ['x!'] and seen == [stage]
+    assert marker.read_bytes().strip(b'\0') == b''  # left the stage: a crash after it is nobody's
+    token = rg.SKIP_STAGES.set(frozenset({stage}))
+    try:
+        assert rg._call(family, 'x') == [] and len(seen) == 1
+    finally:
+        rg.SKIP_STAGES.reset(token)
+    os.close(rg._MARKER[0])
+
+
+def test_crashes_skip_a_stage_only_when_it_is_blamed_twice_and_give_up_empty():
+    from decompnet.app import proposal_crashes as pc
+    pc.KNOWN.clear()
+    request = json.dumps([['src', 'f', 'mips', '', []], {'limit': 3}]).encode()
+
+    def stopped(stage):
+        error = deep_proposals.WorkerStopped('Local proposal generator stopped (killed by signal 9). Retry the repair.')
+        error.stage = stage
+        return error
+    crashes = pc.Crashes(request)
+    assert crashes.request() == request
+    assert crashes.crashed(stopped('a.b')) and crashes.request() == request  # once may be the system's doing
+    assert crashes.crashed(stopped('a.b'))
+    assert json.loads(crashes.request())[1]['_skip_stages'] == ['a.b']
+    assert pc.Crashes(request).skip == {'a.b'}  # the next request for this function
+    for _ in range(pc.UNKNOWN_LIMIT - 1):
+        assert crashes.crashed(stopped(''))
+    assert not crashes.crashed(stopped(''))
+    assert crashes.empty()['candidates'] == [] and crashes.empty()['incomplete'] is True
+    called = pc.Crashes(json.dumps([[], {'_call': 'batch'}]).encode())
+    assert called.empty()['value'] == []
+    pc.KNOWN.clear()
 
 
 @pytest.mark.skipif(deep_proposals.os.name == 'nt', reason='signals')

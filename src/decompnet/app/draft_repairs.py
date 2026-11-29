@@ -507,7 +507,8 @@ def _worker_batch(request, check, handlers=None):
     import time
 
     from . import library_skew
-    from .deep_proposals import RETRIES, Worker, WorkerStopped, log
+    from .deep_proposals import Worker, WorkerStopped, log
+    from .proposal_crashes import Crashes
 
     library_skew.ensure()
     check()
@@ -525,14 +526,16 @@ def _worker_batch(request, check, handlers=None):
         if worker is None or worker.closed.is_set():
             worker = Worker()
             worker.epoch = library_skew.EPOCH
-        for attempt in range(RETRIES + 1):
+        crashes = Crashes(request)
+        while True:
             try:
-                result = worker.run(request, check, handlers)
+                result = worker.run(crashes.request(), check, handlers)
                 break
-            except WorkerStopped:  # it ended mid-request (generation is pure): ask a fresh one
-                if attempt == RETRIES:
-                    raise
-                log.info('Asking a fresh proposal worker again (attempt %d of %d)', attempt + 2, RETRIES + 1)
+            except WorkerStopped as error:  # it ended mid-request (generation is pure): ask a fresh one, skipping
+                # the repair that kept killing it (proposal_crashes.py); a request that still can't be answered is empty
+                if not crashes.crashed(error):
+                    return crashes.empty()
+                log.info('Asking a fresh proposal worker again (%d lost)', crashes.lost)
                 worker = Worker()
                 worker.epoch = library_skew.EPOCH
         with _IDLE_LOCK:

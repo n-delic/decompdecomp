@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 ACTIVE = contextvars.ContextVar('repair_generation', default=None)
 PARTITION = contextvars.ContextVar('repair_generation_partition',default=None)
+SKIP_STAGES = contextvars.ContextVar('repair_generation_skip_stages',default=frozenset())  # stages that crashed a worker on this function
 MAX_CACHE_BYTES = 16000000
 CACHE_LOCK = threading.RLock()
 # Seconds one repair family may spend generating proposals for one function before it is cut off there and the other
@@ -153,7 +154,38 @@ def call(function, *args, **kwargs):
     return _call(function,*args,**kwargs)
 
 
+_STAGES = threading.local()  # the stages running on this thread, innermost last
+_MARKER = []  # [file descriptor] of the file the parent reads the running stage from, opened on first use
+
+
+def _mark(stages):
+    """Tell the parent which stage is running (proposal_crashes.py): if this process is killed, it skips that stage."""
+    if not _MARKER:
+        path = os.environ.get('DECOMP_PROPOSAL_STAGE_FILE')
+        try:_MARKER.append(os.open(path, os.O_WRONLY) if path else None)
+        except OSError:_MARKER.append(None)
+    if _MARKER[0] is None:return
+    name = (stages[-1] if stages else '').encode()[:240].ljust(256, b'\0')
+    try:os.pwrite(_MARKER[0], name, 0)
+    except OSError:_MARKER[0] = None
+
+
 def _call(function,*args,**kwargs):
+    stage = function.__module__+'.'+function.__qualname__
+    if stage in SKIP_STAGES.get():
+        state = ACTIVE.get()
+        if state is not None:state.incomplete = True
+        return []
+    stages = _STAGES.__dict__.setdefault('stack', [])
+    stages.append(stage)
+    _mark(stages)
+    try:return _call_stage(function,*args,**kwargs)
+    finally:
+        stages.pop()
+        _mark(stages)
+
+
+def _call_stage(function,*args,**kwargs):
     state = ACTIVE.get()
     if state is None:
         return _bounded(function, args, kwargs)

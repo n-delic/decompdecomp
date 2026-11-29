@@ -17,7 +17,7 @@ def main():
     from decompnet import compile_timing, thread_cpu
     thread_cpu.start_worker('proposal')  # where the repair library's CPU goes: logs/thread-cpu-proposal-<pid>.log
     from decompnet.app import draft_repairs
-    from decompnet.app.repair_generation import PARTITION, cut_off, session
+    from decompnet.app.repair_generation import PARTITION, SKIP_STAGES, cut_off, session
     cache_owner = SimpleNamespace()
     background = False
     for line in sys.stdin.buffer:
@@ -48,6 +48,7 @@ def main():
             generation = kwargs.pop('_generation',None)
             context = session(cache_owner, **generation) if generation is not None else nullcontext()
             token=PARTITION.set(partition)
+            skipped=SKIP_STAGES.set(frozenset(kwargs.pop('_skip_stages',())))
             try:
                 with compile_timing.collect(counts), context as state, thread_cpu.timed('generate'):
                     if call:
@@ -56,7 +57,9 @@ def main():
                         choices = []
                     else:
                         choices = draft_repairs.variants(*args, labels=labels, **kwargs)
-            finally:PARTITION.reset(token)
+            finally:
+                PARTITION.reset(token)
+                SKIP_STAGES.reset(skipped)
             thread_cpu.count('calls' if call else 'proposal_requests')
             thread_cpu.count('candidates', len(choices))
             result = {'candidates':[(source,labels.get(source,'')) for source in choices],'timings':counts.values,'cut_off':cut_off()}
