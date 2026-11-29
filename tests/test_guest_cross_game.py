@@ -178,3 +178,24 @@ def test_compatible_filters_to_focused_donor_slug():
     assert set(all_donors) == {"donor-a", "donor-b"}
     focused = [p["slug"] for p in shared_reuse.compatible(net, projects[1], donor_slug="donor-b")]
     assert focused == ["donor-b"]
+
+
+def test_library_sweep_recent_matches_orders_newest_first(monkeypatch):
+    """library_sweep.recent_matches returns verified matches across eligible games newest-first."""
+    from decompnet.app import library_sweep
+
+    projects = [
+        {"id": 1, "slug": "game-a", "name": "Game A"},
+        {"id": 2, "slug": "game-b", "name": "Game B"},
+    ]
+    rows_by_pid = {
+        1: [{"target": "fn_a", "source_name": "src_a", "source_game": "Donor 1", "source_slug": "d1", "created_at": 100.0}],
+        2: [{"target": "fn_b", "source_name": "src_b", "source_game": "Donor 2", "source_slug": "d2", "created_at": 200.0}],
+    }
+    monkeypatch.setattr(library_sweep, "eligible", lambda net: projects)
+    net = SimpleNamespace(
+        project_store=lambda pid: SimpleNamespace(all=lambda sql, *args: rows_by_pid[pid]),
+    )
+    matches = library_sweep.recent_matches(net)
+    assert [m["target"] for m in matches] == ["fn_b", "fn_a"]
+    assert matches[0]["game"] == "Game B" and matches[0]["source_game"] == "Donor 2"

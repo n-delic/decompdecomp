@@ -881,6 +881,7 @@ function renderAutopilot(ov) {
     if(log._workBar)log._workBar.hidden=true; // The visible stage bar already reports this job.
     stop.hidden = false; stop.disabled = true; stop.textContent = 'Starting…';
     const startedAt = Date.now();
+  allGamesSweep.startedAt = startedAt;
     let latestProgress = null;
     const updateElapsed = () => {
       if (S.slug !== slug) return;
@@ -1033,19 +1034,40 @@ let crossGameDrawerResults = null;
 /* "Matches across all games" (library_sweep.py): one job for the whole home, so it is followed whichever
    project is open. Starting it while one runs (after the window reopened) follows the running one instead of starting
    another. It uses the search options' CPU settings. */
-const allGamesSweep = {following: false, stats: null};
+const allGamesSweep = {following: false, stats: null, startedAt: 0};
 function renderAllGamesSweepSummary(stats) {
   const summary = $("allGamesSweepSummary"), empty = $("allGamesSweepEmpty");
   if (!summary) return;
   if (!stats) { summary.innerHTML = ''; if (empty) empty.hidden = false; return; }
   if (empty) empty.hidden = true;
   const cells = [
-    `<div class="deep-metric"><b class="cross-match-count">${(stats.matched || 0).toLocaleString()}</b><span>Matched</span></div>`,
+    `<button type="button" class="deep-metric" data-all-games-matches aria-haspopup="dialog"><b class="cross-match-count">${(stats.matched || 0).toLocaleString()}</b><span>Matched<span aria-hidden="true">↗</span></span></button>`,
     `<div class="deep-metric"><b>${(stats.tried || 0).toLocaleString()}</b><span>Compiled</span></div>`,
     `<div class="deep-metric"><b>${(stats.skipped || 0).toLocaleString()}</b><span>Already tried</span></div>`,
   ];
   if (stats.games != null) cells.push(`<div class="deep-metric"><b>${stats.games.toLocaleString()}</b><span>Games</span></div>`);
   summary.innerHTML = `<div class="deep-sweep-counts" aria-label="Matches across all games results">${cells.join('')}</div>`;
+  const btn = summary.querySelector('[data-all-games-matches]');
+  if (btn) btn.onclick = () => openAllGamesSweepMatches();
+}
+async function openAllGamesSweepMatches() {
+  dialog('Matches across all games', `<p class="small muted">Verified byte matches found by the identical-code sweep across your games.</p><p id="allGamesDrawerStatus" class="small muted" role="status"></p><ol class="transfer-list" id="allGamesDrawerList"></ol>`, 'all-games-sweep-results');
+  const status = $('allGamesDrawerStatus'), list = $('allGamesDrawerList');
+  const active = () => S.dialogKind === 'all-games-sweep-results' && $('allGamesDrawerList') === list;
+  const finish = beginWork(status, 'Loading verified matches', [], '');
+  try {
+    const query = allGamesSweep.startedAt ? `?since=${encodeURIComponent(Math.floor(allGamesSweep.startedAt / 1000))}` : '';
+    const data = await api(`/api/library-sweep/matches${query}`);
+    if (!active()) return;
+    const rows = data.matches || [];
+    status.textContent = rows.length ? `${rows.length.toLocaleString()} verified ${rows.length === 1 ? 'match' : 'matches'}` : 'No verified matches recorded yet.';
+    list.innerHTML = rows.map(r => `<li class="transfer-item"><div class="transfer-row"><b>${esc(r.target)}</b> <span class="small muted">in ${esc(r.game)}</span></div><div class="small muted">from <code>${esc(r.source)}</code> in ${esc(r.source_game)}</div></li>`).join('');
+  } catch (error) {
+    if (active()) showJobError(status, `Could not load verified matches: ${error.message}`);
+  } finally {
+    finish();
+    if (status._workStatus?.dataset.state === 'done') status._workStatus.hidden = true;
+  }
 }
 function renderAllGamesSweep() {
   const panel = $("allGamesSweepPanel"), run = $("allGamesSweepRun"), stop = $("allGamesSweepStop"), toggle = $("allGamesSweepToggle"), body = $("allGamesSweepBody");
@@ -1074,6 +1096,7 @@ async function followAllGamesSweep(existing) {
   status.textContent = 'Finding identical code in your games…';
   showJobError(log, '');
   const startedAt = Date.now();
+  allGamesSweep.startedAt = startedAt;
   try {
     const job = existing || (await api('/api/library-sweep', {method: 'POST', body: {workers: crossGameSettings.workers, maximum_throughput: crossGameSettings.maximum, compile_slots: crossGameSettings.compileSlots}})).job;
     stop.disabled = false; stop.textContent = 'Stop';

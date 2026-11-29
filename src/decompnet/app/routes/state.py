@@ -102,6 +102,17 @@ def register(app: App) -> None:
             return JSONResponse({'job':await app.control(start)})
         except (ValueError,KeyError,NetworkError) as error:return fail(error)
 
+    @mcp.custom_route('/api/library-sweep/matches', methods=['GET'])
+    async def api_library_sweep_matches(request):
+        from .. import library_sweep
+        if bad := guard(request):
+            return bad
+        try:
+            since = float(request.query_params.get('since') or 0)
+        except ValueError:
+            since = 0.0
+        return JSONResponse({'matches': await app.read(lambda: library_sweep.recent_matches(net, since=since))})
+
     @mcp.custom_route('/api/settings-jobs', methods=['GET'])
     async def api_settings_jobs(request):
         if bad := guard(request):return bad

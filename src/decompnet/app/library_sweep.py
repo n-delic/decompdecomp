@@ -91,3 +91,26 @@ def run(net, job) -> dict:
     return {'matched': getattr(job, 'cross_matched', 0), 'tried': getattr(job, 'cross_tried', 0),
             'skipped': getattr(job, 'cross_cached', 0), 'functions': total, 'games': games,
             'projects': len(plan)}
+
+
+def recent_matches(net, *, since: float = 0.0, limit: int = 500) -> list[dict]:
+    """Recent verified matches from local match-library transfers across all eligible games."""
+    rows: list[dict] = []
+    for proj in eligible(net):
+        try:
+            found = net.project_store(proj['id']).all(
+                "SELECT f.name AS target, t.source_name, t.source_game, t.source_slug, t.created_at "
+                "FROM library_transfers t JOIN functions f ON f.id=t.function_id "
+                "WHERE t.project_id=? AND t.outcome='match' AND t.created_at>=? "
+                "ORDER BY t.created_at DESC LIMIT ?",
+                proj['id'], since, limit)
+        except (NetworkError, sqlite3.Error):
+            continue
+        for r in found:
+            rows.append({
+                'game': proj['name'], 'slug': proj['slug'], 'target': r['target'],
+                'source': r['source_name'], 'source_game': r['source_game'],
+                'source_slug': r['source_slug'], 'created_at': r['created_at'],
+            })
+    rows.sort(key=lambda r: -(r.get('created_at') or 0))
+    return rows[:limit]
