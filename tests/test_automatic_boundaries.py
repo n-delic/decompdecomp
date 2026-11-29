@@ -2046,3 +2046,55 @@ def test_unentered_call_to_closed_loop_preserves_following_frame(case):
         assert data[0].rom == 12 and data[0].size == 8 and data[0].boundary_proven
     else:
         assert not removed and result == functions
+
+
+@pytest.mark.parametrize('case', ['valid', 'shared_delay', 'prefix_ref', 'prefix_pointer', 'tail_ref',
+                                  'tail_pointer', 'unknown_word', 'decoded_pointer', 'overlap', 'unclosed_frame',
+                                  'one_caller', 'tail_alias', 'head_label', 'prefix_data', 'encoded_nonpointer', 'cancelled'])
+def test_unentered_call_before_frame_preserves_possible_entries(case, monkeypatch):
+    from decompnet.rom.automatic_boundaries import _unentered_call_before_frame
+
+    # A caller lies after both functions; its two calls prove the framed head.
+    head = BASE+52
+    tail = head+12
+    call_tail = 0x0c000000 | ((tail >> 2) & 0x3ffffff)
+    call_head = 0x0c000000 | ((head >> 2) & 0x3ffffff)
+    words = [0x27bdffe8, 0x03e00008, 0x27bd0018, 0x8e0409f4, call_tail, *BODY,
+             0x27bdffe8, 0xafbf0014, 0x0c000500,
+             0, 0x8fbf0014, 0, 0x03e00008, 0x27bd0018,
+             call_head, 0, call_head, 0, 0x03e00008, 0]
+    if case == 'unclosed_frame': words[5+len(BODY)-2] = 0
+    if case == 'one_caller': words[-4] = 0
+    image, functions, segments = fixture(words, cuts=(0, 52, 64, 84, len(words)*4))
+    refs, explicit, pointers, data = {tail: {(16, 'code')}}, set(), set(), []
+    if case == 'prefix_ref': refs[BASE+12] = {(1000, 'other')}
+    if case == 'prefix_pointer': pointers.add(BASE+16)
+    if case == 'tail_ref': refs[tail+4] = {(1000, 'other')}
+    if case == 'tail_pointer': pointers.add(tail+4)
+    if case == 'overlap': segments.append(Segment('overlay', 0, len(image), BASE))
+    if case == 'tail_alias': functions[2].entry_aliases[tail+4] = 'independent_entry'
+    if case == 'head_label': functions[1].labels.add(tail)
+    if case == 'prefix_data': data.append(DataSymbol('existing', BASE+12, 12, 4, 'data'))
+    if case == 'shared_delay': functions[1].lines.append(functions[2].lines[0])
+    if case in ('unknown_word', 'decoded_pointer', 'encoded_nonpointer'):
+        offset = len(image)
+        image += (tail+4).to_bytes(4, 'big')
+        if case in ('decoded_pointer', 'encoded_nonpointer'):
+            decoded = (tail+4).to_bytes(4, 'big') if case == 'decoded_pointer' else bytes(4)
+            monkeypatch.setattr(type(consoles.get('n64')), 'import_encoded_payload',
+                                lambda self, image, at, **kwargs: (offset, offset+4, decoded))
+    if case == 'cancelled':
+        def cancel():
+            raise InterruptedError()
+        with pytest.raises(InterruptedError):
+            _unentered_call_before_frame(functions, data, image, consoles.get('n64'), segments,
+                lambda _: (0, ''), explicit, pointers, refs, check=cancel)
+        return
+    result, removed = _unentered_call_before_frame(functions, data, image, consoles.get('n64'), segments,
+        lambda _: (0, ''), explicit, pointers, refs)
+    if case in ('valid', 'shared_delay', 'encoded_nonpointer'):
+        assert removed == {12}
+        assert [(f.vram, f.size) for f in result] == [(BASE, 12), (BASE+20, 32), (head, 32), (BASE+84, 24)]
+        assert data[0].rom == 12 and data[0].size == 8 and data[0].boundary_proven
+    else:
+        assert not removed and result == functions

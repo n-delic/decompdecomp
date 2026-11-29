@@ -364,6 +364,10 @@ class Console:
         """Recognise a word whose native container gives it a data role."""
         return False
 
+    def import_encoded_payload(self, image, offset, *, check=lambda: None):
+        """Return a validated encoded span and decoded bytes around a possible pointer."""
+        return None
+
     def import_nonpointer_ranges(self, image, segments):
         """Return proven payload ranges that cannot contain function pointers."""
         return ()
