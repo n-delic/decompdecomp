@@ -44,6 +44,55 @@ def test_reject_unmatched_callers_targets_and_ambiguous_source():
     assert captured_call(bytes(duplicate), ram, 0x80001004, registers, callers) is None
 
 
+def test_negative_cache_watches_the_unmatched_head_and_all_callers():
+    from decompnet.consoles.n64.runtime_indirect import _negative_watches
+
+    image, ram, registers, callers, _ = fixture()
+    altered = bytearray(ram)
+    altered[0x2000] ^= 1
+    assert captured_call(image, bytes(altered), 0x80001004, registers, callers) is None
+    ranges = _negative_watches(image, bytes(altered), 0x80001004, 0x80002000,
+                               [(address, hi-lo) for lo, hi, address in callers])
+    watched = {at for start, size in ranges for at in range(start, start+size)}
+    assert set(range(0x1000, 0x1014)) <= watched
+    assert set(range(0x2000, 0x2080)) <= watched
+    saved = [bytes(altered[start:start+size]) for start,size in ranges]
+    altered[0x2000] ^= 1
+    assert captured_call(image, bytes(altered), 0x80001004, registers, callers) is not None
+    assert any(bytes(altered[start:start+size]) != old for (start,size),old in zip(ranges,saved))
+
+
+def test_negative_cache_watches_the_first_mismatch_beyond_a_matched_bank():
+    from decompnet.consoles.n64.runtime_indirect import _negative_watches
+
+    image, ram, registers, callers, _ = fixture()
+    altered = bytearray(ram)
+    altered[0x2080] ^= 1
+    assert captured_call(image, bytes(altered), 0x80001004, registers, callers) is None
+    ranges = _negative_watches(image, bytes(altered), 0x80001004, 0x80002000,
+                               [(address, hi-lo) for lo, hi, address in callers])
+    assert any(start <= 0x2080 < start+size for start,size in ranges)
+    saved = [bytes(altered[start:start+size]) for start,size in ranges]
+    altered[0x2080] ^= 1
+    assert any(bytes(altered[start:start+size]) != old for (start,size),old in zip(ranges,saved))
+    assert captured_call(image, bytes(altered), 0x80001004, registers, callers) is not None
+
+
+def test_negative_cache_invalidates_when_the_caller_overlay_changes():
+    from decompnet.consoles.n64.runtime_indirect import _negative_watches
+
+    image, ram, registers, callers, _ = fixture()
+    altered = bytearray(ram)
+    altered[0x1000] ^= 1
+    assert captured_call(image, bytes(altered), 0x80001004, registers, callers) is None
+    ranges = _negative_watches(image, bytes(altered), 0x80001004, 0x80002000,
+                               [(address, hi-lo) for lo, hi, address in callers])
+    saved = [bytes(altered[start:start+size]) for start,size in ranges]
+    altered[0x1000] ^= 1
+    assert any(bytes(altered[start:start+size]) != old for (start,size),old in zip(ranges,saved))
+    assert captured_call(image, bytes(altered), 0x80001004, registers, callers) is not None
+
+
 def test_co_resident_callee_requires_a_unique_complete_matching_body():
     from decompnet.consoles.n64.runtime_indirect import resident_callees
 

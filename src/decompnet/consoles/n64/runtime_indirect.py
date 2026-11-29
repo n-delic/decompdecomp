@@ -128,6 +128,32 @@ def _watch_ranges(ram, ranges):
     return [(start, end-start) for start, end in result]
 
 
+def _negative_watches(image, ram, pc, target, ranges):
+    """Cache a failed capture only while every input to its verdict is unchanged.
+
+    _region rejects a missing, non-code or non-unique 128-byte head without
+    reading beyond that head. If it finds a bank, its complete matched extent
+    and the first mismatch on each side determine every later boundary and
+    jump-table check. The PC and all possible caller/known-target bytes remain
+    watched too; the frontend's cache key contains the actual target value.
+    """
+    watches = list(ranges) + [(pc, 8)]
+    physical = target & 0x1fffffff
+    if target % 4 or not 0x80000400 <= target < 0x80800000:
+        return _watch_ranges(ram, watches)
+    if physical+loaded_code.CHUNK > len(ram):
+        return _watch_ranges(ram, watches)  # This target cannot acquire a full head in this RAM size.
+    bank = loaded_code._region(image, ram, target)
+    if bank is None:
+        watches.append((target, loaded_code.CHUNK))
+    else:
+        lo, hi, base = bank
+        begin = max(0x80000000, base-16)
+        end = min(0x80000000+len(ram), base+hi-lo+16)
+        watches.append((begin, end-begin))
+    return _watch_ranges(ram, watches)
+
+
 def observe(rom_path, image, functions, log=print, *, scenarios=None):
     """Stream calls from every traceable site; keep only validated new bodies.
 
@@ -185,7 +211,7 @@ def observe(rom_path, image, functions, log=print, *, scenarios=None):
                 return _watch_ranges(ram, watches)
             result = captured_call(image, ram, pc, registers, sites[pc])
             if result is None:
-                return []  # no negative result is cached when its dependencies are unknown
+                return _negative_watches(image, ram, pc, target, watches)
             co_resident = resident_callees(image, ram, result['body'], all_functions)
             key = (result['body'], result['bank'], result['caller'], pc, tuple(co_resident))
             found.setdefault(key, dict(**result, co_resident=co_resident, retrace=vi))
