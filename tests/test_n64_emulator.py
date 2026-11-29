@@ -60,6 +60,7 @@ def test_a_run_hands_the_frontend_its_requests_and_keeps_a_cut_short_report(tmp_
                       'echo "args $# $5" >&2\n'
                       'echo "env $EMU_VIS $EMU_WATCH $EMU_BREAK $EMU_DUMP $EMU_8MB" >&2\n'
                       'echo "frames $EMU_FRAME_DUMP $EMU_INPUT_CLOCK" >&2\n'
+                      'echo "pak $EMU_MEMPAK" >&2\n'
                       'echo "break 0 80000400 0 0 0 0 0 0 1 2 3 4" >&2\n'
                       'if [ "$EMU_VIS" = 9 ]; then sleep 30; fi\n'
                       'echo "stopped $EMU_VIS" >&2\n')
@@ -79,6 +80,11 @@ def test_a_run_hands_the_frontend_its_requests_and_keeps_a_cut_short_report(tmp_
     frames = emulator.run(rom, 3, frame_dumps={900: tmp_path / "f.bin"}, input_clock="frames", timeout=20)
     assert not frames.timed_out
     assert f"frames 900:{tmp_path / 'f.bin'} frames" in seen[-1]  # the game's 900th frame, input timed in frames
+    monkeypatch.setenv("EMU_MEMPAK", "ambient")
+    emulator.run(rom, 3, controller_pak=True, timeout=20)
+    assert "pak 1" in seen[-1]
+    emulator.run(rom, 3, timeout=20)
+    assert "pak " in seen[-1] and "pak ambient" not in seen[-1]
     cut = emulator.run(rom, 9, timeout=2)
     assert cut.timed_out and cut.vis == 0 and cut.hits[0].words == (1, 2, 3, 4)
 

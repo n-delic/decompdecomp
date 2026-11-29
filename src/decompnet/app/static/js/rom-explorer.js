@@ -25,7 +25,7 @@ function romControls(view) {
 async function loadRomExplorer() {
   const slug=S.slug, epoch=++romEpoch, view=romView(slug), log=romWorkLog();
   $('romSceneSettings').hidden=true;
-  if($('romSceneInput').dataset.slug!==slug){$('romSceneInput').value='';$('romSceneSeconds').value='600';$('romSceneInput').dataset.slug=slug;}
+  if($('romSceneInput').dataset.slug!==slug){$('romSceneInput').value='';$('romSceneSeconds').value='600';$('romScenePak').checked=false;$('romSceneInput').dataset.slug=slug;}
   if(typeof stopRomAssetBrowser==='function')stopRomAssetBrowser();
   $('romAssetBrowser').hidden=true;view._assetReport=null;
   view.busy=true;romControls(view);
@@ -92,7 +92,7 @@ async function scanRomExplorer(scene=false) {
   if(scene){
     const seconds=Number($('romSceneSeconds').value),inputs=$('romSceneInput').value.replace(/\s+/g,'');
     if(!Number.isInteger(seconds) || seconds<1 || seconds>600 || !inputs){showJobError(romWorkLog(),'Enter a controller sequence and a duration from 1 to 600 seconds.');return;}
-    request.scene={vis:seconds*60,inputs};
+    request.scene={vis:seconds*60,inputs,controller_pak:!!$('romScenePak').checked};
   }
   const epoch=++romEpoch,log=romWorkLog();view.busy=true;romControls(view);showJobError(log,'');
   const finish=beginWork(log,'Starting ROM scan',[]);
@@ -126,6 +126,7 @@ function renderRomExplorer(view=romView()) {
   if(!report?.available){$('romSummary').textContent='No completed map is available yet. Reopen this tab or choose Refresh to try again.';return;}
   $('romMap').hidden=false;
   $('romSceneSettings').hidden=!report.runtime_scene_supported;
+  $('romScenePakField').hidden=!report.runtime_controller_pak_supported;
   const totals=report.totals, total=report.size || 1;
   $('romSummary').textContent=`${report.image_name} · ${report.size.toLocaleString()} bytes · ${((totals.recorded||0)/total*100).toFixed(1)}% recorded or validated · ${((totals.tentative||0)/total*100).toFixed(1)}% tentative · ${((totals.unknown||0)/total*100).toFixed(1)}% unknown. This is separate from code matching.`;
   $('romStale').hidden=!report.stale;$('romNotes').textContent=report.note;

@@ -129,7 +129,7 @@ def start(rom: Path, shared: Shared, *, expansion_pak: bool = False, saves: Path
         raise EmulatorError("The reversing emulator isn't installed: install mupenRE under Compilers & tools → Tools (it builds from its source).")
     folder = current(folder)
     env = {**os.environ, "EMU_LIVE": str(shared.path.resolve())}
-    for key in ("EMU_INPUT", "EMU_DUMP", "EMU_WATCH", "EMU_BREAK", "EMU_FRAME_DUMP", "EMU_INPUT_CLOCK", "EMU_VIS", "EMU_8MB", "EMU_SAVES", "EMU_UNPACED"):
+    for key in ("EMU_INPUT", "EMU_DUMP", "EMU_WATCH", "EMU_BREAK", "EMU_FRAME_DUMP", "EMU_INPUT_CLOCK", "EMU_VIS", "EMU_8MB", "EMU_SAVES", "EMU_UNPACED", "EMU_MEMPAK"):
         env.pop(key, None)
     if expansion_pak:
         env["EMU_8MB"] = "1"

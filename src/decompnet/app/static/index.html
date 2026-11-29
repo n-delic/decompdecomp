@@ -576,6 +576,7 @@
           <p>Run your game with a controller sequence to find assets used beyond the opening screens.</p><div class="deep-advanced-fields">
           <label class="field"><span>Run for (seconds of game time)</span><input id="romSceneSeconds" type="number" min="1" max="600" value="600"><small>1–600 seconds; the run is faster than watching it.</small></label>
           <label class="field"><span>Controller sequence</span><textarea id="romSceneInput" rows="3" spellcheck="false" placeholder="600:START,608:,1200:A,1208:"></textarea><small>Use retrace:buttons, with an empty event to release buttons. Supports A, B, START, directions, C buttons, and SX=n / SY=n.</small></label>
+          <label class="check" id="romScenePakField" hidden><input type="checkbox" id="romScenePak"><span>Use an empty controller pak for this scan</span></label>
           <div class="row deep-advanced-actions"><button class="primary small-btn" id="romSceneScan" type="button">Scan later scene</button></div>
         </div></details>
         <div id="romWork" role="status"></div>

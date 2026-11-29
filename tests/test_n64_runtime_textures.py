@@ -49,7 +49,7 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
     calls = []
     monkeypatch.setattr(runtime_textures.emulator,'installed',lambda:tmp_path)
     def run(path,vis,*,dumps,timeout,**kwargs):
-        calls.append((vis,kwargs.get('inputs','')))
+        calls.append((vis,kwargs.get('inputs',''),kwargs.get('controller_pak',False)))
         for dump in dumps.values():dump.write_bytes(b'later' if vis==12000 else b'opening')
         return SimpleNamespace(timed_out=False)
     monkeypatch.setattr(runtime_textures.emulator,'run',run)
@@ -69,12 +69,12 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
     monkeypatch.setattr(runtime_burp_models,'archives',lambda *args:iter(()))
     monkeypatch.setattr(indexed_bitstream_images,'directories',lambda *args:[])
     result = runtime_textures.observe(rom.read_bytes(),rom,sha1(rom.read_bytes()).hexdigest(),
-        context={'runtime_scene':dict(vis=12000,inputs='600:START,608:')})
+        context={'runtime_scene':dict(vis=12000,inputs='600:START,608:',controller_pak=True)})
     assert {a['offset'] for a in result} == {1,2,7,9,10}
     assert {a['polygon_offset'] for a in result if a['offset'] == 10} == {11, 12}
     model = next(a for a in result if a['offset']==7)
     assert {m['commands'] for m in model['meshes']} == {'opening','later'}
-    assert calls[-1] == (12000,'600:START,608:')
+    assert calls[-1] == (12000,'600:START,608:',True)
 
 
 def test_requested_scene_timeout_is_reported_instead_of_publishing_an_incomplete_scan(tmp_path, monkeypatch):
