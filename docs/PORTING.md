@@ -445,6 +445,12 @@ The host is the console's (`PortKit.wasm`; N64: `consoles/n64/port_wasm/host.c`)
     `launch.sh`, the project's ROM as `rom.z64`) and a README; the player adds `launch.sh` to Steam as a non-Steam
     game in Desktop Mode and plays it in Game Mode. A racing game links whole for it from a Mac; on a Deck it is
     untried;
+  - *For Retroid Pocket (ROCKNIX port)*: the Steam Deck's host and window compiled for 64-bit ARM Linux
+    (`aarch64-linux-gnu`, glibc 2.28, baseline ARMv8-A so every 64-bit model runs it), `port/wasm/retroid.py`, full
+    screen, the device's buttons a gamepad. The pack is `ports/<Game>.sh` beside `ports/<Game>/` (program, the
+    project's ROM as `rom.z64`) and a README: copied to `roms/ports/` on a ROCKNIX card, it appears under Ports.
+    SDL3 comes from the system or `ports/<Game>/lib/libSDL3.so.0`. Stock Android needs an APK (ROADMAP.md, "The
+    Retroid Pocket on Android"); on a device it is untried;
 - `PORT_LIVE=8642`: the game played in a browser (`live.c`). The host serves `http://127.0.0.1:8642/`, this
   machine only, which shows each frame and sends the keyboard or a gamepad to the first controller (arrows steer, X is A,
   Z is B, Enter is Start; a gamepad in the browser's standard layout), and can go full screen. A key held wins over `PORT_INPUT`, so a script can bring the game to a race and leave it to

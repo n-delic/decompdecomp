@@ -10,7 +10,7 @@ function element(){return {open:false,disabled:false,hidden:false,textContent:''
   setAttribute(){},replaceChildren(...c){this.children=c;}};}
 function setup(){
   const nodes=new Map(),calls=[],bodies=[];
-  const values={App:'app',Window:'window',Web:'web',WebSimd:'simd',Ios:'ios',Miyoo:'miyoo',SteamDeck:'steamdeck'};
+  const values={App:'app',Window:'window',Web:'web',WebSimd:'simd',Ios:'ios',Miyoo:'miyoo',SteamDeck:'steamdeck',Retroid:'retroid'};
   const c=vm.createContext({console,Map,Promise,Error,Number,encodeURIComponent,S:{slug:'a'},
     $:id=>{if(!nodes.has(id))nodes.set(id,{...element(),value:values[id.slice(10)]});return nodes.get(id);},document:{createElement:element,createDocumentFragment:element,addEventListener(k,f){c.docListeners[k]=f;}},docListeners:{},
     api(url,opts){

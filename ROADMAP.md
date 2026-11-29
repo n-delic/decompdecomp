@@ -1625,6 +1625,18 @@ as a non-Steam game, SDL3 taken from the Steam client the Deck already has. A ra
 Mac. Left: the first run on a Deck (and on a Linux PC through the same pack), Steam artwork and a controller layout
 for the shortcut, the Deck's gyro and back buttons, and a pinned SDL3 in the pack for a Deck whose Steam has none.
 
+The Retroid Pocket is a fifth (Export… → For Retroid Pocket, `port/wasm/retroid.py`): the same host and SDL3 window
+compiled for 64-bit ARM Linux (baseline ARMv8-A, glibc 2.28) by the pinned Zig, full screen, packed as a ROCKNIX /
+PortMaster port (`ports/<Game>.sh` beside `ports/<Game>/`), SDL3 taken from the system. Left: the first run on a
+device, PortMaster's `control.txt` and gptokeyb hotkeys, artwork for the Ports menu, and stock Android (next).
+
+### The Retroid Pocket on Android
+
+Retroid Pockets ship with Android, where the ROCKNIX port can't run. Needed: the same host built with a pinned
+Android NDK for `aarch64-linux-android`, SDL3's Android activity (`SDLActivity`) as the app, an APK packed and signed
+without Gradle (aapt2, zipalign, apksigner pinned in toolchains.toml), and the ROM chosen through Android's file
+picker (an APK is shareable, so it must not hold the user's ROM).
+
 ### A finished game runs as a WebAssembly build
 
 The Porting tab's **Play in browser** builds the game from its last save (only what changed) and opens it

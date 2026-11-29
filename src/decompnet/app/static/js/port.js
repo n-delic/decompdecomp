@@ -1023,9 +1023,9 @@ async function stopGame() {
 }
 
 /* Export options belong to the project. The server owns the batch and continues it across navigation. */
-const EXPORT_CHOICES = ["App", "Window", "Web", "WebSimd", "Ios", "Miyoo", "SteamDeck"];
+const EXPORT_CHOICES = ["App", "Window", "Web", "WebSimd", "Ios", "Miyoo", "SteamDeck", "Retroid"];
 const EXPORT_LABELS = { app: "Standalone app (browser)", window: "Standalone app (Mac window via SDL3)",
-  web: "Website", ios: "iPhone / iPad", miyoo: "Miyoo Mini", steamdeck: "Steam Deck" };
+  web: "Website", ios: "iPhone / iPad", miyoo: "Miyoo Mini", steamdeck: "Steam Deck", retroid: "Retroid Pocket" };
 let exportState = null;
 
 function exportChoices() {

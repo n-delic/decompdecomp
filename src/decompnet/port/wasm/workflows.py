@@ -166,22 +166,22 @@ def workflow(kind: str, platform: str, title: str, save: str, needs_ultralib: bo
         return "export-web.yml", text
     if kind == "ios":
         runner, system = RUNNERS["linux"][0], "ios"
-    elif kind in ("miyoo", "steamdeck"):
+    elif kind in ("miyoo", "steamdeck", "retroid"):
         runner, system = RUNNERS["linux"][0], kind
     else:
         runner, system = RUNNERS.get(platform, RUNNERS["linux"])
     asset = _asset(title, kind, system)
-    if kind in ("miyoo", "steamdeck", "ios") or platform == "linux":
+    if kind in ("miyoo", "steamdeck", "retroid", "ios") or platform == "linux":
         pack, asset = f'tar -czf "$RUNNER_TEMP/{asset}.tar.gz" .', f"{asset}.tar.gz"
     elif platform == "darwin":  # ditto keeps the app's signature and its links
         pack, asset = f'ditto -c -k --keepParent "$(ls -d *.app | head -1)" "$RUNNER_TEMP/{asset}.zip"', f"{asset}.zip"
     else:
         pack, asset = f'7z a -tzip "$RUNNER_TEMP/{asset}.zip" .', f"{asset}.zip"
     what = {"app": f"the standalone app for {system}", "window": f"the app with its own window for {system}",
-            "miyoo": "the Miyoo Mini's SD card folders", "steamdeck": "the Steam Deck's folder", "ios": "the iPhone/iPad Xcode project (unsigned)"}[kind]
+            "miyoo": "the Miyoo Mini's SD card folders", "steamdeck": "the Steam Deck's folder", "retroid": "the Retroid Pocket's ROCKNIX port", "ios": "the iPhone/iPad Xcode project (unsigned)"}[kind]
     text = RELEASE.format(what=what, name=_quote(f"Export {title}: {what}"), runner=runner, package=package, save=save,
                           kind=kind, extra=extra, pack=pack, asset=asset)
-    name = f"export-{kind}.yml" if kind in ("miyoo", "steamdeck", "ios") else f"export-{kind}-{system.lower()}.yml"
+    name = f"export-{kind}.yml" if kind in ("miyoo", "steamdeck", "retroid", "ios") else f"export-{kind}-{system.lower()}.yml"
     return name, text
 
 

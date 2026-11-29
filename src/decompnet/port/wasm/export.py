@@ -15,6 +15,8 @@
   stock OS and Onion, Tools/ for MinUI), with the project's ROM beside the program.
 - "steamdeck": the native build for the Steam Deck (steamdeck.py), in a window of its own (SDL3, full screen): a
   folder to copy to the Deck and add to Steam as a non-Steam game, with the project's ROM beside the program.
+- "retroid": the native build for 64-bit ARM Linux (retroid.py), full screen: a port for ROCKNIX on the Retroid
+  Pocket (ports/<Game>.sh and its folder), with the project's ROM beside the program.
 
 The app and the browser build don't hold the ROM: each asks the player for their own. The Miyoo Mini's and the Steam
 Deck's folders do, copied from the project, since a handheld has nothing to ask with: it's the user's own device. Both go to the save repository's port/wasm/export/,
@@ -34,7 +36,7 @@ from pathlib import Path
 
 from ...network import NetworkError
 
-KINDS = {"app": "a standalone app", "window": "a standalone app with its own window", "web": "a browser build", "miyoo": "a Miyoo Mini SD card folder", "steamdeck": "a Steam Deck folder", "ios": "an iPhone/iPad Xcode project"}
+KINDS = {"app": "a standalone app", "window": "a standalone app with its own window", "web": "a browser build", "miyoo": "a Miyoo Mini SD card folder", "steamdeck": "a Steam Deck folder", "retroid": "a Retroid Pocket (ROCKNIX) port", "ios": "an iPhone/iPad Xcode project"}
 PACKING = "Packing the export"
 
 
@@ -270,7 +272,7 @@ def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: di
     title, region and SHA-1, for the handhelds' READMEs; `rom_file`: the ROM the Miyoo Mini's and the Steam Deck's
     packs carry, or None (the player adds theirs)."""
     from ... import toolchains
-    from . import build, ios, miyoo, steamdeck, web
+    from . import build, ios, miyoo, retroid, steamdeck, web
 
     if kind == "window" and sys.platform != "darwin":
         raise NetworkError("An app with its own window is made on a Mac for now; on Linux and Windows, export the "
@@ -291,6 +293,14 @@ def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: di
         log("packing the Miyoo Mini's SD card folders")
         version = " ".join(x for x in (rom.get("title"), rom.get("region"), rom.get("sha1") and f"SHA-1 {rom['sha1']}") if x)
         folder = miyoo.package(program, dest, title, version, rom_file)
+        return folder, folder / "README.txt"
+    if kind == "retroid":
+        steps = (*retroid.STEPS, PACKING)
+        program = retroid.build(repo, console=console, log=log, steps=steps, runtime_image=rom_file, **inputs)
+        build.Progress(log, steps).start(PACKING)
+        log("packing the Retroid Pocket's port")
+        version = " ".join(x for x in (rom.get("title"), rom.get("region"), rom.get("sha1") and f"SHA-1 {rom['sha1']}") if x)
+        folder = retroid.package(program, dest, title, version, rom_file)
         return folder, folder / "README.txt"
     if kind == "steamdeck":
         steps = (*steamdeck.STEPS, PACKING)
@@ -317,7 +327,7 @@ def export(net, slug: str, kind: str, log=print, simd: bool = False) -> dict:
     "folder", "path" (what to open), "files"}. `simd`: a browser build also carries the faster build for browsers
     with WebAssembly SIMD (web.SIMD), which the page plays where it can. The project's repository also gets the
     workflow that makes the same export on GitHub for each release (workflows.py)."""
-    from . import build, ios, miyoo, play, steamdeck, workflows
+    from . import build, ios, miyoo, play, retroid, steamdeck, workflows
 
     if kind not in KINDS:
         raise NetworkError(f"export as one of: {', '.join(KINDS)}")
@@ -333,12 +343,14 @@ def export(net, slug: str, kind: str, log=print, simd: bool = False) -> dict:
     files = sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
     size = sum((folder / f).stat().st_size for f in files)
     log(f"exported {KINDS[kind]} to {path} ({len(files)} files, {size / 1e6:.1f} MB)"
-        + ("; your ROM is in it" if kind in ("miyoo", "steamdeck") and any(f.endswith("/rom.z64") for f in files)
+        + ("; your ROM is in it" if kind in ("miyoo", "steamdeck", "retroid") and any(f.endswith("/rom.z64") for f in files)
            else "; the ROM isn't in it: the player chooses their own"))
     if kind == "miyoo":
         steps_for_player = miyoo.instructions(folder, title)
     elif kind == "steamdeck":
         steps_for_player = steamdeck.instructions(folder, title)
+    elif kind == "retroid":
+        steps_for_player = retroid.instructions(folder, title)
     elif kind == "ios":
         steps_for_player = ios.instructions(folder)
     elif kind == "web":
