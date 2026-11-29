@@ -978,14 +978,37 @@ class Network:
         from types import SimpleNamespace
 
         from .permuter_claims import nonexclusive
+        # Historical permuter workers accumulate (45k+ rows in long-lived homes). Keep the last
+        # scanned max agent id so lease_identities bumps only scan newly added rows by primary key
+        # instead of full-table-scanning and allocating 45k SimpleNamespace objects every time.
+        state = getattr(self, '_nonexclusive_scan', None)
+        if state is None:
+            state = self._nonexclusive_scan = {'max_id': 0, 'count': 0, 'ids': frozenset()}
+
         def load():
-            return frozenset(row['id'] for row in self.store.all(
-                "SELECT id,name,owner FROM agents WHERE name LIKE '%permuter%'")
-                    if nonexclusive(SimpleNamespace(**dict(row))))
-        # Historical permuter workers accumulate even when no leases remain.
+            prev_max, prev_count = state['max_id'], state['count']
+            stats = self.store.one("SELECT COALESCE(MAX(id), 0) AS m, COUNT(*) AS c FROM agents")
+            cur_max = stats['m'] if stats else 0
+            cur_count = stats['c'] if stats else 0
+            # Fast incremental path for pure append-only inserts (the common case when permuter workers register).
+            # Any in-place UPDATE or DELETE falls back to a full rescan so external edits invalidate immediately.
+            if prev_max and cur_max > prev_max and (cur_count - prev_count) == (cur_max - prev_max):
+                rows = self.store.all(
+                    "SELECT id,name,owner FROM agents WHERE id > ? AND name LIKE '%permuter%'", prev_max)
+                added = frozenset(row['id'] for row in rows
+                                  if nonexclusive(SimpleNamespace(name=row['name'], owner=row['owner'])))
+                base = state['ids'] | added if added else state['ids']
+            else:
+                rows = self.store.all("SELECT id,name,owner FROM agents WHERE name LIKE '%permuter%'")
+                base = frozenset(row['id'] for row in rows
+                                 if nonexclusive(SimpleNamespace(name=row['name'], owner=row['owner'])))
+            state['max_id'] = cur_max
+            state['count'] = cur_count
+            state['ids'] = base
+            return base
         # Cache only derived IDs, never authentication, with transactional invalidation.
         return set(self.store.read_cache.get('nonexclusive-agent-ids',
-                                             self.store.read_version('lease_identities'),load))
+                                             self.store.read_version('lease_identities'), load))
 
     def _expire_claims(self, db, *, machine_ids=None, nonexclusive_ids=None) -> None:
         from .permuter_claims import clear
