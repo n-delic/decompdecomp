@@ -1169,7 +1169,12 @@ def register(app: App) -> None:
     def p_deep_sweep(slug, request, data):
         sweeps = net.deep_sweeps
         if request.method == 'GET':
-            return sweeps.control(slug) if request.query_params.get('view') == 'control' else sweeps.status(slug, full=request.query_params.get('full') == '1')
+            view = request.query_params.get('view')
+            if view == 'control':
+                return sweeps.control(slug)
+            if view == 'done':
+                return sweeps.done_functions(slug)
+            return sweeps.status(slug, full=request.query_params.get('full') == '1')
         action = data.get('action', 'start')
         if action == 'export-metrics':
             from ..metrics_export import save

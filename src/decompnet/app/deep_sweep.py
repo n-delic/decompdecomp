@@ -363,6 +363,50 @@ class Sweeps:
         return [dict(row) | {'starting_percent_text': scoring.percent_text(row['starting_percent']),
                              'new_percent_text': scoring.percent_text(row['new_percent'])} for row in rows]
 
+    def done_functions(self, slug):
+        """Functions that finished a deep pass turn, most recently completed first."""
+        proj = self.net.project_row(slug)
+        rows = self._store(slug).all(
+            "SELECT f.name AS function, f.status, f.best_score, f.n_insns, d.completed_at, d.result, d.error "
+            "FROM deep_permutation_passes d JOIN functions f ON f.id=d.function_id "
+            "WHERE f.project_id=? AND d.state='completed' "
+            "ORDER BY d.completed_at DESC, f.id",
+            proj['id'],
+        )
+        items = []
+        for row in rows:
+            try:
+                result = json.loads(row['result'] or '{}')
+            except ValueError:
+                result = {}
+            start = result.get('starting_score')
+            end = result.get('best_score')
+            if end is None:
+                end = row['best_score']
+            start_pct = result.get('starting_percent')
+            end_pct = result.get('best_percent')
+            if start_pct is None and start is not None and row['n_insns']:
+                start_pct = scoring.percent(start, max(1, row['n_insns']) * scoring.PENALTY_INSERTION)
+            if end_pct is None and end is not None and row['n_insns']:
+                end_pct = scoring.percent(end, max(1, row['n_insns']) * scoring.PENALTY_INSERTION)
+            gain = (start - end) if (isinstance(start, (int, float)) and isinstance(end, (int, float))) else None
+            items.append({
+                'function': row['function'],
+                'tested': int(result.get('tested') or 0),
+                'starting_score': start,
+                'best_score': end,
+                'score_gain': gain,
+                'starting_percent': start_pct,
+                'best_percent': end_pct,
+                'starting_percent_text': scoring.percent_text(start_pct) if start_pct is not None else None,
+                'best_percent_text': scoring.percent_text(end_pct) if end_pct is not None else None,
+                'matched': bool(result.get('matched')) or row['status'] == 'matched' or end == 0,
+                'reason': result.get('reason') or row['error'] or '',
+                'elapsed': result.get('elapsed'),
+                'completed_at': row['completed_at'],
+            })
+        return {'functions': items, 'total': len(items)}
+
     def attention(self, proj):
         cfg = self.config(proj['slug'])
         return self._store(proj['id']).read_cache.get(('deep-attention', proj['id']),

@@ -1384,6 +1384,31 @@ def test_all_repairs_reopens_completed_sweep_and_reaches_search(sweep, monkeypat
         obj.start('game', all_repairs='yes')
 
 
+def test_done_functions_lists_permutations_score_improvement_and_stop_reason(sweep, monkeypatch):
+    obj, net, _, _ = sweep
+
+    def search(net, slug, name, minutes, variants, log):
+        if name == 'f0':
+            with net.store.tx() as db:
+                db.execute("UPDATE functions SET best_score=10 WHERE name='f0'")
+            return {'tested': 42, 'matched': False, 'starting_score': 40, 'best_score': 10,
+                    'reason': 'Time limit reached', 'elapsed': 60}
+        return {'tested': 18, 'matched': False, 'starting_score': 40, 'best_score': 40,
+                'reason': 'Every known repair tried', 'elapsed': 9}
+
+    monkeypatch.setattr(deep_permuter, 'run', search)
+    assert obj.run('game', 1, 10, Log())['functions_tested'] == 2
+    done = obj.done_functions('game')
+    assert done['total'] == 2
+    by_name = {item['function']: item for item in done['functions']}
+    assert by_name['f0']['tested'] == 42
+    assert by_name['f0']['starting_score'] == 40 and by_name['f0']['best_score'] == 10
+    assert by_name['f0']['score_gain'] == 30
+    assert by_name['f0']['reason'] == 'Time limit reached'
+    assert by_name['f1']['tested'] == 18 and by_name['f1']['score_gain'] == 0
+    assert by_name['f1']['reason'] == 'Every known repair tried'
+
+
 def rows_and_details():
     rows = [{'id': i, 'name': f'f{i}', 'size': size} for i, size in enumerate([400, 40, 4000, 80, 16, 800], start=1)]
     details = {1: {'best_score': 300, 'n_insns': 100, 'vram': 0x6000}, 2: {'best_score': 5, 'n_insns': 10, 'vram': 0x1000},

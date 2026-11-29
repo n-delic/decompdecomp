@@ -2335,7 +2335,7 @@ img.rom-preview-media { image-rendering:pixelated; background:var(--bg-alt); bor
 .local-search-card > .pad.local-search-body { gap:18px; padding:0 20px 18px; }
 .local-search-intro { font-size:12px; color:var(--muted); margin:0; }
 .local-search-card .deep-dashboard { gap:16px; padding:0; }
-#deepSweepCounts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#deepSweepCounts { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .local-search-card .deep-sweep-counts > button { padding-top:6px; padding-bottom:6px; }
 .local-search-progress { display:grid; gap:8px; min-width:0; }
 .local-search-progress > p { margin:0; }

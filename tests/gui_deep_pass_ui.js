@@ -344,6 +344,31 @@ vm.runInContext(source.slice(source.indexOf("let deepSweepFollowing"), source.in
   assert.equal(element('deepSweepMinutes').value,3,'another project loads its own settings');
   assert.equal(element('deepSweepSettings').dataset.editedSlug,undefined);
 
+  // Clicking the large Done metric opens the side drawer with permutations, score gain and stop reason.
+  ctx.S.slug='game-a';
+  element('deepSweepPanel').dataset.slug='game-a';
+  ctx.renderDeepQueueState({state:'idle',completed:2,queue_done:2,queue_left:3,has_activity:true});
+  assert.equal(element('deepSweepDone').textContent,'2');
+  ctx.api=async url=>{
+    assert.match(url,/\/api\/permuter\/pass\?slug=game-a&view=done$/);
+    return {total:2,functions:[
+      {function:'fn_win',tested:120,starting_score:50,best_score:10,score_gain:40,starting_percent_text:'80.0%',best_percent_text:'96.0%',matched:false,reason:'Time limit reached',completed_at:1700000000},
+      {function:'fn_same',tested:35,starting_score:80,best_score:80,score_gain:0,starting_percent_text:'70.0%',best_percent_text:'70.0%',matched:false,reason:'Every known repair tried',completed_at:1700000010},
+    ]};
+  };
+  element('deepSweepMetricDone').onclick();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(element('dialogTitle').textContent,'Functions done');
+  assert.match(element('dialogBody').innerHTML,/120 permutations/);
+  assert.match(element('dialogBody').innerHTML,/Score 50 → 10 \(−40\)/);
+  assert.match(element('dialogBody').innerHTML,/Stopped: Time limit reached/);
+  assert.match(element('dialogBody').innerHTML,/35 permutations/);
+  assert.match(element('dialogBody').innerHTML,/No score improvement \(80\)/);
+  assert.match(element('dialogBody').innerHTML,/Stopped: Every known repair tried/);
+  element('dialogBody').querySelectorAll('[data-deep-metric-function]')[0].onclick();
+  assert.equal(opened.at(-1),'fn_win');
+  assert.equal(element('dialog').hidden,true);
+
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
 // Search controls occur once, in the settings drawer’s movable fieldset.
@@ -360,7 +385,7 @@ assert.doesNotMatch(html,/id="deepSweepResults"/);
 
 assert.doesNotMatch(panel, /deepSweepStatusRetry|Retry status/);
 
-assert.match(panel, /id="deepSweepCounts"[\s\S]*?id="deepSweepMetricEligible"/);
+assert.match(panel, /id="deepSweepCounts"[\s\S]*?id="deepSweepMetricDone"[\s\S]*?id="deepSweepMetricEligible"/);
 assert.doesNotMatch(panel, /deepSweepPreparation|deepSweepRunChecked|deepSweepWaitingGroup/);
 assert.ok(html.indexOf('id="deepActivitySection"') < html.indexOf('id="deepSweepThroughput"'));
 

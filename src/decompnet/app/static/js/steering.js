@@ -2802,7 +2802,7 @@ function retryDeepUpdates(slug, version) {
     if (S.slug === slug && version === deepSweepProjectVersion && (!S.tab || S.tab === "matching")) return renderDeepSweep();
   }, 5000);
 }
-let deepMetricRows = [], deepMetricSlug = null, deepMetricResultStatus = {};
+let deepMetricRows = [], deepMetricSlug = null, deepMetricResultStatus = {}, deepDoneRows = null, deepDoneSlug = null, deepDoneLoading = false, deepDoneError = "";
 function deepAttentionReason(issue) {
   const error=String(issue.error || "Search stopped");
   if (/^no function ['"]/.test(error)) return "Function lookup failed during search";
@@ -2814,14 +2814,36 @@ function deepAttentionAction(issue) {
     : issue.action || "Open the function to inspect its saved C and compiler settings.";
 }
 
+async function loadDeepDone(slug) {
+  deepDoneSlug = slug;
+  deepDoneLoading = true;
+  deepDoneError = "";
+  renderDeepMetricDrawer();
+  try {
+    const data = await api(`/api/permuter/pass?slug=${encodeURIComponent(slug)}&view=done`);
+    if (S.slug !== slug || deepDoneSlug !== slug) return;
+    deepDoneRows = data.functions || [];
+    deepDoneError = "";
+  } catch (err) {
+    if (S.slug !== slug || deepDoneSlug !== slug) return;
+    deepDoneError = err.message || "Could not load completed functions.";
+  } finally {
+    if (deepDoneSlug === slug) {
+      deepDoneLoading = false;
+      renderDeepMetricDrawer();
+    }
+  }
+}
+
 function openDeepMetric(kind) {
   const slug = S.slug;
   if (!slug || $("deepSweepPanel").dataset.slug !== slug) return;
-  const titles = {matched:"Matched by deep permuter", improved:"Improved by deep permuter", active:"Searching now", eligible:"Eligible functions", attention:"Functions needing attention"};
+  const titles = {matched:"Matched by deep permuter", improved:"Improved by deep permuter", done:"Functions done", active:"Searching now", eligible:"Eligible functions", attention:"Functions needing attention"};
   if (!titles[kind]) return;
   dialog(titles[kind], "", "deep-metric:" + kind);
   deepMetricSlug = slug;
   $("dialogBody")._deepMetricHtml = null;
+  if (kind === "done") { loadDeepDone(slug); return; }
   renderDeepMetricDrawer();
   if (deepSweepSnapshot?.state === "running" && ["matched", "improved", "attention"].includes(kind)) renderDeepSweep();
 }
@@ -2829,18 +2851,19 @@ function renderDeepMetricDrawer() {
   if (!S.dialogKind?.startsWith("deep-metric:") || $("dialog").hidden) return;
   if (deepMetricSlug !== S.slug) { closeDialog(); return; }
   const kind = S.dialogKind.slice("deep-metric:".length), status = deepSweepSnapshot || {};
-  const active = kind === "active", attention = kind === "attention", eligible = kind === "eligible", body = $("dialogBody");
+  const active = kind === "active", attention = kind === "attention", eligible = kind === "eligible", doneView = kind === "done", body = $("dialogBody");
   if (kind === "improved") {
     if (body._deepMetricHtml && body._deepMetricSource === deepMetricResultStatus && body._deepMetricKind === kind) return;
     renderDeepImprovementTable(deepMetricResultStatus, body);
     body._deepMetricHtml = body.innerHTML; body._deepMetricSource = deepMetricResultStatus; body._deepMetricKind = kind;
     return;
   }
-  const source = active ? status.state === "running" ? status.progress?.workers : null : attention ? status.attention : eligible ? status.progress?.preparation : deepMetricRows;
-  if (body._deepMetricHtml && body._deepMetricSource === source && body._deepMetricKind === kind && (!eligible || body._deepMetricState === status.state)) return;
+  const source = doneView ? (deepDoneSlug === S.slug ? deepDoneRows : null) : active ? status.state === "running" ? status.progress?.workers : null : attention ? status.attention : eligible ? status.progress?.preparation : deepMetricRows;
+  if (body._deepMetricHtml && body._deepMetricSource === source && body._deepMetricKind === kind && (!eligible || body._deepMetricState === status.state) && (!doneView || (body._deepDoneLoading === deepDoneLoading && body._deepDoneError === deepDoneError))) return;
   body._deepMetricState = status.state;
+  body._deepDoneLoading = deepDoneLoading; body._deepDoneError = deepDoneError;
   body._deepMetricSource = source; body._deepMetricKind = kind;
-  const rows = eligible ? (source?.candidates || []).map(name => ({function:name}))
+  const rows = doneView ? (source || []) : eligible ? (source?.candidates || []).map(name => ({function:name}))
     : active || attention ? source || [] : deepMetricRows.filter(row => kind === "matched" ? row.new_score === 0 : row.new_score < row.starting_score);
   const checked = source?.checked || 0, total = source?.total || 0;
   const checkLabel = source?.done ? "Candidates checked" : status.state === "running" ? "Checking candidates" : "Candidate check ended";
@@ -2848,25 +2871,42 @@ function renderDeepMetricDrawer() {
   const checkDetails = source
     ? `<div class="compiler-queue-count"><span>${checkLabel} · ${checked.toLocaleString()} / ${total.toLocaleString()} · ${checkPercent}% · ${(source.eligible || 0).toLocaleString()} eligible${source.done ? "" : " so far"}</span><progress class="deep-sweep-bar" max="${Math.max(1, total)}" value="${total ? checked : Number(!!source.done)}" aria-label="Functions checked for search eligibility"></progress></div>`
     : "";
-  const intro = eligible ? "Functions found eligible in the latest candidate check. Select a function to inspect it."
+  const intro = doneView ? "Functions that finished a deep permuter search turn, most recent first. Select a function to inspect it."
+    : eligible ? "Functions found eligible in the latest candidate check. Select a function to inspect it."
     : attention ? "Searches that stopped for the current inputs. Open a function to inspect it; the reason and next step are shown below." : active ? "Live searches for this project. Select a function to inspect it."
     : "Saved deep-permuter results since the last metrics reset, across runs. Improved includes functions that reached a match.";
   // Failed searches and functions with no saved C are different problems with different fixes (the
   // panel's "need attention" count is the first group only), so the drawer names each group.
   const attentionHead = (row, i) => !attention ? "" : (i && (row.kind === "source") === (rows[i - 1].kind === "source") ? "" :
     `<li class="deep-attention-heading"><h4>${row.kind === "source" ? "No saved C to search" : "Searches that failed"} · ${rows.filter(r => (r.kind === "source") === (row.kind === "source")).length.toLocaleString()}</h4></li>`);
-  const html = `<p class="small muted">${intro}</p>` + (eligible ? checkDetails
-    : `<p><b>${rows.length.toLocaleString()} function${rows.length === 1 ? "" : "s"}</b></p>`) + (rows.length
+  const html = `<p class="small muted">${intro}</p>` + (doneView && deepDoneLoading && !rows.length
+    ? `<p class="deep-metric-empty">Loading completed functions…</p>`
+    : doneView && deepDoneError && !rows.length
+    ? `<p class="deep-metric-empty">${esc(deepDoneError)}</p>`
+    : (eligible ? checkDetails
+    : `<p><b>${rows.length.toLocaleString()} function${rows.length === 1 ? "" : "s"}</b>${doneView && deepDoneLoading ? ' <span class="small muted">· refreshing…</span>' : ""}</p>`) + (rows.length
     ? `<ul class="${eligible ? "deep-issue-functions" : "deep-metric-list"}">${rows.map((row, i) => {
       if (eligible) return `<li><button type="button" class="deep-issue-link mono" data-deep-metric-function="${i}">${esc(row.function)}<span aria-hidden="true">↗</span></button></li>`;
       const percent = n => n == null ? "—" : `${Number(n).toFixed(1)}%`;
+      if (doneView) {
+        const before = row.starting_percent_text || percent(row.starting_percent);
+        const after = row.best_percent_text || percent(row.best_percent);
+        const perms = `${(row.tested || 0).toLocaleString()} permutation${row.tested === 1 ? "" : "s"}`;
+        const gain = row.score_gain > 0 ? `Score ${row.starting_score.toLocaleString()} → ${row.best_score.toLocaleString()} (−${row.score_gain.toLocaleString()}${row.matched ? ", byte-for-byte match" : ""})`
+          : row.matched ? "Byte-for-byte match"
+          : row.starting_score != null && row.best_score != null ? `No score improvement (${row.best_score.toLocaleString()})`
+          : row.best_score != null ? `Score ${row.best_score.toLocaleString()}` : "No score recorded";
+        const reason = row.reason ? `<p class="small muted">Stopped: ${esc(row.reason)}</p>` : "";
+        const finished = row.completed_at ? `<p class="small muted">Completed: <time datetime="${esc(new Date(row.completed_at * 1000).toISOString())}">${esc(new Date(row.completed_at * 1000).toLocaleString())}</time></p>` : "";
+        return `<li><header><button type="button" class="ghost small-btn mono" data-deep-metric-function="${i}">${esc(row.function)}</button><span class="deep-metric-match">${esc(before)} → <b>${esc(after)}</b></span></header><p><b>${esc(perms)}</b> · ${esc(gain)}</p>${reason}${finished}</li>`;
+      }
       const before = active ? percent(row.starting_percent) : row.starting_percent_text || "—";
       const after = active ? percent(row.best_percent) : row.new_percent_text || "—";
       const info = attention ? deepAttentionReason(row) : active ? `${row.phase || "Searching"}${row.current_family ? " · " + row.current_family : ""} · ${(row.tested || 0).toLocaleString()} candidates tested`
         : `Score ${row.starting_score} → ${row.new_score}${row.new_score === 0 ? " · Byte-for-byte match" : ""}`;
       const updated = !active && row.updated_at ? `<p class="small muted">Last improvement: <time datetime="${esc(new Date(row.updated_at * 1000).toISOString())}">${esc(new Date(row.updated_at * 1000).toLocaleString())}</time></p>` : "";
       return `${attentionHead(row, i)}<li><header><button type="button" class="ghost small-btn mono" data-deep-metric-function="${i}">${esc(row.function)}</button>${attention ? "" : `<span class="deep-metric-match">${esc(before)} → <b>${esc(after)}</b></span>`}</header><p><b>${esc(info)}</b></p>${attention ? `<p class="small muted">${esc(deepAttentionAction(row))}</p><details><summary>Technical details</summary><p class="small mono">${esc(row.error || "No additional details.")}</p></details>` : updated}</li>`;
-    }).join("")}</ul>` : `<p class="deep-metric-empty">${eligible ? source ? "No eligible functions found in this check." : "Start a search to check candidates." : attention ? "No functions currently need attention." : active ? "No functions are being searched right now." : kind === "matched" ? "No matches from the deep permuter yet. Verified matches will appear here." : "No improvements from the deep permuter yet. Verified improvements will appear here."}</p>`);
+    }).join("")}</ul>` : `<p class="deep-metric-empty">${doneView ? "No functions have finished a deep permuter search yet." : eligible ? source ? "No eligible functions found in this check." : "Start a search to check candidates." : attention ? "No functions currently need attention." : active ? "No functions are being searched right now." : kind === "matched" ? "No matches from the deep permuter yet. Verified matches will appear here." : "No improvements from the deep permuter yet. Verified improvements will appear here."}</p>`));
   if (body._deepMetricHtml === html) return;
   const scrollTop = body.scrollTop;
   const focused = document.activeElement?.dataset?.deepMetricFunction;
@@ -3012,7 +3052,7 @@ function renderDeepQueueState(status) {
   const preparation = status.progress?.preparation;
   const preparing = running && preparation && !preparation.done;
   $("deepSweepEligible").textContent = preparation ? (preparation.eligible || 0).toLocaleString() : "—";
-  const done = status.queue_done || 0, total = done + left + blocked;
+  const done = status.completed ?? status.queue_done ?? 0, queueDone = status.queue_done || 0, total = queueDone + left + blocked;
   $("deepSweepQueueState").dataset.state = running ? "running" : stopped ? "stopped" : error ? "error" : "idle";
   $("deepSweepQueueTitle").textContent = running ? ""
     : stopped ? "Search stopped" : error ? "Search needs attention" : left && status.has_activity ? `Paused — ${left} function${left === 1 ? "" : "s"} available`
@@ -3032,7 +3072,7 @@ function renderDeepQueueState(status) {
   if (!running) { $("deepSweepStop").disabled = false; $("deepSweepStop").textContent = "Stop"; }
   $("deepSweepReset").disabled = running;
   $("deepSweepActive").textContent = status.statistics_pending && !running ? "—" : active.toLocaleString();
-  $("deepSweepDone").textContent = done.toLocaleString();
+  $("deepSweepDone").textContent = status.statistics_pending ? "—" : done.toLocaleString();
   $("deepSweepLeft").textContent = left.toLocaleString();
   for (const [id, count] of [["Paused", rotated], ["Blocked", blocked]]) {
     $("deepSweep" + id).textContent = count.toLocaleString();
@@ -3043,12 +3083,12 @@ function renderDeepQueueState(status) {
   const checked = status.progress?.functions_tested, liveMatches = status.progress?.matches;
   const run = running && status.loop ? `Pass ${status.progress?.cycle || 1} (looping)` : running ? "This run" : "Last run";
   $("deepSweepBar").max = Math.max(1, recovering ? recoveryTotal : total);
-  $("deepSweepBar").value = recovering ? status.progress.completed || 0 : done;
+  $("deepSweepBar").value = recovering ? status.progress.completed || 0 : queueDone;
   $("deepSweepBar").ariaLabel = recovering ? "Rechecking saved matches" : "Saved completed search turns";
   $("deepSweepBar").hidden = recovering ? !recoveryTotal : !total || !status.has_activity || status.statistics_pending;
   const savedProgress = status.statistics_pending ? "Loading saved totals…"
     : total && status.has_activity
-    ? `Saved progress: ${done.toLocaleString()} of ${total.toLocaleString()} search turns completed · ${left.toLocaleString()} remaining${blocked ? ` · ${blocked.toLocaleString()} need attention` : ""}`
+    ? `Saved progress: ${queueDone.toLocaleString()} of ${total.toLocaleString()} search turns completed · ${left.toLocaleString()} remaining${blocked ? ` · ${blocked.toLocaleString()} need attention` : ""}`
     : "";
   const emptyProgress = running ? preparing ? "" : "Preparing search…"
     : status.has_activity ? "No eligible functions remaining." : "No searches yet.";
@@ -3065,7 +3105,7 @@ function renderDeepQueueState(status) {
   $("deepSweepLoadingBar").ariaLabel = recovering ? "Looking for saved matches"
     : status.statistics_pending ? "Loading saved search totals" : "Searching functions";
   if (status.statistics_pending) {
-    for (const id of ["deepSweepMatched", "deepSweepImproved", "deepSweepLeft"]) $(id).textContent = "—";
+    for (const id of ["deepSweepMatched", "deepSweepImproved", "deepSweepDone", "deepSweepLeft"]) $(id).textContent = "—";
     $("deepSweepStart").textContent = "Start search";
   }
 }
@@ -3090,6 +3130,7 @@ async function renderDeepSweep() {
     deepSweepSnapshot = null;
     $("deepSweepThroughput").hidden = true; $("deepSweepThroughput").textContent = "";
     deepMetricRows = [];
+    deepDoneRows = null; deepDoneSlug = null; deepDoneLoading = false; deepDoneError = "";
     renderDeepMetricDrawer();
     delete panel.dataset.loadedSlug;
     for (const id of ["deepSweepBar", "deepActivitySection", "deepSweepLogSection"]) $(id).hidden = true;
@@ -3107,7 +3148,7 @@ async function renderDeepSweep() {
     $("deepSweepStart").hidden = false;
     $("deepSweepActive").textContent = "—";
     $("deepSweepRecipes").replaceChildren();
-    for (const id of ["deepSweepDone", "deepSweepLeft"]) $(id).textContent = "0";
+    $("deepSweepDone").textContent = "—";
     $("deepSweepBar").value = 0;
     $("deepSweepProgressText").textContent = "";
     $("deepSweepLeft").textContent = "—";
@@ -3225,6 +3266,7 @@ async function followDeepSweep(slug, job) {
 $("deepSweepBlockedGroup").onclick = () => openDeepMetric("attention");
 $("deepSweepMetricMatched").onclick = () => openDeepMetric("matched");
 $("deepSweepMetricImproved").onclick = () => openDeepMetric("improved");
+$("deepSweepMetricDone").onclick = () => openDeepMetric("done");
 $("deepSweepMetricActive").onclick = () => openDeepMetric("active");
 $("deepSweepMetricEligible").onclick = () => openDeepMetric("eligible");
 $("deepSweepOptions").onclick = () => openDeepOptions();
