@@ -211,7 +211,8 @@
   is stronger review evidence, but need not be the last edge taken. Full scans also review plausible instructions
   scheduled before a frame; only the address actually called can become a recovery. Neither a RAM copy nor sampled execution
   alone proves all game states were covered. **Add missed functions** can use an unreviewed or confirmed current audit's exact
-  execution capture and verified call target when the complete framed or leaf body also closes at that runtime mapping; it stages the
+  execution capture and verified call target when the complete framed or leaf body also closes at that runtime mapping,
+  even if flow did not close under the candidate's earlier guessed address; it stages the
   result and retains only scopes and functions whose split preserves the existing project. Initial imports and **Add
   missed functions** also sample traceable indirect calls in the reference emulator, check the complete caller, target
   body and captured bank against the original image, and retain only entries that pass the staged split. Observed bank
