@@ -103,7 +103,7 @@ a one-time link that pairs a browser reaching it through an SSH tunnel.
 3. **Watch the map.** Each square is a function and turns green when it matches. The autopilot matches the easy functions at no cost before any helper agent
    starts. For a difficult function with saved C, open its **Deep permuter** tab. Give a time and variant limit. It tries local rewrites with the same compiler and
    byte check, saves each better result, and uses no AI tokens.
-5. **Export.** Use **Export** in the project header. You get a decomp project that builds your game again, byte for byte.
+4. **Export.** Use **Export** in the project header. You get a decomp project that builds your game again, byte for byte.
 
 No whole game has been decompiled yet. The export uses matched C and assembly for the rest, so it still builds the game.
 
