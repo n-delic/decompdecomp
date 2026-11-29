@@ -11,6 +11,7 @@ exactly as before, which is what automatic passes keep.
 from __future__ import annotations
 
 import threading
+import time
 from collections import defaultdict
 
 _COUNTS = threading.Lock()
@@ -25,6 +26,46 @@ def count(job, **deltas):
             setattr(job, name, getattr(job, name, 0) + delta)
 
 
+def set_active(job, key, **info):
+    """Record or update an in-flight trial on `job` for live UI cards."""
+    if job is None:
+        return
+    with _COUNTS:
+        active = getattr(job, '_active_trials', None)
+        if active is None:
+            active = job._active_trials = {}
+        entry = active.get(key)
+        if entry is None:
+            entry = {'started': time.monotonic()}
+            active[key] = entry
+        entry.update(info)
+
+
+def clear_active(job, key):
+    if job is None:
+        return
+    with _COUNTS:
+        active = getattr(job, '_active_trials', None)
+        if active is not None:
+            active.pop(key, None)
+
+
+def active_snapshot(job, limit: int = 24) -> list[dict]:
+    if job is None:
+        return []
+    now = time.monotonic()
+    with _COUNTS:
+        active = getattr(job, '_active_trials', None) or {}
+        items = list(active.values())[:limit]
+    return [{
+        'game': item.get('game', ''),
+        'function': item.get('function', ''),
+        'donor': item.get('donor', ''),
+        'donor_game': item.get('donor_game', ''),
+        'seconds': round(max(0.0, now - item.get('started', now)), 1),
+    } for item in items]
+
+
 def width(job):
     """How many trials a stage runs at once: only a search the user started fans out (its CPU settings), never an
     automatic pass, whose budget and share of the machine stay as they were."""
@@ -32,13 +73,16 @@ def width(job):
         return 1
     from .. import compiler
     from . import similar_phase, workers
-    return max(1, similar_phase.donor_width(job, 1 << 30, workers.WORKERS, compiler.concurrency_limit()))
+    compile_limit = compiler.concurrency_limit()
+    return max(1, similar_phase.donor_width(job, 1 << 30, max(workers.WORKERS, compile_limit), compile_limit))
 
 
 class Fanout:
     def __init__(self, job, *, purpose, project='', size=None):
         self.job = job
         self.width = width(job) if size is None else max(1, size)
+        if job is not None:
+            job.cross_width = self.width
         self.matched = 0
         self._lock = threading.Lock()
         self._destinations = defaultdict(threading.Lock)
@@ -63,10 +107,15 @@ class Fanout:
             with self._lock:
                 self.matched += int(matched)
 
-    def submit(self, destination, trial):
+    def submit(self, destination, trial, *, meta=None):
         """Run `trial()` (it returns how many functions it matched) for the function `destination`."""
         if self._pool is None:
-            self._add(trial())
+            if meta:
+                set_active(self.job, destination, **meta)
+            try:
+                self._add(trial())
+            finally:
+                clear_active(self.job, destination)
             return
         while not self._room.acquire(timeout=.1):
             if self.stopped():
@@ -86,7 +135,12 @@ class Fanout:
                 with self._lock:
                     order = self._destinations[destination]
                 with order, maintenance.foreground(foreground):
-                    self._add(trial())
+                    if meta:
+                        set_active(self.job, destination, **meta)
+                    try:
+                        self._add(trial())
+                    finally:
+                        clear_active(self.job, destination)
             except BaseException as error:  # raised to the stage by close(), as an inline trial would be
                 with self._lock:
                     self._error = self._error or error

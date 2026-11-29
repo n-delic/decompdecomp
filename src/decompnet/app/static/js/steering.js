@@ -1069,6 +1069,13 @@ async function openAllGamesSweepMatches() {
     if (status._workStatus?.dataset.state === 'done') status._workStatus.hidden = true;
   }
 }
+function renderAllGamesSweepActive(items) {
+  const el = $("allGamesSweepActive");
+  if (!el) return;
+  if (!items || !items.length) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  el.innerHTML = items.map(a => `<div class="deep-activity-card"><div class="deep-activity-head"><b>${esc(a.function || 'Working')}</b><span class="small muted">${Number(a.seconds || 0).toFixed(1)}s</span></div><div class="small muted">${esc(a.game || '')}</div><div class="small muted">${a.donor ? `from <code>${esc(a.donor)}</code>${a.donor_game ? ` in ${esc(a.donor_game)}` : ''}` : 'Checking candidates…'}</div></div>`).join('');
+}
 function renderAllGamesSweep() {
   const panel = $("allGamesSweepPanel"), run = $("allGamesSweepRun"), stop = $("allGamesSweepStop"), toggle = $("allGamesSweepToggle"), body = $("allGamesSweepBody");
   if (!run) return;
@@ -1110,7 +1117,9 @@ async function followAllGamesSweep(existing) {
       const counted = Number(p.total) > 0 && p.done != null;
       allGamesSweep.stats = {matched: p.confirmed || 0, tried: p.attempts || 0, skipped: p.cached_skips || 0};
       renderAllGamesSweepSummary(allGamesSweep.stats);
-      status.textContent = `${p.phase || 'Working'}${counted ? ` · ${Number(p.done).toLocaleString()} / ${Number(p.total).toLocaleString()}` : ''}${p.game ? ` · ${p.game}` : ''}`
+      renderAllGamesSweepActive(p.active || []);
+      const workers = Number(p.workers) > 1 ? ` · ${p.workers} parallel` : '';
+      status.textContent = `${p.phase || 'Working'}${counted ? ` · ${Number(p.done).toLocaleString()} / ${Number(p.total).toLocaleString()}` : ''}${p.game ? ` · ${p.game}` : ''}${workers}`
         + ` · ${Math.floor(elapsed / 60)}m ${elapsed % 60}s`;
     });
     allGamesSweep.stats = {matched: result.matched || 0, tried: result.tried || 0, skipped: result.skipped || 0, games: (result.games || []).length};
@@ -1127,6 +1136,7 @@ async function followAllGamesSweep(existing) {
     showJobError(log, error.message);
   } finally {
     allGamesSweep.following = false;
+    renderAllGamesSweepActive([]);
     run.hidden = false; stop.hidden = true; stop.textContent = 'Stop';
   }
 }
