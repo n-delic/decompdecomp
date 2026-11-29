@@ -369,7 +369,7 @@ requires-dist = [
     { name = "certifi", specifier = ">=2024.8.30" },
     { name = "cython", specifier = ">=3.1" },
     { name = "decompassets", url = "https://github.com/RetroReversing/decomp-assets/archive/refs/tags/v0.349.0.tar.gz" },
-    { name = "decomprepair", url = "https://github.com/RetroReversing/decomp-repair/archive/refs/tags/v0.6.587.tar.gz" },
+    { name = "decomprepair", url = "https://github.com/RetroReversing/decomp-repair/archive/refs/tags/v0.6.588.tar.gz" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "ninja", specifier = ">=1.11" },
@@ -396,13 +396,13 @@ dev = [
 
 [[package]]
 name = "decomprepair"
-version = "0.6.587"
-source = { url = "https://github.com/RetroReversing/decomp-repair/archive/refs/tags/v0.6.587.tar.gz" }
+version = "0.6.588"
+source = { url = "https://github.com/RetroReversing/decomp-repair/archive/refs/tags/v0.6.588.tar.gz" }
 dependencies = [
     { name = "capstone" },
     { name = "rabbitizer" },
 ]
-sdist = { hash = "sha256:01d66d0985cfa125d248abb1001b6671f54c3ee47a2db3b802964b6f003f78cb" }
+sdist = { hash = "sha256:5c3f35e17499fd56538584f772b6cbb18163e0ab79e583abb277be27f20ff849" }
 
 [package.metadata]
 requires-dist = [

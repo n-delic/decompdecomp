@@ -100,9 +100,46 @@ def missing(package: Path, everything: bool = False) -> list[str]:
     return _run(_command(package, "--list-missing", *(["--all"] if everything else [])), KERNEL_SECONDS).split()
 
 
+def _rust_lib_name() -> str:
+    if sys.platform == "darwin":
+        return "libdecomprepair_core.dylib"
+    if sys.platform == "win32":
+        return "decomprepair_core.dll"
+    return "libdecomprepair_core.so"
+
+
+def ensure_rust_core(package: Path | None = None) -> bool:
+    """Build `decomprepair`'s Rust core cdylib into `<package>/bin/` when missing and `rust/Cargo.toml` is present."""
+    if (os.environ.get("DECOMP_NATIVE_LIBRARY") == "0"
+            or os.environ.get("DECOMP_RUST_CORE") == "0"
+            or os.environ.get("DECOMP_BUILD_RUST") == "0"):
+        return False
+    package = package or package_folder()
+    if package is None:
+        return False
+    lib_path = package / "bin" / _rust_lib_name()
+    if lib_path.is_file():
+        return True
+    if any(part.endswith(".app") for part in package.parts) or not os.access(package, os.W_OK):
+        return False
+    native_build = package / "native_build.py"
+    manifest = package.parent.parent / "rust" / "Cargo.toml"
+    if not native_build.is_file() or not manifest.is_file() or not shutil.which("cargo"):
+        return False
+    if "--rust-only" not in native_build.read_text(encoding="utf-8"):
+        return False
+    print("    compiling decomprepair Rust core (once per library update)…", flush=True)
+    _run(_command(package, "--rust-only"), KERNEL_SECONDS)
+    if not lib_path.is_file():
+        log.warning("the repair library's Rust core was not built")
+        return False
+    return True
+
+
 def ensure_kernels(package: Path | None = None) -> bool:
     """Build the typed kernels that have no current build. True when they are all built afterwards."""
     package = package or package_folder()
+    ensure_rust_core(package)
     if unavailable(package):  # the app's log says why once it is open (cli.run)
         return False
     wanted = missing(package)
