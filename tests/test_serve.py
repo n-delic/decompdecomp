@@ -134,7 +134,7 @@ class Serve:
             self.lines.append(line.rstrip())
 
     def link(self) -> str:
-        """The one-time link it printed (b in the TUI shows a fresh one; here the first is enough)."""
+        """The one-time link it printed (`decomp serve` run again shows a fresh one; here the first is enough)."""
         for _ in range(100):
             for line in self.lines:
                 if "/pair?code=" in line:
@@ -274,7 +274,7 @@ def test_a_code_left_unused_too_long_is_refused(monkeypatch):
 
 
 def test_only_the_newest_codes_wait(monkeypatch):
-    """`b` pressed again and again: the WAITING_CODES newest codes work, an older one gave way to them."""
+    """`decomp serve` run again and again: the WAITING_CODES newest codes work, an older one gave way to them."""
     sessions = Sessions()
     codes = [sessions.new_code() for _ in range(sessions_module.WAITING_CODES + 1)]
     with pytest.raises(ValueError):
