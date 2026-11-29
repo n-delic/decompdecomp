@@ -20,6 +20,8 @@ class PreparedSources(dict):
         super().__init__()
         self.lock = threading.Lock()
         self.replacements = {}
+        self.preprocess_misses = 0
+        self.preprocess_hits = 0
 
 
 def _cache_snapshot(cache, key, prepare):
@@ -94,9 +96,18 @@ def candidate(other, donor, names, invocation, cache):
         generated = original
     entry = (donor['meta'] and json.loads(donor['meta']).get('symbol')) or donor['name']
     key = (generated, original, tuple(invocation.cmd), invocation.source_extension)
+    if (getattr(cache, 'preprocess_hits', 1) == 0 and getattr(cache, 'preprocess_misses', 0) >= 3
+            and key not in cache):
+        return None
 
     def prepare():
         text, reader = _preprocess(generated, root, invocation, original_parent=original.parent)
+        if hasattr(cache, 'preprocess_misses'):
+            with cache.lock:
+                if text is None:
+                    cache.preprocess_misses += 1
+                else:
+                    cache.preprocess_hits += 1
         return reader.file(original), text, {}
 
     original_text, text, spans = _cache_snapshot(cache, key, prepare)

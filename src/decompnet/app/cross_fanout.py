@@ -74,7 +74,9 @@ def width(job):
     from .. import compiler
     from . import similar_phase, workers
     compile_limit = compiler.concurrency_limit()
-    default_workers = min(256, max(workers.WORKERS, 4 * compile_limit))
+    # Fanout runs in Python threads inside one interpreter, so oversubscribing 4x compile_limit
+    # (e.g. 68+ threads) thrashes the GIL and starves trials past their 120s claim timeout.
+    default_workers = min(32, max(workers.WORKERS, compile_limit))
     return max(1, similar_phase.donor_width(job, 1 << 30, default_workers, default_workers))
 
 
