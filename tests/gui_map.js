@@ -38,7 +38,63 @@ function canvas(name) {
 }
 const page = canvas("map");
 const document = stub();
-document.createElement = (tag) => (tag === "canvas" ? canvas("base") : stub());
+function navNode(tag) {
+  let inner = "";
+  const classes = new Set();
+  const node = {
+    tagName: tag.toUpperCase(),
+    dataset: {},
+    href: "",
+    title: "",
+    parentNode: null,
+    children: [],
+    classList: {
+      toggle(name, force) { if (force === undefined ? !classes.has(name) : force) classes.add(name); else classes.delete(name); },
+      contains(name) { return classes.has(name); },
+    },
+    get className() { return [...classes].join(" "); },
+    set className(v) { classes.clear(); for (const c of String(v).split(/\s+/).filter(Boolean)) classes.add(c); },
+    get firstElementChild() { return node.children[0] || null; },
+    get nextElementSibling() {
+      if (!node.parentNode) return null;
+      const list = node.parentNode.children;
+      const i = list.indexOf(node);
+      return i >= 0 && i + 1 < list.length ? list[i + 1] : null;
+    },
+    get innerHTML() { return inner; },
+    set innerHTML(v) {
+      inner = String(v);
+      for (const c of node.children) c.parentNode = null;
+      node.children.length = 0;
+      node._onInnerHTML?.(inner);
+    },
+    querySelectorAll() { return []; },
+    remove() {
+      if (!node.parentNode) return;
+      const list = node.parentNode.children;
+      const i = list.indexOf(node);
+      if (i >= 0) list.splice(i, 1);
+      node.parentNode = null;
+    },
+    appendChild(child) { return node.insertBefore(child, null); },
+    insertBefore(child, before) {
+      if (child.tagName === "#FRAGMENT") {
+        for (const c of [...child.children]) node.insertBefore(c, before);
+        return child;
+      }
+      child.remove();
+      child.parentNode = node;
+      const i = before ? node.children.indexOf(before) : -1;
+      if (i >= 0) node.children.splice(i, 0, child);
+      else node.children.push(child);
+      node._onMove?.(child);
+      return child;
+    },
+  };
+  return node;
+}
+document.createElement = (tag) => (tag === "canvas" ? canvas("base") : tag === "a" ? navNode("a") : stub());
+document.createDocumentFragment = () => navNode("#fragment");
 const navEvents = {};
 const navControl = (value) => ({ value, addEventListener(event, handler) { navEvents[event] = handler; } });
 const filterBox = navControl(""), sortBox = navControl("az");
@@ -152,10 +208,19 @@ const reset = () => { drawn.base.length = 0; drawn.map.length = 0; };
   await settle();
   assert.equal(asked.filter((u) => u.startsWith("/api/projects")).length, 2);
 
-  // hundreds of projects: the timer asks with the list's signature, and "the same" redraws nothing
-  const nav = document.getElementById("navProjects");
-  let drawnNav = 0, navHtml = "";
-  elements.set("navProjects", new Proxy(nav, { set(t, k, v) { if (k === "innerHTML") { drawnNav++; navHtml = v; } t[k] = v; return true; } }));
+  // hundreds of projects: the timer asks with the list's signature, and "the same" redraws nothing;
+  // when one project changes, rows are reconciled in place so existing anchors stay mounted and steady
+  const nav = navNode("div");
+  let navMoves = 0, navEmptyHtml = "", rowWrites = 0;
+  nav._onMove = () => { navMoves++; };
+  nav._onInnerHTML = (html) => { navEmptyHtml = html; };
+  const origCreateElement = document.createElement;
+  document.createElement = (tag) => {
+    const el = origCreateElement(tag);
+    if (tag === "a") el._onInnerHTML = () => { rowWrites++; };
+    return el;
+  };
+  elements.set("navProjects", nav);
   const many = Array.from({ length: 300 }, (_, i) => ({ slug: `g${i}`, title: `Game ${i}`, functions: 10, matched: i % 10,
     bytes: 10, matched_bytes: i % 10, platform_short: "PS2" }));
   many[12].title = "alpha";
@@ -166,19 +231,31 @@ const reset = () => { drawn.base.length = 0; drawn.map.length = 0; };
   await ctx.loadNav(true);
   assert.deepEqual(asked.filter((u) => u.startsWith("/api/projects")),
     ["/api/projects?since=", "/api/projects?since=s1", "/api/projects?since=s1"]);
-  assert.equal(drawnNav, 1);
+  assert.equal(navMoves, 300);
+  assert.equal(rowWrites, 300);
   assert.equal(vm.runInContext("S.projects.length", ctx), 300);
   const count = document.getElementById("navCount");
-  const slugs = () => [...navHtml.matchAll(/data-slug="([^"]+)"/g)].map((m) => m[1]);
+  const slugs = () => nav.children.map((c) => c.dataset.slug);
+  const navHtml = () => nav.children.length ? nav.children.map((c) => c.innerHTML).join("") : navEmptyHtml;
   assert.equal(document.getElementById("navControls").hidden, false);
   assert.equal(count.textContent, " (300)");
   assert.deepEqual(slugs().slice(0, 13), ["g12", ...many.slice(0, 12).map((p) => p.slug)]);
   assert.equal(vm.runInContext("colourOf('g299')", ctx), 0);  // the oldest keeps the first colour
-  vm.runInContext("renderNav()", ctx);  // the same list again (another page asked for it) isn't rebuilt either
-  assert.equal(drawnNav, 1);
+  navMoves = 0; rowWrites = 0;
+  vm.runInContext("renderNav()", ctx);  // the same list again (another page asked for it) touches nothing
+  assert.equal(navMoves, 0);
+  assert.equal(rowWrites, 0);
+  // a background refresh where one project progresses updates only that row and keeps every anchor mounted
+  const beforeNodes = [...nav.children];
+  const updated = many.map((p) => (p.slug === "g5" ? { ...p, matched: 9, matched_bytes: 9 } : p));
+  answers["/api/projects"] = () => ({ sig: "s2", projects: updated });
+  await ctx.loadNav(true);
+  assert.equal(navMoves, 0);
+  assert.equal(rowWrites, 1);
+  assert.equal(nav.children.length, 300);
+  for (let i = 0; i < 300; i++) assert.strictEqual(nav.children[i], beforeNodes[i]);
   filterBox.value = "game 29";  // the filter box: only the projects whose name has what's typed
   navEvents.input();
-  assert.equal(drawnNav, 2);
   assert.equal(slugs().length, 11);  // Game 29, 290-299
   assert.equal(count.textContent, " (11 of 300)");
   sortBox.value = "za";
@@ -188,7 +265,7 @@ const reset = () => { drawn.base.length = 0; drawn.map.length = 0; };
   filterBox.value = "nothing matches";
   navEvents.input();
   assert.equal(count.textContent, " (0 of 300)");
-  assert.match(navHtml, /No project matches/);
+  assert.match(navHtml(), /No project matches/);
   // an older server answers with the plain list
   answers["/api/projects"] = () => many.slice(0, 2);
   filterBox.value = "";
@@ -209,6 +286,21 @@ const reset = () => { drawn.base.length = 0; drawn.map.length = 0; };
   navEvents.change();
   assert.deepEqual(slugs(), ["g0", "g1"]);
 
+  // identical titles break ties deterministically by slug regardless of backend order
+  sortBox.value = "az";
+  answers["/api/projects"] = () => [
+    { ...many[0], slug: "banjo-b", title: "Banjo-Tooie" },
+    { ...many[1], slug: "banjo-a", title: "BANJO-TOOIE" },
+  ];
+  await ctx.loadNav();
+  assert.deepEqual(slugs(), ["banjo-a", "banjo-b"]);
+  answers["/api/projects"] = () => [
+    { ...many[1], slug: "banjo-a", title: "BANJO-TOOIE" },
+    { ...many[0], slug: "banjo-b", title: "Banjo-Tooie" },
+  ];
+  await ctx.loadNav();
+  assert.deepEqual(slugs(), ["banjo-a", "banjo-b"]);
+
   const variants = [{ project: "active-release", summary: { matched_bytes: 9 } }];
   answers["/api/projects"] = () => [
     {...many[0], variants},
@@ -220,7 +312,7 @@ const reset = () => { drawn.base.length = 0; drawn.map.length = 0; };
   sortBox.value = "progress-desc";
   navEvents.change();
   assert.deepEqual(slugs(), ["g0", "g1", "g2"]);
-  assert.match(navHtml, /90\.0%/);
+  assert.match(navHtml(), /90\.0%/);
   sortBox.value = "progress-asc";
   navEvents.change();
   assert.deepEqual(slugs(), ["g1", "g0", "g2"]);

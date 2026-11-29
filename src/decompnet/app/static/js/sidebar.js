@@ -25,7 +25,11 @@ async function loadNav(timer = false) {
     else { S.projects = answer.projects; navSig = answer.sig; }
     navColours = null;
   } catch (e) {
-    if (!S.projects?.length) navDrawn = "", $("navProjects").innerHTML = `<p class="nav-empty">Couldn't load your projects: ${esc(e.message)}</p>`;
+    if (!S.projects?.length) {
+      const msg = `<p class="nav-empty">Couldn't load your projects: ${esc(e.message)}</p>`;
+      navEmptyState = msg;
+      $("navProjects").innerHTML = msg;
+    }
     return false;
   } finally {
     navLoading = false;
@@ -45,9 +49,10 @@ function colourOf(slug) {
   }
   return navColours.map.get(slug) ?? 0;
 }
-/* With hundreds of projects a rebuild every 5 s cost the page more than the ask. */
+/* With hundreds of projects a rebuild every 5 s cost the page more than the ask, and replacing box.innerHTML
+   dropped in-progress clicks and reset off-screen row layout. Rows are reconciled in place by slug instead. */
 const navTitleOrder = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
-let navDrawn = "";
+let navEmptyState = "";
 function navShown() {
   const words = String($("navFilter").value).trim().toLowerCase();
   const projects = words
@@ -61,7 +66,8 @@ function navShown() {
   const order = $("navSort").value;
   if (order === "oldest") return shown.reverse();
   if (order === "newest") return shown;
-  const byTitle = (a, b) => navTitleOrder.compare(a.p.title, b.p.title);
+  const byTitle = (a, b) => navTitleOrder.compare(a.p.title, b.p.title)
+    || a.p.slug.localeCompare(b.p.slug);
   if (order === "progress-desc" || order === "progress-asc") {
     const direction = order === "progress-desc" ? -1 : 1;
     return shown.sort((a, b) => Number(b.showPct) - Number(a.showPct)
@@ -69,30 +75,85 @@ function navShown() {
   }
   return shown.sort(order === "za" ? (a, b) => byTitle(b, a) : byTitle);
 }
+function navRowSpec({p, pct, showPct}) {
+  if (p.missing) return {
+    broken: true,
+    title: p.missing,
+    inner: `<span class="np-top"><span class="np-name">${esc(p.title)}</span></span><span class="np-meta"><span>folder is missing: remove it from the home page</span></span>`,
+  };
+  if (p.broken) return {
+    broken: true,
+    title: p.broken,
+    inner: `<span class="np-top"><span class="np-name">${esc(p.title)}</span></span><span class="np-meta"><span>can't be opened: hover for why</span></span>`,
+  };
+  const short = p.platform_short || p.platform_name || "?";
+  const deep = p.deep_permuter ? `<span class="np-deep" title="Deep permuter running">deep</span>` : "";
+  const state = p.working ? `<span class="dot on" title="${p.working} agent${p.working === 1 ? "" : "s"} working"></span>`
+    : p.autopilot === "running" ? `<span class="dot work" title="${p.autopilot_phase === "queued" ? "autopilot waiting for its turn" : "autopilot running"}"></span>` : "";
+  return {
+    broken: false,
+    title: p.progress_error || p.title,
+    inner: `<span class="np-top"><span class="swatch pc-${colourOf(p.slug)}" aria-hidden="true"></span><span class="np-name">${esc(p.title)}</span>${state}${deep}${p.room ? `<span class="np-room" title="${p.room === "host" ? "you share this project" : "in a team room"}">●●</span>` : ""}</span>`
+      + `<span class="np-meta"><span>${p.progress_error ? "progress needs attention" : esc(short)}</span><span class="grow"></span><span>${showPct ? pctNum(pct) + "%" : "set up"}</span></span>`
+      + `<span class="np-bar"><i data-w="${pct.toFixed(2)}"></i></span>`,
+  };
+}
 function renderNav() {
   const box = $("navProjects"), count = $("navCount");
   const shown = navShown(), total = S.projects.length;
   $("navControls").hidden = !total;
   const label = shown.length === total ? ` (${total})` : ` (${shown.length} of ${total})`;
   if (count.textContent !== label) count.textContent = label;
-  if (!total) { navDrawn = ""; box.innerHTML = `<p class="nav-empty">None yet: drop in a game.</p>`; return; }
-  const html = !shown.length ? `<p class="nav-empty">No project matches.</p>` : shown.map(({p, pct, showPct}) => {
-    const short = p.platform_short || p.platform_name || "?";
-    const deep = p.deep_permuter ? `<span class="np-deep" title="Deep permuter running">deep</span>` : "";
-    const state = p.working ? `<span class="dot on" title="${p.working} agent${p.working === 1 ? "" : "s"} working"></span>`
-      : p.autopilot === "running" ? `<span class="dot work" title="${p.autopilot_phase === "queued" ? "autopilot waiting for its turn" : "autopilot running"}"></span>` : "";
-    if (p.missing) return `<a class="nav-proj broken" href="#/p/${esc(p.slug)}" data-slug="${esc(p.slug)}" title="${esc(p.missing)}">
-      <span class="np-top"><span class="np-name">${esc(p.title)}</span></span>
-      <span class="np-meta"><span>folder is missing: remove it from the home page</span></span></a>`;
-    if (p.broken) return `<a class="nav-proj broken" href="#/p/${esc(p.slug)}" data-slug="${esc(p.slug)}" title="${esc(p.broken)}">
-      <span class="np-top"><span class="np-name">${esc(p.title)}</span></span>
-      <span class="np-meta"><span>can't be opened: hover for why</span></span></a>`;
-    return `<a class="nav-proj" href="#/p/${esc(p.slug)}" data-slug="${esc(p.slug)}" title="${esc(p.progress_error || p.title)}">
-      <span class="np-top"><span class="swatch pc-${colourOf(p.slug)}" aria-hidden="true"></span><span class="np-name">${esc(p.title)}</span>${state}${deep}${p.room ? `<span class="np-room" title="${p.room === "host" ? "you share this project" : "in a team room"}">●●</span>` : ""}</span>
-      <span class="np-meta"><span>${p.progress_error ? "progress needs attention" : esc(short)}</span><span class="grow"></span><span>${showPct ? pctNum(pct) + "%" : "set up"}</span></span>
-      <span class="np-bar"><i data-w="${pct.toFixed(2)}"></i></span></a>`;
-  }).join("");
-  if (html !== navDrawn) { box.innerHTML = navDrawn = html; setWidths(box); }
+  if (!total || !shown.length) {
+    const empty = !total ? `<p class="nav-empty">None yet: drop in a game.</p>` : `<p class="nav-empty">No project matches.</p>`;
+    if (navEmptyState !== empty) { box.innerHTML = empty; navEmptyState = empty; }
+    markNav();
+    return;
+  }
+  navEmptyState = "";
+  const existing = new Map();
+  for (const child of [...box.children]) {
+    const slug = child.dataset?.slug;
+    if (slug && !existing.has(slug)) existing.set(slug, child);
+    else child.remove();
+  }
+  const desired = [];
+  const keep = new Set();
+  for (const item of shown) {
+    const slug = item.p.slug;
+    const spec = navRowSpec(item);
+    let el = existing.get(slug);
+    if (!el) {
+      el = document.createElement("a");
+      el.className = "nav-proj";
+      el.href = `#/p/${slug}`;
+      el.dataset.slug = slug;
+    }
+    const sig = `${spec.broken ? 1 : 0}\u0000${spec.title}\u0000${spec.inner}`;
+    if (el._navSig !== sig) {
+      el.classList.toggle("broken", spec.broken);
+      el.title = spec.title;
+      el.innerHTML = spec.inner;
+      setWidths(el);
+      el._navSig = sig;
+    }
+    desired.push(el);
+    keep.add(el);
+  }
+  for (const child of [...box.children]) {
+    if (!keep.has(child)) child.remove();
+  }
+  if (!box.firstElementChild) {
+    const frag = document.createDocumentFragment();
+    for (const el of desired) frag.appendChild(el);
+    box.appendChild(frag);
+  } else {
+    let cursor = box.firstElementChild;
+    for (const el of desired) {
+      if (el === cursor) cursor = cursor.nextElementSibling;
+      else box.insertBefore(el, cursor);
+    }
+  }
   markNav();
 }
 $("navFilter").addEventListener("input", renderNav);
