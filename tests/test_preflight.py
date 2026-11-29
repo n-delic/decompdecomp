@@ -3,6 +3,7 @@
 and every compile failed with "/bin/sh: 1: ...: not found" (five compiles, two sessions that then quit)."""
 
 import json
+import shlex
 import sys
 import types
 from pathlib import Path
@@ -54,6 +55,7 @@ def test_build_problem_keeps_a_path_with_spaces_whole(tmp_path):
     escaped = tool.as_posix().replace(" ", "$ ")
     for ninja in (f'rule cc\n  command = "{tool}" -c $in\n',  # shell-quoted: the DS template's style
                   f'rule cc\n  command = "{escaped}" -c $in\n',  # ninja's escape too: ninja reads it before sh
+                  f"rule cc\n  command = {shlex.join([tool.as_posix(), '-c'])} $in\n",  # single-quoted: PC/PS4's q()
                   f'PY = "{tool}"\nrule cc\n  command = $PY -c $in\n'):  # a top-level variable too
         (root / "build.ninja").write_text(ninja)
         assert fp.build_problem() is None, ninja
@@ -69,6 +71,23 @@ def test_build_problem_keeps_a_path_with_spaces_whole(tmp_path):
     why = fp.build_problem()
     assert why is not None and "/home/olduser/My," in why
 
+
+
+def test_build_problem_doesnt_go_on_from_a_comment(tmp_path):
+    """ninja never goes on from a comment, even one ending in "$": the line after it is a line of its own, so its
+    program is still checked. And after a "$" that does go on, ninja strips only spaces: a tab stays."""
+    root = tmp_path / "ws" / "p"
+    root.mkdir(parents=True)
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    fp = ForkProject(root)
+    for ninja in (f"# the Python configure.py found $\nPY = {GONE}\nrule cc\n  command = $PY x\n",  # top level
+                  f"rule cc\n  # its compiler $\n  command = {GONE} x\n"):  # and in a rule
+        (root / "build.ninja").write_text(ninja)
+        why = fp.build_problem()
+        assert why is not None and GONE in why, ninja
+    (root / "build.ninja").write_text('rule cc\n  command = "/home/olduser/No $\n\tSuch/cc" x\n')
+    why = fp.build_problem()
+    assert why is not None and "/home/olduser/No \tSuch/cc" in why
 
 def _ninja_syntax():
     """The ninja_syntax.py the DS template writes build.ninja with (its tools/, not an import path)."""

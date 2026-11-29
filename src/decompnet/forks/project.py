@@ -94,8 +94,8 @@ _CHECK = re.compile(r"^build (\S+[/\\]ok): check\b")  # dtk-template writes buil
 # build.ninja's top-level variables (`PY = /path/python`) and rules' commands (`  command = /path/tool ...`): the
 # program each runs first (build_problem)
 _NINJA_PROGRAM = re.compile(r"^(?:([A-Za-z_][\w.-]*)|\s+command)\s*=\s*(.*)$")
-# a line ending in an odd number of $ goes on, after the next line's indent ($$ before it is a dollar)
-_NINJA_CONTINUATION = re.compile(r"(?<!\$)((?:\$\$)*)\$\r?\n[ \t]*")
+# a line ending in an odd number of $ goes on, on the next line ($$ before it is a dollar): _ninja_lines
+_NINJA_CONTINUED = re.compile(r"(?<!\$)(?:\$\$)*\$$")
 # ninja's escapes for a space, a colon and a dollar ($PY and ${cc} are variables, left as they are)
 _NINJA_ESCAPE = re.compile(r"\$([ :$])")
 # A target the build couldn't make: ninja's "FAILED: out.o", make's "make: *** [Makefile:12: out.o] Error 1"
@@ -103,6 +103,22 @@ _FAILED = re.compile(r"^FAILED: (.+)$|^make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*?:\d+
 # CodeWarrior's linker warns about every FORCEACTIVE symbol and unknown section: harmless, and thousands of lines
 _NOISE = re.compile(r"^#{1,3}\s*(mwldeppc\.exe Linker Warning:|FORCEACTIVE symbol|(doesn't )?exist\.\s+Ignored\.|"
                     r"Section '\.note\.split' is unknown)")
+
+
+def _ninja_lines(text: str) -> list[str]:
+    """build.ninja's lines joined the way ninja reads them. ninja_syntax wraps a line past 78 columns at a space,
+    even one inside a quoted path, with "$" at the end and the rest indented on the next line (#320): that line
+    goes on after the next line's leading spaces (spaces only: a tab stays part of the value). A comment never
+    goes on, even one ending in "$": the line after it is a line of its own."""
+    lines: list[str] = []
+    goes_on = False
+    for line in text.split("\n"):
+        if goes_on:
+            lines[-1] = lines[-1][:-1] + line.lstrip(" ")
+        else:
+            lines.append(line)
+        goes_on = not lines[-1].lstrip(" ").startswith("#") and _NINJA_CONTINUED.search(lines[-1]) is not None
+    return lines
 
 
 def _command_program(command: str) -> str:
@@ -770,10 +786,7 @@ class ForkProject:
             text = ninja.read_text(errors="replace", encoding="utf-8")
         except OSError as e:
             return f"build.ninja can't be read: {e}"
-        # ninja_syntax wraps a line past 78 columns at a space, even one inside a quoted path, with "$" at the end
-        # and the rest indented on the next line: join those back first, the way ninja reads them (#320)
-        text = _NINJA_CONTINUATION.sub(r"\1", text)
-        for line in text.split("\n"):
+        for line in _ninja_lines(text):  # wrapped lines joined back first (#320)
             m = _NINJA_PROGRAM.match(line)
             if m is None:
                 continue
