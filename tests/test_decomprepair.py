@@ -22,7 +22,7 @@ def test_moved_mips_readers_keep_their_app_names():
                  "mips_pointer_lifetime", "mips_returns", "mips_return_paths", "mips_regions", "mips_hazards",
                  "mips_search", "mips_source_recovery", "mips_templates", "mips_callback_flow", "mips_tail_dispatch",
                  "mips_references", "mips_runtime", "call_evidence", "mips_count", "mips_compare", "mips_status",
-                 "mips_fcsr", "mips_status_return_spacing", "mips_debug_break", "permuter", "permuter_gen",
+                 "mips_fcsr", "mips_status_return_spacing", "permuter", "permuter_gen",
                  "permuter_capture", "permuter_dependencies", "permuter_formatting", "app.permuter_initialization",
                  "app.permuter_local"):
         app = f"decompnet.{name}" if name.startswith(("permuter", "app.")) else f"decompnet.arch.{name}"
@@ -37,7 +37,8 @@ def test_toolchains_name_the_intrinsics_header_the_app_way():
     from decomprepair import mips_debug_break
 
     tc = toolchains.get("gcc-2.7.2-kmc")
-    assert importlib.import_module(tc.intrinsics).header() == mips_debug_break.header()
+    # the app's module adds the fixed break-code macros (tests/test_mips_break_code.py) to the library's header
+    assert importlib.import_module(tc.intrinsics).header().startswith(mips_debug_break.header())
 
 
 def test_the_permuter_runs_the_library_generator():
