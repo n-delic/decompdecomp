@@ -1096,6 +1096,12 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
                 and default_color_word(fn, predecessor, following, image, order, references, direct_calls)):
             recovered_data.append(DataSymbol(fn.name, fn.vram, fn.rom, 4, 'data'))
             continue
+        if (terminal_filename_alignment(fn, predecessor, image, order, segments)
+                and not any(address in entered or address.to_bytes(4, order) in image
+                            for address in range(fn.vram, fn.vram+fn.size, 4))
+                and not data_index.overlaps(fn.rom, fn.rom+fn.size)):
+            dropped += 1
+            continue
         if ((terminal_data_alignment(fn, predecessor, image, order, segments)
              or terminal_halfword_data_alignment(fn, predecessor, image, order, segments)
              or terminal_descending_halfwords(fn, predecessor, image, order, segments)
@@ -2322,6 +2328,28 @@ def terminal_descending_halfwords(fn, previous, image, order, segments):
     steps = [a-b for a,b in zip(values,values[1:])]
     return (all(v < 0 for v in values) and all(0 < step <= 512 for step in steps)
             and all(b <= a+2 for a,b in zip(steps,steps[1:])))
+
+def terminal_filename_alignment(fn, previous, image, order, segments):
+    """Unentered alignment after a return before a distinct filename table."""
+    end = fn.rom + fn.size
+    if (fn.size not in (4, 8, 12) or (fn.vram + fn.size) % 16
+            or previous is None or previous.size < 8 or previous.lines[-2].word != JR_RA
+            or previous.rom + previous.size != fn.rom or previous.vram + previous.size != fn.vram
+            or end + 16 > len(image)
+            or image[fn.rom:end] != b''.join(line.word.to_bytes(4, order) for line in fn.lines)):
+        return False
+    owner = [s for s in segments if s.rom_start <= previous.rom and s.rom_end == end
+             and s.vram - s.rom_start == fn.vram - fn.rom]
+    if (len(owner) != 1 or any(s.rom_start < end + 16 and end < s.rom_end for s in segments)
+            or any(s is not owner[0] and s.vram < fn.vram+fn.size
+                   and fn.vram < s.vram+s.rom_end-s.rom_start for s in segments)):
+        return False
+    # Two distinct, bounded NUL-terminated filenames distinguish the table
+    # from instructions and incidental printable bytes. Leave it in the ROM.
+    matches = re.match(rb'([A-Za-z0-9_./\\-]{1,80}\.[A-Za-z0-9]{2,4})\x00{1,4}'
+                       rb'([A-Za-z0-9_./\\-]{1,80}\.[A-Za-z0-9]{2,4})\x00', image[end:end+180])
+    return bool(matches and matches.group(1) != matches.group(2))
+
 
 def terminal_data_alignment(fn, previous, image, order, segments):
     """A word of assembler filler at the aligned end of code, before float data."""

@@ -716,6 +716,34 @@ def test_terminal_alignment_before_unmapped_float_data(case):
     assert any(fn.rom==12 for fn in result)==(case!='filler')
 
 
+@pytest.mark.parametrize('case', ['single', 'three', 'entry', 'interior_entry', 'pointer', 'branch',
+                                  'mapped_data', 'overlap_vram', 'same_names', 'not_filenames', 'no_return'])
+def test_terminal_alignment_before_filename_table(case):
+    count = 3 if case in ('three', 'interior_entry', 'pointer', 'branch') else 1
+    previous = [0x24020001] * (6-count) + [0x03e00008, 0]
+    filler = [0x24040001, 0xafa20024, 0x8e440010][:count]
+    if case == 'no_return':
+        previous[-2] = 0x24030001
+    split = len(previous)*4
+    if case == 'branch':
+        previous[0] = 0x08000000 | (((BASE+split+4) >> 2) & 0x03ffffff)
+    image, functions, segments = fixture(previous+filler, cuts=(0, split, split+count*4))
+    table = b'first.STB\0\0\0second.STB\0' if case != 'same_names' else b'first.STB\0\0\0first.STB\0'
+    if case == 'not_filenames':
+        table = b'\xff' * len(table)
+    image += table + bytes(64)
+    if case == 'pointer':
+        image += (BASE+split+4).to_bytes(4, 'big')
+    if case == 'mapped_data':
+        segments.append(Segment('other', len(previous+filler)*4, len(previous+filler)*4+16, BASE+0x100))
+    if case == 'overlap_vram':
+        segments.append(Segment('other', len(image)-16, len(image), BASE+split))
+    symbol = BASE+split+(4 if case == 'interior_entry' else 0)
+    symbols = [f'entry = 0x{symbol:08X};'] if case in ('entry', 'interior_entry') else ()
+    result = repair(functions, [], image, consoles.get('n64'), segments, symbols=symbols)
+    assert any(fn.rom == split for fn in result) == (case not in ('single', 'three'))
+
+
 @pytest.mark.parametrize('case',['terminal table','slot outside code','explicit entry','missing table','mapped remainder'])
 def test_terminal_call_fragment_cannot_borrow_the_first_memory_range_limit(case):
     words = [0x8c820000,0x03e00008,0,0x0d000000,0x7fffffff]
