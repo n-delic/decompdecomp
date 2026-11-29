@@ -15,7 +15,7 @@ from pathlib import Path
 from .. import hostenv, limits, toolchains
 from ..network import NetworkError
 from ..project import compiler_for
-from . import repository_operations, repository_sync_build
+from . import bytematch, repository_operations, repository_sync_build
 
 STATE = 'decompdecomp-sync.json'
 MAX_CHECKOUT_CHANGES = 40
@@ -328,6 +328,7 @@ def run(net, slug, folder, log=print, *, commit_push=False):
         if not (root/'build.json').is_file() or not (root/'build.py').is_file():
             raise NetworkError('Choose an existing decompdecomp build.json/build.py export checkout. No files were changed.')
         baseline={p: digest(inside(root,p)) for p in filter(None,git(root,'ls-files','-z').decode().split('\0'))}
+        bytematch_report=None
         with tempfile.TemporaryDirectory(prefix='decomp-repository-sync-') as temp:
             stage=Path(temp);log('Copying checkout into a private verification folder…');copy_checkout(root,stage)
             manifest,owned,files,accepted,skipped,rollbacks=integrate(net,proj,root,stage,log)
@@ -337,6 +338,8 @@ def run(net, slug, folder, log=print, *, commit_push=False):
                 if accepted:
                     files.add('build.json')
                     update_objdiff(stage,manifest);files.update({'objdiff.json'} if (stage/'objdiff.json').exists() else set())
+                    if bytematch.write_workflow(stage,manifest,slug):files.add(bytematch.WORKFLOW_PATH)
+                    bytematch_report=bytematch.generate_report(stage,command,log)
             for name in files:
                 if name.startswith('src/'):
                     owned[name]=digest(inside(stage,name))
@@ -366,6 +369,8 @@ def run(net, slug, folder, log=print, *, commit_push=False):
         log('Sync complete. Review and commit these files:\n'+changed)
         result = {'folder':str(root),'accepted':accepted,'skipped':skipped,'changes':changed,'verified_build':bool(accepted)}
         if commit_push:
+            if bytematch_report is not None:
+                bytematch.push_report_branch(root, bytematch_report, upstream, log)
             result.update(repository_git.finish(root, files, upstream, log))
         return result
 
