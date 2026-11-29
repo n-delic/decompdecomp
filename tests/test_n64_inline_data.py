@@ -311,3 +311,23 @@ def test_unentered_source_text_between_return_and_frame(monkeypatch, case):
     if case == 'alias':ranges.append((0, len(image), base+0x1000))
     monkeypatch.setattr(mips_code_recovery, 'called_extent', lambda *a, **k: None if case == 'unclosed' else 32)
     assert list(inline_data._unentered_source_fragments(image, ranges)) == ([(start, start+32)] if case == 'valid' else [])
+
+
+def test_leading_code_pointer_table_can_target_same_code_range():
+    import struct
+
+    from decompnet.consoles.n64 import inline_data
+
+    base = 0x80300000
+    words = [base+0x40, base+0x44, base+0x48, 0x27bdffe8, 0x03e00008, 0x27bd0018]
+    image = struct.pack('>6I', *words) + bytes(0x80)
+    ranges = [(0, len(image), base)]
+    assert list(inline_data._leading_code_pointer_tables(image, ranges)) == [(0, 12)]
+    # A direct call into the apparent table establishes a real entry.
+    changed = bytearray(image)
+    struct.pack_into('>I', changed, 0x30, 0x0c000000 | ((base >> 2) & 0x03ffffff))
+    assert not list(inline_data._leading_code_pointer_tables(changed, ranges))
+    # A pointer into the table itself cannot validate it as a code-target table.
+    changed = bytearray(image)
+    struct.pack_into('>I', changed, 0, base+4)
+    assert not list(inline_data._leading_code_pointer_tables(changed, ranges))

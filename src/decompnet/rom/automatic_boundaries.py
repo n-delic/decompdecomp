@@ -2344,6 +2344,17 @@ def terminal_filename_alignment(fn, previous, image, order, segments):
             or any(s is not owner[0] and s.vram < fn.vram+fn.size
                    and fn.vram < s.vram+s.rom_end-s.rom_start for s in segments)):
         return False
+    # A filename can begin inside the last spurious function, after an
+    # unentered alignment word. A file-open mode and a second distinct path
+    # provide evidence that the text continues across the inferred code end.
+    if fn.size >= 8:
+        partial = re.match(rb'([A-Za-z0-9_./\\-]{3,80}\.[A-Za-z0-9]{2,4})\x00{1,4}'
+                           rb'rb\x00{1,8}([A-Za-z0-9_./\\-]{3,80}\.[A-Za-z0-9]{2,4})\x00',
+                           image[fn.rom+4:fn.rom+244])
+        tail_end = fn.rom+4+partial.end() if partial else end
+        if (partial and partial.group(1) != partial.group(2)
+                and not any(s.rom_start < tail_end and end < s.rom_end for s in segments)):
+            return True
     # Two distinct, bounded NUL-terminated filenames distinguish the table
     # from instructions and incidental printable bytes. Leave it in the ROM.
     matches = re.match(rb'([A-Za-z0-9_./\\-]{1,80}\.[A-Za-z0-9]{2,4})\x00{1,4}'

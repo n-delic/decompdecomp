@@ -212,11 +212,12 @@ def _stack_padding(image, ranges):
 def _leading_code_pointer_tables(image, ranges):
     """Recognize address tables at text starts before a framed function.
 
-    A code scanner can begin at a table of pointers into another loaded code
-    range, treating their high bytes as loads from address zero. Require several
-    distinct, aligned destinations in other known code and a following frame.
+    Destinations can be in the same mapped code range (for example a switch
+    table placed before the program entry). Never consume a directly entered
+    word, and require same-range destinations to lie beyond the whole table.
     """
     from ...arch.mips import is_frame
+    from ...arch.mips_references import references
 
     for start, end, base in ranges:
         if start % 4 or start + 20 > min(end, len(image)):
@@ -225,8 +226,7 @@ def _leading_code_pointer_tables(image, ranges):
         values = set()
         while at + 4 <= min(end, len(image)) and at - start < 1024:
             word = int.from_bytes(image[at:at+4], 'big')
-            if word % 4 or not any(other != start and v <= word < v + hi - other
-                                   for other, hi, v in ranges):
+            if word % 4 or not any(v <= word < v + hi - lo for lo, hi, v in ranges):
                 break
             values.add(word)
             at += 4
@@ -234,7 +234,14 @@ def _leading_code_pointer_tables(image, ranges):
             continue
         if image[at:at+4] == bytes(4):
             at += 4
-        if at + 4 <= min(end, len(image)) and is_frame(int.from_bytes(image[at:at+4], 'big')):
+        if at + 4 > min(end, len(image)) or not is_frame(int.from_bytes(image[at:at+4], 'big')):
+            continue
+        if any(base <= word < base+at-start+4 for word in values):
+            continue
+        entered = any(base <= dest < base+at-start and kind in ('call', 'branch')
+                      for lo, hi, vram in ranges
+                      for dest, _, kind in references(image, lo, min(hi, len(image)), vram))
+        if not entered:
             yield start, at
 
 
