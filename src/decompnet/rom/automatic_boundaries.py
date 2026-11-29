@@ -1100,7 +1100,7 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
                 and not any(address in entered or address.to_bytes(4, order) in image
                             for address in range(fn.vram, fn.vram+fn.size, 4))
                 and not data_index.overlaps(fn.rom, fn.rom+fn.size)):
-            dropped += 1
+            recovered_data.append(DataSymbol(fn.name, fn.vram, fn.rom, fn.size, 'data'))
             continue
         if ((terminal_data_alignment(fn, predecessor, image, order, segments)
              or terminal_halfword_data_alignment(fn, predecessor, image, order, segments)

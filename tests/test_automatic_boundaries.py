@@ -1868,5 +1868,7 @@ def test_terminal_filename_table_can_start_inside_false_function(case):
     if case == 'mapped_tail':
         segments.append(Segment('other', split+12, split+28, BASE+0x1000))
     symbols = [f'entry = 0x{BASE+split:08X}; // type:func'] if case == 'entry' else ()
-    result = repair(functions, [], image, consoles.get('n64'), segments, symbols=symbols)
+    data = []
+    result = repair(functions, data, image, consoles.get('n64'), segments, symbols=symbols)
     assert any(fn.rom == split for fn in result) == (case != 'table')
+    assert any(item.rom == split and item.boundary_proven for item in data) == (case == 'table')
