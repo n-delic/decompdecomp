@@ -29,6 +29,10 @@ _scan_queue = threading.Condition()
 _scan_waiters = {}
 
 
+class _LayoutChanged(Exception):
+    """The project changed before a newly scanned map could be published."""
+
+
 def scene_request(value):
     """Validate an optional, bounded controller-guided observation."""
     if value is None:
@@ -169,7 +173,19 @@ def run(net, slug, log, scene=None):
                 log.progress(dict(phase='Waiting for the earlier ROM scan'))
                 _scan_queue.wait(timeout=.2)
         with net.progress.view():
-            return _run(net,slug,log,scene)
+            while True:
+                log.check_cancel()
+                try:
+                    return _run(net,slug,log,scene)
+                except _LayoutChanged:
+                    # Keep this user's request in the queue; the stale map is
+                    # never published, and Stop remains effective while the
+                    # project settles before another attempt.
+                    log('The project layout changed during the scan. Waiting briefly, then scanning the current layout.')
+                    log.progress(dict(phase='Project changed; waiting to rescan'))
+                    for _ in range(4):
+                        log.check_cancel()
+                        time.sleep(.25)
     finally:
         with _scan_queue:
             queue.remove(ticket)
@@ -238,8 +254,10 @@ def _run(net, slug, log, scene=None):
     }, log)
     log.check_cancel()
     current = net.project_row(slug)
-    if current['id'] != proj['id'] or revision != _revision(net,current):
-        raise NetworkError('The project layout changed during the scan. Scan again to use the current mappings.')
+    if current['id'] != proj['id']:
+        raise NetworkError('The project was replaced during the scan. Open the current project and scan again.')
+    if revision != _revision(net,current):
+        raise _LayoutChanged
     report.update(revision=revision,worker_revision=worker_revision,asset_revision=asset_revision,
                   scanned_at=time.time(),image_name=path.name,runtime_available=runtime_available,
                   runtime_scene_supported=scene_supported,

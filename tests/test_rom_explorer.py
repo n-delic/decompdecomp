@@ -410,7 +410,7 @@ def test_stopping_scan_worker_leaves_previous_map_and_annotations(project, monke
         release.touch()
 
 
-def test_scan_rejects_a_report_from_before_a_layout_change(project, monkeypatch):
+def test_scan_retries_a_report_from_before_a_layout_change(project, monkeypatch):
     net, pid, root = project
     rom_explorer.run(net, "game", Log())
     previous = rom_explorer._read(net, net.project_row("game"))
@@ -425,12 +425,39 @@ def test_scan_rejects_a_report_from_before_a_layout_change(project, monkeypatch)
         cfg = dict(net.cfg(net.project_row("game")), segments=[mapping(end=64)])
         with net.store.tx() as db:
             db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), pid))
+        assert rom_explorer._read(net, net.project_row("game")) == previous
+        assert rom_explorer.listing(net, "game")["stale"]
     finally:
         release.touch()
     job = finished_scan(jobs, jid)
-    assert job["state"] == "error" and "layout changed" in job["error"], job
-    assert rom_explorer._read(net, net.project_row("game")) == previous
-    assert rom_explorer.listing(net, "game")["stale"]
+    assert job["state"] == "done", job
+    assert any('layout changed' in line for line in job['log'])
+    assert not rom_explorer.listing(net, "game")["stale"]
+
+
+def test_stop_remains_effective_while_waiting_to_rescan(project, monkeypatch):
+    net, _, _ = project
+    attempts = []
+    def changed(*args):
+        attempts.append(1)
+        raise rom_explorer._LayoutChanged
+    monkeypatch.setattr(rom_explorer, '_run', changed)
+
+    class StopDuringWait(Log):
+        def __init__(self):
+            super().__init__()
+            self.checks = 0
+        def check_cancel(self):
+            self.checks += 1
+            if self.checks == 3:
+                raise RuntimeError('Stopped')
+
+    log = StopDuringWait()
+    with pytest.raises(RuntimeError, match='Stopped'):
+        rom_explorer.run(net, 'game', log)
+    assert len(attempts) == 1
+    assert any(update.get('phase') == 'Project changed; waiting to rescan' for update in log.updates)
+    assert (id(net), 'game') not in rom_explorer._scan_waiters
 
 
 def test_status_is_scoped_and_never_loads_large_report(project,monkeypatch):
