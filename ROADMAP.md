@@ -212,8 +212,11 @@
   scheduled before a frame; only the address actually called can become a recovery. Neither a RAM copy nor sampled execution
   alone proves all game states were covered. **Add missed functions** can use an unreviewed or confirmed current audit's exact
   execution capture and verified call target when the complete framed or leaf body also closes at that runtime mapping; it stages the
-  result and retains only scopes and functions whose split preserves the existing project. Initial imports have no saved
-  audit yet; collecting equivalent execution evidence during import remains planned. **Add missed functions** follows calls to a fixed point and can recover
+  result and retains only scopes and functions whose split preserves the existing project. Initial imports and **Add
+  missed functions** also sample traceable indirect calls in the reference emulator, check the complete caller, target
+  body and captured bank against the original image, and retain only entries that pass the staged split. Observed bank
+  bytes are bound to their accepted function and image; conflicting contexts stay ambiguous. These finite runs do not
+  establish coverage of unvisited scenes. **Add missed functions** follows calls to a fixed point and can recover
   uniquely mapped scoped bodies after a temporary export split preserves existing project entries and each new body;
   their overlay scopes and existing symbols are retained. Conflicting groups are subdivided; a stopped search
   retains its verified groups and rechecks them on resume. The cartridge split is checked separately from appended

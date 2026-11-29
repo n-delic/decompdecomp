@@ -334,11 +334,15 @@ class Console:
         return {}
 
     def missed_functions(self, config: Path, image: bytes, log=print, known=(), *, prepare_split=None,
-                         checkpoint=None, expected_config=None, executed_bodies=()) -> list[tuple[int, int, int]] | None:
+                         checkpoint=None, expected_config=None, executed_bodies=(), runtime_observations=()) -> list[tuple[int, int, int]] | None:
         """ROM mode: in a project that exists, the functions its split left as data that an import would now find,
         written into splat's `config` as code segments and returned as (rom_start, rom_end, vram), one function each
         (N64: consoles/n64/code.py). None when the console has no such search yet (ROADMAP.md)."""
         return None
+
+    def observe_indirect_calls(self, image_path, image, functions, log=print):
+        """Collect console-specific runtime evidence when the console supports it."""
+        return {'observations': [], 'complete': None}
 
     def preserve_reimport_entries(self, net, project, result, image, rows, log=print):
         """Optionally stage old entries that a new split missed; other consoles need an adapter."""

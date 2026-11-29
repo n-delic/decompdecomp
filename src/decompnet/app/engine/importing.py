@@ -338,11 +338,17 @@ class ImportMixin:
         if res.analysis_banks:
             cfg['donor_overlays'] = res.analysis_banks
             cfg['rom']['donor_analysis_base'] = res.analysis_base
+        if getattr(res, 'runtime_memory', None):
+            cfg['runtime_memory'] = res.runtime_memory
         cfg["compiler"]["flags"] = flags or console.default_flags(toolchain, consoles.small_gp(cfg))  # (its rom facts)
         if reimport is not None:
             old_cfg = json.loads(reimport["config"])
+            old_memory = old_cfg.get('runtime_memory')
+            if isinstance(old_memory, dict) and old_memory.get('image_sha1') == analysis_sha1:
+                from ...rom import runtime_memory
+                cfg['runtime_memory'] = runtime_memory.merge_manifests(rom, old_memory, cfg.get('runtime_memory'))
             for key, value in old_cfg.items():
-                if key not in {"kind", "platform", "big_endian", "gp", "rom", "segments", "legal", "coverage_notes", "donor_overlays"}:
+                if key not in {"kind", "platform", "big_endian", "gp", "rom", "segments", "legal", "coverage_notes", "donor_overlays", "runtime_memory"}:
                     cfg[key] = value
             cfg["compiler"] = old_cfg.get("compiler", cfg["compiler"])
             cfg.pop("export", None)

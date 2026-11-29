@@ -187,3 +187,118 @@ def test_ensure_builds_the_missing_emulator_once_and_retries_a_failure_later(tmp
     monkeypatch.setenv("DECOMP_AUTO_TOOLS", "off")
     state["built"] = False
     assert emulator.ensure(lines.append) is None and state["calls"] == 2
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='the test frontend uses a Unix socket')
+def test_streamed_calls_deliver_exact_snapshots_without_files(tmp_path, monkeypatch):
+    script = tmp_path / 'mupenre-frontend'
+    script.write_text(f'''#!{sys.executable}
+import os, socket, struct, sys
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect(os.environ['EMU_CALL_SOCKET'])
+for index in range(2):
+    regs = [0]*32
+    regs[2] = 0x80002000 + 4*index
+    sock.sendall(struct.pack('=35I', 0x80001004, 100+index, 4 << 20, *regs))
+    sock.sendall(bytes([index+1]) * (4 << 20))
+    assert sock.recv(4) == bytes(4)
+sock.close()
+print('stopped 101', file=sys.stderr)
+''')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(emulator, 'installed', lambda: tmp_path)
+    monkeypatch.setattr(emulator, 'current', lambda folder, log=print: folder)
+    monkeypatch.setattr(emulator.limits, 'capped', lambda argv: argv)
+    rom = tmp_path / 'game.z64'; rom.write_bytes(bytes(64))
+    received = []
+    def on_call(pc, vi, registers, ram):
+        received.append((pc, vi, registers[2], len(ram), ram[0], ram[-1]))
+    run = emulator.run(rom, 101, breaks=[0x80001004], on_call=on_call, timeout=20)
+    assert run.vis == 101 and not run.timed_out
+    assert received == [(0x80001004, 100, 0x80002000, 4 << 20, 1, 1),
+                        (0x80001004, 101, 0x80002004, 4 << 20, 2, 2)]
+    assert not list(tmp_path.glob('*.rdram'))
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='the test frontend uses a Unix socket')
+def test_streamed_call_callback_error_stops_the_emulator(tmp_path, monkeypatch):
+    script = tmp_path / 'mupenre-frontend'
+    script.write_text(f'''#!{sys.executable}
+import os, socket, struct
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect(os.environ['EMU_CALL_SOCKET'])
+sock.sendall(struct.pack('=35I', 0x80001004, 100, 4 << 20, *([0]*32)))
+sock.sendall(bytes(4 << 20))
+sock.recv(4)
+''')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(emulator, 'installed', lambda: tmp_path)
+    monkeypatch.setattr(emulator, 'current', lambda folder, log=print: folder)
+    monkeypatch.setattr(emulator.limits, 'capped', lambda argv: argv)
+    rom = tmp_path / 'game.z64'; rom.write_bytes(bytes(64))
+    def broken(*args):
+        raise ValueError('bad captured state')
+    with pytest.raises(emulator.EmulatorError, match='bad captured state'):
+        emulator.run(rom, 101, breaks=[0x80001004], on_call=broken, timeout=20)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='the test frontend uses a Unix socket')
+def test_stopping_a_streamed_observation_ends_the_waiting_frontend(tmp_path, monkeypatch):
+    import threading
+
+    script = tmp_path / 'mupenre-frontend'
+    script.write_text(f'''#!{sys.executable}
+import os, socket, struct, time
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect(os.environ['EMU_CALL_SOCKET'])
+sock.sendall(struct.pack('=35I', 0x80001004, 100, 4 << 20, *([0]*32)))
+sock.sendall(bytes(4 << 20))
+sock.recv(4)
+time.sleep(30)
+''')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(emulator, 'installed', lambda: tmp_path)
+    monkeypatch.setattr(emulator, 'current', lambda folder, log=print: folder)
+    monkeypatch.setattr(emulator.limits, 'capped', lambda argv: argv)
+    rom = tmp_path / 'game.z64'; rom.write_bytes(bytes(64))
+    stopped = threading.Event()
+    with pytest.raises(emulator.EmulatorError, match='Stopped'):
+        emulator.run(rom, 101, breaks=[0x80001004], on_call=lambda *args: stopped.set(),
+                     stop=stopped.is_set, timeout=20)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='the test frontend is a shell script')
+def test_call_progress_failure_ends_the_frontend(tmp_path, monkeypatch):
+    script = tmp_path / 'mupenre-frontend'
+    script.write_text('#!/bin/sh\necho "call-progress 120" >&2\nexec sleep 30\n')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(emulator, 'installed', lambda: tmp_path)
+    monkeypatch.setattr(emulator, 'current', lambda folder, log=print: folder)
+    monkeypatch.setattr(emulator.limits, 'capped', lambda argv: argv)
+    rom = tmp_path / 'game.z64'; rom.write_bytes(bytes(64))
+    def broken(_):
+        raise RuntimeError('progress failed')
+    with pytest.raises(emulator.EmulatorError, match='progress failed'):
+        emulator.run(rom, 300, breaks=[0x80001004], on_call=lambda *args: None,
+                     on_call_progress=broken, timeout=20)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='the test frontend uses a Unix socket')
+def test_stream_timeout_is_not_reported_as_corrupt_snapshot(tmp_path, monkeypatch):
+    script = tmp_path / 'mupenre-frontend'
+    script.write_text(f'''#!{sys.executable}
+import os, socket, struct, time
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect(os.environ['EMU_CALL_SOCKET'])
+print('call-progress 120', file=__import__('sys').stderr, flush=True)
+sock.sendall(struct.pack('=35I', 0x80001004, 100, 4 << 20, *([0]*32)))
+sock.sendall(bytes(1024))
+time.sleep(30)
+''')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(emulator, 'installed', lambda: tmp_path)
+    monkeypatch.setattr(emulator, 'current', lambda folder, log=print: folder)
+    monkeypatch.setattr(emulator.limits, 'capped', lambda argv: argv)
+    rom = tmp_path / 'game.z64'; rom.write_bytes(bytes(64))
+    run = emulator.run(rom, 101, breaks=[0x80001004], on_call=lambda *args: None, timeout=1)
+    assert run.timed_out and run.vis == 120

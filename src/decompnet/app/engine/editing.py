@@ -17,6 +17,25 @@ from .. import profile_attempts
 from .common import _ADDRESS
 
 
+def _synchronize_segment_scopes(catalog, mappings):
+    """Keep catalog ownership consistent with a verified staged Splat layout."""
+    for old in catalog:
+        lo, hi, vram = old['rom_start'], old['rom_end'], old['vram']
+        delta = vram-lo
+        related = [m for m in mappings if m.rom_start < hi and lo < m.rom_end
+                   and m.vram-m.rom_start == delta]
+        if not related:
+            continue  # Analysis-only banks need not appear in the cartridge split.
+        previous = old.get('exclusive_ram_id', '')
+        if all(m.exclusive_ram_id == previous for m in related):
+            continue
+        covering = {m.exclusive_ram_id for m in related if m.rom_start <= lo and hi <= m.rom_end}
+        if len(covering) != 1 or any(m.exclusive_ram_id not in covering for m in related):
+            raise NetworkError('A verified split changed the scope across part of an existing mapping. '
+                               'Review the bank before adding code.')
+        old['exclusive_ram_id'] = next(iter(covering))
+
+
 class EditMixin:
     def split_function(self, agent: Agent, project: str | None, function: str, at: str, new_name: str = "", *,
                        by_you: bool = False) -> str:
@@ -220,6 +239,11 @@ class EditMixin:
             from ..code_audit_reviews import execution_candidates
 
             executed = console.executable_audit_bodies(scan_image, execution_candidates(self, proj['id']))
+            image_path = Path(proj['root']) / original_cfg['rom']['file']
+            observation = console.observe_indirect_calls(image_path, scan_image,
+                [dict(name=r['name'], rom=r['rom_offset'], size=r['size'], vram=r['vram']) for r in split_rows], log)
+            if observation['complete'] is False:
+                log('Indirect-call observation was incomplete; some code may still need review.')
             checkpoint_name = f'missed-functions-checkpoint:{proj["id"]}'
             checkpoint = {'finished': False}
 
@@ -271,6 +295,8 @@ class EditMixin:
             kwargs = {'prepare_split': prepare_split, 'checkpoint': checkpoint, 'expected_config': before}
             if executed:
                 kwargs['executed_bodies'] = executed
+            if observation['observations']:
+                kwargs['runtime_observations'] = observation['observations']
             found = console.missed_functions(config, scan_image, log,
                 [(r["rom_offset"], r["rom_offset"] + r["size"], r["vram"]) for r in split_rows], **kwargs)
             applied = config.read_text(encoding='utf-8')
@@ -309,6 +335,7 @@ class EditMixin:
                 if (current_entries != original_entries or cfg.get('segments') != original_cfg.get('segments')
                         or cfg.get('rom') != original_cfg.get('rom')
                         or cfg.get('donor_overlays') != original_cfg.get('donor_overlays')
+                        or cfg.get('runtime_memory') != original_cfg.get('runtime_memory')
                         or current_symbols != original_symbols):
                     raise NetworkError('The project code or mappings changed during the search. Retry with the current project.')
                 if executed and console.executable_audit_bodies(
@@ -373,6 +400,13 @@ class EditMixin:
                         cfg['segments'].append(vars(split.Segment(unit, lo, hi, vram, scope)))
                     added.append({"name": name, "vram": vram, "size": fn.size})
                 check_cancel()
+                _synchronize_segment_scopes(cfg['segments'], mappings)
+                if fresh and observation['observations']:
+                    from ...rom import runtime_memory
+                    evidence = runtime_memory.merge_observations(
+                        image, observation['observations'], fresh, cfg.get('runtime_memory'))
+                    if evidence['contexts']:
+                        cfg['runtime_memory'] = evidence
                 cfg["segments"].sort(key=lambda s: s["rom_start"])
                 db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
                 if added:

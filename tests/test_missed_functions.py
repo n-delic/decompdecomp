@@ -1171,3 +1171,45 @@ def test_high_memory_candidates_are_also_reviewed_with_expansion_memory(tmp_path
     assert runs == [False, True]
     assert config.read_text() == before
     assert any('Deferred code' in line for line in log)
+
+
+def test_staged_scope_change_updates_existing_catalog_ownership(tmp_path, monkeypatch):
+    from decompnet.consoles.n64 import Nintendo64, code
+
+    net, pid = project(tmp_path)
+    store = net.project_store(pid)
+    with store.tx() as db:
+        cfg = json.loads(db.execute('SELECT config FROM projects WHERE id=?', (pid,)).fetchone()['config'])
+        cfg['segments'][0]['exclusive_ram_id'] = 'old-slot'
+        db.execute('UPDATE projects SET config=? WHERE id=?', (json.dumps(cfg), pid))
+    path = tmp_path/'game.yaml'
+    cfg = yaml.safe_load(path.read_text())
+    cfg['segments'][1]['exclusive_ram_id'] = 'old-slot'
+    path.write_text(yaml.safe_dump(cfg))
+    body = (0x1010, 0x1020, 0x80001010)
+
+    def recover(self, config, rom, log, known, **kwargs):
+        if body in known:
+            return []
+        staged = yaml.safe_load(config.read_text())
+        staged['segments'][1]['exclusive_ram_id'] = 'merged-slot'
+        code.insert_segments(config, staged, [body], len(rom), scopes={body[0]: 'merged-slot'})
+        return [body]
+
+    monkeypatch.setattr(Nintendo64, 'missed_functions', recover)
+    result = net.find_missed_functions('game', log=lambda *_: None)
+    assert len(result['added']) == 1
+    updated = json.loads(store.one('SELECT config FROM projects WHERE id=?', pid)['config'])
+    assert next(s for s in updated['segments'] if s['name'] == 'a')['exclusive_ram_id'] == 'merged-slot'
+    assert store.one("SELECT status FROM functions WHERE project_id=? AND name='a'", pid)['status'] == 'matched'
+
+
+def test_scope_sync_refuses_a_partly_remapped_existing_catalog_segment():
+    from decompnet.app.engine.editing import _synchronize_segment_scopes
+
+    catalog = [vars(split.Segment('whole', 0x1000, 0x1020, 0x80001000, 'old-slot'))]
+    mappings = [split.Segment('first', 0x1000, 0x1010, 0x80001000, 'new-slot'),
+                split.Segment('second', 0x1010, 0x1020, 0x80001010, 'old-slot')]
+    with pytest.raises(NetworkError, match='scope across part'):
+        _synchronize_segment_scopes(catalog, mappings)
+    assert catalog[0]['exclusive_ram_id'] == 'old-slot'

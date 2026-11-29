@@ -25,6 +25,8 @@ import os
 import platform
 import queue
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -50,7 +52,7 @@ class EmulatorStuckError(EmulatorError):
         self.frame = frame
 
 
-OWN = ("frontend.c", "input.c", "video.c", "audio.c", "live.h")  # decompdecomp's own programs, built beside the pinned core
+OWN = ("frontend.c", "input.c", "video.c", "audio.c", "live.h", "call_cache.h")  # decompdecomp's own programs, built beside the pinned core
 
 
 def _stamp() -> str:
@@ -284,10 +286,69 @@ def ensure(log=print) -> Path | None:
     return installed()
 
 
+def _call_stream(server, callback, stop, errors):
+    """Receive one exact RAM snapshot at a time and release the paused emulator."""
+    conn = None
+    try:
+        while not stop.is_set():
+            try:
+                conn, _ = server.accept()
+                break
+            except socket.timeout:
+                continue
+        if conn is None:
+            return
+        conn.settimeout(0.2)
+
+        def receive(size):
+            data = bytearray(size)
+            view = memoryview(data)
+            offset = 0
+            while offset < size and not stop.is_set():
+                try:
+                    count = conn.recv_into(view[offset:])
+                except socket.timeout:
+                    continue
+                if not count:
+                    if offset:
+                        raise EOFError('The emulator stopped during a call snapshot.')
+                    return None
+                offset += count
+            return data if offset == size else None
+
+        while not stop.is_set():
+            header = receive(35 * 4)
+            if header is None:
+                return
+            pc, vi, size, *registers = struct.unpack('=35I', header)
+            if size not in (4 << 20, 8 << 20):
+                raise ValueError('Invalid RDRAM size in call snapshot.')
+            ram = receive(size)
+            if ram is None:
+                if not stop.is_set():
+                    raise EOFError('The emulator stopped during a call snapshot.')
+                return
+            ranges = callback(pc, vi, registers, bytes(ram)) or ()
+            # An empty list means no cache: every later call is observed.
+            # Invalid or oversized cache hints are ignored, never treated as evidence.
+            if (not isinstance(ranges, (list, tuple)) or len(ranges) > 4096 or any(
+                    not isinstance(r, (list, tuple)) or len(r) != 2 or any(type(x) is not int for x in r)
+                    or r[0] < 0 or r[1] <= 0 or r[0] % 4 or r[1] % 4 or r[0]+r[1] > size
+                    for r in ranges)):
+                ranges = ()
+            conn.sendall(struct.pack('=I', len(ranges)) + b''.join(struct.pack('=II', *r) for r in ranges))
+    except Exception as error:
+        if not stop.is_set():
+            errors.append(error)
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None = None,
         watches: list[tuple[int, int]] | tuple = (), breaks: list[int] | tuple = (), report_from: int = 0,
         max_hits: int = 200, expansion_pak: bool = False, timeout: float = 1800,
-        record: tuple[Path, int] | None = None, stop=lambda: False, on_record=None, pending: int = 0,
+        record: tuple[Path, int] | None = None, stop=lambda: False, on_record=None, pending: int = 0, on_call=None, on_call_progress=None,
         frame_dumps: dict[int, Path] | None = None, input_clock: str = "vi", extra_env: dict[str, str] | None = None, saves: Path | None = None) -> Run:
     """Run the user's ROM in the reversing emulator for `vis` vertical interrupts. `inputs`: the input script
     (input.c), timed in retraces or, with `input_clock` "frames", in the game's frames (its graphics tasks); `dumps`:
@@ -298,7 +359,8 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
     if folder is None:
         raise EmulatorError("The reversing emulator isn't installed: install mupenRE under Compilers & tools → Tools (it builds from its source).")
     env = {**os.environ, "EMU_VIS": str(vis), "EMU_MAX": str(max_hits), "EMU_FROM": str(report_from)}
-    for key in ("EMU_INPUT", "EMU_DUMP", "EMU_WATCH", "EMU_BREAK", "EMU_8MB", "EMU_FRAME_DUMP", "EMU_INPUT_CLOCK"):
+    for key in ("EMU_INPUT", "EMU_DUMP", "EMU_WATCH", "EMU_BREAK", "EMU_8MB", "EMU_FRAME_DUMP", "EMU_INPUT_CLOCK",
+                "EMU_CALL_SOCKET", "EMU_RECORD", "EMU_RECORD_PENDING"):
         env.pop(key, None)
     if input_clock == "frames":
         env["EMU_INPUT_CLOCK"] = "frames"
@@ -320,9 +382,24 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
         env.pop("EMU_MAX", None)
         if pending:  # the frontend waits while this many recordings are left: on_record takes (and deletes) them
             env["EMU_RECORD_PENDING"] = str(int(pending))
+    if on_call is not None and record is not None:
+        raise ValueError('Choose either recorded files or streamed calls, not both.')
     folder = current(folder)
     with tempfile.TemporaryDirectory(prefix="decomp-emulator-") as tmp:  # its configuration and anything it writes
         env["EMU_CONFIG"] = tmp
+        stream_stop, stream_errors, stream_thread, server = threading.Event(), [], None, None
+        if on_call is not None:
+            path = str(Path(tmp) / 'calls.sock')
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.settimeout(0.2)
+            server.bind(path)
+            server.listen(1)
+            env['EMU_CALL_SOCKET'] = path
+            # Hits are delivered by the bounded stream, not accumulated as text.
+            env['EMU_MAX'] = '0'
+            stream_thread = threading.Thread(target=_call_stream, args=(server, on_call, stream_stop, stream_errors),
+                                             daemon=True)
+            stream_thread.start()
         # never the core's usual folder in the user's home: a game's save from an earlier run changes what it does
         kept_saves = Path(saves).resolve() if saves is not None else Path(tmp) / "saves"
         kept_saves.mkdir(parents=True, exist_ok=True)
@@ -331,7 +408,7 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
                 folder / f"input.{SO}", folder / f"video.{SO}", Path(rom).resolve()]
         proc = subprocess.Popen(limits.capped([str(a) for a in argv]), cwd=tmp, env=env, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
-        started, cut = time.monotonic(), False
+        started, cut, last_stream_vi = time.monotonic(), False, 0
         # line by line: a run cut short keeps what it reported (a killed run's child can hold the pipe open)
         lines: queue.Queue = queue.Queue()
 
@@ -344,8 +421,11 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
         ended = False
         kept = _Output()
         while not ended:  # the run, ended early by `stop` (a user's Stop) or the timeout
-            if stop() or time.monotonic() - started > timeout:
+            if stop() or stream_errors or time.monotonic() - started > timeout:
                 cut = True
+                # Mark intentional shutdown before closing the socket so a
+                # partial snapshot is not mistaken for a transport failure.
+                stream_stop.set()
                 proc.kill()
                 break
             try:
@@ -355,6 +435,21 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
             if line is None:
                 ended = True
                 continue
+            if line.startswith('call-progress ') and on_call is not None:
+                try:
+                    retrace = int(line.split()[1])
+                    last_stream_vi = max(last_stream_vi, retrace)
+                except (ValueError, IndexError):
+                    continue
+                if on_call_progress is not None:
+                    try:
+                        on_call_progress(retrace)
+                    except Exception as error:
+                        stream_errors.append(error)
+                        proc.kill()
+                        cut = True
+                        break
+                continue
             kept.add(line)
             if kept.stuck:
                 proc.kill()
@@ -362,17 +457,33 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
             if on_record is not None and line.startswith("recorded "):
                 on_record(Path(line.rstrip("\n").split(None, 3)[3]))  # (meanwhile the emulation goes on, or waits)
         proc.wait()
+        stream_stop.set()
+        if server is not None:
+            server.close()
+        if stream_thread is not None:
+            stream_thread.join(2)
         reader.join(2)
         while not lines.empty() and not kept.stuck:
             line = lines.get()
             if line is not None:
-                kept.add(line)
+                if line.startswith('call-progress ') and on_call is not None:
+                    try:
+                        last_stream_vi = max(last_stream_vi, int(line.split()[1]))
+                    except (ValueError, IndexError):
+                        pass
+                else:
+                    kept.add(line)
         text = kept.text()
+    if stream_errors:
+        if stop():
+            raise EmulatorError('Stopped.') from stream_errors[0]
+        raise EmulatorError(f'The call snapshot stream failed: {stream_errors[0]}') from stream_errors[0]
     if kept.stuck:
         frame = parse(text).vis or 0
         raise EmulatorStuckError(f"The emulator is stuck repeating {kept.stuck!r} and was stopped "
                                  f"(after {kept.repeats:,} times, frame {frame}).", frame)
     result = parse(text)
+    result.vis = max(result.vis, last_stream_vi)
     if cut:
         result.timed_out = True
         if stop():

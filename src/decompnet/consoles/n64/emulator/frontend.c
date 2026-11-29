@@ -30,7 +30,11 @@
                        its n are recorded; the run stops when none is left
    EMU_RECORD_PENDING=n  wait before recording while n recordings (.rdram files) are in the folder: the caller
                        compares and deletes each as it comes, so a run recording thousands of calls keeps a few MB */
+#include <arpa/inet.h>
 #include <dirent.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <dlfcn.h>
 #include <unistd.h>
 #include <stdint.h>
@@ -54,8 +58,8 @@ static unsigned int (*vi_count)(void);
 static unsigned int stop_at, report_from;
 static unsigned long hits, max_hits = 200;
 static int expansion;
-static unsigned int breaks[4096], nbreaks;
-static unsigned long recorded_at[4096], recording_left;
+static unsigned int breaks[16384], nbreaks;
+static unsigned long recorded_at[16384], recording_left;
 
 static void debug_cb(void *context, int level, const char *message) {
     (void)context;
@@ -106,6 +110,7 @@ static void live_gate(unsigned int vi) {
 
 static void on_vi(unsigned int vi) {
     live_gate(vi);
+    if (getenv("EMU_CALL_SOCKET") && vi % 120 == 0) fprintf(stderr, "call-progress %u\n", vi);
     const char *p = getenv("EMU_DUMP");
     while (p && *p) {
         char *end;
@@ -198,9 +203,85 @@ static void record(unsigned int which, unsigned int pc, unsigned int vi, int64_t
     }
 }
 
+/* An optional local socket streams exact call snapshots without a 4 MB disk file per hit.
+   The emulator waits for the consumer after each capture, keeping registers and RAM coherent. */
+static int call_socket = -1;
+#include "call_cache.h"
+
+static int receive_all(int fd, void *data, size_t length) {
+    char *p = data;
+    while (length) {
+        ssize_t got = read(fd, p, length);
+        if (got <= 0) return 0;
+        p += got;
+        length -= (size_t)got;
+    }
+    return 1;
+}
+
+
+static int send_all(int fd, const void *data, size_t length) {
+    const char *p = data;
+    while (length) {
+        ssize_t sent = write(fd, p, length);
+        if (sent <= 0) return 0;
+        p += sent;
+        length -= (size_t)sent;
+    }
+    return 1;
+}
+
+static int stream_call(unsigned int pc, unsigned int vi, int64_t *r) {
+    const char *path = getenv("EMU_CALL_SOCKET");
+    if (!path || !*path) return 1;
+    if (call_socket < 0) {
+        struct sockaddr_un address = {0};
+        if (strlen(path) >= sizeof address.sun_path) return 0;
+        address.sun_family = AF_UNIX;
+        strcpy(address.sun_path, path);
+        signal(SIGPIPE, SIG_IGN);
+        call_socket = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (call_socket < 0 || connect(call_socket, (struct sockaddr *)&address, sizeof address) < 0) return 0;
+    }
+    uint32_t *rdram = mem_pointer(M64P_DBG_PTR_RDRAM);
+    if (!rdram) return 0;
+    uint32_t size = expansion ? 8u << 20 : 4u << 20;
+    uint32_t instruction = rdram_word(pc);
+    uint32_t target = (uint32_t)r[(instruction >> 21) & 31];
+    if (cached_call(pc, target, (const unsigned char *)rdram)) return 1;
+    uint32_t header[35] = {pc, vi, size};
+    for (int i = 0; i < 32; i++) header[i+3] = (uint32_t)r[i];
+    if (!send_all(call_socket, header, sizeof header)) return 0;
+    uint32_t block[16384];
+    for (size_t at = 0; at < size / 4; at += 16384) {
+        size_t n = size / 4 - at;
+        if (n > 16384) n = 16384;
+        for (size_t i = 0; i < n; i++) block[i] = htonl(rdram[at+i]);
+        if (!send_all(call_socket, block, n * sizeof *block)) return 0;
+    }
+    uint32_t count;
+    if (!receive_all(call_socket, &count, sizeof count) || count > 4096) return 0;
+    if (!count) return 1;
+    uint32_t *ranges = malloc((size_t)count * 2 * sizeof *ranges);
+    if (!ranges) return 0;
+    int okay = receive_all(call_socket, ranges, (size_t)count * 2 * sizeof *ranges);
+    if (okay) remember_call(pc, target, (const unsigned char *)rdram, size, ranges, count);
+    free(ranges);
+    return okay;
+}
+
 static void dbg_update(unsigned int pc) {
     int64_t *r = cpu_data(M64P_CPU_REG_REG);
     unsigned int vi = vi_count();
+    if (r && vi >= report_from && getenv("EMU_CALL_SOCKET")) {
+        for (unsigned int i = 0; i < nbreaks; i++) {
+            if (breaks[i] == pc && !stream_call(pc, vi, r)) {
+                fprintf(stderr, "error call snapshot stream failed\n");
+                do_command(M64CMD_STOP, 0, NULL);
+                return;
+            }
+        }
+    }
     if (r && vi >= report_from && getenv("EMU_RECORD"))
         for (unsigned int i = 0; i < nbreaks; i++)
             if (breaks[i] == pc) record(i, pc, vi, r);

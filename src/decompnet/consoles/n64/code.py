@@ -1148,7 +1148,7 @@ def _apply_overlap_scopes(config, existing, active):
 
 
 def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *, prepare_split=None,
-                     checkpoint=None, expected_config=None, executed_bodies=()) -> list[tuple[int, int, int]]:
+                     checkpoint=None, expected_config=None, executed_bodies=(), runtime_observations=()) -> list[tuple[int, int, int]]:
     """In a project that exists, the functions its split left as data that an import would now find (complete_gaps,
     with the addresses the game was seen running in the project's folder): written into splat's `config` as code
     segments, as an import writes them, and returned as (rom_start, rom_end, vram), one function each. Lets a
@@ -1168,18 +1168,21 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
     inside = _bodies_inside_code(cfg, rom, taken, known_functions, log) if known_functions else []
     # Existing projects can predate the runtime import scan. Observed ranges still need
     # function-boundary analysis and staged verification before they can be added.
-    from . import emulator, loaded_code, runtime_data, runtime_scoped
+    from . import emulator, loaded_code, runtime_data, runtime_indirect, runtime_scoped
+
+    captures = runtime_indirect.validated_observations(rom, runtime_observations, known_functions)
+    captured_bodies = {tuple(item['body']) for item in captures}
+    captured_banks = {tuple(item['bank']) for item in captures}
 
     image = config.parent / (cfg.get('options', {}).get('target_path') or 'rom.z64')
     samples = []
     runtime_banks = []
     overlap_banks = []
     moved_data = set()
+    reviews = []
     if emulator.installed() and image.is_file() and image.read_bytes() == rom:
         log('Running the game to check for directly called code missing from its mappings.')
         cancel = getattr(log, 'cancel_event', None)
-        reviews = []
-
         def inspect(dumps):
             reviews.extend(loaded_code.moved_banks(rom, declared, found + inside, known_functions, dumps,
                                                    getattr(log, 'check_cancel', lambda: None)))
@@ -1214,17 +1217,20 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
                          if not any(a < bank[1] and bank[0] < b for a, b, _ in taken)]
         runtime_banks = [bank for bank in observed['segments'] + overlap_banks
                          if not loaded_code.trap_symbols(rom, [bank])]
-        if runtime_banks and known_functions:
-            from .loader_code import complete
+    runtime_banks = sorted(set(runtime_banks) | captured_banks)
+    overlap_banks = sorted(set(overlap_banks) | captured_banks)
+    if runtime_banks and known_functions:
+        from .loader_code import complete
 
-            established = sorted(set(known_functions) | set(found) | set(inside))
-            tables = [dict(rom_start=a, rom_end=b, vram=v) for a, b, v in runtime_banks]
-            recovered = complete(rom, established, runtime_banks, (), log, table_ranges=tables,
-                                 what='runtime-observed loaded code')
-            extra = set(recovered) - set(established)
-            if reviews:
-                extra = {body for body in extra if safe(body)}
-            found.extend(sorted(extra))
+        established = sorted(set(known_functions) | set(found) | set(inside) | captured_bodies)
+        tables = [dict(rom_start=a, rom_end=b, vram=v) for a, b, v in runtime_banks]
+        recovered = complete(rom, established, runtime_banks, (), log, table_ranges=tables,
+                             what='runtime-observed loaded code')
+        extra = set(recovered) - set(established)
+        if reviews:
+            extra = {body for body in extra if safe(body)}
+        found.extend(sorted(extra))
+    executed_bodies = set(executed_bodies) | captured_bodies
     executed = {body for body in executed_bodies if not any(a < body[1] and body[0] < b for a, b, _ in taken)}
     executed_inside = {body for body in executed_bodies if body not in executed and _cut_ok(cfg, body)
                        and not any(a < body[1] and body[0] < b for a, b, _ in known_functions)}
@@ -1256,6 +1262,22 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
     inside = sorted(set(inside + cuttable))
     new = sorted({body for body in new if body not in children} | moved_data)
     bank_scopes, existing_scopes = _observed_overlap_scopes(runtime_banks, overlap_banks, known, cfg)
+    plans = {}
+    for bank in sorted(captured_banks):
+        plan = runtime_indirect.scope_plan(bank, known, cfg)
+        if plan is not None:
+            plans[bank] = plan
+            bank_scopes[bank] = plan['scope']
+
+    def apply_capture_scopes(proposed, selected):
+        applied = set()
+        for (a, b, v), plan in plans.items():
+            if not any(a <= lo < hi <= b and address-lo == v-a for lo, hi, address in selected):
+                continue
+            key = (plan['scope'], tuple(sorted(plan['changes'].items())))
+            if key not in applied:
+                runtime_indirect.apply_scope_plan(proposed, plan)
+                applied.add(key)
 
     def overlap_scope(body):
         lo, hi, address = body
@@ -1312,6 +1334,7 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
                 chosen = {(e['rom_start'], e['rom_end'], e['vram']) for e in selected}
                 staged.write_text(original, encoding='utf-8')
                 proposed = yaml.safe_load(original)
+                apply_capture_scopes(proposed, new_bodies & chosen)
                 _apply_overlap_scopes(proposed, existing_scopes,
                                       {scopes.get(body[0], '') for body in chosen})
                 if inserts := sorted(new_bodies & chosen):
@@ -1436,6 +1459,7 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
         staged = Path(tmp) / 'game.yaml'
         staged.write_text(initial_text, encoding='utf-8')
         cfg = yaml.safe_load(initial_text)
+        apply_capture_scopes(cfg, new)
         _apply_overlap_scopes(cfg, existing_scopes, {scopes.get(body[0], '') for body in new})
         if new:
             insert_segments(staged, cfg, new, len(rom), scopes=scopes, runtime_data=moved_data)
@@ -1455,13 +1479,27 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
 
 def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print):
     """Run the verified existing-project search on the new split until it stops finding code."""
+    from ...rom import runtime_memory
+    from . import runtime_indirect
+
     while True:
         getattr(log, 'check_cancel', lambda: None)()
         known = [(fn.rom, fn.rom + fn.size, fn.vram) for fn in result.functions
                  if fn.rom is not None and fn.vram is not None and fn.size > 0]
         before = result.config_path.read_text(encoding='utf-8')
         try:
-            bodies = missed_functions(result.config_path, (workdir / result.image).read_bytes(), log, known)
+            image_path = workdir / result.image
+            image = image_path.read_bytes()
+            functions = [dict(name=fn.name, rom=fn.rom, size=fn.size, vram=fn.vram) for fn in result.functions]
+            observation = console.observe_indirect_calls(image_path, image, functions, log)
+            captures = runtime_indirect.validated_observations(image, observation['observations'], known)
+            if not observation['complete']:
+                note = 'Indirect-call observation was incomplete; some code may still need review.'
+                log(note)
+                if hasattr(result, 'coverage_notes') and note not in result.coverage_notes:
+                    result.coverage_notes.append(note)
+            kwargs = {'runtime_observations': captures} if captures else {}
+            bodies = missed_functions(result.config_path, image, log, known, **kwargs)
         except (RomError, OSError, ValueError) as error:
             getattr(log, 'check_cancel', lambda: None)()
             if result.config_path.read_text(encoding='utf-8') != before:
@@ -1477,6 +1515,9 @@ def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print
             getattr(log, 'check_cancel', lambda: None)()
             split.write_config_atomic(result.config_path, before)
             restored = split.resplit_prepared(workdir, rom_name, console, result, symbols=symbols, log=log)
+            restored.runtime_memory = getattr(result, 'runtime_memory', None)
+            restored.coverage_notes = list(dict.fromkeys(getattr(result, 'coverage_notes', [])
+                                                        + getattr(restored, 'coverage_notes', [])))
             if not set(known).issubset({(fn.rom, fn.rom + fn.size, fn.vram) for fn in restored.functions
                                         if fn.rom is not None}):
                 raise RomError('The previous import split could not be reproduced. Retry the import.') from error
@@ -1488,6 +1529,9 @@ def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print
         if lost or not set(bodies) & retained:
             split.write_config_atomic(result.config_path, before)
             restored = split.resplit_prepared(workdir, rom_name, console, result, symbols=symbols, log=log)
+            restored.runtime_memory = getattr(result, 'runtime_memory', None)
+            restored.coverage_notes = list(dict.fromkeys(getattr(result, 'coverage_notes', [])
+                                                        + getattr(restored, 'coverage_notes', [])))
             if not set(known).issubset({(fn.rom, fn.rom + fn.size, fn.vram) for fn in restored.functions
                                         if fn.rom is not None}):
                 raise RomError('The previous import split could not be reproduced. Retry the import.')
@@ -1497,6 +1541,11 @@ def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print
         if missed:
             log(f'Left {len(missed)} staged bod{"y" if len(missed) == 1 else "ies"} for boundary review '
                 'after the final split combined or changed them.')
+        previous_memory = getattr(result, 'runtime_memory', None)
+        evidence = runtime_memory.merge_observations(image, captures, set(bodies) & retained, previous_memory)
+        updated.runtime_memory = evidence if evidence['contexts'] else previous_memory
+        updated.coverage_notes = list(dict.fromkeys(getattr(result, 'coverage_notes', [])
+                                                   + getattr(updated, 'coverage_notes', [])))
         result = updated
 
 

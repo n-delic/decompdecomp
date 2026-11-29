@@ -547,11 +547,19 @@ class Nintendo64(Console):
         return {'uso': info}
 
     def missed_functions(self, config: Path, image: bytes, log=print, known=(), *, prepare_split=None,
-                         checkpoint=None, expected_config=None, executed_bodies=()) -> list[tuple[int, int, int]] | None:
+                         checkpoint=None, expected_config=None, executed_bodies=(), runtime_observations=()) -> list[tuple[int, int, int]] | None:
         from .code import missed_functions
 
         return missed_functions(config, image, log, known, prepare_split=prepare_split, checkpoint=checkpoint,
-                                expected_config=expected_config, executed_bodies=executed_bodies)
+                                expected_config=expected_config, executed_bodies=executed_bodies,
+                                runtime_observations=runtime_observations)
+
+    def observe_indirect_calls(self, image_path, image, functions, log=print):
+        from . import emulator, runtime_indirect
+
+        if not emulator.installed() or not image_path.is_file() or image_path.read_bytes() != image:
+            return {'observations': [], 'complete': False}
+        return runtime_indirect.observe(image_path, image, functions, log)
 
     def preserve_reimport_entries(self, net, project, result, image, rows, log=print):
         from .reimport_preserve import preserve

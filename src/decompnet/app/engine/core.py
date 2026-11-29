@@ -272,6 +272,9 @@ class Core(Network):
 
     def _rom(self, proj) -> tuple[bytes, list[split.Segment]]:
         if proj["id"] not in self._roms:
+            # Runtime-evidence hashes follow this cache, without retaining
+            # another copy of an idle project's ROM bytes.
+            self.__dict__.get('_runtime_memory_hashes', {}).pop(proj['id'], None)
             cfg = self.cfg(proj)
             rom = (Path(proj["root"]) / cfg["rom"]["file"]).read_bytes()
             segs = [split.Segment(**s) for s in cfg["segments"]]
@@ -294,14 +297,24 @@ class Core(Network):
         owner = next((s for s in segs if offset is not None and s.rom_start <= offset < s.rom_end), None)
         rooted = "root" in proj.keys()
         extra = None
+        observed = None
         if owner is not None and rooted:
             from ...rom.memory import overlay_reader
-            extra = overlay_reader(Path(proj["root"]), self.cfg(proj)["rom"]["sha1"], owner.name)
+            cfg = self.cfg(proj)
+            extra = overlay_reader(Path(proj["root"]), cfg["rom"]["sha1"], owner.name)
+            if function is not None and (evidence := cfg.get('runtime_memory')) is not None:
+                from ...rom import runtime_memory
+                cached = self.__dict__.setdefault('_runtime_memory_hashes', {})
+                if proj['id'] not in cached:
+                    cached[proj['id']] = hashlib.sha1(rom).hexdigest()
+                observed = runtime_memory.reader(rom, evidence, function, cached[proj['id']])
 
         images = _load_images(self, proj) if rooted else []
 
         def read(addr: int, n: int) -> bytes | None:
             if extra is not None and (data := extra(addr, n)) is not None:
+                return data
+            if observed is not None and (data := observed(addr, n)) is not None:
                 return data
             if owner is not None and owner.contains(addr, n):
                 candidates = [owner]

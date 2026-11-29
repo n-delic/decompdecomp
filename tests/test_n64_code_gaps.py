@@ -18,8 +18,8 @@ def test_import_keeps_safe_recovered_entries_and_rolls_back_unsafe_resplits(tmp_
     config = tmp_path / 'game.yaml'
     config.write_text('original')
     (tmp_path / 'rom.z64').write_bytes(bytes(64))
-    old = SimpleNamespace(rom=0, size=8, vram=0x80001000)
-    found = SimpleNamespace(rom=16, size=8, vram=0x80001010)
+    old = SimpleNamespace(name='old', rom=0, size=8, vram=0x80001000)
+    found = SimpleNamespace(name='found', rom=16, size=8, vram=0x80001010)
     base = SimpleNamespace(config_path=config, image='rom.z64', functions=[old])
     updated = SimpleNamespace(config_path=config, image='rom.z64', functions=(
         [old, found] if outcome == 'partial' else [found] if outcome == 'lost_existing' else [old]))
@@ -41,7 +41,8 @@ def test_import_keeps_safe_recovered_entries_and_rolls_back_unsafe_resplits(tmp_
         return updated
 
     monkeypatch.setattr(split, 'resplit_prepared', resplit)
-    result = code.finish_import(base, tmp_path, 'rom.z64', object(), log=lambda *_: None)
+    console = SimpleNamespace(observe_indirect_calls=lambda *_: {'observations': [], 'complete': True})
+    result = code.finish_import(base, tmp_path, 'rom.z64', console, log=lambda *_: None)
     assert result is (updated if outcome == 'partial' else base)
     assert config.read_text() == ('updated' if outcome == 'partial' else 'original')
 
@@ -79,7 +80,7 @@ def test_import_repeats_recovery_until_no_more_bodies(tmp_path, monkeypatch):
     config = tmp_path / 'game.yaml'
     config.write_text('original')
     (tmp_path / 'rom.z64').write_bytes(bytes(64))
-    functions = [SimpleNamespace(rom=n, size=8, vram=0x80001000 + n) for n in (0, 16, 32)]
+    functions = [SimpleNamespace(name=f'fn_{n}', rom=n, size=8, vram=0x80001000 + n) for n in (0, 16, 32)]
     results = [SimpleNamespace(config_path=config, image='rom.z64', functions=functions[:n]) for n in (1, 2, 3)]
     scans = []
 
@@ -93,8 +94,40 @@ def test_import_repeats_recovery_until_no_more_bodies(tmp_path, monkeypatch):
 
     monkeypatch.setattr(code, 'missed_functions', recover)
     monkeypatch.setattr(split, 'resplit_prepared', lambda *_args, **_kwargs: results[int(config.read_text())])
-    assert code.finish_import(results[0], tmp_path, 'rom.z64', object(), log=lambda *_: None) is results[2]
+    console = SimpleNamespace(observe_indirect_calls=lambda *_: {'observations': [], 'complete': True})
+    assert code.finish_import(results[0], tmp_path, 'rom.z64', console, log=lambda *_: None) is results[2]
     assert [len(known) for known in scans] == [1, 2, 3]
+
+
+def test_import_keeps_runtime_evidence_only_for_retained_bodies(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from decompnet.consoles.n64 import code, runtime_indirect
+    from decompnet.rom import split
+
+    config = tmp_path / 'game.yaml'
+    config.write_text('original')
+    (tmp_path / 'rom.z64').write_bytes(bytes(64))
+    old = SimpleNamespace(name='old', rom=0, size=8, vram=0x80001000)
+    found = SimpleNamespace(name='found', rom=16, size=8, vram=0x80001010)
+    first = SimpleNamespace(config_path=config, image='rom.z64', functions=[old])
+    second = SimpleNamespace(config_path=config, image='rom.z64', functions=[old, found])
+    observed = {'bank': (0, 64, 0x80001000)}
+    console = SimpleNamespace(observe_indirect_calls=lambda *_: {'observations': [observed], 'complete': True})
+    monkeypatch.setattr(runtime_indirect, 'validated_observations', lambda _image, rows, _known: rows)
+
+    def recover(path, _image, _log, known, **kwargs):
+        assert kwargs['runtime_observations'] == [observed]
+        if len(known) == 2:
+            return []
+        path.write_text('updated')
+        return [(16, 24, 0x80001010), (32, 40, 0x80001020)]
+
+    monkeypatch.setattr(code, 'missed_functions', recover)
+    monkeypatch.setattr(split, 'resplit_prepared', lambda *_args, **_kwargs: second)
+    result = code.finish_import(first, tmp_path, 'rom.z64', console, log=lambda *_: None)
+    assert result.runtime_memory['contexts'] == [
+        {'body': [16, 24, 0x80001010], 'bank': [0, 64, 0x80001000]}]
 
 
 def test_exact_sdk_body_before_a_function_uses_its_true_entry(monkeypatch):

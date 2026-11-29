@@ -91,3 +91,39 @@ def test_judge_passes_caller_context_and_does_not_accept_foreign_helper(helper):
     assert candidate == helper
     assert exact == (helper == b"CCCC")
     assert bool(problems) == (not exact)
+
+
+def test_runtime_bank_selects_the_callers_observed_original_bytes(tmp_path):
+    import hashlib
+
+    rom = b'AAAABBBBCCCCDDDD'
+    net = engine([Segment('owner', 0, 8, 0x1000, 'slot'), Segment('other', 12, 16, 0x1008, 'slot')])
+    net._roms[1] = (rom, net._roms[1][1])
+    spec = dict(image_sha1=hashlib.sha1(rom).hexdigest(), contexts=[dict(
+        body=[0, 4, 0x1000], bank=[0, 12, 0x1000])])
+    net.cfg = lambda proj: dict(rom=dict(sha1='unused'), runtime_memory=spec)
+    proj = {'id': 1, 'root': str(tmp_path)}
+    fn = dict(name='entry', rom_offset=0, vram=0x1000, size=4)
+    assert net.reader(proj, fn)(0x1008, 4) == b'CCCC'
+    # Evidence is bound to this exact function and cannot silently affect another.
+    assert net.reader(proj, dict(fn, size=8))(0x1008, 4) == b'DDDD'
+
+
+def test_runtime_bank_hash_is_rechecked_after_the_rom_cache_is_reloaded(tmp_path):
+    import hashlib
+
+    rom = b'AAAABBBBCCCCDDDD'
+    path = tmp_path/'rom.z64'; path.write_bytes(rom)
+    spec = dict(image_sha1=hashlib.sha1(rom).hexdigest(), contexts=[dict(
+        body=[0, 4, 0x1000], bank=[0, 12, 0x1000])])
+    net = object.__new__(Core)
+    net._roms = {}
+    net.cfg = lambda proj: dict(rom=dict(file='rom.z64', sha1='unused'), runtime_memory=spec,
+                                segments=[vars(Segment('owner', 0, 8, 0x1000, 'slot'))])
+    proj = {'id': 1, 'root': str(tmp_path)}
+    fn = dict(name='entry', rom_offset=0, vram=0x1000, size=4)
+    assert net.reader(proj, fn)(0x1008, 4) == b'CCCC'
+    path.write_bytes(b'AAAABBBBXXXXDDDD')
+    net._roms.pop(1)
+    with pytest.raises(NetworkError, match='another image'):
+        net.reader(proj, fn)
