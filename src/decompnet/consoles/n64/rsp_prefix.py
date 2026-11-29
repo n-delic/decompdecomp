@@ -204,6 +204,43 @@ def graphics_spans(image):
                 break
 
 
+
+def graphics_overlay_blocks(image):
+    """Recognize a vector-rich overlay immediately following a verified graphics task."""
+    entry = bytes.fromhex('4a00002cc81f201bc81e201c')
+    overlay_entry = bytes.fromhex('201f1088200c4000408c20000000000d')
+    for start, end in graphics_spans(image):
+        if (end-start != 0x10d0 or end+0x1000 > len(image)
+                or image[start+0xd0:start+0xd0+len(entry)] != entry
+                or image[end:end+len(overlay_entry)] != overlay_entry):
+            continue
+        last = int.from_bytes(image[end-4:end], 'big')
+        if last >> 26 != 2 or not 0x400 <= last & 0x3ffffff < 0x800:
+            continue
+        words = struct.unpack_from('>1024I', image, end)
+        targets = {word & 0x3ffffff for word in words if word >> 26 in (2, 3)}
+        if sum(map(_vector, words)) < _MIN_VECTORS or sum(0x400 <= t < 0x800 for t in targets) < 3:
+            continue
+        # Some tasks keep another vector-rich overlay immediately after this
+        # block. A closing IMEM jump, padding, and a closed scalar frame bound
+        # the additional source evidence; only the first overlay is classified.
+        source_end = end+0x1000
+        for at in range(source_end+0x100, min(end+0x3000, len(image)-68), 16):
+            jump, zero0, zero1, frame = struct.unpack_from('>4I', image, at-12)
+            target = jump & 0x3ffffff
+            if (jump >> 26 != 2 or not (0x400 <= target < 0x800 or 0x1000400 <= target < 0x1000800)
+                    or zero0 or zero1 or not is_frame(frame)):
+                continue
+            following = struct.unpack_from('>16I', image, at+4)
+            if (not any(word & 0xffff0000 == 0xafbf0000 for word in following)
+                    or not called_extent(image, at, min(at+0x400, len(image)), 0x80000000)):
+                continue
+            tail = struct.unpack_from(f'>{(at-source_end)//4}I', image, source_end)
+            if sum(map(_vector, tail)) >= _MIN_VECTORS:
+                source_end = at
+                break
+        yield start, source_end, end, end+0x1000
+
 def trim(image, found, known, log=print):
     """Trim a vector-code prefix only where scalar calls establish the CPU boundary."""
     ranges = [*known, *found]
