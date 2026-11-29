@@ -1853,3 +1853,22 @@ def test_distant_identical_fragment_requires_closed_called_donor(monkeypatch, ca
     result = automatic_boundaries.distant_stale_fragments([first, part, following, body], bytes(image), 'big',
                                                          consoles.get('n64'), segments, owner, set(), refs, calls, [])
     assert result == ({(part.rom, part.vram)} if case == 'valid' else set())
+
+
+@pytest.mark.parametrize('case', ['table', 'entry', 'single_filename', 'mapped_tail'])
+def test_terminal_filename_table_can_start_inside_false_function(case):
+    previous = [0x24020001]*3 + [0x03e00008, 0]
+    prefix = b'data/court/court.bin\0\0\0\0rb\0\0\0\0\0\0data/target/target.tx\0'
+    if case == 'single_filename':
+        prefix = b'data/court/court.bin\0\0\0\0rb\0' + bytes(64)
+    filler = [0x00031843, int.from_bytes(prefix[:4], 'big'), int.from_bytes(prefix[4:8], 'big')]
+    split = len(previous)*4
+    image, functions, segments = fixture(previous+filler, cuts=(0, split, split+12))
+    image += prefix[8:] + bytes(64)
+    if case == 'mapped_tail':
+        segments.append(Segment('other', split+12, split+28, BASE+0x1000))
+    symbols = [f'entry = 0x{BASE+split:08X}; // type:func'] if case == 'entry' else ()
+    data = []
+    result = repair(functions, data, image, consoles.get('n64'), segments, symbols=symbols)
+    assert any(fn.rom == split for fn in result) == (case != 'table')
+    assert any(item.rom == split and item.boundary_proven for item in data) == (case == 'table')
