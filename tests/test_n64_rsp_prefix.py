@@ -210,3 +210,45 @@ def test_standard_boot_and_vector_setup_needs_rsp_body_evidence(tmp_path):
                                    (0x11d0, len(padded), 0x800011d0)]
     image[0x300:0x30c] = bytes(12)
     assert not list(graphics_spans(image))
+
+
+def test_graphics_overlay_block_requires_known_boot_and_vector_evidence():
+    from decompnet.consoles.n64.port import RSPBOOT
+    from decompnet.consoles.n64.rsp_prefix import graphics_overlay_blocks
+
+    image = bytearray(0xd0+0x2000)
+    image[:len(RSPBOOT)] = RSPBOOT
+    code, overlay = 0xd0, 0x10d0
+    image[code:code+12] = bytes.fromhex('4a00002cc81f201bc81e201c')
+    image[overlay:overlay+16] = bytes.fromhex('201f1088200c4000408c20000000000d')
+    for base in (code, overlay):
+        for i in range(64):
+            struct.pack_into('>I', image, base+0x100+i*4, 0x4a000037)
+        for i in range(3):
+            struct.pack_into('>I', image, base+0x300+i*4, 0x08000400+i)
+    struct.pack_into('>I', image, overlay-4, 0x080007f6)
+    assert list(graphics_overlay_blocks(image)) == [(0, len(image), overlay, len(image))]
+    image[overlay+0x100:overlay+0x200] = bytes(0x100)
+    assert not list(graphics_overlay_blocks(image))
+
+
+def test_graphics_overlay_extends_sources_only_after_bounded_vector_tail():
+    from decompnet.consoles.n64.port import RSPBOOT
+    from decompnet.consoles.n64.rsp_prefix import graphics_overlay_blocks
+
+    end = 0x10d0
+    source_end = end+0x1240
+    image = bytearray(source_end+0x200)
+    image[:len(RSPBOOT)] = RSPBOOT
+    image[0xd0:0xdc] = bytes.fromhex('4a00002cc81f201bc81e201c')
+    image[end:end+16] = bytes.fromhex('201f1088200c4000408c20000000000d')
+    for base in (0xd0, end, end+0x1000):
+        for i in range(64): struct.pack_into('>I', image, base+0x100+i*4, 0x4a000037)
+    for base in (0xd0, end):
+        for i in range(3): struct.pack_into('>I', image, base+0x300+i*4, 0x08000400+i)
+    struct.pack_into('>I', image, end-4, 0x080007f6)
+    struct.pack_into('>4I', image, source_end-12, 0x09000446, 0, 0, 0x27bdffe8)
+    struct.pack_into('>4I', image, source_end+4, 0xafbf0010, 0x8fbf0010, 0x03e00008, 0x27bd0018)
+    assert list(graphics_overlay_blocks(image)) == [(0, source_end, end, end+0x1000)]
+    image[source_end-8:source_end-4] = b'\0\0\0\1'
+    assert list(graphics_overlay_blocks(image)) == [(0, end+0x1000, end, end+0x1000)]

@@ -571,6 +571,11 @@ class Nintendo64(Console):
 
         return is_data(image, offset)
 
+    def import_coprocessor_overlays(self, image):
+        from .rsp_prefix import graphics_overlay_blocks
+
+        return graphics_overlay_blocks(image)
+
     def import_encoded_payload(self, image, offset, *, check=lambda: None):
         from decompassets.n64.runtime_ring12_indexed import containing_record
 

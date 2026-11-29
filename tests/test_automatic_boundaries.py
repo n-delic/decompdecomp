@@ -1,4 +1,5 @@
 """Automatic import repair preserves bytes and declines independent or ambiguous entries."""
+import struct
 from dataclasses import replace
 from pathlib import Path
 
@@ -2096,5 +2097,39 @@ def test_unentered_call_before_frame_preserves_possible_entries(case, monkeypatc
         assert removed == {12}
         assert [(f.vram, f.size) for f in result] == [(BASE, 12), (BASE+20, 32), (head, 32), (BASE+84, 24)]
         assert data[0].rom == 12 and data[0].size == 8 and data[0].boundary_proven
+    else:
+        assert not removed and result == functions
+
+
+@pytest.mark.parametrize('case', ['valid', 'external_ref', 'external_branch', 'pointer', 'explicit', 'alias',
+                                  'overlap', 'data_overlap', 'scalar', 'no_overlay', 'raw_pointer', 'parsed_source'])
+def test_coprocessor_overlay_fragment_keeps_possible_cpu_entries(case, monkeypatch):
+    from decompnet.rom.automatic_boundaries import _coprocessor_overlay_fragments
+
+    image, functions, segments = fixture([0, 0, 0, 0, 0xe9f91879, 0xe9fa0a67, 0, 0], cuts=(0, 16, 24, 32))
+    target = BASE+16
+    refs, explicit, pointers, data = {target: {(4, 'rsp')}}, set(), set(), []
+    overlay = [(0, 32, 16, 32)] if case != 'no_overlay' else []
+    monkeypatch.setattr(type(consoles.get('n64')), 'import_coprocessor_overlays', lambda self, image: overlay)
+    if case == 'external_ref': refs[target].add((28, 'cpu'))
+    if case == 'external_branch':
+        words = list(struct.unpack('>8I', image));words[7] = 0x08000000 | ((target >> 2) & 0x3ffffff)
+        image, functions, segments = fixture(words, cuts=(0, 16, 24, 32))
+    if case == 'pointer': pointers.add(target+4)
+    if case == 'explicit': explicit.add(target)
+    if case == 'alias': functions[1].entry_aliases[target] = 'independent_entry'
+    if case == 'overlap': segments.append(Segment('overlay', 0, len(image), BASE))
+    if case == 'data_overlap': data.append(DataSymbol('existing', target, 16, 4, 'data'))
+    if case == 'scalar':
+        words = list(struct.unpack('>8I', image));words[5] = 0x24020001
+        image, functions, segments = fixture(words, cuts=(0, 16, 24, 32))
+    if case == 'raw_pointer': image += target.to_bytes(4, 'big')
+    if case != 'parsed_source':
+        functions = functions[1:]  # The verified RSP source is not parsed CPU code.
+    result, removed = _coprocessor_overlay_fragments(functions, data, image, consoles.get('n64'), segments,
+        lambda _: (0, ''), explicit, pointers, refs)
+    if case == 'valid':
+        assert removed == {16} and len(result) == 1
+        assert data[0].rom == 16 and data[0].size == 8 and data[0].boundary_proven
     else:
         assert not removed and result == functions

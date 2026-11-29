@@ -364,6 +364,10 @@ class Console:
         """Recognise a word whose native container gives it a data role."""
         return False
 
+    def import_coprocessor_overlays(self, image):
+        """Return proven coprocessor source and overlay spans for import evidence."""
+        return ()
+
     def import_encoded_payload(self, image, offset, *, check=lambda: None):
         """Return a validated encoded span and decoded bytes around a possible pointer."""
         return None

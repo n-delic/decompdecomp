@@ -910,6 +910,52 @@ def _unentered_call_before_frame(functions, data, image, console, segments, owne
         result.extend(item if isinstance(item, list) else [item])
     return result, removed
 
+
+def _coprocessor_overlay_fragments(functions, data, image, console, segments, owner, explicit, pointers, references):
+    """Preserve proven coprocessor vector fragments without hiding CPU entries."""
+    from ..arch.mips_references import references as raw_references
+    from .split import DataSymbol
+
+    if not console.big_endian:
+        return functions, set()
+    overlays = list(console.import_coprocessor_overlays(image))
+    candidates = []
+    for fn in functions:
+        if (not 8 <= fn.size <= 64 or fn.size % 4 or fn.name != f'func_{fn.vram:08X}'
+                or fn.entry_aliases or any(line.word >> 26 not in (0x32, 0x3a) for line in fn.lines)):
+            continue
+        spans = [span for span in overlays if span[2] <= fn.rom and fn.rom+fn.size <= span[3]]
+        if len(spans) == 1:
+            candidates.append((fn, spans[0]))
+    if not candidates:
+        return functions, set()
+    targets = {address for fn, _ in candidates for address in range(fn.vram, fn.vram+fn.size, 4)}
+    source_lines = {line.rom for fn in functions for line in fn.lines}
+    raw = defaultdict(set)
+    for segment in segments:
+        for target, source, kind in raw_references(
+                image, segment.rom_start, min(segment.rom_end, len(image)), segment.vram):
+            if target in targets:
+                raw[target].add(source)
+    removed = set()
+    for fn, (source_lo, source_hi, overlay_lo, _) in candidates:
+        if (owner(fn)[0] < 0 or any(a in explicit or a in pointers or a in fn.entry_aliases
+                or a.to_bytes(4, 'big') in image
+                or any(not (source_lo <= source < source_hi and source not in source_lines)
+                       for source, _ in references.get(a, ()))
+                or any(not (source_lo <= source < source_hi and source not in source_lines)
+                       for source in raw.get(a, ()))
+                for a in range(fn.vram, fn.vram+fn.size, 4))
+                or any(d.rom is not None and d.rom < fn.rom+fn.size and fn.rom < d.rom+d.size for d in data)
+                or sum(s.rom_start < fn.rom+fn.size and fn.rom < s.rom_end for s in segments) != 1
+                or sum(s.vram < fn.vram+fn.size and fn.vram < s.vram+s.rom_end-s.rom_start
+                       for s in segments) != 1
+                or image[fn.rom:fn.rom+fn.size] != b''.join(line.word.to_bytes(4, 'big') for line in fn.lines)):
+            continue
+        data.append(DataSymbol(f'D_{fn.vram:08X}', fn.vram, fn.rom, fn.size, 'data', boundary_proven=True))
+        removed.add(fn.rom)
+    return [fn for fn in functions if fn.rom not in removed], removed
+
 def repair(functions, data, image, console, segments, *, symbols=(), log=print, inline_data=()):
     """Keep all original instructions while joining/splitting strictly validated bodies."""
     if console.arch!='mips':return functions
@@ -983,7 +1029,9 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
     functions, dead_frame_calls = _unentered_call_before_frame(
         functions, data, image, console, segments, owner, explicit, pointers, references,
         check=getattr(log, 'check_cancel', lambda: None))
-    if dead_prefixes or dead_thread_prefixes or dead_invalid or dead_loop_calls or dead_frame_calls:
+    functions, coprocessor_fragments = _coprocessor_overlay_fragments(
+        functions, data, image, console, segments, owner, explicit, pointers, references)
+    if dead_prefixes or dead_thread_prefixes or dead_invalid or dead_loop_calls or dead_frame_calls or coprocessor_fragments:
         starts = {fn.vram for fn in functions}
         names = {fn.name: fn.vram for fn in functions}
         for fn in functions:
@@ -1000,6 +1048,8 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
             log(f'Preserved {len(dead_loop_calls)} unentered calls and recovered their closed loops.')
         if dead_frame_calls:
             log(f'Preserved {len(dead_frame_calls)} unentered calls and recovered their closed frames.')
+        if coprocessor_fragments:
+            log(f'Preserved {len(coprocessor_fragments)} unentered coprocessor fragments as data.')
     named_or_pointed = explicit | pointers
     for dest,offset,segment in shared:
         references[dest].discard((offset,segment))
