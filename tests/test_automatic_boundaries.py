@@ -13,6 +13,69 @@ BASE=0x80001000
 BODY=[0x27bdffe8,0xafbf0014,0x10000001,0,0x8fbf0014,0,0x03e00008,0x27bd0018]
 
 
+@pytest.mark.parametrize('expression,offset', [
+    ('%hi(entry + 0x8)', 8), ('%lo(entry-4)', -4), ('entry + 12', 12), ('entry', 0),
+    ('%hi(entry + 8 + other)', 0),
+])
+def test_operand_symbol_offsets_protect_the_referenced_address(expression, offset):
+    from decompnet.rom.automatic_boundaries import _operand_symbols
+
+    assert list(_operand_symbols(expression, {'entry': BASE})) == [('entry', BASE + offset)]
+
+
+def test_offset_reference_does_not_protect_the_base():
+    from decompnet.rom.automatic_boundaries import _scan_image_and_references_python
+
+    image, functions, _ = fixture([0, 0], cuts=(0, 8))
+    functions[0].lines[0] = replace(functions[0].lines[0], operands='%hi(entry + 0x8)')
+    _, references, *_ = _scan_image_and_references_python(
+        functions, image, consoles.get('n64'), set(), [], set(), [], {'entry': BASE})
+    assert BASE not in references
+    assert references[BASE + 8] == {(0, 'code')}
+
+
+def test_gateway_resolves_offset_references_like_python():
+    from decompnet.rom.automatic_boundaries import _scan_image_and_references_python, _scan_image_and_references_rust
+
+    image, functions, _ = fixture([0, 0], cuts=(0, 8))
+    functions[0].lines[0] = replace(functions[0].lines[0], operands='%hi(entry + 0x8)')
+    functions[0].lines[1] = replace(functions[0].lines[1], operands='%lo(entry - 4)')
+    args = (functions, image, consoles.get('n64'), set(), [], set(), [], {'entry': BASE})
+    expected = _scan_image_and_references_python(*args)
+    actual = _scan_image_and_references_rust(*args)
+    if actual is None:
+        pytest.skip('automatic-boundaries gateway not installed')
+    assert actual[:4] == expected[:4]
+    assert actual[4].keys() == expected[4].keys()
+
+
+def test_gateway_receives_normalized_offset_symbols(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from decompnet.app import mcp_gateway
+    from decompnet.rom import automatic_boundaries
+
+    image, functions, _ = fixture([0], cuts=(0, 4))
+    functions[0].lines[0] = replace(functions[0].lines[0], operands='%hi(entry + 0x8)')
+    monkeypatch.setattr(mcp_gateway, 'program', lambda: Path('/gateway'))
+
+    def run(*args, input, **kwargs):
+        request = json.loads(input)
+        operand = request['functions'][0]['lines'][0]['operands']
+        alias = operand.removeprefix('%hi(').removesuffix(')')
+        assert request['names'][alias] == BASE + 8
+        return SimpleNamespace(returncode=0, stdout=json.dumps({
+            'pointers': [], 'zero_entry_offsets': [], 'references': [[BASE+8, 0, 'code']],
+            'direct_calls': [], 'transfer_targets': [], 'reference_bodies': [[0, 0]],
+        }))
+
+    monkeypatch.setattr(automatic_boundaries.subprocess, 'run', run)
+    result = automatic_boundaries._scan_image_and_references_rust(
+        functions, image, consoles.get('n64'), set(), [], set(), [], {'entry': BASE})
+    assert result[1][BASE + 8] == {(0, 'code')}
+
+
 def fixture(words=BODY,cuts=(0,12,32),order='big'):
     image=b''.join(w.to_bytes(4,order) for w in words)
     functions=[]

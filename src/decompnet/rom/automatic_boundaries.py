@@ -208,6 +208,23 @@ def _indexed_store_references(fn):
     return out
 
 
+_OPERAND_SYMBOL = re.compile(r'[\w.]+(?:\s*([+-])\s*(0[xX][0-9a-fA-F]+|[0-9]+)(?![\w.])(?=\s*(?:[),]|$)))?')
+
+
+def _operand_symbols(operands, names):
+    """Resolve a symbol's literal addend so a reference protects its actual entry."""
+    for match in _OPERAND_SYMBOL.finditer(operands):
+        token = re.match(r'[\w.]+', match.group()).group()
+        if token not in names:
+            continue
+        address = names[token]
+        if match.group(1):
+            value = match.group(2)
+            delta = int(value, 16 if value.lower().startswith('0x') else 10)
+            address = (address + (delta if match.group(1) == '+' else -delta)) & 0xffffffff
+        yield token, address
+
+
 def _scan_image_and_references_python(functions, image, console, starts, slots, store_tails, shared, names):
     """Pure-Python full-ROM pointer scan and per-instruction reference extraction."""
     fmt = '>I' if console.big_endian else '<I'
@@ -241,14 +258,12 @@ def _scan_image_and_references_python(functions, image, console, starts, slots, 
                 dest = line.vram + 4 + (delta - 0x10000 if delta & 0x8000 else delta) * 4
                 references[dest].add((line.rom, fn.segment))
                 transfer_targets.add(dest)
-            for token in re.findall(r'[\w.]+', line.operands):
-                if token in names:
-                    address = names[token]
-                    if (address in store_tails and token in store_refs.get(line.rom, ())
-                            and any(s.contains(address, 4) and not s.rom_start <= line.rom < s.rom_end for s in slots)):
-                        continue
-                    references[address].add((line.rom, fn.segment))
-                    reference_bodies[line.rom] = fn
+            for token, address in _operand_symbols(line.operands, names):
+                if (address in store_tails and token in store_refs.get(line.rom, ())
+                        and any(s.contains(address, 4) and not s.rom_start <= line.rom < s.rom_end for s in slots)):
+                    continue
+                references[address].add((line.rom, fn.segment))
+                reference_bodies[line.rom] = fn
     return pointers, references, direct_calls, transfer_targets, reference_bodies
 
 
@@ -260,18 +275,42 @@ def _scan_image_and_references_rust(functions, image, console, starts, slots, st
         return None
     zero_entries = {fn.vram for fn in functions if fn.size == 4 and not fn.lines[0].word}
     func_payload = []
+    # Normalize expressions before sending them to the gateway, including older
+    # installed workers that only understand plain symbol tokens.
+    gateway_names = dict(names)
+    aliases = {}
+
+    def normalized(operands):
+        def substitute(match):
+            resolved = list(_operand_symbols(match.group(), names))
+            if not resolved or not match.group(1):
+                return match.group()
+            token, address = resolved[0]
+            key = (token, address)
+            if key not in aliases:
+                alias = f'__decomp_offset_{len(aliases)}'
+                while alias in gateway_names:
+                    alias += '_'
+                aliases[key] = alias
+                gateway_names[alias] = address
+            return aliases[key]
+        return _OPERAND_SYMBOL.sub(substitute, operands)
+
     for fn in functions:
         store_refs = _indexed_store_references(fn) if slots else {}
+        normalized_lines = [(line, normalized(line.operands)) for line in fn.lines]
         func_payload.append({
             'segment': fn.segment,
             'lines': [
-                {'rom': line.rom, 'vram': line.vram, 'word': line.word, 'operands': line.operands}
-                for line in fn.lines
+                {'rom': line.rom, 'vram': line.vram, 'word': line.word, 'operands': operands}
+                for line, operands in normalized_lines
             ],
             'store_refs': [
-                [rom, sym]
+                [rom, aliases.get((sym, address), sym)]
                 for rom, syms in store_refs.items()
                 for sym in syms
+                for line in fn.lines if line.rom == rom
+                for token, address in _operand_symbols(line.operands, names) if token == sym
             ],
         })
     payload = {
@@ -284,7 +323,7 @@ def _scan_image_and_references_rust(functions, image, console, starts, slots, st
         ],
         'store_tails': list(store_tails),
         'shared_calls': [[dest, off, seg] for dest, off, seg in shared],
-        'names': dict(names),
+        'names': gateway_names,
         'functions': func_payload,
     }
     tmp_path = None
@@ -1733,7 +1772,10 @@ def recover_segment_switch_data(functions, data, image, order, tables, protected
         constant_prefix = raw[:16] == (0x30000000).to_bytes(4, order) + bytes(12)
         if not (string_prefix or constant_prefix):
             continue
-        offsets = {offset for offset,_ in references.get(fn.vram,())}
+        # A consumer can name an interior table as `prefix + offset`; the
+        # reference belongs to that address, not to the prefix's first byte.
+        offsets = {offset for address, sources in references.items()
+                   if fn.vram <= address < fn.vram+fn.size for offset, _ in sources}
         for consumer in functions:
             if not constant_prefix and not any(consumer.rom<=offset<consumer.rom+consumer.size for offset in offsets):
                 continue
