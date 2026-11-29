@@ -40,6 +40,9 @@ def scene_request(value):
     if not isinstance(value, dict):
         raise NetworkError('Supply a controller script and a duration for the later scene.')
     vis, inputs = value.get('vis'), value.get('inputs')
+    controller_pak = value.get('controller_pak', False)
+    if type(controller_pak) is not bool:
+        raise NetworkError('Choose whether to use an empty controller pak.')
     if (type(vis) is not int or not 60 <= vis <= 36000 or not isinstance(inputs, str)
             or not 1 <= len(inputs) <= 4096):
         raise NetworkError('Enter a controller script and a duration from 60 to 36,000 retraces.')
@@ -56,7 +59,7 @@ def scene_request(value):
             axis = re.fullmatch(r'S[XY]=(-?\d{1,3})',button)
             if not axis or not -128 <= int(axis.group(1)) <= 127:
                 raise NetworkError('Use supported controller buttons or stick values from -128 to 127.')
-    return dict(vis=vis,inputs=inputs)
+    return dict(vis=vis, inputs=inputs, **({'controller_pak': True} if controller_pak else {}))
 
 
 def _source(net, proj):
@@ -209,6 +212,9 @@ def _run(net, slug, log, scene=None):
     runtime_available = bool(emulator and emulator.installed())
     scene_capable = bool(getattr(net.console(proj),'runtime_asset_script',False))
     scene_supported = bool(runtime_available and scene_capable)
+    pak_supported = bool(getattr(net.console(proj), 'runtime_controller_pak', False))
+    if scene and scene.get('controller_pak') and not pak_supported:
+        raise NetworkError('This console does not support a controller pak for scene scans.')
     if scene and not scene_capable:
         raise NetworkError('This console does not yet support controller-guided asset scans.')
     if scene and not runtime_available:
@@ -260,7 +266,7 @@ def _run(net, slug, log, scene=None):
         raise _LayoutChanged
     report.update(revision=revision,worker_revision=worker_revision,asset_revision=asset_revision,
                   scanned_at=time.time(),image_name=path.name,runtime_available=runtime_available,
-                  runtime_scene_supported=scene_supported,
+                  runtime_scene_supported=scene_supported, runtime_controller_pak_supported=scene_supported and pak_supported,
                   derived=bool(not source['fork'] and cfg['rom'].get('program') and cfg['rom']['program']!=cfg['rom']['file']))
     if report['derived']:report['note']='This is a derived analysis image (for example a flattened executable or expanded code), not physical-media offsets. Its hash freezes this scan; it does not certify a reconstruction of the original file. '+report['note']
     # Merge notes only at publication, so edits made during a rescan survive.

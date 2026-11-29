@@ -130,7 +130,8 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 end = scene['vis']
                 late = {vi:Path(folder)/f'scene-{vi}.ram' for vi in (end//2,3*end//4,end)}
                 try:
-                    extra = emulator.run(rom,end,inputs=scene['inputs'],dumps=late,timeout=180,expansion_pak=expansion)
+                    extra = emulator.run(rom,end,inputs=scene['inputs'],dumps=late,timeout=180,expansion_pak=expansion,
+                                         controller_pak=scene.get('controller_pak', False))
                 except emulator.EmulatorError as error:
                     raise NetworkError(f'The later-scene observation failed: {error}. Try the controller sequence again.') from error
                 captures = [path.read_bytes() for path in late.values() if path.is_file()]

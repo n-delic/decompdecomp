@@ -149,6 +149,7 @@ class Console:
     # runs the user's own ROM headless with breakpoints (app/emulator_watch.py, the watch_in_emulator tool); None: none yet
     emulator: object = None
     runtime_asset_script: bool = False  # ROM Explorer can observe a user-directed controller sequence
+    runtime_controller_pak: bool = False  # the observation can use an isolated empty controller pak
     # its static recompiler: a module with TOOL, recompile(program, rom, segments, functions, out, log, stop),
     # folder(root), load(root) and RecompError, as consoles/n64/recomp has (app/recompile.py); None: none yet
     recompiler: object = None

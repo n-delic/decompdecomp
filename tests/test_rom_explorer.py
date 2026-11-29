@@ -922,3 +922,13 @@ def test_detected_image_preview_survives_region_boundaries(tmp_path, monkeypatch
     shown = rom_explorer.asset_preview(net, 'game', dict(region=row['id'], image_hash=hashlib.sha256(image).hexdigest()))
     assert shown['media'] == 'image'
     assert shown['details']['width'] == shown['details']['height'] == 2
+
+
+def test_later_scene_validates_optional_controller_pak():
+    from decompnet.app import rom_explorer
+    from decompnet.network import NetworkError
+
+    assert rom_explorer.scene_request({'vis': 60, 'inputs': '1:A', 'controller_pak': True})['controller_pak'] is True
+    assert not rom_explorer.scene_request({'vis': 60, 'inputs': '1:A'}).get('controller_pak', False)
+    with pytest.raises(NetworkError):
+        rom_explorer.scene_request({'vis': 60, 'inputs': '1:A', 'controller_pak': 'yes'})

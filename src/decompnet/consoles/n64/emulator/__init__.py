@@ -347,7 +347,7 @@ def _call_stream(server, callback, stop, errors):
 
 def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None = None,
         watches: list[tuple[int, int]] | tuple = (), breaks: list[int] | tuple = (), report_from: int = 0,
-        max_hits: int = 200, expansion_pak: bool = False, timeout: float = 1800,
+        max_hits: int = 200, expansion_pak: bool = False, controller_pak: bool = False, timeout: float = 1800,
         record: tuple[Path, int] | None = None, stop=lambda: False, on_record=None, pending: int = 0, on_call=None, on_call_progress=None,
         frame_dumps: dict[int, Path] | None = None, input_clock: str = "vi", extra_env: dict[str, str] | None = None, saves: Path | None = None) -> Run:
     """Run the user's ROM in the reversing emulator for `vis` vertical interrupts. `inputs`: the input script
@@ -360,7 +360,7 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
         raise EmulatorError("The reversing emulator isn't installed: install mupenRE under Compilers & tools → Tools (it builds from its source).")
     env = {**os.environ, "EMU_VIS": str(vis), "EMU_MAX": str(max_hits), "EMU_FROM": str(report_from)}
     for key in ("EMU_INPUT", "EMU_DUMP", "EMU_WATCH", "EMU_BREAK", "EMU_8MB", "EMU_FRAME_DUMP", "EMU_INPUT_CLOCK",
-                "EMU_CALL_SOCKET", "EMU_RECORD", "EMU_RECORD_PENDING"):
+                "EMU_CALL_SOCKET", "EMU_RECORD", "EMU_RECORD_PENDING", "EMU_MEMPAK"):
         env.pop(key, None)
     if input_clock == "frames":
         env["EMU_INPUT_CLOCK"] = "frames"
@@ -377,6 +377,8 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
         env["EMU_BREAK"] = ",".join(f"{a & 0xFFFFFFFF:X}" for a in breaks)
     if expansion_pak:
         env["EMU_8MB"] = "1"
+    if controller_pak:
+        env["EMU_MEMPAK"] = "1"
     if record is not None:  # (folder, calls): the state at each of the first calls to the breaks
         env["EMU_RECORD"] = f"{Path(record[0]).resolve()}:{int(record[1])}"
         env.pop("EMU_MAX", None)

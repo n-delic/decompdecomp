@@ -30,7 +30,7 @@ EXPORT m64p_error CALL PluginGetVersion(m64p_plugin_type *type, int *version, in
 }
 EXPORT void CALL InitiateControllers(CONTROL_INFO info) {
     controls = info.Controls;
-    for (int i = 0; i < 4; i++) { controls[i].Present = i == 0; controls[i].RawData = 0; controls[i].Plugin = PLUGIN_NONE; }
+    for (int i = 0; i < 4; i++) { controls[i].Present = i == 0; controls[i].RawData = 0; controls[i].Plugin = i == 0 && getenv("EMU_MEMPAK") ? PLUGIN_MEMPAK : PLUGIN_NONE; }
 }
 EXPORT void CALL GetKeys(int control, BUTTONS *keys) {
     keys->Value = 0;
