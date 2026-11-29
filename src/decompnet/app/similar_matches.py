@@ -469,9 +469,10 @@ def destination_supported(net, proj, *, manual: bool = False):
     return not net.fork_slug(slug) and net.is_rom(proj) and proj['arch'] == 'mips' and (manual or slug not in net.links)
 
 
-def donor_projects(net, proj):
+def donor_projects(net, proj, *, donor_slug=None):
     from .shared_reuse import compatible
-    return {p['id']: p for p in [*compatible(net, proj), proj] if net.is_rom(p)}
+    donors = compatible(net, proj, donor_slug=donor_slug)
+    return {p['id']: p for p in (donors if donor_slug else [*donors, proj]) if net.is_rom(p)}
 
 
 AFTER_MATCH_LOOKALIKES = 12  # a new match's closest look-alikes read, of which the open ones are tried
@@ -668,7 +669,7 @@ def run(twins, slug: str, job, *, function_ids=None) -> int:
         return 0
     cfg = net.cfg(proj)
     supported_compilers = {c.id for c in net.console(proj).compilers_for(cfg)}
-    others = donor_projects(net, proj)
+    others = donor_projects(net, proj, donor_slug=getattr(job, 'donor_slug', '') or None)
     from . import free_candidates
     free_candidates.budget(job, MAX_SECONDS, MAX_ATTEMPTS)
     deadline = job.reuse_deadline

@@ -696,6 +696,8 @@ class _ReuseContext:
         from .twins import Print, _declared, apply, renames, rom_renames
         net,twins,proj,job=self.net,self.twins,self.proj,self.job
         candidates=self.candidates(pb.key,pb.size)
+        if donor_slug := (getattr(job, 'donor_slug', '') or None):
+            candidates = [item for item in candidates if item['source_slug'] == donor_slug]
         if not self.fork:
             own=compiler_for(net.cfg(proj),b['vram'],b)
             own_flags=own['flags'].split() if isinstance(own['flags'],str) else own['flags']

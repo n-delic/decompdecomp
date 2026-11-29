@@ -118,7 +118,7 @@ def run(twins,slug,job=None,*,only=None):
     ceiling = job.reuse_limit if manual else min(job.reuse_limit, job.reuse_attempts + MAX_ATTEMPTS)
     def exhausted():
         return free_candidates.exhausted(job) or time.monotonic()>=deadline or job.reuse_attempts>=ceiling
-    others = list(shared_reuse.compatible(net, proj))
+    others = list(shared_reuse.compatible(net, proj, donor_slug=getattr(job, 'donor_slug', '') or None))
     if not manual:
         others = others[:64]
     worker=Permuter(net)

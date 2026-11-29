@@ -143,3 +143,38 @@ def test_try_quietly_converts_read_pending_to_network_error(monkeypatch):
 
     with pytest.raises(NetworkError, match="Shared metadata is still being prepared"):
         AutopilotMixin()._try_quietly(agent, proj, fn, "void func_1(void) {}", exact_only=True)
+
+
+def test_compatible_filters_to_focused_donor_slug():
+    """shared_reuse.compatible(..., donor_slug=...) yields only the chosen donor game."""
+    from decompnet.app import shared_reuse
+
+    projects = {
+        1: {"id": 1, "slug": "target", "arch": "mips", "big_endian": True},
+        2: {"id": 2, "slug": "donor-a", "arch": "mips", "big_endian": True},
+        3: {"id": 3, "slug": "donor-b", "arch": "mips", "big_endian": True},
+    }
+
+    class DummyStore:
+        def __init__(self, pid=None):
+            self.pid = pid
+
+        def all(self, sql, *args):
+            return [{"id": k, "slug": v["slug"]} for k, v in projects.items() if k != args[0]]
+
+        def one(self, sql, *args):
+            if "project_totals" in sql:
+                return {"matched": 10}
+            return projects[self.pid]
+
+    net = SimpleNamespace(
+        store=DummyStore(),
+        project_store=lambda pid: DummyStore(pid),
+        links={},
+        fork_slug=lambda slug: None,
+        cfg=lambda p: {"platform": "n64"},
+    )
+    all_donors = [p["slug"] for p in shared_reuse.compatible(net, projects[1])]
+    assert set(all_donors) == {"donor-a", "donor-b"}
+    focused = [p["slug"] for p in shared_reuse.compatible(net, projects[1], donor_slug="donor-b")]
+    assert focused == ["donor-b"]

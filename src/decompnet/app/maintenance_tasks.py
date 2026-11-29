@@ -143,7 +143,8 @@ def _cross_game_in_worker(worker, slug, job, log_):
         try:
             payload = {"slug": slug, "workers": getattr(job, "donor_workers", 0),
                        "maximum": getattr(job, "donor_maximum", False),
-                       "compile_slots": getattr(job, "donor_compile_slots", 0)}
+                       "compile_slots": getattr(job, "donor_compile_slots", 0),
+                       "donor_slug": getattr(job, "donor_slug", "")}
             return worker.run_task("cross_game", payload, stop=job.stop,
                                    on_status=lambda fields: apply_fields(job, fields))
         except NetworkError as error:
@@ -291,6 +292,7 @@ def _run_cross_game(net, payload, stop, promote, status):
     job._parallel_donors = deep_lanes.enabled()
     job.donor_workers, job.donor_maximum, job.donor_compile_slots = donor_options(
         payload.get("workers", 0), bool(payload.get("maximum", False)), payload.get("compile_slots", 0))
+    job.donor_slug = str(payload.get("donor_slug") or "").strip()
     done = threading.Event()
     _ticker(stop, done, lambda: status({"progress": job.progress}))
     try:
@@ -317,6 +319,7 @@ def _run_library_sweep(net, payload, stop, promote, status):
     job._parallel_donors = deep_lanes.enabled()
     job.donor_workers, job.donor_maximum, job.donor_compile_slots = donor_options(
         payload.get("workers", 0), bool(payload.get("maximum", False)), payload.get("compile_slots", 0))
+    job.donor_slug = str(payload.get("donor_slug") or "").strip()
     done = threading.Event()
     _ticker(stop, done, lambda: status(_sweep_fields(job)))
     try:

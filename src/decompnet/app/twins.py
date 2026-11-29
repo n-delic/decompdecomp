@@ -1112,7 +1112,7 @@ class Twins:
         if not fork and getattr(job, 'cross_exhaustive', False) and slug not in self.net.links:
             self._refresh_overlay_metadata(proj, job)
         report(job, 'Reading the local verified-match library')
-        others = list(shared_reuse.compatible(self.net, proj))
+        others = list(shared_reuse.compatible(self.net, proj, donor_slug=getattr(job, 'donor_slug', '') or None))
         archived = self.net.match_library.reuse(self, proj, job) if hasattr(self.net, "match_library") else 0
         if fork:
             matched = archived

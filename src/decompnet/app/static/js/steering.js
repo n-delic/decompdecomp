@@ -891,7 +891,7 @@ function renderAutopilot(ov) {
     updateElapsed();
     const elapsedTimer = setInterval(updateElapsed, 1000);
     try {
-      const {job} = existingJob ? {job:existingJob} : await api('/api/cross-game/run', {method:'POST', body:{slug, workers:crossGameSettings.workers, maximum_throughput:crossGameSettings.maximum, compile_slots:crossGameSettings.compileSlots}});
+      const {job} = existingJob ? {job:existingJob} : await api('/api/cross-game/run', {method:'POST', body:{slug, workers:crossGameSettings.workers, maximum_throughput:crossGameSettings.maximum, compile_slots:crossGameSettings.compileSlots, donor_slug:crossGameSettings.donorSlug}});
       stop.disabled = false; stop.textContent = 'Stop'; run.textContent = 'Searching…';
       log._state = 'Searching other games';
       if (S.slug === slug) { $('crossGameState').textContent = log._state; $('crossGamePhaseStatus').textContent = 'Waiting for the search worker to report its current step…'; }
@@ -1107,10 +1107,14 @@ async function followAllGamesSweep(existing) {
     run.hidden = false; stop.hidden = true; stop.textContent = 'Stop';
   }
 }
-// CPU settings for the next search of other games. Kept for the session; a running search keeps the ones it started with.
-const crossGameSettings = {workers: 0, maximum: false, compileSlots: 0};
+// CPU and donor settings for the next search of other games. Kept for the session; a running search keeps the ones it started with.
+const crossGameSettings = {workers: 0, maximum: false, compileSlots: 0, donorSlug: ""};
 function renderCrossGameOptionsSummary() {
   const s = crossGameSettings, parts = [];
+  if (s.donorSlug) {
+    const donor = (S.projects || []).find(p => p.slug === s.donorSlug);
+    parts.push(donor ? (donor.title || donor.name || donor.slug) : s.donorSlug);
+  }
   if (s.workers) parts.push(`${s.workers} workers`);
   if (s.compileSlots) parts.push(`${s.compileSlots} compiles`);
   if (s.maximum) parts.push("maximum CPU");
@@ -1119,13 +1123,17 @@ function renderCrossGameOptionsSummary() {
 }
 // start: opened from Start search, so its button starts the search (as the deep permuter's options do).
 function openCrossGameOptions(running, start = null) {
-  const cores = navigator.hardwareConcurrency || 0;
-  dialog("Matches from other games: search options", `<p class="small muted" id="crossGameOptionsHelp">${running ? "These settings are in use. Stop the search to change them." : "Changes apply when you start the next search."}</p><fieldset class="local-search-options" id="crossGameSettings"${running ? " disabled" : ""}><legend class="sr-only">Search options</legend><h3>CPU use</h3><label class="deep-sweep-repeat"><input id="crossGameMaximum" type="checkbox"><span>Maximum throughput<small>Use about one and a half search workers per CPU core${cores ? ` (${cores} detected)` : ""}, each with about four compiles in flight per core's share, at normal priority instead of background.</small></span></label><div class="local-search-option-pair"><label class="field"><span>Parallel search workers (1–256)</span><input id="crossGameWorkers" type="number" min="1" max="256" step="1" placeholder="auto"><small>How many functions are checked against other games at once. Blank: automatic, or the maximum-throughput count.</small></label><label class="field"><span>Concurrent compiles (1–256)</span><input id="crossGameCompileSlots" type="number" min="1" max="256" step="1" placeholder="auto"><small>Shared across all search workers, at least two each. Blank: two per worker, or four per core with maximum throughput.</small></label></div><p class="small muted">Every stage (same code, same name, similar code) checks this many functions at once; trials on one function stay in order.</p></fieldset><div class="row"><button type="button" class="primary" id="crossGameOptionsDone">${start && !running ? "Start search" : "Done"}</button></div>`, "cross-game-options");
+  const cores = typeof navigator !== "undefined" ? (navigator.hardwareConcurrency || 0) : 0;
+  const donors = (S.projects || []).filter(p => p.slug !== S.slug && p.room !== "guest");
+  const donorOptions = ['<option value="">All compatible games</option>', ...donors.map(p => `<option value="${esc(p.slug)}">${esc(p.title || p.name || p.slug)}</option>`)].join("");
+  dialog("Matches from other games: search options", `<p class="small muted" id="crossGameOptionsHelp">${running ? "These settings are in use. Stop the search to change them." : "Changes apply when you start the next search."}</p><fieldset class="local-search-options" id="crossGameSettings"${running ? " disabled" : ""}><legend class="sr-only">Search options</legend><h3>Donor game</h3><label class="field"><span>Focus on one game</span><select id="crossGameDonor">${donorOptions}</select><small>Optional. Limit this search to code from one other game instead of all compatible games.</small></label><h3>CPU use</h3><label class="deep-sweep-repeat"><input id="crossGameMaximum" type="checkbox"><span>Maximum throughput<small>Use about one and a half search workers per CPU core${cores ? ` (${cores} detected)` : ""}, each with about four compiles in flight per core's share, at normal priority instead of background.</small></span></label><div class="local-search-option-pair"><label class="field"><span>Parallel search workers (1–256)</span><input id="crossGameWorkers" type="number" min="1" max="256" step="1" placeholder="auto"><small>How many functions are checked against other games at once. Blank: automatic, or the maximum-throughput count.</small></label><label class="field"><span>Concurrent compiles (1–256)</span><input id="crossGameCompileSlots" type="number" min="1" max="256" step="1" placeholder="auto"><small>Shared across all search workers, at least two each. Blank: two per worker, or four per core with maximum throughput.</small></label></div><p class="small muted">Every stage (same code, same name, similar code) checks this many functions at once; trials on one function stay in order.</p></fieldset><div class="row"><button type="button" class="primary" id="crossGameOptionsDone">${start && !running ? "Start search" : "Done"}</button></div>`, "cross-game-options");
+  $("crossGameDonor").value = donors.some(p => p.slug === crossGameSettings.donorSlug) ? crossGameSettings.donorSlug : "";
   $("crossGameMaximum").checked = crossGameSettings.maximum;
   $("crossGameWorkers").value = crossGameSettings.workers || "";
   $("crossGameCompileSlots").value = crossGameSettings.compileSlots || "";
   const number = id => Math.max(0, Math.min(256, Math.trunc(Number($(id).value)) || 0));
   const read = () => {
+    crossGameSettings.donorSlug = $("crossGameDonor").value || "";
     crossGameSettings.workers = number("crossGameWorkers");
     crossGameSettings.compileSlots = number("crossGameCompileSlots");
     crossGameSettings.maximum = $("crossGameMaximum").checked;

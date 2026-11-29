@@ -23,10 +23,12 @@ def machine(net, proj):
     return proj['arch'], bool(proj['big_endian'])
 
 
-def compatible(net, proj, *, active_only=False):
+def compatible(net, proj, *, active_only=False, donor_slug=None):
     wanted = machine(net, proj)
     candidates = []
     for catalog in net.store.all('SELECT id,slug FROM projects WHERE id!=?', proj['id']):
+        if donor_slug and catalog['slug'] != donor_slug:
+            continue
         if active_only:
             from .project_activity import active
             if not active(net, catalog['slug']):continue

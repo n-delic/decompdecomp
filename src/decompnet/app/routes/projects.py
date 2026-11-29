@@ -1341,6 +1341,10 @@ def register(app: App) -> None:
         check.ordered.set()
         check.donor_workers, check.donor_maximum, check.donor_compile_slots = maintenance_tasks.donor_options(
             data.get('workers', 0), data.get('maximum_throughput', False), data.get('compile_slots', 0))
+        donor_slug = str(data.get('donor_slug') or '').strip()
+        if donor_slug and donor_slug == slug:
+            raise ValueError('Choose another game to focus on.')
+        check.donor_slug = donor_slug
         paused = None
 
         def work(log):
