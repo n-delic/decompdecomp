@@ -351,6 +351,14 @@ def find_link(root: Path) -> tuple[Path, Path]:
                 pairs.append((linker_map.stat().st_size, elf, linker_map))
                 break
     if not pairs:
+        # Some Makefiles name the executable and map differently. Accept only
+        # an unambiguous sibling pair; object and original-image verification
+        # still has to prove that the map describes this build.
+        elfs = [p for p in build.rglob('*.elf') if p.is_file() and p.stat().st_size] if build.is_dir() else []
+        if len(elfs) == 1:
+            maps = [p for p in elfs[0].parent.glob('*.map') if p.is_file() and p.stat().st_size]
+            if len(maps) == 1:
+                return elfs[0], maps[0]
         raise ForkError("references from the build need its linked ELF and linker map; build the project first")
     pairs.sort(key=lambda item: (-item[0], item[1].as_posix()))
     if len(pairs) > 1 and pairs[0][0] == pairs[1][0]:

@@ -113,6 +113,23 @@ def test_map_reading_handles_both_line_shapes_and_skips_discarded_sections():
                         ("build/us/src/b.o", ".text"): (0x80000010, 0x10)}
 
 
+def test_differently_named_single_linker_map_can_prove_the_build(tmp_path):
+    proj = project(tmp_path)
+    folder = proj.root / 'build/us'
+    (folder / 'game.map').rename(folder / 'layout.map')
+    assert maprefs.generate(proj, 'us', log=lambda *_: None)
+    assert len(json.loads((proj.root / 'objdiff.json').read_text())['units']) == 2
+
+
+def test_differently_named_maps_must_be_unambiguous(tmp_path):
+    proj = project(tmp_path)
+    folder = proj.root / 'build/us'
+    (folder / 'game.map').rename(folder / 'layout.map')
+    (folder / 'other.map').write_text(MAP)
+    with pytest.raises(ForkError, match='linked ELF and linker map'):
+        maprefs.find_link(proj.root)
+
+
 def test_a_matching_build_gets_references_proved_against_the_original(tmp_path):
     proj = project(tmp_path)
     assert maprefs.generate(proj, "us", log=lambda *_: None) is True
