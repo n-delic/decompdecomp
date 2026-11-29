@@ -40,6 +40,35 @@ def test_constructed_packed_texture_reaches_console_preview():
     assert (result['details']['width'], result['details']['height']) == (16, 15)
 
 
+def test_runtime_tiled_ci4_reaches_the_console_preview():
+    import struct
+
+    from decompassets.n64 import runtime_textures
+    from decompnet.consoles import get
+
+    pixels = bytes((i*37+i//11+17) % 256 for i in range(256))
+    palette = bytes((i*23+i//17+7) % 256 for i in range(512))
+    image = bytes(32)+palette+bytes(37)+pixels+bytes(32)
+    ram = bytearray(4096)
+    ram[0x200:0x300] = pixels
+    ram[0x600:0x800] = palette
+    for at, top, bottom in ((0x900, 0, 3), (0x980, 3, 7)):
+        source_end = (15*4+2) << 12 | bottom*4
+        render_end = (31*4) << 12 | bottom*4
+        commands = [(0xfd48001f,0x200), (0xf5480400,0x07000000), (0xe6000000,0),
+                    (0xf4000000 | top*4,0x07000000 | source_end), (0xe7000000,0),
+                    (0xf5400400,0), (0xf2000000 | top*4,render_end), (0xfd100000,0x600),
+                    (0xe8000000,0), (0xf5000100,0x07000000), (0xe6000000,0),
+                    (0xf0000000,0x073fc000), (0xe7000000,0)]
+        for index, pair in enumerate(commands):
+            struct.pack_into('>II',ram,at+index*8,*pair)
+    asset, = [row for row in runtime_textures.regions(image, [ram])
+              if row.get('layout') == 'runtime-tiled-physical-ci4']
+    result = get('n64').asset_preview(image, asset, {})
+    assert result['media'] == 'image'
+    assert (result['details']['width'], result['details']['height']) == (32, 8)
+
+
 def test_paired_legacy_mesh_reaches_console_preview():
     import struct
 

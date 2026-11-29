@@ -1978,6 +1978,9 @@ planned; asset format descriptions are advisory text.
 
 ### ROM Explorer
 
+Runtime N64 scans recognize CI4 rows loaded as tiled bytes through physical or direct-mapped addresses, and preview
+the observed columns with their captured palette when the source pixels and TLUT uniquely match the cartridge.
+
 Runtime-guided N64 scans can preview local non-flat triangle batches whose submitted vertex loads match indexed ring-LZ resources; scene transforms, materials and animation remain separate.
 
 Indexed LZ banks expose named textures, including RDP textures drawn in separately paletted strips. Their object
