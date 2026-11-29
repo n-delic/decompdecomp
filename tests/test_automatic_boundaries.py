@@ -1919,3 +1919,56 @@ def test_unentered_call_detects_raw_address_materialization(target_delta):
         functions, [], image, consoles.get('n64'), segments, lambda _: (0, ''), set(), set(), {})
     assert bool(removed) == (target_delta == 4)
     assert result[-1].vram == prefix+(4 if target_delta == 4 else 0)
+
+
+@pytest.mark.parametrize('case', ['valid', 'prefix_ref', 'prefix_pointer', 'no_body_ref', 'unbounded',
+                                  'returned', 'overlap', 'explicit', 'other_name'])
+def test_unentered_transfers_before_referenced_nonreturning_body(case):
+    from decompnet.rom.automatic_boundaries import _unentered_thread_prefixes
+
+    # An independently referenced thread starts after a dead branch and call.
+    start = BASE+8
+    entry = start+12
+    loop = 0x08000000 | (((entry+4) >> 2) & 0x3ffffff)
+    words = [0x03e00008, 0x24420001, 0x14430003, 0, 0x0c000500,
+             0x27bdffe8, loop, 0]
+    if case == 'unbounded': words[-2] = 0x08000000 | (((entry+0x100) >> 2) & 0x3ffffff)
+    if case == 'returned': words[-2] = 0x03e00008
+    image, functions, segments = fixture(words, cuts=(0, 8, len(words)*4))
+    refs, pointers, explicit, data = {entry: {(0x1000, 'other')}}, set(), set(), []
+    if case == 'prefix_ref': refs[start+4] = {(0x1000, 'other')}
+    if case == 'prefix_pointer': pointers.add(start+8)
+    if case == 'no_body_ref': refs.clear()
+    if case == 'overlap': segments.append(Segment('overlay', 0, len(image), BASE))
+    if case == 'explicit': explicit.add(start+4)
+    if case == 'other_name': functions[-1].name = 'named_thread'
+    result, removed = _unentered_thread_prefixes(
+        functions, data, image, consoles.get('n64'), segments, lambda _: (0, ''), explicit, pointers, refs)
+    if case == 'valid':
+        assert removed == {8} and result[-1].vram == entry
+        assert data[0].rom == 8 and data[0].size == 12 and data[0].boundary_proven
+    else:
+        assert not removed and result == functions
+
+
+@pytest.mark.parametrize('protect', [False, True])
+def test_unentered_transfers_split_from_splat_combined_body(protect):
+    from decompnet.rom.automatic_boundaries import _unentered_thread_prefixes
+
+    entry = BASE+20
+    loop = 0x08000000 | (((entry+4) >> 2) & 0x3ffffff)
+    words = [0x03e00008, 0x24420001, 0x14430003, 0, 0x0c000500,
+             0x27bdffe8, loop, 0]
+    image, functions, segments = fixture(words, cuts=(0, len(words)*4))
+    data = []
+    refs = {entry: {(0x1000, 'other')}}
+    if protect:
+        refs[BASE+12] = {(0x1000, 'other')}
+    result, removed = _unentered_thread_prefixes(functions, data, image, consoles.get('n64'), segments,
+        lambda _: (0, ''), set(), set(), refs)
+    if protect:
+        assert not removed and result == functions and not data
+    else:
+        assert removed == {8}
+        assert [(f.vram, f.size) for f in result] == [(BASE, 8), (entry, 12)]
+        assert data[0].rom == 8 and data[0].size == 12
