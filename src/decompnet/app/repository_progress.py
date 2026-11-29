@@ -36,7 +36,7 @@ def owned(manifest, folder=None):
                    for name, value in manifest['functions'].items())
             or any(not isinstance(name, str) for name in manifest['headers'].values())):
         raise NetworkError('Fix the saved progress manifest before committing its files.')
-    paths = {saves.MANIFEST, 'README.md', 'decompdecomp-progress.svg'}
+    paths = {saves.MANIFEST, 'README.md', 'decompdecomp-progress.svg', 'decompdecomp-function-map.svg'}
     if manifest.get('format') in saves.SPLIT_FORMATS:  # (format 1 holds them inside its manifest)
         paths.update(saves.SIDE_FILES.values())
     paths.update(('src/' if 'matched_by' in value else 'best/') + saves._source_file(name)
@@ -118,7 +118,7 @@ def _capture_bytes(path, text):
             return text.encode('utf-8')
         raise
     normalized = data.decode('utf-8', errors='replace').replace('\r\n', '\n').replace('\r', '\n')
-    if path.name not in {'README.md', 'decompdecomp-progress.svg'} and normalized != text:
+    if path.name not in {'README.md', 'decompdecomp-progress.svg', 'decompdecomp-function-map.svg'} and normalized != text:
         # Commit the judged text if an editor changed the file after capture.
         return text.encode('utf-8')
     return data
@@ -167,7 +167,7 @@ def snapshot(net, slug, root, log, *, recover=True, allow_unrelated_edits=False,
             raise NetworkError('The saved progress belongs to another game. Choose this project’s progress checkout.')
         # The commit holds the folder's own files: a format 2 save's notes and verification records apart.
         files = saves.split_files(files)
-        visuals = {'README.md', 'decompdecomp-progress.svg'}
+        visuals = {'README.md', 'decompdecomp-progress.svg', 'decompdecomp-function-map.svg'}
         required = owned(manifest) - visuals
         if directories is None:
             for name in visuals:

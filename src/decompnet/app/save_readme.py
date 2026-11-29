@@ -12,6 +12,9 @@ from html import escape
 from ..network import IN_BUILD, SET_ASIDE, NetworkError
 
 CARD = "decompdecomp-progress.svg"
+GRID_CARD = "decompdecomp-function-map.svg"
+CARDS = (CARD, GRID_CARD)
+MAP_COLUMNS = 80
 MAX_TILES = 4800
 SVG_WIDTH = 880
 TREEMAP_HEIGHT = 480
@@ -22,6 +25,7 @@ COLORS = {
     "open": "#21262d",
     "aside": "#6e3630",
 }
+GRID_COLORS = {"matched": "#238636", "attempt": "#bf8700", "open": "#64748b", "aside": "#b54747"}
 
 
 def block(name, content, newline="\n"):
@@ -65,10 +69,11 @@ def update(net, proj, folder, initial, best, details=None):
     ordered.sort(key=lambda row: row[0])
     states = [(name, state, unit, size) for _, name, state, unit, size in ordered]
     cfg = net.cfg(proj)
-    progress, svg = progress_content(states, best, cfg.get("platform") or "", title=proj["name"] or "")
+    progress, svg, grid_svg = progress_cards(states, best, cfg.get("platform") or "", title=proj["name"] or "")
     path = folder / "README.md"
     image = folder / CARD
-    for target in (path, image):
+    grid_image = folder / GRID_CARD
+    for target in (path, image, grid_image):
         # A save, a sync or an autosave writes these; a link here would write outside the progress folder.
         if target.is_symlink():
             raise NetworkError("Progress paths cannot use symbolic links. Replace the link and try again.")
@@ -85,10 +90,11 @@ def update(net, proj, folder, initial, best, details=None):
     if details is not None and "<!-- decompdecomp:details:start -->" in text:
         text = _replace(text, "details", details)
     text = _replace(text, "progress", progress)
-    visuals = (f"## Progress map\n\n![Decompilation completion and function map]({CARD})\n\n"
+    visuals = (f"## Progress map\n\n![Decompilation completion treemap]({CARD})\n\n"
+               f"![Decompilation completion and function map]({GRID_CARD})\n\n"
                "Green: matched. Gold: attempted. Grey: open. Red: set aside. "
                "Functions follow address, then source unit and name order.\n"
-               "The image and tagged counts update on save. Keep project notes outside the hidden "
+               "The images and tagged counts update on save. Keep project notes outside the hidden "
                "`decompdecomp` comment pairs to preserve them.")
     text = _replace(text, "visuals", visuals)
     encoded = text.encode("utf-8")
@@ -96,6 +102,8 @@ def update(net, proj, folder, initial, best, details=None):
         path.write_bytes(encoded)
     if not image.exists() or image.read_text(encoding="utf-8") != svg:
         image.write_text(svg, encoding="utf-8")
+    if not grid_image.exists() or grid_image.read_text(encoding="utf-8") != grid_svg:
+        grid_image.write_text(grid_svg, encoding="utf-8")
     if details is None:
         cfg = net.cfg(proj)
         compiler = cfg.get("compiler") or {}
@@ -116,7 +124,8 @@ def _update_root(folder, details, progress, port=None):
         return
     text = path.read_bytes().decode("utf-8")
     newline = "\r\n" if "\r\n" in text else "\n"
-    visuals = (f"![Decompilation completion and function map](progress/{CARD})\n\n"
+    visuals = (f"![Decompilation completion treemap](progress/{CARD})\n\n"
+               f"![Decompilation completion and function map](progress/{GRID_CARD})\n\n"
                "Green: matched. Gold: attempted. Grey: open. Red: set aside.")
     blocks = [(name, content) for name, content in (("details", details), ("progress", progress), ("visuals", visuals),
                                                     ("port", port)) if content is not None]
@@ -141,15 +150,60 @@ def _update_root(folder, details, progress, port=None):
         path.write_bytes(encoded)
 
 
-def progress_content(states, best, platform, title=""):
-    """Render the generated README counters and SVG from an ordered function map."""
+def progress_cards(states, best, platform, title=""):
+    """Render the generated README counters, treemap SVG, and classic function-grid SVG."""
     counts = Counter(row[1] for row in states)
     total = len(states) - counts["aside"]
     pct = 100 * counts["matched"] / total if total else 0
     progress = (f"- **Progress:** {counts['matched']} matching function(s), {best} best attempt(s)\n"
                 f"- **Completion:** {counts['matched']:,} / {total:,} functions ({pct:.1f}%). "
                 f"{counts['aside']:,} set aside, excluded from completion.")
-    return progress, _card(states, counts, total, pct, platform, title=title)
+    return (progress, _card(states, counts, total, pct, platform, title=title),
+            _grid_card(states, counts, total, pct, platform))
+
+
+def progress_content(states, best, platform, title=""):
+    """Render the generated README counters and treemap SVG from an ordered function map."""
+    progress, svg, _ = progress_cards(states, best, platform, title=title)
+    return progress, svg
+
+
+def _grid_card(states, counts, total, pct, platform=""):
+    """Classic 80-column per-function box grid; mixed tiles show each state's actual fraction."""
+    group_size = max(1, math.ceil(len(states) / MAX_TILES))
+    tiles = math.ceil(len(states) / group_size)
+    height = 180 + math.ceil(tiles / MAP_COLUMNS) * 10
+    label = f"{counts['matched']:,} / {total:,} functions matched ({pct:.1f}%)"
+    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="840" height="{height}" '
+           f'viewBox="0 0 840 {height}" role="img" aria-labelledby="title desc">',
+           f'<title id="title">{label}</title>',
+           '<desc id="desc">Completion excludes set-aside functions. Green: matched; gold: attempted; '
+           'grey: open; red: set aside.</desc>',
+           f'<rect width="840" height="{height}" rx="12" fill="#0f172a"/>',
+           '<g font-family="sans-serif" fill="#f1f5f9">',
+           '<text x="20" y="32" font-size="20">Decompilation progress</text>',
+           f'<text x="820" y="32" text-anchor="end" font-size="16">{escape(platform)}</text>',
+           f'<text x="20" y="59" font-size="16">{label}</text>',
+           '<rect x="20" y="74" width="800" height="18" rx="4" fill="#334155"/>',
+           f'<rect x="20" y="74" width="{8 * pct:.3f}" height="18" rx="4" fill="{GRID_COLORS["matched"]}"/>']
+    for index, (state, color) in enumerate(GRID_COLORS.items()):
+        x = 20 + index * 200
+        svg.extend([f'<rect x="{x}" y="108" width="10" height="10" fill="{color}"/>',
+                    f'<text x="{x + 16}" y="118" font-size="13">{state.title()}: {counts[state]:,}</text>'])
+    svg.append(f'<text x="20" y="144" font-size="12">Function map: up to {group_size:,} function(s) per tile</text>')
+    for index, offset in enumerate(range(0, len(states), group_size)):
+        group = states[offset:offset + group_size]
+        parts = Counter(row[1] for row in group)
+        title = group[0][0] if len(group) == 1 else f"Functions {offset + 1:,}–{offset + len(group):,}"
+        svg.append(f'<g><title>{escape(title)}: {escape(str(dict(parts)))}</title>')
+        x, y = 20 + (index % MAP_COLUMNS) * 10, 160 + (index // MAP_COLUMNS) * 10
+        for state, color in GRID_COLORS.items():
+            width = 8 * parts[state] / len(group)
+            if width:
+                svg.append(f'<rect x="{x:.3f}" y="{y}" width="{width:.3f}" height="8" fill="{color}"/>')
+                x += width
+        svg.append('</g>')
+    return "\n".join(svg + ['</g></svg>', ''])
 
 
 def _format_bytes(n):

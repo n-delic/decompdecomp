@@ -203,6 +203,12 @@ def test_treemap_groups_by_directory_and_sizes_by_bytes(project):
     assert "round_hud" in image
     tiles = svg.findall(".//{*}g/{*}g")
     assert len(tiles) == 3  # round_hud.c, turn.c, main_menu.c
+    grid = (folder / save_readme.GRID_CARD).read_text(encoding="utf-8")
+    grid_svg = ET.fromstring(grid)
+    assert "Function map: up to 1 function(s) per tile" in grid
+    assert len(grid_svg.findall(".//{*}g/{*}g")) == 4
+    readme = (folder / "README.md").read_text(encoding="utf-8")
+    assert save_readme.CARD in readme and save_readme.GRID_CARD in readme
 
 
 def test_a_rebuildable_repository_root_readme_shows_the_progress_map_and_compiler(project):

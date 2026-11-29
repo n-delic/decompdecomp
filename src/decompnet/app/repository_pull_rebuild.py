@@ -214,11 +214,12 @@ def prepare(net, slug, root, head, target, report, check):
         _notes(ancestor, mine, theirs, names)
         mine['revision'] = max(mine.get('revision', 0), theirs.get('revision', 0)) + 1
         updates.update(repository_progress.manifest_blobs(PREFIX, mine))
-        progress, svg = portable._report(mine)
+        progress, svg, grid_svg = portable._report_cards(mine)
         if readme := local.get(PREFIX + 'README.md'):
             text = _blob(root, readme).decode()
             updates[PREFIX + 'README.md'] = save_readme._replace(text, 'progress', progress).encode()
         updates[PREFIX + save_readme.CARD] = svg.encode()
+        updates[PREFIX + save_readme.GRID_CARD] = grid_svg.encode()
         updates.update(_verify(root, stage, proj, net, matches, report))
         deleted = dict.fromkeys(path for path, data in updates.items() if data is None)
         blobs = {path: data for path, data in updates.items() if data is not None}
