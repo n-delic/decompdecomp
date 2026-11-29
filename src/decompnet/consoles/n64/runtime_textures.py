@@ -15,6 +15,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
         runtime_packed_graphics,
         runtime_ptr_audio,
         runtime_ring12_indexed,
+        runtime_ring12_local_models,
         runtime_textures,
     )
 
@@ -305,6 +306,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 else:
                     merged[key] = asset
             direct += runtime_ring12_indexed.regions(image, snapshots, check=getattr(log, 'check_cancel', lambda: None))
+            direct += runtime_ring12_local_models.regions(image, snapshots, check=getattr(log, 'check_cancel', lambda: None))
             # The idle and scripted runs may see the same texture. Preserve
             # distinct captured palettes while avoiding duplicate map regions.
             unique = {}
@@ -312,7 +314,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 key = (asset.get('offset'), asset.get('size'), asset.get('layout'),
                        asset.get('width'), asset.get('height'), asset.get('format'),
                        asset.get('palette_offset'), asset.get('palette_little_endian'), asset.get('palette'),
-                       asset.get('palette_format'), asset.get('odd_row_swap'))
+                       asset.get('palette_format'), asset.get('odd_row_swap'), asset.get('polygon_offset'))
                 unique[key] = asset
             # A bank may appear in several runs. Conflicting observed bases are
             # ambiguous and must not be promoted to playable samples.
