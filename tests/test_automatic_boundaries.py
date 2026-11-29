@@ -2003,3 +2003,46 @@ def test_unentered_invalid_delay_between_closed_functions(case):
         assert data[0].rom == 12 and data[0].size == 20 and data[0].boundary_proven
     else:
         assert not removed and result == functions
+
+
+@pytest.mark.parametrize('case', ['valid', 'source_ref', 'source_pointer', 'tail_ref', 'tail_pointer',
+                                  'uncalled_next', 'unclosed_next', 'unclosed_frame', 'loop_exit',
+                                  'overlap', 'named_tail', 'data_overlap', 'tail_data_overlap', 'shared_delay',
+                                  'head_alias', 'head_label'])
+def test_unentered_call_to_closed_loop_preserves_following_frame(case):
+    from decompnet.rom.automatic_boundaries import _unentered_call_to_closed_loop
+
+    following = BASE+20
+    head = following+len(BODY)*4
+    tail = head+24
+    call_tail = 0x0c000000 | ((tail >> 2) & 0x3ffffff)
+    loop_jump = 0x08000000 | (((head+20) >> 2) & 0x3ffffff)
+    words = [0x27bdffe8, 0x03e00008, 0x27bd0018, call_tail, 0xac620000,
+             *BODY, 0x03e00008, 0x27bd0018, 0x3c02800e, 0x8c42869c, 0x27bdffe0, 0x0c000500,
+             0, loop_jump, 0, *BODY]
+    if case == 'unclosed_next': words[5+len(BODY)-2] = 0
+    if case == 'unclosed_frame': words[-2] = 0
+    if case == 'loop_exit': words[(tail-BASE)//4+1] = 0x08000500
+    image, functions, segments = fixture(words, cuts=(0, 20, 52, 76, len(words)*4))
+    refs, pointers, explicit, data = {following: {(0x1000, 'other')}, tail: {(12, 'code')}}, set(), set(), []
+    if case == 'source_ref': refs[BASE+16] = {(0x1000, 'other')}
+    if case == 'source_pointer': pointers.add(BASE+12)
+    if case == 'tail_ref': refs[tail].add((0x1000, 'other'))
+    if case == 'tail_pointer': pointers.add(tail+4)
+    if case == 'uncalled_next': refs.pop(following)
+    if case == 'overlap': segments.append(Segment('overlay', 0, len(image), BASE))
+    if case == 'named_tail': functions[-1].name = 'real_entry'
+    if case == 'data_overlap': data.append(DataSymbol('existing', BASE+12, 12, 4, 'data'))
+    if case == 'tail_data_overlap': data.append(DataSymbol('tail_data', tail, tail-BASE, 4, 'data'))
+    if case == 'shared_delay': functions[-2].lines.append(functions[-1].lines[0])
+    if case == 'head_alias': functions[-2].entry_aliases[tail] = 'independent_entry'
+    if case == 'head_label': functions[-2].labels.add(tail)
+    result, removed = _unentered_call_to_closed_loop(functions, data, image, consoles.get('n64'), segments,
+        lambda _: (0, ''), explicit, pointers, refs, {following})
+    if case in ('valid', 'shared_delay'):
+        assert removed == {12}
+        assert [(f.vram, f.size) for f in result] == [(BASE, 12), (following, 32), (head, 8),
+            (head+8, 28), (tail+12, 32)]
+        assert data[0].rom == 12 and data[0].size == 8 and data[0].boundary_proven
+    else:
+        assert not removed and result == functions
