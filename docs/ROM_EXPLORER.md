@@ -218,6 +218,14 @@ than proof of intended use. Human acceptance is unchanged. These features share
 the ROM Explorer adapter on all supported ROM consoles; project-mode object/data
 mapping remains planned before these tools can reach project-mode consoles.
 
+### Runtime-observed compressed model parts
+
+N64 scene scans can identify local mesh parts in supported ring-LZ records when a
+captured descriptor links vertex and polygon tables and both complete tables match
+unique cartridge records. The model browser exposes connected, nonplanar parts;
+joint placement, materials and animation are not reconstructed. Ambiguous records
+are left out. A later scene can be captured with the controller-guided scan.
+
 ### Automatic native textures
 
 N64 scans recognize source-assisted indexed texture banks, including RNC methods 1 and 2.
