@@ -74,7 +74,8 @@ def width(job):
     from .. import compiler
     from . import similar_phase, workers
     compile_limit = compiler.concurrency_limit()
-    return max(1, similar_phase.donor_width(job, 1 << 30, max(workers.WORKERS, compile_limit), compile_limit))
+    default_workers = min(256, max(workers.WORKERS, 4 * compile_limit))
+    return max(1, similar_phase.donor_width(job, 1 << 30, default_workers, default_workers))
 
 
 class Fanout:
@@ -97,6 +98,10 @@ class Fanout:
                                   stop=stop.set if stop is not None else None)
             # Enough queued to keep every worker busy, without reading every candidate up front.
             self._room = threading.Semaphore(2 * self.width)
+            slots = max(self.width, int(getattr(job, 'donor_compile_slots', 0) or 0) or self.width)
+            self._compile_gate = threading.BoundedSemaphore(min(256, slots))
+        else:
+            self._compile_gate = None
 
     def stopped(self):
         stop = getattr(self.job, 'stop', None)
@@ -135,10 +140,12 @@ class Fanout:
                 with self._lock:
                     order = self._destinations[destination]
                 with order, maintenance.foreground(foreground):
+                    from .. import compiler
                     if meta:
                         set_active(self.job, destination, **meta)
                     try:
-                        self._add(trial())
+                        with compiler.throughput_slots(True, self._compile_gate):
+                            self._add(trial())
                     finally:
                         clear_active(self.job, destination)
             except BaseException as error:  # raised to the stage by close(), as an inline trial would be

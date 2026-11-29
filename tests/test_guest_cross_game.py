@@ -209,7 +209,7 @@ def test_cross_fanout_uses_compile_limit_and_reports_active_trials(monkeypatch):
     monkeypatch.setattr("decompnet.compiler.concurrency_limit", lambda: 16)
     job = Job()
     job.cross_exhaustive = True
-    assert cross_fanout.width(job) == 16
+    assert cross_fanout.width(job) == 64
 
     cross_fanout.set_active(job, (1, 10), game="Game A", function="func_1", donor="src_1", donor_game="Donor 1")
     cross_game_progress.report(job, "Compiling candidate", game="Game A", function="func_1")
