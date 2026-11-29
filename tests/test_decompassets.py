@@ -69,6 +69,29 @@ def test_runtime_tiled_ci4_reaches_the_console_preview():
     assert (result['details']['width'], result['details']['height']) == (32, 8)
 
 
+def test_runtime_float_mesh_reaches_the_console_preview():
+    import struct
+
+    from decompassets.n64 import runtime_float_models
+    from decompnet.consoles import get
+
+    image = bytearray(0x1800)
+    for index, point in enumerate(((0.,0.,0.), (10.,0.,0.), (0.,10.,0.), (0.,0.,10.))):
+        struct.pack_into('>3f', image, 0x100+index*12, *point)
+    for index, vertices in enumerate(((0,3,6,9), (0,3,3,9), (3,6,9,0))):
+        struct.pack_into('>4I4H', image, 0x200+index*24, 0x100, 0x12345678+index,
+                         0x10203040, 0x11223344, *vertices)
+    struct.pack_into('>12I', image, 0x1100, 7, 0x80002180, 9, 0x800020c0, 4, 5,
+                     0x800020e0, 3, 0x80002000, 0, 2, 0x80002100)
+    ram = bytearray(0x4000)
+    ram[0x1f00:0x1f00+len(image)] = image
+    ram[0x2100] = 0x42  # The draw loop updates this sorting byte at runtime.
+    asset, = runtime_float_models.regions(bytes(image), [ram])
+    result = get('n64').asset_preview(bytes(image), asset, {'mesh': 0})
+    assert result['media'] == 'model'
+    assert (len(result['vertices']), result['triangles'], len(result['surfaces'])) == (4, 5, 5)
+
+
 def test_paired_legacy_mesh_reaches_console_preview():
     import struct
 

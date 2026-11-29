@@ -1980,6 +1980,8 @@ planned; asset format descriptions are advisory text.
 
 Runtime N64 scans recognize CI4 rows loaded as tiled bytes through physical or direct-mapped addresses, and preview
 the observed columns with their captured palette when the source pixels and TLUT uniquely match the cartridge.
+They also preview runtime-resident indexed float meshes when their descriptors, vertices and polygon records match
+one cartridge mapping; scene placement, materials and animation remain separate.
 
 Runtime-guided N64 scans can preview local non-flat triangle batches whose submitted vertex loads match indexed ring-LZ resources; scene transforms, materials and animation remain separate.
 
