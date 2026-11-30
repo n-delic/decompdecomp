@@ -252,3 +252,24 @@ def test_graphics_overlay_extends_sources_only_after_bounded_vector_tail():
     assert list(graphics_overlay_blocks(image)) == [(0, source_end, end, end+0x1000)]
     image[source_end-8:source_end-4] = b'\0\0\0\1'
     assert list(graphics_overlay_blocks(image)) == [(0, end+0x1000, end, end+0x1000)]
+
+
+def test_unbootstrapped_graphics_overlays_stop_before_cpu_frame():
+    from decompnet.consoles.n64.rsp_prefix import graphics_spans
+
+    start, overlay, tail, stop = 0x20, 0x1020, 0x2020, 0x2440
+    image = bytearray(stop+0x200)
+    image[start:start+12] = bytes.fromhex('4a00002cc81f201bc81e201c')
+    image[overlay:overlay+16] = bytes.fromhex('201f1088200c4000408c20000000000d')
+    for base in (start, overlay):
+        for i in range(64):
+            struct.pack_into('>I', image, base+0x100+i*4, 0x4a000037)
+    struct.pack_into('>I', image, overlay-4, 0x080007f6)
+    for i in range(4):
+        struct.pack_into('>I', image, tail+0x100+i*4, 0x4a000037)
+        struct.pack_into('>I', image, tail+0x140+i*4, 0x08000400+i)
+    struct.pack_into('>5I', image, stop-16, 0x08000484, 0x8c1800cc, 0, 0, 0x27bdffe0)
+    struct.pack_into('>4I', image, stop+4, 0xafbf0018, 0x8fbf0018, 0x03e00008, 0x27bd0020)
+    assert (start, stop) in list(graphics_spans(image))
+    image[overlay+0x100:overlay+0x200] = bytes(0x100)
+    assert (start, stop) not in list(graphics_spans(image))

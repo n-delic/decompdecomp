@@ -203,6 +203,35 @@ def graphics_spans(image):
                 yield start, at
                 break
 
+    # Some games place the vector task and its overlays without an adjacent
+    # bootstrap. Require two complete IMEM-sized programs and a bounded tail
+    # ending immediately before a closed CPU frame.
+    overlay_entry = bytes.fromhex('201f1088200c4000408c20000000000d')
+    for match in re.finditer(re.escape(entry), image):
+        start = match.start()
+        overlay = start+0x1000
+        tail = overlay+0x1000
+        if (start % 16 or tail+0x100 >= len(image)
+                or image[overlay:overlay+len(overlay_entry)] != overlay_entry):
+            continue
+        first = struct.unpack_from('>1024I', image, start)
+        second = struct.unpack_from('>1024I', image, overlay)
+        if (first[-1] >> 26 != 2 or not 0x400 <= first[-1] & 0x3ffffff < 0x800
+                or sum(map(_vector, first)) < _MIN_VECTORS or sum(map(_vector, second)) < _MIN_VECTORS):
+            continue
+        for at in range(tail+0x100, min(tail+0x1000, len(image)-68), 16):
+            jump, delay, zero0, zero1, frame = struct.unpack_from('>5I', image, at-16)
+            if (jump >> 26 != 2 or not 0x400 <= jump & 0x3ffffff < 0x800
+                    or delay != 0x8c1800cc or zero0 or zero1 or not is_frame(frame)):
+                continue
+            following = struct.unpack_from('>16I', image, at+4)
+            suffix = struct.unpack_from(f'>{(at-tail)//4}I', image, tail)
+            targets = {word & 0x3ffffff for word in suffix if word >> 26 in (2, 3)}
+            if (sum(map(_vector, suffix)) >= 4 and sum(0x400 <= t < 0x800 for t in targets) >= 3
+                    and any(word & 0xffff0000 == 0xafbf0000 for word in following)
+                    and b'\x03\xe0\x00\x08' in image[at:at+0x100]):
+                yield start, at
+                break
 
 
 def graphics_overlay_blocks(image):
