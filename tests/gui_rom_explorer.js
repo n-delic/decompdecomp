@@ -29,6 +29,12 @@ function setup(){
 (async()=>{
   {
     const t=setup();
+    assert.equal(t.run("romModelMode({has_vertex_colors:true})"),'solid');
+    assert.equal(t.run("romModelMode({has_vertex_colors:true,materials:[{image:'x'}]})"),'textured');
+    assert.equal(t.run("romModelMode({})"),'wireframe');
+  }
+  {
+    const t=setup();
     vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/rom-textures.js'),'utf8'),t.context);
     t.context.region={start:128,size:1024,detected_asset:{kind:'image',format:'i8',width:32,height:32,preview_settings:{format:'auto',source:'rom',offset:128}},annotation:{}};
     const html=t.run('romAssetHTML(region)');

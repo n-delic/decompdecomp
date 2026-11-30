@@ -2013,7 +2013,7 @@ display pages by imported data symbols or loader extents, with an ungroup contro
 comparison gallery tries common row-major formats/dimensions and palettes; a linked usage
 summary separates address references, loaders and buffer consumers. A fitted, rotatable
 wireframe viewer supports manual integer/float vertex layouts and optional index buffers.
-Captured F3DEX 1.x tasks can identify complete tiled CI8 images whose pixels and adjacent palette match checksum-validated RNC resources; previews identify ambiguous source locations. Captured F3DLX meshes can also be previewed when all vertex records match checked RNC resources; mixed-matrix meshes use their captured view-space transforms. Previews disclose ambiguous sources and omit materials and animation.
+Captured F3DEX 1.x tasks can identify complete tiled CI8 images whose pixels and adjacent palette match checksum-validated RNC resources; previews identify ambiguous source locations. Captured F3DLX meshes can also be previewed when all vertex records match checked RNC resources; mixed-matrix meshes use their captured view-space transforms, and local meshes show vertex colours where lighting and fog were disabled. Previews disclose ambiguous sources and omit materials and animation.
 
 Texture and geometry settings persist as local annotations. Embedded ZIP texture packs now
 validate member CRCs and complete trailer-count layouts, with per-texture, palette and frame
