@@ -726,3 +726,44 @@ def test_a_blanked_vi_shows_black_whatever_the_buffer_holds(renderer, tmp_path):
     assert set(shown) == {0}
     _, (_, _, shown) = run(renderer, mem, tmp_path, g.end(), f"mode:{mode:x}", "black:1", "black:0", f"show:{FB:x}")
     assert shown[0] > 200 and shown[1] < 20
+
+
+@pytest.mark.parametrize('tile_format', [0, 2, 3, 4])
+@pytest.mark.parametrize('size', [0, 1])
+def test_enabled_tlut_interprets_small_tiles_as_indices(renderer, tmp_path, tile_format, size):
+    """TLUT sampling follows the RDP mode even when the render tile is labelled RGBA, IA or I."""
+    mem = Memory()
+    g = Gfx(mem)
+    g.frame().fill(0)
+    g.othermode(NO_DITHER | 2 << 14, 0)
+    g(*TEX)
+    tlut = mem.put((0xf801).to_bytes(2, 'big') * 16)
+    g(0xfd100000, 0x80000000 | tlut)
+    g(0xf5000100, 7 << 24)
+    g(0xf0000000, 7 << 24 | 15 << 14)
+    image = mem.put(bytes(32 << size))
+    g(0xfd000000 | tile_format << 21 | size << 19 | 7, 0x80000000 | image)
+    g(0xf5000000 | tile_format << 21 | size << 19 | 1 << 9, 0)
+    g(0xf4000000, (7 << 2) << 12 | 7 << 2)
+    _texrect(g, 0, 0, 0, 8, 8)
+    g(0xdf000000)
+    out, _ = run(renderer, mem, tmp_path, g.end())
+    r, green, blue = out.pixel(2, 2)
+    assert r >= 30 and green == 0 and blue == 0
+
+
+def test_disabled_tlut_reads_ci4_indices_without_palette_lookup(renderer, tmp_path):
+    mem = Memory()
+    g = Gfx(mem)
+    g.frame().fill(0)
+    g.othermode(NO_DITHER, 0)
+    g(*TEX)
+    image = mem.put(bytes([0x33])*32)
+    g(0xfd000000 | 2 << 21 | 7, 0x80000000 | image)
+    g(0xf5000000 | 2 << 21 | 1 << 9, 2 << 20)
+    g(0xf4000000, (7 << 2) << 12 | 7 << 2)
+    _texrect(g, 0, 0, 0, 8, 8)
+    g(0xdf000000)
+    out, _ = run(renderer, mem, tmp_path, g.end())
+    r, green, blue = out.pixel(2, 2)
+    assert r == green == blue and 3 <= r <= 5

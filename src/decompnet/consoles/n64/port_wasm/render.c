@@ -203,14 +203,18 @@ static HOT Color texel_wrapped(const Tile *tile, int s, int t) {
     case 0: { /* 4-bit */
         uint8_t b = tmem[((row + s / 2) ^ odd) & 4095];
         int v = (s & 1) ? b & 15 : b >> 4;
-        if (tile->fmt == 2) return palette_colour((tile->palette * 16 + v) & 255);
+        /* TLUT enable controls indexed fetch even when the tile is labelled
+           RGBA, IA or I (parallel-rdp shaders/texture.h, sample_texture). */
+        if ((mode_h & 0x8000) && tile->fmt != 1) return palette_colour((tile->palette * 16 + v) & 255);
+        if (tile->fmt == 2) { float i = by255[(tile->palette * 16 + v) & 255]; return (Color){i, i, i, i}; }
         if (tile->fmt == 3) { float i = by7[v >> 1]; return (Color){i, i, i, (v & 1) ? 1.0f : 0.0f}; }
         float i = by15[v];
         return (Color){i, i, i, i};
     }
     case 1: { /* 8-bit */
         uint8_t v = tmem[((row + s) ^ odd) & 4095];
-        if (tile->fmt == 2) return palette_colour(v);
+        if ((mode_h & 0x8000) && tile->fmt != 1) return palette_colour(v);
+        if (tile->fmt == 2) { float i = by255[v]; return (Color){i, i, i, i}; }
         if (tile->fmt == 3) { float i = by15[v >> 4]; return (Color){i, i, i, by15[v & 15]}; }
         float i = by255[v];
         return (Color){i, i, i, i};
@@ -245,9 +249,10 @@ static uint32_t texel_raw(const Tile *tile, int s, int t) {
     uint32_t row = (uint32_t)(tile->tmem * 8 + t * tile->line * 8), odd = (t & 1) ? 4 : 0;
     switch (tile->siz) {
     case 0: { uint8_t b = tmem[((row + s / 2) ^ odd) & 4095]; int v = (s & 1) ? b & 15 : b >> 4;
-        return tile->fmt == 2 && cimg_siz_now() != 1 ? tlut[(tile->palette * 16 + v) & 255] : (uint32_t)v; }
+        if ((mode_h & 0x8000) && tile->fmt != 1 && cimg_siz_now() != 1) return tlut[(tile->palette * 16 + v) & 255];
+        return tile->fmt == 2 ? (uint32_t)((tile->palette * 16 + v) & 255) : (uint32_t)v; }
     case 1: { uint8_t v = tmem[((row + s) ^ odd) & 4095];
-        return tile->fmt == 2 && cimg_siz_now() != 1 ? tlut[v] : v; }
+        return (mode_h & 0x8000) && tile->fmt != 1 && cimg_siz_now() != 1 ? tlut[v] : v; }
     case 2: { uint32_t a = ((row + s * 2) ^ odd) & 4094; return (uint32_t)(tmem[a] << 8 | tmem[a + 1]); }
     }
     Color c = texel(tile, s + (int)tile->uls, t + (int)tile->ult);
