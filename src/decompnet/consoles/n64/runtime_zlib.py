@@ -231,12 +231,20 @@ def add(config, workdir, image, rom, taken, rows, log, *, base_image=None, boot_
     from ...rom import split
     existing = split.segments_from_config(config)
     for row, start, _, _, end in programs:
-        if row.get('codec') != 'table_ring':
+        overlaps_program = any(other is not row and row['vram'] < other['vram'] + other_end - other_start
+                               and other['vram'] < row['vram'] + end - start
+                               for other, other_start, _, _, other_end in programs)
+        if row.get('codec') != 'table_ring' and not overlaps_program:
             continue
         lo, hi = row['vram'], row['vram'] + end - start
         below = [s for s in existing if not s.exclusive_ram_id and s.vram + s.rom_end-s.rom_start <= lo]
         above = [s for s in existing if not s.exclusive_ram_id and s.vram >= hi]
-        if below and above:
+        above_program = any(other is not row and other['vram'] >= hi and not any(
+            third is not other and other['vram'] < third['vram'] + third_end - third_start
+            and third['vram'] < other['vram'] + other_end - other_start
+            for third, third_start, _, _, third_end in programs
+        ) for other, other_start, _, _, other_end in programs)
+        if below and (above or above_program):
             low_names = {s.name for s in below}
             for segment in segments:
                 if isinstance(segment, dict) and segment.get('name') in low_names:

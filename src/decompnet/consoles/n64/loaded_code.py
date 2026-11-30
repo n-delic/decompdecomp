@@ -325,6 +325,66 @@ def find(rom_path: Path, rom: bytes, taken, found=(), *, log=print, stop=lambda:
     # Runtime program sources must come from the original cartridge.
     programs += runtime_refpack.find(Path(rom_path).read_bytes(), dumps, decoded,
                                      known+added+occupied_programs, check=check)
+    # Calls into a decoded program may refer to a later bank at the same
+    # address. Observe the menu with an isolated controller pak only when a
+    # later-bank investigation was already warranted and such calls exist.
+    if late_dumps and any(
+        row.get('codec') == 'refpack' and sum(
+            row['vram'] <= target < row['vram'] + row['expanded'] and target not in row['calls']
+            for target in called
+        ) >= 3 for row in programs
+    ):
+        log('Checking decoded program banks with an isolated controller pak.')
+        script = '400:START,408:,700:A,708:,1100:START,1108:,1600:A,1608:,' + ','.join(
+            f'{v}:{"START" if (v//800)%2 else "A"},{v+8}:' for v in range(2400, 13600, 800))
+        try:
+            with tempfile.TemporaryDirectory(prefix='decomp-pak-banks-') as tmp:
+                observed = emulator.run(Path(rom_path), 16000, inputs=script,
+                                        dumps={v: Path(tmp) / f'bank-{v}.bin' for v in (8000, 12000, 16000)},
+                                        timeout=300, stop=stop, expansion_pak=expansion, controller_pak=True)
+                snapshots = [p.read_bytes() for _, p in sorted(observed.dumps.items()) if p.is_file()]
+            original = Path(rom_path).read_bytes()
+            bank_calls = set(called)
+            for row in programs:
+                payload = runtime_zlib._payload(original, row)
+                if payload:
+                    words = struct.unpack(f'>{len(payload)//4}I', payload[:len(payload)//4*4])
+                    bank_calls.update(jal_targets(words, row['vram'] & 0xf0000000))
+                    bank_calls.update(row['calls'])
+            banks = runtime_refpack.overlapping(original, snapshots, bank_calls, programs, known+added, check=check)
+            # A newly recovered bank can itself call another bank. Repeat once
+            # with those calls; every added program still needs runtime proof.
+            for row in banks:
+                payload = runtime_zlib._payload(original, row)
+                if payload:
+                    words = struct.unpack(f'>{len(payload)//4}I', payload[:len(payload)//4*4])
+                    bank_calls.update(jal_targets(words, row['vram'] & 0xf0000000))
+            if banks:
+                banks += runtime_refpack.overlapping(original, snapshots, bank_calls, programs+banks,
+                                                     known+added, check=check)
+            uncovered = [row for row in programs if row.get('codec') == 'refpack'
+                         and not any(bank['vram'] == row['vram'] for bank in banks)
+                         and sum(row['vram'] <= target < row['vram']+row['expanded'] for target in bank_calls) >= 3]
+            if banks and uncovered:
+                # Some menus respond to slower confirmation sequences. Only
+                # retry when a proven bank exposed another still-unresolved slot.
+                log('Checking a slower menu path for additional decoded banks.')
+                slow = ('600:START,608:,1200:START,1208:,1800:A,1808:,2400:START,2408:,'
+                        '3000:A,3008:,3600:START,3608:,4500:A,4508:,6000:A,6008:,'
+                        '6800:START,6808:,7600:A,7608:,8400:START,8408:,9200:A,9208:,'
+                        '10000:START,10008:,11000:START,11008:')
+                with tempfile.TemporaryDirectory(prefix='decomp-pak-slow-banks-') as tmp:
+                    later = emulator.run(Path(rom_path), 12000, inputs=slow,
+                                         dumps={v: Path(tmp) / f'bank-{v}.bin' for v in (8000, 10000, 12000)},
+                                         timeout=300, stop=stop, expansion_pak=expansion, controller_pak=True)
+                    captures = [p.read_bytes() for _, p in sorted(later.dumps.items()) if p.is_file()]
+                banks += runtime_refpack.overlapping(original, captures, bank_calls, programs+banks,
+                                                     known+added, check=check)
+            if banks:
+                log(f'Found {len(banks)} separately observed decoded code bank(s).')
+                programs += banks
+        except emulator.EmulatorError as error:
+            log(f'Decoded code-bank observation was unavailable: {error}')
     occupied_programs = [(0, len(runtime_zlib._payload(rom, row)), row['vram']) for row in programs]
     programs += runtime_mio_chunks.find(rom, dumps, decoded, known+added+occupied_programs, check=check)
     occupied_programs = [(0, len(runtime_zlib._payload(rom, row)), row['vram']) for row in programs]
