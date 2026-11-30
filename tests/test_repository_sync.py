@@ -504,3 +504,40 @@ def test_automatic_sync_keeps_the_bytematch_report_for_the_next_push(project, mo
     branch = 'refs/heads/' + bytematch.REPORT_BRANCH
     assert text(root, 'show', f'{branch}:{bytematch.REPORT_FILE}') == '{"measures": {}}'
     assert text(root, 'symbolic-ref', '--short', 'HEAD') != bytematch.REPORT_BRANCH
+
+
+def broken_builder(project, count):
+    """A repository whose `build.py check` crashes (an old export_entry.py), with `count` matches to check."""
+    root, _, rows = project
+    manifest = json.loads((root/'build.json').read_text())
+    rows[:] = [{'id': n, 'name': f'f{n}', 'vram': 4096 + 4*n, 'matched_source': f'void f{n}(void) {{}}', 'unit': ''}
+               for n in range(count)]
+    manifest['functions'] = [{'name': row['name'], 'seg': 'game', 'vram': row['vram']} for row in rows]
+    (root/'build.json').write_text(json.dumps(manifest))
+    (root/'build.py').write_text('from json import no_such_helper\n')
+    commit(root)
+    return root
+
+
+@pytest.mark.parametrize('count', [1, sync.BROKEN_CHECKS + 3])
+def test_automatic_sync_stops_when_every_check_crashes(project, monkeypatch, count):
+    root = broken_builder(project, count)
+    head, checks, command = text(root, 'rev-parse', 'HEAD'), [], sync.command
+    monkeypatch.setattr(sync, 'command', lambda *args, **kwargs: checks.append(1) or command(*args, **kwargs))
+    with pytest.raises(NetworkError, match='no_such_helper.*export_entry.py'):
+        automatic(project, monkeypatch)
+    assert len(checks) == min(count, sync.BROKEN_CHECKS)  # (not one crash per match)
+    assert text(root, 'rev-parse', 'HEAD') == head and text(root, 'status', '--porcelain') == ''
+
+
+def test_automatic_sync_only_skips_functions_that_differ(project, monkeypatch):
+    _, _, rows = project
+    rows[0]['matched_source'] = 'void f(void) { reject_me(); }'
+    result = automatic(project, monkeypatch)
+    assert result['accepted'] == [] and [entry['function'] for entry in result['skipped']] == ['f']
+
+
+def test_a_sync_by_hand_still_reports_each_crash(project):
+    broken_builder(project, 2)
+    result = run(project)
+    assert result['accepted'] == [] and all('no_such_helper' in entry['reason'] for entry in result['skipped'])

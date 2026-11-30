@@ -92,6 +92,7 @@ def test_failure_is_shown_and_retried_an_hour_later(project, monkeypatch):
     assert auto_repository_sync.process(net, 'game') is None
     state = auto_repository_sync.status(net, net.project_row('game'))
     assert 'existing changes' in state['error'] and state['phase'] == ''
+    assert net.cfg(net.project_row('game'))['auto_repository_sync'].get('synced_matches') is None  # (still to sync)
     assert auto_repository_sync.due(net, 'game', now=state['last_run'] + 60) is None
     assert auto_repository_sync.due(net, 'game', now=state['last_run'] + auto_repository_sync.INTERVAL) == repository
 

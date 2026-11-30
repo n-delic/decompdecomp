@@ -195,7 +195,17 @@ def source_text(source, old, new):
     return tokens.sub(lambda m:new if m.group()==old else m.group(),source)
 
 
-def integrate(net, proj, root, stage, log, *, rows=None):
+BROKEN_CHECKS = 5  # this many crashes before any check completes: the repository's build tools are broken
+
+
+def _crash(text):
+    """The error a crashed `build.py check` ended with, or '': a function that differs prints why, with no traceback."""
+    if 'Traceback (most recent call last)' not in text:
+        return ''
+    return next((line.strip() for line in reversed(text.splitlines()) if line.strip()), '')
+
+
+def integrate(net, proj, root, stage, log, *, rows=None, stop_if_broken=False):
     """Check additions independently; preserve curated C and update only files owned by a prior sync."""
     store = net.project_store(proj['id'])
     manifest_path = stage/'build.json'
@@ -222,7 +232,7 @@ def integrate(net, proj, root, stage, log, *, rows=None):
     functions = {f['vram']:f for f in manifest['functions']}
     if rows is None:
         rows = store.all("SELECT * FROM functions WHERE project_id=? AND status='matched' AND matched_source IS NOT NULL ORDER BY vram",proj['id'])
-    skipped=[];accepted=[];files=set();rollbacks={}
+    skipped=[];accepted=[];files=set();rollbacks={};crashes=[];completed=False
     for index,row in enumerate(rows):
         progress=getattr(log,'progress',None)
         if progress:progress({'phase':'Checking matched C','finished':index,'total':len(rows),'accepted':len(accepted)})
@@ -292,6 +302,11 @@ def integrate(net, proj, root, stage, log, *, rows=None):
         manifest_path.write_text(json.dumps(trial,indent=1)+'\n',encoding='utf-8')
         log('Checking '+row['name']+' in the repository build…')
         code,text=command(stage,[hostenv.console_python(),'build.py','check',fn['name']],log)
+        crash=_crash(text) if code else ''
+        if crash:crashes.append(crash)
+        else:completed=True
+        if stop_if_broken and not completed and len(crashes)>=BROKEN_CHECKS:
+            break
         if code:
             manifest_path.write_bytes(before)
             if old_source is None:target.unlink()
@@ -301,6 +316,10 @@ def integrate(net, proj, root, stage, log, *, rows=None):
         rollbacks[fn['name']]={'path':relative,'function':dict(fn),'range':None if scoped else trial['compiler_ranges'][0],
                               'profile_key':profile_key if scoped else None,'old_profile':old_profile,'app_name':row['name']}
         files.update((relative,header));accepted.append(row['name'])
+    if stop_if_broken and crashes and not completed:
+        raise NetworkError('The repository’s `build.py check` stopped with an error instead of checking any function: '
+                           f'{crashes[-1][:500]} Update build.py and export_entry.py together from a current export. '
+                           'No files were changed.')
     return manifest,owned,files,accepted,skipped,rollbacks
 
 
@@ -344,7 +363,7 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
         bytematch_report=None
         with tempfile.TemporaryDirectory(prefix='decomp-repository-sync-') as temp:
             stage=Path(temp);log('Copying checkout into a private verification folder…');copy_checkout(root,stage)
-            manifest,owned,files,accepted,skipped,rollbacks=integrate(net,proj,root,stage,log)
+            manifest,owned,files,accepted,skipped,rollbacks=integrate(net,proj,root,stage,log,stop_if_broken=automatic)
             if automatic and not accepted:
                 log('No new verified matches to add to the build.')
                 return {'folder':str(root),'accepted':[],'skipped':skipped,'changes':'','verified_build':False,
