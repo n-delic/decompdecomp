@@ -2051,6 +2051,64 @@ def test_long_invalid_delay_fragment_does_not_supply_a_false_call(protect):
         assert data[0].rom == 12 and data[0].size == 48 and data[0].boundary_proven
 
 
+@pytest.mark.parametrize('case', ['table', 'entered_fragment', 'entered_gap', 'nonzero_gap'])
+def test_invalid_delay_fragment_after_short_zero_gap(case):
+    from decompnet.rom.automatic_boundaries import _unentered_invalid_delay_fragments
+
+    following = BASE + 52
+    call = 0x0c000000 | ((following >> 2) & 0x3ffffff)
+    words = ([0x27bdffe8, 0x03e00008, 0x27bd0018, 0, 0]
+             + [0x00000300, 0x05000500] + [0x07000700] * 6
+             + [0x24020001, 0x03e00008, 0, call, 0])
+    if case == 'nonzero_gap':
+        words[3] = 1
+    image, functions, segments = fixture(words, cuts=(0, 12, 20, 52, 64, 72))
+    functions.pop(1)  # splat leaves the short zero run outside its functions
+    references = {following: {(64, 'code')}}
+    pointers = {BASE + 24} if case == 'entered_fragment' else {BASE + 12} if case == 'entered_gap' else set()
+    data = []
+    result, removed = _unentered_invalid_delay_fragments(
+        functions, data, image, consoles.get('n64'), segments, lambda _: (0, ''),
+        set(), pointers, references, {following})
+    if case == 'table':
+        assert removed == {20} and data[0].rom == 20 and data[0].size == 32
+        assert [fn.rom for fn in result] == [0, 52, 64]
+    else:
+        assert not removed and result == functions and not data
+
+
+@pytest.mark.parametrize('case', ['table', 'entered_table', 'entered_gap', 'uncalled', 'changed_word', 'unclosed'])
+def test_invalid_fragment_borrowing_a_called_entry_word(case):
+    from decompnet.rom.automatic_boundaries import _unentered_invalid_delay_fragments
+
+    following = BASE + 52
+    call = 0x0c000000 | ((following >> 2) & 0x3ffffff)
+    words = ([0x27bdffe8, 0x27bd0018, 0x03e00008, 0, 0]
+             + [0x00000300, 0x05000500] + [0x07000700] * 6
+             + [0x24020001, 0x03e00008, 0, call, 0])
+    if case == 'unclosed':
+        words[14] = 0x03200008  # successor ends in an unresolved indirect jump
+    image, functions, segments = fixture(words, cuts=(0, 16, 20, 52, 56, 64, 72))
+    functions.pop(1)
+    candidate, head = functions[1:3]
+    borrowed = head.lines[0]
+    if case == 'changed_word':
+        borrowed = replace(borrowed, word=borrowed.word ^ 1)
+    functions[1] = replace(candidate, lines=candidate.lines+[borrowed])
+    references = {following: {(64, 'code')}}
+    pointers = {BASE + 24} if case == 'entered_table' else {BASE + 16} if case == 'entered_gap' else set()
+    data = []
+    result, removed = _unentered_invalid_delay_fragments(
+        functions, data, image, consoles.get('n64'), segments, lambda _: (0, ''),
+        set(), pointers, references, set() if case == 'uncalled' else {following})
+    if case == 'table':
+        assert removed == {20} and data[0].rom == 20 and data[0].size == 32
+        assert [fn.rom for fn in result] == [0, 52, 56, 64]
+        assert result[1].lines[0].word == words[13]
+    else:
+        assert not removed and result == functions and not data
+
+
 @pytest.mark.parametrize('case', ['valid', 'source_ref', 'source_pointer', 'tail_ref', 'tail_pointer',
                                   'uncalled_next', 'unclosed_next', 'unclosed_frame', 'loop_exit',
                                   'overlap', 'named_tail', 'data_overlap', 'tail_data_overlap', 'shared_delay',
