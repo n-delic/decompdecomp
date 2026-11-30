@@ -104,3 +104,32 @@ def test_stop_pauses_until_automatic_commits_are_turned_on_again(project, monkey
     match_commits.configure(net, 'game', True, str(repository))
     assert auto_repository_sync.due(net, 'game') == repository
     assert match_commits.status(net, net.project_row('game'))['repository_sync']['paused'] is False
+
+
+def test_by_hand_runs_whenever_asked_and_records_its_outcome(project):
+    net, pid, repository, calls = project
+    auto_repository_sync.process(net, 'game')  # (just ran: not due for an hour)
+    lines = []
+    result = auto_repository_sync.sync_now(net, 'game', log=lines.append)
+    assert result['committed'] == 'abc123' and lines == ['checking'] and len(calls) == 2
+    assert calls[-1] == {'folder': str(repository), 'commit_push': True, 'automatic': True}
+    assert auto_repository_sync.status(net, net.project_row('game'))['last_commit'] == 'abc123'
+
+
+def test_by_hand_finds_the_last_synced_checkout_and_says_why_it_cannot(project, tmp_path, monkeypatch):
+    net, pid, repository, calls = project
+    net._update_cfg('game', lambda cfg: cfg.update(auto_commit_folder=None, repository_sync_folder=str(repository)))
+    assert auto_repository_sync.folder(net, 'game') == repository
+    with pytest.raises(NetworkError, match='not a full rebuildable repository'):
+        auto_repository_sync.folder(net, 'game', str(tmp_path))
+    net._update_cfg('game', lambda cfg: cfg.update(repository_sync_folder=None))
+    with pytest.raises(NetworkError, match='--folder'):
+        auto_repository_sync.folder(net, 'game')
+
+    def failing(*args, **kwargs):
+        raise NetworkError('Commit or move the checkout’s existing changes (1 path) before syncing.')
+
+    monkeypatch.setattr(repository_sync, 'run', failing)
+    with pytest.raises(NetworkError, match='existing changes'):
+        auto_repository_sync.sync_now(net, 'game', str(repository), log=lambda line: None)
+    assert 'existing changes' in auto_repository_sync.status(net, net.project_row('game'))['error']

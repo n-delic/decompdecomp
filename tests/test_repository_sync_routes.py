@@ -28,6 +28,29 @@ def test_repository_sync_route_guards_and_duplicate_jobs(repository_app,monkeypa
     finally:release.set()
 
 
+def test_automatic_sync_route_runs_the_build_sync_on_the_projects_checkout(repository_app, monkeypatch):
+    import time
+
+    from decompnet.app import auto_repository_sync
+    client, net, _ = repository_app
+    with net.store.tx() as db:
+        db.execute("INSERT INTO projects(slug,name,root,config)VALUES('game','Game','/unused','{}')")
+    monkeypatch.setattr(auto_repository_sync, 'folder', lambda net, slug, chosen='': '/repo')
+    ran = []
+    monkeypatch.setattr(auto_repository_sync, 'sync_now',
+                        lambda net, slug, folder, log: ran.append((slug, folder)) or {'committed': 'abc'})
+    assert client.post('/api/repository-sync', json={'slug': 'game', 'automatic': 'yes'},
+                       headers={'X-Decomp': '1'}).status_code == 400
+    job = client.post('/api/repository-sync', json={'slug': 'game', 'automatic': True}, headers={'X-Decomp': '1'})
+    assert job.status_code == 200, job.text
+    for _ in range(100):
+        state = client.get('/api/job', params={'id': job.json()['job']}).json()
+        if state.get('state') == 'done':
+            break
+        time.sleep(0.05)
+    assert state['result'] == {'committed': 'abc'} and ran == [('game', '/repo')]
+
+
 def test_repository_commit_requires_boolean(repository_app):
     client, _, _ = repository_app
     response = client.post('/api/repository-sync', json={'slug':'game', 'folder':'/repo', 'commit_push':'yes'},

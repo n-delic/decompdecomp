@@ -186,12 +186,19 @@ def register(app):
             slug=str(data.get('slug',''));folder=str(data.get('folder','')).strip()
             commit_push = data.get('commit_push', False)
             if not isinstance(commit_push, bool):raise NetworkError('Choose whether to commit and push with a boolean value.')
+            # `decomp sync`: the automatic build sync now (progress/ never blocks it; a local commit only).
+            automatic = data.get('automatic', False)
+            if not isinstance(automatic, bool):raise NetworkError('Choose an automatic sync with a boolean value.')
             await app.read(app.net.project_row, slug)
+            if automatic:
+                auto_repository_sync, = await app.imports('decompnet.app', ('auto_repository_sync',))
+                folder = str(await app.read(auto_repository_sync.folder, app.net, slug, folder))
             if not folder:raise NetworkError('Choose the root folder of your Git checkout.')
             # Reserve before starting a job; a second click must not launch another build.
             if not lock.acquire(blocking=False):raise NetworkError('A repository sync is already running.')
             def work(log):
                 try:
+                    if automatic:return auto_repository_sync.sync_now(app.net,slug,folder,log)
                     if commit_push:return repository_sync.run(app.net,slug,folder,log,commit_push=True)
                     return repository_sync.run(app.net,slug,folder,log)
                 finally:lock.release()

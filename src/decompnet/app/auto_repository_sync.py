@@ -97,19 +97,67 @@ def process(net, slug, output=lambda message: None, check_cancel=lambda: None):
     root = due(net, slug)
     if root is None:
         return None
+    try:
+        return _sync(net, slug, root, output, check_cancel)
+    except NetworkError:
+        return None
+
+
+def folder(net, slug, chosen=''):
+    """The full rebuildable checkout to sync: the one chosen, else automatic match commits', else the last
+    repository sync's."""
+    proj = net.project_row(slug)
+    if not net.is_rom(proj):
+        raise NetworkError('This project already works in its checkout. Commit its source there; no build sync is needed.')
+    cfg = net.cfg(proj)
+    name = chosen or cfg.get('auto_commit_folder') or cfg.get('repository_sync_folder')
+    if not name:
+        raise NetworkError('Choose the rebuildable repository checkout to sync (--folder).')
+    root = Path(name).expanduser()
+    if not rebuildable_repository.full(root):
+        raise NetworkError(f'{root} is not a full rebuildable repository (build.json, build.py and progress/).')
+    return root
+
+
+def sync_now(net, slug, chosen='', log=print):
+    """`decomp sync`: the automatic build sync, started by hand whatever is due: progress/ never blocks it, only
+    a local commit is made, and its outcome shows in the automatic commits' status like a scheduled run's."""
+    root = folder(net, slug, chosen)
+    return _sync(net, slug, root, log, getattr(log, 'check_cancel', None) or (lambda: None), echo=log)
+
+
+def _sync(net, slug, root, output, check_cancel, echo=None):
     store = net.project_store(slug)
     proj = store.one('SELECT * FROM projects WHERE slug=?', slug)
     matches = committed_matches(store, proj['id'])
     _update(net, slug, phase='Checking new matches in the repository build…', error='')
+    log = _Log(net, slug, output, check_cancel)
+    if echo is not None:  # (by hand: the job's own log shows each message as it is, and follows its progress)
+        log = _Echo(log, echo)
     try:
-        result = repository_sync.run(net, slug, str(root), _Log(net, slug, output, check_cancel),
-                                     commit_push=True, automatic=True)
+        result = repository_sync.run(net, slug, str(root), log, commit_push=True, automatic=True)
     except (NetworkError, OSError, ValueError, KeyError) as error:
-        _update(net, slug, phase='', last_run=time.time(),
-                error=str(error) if isinstance(error, NetworkError) else
-                'The repository sync could not read this checkout. Check its files and Git setup.')
-        return None
+        message = (str(error) if isinstance(error, NetworkError) else
+                   'The repository sync could not read this checkout. Check its files and Git setup.')
+        _update(net, slug, phase='', last_run=time.time(), error=message)
+        raise NetworkError(message) from None
     _update(net, slug, phase='', error='', last_run=time.time(), synced_matches=matches,
             accepted=len(result['accepted']), skipped=len(result['skipped']),
             **({'last_commit': result['committed']} if result.get('committed') else {}))
     return result
+
+
+class _Echo:
+    """A hand-started sync's log: lines to the job, phases to both the job and the automatic status."""
+
+    def __init__(self, status, job):
+        self.status, self.job = status, job
+        self.check_cancel = status.check_cancel
+
+    def __call__(self, message):
+        self.job(message)
+
+    def progress(self, value):
+        self.status.progress(value)
+        if callable(getattr(self.job, 'progress', None)):
+            self.job.progress(value)
