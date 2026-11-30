@@ -897,7 +897,8 @@ def test_local_and_view_rnc_models_merge_when_seen_in_different_captures(tmp_pat
     assert [mesh['data'] for mesh in model['meshes']] == ['local', 'view']
 
 
-def test_local_rnc_meshes_keep_distinct_lighting_evidence(tmp_path, monkeypatch):
+@pytest.mark.parametrize('layout', ['runtime-rnc-f3dlx-model', 'runtime-rnc-f3dlx-view'])
+def test_rnc_meshes_keep_distinct_lighting_evidence(tmp_path, monkeypatch, layout):
     from decompassets.n64 import runtime_packed_graphics
 
     rom = tmp_path / 'game.z64'
@@ -913,14 +914,14 @@ def test_local_rnc_meshes_keep_distinct_lighting_evidence(tmp_path, monkeypatch)
         first = dict(name='Mesh 1', data='a', color_flags=[False], faces=[[0, 1, 2]], vertices=3, triangles=1)
         second = dict(name='Mesh 2', data='a', color_flags=[True], faces=[[0, 1, 2]], vertices=3, triangles=1)
         meshes = [first, second] if b'game' in snapshots else [first]
-        return [dict(offset=100, size=16, digest='same', layout='runtime-rnc-f3dlx-model', meshes=meshes,
+        return [dict(offset=100, size=16, digest='same', layout=layout, meshes=meshes,
                      vertices=3*len(meshes), triangles=len(meshes))]
 
     monkeypatch.setattr(runtime_textures.emulator, 'run', run)
     monkeypatch.setattr(detector, 'regions', lambda image, snapshots: [dict(offset=1, size=1, layout='texture')])
     monkeypatch.setattr(runtime_packed_graphics, 'regions', packed)
     assets = runtime_textures.observe(b'image', rom, sha1(rom.read_bytes()).hexdigest())
-    model = next(asset for asset in assets if asset['layout'] == 'runtime-rnc-f3dlx-model')
+    model = next(asset for asset in assets if asset['layout'] == layout)
     assert [mesh['color_flags'] for mesh in model['meshes']] == [[False], [True]]
 
 
