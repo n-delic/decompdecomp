@@ -418,6 +418,64 @@ def test_a_constructor_or_destructor_stands_for_the_address_its_class_names():
     assert _coff_names(out) == [b"_func_00401000", b"_func_00401020@4", b"_func_00401060"]
 
 
+def test_what_the_compiler_makes_for_a_function_keeps_its_own_name():
+    """Visual C++ names a function's exception handler, unwind funclets, exception tables and local statics after
+    the function (`__ehhandler$?func_00401000@@YAXXZ`, `?s@?1??func_00401000@@YAXXZ@4HA`). names.py gave them all
+    the function's symbol, so the object defined it several times: the rebuild took a funclet for the function, and
+    diffs showed the static as the function. Only the function itself (and a datum itself) is renamed now."""
+    names = _template_tool("names")
+    own = [b"?func_00401000@@YAXXZ", b"?func_00401020@Town@@QAEXH@Z", b"?D_00405000@@3HA", b"_func_00401040",
+           b"@func_00401060@8", b"_func_00401080@4", b"_D_00405004", b"?D_00405008@?1??func_00401000@@YAXXZ@4HA"]
+    assert [names.address_of(sym, {}) for sym in own] == [
+        b"func_00401000", b"func_00401020", b"D_00405000", b"func_00401040", b"func_00401060", b"func_00401080",
+        b"D_00405004", b"D_00405008"]  # (the last: a local static the agent named after the datum it is)
+    held = [b"__ehhandler$?func_00401000@@YAXXZ", b"__unwindfunclet$?func_00401000@@YAXXZ$0",
+            b"__ehfuncinfo$?func_00401000@@YAXXZ", b"__catch$?func_00401000@@YAXXZ$0",
+            b"__tryblocktable$?func_00401000@@YAXXZ", b"__unwindtable$?func_00401000@@YAXXZ",
+            b"?s@?1??func_00401000@@YAXXZ@4HA", b"?$S1@?1??func_00401000@@YAXXZ@4IA",
+            b"?s@?1??Load@D_00405000@@QAEXXZ@4HA", b"?Load@?$Holder@$1?D_00405000@@3HA@@QAEXXZ"]
+    for sym in held:
+        assert names.address_of(sym, {}) is None, sym
+        assert names.address_of(sym, {b"UpdateTown": b"func_00401000"}) is None, sym
+    assert names.address_of(b"D_140003000", {}, wide=True) == b"D_140003000"  # x64's C names: no underscore
+    assert names.address_of(b"func_140001000", {}, wide=True) == b"func_140001000"
+    assert names.address_of(b"__ehhandler$?func_140001000@@YAXXZ", {}, wide=True) is None
+    # in the object: the function gets the original's symbol, what the compiler made for it keeps its name
+    obj = _coff([b"?func_00401000@@YAXXZ", *held[:7], b"?D_00405000@@3HA"])
+    out = names.rename(obj, {b"func_00401000": b"_func_00401000"})
+    assert _coff_names(out) == [b"_func_00401000", *held[:7], b"_D_00405000"]
+
+
+def test_the_rebuild_compares_a_functions_own_code_not_a_funclet_of_the_same_name():
+    """An object names.py gave several definitions of one symbol (a function and its unwind funclet in .text$x):
+    from_c kept the last one as the function, so a function with exception handling never rebuilt from its C."""
+    rebuild = _template_tool("rebuild")
+    code = bytes.fromhex("33c0c3").ljust(0x10, b"\xcc")  # xor eax, eax; ret
+    program = rebuild.Program({"units": {"t": [{"name": "_func_00401000", "addr": TEXT, "relocs": []}]}},
+                              _tiny_exe(code))
+    funclet = bytes.fromhex("b801000000c3")  # mov eax, 1; ret: not the game's code
+    for order in ([(".text", code[:3]), (".text$x", funclet)], [(".text$x", funclet), (".text", code[:3])]):
+        obj = _coff_with_sections(order, [(b"_func_00401000", 0, 1, 0x20), (b"_func_00401000", 0, 2, 0x20)])
+        assert rebuild.from_c(program, obj, {"_func_00401000": 0x10}) == {"_func_00401000": code[:3]}, order
+
+
+def _coff_with_sections(sections: list[tuple[str, bytes]], symbols: list[tuple[bytes, int, int, int]]) -> bytes:
+    """A 32-bit COFF object with these sections (name, code; no relocations) and symbols (name, value, section
+    number, type; long names in the string table)."""
+    at = 20 + 40 * len(sections)
+    head, body = b"", b""
+    for name, data in sections:
+        head += struct.pack("<8sIIIIIIHHI", name.encode(), 0, 0, len(data), at + len(body), 0, 0, 0, 0, 0x60000020)
+        body += data
+    strings, table = bytearray(4), b""
+    for name, value, section, typ in symbols:
+        table += struct.pack("<II", 0, len(strings)) + struct.pack("<IhHBB", value, section, typ, 2, 0)
+        strings += name + b"\0"
+    struct.pack_into("<I", strings, 0, len(strings))
+    return (struct.pack("<HHIIIHH", 0x14C, len(sections), 0, at + len(body), len(symbols), 0, 0) + head + body
+            + table + bytes(strings))
+
+
 def _coff(symbols: list[bytes]) -> bytes:
     """A COFF object with no sections, only these symbols (long names in the string table)."""
     strings, table = bytearray(4), b""
@@ -504,6 +562,70 @@ def test_two_renames_at_once_both_reach_every_file(tmp_path, monkeypatch):
     assert source.read_text() == "int Identity(int x) { return x; }\nint Pass(int x) { return Identity(x); }\n"
     names = json.loads((root / "config" / "v" / "functions.json").read_text())["names"]
     assert names == {"func_00401000": "Identity", "func_00401010": "Pass"}
+
+
+def test_new_build_tools_that_lose_a_match_are_taken_back(tmp_path, monkeypatch):
+    """The template's tools reach every project at the next app start (WindowsPC.on_start). The rebuild check never
+    looked at matches, and the sync after it reopened any matched function that scored lower with the new tools:
+    its C stayed in git, but it showed as open again and agents could start rewriting C that was right. Now the
+    matched functions are measured with the new tools, and one that drops takes them back and is named in the feed."""
+    from decompnet.app.engine import RomNetwork
+    from decompnet.forks.project import Unit
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    (root / "config" / "v").mkdir(parents=True)
+    (root / "config" / "v" / "functions.json").write_text(json.dumps({"units": {"u": [
+        {"name": "_func_00401000", "addr": 0x401000, "relocs": []},
+        {"name": "_func_00401010", "addr": 0x401010, "relocs": []}]}}, indent=1))
+    (root / "tools").mkdir()
+    names = root / "tools" / "names.py"
+    names.write_text("old\n")
+    (root / ".decomp.wtf.json").write_text(json.dumps({"version": "v"}))
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "origin": "scratch", "version": "v",
+                                                  "platform": "pc", "ready": True}, "x")
+    scores = {"old\n": (100.0, 50.0), "loses\n": (90.0, 100.0), "keeps\n": (100.0, 100.0)}
+
+    def report(self):  # (what the tools in tools/names.py make of the two functions)
+        return {"units": [{"name": "u", "functions": [
+            {"name": name, "size": "8", "fuzzy_match_percent": score}
+            for name, score in zip(("_func_00401000", "_func_00401010"), scores[names.read_text()])]}]}
+
+    def git(self, *args):  # (undo's checkout puts back what HEAD has)
+        if args[:2] == ("checkout", "HEAD"):
+            names.write_text("old\n")
+        return True, ""
+
+    monkeypatch.setattr(ForkProject, "report", report)
+    monkeypatch.setattr(ForkProject, "units", lambda self: [Unit("u", None, None, "src/auto/u.cpp", False, None)])
+    monkeypatch.setattr(ForkProject, "setup_commands", lambda self, version: [])
+    monkeypatch.setattr(ForkProject, "build_all", lambda self, log=None, failed=None: (True, ""))
+    monkeypatch.setattr(ForkProject, "git", git)
+    monkeypatch.setattr(type(consoles.get("pc")), "check_rebuild",
+                        lambda self, fp, version, log=print: {"identical": True})
+    net.forks.sync("p", log=lambda *_: None)
+
+    def status() -> dict[str, str]:
+        return {r["name"]: r["status"] for r in net.store.all("SELECT name, status FROM functions")}
+    assert status() == {"_func_00401000": "matched", "_func_00401010": "open"}
+
+    def tools(text):
+        def step(fp):
+            names.write_text(text)
+            return "its build has the fixes"
+        return step
+    # a tools change that loses a match is taken back, the match stays, and the feed names it
+    assert net.forks.reanalyse("p", tools("loses\n"), paths=("tools",), log=lambda *_: None, matches=True) is None
+    assert names.read_text() == "old\n"
+    assert status() == {"_func_00401000": "matched", "_func_00401010": "open"}
+    said = net.store.all("SELECT detail FROM events WHERE kind='analysis' ORDER BY id")[-1]["detail"]
+    assert "taken back" in said and "1 matched function no longer matched with it (_func_00401000)" in said, said
+    # one that keeps every match is kept, and what it matches now is measured
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None,
+                               matches=True) == "its build has the fixes"
+    assert names.read_text() == "keeps\n"
+    assert status() == {"_func_00401000": "matched", "_func_00401010": "matched"}
 
 
 def test_an_agents_constructor_and_destructor_name_the_functions_they_are(tmp_path, monkeypatch):

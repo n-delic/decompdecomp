@@ -267,7 +267,8 @@ class WindowsPC(Console):
                     kept[level] = net.forks.reanalyse(slug, step, fix=fix, log=log)
                 net.forks.get(slug)[1].update_manifest(analysis=level)  # tried: a step taken back isn't tried again
         if manifest.get("tools") != scratch.tools_version():
-            net.forks.reanalyse(slug, tools, paths=("tools",), log=log)
+            # (a matched function that no longer matches with the new tools takes them back: forkengine.reanalyse)
+            net.forks.reanalyse(slug, tools, paths=("tools",), log=log, matches=True)
             net.forks.get(slug)[1].update_manifest(tools=scratch.tools_version())  # (tried: not again until they change)
         # (a step taken back joined nothing)
         grew = {**(joined if kept.get(4) else {}), **(rejoined if kept.get(7) else {})}

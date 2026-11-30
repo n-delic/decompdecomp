@@ -207,6 +207,7 @@ class _TreeLock:
 
 
 BATCH_UNITS = 16  # units one run of a project's build takes at most
+LOST_SHOWN = 10  # matched functions a build tools change that was taken back names in the project's feed
 
 
 class _UnitBuilds:
@@ -952,13 +953,46 @@ class ForkEngine:
             return None
         return consoles.get(cfg.get("platform")).analyse_unanalysed(self.net, slug, log=log)
 
-    def reanalyse(self, slug: str, step, paths=("config",), fix=False, log=print) -> str | None:
+    def _matched_now(self, proj) -> dict[tuple[str, str, int], str]:
+        """The project's matched functions, by (unit, symbol, nth) as sync keys them: their names."""
+        return {(r["unit"], self._meta(r).get("symbol"), self._meta(r).get("nth", 0)): r["name"]
+                for r in self.net.store.all("SELECT * FROM functions WHERE project_id=? AND status='matched'",
+                                            proj["id"])}
+
+    def _lost_matches(self, fp: ForkProject, matched: dict[tuple[str, str, int], str], log=print):
+        """Build the whole project and measure it: the matched functions that don't match now (a unit that no
+        longer builds, a function its report no longer has or scores below 100%), by name, with the report and the
+        units that didn't build, for sync to take as they are. A report objdiff can't make loses them all."""
+        failed: list[str] = []
+        fp.build_all(log=log, failed=failed)
+        try:
+            rep = fp.report()
+        except (ObjdiffError, ForkError):
+            return sorted(matched.values()), None, set()
+        broken = fp.failed_units(failed)
+        data = {u.name: _data_symbols(u.target) for u in fp.units()}
+        scores: dict[tuple[str, str, int], float] = {}
+        nth: dict[tuple[str, str], int] = defaultdict(int)
+        for u in rep.get("units", []):
+            for f in u.get("functions", []):
+                if f["name"] in data.get(u["name"], ()):
+                    continue
+                k = nth[(u["name"], f["name"])]
+                nth[(u["name"], f["name"])] += 1
+                scores[(u["name"], f["name"], k)] = float(f.get("fuzzy_match_percent") or 0)
+        lost = sorted(name for key, name in matched.items() if key[0] in broken or scores.get(key, 0) < 100)
+        return lost, rep, broken
+
+    def reanalyse(self, slug: str, step, paths=("config",), fix=False, log=print, matches=False) -> str | None:
         """A console's improved analysis of its games, applied to a project made before it (Console.on_start): `step`
         changes the project's `paths` (its config, its build tools; its source files keep their ranges, so the work in
         them stays) and may add files (source files for code it found), and says what it found, as a sentence, or None
         when there's nothing to change. The project is set up again and, where the
         console checks its rebuild, the game rebuilt: a rebuild identical before and not after takes the change back,
         and so does one that differs otherwise than before, unless `fix` (a fix to its build, which may mend part).
+        `matches` (a change to its build tools): every function that matched before is measured again, and one that
+        no longer matches takes the change back too. The rebuild check never looks at matches, and the sync after it
+        would reopen them, so agents would start rewriting C that was right.
         The project's feed says what happened. Returns the sentence (None: nothing changed)."""
         proj, fp, cfg = self.get(slug)
         console = consoles.get(cfg.get("platform"))
@@ -975,8 +1009,10 @@ class ForkEngine:
             for rel in untracked() - there:
                 (fp.root / rel).unlink(missing_ok=True)
 
+        measured, broken = None, set()  # (the report the matches were measured by: sync takes it)
         with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
             before = (fp.manifest or {}).get("rebuild") or {}
+            matched = self._matched_now(proj) if matches else {}
             there = untracked()
             try:
                 said = step(fp)
@@ -991,12 +1027,23 @@ class ForkEngine:
                 # the config says more about the same bytes: a rebuild that differs where it didn't is its doing
                 kept = all(setup) and (not checks or after.get("identical") or not before.get("identical") and (
                     fix or after.get("detail") == before.get("detail")))
+                lost = []
+                if kept and matched:
+                    lost, measured, broken = self._lost_matches(fp, matched, log=log)
+                    kept = not lost
                 if not kept:
                     undo()
                     for cmd in fp.setup_commands(version):
                         fp.run(cmd, log=log)
-                    said = (f"a new analysis of the game ({said}) was taken back: the game "
-                            f"{'no longer rebuilt byte for byte' if all(setup) else 'no longer built'} with it")
+                    if lost:  # (the objects go back to what the old tools made, so the next measure agrees)
+                        fp.build_all(log=log)
+                        shown = ", ".join(lost[:LOST_SHOWN]) + (f" and {len(lost) - LOST_SHOWN} more"
+                                                               if len(lost) > LOST_SHOWN else "")
+                        said = (f"a new analysis of the game ({said}) was taken back: {len(lost)} matched "
+                                f"function{'s' * (len(lost) != 1)} no longer matched with it ({shown})")
+                    else:
+                        said = (f"a new analysis of the game ({said}) was taken back: the game "
+                                f"{'no longer rebuilt byte for byte' if all(setup) else 'no longer built'} with it")
                 else:
                     if checks:  # what the project shows (check_rom)
                         manifest = json.loads((fp.root / ".decomp.wtf.json").read_text(encoding="utf-8"))
@@ -1005,7 +1052,7 @@ class ForkEngine:
                     if added := paths + sorted(untracked() - there):  # (none: `git commit --` takes what's staged)
                         self._commit_paths(proj, fp, added, f"Analyse the game again: {said}\n\nBy decompdecomp.")
         if kept:
-            self.sync(slug, log=log)
+            self.sync(slug, log=log, rep=measured, broken=broken)
         with self.net.store.tx() as db:
             self.net._event(db, proj["id"], None, "analysis", said)
         log(said)
