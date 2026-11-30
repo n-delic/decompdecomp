@@ -232,3 +232,39 @@ def test_refresh_reproves_shared_entry_across_nop(tmp_path):
     assert meta['boundary_override_source'] == 'shared_entry'
     assert meta['shared_entry']['tail'] == 'tail'
     assert 'boundary_review' not in meta
+
+
+def test_branching_prefix_proves_fallthrough_without_an_external_interior_entry():
+    console = SimpleNamespace(arch='mips', big_endian=True, boundary_reason=lambda code: None)
+    words = [(0x27bdfff8, 'addiu'), (0x15000002, 'bnez'), (0, 'nop'),
+             (0x0c000800, 'jal'), (0xafbf0004, 'sw'), (0x8fbf0004, 'lw')]
+    prefix = function('prefix', 0x80001000, 0x100, words)
+    tail = function('tail', 0x80001018, 0x118, [(0x03e00008, 'jr'), (0, 'nop')])
+    caller = function('caller', 0x80002000, 0x200, [(0x0c000400, 'jal'), (0x0c000406, 'jal')])
+    segments = [Segment('one', 0x100, 0x200, 0x80001000)]
+    image = bytearray(0x300)
+    image[0x100:0x118] = b''.join(word.to_bytes(4, 'big') for word, _ in words)
+    functions = [prefix, tail, caller]
+    assert not intentional(functions, console, segments)
+    assert intentional(functions, console, segments, bytes(image))['prefix']['tail'] == 'tail'
+    alias = function('alias', 0x80001010, 0x110, [(0xafbf0004, 'sw')])
+    assert not intentional(functions + [alias], console, segments, bytes(image))
+    outside = function('outside', 0x80003000, 0x280, [(0x0c000404, 'jal')])
+    assert not intentional(functions + [outside], console, segments, bytes(image))
+    # An independently called interior address is not an intentional single prefix.
+    image[0x140:0x144] = (0x0c000404).to_bytes(4, 'big')
+    assert not intentional(functions, console, segments, bytes(image))
+    image[0x140:0x144] = (0x80001010).to_bytes(4, 'big')
+    assert not intentional(functions, console, segments, bytes(image))
+    image[0x140:0x144] = bytes(4)
+    # The original image must agree with the prefix, and its branch must stay inside.
+    image[0x100] ^= 1
+    assert not intentional(functions, console, segments, bytes(image))
+    image[0x100] ^= 1
+    outside = function('prefix', 0x80001000, 0x100, [words[0], (0x1500007f, 'bnez'), *words[2:]])
+    image[0x104:0x108] = (0x1500007f).to_bytes(4, 'big')
+    assert not intentional([outside, tail, caller], console, segments, bytes(image))
+    # An unconditional loop never falls into the tail.
+    loop = function('prefix', 0x80001000, 0x100, [(0x1000ffff, 'b'), (0, 'nop'), *words[2:]])
+    image[0x100:0x108] = bytes.fromhex('1000ffff00000000')
+    assert not intentional([loop, tail, caller], console, segments, bytes(image))
