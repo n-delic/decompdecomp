@@ -1262,6 +1262,35 @@ def test_long_zero_alignment_before_materialized_closed_function(case):
     assert any(fn.rom == 64 for fn in result)
 
 
+@pytest.mark.parametrize('case', ['sdk', 'unverified', 'interior_entry', 'interior_pointer', 'no_reference', 'wrong_target'])
+def test_verified_sdk_trampoline_splits_from_handler_and_preserves_alignment(case, monkeypatch):
+    entry = BASE+64
+    target = entry+16+(4 if case == 'wrong_target' else 0)
+    preamble = [0x3c1a0000 | ((target+0x8000) >> 16 & 0xffff), 0x275a0000 | (target & 0xffff),
+                0x03400008, 0]
+    words = [*BODY, *([0]*8), *preamble, *BODY, 0x3c058000, 0x24a51040, 0x03e00008, 0]
+    image, functions, segments = fixture(words, cuts=(0, 32, 36, 64, 112, len(words)*4))
+    if case == 'interior_pointer':
+        image += (entry+8).to_bytes(4, 'big')
+    caller = functions[4]
+    if case != 'no_reference':
+        caller.lines[0] = replace(caller.lines[0], operands=f'$a1, %hi(func_{entry:08X})')
+        caller.lines[1] = replace(caller.lines[1], operands=f'$a1, $a1, %lo(func_{entry:08X})')
+    expected = b''.join(w.to_bytes(4, 'big') for w in preamble)
+    console = consoles.get('n64')
+    monkeypatch.setattr(console, 'sdk_assembly_identity', lambda code, **_: (
+        {'linked_exact': True, 'separable_prefix': True} if code == expected and case != 'unverified' else None))
+    symbols = [f'interior = 0x{entry+4:08X};'] if case == 'interior_entry' else []
+    data = []
+    result = repair([functions[i] for i in (0, 1, 3, 4)], data, image, console, segments, symbols=symbols)
+    spans = {(fn.rom, fn.size) for fn in result}
+    if case == 'sdk':
+        assert (64, 16) in spans and (80, 32) in spans and not any(fn.rom == 32 for fn in result)
+        assert any(symbol.name == f'D_{entry+16:08X}' and symbol.rom == 80 for symbol in data)
+    else:
+        assert (64, 16) not in spans
+
+
 @pytest.mark.parametrize('case', ['directory', 'damaged directory', 'named entry'])
 def test_terminal_scalar_alignment_before_halfword_data(case):
     data = [0, 0, 0x8000, 0x8000, 0x4000, 0x4000, 0, 27, 0xff800000, 0, 0, 0, *range(1,9)]

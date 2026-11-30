@@ -1,7 +1,7 @@
-"""Exact, self-contained N64 SDK assembly fingerprints. No SDK instructions are bundled.
+"""Exact N64 SDK assembly fingerprints. No SDK instructions are bundled.
 
-These bodies have no external references or data: full bytes are invariant at their
-link address. The public ultralib references identify each routine. The digests cover complete
+Most bodies have no external references or data; linked variants are identified only
+at their original addresses. The public ultralib references identify each routine. The digests cover complete
 linked bodies, including assembler scheduling and return delay slots.
 Do not add relocation-normalized hashes here: they cannot prove linked equality.
 """
@@ -10,6 +10,14 @@ import hashlib
 CORPUS = 'libultra handwritten assembly'
 REFERENCE = 'https://github.com/decompals/ultralib/blob/main/src/'
 KNOWN = {
+    # Every instruction matches the independently rebuilt 2.0I ROM library's
+    # exception handler, including its relocated internal calls and data references.
+    '0d2684bf636120d0ea3abd316796881b67f36d7ca1c8269ff33656065be940eb':
+        ('__osException', 1332, 'libultra 2.0I ROM, linked handler', 'os/exceptasm.s'),
+    # The linked four-word body matches the recorded SDK exception preamble
+    # instruction for instruction; only its two address relocations differ.
+    'bc7d3ac4023895767cf22776bfc07c110b231e997acd3820cdfe0ba55d5017a4':
+        ('__osExceptionPreamble', 16, 'libultra 2.0H, linked preamble', 'os/exceptasm.s'),
     '44d38cf51b9d9f008e5245f63723219224ec20e1bc04fb0010af395b86016dd4':
         ('bcmp', 272, 'period GNU assembler: move -> addu', 'libc/bcmp.s'),
     '5130e1e88ac02a986d4360646384120293476316e575ab621f99dee6998fe5af':
@@ -523,4 +531,9 @@ def identify(code,big_endian=True):
     name,size,variant,reference=found
     return {'name':name,'names':[name],'corpus':CORPUS,'bytes':size,'target_sha256':digest,
             'reference':REFERENCE+reference,
-            'variant':variant}
+            'variant':variant, **({'linked_exact': True, 'separable_prefix': True,
+                'evidence': 'Exact linked SDK preamble bytes verified against an SDK object; no C coverage.'}
+                if digest == 'bc7d3ac4023895767cf22776bfc07c110b231e997acd3820cdfe0ba55d5017a4' else
+                {'linked_exact': True,
+                 'evidence': 'Exact linked SDK handler bytes verified instruction by instruction against the 2.0I ROM library; no C coverage.'}
+                if digest == '0d2684bf636120d0ea3abd316796881b67f36d7ca1c8269ff33656065be940eb' else {})}

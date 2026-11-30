@@ -978,6 +978,21 @@ def _coprocessor_overlay_fragments(functions, data, image, console, segments, ow
         removed.add(fn.rom)
     return [fn for fn in functions if fn.rom not in removed], removed
 
+def _verified_sdk_prefix(fn, image, console, order):
+    """An exact linked SDK trampoline targets the next instruction in this mapping."""
+    if fn.size <= 16 or len(fn.lines) < 5 or fn.rom < 0 or fn.rom+fn.size > len(image):
+        return False
+    code = image[fn.rom:fn.rom+16]
+    if code != b''.join(line.word.to_bytes(4, order) for line in fn.lines[:4]):
+        return False
+    identity = console.sdk_assembly_identity(code, big_endian=console.big_endian)
+    if not identity or not identity.get('linked_exact') or not identity.get('separable_prefix'):
+        return False
+    high, low = fn.lines[0].word & 0xffff, fn.lines[1].word & 0xffff
+    target = ((high << 16) + (low - 0x10000 if low & 0x8000 else low)) & 0xffffffff
+    return target == fn.vram+16
+
+
 def repair(functions, data, image, console, segments, *, symbols=(), log=print, inline_data=()):
     """Keep all original instructions while joining/splitting strictly validated bodies."""
     if console.arch!='mips':return functions
@@ -1454,6 +1469,11 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
                     flow = extent(image, following.rom, following.rom+following.size, following.vram,
                                   order, console.cpu_variant)
                     next_is_entry = flow['direct_flow_closed'] and flow['extent_bytes'] == following.size
+                if (following is not None and not next_is_entry and not following.vram % 8
+                        and any(source in reference_bodies and not following.rom <= source < following.rom+following.size
+                                for source, _ in references.get(following.vram, ()))
+                        and _verified_sdk_prefix(following, image, console, order)):
+                    next_is_entry = True
                 if after-before > LONG_ALIGNMENT or not (next_is_data or next_is_entry):
                     return False
                 candidates = b'|'.join(re.escape(addr.to_bytes(4,order))
@@ -1770,6 +1790,41 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
                     for fn in final if (fn.rom, fn.vram) in late_stale)
         final = [fn for fn in final if (fn.rom, fn.vram) not in late_stale]
         log(f'Left {len(late_stale)} additional proven stale code copies in the original image.')
+    # A verified SDK trampoline is a separate object entry even when splat
+    # attached the exception handler it jumps to. Preserve the complete delay
+    # slot and make the handler's existing address independently linkable.
+    split_entries = []
+    names = {fn.name for fn in final}
+    starts = {(fn.rom, fn.vram) for fn in final}
+    for fn in final:
+        entry = fn.vram+16
+        name = f'func_{entry:08X}'
+        external = any(source in reference_bodies and not fn.rom <= source < fn.rom+fn.size
+                       for source, _ in references.get(fn.vram, ()))
+        if (not external or name in names or (fn.rom+16, entry) in starts
+                or not _verified_sdk_prefix(fn, image, console, order)
+                or any(fn.vram < at < entry for at in explicit | pointers | set(references) | fn.labels | set(fn.entry_aliases))
+                or any(d.rom is not None and d.size and d.rom < fn.rom+16 and fn.rom < d.rom+d.size for d in data)):
+            split_entries.append(fn)
+            continue
+        if any(any(not match.start() % 4 for match in re.finditer(
+                b'(?=(' + re.escape(address.to_bytes(4, order)) + b'))', image))
+               for address in range(fn.vram+4, entry, 4)):
+            split_entries.append(fn)
+            continue
+        head = replace(fn, lines=fn.lines[:4], labels={a for a in fn.labels if a < entry},
+                       entry_aliases={a:n for a,n in fn.entry_aliases.items() if a < entry})
+        tail = replace(fn, name=name, rom=fn.rom+16, vram=entry, lines=fn.lines[4:],
+                       labels={a for a in fn.labels if a >= entry},
+                       entry_aliases={a:n for a,n in fn.entry_aliases.items() if a >= entry})
+        alias = f'D_{entry:08X}'
+        if not any(item.name == alias for item in data):
+            data.append(DataSymbol(alias, entry, fn.rom+16, 0, 'func'))
+        split_entries.extend((head, tail))
+        names.add(name)
+    if len(split_entries) != len(final):
+        log(f'Separated {len(split_entries)-len(final)} verified SDK entry preambles from their handlers.')
+    final = split_entries
     return _restore_original_delay_slots(final, original_entries, image, order)
 
 

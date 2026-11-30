@@ -424,8 +424,8 @@ def known_identity(console, cfg, code, *, has_relocs=False):
         found = console.sdk_linked_identity(code, cfg.get('rom', {}).get('analysis_sha1', ''))
         if found and (not found.get('from_c') or cfg.get(SETTING, True)):
             return found
-    if not has_relocs:
-        found = console.sdk_assembly_identity(code)
+    found = console.sdk_assembly_identity(code)
+    if not has_relocs or found and found.get('linked_exact'):
         # SDK library C with no relocation (the console's exact-body table) follows the same project setting as the
         # linked image's C above; the entry stub and the handwritten assembly are not C and are always identified
         if found and found.get('from_c') and not cfg.get(SETTING, True):

@@ -91,6 +91,17 @@ def test_full_bytes_endianness_size_and_no_relocation_requirement(tmp_path,monke
     assert known_proof(N64,proj,{'target':BODY,'relocs':'[[0,4,123]]'}) is None
 
 
+def test_only_explicit_exact_linked_identity_can_accept_relocations():
+    from decompnet.app.sdk_assembly import known_identity
+
+    identity = {'name': 'sdkToy', 'linked_exact': True}
+    console = SimpleNamespace(sdk_linked_sizes=(), sdk_assembly_identity=lambda code: identity if code == BODY else None)
+    assert known_identity(console, {'kind': 'rom'}, BODY, has_relocs=True) == identity
+    assert known_identity(console, {'kind': 'rom'}, BODY+b'\0', has_relocs=True) is None
+    identity.pop('linked_exact')
+    assert known_identity(console, {'kind': 'rom'}, BODY, has_relocs=True) is None
+
+
 
 def test_builtin_pack_metadata_has_complete_body_sizes():
     assert N64.sdk_assembly_sizes == pack.SIZES
