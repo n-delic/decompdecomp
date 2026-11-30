@@ -859,3 +859,19 @@ def test_reimport_queues_a_match_recreated_by_boundary_repair(tmp_path, monkeypa
     rejudge = []
     net.import_split(console,picked,reimport_slug='game',rejudge_out=rejudge,log=lambda *_:None)
     assert rejudge == [('returned','int returned(void) { return 0; }',None)]
+
+
+def test_reimport_keeps_only_reproven_join_metadata_for_identical_bytes():
+    from decompnet.app.engine.importing import _retained_join_metadata
+
+    fn = SimpleNamespace(name='head', rom=16, vram=0x80001000)
+    old = dict(name='head', rom_offset=16, vram=fn.vram, target=b'code')
+    target = SimpleNamespace(code=b'code')
+    previous = dict(boundary_decision={'action':'join_previous'}, boundary_archives=[7], stale='discard')
+    assert _retained_join_metadata(fn, old, target, previous, {'head'}) == {
+        'boundary_decision': {'action':'join_previous'}, 'boundary_archives':[7]}
+    assert not _retained_join_metadata(fn, old, target, previous, set())
+    assert not _retained_join_metadata(fn, {**old, 'rom_offset': 20}, target, previous, {'head'})
+    assert not _retained_join_metadata(fn, old, SimpleNamespace(code=b'other'), previous, {'head'})
+
+

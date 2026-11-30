@@ -2370,7 +2370,13 @@ def multiword_alignment(functions, image, order, owner, named, references, direc
         for size in sizes:
             start = following.rom - size
             address = following.vram - size
-            if start - 8 < segment.rom_start or int.from_bytes(image[start-8:start-4], order) != JR_RA:
+            # A loader can split one linear image into consecutive code
+            # segments, placing the previous return in the preceding one.
+            preceding = (start-8 >= segment.rom_start or any(
+                other.rom_start <= start-8 and start <= other.rom_end
+                and other.vram-other.rom_start == segment.vram-segment.rom_start
+                and other.exclusive_ram_id == segment.exclusive_ram_id for other in segments))
+            if not preceding or int.from_bytes(image[start-8:start-4], order) != JR_RA:
                 continue
             if size == 4:
                 # An apparent backward branch in one filler word can falsely

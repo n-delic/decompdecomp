@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import re
+from dataclasses import replace
 
 import yaml
 
@@ -125,6 +126,8 @@ def _uncompressed_pointer(image, low, high):
 
 def _joined_bodies(result, image, rows):
     """Keep an unchanged prior join only while its absorbed tail has no outside entry."""
+    from ...arch.mips import is_frame
+    from ...arch.mips_code_recovery import called_extent
     from ...arch.mips_references import references
 
     old = {row['name']:dict(row) for row in rows}
@@ -140,6 +143,27 @@ def _joined_bodies(result, image, rows):
         head_name = tail_meta.get('boundary_absorbed_by')
         head_old = old.get(head_name)
         head, tail = fresh.get(head_name), fresh.get(tail_name)
+        shared_delay = False
+        if head_old and not head and tail and tail.rom is not None:
+            start, vram = tail.rom-4, tail.vram-4
+            previous = [fn for fn in result.functions if fn.rom is not None and len(fn.lines) >= 2
+                        and fn.rom+fn.size == tail.rom and fn.vram+fn.size == tail.vram
+                        and fn.segment == tail.segment and fn.lines[-2].word == 0x03e00008
+                        and is_frame(fn.lines[-1].word)]
+            size = tail.size+4
+            called = any(fn.rom is not None and fn.vram-fn.rom == vram-start
+                         and not start <= line.rom < start+size and line.word >> 26 == 3
+                         and int.from_bytes(image[line.rom:line.rom+4], 'big') == line.word
+                         and ((line.vram+4) & 0xf0000000 | (line.word & 0x3ffffff) << 2) == vram
+                         for fn in result.functions for line in fn.lines)
+            if (len(previous) == 1 and called and head_old.get('rom_offset') == start
+                    and tail.size <= 0x10000 and head_old.get('vram') == vram and head_old.get('size') == size
+                    and head_old.get('target') == image[start:start+size]
+                    and not any(fn is not previous[0] and fn is not tail and fn.rom is not None
+                                and fn.rom < start+size and start < fn.rom+fn.size for fn in result.functions)
+                    and called_extent(image, start, start+size, vram, big_endian=True, cpu='vr4300') == size):
+                head = split.function_from_bytes(head_name, image[start:start+4], start, vram, tail.segment, True)
+                shared_delay = True
         if not head_old or not head or not tail or tail_old.get('gone_mark') is None:
             continue
         try:
@@ -189,20 +213,24 @@ def _joined_bodies(result, image, rows):
         edges = [(source,kind) for target,source,kind in all_edges
                  if tail.vram <= target < tail.vram+tail.size
                  and not any(lo <= source < hi for lo,hi in padding)]
-        if (not any(kind == 'branch' and start <= source < tail.rom for source,kind in edges)
+        if (not shared_delay and not any(kind == 'branch' and start <= source < tail.rom for source,kind in edges)
                 or any(kind != 'branch' or not start <= source < start+size for source,kind in edges)):
             continue
-        replacements.append((head,tail,split.function_from_bytes(head.name,head_old['target'],start,head.vram,
-                                                                  head.segment,True)))
+        joined = (replace(head, lines=head.lines+tail.lines, labels=head.labels|tail.labels) if shared_delay else
+                  split.function_from_bytes(head.name,head_old['target'],start,head.vram,head.segment,True))
+        replacements.append((head,tail,joined))
     used = set()
     archives = set()
+    heads = set()
     for head,tail,joined in replacements:
         if id(head) in used or id(tail) in used:
             continue
         used.update((id(head),id(tail)))
         archives.add(tail.name)
+        heads.add(head.name)
         result.functions = [fn for fn in result.functions if fn is not head and fn is not tail] + [joined]
     result.retained_join_archives = archives
+    result.retained_join_heads = heads
     return len(used)//2
 
 
@@ -212,6 +240,7 @@ def _require_preserved_joins(result, image, rows):
 
     old = {row['name']: dict(row) for row in rows}
     archives = getattr(result, 'retained_join_archives', set())
+    heads = getattr(result, 'retained_join_heads', set())
     for tail in old.values():
         try:
             meta = json.loads(tail.get('meta') or '{}')
@@ -232,10 +261,12 @@ def _require_preserved_joins(result, image, rows):
             continue
         if any(fn.rom == start and fn.vram == addr and fn.size == size for fn in result.functions):
             archives.add(tail['name'])
+            heads.add(head['name'])
             continue
         raise NetworkError(f"Reimport could not preserve the previously joined function {head['name']}. "
                            "The existing project was left unchanged; review its boundaries before reimporting.")
     result.retained_join_archives = archives
+    result.retained_join_heads = heads
 
 
 def _called_suffixes(result, image, rows, log):

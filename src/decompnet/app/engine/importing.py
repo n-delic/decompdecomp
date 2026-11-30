@@ -34,6 +34,15 @@ DEBUG_TYPES_FILE = "debug_types.h"
 HEADER_CHECK = "int decomp_header_check;"  # a source that needs nothing but the header to compile
 
 
+def _retained_join_metadata(fn, old, target, previous, heads):
+    """Keep a freshly re-proven join's decision when only relocations changed."""
+    if (old is None or fn.name not in heads or old['name'] != fn.name or old['rom_offset'] != fn.rom
+            or old['vram'] != fn.vram or old['target'] != target.code):
+        return {}
+    return {key: previous[key] for key in ('boundary_decision', 'boundary_archives', 'boundary_split_from')
+            if key in previous}
+
+
 def _same_or_extended_analysis(project, image, digest):
     """Keep verified old entries when a new analysis only appends programs."""
     info = json.loads(project['config']).get('rom', {})
@@ -565,6 +574,11 @@ class ImportMixin:
                     # Identical targets keep operator decisions and naming provenance too.
                     # Re-analysis facts may refresh, but must not erase unrelated saved metadata.
                     meta_data = previous_meta if same_target else {}
+                    # A join re-proven against the same bytes remains an
+                    # operator decision even if symbolic relocations changed.
+                    if not same_target:
+                        meta_data.update(_retained_join_metadata(fn, old, target, previous_meta,
+                                                                getattr(res, 'retained_join_heads', ())))
                     if reviewed := previous_meta.get(recompile_review.PROVENANCE):
                         if (reviewed["image_sha1"] == analysis_sha1 and old["rom_offset"] == fn.rom
                                 and old["vram"] == fn.vram and old["target"] == target.code):

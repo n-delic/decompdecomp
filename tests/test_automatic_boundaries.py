@@ -856,6 +856,22 @@ def test_multiword_alignment_between_a_return_and_an_aligned_frame(protect, fill
     assert excluded == ([] if protect else [(8, BASE+8, 8)])
 
 
+@pytest.mark.parametrize('previous,removed', [('adjacent', True), ('mapping', False), ('scope', False),
+                                              ('gap', False)])
+def test_alignment_after_return_in_a_previous_linear_segment(previous, removed):
+    from decompnet.rom.automatic_boundaries import multiword_alignment
+
+    words = [0x03e00008, 0, 0x00040000, 0x00000021] + BODY
+    image, functions, _ = fixture(words, cuts=(0, 8, 16, len(words)*4))
+    first = Segment('previous', 0, 4 if previous == 'gap' else 8,
+                    BASE+0x1000 if previous == 'mapping' else BASE,
+                    'other' if previous == 'scope' else 'slot')
+    segments = [first, Segment('next', 8, len(image), BASE+8, 'slot')]
+    gaps = multiword_alignment(functions, image, 'big', lambda fn: (0 if fn.rom < 8 else 1, ''),
+                               set(), {}, set(), [], segments, consoles.get('n64'))
+    assert ((8, BASE+8) in gaps) == removed
+
+
 @pytest.mark.parametrize('call_count,different_mapping,removed', [(2, False, True), (1, False, False), (2, True, False)])
 def test_long_prologue_alignment_requires_two_calls_in_same_mapping(call_count, different_mapping, removed):
     from decompnet.rom.automatic_boundaries import multiword_alignment

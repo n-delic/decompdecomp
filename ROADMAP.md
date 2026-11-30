@@ -168,6 +168,9 @@
   A uniquely supported linked address is recovered when at least eight independently called bodies
   close on that mapping; a fragment without its own closed target retains its prior placement.
   Planned: review blocks whose mappings are ambiguous or exceed the bounded evidence search.
+- Done: boundary repair recognizes an unreachable alignment gap after a return in an adjacent segment with the same
+  ROM-to-RAM mapping and overlay scope. Reimport preserves independently called, byte-verified functions whose
+  entry shares the preceding return's delay slot, including their saved work and archived tail.
 - Done: N64 imports recover a whole gap between two code segments that share a mapping
   when the game's data stores the gap's start as a pointer and the gap is one balanced
   frame (a racing game's command handlers, 3.5 and 8 KB, called only through a table).
