@@ -2032,7 +2032,8 @@ indexed, intensity and RGBA16 image previews; the image interpretations are infe
 from their stored layout. Multi-plane previews show the color plane and disclose that
 the four-bit plane is not rendered. Named compressed libmus songs and effects preview against their
 matching validated sample banks at an inferred playback rate; paired numbered effects can
-also use an inferred shared bank. Original transparency and
+also use an inferred shared bank, as can songs linked by consistent ROM pointer tables.
+Original transparency and
 sequences without a resolved bank remain planned.
 
 The byte strip also has a rounded-square region type map using the function map renderer,
