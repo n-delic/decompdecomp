@@ -1497,10 +1497,23 @@ def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print
     from ...rom import runtime_memory
     from . import runtime_indirect
 
+    def note_recovery(target, bodies, *, lost=0):
+        addresses = ', '.join(f'0x{vram:X}' for _, _, vram in sorted(bodies)[:8])
+        extra = f' and {len(bodies)-8} more' if len(bodies) > 8 else ''
+        detail = f' ({addresses}{extra})' if addresses else ''
+        candidate = 'candidate' if len(bodies) == 1 else 'candidates'
+        function = 'function' if lost == 1 else 'functions'
+        impact = f' {lost} existing {function} would change.' if lost else ''
+        note = (f'Import could not safely add {len(bodies)} recovered code {candidate}{detail}.'
+                f'{impact} Use Scan for missing code to review them.')
+        target.coverage_notes = list(dict.fromkeys([*getattr(target, 'coverage_notes', []), note]))
+
+    deferred = set()
     while True:
         getattr(log, 'check_cancel', lambda: None)()
         known = [(fn.rom, fn.rom + fn.size, fn.vram) for fn in result.functions
                  if fn.rom is not None and fn.vram is not None and fn.size > 0]
+        deferred.difference_update(known)
         before = result.config_path.read_text(encoding='utf-8')
         try:
             image_path = workdir / result.image
@@ -1520,8 +1533,14 @@ def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print
             if result.config_path.read_text(encoding='utf-8') != before:
                 split.write_config_atomic(result.config_path, before)
             log(f'Kept the previous import split; additional code remains for review: {error}')
+            note = 'Import could not finish looking for additional code. Use Scan for missing code to retry.'
+            result.coverage_notes = list(dict.fromkeys([*getattr(result, 'coverage_notes', []), note]))
+            if deferred:
+                note_recovery(result, deferred)
             return result
         if not bodies:
+            if deferred:
+                note_recovery(result, deferred)
             return result
         log(f'Import found {len(bodies)} more verified code bodies; checking the updated split.')
         try:
@@ -1537,6 +1556,7 @@ def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print
                                         if fn.rom is not None}):
                 raise RomError('The previous import split could not be reproduced. Retry the import.') from error
             log(f'Kept the previous import split; the updated split needs review: {error}')
+            note_recovery(restored, deferred | set(bodies))
             return restored
         retained = {(fn.rom, fn.rom + fn.size, fn.vram) for fn in updated.functions if fn.rom is not None}
         lost = set(known) - retained
@@ -1552,6 +1572,7 @@ def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print
                 raise RomError('The previous import split could not be reproduced. Retry the import.')
             log(f'Kept the previous import split: the final boundary repair changed {len(lost)} existing '
                 f'and {len(missed)} staged function(s).')
+            note_recovery(restored, deferred | set(bodies), lost=len(lost))
             return restored
         if missed:
             log(f'Left {len(missed)} staged bod{"y" if len(missed) == 1 else "ies"} for boundary review '
@@ -1561,6 +1582,7 @@ def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print
         updated.runtime_memory = evidence if evidence['contexts'] else previous_memory
         updated.coverage_notes = list(dict.fromkeys(getattr(result, 'coverage_notes', [])
                                                    + getattr(updated, 'coverage_notes', [])))
+        deferred.update(missed)
         result = updated
 
 
