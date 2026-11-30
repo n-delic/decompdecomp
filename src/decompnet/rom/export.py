@@ -12,12 +12,10 @@ matches.
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import re
 import shutil
-import time
 from pathlib import Path
 
 import yaml
@@ -29,6 +27,7 @@ from ..hostenv import console_python
 from ..project import compiler_for
 from ..readme_links import DECOMPDECOMP, START_YOUR_OWN
 from . import export_workers, split
+from .generated_cleanup import clear_generated as _clear_generated
 from .symbols import AUTO_NAME
 
 _ADDR_COMMENT = re.compile(r"/\*\s*([0-9A-F]+)\s+([0-9A-F]{8})\b")
@@ -564,26 +563,6 @@ def _export_headers(net, project_id, units):
     """An interrupted import can leave a unit without a saved header."""
     return {unit: context['header'] if context is not None else ''
             for unit, context in net._contexts(project_id, {*units, ''}).items()}
-
-
-def _clear_generated(folder, log):
-    """Wait for a disposable generated tree to stop changing before resplitting it."""
-    waiting = False
-    while True:
-        if hasattr(log, 'check_cancel'):
-            log.check_cancel()
-        try:
-            shutil.rmtree(folder)
-            return
-        except FileNotFoundError:
-            return
-        except OSError as error:
-            if error.errno != errno.ENOTEMPTY:
-                raise
-            if not waiting:
-                log('Waiting for generated files to settle before splitting again.')
-                waiting = True
-            time.sleep(.1)
 
 
 def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -> dict:

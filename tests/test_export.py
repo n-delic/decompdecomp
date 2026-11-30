@@ -966,7 +966,7 @@ def test_export_preserves_large_mips_relocation_addends(tmp_path, platform, endi
 def test_generated_resplit_cleanup_waits_for_directory_changes(tmp_path, monkeypatch):
     import errno
 
-    from decompnet.rom import export
+    from decompnet.rom import generated_cleanup as export
 
     folder = tmp_path / 'asm'
     folder.mkdir()
@@ -983,7 +983,7 @@ def test_generated_resplit_cleanup_waits_for_directory_changes(tmp_path, monkeyp
 
     monkeypatch.setattr(export.shutil, 'rmtree', changing)
     monkeypatch.setattr(export.time, 'sleep', lambda _: None)
-    export._clear_generated(folder, messages.append)
+    export.clear_generated(folder, messages.append)
     assert len(attempts) == 2
     assert not folder.exists()
     assert len(messages) == 1
@@ -992,7 +992,7 @@ def test_generated_resplit_cleanup_waits_for_directory_changes(tmp_path, monkeyp
 def test_generated_resplit_cleanup_stays_cancellable(tmp_path, monkeypatch):
     import errno
 
-    from decompnet.rom import export
+    from decompnet.rom import generated_cleanup as export
 
     class Log:
         checks = 0
@@ -1011,4 +1011,4 @@ def test_generated_resplit_cleanup_stays_cancellable(tmp_path, monkeypatch):
     monkeypatch.setattr(export.shutil, 'rmtree', changing)
     monkeypatch.setattr(export.time, 'sleep', lambda _: None)
     with pytest.raises(RuntimeError, match='cancelled'):
-        export._clear_generated(tmp_path / 'asm', Log())
+        export.clear_generated(tmp_path / 'asm', Log())

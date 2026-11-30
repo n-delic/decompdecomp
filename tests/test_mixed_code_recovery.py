@@ -456,3 +456,38 @@ def test_byte_split_inside_raw_dlabel_does_not_discard_following_word_run(tmp_pa
     assert mixed_code.refine(path, tmp_path, 'rom.bin', console, log=lambda _: None)
     cuts = [part[0] for part in yaml.safe_load(path.read_text())['segments'][0]['subsegments']]
     assert 0x40 in cuts and 0x58 in cuts
+
+
+def test_mixed_code_resplit_waits_for_finder_metadata(tmp_path, monkeypatch):
+    import errno
+
+    from decompnet.rom import generated_cleanup, split
+
+    config = tmp_path / 'game.yaml'
+    config.write_text('segments: []\n')
+    folder = tmp_path / 'asm'
+    folder.mkdir()
+    monkeypatch.setattr(mixed_code, 'refine', lambda *a, **k: True)
+    monkeypatch.setattr(mixed_code, '_detected_functions', lambda *a: {})
+    monkeypatch.setattr(mixed_code, 'detected_entries', lambda *a: set())
+    remove = generated_cleanup.shutil.rmtree
+    attempts = []
+
+    def changing(path):
+        attempts.append(path)
+        if len(attempts) == 1:
+            (path / '.DS_Store').write_bytes(b'metadata')
+            raise OSError(errno.ENOTEMPTY, 'directory changed')
+        remove(path)
+
+    def splat(*args, **kwargs):
+        folder.mkdir()
+        monkeypatch.setattr(mixed_code, 'refine', lambda *a, **k: False)
+        return ''
+
+    monkeypatch.setattr(generated_cleanup.shutil, 'rmtree', changing)
+    monkeypatch.setattr(generated_cleanup.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(split, '_splat', splat)
+    mixed_code.run(config, tmp_path, 'rom.bin', get('n64'), log=lambda *_: None)
+    assert len(attempts) == 2
+    assert folder.is_dir()

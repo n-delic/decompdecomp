@@ -984,10 +984,10 @@ def _finish_split(workdir, rom_name, config, image, console, compiler, gp, out, 
 
 def resplit_prepared(workdir: Path, rom_name: str, console, previous: SplitResult, *, symbols=None, log=print):
     """Re-read an import's verified config without recreating it or rediscovering its code segments."""
-    import shutil
+    from .generated_cleanup import clear_generated
 
     # Splat may leave files for functions removed by a new boundary. The import workdir is private.
-    shutil.rmtree(workdir / 'asm', ignore_errors=True)
+    clear_generated(workdir / 'asm', log)
     return _finish_split(workdir, rom_name, previous.config_path, previous.image, console,
                          previous.compiler, previous.gp, previous.log, symbols, log)
 

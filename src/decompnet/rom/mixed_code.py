@@ -1,6 +1,5 @@
 """Re-split dropped text only at independently called, processor-validated framed entries."""
 import json
-import shutil
 from bisect import bisect_right
 
 import yaml
@@ -8,6 +7,7 @@ import yaml
 from .. import arch
 from ..arch.mips import is_frame
 from ..arch.mips_references import references
+from .generated_cleanup import clear_generated
 
 MAX_PASSES = 3
 MAX_CANDIDATES = 512
@@ -394,16 +394,16 @@ def run(config, workdir, image, console, log=print):
         if original_entries is None:
             original_sizes = _detected_functions(workdir, image, console)
             original_entries = set(original_sizes)
-        shutil.rmtree(workdir/'asm')  # generated output, before any saved project work is imported
+        clear_generated(workdir/'asm', log)  # generated output, before any saved project work is imported
         out+='\n'+split._splat(['split',config.name],workdir,log,timeout=REFINE_TIMEOUT)
         missing = original_entries - detected_entries(workdir,image,console)
         if missing and _anchor_lost_overlay_entries(config, missing, original_sizes):
-            shutil.rmtree(workdir/'asm')
+            clear_generated(workdir/'asm', log)
             out+='\n'+split._splat(['split',config.name],workdir,log,timeout=REFINE_TIMEOUT)
             missing = original_entries - detected_entries(workdir,image,console)
         if missing:
             config.write_bytes(original_config)
-            shutil.rmtree(workdir/'asm')
+            clear_generated(workdir/'asm', log)
             out+='\n'+split._splat(['split',config.name],workdir,log,timeout=REFINE_TIMEOUT)
             notes=json.loads(original_notes)
             message='Mixed-code recovery was discarded because re-disassembly changed an existing entry; the original split was retained for review.'
