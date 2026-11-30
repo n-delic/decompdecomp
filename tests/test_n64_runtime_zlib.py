@@ -235,6 +235,85 @@ def test_small_refpack_requires_three_complete_bodies_in_one_snapshot():
     assert not runtime_refpack.find(rom, [bytes(first), bytes(second)], targets)
 
 
+def test_refpack_overlapping_bank_requires_distinct_observed_bodies():
+    from decompnet.consoles.n64 import runtime_refpack
+
+    first, second = _refpack_code(3, 0x2000), _refpack_code(4, 0x2000)
+    encoded_first, encoded_second = _refpack_literal(first), _refpack_literal(second)
+    rom = bytes(0x200) + encoded_first + bytes(-(0x200+len(encoded_first)) % 2) + encoded_second
+    base = 0x80010000
+    targets = {base+offset for offset in (0x100, 0x500, 0x1000)}
+    initial, later = bytearray(0x20000), bytearray(0x20000)
+    initial[0x10000:0x12000] = first
+    later[0x10000:0x12000] = second
+    old = runtime_refpack.find(rom, [bytes(initial)], targets)
+    assert len(old) == 1
+    assert not runtime_refpack.find(rom, [bytes(initial), bytes(later)], targets)
+    # Both test bodies must differ: the helper cannot infer a replacement
+    # merely because unrelated data in two compressed sources is different.
+    assert not runtime_refpack.overlapping(rom, [bytes(later)], targets, old)
+    changed = bytearray(second)
+    for index, offset in enumerate((0x100, 0x500, 0x1000)):
+        changed[offset:offset+4] = struct.pack('>I', 0x24030001+index)
+    encoded_second = _refpack_literal(bytes(changed))
+    rom = bytes(0x200) + encoded_first + bytes(-(0x200+len(encoded_first)) % 2) + encoded_second
+    later[0x10000:0x12000] = changed
+    banks = runtime_refpack.overlapping(rom, [bytes(later)], targets, old)
+    assert len(banks) == 1 and banks[0]['vram'] == base
+    assert not runtime_refpack.overlapping(rom, [bytes(initial)], targets, old)
+
+
+def test_refpack_replacement_may_share_some_complete_bodies():
+    from decompnet.consoles.n64 import runtime_refpack
+
+    first = bytearray(_refpack_code(3, 0x3000))
+    second = bytearray(first)
+    offsets = (0x100, 0x500, 0x1000, 0x1500, 0x1900, 0x2000)
+    for index, offset in enumerate(offsets[3:]):
+        first[offset:offset+12] = struct.pack('>III', 0x24020001+index, 0x03e00008, 0)
+        second[offset:offset+12] = struct.pack('>III', 0x24030001+index, 0x03e00008, 0)
+    a, b = _refpack_literal(first), _refpack_literal(second)
+    rom = bytes(0x200) + a + bytes(-(0x200+len(a)) % 2) + b
+    base = 0x80010000
+    targets = {base+offset for offset in offsets}
+    initial, later = bytearray(0x20000), bytearray(0x20000)
+    initial[0x10000:0x13000] = first
+    later[0x10000:0x13000] = second
+    old = runtime_refpack.find(rom, [bytes(initial)], {base+offset for offset in offsets[3:]})
+    assert len(old) == 1
+    assert not runtime_refpack.find(rom, [bytes(later)], targets)
+    banks = runtime_refpack.overlapping(rom, [bytes(later)], targets, old)
+    assert len(banks) == 1 and banks[0]['offset'] != old[0]['offset']
+
+
+def test_overlapping_programs_keep_resident_low_out_of_global_span(tmp_path, monkeypatch):
+    from decompnet.consoles.n64 import loader_code
+
+    payloads = [_refpack_code(seed, 0x2000) for seed in (10, 11, 12)]
+    rom = bytearray(0x200)
+    rows = []
+    for payload, base in zip(payloads, (0x80010000, 0x80012000, 0x80010000)):
+        rom.extend(bytes(-len(rom) % 2))
+        encoded = _refpack_literal(payload)
+        rows.append(dict(codec='refpack', offset=len(rom), size=len(encoded), expanded=len(payload),
+                         vram=base, calls=[base+0x100, base+0x500, base+0x1000]))
+        rom.extend(encoded)
+    rom = bytes(rom)
+    config = tmp_path/'game.yaml'
+    config.write_text(yaml.safe_dump(dict(options={'target_path': 'game.z64'}, segments=[
+        dict(name='main', type='code', start=0, vram=0x80000400, subsegments=[[0, 'c', 'main']]),
+        [len(rom)]])))
+    monkeypatch.setattr(loader_code, 'complete', lambda image, segments, banks, taken, log, **kw: [
+        (banks[0][0]+i*16, banks[0][0]+i*16+8, banks[0][2]+i*16) for i in range(4)])
+    assert runtime_zlib.add(config, tmp_path, 'game.z64', rom, [], rows, lambda *_: None)
+    segments = {s['name']: s for s in yaml.safe_load(config.read_text())['segments']
+                if isinstance(s, dict) and 'name' in s}
+    assert segments['main']['exclusive_ram_id'] == 'runtime_resident_low'
+    assert segments['runtime_program_0000']['exclusive_ram_id'] == 'runtime_program_banks'
+    assert segments['runtime_program_0002']['exclusive_ram_id'] == 'runtime_program_banks'
+    assert not segments['runtime_program_0001'].get('exclusive_ram_id')
+
+
 def test_runtime_program_can_extend_verified_existing_analysis(tmp_path, monkeypatch):
     from decompnet.consoles.n64 import boot_gzip, loader_code
 
