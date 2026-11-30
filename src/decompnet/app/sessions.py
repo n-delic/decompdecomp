@@ -22,11 +22,12 @@ from __future__ import annotations
 
 import re
 import secrets
+import threading
 import time
 
 COOKIE = "decomp_session"  # the browser's paired session, with the tunnel's port after it (cookie_for)
 TUNNEL = re.compile(r"(?:127\.0\.0\.1|localhost)(?::(\d{1,5}))?")  # the Host a browser sends through an SSH tunnel
-WAITING_CODES = 8  # `decomp serve` run again makes one each time; more than this waiting is a stuck script
+WAITING_CODES = 8  # `b` in the TUI, or `decomp serve` run again, makes one each time; more than this is stuck
 CODE_SECONDS = 15 * 60  # how long a code shown and not used still works
 
 
@@ -51,16 +52,21 @@ def same(a: str, b: str) -> bool:
 
 
 class Sessions:
-    """The codes `decomp serve` has shown and not spent, and the sessions browsers have paired."""
+    """The codes `decomp serve` has shown and not spent, and the sessions browsers have paired.
+
+    Two threads ask: the TUI's (`b`, the first link) and the server's (/pair, and /api/pair for `decomp serve` run
+    again). Without the lock, one code made while another was made or spent could be lost: a link shown and dead."""
 
     def __init__(self) -> None:
         self._codes: list[tuple[str, float]] = []  # (code, when it was shown)
         self._tokens: list[str] = []
+        self._lock = threading.Lock()
 
     def new_code(self) -> str:
         """A fresh one-time code for the terminal to show."""
         code = secrets.token_urlsafe(9)
-        self._codes = (self._fresh() + [(code, time.monotonic())])[-WAITING_CODES:]
+        with self._lock:
+            self._codes = (self._fresh() + [(code, time.monotonic())])[-WAITING_CODES:]
         return code
 
     def _fresh(self) -> list[tuple[str, float]]:
@@ -71,18 +77,21 @@ class Sessions:
     def spend(self, code: str) -> str:
         """Trade a one-time code for a session token. A code works once, within CODE_SECONDS of being shown; a wrong,
         used or old one is refused."""
-        self._codes = self._fresh()
-        for i, (waiting, _) in enumerate(self._codes):
-            if same(waiting, code):
-                del self._codes[i]
-                token = secrets.token_urlsafe(24)
-                self._tokens.append(token)
-                return token
+        with self._lock:
+            self._codes = self._fresh()
+            for i, (waiting, _) in enumerate(self._codes):
+                if same(waiting, code):
+                    del self._codes[i]
+                    token = secrets.token_urlsafe(24)
+                    self._tokens.append(token)
+                    return token
         raise ValueError("this link was used already, is too old, or is wrong: get a fresh one in the server's terminal")
 
     def valid(self, token: str) -> bool:
-        """Whether a request's cookie names a live session (a browser that paired)."""
-        return any(same(live, token) for live in self._tokens)
+        """Whether a request's cookie names a live session (a browser that paired). Under the lock too: unpairing
+        (ROADMAP) will take tokens away, and a list read while another thread changes it is safe only in CPython."""
+        with self._lock:
+            return any(same(live, token) for live in self._tokens)
 
     def paired(self, request) -> bool:
         """Whether a request comes from a paired browser: through 127.0.0.1 or localhost (any port: the tunnel's

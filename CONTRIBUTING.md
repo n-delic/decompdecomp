@@ -27,6 +27,7 @@ decompdecomp is Python 3.12+, managed with [uv](https://docs.astral.sh/uv/).
 git clone https://github.com/n-delic/decompdecomp && cd decompdecomp
 uv sync
 uv run decomp                 # the development copy, in its own window (projects in ~/Decomp-dev, or $DECOMP_HOME)
+uv run decomp serve           # the same with no window: the TUI here, the GUI paired to a browser (docs/TUI.md)
 uv run pytest -q              # the tests
 uv run pytest tests/test_ps2.py -q   # one file
 uv run ruff check src tests projects   # the linter
@@ -52,6 +53,10 @@ out. Read them first.** In short:
 - Don't add a dependency for a few lines. capstone, pyelftools and httpx are already there.
 - Errors shown to users or agents are sentences they can act on.
 - `uv run ruff check src tests projects` passes. There's no formatter: don't reformat code you didn't change.
+- **The TUI reads the API.** `decomp serve`'s terminal front end (`src/decompnet/app/tui`) is a client of the
+  `/api/` routes, and `tests/test_tui.py` runs it against the real app. If your change to a route fails that test,
+  update the TUI where it uses what changed (`tui/client.py`'s `READS` lists every field it reads) in the same pull
+  request. [docs/TUI.md](docs/TUI.md) says how the TUI works inside.
 
 Some things we won't merge:
 
