@@ -784,7 +784,7 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
                                              changed=runtime | banks | {start for start,_,_ in overlaps})
     # Corrected addresses can expose a called prologue whose frame lies beyond
     # the scanner's original alignment tail.
-    from .code_tails import bridge_called_frame
+    from .code_tails import bridge_called_frame, bridge_observed_delay_cut
     from .code_tails import complete as complete_tails
     called = set()
     for start,end,entry in (*taken, *found):
@@ -818,6 +818,21 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
             for other,stop,base in found:
                 if start!=other and (start in linked or other in linked) and address<base+stop-other and base<address+end-start:
                     scoped.update((start,other))
+    before_delay_cuts = found
+    found = bridge_observed_delay_cut(rom, found, taken, called=called, witnesses=loaded.get('moved_ranges', ()),
+                                     check=getattr(log, 'check_cancel', lambda: None))
+    if len(found) < len(before_delay_cuts):
+        old_scoped, old_linked = set(scoped), set(linked)
+        for lo, hi, address in found:
+            members = {a for a,b,v in before_delay_cuts if lo <= a < b <= hi and v-a == address-lo}
+            if members & old_scoped:
+                scoped.add(lo)
+            if members & old_linked:
+                linked.add(lo)
+        starts = {lo for lo,_,_ in found}
+        scoped &= starts
+        linked &= starts
+        log(f'Recovered {len(before_delay_cuts)-len(found)} runtime-observed code bodies cut at delay slots.')
     scoped &= {start for start,_,_ in found}
     safe = inferred_overlays.safe_scopes(found, scoped, taken)
     if safe is None:
