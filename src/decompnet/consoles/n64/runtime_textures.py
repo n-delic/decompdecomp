@@ -14,6 +14,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
         runtime_audio,
         runtime_packed_graphics,
         runtime_ptr_audio,
+        runtime_repeated_models,
         runtime_ring12_indexed,
         runtime_ring12_local_models,
         runtime_textures,
@@ -308,6 +309,8 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                     merged[key] = asset
             direct += runtime_ring12_indexed.regions(image, snapshots, check=getattr(log, 'check_cancel', lambda: None))
             direct += runtime_ring12_local_models.regions(image, snapshots, check=getattr(log, 'check_cancel', lambda: None))
+            direct += runtime_repeated_models.regions(image, snapshots,
+                check=getattr(log, 'check_cancel', lambda: None), progress=progress)
             # The idle and scripted runs may see the same texture. Preserve
             # distinct captured palettes while avoiding duplicate map regions.
             unique = {}
