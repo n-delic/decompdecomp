@@ -18,6 +18,20 @@ raise SystemExit(0 if build.build() else 1)
 '''
 
 
+def remove(manifest, failed):
+    """Take a rejected addition's entry and compiler out of the build again."""
+    original=failed['function']
+    def identity(f):return f['name'],f['vram'],f.get('rom')
+    manifest['functions']=[original if identity(f)==identity(original) else f for f in manifest['functions']]
+    for index,value in enumerate(manifest.get('compiler_ranges',[])):
+        if value==failed['range']:
+            manifest['compiler_ranges'].pop(index);break
+    if failed.get('profile_key') is not None:
+        profiles=manifest.setdefault('function_compilers',{})
+        if failed.get('old_profile') is None:profiles.pop(failed['profile_key'],None)
+        else:profiles[failed['profile_key']]=failed['old_profile']
+
+
 def verify(stage, root, manifest, files, accepted, skipped, rollbacks, command, inside, log):
     """A reported failing addition can revert independently; unrelated failures leave the whole checkout alone."""
     retry=False
@@ -48,14 +62,7 @@ def verify(stage, root, manifest, files, accepted, skipped, rollbacks, command, 
         if old.is_file():target.write_bytes(old.read_bytes())
         else:target.unlink(missing_ok=True)
         manifest=json.loads((stage/'build.json').read_text(encoding='utf-8'))
-        manifest['functions']=[failed['function'] if f['name']==failed['function']['name'] else f for f in manifest['functions']]
-        for index,value in enumerate(manifest.get('compiler_ranges',[])):
-            if value==failed['range']:
-                manifest['compiler_ranges'].pop(index);break
-        if failed.get('profile_key') is not None:
-            profiles=manifest.setdefault('function_compilers',{})
-            if failed.get('old_profile') is None:profiles.pop(failed['profile_key'],None)
-            else:profiles[failed['profile_key']]=failed['old_profile']
+        remove(manifest,failed)
         (stage/'build.json').write_text(json.dumps(manifest,indent=1)+'\n',encoding='utf-8')
         files.discard(relative);accepted.remove(failed['app_name'])
         skipped.append({'function':failed['app_name'],'reason':reason+' Repository source retained. '+text[-800:]})

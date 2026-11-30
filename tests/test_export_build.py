@@ -225,3 +225,25 @@ def test_pinned_default_compiler_rebuilds_distinct_objects_concurrently(tmp_path
     monkeypatch.setattr(module, 'run_in', wait_for_second)
     module.build_objects([('c', fn['c'], f"{fn['name']}.o") for fn in functions])
     assert (tmp_path / 'one.o').read_bytes() == (tmp_path / 'two.o').read_bytes() == b'object'
+
+
+def test_only_compilers_and_flags_that_write_no_shared_file_run_at_once():
+    import ast
+    import re
+    from pathlib import Path
+
+    from decompnet.rom import export
+    tree = ast.parse(Path(export.__file__).with_name('export_build.py').read_text(encoding='utf-8'))
+    rules = {node.targets[0].id: re.compile(ast.literal_eval(node.value.args[0])) for node in tree.body
+             if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', '').startswith('INDEPENDENT_')}
+    compilers, flags = rules['INDEPENDENT_COMPILERS'], rules['INDEPENDENT_FLAGS']
+    for name in ('gcc-2.7.2-kmc', 'gcc-2.8.1-pm', 'gcc-2.8.1-pm-sn-as', 'sn-n64-281', 'sn-n64-272-0001-as0004'):
+        assert compilers.fullmatch(name), name
+    for name in ('ido-7.1', 'ido-5.3', 'gcc-2.7.2', 'custom', ''):
+        assert not compilers.fullmatch(name), name
+    for flag in ('-G0', '-O2', '-O', '-g', '-g3', '-mips3', '-mcpu=VR4300', '-mno-split-addresses',
+                 '-fno-schedule-insns2', '-ffast-math', '-DNON_MATCHING', '-Wall', '-w'):
+        assert flags.fullmatch(flag), flag
+    for flag in ('-save-temps', '-da', '-dr', '-MD', '-MMD', '-MF', '-o', '-pipe', '-Wa,-al=list.txt', '-Wp,-MD,x.d',
+                 '-fprofile-arcs', '-ftest-coverage', '-fbranch-probabilities', '-fdump-rtl', '-E', '-S', 'list.txt'):
+        assert not flags.fullmatch(flag), flag

@@ -607,3 +607,117 @@ def test_a_sync_by_hand_still_reports_each_crash(project):
     broken_builder(project, 2)
     result = run(project)
     assert result['accepted'] == [] and all('no_such_helper' in entry['reason'] for entry in result['skipped'])
+
+
+BATCH = """
+def check_many(names):
+ found={}
+ for name in names:
+  f=next(f for f in b['functions']if f['name']==name);p='src/'+f['seg']+'/'+f['name']+'.c'
+  text=(r/p).read_text()
+  if 'kill_batch' in text:sys.exit(9)
+  if 'crash_me' in text:found[name]=[False,'Traceback (most recent call last)\\nKeyError: 1']
+  elif 'reject_me' in text:found[name]=[False,name+': not identical yet']
+  else:f['c']=p;found[name]=[True,'identical']
+ (r/'build.json').write_text(json.dumps(b));pathlib.Path(sys.argv[2]).parent.mkdir(exist_ok=True)
+ pathlib.Path(sys.argv[2]).write_text(json.dumps(found));sys.exit(0)
+if sys.argv[1:2]==['check-many']:check_many(sys.argv[3:])
+"""
+
+
+def batch_project(project, monkeypatch, sources):
+    """A repository whose build.py checks several functions at once, with a match for each of `sources`. Returns it
+    and the list of checks that get run."""
+    root,_,rows=project
+    script=(root/'build.py').read_text()
+    (root/'build.py').write_text(script.replace('if len(sys.argv)>1:',BATCH.lstrip()+'if len(sys.argv)>1:',1))
+    manifest=json.loads((root/'build.json').read_text())
+    manifest['functions']=[{'name':name,'seg':'game','vram':4096+4*n} for n,name in enumerate(sources)]
+    (root/'build.json').write_text(json.dumps(manifest))
+    rows[:]=[{'id':n,'name':name,'vram':4096+4*n,'matched_source':text,'unit':''}
+             for n,(name,text) in enumerate(sources.items())]
+    commit(root)
+    ran,command=[],sync.command
+    monkeypatch.setattr(sync,'command',lambda stage,argv,*args,**kw:ran.append(argv[2:]) or command(stage,argv,*args,**kw))
+    return root,ran
+
+
+def test_many_functions_are_checked_in_one_run_and_only_rejected_ones_taken_out(project,monkeypatch):
+    root,ran=batch_project(project,monkeypatch,{'a':'void a(void) {}','bad':'reject_me','c':'void c(void) {}'})
+    before=json.loads((root/'build.json').read_text())
+    result=run(project)
+    assert result['accepted']==['a','c']
+    assert [(s['function'],s['reason']) for s in result['skipped']]==[('bad','bad: not identical yet')]
+    assert [argv[0] for argv in ran if argv and argv[0].startswith('check')]==['check-many']
+    assert (root/'src/game/a.c').is_file() and not (root/'src/game/bad.c').exists()
+    after=json.loads((root/'build.json').read_text())
+    assert after['functions'][1]==before['functions'][1]
+    assert sorted(entry['start'] for entry in after['compiler_ranges'])==[4096,4104]  # (not the rejected one's)
+
+
+def test_a_batch_split_into_several_runs_checks_every_function(project,monkeypatch):
+    monkeypatch.setattr(sync,'CHECKS_AT_ONCE',2)
+    _,ran=batch_project(project,monkeypatch,{name:f'void {name}(void) {{}}' for name in ('a','b','c','d','e')})
+    assert run(project)['accepted']==['a','b','c','d','e']
+    assert [argv[2:] if argv[0]=='check-many' else argv[1:] for argv in ran if argv and argv[0].startswith('check')]==[
+        ['a','b'],['c','d'],['e']]
+
+
+def test_a_run_that_stops_is_repeated_one_function_at_a_time(project,monkeypatch):
+    root,ran=batch_project(project,monkeypatch,{'a':'void a(void) {}','bad':'reject_me kill_batch','c':'void c(void) {}'})
+    result=run(project)
+    assert result['accepted']==['a','c'] and [s['function'] for s in result['skipped']]==['bad']
+    assert [argv[:1]+argv[-1:] for argv in ran if argv and argv[0].startswith('check')]==[
+        ['check-many','c'],['check','a'],['check','bad'],['check','c']]
+
+
+def test_every_function_crashing_in_a_batch_still_stops_an_automatic_sync(project,monkeypatch):
+    root,_=batch_project(project,monkeypatch,{f'f{n}':'crash_me' for n in range(sync.BROKEN_CHECKS+2)})
+    with pytest.raises(NetworkError,match='KeyError: 1'):automatic(project,monkeypatch)
+    assert not list((root/'src/game').glob('f*.c'))
+
+
+def test_rejecting_every_match_leaves_the_build_as_it_was(project,monkeypatch):
+    root,_=batch_project(project,monkeypatch,{'a':'reject_me','bad':'reject_me'})
+    before=(root/'build.json').read_bytes()
+    assert run(project)['accepted']==[]
+    assert (root/'build.json').read_bytes()==before
+
+
+def test_functions_sharing_an_address_keep_their_own_match_and_compiler(project,monkeypatch):
+    root,_,rows=project
+    manifest=json.loads((root/'build.json').read_text())
+    manifest['functions']=[{'name':'first','seg':'game','vram':4096,'rom':64},{'name':'second','seg':'game','vram':4096,'rom':128}]
+    (root/'build.json').write_text(json.dumps(manifest))
+    (root/'build.py').write_text('# function_of, entry_of = {}, {}\n'+(root/'build.py').read_text())
+    rows[:]=[{'id':1,'name':'second','vram':4096,'rom_offset':128,'matched_source':'void second(void) {}','unit':''},
+             {'id':2,'name':'neither','vram':4096,'rom_offset':256,'matched_source':'void neither(void) {}','unit':''}]
+    commit(root)
+    result=run(project)
+    assert result['accepted']==['second'] and [s['function'] for s in result['skipped']]==['neither']
+    assert (root/'src/game/second.c').is_file() and not (root/'src/game/first.c').exists()
+    after=json.loads((root/'build.json').read_text())
+    assert list(after['function_compilers'])==['128:4096'] and not after['compiler_ranges']
+
+
+def test_the_current_build_py_supports_what_the_sync_looks_for():
+    import re
+
+    from decompnet.rom import export
+    script=Path(export.__file__).with_name('export_build.py').read_text(encoding='utf-8')
+    assert 'def check_many(' in script and re.search(r'\bfunction_of\b',script)
+
+
+def test_preparing_matches_in_parallel_keeps_their_order_and_stops_when_asked(project,monkeypatch):
+    import threading
+    names=[f'f{n}' for n in range(6)]
+    root,_=batch_project(project,monkeypatch,{name:f'void {name}(void) {{}}' for name in names})
+    together=threading.Barrier(2,timeout=10)
+    from decompnet.app import repository_candidates
+    select=repository_candidates.select
+    def both(net,proj,row):
+        if row['name'] in ('f0','f1'):together.wait()  # (breaks unless two run at once)
+        return select(net,proj,row)
+    monkeypatch.setattr(repository_candidates,'select',both)
+    monkeypatch.setattr('decompnet.compiler.concurrency_limit',lambda:4)
+    assert run(project)['accepted']==names

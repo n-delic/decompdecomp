@@ -858,6 +858,13 @@ def trim_data(path: Path, name: str, size: int) -> None:
     path.write_bytes(bytes(data))
 
 
+# Compilers that name every intermediate file after the object they write (or let the GCC driver pick a unique name),
+# with flags that write no other file, can run at once. Custom commands and other compilers may share names.
+INDEPENDENT_COMPILERS = re.compile(r"gcc-2\.7\.2-kmc|gcc-2\.8\.1-pm(-sn-as)?|sn-n64-[\w-]+")
+INDEPENDENT_FLAGS = re.compile(r"-(G\d+|O\d?|g\d?|w|W[a-z-]+|m[\w=-]+|D\w+(=\w+)?"
+                               r"|f(?!.*(profile|coverage|branch-prob|dump))[\w-]+)")
+
+
 def build_objects(todo: list[tuple[str, str, str]], overlays=()) -> None:
     # Resolve source paths once: looking through every function for each object
     # performed millions of filesystem checks on a 2,000-function release.
@@ -881,26 +888,28 @@ def build_objects(todo: list[tuple[str, str, str]], overlays=()) -> None:
         if not target.exists() or target.stat().st_mtime <= (ROOT / src).stat().st_mtime:
             run([as_, *B["as_flags"], "-o", obj, src])
 
-    # The pinned KMC driver's default command only writes the named object.
-    # Custom and per-file profiles may use shared intermediate names.
-    default = B["compiler"]
-    independent_c = (not overlays and default.get("toolchain") == "gcc-2.7.2-kmc"
-                     and default.keys() <= {"toolchain", "flags", "timeout"}
-                     and set(default.get("flags", ())) <= set(pinned_flags("gcc-2.7.2-kmc"))
-                     and not B.get("compiler_ranges") and not B.get("function_compilers")
-                     and any(kind == "c" for kind, _, _ in todo))
-    if independent_c:
-        key = json.dumps(default, sort_keys=True)
-        configs[key] = compiler_config(ROOT, {"compiler": default})
+    profiles = {}
+
+    def profile(src):
+        if src not in profiles:
+            fn, datum, overlay = function_of.get(src), datum_of.get(src), overlay_of.get(src)
+            profiles[src] = overlay['compiler'] if overlay else compiler_for(
+                B, fn['vram'] if fn else datum['vram'] if datum else None, fn)
+        return profiles[src]
+
+    def independent(src):
+        compiler = profile(src)
+        return (compiler.keys() <= {"toolchain", "flags", "timeout"}
+                and bool(INDEPENDENT_COMPILERS.fullmatch(compiler.get("toolchain") or ""))
+                and all(INDEPENDENT_FLAGS.fullmatch(flag) for flag in compiler.get("flags", ())))
 
     def compile_object(item):
         _, src, obj = item
         target = ROOT / obj
         target.parent.mkdir(parents=True, exist_ok=True)
-        fn = function_of.get(src)
         datum = datum_of.get(src)
         overlay = overlay_of.get(src)
-        compiler = overlay['compiler'] if overlay else compiler_for(B, fn['vram'] if fn else datum['vram'] if datum else None, fn)
+        compiler = profile(src)
         key = json.dumps(compiler, sort_keys=True)
         cfg = configs.get(key) or configs.setdefault(key, compiler_config(ROOT, {"compiler": compiler}))
         argv = [a.replace("{src}", src).replace("{obj}", obj).replace("{include}", "include") for a in cfg.cmd]
@@ -931,17 +940,19 @@ def build_objects(todo: list[tuple[str, str, str]], overlays=()) -> None:
 
     for kind, group in groupby(todo, key=lambda item: item[0]):
         work = assemble if kind == "asm" else compile_object
-        if kind == "asm" or independent_c:
-            batch = list(group)
-            outputs = {(ROOT / obj).resolve() for _, _, obj in batch}
-            if len(outputs) == len(batch):
-                report()
-                with ordered(work, batch, check_build_stop) as results:
-                    for _ in results:
-                        done += 1
-                        report()
-                continue
-            group = batch
+        group = list(group)
+        batch = group if kind == "asm" else [] if overlays else [item for item in group if independent(item[1])]
+        if batch and len({(ROOT / obj).resolve() for _, _, obj in group}) == len(group):
+            if kind == "c":  # here, not in the workers: the first use of a compiler can install it
+                for compiler in {json.dumps(profile(src), sort_keys=True): profile(src) for _, src, _ in batch}.values():
+                    configs[json.dumps(compiler, sort_keys=True)] = compiler_config(ROOT, {"compiler": compiler})
+            report()
+            with ordered(work, batch, check_build_stop) as results:
+                for _ in results:
+                    done += 1
+                    report()
+            together = {item[2] for item in batch}
+            group = [item for item in group if item[2] not in together]
         for item in group:
             check_build_stop()
             report()
@@ -1291,27 +1302,12 @@ def build() -> bool:
     return False
 
 
-def check(name: str) -> bool:
-    """Compile one function and link it at its address with decompdecomp's matcher; record where its data goes."""
-    need_decompnet("`build.py check` (decompdecomp's matcher)")
-    from decompnet.compiler import compile_source
-    from decompnet.rom import match, split
+def check_inputs() -> dict:
+    """What checking any function needs, read once: the symbols, the verified image and the shared headers."""
+    from export_entry import verified_image_reader
+
     from decompnet.rom.symbols import Symbol, SymbolTable
 
-    setup()
-    overlay = next((f for f in B.get('overlay_functions', []) if f['name'] == name), None)
-    if overlay:
-        original = (ROOT / B.get('cartridge', {}).get('image', B['image'])).read_bytes()
-        if rebuild_overlays(original, [overlay]) != original:
-            fail(f"overlay {name} changed the cartridge")
-        print(f"{name}: identical overlay text and relocation bindings")
-        return True
-    fn = next((f for f in B["functions"] if name in (f["name"], f.get('symbol'))), None)
-    if fn is None:
-        fail(f"no function {name}")
-    src = c_source(fn)
-    if not src:
-        fail(f"write it first as src/{fn['seg']}/{name}.c")
     found = [Symbol(s, a, 0, "data") for s, a in B["symbols"].items()]
     found += [Symbol(f["name"], f["vram"], 0, "func") for f in B["functions"]]
     found += [Symbol(f['symbol'], f['vram'], 0, 'func') for f in B['functions'] if f.get('symbol')]
@@ -1323,30 +1319,59 @@ def check(name: str) -> bool:
             found.append(Symbol(m.group(1), int(m.group(2), 16), 0, "data"))
     table = SymbolTable(found)
     big = B["big_endian"]
+    inputs = {"table": table, "big": big, "configs": {}}
+    try:
+        inputs["image"], inputs["read"] = verified_image_reader(ROOT, B)
+    except (OSError, ValueError) as error:
+        inputs["error"] = str(error)
+    return inputs
+
+
+def check_config(fn: dict, inputs: dict):
+    compiler = compiler_for(B, fn["vram"], fn)
+    key = json.dumps(compiler, sort_keys=True)
+    if key not in inputs["configs"]:
+        cfg = inputs["configs"][key] = compiler_config(ROOT, {"compiler": compiler})
+        cfg.include_dirs = (str(ROOT / "include"),)
+    return inputs["configs"][key]
+
+
+def check_function(name: str, inputs: dict, include_dirs=None) -> tuple[bool, str, dict]:
+    """One function's verdict, what to say about it, and its build.json entry when it's identical. B stays as it is:
+    check_many runs several of these at once."""
+    from dataclasses import replace
+
+    from export_entry import shared_delay_target, verify_target
+
+    from decompnet.compiler import compile_source
+    from decompnet.rom import match, split
+
+    fn = next((f for f in B["functions"] if name in (f["name"], f.get('symbol'))), None)
+    if fn is None:
+        fail(f"no function {name}")
+    src = c_source(fn)
+    if not src:
+        fail(f"write it first as src/{fn['seg']}/{name}.c")
+    if "error" in inputs:
+        return False, f"{name}: {inputs['error']}", {}
+    table, big, image, read = inputs["table"], inputs["big"], inputs["image"], inputs["read"]
     rf = split.parse_function(ROOT / fn["asm"], fn["seg"], big)
     target = match.target_from_split(rf, table.resolve, big, B.get("gp") or 0)
-    from export_entry import shared_delay_target, verified_image_reader, verify_target
-    try:
-        image, read = verified_image_reader(ROOT, B)
-    except (OSError, ValueError) as error:
-        print(f"{name}: {error}")
-        return False
     try:
         target = shared_delay_target(image, B, fn, target)
         verify_target(image, B, fn, target)
     except ValueError as error:
-        print(f"{name}: {error}")
-        return False
+        return False, f"{name}: {error}", {}
 
-    cfg = compiler_config(ROOT, {"compiler": compiler_for(B, fn["vram"], fn)})
-    cfg.include_dirs = (str(ROOT / "include"),)
+    cfg = check_config(fn, inputs)
     text = (ROOT / src).read_text(encoding="utf-8")
     m = re.match(r'\s*#include "([^"]+)"\s*\n', text)
     header = (ROOT / "include" / m.group(1)).read_text(encoding="utf-8") if m else ""
+    if include_dirs:
+        cfg = replace(cfg, include_dirs=include_dirs(text + header))
     res = compile_source(cfg, header, text[m.end():] if m else text, trusted=True)
     if not res.ok:
-        print(res.log)
-        return False
+        return False, res.log, {}
     symbol = fn.get('symbol') or fn['name']
     from decompnet.consoles import get
 
@@ -1355,16 +1380,13 @@ def check(name: str) -> bool:
     try:
         linked = linker(res.obj, symbol, target, table, read)
     except ValueError as error:
-        print(f"{name}: {error}")
-        return False
+        return False, f"{name}: {error}", {}
     if not linked.exact or linked.missing_data_reads:
-        print(f"{name}: not identical yet")
-        for p in linked.problems:
-            print(f"  - {p}")
-        for address, size in linked.missing_data_reads:
-            print(f"  - unverified constant at 0x{address:08X} ({size} bytes); add a reviewed data mapping")
-        return False
-    fn["c"] = src
+        return False, "\n".join([
+            f"{name}: not identical yet", *(f"  - {p}" for p in linked.problems),
+            *(f"  - unverified constant at 0x{address:08X} ({size} bytes); add a reviewed data mapping"
+              for address, size in linked.missing_data_reads)]), {}
+    fn = {**fn, "c": src}
     from decompnet.rom.export import _section_bases, _single_definition
     _,problem=_section_bases(linked.placements)
     if problem or not _single_definition(res.obj,symbol) or fn.get('shared_delay'):
@@ -1374,9 +1396,86 @@ def check(name: str) -> bool:
     else:
         fn.pop('entry_only',None)
         fn["own"] = {sec: min(a - o for o, a in offs.items()) for sec, offs in linked.placements.items()}
-    (ROOT / "build.json").write_text(json.dumps(B, indent=1), encoding="utf-8")
-    print(f"{name}: identical to the original; recorded in build.json")
-    return True
+    return True, f"{name}: identical to the original; recorded in build.json", fn
+
+
+def record_checks(entries: list[dict]) -> None:
+    if entries:
+        checked = {(f["name"], f["vram"], f.get("rom")): f for f in entries}
+        B["functions"] = [checked.get((f["name"], f["vram"], f.get("rom")), f) for f in B["functions"]]
+        (ROOT / "build.json").write_text(json.dumps(B, indent=1), encoding="utf-8")
+
+
+def check(name: str) -> bool:
+    """Compile one function and link it at its address with decompdecomp's matcher; record where its data goes."""
+    need_decompnet("`build.py check` (decompdecomp's matcher)")
+    setup()
+    overlay = next((f for f in B.get('overlay_functions', []) if f['name'] == name), None)
+    if overlay:
+        original = (ROOT / B.get('cartridge', {}).get('image', B['image'])).read_bytes()
+        if rebuild_overlays(original, [overlay]) != original:
+            fail(f"overlay {name} changed the cartridge")
+        print(f"{name}: identical overlay text and relocation bindings")
+        return True
+    identical, text, entry = check_function(name, check_inputs())
+    if identical:
+        record_checks([entry])
+    print(text)
+    return identical
+
+
+SYNC_HEADER = re.compile(r"decompdecomp_sync_[0-9a-f]+\.h")
+
+
+def check_many(names: list[str], results: Path) -> None:
+    """`check` for several functions at once, for decompdecomp's build sync: starting and reading the project takes
+    far longer than checking one. Each [identical, text] goes to `results` by name; one that stops (a traceback,
+    `error: ...`) doesn't stop the others."""
+    import shutil
+    import tempfile
+    import traceback
+
+    need_decompnet("`build.py check-many` (decompdecomp's matcher)")
+    setup()
+    inputs = check_inputs()
+    wanted = set(names)
+    for fn in B["functions"]:  # here, not in the workers: the first use of a compiler can install it
+        if fn["name"] in wanted:
+            check_config(fn, inputs)
+    with tempfile.TemporaryDirectory(prefix="decomp-check-") as temp:
+        # Each compile copies its include folders. A synced repository has a header for almost every function, so
+        # give each compile the shared ones and only the synced headers it names.
+        shared = Path(temp) / "include"
+        shutil.copytree(ROOT / "include", shared, ignore=shutil.ignore_patterns("decompdecomp_sync_*.h"))
+
+        def one(name):
+            own = Path(tempfile.mkdtemp(dir=temp))
+
+            def include_dirs(text):
+                waiting = set(SYNC_HEADER.findall(text))
+                while waiting:
+                    header = ROOT / "include" / waiting.pop()
+                    if header.is_file() and not (own / header.name).exists():
+                        shutil.copyfile(header, own / header.name)
+                        waiting |= set(SYNC_HEADER.findall(header.read_text(encoding="utf-8")))
+                return (str(shared), str(own))
+
+            try:
+                return check_function(name, inputs, include_dirs)
+            except SystemExit as stop:  # (fail)
+                return False, str(stop), {}
+            except Exception:
+                check_build_stop()
+                return False, traceback.format_exc(), {}
+            finally:
+                shutil.rmtree(own, ignore_errors=True)
+
+        with ordered(one, names, check_build_stop) as checked:
+            found = dict(zip(names, checked))
+    record_checks([entry for identical, _, entry in found.values() if identical])
+    results.parent.mkdir(parents=True, exist_ok=True)
+    results.write_text(json.dumps({name: [identical, text] for name, (identical, text, _) in found.items()}),
+                       encoding="utf-8")
 
 
 def status() -> None:
@@ -1390,6 +1489,9 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if args[:1] == ["check"] and len(args) == 2:
         sys.exit(0 if check(args[1]) else 1)
+    if args[:1] == ["check-many"] and len(args) > 2:
+        check_many(args[2:], Path(args[1]))
+        sys.exit(0)
     if args[:1] == ["status"]:
         status()
         sys.exit(0)
