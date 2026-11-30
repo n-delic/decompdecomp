@@ -945,3 +945,31 @@ def test_view_meshes_keep_distinct_materials_across_captures(tmp_path, monkeypat
     assets = runtime_textures.observe(b'image', rom, sha1(rom.read_bytes()).hexdigest())
     model = next(asset for asset in assets if asset['layout'] == 'runtime-rnc-f3dlx-view')
     assert [mesh['materials'][0]['source'] for mesh in model['meshes']] == [1, 2]
+
+
+def test_view_meshes_keep_captured_palette_variants(tmp_path, monkeypatch):
+    from decompassets.n64 import runtime_packed_graphics
+
+    rom = tmp_path / 'game.z64'
+    rom.write_bytes(bytes.fromhex('80371240') + b'original')
+    monkeypatch.setattr(runtime_textures.emulator, 'installed', lambda: tmp_path)
+
+    def run(path, vis, *, dumps, **kwargs):
+        for dump in dumps.values():
+            dump.write_bytes(b'game' if kwargs.get('inputs') else b'title')
+        return runtime_textures.emulator.Run(vis=vis)
+
+    def packed(image, snapshots, *, progress):
+        palette = '11' if b'game' in snapshots else '00'
+        mesh = dict(name='Mesh', data='a', matrices=[[1, 0]], faces=[[0, 1, 2]], vertices=3, triangles=1,
+                    uv_scales=[[32768, 32768]], face_materials=[0],
+                    materials=[dict(source=1, captured_palette=palette)])
+        return [dict(offset=100, size=16, digest='same', layout='runtime-rnc-f3dlx-view',
+                     meshes=[mesh], vertices=3, triangles=1)]
+
+    monkeypatch.setattr(runtime_textures.emulator, 'run', run)
+    monkeypatch.setattr(detector, 'regions', lambda image, snapshots: [dict(offset=1, size=1, layout='texture')])
+    monkeypatch.setattr(runtime_packed_graphics, 'regions', packed)
+    assets = runtime_textures.observe(b'image', rom, sha1(rom.read_bytes()).hexdigest())
+    model = next(asset for asset in assets if asset['layout'] == 'runtime-rnc-f3dlx-view')
+    assert [mesh['materials'][0]['captured_palette'] for mesh in model['meshes']] == ['00', '11']
