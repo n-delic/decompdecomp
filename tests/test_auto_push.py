@@ -203,3 +203,15 @@ def test_git_preferences_and_background_push_never_sync_or_rejudge_progress(prog
     assert git(remote, 'rev-parse', 'HEAD') == head
     proj = net.store.one("SELECT * FROM projects WHERE slug='game'")
     assert auto_push.status(net, proj)['last_push'] == head
+
+
+def test_push_publishes_the_report_an_automatic_build_sync_left(progress):
+    from decompnet.app import bytematch
+    net, root, remote = progress
+    auto_push.configure(net, 'game', True, 1, str(root))
+    bytematch.store_report_branch(root, b'{"measures": {}}\n', lambda line: None)
+    head = commit(root)
+    ready(net)
+    auto_push.process(net, 'game')
+    assert git(remote, 'rev-parse', 'HEAD') == head
+    assert git(remote, 'show', f'{bytematch.REPORT_BRANCH}:{bytematch.REPORT_FILE}').strip() == '{"measures": {}}'

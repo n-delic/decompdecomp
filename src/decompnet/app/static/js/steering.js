@@ -163,7 +163,17 @@ function renderRepositoryAutoCommit(state = {}) {
     : state.enabled || state.polished_enabled
     ? `${state.pending || 0} pending · ${state.last_commit ? "Last commit: " + state.last_commit.slice(0, 8) : "Waiting for new matches or polished functions."}`
     : "Off. Matches and polished functions will not be committed automatically.");
-  status.classList.toggle("err", !!state.error);
+  const sync = state.enabled && state.repository_sync;
+  if (sync && !state.error) {
+    // A full repository's build (src/, build.json, the ByteMatch report) follows the committed matches.
+    const note = sync.error ? `Build sync: ${sync.error}`
+      : sync.paused ? "Build sync paused; it resumes when automatic commits are turned on again."
+      : sync.phase ? `Build sync: ${sync.phase}`
+      : sync.last_run ? `Build sync: ${sync.accepted || 0} match(es) added${sync.skipped ? `, ${sync.skipped} skipped` : ""} at ${new Date(sync.last_run * 1000).toLocaleTimeString()}${sync.last_commit ? " · " + sync.last_commit.slice(0, 8) : ""}.`
+      : "";
+    if (note) status.textContent += ` · ${note}`;
+  }
+  status.classList.toggle("err", !!state.error || !!(sync && sync.error));
 }
 $("repositoryAutoCommitDetails").onclick = () => {
   const state = repositoryAutoCommitState;

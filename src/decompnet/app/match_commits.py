@@ -72,9 +72,11 @@ def status(net, proj):
         json.dumps(sorted({item['agent_id'] for item in items if item['agent_id'] is not None})))}
     for item in items:
         item['agent'] = names.get(item.pop('agent_id'))
+    from . import auto_repository_sync
     return {'enabled': enabled, 'polished_enabled': polished, 'awaiting_checkout': enabled and not cfg.get('auto_commit_folder'),
             'pending': pending, 'items': items, 'error': error['error'] if error else '',
-            'last_commit': last['commit_sha'] if last else ''}
+            'last_commit': last['commit_sha'] if last else '',
+            'repository_sync': auto_repository_sync.status(net, proj)}
 
 
 def checkout_settings(net, slug, folder):
@@ -112,6 +114,9 @@ def configure(net, slug, enabled, folder='', kind='match'):
         root, branch = checkout_settings(net, slug, folder)
         values.update(auto_commit_folder=str(root), auto_commit_branch=branch)
     net._update_cfg(slug, lambda cfg: cfg.update(values))
+    if enabled and kind == 'match':
+        from . import auto_repository_sync
+        auto_repository_sync.resume(net, slug)
     if not enabled:
         pending = store.all("SELECT id,snapshot FROM auto_match_commits WHERE project_id=? AND state='pending'", proj['id'])
         ids = [row['id'] for row in pending if json.loads(row['snapshot']).get('kind', 'match') == kind]

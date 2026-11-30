@@ -434,3 +434,73 @@ def test_metadata_checkout_does_not_scan_worktree(tmp_path,monkeypatch):
     monkeypatch.setattr(sync,'git',metadata)
     assert sync.checkout(tmp_path,clean=False)==tmp_path.resolve()
     assert calls==[('rev-parse','--show-toplevel')]
+
+
+def text(root, *args):
+    return sync.git(root, *args).decode().strip()
+
+
+def automatic(project, monkeypatch):
+    """The automatic build sync: never prepares or pushes to a remote."""
+    from decompnet.app import repository_git
+    root, net, _ = project
+    for name in ('config user.name Test', 'config user.email test@example.invalid'):
+        sync.git(root, *name.split(' ', 2))
+    def no_network(*args, **kwargs):raise AssertionError('The automatic build sync must not contact the remote.')
+    from decompnet.app import bytematch
+    if not getattr(bytematch.generate_report, 'stubbed', False):  # (no objdiff download in tests)
+        monkeypatch.setattr(bytematch, 'generate_report', lambda *args, **kwargs: None)
+    monkeypatch.setattr(repository_git, 'prepare', no_network)
+    monkeypatch.setattr(repository_git, 'push', no_network)
+    return sync.run(net, 'game', str(root), commit_push=True, automatic=True)
+
+
+def test_automatic_sync_commits_verified_build_files_beside_live_progress(project, monkeypatch):
+    root, net, _ = project
+    (root/'progress/src').mkdir(parents=True)
+    (root/'progress/decompdecomp.json').write_text('{"functions": {}}')
+    commit(root)
+    head = text(root, 'rev-parse', 'HEAD')
+    # The app keeps writing its save while the sync runs: neither blocks it nor joins its commit.
+    (root/'progress/decompdecomp.json').write_text('{"functions": {"f": {}}}')
+    (root/'progress/src/f.c').write_text('autosaved')
+    result = automatic(project, monkeypatch)
+    assert result['accepted'] == ['f'] and result['committed'] != head
+    assert text(root, 'rev-parse', 'HEAD~1') == head
+    committed = set(text(root, 'show', '--name-only', '--format=', 'HEAD').split())
+    assert 'src/game/f.c' in committed and 'build.json' in committed
+    assert not any(name.startswith('progress/') for name in committed)
+    assert text(root, 'log', '-1', '--format=%s') == 'Add 1 verified match to the build'
+    status = text(root, 'status', '--porcelain', '--untracked-files=all')
+    assert 'progress/decompdecomp.json' in status and 'progress/src/f.c' in status
+    assert all(line.split(maxsplit=1)[1].startswith('progress/') for line in status.splitlines())
+
+
+def test_automatic_sync_without_new_matches_commits_nothing(project, monkeypatch):
+    root, net, rows = project
+    automatic(project, monkeypatch)
+    head = text(root, 'rev-parse', 'HEAD')
+    result = automatic(project, monkeypatch)
+    assert result['accepted'] == [] and result['committed'] is None
+    assert text(root, 'rev-parse', 'HEAD') == head
+    assert text(root, 'status', '--porcelain') == ''
+
+
+def test_automatic_sync_still_refuses_edits_outside_progress(project, monkeypatch):
+    root, net, _ = project
+    (root/'README.md').write_text('my edit')
+    with pytest.raises(NetworkError, match='existing changes'):
+        automatic(project, monkeypatch)
+    assert (root/'README.md').read_text() == 'my edit'
+
+
+def test_automatic_sync_keeps_the_bytematch_report_for_the_next_push(project, monkeypatch):
+    from decompnet.app import bytematch
+    root, net, _ = project
+    report = lambda *args, **kwargs: b'{"measures": {}}\n'
+    report.stubbed = True
+    monkeypatch.setattr(bytematch, 'generate_report', report)
+    automatic(project, monkeypatch)
+    branch = 'refs/heads/' + bytematch.REPORT_BRANCH
+    assert text(root, 'show', f'{branch}:{bytematch.REPORT_FILE}') == '{"measures": {}}'
+    assert text(root, 'symbolic-ref', '--short', 'HEAD') != bytematch.REPORT_BRANCH

@@ -99,3 +99,57 @@ def test_push_report_branch_creates_single_orphan_commit_without_touching_worktr
     assert _git(remote, 'rev-list', '--count', bytematch.REPORT_BRANCH) == '1'
     assert _git(remote, 'ls-tree', '--name-only', bytematch.REPORT_BRANCH) == bytematch.REPORT_FILE
     assert _git(remote, 'show', f'{bytematch.REPORT_BRANCH}:{bytematch.REPORT_FILE}') == '{"v": 2}'
+
+
+def _repository_with_remote(tmp_path: Path) -> tuple[Path, Path]:
+    remote = tmp_path / 'remote.git'
+    remote.mkdir()
+    _git(remote, 'init', '--bare')
+    checkout = tmp_path / 'repo'
+    checkout.mkdir()
+    _git(checkout, 'init', '-b', 'main')
+    _git(checkout, 'config', 'user.name', 'Test User')
+    _git(checkout, 'config', 'user.email', 'test@example.com')
+    _git(checkout, 'remote', 'add', 'origin', str(remote))
+    (checkout / 'README.md').write_text('hello\n', encoding='utf-8')
+    _git(checkout, 'add', 'README.md')
+    _git(checkout, 'commit', '-m', 'Initial commit')
+    return checkout, remote
+
+
+def test_stored_report_is_published_once_and_only_when_it_changes(tmp_path: Path):
+    checkout, remote = _repository_with_remote(tmp_path)
+    assert not bytematch.publish_stored_report(checkout, 'origin', lambda _: None)  # (nothing stored yet)
+    bytematch.store_report_branch(checkout, b'{"v": 1}\n', lambda _: None)
+    assert _git(checkout, 'status', '--short') == ''
+    assert bytematch.publish_stored_report(checkout, 'origin', lambda _: None)
+    assert not bytematch.publish_stored_report(checkout, 'origin', lambda _: None)
+    bytematch.store_report_branch(checkout, b'{"v": 2}\n', lambda _: None)
+    assert bytematch.publish_stored_report(checkout, 'origin', lambda _: None)
+    assert _git(remote, 'rev-list', '--count', bytematch.REPORT_BRANCH) == '1'
+    assert _git(remote, 'show', f'{bytematch.REPORT_BRANCH}:{bytematch.REPORT_FILE}') == '{"v": 2}'
+
+
+def test_a_report_branch_holding_other_files_is_never_force_pushed(tmp_path: Path):
+    checkout, remote = _repository_with_remote(tmp_path)
+    _git(checkout, 'branch', bytematch.REPORT_BRANCH)  # (someone's own branch of that name: README.md in it)
+    assert not bytematch.publish_stored_report(checkout, 'origin', lambda _: None)
+    assert _git(remote, 'branch', '--list', bytematch.REPORT_BRANCH) == ''
+
+
+def test_generate_report_installs_the_pinned_objdiff_when_missing(tmp_path: Path, monkeypatch):
+    (tmp_path / 'objdiff.json').write_text('{"units": []}\n', encoding='utf-8')
+    installed = []
+    monkeypatch.setattr(toolchains, 'installed', lambda name: bool(installed))
+    monkeypatch.setattr(toolchains, 'ensure', lambda name, log: installed.append(name))
+    monkeypatch.setattr(toolchains, 'binary', lambda name: Path('/fake/objdiff-cli'))
+
+    def fake_command(cwd: Path, argv: list[str], log):
+        if argv[0] == '/fake/objdiff-cli':
+            Path(argv[argv.index('-o') + 1]).write_bytes(b'{}')
+        return 0, ''
+
+    assert bytematch.generate_report(tmp_path, fake_command, lambda _: None) is None  # (manual sync: as before)
+    assert installed == []
+    assert bytematch.generate_report(tmp_path, fake_command, lambda _: None, install=True) == b'{}'
+    assert installed == ['objdiff-cli']

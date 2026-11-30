@@ -99,5 +99,13 @@ def run(net, slug, folder, log, *, validate=None):
         # Refresh the exact destination even with a custom fetch refspec. Never change an upstream.
         git(root, 'update-ref', 'refs/remotes/origin/'+ref.removeprefix('refs/heads/'), head)
         log('Pushed existing commits to origin. Uncommitted files were left untouched.')
-        return {'pushed':True, 'commit':head, 'destination':'origin/'+ref.removeprefix('refs/heads/'),
-                'status':describe(root, branch, ref)}
+        result = {'pushed':True, 'commit':head, 'destination':'origin/'+ref.removeprefix('refs/heads/'),
+                  'status':describe(root, branch, ref)}
+        # An automatic build sync leaves its ByteMatch report on the local report branch for this push.
+        from . import bytematch
+        try:
+            result['bytematch_report'] = bytematch.publish_stored_report(root, 'origin', log)
+        except NetworkError as error:
+            result['bytematch_error'] = str(error)
+            log(f'{error} The pushed commits are unaffected; the next push retries the report.')
+        return result

@@ -93,7 +93,7 @@ def write_workflow(stage: Path, manifest: dict | None = None, slug: str | None =
     return True
 
 
-def generate_report(stage: Path, command, log) -> bytes | None:
+def generate_report(stage: Path, command, log, *, install=False) -> bytes | None:
     """Build objdiff targets and run ``objdiff-cli report generate`` in ``stage``.
 
     Returns the generated ``report.json`` bytes, or ``None`` if ``objdiff-cli`` is
@@ -102,8 +102,14 @@ def generate_report(stage: Path, command, log) -> bytes | None:
     if not (stage / 'objdiff.json').is_file():
         return None
     if not toolchains.installed('objdiff-cli'):
-        log('Skipping ByteMatch report generation: objdiff-cli is not installed.')
-        return None
+        if not install:
+            log('Skipping ByteMatch report generation: objdiff-cli is not installed.')
+            return None
+        try:
+            toolchains.ensure('objdiff-cli', log=log)
+        except toolchains.ToolchainError as error:
+            log(f'Skipping ByteMatch report generation: objdiff-cli is not installed ({error}).')
+            return None
     objdiff_bin = toolchains.binary('objdiff-cli')
     log('Generating ByteMatch progress report…')
     code, text = command(stage, [hostenv.console_python(), 'build.py', 'targets'], log)
@@ -119,19 +125,47 @@ def generate_report(stage: Path, command, log) -> bytes | None:
     return output.read_bytes()
 
 
-def push_report_branch(root: Path, report_bytes: bytes, upstream: tuple[str, str], log) -> bool:
-    """Force-push a single-commit orphan branch containing only ``report.json``.
-
-    Uses Git plumbing so the working tree, index and current branch of ``root``
-    are never touched.
-    """
-    remote, _ = upstream
+def report_commit(root: Path, report_bytes: bytes) -> str:
+    """A single-commit orphan holding only ``report.json``, made with Git plumbing: the working tree, index and
+    current branch of ``root`` are never touched."""
     blob = repository_git.git(root, 'hash-object', '-w', '--stdin', input=report_bytes)
     tree_entry = f'100644 blob {blob}\t{REPORT_FILE}\n'.encode('utf-8')
     tree = repository_git.git(root, 'mktree', input=tree_entry)
-    commit = repository_git.git(
-        root, 'commit-tree', tree, '-m', 'Update ByteMatch progress report',
-    )
+    return repository_git.git(root, 'commit-tree', tree, '-m', 'Update ByteMatch progress report')
+
+
+def store_report_branch(root: Path, report_bytes: bytes, log) -> str:
+    """Keep the report on the local ``bytematch-report`` branch for the next push (automatic sync never pushes)."""
+    commit = report_commit(root, report_bytes)
+    repository_git.git(root, 'update-ref', f'refs/heads/{REPORT_BRANCH}', commit)
+    log(f'ByteMatch report saved on the local {REPORT_BRANCH} branch; the next push publishes it.')
+    return commit
+
+
+def publish_stored_report(root: Path, remote: str, log) -> bool:
+    """Push the local report branch when origin's differs. It is a one-commit orphan replaced on every report, so
+    replacing origin's copy (a force push of that branch only) is the intended update."""
+    local = repository_git.git(root, 'rev-parse', '--verify', '--quiet', f'refs/heads/{REPORT_BRANCH}', missing=True)
+    if not local:
+        return False
+    if repository_git.git(root, 'cat-file', '-t', local) != 'commit' or repository_git.git(
+            root, 'ls-tree', '--name-only', local) != REPORT_FILE:
+        log(f'Not publishing {REPORT_BRANCH}: it holds more than the ByteMatch report.')
+        return False
+    listed = repository_git.git(root, 'ls-remote', '--heads', '--', remote, f'refs/heads/{REPORT_BRANCH}',
+                                error=f'Could not check {remote}/{REPORT_BRANCH}.')
+    if listed and listed.split()[0] == local:
+        return False
+    log(f'Publishing ByteMatch report to {remote}/{REPORT_BRANCH}…')
+    repository_git.git(root, 'push', '--force', '--', remote, f'{local}:refs/heads/{REPORT_BRANCH}',
+                       error=f'Could not push ByteMatch report to {remote}/{REPORT_BRANCH}.')
+    return True
+
+
+def push_report_branch(root: Path, report_bytes: bytes, upstream: tuple[str, str], log) -> bool:
+    """Force-push a single-commit orphan branch containing only ``report.json``."""
+    remote, _ = upstream
+    commit = report_commit(root, report_bytes)
     log(f'Publishing ByteMatch report to {remote}/{REPORT_BRANCH}…')
     repository_git.git(
         root, 'push', '--force', '--', remote, f'{commit}:refs/heads/{REPORT_BRANCH}',

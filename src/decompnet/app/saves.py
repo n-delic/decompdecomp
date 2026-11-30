@@ -1910,9 +1910,23 @@ class Autosave:
             for row in rows:
                 if self.stop.is_set():return
                 try:
-                    push_settings = json.loads(row["config"]).get("auto_push", {})
-                    if not push_settings.get("enabled"):continue
+                    config = json.loads(row["config"])
                     from .purpose_work import Executor
+                    if config.get("auto_commit_matches"):
+                        # The build sync before the push check, so a push due now carries its commit and report.
+                        from . import auto_repository_sync
+                        slug = row['slug']
+                        if auto_repository_sync.due(self.net, slug):
+                            with Executor(1, purpose='Automatic repository sync', project=slug,
+                                          stop=lambda slug=slug:auto_repository_sync.pause(self.net, slug),
+                                          stop_note='Stop pauses the build sync until automatic commits are turned on '
+                                                    'again; matches keep being committed to progress.') as pool:
+                                def check_sync():
+                                    check_cancel()
+                                    pool.check_cancel()
+                                pool.submit(auto_repository_sync.process, self.net, slug, log.info, check_sync).result()
+                    push_settings = config.get("auto_push", {})
+                    if not push_settings.get("enabled"):continue
                     slug, threshold = row['slug'], push_settings.get('threshold',10)
                     with Executor(1, purpose='Automatic Git push', project=slug,
                                   stop=lambda slug=slug, threshold=threshold:auto_push.configure(self.net, slug, False, threshold),

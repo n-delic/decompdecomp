@@ -1,0 +1,115 @@
+"""Automatic match commits also keep a full repository's build current.
+
+Automatic match commits save each match in progress/ only. The repository's own build (src/, build.json) and its
+ByteMatch report advance through the repository sync, which checks every new match with `build.py check` and
+rebuilds the whole image. In a full rebuildable repository with automatic match commits on, that sync runs here:
+after new matches were committed, at most once an hour (a rebuild takes minutes), committing locally only. Automatic
+pushing (auto_push), when on, pushes those commits and the ByteMatch report with them.
+"""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+from ..network import NetworkError
+from . import auto_push, rebuildable_repository, repository_sync
+
+INTERVAL = 3600
+SETTING = 'auto_repository_sync'
+
+
+def _state(cfg):
+    return cfg.get(SETTING) if isinstance(cfg.get(SETTING), dict) else {}
+
+
+def status(net, proj):
+    state = _state(net.cfg(proj))
+    return {key: state.get(key, default) for key, default in
+            (('paused', False), ('phase', ''), ('error', ''), ('last_run', 0), ('last_commit', ''),
+             ('accepted', 0), ('skipped', 0))}
+
+
+def _update(net, slug, **values):
+    # Local Git bookkeeping like auto_push's: not a game setting, so it must not trigger a resync or recheck.
+    def apply(cfg):
+        cfg[SETTING] = {**_state(cfg), **values}
+
+    auto_push._change(net, slug, apply)
+
+
+def pause(net, slug):
+    """Stop from the work panel: matches keep being committed; the build sync waits until automatic commits are
+    turned on again."""
+    _update(net, slug, paused=True, phase='')
+
+
+def resume(net, slug):
+    _update(net, slug, paused=False, error='')
+
+
+def committed_matches(store, project_id) -> int:
+    return store.one("SELECT COUNT(*) n FROM auto_match_commits WHERE project_id=? AND state='done'", project_id)['n']
+
+
+def due(net, slug, now=None):
+    """The checkout to sync, or None: automatic match commits on, bound to a full rebuildable repository, new
+    matches committed since the last sync, none still waiting to be committed, and an hour since the last run."""
+    store = net.project_store(slug)
+    proj = store.one('SELECT * FROM projects WHERE slug=?', slug)
+    if proj is None or not net.is_rom(proj):
+        return None
+    cfg = net.cfg(proj)
+    state = _state(cfg)
+    if not cfg.get('auto_commit_matches') or not cfg.get('auto_commit_folder') or state.get('paused'):
+        return None
+    root = Path(cfg['auto_commit_folder'])
+    if not rebuildable_repository.full(root):
+        return None
+    if committed_matches(store, proj['id']) == state.get('synced_matches'):
+        return None
+    waiting = store.one("SELECT COUNT(*) n FROM auto_match_commits WHERE project_id=? AND state='pending' "
+                        "AND error IS NULL", proj['id'])['n']
+    if waiting:
+        return None  # (they commit within seconds; one sync then covers them too)
+    if (now or time.time()) - state.get('last_run', 0) < INTERVAL:
+        return None
+    return root
+
+
+class _Log:
+    """repository_sync's log: messages to the app log, the phase to the status, and the worker's cancel check."""
+
+    def __init__(self, net, slug, output, check_cancel):
+        self.net, self.slug, self.output, self.check_cancel = net, slug, output, check_cancel
+        self.phase = None
+
+    def __call__(self, message):
+        self.output(f'{self.slug}: {message}')
+
+    def progress(self, value):
+        # (called once per checked function: only a new phase is written)
+        if isinstance(value, dict) and value.get('phase') and value['phase'] != self.phase:
+            self.phase = value['phase']
+            _update(self.net, self.slug, phase=self.phase)
+
+
+def process(net, slug, output=lambda message: None, check_cancel=lambda: None):
+    root = due(net, slug)
+    if root is None:
+        return None
+    store = net.project_store(slug)
+    proj = store.one('SELECT * FROM projects WHERE slug=?', slug)
+    matches = committed_matches(store, proj['id'])
+    _update(net, slug, phase='Checking new matches in the repository build…', error='')
+    try:
+        result = repository_sync.run(net, slug, str(root), _Log(net, slug, output, check_cancel),
+                                     commit_push=True, automatic=True)
+    except (NetworkError, OSError, ValueError, KeyError) as error:
+        _update(net, slug, phase='', last_run=time.time(),
+                error=str(error) if isinstance(error, NetworkError) else
+                'The repository sync could not read this checkout. Check its files and Git setup.')
+        return None
+    _update(net, slug, phase='', error='', last_run=time.time(), synced_matches=matches,
+            accepted=len(result['accepted']), skipped=len(result['skipped']),
+            **({'last_commit': result['committed']} if result.get('committed') else {}))
+    return result

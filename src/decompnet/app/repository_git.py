@@ -74,6 +74,13 @@ def prepare(root, log):
 
 def finish(root, files, upstream, log):
     """Stage only sync-owned paths; preserve a local commit when pushing fails."""
+    log('Committing verified sources and all portable progress…')
+    commit = commit_files(root, files, log, 'Save verified matches and all decompilation progress')
+    return push(root, commit, upstream, log)
+
+
+def commit_files(root, files, log, message):
+    """Commit exactly `files` (sync-owned paths) and nothing else staged; the new HEAD, or the old one if unchanged."""
     from .repository_sync import digest, inside
     check = getattr(log, 'check_cancel', None)
     if check:check()
@@ -81,7 +88,6 @@ def finish(root, files, upstream, log):
     before = {p:digest(inside(root, p)) for p in paths}
     if git(root, 'diff', '--cached', '--name-only'):
         raise NetworkError('The Git index changed during sync. Review the checkout before committing.')
-    log('Committing verified sources and all portable progress…')
     # Chunk pathspecs to stay below Windows and POSIX command-line limits.
     for offset in range(0, len(paths), 25):
         git(root, 'add', '-A', '--', *paths[offset:offset + 25])
@@ -89,9 +95,8 @@ def finish(root, files, upstream, log):
     if staged - set(paths) or any(digest(inside(root,p)) != value for p,value in before.items()):
         raise NetworkError('The checkout changed while staging. Review the staged files before committing.')
     if staged:
-        git(root, 'commit', '-m', 'Save verified matches and all decompilation progress')
-    commit = git(root, 'rev-parse', 'HEAD')
-    return push(root, commit, upstream, log)
+        git(root, 'commit', '-m', message)
+    return git(root, 'rev-parse', 'HEAD')
 
 
 def push(root, commit, upstream, log):

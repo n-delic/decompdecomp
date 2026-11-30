@@ -93,7 +93,7 @@ def checkout_changes(raw, *, only=None):
             paths.add(previous)
             original = json.dumps(previous, ensure_ascii=True)
             name = f'{original} -> {name}'
-        if only is not None and paths.isdisjoint(only):
+        if only is not None and (not only(paths) if callable(only) else paths.isdisjoint(only)):
             continue
         if code == '??':
             state = 'untracked'
@@ -304,13 +304,25 @@ def integrate(net, proj, root, stage, log, *, rows=None):
     return manifest,owned,files,accepted,skipped,rollbacks
 
 
-def run(net, slug, folder, log=print, *, commit_push=False):
-    """Stage, verify and publish commit-ready source additions; preserve the live checkout on failure."""
+def _build_path(path):
+    """A path the build sync owns or reads, as opposed to the app's own progress save, which it keeps writing."""
+    return path != 'progress' and not path.startswith('progress/')
+
+
+def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
+    """Stage, verify and publish commit-ready source additions; preserve the live checkout on failure.
+
+    `automatic` (auto_repository_sync, after automatic match commits): progress/ is the app's live save, which it
+    keeps writing and automatic match commits already commit, so it neither blocks the sync nor is part of its
+    commit. The verified build files are committed locally and never pushed; the ByteMatch report waits on the local
+    report branch for the next push. Nothing is committed when no new match was accepted."""
     store = net.project_store(slug)
     root=checkout(folder, clean=False)
+    blocking = (lambda paths: any(_build_path(p) for p in paths)) if automatic else None
     # User-started: queue for the repository like a push instead of failing while an automatic commit holds it.
     check = getattr(log, 'check_cancel', None) or (lambda: None)
-    with repository_operations.push(root, slug, log, check, label='Syncing saved progress') as output:
+    label = 'Syncing verified matches into the build' if automatic else 'Syncing saved progress'
+    with repository_operations.push(root, slug, log, check, label=label) as output:
         log = output
         proj=net.project_row(slug)
         if not net.is_rom(proj):
@@ -319,19 +331,24 @@ def run(net, slug, folder, log=print, *, commit_push=False):
         if progress_checkout(net, slug, root):
             from . import repository_progress
             return repository_progress.run(net, slug, root, log, commit_push=commit_push)
-        checkout(root)
+        checkout(root, blocking=blocking)
         head=git(root,'rev-parse','HEAD')
         upstream = None
-        if commit_push:
+        if commit_push and not automatic:
             from . import repository_git
             upstream = repository_git.prepare(root, log)
         if not (root/'build.json').is_file() or not (root/'build.py').is_file():
             raise NetworkError('Choose an existing decompdecomp build.json/build.py export checkout. No files were changed.')
-        baseline={p: digest(inside(root,p)) for p in filter(None,git(root,'ls-files','-z').decode().split('\0'))}
+        baseline={p: digest(inside(root,p)) for p in filter(None,git(root,'ls-files','-z').decode().split('\0'))
+                  if not automatic or _build_path(p)}
         bytematch_report=None
         with tempfile.TemporaryDirectory(prefix='decomp-repository-sync-') as temp:
             stage=Path(temp);log('Copying checkout into a private verification folder…');copy_checkout(root,stage)
             manifest,owned,files,accepted,skipped,rollbacks=integrate(net,proj,root,stage,log)
+            if automatic and not accepted:
+                log('No new verified matches to add to the build.')
+                return {'folder':str(root),'accepted':[],'skipped':skipped,'changes':'','verified_build':False,
+                        'committed':None}
             if accepted:
                 manifest=repository_sync_build.verify(stage,root,manifest,files,accepted,skipped,rollbacks,command,inside,log)
                 repository_sync_build.remove_unused_headers(stage,files)
@@ -339,7 +356,7 @@ def run(net, slug, folder, log=print, *, commit_push=False):
                     files.add('build.json')
                     update_objdiff(stage,manifest);files.update({'objdiff.json'} if (stage/'objdiff.json').exists() else set())
                     if bytematch.write_workflow(stage,manifest,slug):files.add(bytematch.WORKFLOW_PATH)
-                    bytematch_report=bytematch.generate_report(stage,command,log)
+                    bytematch_report=bytematch.generate_report(stage,command,log,install=automatic)
             for name in files:
                 if name.startswith('src/'):
                     owned[name]=digest(inside(stage,name))
@@ -347,7 +364,7 @@ def run(net, slug, folder, log=print, *, commit_push=False):
             report={'format':1,'owned':owned,'accepted':sorted(set(previous.get('accepted',[])+accepted)),'skipped':skipped,
                     'verified_build':bool(accepted) or previous.get('verified_build',False),'matched_app':store.one("SELECT COUNT(*) n FROM functions WHERE project_id=? AND status='matched'",proj['id'])['n']}
             (stage/STATE).write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');files.add(STATE)
-            if commit_push:
+            if commit_push and not automatic:
                 from . import saves
                 log('Saving all portable progress, including drafts, notes and compiler settings…')
                 destination = inside(stage, 'progress')
@@ -358,13 +375,26 @@ def run(net, slug, folder, log=print, *, commit_push=False):
                 saves._publish(destination, snapshot, previous_save, chosen=True)
                 files.update('progress/' + name for name in snapshot.keys() | previous_save.keys())
             # Recheck before writing: never overwrite work made while the long build ran.
-            checkout(root)
+            checkout(root, blocking=blocking)
             if git(root,'rev-parse','HEAD')!=head or any(digest(inside(root,p))!=v for p,v in baseline.items()):
                 raise NetworkError('The checkout changed during verification. Retry after its edits finish.')
             progress=getattr(log,'progress',None)
             if progress:progress({'phase':'Publishing verified changes','finished':0,'total':1})
             publish(root,stage,files,baseline,log)
-        net._update_cfg(slug,lambda cfg:cfg.update(repository_sync_folder=str(root)))
+        if not automatic or net.cfg(net.project_row(slug)).get('repository_sync_folder') != str(root):
+            net._update_cfg(slug,lambda cfg:cfg.update(repository_sync_folder=str(root)))
+        if automatic:
+            from . import repository_git
+            count = len(accepted)
+            commit = repository_git.commit_files(
+                root, files, log, f'Add {count} verified match{"es" * (count != 1)} to the build\n\n'
+                'Synced by decompdecomp after automatic match commits; every function passed `build.py check` and '
+                'the whole image rebuilt identically.')
+            if bytematch_report is not None:
+                bytematch.store_report_branch(root, bytematch_report, log)
+            log(f'Added {count} verified match{"es" * (count != 1)} to the build in commit {commit[:12]}.')
+            return {'folder':str(root),'accepted':accepted,'skipped':skipped,'changes':'','verified_build':True,
+                    'committed':commit}
         changed=git(root,'status','--short','--untracked-files=all').decode()
         log('Sync complete. Review and commit these files:\n'+changed)
         result = {'folder':str(root),'accepted':accepted,'skipped':skipped,'changes':changed,'verified_build':bool(accepted)}
