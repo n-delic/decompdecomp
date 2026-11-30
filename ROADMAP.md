@@ -2036,6 +2036,8 @@ matching validated sample banks at an inferred playback rate; paired numbered ef
 also use an inferred shared bank, as can songs linked by consistent ROM pointer tables.
 Original transparency and
 sequences without a resolved bank remain planned.
+Named animation archives expose validated clip counts and inferred XYZ motion paths;
+their meshes, skeleton hierarchy and packed rotation playback remain planned.
 
 The byte strip also has a rounded-square region type map using the function map renderer,
 with image/audio evidence and local 3D model classifications. Evidence-based grouping joins
