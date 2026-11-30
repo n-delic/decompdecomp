@@ -552,7 +552,7 @@ def _unentered_call_before_prologue(functions, data, image, console, segments, o
 
 
 def _unentered_prefix_before_frame(functions, data, image, console, segments, owner, explicit, pointers, references):
-    """Trim unentered prefix words before an independently entered closed framed function."""
+    """Trim unentered prefix words before an independently entered closed function."""
     from ..arch.mips_references import references as raw_references
     from .split import DataSymbol
 
@@ -563,14 +563,17 @@ def _unentered_prefix_before_frame(functions, data, image, console, segments, ow
         if (owner(fn)[0] < 0 or len(fn.lines) < 3 or fn.name != f'func_{fn.vram:08X}'
                 or fn.entry_aliases or is_frame(fn.lines[0].word)):
             continue
-        for k in range(1, min(5, len(fn.lines) - 1)):
-            if is_frame(fn.lines[k].word):
-                candidates.append((fn, k))
+        for k in range(1, min(8, len(fn.lines) - 1)):
+            entry = fn.vram + 4 * k
+            if is_frame(fn.lines[k].word) and (k <= 4 or entry % 32 == 0):
+                candidates.append((fn, k, True))
                 break
+            if entry % 16 == 0 and (k <= 3 or entry % 32 == 0):
+                candidates.append((fn, k, False))
     if not candidates:
         return functions, set()
     targets = set()
-    for fn, k in candidates:
+    for fn, k, _ in candidates:
         for i in range(k + 1):
             targets.add(fn.vram + 4 * i)
     source_lines = {line.rom for fn in functions for line in fn.lines}
@@ -582,7 +585,9 @@ def _unentered_prefix_before_frame(functions, data, image, console, segments, ow
                 if target in targets and source in source_lines:
                     address_refs[target].add(source)
     replacements, removed = {}, set()
-    for fn, k in candidates:
+    for fn, k, framed in candidates:
+        if id(fn) in replacements:
+            continue
         prefix_bytes = 4 * k
         entry = fn.vram + prefix_bytes
         if (f'func_{entry:08X}' in names
@@ -593,6 +598,9 @@ def _unentered_prefix_before_frame(functions, data, image, console, segments, ow
         if not (any(not fn.rom <= source < fn.rom + fn.size for source, _ in references.get(entry, ()))
                 or any(not fn.rom <= source < fn.rom + fn.size for source in address_refs.get(entry, ()))):
             continue
+        if not framed:
+            if fn.rom < 8 or int.from_bytes(image[fn.rom - 8:fn.rom - 4], order) != JR_RA:
+                continue
         if (any(d.rom is not None and d.rom < fn.rom + prefix_bytes and fn.rom < d.rom + d.size for d in data)
                 or sum(s.rom_start < fn.rom + fn.size and fn.rom < s.rom_end for s in segments) != 1
                 or sum(s.vram < fn.vram + fn.size and fn.vram < s.vram + s.rom_end - s.rom_start
@@ -600,9 +608,18 @@ def _unentered_prefix_before_frame(functions, data, image, console, segments, ow
             continue
         if image[fn.rom:fn.rom + fn.size] != b''.join(line.word.to_bytes(4, order) for line in fn.lines):
             continue
-        if called_extent(image, fn.rom + prefix_bytes, fn.rom + fn.size, entry, big_endian=console.big_endian,
-                         cpu=console.cpu_variant, asm_check=console.asm_reason) != fn.size - prefix_bytes:
-            continue
+        expected = fn.size - prefix_bytes
+        if framed:
+            if called_extent(image, fn.rom + prefix_bytes, fn.rom + fn.size, entry, big_endian=console.big_endian,
+                             cpu=console.cpu_variant, asm_check=console.asm_reason) != expected:
+                continue
+        else:
+            if (leaf_extent(image, fn.rom + prefix_bytes, fn.rom + fn.size, entry, big_endian=console.big_endian,
+                            cpu=console.cpu_variant, asm_check=console.asm_reason) != expected
+                    and called_extent(image, fn.rom + prefix_bytes, fn.rom + fn.size, entry,
+                                      big_endian=console.big_endian, cpu=console.cpu_variant,
+                                      asm_check=console.asm_reason) != expected):
+                continue
         replacements[id(fn)] = replace(fn, name=f'func_{entry:08X}', vram=entry, rom=fn.rom + prefix_bytes,
                                        lines=fn.lines[k:], labels={a for a in fn.labels if a >= entry})
         data.append(DataSymbol(f'D_{fn.vram:08X}', fn.vram, fn.rom, prefix_bytes, 'data', boundary_proven=True))

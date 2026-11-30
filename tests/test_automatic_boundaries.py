@@ -2605,23 +2605,29 @@ def test_scheduled_prefix_accepts_caller_in_another_piece_of_the_same_bank():
     assert BASE+56 not in {fn.vram for fn in result}
 
 
-@pytest.mark.parametrize('case', ['unentered_1word', 'unentered_4words', 'entered_prefix', 'uncalled_frame'])
+@pytest.mark.parametrize('case', ['unentered_1word', 'unentered_4words', 'unentered_leaf', 'entered_prefix', 'uncalled_frame'])
 def test_unentered_prefix_before_called_framed_function_is_trimmed(case):
+    leaf = [0x8c820000, 0x24420001, 0xac820000, 0x03e00008, 0]
+    body = leaf if case == 'unentered_leaf' else BODY
     prefix = [0x3c05801c] if case == 'unentered_1word' else [0xc88d1c00, 0xc9ec1800, 0xc8eb1800, 0xc96c1c00]
-    entry_off = len(prefix) * 4
-    call_target = BASE if case == 'entered_prefix' else BASE + entry_off
+    pre_ret = [0x24020001, 0x24030002, 0x03e00008, 0] if case == 'unentered_leaf' else []
+    base_off = len(pre_ret) * 4
+    entry_off = base_off + len(prefix) * 4
+    call_target = BASE + base_off if case == 'entered_prefix' else BASE + entry_off
     call_word = 0 if case == 'uncalled_frame' else (0x0c000000 | ((call_target >> 2) & 0x3ffffff))
     caller = [call_word, 0, 0x03e00008, 0]
-    words = prefix + BODY + caller
-    body_end = (len(prefix) + len(BODY)) * 4
-    image, functions, segments = fixture(words, cuts=(0, body_end, len(words) * 4))
+    words = pre_ret + prefix + body + caller
+    body_end = (len(pre_ret) + len(prefix) + len(body)) * 4
+    cuts = (0, base_off, body_end, len(words) * 4) if pre_ret else (0, body_end, len(words) * 4)
+    image, functions, segments = fixture(words, cuts=cuts)
     data = []
     result = repair(functions, data, image, consoles.get('n64'), segments, log=lambda *_: None)
-    if case in ('unentered_1word', 'unentered_4words'):
-        assert (result[0].rom, result[0].size) == (entry_off, len(BODY) * 4)
-        assert [(d.rom, d.size) for d in data] == [(0, entry_off)]
+    idx = 1 if pre_ret else 0
+    if case in ('unentered_1word', 'unentered_4words', 'unentered_leaf'):
+        assert (result[idx].rom, result[idx].size) == (entry_off, len(body) * 4)
+        assert [(d.rom, d.size) for d in data] == [(base_off, len(prefix) * 4)]
     else:
-        assert (result[0].rom, result[0].size) == (0, body_end)
+        assert (result[idx].rom, result[idx].size) == (base_off, body_end - base_off)
         assert not data
 
 
