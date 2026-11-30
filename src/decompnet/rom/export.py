@@ -12,10 +12,12 @@ matches.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import re
 import shutil
+import time
 from pathlib import Path
 
 import yaml
@@ -564,6 +566,26 @@ def _export_headers(net, project_id, units):
             for unit, context in net._contexts(project_id, {*units, ''}).items()}
 
 
+def _clear_generated(folder, log):
+    """Wait for a disposable generated tree to stop changing before resplitting it."""
+    waiting = False
+    while True:
+        if hasattr(log, 'check_cancel'):
+            log.check_cancel()
+        try:
+            shutil.rmtree(folder)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY:
+                raise
+            if not waiting:
+                log('Waiting for generated files to settle before splitting again.')
+                waiting = True
+            time.sleep(.1)
+
+
 def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -> dict:
     """Write the rebuildable tree to `out`, build it once and report: {"path", "identical", "matched", ...}.
     `console` (consoles/) says its processor's assembler flags, the image's extension, its assembly's preamble."""
@@ -629,7 +651,7 @@ def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -
         (out/'splat.yaml').write_text(yaml.safe_dump(exported_config, sort_keys=False), encoding='utf-8')
         for folder in (out/'asm', out/'src'):
             if folder.is_dir():
-                shutil.rmtree(folder)
+                _clear_generated(folder, log)
     remove_foreign_bank_labels(out, population, _segments(exported_config))
     for generated in (out / "src").glob("*.c"):
         generated.unlink()  # splat's INCLUDE_ASM files: this tree builds one object per function instead
