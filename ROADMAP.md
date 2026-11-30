@@ -108,6 +108,8 @@
 - Done: N64 imports recover shared overlay slots from indexed DMA tables and adjacent loaders'
   cache bounds. Branches in one occupant of a shared slot cannot cut a closed function in another
   occupant. Rebuildable exports retain separate ROM placements and scoped symbols for overlapping banks.
+  Unentered post-return branch and LUI words stay as data when they split a separately called, closed frame;
+  the called entry and the cartridge bytes are retained.
   Strong, unambiguous self-call evidence also corrects inferred code placed over a sibling bank.
   Byte-matched emulator RAM ranges refine smaller inferred banks when their local calls corroborate the mapping.
   An inferred KSEG0 address beyond the console's maximum RAM can be corrected from a unique observed placement

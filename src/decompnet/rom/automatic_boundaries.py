@@ -701,6 +701,120 @@ def _unentered_thread_prefixes(functions, data, image, console, segments, owner,
     return result, removed
 
 
+def _unentered_lui_before_called_frame(functions, data, image, console, segments, owner,
+                                       explicit, pointers, references, direct_calls):
+    """Preserve an unentered post-return LUI before a separately called closed frame."""
+    from ..arch.mips_references import references as raw_references
+    from .split import DataSymbol
+
+    if not console.big_endian:
+        return functions, set()
+    ordered = sorted(functions, key=lambda fn: (fn.rom, fn.vram))
+    candidates = []
+    for previous, head, tail in zip(ordered, ordered[1:], ordered[2:]):
+        if (previous.size < 8 or previous.lines[-2].word != JR_RA or previous.rom + previous.size != head.rom
+                or previous.vram + previous.size != head.vram or head.size != 4
+                or head.lines[0].word >> 26 != 15 or head.name != f'func_{head.vram:08X}'
+                or head.rom + 4 != tail.rom or head.vram + 4 != tail.vram
+                or owner(head)[0] < 0 or owner(head) != owner(tail) or tail.vram not in direct_calls
+                or head.vram in explicit or head.vram in pointers or references.get(head.vram)
+                or head.entry_aliases or _has_aligned_word(image, head.vram.to_bytes(4, 'big'))
+                or any(d.rom is not None and d.size and d.rom < head.rom + 4 and head.rom < d.rom + d.size
+                       for d in data)):
+            continue
+        if (sum(s.rom_start <= head.rom < head.rom + 4 <= s.rom_end for s in segments) != 1
+                or sum(s.vram <= head.vram < head.vram + 4 <= s.vram + s.rom_end - s.rom_start
+                       for s in segments) != 1
+                or image[head.rom:head.rom + 4] != head.lines[0].word.to_bytes(4, 'big')
+                or called_extent(image, tail.rom, tail.rom + tail.size, tail.vram,
+                                 big_endian=True, cpu=console.cpu_variant, asm_check=console.asm_reason)
+                != tail.size):
+            continue
+        candidates.append(head)
+    if not candidates:
+        return functions, set()
+    unsafe = set()
+    targets = {fn.vram for fn in candidates}
+    for segment in segments:
+        for target, _, _ in raw_references(image, segment.rom_start, segment.rom_end, segment.vram):
+            if target in targets:
+                unsafe.add(target)
+    removed = set()
+    for head in candidates:
+        if head.vram in unsafe:
+            continue
+        data.append(DataSymbol(f'D_{head.vram:08X}', head.vram, head.rom, 4, 'data', boundary_proven=True))
+        removed.add(head.rom)
+    return [fn for fn in functions if fn.rom not in removed], removed
+
+
+def _unentered_branch_before_called_entry(functions, data, image, console, segments, owner,
+                                          explicit, pointers, references, direct_calls):
+    """Keep a dead post-return branch as data when it split a called entry's first word."""
+    from ..arch.mips_references import references as raw_references
+    from .split import DataSymbol
+
+    if not console.big_endian:
+        return functions, set()
+    ordered = sorted(functions, key=lambda fn: (owner(fn), fn.rom))
+    candidates = []
+    for i in range(1, len(ordered) - 2):
+        before, previous, head, tail = ordered[i - 1:i + 3]
+        if (owner(head)[0] < 0 or owner(before) != owner(previous) or owner(previous) != owner(head)
+                or owner(head) != owner(tail) or before.size < 8 or before.lines[-2].word != JR_RA
+                or before.rom + before.size != previous.rom or previous.size != 8 or head.size != 4
+                or previous.name != f'func_{previous.vram:08X}' or head.name != f'func_{head.vram:08X}'
+                or previous.rom + 4 != head.rom or previous.lines[-1].word != head.lines[0].word
+                or head.rom + 4 != tail.rom or head.vram + 4 != tail.vram
+                or head.vram not in direct_calls or previous.entry_aliases or head.piece or tail.piece
+                or head.entry_aliases or tail.entry_aliases):
+            continue
+        branch_at = head.rom - 4
+        branch_address = head.vram - 4
+        word = int.from_bytes(image[branch_at:head.rom], 'big')
+        if (word >> 26 not in (1, 4, 5, 6, 7, 20, 21, 22, 23)
+                or branch_address in explicit or branch_address in pointers or references.get(branch_address)
+                or tail.vram in explicit or tail.vram in pointers
+                or _has_aligned_word(image, branch_address.to_bytes(4, 'big'))
+                or any(d.rom is not None and d.size and d.rom < head.rom and branch_at < d.rom + d.size for d in data)):
+            continue
+        if (sum(s.rom_start <= branch_at < head.rom + tail.size <= s.rom_end for s in segments) != 1
+                or sum(s.vram <= branch_address < head.vram + 4 + tail.size <= s.vram + s.rom_end - s.rom_start
+                       for s in segments) != 1):
+            continue
+        body = head.lines + tail.lines
+        if (image[head.rom:tail.rom + tail.size] != b''.join(line.word.to_bytes(4, 'big') for line in body)
+                or called_extent(image, head.rom, tail.rom + tail.size, head.vram,
+                                 big_endian=True, cpu=console.cpu_variant, asm_check=console.asm_reason,
+                                 max_lead=32) != head.size + tail.size):
+            continue
+        candidates.append((previous, head, tail))
+    if not candidates:
+        return functions, set()
+    unsafe = set()
+    for segment in segments:
+        for target, source, _ in raw_references(image, segment.rom_start, segment.rom_end, segment.vram):
+            for _, head, tail in candidates:
+                if (target == head.vram - 4 or head.vram < target < tail.vram + tail.size
+                        and not head.rom - 4 <= source < tail.rom + tail.size):
+                    unsafe.add(head.rom)
+    changed = set()
+    replacements = {}
+    removed = set()
+    for previous, head, tail in candidates:
+        if head.rom in unsafe:
+            continue
+        removed.add((previous.rom, previous.vram))
+        replacements[(head.rom, head.vram)] = replace(head, lines=head.lines + tail.lines,
+                                                       labels=head.labels | tail.labels)
+        removed.add((tail.rom, tail.vram))
+        data.append(DataSymbol(f'D_{head.vram - 4:08X}', head.vram - 4, head.rom - 4, 4,
+                               'data', boundary_proven=True))
+        changed.add(head.rom - 4)
+    return [replacements.get((fn.rom, fn.vram), fn) for fn in functions
+            if (fn.rom, fn.vram) not in removed], changed
+
+
 def _unentered_invalid_delay_fragments(functions, data, image, console, segments, owner, explicit,
                                        pointers, references, direct_calls):
     """Preserve unentered invalid delay-slot fragments between independently closed bodies."""
@@ -1144,6 +1258,10 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
         functions, data, image, console, segments, owner, explicit, pointers, references)
     functions, dead_thread_prefixes = _unentered_thread_prefixes(
         functions, data, image, console, segments, owner, explicit, pointers, references)
+    functions, dead_lui_entries = _unentered_lui_before_called_frame(
+        functions, data, image, console, segments, owner, explicit, pointers, references, direct_calls)
+    functions, dead_branch_entries = _unentered_branch_before_called_entry(
+        functions, data, image, console, segments, owner, explicit, pointers, references, direct_calls)
     functions, dead_invalid = _unentered_invalid_delay_fragments(
         functions, data, image, console, segments, owner, explicit, pointers, references, direct_calls)
     functions, dead_loop_calls = _unentered_call_to_closed_loop(
@@ -1155,8 +1273,8 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
         functions, data, image, console, segments, owner, explicit, pointers, references)
     functions, dead_frame_prefixes = _unentered_prefix_before_frame(
         functions, data, image, console, segments, owner, explicit, pointers, references)
-    if (dead_prefixes or dead_thread_prefixes or dead_invalid or dead_loop_calls
-            or dead_frame_calls or coprocessor_fragments or dead_frame_prefixes):
+    if (dead_prefixes or dead_thread_prefixes or dead_lui_entries or dead_branch_entries or dead_invalid
+            or dead_loop_calls or dead_frame_calls or coprocessor_fragments or dead_frame_prefixes):
         starts = {fn.vram for fn in functions}
         names = {fn.name: fn.vram for fn in functions}
         for fn in functions:
@@ -1170,6 +1288,10 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
             log(f'Preserved {len(dead_prefixes)+3*len(dead_thread_prefixes)} unentered words before independently entered functions as data.')
         if dead_frame_prefixes:
             log(f'Preserved {len(dead_frame_prefixes)} unentered prefixes before independently entered framed functions as data.')
+        if dead_lui_entries:
+            log(f'Preserved {len(dead_lui_entries)} unentered words before called frames as data.')
+        if dead_branch_entries:
+            log(f'Preserved {len(dead_branch_entries)} unentered branch words and joined their called entries.')
         if dead_invalid:
             log(f'Preserved {len(dead_invalid)} unentered invalid-delay fragments as data.')
         if dead_loop_calls:
