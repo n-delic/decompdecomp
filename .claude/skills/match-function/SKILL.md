@@ -1,6 +1,6 @@
 ---
 name: match-function
-description: Match one function by hand against the running decompdecomp app, then turn what the manual work taught into a decomp-repair family or app improvement so the next such function is matched automatically. Use for "get func_X in PROJECT to match", a stuck near-match, or just a project ("match a function in PROJECT"), when it claims the nearest open function nobody else holds (lowest saved score, at most 800 instructions).
+description: Match one or a batch of open functions by hand against the running decompdecomp app, then turn what the manual work taught into Rust-only decomp-repair families (no Python twins) or app improvements so the next such functions are matched automatically. Use for "get func_X in PROJECT to match", a stuck near-match, "match a function in PROJECT", or "match the next N functions" (claims open functions nobody else holds, lowest saved score, at most 800 instructions).
 ---
 
 # Match a function by hand, then teach the permuter
@@ -922,16 +922,35 @@ For each manual step that moved the score, answer: **could the permuter have don
 - No: write the rewrite or the search guide. Smallest useful form: a function in decomp-repair that takes source
   and returns variants, with a test that fails without it (see `call_scope_repairs.py` for the shape). Prove it by
   running it on the function you just matched: starting from the state *before* your fix, it must reach the fix.
-- **Every step the permuter couldn't find becomes a decomp-repair family that declares itself** with a `REPAIR` dict at
-  the end of its module (`REPAIR = {'families': FAMILIES, 'variants': variants, 'needs': ('source', 'name', 'header')}`,
-  optional `order`, `lanes`, `archs`; `decomprepair/registry.py`). The app runs every declared module in the draft repair
-  path, the Deep Permuter's beam and its local lane (`app/library_registry.py`) and lists its families for the agents, so
-  **there is no app wiring to write**: the library PR is enough (the library's `tests/test_registry.py` fails for a module
-  with `variants` and no `REPAIR`). `needs` are `variants` parameters by name: `source`, `name`, `header`, `arch`, `asm`,
-  `flags`. Offer steps that only pay off together as one combined child. Before releasing, check the family returns
-  `[(family, source)]` (or `[source]`) and prove the chain from the saved best where possible. A docs entry alone doesn't
-  finish the goal. The ~700 older modules are still wired by hand in `app/draft_repairs.py` and `deep_permuter.py`
-  (`tests/registry_legacy.txt` in the library); change those calls only to fix their behaviour.
+- **Every new `decomp-repair` family is Rust-only (no `.py` twin).** Implement it in `rust/src/modules/<family>.rs`
+  exporting `pub const REPAIR_META: RustRepairMeta`, `pub fn variants(...)`, and `pub fn dispatch(...)`, with a
+  `#[cfg(test)]` unit test. Register it in `rust/src/modules/mod.rs` (`pub mod`, `RUST_ONLY_REPAIRS`, and `dispatch`)
+  and add its name to `RUST_ONLY_MODULES` in `tests/test_rust_only_repairs.py`. Verify locally with:
+  ```bash
+  cd rust && cargo test --lib -- <family> && cargo build --release
+  cp target/release/libdecomprepair_core.dylib ../src/decomprepair/   # .so on Linux
+  cd .. && uv run pytest tests/test_rust_only_repairs.py tests/test_registry.py -q
+  rm -f src/decomprepair/libdecomprepair_core.dylib                   # never commit the binary
+  ```
+  The app discovers every `RUST_ONLY_REPAIRS` entry automatically through `decomprepair/registry.py` and
+  `app/library_registry.py` (draft repair path, Deep Permuter beam, local lane, and agent family list), so **there is
+  no app wiring to write**. Offer steps that only pay off together as one combined child.
+
+### Batch mode (matching N functions per batch, e.g. 10)
+
+When the user asks to match a batch of open functions that survived the Deep Permuter:
+1. **Select & verify locally first:** Query open functions from the project DB strictly with `?mode=ro` (lowest saved
+   score first, skipping jump tables if the local linker stubs ROM reads). Compile and link each candidate locally
+   (`compile_source` + `link` with the exact compiler/flags) until all N functions verify `exact == True` (`score == 0`).
+2. **Present the batch + proposed Rust-only families:** Show a concise table of all N verified matches (before -> after
+   score and key insight) plus the 3-5 reusable Rust-only `decomp-repair` families they teach, and wait for user approval
+   if requested.
+3. **Land repairs in one PR + one pin bump:** Add all new Rust-only families in a single `decomp-repair` PR, merge,
+   release/tag, and bump `decomprepair` in `decompdecomp` (`pyproject.toml` + `uv lock`, `DECOMP_BUILD_GATEWAY=0 uv sync`,
+   `uv run ruff check src tests projects`, `uv run pytest tests/test_decomprepair.py -q`).
+4. **Batch-submit to the running app:** Start one lightweight holder (`setup.py <slug> <first_func> --no-sync --holder batch-sub`),
+   loop `mcp.py <holder> claim_function` + `mcp.py <holder> suggest` (with the exact `compiler`, `flags`, and `source`)
+   for all N functions, then `setup.py stop <holder>` and remove any temporary worktrees.
 - **Label compiler explanations not confirmed in the compiler source as hypotheses**, in docstrings and docs.
 - Test the specific repair on the saved source and, when relevant, the draft. The saved source can
   spell the same operation differently from m2c. Add a unit test, verify that the permuter lane
