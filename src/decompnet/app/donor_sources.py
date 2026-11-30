@@ -22,10 +22,11 @@ INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"\n]+)[>"][ \t]*'
                      r'(?://[^\n]*|/\*[^\n]*?\*/[ \t]*)?$', re.M)
 ID = r'[A-Za-z_]\w*'
 _ASSEMBLY_MARKER = re.compile(r'^\s*(?:GLOBAL_ASM|INCLUDE_ASM|INCLUDE_RODATA)\([^\n]*\);?[ \t]*$', re.M)
+_LEADING_TRIVIA = r'(?>\s*(?>(?:/\*.*?\*/|//[^\n]*\n)))*+\s*+'
 _INCLUDE_GUARD = re.compile(
-    r'^\s*(?:/\*.*?\*/\s*|//[^\n]*\n\s*)*(?:#[ \t]*pragma[ \t]+once\b|'
-    r'#[ \t]*ifndef[ \t]+([A-Za-z_]\w*)[ \t]*(?:/\*.*?\*/[ \t]*)?(?://[^\n]*)?\r?\n'
-    r'(?:\s*(?:/\*.*?\*/\s*|//[^\n]*\n\s*)*)#[ \t]*define[ \t]+\1\b)', re.S)
+    rf'^{_LEADING_TRIVIA}(?:#[ \t]*pragma[ \t]+once\b|'
+    rf'#[ \t]*ifndef[ \t]+([A-Za-z_]\w*)[ \t]*(?>(?:/\*.*?\*/[ \t]*)?)(?://[^\n]*)?\r?\n'
+    rf'{_LEADING_TRIVIA}#[ \t]*define[ \t]+\1\b)', re.S)
 
 
 class DonorReader(Reader):

@@ -364,3 +364,11 @@ def test_cpp_replacement_finds_a_unique_out_of_class_method(tmp_path, monkeypatc
     path.write_text(source + 'void Other::draw() { int value = 2; }\n')
     assert donor_unit.replacement({'root': str(tmp_path)}, donor, 'target_entry',
                                   CompilerConfig(['cc', '-O2']), path) is None
+
+
+def test_include_guard_regex_does_not_backtrack_on_many_block_comments():
+    comments = '/* comment */\n' * 100
+    assert ds._INCLUDE_GUARD.match(comments + 'int x;\n') is None
+    assert ds._INCLUDE_GUARD.match(comments + '#pragma once\n') is not None
+    assert ds._INCLUDE_GUARD.match(comments + '#ifndef FOO_H\n' + comments + '#define FOO_H\n') is not None
+    assert ds._INCLUDE_GUARD.match('#ifndef FOO_H\n' + comments + 'int x;\n') is None
