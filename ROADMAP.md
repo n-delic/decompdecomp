@@ -2012,7 +2012,7 @@ Runtime-backed paged indexed tiles expose dimensions and captured palettes from 
 Captured audio event queues can also link RNC-compressed compact MIDI directories to relocated instrument banks and cartridge samples; previews are single-pass approximations, disclose skipped notes, and offer bounded later windows for longer songs. Captured active players also link paged RNC sequence directories to output-checked B1 controls; sibling sequence bank choices are inferred from note coverage.
 
 Iguana resource archives now expose CI4 and CI8 bitmap banks with palette-backed previews
-and padded texture row support, including named banks with separate headers, pixels and palettes. Their QMesh resources also expose wireframe geometry from
+and padded texture row support, including named banks with separate headers, pixels and palettes. Variable-sized RNC pages and two-byte-aligned typed bitmap sets also expose indexed and intensity textures. Their QMesh resources also expose wireframe geometry from
 validated vertex and triangle commands. The same archive directory pairs relocated B1 wave
 banks with compact MIDI sequences and locates DEAN commentary clips for bounded playback. Frontend-first archives expose named wave banks and sequences; a bank selected by complete note coverage is identified as inferred.
 Packed archive directories also support playback using codebooks recovered from the
