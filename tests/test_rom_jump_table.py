@@ -21,7 +21,7 @@ ELF_HEADER_BYTES, SECTION_HEADER_BYTES, SYMBOL_BYTES, RELOCATION_BYTES = 52, 40,
 SHT_PROGBITS, SHT_SYMTAB, SHT_STRTAB, SHT_REL = 1, 2, 3, 9
 SHF_ALLOC, SHF_EXECINSTR = 2, 4
 STB_LOCAL, STB_GLOBAL = 0, 1
-STT_OBJECT, STT_FUNC = 1, 2
+STT_OBJECT, STT_FUNC, STT_SECTION = 1, 2, 3
 
 TEXT, RODATA, SYMTAB, STRTAB, REL_TEXT, REL_RODATA = 1, 2, 3, 4, 5, 6
 
@@ -80,21 +80,27 @@ def _words(values: list[int], order: str) -> bytes:
 
 
 def _object(order: str, data: list[int], data_name: str, data_relocs: list[tuple[int, int, str]],
-            code: list[int] = CODE) -> bytes:
+            code: list[int] = CODE, text_relocs: tuple[tuple[int, int], ...] = ((HI16_AT, match.R_MIPS_HI16),
+                                                                              (LO16_AT, match.R_MIPS_LO16)),
+            anonymous: bool = False, tail: tuple[int, ...] = ()) -> bytes:
     """A candidate object: the function of `code` and a `data_name` datum in .rodata holding `data`.
 
     The function's `%hi`/`%lo` pair points at the datum, and each `data_relocs` entry (offset, type, symbol name)
     is a relocation inside the datum, like a jump table's entries pointing at code. A local symbol names the
-    datum and gives its size, as a compiler's `.L`-less object does.
+    datum and gives its size, as a compiler's `.L`-less object does. `anonymous`: no symbol names it, and the
+    function's relocations are against .rodata itself, as a switch's `.L` table is; `tail`: words the object
+    keeps after the datum, which the function doesn't use.
     """
     text = _words(code, order)
     rodata = _words(data, order)
     symtab, strtab = _symbols(order, [  # (the table's index 0 is ELF's null symbol)
-        (data_name, 0, len(rodata), STB_LOCAL, STT_OBJECT, RODATA),
+        ("", 0, 0, STB_LOCAL, STT_SECTION, RODATA) if anonymous
+        else (data_name, 0, len(rodata), STB_LOCAL, STT_OBJECT, RODATA),
         (NAME, 0, len(text), STB_GLOBAL, STT_FUNC, TEXT),
     ])
+    rodata += _words(list(tail), order)
     indices = {data_name: 1, NAME: 2}
-    text_rel = [(HI16_AT, match.R_MIPS_HI16, indices[data_name]), (LO16_AT, match.R_MIPS_LO16, indices[data_name])]
+    text_rel = [(at, rtype, indices[data_name]) for at, rtype in text_relocs]
     data_rel = [(at, rtype, indices[sym]) for at, rtype, sym in data_relocs]
     return _elf(order, [
         (".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, 0, text, 0, 0),
@@ -106,13 +112,15 @@ def _object(order: str, data: list[int], data_name: str, data_relocs: list[tuple
     ])
 
 
-def _target(order: str, table: list[int], code: list[int] = CODE) -> tuple[match.RomTarget, dict[int, bytes]]:
+def _target(order: str, table: list[int], code: list[int] = CODE,
+            text_relocs: tuple[tuple[int, int], ...] = ((HI16_AT, match.R_MIPS_HI16), (LO16_AT, match.R_MIPS_LO16)),
+            gp: int = 0) -> tuple[match.RomTarget, dict[int, bytes]]:
     """The game at `VRAM`: its function (the same `code`, with the table's address filled in) and its table."""
-    relocs = [(HI16_AT, match.R_MIPS_HI16, TABLE), (LO16_AT, match.R_MIPS_LO16, TABLE)]
+    relocs = [(at, rtype, TABLE) for at, rtype in text_relocs]
     words = list(code)
     for off, rtype, dest in relocs:
-        words[off // 4] = match._patch(words[off // 4], rtype, dest)
-    target = match.RomTarget(NAME, VRAM, _words(words, order), relocs, big_endian=(order == ">"))
+        words[off // 4] = match._patch(words[off // 4], rtype, dest, gp)
+    target = match.RomTarget(NAME, VRAM, _words(words, order), relocs, big_endian=(order == ">"), gp=gp)
     image = {VRAM: target.code, TABLE: _words(table, order)}
     return target, image
 
@@ -220,3 +228,80 @@ def test_a_named_datum_with_no_rom_bytes_is_still_skipped():
     named = _names(Symbol("D_80001800", TABLE, 16, "bss"))
     result = match.link(obj, NAME, target, named, _read(image))
     assert result.exact, result.problems
+
+
+@pytest.mark.parametrize("order", [">", "<"])
+@pytest.mark.parametrize("wrong", [None, 2])
+def test_a_table_with_no_symbol_ends_at_its_last_entry(order, wrong):
+    """A switch's `.L` table has no symbol, so its extent ran on into whatever the object keeps after it, which
+    isn't placed with it: the word after the table here is the object's own, and the game's differs. The table's
+    entries are still all compared (#335 review)."""
+    obj = _object(order, list(CASES), "table", [(at, match.R_MIPS_32, NAME) for at in ENTRIES], anonymous=True,
+                  tail=(0x12345678,))
+    cases = list(CASES)
+    if wrong is not None:
+        cases[wrong] = CASES[wrong - 1]
+    target, image = _target(order, [VRAM + at for at in cases] + [0x0BADF00D])
+    result = match.link(obj, NAME, target, _names(), _read(image))
+    if wrong is None:
+        assert result.exact, result.problems
+    else:
+        assert not result.exact and any("differs from the ROM" in p for p in result.problems), result.problems
+
+
+@pytest.mark.parametrize("code, entries", [(FLAT_CODE, 1), (FLAT_CODE, 2), (CODE, 1)])
+def test_a_pointer_with_no_rom_bytes_is_still_skipped(code, entries):
+    """A pointer the game keeps in .bss (the candidate wrote an initialized static for it), or two loaded at
+    their fixed address, are skipped where the ROM has no bytes, as before #335: only a table the code indexes,
+    a switch's, is never .bss (#335 review)."""
+    obj = _object(">", [0] * entries, "ptr", [(4 * i, match.R_MIPS_32, NAME) for i in range(entries)], code=code)
+    target, image = _target(">", [VRAM] * entries, code=code)
+    del image[TABLE]
+    result = match.link(obj, NAME, target, _names(), _read(image))
+    assert result.exact, result.problems
+
+
+@pytest.mark.parametrize("order", [">", "<"])
+def test_a_table_of_addresses_loaded_at_a_fixed_address_is_compared_whole(order):
+    """A load of a table's first entry still reads a table of addresses, which other code may index: its third
+    entry here differs, and the `lw`'s width covers only the first (#335)."""
+    obj = _object(order, [0x0, 0x4, 0x8, 0xC], "table", [(at, match.R_MIPS_32, NAME) for at in ENTRIES],
+                  code=FLAT_CODE)
+    target, image = _target(order, [VRAM, VRAM + 4, VRAM + 0xC, VRAM + 0xC], code=FLAT_CODE)
+    result = match.link(obj, NAME, target, _names(), _read(image))
+    assert not result.exact and any("differs from the ROM" in p for p in result.problems), result.problems
+
+
+@pytest.mark.parametrize("order", [">", "<"])
+def test_a_table_indexed_with_subu_is_compared_whole(order):
+    """`subu $at,$at,$a0` indexes a table as `addu` does (#335 review)."""
+    code = list(CODE)
+    code[1] = 0x00240823  # subu $at,$at,$a0
+    obj = _object(order, [0x11, 0x22, 0x33, 0x44], "table", [], code=code)
+    target, image = _target(order, [0x11, 0x99, 0x33, 0x44], code=code)
+    result = match.link(obj, NAME, target, _names(), _read(image))
+    assert not result.exact and any("differs from the ROM" in p for p in result.problems), result.problems
+
+
+GP = TABLE + 0x100  # the game's $gp
+GP_AT = 0x04  # the load whose low half holds the table's $gp-relative offset
+# addu $at,$a0,$gp; lw $v0,%gp_rel(table)($at); jr $ra
+GP_INDEXED = [0x009C0821, 0x8C220000, 0x03E00008, 0x00000000]
+# lw $v0,%gp_rel(table)($gp): the datum itself, at its fixed address
+GP_FIXED = [0x00000000, 0x8F820000, 0x03E00008, 0x00000000]
+
+
+@pytest.mark.parametrize("order", [">", "<"])
+@pytest.mark.parametrize("code, exact", [(GP_INDEXED, False), (GP_FIXED, True)])
+def test_a_gp_relative_table_the_code_indexes_is_compared_whole(order, code, exact):
+    """A small table in .sdata (a PS1 game's -G8) is indexed as `addu $at,$a0,$gp; lw $v0,%gp_rel(t)($at)`:
+    any entry can be the one read, so its second word, which differs, is compared. A load from `$gp` itself reads
+    the datum at its fixed address, and its width stands (#335 review)."""
+    relocs = ((GP_AT, match.R_MIPS_GPREL16),)
+    obj = _object(order, [0x11, 0x22, 0x33, 0x44], "table", [], code=code, text_relocs=relocs)
+    target, image = _target(order, [0x11, 0x99, 0x33, 0x44], code=code, text_relocs=relocs, gp=GP)
+    result = match.link(obj, NAME, target, _names(), _read(image))
+    if exact:
+        assert result.exact, result.problems
+    else:
+        assert not result.exact and any("differs from the ROM" in p for p in result.problems), result.problems
