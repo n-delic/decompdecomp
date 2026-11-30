@@ -95,7 +95,7 @@ class Serve:
     """A real `decomp serve` in a subprocess of its own home, with no DISPLAY and no WAYLAND_DISPLAY, printing what
     it prints; the way it runs on a server, read here like a user would."""
 
-    def __init__(self, home: Path, restart: dict | None = None):
+    def __init__(self, home: Path, restart: dict | None = None, own_group: bool = False):
         home.mkdir(parents=True, exist_ok=True)
         free = socket.socket()
         free.bind(("127.0.0.1", 0))
@@ -113,8 +113,10 @@ class Serve:
             argv[-1:] = ["--port", str(port), "serve"]
         self.asked = port
         self.lines: list[str] = []
+        # own_group (Windows): a process group of its own, so a Ctrl-Break sent to it reaches it and not pytest
+        group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if own_group and os.name == "nt" else {}
         self.proc = subprocess.Popen(argv, env=env,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **group)
         threading.Thread(target=self._read, daemon=True).start()
         for _ in range(300):  # it answers /health once the server runs (the port it took is in server.json)
             try:
@@ -458,3 +460,66 @@ def test_a_signal_stops_serve_as_quit_does(tmp_path, signame):
         assert serve.proc.wait(timeout=30) == 0, "\n".join(serve.lines)  # not -15 or -1: death by the signal
     finally:
         serve.stop()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Ctrl-Break: Windows")
+def test_ctrl_break_stops_serve_as_quit_does(tmp_path):
+    """Windows' Ctrl-Break (SIGBREAK) ends `decomp serve` through quit_app too, and exits 0: not 0xC000013A, which is
+    a process Ctrl-Break ended where it stood. (The signal test above can't send it: it's POSIX only.)"""
+    serve = Serve(tmp_path / "home", own_group=True)
+    try:
+        serve.link()  # (printed once its handlers are in place)
+        serve.proc.send_signal(signal.CTRL_BREAK_EVENT)
+        assert serve.proc.wait(timeout=30) == 0, "\n".join(serve.lines)
+    finally:
+        serve.stop()
+
+
+HANGS = """
+import asyncio, socket
+import uvicorn
+from decompnet.app import cli
+
+async def app(scope, receive, send):
+    if scope["type"] == "lifespan":
+        while (await receive())["type"] != "lifespan.shutdown":
+            await send({"type": "lifespan.startup.complete"})
+        await send({"type": "lifespan.shutdown.complete"})
+        return
+    print("asked", flush=True)
+    await asyncio.sleep(600)  # a request that doesn't end: a helper's open MCP stream, say
+
+sock = socket.socket()
+sock.bind(("127.0.0.1", 0))
+sock.listen()
+server = uvicorn.Server(cli.server_config(app))
+cli._stop_on_signals(server)
+print(sock.getsockname()[1], flush=True)
+server.run(sockets=[sock])
+print("stopped", flush=True)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a signal to a process: POSIX")
+def test_a_signal_doesnt_wait_for_a_request_that_never_ends():
+    """A signal's stop gives requests still running SHUTDOWN_GRACE_SECONDS, then ends them, as `decomp stop` doesn't
+    wait at all: with no limit, one that never ended kept the app up for good. The web server as `decomp serve` sets
+    it up (server_config, _stop_on_signals), before an app that hangs."""
+    from decompnet.app import cli
+
+    proc = subprocess.Popen([sys.executable, "-c", HANGS], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    hanging = None
+    try:
+        port = int(proc.stdout.readline())
+        hanging = socket.create_connection(("127.0.0.1", port))
+        hanging.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        while (line := proc.stdout.readline()) and line.strip() != "asked":  # the request is in the app now
+            pass
+        asked = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        said = proc.communicate(timeout=30)[0]
+        assert "stopped" in said and time.monotonic() - asked < cli.SHUTDOWN_GRACE_SECONDS + 10, said
+    finally:
+        if hanging is not None:
+            hanging.close()
+        proc.kill()

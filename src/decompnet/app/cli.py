@@ -30,6 +30,7 @@ OLD_COOKIE = "decomp_live"  # 1.0.2 and older took the secret in this cookie
 HEALTH_TIMEOUT_SECONDS = 1.5
 QUIT_WAIT_SECONDS = 10
 QUIT_POLL_SECONDS = 0.1
+SHUTDOWN_GRACE_SECONDS = 3  # a signal's stop gives requests still running this long, then ends them (server_config)
 READY_WAIT_SECONDS = 20
 READY_POLL_SECONDS = 0.2
 REQUEST_BODY_LIMIT = 80 * 1024 * 1024  # a game file sent by the GUI's import
@@ -255,13 +256,16 @@ def run(args, serve: bool = False) -> int:
 def server_config(app):
     """The web server's settings. Its own logging setup gives its loggers a terminal of their own, so an error
     inside it ("Exception in ASGI application") never reached the app's log: none of its own setup, then, and
-    its messages go where every other one goes (support.file_log). No line per request: the page asks every second."""
+    its messages go where every other one goes (support.file_log). No line per request: the page asks every second.
+    Ctrl-C or a signal (_stop_on_signals) lets the requests still running finish, but only for
+    SHUTDOWN_GRACE_SECONDS: a helper's open MCP stream, or a request that hangs, would otherwise keep the app up
+    for good. `decomp stop` doesn't wait at all (quit_app)."""
     import logging
 
     import uvicorn
 
     logging.getLogger("uvicorn").setLevel(logging.WARNING)
-    return uvicorn.Config(app, log_config=None, access_log=False)
+    return uvicorn.Config(app, log_config=None, access_log=False, timeout_graceful_shutdown=SHUTDOWN_GRACE_SECONDS)
 
 
 def update_cmd(args) -> int:
