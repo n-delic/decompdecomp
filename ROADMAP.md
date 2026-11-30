@@ -2013,6 +2013,8 @@ display pages by imported data symbols or loader extents, with an ungroup contro
 comparison gallery tries common row-major formats/dimensions and palettes; a linked usage
 summary separates address references, loaders and buffer consumers. A fitted, rotatable
 wireframe viewer supports manual integer/float vertex layouts and optional index buffers.
+Captured F3DEX 1.x tasks can identify complete tiled CI8 images whose pixels and adjacent palette uniquely match a checksum-validated RNC resource.
+
 Texture and geometry settings persist as local annotations. Embedded ZIP texture packs now
 validate member CRCs and complete trailer-count layouts, with per-texture, palette and frame
 selection; old maps refresh automatically. Other archived asset formats need format adapters. N64 indexed geometry detection validates
