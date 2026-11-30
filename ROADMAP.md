@@ -2021,7 +2021,7 @@ display pages by imported data symbols or loader extents, with an ungroup contro
 comparison gallery tries common row-major formats/dimensions and palettes; a linked usage
 summary separates address references, loaders and buffer consumers. A fitted, rotatable
 wireframe viewer supports manual integer/float vertex layouts and optional index buffers.
-Runtime-backed chunked RNC scene files can expose local models after validating nested directories, vertex relocations and closed display lists. These neutral previews omit scene placement, materials and animation.
+Runtime-backed chunked RNC scene files can expose local models after validating nested directories, vertex relocations and closed display lists. Supported CI4/CI8 textures, per-corner UVs and primitive colors follow bounded material commands; unsupported materials fall back to neutral geometry. Lighting, combiner effects, scene placement and animation remain incomplete.
 
 Captured CI4 pixels and palettes can also identify bounded records in chunked RNC streams whose chunk size is uniquely implied by their stored count; the stream has no verified checksum, so the complete captured match supplies the evidence.
 
