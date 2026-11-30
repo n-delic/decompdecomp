@@ -1,6 +1,8 @@
 """Use a homemade body injected into the fingerprint pack; never commit SDK bytes."""
 import hashlib
 import json
+import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -447,3 +449,32 @@ def test_a_libgcc_division_body_is_told_by_its_image():
     assert sdk_linked._KNOWN[image][digest] == ('__udivmoddi4', 1596)
     assert 1596 in sdk_linked.SIZES
     assert sdk_linked.identify(b'\0' * 1596, image) is None
+
+
+def test_a_relocated_libgcc_division_body_requires_its_exact_image():
+    from decompnet.consoles.n64 import sdk_linked
+
+    image = 'ab07cb04009dc3d986be1a3e6788610afa6148f9'
+    digest = '60dc6824fb66c1585b13f58d6368f935695e171b2d3e35bc0d4ae73eddea0266'
+    assert sdk_linked._KNOWN[image][digest] == ('__udivmoddi4', 1596)
+    assert 1596 in sdk_linked.SIZES
+
+
+def test_owned_linked_runtime_identity_and_changed_bytes():
+    from decompnet.consoles.n64 import sdk_linked
+
+    image = 'ab07cb04009dc3d986be1a3e6788610afa6148f9'
+    digest = '60dc6824fb66c1585b13f58d6368f935695e171b2d3e35bc0d4ae73eddea0266'
+    source = os.environ.get('DECOMP_TEST_LINKED_RUNTIME_IMAGE')
+    if not source:
+        pytest.skip('Set DECOMP_TEST_LINKED_RUNTIME_IMAGE and DECOMP_TEST_LINKED_RUNTIME_OFFSET for the owned image.')
+    data = Path(source).read_bytes()
+    assert hashlib.sha1(data).hexdigest() == image
+    offset = int(os.environ['DECOMP_TEST_LINKED_RUNTIME_OFFSET'], 0)
+    body = data[offset:offset+1596]
+    assert hashlib.sha256(body).hexdigest() == digest
+    assert sdk_linked.identify(body, image)['name'] == '__udivmoddi4'
+    assert sdk_linked.identify(body, '0'*40) is None
+    changed = bytearray(body)
+    changed[-1] ^= 1
+    assert sdk_linked.identify(bytes(changed), image) is None
