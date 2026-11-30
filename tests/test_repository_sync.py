@@ -488,10 +488,26 @@ def test_automatic_sync_without_new_matches_commits_nothing(project, monkeypatch
 
 def test_automatic_sync_still_refuses_edits_outside_progress(project, monkeypatch):
     root, net, _ = project
-    (root/'README.md').write_text('my edit')
+    source = root/'src/game/curated.c'
+    source.write_text('my edit')
     with pytest.raises(NetworkError, match='existing changes'):
         automatic(project, monkeypatch)
-    assert (root/'README.md').read_text() == 'my edit'
+    assert source.read_text() == 'my edit'
+
+
+def test_automatic_sync_ignores_the_live_readme_summary(project, monkeypatch):
+    # Every save updates the root README's counts: before the sync, and again while its checks run.
+    root, net, _ = project
+    readme, command = root/'README.md', sync.command
+    readme.write_text('1 matching function')
+    def saving(*args, **kwargs):
+        readme.write_text('2 matching functions')
+        return command(*args, **kwargs)
+    monkeypatch.setattr(sync, 'command', saving)
+    result = automatic(project, monkeypatch)
+    assert result['accepted'] == ['f'] and readme.read_text() == '2 matching functions'
+    assert 'README.md' not in text(root, 'show', '--name-only', '--format=', 'HEAD').split()
+    assert text(root, 'status', '--porcelain').split() == ['M', 'README.md']
 
 
 def test_automatic_sync_keeps_the_bytematch_report_for_the_next_push(project, monkeypatch):

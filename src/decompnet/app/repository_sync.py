@@ -324,16 +324,16 @@ def integrate(net, proj, root, stage, log, *, rows=None, stop_if_broken=False):
 
 
 def _build_path(path):
-    """A path the build sync owns or reads, as opposed to the app's own progress save, which it keeps writing."""
-    return path != 'progress' and not path.startswith('progress/')
+    """A path the build sync owns or reads, as opposed to the app's own progress save, which it keeps writing. The
+    save also updates the summary in the root README.md (save_readme._update_root), which the sync never writes."""
+    return path not in ('progress', 'README.md') and not path.startswith('progress/')
 
 
 def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
     """Stage, verify and publish commit-ready source additions; preserve the live checkout on failure.
 
-    `automatic` (auto_repository_sync, after automatic match commits): progress/ is the app's live save, which it
-    keeps writing and automatic match commits already commit, so it neither blocks the sync nor is part of its
-    commit. The verified build files are committed locally and never pushed; the ByteMatch report waits on the local
+    `automatic` (auto_repository_sync, after automatic match commits): progress/ and the root README.md's summary
+    are the app's live save, which it keeps writing, so they neither block the sync nor are part of its commit. The verified build files are committed locally and never pushed; the ByteMatch report waits on the local
     report branch for the next push. Nothing is committed when no new match was accepted."""
     store = net.project_store(slug)
     root=checkout(folder, clean=False)
