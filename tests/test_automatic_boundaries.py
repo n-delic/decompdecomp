@@ -2623,3 +2623,73 @@ def test_unentered_prefix_before_called_framed_function_is_trimmed(case):
     else:
         assert (result[0].rom, result[0].size) == (0, body_end)
         assert not data
+
+
+@pytest.mark.parametrize('case', ['valid', 'branch_called', 'tail_called', 'bad_frame', 'pointer', 'overlap'])
+def test_unentered_branch_delay_word_does_not_split_a_called_frame(case):
+    # The post-return branch borrows the first word of a separately called frame.
+    entry = BASE + 12
+    branch = 0x18e00002
+    call_entry = 0x0c000000 | ((entry >> 2) & 0x3ffffff)
+    extra_target = BASE + (8 if case == 'branch_called' else 16 if case == 'tail_called' else 12)
+    call_extra = 0x0c000000 | ((extra_target >> 2) & 0x3ffffff)
+    words = [0x03e00008, 0, branch, 0x27bdffe8, 0xafbf0014, 0x24020001,
+             0x8fbf0014, 0x03e00008, 0x27bd0010 if case == 'bad_frame' else 0x27bd0018,
+             call_entry, 0, call_extra, 0, 0x03e00008, 0]
+    if case == 'pointer':
+        words += [BASE + 8]
+    image, functions, segments = fixture(words, cuts=(0, 8, 12, 16, 36, 60))
+    # Splat emits the branch's delay word in both the ghost and the real entry.
+    functions[1].lines.append(functions[2].lines[0])
+    if case == 'overlap':
+        segments.append(Segment('overlap', 0, len(image), BASE))
+    from collections import defaultdict
+
+    from decompnet.arch.mips_references import references as raw_references
+    from decompnet.rom.automatic_boundaries import _unentered_branch_before_called_entry
+
+    refs = defaultdict(set)
+    for target, source, _ in raw_references(image, 0, len(image), BASE):
+        refs[target].add((source, 'code'))
+    data = []
+    result, changed = _unentered_branch_before_called_entry(
+        functions, data, image, consoles.get('n64'), segments, lambda _: (0, ''), set(),
+        {BASE + 8} if case == 'pointer' else set(), refs, {entry, extra_target})
+    called = next(fn for fn in result if fn.rom == 12)
+    if case == 'valid':
+        assert called.size == 24 and changed == {8}
+        assert not any(fn.rom in (8, 16) for fn in result)
+        assert any(item.rom == 8 and item.size == 4 and item.kind == 'data' for item in data)
+    else:
+        assert called.size == 4 and not changed
+
+
+@pytest.mark.parametrize('case', ['valid', 'entry_called', 'pointer', 'bad_frame', 'previous_falls_through', 'overlap'])
+def test_unentered_lui_after_return_stays_data_before_called_frame(case):
+    from collections import defaultdict
+
+    from decompnet.arch.mips_references import references as raw_references
+    from decompnet.rom.automatic_boundaries import _unentered_lui_before_called_frame
+
+    target = BASE + (8 if case == 'entry_called' else 12)
+    call = 0x0c000000 | ((target >> 2) & 0x3ffffff)
+    words = [0x24020001 if case == 'previous_falls_through' else 0x03e00008, 0,
+             0x3c038013, 0x27bdffe8, 0xafbf0014, 0x24020001,
+             0x8fbf0014, 0x03e00008, 0x27bd0010 if case == 'bad_frame' else 0x27bd0018,
+             call, 0, 0x03e00008, 0]
+    image, functions, segments = fixture(words, cuts=(0, 8, 12, 36, 52))
+    if case == 'overlap':
+        segments.append(Segment('overlap', 0, len(image), BASE))
+    refs = defaultdict(set)
+    for destination, source, _ in raw_references(image, 0, len(image), BASE):
+        refs[destination].add((source, 'code'))
+    data = []
+    result, removed = _unentered_lui_before_called_frame(
+        functions, data, image, consoles.get('n64'), segments, lambda _: (0, ''), set(),
+        {BASE + 8} if case == 'pointer' else set(), refs, {BASE + 12, target})
+    if case == 'valid':
+        assert removed == {8} and not any(fn.rom == 8 for fn in result)
+        assert any(item.rom == 8 and item.size == 4 and item.kind == 'data' for item in data)
+        assert any(fn.rom == 12 and fn.size == 24 for fn in result)
+    else:
+        assert not removed
