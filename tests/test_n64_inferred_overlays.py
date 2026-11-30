@@ -93,6 +93,36 @@ def test_unreachable_kseg0_mapping_needs_two_closed_runtime_callees():
     assert inferred_overlays.runtime_mappings(image, [old], [observed]) == ([old], set())
 
 
+@pytest.mark.parametrize('case', ['empty', 'pointer', 'call', 'nonzero', 'reachable', 'no_corroboration', 'long'])
+def test_runtime_correction_does_not_create_an_unentered_empty_bank(case):
+    tail = 20 if case == 'long' else 8
+    image = bytearray(0x400 + tail)
+    base = 0x80300000
+    old_base = 0x80790000 if case == 'reachable' else 0x80890000
+    old = (0, len(image), old_base)
+    observed = (0, 0x400, base)
+    body = (0x27bdffe8, 0xafbf0014, 0x8fbf0014, 0x03e00008, 0x27bd0018)
+    for at in (0x40, 0x80):
+        struct.pack_into('>5I', image, at, *body)
+    for i, at in enumerate((0x40, 0x80)):
+        struct.pack_into('>I', image, 0x100 + i*4, 0x0c000000 | (((base + at) >> 2) & 0x3ffffff))
+    if case == 'pointer':
+        struct.pack_into('>I', image, 0x200, old_base + 0x400)
+    if case == 'call':
+        struct.pack_into('>I', image, 0x200, 0x0c000000 | (((old_base + 0x400) >> 2) & 0x3ffffff))
+    if case == 'nonzero':
+        image[-1] = 1
+    if case == 'no_corroboration':
+        image[0x100:0x108] = bytes(8)
+    result, changed = inferred_overlays.runtime_mappings(image, [old], [observed])
+    if case == 'empty':
+        assert result == [observed] and changed == {0}
+    elif case in ('reachable', 'no_corroboration'):
+        assert result == [old] and not changed
+    else:
+        assert result == [observed, (0x400, len(image), old_base + 0x400)] and changed == {0}
+
+
 def test_runtime_bank_counts_a_closed_called_leaf_at_its_start():
     image = bytearray(0x200)
     base = 0x80100000
