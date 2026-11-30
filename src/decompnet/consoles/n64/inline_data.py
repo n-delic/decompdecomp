@@ -547,10 +547,70 @@ def unentered_audio_rsp_padding(image, ranges):
         yield at, at+4
 
 
+def _rsp_before_called_code(image, code, regions):
+    """Do not classify a directly called, closed CPU body as the end of an RSP task."""
+    from ...arch.mips import is_frame, jal_targets
+    from ...arch.mips_code_recovery import called_extent
+    from .rsp_prefix import audio_spans, graphics_spans
+
+    rsp = set(audio_spans(image)) | set(graphics_spans(image))
+    for start, end in regions:
+        if (start, end) not in rsp:
+            yield start, end
+            continue
+        targets = set()
+        for lo, hi, base in code:
+            for left, right in ((lo, min(hi, start)), (max(lo, end), hi)):
+                if 0 <= left < right <= len(image) and not (right-left) % 4:
+                    targets.update(jal_targets((w for w, in struct.iter_unpack('>I', image[left:right])),
+                                               base+left-lo))
+        cuts = []
+        for lo, hi, base in code:
+            for target in targets:
+                at = lo+target-base
+                if not (lo <= at < hi and start < at < end and not at % 4 and at+4 <= len(image)):
+                    continue
+                if sum(vram <= target < vram+right-left for left, right, vram in code) != 1:
+                    continue
+                if is_frame(int.from_bytes(image[at:at+4], 'big')) and called_extent(
+                        image, at, min(hi, len(image)), target, cpu='vr4300'):
+                    cuts.append(at)
+        yield start, min(cuts, default=end)
+
+
+def _audio_after_boot_filename(image, code):
+    """A terminated source filename immediately before checked RSP audio is boot data."""
+    from ...arch.mips_references import references
+    from .rsp_prefix import audio_spans
+
+    for start, _ in audio_spans(image):
+        at = start-4
+        if at < 8 or not re.fullmatch(rb'[A-Za-z0-9_]\.c\x00', image[at:start]):
+            continue
+        owners = [(lo, hi, base) for lo, hi, base in code if lo <= at and start <= hi]
+        if len(owners) != 1:
+            continue
+        lo, _, base = owners[0]
+        beginning = image.rfind(b'\0', max(0, at-120), at)
+        filename = image[beginning+1:start]
+        if (beginning < 0 or len(filename) < 6
+                or not re.fullmatch(rb'[A-Za-z0-9_./-]+\.c\x00', filename)):
+            continue
+        address = base+at-lo
+        if (sum(vram <= address < vram+right-left for left, right, vram in code) != 1
+                or address.to_bytes(4, 'big') in image):
+            continue
+        if any(target == address for left, right, vram in code
+               for target, _, _ in references(image, left, right, vram)):
+            continue
+        yield at, start
+
+
 def apply(config, image, log=print):
     """Split mapped text subsegments at verified inline data boundaries."""
     code = split.code_ranges(config)
-    regions = sorted([*spans(image), *_startup_padding(image, code), *_stack_padding(image, code),
+    regions = sorted([*_rsp_before_called_code(image, code, spans(image)), *_audio_after_boot_filename(image, code),
+                      *_startup_padding(image, code), *_stack_padding(image, code),
                       *_leading_code_pointer_tables(image, code), *_unentered_call_words(image, code),
                       *_unentered_invalid_jump_prefixes(image, code), *_unentered_call_fragments(image, code),
                       *_unentered_leaf_call_prefixes(image, code),

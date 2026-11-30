@@ -364,3 +364,43 @@ def test_unentered_word_before_audio_microcode(monkeypatch, case):
     if case == 'alias':ranges.append((0, len(image), base+0x1000))
     monkeypatch.setattr(rsp_prefix, 'audio_spans', lambda _: [] if case == 'no_audio' else [(at+4, at+0x80)])
     assert list(inline_data.unentered_audio_rsp_padding(image, ranges)) == ([(at, at+4)] if case == 'valid' else [])
+
+
+@pytest.mark.parametrize('case', ['valid', 'no_call', 'unclosed', 'other_span', 'overlapping_mapping'])
+def test_rsp_span_stops_before_independently_called_closed_cpu_code(monkeypatch, case):
+    from decompnet.consoles.n64 import inline_data, rsp_prefix
+
+    image = bytearray(0x200)
+    base = 0x80001000
+    frame = 0x80
+    if case != 'no_call':
+        struct.pack_into('>I', image, 0x10, 0x0c000000 | (((base+frame) >> 2) & 0x3ffffff))
+    struct.pack_into('>6I', image, frame, 0x27bdffe8, 0xafbf0014, 0, 0x8fbf0014,
+                     0 if case == 'unclosed' else 0x03e00008, 0x27bd0018)
+    monkeypatch.setattr(rsp_prefix, 'audio_spans', lambda _: [(0x40, 0xc0)])
+    monkeypatch.setattr(rsp_prefix, 'graphics_spans', lambda _: [])
+    region = (0x40, 0xc4 if case == 'other_span' else 0xc0)
+    code = [(0, len(image), base)]
+    if case == 'overlapping_mapping':
+        code.append((0, len(image), base))
+    result = list(inline_data._rsp_before_called_code(image, code, [region]))
+    assert result == [(0x40, frame if case == 'valid' else region[1])]
+
+
+@pytest.mark.parametrize('case', ['valid', 'pointer', 'branch', 'no_filename', 'no_audio', 'overlapping_mapping'])
+def test_boot_filename_before_audio_microcode_is_not_cpu_code(monkeypatch, case):
+    from decompnet.consoles.n64 import inline_data, rsp_prefix
+
+    image = bytearray(0x200)
+    base = 0x80001000
+    image[0x79:0x80] = b'main.c\0' if case != 'no_filename' else b'xxxxxxx'
+    if case == 'pointer':
+        struct.pack_into('>I', image, 0x20, base+0x7c)
+    if case == 'branch':
+        struct.pack_into('>I', image, 0x20, 0x08000000 | (((base+0x7c) >> 2) & 0x3ffffff))
+    monkeypatch.setattr(rsp_prefix, 'audio_spans', lambda _: [] if case == 'no_audio' else [(0x80, 0x180)])
+    code = [(0, len(image), base)]
+    if case == 'overlapping_mapping':
+        code.append((0, len(image), base))
+    assert list(inline_data._audio_after_boot_filename(image, code)) == (
+        [(0x7c, 0x80)] if case == 'valid' else [])
