@@ -173,3 +173,62 @@ def test_right_shift_prefix_requires_independent_calls_to_both_entries():
     assert intentional([prefix, tail, caller], console, segments)['prefix']['tail'] == 'tail'
     caller.lines.pop()
     assert not intentional([prefix, tail, caller], console, segments)
+
+
+def test_shared_entry_across_verified_nop_requires_unreferenced_gap():
+    console = SimpleNamespace(arch='mips', big_endian=True, boundary_reason=lambda code: None)
+    prefix = function('prefix', 0x80001000, 0x100, [(0x24840400, 'addiu'), (0, 'nop')])
+    tail = function('tail', 0x8000100c, 0x10c, [(0x03e00008, 'jr'), (0, 'nop')])
+    caller = function('caller', 0x80002000, 0x200, [(0x0c000400, 'jal'), (0x0c000403, 'jal')])
+    segments = [Segment('one', 0x100, 0x200, 0x80001000)]
+    image = bytearray(0x300)
+    functions = [prefix, tail, caller]
+    assert not intentional(functions, console, segments)
+    assert intentional(functions, console, segments, bytes(image))['prefix']['tail'] == 'tail'
+    image[0x108] = 1
+    assert not intentional(functions, console, segments, bytes(image))
+    image[0x108] = 0
+    image[0x220:0x224] = (0x80001008).to_bytes(4, 'big')
+    assert not intentional(functions, console, segments, bytes(image))
+    image[0x220:0x224] = bytes(4)
+    # A reference from mapped bytes that the split did not make a function.
+    image[0x140:0x144] = (0x0c000402).to_bytes(4, 'big')
+    assert not intentional(functions, console, segments, bytes(image))
+    image[0x140:0x144] = bytes(4)
+    # A split high/low address must also keep the gap under review.
+    image[0x140:0x148] = bytes.fromhex('3c08800035081008')
+    assert not intentional(functions, console, segments, bytes(image))
+    image[0x140:0x148] = bytes(8)
+    caller.lines.append(AsmLine(0x208, 0x80002008, 0x0c000402, 'jal', ''))
+    assert not intentional(functions, console, segments, bytes(image))
+    caller.lines.pop()
+    assert not intentional(functions + [function('overlap', 0x80001008, 0x108, [(0, 'nop')])],
+                           console, segments, bytes(image))
+    caller.lines.pop()
+    assert not intentional(functions, console, segments, bytes(image))
+
+
+def test_refresh_reproves_shared_entry_across_nop(tmp_path):
+    import json
+
+    from decompnet.app.boundary_review import refresh_shared_entries
+    from decompnet.app.engine import RomNetwork
+    from decompnet.consoles import get
+    from decompnet.rom.split import function_asm
+
+    net = RomNetwork(tmp_path / 'audit.db', tmp_path)
+    prefix = function('prefix', 0x80001000, 0x100, [(0x24840400, 'addiu'), (0, 'nop')])
+    tail = function('tail', 0x8000100c, 0x10c, [(0x03e00008, 'jr'), (0, 'nop')])
+    caller = function('caller', 0x80002000, 0x200, [(0x0c000400, 'jal'), (0x0c000403, 'jal')])
+    segments = [Segment('one', 0x100, 0x200, 0x80001000)]
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,arch,root,config) VALUES('game','Game','mips',?,'{}')", (str(tmp_path),)).lastrowid
+        for fn in (prefix, tail, caller):
+            target = b''.join(line.word.to_bytes(4, 'big') for line in fn.lines)
+            db.execute("INSERT INTO functions(project_id,name,vram,rom_offset,size,n_insns,target,status,unit,asm,meta) VALUES(?,?,?,?,?,?,?,'open',?,?,?)",
+                       (pid, fn.name, fn.vram, fn.rom, fn.size, len(fn.lines), target, fn.segment, function_asm(fn), '{}'))
+    refresh_shared_entries(net, {'id': pid}, get('n64'), segments, [prefix, tail, caller], bytes(0x300))
+    meta = json.loads(net.store.one('SELECT meta FROM functions WHERE name=?', 'prefix')['meta'])
+    assert meta['boundary_override_source'] == 'shared_entry'
+    assert meta['shared_entry']['tail'] == 'tail'
+    assert 'boundary_review' not in meta

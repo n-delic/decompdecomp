@@ -25,7 +25,7 @@ def reason(console, row):
         return 'Single nop: possible padding, not a complete standalone function.'
     meta=json.loads(row['meta'] or '{}') if 'meta' in row.keys() else {}
     if meta.get('boundary_override_source') == 'shared_entry' and meta.get('shared_entry'):
-        return ('Independently called adjacent entries share this tail. The short prefix is intentional; '
+        return ('Independently called entries share this tail. The prefix is intentional; '
                 'its original bytes and exact-match requirement are unchanged.')
     proof = meta.get('verified_assembly') or {}
     if (row['status'] == 'asm' and proof.get('verified') is True and proof.get('kind') == 'sdk'

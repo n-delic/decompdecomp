@@ -40,7 +40,7 @@ def refresh(net,proj,console):
     return updated
 
 
-def refresh_shared_entries(net, proj, console, segments, originals=None):
+def refresh_shared_entries(net, proj, console, segments, originals=None, image=None):
     """Reprove shared entries after import-time edits invalidate their old evidence."""
     if console.arch != 'mips':
         return refresh(net,proj,console)
@@ -70,7 +70,7 @@ def refresh_shared_entries(net, proj, console, segments, originals=None):
             functions.append(fn)
         except (IndexError, ValueError):
             continue
-    evidence = intentional(functions,console,segments)
+    evidence = intentional(functions,console,segments,image)
     changes = []
     for row in rows:
         if row['status'] != 'open' or row['name'] not in evidence:
