@@ -184,6 +184,19 @@ def _runtime_continuation(image,start,end,address,old,previous,verified,ranges):
     return False
 
 
+def _unentered_empty_tail(image, start, end, address):
+    """An unreachable inferred RDRAM tail has no bytes or static entry evidence."""
+    if (not 0 <= start < end <= len(image) or end-start > 16 or (start | end | address) % 4
+            or not 0x80800000 <= address < address+end-start <= 0x81000000
+            or any(image[start:end])):
+        return False
+    targets = set(range(address, address+end-start, 4))
+    for (word,) in struct.iter_unpack('>I', image[:len(image) & ~3]):
+        if word in targets or word >> 26 in (2, 3) and (0x80000000 | (word & 0x3ffffff) << 2) in targets:
+            return False
+    return True
+
+
 def runtime_mappings(image, found, ranges, taken=()):
     """Apply RAM-observed placements when internal calls also support them."""
     result, changed = [], set()
@@ -265,6 +278,14 @@ def runtime_mappings(image, found, ranges, taken=()):
                     merged[-1] = (merged[-1][0], end, merged[-1][2])
                 else:
                     merged.append((start, end, address))
+            # A correction can end just before an inferred bank's alignment.
+            # Keep the bytes in the image, but do not invent a code bank at
+            # the old, impossible RDRAM address for its unentered zero tail.
+            if (len(merged) >= 2 and merged[-2][1] == merged[-1][0]
+                    and any(merged[-2][0] <= item < merged[-2][1] for item in verified)
+                    and merged[-1][2] == vram + merged[-1][0] - lo
+                    and _unentered_empty_tail(image, *merged[-1])):
+                merged.pop()
             result.extend(merged)
             changed.update(start for start,end,_ in merged if any(start <= item < end for item in verified))
         else:
