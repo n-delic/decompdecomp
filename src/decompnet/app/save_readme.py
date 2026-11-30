@@ -145,6 +145,9 @@ def _update_root(folder, details, progress, port=None):
             text = head + sep + newline + summary + newline + (rest if rest.startswith(newline) else newline + rest)
         else:
             text = summary + newline + newline + text
+    if (root / "requirements.txt").is_file():  # (its build became standalone after its export: build_tools.py)
+        from ..rom.export import BUILD_STEPS, OLD_BUILD_STEP
+        text = text.replace(OLD_BUILD_STEP, BUILD_STEPS.replace("\n", newline))
     encoded = text.encode("utf-8")
     if path.read_bytes() != encoded:
         path.write_bytes(encoded)

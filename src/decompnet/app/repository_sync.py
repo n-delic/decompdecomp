@@ -170,13 +170,14 @@ def progress_checkout(net, slug, root):
     return folder.is_relative_to(root.resolve()) and (folder/saves.MANIFEST).is_file()
 
 
-def copy_checkout(root, stage):
+def copy_checkout(root, stage, *, live=lambda name: False):
     """Stage tracked files and private build inputs without linking back to writable originals."""
     # Copy tracked files and the private inputs a generated build needs. Never hard-link writable files.
     paths = git(root,'ls-files','-z').decode().split('\0')
     for name in filter(None, paths):
         source = inside(root,name)
         if not source.is_file():
+            if live(name):continue  # (the app's save moved or removed it since its last commit)
             raise NetworkError('Sync needs a checkout with all tracked files present.')
         target = inside(stage,name);target.parent.mkdir(parents=True,exist_ok=True)
         shutil.copy2(source,target)
@@ -362,9 +363,11 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                   if not automatic or _build_path(p)}
         bytematch_report=None
         with tempfile.TemporaryDirectory(prefix='decomp-repository-sync-') as temp:
-            stage=Path(temp);log('Copying checkout into a private verification folder…');copy_checkout(root,stage)
+            stage=Path(temp);log('Copying checkout into a private verification folder…');copy_checkout(root,stage,live=lambda name:automatic and not _build_path(name))
+            from . import build_tools
+            upgraded=build_tools.upgrade(root,stage,command,log)
             manifest,owned,files,accepted,skipped,rollbacks=integrate(net,proj,root,stage,log,stop_if_broken=automatic)
-            if automatic and not accepted:
+            if automatic and not accepted and not upgraded:
                 log('No new verified matches to add to the build.')
                 return {'folder':str(root),'accepted':[],'skipped':skipped,'changes':'','verified_build':False,
                         'committed':None}
@@ -373,15 +376,23 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                 repository_sync_build.remove_unused_headers(stage,files)
                 if accepted:
                     files.add('build.json')
+                    build_tools.refresh(stage,log)
                     update_objdiff(stage,manifest);files.update({'objdiff.json'} if (stage/'objdiff.json').exists() else set())
                     if bytematch.write_workflow(stage,manifest,slug):files.add(bytematch.WORKFLOW_PATH)
                     bytematch_report=bytematch.generate_report(stage,command,log,install=automatic)
+            if upgraded:
+                if not accepted:  # (a rejected match may have left symbols behind)
+                    shutil.copyfile(inside(root,'build.json'),inside(stage,'build.json'))
+                    build_tools.refresh(stage)
+                files.update(upgraded)
             for name in files:
                 if name.startswith('src/'):
                     owned[name]=digest(inside(stage,name))
             previous=json.loads((stage/STATE).read_text(encoding='utf-8')) if (stage/STATE).exists() else {}
             report={'format':1,'owned':owned,'accepted':sorted(set(previous.get('accepted',[])+accepted)),'skipped':skipped,
                     'verified_build':bool(accepted) or previous.get('verified_build',False),'matched_app':store.one("SELECT COUNT(*) n FROM functions WHERE project_id=? AND status='matched'",proj['id'])['n']}
+            if build_tools.current(stage):report[build_tools.RECORD]=build_tools.hashes()
+            elif previous.get(build_tools.RECORD):report[build_tools.RECORD]=previous[build_tools.RECORD]
             (stage/STATE).write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');files.add(STATE)
             if commit_push and not automatic:
                 from . import saves
@@ -405,13 +416,16 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
         if automatic:
             from . import repository_git
             count = len(accepted)
+            title = (f'Add {count} verified match{"es" * (count != 1)} to the build' if count or not upgraded
+                     else 'Update to the standalone build')
             commit = repository_git.commit_files(
-                root, files, log, f'Add {count} verified match{"es" * (count != 1)} to the build\n\n'
+                root, files, log, title + '\n\n'
                 'Synced by decompdecomp after automatic match commits; every function passed `build.py check` and '
-                'the whole image rebuilt identically.')
+                'the whole image rebuilt identically.'
+                + ('\nbuild.py now builds without decompdecomp where its compilers can be downloaded.' if upgraded else ''))
             if bytematch_report is not None:
                 bytematch.store_report_branch(root, bytematch_report, log)
-            log(f'Added {count} verified match{"es" * (count != 1)} to the build in commit {commit[:12]}.')
+            log(f'{title}: commit {commit[:12]}.')
             return {'folder':str(root),'accepted':accepted,'skipped':skipped,'changes':'','verified_build':True,
                     'committed':commit}
         changed=git(root,'status','--short','--untracked-files=all').decode()

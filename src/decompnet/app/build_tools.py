@@ -1,0 +1,122 @@
+"""Existing rebuildable repositories get the current standalone build, not only new exports.
+
+An export's build.py and export_entry.py belong together and are replaced together: when both are still as
+decompdecomp wrote them (the hashes its marker or the last sync recorded), and only when the whole image still
+rebuilds identically. A file someone edited is theirs. build.json's pinned tools follow the compilers its functions
+use, which every sync can add to.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from pathlib import Path
+
+from .. import hostenv
+from ..rom import export
+
+TEMPLATES = {'build.py': 'export_build.py', 'export_entry.py': 'export_entry.py'}
+RECORD = 'build_tools'  # in the sync's state file: the hashes of the files an upgrade wrote
+
+
+def _template(name):
+    return Path(export.__file__).with_name(TEMPLATES[name])
+
+
+def _digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def _json(path):
+    try:
+        value = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def hashes():
+    return {name: _digest(_template(name)) for name in TEMPLATES}
+
+
+def current(root):
+    return {name: _digest(root/name) for name in TEMPLATES} == hashes()
+
+
+def version():
+    """Names the current templates, so one that didn't rebuild a repository isn't tried again every hour."""
+    return hashlib.sha256(json.dumps(hashes(), sort_keys=True).encode()).hexdigest()
+
+
+def standalone(root):
+    script = root/'build.py'
+    return script.is_file() and 'HAVE_DECOMPNET' in script.read_text(encoding='utf-8')
+
+
+def outdated(root):
+    """Whether `root` has an older N64 build that is still decompdecomp's own, so an upgrade may replace it."""
+    from .rebuildable_repository import MARKER, pending
+    from .repository_sync import STATE
+    manifest, script = _json(root/'build.json'), root/'build.py'
+    if manifest.get('platform') != 'n64' or not isinstance(manifest.get('functions'), list) or not script.is_file():
+        return False
+    if 'def build_objects(' not in script.read_text(encoding='utf-8'):
+        return False  # (a game with variants: its build.py only starts each variant's own)
+    latest, found = hashes(), {name: _digest(root/name) for name in TEMPLATES}
+    if found == latest and (root/'requirements.txt').is_file() and manifest.get('tools'):
+        return False
+    exported, synced = _json(root/MARKER).get('hashes') or {}, _json(root/STATE).get(RECORD) or {}
+    if any(found[name] not in (latest[name], exported.get(name), synced.get(name)) for name in TEMPLATES):
+        return False
+    return not pending(root)  # (its first checkpoint commits exactly the files its export recorded)
+
+
+def upgrade(root, stage, command, log):
+    """Put the current build in `stage`, a copy of `root`, when `root`'s is outdated and the copy still rebuilds the
+    original. The names of the files written, or none with the stage as it was."""
+    if not outdated(root):
+        return set()
+    manifest = _json(stage/'build.json')
+    names = {*TEMPLATES, 'requirements.txt', 'build.json'}
+    before = {name: (stage/name).read_bytes() if (stage/name).is_file() else None for name in names}
+    for image in {manifest['image'], manifest.get('cartridge', {}).get('image', manifest['image'])}:
+        from .repository_sync import inside
+        target = inside(stage, image)
+        if not target.exists():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(inside(root, image), target)
+    log('Updating this repository to the current standalone build, and checking it rebuilds the game…')
+    for name in TEMPLATES:
+        shutil.copyfile(_template(name), stage/name)
+    (stage/'requirements.txt').write_text(export.standalone_requirements(), encoding='utf-8')
+    refresh(stage, log)
+    code, text = command(stage, [hostenv.console_python(), 'build.py'], log)
+    if code:
+        for name, data in before.items():
+            if data is None:
+                (stage/name).unlink(missing_ok=True)
+            else:
+                (stage/name).write_bytes(data)
+        log('Kept the previous build.py: the current one did not rebuild this game. ' + text[-800:])
+        return set()
+    return names
+
+
+def refresh(stage, log=lambda message: None):
+    """Pin every compiler build.json names that a machine without decompdecomp can download. Whether it changed."""
+    if not standalone(stage):
+        return False
+    path = stage/'build.json'
+    manifest = _json(path)
+    if manifest.get('platform') != 'n64':
+        return False
+    tools = export.standalone_tools(manifest)
+    used = {item.get('toolchain') for item in (manifest.get('compiler') or {}, *(manifest.get('compiler_ranges') or ()),
+                                               *(manifest.get('function_compilers') or {}).values())}
+    if missing := sorted(name for name in used if name and name not in tools):
+        log('Not downloadable, so functions built with these still need decompdecomp: ' + ', '.join(missing))
+    if manifest.get('tools') == tools:
+        return False
+    manifest['tools'] = tools
+    path.write_text(json.dumps(manifest, indent=1) + '\n', encoding='utf-8')
+    return True

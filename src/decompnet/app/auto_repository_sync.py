@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from ..network import NetworkError
-from . import auto_push, rebuildable_repository, repository_sync
+from . import auto_push, build_tools, rebuildable_repository, repository_sync
 
 INTERVAL = 3600
 SETTING = 'auto_repository_sync'
@@ -53,7 +53,7 @@ def committed_matches(store, project_id) -> int:
 
 def due(net, slug, now=None):
     """The checkout to sync, or None: automatic match commits on, bound to a full rebuildable repository, new
-    matches committed since the last sync, none still waiting to be committed, and an hour since the last run."""
+    matches committed since the last sync (or an older build.py to update), none still waiting to be committed, and an hour since the last run."""
     store = net.project_store(slug)
     proj = store.one('SELECT * FROM projects WHERE slug=?', slug)
     if proj is None or not net.is_rom(proj):
@@ -65,7 +65,8 @@ def due(net, slug, now=None):
     root = Path(cfg['auto_commit_folder'])
     if not rebuildable_repository.full(root):
         return None
-    if committed_matches(store, proj['id']) == state.get('synced_matches'):
+    if (committed_matches(store, proj['id']) == state.get('synced_matches')
+            and (state.get('build_tools') == build_tools.version() or not build_tools.outdated(root))):
         return None
     waiting = store.one("SELECT COUNT(*) n FROM auto_match_commits WHERE project_id=? AND state='pending' "
                         "AND error IS NULL", proj['id'])['n']
@@ -142,6 +143,7 @@ def _sync(net, slug, root, output, check_cancel, echo=None):
         _update(net, slug, phase='', last_run=time.time(), error=message)
         raise NetworkError(message) from None
     _update(net, slug, phase='', error='', last_run=time.time(), synced_matches=matches,
+            build_tools=build_tools.version(),
             accepted=len(result['accepted']), skipped=len(result['skipped']),
             **({'last_commit': result['committed']} if result.get('committed') else {}))
     return result
