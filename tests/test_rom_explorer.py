@@ -804,11 +804,12 @@ def test_region_can_preview_two_detected_assets_at_the_same_offset(tmp_path, mon
     digest = hashlib.sha256(image).hexdigest()
     settings = dict(source='rom', format='auto', offset=0)
     model = dict(kind='3d model', media='model', offset=0, preview_settings=settings)
-    texture = dict(kind='image', media='image', offset=0, preview_settings=settings)
-    row = dict(start=0, detected_asset=model, evidence=[model, texture])
+    texture = dict(kind='image', media='image', layout='captured', offset=0, preview_settings=settings)
+    second = dict(kind='image', media='image', layout='archive', offset=0, preview_settings=settings)
+    row = dict(start=0, detected_asset=model, evidence=[model, texture, second])
     report = dict(size=len(image), regions=[row])
     console = SimpleNamespace(asset_scene=lambda *_: None,
-                              asset_preview=lambda _, asset, selection: dict(media=asset['media']))
+                              asset_preview=lambda _, asset, selection: dict(media=asset['media'], layout=asset.get('layout')))
     net = SimpleNamespace(console=lambda _: console)
     monkeypatch.setattr(rom_explorer, '_current', lambda *_: ({}, dict(report=report), row))
     monkeypatch.setattr(rom_explorer, '_source', lambda *_: dict(path=path))
@@ -816,8 +817,14 @@ def test_region_can_preview_two_detected_assets_at_the_same_offset(tmp_path, mon
 
     request = dict(region='0-40', image_hash=digest)
     assert rom_explorer.asset_preview(net, 'game', request)['media'] == 'model'
-    assert rom_explorer.asset_preview(net, 'game', request | dict(asset_view='image'))['media'] == 'image'
+    assert rom_explorer.asset_preview(net, 'game', request | dict(asset_view='image'))['layout'] == 'captured'
+    assert rom_explorer.asset_preview(net, 'game', request | dict(asset_view='image:archive'))['layout'] == 'archive'
+    with pytest.raises(NetworkError, match='no detected asset'):
+        rom_explorer.asset_preview(net, 'game', request | dict(asset_view='image:missing'))
+    with pytest.raises(NetworkError, match='Choose a texture or model'):
+        rom_explorer.asset_preview(net, 'game', request | dict(asset_view='image:'))
     row['evidence'].remove(texture)
+    row['evidence'].remove(second)
     with pytest.raises(NetworkError, match='no detected asset'):
         rom_explorer.asset_preview(net, 'game', request | dict(asset_view='image'))
 

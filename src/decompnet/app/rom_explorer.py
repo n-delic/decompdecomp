@@ -403,10 +403,12 @@ def _asset_read(net,slug,data,read, *, detect=False):
     detected=row.get('detected_asset')
     view = data.get('asset_view')
     if detect and view is not None and options.get('format', 'auto') == 'auto' and options.get('source', 'rom') == 'rom':
-        if view not in ('image', '3d model'):
+        kind, separator, layout = view.partition(':') if isinstance(view, str) else ('', '', '')
+        if kind not in ('image', '3d model') or separator and not layout:
             raise NetworkError('Choose a texture or model preview.')
         detected = next((asset for asset in row['evidence']
-                         if asset.get('kind') == view and 'preview_settings' in asset), None)
+                         if asset.get('kind') == kind and 'preview_settings' in asset
+                         and (not separator or asset.get('layout') == layout)), None)
         if detected is None:
             raise NetworkError('This region has no detected asset for that view. Scan ROM Explorer again.')
     using_detected=bool(detect and detected and options.get('format','auto')=='auto' and
