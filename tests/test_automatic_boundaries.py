@@ -2006,6 +2006,31 @@ def test_unentered_invalid_delay_between_closed_functions(case):
         assert not removed and result == functions
 
 
+@pytest.mark.parametrize('protect', [False, True])
+def test_long_invalid_delay_fragment_does_not_supply_a_false_call(protect):
+    from decompnet.rom.automatic_boundaries import _unentered_invalid_delay_fragments
+
+    fragment = [0x8603009e, 0x8642009e, 0x54621000, 0x03e00008, 0x0c000500, 0,
+                0x00e02ce6, 0x0c000600, 0x8603009e, 0x8642009e, 0x8603009e, 0x8642009e]
+    following = BASE + 12 + len(fragment) * 4
+    caller = following + 12
+    words = ([0x27bdffe8, 0x03e00008, 0x27bd0018] + fragment
+             + [0x24020001, 0x03e00008, 0, 0x0c000000 | ((following >> 2) & 0x3ffffff), 0])
+    image, functions, segments = fixture(words, cuts=(0, 12, following-BASE, caller-BASE, len(words)*4))
+    references = {following: {(caller-BASE, 'code')}}
+    if protect:
+        references[BASE+12+28] = {(caller-BASE, 'code')}
+    data = []
+    result, removed = _unentered_invalid_delay_fragments(
+        functions, data, image, consoles.get('n64'), segments, lambda _: (0, ''),
+        set(), set(), references, {following})
+    if protect:
+        assert result == functions and not removed and not data
+    else:
+        assert removed == {12}
+        assert data[0].rom == 12 and data[0].size == 48 and data[0].boundary_proven
+
+
 @pytest.mark.parametrize('case', ['valid', 'source_ref', 'source_pointer', 'tail_ref', 'tail_pointer',
                                   'uncalled_next', 'unclosed_next', 'unclosed_frame', 'loop_exit',
                                   'overlap', 'named_tail', 'data_overlap', 'tail_data_overlap', 'shared_delay',

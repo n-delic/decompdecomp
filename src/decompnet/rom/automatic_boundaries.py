@@ -645,7 +645,7 @@ def _unentered_invalid_delay_fragments(functions, data, image, console, segments
     for previous, fn, following in zip(ordered, ordered[1:], ordered[2:]):
         if (fn not in candidates or owner(fn)[0] < 0 or owner(fn) != owner(previous) or owner(fn) != owner(following)
                 or previous.vram+previous.size != fn.vram or fn.vram+fn.size != following.vram
-                or not 12 <= fn.size <= 32 or fn.name != f'func_{fn.vram:08X}' or fn.entry_aliases
+                or not 12 <= fn.size <= 64 or fn.name != f'func_{fn.vram:08X}' or fn.entry_aliases
                 or following.vram not in direct_calls or not any(
                     not fn.rom <= source < fn.rom+fn.size and image[source:source+1] and image[source] >> 2 == 3
                     for source, _ in references.get(following.vram, ()))
