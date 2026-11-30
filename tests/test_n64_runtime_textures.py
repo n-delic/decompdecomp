@@ -37,6 +37,7 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
         indexed_bitstream_images,
         runtime_audio,
         runtime_burp_models,
+        runtime_lz30_textures,
         runtime_packed_graphics,
         runtime_ptr_audio,
         runtime_repeated_models,
@@ -62,6 +63,8 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
                          for n in (11, 12)] if b'later' in snapshots else [])
     monkeypatch.setattr(runtime_repeated_models, 'regions', lambda image, snapshots, **kwargs:
                         [dict(offset=13, size=1, layout='repeated-model')] if b'later' in snapshots else [])
+    monkeypatch.setattr(runtime_lz30_textures, 'regions', lambda image, snapshots, **kwargs:
+                        [dict(offset=14, size=1, layout='lz30-textures')] if b'later' in snapshots else [])
     def packed(image,snapshots,**kwargs):
         name = 'later' if b'later' in snapshots else 'opening'
         return [dict(offset=7,layout='runtime-packed-model',meshes=[dict(commands=name,base=0,vertices=4,triangles=2)])]
@@ -73,7 +76,7 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
     monkeypatch.setattr(indexed_bitstream_images,'directories',lambda *args:[])
     result = runtime_textures.observe(rom.read_bytes(),rom,sha1(rom.read_bytes()).hexdigest(),
         context={'runtime_scene':dict(vis=12000,inputs='600:START,608:',controller_pak=True)})
-    assert {a['offset'] for a in result} == {1,2,7,9,10,13}
+    assert {a['offset'] for a in result} == {1,2,7,9,10,13,14}
     assert {a['polygon_offset'] for a in result if a['offset'] == 10} == {11, 12}
     model = next(a for a in result if a['offset']==7)
     assert {m['commands'] for m in model['meshes']} == {'opening','later'}

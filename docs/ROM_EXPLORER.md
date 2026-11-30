@@ -232,6 +232,11 @@ the loaded copy, scene placement, materials and animation remain unidentified.
 
 ### Automatic native textures
 
+N64 scene scans can trace segmented F3DEX2 tasks and find CI4 textures in
+supported flagged back-reference resources. Each complete decoded bitmap is
+checked against the captured load; the preview uses the palette captured in
+RAM, whose cartridge source may be unknown.
+
 N64 scans recognize source-assisted indexed texture banks, including RNC methods 1 and 2.
 Recognition checks the nested offset tables, format, dimensions, every bitmap and palette
 extent, and both compression checksums. Supported variants are CI8/RGBA16, CI4/RGBA16, CI4/IA16, RGBA32 and a fixed
