@@ -1218,6 +1218,19 @@ def _apply_overlap_scopes(config, existing, active):
                        symbol_name_format_no_rom=f'$VRAM_{name}')
 
 
+def _ambiguous_overlay_scope(body, known, runtime_banks, config, observed_scope):
+    """Keep a captured body only when an existing or separate scope resolves it."""
+    from . import runtime_scoped
+
+    lo, hi, address = body
+    overlaps = any(s.exclusive_ram_id and s.vram - s.rom_start == address - lo or
+                   s.vram - s.rom_start != address - lo and
+                   s.vram < address + hi - lo and address < s.vram + s.rom_end - s.rom_start
+                   for s in known)
+    return (overlaps and not runtime_scoped.inherited_scope(body, known) and not observed_scope
+            and not runtime_scoped.separate_runtime_scope(body, known, runtime_banks, config))
+
+
 def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *, prepare_split=None,
                      checkpoint=None, expected_config=None, executed_bodies=(), runtime_observations=()) -> list[tuple[int, int, int]]:
     """In a project that exists, the functions its split left as data that an import would now find (complete_gaps,
@@ -1364,11 +1377,8 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
         # describe the same mapping. Only differing scopes are ambiguous.
         return next(iter(scopes)) if len(scopes) == 1 else ''
 
-    ambiguous = [body for body in new if any(
-                     s.exclusive_ram_id and s.vram - s.rom_start == body[2] - body[0] or
-                     s.vram - s.rom_start != body[2] - body[0] and
-                     s.vram < body[2] + body[1] - body[0] and body[2] < s.vram + s.rom_end - s.rom_start
-                     for s in known) and not runtime_scoped.inherited_scope(body, known) and not overlap_scope(body)]
+    ambiguous = [body for body in new if _ambiguous_overlay_scope(
+        body, known, runtime_banks, cfg, overlap_scope(body))]
     if ambiguous:
         log(f'Deferred {len(ambiguous)} candidate bodies whose overlay scope is ambiguous.')
         new = [body for body in new if body not in ambiguous]

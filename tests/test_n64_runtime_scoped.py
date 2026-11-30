@@ -347,6 +347,23 @@ def test_runtime_bank_scope_requires_observation_and_a_gap_past_an_overlay():
     assert separate_runtime_scope(body, segments[:1], bank, config) == ''
 
 
+def test_captured_body_can_get_a_separate_scope_before_ambiguity_deferral():
+    from decompnet.consoles.n64.code import _ambiguous_overlay_scope
+    from decompnet.rom.split import Segment
+
+    segments = [Segment('main', 0x100, 0x200, 0x80000000),
+                Segment('overlay', 0x300, 0x380, 0x80000200, 'first'),
+                Segment('other', 0x400, 0x480, 0x80000200, 'second'),
+                Segment('later', 0x600, 0x680, 0x80000400, 'third')]
+    config = {'segments': [{'type': 'code', 'start': 0x100, 'vram': 0x80000000, 'bss_size': 0x40},
+                           {'type': 'bin', 'start': 0x200}, [0x1000]]}
+    body = (0x500, 0x510, 0x80000300)
+    assert not _ambiguous_overlay_scope(body, segments, [(0x500, 0x580, 0x80000300)], config, '')
+    assert _ambiguous_overlay_scope(body, segments, [], config, '')
+    overlap = (0x500, 0x510, 0x80000210)
+    assert _ambiguous_overlay_scope(overlap, segments, [(0x500, 0x580, 0x80000210)], config, '')
+
+
 def test_missing_emulator_is_reported_without_starting_a_game(tmp_path, monkeypatch):
     from decompnet.consoles.n64 import emulator
 
