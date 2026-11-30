@@ -194,7 +194,7 @@ def test_apply_installs_what_a_fresh_check_finds(monkeypatch):
     installed = []
     monkeypatch.setattr(updates, "install", lambda found, log=print: installed.append(found))
     up = updates.Updater(lambda: None, 0, "")
-    monkeypatch.setattr(updates, "restart", lambda port, secret, window: None)
+    monkeypatch.setattr(updates, "restart", lambda port, secret, window, serve=False: None)
     up.last = old
     up.apply()
     import threading
@@ -305,7 +305,7 @@ def test_settings_switch_between_releases_and_a_branch(monkeypatch):
     monkeypatch.setattr(updates, "can_apply", lambda: (True, ""))
     installed = []
     monkeypatch.setattr(updates, "install", lambda found, log=print: installed.append(found["current"]["channel"]))
-    monkeypatch.setattr(updates, "restart", lambda port, secret, window: None)
+    monkeypatch.setattr(updates, "restart", lambda port, secret, window, serve=False: None)
     updates.Updater(lambda: None, 0, "").apply("release")
     import threading
     for t in threading.enumerate():
