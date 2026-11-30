@@ -1,9 +1,11 @@
 /* Local, bounded asset previews and inspectable buffer chains. No autoplay. */
 const ROM_ASSET_FORMATS=[['auto','Detect asset / bank'],['rgba8888','RGBA 8888'],['rgb888','RGB 888'],['rgba5551-be','RGBA 5551 (big endian)'],['rgb565-le','RGB 565 (little endian)'],['rgb565-be','RGB 565 (big endian)'],['ia4','Intensity + alpha 4-bit'],['ia8','Intensity + alpha 8-bit'],['ia16','Intensity + alpha 16-bit'],['i4','Intensity 4-bit'],['i8','Intensity 8-bit'],['ci4','Indexed 4-bit + palette'],['ci8','Indexed 8-bit + palette'],['palette-rgba5551','Palette RGBA 5551'],['palette-ia16','Palette intensity + alpha'],['pcm-s16le','PCM signed 16-bit little endian'],['pcm-s16be','PCM signed 16-bit big endian'],['pcm-u8','PCM unsigned 8-bit']];
-function romAssetForView(region, kind) {
-  const primary=region.detected_asset;
-  if(primary?.kind===kind || (kind==='3d model' && primary?.media==='model'))return primary;
-  return region.evidence?.find(asset=>asset.kind===kind && asset.preview_settings);
+function romAssetForView(region, view) {
+  const [kind,...parts]=view.split(':'),layout=parts.join(':'),primary=region.detected_asset;
+  const matches=asset=>(asset?.kind===kind || (kind==='3d model' && asset?.media==='model')) &&
+    (!layout || asset.layout===layout);
+  if(matches(primary))return primary;
+  return region.evidence?.find(asset=>matches(asset) && asset.preview_settings);
 }
 
 function stopRomAssetAudio(root=$('dialogBody')) {

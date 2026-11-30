@@ -98,15 +98,19 @@ function romTextureBanks(report) {
   for(const row of report?.regions || []) {
     const primary=row.detected_asset;
     const secondary=primary && ['audio','model','metadata'].includes(primary.media);
-    const asset=secondary ? romAssetForView(row,'image') : primary || row.evidence?.find(e=>e.kind==='image' && e.size);
-    if(!asset || ['audio','model','metadata'].includes(asset.media) || row.kind==='code')continue;
-    const key=`${asset.offset}:${asset.size}`;
-    if(!banks.has(key))banks.set(key,{key,region:row.id,offset:asset.offset,size:asset.size,asset,assetView:secondary?'image':undefined,
-      name:row.annotation?.name || row.symbols?.[0]?.name || asset.label || 'Texture bank',direct:new Set(),traced:new Set()});
-    const bank=banks.get(key);
-    if(row.annotation?.name && !bank.annotated){bank.name=row.annotation.name;bank.annotated=true;}
-    for(const name of row.direct_function_refs || [])bank.direct.add(name);
-    for(const name of row.traced_function_refs || [])bank.traced.add(name);
+    const first=secondary ? romAssetForView(row,'image') : primary || row.evidence?.find(e=>e.kind==='image' && e.size);
+    const assets=[first,...(row.evidence||[]).filter(e=>e.kind==='image' && e.preview_settings)];
+    for(const asset of assets) {
+      if(!asset || ['audio','model','metadata'].includes(asset.media) || row.kind==='code')continue;
+      const key=`${asset.offset}:${asset.size}:${asset.layout || ''}`;
+      const assetView=asset===primary ? undefined : asset.layout ? `image:${asset.layout}` : 'image';
+      if(!banks.has(key))banks.set(key,{key,region:row.id,offset:asset.offset,size:asset.size,asset,assetView,
+        name:row.annotation?.name || row.symbols?.[0]?.name || asset.label || 'Texture bank',direct:new Set(),traced:new Set()});
+      const bank=banks.get(key);
+      if(row.annotation?.name && !bank.annotated){bank.name=row.annotation.name;bank.annotated=true;}
+      for(const name of row.direct_function_refs || [])bank.direct.add(name);
+      for(const name of row.traced_function_refs || [])bank.traced.add(name);
+    }
   }
   return [...banks.values()].map(bank=>({...bank,direct:[...bank.direct].sort(),traced:[...bank.traced].filter(name=>!bank.direct.has(name)).sort(),
     format:bank.asset.layout==='mipmap-rgba16' ? 'RGBA16 mipmap' : bank.asset.preview_settings?.display_format || bank.asset.preview_settings?.format || bank.asset.format || bank.asset.label,

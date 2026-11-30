@@ -295,3 +295,21 @@ def test_ring12_runtime_mesh_reaches_console_preview():
                  meshes=[dict(commands=commands.hex())], preview_settings=dict(source='rom', offset=0))
     result = get('n64').asset_preview(bytes(packed), asset, {})
     assert result['media'] == 'model' and result['triangles'] == 4
+
+
+def test_indexed_archive_texture_reaches_console_preview(monkeypatch):
+    import hashlib
+
+    from decompassets.n64 import indexed_archive_textures
+    from decompnet.consoles import get
+
+    data = bytes(range(256))*8 + bytes(range(32))
+    monkeypatch.setattr(indexed_archive_textures.indexed_runtime_archive, 'unpack', lambda *_: data)
+    item = dict(format='ci4', offset=0, width=64, height=64, palette_offset=2048,
+                palette_format='rgba5551-be')
+    asset = dict(layout='indexed-archive-textures', offset=0, size=1, compressed=True,
+                 digest=hashlib.sha256(data).hexdigest(), textures=[item], reason='bounded list',
+                 preview_settings=dict(format='auto', source='rom', offset=0, texture=0))
+    result = get('n64').asset_preview(b'x', asset, {'texture': 0})
+    assert result['media'] == 'image'
+    assert (result['details']['width'], result['details']['height']) == (64, 64)

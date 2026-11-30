@@ -29,6 +29,17 @@ function setup(){
 (async()=>{
   {
     const t=setup();
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/rom-textures.js'),'utf8'),t.context);
+    t.context.region={id:'x',kind:'3d model',detected_asset:{kind:'3d model',media:'model',offset:8,size:40},evidence:[
+      {kind:'image',media:'image',layout:'captured',offset:8,size:40,preview_settings:{format:'auto'}},
+      {kind:'image',media:'image',layout:'archive',offset:8,size:40,preview_settings:{format:'auto'}}]};
+    const banks=t.run('romTextureBanks({regions:[region]})');
+    assert.equal(banks.length,2);
+    assert.deepEqual(Array.from(banks,x=>x.assetView),['image:captured','image:archive']);
+    assert.equal(t.run("romAssetForView(region,'image:archive').layout"),'archive');
+  }
+  {
+    const t=setup();
     assert.equal(t.run("romModelMode({has_vertex_colors:true})"),'solid');
     assert.equal(t.run("romModelMode({has_vertex_colors:true,materials:[{image:'x'}]})"),'textured');
     assert.equal(t.run("romModelMode({})"),'wireframe');

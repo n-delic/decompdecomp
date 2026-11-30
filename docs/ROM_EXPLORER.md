@@ -294,6 +294,14 @@ partial packs, odd-width packed CI4 rows, ZIP64, split/encrypted archives and ot
 methods remain unclassified. Other archived asset formats need separate format adapters.
 The updated scan revision refreshes existing maps on tab entry, retaining local notes.
 
+### Textures in indexed model archives
+
+Some indexed compressed archive members contain closed display lists that load CI4 or CI8
+textures and palettes from the same member. ROM Explorer exposes the bounded textures as
+an image view alongside the member's local model view. The display list proves the format,
+dimensions and palette; runtime use, model material bindings and scene placement remain
+unverified. The member is checked again before previewing.
+
 ### Texture browser and playback
 
 Open the sibling **Texture browser** card for detected banks and structurally recognized
