@@ -12,6 +12,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
     """Return assets backed by captured RAM and unique bytes in the analysis image."""
     from decompassets.n64 import (
         runtime_audio,
+        runtime_lz30_models,
         runtime_lz30_textures,
         runtime_packed_graphics,
         runtime_ptr_audio,
@@ -313,6 +314,8 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
             direct += runtime_repeated_models.regions(image, snapshots,
                 check=getattr(log, 'check_cancel', lambda: None), progress=progress)
             direct += runtime_lz30_textures.regions(image, snapshots,
+                check=getattr(log, 'check_cancel', lambda: None), progress=progress)
+            direct += runtime_lz30_models.regions(image, snapshots,
                 check=getattr(log, 'check_cancel', lambda: None), progress=progress)
             # The idle and scripted runs may see the same texture. Preserve
             # distinct captured palettes while avoiding duplicate map regions.

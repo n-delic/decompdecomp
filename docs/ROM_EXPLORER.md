@@ -230,6 +230,11 @@ Scene scans can also preview nonplanar local mesh batches when the captured vert
 bytes occur at several identical cartridge offsets. The preview reports their count;
 the loaded copy, scene placement, materials and animation remain unidentified.
 
+For supported packed-vertex resources, scene scans can also match the positions
+and texture coordinates of a captured local mesh batch to one recognized decoded
+resource. Triangle commands and vertex colors come from the capture; scene
+placement, materials and animation are not reconstructed.
+
 ### Automatic native textures
 
 N64 scene scans can trace segmented F3DEX2 tasks and find CI4 textures in
