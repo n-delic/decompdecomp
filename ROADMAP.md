@@ -2029,8 +2029,9 @@ tracks with a uniquely resolved wave bank have bounded stereo previews. Archived
 channel-table playback and additional bank adapters remain planned.
 Checked named LZO filesystem members also expose libmus sample banks and row-major
 indexed, intensity and RGBA16 image previews; the image interpretations are inferred
-from their stored layout. Multi-plane previews show the color plane and disclose that
-the four-bit plane is not rendered. Named compressed libmus songs and effects preview against their
+from their stored layout. Multi-plane previews use the four-bit plane as inferred alpha
+when it agrees with the color plane's transparency bit, and otherwise disclose the
+unrendered plane. Named compressed libmus songs and effects preview against their
 matching validated sample banks at an inferred playback rate; paired numbered effects can
 also use an inferred shared bank, as can songs linked by consistent ROM pointer tables.
 Original transparency and
