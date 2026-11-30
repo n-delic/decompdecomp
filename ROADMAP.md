@@ -271,6 +271,10 @@
   returns, excluding unreferenced alignment padding. Fresh private-cartridge import
   has no boundary findings and exports an identical ROM without saved decisions.
 
+- Done: MIPS imports keep a boot string as data when an existing data symbol,
+  a direct call and a trapping boot stub establish that its printable suffix was
+  misidentified as a function. Independent entries and overlapping mappings remain.
+
 - Done: N64 imports separate a returning TLB boot stub from compiled code when
   distinct direct calls strongly agree with an established later load mapping.
   Explicit data/BSS, competing mappings and uncertain boundaries are left unchanged.

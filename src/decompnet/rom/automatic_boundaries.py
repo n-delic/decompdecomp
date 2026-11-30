@@ -1651,6 +1651,10 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
                                      data_entry_targets, data)):
             recovered_data.append(DataSymbol(fn.name, fn.vram, fn.rom, fn.size, 'data'))
             continue
+        if (boot_string_suffix(fn, following, image, order, segments, data, entered)
+                and not data_index.overlaps(fn.rom, fn.rom+fn.size)):
+            recovered_data.append(DataSymbol(fn.name, fn.vram, fn.rom, fn.size, 'data', boundary_proven=True))
+            continue
         if (fn.size == 4 and fn.lines[0].word == 0x30000000
                 and fn.vram not in data_entry_targets
                 and leading_constant_padding(fn, following, image, order, segments, direct_calls, entered-{fn.vram})
@@ -2954,6 +2958,50 @@ def terminal_descending_halfwords(fn, previous, image, order, segments):
     steps = [a-b for a,b in zip(values,values[1:])]
     return (all(v < 0 for v in values) and all(0 < step <= 512 for step in steps)
             and all(b <= a+2 for a,b in zip(steps,steps[1:])))
+
+def boot_string_suffix(fn, following, image, order, segments, data, entered):
+    """A boot stub's recorded text continues into an apparent function before its called entry."""
+    if (following is None or fn.size not in (4, 8, 12, 16) or fn.entry_aliases or fn.labels
+            or following.vram % 16
+            or following.vram-following.rom != fn.vram-fn.rom
+            or not 4 <= following.rom-(fn.rom+fn.size) <= 16
+            or following.rom+4 > len(image) or not is_frame(following.lines[0].word)
+            or any(image[fn.rom+fn.size:following.rom])):
+        return False
+    tail = image[fn.rom:fn.rom+fn.size]
+    if (tail != b''.join(line.word.to_bytes(4, order) for line in fn.lines)
+            or not all(32 <= value <= 126 for value in tail)):
+        return False
+    for symbol in data:
+        if (symbol.rom is None or symbol.kind not in ('data', 'string') or not 20 <= symbol.size <= 128
+                or symbol.rom+symbol.size != fn.rom or symbol.vram+symbol.size != fn.vram
+                or symbol.rom < 12 or image[symbol.rom:symbol.rom+4] != bytes(4)):
+            continue
+        prefix = image[symbol.rom+4:fn.rom]
+        text = prefix+tail
+        if (len(prefix) < 16 or len(text) < 24 or b' ' not in text
+                or not all(32 <= value <= 126 for value in prefix)):
+            continue
+        # The stub calls the later entry, then stops before this recorded text.
+        call = int.from_bytes(image[symbol.rom-12:symbol.rom-8], order)
+        trap = int.from_bytes(image[symbol.rom-4:symbol.rom], order)
+        source = symbol.vram-12
+        target = ((source+4) & 0xf0000000) | ((call & 0x3ffffff) << 2)
+        if (call >> 26 != 3 or target != following.vram
+                or image[symbol.rom-8:symbol.rom-4] != bytes(4) or trap & 0xfc00003f != 0x0d):
+            continue
+        if any(address in entered or address.to_bytes(4, order) in image
+               for address in range(fn.vram, following.vram, 4)):
+            continue
+        mapping = fn.vram-fn.rom
+        if any((segment.vram-segment.rom_start != mapping
+                and (segment.rom_start < following.rom and fn.rom < segment.rom_end
+                     or segment.vram < following.vram and fn.vram < segment.vram+segment.rom_end-segment.rom_start))
+               for segment in segments):
+            continue
+        return True
+    return False
+
 
 def terminal_symbol_record(fn, previous, image, order, segments):
     """Recognize a short fragment immediately before paired symbol records."""
