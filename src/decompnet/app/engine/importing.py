@@ -533,7 +533,7 @@ class ImportMixin:
                     db.execute("DELETE FROM symbols WHERE project_id=?", (pid,))
 
                 from ...rom.shared_entries import intentional
-                shared_entries = intentional(res.functions, console, res.segments)
+                shared_entries = intentional(res.functions, console, res.segments, rom)
                 lost = []
                 for name, old in gone.items():
                     if name in getattr(res, 'retained_join_archives', ()):
@@ -789,7 +789,7 @@ class ImportMixin:
         # Automatic boundary fixes invalidate earlier shared-entry evidence.
         # Reprove it against the final stored split before a helper can claim it.
         from ..boundary_review import refresh_shared_entries
-        refresh_shared_entries(self, self.project_row(slug), console, res.segments, res.functions)
+        refresh_shared_entries(self, self.project_row(slug), console, res.segments, res.functions, rom)
         console.after_import(self, slug, chosen=chosen, log=log)
         if reimport is not None and backup is not None:
             try:

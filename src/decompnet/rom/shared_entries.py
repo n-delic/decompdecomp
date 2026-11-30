@@ -8,6 +8,8 @@ _STRAIGHT = frozenset(('addiu', 'lui', 'lwc1', 'add.s', 'lw', 'sw', 'sll', 'srl'
 
 
 def _straight(line):
+    if line.word == 0:  # a real NOP can be part of a load-delay schedule
+        return True
     if line.mnemonic.lower() in _STRAIGHT:
         return True
     # A move between argument registers (OR with zero) is a common entry
@@ -18,8 +20,17 @@ def _straight(line):
             and 4 <= (word >> 11) & 31 <= 7)
 
 
-def intentional(functions, console, segments):
-    """Return evidence for unambiguous calls to both adjacent MIPS entries.
+def _aligned_pointer(image, word):
+    at = image.find(word)
+    while at >= 0:
+        if at % 4 == 0:
+            return True
+        at = image.find(word, at + 1)
+    return False
+
+
+def intentional(functions, console, segments, image=None):
+    """Return evidence for independently called MIPS entries sharing a tail.
 
     This does not classify code as handwritten assembly or make a C match: it
     records that the extent is an intentional entry into a shared tail.
@@ -41,6 +52,7 @@ def intentional(functions, console, segments):
                 delta = line.word & 0xffff
                 transfers.add(line.vram + 4 + (delta - 0x10000 if delta & 0x8000 else delta) * 4)
     result = {}
+    raw_references = None
     for fn in functions:
         if fn.piece or not 0 < fn.size <= 256 or counts[fn.vram] != 1 or fn.vram not in calls:
             continue
@@ -52,7 +64,29 @@ def intentional(functions, console, segments):
                 at in transfers for at in range(fn.vram + 4, fn.vram + fn.size, 4)):
             continue
         tail = by_address.get(fn.vram + fn.size)
-        if (tail is None or tail.piece or tail.size < 8 or tail.vram not in calls or tail.rom != fn.rom + fn.size
+        gap = 0
+        if tail is None and image is not None:
+            gap = 4
+            address = fn.vram + fn.size
+            tail = by_address.get(address + gap)
+            if tail is None:
+                continue
+            # A gap is safe only if no mapped instruction or aligned stored pointer
+            # can enter it, including bytes absent from the function list.
+            if raw_references is None:
+                from ..arch.mips_references import references
+
+                raw_references = {target for segment in segments
+                                  for target, _, _ in references(image, segment.rom_start,
+                                                                 min(segment.rom_end, len(image)), segment.vram,
+                                                                 big_endian=console.big_endian)}
+            word = address.to_bytes(4, 'big' if console.big_endian else 'little')
+            if (address in raw_references or address in transfers or image[fn.rom + fn.size:fn.rom + fn.size + 4] != bytes(4)
+                    or _aligned_pointer(image, word)
+                    or any(other is not fn and other.vram <= address < other.vram + other.size
+                           for other in functions)):
+                continue
+        if (tail is None or tail.piece or tail.size < 8 or tail.vram not in calls or tail.rom != fn.rom + fn.size + gap
                 or tail.segment != fn.segment or not owners[0].contains(tail.vram, tail.size)
                 or tail.rom + tail.size > owners[0].rom_end
                 or not calls[fn.vram] - {fn.vram, tail.vram}
@@ -60,5 +94,6 @@ def intentional(functions, console, segments):
                     line.word.to_bytes(4, 'big' if console.big_endian else 'little') for line in tail.lines))):
             continue
         result[fn.name] = {'tail': tail.name, 'tail_vram': tail.vram,
-                           'evidence': 'Both adjacent entries have independent direct calls; the prefix falls through into the complete shared tail.'}
+                           'evidence': 'Both entries have independent direct calls; the prefix falls through into the complete shared tail'
+                                       + (' through a verified NOP.' if gap else '.')}
     return result
