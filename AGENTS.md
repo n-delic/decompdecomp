@@ -33,8 +33,11 @@ you to work on that checkout. A request to implement, test or merge a change doe
 - Check `git rev-parse --show-toplevel` and `git status --short --branch` in the new worktree. Use its
   absolute path as the working directory for commands and as the target for edits. Check the path again
   when resuming or handing off work. Run dependency sync and tests there, using that worktree's own environment.
-- Commit in the task worktree, open a pull request, and merge it once required checks pass so the user
-  can test from `main`. Leave pulling and syncing the app checkout to the user unless they ask you to do it.
+- Commit in the task worktree, open a pull request, and **do not finish a task with an open unmerged PR**:
+  after `gh pr create`, wait for required checks (`gh pr checks --watch`), merge with
+  `gh pr merge --squash --delete-branch` (or `gh pr merge --auto --squash --delete-branch` if auto-merge is enabled),
+  and remove the task worktree before your final reply so the user can test from `main`. Leave pulling and syncing
+  the app checkout to the user unless they ask you to do it.
 - If you accidentally touch the app checkout, stop editing there. Inspect the diff, preserve any changes
   you did not make, and tell the user before changing a checkout in use by the app.
 
