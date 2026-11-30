@@ -2025,7 +2025,7 @@ display pages by imported data symbols or loader extents, with an ungroup contro
 comparison gallery tries common row-major formats/dimensions and palettes; a linked usage
 summary separates address references, loaders and buffer consumers. A fitted, rotatable
 wireframe viewer supports manual integer/float vertex layouts and optional index buffers.
-Runtime-backed chunked RNC scene files can expose local models after validating nested directories, vertex relocations and closed display lists. Supported CI4/CI8 textures, per-corner UVs and primitive colors follow bounded material commands; unsupported materials fall back to neutral geometry. Lighting, combiner effects, scene placement and animation remain incomplete.
+Runtime-backed chunked RNC scene files can expose local models after validating nested directories, vertex relocations and closed display lists. Supported CI4/CI8 textures, per-corner UVs and primitive colors follow bounded material commands; linked material images are also selectable in the texture browser, and unsupported materials fall back to neutral geometry. Lighting, combiner effects, scene placement and animation remain incomplete.
 
 When an entire ordered triangle topology uniquely links a packed-frame capture to a scene model, the model browser also offers the captured pose with the scene's static textures and UVs. These are sampled poses, not reconstructed animation clips.
 
