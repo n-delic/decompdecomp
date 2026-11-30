@@ -1243,6 +1243,25 @@ def test_long_zero_alignment_before_pointer_named_closed_function(case):
     assert any(fn.rom == 64 for fn in result)
 
 
+@pytest.mark.parametrize('case', ['callback', 'entry_in_padding', 'no_reference', 'unclosed'])
+def test_long_zero_alignment_before_materialized_closed_function(case):
+    entry = BASE + 64
+    body = list(BODY)
+    if case == 'unclosed':
+        body[-2] = 0x03200008
+    words = [*BODY, *([0] * 8), *body, 0x3c058000, 0x24a51040, 0x03e00008, 0]
+    image, functions, segments = fixture(words, cuts=(0, 32, 36, 64, 96, len(words)*4))
+    caller = functions[4]
+    if case != 'no_reference':
+        caller.lines[0] = replace(caller.lines[0], operands=f'$a1, %hi(func_{entry:08X})')
+        caller.lines[1] = replace(caller.lines[1], operands=f'$a1, $a1, %lo(func_{entry:08X})')
+    if case == 'entry_in_padding':
+        image += (BASE + 32).to_bytes(4, 'big')
+    result = repair([functions[i] for i in (0, 1, 3, 4)], [], image, consoles.get('n64'), segments)
+    assert (32 in {fn.rom for fn in result}) == (case != 'callback')
+    assert any(fn.rom == 64 for fn in result)
+
+
 @pytest.mark.parametrize('case', ['directory', 'damaged directory', 'named entry'])
 def test_terminal_scalar_alignment_before_halfword_data(case):
     data = [0, 0, 0x8000, 0x8000, 0x4000, 0x4000, 0, 27, 0xff800000, 0, 0, 0, *range(1,9)]
