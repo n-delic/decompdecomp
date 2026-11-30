@@ -7,6 +7,7 @@ use, which every sync can add to.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import shutil
@@ -51,6 +52,22 @@ def version():
 def standalone(root):
     script = root/'build.py'
     return script.is_file() and 'HAVE_DECOMPNET' in script.read_text(encoding='utf-8')
+
+
+def in_c(root):
+    """How many functions `root`'s build has in C, or None when that can't be read."""
+    path = Path(root)/'build.json'
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return _in_c(path, stat.st_mtime_ns, stat.st_size)
+
+
+@functools.lru_cache(maxsize=32)  # (the status asks often, and a build.json can be megabytes)
+def _in_c(path, modified, size):
+    functions = _json(path).get('functions')
+    return sum(bool(f.get('c')) for f in functions) if isinstance(functions, list) else None
 
 
 def outdated(root):

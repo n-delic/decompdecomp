@@ -172,6 +172,7 @@ function renderRepositoryAutoCommit(state = {}) {
       : sync.last_run ? `Build sync: ${sync.accepted || 0} match(es) added${sync.skipped ? `, ${sync.skipped} skipped` : ""} at ${new Date(sync.last_run * 1000).toLocaleTimeString()}${sync.last_commit ? " · " + sync.last_commit.slice(0, 8) : ""}.`
       : "";
     if (note) status.textContent += ` · ${note}`;
+    if (sync.in_c != null) status.textContent += ` · C in build: ${sync.in_c.toLocaleString()} of ${sync.matched.toLocaleString()} matched`;
   }
   status.classList.toggle("err", !!state.error || !!(sync && sync.error));
 }

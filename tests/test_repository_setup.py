@@ -857,3 +857,89 @@ def test_repo_init_retries_git_without_exporting_the_tree_again(project, monkeyp
     monkeypatch.setattr(repository_setup, "git", original_git)
     state = repository_setup.run(net, "game", "init", "", lambda _: None)
     assert state["rebuildable"] and state["repository"]
+
+
+def build_with(net, monkeypatch, sources, *, identical=True, calls=None):
+    """Make the homemade export a build whose C is `sources`, {function: C}."""
+    import json
+
+    def export(net, slug, out, log):
+        if calls is not None:calls.append(1)
+        (out/'src/game').mkdir(parents=True)
+        (out/'asm').mkdir()
+        (out/'build.py').write_text('# build\n')
+        (out/'baserom.bin').write_bytes(b'PRIVATE ROM')
+        (out/'asm/f.s').write_text(f'# extraction {len(sources)}\n')
+        (out/'README.md').write_text(f'# Game\n\n{len(sources)} of 9 functions are C that compiles to the original.\n')
+        for name, text in sources.items():
+            (out/f'src/game/{name}.c').write_text(text)
+        functions = [{'name': name, 'c': f'src/game/{name}.c'} for name in sources] or [{'name': 'f'}]
+        (out/'build.json').write_text(json.dumps({'platform': 'n64', 'image': 'baserom.bin', 'functions': functions}))
+        return {'path': str(out), 'identical': identical, 'matched': len(sources)}
+
+    monkeypatch.setattr(net.console(net.project_row('game')), 'export_project', export)
+
+
+@pytest.fixture
+def created(project, monkeypatch):
+    """A repository whose build was generated before its matches, and not committed yet."""
+    net, root, _ = project
+    build_with(net, monkeypatch, {})
+    repository_setup.run(net, 'game', 'init', '', lambda _: None)
+    git(root, 'config', 'user.name', 'Test')
+    git(root, 'config', 'user.email', 'test@example.invalid')
+    with net.store.tx() as db:
+        matched = db.execute("UPDATE functions SET status='matched',matched_source='good C',best_source='good C',"
+                             "best_score=0").rowcount
+    net.progress.sync('game', force=True)
+    assert matched == 2
+    return net, root, matched
+
+
+def test_first_commit_has_the_matches_made_since_the_build_was_generated(created, monkeypatch):
+    net, root, matched = created
+    assert not list((root/'src').rglob('*.c'))
+    (root/'README.md').write_text((root/'README.md').read_text() + '\nMy own words.\n')
+    sources = {f'match{n}': f'void match{n}(void) {{}}\n' for n in range(matched)}
+    calls = []
+    build_with(net, monkeypatch, sources, calls=calls)
+    repository_setup.run(net, 'game', 'checkpoint', '', lambda _: None)
+    tracked = git(root, 'ls-files').splitlines()
+    assert 'src/game/match0.c' in tracked and 'progress/decompdecomp.json' in tracked
+    assert not any(name.startswith(('asm/', '.decomp-')) or name == 'baserom.bin' for name in tracked)
+    readme = git(root, 'show', 'HEAD:README.md')
+    assert f'{matched} of 9 functions are C' in readme and 'My own words.' in readme
+    assert (root/'asm/f.s').read_text() == f'# extraction {matched}\n'
+    assert [p.read_text() for p in root.glob('.decomp-extraction-backups/*/asm/f.s')] == ['# extraction 0\n']
+    # Only the first commit exports; build syncs keep it current after that.
+    build_with(net, monkeypatch, {}, calls=calls)
+    repository_setup.run(net, 'game', 'checkpoint', '', lambda _: None)
+    assert calls == [1]
+
+
+@pytest.mark.parametrize('problem', ['differs', 'cannot export', 'own source'])
+def test_first_commit_keeps_the_earlier_build_when_it_cannot_be_updated(created, monkeypatch, problem):
+    from decompnet.rom.export import ExportError
+    net, root, matched = created
+    build_with(net, monkeypatch, {f'match{n}': 'new\n' for n in range(matched)}, identical=problem != 'differs')
+    if problem == 'cannot export':
+        def refuse(*args, **kwargs):raise ExportError('overlapping banks')
+        monkeypatch.setattr(net.console(net.project_row('game')), 'export_project', refuse)
+    elif problem == 'own source':
+        (root/'src/game').mkdir(parents=True, exist_ok=True)
+        (root/'src/game/match0.c').write_text('mine\n')
+    before, lines = (root/'build.json').read_bytes(), []
+    repository_setup.run(net, 'game', 'checkpoint', '', lines.append)
+    assert (root/'build.json').read_bytes() == before and 'build.json' in git(root, 'ls-files').splitlines()
+    assert any('Kept the build made when' in line for line in lines)
+    if problem == 'own source':assert (root/'src/game/match0.c').read_text() == 'mine\n'
+
+
+def test_first_commit_still_refuses_an_edited_build(created, monkeypatch):
+    net, root, matched = created
+    calls = []
+    build_with(net, monkeypatch, {f'match{n}': 'new\n' for n in range(matched)}, calls=calls)
+    (root/'build.py').write_text('# mine\n')
+    with pytest.raises(NetworkError, match='changed before its first checkpoint: build.py'):
+        repository_setup.run(net, 'game', 'checkpoint', '', lambda _: None)
+    assert not calls and (root/'build.py').read_text() == '# mine\n'

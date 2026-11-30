@@ -1,11 +1,13 @@
 """Verified source repositories with portable app progress; game-derived files stay local."""
 import json
+import re
 import shutil
 import tempfile
 from pathlib import Path
 from uuid import uuid4
 
 from ..network import NetworkError
+from ..rom.export import BUILD_STEPS, OLD_BUILD_STEP, ExportError
 from ..rom.export_process import progress_step
 from . import bytematch, repository_sync, saves
 
@@ -116,6 +118,90 @@ def retired(root):
     if any(not isinstance(name, str) or not public('progress/'+name) for name in names):
         raise NetworkError('Invalid retired progress file list. No files were committed.')
     return set(names)
+
+
+COUNT = re.compile(r'(?m)^[\d,]+ of [\d,]+ functions are C that ')
+
+
+def refresh(net, slug, root, log):
+    """Before the first commit, export again when there are matches the build doesn't have: it is generated with the
+    repository, often minutes after the game is imported, and was then committed as it was, without any C. An edited
+    build, or an export that doesn't work, leaves the earlier verified build to be committed. Whether it changed."""
+    if not full(root) or not (root/MARKER).is_file() or not pending(root):return False
+    manifest = json.loads((root/'build.json').read_text(encoding='utf-8'))
+    if not isinstance(manifest.get('functions'), list):return False
+    proj = net.project_row(slug)
+    matched = net.project_store(slug).one(
+        "SELECT COUNT(*) n FROM functions WHERE project_id=? AND status='matched' AND matched_source IS NOT NULL "
+        "AND matched_source!=''", proj['id'])['n']
+    if sum(bool(f.get('c')) for f in manifest['functions']) >= matched:return False
+    record = json.loads((root/MARKER).read_text(encoding='utf-8'))
+    hashes = record.get('hashes') or {}
+    if any(name != 'README.md' and repository_sync.digest(repository_sync.inside(root, name)) != value
+           for name, value in hashes.items()):
+        return False  # (files() says which one changed)
+    try:
+        _export_again(net, slug, root, record, hashes, log)
+    except (NetworkError, ExportError) as error:
+        log(f'Kept the build made when this repository was created; a later build sync can add its matches. {error}')
+        return False
+    return True
+
+
+def _export_again(net, slug, root, record, hashes, log):
+    net.progress.sync(slug, force=True, logger=log)
+    if net.progress.errors.get(slug):raise NetworkError(net.progress.errors[slug])
+    proj = net.project_row(slug)
+    with tempfile.TemporaryDirectory(prefix='.decomp-repository-', dir=root.parent) as temporary:
+        stage = Path(temporary)/'tree'
+        log('Adding the matches made since this repository was created, and verifying the rebuild against your game…')
+        with net.progress.view():
+            result = net.console(proj).export_project(net, slug, stage, log=log)
+        if not result.get('identical'):
+            raise NetworkError('The new export did not reproduce the original game bytes. '+str(result.get('log', ''))[-800:])
+        getattr(log, 'check_cancel', lambda: None)()
+        bytematch.write_workflow(stage, json.loads((stage/'build.json').read_text(encoding='utf-8')), slug)
+        # The repository's own documents stay; only what its README says about the build follows the export.
+        count = COUNT.search((stage/'README.md').read_text(encoding='utf-8'))
+        for name in ('README.md', '.gitignore', *KEPT_DOCS):
+            if (root/name).is_file() and not (root/name).is_symlink():
+                shutil.copyfile(root/name, stage/name)
+        readme = (stage/'README.md').read_bytes().decode('utf-8')
+        newline = '\r\n' if '\r\n' in readme else '\n'
+        if count:readme = COUNT.sub(lambda _: count[0], readme, count=1)
+        if (stage/'requirements.txt').is_file():
+            readme = readme.replace(OLD_BUILD_STEP, BUILD_STEPS.replace('\n', newline))
+        (stage/'README.md').write_bytes(readme.encode('utf-8'))
+        managed = {p.relative_to(stage).as_posix(): repository_sync.digest(p) for p in (stage/'src').rglob('*')
+                   if p.suffix in ('.c', '.cpp')}
+        (stage/repository_sync.STATE).write_text(json.dumps({'format':1, 'owned':managed, 'accepted':[], 'verified_build':True}, indent=1)+'\n', encoding='utf-8')
+        generated = {p.relative_to(stage).as_posix() for p in stage.rglob('*')
+                     if p.is_file() and p.relative_to(stage).parts[0] not in ('build', 'progress')}
+        if any(p.is_symlink() for p in stage.rglob('*')):
+            raise NetworkError('The new export contains symbolic links.')
+        names = sorted(name for name in generated if public(name) and name != MARKER)
+        saved = [name for name in record.get('files', []) if name.startswith('progress/')]
+        (stage/MARKER).write_text(json.dumps({**record, 'files': sorted({*names, *saved, MARKER}),
+            'hashes': {name: repository_sync.digest(stage/name) for name in names}}, indent=1)+'\n', encoding='utf-8')
+        # Files the last export wrote are replaced, or removed when this one no longer has them. Extracted files
+        # aren't recorded: keep a local copy of any that differ, as prepare does.
+        removed = {name for name in hashes if name.startswith(('src/', 'include/')) and name not in generated}
+        files, baseline, backup = set(removed), {}, Path('.decomp-extraction-backups')/uuid4().hex
+        for name in sorted({*generated, *removed, MARKER}):
+            target = repository_sync.inside(root, name)
+            baseline[name] = previous = repository_sync.digest(target)
+            if name in removed or previous == repository_sync.digest(stage/name):
+                continue
+            if target.exists() and name not in hashes and name not in (MARKER, 'README.md'):
+                if previous is None or public(name):
+                    raise NetworkError('It would replace an existing file: '+name+'.')
+                copy = stage/backup/name
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(target, copy)
+                files.add((backup/name).as_posix())
+            files.add(name)
+        repository_sync.publish(root, stage, files, baseline, log)
+    log(f'The build now has {result.get("matched", len(managed))} function(s) in C.')
 
 
 def prepare(net, slug, path, root, log):

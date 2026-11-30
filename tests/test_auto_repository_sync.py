@@ -134,3 +134,13 @@ def test_by_hand_finds_the_last_synced_checkout_and_says_why_it_cannot(project, 
     with pytest.raises(NetworkError, match='existing changes'):
         auto_repository_sync.sync_now(net, 'game', str(repository), log=lambda line: None)
     assert 'existing changes' in auto_repository_sync.status(net, net.project_row('game'))['error']
+
+
+def test_status_shows_when_the_build_is_behind_the_matches(project):
+    net, pid, repository, calls = project
+    assert 'in_c' not in auto_repository_sync.status(net, net.project_row('game'))  # (no functions in its build.json)
+    (repository / 'build.json').write_text(json.dumps({'functions': [{'name': 'f'}, {'name': 'g'}]}))
+    state = auto_repository_sync.status(net, net.project_row('game'))
+    assert (state['in_c'], state['matched']) == (0, 1)
+    (repository / 'build.json').write_text(json.dumps({'functions': [{'name': 'f', 'c': 'src/f.c'}, {'name': 'g'}]}))
+    assert auto_repository_sync.status(net, net.project_row('game'))['in_c'] == 1

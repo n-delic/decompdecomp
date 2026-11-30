@@ -23,10 +23,18 @@ def _state(cfg):
 
 
 def status(net, proj):
-    state = _state(net.cfg(proj))
-    return {key: state.get(key, default) for key, default in
-            (('paused', False), ('phase', ''), ('error', ''), ('last_run', 0), ('last_commit', ''),
-             ('accepted', 0), ('skipped', 0))}
+    cfg = net.cfg(proj)
+    state = _state(cfg)
+    result = {key: state.get(key, default) for key, default in
+              (('paused', False), ('phase', ''), ('error', ''), ('last_run', 0), ('last_commit', ''),
+               ('accepted', 0), ('skipped', 0))}
+    # The saved matches and the build's C are different files: show when the build is behind.
+    root = cfg.get('auto_commit_folder') or cfg.get('repository_sync_folder')
+    if root and rebuildable_repository.full(Path(root)) and (count := build_tools.in_c(root)) is not None:
+        matched = net.project_store(proj['id']).one(
+            "SELECT COUNT(*) n FROM functions WHERE project_id=? AND status='matched'", proj['id'])['n']
+        result.update(in_c=count, matched=matched)
+    return result
 
 
 def _update(net, slug, **values):

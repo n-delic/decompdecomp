@@ -192,6 +192,8 @@ def run(net, slug, action, origin, log, *, github_name="", visibility="private")
                         log(f'{unsupported} Committing the saved progress in its current layout instead.')
                     root = root_at(path)
                     proj = net.project_row(slug)
+                elif action == 'checkpoint':
+                    rebuildable_repository.refresh(net, slug, build, log)
             if action == 'init':
                 if not net.is_rom(proj):raise NetworkError('Imported projects use their existing source checkout.')
                 root = root or path.parent
