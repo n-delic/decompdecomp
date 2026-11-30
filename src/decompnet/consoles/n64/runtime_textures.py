@@ -309,6 +309,9 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                                     tuple(item.get('face_materials', ())))
                         if layout in ('runtime-generated-lz-model', 'runtime-rnc-chunk-model', 'runtime-refpack-model', 'runtime-refpack-position-model'):
                             return item['data'], tuple(tuple(face) for face in item['faces'])
+                        if layout == 'runtime-f3dlx-packed-frames':
+                            return (item['data'], tuple(tuple(face) for face in item['faces']), tuple(item['frames']),
+                                    item['source_header'], item['source_size'], item['source_digest'])
                         if layout == 'runtime-chunked-model':
                             return item['vertex'], item.get('captured', (item['command'], item.get('command_size'))) 
                         if layout in ('runtime-zlib-model', 'runtime-packed-model', 'runtime-variable-lz-model'):
