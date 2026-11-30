@@ -551,6 +551,65 @@ def _unentered_call_before_prologue(functions, data, image, console, segments, o
     return [replacements.get(id(fn), fn) for fn in functions], removed
 
 
+def _unentered_prefix_before_frame(functions, data, image, console, segments, owner, explicit, pointers, references):
+    """Trim unentered prefix words before an independently entered closed framed function."""
+    from ..arch.mips_references import references as raw_references
+    from .split import DataSymbol
+
+    order = 'big' if console.big_endian else 'little'
+    names = {fn.name for fn in functions}
+    candidates = []
+    for fn in functions:
+        if (owner(fn)[0] < 0 or len(fn.lines) < 3 or fn.name != f'func_{fn.vram:08X}'
+                or fn.entry_aliases or is_frame(fn.lines[0].word)):
+            continue
+        for k in range(1, min(5, len(fn.lines) - 1)):
+            if is_frame(fn.lines[k].word):
+                candidates.append((fn, k))
+                break
+    if not candidates:
+        return functions, set()
+    targets = set()
+    for fn, k in candidates:
+        for i in range(k + 1):
+            targets.add(fn.vram + 4 * i)
+    source_lines = {line.rom for fn in functions for line in fn.lines}
+    address_refs = defaultdict(set)
+    if console.big_endian:
+        for segment in segments:
+            for target, source, kind in raw_references(
+                    image, segment.rom_start, min(segment.rom_end, len(image)), segment.vram):
+                if target in targets and source in source_lines:
+                    address_refs[target].add(source)
+    replacements, removed = {}, set()
+    for fn, k in candidates:
+        prefix_bytes = 4 * k
+        entry = fn.vram + prefix_bytes
+        if (f'func_{entry:08X}' in names
+                or any(a in explicit or a in pointers or references.get(a)
+                       or address_refs.get(a) or a in fn.labels or a.to_bytes(4, order) in image
+                       for a in range(fn.vram, entry, 4))):
+            continue
+        if not (any(not fn.rom <= source < fn.rom + fn.size for source, _ in references.get(entry, ()))
+                or any(not fn.rom <= source < fn.rom + fn.size for source in address_refs.get(entry, ()))):
+            continue
+        if (any(d.rom is not None and d.rom < fn.rom + prefix_bytes and fn.rom < d.rom + d.size for d in data)
+                or sum(s.rom_start < fn.rom + fn.size and fn.rom < s.rom_end for s in segments) != 1
+                or sum(s.vram < fn.vram + fn.size and fn.vram < s.vram + s.rom_end - s.rom_start
+                       for s in segments) != 1):
+            continue
+        if image[fn.rom:fn.rom + fn.size] != b''.join(line.word.to_bytes(4, order) for line in fn.lines):
+            continue
+        if called_extent(image, fn.rom + prefix_bytes, fn.rom + fn.size, entry, big_endian=console.big_endian,
+                         cpu=console.cpu_variant, asm_check=console.asm_reason) != fn.size - prefix_bytes:
+            continue
+        replacements[id(fn)] = replace(fn, name=f'func_{entry:08X}', vram=entry, rom=fn.rom + prefix_bytes,
+                                       lines=fn.lines[k:], labels={a for a in fn.labels if a >= entry})
+        data.append(DataSymbol(f'D_{fn.vram:08X}', fn.vram, fn.rom, prefix_bytes, 'data', boundary_proven=True))
+        removed.add(fn.rom)
+    return [replacements.get(id(fn), fn) for fn in functions], removed
+
+
 def _unentered_thread_prefixes(functions, data, image, console, segments, owner, explicit, pointers, references):
     """Preserve unreachable transfer words before an independently entered closed loop."""
     from ..arch.mips_gaps import extent
@@ -1094,7 +1153,10 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
         check=getattr(log, 'check_cancel', lambda: None))
     functions, coprocessor_fragments = _coprocessor_overlay_fragments(
         functions, data, image, console, segments, owner, explicit, pointers, references)
-    if dead_prefixes or dead_thread_prefixes or dead_invalid or dead_loop_calls or dead_frame_calls or coprocessor_fragments:
+    functions, dead_frame_prefixes = _unentered_prefix_before_frame(
+        functions, data, image, console, segments, owner, explicit, pointers, references)
+    if (dead_prefixes or dead_thread_prefixes or dead_invalid or dead_loop_calls
+            or dead_frame_calls or coprocessor_fragments or dead_frame_prefixes):
         starts = {fn.vram for fn in functions}
         names = {fn.name: fn.vram for fn in functions}
         for fn in functions:
@@ -1104,7 +1166,10 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
         pointers, references, direct_calls, transfer_targets, reference_bodies = _scan_image_and_references(
             functions, image, console, starts, slots, store_tails, shared, names)
         pointers = _discard_payload_pointers(pointers, image, order, console.import_nonpointer_ranges(image,segments))
-        log(f'Preserved {len(dead_prefixes)+3*len(dead_thread_prefixes)} unentered words before independently entered functions as data.')
+        if dead_prefixes or dead_thread_prefixes:
+            log(f'Preserved {len(dead_prefixes)+3*len(dead_thread_prefixes)} unentered words before independently entered functions as data.')
+        if dead_frame_prefixes:
+            log(f'Preserved {len(dead_frame_prefixes)} unentered prefixes before independently entered framed functions as data.')
         if dead_invalid:
             log(f'Preserved {len(dead_invalid)} unentered invalid-delay fragments as data.')
         if dead_loop_calls:
