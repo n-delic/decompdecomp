@@ -854,6 +854,24 @@ def test_multiword_alignment_between_a_return_and_an_aligned_frame(protect, fill
     assert [fn.rom for fn in result] == ([0,8,16] if protect else [0,16])
 
 
+@pytest.mark.parametrize('call_count,different_mapping,removed', [(2, False, True), (1, False, False), (2, True, False)])
+def test_long_prologue_alignment_requires_two_calls_in_same_mapping(call_count, different_mapping, removed):
+    from decompnet.rom.automatic_boundaries import multiword_alignment
+
+    target = BASE + 16
+    call = 0x0c000000 | ((target >> 2) & 0x3ffffff)
+    body = [0x24020001] * 7 + BODY
+    caller = [call, 0] * call_count + [0x03e00008, 0]
+    words = [0x03e00008, 0, 0x00040000, 0x00000021] + body + caller
+    end = 16 + len(body) * 4
+    image, functions, segments = fixture(words, cuts=(0, 8, 16, end, len(words) * 4))
+    if different_mapping:
+        functions[-1] = replace(functions[-1], vram=functions[-1].vram + 0x1000)
+    gaps = multiword_alignment(functions, image, 'big', lambda fn: (0, ''), set(), {}, set(), [],
+                               segments, consoles.get('n64'))
+    assert ((8, BASE + 8) in gaps) == removed
+
+
 @pytest.mark.parametrize('independent', [False, True])
 def test_audio_payload_pointer_does_not_protect_alignment(independent):
     import struct

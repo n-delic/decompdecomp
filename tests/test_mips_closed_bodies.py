@@ -174,3 +174,21 @@ def test_large_stack_frame_requires_a_matching_return(platform):
     words[-1]=0x27bd2010
     data=image(words,console.big_endian)
     assert called_extent(data,0,len(data),BASE,big_endian=console.big_endian,cpu=console.cpu_variant) is None
+
+
+def test_called_entry_can_allocate_frame_in_normal_conditional_delay_slot():
+    # Either branch path allocates the frame before converging on its return.
+    words = [0x24020001, 0, 0x14400002, 0x27bdfff0, 0x24020003, 0x03e00008, 0x27bd0010]
+    data = image(words)
+    assert called_extent(data, 0, len(data), BASE) == len(data)
+    # A likely branch annuls its delay slot on one path and cannot prove a balanced frame.
+    likely = words.copy()
+    likely[2] = 0x54400002
+    assert called_extent(image(likely), 0, len(data), BASE) is None
+    # Branching directly into the return delay slot skips the return itself.
+    unsafe = words.copy()
+    unsafe[2] = 0x14400003
+    assert called_extent(image(unsafe), 0, len(data), BASE) is None
+    backwards = words.copy()
+    backwards[2] = 0x1440fffd
+    assert called_extent(image(backwards), 0, len(data), BASE) is None

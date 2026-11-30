@@ -280,6 +280,11 @@
   TLB, together with their separately loaded data, when the loader and every page
   agree. Rebuilds verify the decoded image against the original cartridge.
 
+- Done: N64 imports also recover RNC program blocks with stale packed checksums
+  when their decoded size and checksum validate. Corrected mappings are checked
+  against runtime snapshots again to retain independently observed overlapping
+  banks; exports verify the expanded image before restoring the original cartridge.
+
 - Done: saved-match recovery eligibility scans use the current database without
   triggering implicit progress-folder exports on every project/fork lookup. Explicit
   synchronization and frozen-input checks remain at each bounded recovery group.

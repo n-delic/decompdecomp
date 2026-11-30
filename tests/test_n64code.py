@@ -385,3 +385,24 @@ def test_middle_code_mapping_requires_neighbours_and_independent_calls():
     assert reconcile_between(left + old_calls + right, ranges) == ranges
     different = [*ranges[:2], (2 * size, 3 * size, base + 2 * size + 16)]
     assert reconcile_between(left + center + right, different) == different
+
+
+def test_rnc_code_with_stale_packed_checksum_requires_valid_expanded_checksum():
+    from decompnet.consoles.n64.code import needs_verified_cartridge, unpack_code, verify_unpacked_analysis
+
+    from .test_rnc import literal_block
+
+    program = _code(0x80050000, 160)
+    block = bytearray(literal_block(program))
+    block[14] ^= 1  # Packed checksum is stale; the expanded checksum remains valid.
+    rom = bytes(0x1000) + block
+    assert unpack_code(rom) == [(0x1000, program)]
+    assert needs_verified_cartridge(rom, unpack_code(rom))
+    strict = bytes(0x1000) + literal_block(program)
+    assert not needs_verified_cartridge(strict, unpack_code(strict))
+    expanded = rom + bytes(-len(rom) % 16 + 0x2000) + program
+    assert verify_unpacked_analysis(rom, expanded)
+    assert not verify_unpacked_analysis(rom, expanded[:-1] + bytes([expanded[-1] ^ 1]))
+    block[12] ^= 1  # A stale expanded checksum must never authorize the bytes.
+    assert unpack_code(bytes(0x1000) + block) == []
+    assert unpack_code(rom[:-1]) == []

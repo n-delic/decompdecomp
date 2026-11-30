@@ -403,4 +403,4 @@ def find(rom_path: Path, rom: bytes, taken, found=(), *, log=print, stop=lambda:
     if overlaps:
         log(f'Found {len(overlaps)} independently corroborated overlapping code bank(s) in runtime snapshots.')
     return {"segments": added, "overlap_segments": overlaps, "decoded": len(decoded), "moved": moved, "moved_ranges": sorted(moved_ranges),
-            "decoded_programs": programs}
+            "decoded_programs": programs, "snapshots": dumps+late_dumps}

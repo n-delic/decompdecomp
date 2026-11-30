@@ -523,7 +523,22 @@ def verify_unpacked_analysis(original: bytes, analysis: bytes) -> bool:
     for _, payload in blocks:
         expected.extend(bytes(-len(expected) % 16 + 0x2000))
         expected.extend(payload)
-    return expected == analysis
+    # Imports pad the final expanded image to a 16-byte boundary.
+    return expected == analysis or expected + bytes(-len(expected) % 16) == analysis
+
+
+def needs_verified_cartridge(original: bytes, blocks) -> bool:
+    """A block with a stale packed CRC cannot use the RNC template repacker."""
+    from . import rnc
+
+    for offset, _ in blocks:
+        if original[offset:offset+4] != b'RNC\x01':
+            return True
+        packed = int.from_bytes(original[offset+8:offset+12], 'big')
+        payload = original[offset+rnc.HEADER_BYTES:offset+rnc.HEADER_BYTES+packed]
+        if len(payload) != packed or rnc.crc16(payload) != int.from_bytes(original[offset+14:offset+16], 'big'):
+            return True
+    return False
 
 
 def unpack_code(rom: bytes) -> list[tuple[int, bytes]]:
@@ -569,10 +584,16 @@ def unpack_code(rom: bytes) -> list[tuple[int, bytes]]:
             try:
                 out = rnc.unpack(rom[at:at + rnc.HEADER_BYTES + packed])
             except rnc.RncError:
-                pass
-            else:
-                if _looks_like_code(out):
-                    found.append((at, out))
+                # Some loaders carry stale packed checksums. The expanded
+                # checksum still verifies every byte before this becomes code.
+                from decompassets.n64.iguana_archive import unpack_program
+
+                try:
+                    out = unpack_program(rom[at:at + rnc.HEADER_BYTES + packed])
+                except rnc.RncError:
+                    out = b''
+            if _looks_like_code(out):
+                found.append((at, out))
         at = rom.find(b"RNC\x01", at + 4)
     return sorted(found)
 
@@ -840,6 +861,15 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
         log('Kept the original code mappings because independent banks would overlap the global address range.')
     else:
         scoped = safe
+    if packed and loaded.get('snapshots'):
+        # Corrected mappings expose resident callers that were not yet usable
+        # during the first runtime pass. Recheck those same captures so an
+        # independently observed bank is not lost when another bank is added.
+        found, scoped, added_late = recover_late_runtime_overlays(
+            rom, found, taken, scoped, loaded['snapshots'], sources,
+            check=getattr(log, 'check_cancel', lambda: None))
+        if added_late:
+            log(f'Recovered {added_late} more overlapping banks from the corrected mappings.')
     if linked:log(f'Corrected {len(linked)} packed code ranges using independently closed linked call targets.')
     if runtime and scoped:
         log(f'Corrected {len(runtime)} inferred code ranges using RAM-observed bytes and their internal calls.')
@@ -930,6 +960,29 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
                                       loaded['decoded_programs'], log):
             return result
     return image
+
+
+def recover_late_runtime_overlays(rom, found, taken, scoped, snapshots, sources, *, check=lambda: None):
+    """Revisit captured banks after independently correcting the known mappings."""
+    from . import inferred_overlays, runtime_overlays
+
+    proposals = runtime_overlays.regions(rom, snapshots, list(taken)+list(found), check=check)
+    if sources:
+        proposals = _within_sources(proposals, sources)
+    additions = []
+    for lo, hi, base in proposals:
+        if any(a < hi and lo < b for a, b, _ in (*taken, *found, *additions)):
+            continue
+        additions.append((lo, hi, base))
+    if not additions:
+        return found, scoped, 0
+    combined = sorted(list(found)+additions)
+    candidates = set(scoped)
+    for lo, hi, base in additions:
+        candidates.add(lo)
+        candidates.update(a for a, b, v in found if base < v+b-a and v < base+hi-lo)
+    safe = inferred_overlays.safe_scopes(combined, candidates, taken)
+    return (combined, safe, len(additions)) if safe is not None else (found, scoped, 0)
 
 
 def recover_scheduled_mapping_entries(image, found, taken, log=print):

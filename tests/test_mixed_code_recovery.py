@@ -388,3 +388,51 @@ def test_quiet_long_frame_can_call_an_unambiguous_other_segment(tmp_path):
     assert mixed_code.refine(path, tmp_path, 'rom.bin', get('n64'), log=lambda _: None)
     cuts = [x[0] for x in yaml.safe_load(path.read_text())['segments'][1]['subsegments']]
     assert 0x40 in cuts and 0x40+len(body)*4 in cuts
+
+
+def test_call_across_split_bank_resolves_only_its_matching_scoped_mapping():
+    caller = Segment('caller', 0x100, 0x200, BASE, 'slot')
+    same_bank = Segment('same', 0x200, 0x300, BASE+0x100, 'slot')
+    other_bank = Segment('other', 0x400, 0x500, BASE+0x100, 'slot')
+    segments = [caller, same_bank, other_bank]
+    scopes = {0x100: 'slot', 0x200: 'slot', 0x400: 'slot'}
+    assert mixed_code._target_segment(BASE+0x120, caller, segments, scopes) == same_bank
+    assert mixed_code._target_segment(BASE+0x120, None, segments, scopes) is None
+    assert mixed_code._target_segment(BASE+0x120, caller, segments, {**scopes, 0x400: 'other'}) is None
+    ambiguous = Segment('duplicate', 0x200, 0x300, BASE+0x100, 'slot')
+    assert mixed_code._target_segment(BASE+0x120, caller, segments+[ambiguous], scopes) is None
+
+
+def test_called_closed_leaf_in_raw_output_is_recovered_but_uncalled_is_not(tmp_path):
+    leaf = [0x24820001, 0xac820000, 0x03e00008, 0]
+    path, console = project(tmp_path, body=leaf)
+    assert mixed_code.refine(path, tmp_path, 'rom.bin', console, log=lambda _: None)
+    assert 0x40 in [sub[0] for sub in yaml.safe_load(path.read_text())['segments'][0]['subsegments']]
+    other = tmp_path/'uncalled'
+    other.mkdir()
+    path, console = project(other, body=leaf, call=False)
+    assert not mixed_code.refine(path, other, 'rom.bin', console, log=lambda _: None)
+
+
+def test_leaf_transfer_guard_distinguishes_other_slot_occupants():
+    current = Segment('current', 0x100, 0x200, BASE, 'slot')
+    other = Segment('other', 0x400, 0x500, BASE, 'slot')
+    resident = Segment('resident', 0x600, 0x700, BASE+0x500)
+    scopes = {0x100: 'slot', 0x400: 'slot'}
+    assert mixed_code._transfer_reaches_bank(current, current, scopes)
+    assert not mixed_code._transfer_reaches_bank(other, current, scopes)
+    assert mixed_code._transfer_reaches_bank(resident, current, scopes)
+    assert mixed_code._transfer_reaches_bank(None, current, scopes)
+    assert mixed_code._transfer_reaches_bank(other, current, {0x100: 'slot', 0x400: 'different'})
+
+
+def test_called_entry_with_conditional_frame_delay_is_recovered(tmp_path):
+    body = [0x24020001, 0, 0x14400002, 0x27bdfff0, 0x24020003, 0x03e00008, 0x27bd0010]
+    path, console = project(tmp_path, body=body)
+    assert mixed_code.refine(path, tmp_path, 'rom.bin', console, log=lambda _: None)
+    assert 0x40 in [part[0] for part in yaml.safe_load(path.read_text())['segments'][0]['subsegments']]
+    other = tmp_path/'likely'
+    other.mkdir()
+    body[2] = 0x54400002
+    path, console = project(other, body=body)
+    assert not mixed_code.refine(path, other, 'rom.bin', console, log=lambda _: None)

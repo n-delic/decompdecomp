@@ -9,6 +9,8 @@ def test_verify_every_decoded_block_and_padding(monkeypatch):
         expanded.extend(bytes(-len(expanded) % 16 + 0x2000))
         expanded.extend(payload)
     assert code.verify_unpacked_analysis(original, expanded)
+    assert code.verify_unpacked_analysis(original, expanded + bytes(-len(expanded) % 16))
+    assert not code.verify_unpacked_analysis(original, expanded + bytes(-len(expanded) % 16) + b"\x01")
     for index in (0, len(original), len(original)+0x2002, len(expanded)-1):
         changed = bytearray(expanded)
         changed[index] ^= 1

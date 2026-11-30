@@ -109,3 +109,18 @@ def test_longer_observation_accepts_stack_restore_before_return():
         target = 0x80100000+index*0x40+8
         struct.pack_into('>I', rom, 0x4000+index*4, 0x0c000000 | (target >> 2 & 0x3ffffff))
     assert ambiguous(rom, [(0x1000, 0x1800, 0x80100000), (0x4000, 0x4100, 0x80200000)])
+
+
+def test_corrected_mappings_revisit_captured_overlays_and_keep_both():
+    from decompnet.consoles.n64.code import recover_late_runtime_overlays
+
+    rom, ram, known = fixture()
+    taken, found = [known[0]], [known[1]]
+    combined, scopes, added = recover_late_runtime_overlays(rom, found, taken, set(), [ram], [])
+    assert added == 1
+    assert (0x1100, 0x1314, 0x80100100) in combined
+    assert known[1] in combined
+    assert {0x1100, 0x5000} <= scopes
+    # Removing a captured caller invalidates the independent-bank evidence.
+    ram[0x101820:0x101830] = bytes(16)
+    assert recover_late_runtime_overlays(rom, found, taken, set(), [ram], []) == (found, set(), 0)
