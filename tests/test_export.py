@@ -86,6 +86,17 @@ def matched(platform: str, skip: tuple[str, ...] = ()) -> list[str]:
     return [f for f in FUNCTIONS if f not in NEAR_MISSES.get(platform, ()) and f not in skip]
 
 
+def test_export_uses_empty_header_for_missing_context():
+    from decompnet.rom.export import _export_headers
+
+    class Network:
+        def _contexts(self, project_id, units):
+            assert project_id == 7 and units == {'', 'level'}
+            return {'': None, 'level': {'header': 'typedef int Level;'}}
+
+    assert _export_headers(Network(), 7, {'level'}) == {'': '', 'level': 'typedef int Level;'}
+
+
 def test_export_rejudges_a_saved_match_with_an_extra_function(tmp_path, monkeypatch):
     if not _ready('n64'):
         pytest.skip('needs the N64 compiler and binutils')

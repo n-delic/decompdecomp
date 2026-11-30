@@ -558,6 +558,12 @@ def _data_in_c(net, proj, out: Path, layout: list, objects: list, image: bytes, 
     return placed
 
 
+def _export_headers(net, project_id, units):
+    """An interrupted import can leave a unit without a saved header."""
+    return {unit: context['header'] if context is not None else ''
+            for unit, context in net._contexts(project_id, {*units, ''}).items()}
+
+
 def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -> dict:
     """Write the rebuildable tree to `out`, build it once and report: {"path", "identical", "matched", ...}.
     `console` (consoles/) says its processor's assembler flags, the image's extension, its assembly's preamble."""
@@ -637,7 +643,7 @@ def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -
     rows = {address: dict(row) | ({"matched_source": sources[row['id']]['source'], "status": "matched"}
                                 if row['id'] in sources else {}) for address, row in rows.items()}
     units = net._unit_contexts(proj["id"])
-    headers = {unit: context["header"] for unit, context in net._contexts(proj["id"], {*units, ""}).items()}
+    headers = _export_headers(net, proj["id"], units)
     header = headers[""]
     (out / "include").mkdir(exist_ok=True)
     (out / "include" / "common.h").write_text(header, encoding="utf-8")
