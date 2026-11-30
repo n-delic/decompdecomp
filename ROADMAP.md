@@ -2030,7 +2030,7 @@ channel-table playback and additional bank adapters remain planned.
 Checked named LZO filesystem members also expose libmus sample banks and row-major
 indexed, intensity and RGBA16 image previews; the image interpretations are inferred
 from their stored layout. Multi-plane previews show the color plane and disclose that
-the four-bit plane is not rendered. Named compressed libmus songs preview against their
+the four-bit plane is not rendered. Named compressed libmus songs and effects preview against their
 matching validated sample banks at an inferred playback rate. Original transparency and
 sequences without a resolved bank remain planned.
 
