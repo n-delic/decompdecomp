@@ -2303,3 +2303,19 @@ def test_coprocessor_overlay_fragment_keeps_possible_cpu_entries(case, monkeypat
         assert data[0].rom == 16 and data[0].size == 8 and data[0].boundary_proven
     else:
         assert not removed and result == functions
+
+@pytest.mark.parametrize('protection', ['none', 'named', 'pointer'])
+def test_paired_metadata_fragment_is_data_unless_its_entry_is_protected(protection):
+    name = b'.123fake'
+    record = (b'\x96\x66\x00\x00\x00\x20' + bytes(5) + bytes([len(name)]) + name
+              + b'\x04.eos' + bytes(4) + b'\x96\x0d\x00\x09\x00\x04' + bytes(5)
+              + bytes([len(name)]) + name + b'\x03end')
+    image, functions, segments = fixture([0x24020001, 0x03e00008, 0, 0x96660000], cuts=(0,12,16))
+    image = image[:12] + record
+    if protection == 'pointer':
+        image += (BASE+12).to_bytes(4, 'big')
+    data = []
+    symbols = [f'entry = 0x{BASE+12:08X}; // type:func'] if protection == 'named' else []
+    result = repair(functions, data, image, consoles.get('n64'), segments, symbols=symbols)
+    assert any(fn.rom == 12 for fn in result) == (protection != 'none')
+    assert any(item.rom == 12 and item.boundary_proven for item in data) == (protection == 'none')

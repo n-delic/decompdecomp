@@ -1677,6 +1677,11 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
                 and not data_index.overlaps(fn.rom, fn.rom+fn.size)):
             recovered_data.append(DataSymbol(fn.name, fn.vram, fn.rom, fn.size, 'data'))
             continue
+        if (terminal_symbol_record(fn, predecessor, image, order, segments)
+                and not _has_address_in_range(explicit_or_transfer_sorted, fn.vram, fn.vram+fn.size)
+                and not referenced(fn) and fn.vram.to_bytes(4, order) not in image):
+            recovered_data.append(DataSymbol(fn.name, fn.vram, fn.rom, fn.size, 'data', boundary_proven=True))
+            continue
         if ((terminal_data_alignment(fn, predecessor, image, order, segments)
              or terminal_halfword_data_alignment(fn, predecessor, image, order, segments)
              or terminal_descending_halfwords(fn, predecessor, image, order, segments)
@@ -2938,6 +2943,27 @@ def terminal_descending_halfwords(fn, previous, image, order, segments):
     steps = [a-b for a,b in zip(values,values[1:])]
     return (all(v < 0 for v in values) and all(0 < step <= 512 for step in steps)
             and all(b <= a+2 for a,b in zip(steps,steps[1:])))
+
+def terminal_symbol_record(fn, previous, image, order, segments):
+    """Recognize a short fragment immediately before paired symbol records."""
+    if (fn.size != 4 or previous is None or previous.size < 8 or previous.lines[-2].word != JR_RA
+            or previous.rom+previous.size != fn.rom or previous.vram+previous.size != fn.vram
+            or image[fn.rom:fn.rom+4] != fn.lines[0].word.to_bytes(4, order)):
+        return False
+    owners = [s for s in segments if s.rom_start <= previous.rom and fn.rom+4 <= s.rom_end
+              and s.vram-s.rom_start == fn.vram-fn.rom]
+    if len(owners) != 1 or any(s is not owners[0] and (
+            s.rom_start < fn.rom+4 and fn.rom < s.rom_end
+            or s.vram < fn.vram+4 and fn.vram < s.vram+s.rom_end-s.rom_start) for s in segments):
+        return False
+    # The two length-prefixed names agree, and the first is the end marker.
+    # These records may be partly overwritten by code, so recognize only the
+    # complete paired structure, never an isolated printable string.
+    raw = image[fn.rom:fn.rom+96]
+    match = re.match(rb'(?:\x96\x66\x00\x00..\x00{5}|\x00{9})(.)(\.[0-9]{1,4}fake)'
+                     rb'\x04\.eos\x00{4}\x96\x0d\x00[\x08\x09]..\x00{5}(.)\2', raw, re.DOTALL)
+    return bool(match and match[1][0] == len(match[2]) and match[3][0] == len(match[2]))
+
 
 def terminal_filename_alignment(fn, previous, image, order, segments):
     """Unentered alignment after a return before a distinct filename table."""
