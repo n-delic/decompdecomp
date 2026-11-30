@@ -1204,6 +1204,26 @@ def test_long_zero_alignment_before_called_cache_leaf(protected):
     assert (32 in {fn.rom for fn in result}) == protected
 
 
+@pytest.mark.parametrize('case', ['closed', 'named_padding', 'pointer_padding', 'uncalled', 'unclosed'])
+def test_long_zero_alignment_before_closed_called_system_leaf(case):
+    entry = BASE + 64
+    call = 0x0c000000 | ((entry >> 2) & 0x3ffffff)
+    # A coprocessor register read is real code but isn't an assembly-only leaf.
+    leaf = [0x40024800, 0x03e00008, 0]
+    if case == 'unclosed':
+        leaf[1] = 0x03200008  # unresolved indirect jump
+    caller = [call if case != 'uncalled' else 0x24020001, 0, 0x03e00008, 0]
+    words = [*BODY, *([0] * 8), *leaf, *caller]
+    if case == 'pointer_padding':
+        words.extend([BASE + 32])
+    image, functions, segments = fixture(words, cuts=(0, 32, 36, 64, 76, len(words)*4))
+    symbols = [f'entered = 0x{BASE+32:08X};'] if case == 'named_padding' else []
+    result = repair([functions[i] for i in (0, 1, 3, 4)], [], image, consoles.get('n64'), segments,
+                    symbols=symbols)
+    assert (32 in {fn.rom for fn in result}) == (case != 'closed')
+    assert any(fn.rom == 64 for fn in result)
+
+
 @pytest.mark.parametrize('case', ['directory', 'damaged directory', 'named entry'])
 def test_terminal_scalar_alignment_before_halfword_data(case):
     data = [0, 0, 0x8000, 0x8000, 0x4000, 0x4000, 0, 27, 0xff800000, 0, 0, 0, *range(1,9)]

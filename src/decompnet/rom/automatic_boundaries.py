@@ -1418,6 +1418,15 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
                                  and (is_frame(following.lines[0].word)
                                       or assembly_extent(image,following.rom,following.rom+following.size,
                                                          following.vram,console,order,allow_cache=True)==following.size))
+                if following is not None and not next_is_entry and not following.vram % 8 and following.vram in direct_calls:
+                    from ..arch.mips_gaps import extent
+
+                    # Ordinary called leaves can have loops or privileged instructions
+                    # that the assembly-only recognizer does not classify. Require the
+                    # entire existing body to close before accepting its alignment.
+                    flow = extent(image, following.rom, following.rom+following.size, following.vram,
+                                  order, console.cpu_variant)
+                    next_is_entry = flow['direct_flow_closed'] and flow['extent_bytes'] == following.size
                 if after-before > LONG_ALIGNMENT or not (next_is_data or next_is_entry):
                     return False
                 candidates = b'|'.join(re.escape(addr.to_bytes(4,order))
