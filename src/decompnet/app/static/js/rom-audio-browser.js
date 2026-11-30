@@ -63,7 +63,7 @@ function renderRomAudioBrowser(view=romView()) {
   $('romAudioFilter').oninput=()=>{state.query=$('romAudioFilter').value;draw();};$('romAudioCodec').onchange=()=>{state.codec=$('romAudioCodec').value;draw();};$('romAudioRate').onchange=()=>{state.rate=$('romAudioRate').value;draw();};
   draw();
 }
-async function prepareRomAudio(row,view=romView()) {
+async function prepareRomAudio(row,view=romView(),startSeconds=0) {
   const host=$('romAudioResult');if(host._audioBusy)return;stopRomAudioBrowser();host._audioBusy=true;
   const slug=S.slug,run=host._audioRun,active=()=>S.slug===slug&&S.tab==='rom'&&$('romAssetBrowser').open&&!$('romAudioPanel').hidden&&host._audioRun===run;
   const log=$('romAudioWork'),controller=new AbortController();host._audioAbort=controller;
@@ -71,12 +71,19 @@ async function prepareRomAudio(row,view=romView()) {
   const finish=beginWork(log,'Preparing '+row.name,controls,'Audio ready. Press Play to listen.');host._audioFinish=finish;showJobError(log,'');log._workStatus?.scrollIntoView?.({block:'nearest'});$('romAudioStop').hidden=false;$('romAudioStop').onclick=()=>stopRomAudioBrowser('Audio preparation stopped.');
   try{
     const options={format:'auto',sample:row.index,offset:row.asset.offset};if(row.asset.rate_basis)options.rate=view.audio.rate;
+    if(startSeconds)options.start_seconds=startSeconds;
     const result=await api('/api/rom-explorer/preview',{method:'POST',signal:controller.signal,body:{slug,region:row.region,image_hash:view.report.image_hash,options}});
     if(!active())return;if(!/^data:audio\/wav;base64,/.test(result.data_url))throw Error('This entry did not produce a supported WAV. Open its region to inspect the evidence.');
     const media=document.createElement('audio');media.controls=true;media.preload='none';media.className='rom-preview-media';media.src=result.data_url;
     media.onerror=()=>{if(active())showJobError(log,'The browser could not play this WAV. Try another sample or preview rate.');};
     const skipped=result.details.skipped_notes;
     const skippedText=skipped ? ` ${skipped} note event${skipped===1?'':'s'} had no playable voice.` : '';
-    const text=document.createElement('p');text.className='small muted';text.textContent=`${row.name} · ${result.details.rate} Hz · ${result.details.seconds} seconds${result.details.truncated?' · truncated preview':''}. ${result.details.note||row.asset.reason}${skippedText}`;host.append(media,text);
+    const text=document.createElement('p');text.className='small muted';text.textContent=`${row.name} · ${result.details.rate} Hz · ${result.details.seconds} seconds${result.details.start_seconds!=null?' from '+result.details.start_seconds+' seconds':''}${result.details.truncated?(result.details.start_seconds!=null?' · more available':' · truncated preview'):''}. ${result.details.note||row.asset.reason}${skippedText}`;host.append(media,text);
+    if(result.details.start_seconds!=null){
+      const start=result.details.start_seconds;
+      for(const [label,next,show] of [['Previous 30 seconds',Math.max(0,start-30),start>0],['Next 30 seconds',start+30,result.details.truncated&&start<3600]]){
+        if(!show)continue;const button=document.createElement('button');button.type='button';button.className='ghost small-btn';button.textContent=label;button.onclick=()=>prepareRomAudio(row,view,next);host.append(button);
+      }
+    }
   }catch(error){if(active())showJobError(log,error.message);}finally{if(host._audioRun===run){host._audioBusy=false;host._audioAbort=null;host._audioFinish=null;$('romAudioStop').hidden=true;finish();}}
 }

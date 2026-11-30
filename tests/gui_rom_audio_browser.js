@@ -44,6 +44,13 @@ const row={region:'40-80',index:0,sample,asset,name:'Synthetic · 1'};
  await playing;
  assert.equal(t.c.$('romAudioResult').children[0].controls,true);
  assert.match(t.c.$('romAudioResult').children[1].textContent,/Sequence 4.*truncated preview.*2 note events/);}
+ {const t=setup();t.c.row=row;const first=t.run('prepareRomAudio(row)');
+ t.calls[0].pending.resolve({data_url:'data:audio/wav;base64,WAV',details:{rate:22050,seconds:30,start_seconds:0,truncated:true}});await first;
+ const next=t.c.$('romAudioResult').children[2];assert.equal(next.textContent,'Next 30 seconds');next.onclick();
+ assert.equal(t.calls[1].options.body.options.start_seconds,30);
+ t.calls[1].pending.resolve({data_url:'data:audio/wav;base64,WAV',details:{rate:22050,seconds:10,start_seconds:30,truncated:false}});await tick();
+ assert.match(t.c.$('romAudioResult').children[1].textContent,/from 30 seconds/);
+ assert.equal(t.c.$('romAudioResult').children[2].textContent,'Previous 30 seconds');assert.equal(t.c.$('romAudioResult').children.length,3);}
  {const t=setup();const dean={...sample,rate:11025,codec:'Acclaim DEAN',samples:null,preview_available:false};
  delete t.c.view.audio;
  t.c.view.report.regions=[{id:'dean',kind:'audio',detected_asset:{...asset,rate_basis:null,samples:[dean]}}];
