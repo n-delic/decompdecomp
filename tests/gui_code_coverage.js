@@ -157,7 +157,7 @@ async function run(fail=false, limited=false) {
     coverage:{unavailable_units:1,uncompared_functions:2,unlocated_functions:3,units_without_indexed_functions:3},overlays:[],functions:[{
     name:'tail',region:'raw',vram:4096,size:12,state:'review',overlaps:[],review_reason:'<partial> entry'
   }]};
-  const ctx={S:{slug:'game',dialogKind:'donor-code'},Map,Option:function(name,value){this.name=name;this.value=value;},
+  const ctx={S:{slug:'game',dialogKind:'donor-code'},Map,Option:function(name,value){this.name=name;this.value=value;},projectPicker(){},
     dialog:()=>({querySelector:()=>pane}),esc:s=>String(s).replaceAll('<','&lt;'),hex8:n=>'0x'+n.toString(16),plural:(n,w)=>`${n} ${w}${n===1?'':'s'}`,
     beginWork:()=>()=>{},showJobError:(log,error)=>{throw Error(error);},
     api:async url=>url.startsWith('/api/donor-code?')?{donors:[{name:'Reference',slug:'reference'}]}:{job:'j',kind:'donor-code-preview'},
