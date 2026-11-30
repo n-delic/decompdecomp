@@ -850,8 +850,10 @@ def test_multiword_alignment_between_a_return_and_an_aligned_frame(protect, fill
     words = [0x03e00008, 0, fill, 0x00000021] + BODY
     image, functions, segments = fixture(words, cuts=(0,8,16,len(words)*4))
     symbols = [f'entry = 0x{BASE+12:08X};'] if protect else ()
-    result = repair(functions, [], image, consoles.get('n64'), segments, symbols=symbols)
+    excluded = []
+    result = repair(functions, [], image, consoles.get('n64'), segments, symbols=symbols, excluded=excluded)
     assert [fn.rom for fn in result] == ([0,8,16] if protect else [0,16])
+    assert excluded == ([] if protect else [(8, BASE+8, 8)])
 
 
 @pytest.mark.parametrize('call_count,different_mapping,removed', [(2, False, True), (1, False, False), (2, True, False)])
@@ -870,6 +872,24 @@ def test_long_prologue_alignment_requires_two_calls_in_same_mapping(call_count, 
     gaps = multiword_alignment(functions, image, 'big', lambda fn: (0, ''), set(), {}, set(), [],
                                segments, consoles.get('n64'))
     assert ((8, BASE + 8) in gaps) == removed
+
+
+@pytest.mark.parametrize('reference,removed', [('sibling', True), ('other', False), ('same', False),
+                                               ('sibling_pointer', False)])
+def test_alignment_ignores_only_references_owned_by_a_sibling_bank(reference, removed):
+    from decompnet.rom.automatic_boundaries import multiword_alignment
+
+    words = [0x03e00008, 0, 0x00040000, 0x00000021] + BODY
+    image, functions, _ = fixture(words, cuts=(0, 8, 16, len(words)*4))
+    end = len(image)
+    segments = [Segment('bank', 0, end, BASE, 'slot'),
+                Segment('sibling', end, 2*end, BASE, 'slot' if reference.startswith('sibling') else 'other')]
+    source = 0 if reference == 'same' else end
+    branch = (0x10000000 | ((BASE+12-(BASE+4))//4)).to_bytes(4, 'big')
+    sibling = (bytes(4) if reference == 'sibling_pointer' else branch) + image[4:]
+    gaps = multiword_alignment(functions, image+sibling, 'big', lambda fn: (0, ''), set(),
+                               {BASE+12: {(source, 'branch')}}, set(), [], segments, consoles.get('n64'))
+    assert ((8, BASE+8) in gaps) == removed
 
 
 @pytest.mark.parametrize('independent', [False, True])
@@ -2385,3 +2405,110 @@ def test_boot_string_suffix_preserves_independent_or_ambiguous_entries(case):
     elif case == 'alias':
         fn.entry_aliases[fn.vram+4] = 'another_entry'
     assert not boot_string_suffix(fn, following, image, 'big', segments, data, entered)
+
+
+@pytest.mark.parametrize('big', [True, False])
+def test_called_scheduled_prefix_joins_unentered_frame_but_preserves_an_entry(big):
+    caller = [0x27bdffe8, 0xafbf0014, 0x0c000000 | ((BASE+32) >> 2 & 0x3ffffff), 0,
+              0x8fbf0014, 0x03e00008, 0x27bd0018, 0]
+    lead = [0x3c048001, 0x84842000, 0x3c022aaa, 0x3442aaab, 0x24840003, 0x00820018]
+    body = [0x27bdffe8, 0xafbf0010, 0x00041043, 0x00002810, 0x8fbf0010, 0x03e00008, 0x27bd0018]
+    image, functions, segments = fixture(caller+lead+body, cuts=(0, 32, 56, 84),
+                                         order='big' if big else 'little')
+    console = consoles.get('n64' if big else 'ps')
+    result = repair(functions, [], image, console, segments, log=lambda *_: None)
+    by_start = {fn.vram: fn for fn in result}
+    assert by_start[BASE+32].size == (len(lead)+len(body))*4
+    assert BASE+56 not in by_start
+    result = repair(functions, [], image, console, segments,
+                    symbols=[f'entry = 0x{BASE+56:08X}; // type:func'], log=lambda *_: None)
+    assert {BASE+32, BASE+56} <= {fn.vram for fn in result}
+
+
+def test_called_scheduled_prefix_in_one_overlapping_bank_remains_scoped():
+    caller = [0x27bdffe8, 0xafbf0014, 0x0c000000 | ((BASE+32) >> 2 & 0x3ffffff), 0,
+              0x8fbf0014, 0x03e00008, 0x27bd0018, 0]
+    lead = [0x3c048001, 0x84842000, 0x3c022aaa, 0x3442aaab, 0x24840003, 0x00820018]
+    body = [0x27bdffe8, 0xafbf0010, 0x00041043, 0x00002810, 0x8fbf0010, 0x03e00008, 0x27bd0018]
+    image, functions, segments = fixture(caller+lead+body, cuts=(0, 32, 56, 84))
+    length = len(image)
+    image += bytes(length)
+    segments.append(Segment('other_bank', length, 2*length, BASE))
+    result = repair(functions, [], image, consoles.get('n64'), segments, log=lambda *_: None)
+    by_start = {fn.vram: fn for fn in result}
+    assert by_start[BASE+32].size == (len(lead)+len(body))*4
+    assert BASE+56 not in by_start
+
+
+def test_scheduled_prefix_needs_an_external_same_bank_call():
+    caller = [0x27bdffe8, 0xafbf0014, 0, 0, 0x8fbf0014, 0x03e00008, 0x27bd0018, 0]
+    lead = [0x3c048001, 0x84842000, 0x3c022aaa, 0x3442aaab, 0x24840003, 0x00820018]
+    body = [0x27bdffe8, 0xafbf0010, 0x0c000000 | ((BASE+32) >> 2 & 0x3ffffff), 0,
+            0x8fbf0010, 0x03e00008, 0x27bd0018]
+    image, functions, segments = fixture(caller+lead+body, cuts=(0, 32, 56, 84))
+    result = repair(functions, [], image, consoles.get('n64'), segments, log=lambda *_: None)
+    assert {BASE+32, BASE+56} <= {fn.vram for fn in result}
+
+
+def test_other_bank_call_does_not_justify_scheduled_prefix_join():
+    caller = [0x27bdffe8, 0xafbf0014, 0, 0, 0x8fbf0014, 0x03e00008, 0x27bd0018, 0]
+    lead = [0x3c048001, 0x84842000, 0x3c022aaa, 0x3442aaab, 0x24840003, 0x00820018]
+    body = [0x27bdffe8, 0xafbf0010, 0x00041043, 0x00002810, 0x8fbf0010, 0x03e00008, 0x27bd0018]
+    image, functions, segments = fixture(caller+lead+body, cuts=(0, 32, 56, 84))
+    other_caller = list(caller)
+    other_caller[2] = 0x0c000000 | ((BASE+32) >> 2 & 0x3ffffff)
+    other_image, other_functions, _ = fixture(other_caller, cuts=(0, 32))
+    offset = len(image)
+    other = other_functions[0]
+    other = replace(other, rom=offset, segment='other_bank',
+                    lines=[replace(line, rom=line.rom+offset) for line in other.lines])
+    image += other_image
+    segments.append(Segment('other_bank', offset, len(image), BASE))
+    result = repair(functions+[other], [], image, consoles.get('n64'), segments, log=lambda *_: None)
+    own = {fn.vram for fn in result if fn.rom < offset}
+    assert {BASE+32, BASE+56} <= own
+
+
+def test_called_scheduled_prefix_keeps_a_separately_called_frame():
+    caller = [0x27bdffe8, 0xafbf0014, 0x0c000000 | ((BASE+40) >> 2 & 0x3ffffff), 0,
+              0x0c000000 | ((BASE+64) >> 2 & 0x3ffffff), 0,
+              0x8fbf0014, 0x03e00008, 0x27bd0018, 0]
+    lead = [0x3c048001, 0x84842000, 0x3c022aaa, 0x3442aaab, 0x24840003, 0x00820018]
+    body = [0x27bdffe8, 0xafbf0010, 0x00041043, 0x00002810, 0x8fbf0010, 0x03e00008, 0x27bd0018]
+    image, functions, segments = fixture(caller+lead+body, cuts=(0, 40, 64, 92))
+    result = repair(functions, [], image, consoles.get('n64'), segments, log=lambda *_: None)
+    assert {BASE+40, BASE+64} <= {fn.vram for fn in result}
+
+
+def test_other_occupants_branch_does_not_create_an_entry_in_this_bank():
+    caller = [0x27bdffe8, 0xafbf0014, 0x0c000000 | ((BASE+32) >> 2 & 0x3ffffff), 0,
+              0x8fbf0014, 0x03e00008, 0x27bd0018, 0]
+    lead = [0x3c048001, 0x84842000, 0x3c022aaa, 0x3442aaab, 0x24840003, 0x00820018]
+    body = [0x27bdffe8, 0xafbf0010, 0x00041043, 0x00002810, 0x8fbf0010, 0x03e00008, 0x27bd0018]
+    image, functions, segments = fixture(caller+lead+body, cuts=(0, 32, 56, 84))
+    other_caller = list(caller)
+    other_caller[2] = 0x1000000b  # This bank branches to its own BASE+56.
+    other_image, other_functions, _ = fixture(other_caller, cuts=(0, 32))
+    offset = len(image)
+    other = replace(other_functions[0], rom=offset, segment='other_bank',
+                    lines=[replace(line, rom=line.rom+offset) for line in other_functions[0].lines])
+    image += other_image+bytes(52)
+    segments[0].exclusive_ram_id = 'overlays'
+    segments.append(Segment('other_bank', offset, len(image), BASE, 'overlays'))
+    result = repair(functions+[other], [], image, consoles.get('n64'), segments, log=lambda *_: None)
+    own = [fn for fn in result if fn.rom < offset]
+    assert next(fn for fn in own if fn.vram == BASE+32).size == (len(lead)+len(body))*4
+    assert BASE+56 not in {fn.vram for fn in own}
+
+
+def test_scheduled_prefix_accepts_caller_in_another_piece_of_the_same_bank():
+    caller = [0x27bdffe8, 0xafbf0014, 0x0c000000 | ((BASE+32) >> 2 & 0x3ffffff), 0,
+              0x8fbf0014, 0x03e00008, 0x27bd0018, 0]
+    lead = [0x3c048001, 0x84842000, 0x3c022aaa, 0x3442aaab, 0x24840003, 0x00820018]
+    body = [0x27bdffe8, 0xafbf0010, 0x00041043, 0x00002810, 0x8fbf0010, 0x03e00008, 0x27bd0018]
+    image, functions, _ = fixture(caller+lead+body, cuts=(0, 32, 56, 84))
+    segments = [Segment('caller', 0, 32, BASE, 'overlays'),
+                Segment('body', 32, 84, BASE+32, 'overlays')]
+    result = repair(functions, [], image, consoles.get('n64'), segments, log=lambda *_: None)
+    assert next(fn for fn in result if fn.vram == BASE+32).size == (len(lead)+len(body))*4
+    assert BASE+56 not in {fn.vram for fn in result}

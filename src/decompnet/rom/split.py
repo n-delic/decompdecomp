@@ -132,6 +132,7 @@ class SplitResult:
     analysis_banks: dict[str, int] = field(default_factory=dict)
     retained_join_archives: set[str] = field(default_factory=set)
     runtime_memory: dict | None = None
+    boundary_excluded: list[tuple[int, int, int]] = field(default_factory=list)
 
 
 def segments_from_config(path: Path) -> list[Segment]:
@@ -955,8 +956,15 @@ def _finish_split(workdir, rom_name, config, image, console, compiler, gp, out, 
     from .automatic_boundaries import repair
 
     segments = segments_from_config(config)
-    unique = repair(unique, data, rom, console, segments, symbols=symbols or (), log=log, inline_data=inline_data)
+    excluded = []
+    unique = repair(unique, data, rom, console, segments, symbols=symbols or (), log=log, inline_data=inline_data,
+                    excluded=excluded)
     unique = merge_switch_cases(unique, data, rom, big_endian, segments)
+    # A later repair can recover code over a former gap; only retain exclusions
+    # that remain outside every function in the same ROM-to-RAM mapping.
+    excluded = [(lo, vram, size) for lo, vram, size in excluded if not any(
+        fn.rom is not None and fn.vram-fn.rom == vram-lo and fn.rom < lo+size and lo < fn.rom+fn.size
+        for fn in unique)]
     if not unique:
         raise RomError("splat found no functions; the code may be compressed or use an unusual boot layout")
     segments = segments_from_config(config)
@@ -966,7 +974,8 @@ def _finish_split(workdir, rom_name, config, image, console, compiler, gp, out, 
 
     coverage = workdir / 'analysis-coverage.json'
     notes = json.loads(coverage.read_text(encoding='utf-8')) if coverage.is_file() else []
-    return SplitResult(unique, data, segments, named_symbols(workdir), config, compiler, out, console.id, gp, image, notes)
+    return SplitResult(unique, data, segments, named_symbols(workdir), config, compiler, out, console.id, gp, image,
+                       notes, boundary_excluded=excluded)
 
 
 def resplit_prepared(workdir: Path, rom_name: str, console, previous: SplitResult, *, symbols=None, log=print):

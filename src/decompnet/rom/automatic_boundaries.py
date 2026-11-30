@@ -93,6 +93,32 @@ def _owned_partition(group, cuts, padding):
     return spans if all(any(fn.rom <= a < fn.rom + fn.size for fn in group) for a, _ in spans) else None
 
 
+def _sibling_scoped_reference(source, target, bank, segments, image, order):
+    """A branch in a different occupant names its own mapped bytes."""
+    sources = [segment for segment in segments if segment.rom_start <= source < segment.rom_end]
+    if len(sources) != 1 or not bank.exclusive_ram_id:
+        return False
+    other = sources[0]
+    mapping = other.vram-other.rom_start
+    if not 0 <= source <= len(image)-4:
+        return False
+    word = int.from_bytes(image[source:source+4], order)
+    op = word >> 26
+    pc = source+mapping
+    if op in (2, 3):
+        destination = ((pc+4) & 0xf0000000) | ((word & 0x3ffffff) << 2)
+    elif op in (1, 4, 5, 6, 7, 20, 21, 22, 23) or op == 17 and (word >> 21) & 31 == 8:
+        offset = word & 0xffff
+        destination = pc+4+(offset-0x10000 if offset & 0x8000 else offset)*4
+    else:
+        return False
+    return (destination == target and other.exclusive_ram_id == bank.exclusive_ram_id
+            and mapping != bank.vram-bank.rom_start
+            and any(segment.exclusive_ram_id == bank.exclusive_ram_id
+                    and segment.vram-segment.rom_start == mapping and segment.contains(target, 4)
+                    for segment in segments))
+
+
 def _external_entries(first, last, named_addresses, destinations, references):
     """Only entries in these adjacent bodies can prevent their join."""
     lo, hi = first.vram, last.vram+last.size
@@ -993,7 +1019,7 @@ def _verified_sdk_prefix(fn, image, console, order):
     return target == fn.vram+16
 
 
-def repair(functions, data, image, console, segments, *, symbols=(), log=print, inline_data=()):
+def repair(functions, data, image, console, segments, *, symbols=(), log=print, inline_data=(), excluded=None):
     """Keep all original instructions while joining/splitting strictly validated bodies."""
     if console.arch!='mips':return functions
     from .split import _LOCAL_REF, _SYMBOL_LINE, AsmLine, DataSymbol
@@ -1150,6 +1176,8 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
     gaps = multiword_alignment(functions, image, order, owner, explicit | pointers, references,
                                direct_calls, data, segments, console)
     if gaps or removed:
+        if excluded is not None:
+            excluded.extend((fn.rom, fn.vram, fn.size) for fn in functions if (fn.rom, fn.vram) in gaps)
         removed.update(line.rom for fn in functions if (fn.rom, fn.vram) in gaps for line in fn.lines)
         functions = [fn for fn in functions if (fn.rom, fn.vram) not in gaps]
         # Discard edges decoded from filler, keeping an overlapping delay
@@ -1375,6 +1403,8 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
         recovered_gaps = multiword_alignment(result, image, order, owner, explicit | pointers, references,
                                              direct_calls, data, segments, console)
         if recovered_gaps:
+            if excluded is not None:
+                excluded.extend((fn.rom, fn.vram, fn.size) for fn in result if (fn.rom, fn.vram) in recovered_gaps)
             result = [fn for fn in result if (fn.rom, fn.vram) not in recovered_gaps]
             log(f'Left {len(recovered_gaps)} newly exposed alignment fragments in the original image.')
         # A label moved to a separate body is now an entry symbol, not a local
@@ -1497,6 +1527,20 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
     recovered_data=[]
     predecessors={(fn.rom+fn.size,fn.vram+fn.size):fn for fn in result if fn.size>=8}
     kept=[];dropped=markers=recovered_shared=recovered_fallthrough=recovered_continuations=shared_delay_entries=return_wrappers=backward_loops=cache_prefixes=saved_stack_tails=0;ordered=sorted(result,key=lambda f:(owner(f),f.rom))
+    local_direct_calls = defaultdict(set)
+    def bank_key(source):
+        index = owner(source)[0]
+        return (segments[index].exclusive_ram_id, source.vram-source.rom) if index >= 0 else None
+    if console.arch == 'mips':
+        for source in ordered:
+            bank = bank_key(source)
+            if bank is None:
+                continue
+            for line in source.lines:
+                if (line.word >> 26 == 3 and 0 <= line.rom <= len(image)-4
+                        and int.from_bytes(image[line.rom:line.rom+4], order) == line.word):
+                    target = (line.vram & 0xf0000000) | ((line.word & 0x3ffffff) << 2)
+                    local_direct_calls[bank, target].add(line.rom)
     for i,fn in enumerate(ordered):
         previous=kept[-1] if kept else None;following=ordered[i+1] if i+1<len(ordered) else None
         successor = following if fn.size == 4 else original_entries.get((fn.rom+4, fn.vram+4))
@@ -1628,6 +1672,33 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
             if fallthrough:recovered_fallthrough += 1
             else:recovered_shared += 1
             continue
+        if (same_owner and not previous.piece and not fn.piece
+                and not previous.entry_aliases and not fn.entry_aliases
+                and 4 <= previous.size <= 32 and previous.rom+previous.size == fn.rom
+                and previous.vram+previous.size == fn.vram and is_frame(fn.lines[0].word)
+                and not data_index.overlaps(previous.rom, fn.rom+fn.size)
+                and any(not previous.rom <= source < fn.rom+fn.size
+                        for source in local_direct_calls.get((bank_key(fn), previous.vram), ()))):
+            external = external_entries(previous, fn)
+            bank = segments[owner(fn)[0]]
+            unsafe = {target for target in external if previous.vram < target < fn.vram+fn.size
+                      and (target in explicit or target in pointers
+                           or any(not previous.rom <= source < fn.rom+fn.size
+                                  and not _sibling_scoped_reference(source, target, bank, segments, image, order)
+                                  for source, _ in references.get(target, ())))}
+            if (not unsafe
+                    and not any((bank_key(fn), target) in local_direct_calls
+                                for target in range(previous.vram+4, fn.vram+fn.size, 4))
+                    and image[previous.rom:fn.rom+fn.size] == b''.join(
+                        line.word.to_bytes(4, order) for part in (previous, fn) for line in part.lines)
+                    and called_extent(image, previous.rom, fn.rom+fn.size, previous.vram,
+                        big_endian=console.big_endian, cpu=console.cpu_variant, asm_check=console.asm_reason,
+                        max_lead=32) == previous.size+fn.size):
+                # A same-bank call reaches the scheduled prefix, and the
+                # complete balanced body has no independently entered tail.
+                kept[-1] = replace(previous, lines=previous.lines+fn.lines, labels=previous.labels|fn.labels)
+                recovered_continuations += 1
+                continue
         predecessor=predecessors.get((fn.rom,fn.vram))
         if (fn.size >= 16 and fn.size % 4 == 0 and owner(fn)[0] >= 0
                 and all(line.word in starts for line in fn.lines)
@@ -2315,6 +2386,7 @@ def multiword_alignment(functions, image, order, owner, named, references, direc
             # Filler may decode as a branch into its own gap. Only incoming
             # references from outside the gap establish a possible entry.
             if any(dest in named or any(not start <= source < following.rom
+                                        and not _sibling_scoped_reference(source, dest, segment, segments, image, order)
                                         for source, _ in references.get(dest, ()))
                    for dest in range(address, following.vram, 4)):
                 continue

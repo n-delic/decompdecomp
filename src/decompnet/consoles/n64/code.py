@@ -517,14 +517,17 @@ def verify_unpacked_analysis(original: bytes, analysis: bytes) -> bool:
     padding before the original bytes are copied to the output.
     """
     blocks = unpack_code(original)
-    if not blocks:
-        return False
     expected = bytearray(original)
     for _, payload in blocks:
         expected.extend(bytes(-len(expected) % 16 + 0x2000))
         expected.extend(payload)
-    # Imports pad the final expanded image to a 16-byte boundary.
-    return expected == analysis or expected + bytes(-len(expected) % 16) == analysis
+    # Older imports contain only these blocks; keep them valid after adding
+    # separately scoped paged banks to newer analysis images.
+    if blocks and (expected == analysis or expected + bytes(-len(expected) % 16) == analysis):
+        return True
+    from . import paged_rnc_code
+
+    return bool(paged_rnc_code.verified_pages(original, analysis, blocks))
 
 
 def needs_verified_cartridge(original: bytes, blocks) -> bool:

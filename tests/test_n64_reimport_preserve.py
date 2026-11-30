@@ -64,6 +64,15 @@ def test_preserve_does_not_restore_a_proven_data_range_as_code(tmp_path, monkeyp
     assert reimport_preserve.preserve(None, None, result, image, [row], lambda *_: None) == 1
 
 
+def test_preserve_respects_raw_alignment_proof_in_the_same_mapping(tmp_path, monkeypatch):
+    result, image, row = fixture(tmp_path)
+    monkeypatch.setattr(runtime_staging, 'verify', lambda *args, **kwargs: True)
+    result.boundary_excluded = [(row['rom_offset'], row['vram'], row['size'])]
+    assert reimport_preserve.preserve(None, None, result, image, [row], lambda *_: None) == 0
+    result.boundary_excluded = [(row['rom_offset'], row['vram']+0x1000, row['size'])]
+    assert reimport_preserve.preserve(None, None, result, image, [row], lambda *_: None) == 1
+
+
 @pytest.mark.parametrize('case',['valid','outside_call','outside_inner','old_padding','entered_padding','pointer',
                                   'inner_pointer','changed','not_joined','live_tail'])
 def test_reimport_keeps_only_a_still_proven_join(case):

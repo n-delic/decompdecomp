@@ -495,6 +495,14 @@ def preserve(net, project, result, image, rows, log=print):
     from . import code, runtime_staging
 
     check = getattr(log, 'check_cancel', lambda: None)
+    all_rows = list(rows)
+    def excluded(row):
+        lo, vram, size = (row.get(key) for key in ('rom_offset', 'vram', 'size'))
+        return (all(type(value) is int for value in (lo, vram, size)) and size > 0
+                and any(vram-lo == address-start and start < lo+size and lo < start+length
+                        for start, address, length in getattr(result, 'boundary_excluded', ())))
+    # A proven gap stays raw; byte equality alone cannot restore it as code.
+    rows = [row for raw in all_rows if not excluded(row := dict(raw))]
     cfg = yaml.safe_load(result.config_path.read_text(encoding='utf-8'))
     restored = 0
     if net is not None and project is not None:
@@ -529,7 +537,7 @@ def preserve(net, project, result, image, rows, log=print):
     if modules:
         log(f'Kept {modules} matched module entries with unchanged bytes and no overlapping functions.')
     joined = _joined_bodies(result, image, rows)
-    _require_preserved_joins(result, image, rows)
+    _require_preserved_joins(result, image, all_rows)
     restored += joined
     if joined:
         log(f'Kept {joined} previously proven joins with unchanged bytes and no outside entries.')

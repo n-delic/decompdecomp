@@ -2002,6 +2002,7 @@ records expose local F3DEX2 meshes and levels of detail, and packed Standard MID
 BAM3 and counted big-endian TIM sprite banks expose individual textures and palettes after bounded decompression.
 Unnamed B1 relocators can establish a nearby sample-table address, including uncached cartridge addresses.
 Detached compact MIDI tables offer stereo previews when a unique validated wave bank matches the scores.
+Consecutive paged RNC code banks with independently corroborated linked calls are imported in separate overlapping scopes; unidentified bytes stay unclassified, and cartridge export verifies every expanded bank.
 Runtime-backed paged indexed tiles expose dimensions and captured palettes from complete per-tile descriptors; CI4 and RGBA5551 remain inferred. Paged grayscale sprite sequences can also expose inferred frame layouts and an optional transparent color key; original timing and transparency remain unknown.
 Captured audio event queues can also link RNC-compressed compact MIDI directories to relocated instrument banks and cartridge samples; previews are single-pass approximations, disclose skipped notes, and offer bounded later windows for longer songs. Captured active players also link paged RNC sequence directories to output-checked B1 controls; sibling sequence bank choices are inferred from note coverage.
 

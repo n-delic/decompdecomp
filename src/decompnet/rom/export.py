@@ -914,6 +914,16 @@ def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -
         runtime_verified = runtime_zlib.verify_analysis(original, image, runtime_programs)
         blocks, cursor = [], len(original)
         compressed = unpack_code(original)
+        from ..consoles.n64 import paged_rnc_code
+
+        paged = paged_rnc_code.verified_pages(original, image, compressed)
+        if paged is None:
+            raise ExportError('Paged compressed analysis differs from its original cartridge; reimport before exporting.')
+        try:
+            paged_rnc_code.require_manifest(work, image_name, original, paged)
+        except ValueError as error:
+            raise ExportError(str(error)) from error
+        compressed += paged
         verified_blocks = needs_verified_cartridge(original, compressed)
         for offset, payload in compressed:
             cursor += -cursor % 0x10 + 0x2000
