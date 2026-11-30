@@ -478,3 +478,37 @@ def test_owned_linked_runtime_identity_and_changed_bytes():
     changed = bytearray(body)
     changed[-1] ^= 1
     assert sdk_linked.identify(bytes(changed), image) is None
+
+
+@pytest.mark.parametrize(('image', 'digest'), [
+    ('70d08c55952d61fdb1e52a04836bd75b5bc2a428',
+     'b5d6c40b2bf131801c76b7b79742c00e889d4a75d2421e4170b0f9347b1c4015'),
+    ('d2fb7f03a895a0c2c61de58c63af9b2db2439c75',
+     'e84a336c930ad662e6d7934775bf971486654b8051a1c107e9f0aaf5aa3e99a8'),
+])
+def test_other_relocated_division_builds_are_image_bound(image, digest):
+    from decompnet.consoles.n64 import sdk_linked
+
+    assert sdk_linked._KNOWN[image][digest] == ('__udivmoddi4', 1596)
+    assert sdk_linked.identify(bytes(1596), image) is None
+
+
+@pytest.mark.parametrize(('key', 'image'), [
+    ('A', '70d08c55952d61fdb1e52a04836bd75b5bc2a428'),
+    ('B', 'd2fb7f03a895a0c2c61de58c63af9b2db2439c75'),
+])
+def test_owned_relocated_division_builds_reject_changed_images(key, image):
+    from decompnet.consoles.n64 import sdk_linked
+
+    source = os.environ.get(f'DECOMP_TEST_LINKED_VARIANT_{key}')
+    if not source:
+        pytest.skip('Set the optional linked variant image and offset to check the owned image.')
+    data = Path(source).read_bytes()
+    assert hashlib.sha1(data).hexdigest() == image
+    offset = int(os.environ[f'DECOMP_TEST_LINKED_VARIANT_{key}_OFFSET'], 0)
+    body = data[offset:offset+1596]
+    assert sdk_linked.identify(body, image)['name'] == '__udivmoddi4'
+    assert sdk_linked.identify(body, '0'*40) is None
+    changed = bytearray(body)
+    changed[-1] ^= 1
+    assert sdk_linked.identify(bytes(changed), image) is None
