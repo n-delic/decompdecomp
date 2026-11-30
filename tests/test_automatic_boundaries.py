@@ -2478,6 +2478,44 @@ def test_called_scheduled_prefix_joins_unentered_frame_but_preserves_an_entry(bi
     assert {BASE+32, BASE+56} <= {fn.vram for fn in result}
 
 
+@pytest.mark.parametrize('independent', [False, True])
+def test_called_single_word_prefix_before_a_delayed_frame(independent):
+    caller = [0x27bdffe8, 0xafbf0014, 0x0c000000 | ((BASE+32) >> 2 & 0x3ffffff), 0,
+              0x8fbf0014, 0x03e00008, 0x27bd0018, 0]
+    if independent:
+        caller[3] = 0x0c000000 | ((BASE+36) >> 2 & 0x3ffffff)
+    lead = [0x3c038004]
+    body = [0x8c625fa8, 0x27bdffd8, 0xafbf0024, 0x8fbf0024, 0x03e00008, 0x27bd0028]
+    image, functions, segments = fixture(caller+lead+body, cuts=(0, 32, 36, 60))
+    result = repair(functions, [], image, consoles.get('n64'), segments, log=lambda *_: None)
+    by_start = {fn.vram: fn for fn in result}
+    if independent:
+        assert BASE+36 in by_start
+    else:
+        assert by_start[BASE+32].size == (len(lead)+len(body))*4
+        assert BASE+36 not in by_start
+
+
+@pytest.mark.parametrize('case', ['padding', 'named_padding', 'entered_tail'])
+def test_called_delayed_frame_ignores_only_unentered_return_padding(case):
+    caller = [0x27bdffe8, 0xafbf0014, 0x0c000000 | ((BASE+32) >> 2 & 0x3ffffff), 0,
+              0x8fbf0014, 0x03e00008, 0x27bd0018]
+    filler = [0x18800004]  # A branch-shaped alignment word after the completed return.
+    lead = [0x3c038004]
+    body = [0x8c625fa8, 0x27bdffd8, 0xafbf0024, 0x8fbf0024, 0x03e00008, 0x27bd0028]
+    if case == 'entered_tail':
+        caller[1] = 0x0c000000 | ((BASE+36) >> 2 & 0x3ffffff)
+    image, functions, segments = fixture(caller+filler+lead+body, cuts=(0, 32, 36, 60))
+    symbols = [f'entry = 0x{BASE+28:08X}; // type:func'] if case == 'named_padding' else []
+    result = repair(functions, [], image, consoles.get('n64'), segments, symbols=symbols, log=lambda *_: None)
+    by_start = {fn.vram: fn for fn in result}
+    if case == 'padding':
+        assert by_start[BASE+32].size == 28
+        assert BASE+36 not in by_start
+    else:
+        assert BASE+36 in by_start
+
+
 def test_called_scheduled_prefix_in_one_overlapping_bank_remains_scoped():
     caller = [0x27bdffe8, 0xafbf0014, 0x0c000000 | ((BASE+32) >> 2 & 0x3ffffff), 0,
               0x8fbf0014, 0x03e00008, 0x27bd0018, 0]

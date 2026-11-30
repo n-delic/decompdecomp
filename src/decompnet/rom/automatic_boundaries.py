@@ -1675,15 +1675,27 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
         if (same_owner and not previous.piece and not fn.piece
                 and not previous.entry_aliases and not fn.entry_aliases
                 and 4 <= previous.size <= 32 and previous.rom+previous.size == fn.rom
-                and previous.vram+previous.size == fn.vram and is_frame(fn.lines[0].word)
+                and previous.vram+previous.size == fn.vram and fn.lines
+                and (is_frame(fn.lines[0].word) or len(fn.lines) > 1 and is_frame(fn.lines[1].word))
                 and not data_index.overlaps(previous.rom, fn.rom+fn.size)
                 and any(not previous.rom <= source < fn.rom+fn.size
                         for source in local_direct_calls.get((bank_key(fn), previous.vram), ()))):
             external = external_entries(previous, fn)
             bank = segments[owner(fn)[0]]
+            def return_padding_source(source, previous=previous):
+                # An alignment word after a completed return can decode as a
+                # branch into the next called body, but is never executed.
+                address = source + previous.vram-previous.rom
+                word = int.from_bytes(image[source:source+4], order) if 0 <= source <= len(image)-4 else 0
+                return (source == previous.rom-4 and address % 8 == 4
+                        and (source, previous.vram-previous.rom) in returns_by_end
+                        and address not in entered_addresses and not data_index.overlaps(source, source+4)
+                        and word >> 26 in (1, 4, 5, 6, 7, 20, 21, 22, 23))
+
             unsafe = {target for target in external if previous.vram < target < fn.vram+fn.size
                       and (target in explicit or target in pointers
                            or any(not previous.rom <= source < fn.rom+fn.size
+                                  and not return_padding_source(source)
                                   and not _sibling_scoped_reference(source, target, bank, segments, image, order)
                                   for source, _ in references.get(target, ())))}
             if (not unsafe
