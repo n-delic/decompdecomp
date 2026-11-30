@@ -4,11 +4,12 @@ import threading
 from starlette.responses import JSONResponse
 
 from ...network import NetworkError
-from .. import repository_sync
+from .. import repository_operations, repository_sync
 
 
 def register(app):
     lock=threading.Lock()
+    syncing = set()  # repositories with a sync started by hand
     pushes = {}
     setups = {}
     forks = {}
@@ -194,18 +195,26 @@ def register(app):
                 auto_repository_sync, = await app.imports('decompnet.app', ('auto_repository_sync',))
                 folder = str(await app.read(auto_repository_sync.folder, app.net, slug, folder))
             if not folder:raise NetworkError('Choose the root folder of your Git checkout.')
-            # Reserve before starting a job; a second click must not launch another build.
-            if not lock.acquire(blocking=False):raise NetworkError('A repository sync is already running.')
+            # By repository, as they queue (repository_operations): however its path is written, or in a linked worktree.
+            repository = await app.call(repository_operations.key, folder)
+            def release(cancelled=False):
+                with lock:syncing.discard(repository)
             def work(log):
+                if automatic:return auto_repository_sync.sync_now(app.net,slug,folder,log)
+                if commit_push:return repository_sync.run(app.net,slug,folder,log,commit_push=True)
+                return repository_sync.run(app.net,slug,folder,log)
+            def start_sync():
+                # Reserve before starting a job; a second click must not launch another build. Both happen here, so a
+                # request that ends early can't release a started job's reservation. The job's cleanup releases it
+                # even when the job is stopped before `work` runs.
+                with lock:
+                    if repository in syncing:raise NetworkError('A sync of this repository is already running.')
+                    syncing.add(repository)
                 try:
-                    if automatic:return auto_repository_sync.sync_now(app.net,slug,folder,log)
-                    if commit_push:return repository_sync.run(app.net,slug,folder,log,commit_push=True)
-                    return repository_sync.run(app.net,slug,folder,log)
-                finally:lock.release()
-            try:
-                job=await app.control(lambda: app.jobs.start('repository-sync',work,cancel_message='Repository sync stopped. Any published files or local commit remain in the checkout; check Git status before retrying.'))
-            except BaseException:
-                lock.release();raise
+                    return app.jobs.start('repository-sync',work,cleanup=release,cancel_message='Repository sync stopped. Any published files or local commit remain in the checkout; check Git status before retrying.')
+                except BaseException:
+                    release();raise
+            job=await app.control(start_sync)
             return JSONResponse({'job':job})
         except (NetworkError,ValueError,KeyError,OSError) as error:
             return app.fail(error)

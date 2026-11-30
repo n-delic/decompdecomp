@@ -1861,6 +1861,11 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
     net._syms.pop(pid, None)
 
 
+# Automatic build syncs at once, each in another project. A sync alone compiles on up to 8 cores (export_workers), so
+# two keep one long sync from holding up the rest without taking the whole computer.
+MAX_AUTO_SYNCS = 2
+
+
 class _AutosavePaused(RuntimeError):
     """Cancel only a background check; foreground saves remain enabled."""
 
@@ -1881,6 +1886,9 @@ class Autosave:
         self.lock = threading.RLock()
         self.lane = threading.Semaphore(1)
         self.workers = {}
+        self.git_work = {}  # project: the group of its running automatic sync or push, at most one
+        self.syncing = {}  # project: the checkout its running automatic sync updates
+        self.sync_started = {}
         self.paused = set(settings.data.get('autosave_paused', [])) if settings else set()
         self.thread = None
         self.optimized = time.monotonic()
@@ -1896,50 +1904,84 @@ class Autosave:
 
     def _push_loop(self):
         # Network latency must not occupy the autosave lane or the matching callers.
-        from . import auto_push
-        def check_cancel():
-            if self.stop.is_set():raise _AutosavePaused("Automatic pushing stopped")
         while not self.stop.is_set():
             try:
                 rows = self._projects(active_only=True)
             except Exception:
-                if self.stop.is_set():return
+                if self.stop.is_set():break
                 log.exception("Could not read projects for automatic Git push")
                 self.stop.wait(5)
                 continue
-            for row in rows:
-                if self.stop.is_set():return
+            # The least recently synced first: with every sync slot taken, no project is always the one left out.
+            for row in sorted(rows, key=lambda row:self.sync_started.get(row['slug'], 0)):
+                if self.stop.is_set():break
                 try:
-                    config = json.loads(row["config"])
-                    from .purpose_work import Executor
-                    if config.get("auto_commit_matches"):
-                        # The build sync before the push check, so a push due now carries its commit and report.
-                        from . import auto_repository_sync
-                        slug = row['slug']
-                        if auto_repository_sync.due(self.net, slug):
-                            with Executor(1, purpose='Automatic repository sync', project=slug,
-                                          stop=lambda slug=slug:auto_repository_sync.pause(self.net, slug),
-                                          stop_note='Stop pauses the build sync until automatic commits are turned on '
-                                                    'again; matches keep being committed to progress.') as pool:
-                                def check_sync():
-                                    check_cancel()
-                                    pool.check_cancel()
-                                pool.submit(auto_repository_sync.process, self.net, slug, log.info, check_sync).result()
-                    push_settings = config.get("auto_push", {})
-                    if not push_settings.get("enabled"):continue
-                    slug, threshold = row['slug'], push_settings.get('threshold',10)
-                    with Executor(1, purpose='Automatic Git push', project=slug,
-                                  stop=lambda slug=slug, threshold=threshold:auto_push.configure(self.net, slug, False, threshold),
-                                  stop_note='Stop turns off automatic pushing for this project; commits stay local.') as pool:
-                        def check():
-                            check_cancel()
-                            pool.check_cancel()
-                        pool.submit(auto_push.process, self.net, slug, log.info, check).result()
-                except _AutosavePaused:
-                    return
+                    self._start_git(row)
                 except Exception:
                     log.exception("Could not check automatic Git push for %s", row["slug"])
             self.stop.wait(5)
+        # Each one's check raises now: this thread ends only once none of them is left running.
+        with self.lock:pools = list(self.git_work.values())
+        for pool in pools:pool.shutdown()
+
+    def _start_git(self, row):
+        """Start the automatic sync or push `row`'s project needs now, without waiting for it."""
+        from . import auto_push, auto_repository_sync
+        slug = row['slug']
+        with self.lock:
+            if slug in self.git_work:return  # (its sync or push still runs: no second one, and no push before its sync)
+            syncing = set(self.syncing.values())
+        if auto_repository_sync.running(slug):return  # (started by hand)
+        config = json.loads(row["config"])
+        root = (auto_repository_sync.due(self.net, slug)
+                if config.get("auto_commit_matches") and len(syncing) < MAX_AUTO_SYNCS else None)
+        # (a second project's sync of a checkout would only queue behind the first's, and hold a slot)
+        if root and (root := Path(root).resolve()) not in syncing:
+            # The build sync before the push check, so a push due then carries its commit and report. A project
+            # only waiting for its turn to sync still pushes: that can be hours, and it has no sync to push ahead of.
+            self.sync_started[slug] = time.monotonic()
+            self._run_git(slug, auto_repository_sync.process, root=root, purpose='Automatic repository sync',
+                          stop=lambda:auto_repository_sync.pause(self.net, slug),
+                          stop_note='Stop pauses the build sync until automatic commits are turned on '
+                                    'again; matches keep being committed to progress.')
+            return
+        push_settings = config.get("auto_push", {})
+        if not push_settings.get("enabled"):return
+        threshold = push_settings.get('threshold',10)
+        # Also off the loop: a push queues behind whatever holds its repository, which can be a long sync (one
+        # started by hand, or another project's in the same repository).
+        self._run_git(slug, auto_push.process, purpose='Automatic Git push',
+                      stop=lambda:auto_push.configure(self.net, slug, False, threshold),
+                      stop_note='Stop turns off automatic pushing for this project; commits stay local.')
+
+    def _run_git(self, slug, process, *, root=None, **labels):
+        from .purpose_work import Executor
+        pool = Executor(1, project=slug, **labels)
+        def check():
+            if self.stop.is_set():raise _AutosavePaused("Automatic pushing stopped")
+            pool.check_cancel()
+        def work():
+            check()
+            process(self.net, slug, log.info, check)
+        def finished(future):
+            pool.shutdown(wait=False)
+            error = None if future.cancelled() else future.exception()
+            if error is not None and not isinstance(error, _AutosavePaused):
+                log.error("%s failed for %s", pool.purpose, slug, exc_info=error)
+            forget()
+        def forget():
+            with self.lock:
+                self.git_work.pop(slug, None)
+                self.syncing.pop(slug, None)
+        with self.lock:
+            self.git_work[slug] = pool
+            if root is not None:self.syncing[slug] = root
+        try:
+            future = pool.submit(work)
+        except BaseException:
+            forget()
+            raise
+        future.add_done_callback(finished)
 
     def close(self):
         self.stop.set()

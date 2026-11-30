@@ -8,7 +8,10 @@ pushing (auto_push), when on, pushes those commits and the ByteMatch report with
 """
 from __future__ import annotations
 
+import threading
 import time
+from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
 from ..network import NetworkError
@@ -16,6 +19,8 @@ from . import auto_push, build_tools, rebuildable_repository, repository_sync
 
 INTERVAL = 3600
 SETTING = 'auto_repository_sync'
+_LOCK = threading.Lock()
+_RUNNING = Counter()  # this sync's runs by project, scheduled or by hand, including those queued for the repository
 
 
 def _state(cfg):
@@ -102,14 +107,35 @@ class _Log:
             _update(self.net, self.slug, phase=self.phase)
 
 
-def process(net, slug, output=lambda message: None, check_cancel=lambda: None):
-    root = due(net, slug)
-    if root is None:
-        return None
+def running(slug):
+    with _LOCK:
+        return _RUNNING[slug] > 0
+
+
+@contextmanager
+def _run(slug, *, alone=False):
+    """Count one run until its outcome is recorded. `alone`: refuse (yield False) while the project has another."""
+    with _LOCK:
+        started = not (alone and _RUNNING[slug])
+        _RUNNING[slug] += started
     try:
-        return _sync(net, slug, root, output, check_cancel)
-    except NetworkError:
-        return None
+        yield started
+    finally:
+        with _LOCK:
+            _RUNNING[slug] -= started
+
+
+def process(net, slug, output=lambda message: None, check_cancel=lambda: None):
+    # Never queued behind a sync started by hand: that one may leave nothing to do. `due` is checked only once no
+    # other run is left to record its outcome, so the next check sees it.
+    with _run(slug, alone=True) as started:
+        root = due(net, slug) if started else None
+        if root is None:
+            return None
+        try:
+            return _sync(net, slug, root, output, check_cancel)
+        except NetworkError:
+            return None
 
 
 def folder(net, slug, chosen=''):
@@ -132,7 +158,8 @@ def sync_now(net, slug, chosen='', log=print):
     """`decomp sync`: the automatic build sync, started by hand whatever is due: progress/ never blocks it, only
     a local commit is made, and its outcome shows in the automatic commits' status like a scheduled run's."""
     root = folder(net, slug, chosen)
-    return _sync(net, slug, root, log, getattr(log, 'check_cancel', None) or (lambda: None), echo=log)
+    with _run(slug):
+        return _sync(net, slug, root, log, getattr(log, 'check_cancel', None) or (lambda: None), echo=log)
 
 
 def _sync(net, slug, root, output, check_cancel, echo=None):

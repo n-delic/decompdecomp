@@ -1,5 +1,6 @@
 """Automatic match commits also run the repository build sync: when, how often, and what it records."""
 import json
+import threading
 
 import pytest
 
@@ -144,3 +145,43 @@ def test_status_shows_when_the_build_is_behind_the_matches(project):
     assert (state['in_c'], state['matched']) == (0, 1)
     (repository / 'build.json').write_text(json.dumps({'functions': [{'name': 'f', 'c': 'src/f.c'}, {'name': 'g'}]}))
     assert auto_repository_sync.status(net, net.project_row('game'))['in_c'] == 1
+
+
+def test_a_scheduled_sync_never_follows_one_by_hand_that_left_nothing_to_do(project, monkeypatch):
+    net, _, repository, calls = project
+    run, started, release = repository_sync.run, threading.Event(), threading.Event()
+
+    def slow(*args, **kwargs):
+        started.set()
+        release.wait(10)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(repository_sync, 'run', slow)
+    by_hand = threading.Thread(target=auto_repository_sync.sync_now, args=(net, 'game'),
+                               kwargs={'log': lambda line: None})
+    by_hand.start()
+    try:
+        assert started.wait(10) and auto_repository_sync.running('game')
+        assert auto_repository_sync.due(net, 'game') == repository  # (nothing recorded yet)
+        scheduled = threading.Thread(target=auto_repository_sync.process, args=(net, 'game'))
+        scheduled.start()
+        scheduled.join(10)
+        assert not scheduled.is_alive() and not calls  # (it returned instead of queueing)
+    finally:
+        release.set()
+        by_hand.join(10)
+    assert len(calls) == 1 and not auto_repository_sync.running('game')
+    assert auto_repository_sync.process(net, 'game') is None and len(calls) == 1
+
+
+def test_a_failed_sync_no_longer_counts_as_running(project, monkeypatch):
+    net, _, _, _ = project
+
+    def broken(*args, **kwargs):
+        raise RuntimeError('unexpected')
+
+    monkeypatch.setattr(repository_sync, 'run', broken)
+    for sync in (auto_repository_sync.process, auto_repository_sync.sync_now):
+        with pytest.raises(RuntimeError):
+            sync(net, 'game')
+        assert not auto_repository_sync.running('game')
