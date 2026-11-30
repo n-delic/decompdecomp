@@ -195,6 +195,9 @@ def find(rom_path: Path, rom: bytes, taken, found=(), *, log=print, stop=lambda:
     clear of `taken` and `found` (the split's and the static search's), each the ROM's own bytes at their address."""
     from . import emulator
 
+    def observe(*args, **kwargs):
+        return emulator.run_observation(*args, log=log, **kwargs)
+
     if emulator.ensure(log) is None:
         return {"segments": [], "decoded": 0, "moved": [], "skipped": "the reversing emulator isn't installed"}
     known = list(taken) + list(found)
@@ -202,7 +205,7 @@ def find(rom_path: Path, rom: bytes, taken, found=(), *, log=print, stop=lambda:
     with tempfile.TemporaryDirectory(prefix="decomp-loaded-code-") as tmp:
         try:
             if expansion_pak:
-                run = emulator.run(Path(rom_path), vis, inputs=inputs(vis),
+                run = observe(Path(rom_path), vis, inputs=inputs(vis),
                                    dumps={v: Path(tmp) / f"{v}.bin" for v in dumps_at},
                                    timeout=300, stop=stop, expansion_pak=True)
                 expansion = True
@@ -218,7 +221,7 @@ def find(rom_path: Path, rom: bytes, taken, found=(), *, log=print, stop=lambda:
         if runtime_overlays.ambiguous(rom, known, check=check):
             log('Observing later code banks to distinguish overlapping runtime addresses.')
             try:
-                late = emulator.run(Path(rom_path), 6000,
+                late = observe(Path(rom_path), 6000,
                                     dumps={v: Path(tmp) / f"late-{v}.bin" for v in (3000, 4500, 6000)},
                                     timeout=300, stop=stop, expansion_pak=expansion)
                 late_dumps = [p.read_bytes() for _, p in sorted(late.dumps.items()) if p.is_file()]
@@ -229,7 +232,7 @@ def find(rom_path: Path, rom: bytes, taken, found=(), *, log=print, stop=lambda:
                     log('Checking later menu states for overlapping code banks.')
                     script = '400:START,408:,700:A,708:,1100:START,1108:,1600:A,1608:,' + ','.join(
                         f'{v}:{"START" if (v//800)%2 else "A"},{v+8}:' for v in range(2400, 13600, 800))
-                    more = emulator.run(Path(rom_path), 16000, inputs=script,
+                    more = observe(Path(rom_path), 16000, inputs=script,
                                         dumps={v: Path(tmp) / f'menu-{v}.bin' for v in (8000, 12000, 16000)},
                                         timeout=300, stop=stop, expansion_pak=expansion)
                     late_dumps += [p.read_bytes() for _, p in sorted(more.dumps.items()) if p.is_file()]
@@ -303,7 +306,7 @@ def find(rom_path: Path, rom: bytes, taken, found=(), *, log=print, stop=lambda:
             f'{v}:{"START" if (v//800)%2 else "A"},{v+8}:' for v in range(2400, 13600, 800))
         try:
             with tempfile.TemporaryDirectory(prefix='decomp-late-banks-') as tmp:
-                more = emulator.run(Path(rom_path), 16000, inputs=script,
+                more = observe(Path(rom_path), 16000, inputs=script,
                                     dumps={v: Path(tmp) / f'menu-{v}.bin' for v in (8000, 12000, 16000)},
                                     timeout=300, stop=stop, expansion_pak=expansion)
                 late_dumps = [p.read_bytes() for _, p in sorted(more.dumps.items()) if p.is_file()]
@@ -339,7 +342,7 @@ def find(rom_path: Path, rom: bytes, taken, found=(), *, log=print, stop=lambda:
             f'{v}:{"START" if (v//800)%2 else "A"},{v+8}:' for v in range(2400, 13600, 800))
         try:
             with tempfile.TemporaryDirectory(prefix='decomp-pak-banks-') as tmp:
-                observed = emulator.run(Path(rom_path), 16000, inputs=script,
+                observed = observe(Path(rom_path), 16000, inputs=script,
                                         dumps={v: Path(tmp) / f'bank-{v}.bin' for v in (8000, 12000, 16000)},
                                         timeout=300, stop=stop, expansion_pak=expansion, controller_pak=True)
                 snapshots = [p.read_bytes() for _, p in sorted(observed.dumps.items()) if p.is_file()]
@@ -374,7 +377,7 @@ def find(rom_path: Path, rom: bytes, taken, found=(), *, log=print, stop=lambda:
                         '6800:START,6808:,7600:A,7608:,8400:START,8408:,9200:A,9208:,'
                         '10000:START,10008:,11000:START,11008:')
                 with tempfile.TemporaryDirectory(prefix='decomp-pak-slow-banks-') as tmp:
-                    later = emulator.run(Path(rom_path), 12000, inputs=slow,
+                    later = observe(Path(rom_path), 12000, inputs=slow,
                                          dumps={v: Path(tmp) / f'bank-{v}.bin' for v in (8000, 10000, 12000)},
                                          timeout=300, stop=stop, expansion_pak=expansion, controller_pak=True)
                     captures = [p.read_bytes() for _, p in sorted(later.dumps.items()) if p.is_file()]

@@ -205,6 +205,52 @@ def test_observation_retries_timeout_only_before_any_video(tmp_path, monkeypatch
     assert expanded and result.vis == 100 and calls == [False, True]
 
 
+def test_crashed_passive_observation_retries_without_stale_dumps(tmp_path, monkeypatch):
+    emulator = runtime_textures.emulator
+    dump, frame = tmp_path/'ram', tmp_path/'frame'
+    calls = []
+    def run(rom, vis, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            dump.write_bytes(b'stale'); frame.write_bytes(b'stale')
+            raise emulator.EmulatorCrashError('signal')
+        assert not dump.exists() and not frame.exists()
+        assert kwargs['breaks'] == (0xffffffff,)
+        dump.write_bytes(b'fresh')
+        return emulator.Run(vis=vis, dumps={vis: dump})
+    monkeypatch.setattr(emulator, 'run', run)
+    result = emulator.run_observation(tmp_path/'game', 100, dumps={100:dump}, frame_dumps={1:frame},
+                                      log=lambda _:None)
+    assert result.dumps[100].read_bytes() == b'fresh' and len(calls) == 2
+
+
+@pytest.mark.parametrize('option', [{'breaks': [0x80001000]}, {'watches': [(0x1000, 4)]},
+                                     {'saves': 'saved'}, {'record': ('records', 1)},
+                                     {'on_call': lambda *_: None}])
+def test_crashed_stateful_or_already_interpreted_run_is_not_retried(tmp_path, monkeypatch, option):
+    emulator = runtime_textures.emulator
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(kwargs)
+        raise emulator.EmulatorCrashError('signal')
+    monkeypatch.setattr(emulator, 'run', run)
+    with pytest.raises(emulator.EmulatorCrashError):
+        emulator.run_observation(tmp_path/'game', 100, log=lambda _:None, **option)
+    assert len(calls) == 1
+
+
+def test_passive_observation_does_not_retry_a_normal_emulator_error(tmp_path, monkeypatch):
+    emulator = runtime_textures.emulator
+    calls = []
+    def run(*args, **kwargs):
+        calls.append(kwargs)
+        raise emulator.EmulatorError('unavailable')
+    monkeypatch.setattr(emulator, 'run', run)
+    with pytest.raises(emulator.EmulatorError, match='unavailable'):
+        emulator.run_observation(tmp_path/'game', 100, log=lambda _:None)
+    assert len(calls) == 1
+
+
 def test_observation_tries_menu_input_if_no_texture_is_visible(tmp_path, monkeypatch):
     rom = tmp_path / 'game.z64'
     rom.write_bytes(bytes.fromhex('80371240') + b'original')

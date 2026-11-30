@@ -10,6 +10,9 @@ VIS = (1200, 2400, 4000, 5000)
 
 def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _: None, status=None, context=None):
     """Return assets backed by captured RAM and unique bytes in the analysis image."""
+    def capture(*args, **kwargs):
+        return emulator.run_observation(*args, log=log, **kwargs)
+
     from decompassets.n64 import (
         runtime_audio,
         runtime_lz30_models,
@@ -68,7 +71,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 log('Observing title and gameplay textures with scripted input.')
                 for path in dumps.values():
                     path.unlink(missing_ok=True)
-                run = emulator.run(rom, VIS[-1], inputs=loaded_code.inputs(VIS[-1]), dumps=dumps,
+                run = capture(rom, VIS[-1], inputs=loaded_code.inputs(VIS[-1]), dumps=dumps,
                                    timeout=120, expansion_pak=expansion)
                 snapshots = [path.read_bytes() for path in dumps.values() if path.is_file()]
                 direct += runtime_textures.regions(image, snapshots)
@@ -84,7 +87,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                     path.unlink(missing_ok=True)
                 inputs = '400:DOWN,408:,430:A,438:,' + ','.join(
                     f'{vi}:START,{vi+8}:,{vi+60}:A,{vi+68}:' for vi in range(600, VIS[-1], 120))
-                run = emulator.run(rom, VIS[-1], inputs=inputs, dumps=dumps,
+                run = capture(rom, VIS[-1], inputs=inputs, dumps=dumps,
                                    timeout=120, expansion_pak=expansion)
                 snapshots = [path.read_bytes() for path in dumps.values() if path.is_file()]
                 direct += runtime_textures.regions(image, snapshots)
@@ -101,7 +104,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                     for inputs in ('', loaded_code.inputs(VIS[-1])):
                         for path in dumps.values():
                             path.unlink(missing_ok=True)
-                        expanded = emulator.run(rom, VIS[-1], inputs=inputs, dumps=dumps,
+                        expanded = capture(rom, VIS[-1], inputs=inputs, dumps=dumps,
                                                 timeout=120, expansion_pak=True)
                         snapshots = [path.read_bytes() for path in dumps.values() if path.is_file()]
                         direct += runtime_textures.regions(image, snapshots)
@@ -123,7 +126,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 inputs = '120:B,128:,240:B,248:,360:B,368:,' + ','.join(
                     f'{vi}:START,{vi+8}:,{vi+60}:A,{vi+68}:' for vi in range(600, VIS[-1], 120))
                 pak_inputs = inputs
-                run = emulator.run(rom, VIS[-1], inputs=inputs, dumps=dumps,
+                run = capture(rom, VIS[-1], inputs=inputs, dumps=dumps,
                                    timeout=120, expansion_pak=expansion)
                 snapshots = [path.read_bytes() for path in dumps.values() if path.is_file()]
                 direct += runtime_textures.regions(image, snapshots)
@@ -135,7 +138,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 end = scene['vis']
                 late = {vi:Path(folder)/f'scene-{vi}.ram' for vi in (end//2,3*end//4,end)}
                 try:
-                    extra = emulator.run(rom,end,inputs=scene['inputs'],dumps=late,timeout=180,expansion_pak=expansion,
+                    extra = capture(rom,end,inputs=scene['inputs'],dumps=late,timeout=180,expansion_pak=expansion,
                                          controller_pak=scene.get('controller_pak', False))
                 except emulator.EmulatorError as error:
                     raise NetworkError(f'The later-scene observation failed: {error}. Try the controller sequence again.') from error
@@ -162,7 +165,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                                   '3000:START,3008:,5000:A,5008:,5200:START,5208:,7000:A,7008:,'
                                   '8500:A,8508:,10000:START,10008:,15500:A,15508:')
                         try:
-                            extended = emulator.run(rom, 16000, inputs=inputs, dumps=late,
+                            extended = capture(rom, 16000, inputs=inputs, dumps=late,
                                                     timeout=120, expansion_pak=expansion)
                             captures = [path.read_bytes() for path in late.values() if path.is_file()]
                             sprites = runtime_rle_sprites.regions(image, captures, context, check=check)
@@ -185,7 +188,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                     inputs = ('600:START,608:,1200:START,1208:,1800:START,1808:,2400:START,2408:,'
                               '3000:A,3008:,4500:A,4508:,6000:START,6008:')
                     try:
-                        extended = emulator.run(rom, 8000, inputs=inputs, dumps=late,
+                        extended = capture(rom, 8000, inputs=inputs, dumps=late,
                                                 timeout=120, expansion_pak=expansion)
                         captures = [path.read_bytes() for path in late.values() if path.is_file()]
                         models += runtime_burp_models.regions(image, captures, check=check)
@@ -226,7 +229,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                     inputs = ('600:START,608:,1200:START,1208:,1800:START,1808:,2400:START,2408:,'
                               '3000:A,3008:,4500:A,4508:,6000:START,6008:')
                     try:
-                        extended = emulator.run(rom, 8000, inputs=inputs, dumps=late,
+                        extended = capture(rom, 8000, inputs=inputs, dumps=late,
                                                 timeout=120, expansion_pak=expansion)
                         captures = [path.read_bytes() for path in late.values() if path.is_file()]
                         indexed_images = indexed_bitstream_images.regions(image, captures, check=check)
@@ -257,7 +260,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                         path.unlink(missing_ok=True)
                         Path(str(path)+'.task').unlink(missing_ok=True)
                     try:
-                        captured = emulator.run(rom, VIS[-1], inputs=inputs, frame_dumps=frames,
+                        captured = capture(rom, VIS[-1], inputs=inputs, frame_dumps=frames,
                                                 timeout=120, expansion_pak=expansion)
                         pairs = [(path.read_bytes(), Path(str(path)+'.task').read_bytes())
                                  for path in captured.frame_dumps.values()

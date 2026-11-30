@@ -25,6 +25,7 @@ import os
 import platform
 import queue
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -44,6 +45,10 @@ SO = "dylib" if sys.platform == "darwin" else "so"  # (not on Windows: the front
 
 class EmulatorError(RuntimeError):
     pass
+
+
+class EmulatorCrashError(EmulatorError):
+    """The emulator process terminated from a signal before completing its report."""
 
 
 class EmulatorStuckError(EmulatorError):
@@ -492,14 +497,39 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
             raise EmulatorError("Stopped.")
         return result
     if proc.returncode and not result.vis:
+        if proc.returncode < 0:
+            number = -proc.returncode
+            crashes = {getattr(signal, name) for name in ('SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGILL', 'SIGSEGV')
+                       if hasattr(signal, name)}
+            error = EmulatorCrashError if number in crashes else EmulatorError
+            raise error(f'The emulator stopped with signal {number}.')
         raise EmulatorError("The emulator stopped: " + ("; ".join(result.errors) or text[-400:]))
     return result
+
+
+def run_observation(rom: Path, vis: int, *, log=print, stop=lambda: False, **kwargs) -> Run:
+    """Retry a crashed passive capture with the core's pure interpreter."""
+    try:
+        return run(rom, vis, stop=stop, **kwargs)
+    except EmulatorCrashError:
+        if (stop() or any(kwargs.get(key) for key in ('breaks', 'watches', 'saves', 'record', 'on_record',
+                                                       'on_call', 'on_call_progress'))):
+            raise
+        # A MIPS PC is four-byte aligned, so this sentinel cannot be reached.
+        # Breakpoint mode selects the core's pure interpreter without changing
+        # the user's saved emulator settings or retrying stateful recordings.
+        for key in ('dumps', 'frame_dumps'):
+            for path in (kwargs.get(key) or {}).values():
+                Path(path).unlink(missing_ok=True)
+        log('The cached interpreter crashed; retrying this observation with the pure interpreter.')
+        retry = dict(kwargs, breaks=(0xffffffff,))
+        return run(rom, vis, stop=stop, **retry)
 
 
 def run_for_observation(rom: Path, vis: int, *, log=print, stop=lambda: False, **kwargs) -> tuple[Run, bool]:
     """Retry a boot that never reaches video once with the Expansion Pak, for passive observation."""
     try:
-        result = run(rom, vis, stop=stop, **kwargs)
+        result = run_observation(rom, vis, log=log, stop=stop, **kwargs)
         retry = result.timed_out and not result.vis and not result.dumps
     except EmulatorStuckError as error:
         if error.frame or stop():
@@ -514,7 +544,7 @@ def run_for_observation(rom: Path, vis: int, *, log=print, stop=lambda: False, *
     log('The game did not reach video with 4 MiB; retrying observation with the Expansion Pak.')
     for path in (kwargs.get('dumps') or {}).values():
         Path(path).unlink(missing_ok=True)
-    return run(rom, vis, stop=stop, expansion_pak=True, **kwargs), True
+    return run_observation(rom, vis, log=log, stop=stop, expansion_pak=True, **kwargs), True
 
 
 def word(dump: bytes, address: int) -> int:

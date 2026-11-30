@@ -90,6 +90,21 @@ def test_a_run_hands_the_frontend_its_requests_and_keeps_a_cut_short_report(tmp_
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in frontend is a shell script")
+@pytest.mark.parametrize('signal_name,crashed', [('SEGV', True), ('TERM', False)])
+def test_a_signalled_frontend_distinguishes_a_crash_from_termination(tmp_path, monkeypatch, signal_name, crashed):
+    script = tmp_path / 'mupenre-frontend'
+    script.write_text(f'#!/bin/sh\nkill -{signal_name} $$\n')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(emulator, 'installed', lambda: tmp_path)
+    monkeypatch.setattr(emulator, 'current', lambda folder, log=print: folder)
+    rom = tmp_path/'game.z64'
+    rom.write_bytes(bytes(64))
+    with pytest.raises(emulator.EmulatorError, match='signal') as caught:
+        emulator.run(rom, 3, timeout=20)
+    assert isinstance(caught.value, emulator.EmulatorCrashError) == crashed
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in frontend is a shell script")
 def test_a_run_keeps_its_saves_out_of_the_users_home_unless_given_a_folder(tmp_path, monkeypatch):
     """The core's own save folder is in the user's home and outlives a run, so one run's EEPROM changed the next."""
     script = tmp_path / "mupenre-frontend"

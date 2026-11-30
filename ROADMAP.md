@@ -200,6 +200,8 @@
   fall inside a listed function as split evidence (`automatic_boundaries`), the browser
   build's entries, and a body that tail-jumps into the next function in its gap.
 
+- Done: passive N64 code and asset observations retry with the pure interpreter if the cached interpreter crashes;
+  partial captures are discarded and stateful or already-debugged runs are never repeated automatically.
 - A full N64 coverage scan can use the installed reversing emulator to corroborate called, closed candidates in
   an exclusive overlay slot when their caller and bytes coexist in two RAM snapshots. It reports evidence for
   review, not execution proof. It also reports an observed RAM address for a review candidate whose unique,
