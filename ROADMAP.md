@@ -2031,7 +2031,8 @@ Checked named LZO filesystem members also expose libmus sample banks and row-maj
 indexed, intensity and RGBA16 image previews; the image interpretations are inferred
 from their stored layout. Multi-plane previews show the color plane and disclose that
 the four-bit plane is not rendered. Named compressed libmus songs and effects preview against their
-matching validated sample banks at an inferred playback rate. Original transparency and
+matching validated sample banks at an inferred playback rate; paired numbered effects can
+also use an inferred shared bank. Original transparency and
 sequences without a resolved bank remain planned.
 
 The byte strip also has a rounded-square region type map using the function map renderer,
