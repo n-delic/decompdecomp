@@ -95,8 +95,10 @@ which the tests check is empty) and the TUI carries on.
 `kill`, the terminal going away (`SIGHUP`), and with no terminal Windows' `Ctrl-Break` — ends it gracefully without
 asking (`cli._serve`, `stop_on`). If the TUI ends any other way (a bug), `decomp serve` logs it, prints the browser link
 and keeps serving. When the app ends from elsewhere — Quit in the browser, `decomp stop`, an update's restart —
-`release()` closes the TUI first, so the terminal is put back as it was. `tests/test_tui.py` runs a real `decomp serve`
-in a pseudo-terminal and checks both signals end it this way.
+`release()` closes the TUI first, so the terminal is put back as it was; a TUI too busy to close within 3 seconds
+doesn't hold the process, and an update whose restart fails goes on serving, the link printed (`tui.stay`). The server
+runs in a thread beside the TUI: if it stops (a failed start, a crash), the app stops too. `tests/test_tui.py` runs a
+real `decomp serve` in a pseudo-terminal and checks both signals end it this way.
 
 **The layout** (`mapgrid.layout`): the map fills the lines the screen has free (all but the top line and the four below
 the map; it follows a resize) by the terminal's width, `C` characters, functions in the API's order (address, then

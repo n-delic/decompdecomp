@@ -1,7 +1,7 @@
 """The map's colours, read from the window's own stylesheets (static/tokens.css, static/app.css) the first time the
-map is drawn in each theme, so a change to the window's colours reaches the TUI with nothing to copy by hand. The window lets the browser turn
-each CSS colour into RGB (static/js/map.js, cssColor); here it's done for the few forms the map's colours use: a
-var(), an oklch(), and a color-mix(in oklch, ...) of two of them.
+map is drawn in each theme, so a change to the window's colours reaches the TUI with nothing to copy by hand. The
+window lets the browser turn each CSS colour into RGB (static/js/map.js, cssColor); here it's done for the few forms
+the map's colours use: a var(), an oklch(), and a color-mix(in oklch, ...) of two of them.
 """
 
 from __future__ import annotations

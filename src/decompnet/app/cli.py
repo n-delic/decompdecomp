@@ -229,7 +229,8 @@ def run(args, serve: bool = False) -> int:
     # under `decomp serve`, whatever ends the process (Quit in the browser, `decomp stop`, an update's restart) first
     # gives the terminal back from the TUI, or the shell it ran in is left unusable
     mcp, manager, security, quit_app = build(net, internal, port, secret, pair=pair,
-                                             on_exit=tui.release if serve else None)
+                                             on_exit=tui.release if serve else None,
+                                             on_stay=tui.stay if serve else None)
     app = mcp.streamable_http_app(transport_security=security, max_request_body_size=REQUEST_BODY_LIMIT, host="127.0.0.1")
     if serve:
         return _serve(app, sock, port, secret, home, pair, restarted, quit_app)
@@ -284,7 +285,21 @@ def _serve(app, sock, port: int, secret: str, home: Path, pair, restarted, quit_
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), stop_on)
     server = uvicorn.Server(server_config(app))
-    threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True, name="server").start()
+
+    def serving() -> None:
+        """The server's thread. If it ends (a failed start or lifespan, a crash), the app ends, as it did when the
+        server ran on the main thread: otherwise the TUI would poll a dead server, or the printed link lead nowhere."""
+        try:
+            server.run(sockets=[sock])
+        except BaseException:
+            log.exception("the server stopped")
+        else:
+            log.error("the server stopped")
+        if stopping.acquire(blocking=False):
+            print("the server stopped (see the log): decompdecomp stops", file=sys.stderr, flush=True)
+            quit_app()
+
+    threading.Thread(target=serving, daemon=True, name="server").start()
     try:
         try:
             ended = tui.run(port, secret, pair.new_code, name=edition.NAME, home=hostenv.shown_path(home))
@@ -306,6 +321,7 @@ def _serve(app, sock, port: int, secret: str, home: Path, pair, restarted, quit_
         log.exception("the server stopped")
         traceback.print_exc()
     finally:
+        stopping.acquire(blocking=False)  # (so the server's thread, ending as the process does, doesn't stop it again)
         quit_app()
     return 0
 

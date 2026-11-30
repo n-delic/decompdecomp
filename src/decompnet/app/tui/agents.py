@@ -114,7 +114,8 @@ class AgentsScreen(Base):
         if self.is_mounted:  # the two tables are the map's project's: the headings say which (its title once the map
             name = self.app.project_name or slug  # has it: mapview starts it as the slug), or that none is open
             self.query_one("#working-heading", Static).update(f" working now · {name}" if slug else NO_PROJECT)
-            self.query_one("#day-heading", Static).update(f" the day · {name}" if slug else " the day")
+            day = f" the day · {name}" if slug else " the day · no project open"
+            self.query_one("#day-heading", Static).update(day)
         return slug
 
     # -- the three polls

@@ -437,6 +437,7 @@ async def test_the_agents_screen_names_its_project_or_says_none_is_open(live):
         await settle(pilot)
         agents = pilot.app.screens["agents"]
         assert "no project open" in str(agents.query_one("#working-heading").content)
+        assert "no project open" in str(agents.query_one("#day-heading").content)
         await pilot.press("1")
         await open_map(pilot)
         await pilot.press("3")
@@ -705,10 +706,11 @@ async def test_release_gives_the_terminal_back_when_the_app_ends_another_way(liv
 
 
 class Stuck:
-    """A TUI that never ends when asked (a hung event loop), or one that ended as it was asked (RuntimeError)."""
+    """A TUI busy in a long draw or action, whose loop doesn't take the call (call_from_thread waits for it with no
+    time limit), or one that ended as it was asked (RuntimeError)."""
 
     def __init__(self, error: Exception | None = None):
-        self.error, self.asked = error, 0
+        self.error, self.asked, self.free = error, 0, threading.Event()
 
     def exit(self) -> None:  # (never runs: call_from_thread below doesn't call it)
         raise AssertionError("a stuck TUI's exit ran")
@@ -717,12 +719,14 @@ class Stuck:
         self.asked += 1
         if self.error:
             raise self.error
+        self.free.wait(30)  # (the loop never gets to it; the test lets it go at the end)
 
 
 @pytest.mark.parametrize("error", [None, RuntimeError("the app isn't running")])
 def test_release_gives_up_on_a_tui_that_doesnt_end(monkeypatch, error):
-    """release() runs before os._exit or execve: a TUI that doesn't end when asked holds the process for `timeout`
-    and no longer (then the process ends anyway), and one that ended meanwhile doesn't hold it at all."""
+    """release() runs before os._exit or execve: a TUI whose loop doesn't take the call (busy in a long draw) holds
+    the process for `timeout` and no longer, then the process ends anyway (call_from_thread waits with no limit, so
+    release() asks from a thread of its own); one that ended meanwhile doesn't hold it at all."""
     stuck = Stuck(error)
     monkeypatch.setattr(tui, "_running", stuck)
     tui._ended.clear()
@@ -736,8 +740,25 @@ def test_release_gives_up_on_a_tui_that_doesnt_end(monkeypatch, error):
         tui.release(timeout=0.3)
         assert stuck.asked == 1
     finally:
+        stuck.free.set()
         tui._leaving.clear()
         tui._ended.clear()
+
+
+def test_a_failed_update_restart_lets_serve_go_on(monkeypatch):
+    """An update closes the TUI (release) and becomes the new version with execve. When that fails, the process
+    goes on as the old version (updates.Updater, restart_failed → tui.stay): tui.run stops waiting for an end that
+    won't come, and `decomp serve` prints the link and keeps serving."""
+    tui._leaving.set()
+    said = []
+    waiting = threading.Thread(target=lambda: said.append(tui._left()), daemon=True)
+    waiting.start()
+    waiting.join(0.2)
+    assert waiting.is_alive()  # the process ends any moment: nothing more for the TUI's thread to do
+    tui.stay()
+    waiting.join(2)
+    assert said == ["an update couldn't restart decompdecomp"] and not tui._leaving.is_set()
+    assert tui._left() is None  # (and the next TUI starts afresh)
 
 
 def test_the_tui_falls_back_to_the_printed_link_without_a_terminal_or_textual(monkeypatch):
@@ -775,7 +796,7 @@ def test_serve_keeps_running_when_the_tui_ends_by_an_error(monkeypatch, tmp_path
             pass
 
         def run(self, sockets):
-            pass
+            threading.Event().wait()  # (it serves until the process ends)
 
     from decompnet.app.sessions import Sessions
     monkeypatch.setattr("signal.signal", lambda *how: None)  # (not pytest's own Ctrl-C)
@@ -784,7 +805,8 @@ def test_serve_keeps_running_when_the_tui_ends_by_an_error(monkeypatch, tmp_path
     def broken(port, secret, new_code, **about):
         raise RuntimeError("the TUI broke as it started")
 
-    for ended, quits_before_waiting in (("an error in it", False), ("stop", True), (broken, False)):
+    # (None: no terminal, a service or a pipe; tested at tui.run, here through _serve: the link, and no "ended")
+    for ended, quits_before_waiting in (("an error in it", False), ("stop", True), (broken, False), (None, False)):
         if callable(ended):  # (a TUI that can't start serves the browser, as one that ended does)
             monkeypatch.setattr(tui, "run", ended)
         else:
@@ -798,6 +820,27 @@ def test_serve_keeps_running_when_the_tui_ends_by_an_error(monkeypatch, tmp_path
         assert bool(waited) is not quits_before_waiting and stopped.pop()
     said = capsys.readouterr().out
     assert "the TUI ended (an error in it" in said and "the TUI ended (it couldn't start" in said
+    assert said.count("the TUI ended") == 2 and said.count("/pair?code=") == 3  # (no TUI: just the link)
+
+
+def test_serve_stops_when_its_server_does(monkeypatch, tmp_path, capsys):
+    """The server runs in a thread beside the TUI. If it ends (a failed start or lifespan, a crash), the app ends,
+    as when it ran on the main thread: no TUI polling a dead server, no printed link leading nowhere."""
+    class Server:
+        def __init__(self, config):
+            pass
+
+        def run(self, sockets):
+            raise OSError("the lifespan failed")
+
+    from decompnet.app.sessions import Sessions
+    monkeypatch.setattr("signal.signal", lambda *how: None)
+    monkeypatch.setattr(uvicorn, "Server", Server)
+    monkeypatch.setattr(cli, "server_config", lambda app: None)
+    monkeypatch.setattr(tui, "run", lambda port, secret, new_code, **about: None)
+    stopped = threading.Event()
+    cli._serve(None, None, 6464, SECRET, tmp_path, Sessions(), None, stopped.set, wait=lambda: stopped.wait(10))
+    assert stopped.is_set() and "the server stopped" in capsys.readouterr().err
 
 
 def test_the_map_colours_come_from_the_windows_stylesheets(monkeypatch):
