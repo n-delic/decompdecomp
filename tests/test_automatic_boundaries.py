@@ -2337,3 +2337,51 @@ def test_paired_metadata_fragment_is_data_unless_its_entry_is_protected(protecti
     result = repair(functions, data, image, consoles.get('n64'), segments, symbols=symbols)
     assert any(fn.rom == 12 for fn in result) == (protection != 'none')
     assert any(item.rom == 12 and item.boundary_proven for item in data) == (protection == 'none')
+
+
+def _boot_string_fixture():
+    text = b'Example Studio, Incorporated' + b' '*4
+    assert len(text) == 32
+    call = 0x0c000000 | (((BASE+64) >> 2) & 0x3ffffff)
+    words = [0x3c1d803f, 0x37bdfff0, call, 0, 0x0001008d, 0]
+    words += [int.from_bytes(text[i:i+4], 'big') for i in range(0, len(text), 4)]
+    words += [0, 0] + BODY
+    image, functions, segments = fixture(words, cuts=(0, 20, 48, 56, 64, len(words)*4))
+    data = [DataSymbol('boot_text', BASE+20, 20, 28, 'data')]
+    return image, [functions[0], functions[2], functions[4]], segments, data
+
+
+def test_boot_data_string_suffix_is_recovered_without_changing_bytes():
+    image, functions, segments, data = _boot_string_fixture()
+    original = image[:]
+    result = repair(functions, data, image, consoles.get('n64'), segments)
+    assert all(fn.rom != 48 for fn in result)
+    assert any(row.rom == 48 and row.size == 8 and row.boundary_proven for row in data)
+    assert image == original
+
+
+@pytest.mark.parametrize('case', ['explicit', 'incoming', 'different_call', 'missing_data', 'broken_text',
+                                  'nonzero_gap', 'overlapping_bank', 'alias'])
+def test_boot_string_suffix_preserves_independent_or_ambiguous_entries(case):
+    from decompnet.rom.automatic_boundaries import boot_string_suffix
+
+    image, functions, segments, data = _boot_string_fixture()
+    fn, following = functions[1:]
+    entered = set()
+    if case == 'explicit':
+        entered.add(fn.vram)
+    elif case == 'incoming':
+        entered.add(fn.vram+4)
+    elif case == 'different_call':
+        image = image[:8]+(0x0c000000 | (((BASE+80) >> 2) & 0x3ffffff)).to_bytes(4, 'big')+image[12:]
+    elif case == 'missing_data':
+        data = []
+    elif case == 'broken_text':
+        image = image[:32]+b'\x00'+image[33:]
+    elif case == 'nonzero_gap':
+        image = image[:56]+b'\x01'+image[57:]
+    elif case == 'overlapping_bank':
+        segments.append(Segment('other', 0x100, 0x140, BASE+48))
+    elif case == 'alias':
+        fn.entry_aliases[fn.vram+4] = 'another_entry'
+    assert not boot_string_suffix(fn, following, image, 'big', segments, data, entered)
