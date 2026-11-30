@@ -1564,6 +1564,39 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
     return result
 
 
+def _represented_deferred(bodies, functions, image, segments, observed_entries=()):
+    """Find staged suffixes safely represented by a final, longer function."""
+    from ...arch.mips_references import references
+
+    candidates = {}
+    for body in bodies:
+        lo, hi, address = body
+        owners = [fn for fn in functions if fn.rom is not None and fn.vram is not None
+                  and fn.rom < lo < hi == fn.rom+fn.size and fn.vram+lo-fn.rom == address]
+        if len(owners) != 1:
+            continue
+        owner = owners[0]
+        if address in getattr(owner, 'entry_aliases', {}):
+            candidates[body] = owner
+            continue
+        if address in observed_entries or address.to_bytes(4, 'big') in image:
+            continue
+        candidates[body] = owner
+    if not candidates:
+        return set()
+    by_address = {}
+    for body in candidates:
+        by_address.setdefault(body[2], []).append(body)
+    for segment in segments:
+        for target, source, _ in references(image, segment.rom_start, min(segment.rom_end, len(image)), segment.vram):
+            for body in by_address.get(target, ()):
+                owner = candidates.get(body)
+                if (owner is not None and target not in getattr(owner, 'entry_aliases', {})
+                        and not owner.rom <= source < owner.rom+owner.size):
+                    candidates.pop(body, None)
+    return set(candidates)
+
+
 def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print):
     """Run the verified existing-project search on the new split until it stops finding code."""
     from ...rom import runtime_memory
@@ -1581,6 +1614,7 @@ def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print
         target.coverage_notes = list(dict.fromkeys([*getattr(target, 'coverage_notes', []), note]))
 
     deferred = set()
+    observed_entries = set()
     while True:
         getattr(log, 'check_cancel', lambda: None)()
         known = [(fn.rom, fn.rom + fn.size, fn.vram) for fn in result.functions
@@ -1593,6 +1627,7 @@ def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print
             functions = [dict(name=fn.name, rom=fn.rom, size=fn.size, vram=fn.vram) for fn in result.functions]
             observation = console.observe_indirect_calls(image_path, image, functions, log)
             captures = runtime_indirect.validated_observations(image, observation['observations'], known)
+            observed_entries.update(body[2] for item in captures if len(body := item.get('body', ())) == 3)
             if not observation['complete']:
                 note = 'Indirect-call observation was incomplete; some code may still need review.'
                 log(note)
@@ -1612,7 +1647,17 @@ def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print
             return result
         if not bodies:
             if deferred:
-                note_recovery(result, deferred)
+                has_suffix = any(fn.rom is not None and fn.vram is not None
+                                 and fn.rom < lo < hi == fn.rom+fn.size and fn.vram+lo-fn.rom == address
+                                 for lo, hi, address in deferred for fn in result.functions)
+                represented = (_represented_deferred(deferred, result.functions, image,
+                    split.segments_from_config(result.config_path), observed_entries) if has_suffix else set())
+                deferred.difference_update(represented)
+                if represented:
+                    log(f'{len(represented)} staged candidates are already represented by final function bodies.')
+                if deferred:
+                    log(f'{len(deferred)} recovered code candidates still need boundary review.')
+                    note_recovery(result, deferred)
             return result
         log(f'Import found {len(bodies)} more verified code bodies; checking the updated split.')
         try:
@@ -1647,8 +1692,8 @@ def finish_import(result, workdir, rom_name, console, *, symbols=None, log=print
             note_recovery(restored, deferred | set(bodies), lost=len(lost))
             return restored
         if missed:
-            log(f'Left {len(missed)} staged bod{"y" if len(missed) == 1 else "ies"} for boundary review '
-                'after the final split combined or changed them.')
+            log(f'Checking {len(missed)} staged bod{"y" if len(missed) == 1 else "ies"} after the final split '
+                'combined or changed them.')
         previous_memory = getattr(result, 'runtime_memory', None)
         evidence = runtime_memory.merge_observations(image, captures, set(bodies) & retained, previous_memory)
         updated.runtime_memory = evidence if evidence['contexts'] else previous_memory

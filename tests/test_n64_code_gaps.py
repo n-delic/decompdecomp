@@ -8,6 +8,28 @@ from decompnet.consoles.n64.code import aligned_gaps, complete_gaps, mapped_data
 LEAF = [0x24020001, 0x24420001, 0x03e00008, 0]
 
 
+def test_final_function_subsumes_only_unentered_staged_suffixes(monkeypatch):
+    from types import SimpleNamespace
+
+    from decompnet.arch import mips_references
+    from decompnet.consoles.n64.code import _represented_deferred
+
+    address = 0x80001008
+    body = (8, 24, address)
+    owner = SimpleNamespace(rom=0, size=24, vram=0x80001000, entry_aliases={})
+    segment = SimpleNamespace(rom_start=0, rom_end=40, vram=0x80001000)
+    image = bytes(40)
+    monkeypatch.setattr(mips_references, 'references', lambda *_: [])
+    assert _represented_deferred([body], [owner], image, [segment]) == {body}
+    assert not _represented_deferred([body], [owner], image, [segment], {address})
+    assert not _represented_deferred([body], [owner], image[:32]+address.to_bytes(4, 'big')+image[36:], [segment])
+    assert not _represented_deferred([(8, 20, address)], [owner], image, [segment])
+    monkeypatch.setattr(mips_references, 'references', lambda *_: [(address, 32, 'call')])
+    assert not _represented_deferred([body], [owner], image, [segment])
+    owner.entry_aliases[address] = 'entry'
+    assert _represented_deferred([body], [owner], image, [segment], {address}) == {body}
+
+
 @pytest.mark.parametrize('outcome', ['partial', 'lost_existing', 'no_progress', 'resplit_error'])
 def test_import_keeps_safe_recovered_entries_and_rolls_back_unsafe_resplits(tmp_path, monkeypatch, outcome):
     from types import SimpleNamespace
