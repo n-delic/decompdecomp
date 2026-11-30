@@ -11,6 +11,27 @@ from ...arch.mips_code_recovery import MAX_BYTES, called_extent, leaf_extent
 from ...rom.split import Segment
 
 
+def menu_samples(source, log):
+    """Sample another menu path for co-resident scoped callers and callees."""
+    from . import emulator
+
+    check = getattr(log, 'check_cancel', lambda: None)
+    cancel = getattr(log, 'cancel_event', None)
+    inputs = ('400:START,410:,650:START,660:,900:A,910:,1200:A,1210:,'
+              '1500:A,1510:,1800:START,1810:,2200:A,2210:')
+    with tempfile.TemporaryDirectory(prefix='decomp-scoped-menu-') as tmp:
+        try:
+            run = emulator.run(source, 3020, inputs=inputs,
+                               dumps={v: Path(tmp) / f'{v}.bin' for v in (3000, 3010)},
+                               timeout=300, stop=cancel.is_set if cancel is not None else lambda: False)
+            check()
+            return [p.read_bytes() for _, p in sorted(run.dumps.items()) if p.is_file()]
+        except emulator.EmulatorError as error:
+            check()
+            log(f'An additional overlay observation was unavailable: {error}')
+            return []
+
+
 def executed_bodies(image, candidates):
     """Select closed bodies captured at a verified direct or indirect call target."""
     result = set()

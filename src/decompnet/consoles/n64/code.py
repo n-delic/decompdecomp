@@ -1278,6 +1278,10 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
         observed = loaded_code.find(image, rom, taken, found, log=log,
                                     stop=cancel.is_set if cancel is not None else lambda: False, inspect_dumps=inspect)
         getattr(log, 'check_cancel', lambda: None)()
+        # Scoped closure needs the later observations too: callers and their
+        # callees may only coexist after navigating past the early snapshots.
+        if samples and observed.get('snapshots'):
+            samples[0] = observed['snapshots']
         if any(0x80400000 <= vram < 0x80800000 for _, _, vram in found + inside):
             log('Checking the proposed high-memory code with an Expansion Pak as well.')
             loaded_code.find(image, rom, taken, found, log=log,
@@ -1387,6 +1391,11 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
                      runtime_scoped.inherited_scope((lo, hi, vram), known) or
                      overlap_scope((lo, hi, vram)) or
                      runtime_scoped.separate_runtime_scope((lo, hi, vram), known, runtime_banks, cfg)))]
+    if known_functions and any(sum(len(dump) >= 0x400000 for dump in batch) >= 2 for batch in samples):
+        log('Checking another menu path for co-resident overlay callees.')
+        additional = runtime_scoped.menu_samples(image, log)
+        if additional:
+            samples.append(additional)
     scoped = runtime_scoped.closure(rom, known, known_functions, samples, reserved=new + inside,
                                     check=getattr(log, 'check_cancel', lambda: None)) if samples else []
     bodies = [(e['rom_start'], e['rom_end'], e['vram']) for e in scoped]

@@ -117,6 +117,8 @@
   Existing projects can also add verified functions in independently corroborated overlapping banks: the search stages the
   affected scopes together and retains them only if the old functions and new bodies split exactly.
   Disjoint observed fragments that overlap the same existing bank share its exclusive scope.
+  Scoped caller searches also use later menu snapshots and a separate alternate path, requiring the caller and
+  callee to coexist byte for byte in two captures before a closed body can be staged.
   Named, loader-consumed directories also bound shared-slot banks; independently closed code is recovered
   inside each bank, while banks without proven code remain raw and are reported as a coverage gap.
   Reimport also keeps an unchanged, closed leaf immediately before its previous bank when two distinct
