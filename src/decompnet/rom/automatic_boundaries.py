@@ -1441,13 +1441,16 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
                                       or assembly_extent(image,following.rom,following.rom+following.size,
                                                          following.vram,console,order,allow_cache=True)==following.size))
                 if (following is not None and not next_is_entry and not following.vram % 8
-                        and (following.vram in direct_calls or following.vram in pointers)):
+                        and (following.vram in direct_calls or following.vram in pointers
+                             or any(source in reference_bodies
+                                    and not following.rom <= source < following.rom+following.size
+                                    for source, _ in references.get(following.vram, ())))):
                     from ..arch.mips_gaps import extent
 
                     # A called leaf may contain code outside the assembly-only
-                    # recognizer. A pointer table can independently name an entry
-                    # without a direct call. In either case, require the entire
-                    # existing body to close before accepting its alignment.
+                    # recognizer. A pointer table or an address materialized by
+                    # other code can name an entry without a direct call. Require
+                    # the entire body to close before accepting its alignment.
                     flow = extent(image, following.rom, following.rom+following.size, following.vram,
                                   order, console.cpu_variant)
                     next_is_entry = flow['direct_flow_closed'] and flow['extent_bytes'] == following.size
