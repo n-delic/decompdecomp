@@ -19,6 +19,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
         runtime_repeated_models,
         runtime_ring12_indexed,
         runtime_ring12_local_models,
+        runtime_rnc_music,
         runtime_rnc_tiled,
         runtime_textures,
     )
@@ -333,6 +334,8 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 check=getattr(log, 'check_cancel', lambda: None), progress=progress)
             direct += runtime_lz30_models.regions(image, snapshots,
                 check=getattr(log, 'check_cancel', lambda: None), progress=progress)
+            music = runtime_rnc_music.regions(image, snapshots,
+                check=getattr(log, 'check_cancel', lambda: None), progress=progress) if raw_samples else []
             # The idle and scripted runs may see the same texture. Preserve
             # distinct captured palettes while avoiding duplicate map regions.
             unique = {}
@@ -350,13 +353,15 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 bases.setdefault(key, set()).add(asset['table_offset'])
             audio = {(asset['bank_offset'], asset.get('layout'), asset['offset'], asset['size']): asset for asset in sounds
                      if len(bases[asset['bank_offset'], asset.get('layout')]) == 1}
-            assets = list(unique.values()) + list(merged.values()) + list(audio.values()) + sprites + list(model_banks.values()) + indexed_images
+            assets = list(unique.values()) + list(merged.values()) + list(audio.values()) + music + sprites + list(model_banks.values()) + indexed_images
         if run.timed_out:
             log('Runtime observation timed out; any completed snapshots are still included.')
-        graphics = sum(a.get('kind') != 'audio' for a in assets)
+        graphics = sum(a.get('media') != 'audio' and a.get('kind') != 'audio' for a in assets)
         log(f'Found {graphics} graphics regions backed by runtime commands and cartridge bytes.')
         if audio:
             log(f'Found {len(audio)} audio regions backed by relocated runtime controls.')
+        if music:
+            log(f'Found {len(music)} music regions linked to captured audio events.')
         status['state'] = 'failed' if run.timed_out or expansion_failed else 'complete'
         progress(dict(phase='Observing runtime textures', done=1, total=1))
         return assets

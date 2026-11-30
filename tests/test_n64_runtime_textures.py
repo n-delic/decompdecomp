@@ -45,6 +45,7 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
         runtime_ring12_indexed,
         runtime_ring12_local_models,
         runtime_rle_sprites,
+        runtime_rnc_music,
         runtime_rnc_tiled,
     )
 
@@ -77,12 +78,15 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
     monkeypatch.setattr(runtime_packed_graphics,'regions',packed)
     monkeypatch.setattr(runtime_audio,'regions',lambda *args:[])
     monkeypatch.setattr(runtime_ptr_audio,'regions',lambda *args:[])
+    monkeypatch.setattr(runtime_rnc_music, 'regions', lambda image, snapshots, **kwargs:
+                        [dict(offset=17, size=1, kind='music sequence', layout='runtime-rnc-indexed-music')]
+                        if b'later' in snapshots else [])
     monkeypatch.setattr(runtime_rle_sprites,'tables',lambda *args:iter(()))
     monkeypatch.setattr(runtime_burp_models,'archives',lambda *args:iter(()))
     monkeypatch.setattr(indexed_bitstream_images,'directories',lambda *args:[])
     result = runtime_textures.observe(rom.read_bytes(),rom,sha1(rom.read_bytes()).hexdigest(),
         context={'runtime_scene':dict(vis=12000,inputs='600:START,608:',controller_pak=True)})
-    assert {a['offset'] for a in result} == {1,2,7,9,10,13,14,15,16}
+    assert {a['offset'] for a in result} == {1,2,7,9,10,13,14,15,16,17}
     assert {a['polygon_offset'] for a in result if a['offset'] == 10} == {11, 12}
     model = next(a for a in result if a['offset']==7)
     assert {m['commands'] for m in model['meshes']} == {'opening','later'}

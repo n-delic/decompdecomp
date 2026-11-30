@@ -1993,6 +1993,7 @@ records expose local F3DEX2 meshes and levels of detail, and packed Standard MID
 BAM3 and counted big-endian TIM sprite banks expose individual textures and palettes after bounded decompression.
 Unnamed B1 relocators can establish a nearby sample-table address, including uncached cartridge addresses.
 Detached compact MIDI tables offer stereo previews when a unique validated wave bank matches the scores.
+Captured audio event queues can also link RNC-compressed compact MIDI directories to relocated instrument banks and cartridge samples; previews are single-pass approximations and disclose skipped notes and truncation.
 
 Iguana resource archives now expose CI4 and CI8 bitmap banks with palette-backed previews
 and padded texture row support. Their QMesh resources also expose wireframe geometry from
