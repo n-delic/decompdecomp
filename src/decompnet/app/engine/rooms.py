@@ -5,6 +5,7 @@ the host, and the host's events (matches, notes, the header, the layout) arrive 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets
 import time
@@ -13,6 +14,8 @@ from ...agent_notes import valid_inputs
 from ...network import Network, NetworkError
 from ...rom.symbols import Symbol
 from ...search_notes import boilerplate
+
+log = logging.getLogger(__name__)
 
 
 class RoomMixin:
@@ -46,7 +49,10 @@ class RoomMixin:
                 raise NetworkError(f"Project {row['slug']!r} is missing from its database. Restore it from backup.")
             info = json.loads(p["config"]).get("link")
             if info and p["slug"] not in self.links:
-                self.link_project(p["slug"], info)
+                try:
+                    self.link_project(p["slug"], info)
+                except NetworkError as exc:
+                    log.warning("Could not restore room link for %s: %s", p["slug"], exc)
 
     def unlink(self, slug: str) -> None:
         store = self.project_store(slug)

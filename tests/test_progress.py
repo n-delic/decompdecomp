@@ -4383,3 +4383,38 @@ def test_check_again_keeps_a_match_whose_saved_copy_the_app_wrote_before_a_renam
     assert fn["status"] == "matched" and fn["matched_source"] == "good f renamed"
     assert (folder / "src/f.c").read_text() == "good f renamed\n"
 
+
+def test_stale_auto_generated_layout_name_self_heals_on_sync(project):
+    net, folder, _ = project
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET name='piCopyBytes' WHERE name='f'")
+    (folder / "src").mkdir(exist_ok=True)
+    (folder / "src/piCopyBytes.c").write_text("good code", encoding="utf-8")
+    data = json.loads((folder / saves.MANIFEST).read_text())
+    data["layout"][0]["name"] = "func_80027F00"
+    (folder / saves.MANIFEST).write_text(json.dumps(data), encoding="utf-8")
+
+    net.progress.sync("game", force=True)
+    healed = json.loads((folder / saves.MANIFEST).read_text())
+    assert healed["layout"][0]["name"] == "piCopyBytes"
+
+
+def test_restore_links_does_not_crash_on_progress_network_error(project, caplog):
+    net, folder, _ = project
+    (folder / "src").mkdir(exist_ok=True)
+    (folder / "src/f.c").write_text("good code", encoding="utf-8")
+    data = json.loads((folder / saves.MANIFEST).read_text())
+    data["layout"][0]["name"] = "renamed"
+    (folder / saves.MANIFEST).write_text(json.dumps(data), encoding="utf-8")
+    with net.project_store("game").tx() as db:
+        db.execute(
+            "UPDATE projects SET config=json_set(config,'$.link',json(?)) WHERE slug='game'",
+            (json.dumps({"url": "http://example.invalid", "room": "r", "token": "t", "member": "m"}),),
+        )
+
+    net.progress = Progress(net)
+    with caplog.at_level("WARNING"):
+        net.restore_links()
+    assert any("Could not restore room link for game" in r.getMessage() for r in caplog.records)
+
+
