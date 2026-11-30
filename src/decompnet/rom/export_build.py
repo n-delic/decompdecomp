@@ -582,8 +582,12 @@ def linker_script(provides: dict[str, str], placed: list[tuple[int, int, str]], 
             values.update({f'{n}_VRAM': vram, f'{n}_VRAM_END': bss_end,
                            f'{n}_BSS_START': bss_start, f'{n}_BSS_END': bss_end,
                            f'{n}_BSS_SIZE': bss_end - bss_start})
-        lines += [f'{name} = 0x{original.get(name, value):X};' for name, value in values.items()
-                  if name not in B['symbols']]
+        for name, value in values.items():
+            if name not in B['symbols']:
+                value = original.get(name, value)
+                # A recovered end address may be below the inferred BSS start.
+                # Keep the signed value but place the minus before the prefix.
+                lines.append(f'{name} = {"-" if value < 0 else ""}0x{abs(value):X};')
     return "\n".join(lines) + "\n"
 
 

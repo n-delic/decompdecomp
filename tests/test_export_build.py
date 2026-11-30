@@ -30,6 +30,18 @@ def builder(tmp_path, functions, monkeypatch):
     return module
 
 
+def test_linker_symbols_format_negative_bss_size_as_signed_hex(tmp_path, monkeypatch):
+    module = builder(tmp_path, [], monkeypatch)
+    (tmp_path/'baserom.z64').write_bytes(bytes(64))
+    module.B.update(image='baserom.z64', symbols={}, segments=[dict(name='main', kind='code',
+        start=0, end=64, vram=0x80000400, bss_vram=0x80062e40, bss_size=0, pieces=[], bss=[])])
+    monkeypatch.setattr(module, 'segment_addresses', lambda: {'main_BSS_END': 0x76a00})
+    script = module.linker_script({}, [], [])
+    assert 'main_BSS_START = 0x80062E40;' in script
+    assert 'main_BSS_END = 0x76A00;' in script
+    assert 'main_BSS_SIZE = -0x7FFEC440;' in script
+
+
 def test_building_many_functions_reads_each_source_path_once(tmp_path, monkeypatch):
     functions = [{'name':f'f{i}','vram':i*16,'c':f'src/f{i}.c'} for i in range(64)]
     module = builder(tmp_path, functions, monkeypatch)
