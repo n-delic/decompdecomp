@@ -453,9 +453,9 @@ class Build:
         elif self.own is None and (near := self.stand_in):
             bits = "64-bit " if self.x64 else ""
             year, theirs = VISUAL_STUDIO[self.version], f"{Build(self.machine, *near).compiler}{bits and ', 64-bit'}"
-            # (#278: the user's own copy of its version builds such a game exactly, a 64-bit one with the copy's
-            # 64-bit compiler: kits/visualcpp.py)
-            own = (f"; or set up your own Visual C++ {year} copy{' with its 64-bit compiler' if self.x64 else ''} in "
+            # (#278: the user's own copy of its version builds such a game, with the nearest build of it they have
+            # (own_copy), and only with the copy's compiler for the game's width: kits/visualcpp.py reads each)
+            own = (f"; or set up your own Visual C++ {year} copy with its {'64' if self.x64 else '32'}-bit compiler in "
                    "Setup (the Visual C++ kit)")
             if self.newer_than_pack:
                 newest = "64-bit compiler decompdecomp has" if self.x64 else "decompdecomp has"

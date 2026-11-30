@@ -192,6 +192,25 @@ def test_an_x64_only_copy_is_offered_and_verified_on_any_platform(tmp_path, monk
     assert kit.verify(copy.resolve()) == "Visual C++ 9.0.30729.1"  # the build name, no platform/runner reason
 
 
+@pytest.mark.parametrize("here", ["linux", "win32"])
+def test_setup_says_when_a_copy_has_no_64_bit_compiler(tmp_path, monkeypatch, here):
+    """#278: the reporter's 2005 copy has VC/bin/cl.exe but no x86_amd64 or amd64 folder, so a 64-bit game builds
+    with the 2017 pack's compiler. Setup says so when the copy is added, the same on every platform."""
+    monkeypatch.setattr("sys.platform", here)
+    kit = kits.get("visualcpp")
+    x86_only = make_vc(tmp_path / "vs2005", "14.0.50727.42", "VC/bin")
+    said = kit.verify(x86_only)
+    assert said.startswith("Visual C++ 14.0.50727.42; it has no 64-bit compiler")
+    assert "64-bit games can't use it" in said
+    assert "bin/x86_amd64" in said and "wibo" not in said and "wine" not in said
+    for x64 in ("VC/bin/x86_amd64", "VC/bin/amd64"):  # (the same copy with its x64 compilers: nothing to say)
+        both = make_vc(tmp_path / x64.replace("/", "-"), "14.0.50727.42", "VC/bin")
+        make_vc(both.parent, "14.0.50727.42", x64)
+        assert kit.verify(both) == "Visual C++ 14.0.50727.42"
+    vc6 = make_vc(tmp_path / "vs6", "12.0.8168.0", "VC98/bin")  # (before 2005 Microsoft had no 64-bit compiler)
+    assert kit.verify(vc6) == "Visual C++ 12.0.8168.0"
+
+
 def _pc_compile_module():
     import importlib.util
 
@@ -278,7 +297,8 @@ def test_a_2017_copy_finds_the_windows_sdk_beside_it_and_says_when_it_cant(tmp_p
         (inc / sub).mkdir(parents=True)
     [own] = kit.compilers(copy)
     assert own.includes[1:] == (inc / "ucrt", inc / "um", inc / "shared")
-    assert kit.verify(copy) == "Visual C++ 19.16.27023.0"
+    said = kit.verify(copy)  # (only Hostx86/x86: Setup also says it has no 64-bit compiler)
+    assert said.startswith("Visual C++ 19.16.27023.0; it has no 64-bit compiler") and "Windows SDK" not in said
 
 
 def test_setup_lists_every_kit_a_console_takes():
