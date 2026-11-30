@@ -150,6 +150,88 @@ def bridge_called_frame(rom, segments, taken=(), *, called=()):
     return result
 
 
+def bridge_observed_delay_cut(rom, segments, taken=(), *, called=(), witnesses=(), check=lambda: None):
+    """Join a called body cut at a delay slot only when one RAM observation spans it."""
+    from bisect import bisect_left
+
+    import rabbitizer
+
+    from ... import consoles
+    from ...arch.mips_code_recovery import called_extent
+    from ...arch.mips_references import references
+
+    ordered = sorted(segments)
+    calls = sorted(called)
+    console = consoles.get('n64')
+    result, index = [], 0
+    while index < len(ordered):
+        left = ordered[index]
+        if index+1 == len(ordered):
+            result.append(left)
+            break
+        right = ordered[index+1]
+        lo, cut, base = left
+        start, end, next_base = right
+        address = base+cut-lo
+        if (cut != start or base-lo != next_base-start or cut < lo+4 or end > len(rom)
+                or not rabbitizer.Instruction(int.from_bytes(rom[cut-4:cut], 'big')).hasDelaySlot()
+                or any(a < end and start < b for a, b, _ in taken)):
+            result.append(left); index += 1; continue
+        choices = []
+        first = bisect_left(calls, base+max(lo,cut-MAX_TAIL)-lo)
+        last = bisect_left(calls, address)
+        for entry_address in calls[first:last]:
+            entry = lo+entry_address-base
+            if not max(lo,cut-MAX_TAIL) <= entry < cut or not is_frame(int.from_bytes(rom[entry:entry+4], 'big')):
+                continue
+            check()
+            size = called_extent(rom, entry, min(end, entry+MAX_TAIL), entry_address, big_endian=True,
+                                 cpu=console.cpu_variant, asm_check=console.asm_reason)
+            stop = entry+(size or 0)
+            if not cut+4 < stop <= end:
+                continue
+            if any(a < stop and entry < b for a,b,v in (*taken, *ordered) if (a,b,v) not in (left,right)):
+                continue
+            call_after_cut = bisect_left(calls, address)
+            if call_after_cut < len(calls) and calls[call_after_cut] < entry_address+size:
+                continue
+            if _stored_interior(rom, address-4, stop-cut+4):
+                continue
+            evidence = [w for w in witnesses if w[0] <= entry and stop <= w[1] and w[2]-w[0] == base-lo]
+            if not evidence:
+                continue
+            # A different bank may reuse these addresses. Its branches belong
+            # to that bank, not to the bytes proved together in this capture.
+            witness = evidence[0]
+            wlo, whi, wbase = witness
+            wend = wbase+whi-wlo
+            entered = False
+            for a,b,v in (*taken, *ordered):
+                for target, source, _ in references(rom, a, b, v, big_endian=True):
+                    if not address <= target < entry_address+size:
+                        continue
+                    if entry <= source < stop and v-a == base-lo:
+                        continue
+                    pc = v+source-a
+                    if v-a != base-lo and wbase <= pc < wend:
+                        # The observed mapping occupies this instruction's RAM
+                        # address; a different instruction cannot run with it.
+                        offset = wlo+pc-wbase
+                        if rom[source:source+4] != rom[offset:offset+4]:
+                            continue
+                    entered = True
+                    break
+                if entered:
+                    break
+            if not entered:
+                choices.append((entry, stop))
+        if len(choices) != 1:
+            result.append(left); index += 1; continue
+        result.append((lo,end,base))
+        index += 2
+    return result
+
+
 def complete(rom, segments, taken=(), *, called=(), allow_inferred_overlap=False):
     import hashlib
 

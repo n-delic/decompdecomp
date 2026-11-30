@@ -3,7 +3,7 @@ import struct
 
 import pytest
 
-from decompnet.consoles.n64.code_tails import bridge_called_frame, complete
+from decompnet.consoles.n64.code_tails import bridge_called_frame, bridge_observed_delay_cut, complete
 
 
 def image(body):
@@ -28,6 +28,61 @@ def test_called_frame_can_bridge_a_gap_to_its_epilogue(case):
     if case == 'interior call': called.add(base+20)
     result = bridge_called_frame(rom,[left,right],taken,called=called)
     assert result == ([(0,len(rom),base)] if case == 'valid' else [left,right])
+
+
+@pytest.mark.parametrize('case', ['valid', 'uncalled', 'mapping', 'no witness', 'short witness',
+                                  'called slot', 'stored slot', 'unbalanced', 'occupied'])
+def test_observed_called_body_can_bridge_an_adjacent_delay_slot(case):
+    base = 0x80001000
+    words = [0x27bdffe8, 0xafbf0014, 0x1480ffff, 0x24840001,
+             0x8fbf0014, 0x03e00008, 0x27bd0018 if case != 'unbalanced' else 0x27bd0020]
+    rom = struct.pack('>7I', *words)+bytes(16)
+    left, right = (0,12,base), (12,28,base+12+(4 if case == 'mapping' else 0))
+    witnesses = [] if case == 'no witness' else [(0, 16 if case == 'short witness' else 28, base)]
+    calls = set() if case == 'uncalled' else {base}
+    if case == 'called slot':
+        calls.add(base+12)
+    if case == 'stored slot':
+        rom = rom[:32]+struct.pack('>I', base+12)+rom[36:]
+    taken = [(20,24,0x90000000)] if case == 'occupied' else []
+    result = bridge_observed_delay_cut(rom,[left,right],taken,called=calls,witnesses=witnesses)
+    assert result == ([(0,28,base)] if case == 'valid' else [left,right])
+
+
+@pytest.mark.parametrize('alternate_bank', [False, True])
+def test_observed_delay_cut_distinguishes_entries_in_overlapping_banks(alternate_bank):
+    base = 0x80001000
+    words = [0x27bdffe8, 0xafbf0014, 0x1480ffff, 0x24840001,
+             0x8fbf0014, 0x03e00008, 0x27bd0018, 0,
+             0x08000000 | (((base+16) >> 2) & 0x3ffffff)]
+    rom = struct.pack('>9I', *words)
+    left, right = (0,12,base), (12,28,base+12)
+    other = (32,36,base if alternate_bank else 0x80002000)
+    result = bridge_observed_delay_cut(rom,[left,right],[other],called={base},witnesses=[(0,28,base)])
+    assert result == ([(0,28,base)] if alternate_bank else [left,right])
+
+
+def test_observed_delay_cut_checks_nonoverlapping_code_in_a_partly_overlapping_bank():
+    base = 0x80001000
+    words = [0x27bdffe8, 0xafbf0014, 0x1480ffff, 0x24840001,
+             0x8fbf0014, 0x03e00008, 0x27bd0018, 0, 0,
+             0x08000000 | (((base+16) >> 2) & 0x3ffffff)]
+    rom = struct.pack('>10I', *words)
+    left, right = (0,12,base), (12,28,base+12)
+    other = (32,40,base+24)  # Its second instruction lies beyond the observed bank.
+    assert bridge_observed_delay_cut(rom,[left,right],[other],called={base},witnesses=[(0,28,base)]) == [left,right]
+
+
+def test_observed_delay_cut_keeps_a_matching_transfer_in_an_overlapping_bank():
+    base = 0x80001000
+    branch = 0x14800001  # The same transfer appears at the same PC in both mappings.
+    words = [0x27bdffe8, 0xafbf0014, branch, 0x24840001,
+             0x8fbf0014, 0x03e00008, 0x27bd0018, 0, branch]
+    rom = struct.pack('>9I', *words)
+    left, right = (0,12,base), (12,28,base+12)
+    other = (32,36,base+8)
+    assert bridge_observed_delay_cut(rom,[left,right],called={base},witnesses=[(0,28,base)]) == [(0,28,base)]
+    assert bridge_observed_delay_cut(rom,[left,right],[other],called={base},witnesses=[(0,28,base)]) == [left,right]
 
 
 def test_alignment_prologue_extends_through_a_long_quiet_body():
