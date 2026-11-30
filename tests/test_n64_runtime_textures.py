@@ -805,7 +805,8 @@ def test_generated_model_observation_keeps_distinct_captured_meshes(tmp_path, mo
     assert (bank['vertices'], bank['triangles']) == (6, 2)
 
 
-def test_rnc_chunk_meshes_merge_between_runtime_captures(tmp_path, monkeypatch):
+@pytest.mark.parametrize('layout', ['runtime-rnc-chunk-model', 'runtime-rnc-f3dlx-model'])
+def test_rnc_meshes_merge_between_runtime_captures(tmp_path, monkeypatch, layout):
     from decompassets.n64 import runtime_packed_graphics
 
     rom = tmp_path / 'game.z64'
@@ -821,13 +822,13 @@ def test_rnc_chunk_meshes_merge_between_runtime_captures(tmp_path, monkeypatch):
         first = dict(name='Mesh 1', data='a', faces=[[0, 1, 2]], vertices=4, triangles=3)
         second = dict(name='Mesh 2', data='b', faces=[[0, 1, 2]], vertices=5, triangles=4)
         meshes = [first, second] if b'game' in snapshots else [first]
-        return [dict(offset=100, layout='runtime-rnc-chunk-model', meshes=meshes,
+        return [dict(offset=100, layout=layout, meshes=meshes,
                      vertices=sum(m['vertices'] for m in meshes), triangles=sum(m['triangles'] for m in meshes))]
 
     monkeypatch.setattr(runtime_textures.emulator, 'run', run)
     monkeypatch.setattr(detector, 'regions', lambda image, snapshots: [dict(offset=1, size=1, layout='texture')])
     monkeypatch.setattr(runtime_packed_graphics, 'regions', packed)
     assets = runtime_textures.observe(b'image', rom, sha1(rom.read_bytes()).hexdigest())
-    model = next(asset for asset in assets if asset['layout'] == 'runtime-rnc-chunk-model')
+    model = next(asset for asset in assets if asset['layout'] == layout)
     assert [mesh['data'] for mesh in model['meshes']] == ['a', 'b']
     assert (model['vertices'], model['triangles']) == (9, 7)
