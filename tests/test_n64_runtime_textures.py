@@ -809,8 +809,9 @@ def test_generated_model_observation_keeps_distinct_captured_meshes(tmp_path, mo
     assert (bank['vertices'], bank['triangles']) == (6, 2)
 
 
-@pytest.mark.parametrize('layout', ['runtime-rnc-chunk-model', 'runtime-rnc-f3dlx-model'])
-def test_rnc_meshes_merge_between_runtime_captures(tmp_path, monkeypatch, layout):
+@pytest.mark.parametrize('layout', ['runtime-rnc-chunk-model', 'runtime-rnc-f3dlx-model',
+                                    'runtime-refpack-model', 'runtime-refpack-position-model'])
+def test_runtime_meshes_merge_between_captures(tmp_path, monkeypatch, layout):
     from decompassets.n64 import runtime_packed_graphics
 
     rom = tmp_path / 'game.z64'

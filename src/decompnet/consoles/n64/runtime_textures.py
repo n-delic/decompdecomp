@@ -294,7 +294,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                             known.add(marker)
                     if 'texture_count' in merged[key]:
                         merged[key]['texture_count'] = len(previous)
-                elif key in merged and asset.get('layout') in ('runtime-zip-model', 'runtime-erz-model', 'runtime-edl-model', 'runtime-deflate-model', 'runtime-chunked-model', 'runtime-zlib-model', 'runtime-packed-model', 'runtime-variable-lz-model', 'runtime-generated-lz-model', 'runtime-rnc-chunk-model', 'runtime-rnc-f3dlx-model', 'runtime-rnc-f3dlx-view'):
+                elif key in merged and asset.get('layout') in ('runtime-zip-model', 'runtime-erz-model', 'runtime-edl-model', 'runtime-deflate-model', 'runtime-chunked-model', 'runtime-zlib-model', 'runtime-packed-model', 'runtime-variable-lz-model', 'runtime-generated-lz-model', 'runtime-rnc-chunk-model', 'runtime-refpack-model', 'runtime-refpack-position-model', 'runtime-rnc-f3dlx-model', 'runtime-rnc-f3dlx-view'):
                     previous = merged[key]['meshes']
                     def identity(item, layout=asset['layout']):
                         if layout in ('runtime-zip-model', 'runtime-erz-model'):
@@ -307,7 +307,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                                     tuple(tuple(s) if s is not None else None for s in item.get('uv_scales', ())),
                                     tuple(tuple(sorted(m.items())) for m in item.get('materials', ())),
                                     tuple(item.get('face_materials', ())))
-                        if layout in ('runtime-generated-lz-model', 'runtime-rnc-chunk-model'):
+                        if layout in ('runtime-generated-lz-model', 'runtime-rnc-chunk-model', 'runtime-refpack-model', 'runtime-refpack-position-model'):
                             return item['data'], tuple(tuple(face) for face in item['faces'])
                         if layout == 'runtime-chunked-model':
                             return item['vertex'], item.get('captured', (item['command'], item.get('command_size'))) 
