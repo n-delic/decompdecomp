@@ -19,6 +19,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
         runtime_repeated_models,
         runtime_ring12_indexed,
         runtime_ring12_local_models,
+        runtime_rnc_tiled,
         runtime_textures,
     )
 
@@ -314,6 +315,8 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
             direct += runtime_repeated_models.regions(image, snapshots,
                 check=getattr(log, 'check_cancel', lambda: None), progress=progress)
             direct += runtime_lz30_textures.regions(image, snapshots,
+                check=getattr(log, 'check_cancel', lambda: None), progress=progress)
+            direct += runtime_rnc_tiled.regions(image, snapshots,
                 check=getattr(log, 'check_cancel', lambda: None), progress=progress)
             direct += runtime_lz30_models.regions(image, snapshots,
                 check=getattr(log, 'check_cancel', lambda: None), progress=progress)

@@ -216,8 +216,10 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
         counts = Counter(sample)
         entropy = round(-sum((n/len(sample))*math.log2(n/len(sample)) for n in counts.values()), 2) if sample else 0
         # A validated child can start inside another asset's source range. Give it its own usable preview.
+        # At the same start, a recognized image or sound is more useful than the generic compressed block.
         evidence = sorted((clues[i] for i in sorted(active['clue'])),
-                          key=lambda c: (c['confidence']!='validated', c['offset']!=lo))
+                          key=lambda c: (c['confidence']!='validated', c['offset']!=lo,
+                                         c.get('kind') == 'compressed'))
         if active['transfer']:
             count = len(active['transfer'])
             if count == 1:

@@ -784,6 +784,17 @@ def test_validated_preview_at_a_nested_resource_start_takes_precedence():
         assert next(row for row in rows if row['start']==24)['detected_asset']==model
 
 
+def test_validated_media_takes_precedence_over_same_compressed_extent():
+    compressed = dict(offset=8, size=80, kind='compressed', media='metadata', confidence='validated',
+                      preview_settings={})
+    texture = dict(offset=8, size=80, kind='image', media='image', confidence='validated', preview_settings={})
+    for assets in ([compressed, texture], [texture, compressed]):
+        rows = analyse(bytes(128), [], [], [], assets=assets)['regions']
+        row = next(row for row in rows if row['start'] == 8)
+        assert row['kind'] == 'image' and row['detected_asset'] == texture
+        assert compressed in row['evidence']
+
+
 def test_region_can_preview_two_detected_assets_at_the_same_offset(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
