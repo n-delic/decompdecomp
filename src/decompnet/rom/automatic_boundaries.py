@@ -626,13 +626,32 @@ def _unentered_invalid_delay_fragments(functions, data, image, console, segments
     if not console.big_endian:
         return functions, set()
     ordered = sorted(functions, key=lambda fn: (owner(fn), fn.rom))
+    # Splat can borrow the next entry's first word as a spurious delay slot,
+    # then split that entry after the shared word. Examine a shortened data
+    # candidate and a joined successor, but retain the original successor
+    # pieces: later repairs still own their labels and instructions.
+    for i in range(1, len(ordered)-2):
+        fn, head, tail = ordered[i:i+3]
+        if (len(fn.lines) < 4 or head.size != 4 or not tail.lines or fn.entry_aliases
+                or not any(_has_delay_slot(fn.lines[j].word) and _has_delay_slot(fn.lines[j+1].word)
+                           for j in range(len(fn.lines)-2))
+                or owner(fn)[0] < 0 or owner(fn) != owner(head) or owner(head) != owner(tail)
+                or fn.rom+fn.size != head.rom+4 or fn.vram+fn.size != head.vram+4
+                or head.rom+4 != tail.rom or head.vram+4 != tail.vram
+                or fn.lines[-1].word != head.lines[0].word or head.vram not in direct_calls):
+            continue
+        ordered[i] = replace(fn, lines=fn.lines[:-1])
+        ordered[i+1] = replace(head, lines=head.lines+tail.lines, labels=head.labels | tail.labels,
+                               entry_aliases={**head.entry_aliases, **tail.entry_aliases})
     candidates = [fn for prev, fn, nxt in zip(ordered, ordered[1:], ordered[2:])
                   if len(prev.lines) >= 2 and len(fn.lines) >= 3 and nxt.lines
-                  and prev.rom+prev.size == fn.rom and fn.rom+fn.size == nxt.rom
+                  and 0 <= fn.rom-(prev.rom+prev.size) <= 8 and fn.rom+fn.size == nxt.rom
+                  and not any(image[prev.rom+prev.size:fn.rom])
                   and prev.lines[-2].word == JR_RA
                   and any(_has_delay_slot(fn.lines[i].word) and _has_delay_slot(fn.lines[i+1].word)
                           for i in range(len(fn.lines)-1))]
-    targets = {address for fn in candidates for address in range(fn.vram, fn.vram+fn.size, 4)}
+    targets = {address for prev, fn in zip(ordered, ordered[1:]) if fn in candidates
+               for address in range(prev.vram+prev.size, fn.vram+fn.size, 4)}
     source_lines = {line.rom for fn in functions for line in fn.lines}
     raw = defaultdict(set)
     if targets:
@@ -644,21 +663,24 @@ def _unentered_invalid_delay_fragments(functions, data, image, console, segments
     removed = set()
     for previous, fn, following in zip(ordered, ordered[1:], ordered[2:]):
         if (fn not in candidates or owner(fn)[0] < 0 or owner(fn) != owner(previous) or owner(fn) != owner(following)
-                or previous.vram+previous.size != fn.vram or fn.vram+fn.size != following.vram
+                or fn.vram-(previous.vram+previous.size) != fn.rom-(previous.rom+previous.size)
+                or fn.vram+fn.size != following.vram
                 or not 12 <= fn.size <= 64 or fn.name != f'func_{fn.vram:08X}' or fn.entry_aliases
                 or following.vram not in direct_calls or not any(
                     not fn.rom <= source < fn.rom+fn.size and image[source:source+1] and image[source] >> 2 == 3
                     for source, _ in references.get(following.vram, ()))
                 or any(address in explicit or address in pointers or references.get(address) or raw.get(address)
                        or address in fn.labels or address.to_bytes(4, 'big') in image
-                       for address in range(fn.vram, fn.vram+fn.size, 4))
+                       for address in range(previous.vram+previous.size, fn.vram+fn.size, 4))
                 or any(d.rom is not None and d.rom < fn.rom+fn.size and fn.rom < d.rom+d.size for d in data)
-                or sum(s.rom_start < previous.rom+previous.size+fn.size+following.size
+                or sum(s.rom_start < following.rom+following.size
                        and previous.rom < s.rom_end for s in segments) != 1
-                or sum(s.vram < previous.vram+previous.size+fn.size+following.size
+                or sum(s.vram < following.vram+following.size
                        and previous.vram < s.vram+s.rom_end-s.rom_start for s in segments) != 1):
             continue
         restore = previous.lines[-1].word
+        if not restore and len(previous.lines) >= 3:
+            restore = previous.lines[-3].word  # frame restored just before jr $ra
         if restore >> 16 != 0x27bd or not 0 < (restore & 0xffff) <= 0x400:
             continue
         if image[fn.rom:fn.rom+fn.size] != b''.join(line.word.to_bytes(4, 'big') for line in fn.lines):
