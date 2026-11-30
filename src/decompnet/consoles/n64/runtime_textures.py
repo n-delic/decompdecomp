@@ -271,8 +271,15 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                         expansion_failed = True
                         log(f'Frame observation skipped: {error}')
                         break
+            # Local and view-space interpretations can be discovered in
+            # different captures. Keep both selectable in the same resource.
+            captured_assets = packed + frame_assets
+            local = [a for a in captured_assets if a.get('layout') == 'runtime-rnc-f3dlx-model']
+            views = [a for a in captured_assets if a.get('layout') == 'runtime-rnc-f3dlx-view']
+            others = [a for a in captured_assets if a.get('layout') not in ('runtime-rnc-f3dlx-model', 'runtime-rnc-f3dlx-view')]
+            captured_assets = others + runtime_packed_graphics._merge_f3dlx_models(local, views)
             merged = {}
-            for asset in packed + frame_assets:
+            for asset in captured_assets:
                 key = asset['offset'], asset.get('layout')
                 if key in merged and asset.get('textures'):
                     previous = merged[key]['textures']
@@ -286,14 +293,16 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                             known.add(marker)
                     if 'texture_count' in merged[key]:
                         merged[key]['texture_count'] = len(previous)
-                elif key in merged and asset.get('layout') in ('runtime-zip-model', 'runtime-erz-model', 'runtime-edl-model', 'runtime-deflate-model', 'runtime-chunked-model', 'runtime-zlib-model', 'runtime-packed-model', 'runtime-variable-lz-model', 'runtime-generated-lz-model', 'runtime-rnc-chunk-model', 'runtime-rnc-f3dlx-model'):
+                elif key in merged and asset.get('layout') in ('runtime-zip-model', 'runtime-erz-model', 'runtime-edl-model', 'runtime-deflate-model', 'runtime-chunked-model', 'runtime-zlib-model', 'runtime-packed-model', 'runtime-variable-lz-model', 'runtime-generated-lz-model', 'runtime-rnc-chunk-model', 'runtime-rnc-f3dlx-model', 'runtime-rnc-f3dlx-view'):
                     previous = merged[key]['meshes']
                     def identity(item, layout=asset['layout']):
                         if layout in ('runtime-zip-model', 'runtime-erz-model'):
                             return item['vertex_offset'], item['commands']
                         if layout == 'runtime-edl-model':
                             return tuple(item['source']), tuple(tuple(face) for face in item['faces'])
-                        if layout in ('runtime-generated-lz-model', 'runtime-rnc-chunk-model', 'runtime-rnc-f3dlx-model'):
+                        if layout in ('runtime-rnc-f3dlx-view', 'runtime-rnc-f3dlx-model'):
+                            return item['data'], tuple(tuple(m) for m in item.get('matrices', ())), tuple(tuple(f) for f in item['faces'])
+                        if layout in ('runtime-generated-lz-model', 'runtime-rnc-chunk-model'):
                             return item['data'], tuple(tuple(face) for face in item['faces'])
                         if layout == 'runtime-chunked-model':
                             return item['vertex'], item.get('captured', (item['command'], item.get('command_size'))) 

@@ -262,7 +262,7 @@ def test_archive_mesh_batches_merge_between_runtime_captures(tmp_path, monkeypat
         first = dict(name='Mesh 1', vertex_offset=32, commands='a', vertices=4, triangles=3)
         second = dict(name='Mesh 2', vertex_offset=96, commands='b', vertices=5, triangles=4)
         meshes = [first, second] if b'game' in snapshots else [first]
-        return [dict(offset=100, layout=layout, meshes=meshes,
+        return [dict(offset=100, size=16, digest='same', layout=layout, meshes=meshes,
                      vertices=sum(m['vertices'] for m in meshes), triangles=sum(m['triangles'] for m in meshes))]
 
     monkeypatch.setattr(runtime_textures.emulator, 'run', run)
@@ -822,7 +822,7 @@ def test_rnc_meshes_merge_between_runtime_captures(tmp_path, monkeypatch, layout
         first = dict(name='Mesh 1', data='a', faces=[[0, 1, 2]], vertices=4, triangles=3)
         second = dict(name='Mesh 2', data='b', faces=[[0, 1, 2]], vertices=5, triangles=4)
         meshes = [first, second] if b'game' in snapshots else [first]
-        return [dict(offset=100, layout=layout, meshes=meshes,
+        return [dict(offset=100, size=16, digest='same', layout=layout, meshes=meshes,
                      vertices=sum(m['vertices'] for m in meshes), triangles=sum(m['triangles'] for m in meshes))]
 
     monkeypatch.setattr(runtime_textures.emulator, 'run', run)
@@ -832,3 +832,62 @@ def test_rnc_meshes_merge_between_runtime_captures(tmp_path, monkeypatch, layout
     model = next(asset for asset in assets if asset['layout'] == layout)
     assert [mesh['data'] for mesh in model['meshes']] == ['a', 'b']
     assert (model['vertices'], model['triangles']) == (9, 7)
+
+
+@pytest.mark.parametrize('layout', ['runtime-rnc-f3dlx-view', 'runtime-rnc-f3dlx-model'])
+def test_transformed_rnc_meshes_keep_distinct_matrices_across_captures(tmp_path, monkeypatch, layout):
+    from decompassets.n64 import runtime_packed_graphics
+
+    rom = tmp_path / 'game.z64'
+    rom.write_bytes(bytes.fromhex('80371240') + b'original')
+    monkeypatch.setattr(runtime_textures.emulator, 'installed', lambda: tmp_path)
+
+    def run(path, vis, *, dumps, **kwargs):
+        for dump in dumps.values():
+            dump.write_bytes(b'game' if kwargs.get('inputs') else b'title')
+        return runtime_textures.emulator.Run(vis=vis)
+
+    def packed(image, snapshots, *, progress):
+        first = dict(name='Mesh 1', data='a', matrices=[[1, 0]], faces=[[0, 1, 2]], vertices=3, triangles=1)
+        second = dict(name='Mesh 2', data='a', matrices=[[1, 1]], faces=[[0, 1, 2]], vertices=3, triangles=1)
+        meshes = [first, second] if b'game' in snapshots else [first]
+        return [dict(offset=100, size=16, digest='same', layout=layout, meshes=meshes,
+                     vertices=3*len(meshes), triangles=len(meshes))]
+
+    monkeypatch.setattr(runtime_textures.emulator, 'run', run)
+    monkeypatch.setattr(detector, 'regions', lambda image, snapshots: [dict(offset=1, size=1, layout='texture')])
+    monkeypatch.setattr(runtime_packed_graphics, 'regions', packed)
+    assets = runtime_textures.observe(b'image', rom, sha1(rom.read_bytes()).hexdigest())
+    model = next(asset for asset in assets if asset['layout'] == layout)
+    assert [mesh['matrices'] for mesh in model['meshes']] == [[[1, 0]], [[1, 1]]]
+
+
+def test_local_and_view_rnc_models_merge_when_seen_in_different_captures(tmp_path, monkeypatch):
+    from decompassets.n64 import runtime_packed_graphics
+
+    rom = tmp_path / 'game.z64'
+    rom.write_bytes(bytes.fromhex('80371240') + b'original')
+    monkeypatch.setattr(runtime_textures.emulator, 'installed', lambda: tmp_path)
+
+    def run(path, vis, *, dumps, **kwargs):
+        for dump in dumps.values():
+            dump.write_bytes(b'game' if kwargs.get('inputs') else b'title')
+        return runtime_textures.emulator.Run(vis=vis)
+
+    def packed(image, snapshots, *, progress):
+        if b'game' in snapshots:
+            mesh = dict(name='View', data='view', matrices=[[1, 0]], faces=[[0, 1, 2]], vertices=3, triangles=1)
+            layout = 'runtime-rnc-f3dlx-view'
+        else:
+            mesh = dict(name='Local', data='local', faces=[[0, 1, 2]], vertices=3, triangles=1)
+            layout = 'runtime-rnc-f3dlx-model'
+        return [dict(offset=100, size=16, digest='same', layout=layout, meshes=[mesh], vertices=3, triangles=1)]
+
+    monkeypatch.setattr(runtime_textures.emulator, 'run', run)
+    monkeypatch.setattr(detector, 'regions', lambda image, snapshots: [dict(offset=1, size=1, layout='texture')])
+    monkeypatch.setattr(runtime_packed_graphics, 'regions', packed)
+    assets = runtime_textures.observe(b'image', rom, sha1(rom.read_bytes()).hexdigest())
+    relevant = [a for a in assets if a.get('layout') in ('runtime-rnc-f3dlx-model', 'runtime-rnc-f3dlx-view')]
+    model, = relevant
+    assert model['layout'] == 'runtime-rnc-f3dlx-model'
+    assert [mesh['data'] for mesh in model['meshes']] == ['local', 'view']
