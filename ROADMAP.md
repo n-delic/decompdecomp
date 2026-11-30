@@ -2027,7 +2027,8 @@ banks validate tuning/loop/book graphs and uniquely fitting marked wave tables, 
 explicitly editable preview rates because the banks store none. Validated raw libmus
 tracks with a uniquely resolved wave bank have bounded stereo previews. Archived
 channel-table playback and additional bank adapters remain planned.
-Checked named LZO filesystem members also expose libmus sample banks and row-major
+Checked named LZO filesystem members, including NUL-terminated names with stale padding,
+also expose libmus sample banks and row-major
 indexed, intensity and RGBA16 image previews; the image interpretations are inferred
 from their stored layout. Multi-plane previews use the four-bit plane as inferred alpha
 when it agrees with the color plane's transparency bit, and otherwise disclose the
