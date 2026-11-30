@@ -1213,3 +1213,35 @@ def test_scope_sync_refuses_a_partly_remapped_existing_catalog_segment():
     with pytest.raises(NetworkError, match='scope across part'):
         _synchronize_segment_scopes(catalog, mappings)
     assert catalog[0]['exclusive_ram_id'] == 'old-slot'
+
+
+def test_scoped_recovery_receives_later_runtime_snapshots(tmp_path, monkeypatch):
+    from decompnet.consoles.n64 import code, emulator, loaded_code, runtime_data, runtime_scoped
+
+    rom = bytes(0x2000)
+    (tmp_path / 'rom.z64').write_bytes(rom)
+    config = tmp_path / 'game.yaml'
+    config.write_text(yaml.safe_dump({'options': {'target_path': 'rom.z64'}, 'segments': [
+        {'type': 'bin', 'start': 0},
+        {'name': 'bank', 'type': 'code', 'start': 0x1000, 'vram': 0x80001000,
+         'exclusive_ram_id': 'slot', 'subsegments': [[0x1000, 'c', 'bank']]},
+        {'type': 'bin', 'start': 0x1100}, [len(rom)]]}))
+    monkeypatch.setattr(code, 'complete_gaps', lambda *a, **kw: [])
+    monkeypatch.setattr(code, '_bodies_inside_code', lambda *a: [])
+    monkeypatch.setattr(emulator, 'installed', lambda: tmp_path)
+    monkeypatch.setattr(loaded_code, 'moved_banks', lambda *a, **kw: [])
+    monkeypatch.setattr(runtime_data, 'discover', lambda *a, **kw: [])
+    monkeypatch.setattr(runtime_scoped, 'resident_calls', lambda *a, **kw: [])
+    additional = [bytes(0x400000), bytes(0x400000)]
+    monkeypatch.setattr(runtime_scoped, 'menu_samples', lambda *a: additional)
+    later = [bytes(0x400000), bytes(0x400000)]
+
+    def observed(*args, inspect_dumps, **kwargs):
+        inspect_dumps([b'early'])
+        return {'segments': [], 'snapshots': later}
+
+    seen = []
+    monkeypatch.setattr(loaded_code, 'find', observed)
+    monkeypatch.setattr(runtime_scoped, 'closure', lambda rom, segments, functions, samples, **kw: seen.extend(samples) or [])
+    missed_functions(config, rom, known_functions=[(0x1000, 0x1010, 0x80001000)])
+    assert seen == [later, additional]
