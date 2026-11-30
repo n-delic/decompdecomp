@@ -248,7 +248,7 @@ def extend_startup_descriptor(config: Path, rom: bytes, log=print) -> bool:
     return True
 
 
-def extend_startup_data(config: Path, rom: bytes, log=print) -> bool:
+def extend_startup_data(config: Path, rom: bytes, log=print, *, found=()) -> bool:
     """Keep the terminator of a boot data string on the data side of the split."""
     from ...arch.mips_code_recovery import called_extent
 
@@ -265,15 +265,62 @@ def extend_startup_data(config: Path, rom: bytes, log=print) -> bool:
     if (not 0x1000 < at < 0x2000 or (address+4)%16 or end > len(rom)
             or raw_main.get('follows_vram') != 'entry' or raw_main.get('subsegments') != [[at, 'c', 'main']]
             or not data or not isinstance(data[0], list) or data[0][1:2] != ['data']
-            or not data[0][0] <= at-4 or entry.vram-entry.rom_start != address-at
-            or not re.fullmatch(rb'[A-Za-z]{3}\x00', rom[at:at+4])
-            or address.to_bytes(4, 'big') in rom):
+            or not entry.rom_start < data[0][0] <= at-4 or (data[0][0]-entry.rom_start) % 4
+            or entry.vram-entry.rom_start != address-at):
         return False
     targets = set(jal_targets((word for word, in struct.iter_unpack('>I', rom[at:end])), address))
-    if address in targets or address+4 not in targets:
+    entry_end = data[0][0]
+    entry_targets = set(jal_targets((word for word, in struct.iter_unpack(
+        '>I', rom[entry.rom_start:entry_end])), entry.vram))
+    trailing = rom[at:at+4]
+    terminated = bool(re.fullmatch(rb'[A-Za-z]{3}\x00', trailing))
+    # Some boot descriptors terminate at the start of this word and have
+    # three more printable bytes before the aligned, directly called frame.
+    prefixed = (rom[at-4:at-3] == b'\0' and all(32 <= byte < 127 for byte in rom[at-8:at-4] + rom[at-3:at+4])
+                and at-entry_end >= 8
+                and address+4 in entry_targets)
+    if not (terminated or prefixed) or address in targets | entry_targets or address+4 not in targets | entry_targets:
         return False
     if not called_extent(rom, at+4, end, address+4, cpu='vr4300'):
         return False
+    mappings = [(segment.rom_start, segment.rom_end, segment.vram) for segment in layout]
+    mappings.extend(found)
+    needle = address.to_bytes(4, 'big')
+    offset = rom.find(needle)
+    while offset >= 0:
+        # A byte sequence straddling instructions in an independently called,
+        # closed function is not an address word. All other occurrences remain
+        # possible data pointers and protect the original boundary.
+        explained = False
+        if prefixed:
+            for lo, hi, vram in mappings:
+                if not (0 <= lo <= offset and offset+4 <= hi <= len(rom) and (offset-lo) % 4):
+                    continue
+                code = rom[lo:hi]
+                if len(code) % 4:
+                    continue
+                calls = set(jal_targets((word for word, in struct.iter_unpack('>I', code)), vram))
+                for target in calls:
+                    start = lo + target - vram
+                    if not max(lo, offset-4096) <= start <= offset-4 or start % 4:
+                        continue
+                    if not is_frame(struct.unpack_from('>I', rom, start)[0]):
+                        continue
+                    size = called_extent(rom, start, hi, target, cpu='vr4300')
+                    if size and start+size >= offset+4:
+                        explained = True
+                        break
+                if explained:
+                    break
+        if not explained:
+            return False
+        offset = rom.find(needle, offset+1)
+    if prefixed:
+        from ...arch.mips_references import references
+
+        if any(target == address for lo, hi, vram in mappings if 0 <= lo < hi <= len(rom)
+               for target, _, _ in references(rom, lo, hi, vram)):
+            return False
     raw_main.update(start=at+4, vram=address+4, subsegments=[[at+4, 'c', 'main']])
     config.write_text(yaml.safe_dump(cfg, sort_keys=False, default_flow_style=None), encoding='utf-8')
     log('Kept the boot data string before the first called frame.')

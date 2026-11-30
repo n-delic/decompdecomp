@@ -173,6 +173,65 @@ def test_boot_data_terminator_precedes_a_called_aligned_frame(tmp_path, referenc
     assert segments_from_config(path)[0].rom_end == at+(0 if referenced else 4)
 
 
+@pytest.mark.parametrize('case', ['valid', 'not_called', 'called_word', 'pointer', 'no_string', 'open_body'])
+def test_boot_string_ending_before_called_frame_keeps_its_trailing_word(tmp_path, case):
+    from decompnet.consoles.n64.boot_mapping import extend_startup_data
+
+    path, rom, _, _ = layout(tmp_path)
+    cfg = yaml.safe_load(path.read_text())
+    entry, main = cfg['segments'][:2]
+    entry['subsegments'].append([0x1020, 'data'])
+    at, address = 0x107c, 0x8000047c
+    main.update(start=at, vram=address, subsegments=[[at, 'c', 'main']])
+    path.write_text(yaml.safe_dump(cfg))
+    image = bytearray(rom)
+    target = address if case == 'called_word' else address+4
+    call = 0 if case == 'not_called' else 0x0c000000 | ((target >> 2) & 0x3ffffff)
+    struct.pack_into('>I', image, 0x1000, call)
+    image[at-8:at] = b'    \0ABC' if case != 'no_string' else bytes(8)
+    struct.pack_into('>8I', image, at, 0x44454647, 0x27bdffe8, 0xafbf0014,
+                     0, 0, 0x8fbf0014, 0x03e00008, 0x27bd0018)
+    if case == 'pointer':
+        struct.pack_into('>I', image, 0x1100, address)
+    if case == 'open_body':
+        struct.pack_into('>I', image, at+24, 0)
+    assert extend_startup_data(path, image) == (case == 'valid')
+    assert segments_from_config(path)[0].rom_end == at+(4 if case == 'valid' else 0)
+
+
+@pytest.mark.parametrize('case', ['closed', 'discovered', 'uncalled', 'unclosed', 'aligned_pointer'])
+def test_unaligned_address_bytes_inside_called_code_do_not_hide_boot_data(tmp_path, case):
+    from decompnet.consoles.n64.boot_mapping import extend_startup_data
+
+    path, rom, _, _ = layout(tmp_path)
+    cfg = yaml.safe_load(path.read_text())
+    entry, main = cfg['segments'][:2]
+    entry['subsegments'].append([0x1020, 'data'])
+    at, address = 0x103c, 0x8030003c
+    entry['vram'] = 0x80300000
+    main.update(start=at, vram=address, subsegments=[[at, 'c', 'main']])
+    start = (len(rom)+3) & ~3
+    code_address = 0x80200000
+    cfg['segments'][-1] = ({'type': 'bin', 'start': start} if case == 'discovered' else
+                           {'name': 'checked', 'type': 'code', 'start': start, 'vram': code_address,
+                            'subsegments': [[start, 'c', 'checked']]})
+    cfg['segments'].append([start+0x40])
+    path.write_text(yaml.safe_dump(cfg))
+    image = bytearray(rom + bytes(start+0x40-len(rom)))
+    struct.pack_into('>I', image, 0x1000, 0x0c000000 | (((address+4) >> 2) & 0x3ffffff))
+    image[at-8:at] = b'    \0ABC'
+    struct.pack_into('>8I', image, at, 0x44454647, 0x27bdffe8, 0xafbf0014,
+                     0, 0, 0x8fbf0014, 0x03e00008, 0x27bd0018)
+    call = 0 if case == 'uncalled' else 0x0c000000 | (((code_address+8) >> 2) & 0x3ffffff)
+    struct.pack_into('>10I', image, start, call, 0, 0x27bdffe8, 0xafbf0014,
+                     0x44803000, 0x3c028000, 0x8fbf0014,
+                     0 if case == 'unclosed' else 0x03e00008, 0x27bd0018, 0)
+    if case == 'aligned_pointer':
+        struct.pack_into('>I', image, start+0x38, address)
+    found = [(start, start+0x40, code_address)] if case == 'discovered' else []
+    assert extend_startup_data(path, image, found=found) == (case in ('closed', 'discovered'))
+
+
 @pytest.mark.parametrize('trap', [0, 0x0000000d])
 def test_version_stamp_is_read_only_data_when_it_follows_the_boot_trap(tmp_path, trap):
     from decompnet.consoles.n64.boot_mapping import mark_boot_version
