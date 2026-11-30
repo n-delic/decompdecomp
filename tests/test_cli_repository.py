@@ -47,6 +47,8 @@ def app(tmp_path, monkeypatch):
             if self.path == "/api/repository-auto-commit":
                 return self.answer(200, {"enabled": body["enabled"], "awaiting_checkout": not body["folder"],
                                          "pending": 291})
+            if body.get("action") == "pull":
+                return self.answer(200, {"job": "pull" if body.get("review") else "pull-check"})
             return self.answer(200, {"job": {"/api/repository-setup": "commit", "/api/repository-push": "push",
                                              "/api/repository-sync": "sync"}[self.path]})
 
@@ -60,6 +62,9 @@ def app(tmp_path, monkeypatch):
     seen["jobs"]["sync"] = {"state": "done", "log": ["Checking func_80001000…"],
                             "result": {"folder": "/repos/a-game", "accepted": ["f", "g"], "skipped": [{"function": "h"}],
                                        "committed": "abcdef0123456789"}}
+    seen["jobs"]["pull-check"] = {"state": "done", "log": ["origin/main has 5 commits to pull."],
+                                  "result": {"pull_review": {"token": "reviewed", "count": 5, "merge": True}}}
+    seen["jobs"]["pull"] = {"state": "done", "log": ["Merged 5 commits from origin/main."], "result": {"pull_review": None}}
     yield seen
     server.shutdown()
 
@@ -136,3 +141,31 @@ def test_auto_commit_binds_the_checkout_given(app, tmp_path, capsys):
     assert "on for a-game: 291 waiting to commit" in capsys.readouterr().out
     assert cli.main(["auto-commit", "a-game", "--off"]) == 0
     assert posts(app)[-1][1]["enabled"] is False and "off for a-game" in capsys.readouterr().out
+
+
+PULL = {"slug": "a-game", "folder": "/saves/a-game", "action": "pull"}
+
+
+def test_pull_only_says_what_it_would_pull(app, capsys):
+    assert cli.main(["pull", "a-game"]) == 0
+    assert posts(app) == [("/api/repository-push", PULL)]
+    out = capsys.readouterr().out
+    assert "5 commits to pull" in out and "nothing was pulled: run `decomp pull a-game --yes` to merge" in out
+
+
+def test_pull_yes_confirms_exactly_what_was_checked(app, capsys):
+    assert cli.main(["pull", "a-game", "--yes"]) == 0
+    assert posts(app) == [("/api/repository-push", PULL), ("/api/repository-push", {**PULL, "review": "reviewed"})]
+    assert "Merged 5 commits" in capsys.readouterr().out
+
+
+def test_pull_with_nothing_incoming_asks_for_nothing_more(app, capsys):
+    app["jobs"]["pull-check"] = {"state": "done", "log": ["No incoming commits."], "result": {"pull_review": None}}
+    assert cli.main(["pull", "a-game", "--yes"]) == 0
+    assert posts(app) == [("/api/repository-push", PULL)] and "nothing was pulled" not in capsys.readouterr().out
+
+
+def test_a_pull_that_needs_review_says_why(app, capsys):
+    app["jobs"]["pull"] = {"state": "error", "log": [], "error": "Some changes need manual review before merging."}
+    assert cli.main(["pull", "a-game", "--yes"]) == 1
+    assert "Pull failed: Some changes need manual review" in capsys.readouterr().err

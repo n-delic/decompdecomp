@@ -737,6 +737,36 @@ def repository_cmd(args) -> int:
         return 1
 
 
+def pull_cmd(args) -> int:
+    """Pull a project's save repository from its origin, as its Pull button does: the first request only checks what
+    would be pulled, and --yes confirms exactly that. The app saves local progress first, combines the saved matches
+    by their records, and stops for review when it can't; nothing is ever forced."""
+    import urllib.parse
+    running = _running_app()
+    if running is None:
+        print(f"{edition.NAME} isn't running for {home_dir()}: start it (`decomp`) first", file=sys.stderr)
+        return 1
+    try:
+        state = _ask(running, "/api/repository-setup?" + urllib.parse.urlencode({"slug": args.project}))
+        if not state.get("root"):
+            raise SystemExit(f"{args.project} has no save repository yet: set one up in its Settings first")
+        if not state.get("origin"):
+            raise SystemExit(f"{args.project}'s save repository has no origin to pull from: add one in its Settings")
+        body = {"slug": args.project, "folder": state["root"], "action": "pull"}
+        review = _repository_job(running, "/api/repository-push", body, "Pull").get("pull_review")
+        if not review:
+            return 0  # (its log said there is nothing to pull)
+        if not args.yes:
+            print(f"nothing was pulled: run `decomp pull {args.project} --yes` to "
+                  + ("merge" if review.get("merge") else "apply") + " these commits")
+            return 0
+        _repository_job(running, "/api/repository-push", {**body, "review": review["token"]}, "Pull")
+        return 0
+    except SystemExit as stop:
+        print(stop, file=sys.stderr)
+        return 1
+
+
 def sync_cmd(args) -> int:
     """Add a project's verified matches to its rebuildable repository's build now (`decomp sync`): the build sync
     automatic match commits run hourly, started by hand. The running app does it, asked as the window asks
@@ -828,6 +858,9 @@ def main(argv: list[str] | None = None) -> int:
     co.add_argument("--push", action="store_true", help="push to its origin after committing")
     pu = sub.add_parser("push", help="push a project's save repository to its origin (the running app does it)")
     pu.add_argument("project", help="the project's slug")
+    pl = sub.add_parser("pull", help="check what a project's save repository would pull from its origin (the running app does it)")
+    pl.add_argument("project", help="the project's slug")
+    pl.add_argument("--yes", action="store_true", help="pull it, merging it with local commits when there are any")
     sy = sub.add_parser("sync", help="add a project's verified matches to its rebuildable repository's build now (the running app does it)")
     sy.add_argument("project", help="the project's slug")
     sy.add_argument("--folder", default="", help="the repository checkout (default: automatic commits', else the last sync's)")
@@ -868,7 +901,7 @@ def main(argv: list[str] | None = None) -> int:
     limits.no_core_dumps()
     return {"setup": setup, "stop": stop, "shortcut": shortcut, "update": update_cmd, "import": import_cmd,
             "agents": agents_cmd, "commit": repository_cmd, "push": repository_cmd,
-            "sync": sync_cmd, "auto-commit": auto_commit_cmd,
+            "pull": pull_cmd, "sync": sync_cmd, "auto-commit": auto_commit_cmd,
             "install-info": install_info, "hosted-export": hosted_export,
             "judge-worker": judge_worker, "hosted-link": hosted_link,
             "hosted-publish": hosted_publish}.get(args.cmd, run)(args)
