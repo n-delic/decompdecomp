@@ -1998,7 +1998,7 @@ Captured audio event queues can also link RNC-compressed compact MIDI directorie
 Iguana resource archives now expose CI4 and CI8 bitmap banks with palette-backed previews
 and padded texture row support. Their QMesh resources also expose wireframe geometry from
 validated vertex and triangle commands. The same archive directory pairs relocated B1 wave
-banks with compact MIDI sequences and locates DEAN commentary clips for bounded playback.
+banks with compact MIDI sequences and locates DEAN commentary clips for bounded playback. Frontend-first archives expose named wave banks and sequences; a bank selected by complete note coverage is identified as inferred.
 Packed archive directories also support playback using codebooks recovered from the
 checksummed program output.
 
