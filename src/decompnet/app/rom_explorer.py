@@ -369,7 +369,7 @@ def loader_contracts(net,slug,data=None):
 def _preview_settings(options):
     from ..rom.asset_formats import FORMATS, PALETTES
     if not isinstance(options,dict):raise NetworkError('Preview settings must be named fields.')
-    allowed={'format','offset','source','block_offset','width','height','palette_offset','palette_block_offset','palette_rom_offset','palette_format','flip_y','channels','rate','length','frame','palette','mip','sample','mesh','texture','record_page','record_component','assembly','animation','dialogue_scene','dialogue_speaker'}
+    allowed={'format','offset','source','block_offset','width','height','palette_offset','palette_block_offset','palette_rom_offset','palette_format','flip_y','channels','rate','length','frame','palette','mip','sample','start_seconds','mesh','texture','record_page','record_component','assembly','animation','dialogue_scene','dialogue_speaker'}
     if set(options)-allowed:raise NetworkError('Use only the listed preview controls.')
     if options.get('format','auto') not in FORMATS or options.get('palette_format','rgba5551-be') not in PALETTES:
         raise NetworkError('Choose a listed preview format and palette format.')
