@@ -305,3 +305,22 @@ def test_a_gp_relative_table_the_code_indexes_is_compared_whole(order, code, exa
         assert result.exact, result.problems
     else:
         assert not result.exact and any("differs from the ROM" in p for p in result.problems), result.problems
+
+
+@pytest.mark.parametrize("order", [">", "<"])
+@pytest.mark.parametrize("wrong", [None, 1, 3])
+def test_a_table_the_disassembler_left_as_raw_numbers_is_compared_whole(order, wrong):
+    """#312: a table that is tail data of an overlay has no symbol, so the ROM's `lui`/`lw` carry its address as
+    plain numbers and the target has no relocation for them. The candidate's own pair still places its table
+    there, and every entry is compared (#335), not just the first."""
+    obj = _object(order, list(CASES), "table", [(at, match.R_MIPS_32, NAME) for at in ENTRIES])
+    cases = list(CASES)
+    if wrong is not None:
+        cases[wrong] = CASES[wrong - 1]
+    annotated, image = _target(order, [VRAM + at for at in cases])
+    target = match.RomTarget(NAME, VRAM, annotated.code, [], big_endian=(order == ">"))
+    result = match.link(obj, NAME, target, _names(), _read(image))
+    if wrong is None:
+        assert result.exact, result.problems
+    else:
+        assert not result.exact and any("differs from the ROM" in p for p in result.problems), result.problems
