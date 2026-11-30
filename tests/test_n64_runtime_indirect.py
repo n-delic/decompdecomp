@@ -173,6 +173,35 @@ def test_observation_keeps_all_sites_and_reports_incomplete_runs(monkeypatch, tm
     assert any('later states remain unchecked' in message for message in messages)
 
 
+def test_observation_caches_rom_head_but_rechecks_changed_ram(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from decompnet.consoles.n64 import emulator, runtime_indirect
+
+    image, ram, registers, callers, size = fixture()
+    class CountedImage(bytes):
+        searches = 0
+
+        def find(self, *args):
+            self.searches += 1
+            return super().find(*args)
+
+    image = CountedImage(image)
+    monkeypatch.setattr(runtime_indirect, 'call_sites', lambda *args, **kwargs: ({0x80001004: callers}, False))
+    def run(path, vis, **kwargs):
+        callback = kwargs['on_call']
+        altered = bytearray(ram)
+        altered[0x2080] ^= 1
+        callback(0x80001004, 100, registers, bytes(altered))
+        callback(0x80001004, 101, registers, ram)
+        return SimpleNamespace(vis=vis, timed_out=False)
+    monkeypatch.setattr(emulator, 'run', run)
+    functions = [dict(name='caller', rom=0x1000, size=20, vram=0x80001000)]
+    result = runtime_indirect.observe(tmp_path/'game.z64', image, functions, scenarios=[(200, '', 0)])
+    assert image.searches == 2  # one unique-location lookup, reused for both captures
+    assert result['observations'][0]['body'] == (0x2000, 0x2000+size, 0x80002000)
+
+
 def test_observation_pages_every_breakpoint_without_dropping_sites(monkeypatch, tmp_path):
     from types import SimpleNamespace
 

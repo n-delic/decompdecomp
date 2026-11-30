@@ -4,7 +4,7 @@ from ...arch.mips_code_recovery import called_extent, leaf_extent
 from . import loaded_code
 
 
-def captured_call(image, ram, pc, registers, callers):
+def captured_call(image, ram, pc, registers, callers, *, region=loaded_code._region):
     """Return the closed target and its byte-matched bank, or no finding.
 
     The breakpoint is on JALR itself, before its delay slot. The caller and
@@ -33,7 +33,7 @@ def captured_call(image, ram, pc, registers, callers):
     target = registers[source] & 0xffffffff
     if target % 4 or not 0x80000400 <= target < 0x80800000:
         return None
-    bank = loaded_code._region(image, ram, target)
+    bank = region(image, ram, target)
     if bank is None:
         return None
     lo, hi, base = bank
@@ -128,7 +128,7 @@ def _watch_ranges(ram, ranges):
     return [(start, end-start) for start, end in result]
 
 
-def _negative_watches(image, ram, pc, target, ranges):
+def _negative_watches(image, ram, pc, target, ranges, *, region=loaded_code._region):
     """Cache a failed capture only while every input to its verdict is unchanged.
 
     _region rejects a missing, non-code or non-unique 128-byte head without
@@ -143,7 +143,7 @@ def _negative_watches(image, ram, pc, target, ranges):
         return _watch_ranges(ram, watches)
     if physical+loaded_code.CHUNK > len(ram):
         return _watch_ranges(ram, watches)  # This target cannot acquire a full head in this RAM size.
-    bank = loaded_code._region(image, ram, target)
+    bank = region(image, ram, target)
     if bank is None:
         watches.append((target, loaded_code.CHUNK))
     else:
@@ -162,6 +162,7 @@ def observe(rom_path, image, functions, log=print, *, scenarios=None):
     incomplete evidence rather than treating a timeout as a negative finding.
     """
     from collections import defaultdict
+    from functools import lru_cache
 
     from . import emulator, loaded_code
 
@@ -169,6 +170,16 @@ def observe(rom_path, image, functions, log=print, *, scenarios=None):
     progress = getattr(log, 'progress', lambda _: None)
     cancel = getattr(log, 'cancel_event', None)
     functions = list(functions)
+    # Only the head's location in the immutable image is cached. The bank's
+    # bounds and code checks must still be read from each current RAM capture.
+    @lru_cache(maxsize=4096)
+    def find_head(head):
+        at = image.find(head)
+        return at if at >= 0x1000 and image.find(head, at+1) < 0 else None
+
+    def region(image, ram, target):
+        return loaded_code._region(image, ram, target, find_head=find_head)
+
     sites, incomplete = call_sites(image, functions, check=check, progress=progress)
     if not sites:
         return dict(observations=[], complete=not incomplete)
@@ -209,9 +220,9 @@ def observe(rom_path, image, functions, log=print, *, scenarios=None):
             if any(physical+hi-lo <= len(ram) and ram[physical:physical+hi-lo] == image[lo:hi]
                    for lo, hi, _ in known.get(target, ())):
                 return _watch_ranges(ram, watches)
-            result = captured_call(image, ram, pc, registers, sites[pc])
+            result = captured_call(image, ram, pc, registers, sites[pc], region=region)
             if result is None:
-                return _negative_watches(image, ram, pc, target, watches)
+                return _negative_watches(image, ram, pc, target, watches, region=region)
             co_resident = resident_callees(image, ram, result['body'], all_functions)
             key = (result['body'], result['bank'], result['caller'], pc, tuple(co_resident))
             found.setdefault(key, dict(**result, co_resident=co_resident, retrace=vi))

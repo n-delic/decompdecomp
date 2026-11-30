@@ -145,15 +145,20 @@ def _targets(rom: bytes, segments, image=None) -> set[int]:
     return out
 
 
-def _region(rom: bytes, dump: bytes, target: int) -> tuple[int, int, int] | None:
+def _region(rom: bytes, dump: bytes, target: int, *, find_head=None) -> tuple[int, int, int] | None:
     """(rom_start, rom_end, vram) of the code around `target` in RAM that the ROM holds as it is, or None."""
     o = target & 0x1FFFFFFF
     head = dump[o:o + CHUNK]
     if len(head) < CHUNK or not (any(is_frame(w) or w == JR_RA for w in struct.unpack(f">{CHUNK // 4}I", head))
                                   or _trap_prefix(head)):
         return None
-    at = rom.find(head)
-    if at < 0x1000 or rom.find(head, at + 1) >= 0:  # not in the ROM, or not once
+    if find_head is None:
+        at = rom.find(head)
+        if at < 0x1000 or rom.find(head, at + 1) >= 0:
+            return None
+    else:
+        at = find_head(head)
+    if at is None:
         return None
     shift = o - at  # a RAM offset is its ROM offset plus this
     lo, hi = at, at + CHUNK
