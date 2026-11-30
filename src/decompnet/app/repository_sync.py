@@ -271,6 +271,15 @@ def integrate(net, proj, root, stage, log, *, rows=None, stop_if_broken=False):
         if prepared is None:
             skipped.append({'function':row['name'],'reason':reason});continue
         candidate,private_header,entry_only=prepared
+        # build.py compiles a file as its name says; `check`, like the app, also tries C++ for what isn't C.
+        cpp=getattr(prepared,'language','c')=='c++'
+        if cpp and relative.endswith('.c'):
+            if target.exists():
+                skipped.append({'function':row['name'],'reason':f'This match now compiles only as C++, and the repository has {relative}. Its source was kept.'});continue
+            relative=relative[:-2]+'.cpp'
+            target=inside(stage,relative)
+            if target.exists():
+                skipped.append({'function':row['name'],'reason':f'Preserved the existing {relative}.'});continue
         if entry_only and 'def normalize_entry(' not in (stage/'build.py').read_text(encoding='utf-8'):
             skipped.append({'function':row['name'],'reason':'This exact candidate needs verified-entry extraction. Update the exported build.py before syncing non-contiguous constant pools.'});continue
         context=source_text(toolchains.source_prelude(toolchains.get(profile['toolchain']),candidate+'\n'+private_header)+private_header,row['name'],fn['name'])
@@ -288,6 +297,8 @@ def integrate(net, proj, root, stage, log, *, rows=None, stop_if_broken=False):
         inside(stage,header).parent.mkdir(parents=True,exist_ok=True);inside(stage,header).write_text(context,encoding='utf-8')
         target.parent.mkdir(parents=True,exist_ok=True);target.write_text(rendered,encoding='utf-8')
         trial=json.loads(before)
+        if cpp:  # (build.py only finds a .c file by itself)
+            next(f for f in trial['functions'] if f['vram']==fn['vram'] and f['name']==fn['name'])['c']=relative
         scoped=fn.get('rom') is not None and 'function_of =' in (stage/'build.py').read_text(encoding='utf-8')
         from ..project import function_compiler_key
         profile_key=function_compiler_key(fn)

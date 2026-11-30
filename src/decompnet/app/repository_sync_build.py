@@ -38,6 +38,10 @@ def verify(stage, root, manifest, files, accepted, skipped, rollbacks, command, 
             return manifest
         hit=re.search(r'in or after ([^);\n]+)',text)
         failed=rollbacks.pop(hit[1],None) if hit else None
+        reason='Individual check passed, but the full rebuilt image differed.'
+        if not failed and (hit:=re.search(r'^error: compiling (\S+) failed:',text,re.M)):
+            failed=rollbacks.pop(next((name for name,value in rollbacks.items() if value['path']==hit[1]),None),None)
+            reason='Individual check passed, but its file did not compile in the full build.'
         if not failed:
             raise NetworkError('Full repository build failed. The checkout was not changed.\n'+text)
         relative=failed['path'];target=inside(stage,relative);old=inside(root,relative)
@@ -54,8 +58,8 @@ def verify(stage, root, manifest, files, accepted, skipped, rollbacks, command, 
             else:profiles[failed['profile_key']]=failed['old_profile']
         (stage/'build.json').write_text(json.dumps(manifest,indent=1)+'\n',encoding='utf-8')
         files.discard(relative);accepted.remove(failed['app_name'])
-        skipped.append({'function':failed['app_name'],'reason':'Individual check passed, but the full rebuilt image differed. Repository source retained. '+text[-800:]})
-        log(failed['app_name']+': full-image verification rejected the addition; retrying the remaining candidates.')
+        skipped.append({'function':failed['app_name'],'reason':reason+' Repository source retained. '+text[-800:]})
+        log(failed['app_name']+': full-build verification rejected the addition; retrying the remaining candidates.')
         retry=True
     # No additions survived. Keep only the review report; the original checkout remains the checkpoint.
     files.clear()

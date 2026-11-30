@@ -36,3 +36,6 @@ def test_historical_compile_still_needs_exact_byte_and_layout_verification(monke
     net._evaluate=lambda *args:(None,True,[])
     net._candidate_checks=lambda *args:{'export':{'ready':True}}
     assert candidates.select(net,{'id':1},row)[0]==('C','historic',False)
+    assert candidates.select(net,{'id':1},row)[0].language=='c'
+    net._compile=lambda p,h,*args:SimpleNamespace(ok=True,obj=b'obj',log='',language='c++')
+    assert candidates.select(net,{'id':1},row)[0].language=='c++'

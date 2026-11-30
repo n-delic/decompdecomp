@@ -45,6 +45,11 @@ def single_source(source, obj, name):
     return source
 
 
+class Candidate(tuple):
+    """(source, header, entry_only), and the language it compiled as: "c++" when it doesn't compile as C."""
+    language = 'c'
+
+
 def select(net, proj, row):
     """Return independently exact single-entry C + header, or an actionable blocker."""
     from ..rom.export import _single_definition
@@ -68,6 +73,8 @@ def select(net, proj, row):
         readiness=net._candidate_checks(row,proj,compiled.obj).get('export',{})
         if exact and (readiness.get('ready') is True or readiness.get('state')=='requires_normalization' or
                       'non-contiguous constant pools' in readiness.get('message','')):
-            return (source,header,bool(predecessor) or 'non-contiguous constant pools' in readiness.get('message','')),None
+            candidate=Candidate((source,header,bool(predecessor) or 'non-contiguous constant pools' in readiness.get('message','')))
+            candidate.language=getattr(compiled,'language','c')
+            return candidate,None
         reason=readiness.get('message') or ('Current source fails the byte judge: '+'; '.join(problems))
     return None,reason

@@ -244,6 +244,56 @@ def test_identified_full_image_failure_keeps_other_verified_additions(project):
     assert (root/'src/game/curated.c').read_text()=='void curated(void) {}\n'
 
 
+def two_matches(project):
+    root,_,rows=project
+    manifest=json.loads((root/'build.json').read_text())
+    manifest['functions'].append({'name':'g','seg':'game','vram':12288})
+    (root/'build.json').write_text(json.dumps(manifest))
+    rows.append({'id':3,'name':'g','vram':12288,'matched_source':'void g(void) {}','unit':''})
+    return root
+
+
+def test_a_match_that_does_not_compile_in_the_full_build_is_left_out(project):
+    root=two_matches(project)
+    script=root/'build.py'
+    script.write_text(script.read_text().replace("if (r/'fail-full').exists():sys.exit(1)",
+        "if (r/'src/game/f.c').exists():sys.exit('error: compiling src/game/f.c failed:\\nredefinition of `u16')"))
+    commit(root)
+    result=run(project)
+    assert result['accepted']==['g'] and result['verified_build']
+    assert not (root/'src/game/f.c').exists() and (root/'src/game/g.c').is_file()
+    assert 'did not compile in the full build' in result['skipped'][0]['reason']
+
+
+def test_another_files_compile_error_still_publishes_nothing(project):
+    root,_,_=project
+    script=root/'build.py'
+    script.write_text(script.read_text().replace("if (r/'fail-full').exists():sys.exit(1)",
+        "sys.exit('error: compiling src/game/curated.c failed:\\nsyntax error')"))
+    commit(root)
+    with pytest.raises(NetworkError,match='curated.c failed'):run(project)
+    assert not (root/'src/game/f.c').exists()
+
+
+def test_a_match_that_only_compiles_as_cpp_is_saved_as_cpp(project):
+    root,net,rows=project
+    script=root/'build.py'
+    # As the real `check` does, use the file build.json names, else the .c one.
+    script.write_text(script.read_text().replace("p='src/'+f['seg']+'/'+f['name']+'.c'","p=f.get('c') or 'src/'+f['seg']+'/'+f['name']+'.c'"))
+    commit(root)
+    net._compile=lambda *args:SimpleNamespace(ok=True,obj=b'fake object',language='c++')
+    assert run(project)['accepted']==['f']
+    assert (root/'src/game/f.cpp').is_file() and not (root/'src/game/f.c').exists()
+    functions=json.loads((root/'build.json').read_text())['functions']
+    assert [f.get('c') for f in functions]==['src/game/f.cpp',None]
+    assert json.loads((root/'objdiff.json').read_text())['units'][0]['metadata']['source_path']=='src/game/f.cpp'
+    assert 'src/game/f.cpp' in json.loads((root/sync.STATE).read_text())['owned']
+    commit(root)
+    assert run(project)['accepted']==[]  # (unchanged)
+    rows[0]['matched_source']='void f(void) { next(); }'
+    assert run(project)['accepted']==['f'] and 'next();' in (root/'src/game/f.cpp').read_text()
+
+
 def compressed(project):
     root, net, _ = project
     original = b'homemade compressed cartridge'
