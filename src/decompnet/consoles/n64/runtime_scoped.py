@@ -286,6 +286,79 @@ def called(rom, segments, functions, dumps, *, check=lambda: None):
                   key=lambda item: item['rom_start'])
 
 
+def resident_calls(rom, segments, functions, dumps, *, check=lambda: None, region=None):
+    """Find alternate-bank callees of resident code corroborated by two snapshots.
+
+    The caller's ROM-to-RAM shift does not describe a loaded overlay. Locate
+    the callee independently in each snapshot and require an existing scoped
+    segment to corroborate that bank's mapping before proposing a split.
+    """
+    from . import loaded_code
+
+    if len(dumps) < 2:
+        return []
+    region = region or loaded_code._region
+    segments, functions = list(segments), list(functions)
+    targets = defaultdict(set)
+    for lo, hi, address in functions:
+        check()
+        owners = [s for s in segments if s.rom_start <= lo < hi <= s.rom_end
+                  and s.vram + lo - s.rom_start == address and not s.exclusive_ram_id]
+        if len(owners) != 1 or not 0 <= lo < hi <= len(rom) or (lo | hi | address) % 4:
+            continue
+        source = rom[lo:hi]
+        at = address & 0x1fffffff
+        views = {i for i, ram in enumerate(dumps) if at+len(source) <= len(ram)
+                 and ram[at:at+len(source)] == source}
+        if len(views) < 2 or asm_reason(source, True, cpu='vr4300'):
+            continue
+        words = struct.unpack(f'>{len(source)//4}I', source)
+        for target in jal_targets(words, address):
+            if any(s.contains(target, 4) for s in segments):
+                targets[target].update(views)
+    proposals = {}
+    for target, views in targets.items():
+        check()
+        for i in sorted(views):
+            ram = dumps[i]
+            at = target & 0x1fffffff
+            if any(s.contains(target, 64) and
+                   rom[s.rom_start+target-s.vram:s.rom_start+target-s.vram+64] == ram[at:at+64]
+                   for s in segments):
+                continue  # the sampled target is already covered by this mapping
+            bank = region(rom, ram, target)
+            if bank is None:
+                continue
+            lo, hi, base = bank
+            offset = lo + target-base
+            if any(s.rom_start <= offset < s.rom_end for s in segments):
+                continue
+            scopes = {s.exclusive_ram_id for s in segments if s.exclusive_ram_id
+                      and s.vram - s.rom_start == base-lo
+                      and s.rom_start < hi and lo < s.rom_end}
+            if len(scopes) != 1:
+                continue
+            size = (called_extent(rom, offset, hi, target, cpu='vr4300')
+                    or leaf_extent(rom, offset, hi, target, cpu='vr4300'))
+            if not size or offset+size > hi:
+                continue
+            body = rom[offset:offset+size]
+            if rom.find(body) != offset or rom.find(body, offset+1) >= 0:
+                continue
+            at = target & 0x1fffffff
+            matching = sum(at+size <= len(dumps[j]) and dumps[j][at:at+size] == body for j in views)
+            if matching >= 2:
+                proposals[(offset, offset+size, target, bank)] = matching
+    result = []
+    for (lo, hi, address, bank), count in proposals.items():
+        if any((lo, hi, address, bank) != other and
+               (lo < other[1] and other[0] < hi or address < other[2]+other[1]-other[0]
+                and other[2] < address+hi-lo) for other in proposals):
+            continue
+        result.append(dict(body=(lo, hi, address), bank=bank, co_resident_snapshots=count))
+    return sorted(result, key=lambda item: item['body'])
+
+
 def closure(rom, segments, functions, samples, *, reserved=(), check=lambda: None):
     """Follow new same-bank callers until no sampled overlay yields another unambiguous body."""
     segments = list(segments)

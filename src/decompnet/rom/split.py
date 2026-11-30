@@ -914,6 +914,14 @@ def split_rom(workdir: Path, rom_name: str = "rom.z64", console=None, picked: Pi
     return _finish_split(workdir, rom_name, config, image, console, compiler, gp, out, symbols, log)
 
 
+def _function_assembly(workdir):
+    """Read both Splat output trees, including assembly paired with existing source."""
+    for root in (workdir / "asm" / "nonmatchings", workdir / "asm" / "matchings"):
+        for pattern, depth in (("*/*.s", 1), ("*/*/*.s", 2)):
+            for path in sorted(root.glob(pattern)):
+                yield path, path.parent.name if depth == 1 else path.parent.parent.name
+
+
 def _finish_split(workdir, rom_name, config, image, console, compiler, gp, out, symbols, log):
     """Disassemble a prepared config and build the usual repaired split result."""
     big_endian = console.big_endian
@@ -926,18 +934,13 @@ def _finish_split(workdir, rom_name, config, image, console, compiler, gp, out, 
 
     functions = []
     inline_data = set()
-    for path in sorted((workdir / "asm" / "nonmatchings").glob("*/*.s")):
-        fn = parse_function(path, path.parent.name, big_endian)
+    for path, segment in _function_assembly(workdir):
+        fn = parse_function(path, segment, big_endian)
         if fn is not None:
             functions.append(fn)
         else:
-            inline_data.update((item.rom, item.vram) for item in parse_data(path) if item.rom is not None and item.size)
-    for path in sorted((workdir / "asm" / "nonmatchings").glob("*/*/*.s")):  # per-file subfolders
-        fn = parse_function(path, path.parent.parent.name, big_endian)
-        if fn is not None:
-            functions.append(fn)
-        else:
-            inline_data.update((item.rom, item.vram) for item in parse_data(path) if item.rom is not None and item.size)
+            inline_data.update((item.rom, item.vram) for item in parse_data(path)
+                               if item.rom is not None and item.size)
     seen: dict[str, int] = {}  # name -> where it is in the image
     unique = []
     rom = (workdir / image).read_bytes()

@@ -47,6 +47,36 @@ def test_called_overlay_candidate_requires_caller_and_body_in_two_snapshots():
     assert called(rom, segments, functions, [ram, ram]) == []
 
 
+def test_resident_caller_locates_overlay_independently_of_caller_mapping():
+    from decompnet.consoles.n64.runtime_scoped import resident_calls
+
+    rom = bytearray(0x8000)
+    caller = words(0x27bdffe0, 0xafbf001c, 0x0c000800, 0, 0x8fbf001c, 0x03e00008, 0x27bd0020)
+    target = words(0x27bdffe0, 0xafbf001c, 0x24020001, 0x8fbf001c, 0x03e00008, 0x27bd0020)
+    rom[0x1000:0x1000+len(caller)] = caller
+    rom[0x4000:0x4000+len(target)] = target
+    ram = bytearray(0x4000)
+    ram[0x1000:0x1000+len(caller)] = caller
+    ram[0x2000:0x2000+len(target)] = target
+    segments = [Segment('resident', 0x1000, 0x1100, 0x80001000, ''),
+                Segment('other_bank', 0x5000, 0x5100, 0x80002000, ''),
+                Segment('known_bank', 0x4100, 0x4200, 0x80002100, 'slot')]
+    functions = [(0x1000, 0x1000+len(caller), 0x80001000)]
+    bank = (0x4000, 0x4200, 0x80002000)
+    region = lambda *_: bank
+    expected = [dict(body=(0x4000, 0x4000+len(target), 0x80002000), bank=bank, co_resident_snapshots=2)]
+    assert resident_calls(bytes(rom), segments, functions, [bytes(ram), bytes(ram)], region=region) == expected
+    assert not resident_calls(bytes(rom), segments, functions, [bytes(ram)], region=region)
+    changed = bytearray(ram); changed[0x2008] ^= 1
+    assert not resident_calls(bytes(rom), segments, functions, [bytes(ram), bytes(changed)], region=region)
+    already_mapped = segments + [Segment('present', 0x4000, 0x4080, 0x80002000, 'slot')]
+    assert not resident_calls(bytes(rom), already_mapped, functions, [bytes(ram), bytes(ram)], region=region)
+    repeated = bytearray(rom); repeated[0x6000:0x6000+len(target)] = target
+    assert not resident_calls(bytes(repeated), segments, functions, [bytes(ram), bytes(ram)], region=region)
+    segments[-1].exclusive_ram_id = ''
+    assert not resident_calls(bytes(rom), segments, functions, [bytes(ram), bytes(ram)], region=region)
+
+
 def test_runtime_location_requires_unique_prefix_and_entire_closed_body():
     body = words(0x27bdffe0, *[0x24020000 + i for i in range(14)], 0x03e00008, 0)
     rom = bytearray(0x1000)

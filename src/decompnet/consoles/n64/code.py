@@ -1288,6 +1288,12 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
                          if not any(a < bank[1] and bank[0] < b for a, b, _ in taken)]
         runtime_banks = [bank for bank in observed['segments'] + overlap_banks
                          if not loaded_code.trap_symbols(rom, [bank])]
+        resident = runtime_scoped.resident_calls(rom, known, known_functions, observed.get('snapshots', ()),
+                                                 check=getattr(log, 'check_cancel', lambda: None))
+        if resident:
+            log(f'Found {len(resident)} independently mapped overlay bodies called by resident code.')
+            found.extend(item['body'] for item in resident)
+            captured_banks.update(item['bank'] for item in resident)
     runtime_banks = sorted(set(runtime_banks) | captured_banks)
     overlap_banks = sorted(set(overlap_banks) | captured_banks)
     if runtime_banks and known_functions:

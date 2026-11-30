@@ -135,7 +135,10 @@ def test_staging_compares_both_splits_without_writing_the_project(tmp_path, monk
     assert runs == ['before', 'after']
     assert yaml.safe_load(config.read_text()) == original
     monkeypatch.setattr(runtime_staging, '_functions', lambda root: functions(root) if root.name == 'before' else {})
-    assert not runtime_staging.verify(config, b'abcdefgh', original, [candidate], lambda *_: None)
+    conflicts = []
+    assert not runtime_staging.verify(config, b'abcdefgh', original, [candidate], lambda *_: None,
+                                      on_conflict=conflicts.extend)
+    assert conflicts == [dict(rom_offset=0, vram=0x80000000, size=4)]
 
 
 def test_staging_refuses_paths_outside_the_project(tmp_path, monkeypatch):
@@ -294,3 +297,15 @@ def test_stored_assembly_requires_exact_labeled_bytes(tmp_path):
     assert not found
 
 
+
+
+def test_function_assembly_includes_matching_source(tmp_path):
+    from decompnet.rom import split
+
+    paths = [tmp_path / 'asm/nonmatchings/overlay/first.s',
+             tmp_path / 'asm/matchings/overlay/second.s',
+             tmp_path / 'asm/matchings/overlay/unit/third.s']
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('')
+    assert set(split._function_assembly(tmp_path)) == {(path, 'overlay') for path in paths}

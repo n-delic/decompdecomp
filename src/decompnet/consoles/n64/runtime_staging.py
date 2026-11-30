@@ -64,7 +64,9 @@ def _inputs(cfg, source, dest):
 
 def _functions(root):
     result = {}
-    for path in (root / 'asm' / 'nonmatchings').rglob('*.s'):
+    paths = (path for kind in ('nonmatchings', 'matchings')
+             for path in (root / 'asm' / kind).rglob('*.s'))
+    for path in paths:
         fn = split.parse_function(path, path.parent.name)
         if fn is None:
             continue  # Splat also writes inline data as assembly files.
@@ -267,7 +269,8 @@ def verify(config, image, proposed, candidates, log, *, prepare=None, quiet=Fals
                 results.append(result)
             before, after = results
             if prepare is None:
-                changed = any(after.get(key) != body for key, body in before.items())
+                changed = [dict(rom_offset=lo, vram=address, size=body[0])
+                           for (lo, address), body in before.items() if after.get((lo, address)) != body]
             else:
                 changed = [row for row in known if
                            (before.get((row['rom_offset'], row['vram'])) is None or
@@ -275,7 +278,7 @@ def verify(config, image, proposed, candidates, log, *, prepare=None, quiet=Fals
                            and after.get((row['rom_offset'], row['vram'])) !=
                            (row['size'], image[row['rom_offset']:row['rom_offset'] + row['size']])]
             if changed:
-                if prepare is not None and on_conflict is not None:
+                if on_conflict is not None:
                     on_conflict(changed)
                 raise ValueError('the staged split changed or removed an existing function')
             for item in candidates:
