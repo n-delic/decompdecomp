@@ -2029,6 +2029,8 @@ Runtime-backed chunked RNC scene files can expose local models after validating 
 
 When an entire ordered triangle topology uniquely links a packed-frame capture to a scene model, the model browser also offers the captured pose with the scene's static textures and UVs. These are sampled poses, not reconstructed animation clips.
 
+Some packed vertex sources also carry frame groups whose generated lookup table matches captured RAM. The browser can play their source vertices with the scene's static materials at an adjustable preview rate; original timing, interpolation and scene placement remain incomplete.
+
 Output-checked RNC streams containing 8-bit FLC files expose their embedded animation frames, with bounded palette, byte-run and word-delta decoding. Their presence in a cartridge does not establish runtime use or transparency.
 
 Captured CI4 pixels and palettes can also identify bounded records in chunked RNC streams whose chunk size is uniquely implied by their stored count; the stream has no verified checksum, so the complete captured match supplies the evidence.

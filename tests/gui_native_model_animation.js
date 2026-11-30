@@ -14,4 +14,9 @@ ctx.document.hidden=true;events.get('visibilitychange')();assert.equal(queued.si
 ctx.document.hidden=false;frame.value=0;frame.oninput();assert.equal(frame.value,0);play.onclick();visible=false;callback=[...queued.values()][0];queued.clear();callback(200);assert.equal(queued.size,0);
 dispose();assert.equal(events.size,0);play.onclick();assert.equal(queued.size,0);
 model.animation.parents=[1,0];assert.throws(()=>vm.runInContext('nativeModelPose(model,0)',ctx),/cycle/);
+ctx.morph={vertices:[[0,0,0],[1,1,1]],animation:{frames:2,vertex_frames:[[[0,0,0],[1,1,1]],[[2,3,4],[5,6,7]]]}};
+assert.equal(JSON.stringify(vm.runInContext('nativeModelPose(morph,1)',ctx)),JSON.stringify([[2,3,4],[5,6,7]]));
+ctx.host=node();visible=true;updates=[];const disposeMorph=vm.runInContext('setupNativeModelPlayback(host,morph,active,update)',ctx);
+const [morphPlay,,morphFrame]=ctx.host.children[0].children;morphPlay.onclick();callback=[...queued.values()][0];queued.clear();callback(100);
+assert.equal(morphFrame.value,1);assert.equal(JSON.stringify(updates.at(-1)),JSON.stringify([[2,3,4],[5,6,7]]));disposeMorph();
 console.log('Native animation hierarchy, explicit play, scrub, visibility, navigation and cleanup passed');

@@ -1,5 +1,6 @@
-/* Rigid node animation of source-family meshes; no scripts or network per frame. */
+/* Rigid node or vertex-frame animation; no scripts or network per frame. */
 function nativeModelPose(model,frame) {
+  if(model.animation.vertex_frames)return model.animation.vertex_frames[frame].map(v=>[...v]);
   const animation=model.animation,matrices=[],pending=new Set(animation.nodes.map((_,i)=>i));
   const multiply=(a,b)=>Array.from({length:16},(_,i)=>{let value=0;for(let k=0;k<4;k++)value+=a[Math.floor(i/4)*4+k]*b[k*4+i%4];return value;});
   while(pending.size){let progress=false;for(const node of pending){const parent=animation.parents[node];if(parent!=null && !matrices[parent])continue;
