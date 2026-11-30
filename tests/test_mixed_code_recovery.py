@@ -436,3 +436,23 @@ def test_called_entry_with_conditional_frame_delay_is_recovered(tmp_path):
     body[2] = 0x54400002
     path, console = project(other, body=body)
     assert not mixed_code.refine(path, other, 'rom.bin', console, log=lambda _: None)
+
+
+def test_byte_split_inside_raw_dlabel_does_not_discard_following_word_run(tmp_path):
+    """A .byte/.short split in a raw dlabel must not cause mixed_code to skip the rest of the file."""
+    path, console = project(tmp_path)
+    raw = tmp_path / 'asm/nonmatchings/unit/dropped.s'
+    lines = raw.read_text().splitlines()
+    # Replace the second .word (offset 0x24) with .byte/.short lines, leaving a 4-byte gap in .word rows.
+    replaced = []
+    for line in lines:
+        if line.startswith('/* 24 '):
+            replaced.append('/* 24 80001024 */ .byte 0x70')
+            replaced.append('/* 25 80001025 */ .byte 0x00')
+            replaced.append('/* 26 80001026 */ .short 0x003F')
+        else:
+            replaced.append(line)
+    raw.write_text('\n'.join(replaced) + '\n')
+    assert mixed_code.refine(path, tmp_path, 'rom.bin', console, log=lambda _: None)
+    cuts = [part[0] for part in yaml.safe_load(path.read_text())['segments'][0]['subsegments']]
+    assert 0x40 in cuts and 0x58 in cuts

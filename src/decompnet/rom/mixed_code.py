@@ -119,16 +119,35 @@ def refine(config, workdir, image, console, log=print, *, visited=None):
                 owners.append((segment,raw))
         if len(owners)!=1:continue
         segment,raw=owners[0]
-        if end>len(rom) or any(int(m[1],16)!=start+i*4
-                or int(m[2],16)!=segment.vram+start+i*4-segment.rom_start for i,m in enumerate(rows)):continue
+        if end>len(rom):continue
+        # Group into contiguous .word runs so a single .byte/.short split inside a
+        # dlabel does not discard an entire raw text segment.
+        runs=[]
+        run_start=run_end=None
+        valid_mapping=True
+        for m in rows:
+            off=int(m[1],16);vram=int(m[2],16)
+            if vram!=segment.vram+off-segment.rom_start:
+                valid_mapping=False;break
+            if run_start is None:
+                run_start=off;run_end=off+4
+            elif off==run_end:
+                run_end=off+4
+            else:
+                runs.append((run_start,run_end))
+                run_start=off;run_end=off+4
+        if not valid_mapping:continue
+        if run_start is not None:
+            runs.append((run_start,run_end))
         # Do not reinterpret explicit data or custom subsegments.
         subs=raw.get('subsegments',[])
-        for i,sub in enumerate(subs):
-            if not isinstance(sub,list) or len(sub)<3 or sub[1]!='c':continue
-            limit=next((s[0] if isinstance(s,list) else s.get('start') for s in subs[i+1:]
-                        if (isinstance(s,list) and s) or isinstance(s,dict) and s.get('start') is not None),segment.rom_end)
-            if sub[0]<=start<end<=limit:
-                dropped.append((start,end,segment,raw,sub));break
+        for rstart,rend in runs:
+            for i,sub in enumerate(subs):
+                if not isinstance(sub,list) or len(sub)<3 or sub[1]!='c':continue
+                limit=next((s[0] if isinstance(s,list) else s.get('start') for s in subs[i+1:]
+                            if (isinstance(s,list) and s) or isinstance(s,dict) and s.get('start') is not None),segment.rom_end)
+                if sub[0]<=rstart<rend<=limit:
+                    dropped.append((rstart,rend,segment,raw,sub));break
     # Raw disassembler chunks can overlap separately emitted known functions.
     # Never use that raw extent as permission to cut an existing target.
     unowned=[]
