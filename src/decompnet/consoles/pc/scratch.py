@@ -453,15 +453,19 @@ class Build:
         elif self.own is None and (near := self.stand_in):
             bits = "64-bit " if self.x64 else ""
             year, theirs = VISUAL_STUDIO[self.version], f"{Build(self.machine, *near).compiler}{bits and ', 64-bit'}"
+            # (#278: the user's own copy of its version builds such a game exactly, a 64-bit one with the copy's
+            # 64-bit compiler: kits/visualcpp.py)
+            own = (f"; or set up your own Visual C++ {year} copy{' with its 64-bit compiler' if self.x64 else ''} in "
+                   "Setup (the Visual C++ kit)")
             if self.newer_than_pack:
                 newest = "64-bit compiler decompdecomp has" if self.x64 else "decompdecomp has"
                 out.append(f"it was built with {self.compiler}, newer than any {newest}: it builds with {theirs}, and "
                            f"what {year}'s compiler generates differently won't match until decompdecomp has it "
-                           "(ROADMAP.md, Newer Windows games)")
+                           f"(ROADMAP.md, Newer Windows games){own}")
             elif _version_key(self.version)[0] != _version_key(near[0])[0]:
                 out.append(f"it was built with {self.compiler}, and decompdecomp has no {bits}Visual C++ {year} "
                            f"yet: it builds with {theirs}, the nearest it has, so little of it matches until {year}'s "
-                           "comes (ROADMAP.md, Newer Windows games)")
+                           f"comes (ROADMAP.md, Newer Windows games){own}")
         if self.whole_program:
             out.append(f"{self.whole_program} of its {self.compiled} compiled files were built with whole-program "
                        "optimisation (/GL): their functions can't match")
@@ -1475,10 +1479,10 @@ def analyse(pe: PE, found: list[dict]) -> list[Function]:
         rows[r["entry"]] = r if not r.get("thunk") else {**r, "end": r["entry"] + THUNK_BYTES}
     # (an incrementally linked program's thunk table, _thunk_table_end: no function, nor are Ghidra's rows in it,
     # the thunks it didn't mark as thunks included)
-    tables = {sec.va: _thunk_table_end(pe, sec.va, sec.va + sec.size) for sec in pe.sections if sec.code}
+    tables = {sec.va: _thunk_table_end(pe, sec.va, sec.va + sec.loaded_size) for sec in pe.sections if sec.code}
     rows = {a: r for a, r in rows.items() if not _in_table(tables, a)}
     for sec in pe.sections:  # code before the first function of a section is looked for as gaps after one are
-        first = min((s for s in rows if sec.va <= s < sec.va + sec.size), default=None)
+        first = min((s for s in rows if sec.va <= s < sec.va + sec.loaded_size), default=None)
         begin = tables.get(sec.va, sec.va)  # (from after its thunk table)
         if sec.code and first is not None and (rest := pe.read(begin, first - begin).lstrip(b"\x90\xcc\x00")):
             if rest.strip(b"\x90\xcc\x00"):
@@ -1490,7 +1494,7 @@ def analyse(pe: PE, found: list[dict]) -> list[Function]:
     while i < len(starts):
         start = starts[i]
         sec = pe.section_at(start)
-        limit = min(starts[i + 1] if i + 1 < len(starts) else sec.va + sec.size, sec.va + sec.size)
+        limit = min(starts[i + 1] if i + 1 < len(starts) else sec.va + sec.loaded_size, sec.va + sec.loaded_size)
         code_end = _code_end(md, pe, start, max(start + 1, min(rows[start].get("end", limit), limit)), limit)
         code_end, end, entries = _tables(md, pe, start, code_end, limit)
         if traps and end == code_end < limit and pe.read(end, 1) == b"\xcc" and \
@@ -1506,8 +1510,9 @@ def analyse(pe: PE, found: list[dict]) -> list[Function]:
             starts.insert(i + 1, missed)
             limit = missed
             gap = pe.read(end, limit - end)
-        if gap and gap.strip(b"\x90") == b"":
-            end = limit  # Visual C++ 6's own padding: part of the compiled function's section too
+        if gap and gap.strip(b"\x90") == b"" and i + 1 < len(starts):
+            end = limit  # Visual C++ 6's own padding: part of the compiled function's section too, when a function
+            # follows (the program's last keeps its own end, which the moved DLL's reanalysis test expects)
         extents[start] = (code_end, end, entries)
         i += 1
 
