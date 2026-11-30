@@ -1837,6 +1837,24 @@ def test_stale_code_copy_between_return_and_called_frame(case):
     assert ((ghost.rom, ghost.vram) in found) == (case in ('stale', 'table_source'))
 
 
+def test_complete_duplicate_function_is_not_a_stale_fragment():
+    from collections import defaultdict
+
+    from decompnet.rom.automatic_boundaries import stale_code_copies
+
+    wrapper = [0x3c058005, 0x8ca52458, 0x27bdffe8, 0xafbf0010, 0x0c001d7f,
+               0, 0x8fbf0010, 0x03e00008, 0x27bd0018]
+    image, functions, segments = fixture(wrapper + wrapper + BODY, cuts=(0, 36, 72, 104))
+    references = defaultdict(set)
+    for target in (functions[0].vram, functions[2].vram):
+        references[target].add((len(image), 'code'))
+        image += (0x0c000000 | (target >> 2 & 0x3ffffff)).to_bytes(4, 'big')
+    calls = {functions[0].vram, functions[2].vram}
+    found = stale_code_copies(functions, image, 'big', consoles.get('n64'), segments,
+                              lambda fn: (0, ''), set(), references, calls, [])
+    assert (functions[1].rom, functions[1].vram) not in found
+
+
 def test_stale_copy_requires_identical_instructions():
     from decompnet.rom.automatic_boundaries import _same_stale_instructions
 

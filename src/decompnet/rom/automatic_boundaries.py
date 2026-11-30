@@ -2800,6 +2800,14 @@ def stale_code_copies(functions, image, order, console, segments, owner, explici
         segment = segments[index_owner]
         if sum(s.contains(fn.vram, fn.size) for s in segments) != 1:
             continue
+        # A complete second function can legitimately have identical code,
+        # including when its only caller is indirect. The stale-copy proof is
+        # for an unentered fragment of a different function, not a whole body.
+        length = called_extent(image, fn.rom, fn.rom+fn.size, fn.vram,
+                               big_endian=console.big_endian, cpu=console.cpu_variant,
+                               asm_check=console.asm_reason)
+        if length == fn.size:
+            continue
         if not is_frame(after.lines[0].word):
             # A delayed frame is useful evidence only when the called entry's
             # entire extent closes independently of the fragment before it.
