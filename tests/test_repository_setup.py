@@ -943,3 +943,27 @@ def test_first_commit_still_refuses_an_edited_build(created, monkeypatch):
     with pytest.raises(NetworkError, match='changed before its first checkpoint: build.py'):
         repository_setup.run(net, 'game', 'checkpoint', '', lambda _: None)
     assert not calls and (root/'build.py').read_text() == '# mine\n'
+
+
+def test_repository_staging_cleanup_waits_for_finder_metadata(tmp_path, monkeypatch):
+    import errno
+
+    from decompnet.app import rebuildable_repository
+    from decompnet.rom import generated_cleanup
+
+    remove = generated_cleanup.shutil.rmtree
+    attempts = []
+
+    def changing(path):
+        attempts.append(path)
+        if len(attempts) == 1:
+            (path / '.DS_Store').write_bytes(b'metadata')
+            raise OSError(errno.ENOTEMPTY, 'directory changed')
+        remove(path)
+
+    monkeypatch.setattr(generated_cleanup.shutil, 'rmtree', changing)
+    monkeypatch.setattr(generated_cleanup.time, 'sleep', lambda _: None)
+    with rebuildable_repository._staging_directory(tmp_path, lambda _: None) as stage:
+        (stage / 'tree').mkdir()
+    assert len(attempts) == 2
+    assert not stage.exists()

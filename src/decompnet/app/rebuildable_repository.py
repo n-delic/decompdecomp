@@ -3,12 +3,14 @@ import json
 import re
 import shutil
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
 from ..network import NetworkError
 from ..rom.export import BUILD_STEPS, OLD_BUILD_STEP, ExportError
 from ..rom.export_process import progress_step
+from ..rom.generated_cleanup import clear_generated
 from . import bytematch, repository_sync, saves
 
 MARKER = 'decompdecomp-repository.json'
@@ -22,6 +24,16 @@ BUILD_FILES = frozenset({'build.py', 'build.json', 'export_entry.py', 'splat.yam
 # Splat writes these alongside the extraction, outside the Git allowlist.
 EXTRACTED_SYMBOLS = frozenset({'undefined_funcs_auto.txt', 'undefined_syms_auto.txt'})
 ROOT_FILES = BUILD_FILES | frozenset({'.gitignore', *KEPT_DOCS})
+
+
+@contextmanager
+def _staging_directory(parent, log):
+    """Remove the private staging tree even if a file manager adds metadata during cleanup."""
+    path = Path(tempfile.mkdtemp(prefix='.decomp-repository-', dir=parent))
+    try:
+        yield path
+    finally:
+        clear_generated(path, log)
 
 
 def full(root):
@@ -152,7 +164,7 @@ def _export_again(net, slug, root, record, hashes, log):
     net.progress.sync(slug, force=True, logger=log)
     if net.progress.errors.get(slug):raise NetworkError(net.progress.errors[slug])
     proj = net.project_row(slug)
-    with tempfile.TemporaryDirectory(prefix='.decomp-repository-', dir=root.parent) as temporary:
+    with _staging_directory(root.parent, log) as temporary:
         stage = Path(temporary)/'tree'
         log('Adding the matches made since this repository was created, and verifying the rebuild against your game…')
         with net.progress.view():
@@ -230,7 +242,7 @@ def prepare(net, slug, path, root, log):
         if old and (destination/card).is_file():
             old[card] = (destination/card).read_text(encoding='utf-8')
     baseline = {name: repository_sync.digest(repository_sync.inside(destination, name)) for name in old}
-    with tempfile.TemporaryDirectory(prefix='.decomp-repository-', dir=destination.parent) as temporary:
+    with _staging_directory(destination.parent, log) as temporary:
         stage = Path(temporary)/'tree'
         log('Generating the complete source tree and verifying its rebuild against your game…')
         # The project lock and explicit sync above cover this stage. Avoid implicit
