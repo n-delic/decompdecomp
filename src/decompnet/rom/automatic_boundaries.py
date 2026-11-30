@@ -2066,7 +2066,7 @@ def shared_called_leaf(head, tail, image, console, order, segments, entered, dat
 
 
 def shared_fallthrough_frame(head, tail, image, console, order, segments, entered, data):
-    """A straight global initializer falls through to a closed framed entry."""
+    """A straight initializer or floating-point setup falls into a closed frame."""
     import rabbitizer
 
     from ..arch.mips import _mips_uses, rabbitizer_category
@@ -2085,6 +2085,7 @@ def shared_fallthrough_frame(head, tail, image, console, order, segments, entere
             or image[head.rom:end] != b''.join(line.word.to_bytes(4, order) for fn in (head, tail) for line in fn.lines)
             or not console.boundary_reason(image[head.rom:tail.rom])):
         return False
+    opcodes = []
     for line in head.lines:
         ins = rabbitizer.Instruction(line.word, line.vram, rabbitizer_category(console.cpu_variant))
         registers = _mips_uses(line.word, console.cpu_variant)
@@ -2092,13 +2093,25 @@ def shared_fallthrough_frame(head, tail, image, console, order, segments, entere
                 or {29, 31} & (registers[0] | registers[1])
                 or ins.getOpcodeName() in ('eret', 'break', 'syscall', 'teq', 'tne', 'tge', 'tgeu', 'tlt', 'tltu')):
             return False
+        opcodes.append(ins.getOpcodeName())
     facts = read(head.vram, image[head.rom:tail.rom], big_endian=console.big_endian, cpu=console.cpu_variant)
     stores = {event['place']['value'] for event in facts['events']
               if event.get('kind') == 'store' and (event.get('place') or {}).get('kind') == 'constant'
               and 0x80000000 <= event['place']['value'] < 0x80800000}
-    if len(stores) < 2:return False
+    floating = (36 <= head.size <= 64 and {'mtc1', 'ldc1', 'mul.s', 'cvt.d.s', 'mul.d'} <= set(opcodes)
+                and all(name in ('lui', 'ori', 'nop', 'mtc1', 'ldc1', 'mul.s', 'cvt.d.s', 'mul.d')
+                        for name in opcodes)
+                and all(((line.word >> 11) & 31) < 20 if name == 'mtc1' else
+                        ((line.word >> 16) & 31) < 20 if name == 'ldc1' else
+                        ((line.word >> 6) & 31) < 20 if name in ('mul.s', 'cvt.d.s', 'mul.d') else True
+                        for line, name in zip(head.lines, opcodes)))
+    if len(stores) < 2 and not floating:return False
     if called_extent(image, tail.rom, end, tail.vram, big_endian=console.big_endian,
                      cpu=console.cpu_variant, asm_check=console.asm_reason) != tail.size:
+        return False
+    if floating and called_extent(image, head.rom, end, head.vram, big_endian=console.big_endian,
+                                  cpu=console.cpu_variant, asm_check=console.asm_reason,
+                                  max_lead=16) != head.size+tail.size:
         return False
     flow = extent(image, head.rom, end, head.vram, order, cpu=console.cpu_variant)
     return flow['direct_flow_closed'] and flow['extent_bytes'] == head.size+tail.size

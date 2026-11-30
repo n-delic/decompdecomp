@@ -1595,6 +1595,25 @@ def test_global_initializer_falls_through_to_a_closed_frame(case):
         assert any(fn.rom == 16 for fn in result)
 
 
+@pytest.mark.parametrize('case', ['valid', 'interior', 'saved_float', 'store', 'unclosed', 'data'])
+def test_float_setup_falls_through_to_a_closed_frame(case):
+    prefix = [0x3c013e22, 0x3421f984, 0x44810000, 0, 0x46006302,
+              0x3c018001, 0xd4202000, 0x46006321, 0x46206302]
+    if case == 'saved_float': prefix[2] = 0x4481a000
+    if case == 'store': prefix[3] = 0xaca40000
+    tail = list(BODY)
+    if case == 'unclosed': tail[-1] = 0
+    image, functions, segments = fixture(prefix+tail, cuts=(0, 36, 68))
+    symbols = [f'interior = 0x{BASE+4:08X};'] if case == 'interior' else ()
+    data = [DataSymbol('overlap', BASE+8, 8, 4, 'data')] if case == 'data' else []
+    result = repair(functions, data, image, consoles.get('n64'), segments, symbols=symbols)
+    if case == 'valid':
+        assert [(fn.rom, fn.size) for fn in result] == [(0, 68)]
+        assert result[0].entry_aliases == {BASE+36: f'func_{BASE+36:08X}'}
+    else:
+        assert any(fn.rom == 36 for fn in result)
+
+
 @pytest.mark.parametrize('case', ['moves', 'not_moves', 'interior', 'head_interior', 'data'])
 def test_called_argument_shuffle_preserves_shared_leaf_entry(case):
     from decompnet.rom.automatic_boundaries import shared_called_leaf
