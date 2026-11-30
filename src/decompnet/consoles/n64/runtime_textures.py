@@ -301,7 +301,8 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                         if layout == 'runtime-edl-model':
                             return tuple(item['source']), tuple(tuple(face) for face in item['faces'])
                         if layout in ('runtime-rnc-f3dlx-view', 'runtime-rnc-f3dlx-model'):
-                            return item['data'], tuple(tuple(m) for m in item.get('matrices', ())), tuple(tuple(f) for f in item['faces'])
+                            return (item['data'], tuple(tuple(m) for m in item.get('matrices', ())),
+                                    tuple(item.get('color_flags', ())), tuple(tuple(f) for f in item['faces']))
                         if layout in ('runtime-generated-lz-model', 'runtime-rnc-chunk-model'):
                             return item['data'], tuple(tuple(face) for face in item['faces'])
                         if layout == 'runtime-chunked-model':
