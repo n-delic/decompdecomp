@@ -70,14 +70,23 @@ def collect_indexed(net,log):
     """Collect in each file whose payload link index is complete; the rest wait for a Settings task."""
     from ..payload_links import collect as collect_payloads
     from ..payload_links import indexed
+    from .search_history import prune_settled
     from .storage_files import all_files
     removed=0
+    pruned_trials=0
+    pruned_effects=0
     for store in all_files(net):
         log.check_cancel()
+        settled=prune_settled(store,log)
+        pruned_trials+=settled['reuse_trials']
+        pruned_effects+=settled['repair_input_effects']
         with store.tx(wait=log.check_cancel) as db:ready=indexed(db)
         if ready:removed+=collect_payloads(store,log)
-    log(f'Removed {removed:,} unused shared payloads. Compact the database to return free pages to disk.')
-    return {'removed':removed}
+    log(f'Removed {removed:,} unused shared payloads'
+        f'{f", {pruned_trials:,} settled search trials" if pruned_trials else ""}'
+        f'{f", {pruned_effects:,} settled repair effects" if pruned_effects else ""}. '
+        'Compact the database to return free pages to disk.')
+    return {'removed':removed,'pruned_settled_trials':pruned_trials,'pruned_settled_effects':pruned_effects}
 
 
 class _Rows(list):
@@ -231,7 +240,9 @@ def prune(net,value,log):
     results = [_prune_store(net,store,value,log) for store in operational(net)]
     collect(net,log)
     return {'removed_sources':sum(r['removed_sources'] for r in results),
-            'compacted_search_details':sum(r['compacted_search_details'] for r in results),**stats(net)}
+            'compacted_search_details':sum(r['compacted_search_details'] for r in results),
+            'pruned_settled_trials':sum(r['pruned_settled_trials'] for r in results),
+            'pruned_settled_effects':sum(r['pruned_settled_effects'] for r in results),**stats(net)}
 
 
 def _prune_store(net,store,value,log):
@@ -265,8 +276,12 @@ def _prune_store(net,store,value,log):
         log.progress({'phase':'Removing superseded unsuccessful source payloads','done':removed})
         checkpoint()
     from .search_history import prune as prune_search
+    from .search_history import prune_settled
+    settled=prune_settled(store,log)
     search_details=prune_search(store,log)
-    return {'removed_sources':removed,'compacted_search_details':search_details}
+    return {'removed_sources':removed,'compacted_search_details':search_details,
+            'pruned_settled_trials':settled['reuse_trials'],
+            'pruned_settled_effects':settled['repair_input_effects']}
 
 
 def history(net,slug,function,before=0,attempt=None):

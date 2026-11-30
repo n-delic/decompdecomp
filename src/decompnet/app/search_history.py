@@ -7,6 +7,8 @@ from .. import compile_timing, payload_storage
 from . import trial_bookkeeping
 
 MAX_DETAIL_BYTES = 16 * 1024
+SETTLED_BATCH = 500
+ACTIVE_STATUSES = ('open', 'nosource')
 
 
 _MISS = """INSERT INTO reuse_trials(function_id,signature,outcome,reason,feedback)
@@ -164,3 +166,34 @@ def prune(store,log):
         log.progress({'phase':'Reducing oversized search diagnostics','done':changed})
         checkpoint()
     return changed
+
+
+def prune_settled(store, log):
+    """Remove per-function search caches for functions that are already matched, set aside or removed."""
+    from .maintenance import checkpoint
+    tables = {r['name'] for r in store.all("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'functions' not in tables:
+        return {'reuse_trials': 0, 'repair_input_effects': 0}
+    placeholders = ','.join('?' for _ in ACTIVE_STATUSES)
+    removed = {'reuse_trials': 0, 'repair_input_effects': 0}
+    for table, phase in (('reuse_trials', 'Pruning settled search trials'),
+                         ('repair_input_effects', 'Pruning settled repair input effects')):
+        if table not in tables:
+            continue
+        while True:
+            log.check_cancel()
+            with store.tx(wait=log.check_cancel) as db:
+                count = db.execute(
+                    f'DELETE FROM {table} WHERE rowid IN ('
+                    f'  SELECT t.rowid FROM main.{table} t '
+                    f'  WHERE NOT EXISTS ('
+                    f'    SELECT 1 FROM main.functions f '
+                    f'    WHERE f.id = t.function_id AND f.status IN ({placeholders})'
+                    f'  ) LIMIT ?'
+                    f')', (*ACTIVE_STATUSES, SETTLED_BATCH)).rowcount
+            if not count:
+                break
+            removed[table] += count
+            log.progress({'phase': phase, 'done': removed[table]})
+            checkpoint()
+    return removed

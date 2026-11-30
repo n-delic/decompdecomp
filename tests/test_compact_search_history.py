@@ -320,3 +320,33 @@ def test_transcript_cleanup_releases_shared_message_payloads(tmp_path):
     assert net.store.one('SELECT COUNT(*) FROM text_payloads')[0]>0
     database_cleanup.run(net,{'removed':True},Log())
     assert not net.store.one('SELECT 1 FROM text_payloads')
+
+
+def test_prune_settled_removes_matched_and_asm_search_caches_only(data):
+    from decompnet.app import experiment_evidence
+    net,_,pid,open_fid=data
+    experiment_evidence.prepare(net)
+    with net.store.tx() as db:
+        matched_fid=db.execute("INSERT INTO functions(project_id,name,status) VALUES(?,'done_fn','matched')",(pid,)).lastrowid
+        asm_fid=db.execute("INSERT INTO functions(project_id,name,status) VALUES(?,'asm_fn','asm')",(pid,)).lastrowid
+        nosource_fid=db.execute("INSERT INTO functions(project_id,name,status) VALUES(?,'nosrc_fn','nosource')",(pid,)).lastrowid
+        large_feedback=json.dumps({'score':10,'detail':'x'*4096})
+        for fid in (open_fid,matched_fid,asm_fid,nosource_fid):
+            db.execute('INSERT INTO reuse_trials VALUES(?,?,?,?,?)',(fid,'deep-v1:k','miss','tried',large_feedback))
+            db.execute('INSERT INTO repair_input_effects VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (fid,'scope','fam',5,1,1,2,1,0,100,'[]',1.0))
+    res=database_storage.prune(net,{'days':1},Log())
+    assert res['pruned_settled_trials']==2
+    assert res['pruned_settled_effects']==2
+    remaining_trials={r['function_id'] for r in net.store.all('SELECT function_id FROM reuse_trials')}
+    remaining_effects={r['function_id'] for r in net.store.all('SELECT function_id FROM repair_input_effects')}
+    assert remaining_trials=={open_fid,nosource_fid}
+    assert remaining_effects=={open_fid,nosource_fid}
+    # collect_indexed also prunes newly settled functions and reclaims orphaned payloads.
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched' WHERE id=?",(open_fid,))
+    collected=database_storage.collect_indexed(net,Log())
+    assert collected['pruned_settled_trials']==1
+    assert collected['pruned_settled_effects']==1
+    assert {r['function_id'] for r in net.store.all('SELECT function_id FROM reuse_trials')}=={nosource_fid}
+    assert {r['function_id'] for r in net.store.all('SELECT function_id FROM repair_input_effects')}=={nosource_fid}
