@@ -2268,6 +2268,12 @@ def multiword_alignment(functions, image, order, owner, named, references, direc
     """Find short unreachable tails before aligned code entries."""
     gaps = set()
     entries = {(fn.rom, fn.vram): fn for fn in functions}
+    local_calls = {}
+    for fn in functions:
+        for line in fn.lines:
+            if line.word >> 26 == 3 and not line.mnemonic.startswith('.'):
+                target = ((line.vram + 4) & 0xf0000000) | ((line.word & 0x3ffffff) << 2)
+                local_calls.setdefault((fn.vram - fn.rom, target), set()).add(line.rom)
     for following in functions:
         if following.vram % 16 or owner(following)[0] < 0:
             continue
@@ -2317,7 +2323,12 @@ def multiword_alignment(functions, image, order, owner, named, references, direc
             if following.vram not in direct_calls and not is_frame(following.lines[0].word):
                 options = dict(big_endian=console.big_endian, cpu=console.cpu_variant, asm_check=console.asm_reason)
                 args = (image, following.rom, following.rom + following.size, following.vram)
-                if (called_extent(*args, **options) != following.size
+                # Calls in this mapping corroborate a longer scheduled prologue,
+                # even when the same virtual address also belongs to another bank.
+                called_options = dict(options)
+                if len(local_calls.get((following.vram - following.rom, following.vram), ())) >= 2:
+                    called_options['max_lead'] = 16
+                if (called_extent(*args, **called_options) != following.size
                         and leaf_extent(*args, **options) != following.size):
                     continue
             if any(owner(fn) != owner(following) or fn.rom+fn.size > following.rom+4

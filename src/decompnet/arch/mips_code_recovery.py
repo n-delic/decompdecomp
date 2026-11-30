@@ -26,7 +26,8 @@ def called_extent(image, start, end, vram, *, big_endian=True, cpu='', asm_check
     if start<0 or start%4 or end>len(image) or start+8>end:
         return None
     word=lambda at:int.from_bytes(image[at:at+4],order)
-    lead=_lead(image,start,end,order,cpu,max_lead=max_lead,global_store_lead=global_store_lead)
+    lead=_lead(image,start,end,order,cpu,max_lead=max_lead,global_store_lead=global_store_lead,
+               allow_branch_frame=True)
     if lead is None:
         return None
     entry=start;start+=lead  # the frame's own address: the checks below are about the body it opens
@@ -55,6 +56,10 @@ def called_extent(image, start, end, vram, *, big_endian=True, cpu='', asm_check
     pop=0x27BD0000|amount
     returns=0
     destinations={entry+target for targets in (resolved_indirect or {}).values() for target in targets}
+    if lead and word(start-4) >> 26 in (4, 5, 6, 7):
+        branch = word(start-4)
+        displacement = (branch & 0xffff) - (0x10000 if branch & 0x8000 else 0)
+        destinations.add(start+displacement*4)
     pops=set();protected_returns=set()
     import rabbitizer
 
@@ -164,7 +169,7 @@ def _loop_epilogue(word, frame, finish, limit, amount):
 LEAD = 5  # instructions the compiler may schedule ahead of the frame
 
 
-def _lead(image, start, end, order, cpu, *, max_lead=None, global_store_lead=False):
+def _lead(image, start, end, order, cpu, *, max_lead=None, global_store_lead=False, allow_branch_frame=False):
     """How many bytes come before the frame: GCC can schedule a load or two ahead of `addiu $sp` (an N64 game's
     overlay: `lui $v0; lbu $v0; addiu $sp, -0x20`), and those stay part of the function. Only plain loads and
     arithmetic into scratch registers or a full run of argument home stores qualify. Transfers and other
@@ -192,6 +197,15 @@ def _lead(image, start, end, order, cpu, *, max_lead=None, global_store_lead=Fal
         if is_frame(w):return 4*n
         ins=rabbitizer.Instruction(w,0,rabbitizer_category(cpu))
         uses=_mips_uses(w,cpu)
+        # A normal conditional branch executes its delay slot on both paths.
+        # A frame there is safe only when control moves forward into the body;
+        # branch-likely instructions do not have this property.
+        if (allow_branch_frame and w >> 26 in (4, 5, 6, 7) and at+8 <= end
+                and is_frame(int.from_bytes(image[at+4:at+8], order)) and ins.isValid() and uses is not None
+                and not (uses[0] | uses[1]) & {16,17,18,19,20,21,22,23,29,30,31}):
+            displacement = (w & 0xffff) - (0x10000 if w & 0x8000 else 0)
+            if at+8 <= at+4+displacement*4 < end:
+                return 4*(n+1)
         store = ins.doesStore()
         # For an independently called entry, a compiler may initialize known
         # global addresses before allocating its frame. Never accept a store

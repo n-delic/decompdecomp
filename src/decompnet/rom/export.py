@@ -902,7 +902,7 @@ def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -
     original_name = cfg["rom"].get("program")
     if console.id == "n64" and original_name and original_name != image_name:
         from ..consoles.n64 import boot_gzip
-        from ..consoles.n64.code import unpack_code
+        from ..consoles.n64.code import needs_verified_cartridge, unpack_code
 
         original = (work / original_name).read_bytes()
         from ..consoles.n64 import runtime_zlib
@@ -914,7 +914,7 @@ def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -
         runtime_verified = runtime_zlib.verify_analysis(original, image, runtime_programs)
         blocks, cursor = [], len(original)
         compressed = unpack_code(original)
-        verified_blocks = any(original[offset:offset + 4] != b"RNC\x01" for offset, _ in compressed)
+        verified_blocks = needs_verified_cartridge(original, compressed)
         for offset, payload in compressed:
             cursor += -cursor % 0x10 + 0x2000
             if image[cursor:cursor + len(payload)] != payload:

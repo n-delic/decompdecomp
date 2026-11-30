@@ -55,6 +55,31 @@ def _scheduled_prefix(image, offset, size, row, calls, transfers, validate, cons
     return offset, size
 
 
+
+def _target_segment(target, owner, segments, scopes):
+    """Resolve calls across pieces of one mapped bank without borrowing another bank."""
+    mappings = [segment for segment in segments if segment.contains(target, 4)]
+    if len(mappings) == 1:
+        return mappings[0]
+    if owner is None or not (scope := scopes.get(owner.rom_start)):
+        return None
+    if not all(scopes.get(segment.rom_start) == scope for segment in mappings):
+        return None
+    same_mapping = [segment for segment in mappings
+                    if segment.vram-segment.rom_start == owner.vram-owner.rom_start]
+    return same_mapping[0] if len(same_mapping) == 1 else None
+
+
+
+def _transfer_reaches_bank(owner, bank, scopes):
+    """A branch in another occupant of the same exclusive slot belongs to that occupant."""
+    if owner is None:
+        return True
+    scope = scopes.get(bank.rom_start)
+    return not (scope and scopes.get(owner.rom_start) == scope
+                and owner.vram-owner.rom_start != bank.vram-bank.rom_start)
+
+
 def refine(config, workdir, image, console, log=print, *, visited=None):
     """Add C subsegment boundaries inside raw .word output, preserving explicit data and known functions."""
     from . import split
@@ -122,19 +147,23 @@ def refine(config, workdir, image, console, log=print, *, visited=None):
     dropped.sort(key=lambda row:row[0]);starts=[r[0] for r in dropped]
     scopes = {raw['start']:raw['exclusive_ram_id'] for raw in cfg['segments']
               if isinstance(raw,dict) and raw.get('exclusive_ram_id')}
-    calls=set();transfers=set()
+    calls=set();transfers=set();transfer_sources=[]
     for fn in functions:
+        owners = [s for s in segments if s.rom_start <= fn.rom < s.rom_end
+                  and fn.vram-fn.rom == s.vram-s.rom_start]
+        owner = owners[0] if len(owners)==1 else None
         for line in fn.lines:
             word = line.word
             op = word >> 26
             if op == 2:
-                transfers.add(((line.vram+4) & 0xf0000000) | ((word & 0x3ffffff) << 2))
+                destination = ((line.vram+4) & 0xf0000000) | ((word & 0x3ffffff) << 2)
+                transfers.add(destination)
+                transfer_sources.append((destination, owner))
             elif op in (1, 4, 5, 6, 7, 20, 21, 22, 23) or op == 17 and (word >> 21) & 31 == 8:
                 delta = (word & 0xffff) ^ 0x8000
-                transfers.add(line.vram+4+(delta-0x8000)*4)
-        owners = [s for s in segments if s.rom_start <= fn.rom < s.rom_end
-                  and fn.vram-fn.rom == s.vram-s.rom_start]
-        owner = owners[0] if len(owners)==1 else None
+                destination = line.vram+4+(delta-0x8000)*4
+                transfers.add(destination)
+                transfer_sources.append((destination, owner))
         # A function reached only through a pointer the code builds (lui/addiu: a callback, a handler table's entry)
         # is as independently referenced as a called one; the raw chunk it hides in was never probed (a tank game's
         # 372 bodies, 62 KB, stayed `.word` lines).
@@ -142,13 +171,8 @@ def refine(config, workdir, image, console, log=print, *, visited=None):
         if fn.rom+fn.size<=len(rom):
             targets += [t for t,_,kind in references(rom,fn.rom,fn.rom+fn.size,fn.vram) if kind=='address']
         for target in targets:
-            mappings = [s for s in segments if s.contains(target,4)]
-            if len(mappings)==1:
-                segment = mappings[0]
-            elif owner in mappings and (scope := scopes.get(owner.rom_start)) and all(
-                    scopes.get(s.rom_start)==scope for s in mappings):
-                segment = owner
-            else:
+            segment = _target_segment(target, owner, segments, scopes)
+            if segment is None:
                 continue  # a call from outside the shared slot is ambiguous
             calls.add((segment.rom_start+target-segment.vram,target,segment.rom_start))
     probes=[]
@@ -181,18 +205,32 @@ def refine(config, workdir, image, console, log=print, *, visited=None):
             if not ({w&0xffff for w in words if w&0xffff0000==0xafbf0000}&{w&0xffff for w in words if w&0xffff0000==0x8fbf0000}):continue
             if any(w>>26==3 and (((at+mapping)&0xF0000000)|((w&0x3FFFFFF)<<2)) in known_entries for w in words):
                 probes.append((at,at+mapping,next(r for r in dropped if r[0]<=at<r[1])))  # visited is set when probed
-    accepted=[]
+    accepted=[]; leaves=set()
     for offset,target,row in probes[:MAX_CANDIDATES]:
         check_cancel()
         visited.add((offset,target,row[1]))
         size=validate(rom,offset,row[1],target,big_endian=console.big_endian,cpu=console.cpu_variant,
                       asm_check=console.asm_reason)
+        leaf = False
+        if not size and console.arch == 'mips' and any(other == offset for other, _, _ in calls):
+            # A directly reached frameless leaf has its own bounded validator;
+            # never use it to promote an unreferenced instruction pattern.
+            from ..arch.mips_code_recovery import leaf_extent
+
+            size = leaf_extent(rom, offset, row[1], target, big_endian=console.big_endian,
+                               cpu=console.cpu_variant, asm_check=console.asm_reason)
+            if size and any(target < entry < target+size and _transfer_reaches_bank(owner, row[2], scopes)
+                            for entry, owner in transfer_sources):
+                size = None
+            leaf = bool(size)
         if (size and not _branch_delay_frame(rom,offset,size,row[2].rom_start,
                                              'big' if console.big_endian else 'little')
                 and not any(offset<other<offset+size for other,_,_ in calls)):
             if console.arch == 'mips' and not any(other == offset for other, _, _ in calls):
                 offset, size = _scheduled_prefix(rom, offset, size, row, calls, transfers, validate, console)
             accepted.append((offset,offset+size,row))
+            if leaf:
+                leaves.add(offset)
     # Competing called frames must not cut through each other.
     accepted=[a for a in accepted if not any(a is not b and a[0]<b[1] and b[0]<a[1] for b in accepted)]
     # Splat can emit a call's continuation as a separate oversized target. If
@@ -247,7 +285,8 @@ def refine(config, workdir, image, console, log=print, *, visited=None):
     notes=json.loads(note_path.read_text()) if note_path.is_file() else []
     if changed:
         config.write_text(yaml.safe_dump(cfg,sort_keys=False,default_flow_style=None),encoding='utf-8')
-        message=f'Recovered {len(accepted)} framed entries with call evidence from raw disassembler output; unmatched code still needs normal exact judging.'
+        kind = 'called entries' if any(start in leaves for start, _, _ in accepted) else 'framed entries'
+        message=f'Recovered {len(accepted)} {kind} with call evidence from raw disassembler output; unmatched code still needs normal exact judging.'
         log(message);notes.append(message)
     if len(probes)>MAX_CANDIDATES:
         notes.append(f'Mixed-code recovery reached its {MAX_CANDIDATES}-candidate pass limit; coverage remains incomplete.')
