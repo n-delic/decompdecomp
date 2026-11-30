@@ -2027,6 +2027,9 @@ banks validate tuning/loop/book graphs and uniquely fitting marked wave tables, 
 explicitly editable preview rates because the banks store none. Validated raw libmus
 tracks with a uniquely resolved wave bank have bounded stereo previews. Archived
 channel-table playback and additional bank adapters remain planned.
+Checked named LZO filesystem members also expose libmus sample banks and row-major
+indexed, intensity and RGBA16 image previews; the image interpretations are inferred
+from their stored layout. Other image variants and archived sequences remain planned.
 
 The byte strip also has a rounded-square region type map using the function map renderer,
 with image/audio evidence and local 3D model classifications. Evidence-based grouping joins
