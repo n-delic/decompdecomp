@@ -2029,7 +2029,8 @@ tracks with a uniquely resolved wave bank have bounded stereo previews. Archived
 channel-table playback and additional bank adapters remain planned.
 Checked named LZO filesystem members also expose libmus sample banks and row-major
 indexed, intensity and RGBA16 image previews; the image interpretations are inferred
-from their stored layout. Other image variants and archived sequences remain planned.
+from their stored layout. Multi-plane previews show the color plane and disclose that
+the four-bit plane is not rendered. Original transparency and archived sequences remain planned.
 
 The byte strip also has a rounded-square region type map using the function map renderer,
 with image/audio evidence and local 3D model classifications. Evidence-based grouping joins
