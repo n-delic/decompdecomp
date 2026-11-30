@@ -2001,7 +2001,8 @@ validated vertex and triangle commands. The same archive directory pairs relocat
 banks with compact MIDI sequences and locates DEAN commentary clips for bounded playback. Frontend-first archives expose named wave banks and sequences; a bank selected by complete note coverage is identified as inferred.
 Packed archive directories also support playback using codebooks recovered from the
 checksummed program output. Output-checksummed RNC B1 controls can identify a unique
-ADPCM sample table, with an adjustable preview rate.
+ADPCM sample table, including four-byte-aligned tables between checked control streams,
+with an adjustable preview rate.
 
 Audio browser now prepares selected samples without autoplay. Native libmus pointer
 banks validate tuning/loop/book graphs and uniquely fitting marked wave tables, with
