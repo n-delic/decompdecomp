@@ -303,7 +303,12 @@ def test_compiles_that_built_nothing_are_not_not_started_to_agents(net):
     line = next(x for x in net.find_similar(slug, seen, 15).splitlines() if x.startswith(f"- {other} "))
     assert "not started" in line  # nobody compiled it yet
     agent, _ = net.local_agent("tester-286")
-    assert "COMPILE ERROR" in net.compile_and_diff(agent, other, "this is not C", slug)
+    out = net.compile_and_diff(agent, other, "this is not C", slug)
+    # it counts against the move-on number and the claim's limit, so it says where it stands like any result
+    assert "COMPILE ERROR" in out and "Move-on count: no better in 1/" in out
     line = next(x for x in net.find_similar(slug, seen, 15).splitlines() if x.startswith(f"- {other} "))
     assert "1 compile, no best yet" in line and "not started" not in line
     assert "tried before: 1 compile, no best yet" in net.get_function(other, slug)
+    out = net.compile_and_diff(agent, other, "int not_the_function_286(void) { return 0; }", slug)
+    assert "Define it with exactly that name" in out and "Move-on count: no better in 2/" in out
+    net.release(agent, other, "test only", slug)

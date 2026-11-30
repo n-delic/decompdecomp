@@ -399,7 +399,7 @@ def test_one_claim_gets_twice_the_move_on_number_of_compiles_without_a_better_sc
 
 
 def test_compiles_that_keep_getting_better_are_never_cut_off(tmp_path):
-    # n-delic on #314: STALL_BUDGET stops growing at 256 instructions, so a flat count cut a 2000-instruction
+    # #286: STALL_BUDGET stops growing at 256 instructions, so a flat count cut a 2000-instruction
     # function off as soon as a 300-instruction one; a compile that beats the claim's best doesn't count
     net, _ = _game(tmp_path, [("f", 2000, "open"), ("g", 10, "open")])
     a, _ = net.local_agent("a")
@@ -460,3 +460,17 @@ def test_the_brief_says_a_function_was_compiled_with_no_best_yet(tmp_path):
 
 def _fid(net, name):
     return net.store.one("SELECT id FROM functions WHERE name=?", name)["id"]
+
+
+def test_a_claim_past_its_time_holds_no_compile_limit(tmp_path):
+    # #286: the limit was read before the compile let old claims go, so an agent back after its claim ran out was
+    # refused on a claim that no longer held anything; the compile claims the function afresh
+    net, _ = _game(tmp_path, [("f", 10, "open"), ("g", 10, "open")])
+    a, _ = net.local_agent("a")
+    net.claim_row(a, "game", "f")
+    _attempts(net, a, "f", [None] * compile_limit(stall_budget(10)))
+    assert net._over_compile_limit(a, "f", "game")
+    with net.store.tx() as db:
+        db.execute("UPDATE claims SET expires_at=?", (time.time() - 1,))
+    assert net._over_compile_limit(a, "f", "game") is None
+    assert _held(net, a) is None  # it went, as the compile would have let it go

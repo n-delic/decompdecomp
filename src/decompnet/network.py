@@ -84,6 +84,11 @@ MACHINE_AGENTS = ("autopilot", "permuter", "deep-permuter")  # decompdecomp's ow
 # (the deep permuter, the user's long search of one function, is a worker of its own, not "permuter": sharing that
 # identity let it renew or let go of the automatic permuter's claim on the same function, and a claim by one looked
 # like its own to the other, #244)
+# Who the claim's compile limit (COMPILE_LIMIT) doesn't hold: decompdecomp's own workers, and "you", the person trying
+# a function by hand in the GUI (its Try button claims the function too). The limit stops an agent spending a plan's
+# tokens (#286); a person isn't, and the GUI showed its refusal as a bare "It didn't compile:" telling them to call a
+# tool they don't have.
+LIMIT_EXEMPT = ("you", *MACHINE_AGENTS)
 MACHINE_AGENT_IDS = f"SELECT id FROM agents WHERE name IN ({', '.join('?' * len(MACHINE_AGENTS))})"
 # "No C makes this" (release_function's not_c): on a DS game five to seven agents in turn took each piece of another
 # function, found it couldn't be C and gave it back, saying so in a note that changed nothing. Once this many agents,
@@ -1266,7 +1271,8 @@ class Network:
         if not st["compiles"]:
             return ""
         since, after = st["no_better"], st["after"]
-        left = compile_limit(after) - st["no_gain"] if st["claimed_at"] is not None else None
+        limited = st["claimed_at"] is not None and self._agent_name(agent_id) not in LIMIT_EXEMPT
+        left = compile_limit(after) - st["no_gain"] if limited else None
         if left is not None and left <= 0:
             return (f"\n\n⏭ Move on: that was the last compile without a better score this claim gets "
                     f"({compile_limit(after)}, twice the move-on number). release_function with notes (what you tried, "

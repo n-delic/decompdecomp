@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from ... import consoles, scoring
-from ...network import MACHINE_AGENTS, WAITING, Agent, Network, NetworkError, compile_limit, stall_line
+from ...network import LIMIT_EXEMPT, MACHINE_AGENTS, WAITING, Agent, Network, NetworkError, compile_limit, stall_line
 from ...rom.symbols import SymbolTable
 from .common import _AUTO_TOKEN, BATCH_INSNS
 
@@ -182,13 +182,16 @@ class JudgeMixin:
         without a better score (twice the move-on number, in a row or not), ROM and project mode alike. The move-on
         number counts them in a row, so a better score now and then started it again, and an agent could keep going
         past it: one spent a user's 5-hour plan limit on one function (#286). A compile that beats the claim's best
-        doesn't count. None: the compile goes ahead (no claim, not open, or one of decompdecomp's own workers)."""
-        if agent.name in MACHINE_AGENTS:
+        doesn't count. None: the compile goes ahead (no claim, not open, or LIMIT_EXEMPT: decompdecomp's own workers
+        and you in the GUI)."""
+        if agent.name in LIMIT_EXEMPT:
             return None
         try:
             fn = self._function(function, project)
         except NetworkError:
             return None  # the compile path says what's wrong with the name
+        with self.store.tx() as db:  # a claim past its time holds nothing: the compile claims the function afresh
+            self._expire_claims(db)
         progress = self.claim_progress(agent, fn) if fn["status"] == "open" else None
         if progress is None or progress["no_gain"] < compile_limit(progress["after"]):
             return None
