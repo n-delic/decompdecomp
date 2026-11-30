@@ -89,3 +89,11 @@ def test_builds_find_decomp_wtfs_own_ninja(tmp_path, monkeypatch):
 def test_the_checksum_target_is_found_with_either_slash(tmp_path, target):
     (tmp_path / "build.ninja").write_text(f"build {target}: check config/G1E751/build.sha1\n", encoding="utf-8")
     assert ForkProject(tmp_path).check_target() == target
+
+
+def test_the_checksum_target_is_found_on_a_wrapped_line(tmp_path):
+    """A long version or path can make ninja_syntax wrap the checksum line before "check": it's read joined, the way
+    ninja reads it, like the rest of build.ninja (_ninja_lines)."""
+    (tmp_path / "build.ninja").write_text("build build/G1E751/ok: $\n    check config/G1E751/build.sha1\n",
+                                          encoding="utf-8")
+    assert ForkProject(tmp_path).check_target() == "build/G1E751/ok"
