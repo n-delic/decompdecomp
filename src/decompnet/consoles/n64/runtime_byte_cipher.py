@@ -10,6 +10,9 @@ from ...arch.mips_code_recovery import called_extent
 # loop bound, cache synchronization and subsequent direct call. A digest keeps
 # the game's code private and declines another loader until it is audited.
 _LOADER = '57f4b6932dbbed564b93afd25be9b4490ddde45b1bccd1a6f97595ecd93fc90b'
+# A second audited build uses the same address-derived transform and call
+# sequence, but also decodes a separate data buffer before calling the code.
+_LOADER_WITH_DATA = 'cea0625215123a136bd3184b26a16c12e1824283511ffb9b222d3455d7f2a103'
 _LOADER_SIZE = 0x13c
 _MAX_SIZE = 0x10000
 
@@ -25,7 +28,7 @@ def find(image, ranges):
         at = image.find(b'\x3c\x07', lo, hi)
         while at >= 0:
             if (at % 4 == 0 and at + _LOADER_SIZE <= hi
-                    and hashlib.sha256(image[at:at + _LOADER_SIZE]).hexdigest() == _LOADER):
+                    and hashlib.sha256(image[at:at + _LOADER_SIZE]).hexdigest() in (_LOADER, _LOADER_WITH_DATA)):
                 first, second = struct.unpack_from('>II', image, at)
                 bound = struct.unpack_from('>I', image, at + 0x58)[0]
                 call = struct.unpack_from('>I', image, at + 0x124)[0]

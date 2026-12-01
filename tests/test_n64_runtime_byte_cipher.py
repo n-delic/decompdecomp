@@ -83,6 +83,16 @@ def test_indirect_observation_runs_the_verified_cartridge(tmp_path, monkeypatch)
     assert consoles.get('n64').observe_indirect_calls(target, decoded, [], lambda *_: None)['complete'] is False
 
 
+def test_second_loader_variant_uses_the_same_bounded_recovery(monkeypatch):
+    image, offset, address, code = encoded_fixture(monkeypatch)
+    digest = cipher._LOADER
+    monkeypatch.setattr(cipher, '_LOADER', 'unknown')
+    monkeypatch.setattr(cipher, '_LOADER_WITH_DATA', digest)
+    ranges = [(0x100, offset + 4, 0x80001000)]
+    assert cipher.find(image, ranges) == (offset, len(code), address, 20)
+    assert cipher.analysis(image, ranges)[offset:offset + len(code)] == code
+
+
 @pytest.mark.parametrize('case', ['loader', 'target', 'overlap', 'invalid_code'])
 def test_ambiguous_or_changed_input_is_not_decoded(case, monkeypatch):
     image, offset, address, _ = encoded_fixture(monkeypatch)
