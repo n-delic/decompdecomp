@@ -10,15 +10,15 @@ from ...arch.mips_code_recovery import called_extent
 # loop bound, cache synchronization and subsequent direct call. A digest keeps
 # the game's code private and declines another loader until it is audited.
 _LOADER = '57f4b6932dbbed564b93afd25be9b4490ddde45b1bccd1a6f97595ecd93fc90b'
-# A second audited build uses the same address-derived transform and call
-# sequence, but also decodes a separate data buffer before calling the code.
+# This build also decodes an adjacent, separately called cache-control body.
 _LOADER_WITH_DATA = 'cea0625215123a136bd3184b26a16c12e1824283511ffb9b222d3455d7f2a103'
+_SECOND_STAGE = 'b6c1cab206cfca9d60d5a0f9e61c07c5ba5c32e10d67b0ac6855647b597b4528'
 _LOADER_SIZE = 0x13c
 _MAX_SIZE = 0x10000
 
 
-def find(image, ranges):
-    """Return the one verified (ROM offset, size, runtime address, code size), or None."""
+def _find(image, ranges):
+    """Return the unique verified function, loader location and variant."""
     from ... import consoles
 
     matches = set()
@@ -28,7 +28,7 @@ def find(image, ranges):
         at = image.find(b'\x3c\x07', lo, hi)
         while at >= 0:
             if (at % 4 == 0 and at + _LOADER_SIZE <= hi
-                    and hashlib.sha256(image[at:at + _LOADER_SIZE]).hexdigest() in (_LOADER, _LOADER_WITH_DATA)):
+                    and (digest := hashlib.sha256(image[at:at + _LOADER_SIZE]).hexdigest()) in (_LOADER, _LOADER_WITH_DATA)):
                 first, second = struct.unpack_from('>II', image, at)
                 bound = struct.unpack_from('>I', image, at + 0x58)[0]
                 call = struct.unpack_from('>I', image, at + 0x124)[0]
@@ -46,9 +46,39 @@ def find(image, ranges):
                         extent = called_extent(decoded, 0, len(decoded), address,
                                                cpu=console.cpu_variant, asm_check=console.asm_reason)
                         if extent and extent >= 16:
-                            matches.add((offset, size, address, extent))
+                            matches.add(((offset, size, address, extent), at, digest == _LOADER_WITH_DATA))
             at = image.find(b'\x3c\x07', at + 4, hi)
     return next(iter(matches)) if len(matches) == 1 else None
+
+
+def find(image, ranges):
+    """Return the one verified (ROM offset, size, runtime address, code size), or None."""
+    result = _find(image, ranges)
+    return result[0] if result else None
+
+
+def _second_stage(image, ranges, hit, loader):
+    """Verify the separately decoded and called cache-control transfer."""
+    offset, size, address, _ = hit
+    first, second = struct.unpack_from('>II', image, loader + 0x8c)
+    bound = struct.unpack_from('>I', image, loader + 0xa0)[0]
+    if first >> 16 != 0x3c06 or second >> 16 != 0x24c6 or bound != 0x24040050:
+        return None
+    imm = second & 0xffff
+    target = ((first & 0xffff) << 16) + (imm - 0x10000 if imm & 0x8000 else imm)
+    start, end = offset + size, offset + size + 0x50
+    if (target != address + size or end > len(image)
+            or any(start < other < end for other, _, _ in ranges)):
+        return None
+    decoded = transform(image[start:end], address)
+    if hashlib.sha256(decoded).hexdigest() != _SECOND_STAGE:
+        return None
+    first_body = transform(image[offset:offset + size], address)
+    calls = (int.from_bytes(first_body[i:i + 4], 'big') for i in range(0, len(first_body), 4))
+    if not any(word >> 26 == 3 and ((address & 0xf0000000) | ((word & 0x3ffffff) << 2)) == target
+               for word in calls):
+        return None
+    return start, end, decoded
 
 
 def transform(data, address):
@@ -64,16 +94,33 @@ def transform(data, address):
 
 
 def analysis(image, ranges):
-    """Decode only the verified code, keeping every other cartridge byte."""
-    if not (hit := find(image, ranges)):
+    """Decode the verified code, keeping every other cartridge byte."""
+    if not (result := _find(image, ranges)):
         return None
+    hit, loader, has_second_stage = result
     offset, size, address, _ = hit
-    return image[:offset] + transform(image[offset:offset + size], address) + image[offset + size:]
+    first = transform(image[offset:offset + size], address)
+    if has_second_stage:
+        if not (second := _second_stage(image, ranges, hit, loader)):
+            return None
+        start, end, decoded = second
+        return image[:offset] + first + image[offset + size:start] + decoded + image[end:]
+    return image[:offset] + first + image[offset + size:]
 
 
 def verify_analysis(original, decoded, ranges):
     """Recompute the decoded image from the original before accepting a rebuild."""
-    return len(original) == len(decoded) and analysis(original, ranges) == decoded
+    if len(original) != len(decoded):
+        return False
+    if analysis(original, ranges) == decoded:
+        return True
+    # Existing projects may contain only the first stage. Keep their exports
+    # verifiable; their next reimport can recover the additional called body.
+    if not (hit := find(original, ranges)):
+        return False
+    offset, size, address, _ = hit
+    legacy = original[:offset] + transform(original[offset:offset + size], address) + original[offset + size:]
+    return decoded == legacy
 
 
 def observation_image(path, decoded, ranges):
@@ -97,17 +144,23 @@ def add(config, workdir, image, log=print):
     from ...rom import split
 
     original = (workdir / image).read_bytes()
-    if not (hit := find(original, split.code_ranges(config))):
+    ranges = split.code_ranges(config)
+    if not (result := _find(original, ranges)):
         return image
+    hit, loader, has_second_stage = result
     offset, size, address, extent = hit
+    second = _second_stage(original, ranges, hit, loader) if has_second_stage else None
+    if has_second_stage and second is None:
+        return image
     cfg = yaml.safe_load(config.read_text(encoding='utf-8'))
     mappings = split.segments_from_config_data(cfg)
     seams = []
     for segment in cfg.get('segments', []):
         if not isinstance(segment, dict) or segment.get('type') != 'code':
             continue
+        end = second[1] if second else offset + size
         mapping = next((item for item in mappings if item.rom_start == segment.get('start')
-                        and item.rom_start <= offset < offset + size <= item.rom_end
+                        and item.rom_start <= offset < end <= item.rom_end
                         and item.vram + offset - item.rom_start == address), None)
         if mapping is None:
             continue
@@ -118,12 +171,18 @@ def add(config, workdir, image, log=print):
             if offset < sub[0] < offset + extent:
                 following = next((item[0] for item in subs[i + 1:]
                                   if isinstance(item, list) and item and isinstance(item[0], int)), len(original))
-                if following >= offset + size:
-                    seams.append(sub)
+                if following >= end:
+                    seams.append((subs, i, sub, following))
     if len(seams) != 1:
         return image  # another section or mapping needs independent review
-    seams[0][0] = offset + extent
-    decoded = analysis(original, split.code_ranges(config))
+    subs, index, seam, following = seams[0]
+    seam[0] = offset + extent
+    if second:
+        start, end, _ = second
+        subs.insert(index + 1, [start, 'c', f'runtime_decoded_{start:08X}'])
+        if end < following:
+            subs.insert(index + 2, [end, 'data'])
+    decoded = analysis(original, ranges)
     if decoded is None:
         return image
     name = f'{Path(image).stem}.runtime-decoded{Path(image).suffix}'
