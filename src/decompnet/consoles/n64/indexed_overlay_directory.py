@@ -218,3 +218,14 @@ def stage(config, image, snapshots, log=print):
     if count:
         log(f'Recovered closed functions in {count} runtime-observed directory bank(s); other bytes remain raw.')
     return result, count, unverified
+
+
+def coverage_note(workdir, unverified):
+    """Retain review work across splitting and project import."""
+    import json
+
+    message = (f'{unverified} entry points in runtime-observed directory banks need boundary review; '
+               'other loaded bytes remain raw and may include code.')
+    coverage = workdir/'analysis-coverage.json'
+    notes = json.loads(coverage.read_text(encoding='utf-8')) if coverage.is_file() else []
+    coverage.write_text(json.dumps(list(dict.fromkeys([*notes, message]))), encoding='utf-8')

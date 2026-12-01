@@ -187,3 +187,17 @@ def test_stage_counts_unproved_header_entries():
     cfg = {'segments': [{'type': 'bin', 'start': 0}, [0x1000]]}
     _, count, unverified = stage(cfg, image, [bytes(ram)], log=lambda _: None)
     assert (count, unverified) == (1, 1)
+
+
+def test_coverage_note_preserves_prior_notes_without_duplicates(tmp_path):
+    import json
+
+    from decompnet.consoles.n64.indexed_overlay_directory import coverage_note
+
+    path = tmp_path/'analysis-coverage.json'
+    path.write_text(json.dumps(['existing review']))
+    coverage_note(tmp_path, 2)
+    coverage_note(tmp_path, 2)
+    notes = json.loads(path.read_text())
+    assert notes[0] == 'existing review' and len(notes) == 2
+    assert '2 entry points' in notes[1] and 'remain raw' in notes[1]
