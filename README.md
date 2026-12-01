@@ -887,6 +887,13 @@ keeping work running is reported explicitly; it does not mean the app has quit.
 
 For development: `uv sync`, `uv run decomp` (separate `~/Decomp-RetroReversing-dev` state), and `uv run pytest -q`.
 
+Use `./tools/decomp-ramdisk.sh` from a checkout to put compiler scratch in RAM for that
+session. On macOS it creates and ejects a private 1 GiB RAM disk. On Linux it uses a
+temporary directory in the system's shared `/dev/shm` tmpfs and removes the directory
+when the app exits. Available space on Linux depends on the system's tmpfs limit.
+Project databases and saved work stay in their usual locations. Quit an existing
+instance before using the launcher so the next app process inherits the scratch path.
+
 To avoid rebuilding a packaged app for each code update, open Settings → Run from Git / update when
 idle. Choose a clean `main` checkout from the configured update repository (Git and uv required).
 Choose separate `~/Decomp-RetroReversing-dev` data, or explicitly keep this app's current projects/settings. This
