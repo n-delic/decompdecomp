@@ -144,12 +144,15 @@ def pair_old_functions(rows, functions) -> dict:
     return paired
 
 
-def _preserve_moved_references(source, moved, symbols):
+def _preserve_moved_references(source, moved, symbols, *, current_name=None):
     """Give saved C stable names for symbols whose new mapping changed their address."""
     from ..function_names import rename_identifiers
 
     replacements = {}
     for name, address in moved.items():
+        # The definition and recursive calls must keep the function being rejudged.
+        if name == current_name:
+            continue
         if name not in source or rename_identifiers(source, {name: '__reimport_probe'}) == source:
             continue
         stem = f'reimport_ref_{address:08X}'
@@ -657,7 +660,8 @@ class ImportMixin:
                             "WHERE id=?",
                             (fn.size, n_insns, target.code, relocs, asm, unit, fn.vram, fn.rom, meta, status, old["id"]))
                         source = old['matched_source'] if status == 'matched' else old['best_source'] if status == 'open' else None
-                        rebound = _preserve_moved_references(source, moved_symbols, symbols) if source else source
+                        rebound = _preserve_moved_references(source, moved_symbols, symbols,
+                                                            current_name=old['name']) if source else source
                         if source and rebound != source:
                             agent_id = old['matched_agent_id'] if status == 'matched' else old['best_agent_id']
                             # Keep the original before rejudging; a stopped import must not lose saved C.

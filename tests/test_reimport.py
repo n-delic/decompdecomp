@@ -32,6 +32,21 @@ def test_reimport_preserves_moved_symbol_bindings_in_saved_c():
     assert set(symbols.by_name) == before
 
 
+def test_reimport_keeps_own_definition_and_recursive_calls():
+    from decompnet.app.engine.importing import _preserve_moved_references
+    from decompnet.rom.symbols import Symbol, SymbolTable
+
+    symbols = SymbolTable()
+    symbols.add(Symbol('self_func', 0x80002000, 8, 'func'))
+    symbols.add(Symbol('other', 0x80004000, 8, 'func'))
+    source = 'int self_func(int n) { return n ? self_func(n-1) + other(n) : 0; }'
+    result = _preserve_moved_references(source, {'self_func': 0x80001000, 'other': 0x80003000},
+                                        symbols, current_name='self_func')
+    assert result == 'int self_func(int n) { return n ? self_func(n-1) + reimport_ref_80003000(n) : 0; }'
+    assert 'reimport_ref_80001000' not in symbols.by_name
+    assert symbols.by_name['reimport_ref_80003000'].address == 0x80003000
+
+
 def test_simultaneous_reimports_recheck_only_their_own_saved_sources(monkeypatch):
     from decompnet.app.engine.importing import ImportMixin
 
