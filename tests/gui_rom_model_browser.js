@@ -19,3 +19,10 @@ context.labeledRegion={detected_asset:{media:'model',vertices:4,triangles:2,mesh
 const html=vm.runInContext('romNativeModelHTML(labeledRegion)',context);
 assert.match(html,/Mesh 1 · 4 vertices/);
 assert.doesNotMatch(html,/undefined/);
+const textured={...asset,layout:'runtime-paired-ci8-view',label:'Captured textured view'};
+const local={...asset,layout:'paired-resource-models',label:'Local mesh'};
+context.multiple={regions:[{id:'paired',kind:'3d model',detected_asset:local,evidence:[local,textured]}]};
+const views=vm.runInContext('romModelRows(multiple)',context);
+assert.equal(views.length,2);
+assert.equal(views.find(row=>row.asset.layout==='runtime-paired-ci8-view').assetView,'3d model:runtime-paired-ci8-view');
+assert.equal(views.find(row=>row.asset.layout==='paired-resource-models').assetView,undefined);

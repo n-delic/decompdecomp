@@ -285,7 +285,14 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                         break
             # Local and view-space interpretations can be discovered in
             # different captures. Keep both selectable in the same resource.
-            captured_assets = packed + frame_assets
+            # Task matrices and CI8 draws can link model and image members
+            # only when their complete captured bytes match the decoded files.
+            from decompassets.n64 import runtime_paired_ci8_view
+
+            paired_views = runtime_paired_ci8_view.regions(
+                image, snapshots, (context or {}).get('paired_assets', ()),
+                check=getattr(log, 'check_cancel', lambda: None), progress=progress)
+            captured_assets = packed + frame_assets + paired_views
             local = [a for a in captured_assets if a.get('layout') == 'runtime-rnc-f3dlx-model']
             views = [a for a in captured_assets if a.get('layout') == 'runtime-rnc-f3dlx-view']
             others = [a for a in captured_assets if a.get('layout') not in ('runtime-rnc-f3dlx-model', 'runtime-rnc-f3dlx-view')]

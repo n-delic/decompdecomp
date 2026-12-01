@@ -2,10 +2,16 @@
 function romModelRows(report) {
   const rows=new Map();
   for(const region of report?.regions||[]){
-    const asset=romAssetForView(region,'3d model');if(region.kind==='code'||asset?.media!=='model')continue;
-    const key=asset.offset+':'+asset.size;
-    if(!rows.has(key))rows.set(key,{key,region:region.id,asset,assetView:asset===region.detected_asset?undefined:'3d model',name:region.annotation?.name||asset.label||'Model',vertices:asset.vertices,triangles:asset.triangles,direct:new Set(),traced:new Set()});
-    const row=rows.get(key);for(const n of region.direct_function_refs||[])row.direct.add(n);for(const n of region.traced_function_refs||[])row.traced.add(n);
+    if(region.kind==='code')continue;
+    const primary=region.detected_asset,first=romAssetForView(region,'3d model');
+    const assets=[first,...(region.evidence||[]).filter(a=>a.kind==='3d model' && a.preview_settings)];
+    for(const asset of assets){
+      if(asset?.media!=='model')continue;
+      const key=asset.offset+':'+asset.size+':'+(asset.layout||'');
+      const assetView=asset===primary?undefined:asset.layout?`3d model:${asset.layout}`:'3d model';
+      if(!rows.has(key))rows.set(key,{key,region:region.id,asset,assetView,name:region.annotation?.name ? `${region.annotation.name} · ${asset.label || 'Model'}` : asset.label||'Model',vertices:asset.vertices,triangles:asset.triangles,direct:new Set(),traced:new Set()});
+      const row=rows.get(key);for(const n of region.direct_function_refs||[])row.direct.add(n);for(const n of region.traced_function_refs||[])row.traced.add(n);
+    }
   }
   return [...rows.values()].map(r=>({...r,refs:new Set([...r.direct,...r.traced]).size}));
 }
