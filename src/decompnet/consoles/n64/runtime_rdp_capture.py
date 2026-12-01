@@ -37,13 +37,14 @@ def capture(paths, work, *, check=lambda: None, log=lambda _: None):
         dump, task = prepared
         out = work/f'capture-{index}'
         out.mkdir(exist_ok=True)
+        commands = out/'000001.cmds'
+        commands.unlink(missing_ok=True)
         env = {**os.environ, 'PORT_RDPDUMP': str(out), 'PORT_RDPDUMP_TASKS': '1'}
         try:
             result = subprocess.run(limits.capped([str(program), str(dump), f'{task:x}']), env=env,
                                     timeout=30, capture_output=True)
         except (OSError, subprocess.SubprocessError):
             continue
-        commands = out/'000001.cmds'
-        if result.returncode == 0 and commands.is_file() and commands.stat().st_size <= 16*1024*1024:
+        if result.returncode == 0 and commands.is_file() and 0 < commands.stat().st_size <= 16*1024*1024:
             captures.append((path.read_bytes(), commands.read_bytes()))
     return captures
