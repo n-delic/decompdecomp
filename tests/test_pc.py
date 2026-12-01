@@ -444,6 +444,16 @@ def test_what_the_compiler_makes_for_a_function_keeps_its_own_name():
     obj = _coff([b"?func_00401000@@YAXXZ", *held[:7], b"?D_00405000@@3HA"])
     out = names.rename(obj, {b"func_00401000": b"_func_00401000"})
     assert _coff_names(out) == [b"_func_00401000", *held[:7], b"_D_00405000"]
+    # a 64-bit function with try/catch, as Visual C++ 2017 names its parts: the catch block is a function of its own
+    # in .text$x, ?catch$0@?0??..., which a real game's object had defined as the function's symbol a second time
+    x64 = [b"__catch$?func_140001000@@YAXPEAX@Z$0", b"?catch$0@?0??func_140001000@@YAXPEAX@Z@4HA",
+           b"$unwind$?func_140001000@@YAXPEAX@Z", b"$pdata$?func_140001000@@YAXPEAX@Z",
+           b"$cppxdata$?func_140001000@@YAXPEAX@Z", b"$stateUnwindMap$?func_140001000@@YAXPEAX@Z",
+           b"$tryMap$?func_140001000@@YAXPEAX@Z", b"$handlerMap$0$?func_140001000@@YAXPEAX@Z",
+           b"$ip2state$?func_140001000@@YAXPEAX@Z", b"$unwind$?catch$0@?0??func_140001000@@YAXPEAX@Z@4HA"]
+    out = names.rename(_coff([b"?func_140001000@@YAXPEAX@Z", *x64]), {b"func_140001000": b"func_140001000"},
+                       wide=True)
+    assert _coff_names(out) == [b"func_140001000", *x64]
 
 
 def test_the_rebuild_compares_a_functions_own_code_not_a_funclet_of_the_same_name():
