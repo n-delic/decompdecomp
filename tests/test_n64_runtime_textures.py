@@ -16,20 +16,21 @@ def test_observation_requires_original_and_uses_isolated_snapshots(tmp_path, mon
 
     def run(path, vis, *, dumps, timeout, **kwargs):
         calls.append((path, vis, timeout))
-        for dump in dumps.values():
-            dump.write_bytes(b'ram')
+        for vi, dump in dumps.items():
+            dump.write_bytes(b'brief screen' if vi == 1500 else b'ram')
         return SimpleNamespace(timed_out=False)
 
     monkeypatch.setattr(runtime_textures.emulator, 'run', run)
-    monkeypatch.setattr(detector, 'regions', lambda image, snapshots: [dict(offset=1, size=1, layout='test')])
+    monkeypatch.setattr(detector, 'regions', lambda image, snapshots: [dict(offset=1, size=1, layout='test')]
+                        + ([dict(offset=2, size=1, layout='test')] if b'brief screen' in snapshots else []))
     status = {}
     assert runtime_textures.observe(b'analysis', rom, '0' * 40, status=status) == []
     assert status['state'] == 'failed'
     assert not calls
-    assert runtime_textures.observe(b'analysis', rom, sha1(rom.read_bytes()).hexdigest(), status=status) == [dict(offset=1, size=1, layout='test')]
+    assert runtime_textures.observe(b'analysis', rom, sha1(rom.read_bytes()).hexdigest(), status=status) == [dict(offset=1, size=1, layout='test'), dict(offset=2, size=1, layout='test')]
     assert status['state'] == 'complete'
     assert calls == [(rom, runtime_textures.VIS[-1], 120)] * 2
-    assert runtime_textures.observe(b'analysis', rom, ['0' * 40, sha1(rom.read_bytes()).hexdigest()]) == [dict(offset=1, size=1, layout='test')]
+    assert runtime_textures.observe(b'analysis', rom, ['0' * 40, sha1(rom.read_bytes()).hexdigest()]) == [dict(offset=1, size=1, layout='test'), dict(offset=2, size=1, layout='test')]
 
 
 def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, monkeypatch):

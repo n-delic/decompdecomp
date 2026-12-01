@@ -5,7 +5,8 @@ from pathlib import Path
 
 from . import emulator, loaded_code
 
-VIS = (1200, 2400, 4000, 5000)
+# A short-lived title or gameplay screen can appear between the wider captures.
+VIS = (1200, 1500, 2400, 4000, 5000)
 
 
 def _prefer_captured(previous, candidate):
