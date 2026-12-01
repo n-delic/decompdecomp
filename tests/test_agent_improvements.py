@@ -35,10 +35,15 @@ def test_distinct_improvements_ignore_ties_failures_and_other_projects(tmp_path)
     assert board['first']['matched'] == 0
     assert board['second']['improved'] == 1  # direct match counts, ties and failures do not
     assert board['second']['matched'] == 1
-    assert {r['name'] for r in net.agent_results('demo','first','improved')['functions']} == {'one','two'}
+    first_improved = {r['name']: r for r in net.agent_results('demo', 'first', 'improved')['functions']}
+    assert set(first_improved) == {'one', 'two'}
+    assert first_improved['one']['improved_from'] == 1000 and first_improved['one']['improved_to'] == 700
+    assert first_improved['two']['improved_from'] == 1000 and first_improved['two']['improved_to'] == 700
     assert net.agent_results('demo','first','matched')['functions'] == []
     assert [r['name'] for r in net.agent_results('demo','second','matched')['functions']] == ['one']
-    assert [r['name'] for r in net.agent_results('demo','second','improved')['functions']] == ['one']
+    second_improved = net.agent_results('demo', 'second', 'improved')['functions']
+    assert [r['name'] for r in second_improved] == ['one']
+    assert second_improved[0]['improved_from'] == 700 and second_improved[0]['improved_to'] == 0
 
 
 def test_new_workers_keep_their_counts_below_historical_leaderboard_cutoff(tmp_path):

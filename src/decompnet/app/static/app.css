@@ -1221,10 +1221,6 @@ details.more[open] > summary::before { content: "− "; }
 .agent-metric-link:focus-visible { outline: 2px solid var(--hl); }
 .agent-metric-link:disabled { cursor: default; }
 .agent-metric-link:disabled span span { visibility: hidden; }
-.agent-results-dialog { border: 1px solid var(--line); border-radius: 10px; padding: 24px; background: var(--panel); color: var(--ink); }
-.agent-results-dialog header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-.agent-results-dialog h2 { margin: 0 0 8px; }
-.agent-results-dialog header p { margin: 0; font: 12px var(--mono); overflow-wrap: anywhere; }
 .agent-result-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .agent-result-row button { text-align: left; overflow-wrap: anywhere; font-family: var(--mono); }
 .reimport-history-label { min-width: 0; overflow-wrap: anywhere; }

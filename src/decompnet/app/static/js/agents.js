@@ -166,35 +166,50 @@ function sortAgentCards(sessions, board, mode, now = Date.now() / 1000) {
   });
 }
 async function showAgentResults(session, kind) {
-  const slug = S.slug, panel = document.createElement('dialog');
-  panel.className = 'transcript-dialog agent-results-dialog';
-  panel.setAttribute('aria-labelledby', 'agent-results-title');
-  panel.innerHTML = `<header><div><h2 id="agent-results-title">${kind === 'worked' ? 'Functions worked on' : kind === 'matched' ? 'Matched functions' : 'Improved functions'}</h2>
-    <p>${esc(session.label || session.agent)}</p></div><button data-close type="button" class="ghost">Close</button></header>
-    <p class="muted small">${kind === 'worked' ? 'Distinct functions with candidate submissions by this agent, including compile errors, current work and matches. Repeated submissions count once. This is not a count of fully matched functions.' : kind === 'matched' ? 'Current matches credited to this agent.' : 'Distinct functions where this agent beat the previous best. Includes matches, even if another agent finished them. Current match is the function’s total match now, including later work by other agents; it is not the percentage gained by this agent.'} Click a function to inspect it.</p>
-    <div data-results></div><button data-more type="button" class="ghost" hidden>More functions</button>`;
-  document.body.append(panel); panel.showModal();
-  panel.querySelector('[data-close]').onclick = () => panel.close();
-  panel.addEventListener('close', () => panel.remove(), {once:true});
-  const list = panel.querySelector('[data-results]'), more = panel.querySelector('[data-more]');
+  const slug = S.slug;
+  const title = kind === 'worked' ? 'Functions worked on' : kind === 'matched' ? 'Matched functions' : 'Improved functions';
+  const note = kind === 'worked'
+    ? 'Distinct functions with candidate submissions by this agent, including compile errors, current work and matches. Repeated submissions count once. This is not a count of fully matched functions.'
+    : kind === 'matched'
+      ? 'Current matches credited to this agent.'
+      : 'Distinct functions where this agent beat the previous best. Includes matches, even if another agent finished them. Shows what this agent improved from and to; if later work changed the function, the current match is also shown.';
+  const body = dialog(title, `<p class="muted small">${note} Click a function to inspect it.</p>
+    <div data-results></div><button data-more type="button" class="ghost" hidden>More functions</button>`, 'agent-results');
+  const subtitle = $('dialogSubtitle');
+  if (subtitle) {
+    subtitle.textContent = session.label || session.agent;
+    subtitle.hidden = false;
+  }
+  const list = body.querySelector('[data-results]'), more = body.querySelector('[data-more]');
   let before = 0;
   async function load() {
     const done = beginWork(list, 'Loading agent results', [more]);
     try {
       const data = await api(`/api/agent-results?slug=${encodeURIComponent(slug)}&agent=${encodeURIComponent(session.agent)}&kind=${kind}&before=${before}&after=${session.metrics_after || 0}`);
-      if (!panel.isConnected) return;
+      if (!list.isConnected) return;
       if (!before && !data.functions.length) list.textContent = 'No functions to show yet.';
       for (const fn of data.functions) {
         const row = document.createElement('div'); row.className = 'agent-result-row';
         const link = document.createElement('button'); link.type = 'button'; link.className = 'link-btn'; link.textContent = fn.name;
-        link.onclick = () => { panel.close(); openFn(fn.name); };
+        link.onclick = () => { closeDialog(); openFn(fn.name); };
         const state = document.createElement('span'); state.className = 'muted small';
-        const pct = pctOf(fn.best_score,fn.n_insns);
-        state.textContent = fn.status === 'matched' ? 'Matched · 100%' : pct == null ? fn.status : `Current match: ${pctText(pct)}`;
-        row.append(link,state); list.append(row); before = fn.id;
+        const pct = pctOf(fn.best_score, fn.n_insns);
+        const fromPct = kind === 'improved' ? pctOf(fn.improved_from, fn.n_insns) : null;
+        const toPct = kind === 'improved' ? pctOf(fn.improved_to, fn.n_insns) : null;
+        if (fromPct != null && toPct != null) {
+          const toLabel = fn.improved_to === 0 ? '100%' : pctText(toPct);
+          const range = `${pctText(fromPct)} → ${toLabel}`;
+          if (fn.status === 'matched' && fn.improved_to !== 0) state.textContent = `${range} · now Matched (100%)`;
+          else if (fn.status === 'matched') state.textContent = `${range} · Matched`;
+          else if (pct != null && pctText(pct) !== toLabel) state.textContent = `${range} · now ${pctText(pct)}`;
+          else state.textContent = range;
+        } else {
+          state.textContent = fn.status === 'matched' ? 'Matched · 100%' : pct == null ? fn.status : `Current match: ${pctText(pct)}`;
+        }
+        row.append(link, state); list.append(row); before = fn.id;
       }
       more.hidden = !data.more;
-    } catch (error) { toast(esc(error.message),'err'); }
+    } catch (error) { toast(esc(error.message), 'err'); }
     finally { done(); }
   }
   more.onclick = load; await load();

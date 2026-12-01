@@ -745,9 +745,12 @@ class GuiMixin:
                 'MIN(CASE WHEN t.compiled THEN t.score END) OVER (PARTITION BY t.function_id ORDER BY t.id '
                 'ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous '
                 'FROM attempts t JOIN functions f ON f.id=t.function_id WHERE f.project_id=?) '
-                'SELECT DISTINCT '+fields+' FROM history h JOIN functions f ON f.id=h.function_id '
+                'SELECT '+fields+', MAX(COALESCE(h.previous,h.n_insns*100)) AS improved_from, '
+                'MIN(h.score) AS improved_to '
+                'FROM history h JOIN functions f ON f.id=h.function_id '
                 'WHERE h.agent_id=? AND h.compiled AND h.score>=0 '
                 'AND h.score<COALESCE(h.previous,h.n_insns*100) AND h.id>? AND (?=0 OR f.id<?) '
+                'GROUP BY f.id '
                 'ORDER BY f.id DESC LIMIT 101',pid,agent,after,before,before)
         return {'functions':[dict(r) for r in rows[:100]],'more':len(rows)>100}
 

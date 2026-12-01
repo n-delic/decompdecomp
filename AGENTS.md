@@ -388,6 +388,10 @@ linting). In short:
   count, and never dump a long list inline in the card. The drawer's table follows the sorting rule above, and the data
   comes from the server's report so the list is the same on reload. Examples: the Deep Permuter metrics,
   `openPortFailures` in `app/static/js/port.js`.
+- Use the shared side drawer (`dialog(title, html, kind)` in `app/static/js/steering.js`) for secondary views,
+  detail lists, forms, and confirmations instead of creating standalone `<dialog>` / `showModal()` modals.
+  Reserve native `<dialog>` modals only where full-width/full-screen isolation is genuinely required (such as
+  live agent transcripts).
 - Make summary metrics actionable when details exist: use the shared side drawer and retain function links.
   Verify collapsed/expanded, working, empty, success and error states for the UI touched. Existing examples:
   `machineDraftPanel`, `savedMatchRecoveryPanel` and project settings in `app/static/index.html`.
