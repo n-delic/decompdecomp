@@ -1,0 +1,107 @@
+"""Reimport keeps old attempt evidence separate from current scores."""
+import json
+import zlib
+from types import SimpleNamespace
+
+import pytest
+
+from decompnet.app.reimport_history import archive, history
+from decompnet.store import Store
+
+
+def test_archives_exact_sources_and_attempt_metadata_in_same_transaction(tmp_path):
+    store = Store(tmp_path/'history.db')
+    with store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,arch,config) VALUES('game','Game','/tmp','mips','{}')").lastrowid
+        fid = db.execute("INSERT INTO functions(project_id,name,vram,rom_offset,target) VALUES(?,?,?,?,?)",
+                         (pid, 'entry', 0x80001000, 0x100, b'code')).lastrowid
+        db.execute('INSERT INTO context_versions(project_id,version,header,unit) VALUES(?,?,?,?)',
+                   (pid, 3, 'typedef unsigned int u32;', ''))
+        for score in (12, 5):
+            aid = db.execute('INSERT INTO attempts(function_id,score,compiled,source,created_at,context_version) VALUES(?,?,?,?,?,?)',
+                             (fid, score, 1, f'int example(void) {{ return {score}; }}', 100+score, 3)).lastrowid
+            db.execute('INSERT INTO attempt_hints(attempt_id,function_id,summary) VALUES(?,?,?)', (aid, fid, 'useful hint'))
+        old = db.execute('SELECT * FROM functions WHERE id=?', (fid,)).fetchone()
+        assert archive(db, pid, old, 1234) == 2
+        db.execute('DELETE FROM attempts WHERE function_id=?', (fid,))
+        db.execute('DELETE FROM context_versions WHERE project_id=? AND version=?', (pid, 3))
+    rows = store.all('SELECT * FROM reimport_attempt_history WHERE project_id=? ORDER BY id', pid)
+    assert len(rows) == 2
+    records = [json.loads(zlib.decompress(row['record'])) for row in rows]
+    assert [record['score'] for record in records] == [12, 5]
+    assert [record['source'] for record in records] == [
+        'int example(void) { return 12; }', 'int example(void) { return 5; }']
+    assert all(record['archived_details']['attempt_hints']['summary'] == 'useful hint' for record in records)
+    assert rows[0]['context_sha256'] == rows[1]['context_sha256']
+    context = store.one('SELECT header FROM reimport_context_history WHERE project_id=? AND digest=?',
+                        pid, rows[0]['context_sha256'])
+    assert zlib.decompress(context['header']).decode() == 'typedef unsigned int u32;'
+    assert store.one('SELECT COUNT(*) AS n FROM attempts WHERE function_id=?', fid)['n'] == 0
+
+
+def test_archive_rolls_back_with_failed_reimport(tmp_path):
+    store = Store(tmp_path/'history.db')
+    with store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,arch,config) VALUES('game','Game','/tmp','mips','{}')").lastrowid
+        fid = db.execute("INSERT INTO functions(project_id,name,target) VALUES(?,?,?)", (pid, 'entry', b'code')).lastrowid
+        db.execute("INSERT INTO attempts(function_id,source) VALUES(?,?)", (fid, 'int old_source;'))
+    with pytest.raises(RuntimeError):
+        with store.tx() as db:
+            old = db.execute('SELECT * FROM functions WHERE id=?', (fid,)).fetchone()
+            archive(db, pid, old, 1234)
+            db.execute('DELETE FROM attempts WHERE function_id=?', (fid,))
+            raise RuntimeError('cancel')
+    assert store.one('SELECT COUNT(*) AS n FROM attempts WHERE function_id=?', fid)['n'] == 1
+    assert store.one('SELECT COUNT(*) AS n FROM reimport_attempt_history WHERE project_id=?', pid)['n'] == 0
+
+
+def test_cancellation_during_archive_rolls_back_attempts(tmp_path):
+    store = Store(tmp_path/'history.db')
+    with store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,arch,config) VALUES('game','Game','/tmp','mips','{}')").lastrowid
+        fid = db.execute('INSERT INTO functions(project_id,name,target) VALUES(?,?,?)', (pid, 'entry', b'code')).lastrowid
+        for index in range(70):
+            db.execute('INSERT INTO attempts(function_id,source) VALUES(?,?)', (fid, f'source {index}'))
+    calls = 0
+    def cancel():
+        nonlocal calls
+        calls += 1
+        if calls == 68:
+            raise RuntimeError('cancel')
+    with pytest.raises(RuntimeError, match='cancel'):
+        with store.tx() as db:
+            old = db.execute('SELECT * FROM functions WHERE id=?', (fid,)).fetchone()
+            archive(db, pid, old, 1234, check=cancel)
+    assert store.one('SELECT COUNT(*) AS n FROM attempts WHERE function_id=?', fid)['n'] == 70
+    assert store.one('SELECT COUNT(*) AS n FROM reimport_attempt_history WHERE project_id=?', pid)['n'] == 0
+
+
+def test_project_archive_pages_and_details_are_project_scoped(tmp_path):
+    store = Store(tmp_path/'history.db')
+    with store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,arch,config) VALUES('game','Game','/tmp','mips','{}')").lastrowid
+        other = db.execute("INSERT INTO projects(slug,name,root,arch,config) VALUES('other','Other','/tmp','mips','{}')").lastrowid
+        fid = db.execute('INSERT INTO functions(project_id,name,target) VALUES(?,?,?)', (pid, 'removed', b'code')).lastrowid
+        db.execute('INSERT INTO context_versions(project_id,version,header,unit) VALUES(?,?,?,?)', (pid, 1, 'header', ''))
+        for index in range(105):
+            db.execute('INSERT INTO attempts(function_id,score,source,context_version) VALUES(?,?,?,?)',
+                       (fid, index, f'source {index}', 1))
+        archive(db, pid, db.execute('SELECT * FROM functions WHERE id=?', (fid,)).fetchone(), 42)
+        db.execute('DELETE FROM functions WHERE id=?', (fid,))
+    net = SimpleNamespace(_project=lambda slug: {'id': {'game': pid, 'other': other}[slug]},
+                          project_store=lambda _: store, store=store)
+    first = history(net, 'game')
+    assert len(first['attempts']) == 100 and first['before'] is not None
+    second = history(net, 'game', first['before'])
+    assert len(second['attempts']) == 5 and second['before'] is None
+    assert first['attempts'][0]['function_name'] == 'removed'
+    detail = history(net, 'game', attempt=first['attempts'][0]['id'])
+    assert detail == {'source': 'source 104', 'header': 'header', 'details': {}}
+    with pytest.raises(ValueError, match='not part of the selected project'):
+        history(net, 'other', attempt=first['attempts'][0]['id'])
+    assert history(net, 'other')['attempts'] == []
+    with store.tx() as db:
+        db.execute('UPDATE reimport_attempt_history SET record=? WHERE id=?',
+                   (zlib.compress(b'{}'), first['attempts'][0]['id']))
+    with pytest.raises(ValueError, match='failed its checksum'):
+        history(net, 'game', attempt=first['attempts'][0]['id'])

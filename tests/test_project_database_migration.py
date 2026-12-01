@@ -25,6 +25,56 @@ def close(net):
         store.conn.close()
 
 
+def test_populated_reimport_history_follows_its_project_during_migration(tmp_path):
+    from decompnet.app.reimport_history import archive, history
+
+    path = tmp_path/'catalog.db'
+    legacy(path)
+    net = Network(path)
+    try:
+        with net.store.tx() as db:
+            for pid in (1, 2):
+                db.execute('UPDATE attempts SET context_version=1 WHERE function_id=?', (10*pid,))
+                old = db.execute('SELECT * FROM functions WHERE id=?', (10*pid,)).fetchone()
+                assert archive(db, pid, old, 42) == 1
+                db.execute('DELETE FROM attempts WHERE function_id=?', (10*pid,))
+    finally:
+        close(net)
+    net = Network(path, project_databases=True)
+    try:
+        for slug in ('first', 'second'):
+            page = history(net, slug)
+            assert len(page['attempts']) == 1
+            item = history(net, slug, attempt=page['attempts'][0]['id'])
+            assert item['source'] == ('attempt '+slug+'\n')*1000
+            assert item['header'] == 'int '+slug+';'
+        assert net.store.one('SELECT COUNT(*) n FROM reimport_attempt_history')['n'] == 0
+        assert net.store.one('SELECT COUNT(*) n FROM reimport_context_history')['n'] == 0
+    finally:
+        close(net)
+
+
+def test_removing_legacy_project_deletes_only_its_archived_attempts(tmp_path):
+    from decompnet.app.reimport_history import archive, history
+
+    path = tmp_path/'catalog.db'
+    legacy(path)
+    net = Network(path)
+    try:
+        with net.store.tx() as db:
+            for pid in (1, 2):
+                db.execute('UPDATE attempts SET context_version=1 WHERE function_id=?', (10*pid,))
+                old = db.execute('SELECT * FROM functions WHERE id=?', (10*pid,)).fetchone()
+                archive(db, pid, old, 42)
+        net.remove_project('first')
+        assert net.store.one('SELECT COUNT(*) n FROM reimport_attempt_history WHERE project_id=1')['n'] == 0
+        assert net.store.one('SELECT COUNT(*) n FROM reimport_context_history WHERE project_id=1')['n'] == 0
+        assert net.store.one('SELECT COUNT(*) n FROM reimport_context_history WHERE project_id=2')['n'] == 1
+        assert len(history(net, 'second')['attempts']) == 1
+    finally:
+        close(net)
+
+
 def legacy(path):
     net = Network(path)
     repair_outcomes.prepare(net.repair_feedback)
