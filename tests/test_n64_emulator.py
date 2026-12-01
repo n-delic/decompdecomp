@@ -27,6 +27,7 @@ def test_current_repairs_a_missing_program_even_with_a_matching_stamp(tmp_path, 
     (tmp_path / 'include').mkdir()
     (tmp_path / 'include' / 'm64p_types.h').touch()
     (tmp_path / 'programs.sha256').write_text(emulator._stamp())
+    (tmp_path / 'mupen64plus.ini').write_text('database')
     programs = ['mupenre-frontend', *(f'{name}.{emulator.SO}' for name in ('input', 'video', 'audio'))]
     missing = missing if missing == 'mupenre-frontend' else f'{missing}.{emulator.SO}'
     for name in programs:
@@ -41,6 +42,45 @@ def test_current_repairs_a_missing_program_even_with_a_matching_stamp(tmp_path, 
     assert builds == [tmp_path]
     assert emulator.current(tmp_path, log=lambda _: None) == tmp_path
     assert builds == [tmp_path]
+
+
+def test_missing_database_is_restored_only_from_a_verified_pinned_archive(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import tarfile
+    from types import SimpleNamespace
+
+    downloads = tmp_path / '.downloads'
+    downloads.mkdir()
+    archive = downloads / 'core.tar.gz'
+    content = b'[EXAMPLE]\nSaveType=EEPROM 16KB\n'
+    with tarfile.open(archive, 'w:gz') as out:
+        item = tarfile.TarInfo('core/data/mupen64plus.ini')
+        item.size = len(content)
+        out.addfile(item, io.BytesIO(content))
+    part = {'into': 'source/core', 'file': archive.name, 'subdir': 'core', 'url': 'https://example.invalid/core',
+            'sha256': hashlib.sha256(archive.read_bytes()).hexdigest()}
+    monkeypatch.setattr(toolchains, 'root', lambda: tmp_path)
+    monkeypatch.setattr(toolchains, 'get', lambda _: SimpleNamespace(parts_for=lambda: [part]))
+    monkeypatch.setenv('DECOMP_AUTO_TOOLS', 'off')
+    folder = tmp_path / 'mupenre'
+    folder.mkdir()
+    emulator._database(folder)
+    assert (folder / 'mupen64plus.ini').read_bytes() == content
+    (folder / 'mupen64plus.ini').unlink()
+    original = archive.read_bytes()
+    archive.write_bytes(b'corrupt')
+    with pytest.raises(emulator.EmulatorError, match='pinned ROM database'):
+        emulator._database(folder)
+    assert not (folder / 'mupen64plus.ini').exists()
+    monkeypatch.setenv('DECOMP_AUTO_TOOLS', 'on')
+    monkeypatch.setattr(toolchains, '_download', lambda url, dest, log: dest.write_bytes(b'wrong'))
+    with pytest.raises(emulator.EmulatorError, match='checksum'):
+        emulator._database(folder)
+    assert not (folder / 'mupen64plus.ini').exists()
+    monkeypatch.setattr(toolchains, '_download', lambda url, dest, log: dest.write_bytes(original))
+    emulator._database(folder)
+    assert (folder / 'mupen64plus.ini').read_bytes() == content
 
 
 def test_the_frontends_report_is_read():
@@ -82,6 +122,7 @@ def test_a_run_hands_the_frontend_its_requests_and_keeps_a_cut_short_report(tmp_
     script.write_text("#!/bin/sh\n"
                       'echo "args $# $5" >&2\n'
                       'echo "env $EMU_VIS $EMU_WATCH $EMU_BREAK $EMU_DUMP $EMU_8MB" >&2\n'
+                      'echo "data $EMU_DATA" >&2\n'
                       'echo "frames $EMU_FRAME_DUMP $EMU_INPUT_CLOCK" >&2\n'
                       'echo "pak $EMU_MEMPAK" >&2\n'
                       'echo "vi-frames $EMU_VI_FRAME_DUMP" >&2\n'
@@ -91,6 +132,7 @@ def test_a_run_hands_the_frontend_its_requests_and_keeps_a_cut_short_report(tmp_
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setattr(emulator, "installed", lambda: tmp_path)
     monkeypatch.setattr(emulator, "current", lambda folder, log=print: folder)  # never a real install from a test
+    monkeypatch.setenv('EMU_DATA', str(tmp_path / 'ambient'))
     rom = tmp_path / "game.z64"
     rom.write_bytes(bytes(64))
     seen = []
@@ -98,6 +140,8 @@ def test_a_run_hands_the_frontend_its_requests_and_keeps_a_cut_short_report(tmp_
     monkeypatch.setattr(emulator, "parse", lambda log: (seen.append(log), real(log))[1])
     run = emulator.run(rom, 3, watches=[(0x802A45C8, 4)], breaks=[0x8002E148], dumps={2: tmp_path / "d.bin"},
                        expansion_pak=True, timeout=20)
+    assert f'data {tmp_path.resolve()}' in seen[-1]
+    assert f'data {tmp_path / "ambient"}' not in seen[-1]
     assert run.vis == 3 and not run.timed_out and run.hits[0].pc == 0x80000400
     assert f"args 5 {rom}" in seen[-1]
     assert f"env 3 2A45C8:4 8002E148 2:{tmp_path / 'd.bin'} 1" in seen[-1]  # watches physical, breaks virtual

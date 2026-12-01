@@ -19,6 +19,7 @@
    EMU_MAX=n           report at most n hits (200)
    EMU_8MB=1           the Expansion Pak's 8 MB (default 4 MB, what the WebAssembly port's host gives a game)
    EMU_CONFIG=folder   the core's configuration folder (a scratch one: no setting is kept between runs)
+   EMU_DATA=folder     the pinned core's read-only ROM database
    EMU_SAVES=folder    the game's saves (else the core's usual folder in the user's home, kept between runs)
    EMU_UNPACED         live, but as fast as the host allows (the viewer's gate paces it)
    EMU_INPUT           the input plugin's script (input.c); EMU_INPUT_CLOCK=frames times it in the game's frames
@@ -326,7 +327,8 @@ int main(int argc, char **argv) {
     if (getenv("EMU_MAX")) max_hits = strtoul(getenv("EMU_MAX"), NULL, 10);
     expansion = getenv("EMU_8MB") != NULL;
     const char *config = getenv("EMU_CONFIG");
-    if (startup(0x020001, config, config, NULL, debug_cb, NULL, NULL) != M64ERR_SUCCESS) {
+    const char *data = getenv("EMU_DATA");
+    if (startup(0x020001, config, data ? data : config, NULL, debug_cb, NULL, NULL) != M64ERR_SUCCESS) {
         fprintf(stderr, "error the core didn't start\n");
         return 1;
     }
