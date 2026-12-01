@@ -1014,11 +1014,14 @@ class ForkProject:
     def _all_source(self) -> bool:
         """dtk-template's `all_source`: every unit's source object, including units the game's link doesn't use yet
         (the default build only compiles what the link needs, so objdiff would have nothing to measure them by)."""
+        return any(line.startswith("build all_source:") for line in self._ninja_file_lines())
+
+    def _ninja_file_lines(self) -> list[str]:
+        """build.ninja's lines joined the way ninja reads them (_ninja_lines), none when it can't be read."""
         try:
-            with open(self.root / "build.ninja", errors="replace", encoding="utf-8") as f:
-                return any(line.startswith("build all_source:") for line in f)
+            return _ninja_lines((self.root / "build.ninja").read_text(errors="replace", encoding="utf-8"))
         except OSError:
-            return False
+            return []
 
     def build_all(self, log=lambda *_: None, failed: list[str] | None = None) -> tuple[bool, str]:
         """Build every object, going on past sources that don't compile yet (work in progress); `failed`
@@ -1046,14 +1049,10 @@ class ForkProject:
 
     def check_target(self) -> str | None:
         """dtk-template's checksum target (build/<version>/ok: the built DOL and RELs against the game's SHA-1s)."""
-        try:
-            with open(self.root / "build.ninja", errors="replace", encoding="utf-8") as f:
-                for line in f:
-                    m = _CHECK.match(line)
-                    if m:
-                        return m.group(1)
-        except OSError:
-            pass
+        for line in self._ninja_file_lines():
+            m = _CHECK.match(line)
+            if m:
+                return m.group(1)
         return None
 
     def link_states(self) -> dict[str, tuple[str, int, int]]:
