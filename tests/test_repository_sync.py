@@ -721,3 +721,56 @@ def test_preparing_matches_in_parallel_keeps_their_order_and_stops_when_asked(pr
     monkeypatch.setattr(repository_candidates,'select',both)
     monkeypatch.setattr('decompnet.compiler.concurrency_limit',lambda:4)
     assert run(project)['accepted']==names
+
+
+LD = "error: /tools/mips-ld --no-keep-memory -EB ... exited with 1\\\\n/tools/mips-ld: build/{}.o: in function `x': undefined reference to `sqrtf'"
+
+
+def unlinkable(project, condition, name='src/game/f', *, normalize=True):
+    """The full build's linker refuses `name`'s object while `condition`, on build.json's entry for f, holds."""
+    root = two_matches(project)
+    script = root/'build.py'
+    body = script.read_text().replace("if (r/'fail-full').exists():sys.exit(1)", f"""
+f=next(f for f in b['functions']if f['name']=='f')
+if (r/'src/game/f.c').exists() and ({condition}):sys.exit("{LD.format(name)}")
+""".strip())
+    script.write_text(("def normalize_entry(fn, path): pass\n" if normalize else '') + body)
+    commit(root)
+    return root
+
+
+def test_a_match_that_cannot_be_linked_is_built_as_a_matching_only_entry(project):
+    root = unlinkable(project, "not f.get('entry_only')")
+    result = run(project)
+    assert sorted(result['accepted']) == ['f', 'g'] and 'f' not in [s['function'] for s in result['skipped']]
+    entry = next(f for f in json.loads((root/'build.json').read_text())['functions'] if f['name'] == 'f')
+    assert entry['entry_only'] is True and entry['own'] == {} and entry['c'] == 'src/game/f.c'
+    other = next(f for f in json.loads((root/'build.json').read_text())['functions'] if f['name'] == 'g')
+    assert 'entry_only' not in other
+
+
+@pytest.mark.parametrize('normalize', [True, False])
+def test_a_match_that_still_cannot_be_linked_is_left_out(project, normalize):
+    root = unlinkable(project, 'True', normalize=normalize)
+    result = run(project)
+    assert result['accepted'] == ['g'] and result['verified_build']
+    assert 'could not be linked' in next(s['reason'] for s in result['skipped'] if s['function'] == 'f')
+    assert not (root/'src/game/f.c').exists() and (root/'src/game/g.c').is_file()
+    entry = next(f for f in json.loads((root/'build.json').read_text())['functions'] if f['name'] == 'f')
+    assert 'entry_only' not in entry and 'c' not in entry
+
+
+def test_a_link_error_in_another_file_still_publishes_nothing(project):
+    root = unlinkable(project, 'True', 'src/game/curated')
+    with pytest.raises(NetworkError, match='Full repository build failed'):
+        run(project)
+    assert not (root/'src/game/f.c').exists() and not (root/'src/game/g.c').exists()
+
+
+def test_only_linker_errors_blame_an_object():
+    from decompnet.app import repository_sync_build as build
+    rollbacks = {'f': {'path': 'src/game/f.c'}, 'ff': {'path': 'src/game/ff.cpp'}}
+    error = 'error: /tools/mips-ps2-decompals-ld --no-keep-memory -EB ... exited with 1\n'
+    assert build._unlinkable(error + "ld: build/src/game/ff.o: can't find matching LO16 reloc", rollbacks) == ['ff']
+    assert build._unlinkable(error + 'ld: build/src/game/other.o: undefined reference', rollbacks) == []
+    assert build._unlinkable('error: compiler ... exited with 1\nbuild/src/game/f.o', rollbacks) == []

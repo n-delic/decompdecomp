@@ -1208,6 +1208,22 @@ def rebuild_overlays(base, selected):
         fail(str(error))
 
 
+def link(compiled: list[str]) -> None:
+    argv = [binutils("ld"), "--no-keep-memory", *B["ld_flags"], "-T", "build/game.ld", "-o", "build/game.elf",
+            "@build/objects.txt"]
+    try:
+        return run(argv, retry_mips_abi=True)
+    except SystemExit as stop:
+        if not re.search(r" exited with -\d+$", str(stop), re.M):
+            raise
+    # This ld can crash reading a period compiler's debug information for the line of an error it is reporting (an
+    # undefined name), which hides the error. Debug information is never in the image: link again without it.
+    print("the linker crashed: linking again without debug information")
+    for obj in compiled:
+        run([binutils("objcopy"), "--strip-debug", obj])
+    run(argv, retry_mips_abi=True)
+
+
 def build() -> bool:
     setup()
     todo, provides, placed = objects()
@@ -1218,8 +1234,7 @@ def build() -> bool:
     objs = sorted({obj for _, _, obj in todo} | {obj for _, _, obj in gaps})
     # the objects in a response file: a PSP game with its modules has 48,000 functions, past the command line's limit
     (ROOT / "build" / "objects.txt").write_text("\n".join(objs) + "\n", encoding="utf-8")
-    run([binutils("ld"), "--no-keep-memory", *B["ld_flags"], "-T", "build/game.ld", "-o", "build/game.elf", "@build/objects.txt"],
-        retry_mips_abi=True)
+    link([obj for kind, _, obj in todo if kind == "c"])
     run([binutils("objcopy"), "-O", "binary", "build/game.elf", B["output"]])
     out, base = (ROOT / B["output"]).read_bytes(), (ROOT / B["image"]).read_bytes()
     overlays = B.get("overlay_functions", [])
@@ -1387,9 +1402,10 @@ def check_function(name: str, inputs: dict, include_dirs=None) -> tuple[bool, st
             *(f"  - unverified constant at 0x{address:08X} ({size} bytes); add a reviewed data mapping"
               for address, size in linked.missing_data_reads)]), {}
     fn = {**fn, "c": src}
-    from decompnet.rom.export import _section_bases, _single_definition
+    from decompnet.rom.export import _needs_entry_only, _section_bases, _single_definition
     _,problem=_section_bases(linked.placements)
-    if problem or not _single_definition(res.obj,symbol) or fn.get('shared_delay'):
+    # As the export decides: a library call only this function's own target names (sqrtf) has no address to link to.
+    if _needs_entry_only(linked, problem, _single_definition(res.obj,symbol), False) or fn.get('shared_delay'):
         # A full-image rebuild still has to pass before this becomes accepted C.
         fn['entry_only']=True
         fn['own']={}

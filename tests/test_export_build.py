@@ -86,13 +86,21 @@ def test_check_accepts_the_c_symbol_and_old_splitter_name(tmp_path, monkeypatch)
     monkeypatch.setattr(compiler, 'compile_source', lambda *args, **kwargs:SimpleNamespace(ok=True, obj=obj))
     monkeypatch.setattr(split, 'parse_function', lambda *args:None)
     monkeypatch.setattr(match, 'target_from_split', lambda *args:SimpleNamespace(code=b'original',vram=0x80001000))
+    inferred = {}
     def link(obj, symbol, target, table, read):
         assert symbol == 'renamed_entry'
         assert table.resolve('old_entry') == table.resolve('renamed_entry') == fn['vram']
-        return SimpleNamespace(exact=True, placements={}, missing_data_reads=[])
+        return SimpleNamespace(exact=True, placements={}, missing_data_reads=[], inferred_library_calls=inferred)
     monkeypatch.setattr(match, 'link', link)
     assert module.check('old_entry')
     assert module.check('renamed_entry')
+    assert not module.B['functions'][0].get('entry_only')
+    # As the export does: a library call only this target names (sqrtf) has no address in the full link.
+    inferred['sqrtf'] = 0x80002000
+    assert module.check('old_entry')
+    assert module.B['functions'][0]['entry_only'] and module.B['functions'][0]['own'] == {}
+    inferred.clear()
+    assert module.check('old_entry')
     assert not module.B['functions'][0].get('entry_only')
     module.B['functions'][0]['shared_delay'] = {'size': 12, 'relocs': []}
     monkeypatch.setattr(sys.modules['export_entry'], 'shared_delay_target', lambda _image, _b, _fn, target: target)
@@ -121,7 +129,7 @@ def test_check_rejects_unverified_data_and_preserves_manifest(tmp_path, monkeypa
     monkeypatch.setattr(match, 'target_from_split', lambda *args:SimpleNamespace(code=b'original',vram=0x80001000))
     def link(obj, symbol, target, table, read):
         data = read(0x80002000, 4)
-        return SimpleNamespace(exact=True, problems=[], placements={},
+        return SimpleNamespace(exact=True, problems=[], placements={}, inferred_library_calls={},
                                missing_data_reads=[] if data == bytes.fromhex('12345678') else [(0x80002000, 4)])
     monkeypatch.setattr(match, 'link', link)
     assert not module.check('entry')
@@ -247,3 +255,41 @@ def test_only_compilers_and_flags_that_write_no_shared_file_run_at_once():
     for flag in ('-save-temps', '-da', '-dr', '-MD', '-MMD', '-MF', '-o', '-pipe', '-Wa,-al=list.txt', '-Wp,-MD,x.d',
                  '-fprofile-arcs', '-ftest-coverage', '-fbranch-probabilities', '-fdump-rtl', '-E', '-S', 'list.txt'):
         assert not flags.fullmatch(flag), flag
+
+
+def test_a_crashed_link_runs_again_without_debug_information(tmp_path, monkeypatch, capsys):
+    import pytest
+    module = builder(tmp_path, [], monkeypatch)
+    module.B['ld_flags'] = ['-EB']
+    monkeypatch.setattr(module, 'binutils', lambda name: name)
+    ran = []
+
+    def run(argv, **kwargs):
+        ran.append(argv)
+        if argv[0] == 'ld':
+            links = sum(call[0] == 'ld' for call in ran)
+            module.fail('ld --no-keep-memory -EB ... exited with ' + ('-11\nld: ' if links == 1 else '1\nld: build/src/f.o: undefined'))
+
+    monkeypatch.setattr(module, 'run', run)
+    with pytest.raises(SystemExit, match='build/src/f.o: undefined'):
+        module.link(['build/src/f.o', 'build/src/g.o'])
+    assert [call[0] for call in ran] == ['ld', 'objcopy', 'objcopy', 'ld']
+    assert ran[1] == ['objcopy', '--strip-debug', 'build/src/f.o']
+    assert 'linking again' in capsys.readouterr().out
+
+
+def test_an_ordinary_link_error_is_reported_at_once(tmp_path, monkeypatch):
+    import pytest
+    module = builder(tmp_path, [], monkeypatch)
+    module.B['ld_flags'] = []
+    monkeypatch.setattr(module, 'binutils', lambda name: name)
+    ran = []
+
+    def run(argv, **kwargs):
+        ran.append(argv)
+        module.fail('ld --no-keep-memory ... exited with 1\nld: offset exited with -11 bytes')
+
+    monkeypatch.setattr(module, 'run', run)
+    with pytest.raises(SystemExit):
+        module.link(['build/src/f.o'])
+    assert len(ran) == 1

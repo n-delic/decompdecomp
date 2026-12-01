@@ -18,11 +18,14 @@ raise SystemExit(0 if build.build() else 1)
 '''
 
 
+def _identity(fn):
+    return fn['name'],fn['vram'],fn.get('rom')
+
+
 def remove(manifest, failed):
     """Take a rejected addition's entry and compiler out of the build again."""
     original=failed['function']
-    def identity(f):return f['name'],f['vram'],f.get('rom')
-    manifest['functions']=[original if identity(f)==identity(original) else f for f in manifest['functions']]
+    manifest['functions']=[original if _identity(f)==_identity(original) else f for f in manifest['functions']]
     for index,value in enumerate(manifest.get('compiler_ranges',[])):
         if value==failed['range']:
             manifest['compiler_ranges'].pop(index);break
@@ -30,6 +33,35 @@ def remove(manifest, failed):
         profiles=manifest.setdefault('function_compilers',{})
         if failed.get('old_profile') is None:profiles.pop(failed['profile_key'],None)
         else:profiles[failed['profile_key']]=failed['old_profile']
+
+
+def _unlinkable(text, rollbacks):
+    """The additions whose objects the linker's errors name."""
+    if not re.search(r'^error: \S.*\bld\b.* exited with ', text, re.M):
+        return []
+    objects = set(re.findall(r'\bbuild/(src/[^\s:()]+)\.o\b', text))
+    return [name for name, value in rollbacks.items() if str(Path(value['path']).with_suffix('')) in objects]
+
+
+def _link_alone(stage, names, rollbacks):
+    """Build these additions as matching-only entries: their own verified link, with no relocation or name left for
+    the whole game's. Those that already are, or that this build.py can't, are returned."""
+    if 'def normalize_entry(' not in (stage/'build.py').read_text(encoding='utf-8'):
+        return names
+    path=stage/'build.json'
+    manifest=json.loads(path.read_text(encoding='utf-8'))
+    wanted={_identity(rollbacks[name]['function']):name for name in names}
+    changed=set()
+    for fn in manifest['functions']:
+        name=wanted.get(_identity(fn))
+        if name is not None and not fn.get('entry_only'):
+            fn.update(entry_only=True,own={})
+            changed.add(name)
+            # (a retry keeps newer objects, and this one has to be made again)
+            (stage/'build'/Path(rollbacks[name]['path']).with_suffix('.o')).unlink(missing_ok=True)
+    if changed:
+        path.write_text(json.dumps(manifest,indent=1)+'\n',encoding='utf-8')
+    return [name for name in names if name not in changed]
 
 
 def verify(stage, root, manifest, files, accepted, skipped, rollbacks, command, inside, log):
@@ -56,6 +88,16 @@ def verify(stage, root, manifest, files, accepted, skipped, rollbacks, command, 
         if not failed and (hit:=re.search(r'^error: compiling (\S+) failed:',text,re.M)):
             failed=rollbacks.pop(next((name for name,value in rollbacks.items() if value['path']==hit[1]),None),None)
             reason='Individual check passed, but its file did not compile in the full build.'
+        if not failed and (unlinkable:=_unlinkable(text,rollbacks)):
+            remaining=_link_alone(stage,unlinkable,rollbacks)
+            if len(remaining)<len(unlinkable):
+                manifest=json.loads((stage/'build.json').read_text(encoding='utf-8'))
+                log(f'{len(unlinkable)-len(remaining)} function(s) could not be linked with the whole game: '
+                    'building them as matching-only entries instead.')
+                retry=True
+                continue
+            failed=rollbacks.pop(remaining[0])
+            reason='Individual check passed, but it could not be linked in the full build.'
         if not failed:
             raise NetworkError('Full repository build failed. The checkout was not changed.\n'+text)
         relative=failed['path'];target=inside(stage,relative);old=inside(root,relative)
