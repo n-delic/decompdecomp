@@ -197,9 +197,30 @@ def _unentered_empty_tail(image, start, end, address):
     return True
 
 
-def runtime_mappings(image, found, ranges, taken=()):
-    """Apply RAM-observed placements when internal calls also support them."""
-    result, changed = [], set()
+def _closed_bank_calls(image, start, end, address):
+    """Count independently closed, internally called entries in a complete bank."""
+    from ...arch.mips_code_recovery import called_extent, leaf_extent
+
+    if not 0 <= start < end <= len(image) or (start | end) % 4:
+        return 0
+    words = struct.unpack_from(f'>{(end-start)//4}I', image, start)
+    calls = {0x80000000 | ((word & 0x03ffffff) << 2) for word in words if word >> 26 == 3}
+    offsets = {4*i for i, word in enumerate(words) if is_frame(word) or i >= 2 and words[i-2] == JR_RA}
+    if address in calls:
+        offsets.add(0)
+    count = 0
+    for target in calls & {address + offset for offset in offsets}:
+        at = start + target - address
+        if called_extent(image, at, end, target, cpu='vr4300') or leaf_extent(image, at, end, target, cpu='vr4300'):
+            count += 1
+            if count == 3:
+                break
+    return count
+
+
+def runtime_mappings(image, found, ranges, taken=(), *, declared=()):
+    """Apply independently established placements when internal calls also support them."""
+    result, changed, bank_calls = [], set(), {}
     for lo,hi,vram in found:
         evidence = [(start,end,base) for start,end,base in ranges if start < hi and lo < end]
         boundaries = sorted({lo,hi}|{max(lo,start) for start,_,_ in evidence}
@@ -229,6 +250,18 @@ def runtime_mappings(image, found, ranges, taken=()):
                     offsets.append(0)
             actual = len(calls & {address+offset for offset in offsets})
             previous = len(calls & {old+offset for offset in offsets})
+            # A fragment may have no calls of its own. A loader-defined whole
+            # bank can corroborate it, but only if three closed callees support
+            # that placement and none support the old placement in the bank.
+            supported = False
+            for first,last,base in declared:
+                if first <= start < end <= last and address == base + start - first:
+                    key = (first, last, base, old - (start-first))
+                    if key not in bank_calls:
+                        bank_calls[key] = (_closed_bank_calls(image, first, last, base) >= 3 and
+                                           _closed_bank_calls(image, first, last, key[3]) == 0)
+                    supported = previous == 0 and bank_calls[key]
+                    break
             # A KSEG0 placement beyond the N64's maximum RDRAM cannot be the
             # execution address. Two independently closed internal callees
             # corroborate the unique RAM-observed alternative in that case.
@@ -245,7 +278,7 @@ def runtime_mappings(image, found, ranges, taken=()):
                         if closed == 2:
                             break
                 unreachable = closed >= 2
-            if address != old and (actual >= 3 and actual > previous or
+            if address != old and (actual >= 3 and actual > previous or supported or
                                    unreachable or
                                    _runtime_continuation(image,start,end,address,old,result,changed,ranges)):
                 parts.append((start,end,address))
