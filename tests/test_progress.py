@@ -5,6 +5,7 @@ import errno
 import json
 import os
 import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -4418,3 +4419,72 @@ def test_restore_links_does_not_crash_on_progress_network_error(project, caplog)
     assert any("Could not restore room link for game" in r.getMessage() for r in caplog.records)
 
 
+
+
+def renamed_match(project, *, committed=False, source="/* calls g */ int old_f(void) { return old_g(); } /* good */"):
+    """A match saved as src/old_f.c when f was called old_f, and g old_g."""
+    net, folder, judged = project
+    layout = [{"name": "old_f", "vram": 4096, "size": 4, "status": "open"},
+              {"name": "old_g", "vram": 4100, "size": 4, "status": "open"}]
+    (folder / "src").mkdir(exist_ok=True)
+    (folder / "src/old_f.c").write_text(source, encoding="utf-8")
+    if committed:
+        current = (folder / saves.MANIFEST).read_text()
+        manifest(folder, layout=layout)
+        for args in (("init", "-q"), ("add", "decompdecomp.json"),
+                     ("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "before")):
+            subprocess.run(["git", "-C", str(folder), *args], check=True)
+        (folder / saves.MANIFEST).write_text(current, encoding="utf-8")
+    judged.clear()
+    return net, folder, judged
+
+
+def test_a_renamed_functions_match_is_checked_under_its_new_name(project):
+    """Renames moved matches to unlisted/, which Git ignores: they looked deleted, and a merge would have kept that."""
+    net, folder, judged = renamed_match(project, committed=True)
+    net.progress.sync("game", force=True)
+    expected = "/* calls g */ int f(void) { return g(); } /* good */"
+    assert [(name, source.strip()) for name, source in judged] == [("f", expected)]
+    assert net._function("f", "game")["status"] == "matched"
+    assert (folder / "src/f.c").read_text().strip() == expected
+    assert "old_f" in (folder / "unlisted/src/old_f.c").read_text()  # (as it was saved)
+    assert not (folder / "src/old_f.c").exists()
+
+
+def test_a_renamed_functions_match_that_fails_its_check_keeps_the_original(project):
+    net, folder, _ = renamed_match(project, committed=True, source="int old_f(void) { return 0; }")
+    net.progress.sync("game", force=True)
+    assert net._function("f", "game")["status"] == "open"
+    assert (folder / "unlisted/src/old_f.c").read_text() == "int old_f(void) { return 0; }"
+
+
+def test_a_match_is_not_moved_to_another_function_when_its_address_is_unknown(project):
+    net, folder, judged = renamed_match(project)  # (no commit that has the old names)
+    net.progress.sync("game", force=True)
+    assert judged == [] and not (folder / "src/f.c").exists()
+    assert (folder / "unlisted/src/old_f.c").is_file()
+
+
+@pytest.mark.parametrize("change", ["matched", "shared address", "set aside"])
+def test_a_renamed_functions_match_never_replaces_or_guesses(project, change):
+    net, folder, _ = renamed_match(project, committed=True)
+    pid = net.store.one("SELECT id FROM projects WHERE slug='game'")["id"]
+    disk = _read(folder)
+    with net.store.tx() as db:
+        if change == "shared address":
+            db.execute("INSERT INTO functions(project_id,name,vram,size,n_insns,status,unit) "
+                       "VALUES(?,'overlay',4096,4,1,'open','')", (pid,))
+        else:
+            db.execute("UPDATE functions SET status=? WHERE name='f'", ("matched" if change == "matched" else "asm",))
+    repaired = _repair(net, pid, folder, disk, lambda *_: None)
+    assert "src/f.c" not in repaired and not (folder / "src/f.c").exists()
+    assert (folder / "unlisted/src/old_f.c").is_file()
+
+
+def test_unlisted_files_are_never_replaced_by_other_c(project):
+    net, folder, _ = renamed_match(project)
+    (folder / "unlisted/src").mkdir(parents=True)
+    (folder / "unlisted/src/old_f.c").write_text("an earlier match")
+    net.progress.sync("game", force=True)
+    assert (folder / "unlisted/src/old_f.c").read_text() == "an earlier match"
+    assert "old_g" in (folder / "unlisted/src/old_f.2.c").read_text()
