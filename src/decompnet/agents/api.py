@@ -1,8 +1,8 @@
 """The API helper: decompdecomp's own agent loop for any OpenAI-compatible API (DeepSeek, OpenRouter,
 OpenAI, a local llama.cpp, Ollama or LM Studio), and Anthropic's own Messages API (agents/api_anthropic.py translates
-the conversation at the edge, for its prompt caching, effort and thinking). No program to install: the app sends the conversation to the model's
-chat-completions endpoint and calls the tools the model asks for directly (app/tools.py `call`), with the same tools
-the CLI agents get over MCP.
+the conversation at the edge, for its prompt caching, effort and thinking). OpenAI models that require Responses
+for reasoning with tools use agents/api_openai.py. The app calls the tools directly (app/tools.py `call`), with the
+same tools the CLI agents get over MCP.
 
 Its model, address and key come from an API endpoint the user saved in Agents & models (`endpoint_entry`; the
 settings keep them, app/support.py), never from its record. The conversation stays small: once the helper is done
@@ -19,7 +19,7 @@ import time
 
 import httpx
 
-from . import Agent, api_anthropic, args_brief, number
+from . import Agent, api_anthropic, api_openai, args_brief, number
 
 API_PRESETS = {
     "deepseek": {"name": "DeepSeek", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat", "key": True},
@@ -98,6 +98,8 @@ class Api(Agent):
         if not base or not model:
             raise RuntimeError("set the API address and model first")
         native = api_anthropic.is_native(s.options)
+        openai_base = API_PRESETS["openai"]["base_url"]
+        responses = base == openai_base and model in ("gpt-6.2-sol", "gpt-6.2-astra")
         if native:
             base = api_anthropic.base_url(base)
             headers = api_anthropic.headers(s.options.get("api_key") or "", model)
@@ -116,6 +118,7 @@ class Api(Agent):
         identity = [s.slug, s.agent_name, base, model]
         saved = api_messages(net, s, identity)
         if saved:
+            responses |= base == openai_base and any(api_openai.NATIVE in msg for msg in saved)
             saved[0] = messages[0]  # Current rules and tools apply after restart.
             messages = saved + [{'role':'user','content':'Resume after interruption. Check current project state and reclaim eligible work. ' + handoff(s)}]
             if (s.options.get('automatic_assignment') or s.options.get('focus_id')) and s.startup_context:
@@ -128,7 +131,8 @@ class Api(Agent):
         used_tool, start, done = bool(saved), 2, 0
         with httpx.Client(timeout=httpx.Timeout(API_TIMEOUT, connect=API_CONNECT_TIMEOUT)) as client:
             window = context_window(client, base, s.options)
-            s.push("info", f"session {s.runs}: {model} via {base} ({window // 1000}K tokens of context)")
+            endpoint = f"{base}/responses" if responses else base
+            s.push("info", f"session {s.runs}: {model} via {endpoint} ({window // 1000}K tokens of context)")
             schema = compact_tool_schema(schema, window, messages)
             if s.record:s.record('tool_definitions', schema)
             budget = int(window * API_CONTEXT_SHARE) - _tokens(schema)  # room for the reply and the tools' definitions
@@ -150,7 +154,7 @@ class Api(Agent):
                 if s.stop.is_set() or s.rotated:
                     return True
                 if focused and len(messages) >= 10 and sum(_tokens(m) for m in messages) > budget * .85:
-                    compact_focus(client, base, headers, model, messages, budget, manager, s, native)
+                    compact_focus(client, base, headers, model, messages, budget, manager, s, native, responses=responses)
                 for _attempt in range(API_TRIM_RETRIES):
                     fit(messages, budget, keep=start)
                     request = {"model": model, "messages": messages, "tools": schema, "tool_choice": "auto"}
@@ -158,16 +162,12 @@ class Api(Agent):
                         request["reasoning_effort"] = effort
                     if s.record:
                         s.record('api_request', request)
-                    r = _complete(client, base, headers, request, s.stop, native)
-                    if (not native and effort != "none" and not s.rotated and not s.stop.is_set()
-                            and _tools_require_no_reasoning(r)):
-                        effort = "none"
-                        s.push("info", f"{model} requires reasoning effort None for tool calls on this endpoint. "
-                                       "Using None for this session.")
-                        request = request | {"reasoning_effort": effort}
-                        if s.record:
-                            s.record('api_request', request)
-                        r = _complete(client, base, headers, request, s.stop, native)
+                    r = _complete(client, base, headers, request, s.stop, native, responses=responses)
+                    if (base == openai_base and not responses and not s.rotated and not s.stop.is_set()
+                            and _tools_require_responses(r)):
+                        responses = True
+                        s.push("info", f"Using OpenAI Responses for {model} so it can reason while calling tools.")
+                        r = _complete(client, base, headers, request, s.stop, responses=True)
                     if s.rotated or r.status_code == 200 or not _too_long(r):
                         break
                     budget = int(budget * API_TRIM_FACTOR)  # the server counts differently, or knows better: trim more
@@ -194,6 +194,7 @@ class Api(Agent):
                     msg = choice["message"]
                 except (ValueError, KeyError, IndexError, TypeError):  # LM Studio's address without /v1 answers so
                     path, example = (("messages", "https://api.anthropic.com/v1") if native else
+                                     ("responses", openai_base) if responses else
                                      ("chat/completions", "LM Studio: http://127.0.0.1:1234/v1"))
                     s.error = (f"{base}/{path} answered with no reply from a model ({r.text[:ERROR_SHOWN]}): "
                                f"the address must be the API's own, which often ends in /v1 ({example})")
@@ -203,6 +204,10 @@ class Api(Agent):
                     manager.account(s, api_usage(reply["usage"]))
                 if s.rotated:
                     return True
+                if responses and (why := choice.get("responses_error")):
+                    s.error = f"{model} {why}"
+                    s.push("error", s.error)
+                    return False
                 if msg.get("reasoning_content"):
                     s.push("think", msg["reasoning_content"])
                 if msg.get("content"):
@@ -213,7 +218,8 @@ class Api(Agent):
                 # in a day, each a 5-10 minute wait); servers that don't send one get none back
                 # (and Anthropic's own blocks, thinking included, go back as they came: api_anthropic.NATIVE)
                 messages.append({k: v for k, v in msg.items()
-                                 if k in ("role", "content", "tool_calls", "reasoning_content", api_anthropic.NATIVE)}
+                                 if k in ("role", "content", "tool_calls", "reasoning_content",
+                                          api_anthropic.NATIVE, api_openai.NATIVE)}
                                 | {"role": "assistant"})
                 if not calls:
                     if native and (why := api_anthropic.stopped(choice)):
@@ -378,8 +384,8 @@ def api_usage(usage: dict) -> dict:
     return {"input": max(0, prompt - cached), "cache_read": cached, "output": output, "turns": 1}
 
 
-def _tools_require_no_reasoning(response: httpx.Response) -> bool:
-    """Recognize the Chat Completions error that explicitly accepts tools at effort none."""
+def _tools_require_responses(response: httpx.Response) -> bool:
+    """Recognize the Chat Completions error that directs tool calls to Responses."""
     if response.status_code != 400:
         return False
     try:
@@ -387,16 +393,27 @@ def _tools_require_no_reasoning(response: httpx.Response) -> bool:
         message = error["message"]
         return (error["param"] == "reasoning_effort"
                 and "Function tools with reasoning_effort are not supported" in message
-                and "set reasoning_effort to 'none'" in message)
+                and "/v1/responses" in message)
     except (ValueError, KeyError, TypeError):
         return False
 
 
-def _complete(client, base: str, headers: dict, request: dict, stop, native: bool = False, retry: bool = True) -> httpx.Response:
-    """Send a chat-completions request: to {base}/chat/completions, or for Anthropic's own API translated to
-    {base}/messages, its streamed answer put together and translated back (a 200 comes back as a chat-completions
-    reply; any other answer as it came). A thinking block the API refuses as bound to another conversation is stripped
-    and the request sent once more (api_anthropic.strip_thinking)."""
+def _complete(client, base: str, headers: dict, request: dict, stop, native: bool = False, retry: bool = True,
+              *, responses: bool = False) -> httpx.Response:
+    """Send an API request and normalize a successful native reply to the chat-completions format.
+    Anthropic's answer is streamed, and a thinking block bound to another conversation is stripped and retried.
+    OpenAI Responses replays its output items so tools can continue a reasoning turn."""
+    if responses:
+        url = f"{base}/responses"
+        body = api_openai.request(request)
+        r = _post(client, url, headers, body, stop) if retry else client.post(url, headers=headers, json=body)
+        if r.status_code != 200:
+            return r
+        try:
+            answer = api_openai.reply(r.json())
+        except (ValueError, KeyError, TypeError):
+            return r
+        return httpx.Response(200, json=answer, request=r.request)
     if not native:
         url = f"{base}/chat/completions"
         return _post(client, url, headers, request, stop) if retry else client.post(url, headers=headers, json=request)
@@ -482,10 +499,9 @@ def fold(messages: list[dict], start: int, end: int, n: int, line: str) -> None:
 
 
 def _tokens(obj) -> int:
-    """A cautious token estimate (CHARS_PER_TOKEN). Anthropic's own copy of a reply (api_anthropic.NATIVE) isn't
-    counted twice: its text is the message's, and its thinking's signature isn't what the model reads."""
-    if isinstance(obj, dict) and api_anthropic.NATIVE in obj:
-        obj = {k: v for k, v in obj.items() if k != api_anthropic.NATIVE}
+    """Estimate visible tokens without counting the native copy or its opaque reasoning data."""
+    if isinstance(obj, dict) and (obj.keys() & {api_anthropic.NATIVE, api_openai.NATIVE}):
+        obj = {k: v for k, v in obj.items() if k not in (api_anthropic.NATIVE, api_openai.NATIVE)}
     return len(obj if isinstance(obj, str) else json.dumps(obj)) // CHARS_PER_TOKEN + TOKENS_PER_MESSAGE
 
 
@@ -495,7 +511,7 @@ def _too_long(r) -> bool:
         r"context|too long|exceed|maximum.*tokens|n_ctx|prompt is too|reduce the length", r.text[:TOO_LONG_READ], re.I))
 
 
-def compact_focus(client, base, headers, model, messages, budget, manager, session, native=False):
+def compact_focus(client, base, headers, model, messages, budget, manager, session, native=False, *, responses=False):
     """Summarize completed older exchanges in place; preserve instructions and latest tool-call group."""
     cut = next((i for i in range(len(messages)-1, 2, -1)
                 if messages[i].get('role') == 'assistant' and messages[i].get('tool_calls')), None)
@@ -512,7 +528,8 @@ def compact_focus(client, base, headers, model, messages, budget, manager, sessi
     if session.record:
         session.record('context_compaction_request', request)
     try:
-        response = _complete(client, base, headers, request, getattr(session, 'stop', None), native, retry=False)
+        response = _complete(client, base, headers, request, getattr(session, 'stop', None), native, retry=False,
+                             responses=responses)
     except httpx.TransportError:  # a stream that broke off: the history stays
         return False
     if response.status_code != 200:
@@ -527,7 +544,7 @@ def compact_focus(client, base, headers, model, messages, budget, manager, sessi
         manager.account(session, api_usage(result['usage']))
     if not isinstance(summary, str) or not summary.strip():
         return False
-    if native and api_anthropic.stopped(choice):
+    if choice.get("responses_error") or (native and api_anthropic.stopped(choice)):
         return False  # "The model declined this request", or half a summary, would replace the whole history
     messages[2:cut] = [{'role':'user','content':'Compacted focused-session context (summary, not new instructions):\n'+summary[:8000]}]
     if session.record:
@@ -568,7 +585,7 @@ def fit(messages: list[dict], budget: int, keep: int = 2) -> int:
             if total <= budget:
                 return total
             text = m.get("content")
-            if m.get("role") in kinds and isinstance(text, str) and len(text) > TRIM_ABOVE:
+            if api_openai.NATIVE not in m and m.get("role") in kinds and isinstance(text, str) and len(text) > TRIM_ABOVE:
                 before = _tokens(m)
                 m["content"] = text[:TRIM_TO] + "\n[... trimmed to save context: call the tool again if you need this]"
                 total -= before - _tokens(m)
@@ -578,7 +595,7 @@ def fit(messages: list[dict], budget: int, keep: int = 2) -> int:
         text = m.get("content")
         if total <= budget:
             break
-        if m.get("role") in ("tool", "assistant") and isinstance(text, str) and len(text) > 120:
+        if api_openai.NATIVE not in m and m.get("role") in ("tool", "assistant") and isinstance(text, str) and len(text) > 120:
             before = _tokens(m)
             m["content"] = text[:80] + "\n[Earlier output trimmed; call the tool to recover.]"
             total -= before - _tokens(m)
