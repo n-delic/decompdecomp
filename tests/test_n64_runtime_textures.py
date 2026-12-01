@@ -49,7 +49,9 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
         runtime_rle_sprites,
         runtime_rnc_music,
         runtime_rnc_tiled,
+        runtime_stride_textures,
     )
+    from decompnet.consoles.n64 import runtime_rdp_capture
 
     rom = tmp_path/'game.z64'
     rom.write_bytes(bytes.fromhex('80371240')+b'original')
@@ -59,6 +61,9 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
         calls.append((vis,kwargs.get('inputs',''),kwargs.get('controller_pak',False)))
         for at, dump in dumps.items():
             dump.write_bytes(b'final' if vis == 12000 and at == 12000 else b'later' if vis == 12000 else b'opening')
+        for task in kwargs.get('vi_frame_dumps', {}).values():
+            task.write_bytes(b'captured')
+            task.with_name(task.name+'.task').write_bytes(bytes(64))
         return SimpleNamespace(timed_out=False)
     monkeypatch.setattr(runtime_textures.emulator,'run',run)
     monkeypatch.setattr(detector,'regions',lambda image,snapshots:[dict(offset=2 if b'later' in snapshots else 1,size=1,layout='test')])
@@ -89,14 +94,19 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
     monkeypatch.setattr(runtime_rle_sprites,'tables',lambda *args:iter(()))
     monkeypatch.setattr(runtime_burp_models,'archives',lambda *args:iter(()))
     monkeypatch.setattr(indexed_bitstream_images,'directories',lambda *args:[])
+    monkeypatch.setattr(runtime_stride_textures, 'has_resources', lambda *args, **kwargs: True)
+    captured = []
+    monkeypatch.setattr(runtime_rdp_capture, 'capture', lambda paths, *args, **kwargs: captured.extend(paths) or [(b'ram', b'commands')])
+    monkeypatch.setattr(runtime_stride_textures, 'regions', lambda image, frames, **kwargs: [dict(offset=18, size=1, layout='stride')])
     result = runtime_textures.observe(rom.read_bytes(),rom,sha1(rom.read_bytes()).hexdigest(),
         context={'runtime_scene':dict(vis=12000,inputs='600:START,608:',controller_pak=True)})
-    assert {a['offset'] for a in result} == {1,2,7,9,10,13,14,15,16,17}
+    assert {a['offset'] for a in result} == {1,2,7,9,10,13,14,15,16,17,18}
     assert {a['polygon_offset'] for a in result if a['offset'] == 10} == {11, 12}
     model = next(a for a in result if a['offset']==7)
     assert {m['commands'] for m in model['meshes']} == {'opening','later'}
     assert calls[-1] == (12000,'600:START,608:',True)
     assert observed[0] == [b'final', b'later', b'opening']
+    assert len(captured) == 4
 
 
 def test_requested_scene_timeout_is_reported_instead_of_publishing_an_incomplete_scan(tmp_path, monkeypatch):

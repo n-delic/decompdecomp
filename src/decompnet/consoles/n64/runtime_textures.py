@@ -163,6 +163,18 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                                 if path.is_file() and Path(str(path)+'.task').is_file()]
                 if not scene_frames:
                     log('No submitted graphics tasks were captured in the requested scene.')
+                if scene_frames:
+                    from decompassets.n64 import runtime_stride_textures
+
+                    check = getattr(log, 'check_cancel', lambda: None)
+                    if runtime_stride_textures.has_resources(image, context=context, check=check):
+                        from . import runtime_rdp_capture
+
+                        log('Checking captured graphics commands for compressed textures.')
+                        progress(dict(phase='Checking captured graphics commands', done=0, total=len(task_dumps)))
+                        command_captures = runtime_rdp_capture.capture(task_dumps.values(), Path(folder)/'rdp',
+                                                                       check=check, log=log)
+                        packed += runtime_stride_textures.regions(image, command_captures, context=context, check=check)
                 snapshots += captures
                 direct += runtime_textures.regions(image,captures)
                 packed += runtime_packed_graphics.regions(image,captures,progress=progress)
