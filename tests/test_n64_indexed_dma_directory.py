@@ -148,13 +148,15 @@ def test_header_entries_recover_only_closed_functions_in_unambiguous_gaps():
                          0x0c000000 | (((bank.vram+offset) >> 2) & 0x03ffffff))
     struct.pack_into('>2I', image, bank.header, bank.vram+0x140, bank.vram+0x180)
     struct.pack_into('>5I', image, bank.start+0x140, *body)
-    struct.pack_into('>5I', image, bank.start+0x180, *body)
+    # The frame may follow a scheduled global load at the entry.
+    struct.pack_into('>7I', image, bank.start+0x180, 0x3c0e8000, 0x91ce0040, *body)
     assert bank in read(image, resident)
     found = [(bank.start, bank.start+0x100, bank.vram)]
-    expected = [(bank.start+offset, bank.start+offset+20, bank.vram+offset) for offset in (0x140, 0x180)]
+    expected = [(bank.start+0x140, bank.start+0x154, bank.vram+0x140),
+                (bank.start+0x180, bank.start+0x19c, bank.vram+0x180)]
     assert entry_bodies(image, [bank], found, resident) == expected
     assert entry_bodies(image, [bank], found+[(bank.start+0x100, bank.start+0x120, 0x80090000)], resident) == []
     assert entry_bodies(image, [bank], found+[(bank.start+0x140, bank.start+0x154, bank.vram+0x140)], resident) == expected[1:]
     # A pointer to an unclosed frame remains unclassified.
-    struct.pack_into('>I', image, bank.start+0x18c, 0)
+    struct.pack_into('>I', image, bank.start+0x194, 0)
     assert entry_bodies(image, [bank], found, resident) == expected[:1]
