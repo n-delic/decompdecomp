@@ -774,3 +774,49 @@ def test_only_linker_errors_blame_an_object():
     assert build._unlinkable(error + "ld: build/src/game/ff.o: can't find matching LO16 reloc", rollbacks) == ['ff']
     assert build._unlinkable(error + 'ld: build/src/game/other.o: undefined reference', rollbacks) == []
     assert build._unlinkable('error: compiler ... exited with 1\nbuild/src/game/f.o', rollbacks) == []
+
+
+def test_automatic_sync_commits_its_workflow_past_an_older_gitignore(project, monkeypatch):
+    """The .gitignore of a repository made before the ByteMatch workflow doesn't allow .github/: `git add` refused
+    it after the verified files were published, and what it had staged stopped every later sync and match commit."""
+    from decompnet.app import bytematch
+    root = project[0]
+    (root/'.gitignore').write_text('/*\n!/src/\n!/include/\n!/build.json\n!/build.py\n!/README.md\n!/objdiff.json\n'
+                                   '!/decompdecomp-sync.json\n!/.gitignore\nprivate.bin\n')
+    (root/'private.bin').write_bytes(b'never committed')
+    commit(root)
+
+    def workflow(stage, manifest, slug):
+        path = stage/bytematch.WORKFLOW_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('name: ByteMatch progress\n')
+        return True
+
+    monkeypatch.setattr(bytematch, 'write_workflow', workflow)
+    assert automatic(project, monkeypatch)['accepted'] == ['f']
+    tracked = text(root, 'ls-files').split()
+    assert bytematch.WORKFLOW_PATH in tracked and 'src/game/f.c' in tracked
+    assert 'private.bin' not in tracked and 'baserom.z64' not in tracked
+    assert text(root, 'status', '--porcelain') == ''
+
+
+def test_a_commit_that_cannot_stage_its_files_leaves_nothing_staged(project, monkeypatch):
+    from decompnet.app import repository_git
+    root = project[0]
+    names = {f'src/game/new{n}.c' for n in range(30)}
+    for name in names:
+        (root/name).write_text('new')
+    git, adds = repository_git.git, []
+
+    def failing(where, *args, **kwargs):
+        if 'add' in args:
+            adds.append(1)
+            if len(adds) == 2:
+                raise NetworkError('Git add failed.')
+        return git(where, *args, **kwargs)
+
+    monkeypatch.setattr(repository_git, 'git', failing)
+    with pytest.raises(NetworkError, match='Git add failed'):
+        repository_git.commit_files(root, names, lambda line: None, 'message')
+    assert len(adds) == 2 and text(root, 'diff', '--cached', '--name-only') == ''
+    assert all((root/name).read_text() == 'new' for name in names)

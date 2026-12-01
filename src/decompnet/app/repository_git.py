@@ -89,8 +89,17 @@ def commit_files(root, files, log, message):
     if git(root, 'diff', '--cached', '--name-only'):
         raise NetworkError('The Git index changed during sync. Review the checkout before committing.')
     # Chunk pathspecs to stay below Windows and POSIX command-line limits.
-    for offset in range(0, len(paths), 25):
-        git(root, 'add', '-A', '--', *paths[offset:offset + 25])
+    chunks = [paths[offset:offset + 25] for offset in range(0, len(paths), 25)]
+    try:
+        for chunk in chunks:
+            # These are exactly the sync's own files. An older repository's .gitignore, which allows only the files
+            # known then, doesn't have newer ones (the ByteMatch workflow), and Git refused all of a chunk for one.
+            git(root, '--literal-pathspecs', 'add', '-A', '-f', '--', *chunk)
+    except BaseException:
+        # A half-staged sync stops every later sync and automatic match commit: nothing was staged before this.
+        for chunk in chunks:
+            git(root, '--literal-pathspecs', 'reset', '-q', '--', *chunk)
+        raise
     staged = set(filter(None, git(root, 'diff', '--cached', '--name-only', '-z').split('\0')))
     if staged - set(paths) or any(digest(inside(root,p)) != value for p,value in before.items()):
         raise NetworkError('The checkout changed while staging. Review the staged files before committing.')
