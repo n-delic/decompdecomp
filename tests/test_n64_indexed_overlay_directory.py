@@ -109,3 +109,17 @@ def test_stage_uses_captured_bank_and_preserves_other_bytes():
     assert [(s[0], s[1]) for s in staged['segments'][1]['subsegments']] == [(0x410, 'c'), (0x424, 'bin')]
     ram[0x1a1080] ^= 1
     assert stage(cfg, image, [bytes(ram)], log=lambda _: None) == (cfg, 0)
+
+
+def test_stage_rejects_bss_and_global_envelope_collisions():
+    bank = Bank(0x400, 0x410, 0x510, 0x801a1000)
+    bodies = [(0x410, 0x424, 0x801a1000)]
+    cfg = {'segments': [
+        {'type': 'code', 'name': 'first', 'start': 0, 'vram': 0x801a0e00,
+         'subsegments': [[0, 'c', 'first']], 'bss_size': 0x180},
+        {'type': 'bin', 'start': 0x100}, [0x1000]]}
+    assert stage_one(cfg, bank, bodies) is None
+    cfg['segments'][0].pop('bss_size')
+    cfg['segments'].insert(1, {'type': 'code', 'name': 'last', 'start': 0x80, 'vram': 0x801a1200,
+                              'subsegments': [[0x80, 'c', 'last']]})
+    assert stage_one(cfg, bank, bodies) is None

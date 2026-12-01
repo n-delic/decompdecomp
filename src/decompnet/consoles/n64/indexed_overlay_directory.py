@@ -148,9 +148,27 @@ def stage_one(config, bank, bodies):
         return None
     known = segments_from_config_data(config)
     candidate = (bank.start, bank.end, bank.vram)
+    limit = bank.vram+bank.end-bank.start
+    # The overlap helper sees ROM-backed code ranges. BSS occupies RAM too,
+    # even when it begins after the parent's last ROM byte.
+    raw_by_start = {row.get('start'): row for row in rows if isinstance(row, dict)}
+    for parent in known:
+        raw = raw_by_start.get(parent.rom_start, {})
+        size = raw.get('bss_size', 0)
+        explicit_bss = [sub['vram'] for sub in raw.get('subsegments', ())
+                        if isinstance(sub, dict) and sub.get('type') == 'bss' and 'vram' in sub]
+        bss = explicit_bss[0] if explicit_bss else parent.vram+parent.rom_end-parent.rom_start
+        if size and bank.vram < bss+size and bss < limit:
+            return None
     assignments, existing = _observed_overlap_scopes([candidate], [candidate], known, config)
     scope = assignments.get(candidate)
     if not scope:
+        return None
+    # Splat treats unscoped segments as one address envelope, including gaps.
+    global_ranges = [(s.vram, s.vram+s.rom_end-s.rom_start) for s in known
+                     if not s.exclusive_ram_id and s.rom_start not in existing]
+    if global_ranges and bank.vram < max(end for _, end in global_ranges) and min(
+            start for start, _ in global_ranges) < limit:
         return None
     name = f'indexed_bank_{bank.start:08X}'
     if any(isinstance(row, dict) and row.get('name') == name for row in rows):
