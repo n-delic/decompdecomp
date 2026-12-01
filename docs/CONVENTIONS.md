@@ -222,7 +222,7 @@ not touch it.
 - If your app runs from the checkout's `.venv`, run the tests in another environment, so uv doesn't rebuild the one
   your app uses: `UV_PROJECT_ENVIRONMENT=<scratch venv> uv run pytest -q`.
 - To try a change on a real project, use a copy:
-`sqlite3 "file:$HOME/Decomp/.decomp/decomp.db?mode=ro” ".backup <copy>/.decomp/decomp.db"`, copy the
+`sqlite3 "file:$HOME/Decomp/.decomp/decomp.db?mode=ro" ".backup <copy>/.decomp/decomp.db"`, copy the
   project's folder, and point `projects.root` in the copy at it. Read a live database only with `?mode=ro`.
 
 ## 11. Commits and releases

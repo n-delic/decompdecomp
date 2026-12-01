@@ -16,10 +16,10 @@ shows it — a project of small matches reads low), matched over the functions C
 now, and why a project can't be read, when it can't. `Enter` opens the project's map; `2` straight away opens the one
 under the cursor. With no projects, it says which folder it looked in.
 
-**2 · Map.** The same map the window draws, filling the screen (every row it has free: 36 on a 41-line terminal). A
-small game gets a block per function, as big as lets them all fit (Demo Quest 64's 95 functions: blocks 9 wide and 4
-high, 11 to a row); a big game packs several functions into a one-character cell, which shows the status most of
-them hold. The colours are the window's own, read from its stylesheets:
+**2 · Map.** The window's map as text (tried isn't shaded by its score, and in-progress cells don't pulse), filling the screen
+(every row it has free: 36 on a 41-line terminal). A small game gets a block per function, as big as lets them all fit (Demo
+Quest 64's 95 functions: blocks 9 wide and 4 high, 11 to a row); a big game packs several functions into a one-character
+cell, which shows the status most of them hold. The colours are the window's own, read from its stylesheets:
 
 | Status | Means |
 | --- | --- |

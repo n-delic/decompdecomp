@@ -309,7 +309,7 @@ class Updater:
             try:
                 self.before_restart()
                 restart(self.port, self.secret, window.is_open(), self.serve)
-            except OSError as e:  # still the old version: say so (`decomp` starts the new one)
+            except Exception as e:  # still the old version (execve's OSError, mostly): say so (`decomp` starts the new)
                 self.job.update(state="error", error=f"the update is installed, but restarting failed ({e}): "
                                                        "quit decompdecomp and start it again")
                 if self.restart_failed is not None:

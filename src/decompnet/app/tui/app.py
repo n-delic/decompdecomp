@@ -92,10 +92,9 @@ class Base(Screen):
                 answer = ask()
                 if not get_current_worker().is_cancelled:
                     self.app.call_from_thread(apply, answer)
-            except RuntimeError:  # the app ended while the answer was on its way
-                pass
             except Exception:
-                self.app.call_from_thread(self.app.problem, traceback.format_exc())
+                if self.app.is_running:  # (not running: it ended while the answer was on its way)
+                    self.app.call_from_thread(self.app.problem, traceback.format_exc())
             finally:
                 self._asking.discard(group)
 

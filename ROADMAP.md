@@ -94,7 +94,7 @@ Where to start on a gap:
   Windows games, below, is the plan for the packs' own compilers. A class’s constructors are one real name
   (`CFoo::CFoo`), so of two at two addresses (a copy constructor) only one can be written as a constructor:
   names.py would need the mangled signature in "names". A game's own DLLs come along when its folder or .exe is
-  given by path; a dropped .exe comes alone (a browser doesn’t hand over the folder), a project made before can't take
+  given by path; a dropped .exe comes alone (a browser doesn't hand over the folder), a project made before can't take
   its DLLs in yet (Reimport analyses the programs a project has), a project restored or cloned asks only for the .exe
   (`ForkProject.needs` names one file: the DLLs go in `orig/` by hand, as its README says), and a game whose .exe
   can't start (for ARM, mostly /GL, protected) can't start from its DLLs either. Visual C++ 2017 inlines a file's small

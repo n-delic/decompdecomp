@@ -686,6 +686,13 @@ async def test_an_error_in_a_screen_is_logged_and_the_tui_goes_on(live):
         await settle(pilot)
         assert app.is_running and len(app.problems) == 1 and "ZeroDivisionError" in app.problems[0]
 
+        def broken(answer):  # a RuntimeError of the screen's own, not the app ending: kept, not taken for the end
+            raise RuntimeError("a bug in apply")
+
+        app.screens["projects"].fetch("boom2", lambda: 1, broken)
+        await settle(pilot)
+        assert app.is_running and len(app.problems) == 2 and "a bug in apply" in app.problems[1]
+
 
 @pytest.mark.anyio
 async def test_release_gives_the_terminal_back_when_the_app_ends_another_way(live, monkeypatch):
@@ -838,9 +845,14 @@ def test_serve_stops_when_its_server_does(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(uvicorn, "Server", Server)
     monkeypatch.setattr(cli, "server_config", lambda app: None)
     monkeypatch.setattr(tui, "run", lambda port, secret, new_code, **about: None)
-    stopped = threading.Event()
-    cli._serve(None, None, 6464, SECRET, tmp_path, Sessions(), None, stopped.set, wait=lambda: stopped.wait(10))
-    assert stopped.is_set() and "the server stopped" in capsys.readouterr().err
+    stopped, stops = threading.Event(), []
+
+    def quit_app():
+        stops.append(True)
+        stopped.set()
+
+    cli._serve(None, None, 6464, SECRET, tmp_path, Sessions(), None, quit_app, wait=lambda: stopped.wait(10))
+    assert stops == [True] and "the server stopped" in capsys.readouterr().err  # stopped once: not again by _serve
 
 
 def test_the_map_colours_come_from_the_windows_stylesheets(monkeypatch):

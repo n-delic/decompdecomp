@@ -321,8 +321,10 @@ def _serve(app, sock, port: int, secret: str, home: Path, pair, restarted, quit_
         log.exception("the server stopped")
         traceback.print_exc()
     finally:
-        stopping.acquire(blocking=False)  # (so the server's thread, ending as the process does, doesn't stop it again)
-        quit_app()
+        if stopping.acquire(blocking=False):
+            quit_app()
+        else:  # a signal's stop, or the server's end, is ending the process already: wait for it, not a second stop
+            (wait or _wait_for_a_signal)()
     return 0
 
 
