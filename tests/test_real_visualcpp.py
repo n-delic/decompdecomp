@@ -93,13 +93,11 @@ def home():
         shutil.rmtree(where, ignore_errors=True)
 
 
-def _compilers() -> list[tuple[Path, kits.OwnCompiler]]:
+def _compiler(given: Path, target: str) -> kits.OwnCompiler | None:
+    """The copy's compiler for a target, read when its test runs (not while pytest collects the tests)."""
     kit = kits.get("visualcpp")
-    out = []
-    for given in COPIES:
-        copy = kit.locate(given)
-        out += [(given, c) for c in (kit.compilers(copy) if copy else [])]
-    return out
+    copy = kit.locate(given)
+    return next((c for c in (kit.compilers(copy) if copy else []) if _target(c) == target), None)
 
 
 def _target(c: kits.OwnCompiler) -> str:
@@ -211,14 +209,17 @@ def link_with_its_linker(where: Path, c: kits.OwnCompiler, obj: Path) -> bytes |
     return out.read_bytes()
 
 
-@pytest.mark.parametrize("given,c", _compilers() if COPIES else [],
-                         ids=lambda v: v.version if isinstance(v, kits.OwnCompiler) else Path(v).name)
-def test_a_real_copys_compiler_builds_the_sample_and_the_import_picks_it(home, tmp_path, given, c):
+@pytest.mark.parametrize("given,target", [(p, t) for p in COPIES for t in ("x86", "x64")],
+                         ids=lambda v: Path(v).name if isinstance(v, Path) else v)
+def test_a_real_copys_compiler_builds_the_sample_and_the_import_picks_it(home, tmp_path, given, target):
     kit = kits.get("visualcpp")
     copy = kit.locate(given)
+    c = _compiler(given, target)
+    if c is None:
+        pytest.skip(f"{given} has no {target} compiler: Setup says {kit.verify(copy) if copy else 'no copy there'}")
     print(f"\n{c.name}: {c.exe} ({c.runner}); DLL folders: {dll_dirs(c) or 'none'}; Setup says: {kit.verify(copy)}")
     if _target(c) == "x86" and re.search(r"(?i)x86_amd64|hostx86[/\\]x64", " ".join(
-            p.as_posix() for p in copy.rglob("cl.exe"))):
+            p.as_posix() for p in copy.rglob("*") if p.name.lower() == "cl.exe")):  # (any case: macOS, Linux)
         # (#278: a copy with a 64-bit cross compiler must give it beside its 32-bit one)
         assert any(o.version == c.version + "-x64" for o in kit.compilers(copy)), "its 64-bit compiler wasn't found"
     obj = build_sample(tmp_path, c)
