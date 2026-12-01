@@ -63,6 +63,29 @@ def _same_or_extended_analysis(project, image, digest):
     return bool(old) and hashlib.sha1(old).hexdigest() == expected.lower() and image.startswith(old)
 
 
+def _verified_original_analysis(project, picked):
+    """Read the old analysis only when both imports use the verified same cartridge."""
+    info = json.loads(project['config']).get('rom', {})
+    expected = info.get('sha1')
+    analysis_sha1 = info.get('analysis_sha1')
+    program, analysis = info.get('program') or info.get('file'), info.get('file')
+    if not all(isinstance(value, str) for value in (expected, analysis_sha1, program, analysis)):
+        return None
+    if hashlib.sha1(picked.data).hexdigest() != expected.lower():
+        return None
+    root = Path(project['root']).resolve()
+    paths = [root / program, root / analysis]
+    try:
+        if any(path.is_symlink() or not path.resolve().is_relative_to(root) for path in paths):
+            return None
+        original, old = (path.read_bytes() for path in paths)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if hashlib.sha1(original).hexdigest() != expected.lower() or hashlib.sha1(old).hexdigest() != analysis_sha1.lower():
+        return None
+    return old
+
+
 class _ReimportClaimBusy(NetworkError):
     """A saved-source check must wait for the current claimant."""
 
@@ -323,6 +346,9 @@ class ImportMixin:
         analysis_sha1 = hashlib.sha1(rom).hexdigest()
         retained_reimport_snapshot = None
         compatible_analysis = reimport is not None and _same_or_extended_analysis(reimport, rom, analysis_sha1)
+        old_verified_analysis = None
+        if reimport is not None and not compatible_analysis:
+            old_verified_analysis = _verified_original_analysis(reimport, picked)
         if compatible_analysis:
             old_rows = self.project_store(reimport['id']).all(
                 'SELECT name,rom_offset,vram,size,target,unit,meta,gone_mark,status FROM functions WHERE project_id=? ORDER BY id', reimport['id'])
@@ -439,6 +465,8 @@ class ImportMixin:
             for name in keep:
                 if (workdir / name).exists() or (workdir / name).is_symlink():
                     raise NetworkError(f"Reimport would overwrite {root / name}. Move it to a separate folder and try again.")
+            if old_verified_analysis is not None and _verified_original_analysis(reimport, picked) != old_verified_analysis:
+                raise NetworkError('The original game or its analysis changed during reimport. Retry with the current project.')
             log("Replacing project files and updating the function analysis.")
             backup = root.with_name(f".{root.name}-reimport-backup-{time.time_ns()}")
             root.replace(backup)
@@ -488,7 +516,7 @@ class ImportMixin:
                     blocked_ids = set()
                     old_image = json.loads(reimport['config']).get('rom', {}).get('analysis_sha1')
                     same_analysis = bool(old_image and old_image == analysis_sha1)
-                    if same_analysis:
+                    if same_analysis or old_verified_analysis is not None:
                         old_offsets = Counter(r['rom_offset'] for r in rows if r['rom_offset'] is not None)
                         new_offsets = Counter(fn.rom for fn in res.functions)
                         by_offset = {r['rom_offset']: r for r in rows if r['rom_offset'] is not None
@@ -499,6 +527,12 @@ class ImportMixin:
                             if (old is None or not old['target'] or not fn.lines
                                     or old['target'][:4] != fn.lines[0].word.to_bytes(4, order)):
                                 continue
+                            if not same_analysis:
+                                end = fn.rom + fn.size
+                                if (fn.rom < 0 or fn.size != old['size'] or end > len(old_verified_analysis)
+                                        or end > len(rom) or old['target'] != old_verified_analysis[fn.rom:end]
+                                        or old_verified_analysis[fn.rom:end] != rom[fn.rom:end]):
+                                    continue
                             if old['name'] in symbols.by_name and old['name'] != fn.name:
                                 # A moved entry's old name belongs to other code; don't assign its C there.
                                 # At the same VRAM, leave existing unit/name pairing to resolve the alias.
