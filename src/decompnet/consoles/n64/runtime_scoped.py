@@ -44,8 +44,8 @@ def executed_bodies(image, candidates):
         if (type(start) is not int or type(size) is not int or start < 0 or start % 4
                 or size < 64 or size % 4 or start + size > len(image)):
             continue
-        prefix = image[start:start + 64]
-        if image.find(prefix) != start or image.find(prefix, start + 1) >= 0:
+        body = image[start:start + size]
+        if image.find(body) != start or image.find(body, start + 1) >= 0:
             continue
         for location in row.get('runtime_locations') or ():
             if not isinstance(location, dict):
@@ -233,12 +233,11 @@ def located(rom, candidates, dumps, *, check=lambda: None, progress=lambda _: No
             continue
         seen.add((offset, size))
         body = rom[offset:offset + size]
-        prefix = body[:64]
-        if rom.find(prefix) != offset or rom.find(prefix, offset + 1) >= 0:
-            continue  # Identical source bytes cannot select one ROM placement.
+        if rom.find(body) != offset or rom.find(body, offset + 1) >= 0:
+            continue  # Identical complete bodies cannot select one ROM placement.
         for index, ram in enumerate(dumps):
-            at = ram.find(prefix)
-            if at < 0 or at % 4 or ram.find(prefix, at + 1) >= 0 or ram[at:at + size] != body:
+            at = ram.find(body)
+            if at < 0 or at % 4 or ram.find(body, at + 1) >= 0:
                 continue
             address = 0x80000000 + at
             flow = extent(rom, offset, offset + size, address, 'big', 'vr4300')

@@ -418,3 +418,30 @@ def test_observe_records_indirect_call_with_scheduled_argument(tmp_path, monkeyp
                      candidates=[candidate])
     assert result[0]['executed']
     assert result[0]['indirect_call_site'] == 0x80000300
+
+
+def test_repeated_prefix_uses_the_complete_unique_body_in_rom_and_ram():
+    from decompnet.consoles.n64.runtime_scoped import executed_bodies
+
+    body = words(0x27bdffe0, 0xafbf001c, *[0x24020000 + i for i in range(14)],
+                 0x8fbf001c, 0x03e00008, 0x27bd0020)
+    assert len(body) == 76
+    image = bytearray(0x1000)
+    image[0x100:0x100+len(body)] = body
+    image[0x300:0x300+64] = body[:64]
+    ram = bytearray(0x1000)
+    ram[0x100:0x140] = body[:64]
+    ram[0x500:0x500+len(body)] = body
+    candidate = {'rom_offset': 0x100, 'extent_bytes': len(body)}
+    location, = located(bytes(image), [candidate], [bytes(ram)])
+    assert location['vram'] == 0x80000500
+    candidate['runtime_locations'] = [{'vram': location['vram'], 'executed': True,
+                                       'indirect_call_site': 0x80000700, 'execution_retrace': 100}]
+    assert executed_bodies(bytes(image), [candidate]) == [(0x100, 0x100+len(body), 0x80000500)]
+    # A complete duplicate, in either the ROM or the snapshot, is ambiguous.
+    image[0x300:0x300+len(body)] = body
+    assert not located(bytes(image), [candidate], [bytes(ram)])
+    assert not executed_bodies(bytes(image), [candidate])
+    image[0x300+64:0x300+len(body)] = bytes(len(body)-64)
+    ram[0x100:0x100+len(body)] = body
+    assert not located(bytes(image), [candidate], [bytes(ram)])
