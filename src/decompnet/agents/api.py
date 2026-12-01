@@ -135,6 +135,7 @@ class Api(Agent):
             focused = bool(s.options.get('focus_id'))
             steps = itertools.count() if focused else range(int(s.options.get("max_steps", API_STEPS)))
             idle_replies = 0
+            effort = s.options.get("effort")
             for _step in steps:
                 if s.rotated or s.stop.is_set():return True
                 api_messages(net, s, identity, messages)
@@ -153,11 +154,20 @@ class Api(Agent):
                 for _attempt in range(API_TRIM_RETRIES):
                     fit(messages, budget, keep=start)
                     request = {"model": model, "messages": messages, "tools": schema, "tool_choice": "auto"}
-                    if s.options.get("effort"):
-                        request["reasoning_effort"] = s.options["effort"]
+                    if effort:
+                        request["reasoning_effort"] = effort
                     if s.record:
                         s.record('api_request', request)
                     r = _complete(client, base, headers, request, s.stop, native)
+                    if (not native and effort != "none" and not s.rotated and not s.stop.is_set()
+                            and _tools_require_no_reasoning(r)):
+                        effort = "none"
+                        s.push("info", f"{model} requires reasoning effort None for tool calls on this endpoint. "
+                                       "Using None for this session.")
+                        request = request | {"reasoning_effort": effort}
+                        if s.record:
+                            s.record('api_request', request)
+                        r = _complete(client, base, headers, request, s.stop, native)
                     if s.rotated or r.status_code == 200 or not _too_long(r):
                         break
                     budget = int(budget * API_TRIM_FACTOR)  # the server counts differently, or knows better: trim more
@@ -366,6 +376,20 @@ def api_usage(usage: dict) -> dict:
     if not (prompt or output):
         return {"tokens": number(usage, "total_tokens"), "turns": 1}
     return {"input": max(0, prompt - cached), "cache_read": cached, "output": output, "turns": 1}
+
+
+def _tools_require_no_reasoning(response: httpx.Response) -> bool:
+    """Recognize the Chat Completions error that explicitly accepts tools at effort none."""
+    if response.status_code != 400:
+        return False
+    try:
+        error = response.json()["error"]
+        message = error["message"]
+        return (error["param"] == "reasoning_effort"
+                and "Function tools with reasoning_effort are not supported" in message
+                and "set reasoning_effort to 'none'" in message)
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 def _complete(client, base: str, headers: dict, request: dict, stop, native: bool = False, retry: bool = True) -> httpx.Response:
