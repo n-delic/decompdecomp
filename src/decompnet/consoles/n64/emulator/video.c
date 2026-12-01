@@ -6,7 +6,8 @@
    time its script by frames: EMU_INPUT_CLOCK=frames), and writes RDRAM as a task is handed over
    (EMU_FRAME_DUMP=n:path,...: at the game's nth frame, its display list finished, big-endian as the console holds
    it), so a frame of the console's compares with the WebAssembly port's same frame (its PORT_FRAME_DUMPS) whatever
-   either took to get there. */
+   either took to get there. EMU_VI_FRAME_DUMP=vi:path,... captures the first submitted task at or after each
+   requested retrace, including when a game draws no frame at that exact retrace. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,16 +19,19 @@
 static GFX_INFO gfx;
 static int ready;
 static unsigned int frames;
+static unsigned vis; /* video refreshes so far: one a retrace */
+static unsigned last_task_vi;
+static int had_task;
 EXPORT unsigned int CALL DecompFrames(void) { return frames; }
 
-static void frame_dumps(void) {
-    for (const char *p = getenv("EMU_FRAME_DUMP"); p && *p;) {
+static void frame_dumps(const char *requests, int by_vi) {
+    for (const char *p = requests; p && *p;) {
         char *end;
         unsigned long at = strtoul(p, &end, 10);
         if (*end != ':') return;
         const char *path = end + 1;
         size_t n = strcspn(path, ",");
-        if (at == frames && n < 4096) {
+        if ((by_vi ? ((!had_task || at > last_task_vi) && at <= vis) : at == frames) && n < 4096) {
             char name[4096];
             memcpy(name, path, n); name[n] = 0;
             FILE *f = fopen(name, "wb");
@@ -57,7 +61,7 @@ static void frame_dumps(void) {
                     }
                     name[strlen(name) - 5] = 0;
                 }
-                fprintf(stderr, "framedump %u %s\n", frames, name);
+                fprintf(stderr, "%s %lu %s\n", by_vi ? "viframedump" : "framedump", by_vi ? at : (unsigned long)frames, name);
             } else fprintf(stderr, "error can't write RDRAM to %s\n", name);
         }
         p = path + n + (path[n] == ',');
@@ -65,8 +69,6 @@ static void frame_dumps(void) {
 }
 
 static volatile uint32_t *live;
-static unsigned vis; /* video refreshes so far: one a retrace */
-
 /* EMU_LIVE=file: the game's RAM as each graphics task is handed over, and the task, in the file the viewer reads
    (live.h): written under a seqlock, so the viewer takes a whole frame or tries again. */
 static void live_frame(void) {
@@ -111,7 +113,10 @@ EXPORT void CALL ProcessDList(void) {
     if (!ready) return;
     frames++;
     task_log();
-    frame_dumps();
+    frame_dumps(getenv("EMU_FRAME_DUMP"), 0);
+    frame_dumps(getenv("EMU_VI_FRAME_DUMP"), 1);
+    last_task_vi = vis;
+    had_task = 1;
     live_frame();
     *gfx.MI_INTR_REG |= 0x20; /* MI_INTR_DP: the frame is drawn */
     gfx.CheckInterrupts();
