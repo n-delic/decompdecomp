@@ -140,6 +140,7 @@ def start(rom: Path, shared: Shared, *, expansion_pak: bool = False, saves: Path
         env["EMU_SAVES"] = str(Path(saves).resolve())
     tmp = tempfile.TemporaryDirectory(prefix="decomp-emulator-")
     env["EMU_CONFIG"] = tmp.name
+    env["EMU_DATA"] = str(folder.resolve())
     argv = [folder / "mupenre-frontend", folder / f"libmupen64plus.{SO}", folder / f"rsp-hle.{SO}",
             folder / f"input.{SO}", folder / f"video.{SO}", Path(rom).resolve(), folder / f"audio.{SO}"]
     proc = subprocess.Popen(limits.capped([str(a) for a in argv]), cwd=tmp.name, env=env, stdout=subprocess.DEVNULL,

@@ -82,9 +82,57 @@ def _programs(dest: Path, run=None) -> None:
     (dest / "programs.sha256").write_text(_stamp())
 
 
+def _database(folder: Path, log=print) -> None:
+    """Restore the ROM database from the checksum-pinned core archive for older installs."""
+    if (folder / 'mupen64plus.ini').is_file():
+        return
+    import tarfile
+
+    from .... import toolchains
+
+    part = next((p for p in toolchains.get(TOOL).parts_for() if p.get('into') == 'source/core'), None)
+    if not part or not part.get('sha256') or not part.get('subdir'):
+        raise EmulatorError('The reversing emulator has no pinned core database. Reinstall mupenRE in Setup.')
+    downloads = toolchains.root() / '.downloads'
+    downloads.mkdir(parents=True, exist_ok=True)
+    archive = downloads / (part.get('file') or Path(part['url']).name)
+    if not archive.is_file() or toolchains._sha256(archive) != part['sha256']:
+        if os.environ.get('DECOMP_AUTO_TOOLS', 'on') == 'off':
+            raise EmulatorError('The reversing emulator needs its pinned ROM database. Reinstall mupenRE in Setup.')
+        try:
+            toolchains._download(part['url'], archive, log)
+        except Exception as error:
+            raise EmulatorError(f'Could not download the pinned emulator database: {error}') from error
+    if toolchains._sha256(archive) != part['sha256']:
+        raise EmulatorError('The emulator core archive failed its checksum. Reinstall mupenRE in Setup.')
+    try:
+        with tarfile.open(archive, 'r:*') as source:
+            entry = source.getmember(part['subdir'].strip('/') + '/data/mupen64plus.ini')
+            if not entry.isfile() or not 0 < entry.size <= 8 * 1024 * 1024:
+                raise ValueError('the database is missing or too large')
+            stream = source.extractfile(entry)
+            if stream is None:
+                raise ValueError('the database cannot be read')
+            content = stream.read()
+            if len(content) != entry.size:
+                raise ValueError('the database is truncated')
+    except (OSError, tarfile.TarError, KeyError, ValueError) as error:
+        raise EmulatorError(f'The pinned emulator database could not be read: {error}') from error
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=folder, prefix='.romdb-', delete=False) as temp:
+            temp_path = Path(temp.name)
+            temp.write(content)
+        os.replace(temp_path, folder / 'mupen64plus.ini')
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
 def current(folder: Path, log=print) -> Path:
     """The installed emulator, its frontend and plugins built again if this version's source differs from what built
     them (an install older than that, without the headers to build them, is installed again)."""
+    _database(folder, log)
     stamp = folder / "programs.sha256"
     programs = ("mupenre-frontend", *(f"{name}.{SO}" for name in ("input", "video", "audio")))
     if (stamp.is_file() and stamp.read_text().strip() == _stamp()
@@ -155,6 +203,7 @@ def build(dest: Path, cmake: Path, log=print) -> None:
         _programs(dest, run)
         shutil.copyfile(built, dest / f"libmupen64plus.{SO}")
         shutil.copyfile(rsp / f"mupen64plus-rsp-hle.{SO}", dest / f"rsp-hle.{SO}")
+        shutil.copyfile(core / 'data' / 'mupen64plus.ini', dest / 'mupen64plus.ini')
     shutil.rmtree(source, ignore_errors=True)  # what runs is kept; the pinned archives stay in .downloads
 
 
@@ -399,6 +448,7 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
     if on_call is not None and record is not None:
         raise ValueError('Choose either recorded files or streamed calls, not both.')
     folder = current(folder)
+    env['EMU_DATA'] = str(folder.resolve())
     with tempfile.TemporaryDirectory(prefix="decomp-emulator-") as tmp:  # its configuration and anything it writes
         env["EMU_CONFIG"] = tmp
         stream_stop, stream_errors, stream_thread, server = threading.Event(), [], None, None
