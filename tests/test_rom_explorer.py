@@ -168,7 +168,7 @@ def test_later_scene_retains_prior_runtime_assets_and_bank_members():
 
     bank=dict(offset=8,size=8,kind='3d model',layout='runtime-packed-model',codec='yay0',
               meshes=[dict(name='Mesh 1',commands='aa',base=0,vertices=3,triangles=1)],vertices=3,triangles=1)
-    previous=dict(bank,meshes=[dict(name='Another name',commands='aa',base=0,vertices=3,triangles=1),
+    previous=dict(bank,truncated=True,meshes=[dict(name='Another name',commands='aa',base=0,vertices=3,triangles=1),
                                dict(name='Mesh 2',commands='bb',base=0,vertices=4,triangles=2)])
     texture=dict(offset=32,size=4,kind='image',layout='runtime-observed-texture')
     palette=dict(texture,palette_offset=100)
@@ -178,6 +178,7 @@ def test_later_scene_retains_prior_runtime_assets_and_bank_members():
     assert assets[2] == palette
     assert [m['commands'] for m in bank['meshes']] == ['aa','bb']
     assert (bank['vertices'],bank['triangles']) == (7,3)
+    assert bank['truncated'] is True
 
 
 def test_later_scene_does_not_keep_conflicting_runtime_sound_bases():
@@ -956,9 +957,9 @@ def test_rescan_retains_stronger_capture_and_combines_texture_choices():
     from decompnet.app.rom_scan_worker import _retain_assets
 
     inferred = dict(offset=8, size=16, kind='image', layout='runtime-indexed-sprite-stream',
-                    palette='aa', confidence='inferred', reason='inferred',
+                    palette='aa', confidence='inferred', reason='inferred', truncated=True,
                     textures=[dict(preview_settings={'offset': 1})], texture_count=1)
-    captured = dict(inferred, confidence='validated', reason='captured',
+    captured = dict(inferred, confidence='validated', reason='captured', truncated=False,
                     textures=[dict(preview_settings={'offset': 2})])
     assets = [inferred]
     _retain_assets(assets, [captured])
@@ -966,3 +967,4 @@ def test_rescan_retains_stronger_capture_and_combines_texture_choices():
     assert assets[0]['confidence'] == 'validated' and assets[0]['reason'] == 'captured'
     assert {x['preview_settings']['offset'] for x in assets[0]['textures']} == {1, 2}
     assert assets[0]['texture_count'] == 2
+    assert assets[0]['truncated'] is True

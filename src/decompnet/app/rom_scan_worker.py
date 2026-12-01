@@ -34,6 +34,7 @@ def _retain_assets(assets, previous):
             assets.append(old)
             by_key[key(old)] = old
             continue
+        truncated = current.get('truncated') is True or old.get('truncated') is True
         for field in ('textures','meshes'):
             if not isinstance(current.get(field),list) or not isinstance(old.get(field),list):
                 continue
@@ -59,6 +60,8 @@ def _retain_assets(assets, previous):
             current.update(old)
             current.update(combined)
             current.update(counts)
+        if truncated:
+            current['truncated'] = True
     # Separate scenes can expose conflicting relocations for the same sound
     # bank. As in the runtime scanner, neither base is a playable verdict.
     bases = {}
