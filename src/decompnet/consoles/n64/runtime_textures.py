@@ -141,13 +141,16 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 packed += runtime_packed_graphics.regions(image, snapshots, progress=progress)
                 sounds += runtime_audio.regions(image, snapshots) + (runtime_ptr_audio.regions(image, snapshots) if raw_samples else [])
             scene_captures = []
+            scene_frames = []
             if scene:
                 log('Observing the requested later scene with the controller script.')
                 progress(dict(phase='Observing the requested scene',done=0,total=1))
                 end = scene['vis']
                 late = {vi:Path(folder)/f'scene-{vi}.ram' for vi in (end//2,3*end//4,end)}
+                # The last VI may stop the emulator before another task is submitted.
+                task_dumps = {vi:Path(folder)/f'scene-task-{vi}.ram' for vi in (end//2,3*end//4,9*end//10,end-max(1,end//100))}
                 try:
-                    extra = capture(rom,end,inputs=scene['inputs'],dumps=late,timeout=180,expansion_pak=expansion,
+                    extra = capture(rom,end,inputs=scene['inputs'],dumps=late,vi_frame_dumps=task_dumps,timeout=180,expansion_pak=expansion,
                                          controller_pak=scene.get('controller_pak', False))
                 except emulator.EmulatorError as error:
                     raise NetworkError(f'The later-scene observation failed: {error}. Try the controller sequence again.') from error
@@ -155,6 +158,11 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 if extra.timed_out or len(captures) != len(late):
                     raise NetworkError('The later-scene observation did not finish. Try a shorter duration or sequence.')
                 scene_captures = captures
+                scene_frames = [(path.read_bytes(), Path(str(path)+'.task').read_bytes())
+                                for path in task_dumps.values()
+                                if path.is_file() and Path(str(path)+'.task').is_file()]
+                if not scene_frames:
+                    log('No submitted graphics tasks were captured in the requested scene.')
                 snapshots += captures
                 direct += runtime_textures.regions(image,captures)
                 packed += runtime_packed_graphics.regions(image,captures,progress=progress)
@@ -262,6 +270,9 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
             frame_assets = []
             recognizers = [module for module in (runtime_lzw_textures, runtime_deflate_ci8, runtime_lsb_lz, runtime_variable_lz, runtime_variable_lz_models, runtime_generated_lz_models)
                            if module.has_resources(image, check)]
+            if recognizers and scene_frames:
+                for module in recognizers:
+                    frame_assets += module.regions(image, scene_frames, check=check)
             if recognizers and not run.timed_out:
                 log('Checking submitted graphics frames for compressed textures and models.')
                 for inputs in ('', loaded_code.inputs(VIS[-1]), *([pak_inputs] if pak_inputs else [])):

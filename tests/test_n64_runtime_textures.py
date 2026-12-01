@@ -213,20 +213,21 @@ def test_observation_retries_timeout_only_before_any_video(tmp_path, monkeypatch
 
 def test_crashed_passive_observation_retries_without_stale_dumps(tmp_path, monkeypatch):
     emulator = runtime_textures.emulator
-    dump, frame = tmp_path/'ram', tmp_path/'frame'
+    dump, frame, vi_frame = tmp_path/'ram', tmp_path/'frame', tmp_path/'vi-frame'
     calls = []
     def run(rom, vis, **kwargs):
         calls.append(kwargs)
         if len(calls) == 1:
-            dump.write_bytes(b'stale'); frame.write_bytes(b'stale')
+            for path in (dump, frame, vi_frame, Path(str(frame)+'.task'), Path(str(vi_frame)+'.task')):
+                path.write_bytes(b'stale')
             raise emulator.EmulatorCrashError('signal')
-        assert not dump.exists() and not frame.exists()
+        assert all(not path.exists() for path in (dump, frame, vi_frame, Path(str(frame)+'.task'), Path(str(vi_frame)+'.task')))
         assert kwargs['breaks'] == (0xffffffff,)
         dump.write_bytes(b'fresh')
         return emulator.Run(vis=vis, dumps={vis: dump})
     monkeypatch.setattr(emulator, 'run', run)
     result = emulator.run_observation(tmp_path/'game', 100, dumps={100:dump}, frame_dumps={1:frame},
-                                      log=lambda _:None)
+                                      vi_frame_dumps={50:vi_frame}, log=lambda _:None)
     assert result.dumps[100].read_bytes() == b'fresh' and len(calls) == 2
 
 
@@ -1114,3 +1115,37 @@ def test_runtime_rescan_does_not_replace_a_captured_sprite_with_an_inference(tmp
     assets = runtime_textures.observe(b'analysis', rom, sha1(rom.read_bytes()).hexdigest())
     assert len(assets) == 1
     assert assets[0]['confidence'] == 'validated' and assets[0]['reason'] == 'captured'
+
+
+def test_requested_scene_passes_submitted_tasks_to_compressed_asset_readers(tmp_path, monkeypatch):
+    from decompassets.n64 import runtime_lsb_lz, runtime_packed_graphics
+
+    rom = tmp_path/'game.z64'
+    rom.write_bytes(bytes.fromhex('80371240') + b'original')
+    monkeypatch.setattr(runtime_textures.emulator, 'installed', lambda: tmp_path)
+    monkeypatch.setattr(detector, 'regions', lambda *_: [])
+    monkeypatch.setattr(runtime_packed_graphics, 'regions', lambda *args, **kwargs: [])
+    monkeypatch.setattr(runtime_lsb_lz, 'has_resources', lambda *_: True)
+    calls = []
+
+    def run(path, vis, *, dumps=None, frame_dumps=None, vi_frame_dumps=None, **kwargs):
+        for dump in (dumps or {}).values():
+            dump.write_bytes(b'ram')
+        for dump in (frame_dumps or {}).values():
+            dump.write_bytes(b'opening')
+            Path(str(dump)+'.task').write_bytes(b'task')
+        if vi_frame_dumps:
+            calls.append((vis, kwargs.get('inputs'), kwargs.get('controller_pak'), sorted(vi_frame_dumps)))
+            for dump in vi_frame_dumps.values():
+                dump.write_bytes(b'late')
+                Path(str(dump)+'.task').write_bytes(b'task')
+        return runtime_textures.emulator.Run(vis=vis, frame_dumps=frame_dumps or {})
+
+    monkeypatch.setattr(runtime_textures.emulator, 'run', run)
+    monkeypatch.setattr(runtime_lsb_lz, 'regions', lambda image, frames, **kwargs:
+                        [dict(offset=100, size=16, kind='image', layout=runtime_lsb_lz.LAYOUT)]
+                        if any(ram == b'late' and task == b'task' for ram, task in frames) else [])
+    result = runtime_textures.observe(b'image', rom, sha1(rom.read_bytes()).hexdigest(),
+        context={'runtime_scene':dict(vis=12000, inputs='600:START,608:', controller_pak=True)})
+    assert calls == [(12000, '600:START,608:', True, [6000, 9000, 10800, 11880])]
+    assert any(asset.get('layout') == runtime_lsb_lz.LAYOUT for asset in result)
