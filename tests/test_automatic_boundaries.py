@@ -2699,3 +2699,39 @@ def test_unentered_lui_after_return_stays_data_before_called_frame(case):
         assert any(fn.rom == 12 and fn.size == 24 for fn in result)
     else:
         assert not removed
+
+
+@pytest.mark.parametrize('case', ['padding', 'gap_call', 'gap_pointer', 'head_pointer', 'nonzero',
+                                  'unclosed', 'data', 'overlay', 'not_called', 'unparsed_call', 'unparsed_address'])
+def test_two_unentered_zero_words_at_the_start_of_a_code_mapping(case):
+    target = BASE+16
+    call = 0x0c000000 | ((target >> 2) & 0x03ffffff)
+    leaf = [0xafa50004, 0xafa60008, 0xafa7000c, 0x240a0001, 0xa48a0030,
+            0xa4850032, 0xa4860034, 0xa4870036, 0x87ab0012, 0x03e00008, 0xa48b0038]
+    if case == 'unclosed':
+        leaf[-2] = 0x24020001
+    words = [call if case != 'not_called' else 0x24020001, 0, 0, 0, *leaf]
+    if case == 'gap_call':
+        words[1] = 0x0c000000 | (((BASE+12) >> 2) & 0x03ffffff)
+    if case == 'nonzero':
+        words[3] = 0x24020001
+    if case == 'gap_pointer':
+        words.extend([BASE+12])
+    if case == 'head_pointer':
+        words.extend([BASE+8])
+    if case == 'unparsed_call':
+        words.extend([0x0c000000 | (((BASE+12) >> 2) & 0x03ffffff), 0])
+    if case == 'unparsed_address':
+        words.extend([0x3c088000, 0x3508100c])
+    image, parts, _ = fixture(words, cuts=(0, 8, 12, 16, 16+len(leaf)*4))
+    functions = [replace(parts[0], segment='caller'), parts[1], parts[3]]
+    segments = [Segment('caller', 0, 8, BASE), Segment('code', 8, 16+len(leaf)*4, BASE+8)]
+    if case == 'overlay':
+        segments.append(Segment('overlay', 8, 16+len(leaf)*4, BASE+8))
+    if case in ('unparsed_call', 'unparsed_address'):
+        start = 16+len(leaf)*4
+        segments.append(Segment('unparsed', start, start+8, BASE+start))
+    data = [DataSymbol('gap', BASE+12, 12, 4, 'data')] if case == 'data' else []
+    result = repair(functions, data, image, consoles.get('n64'), segments, log=lambda _: None)
+    assert (BASE+8 in {fn.vram for fn in result}) is (case != 'padding')
+    assert BASE+16 in {fn.vram for fn in result}
