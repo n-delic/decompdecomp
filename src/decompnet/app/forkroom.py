@@ -189,7 +189,7 @@ def save_head(net, slug: str, tip: str) -> None:
         if row is None:
             return
         cfg = json.loads(row['config'])
-        if 'link' not in cfg:
+        if 'link' not in cfg:  # (stopped: the next pull after it starts again asks from the older head)
             return  # a pull finishing after unlink must not recreate the connection
         if (cfg.get("link") or {}).get("head") != tip:
             cfg.setdefault("link", {})["head"] = tip
