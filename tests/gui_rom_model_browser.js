@@ -19,6 +19,18 @@ context.labeledRegion={detected_asset:{media:'model',vertices:4,triangles:2,mesh
 const html=vm.runInContext('romNativeModelHTML(labeledRegion)',context);
 assert.match(html,/Mesh 1 · 4 vertices/);
 assert.doesNotMatch(html,/undefined/);
+context.romView=()=>({report:{regions:[
+  {detected_asset:{animation_family:'packed-motion',animation_group:100,offset:30,label:'Motion 2',frames:12}},
+  {evidence:[{animation_family:'packed-motion',animation_group:100,offset:30,label:'Motion 2',frames:12},
+             {animation_family:'packed-motion',animation_group:100,offset:40,label:'Motion 10',frames:24},
+             {animation_family:'packed-motion',animation_group:200,offset:50,label:'Other file',frames:2}]},
+]}});
+context.manualRegion={detected_asset:{manual_animation_family:'packed-motion',animation_group:100},annotation:{preview_settings:{animation:40}}};
+const manual=vm.runInContext('romManualAnimationHTML(manualRegion)',context);
+assert.match(manual,/association is not verified/);
+assert.match(manual,/value="40" selected>Motion 10/);
+assert.equal((manual.match(/Motion 2/g)||[]).length,1);
+assert.doesNotMatch(manual,/Other file/);
 const textured={...asset,layout:'runtime-paired-ci8-view',label:'Captured textured view'};
 const local={...asset,layout:'paired-resource-models',label:'Local mesh'};
 context.multiple={regions:[{id:'paired',kind:'3d model',detected_asset:local,evidence:[local,textured]}]};

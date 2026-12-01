@@ -409,6 +409,8 @@ function setup(){
     assert.equal(t.run('romAssetOptions(body).palette_block_offset'),undefined);
     body.querySelector('[data-asset-source]').value='decoded';body.querySelector('[data-asset-format]').value='rgba5551-be';
     assert.equal(t.run('romAssetOptions(body).palette_block_offset'),undefined);
+    body.querySelector('[data-manual-animation]').value='1234';
+    assert.equal(t.run('romAssetOptions(body).animation'),'1234');
   }
   console.log('ROM Explorer lifecycle, sorting and notes passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});
