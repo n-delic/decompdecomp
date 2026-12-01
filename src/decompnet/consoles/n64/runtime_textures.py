@@ -261,6 +261,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
             # palette: the game may reuse its memory before the next snapshot.
             from decompassets.n64 import (
                 runtime_deflate_ci8,
+                runtime_dictionary_sprites,
                 runtime_generated_lz_models,
                 runtime_lsb_lz,
                 runtime_lzw_textures,
@@ -268,7 +269,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 runtime_variable_lz_models,
             )
             frame_assets = []
-            recognizers = [module for module in (runtime_lzw_textures, runtime_deflate_ci8, runtime_lsb_lz, runtime_variable_lz, runtime_variable_lz_models, runtime_generated_lz_models)
+            recognizers = [module for module in (runtime_lzw_textures, runtime_deflate_ci8, runtime_dictionary_sprites, runtime_lsb_lz, runtime_variable_lz, runtime_variable_lz_models, runtime_generated_lz_models)
                            if module.has_resources(image, check)]
             if recognizers and scene_frames:
                 for module in recognizers:
