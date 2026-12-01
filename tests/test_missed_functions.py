@@ -1266,3 +1266,20 @@ def test_staged_recovery_replaces_the_completed_scan_progress(tmp_path, monkeypa
     config = tmp_path / 'game.yaml'
     config.write_text(yaml.safe_dump(splat_config()))
     assert missed_functions(config, image(), log=Log()) == [(0x1010, 0x1020, 0x80001010)]
+
+
+def test_executed_overlapping_candidate_keeps_existing_function(tmp_path, monkeypatch):
+    from decompnet.consoles.n64 import code, emulator
+
+    cfg = splat_config()
+    cfg['segments'] = [s for s in cfg['segments'] if not isinstance(s, dict) or s.get('start') != 0x1010]
+    config = tmp_path / 'game.yaml'
+    original = yaml.safe_dump(cfg)
+    config.write_text(original)
+    known = [(0x1000, 0x1010, 0x80001000), (0x1020, 0x1028, 0x80001020)]
+    body = (0x1008, 0x1020, 0x80001008)
+    monkeypatch.setattr(code, 'complete_gaps', lambda *a, **kw: [])
+    monkeypatch.setattr(code, '_bodies_inside_code', lambda *a, **kw: [])
+    monkeypatch.setattr(emulator, 'installed', lambda: None)
+    assert missed_functions(config, image(), log=lambda *_: None, known_functions=known, executed_bodies=[body]) == []
+    assert config.read_text() == original

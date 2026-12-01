@@ -136,6 +136,29 @@ def extent(image, start, end, vram, order, cpu="", *, table_ranges=(), mapping_c
             'extent_bytes':highest-start,'step_limit':bool(pending),'unresolved_transfers':indirect}
 
 
+def _overlapping_frames(image, fn, spans, order, cpu, table_ranges, check):
+    """Review a closed frame hidden after a return inside an existing split function."""
+    from .mips_code_recovery import MAX_BYTES, called_extent
+
+    lo, end, base = fn['rom'], fn['rom']+fn['size'], fn['vram']
+    owners = [(a, b, v) for a, b, v in spans if a <= lo < end <= b and v+lo-a == base]
+    if len(owners) != 1:
+        return
+    _, bank_end, _ = owners[0]
+    for at in range(lo+8, end, 4):
+        if not at & 0xfff:
+            check()
+        if int.from_bytes(image[at-8:at-4], order) != JR_RA or not is_frame(int.from_bytes(image[at:at+4], order)):
+            continue
+        address = base+at-lo
+        size = called_extent(image, at, min(bank_end, at+MAX_BYTES), address,
+                             big_endian=order == 'big', cpu=cpu, table_ranges=table_ranges)
+        if size is not None and size >= 64:
+            yield dict(rom_offset=at, vram=address, gap_start=at, gap_end=at+size,
+                       region='overlapping detected function', evidence='closed frame following a return',
+                       overlapping_function=fn['name'], incoming=[], pointer_references=[])
+
+
 def audit(image, segments, functions, *, big_endian=True, cpu="", progress=lambda _:None, data_mappings=(),
           review_ranges=(), full_scan=False, check=lambda:None, entrypoints=(), callback_checkpoint=None,
           candidate_store=None):
@@ -218,6 +241,12 @@ def audit(image, segments, functions, *, big_endian=True, cpu="", progress=lambd
         check()
         if not index % 128:progress({'phase':'Checking detected function boundaries','step':1,'steps':6,'done':index,'total':len(functions)})
         if fn.get('handwritten'):continue
+        if full_scan:
+            for candidate in _overlapping_frames(image, fn, spans, order, cpu, table_ranges, check):
+                offset = candidate['rom_offset']
+                if review_ranges and not any(lo <= offset and candidate['gap_end'] <= hi for lo, hi in review_ranges):
+                    continue
+                candidates.setdefault((offset, candidate['vram']), candidate)
         reason=boundary_reason(image[fn['rom']:fn['rom']+fn['size']],big_endian)
         if not reason:continue
         offset=fn['rom']+fn['size'];target=fn['vram']+fn['size']

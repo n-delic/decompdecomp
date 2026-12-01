@@ -477,3 +477,34 @@ def test_boundary_scan_preserves_a_match_saved_during_analysis(tmp_path):
     row = net.store.one("SELECT status,meta FROM functions WHERE project_id=?", proj['id'])
     assert row['status'] == 'matched'
     assert json.loads(row['meta']) == {'saved': True}
+
+
+def test_full_audit_surfaces_closed_frame_overlapping_an_existing_function():
+    from decompnet.arch.audit_spool import CandidateSpool
+
+    body = words(0x27bdffe0, 0xafbf001c, *[0x24020000 + i for i in range(14)],
+                 0x8fbf001c, 0x03e00008, 0x27bd0020)
+    image = bytearray(0x1100)
+    image[0x1000:0x1008] = words(0x03e00008, 0)
+    image[0x1008:0x1008+len(body)] = body
+    segments = [dict(rom_start=0x1000, rom_end=0x1100, vram=0x80001000)]
+    functions = [dict(name='old', rom=0x1000, vram=0x80001000, size=24),
+                 dict(name='fragment', rom=0x1018, vram=0x80001018, size=len(body)-16)]
+    assert not any(row['rom_offset'] == 0x1008 for row in
+                   audit(bytes(image), segments, functions)['candidates'])
+    with CandidateSpool() as spool:
+        report = audit(bytes(image), segments, functions, full_scan=True, candidate_store=spool)
+        row, = [row for row in report['candidates'] if row['rom_offset'] == 0x1008]
+        assert row['overlapping_function'] == 'old'
+        assert row['region'] == 'overlapping detected function'
+        assert row['extent_bytes'] == len(body) and row['direct_flow_closed'] and row['review_only']
+    # A frame without the preceding return and an ambiguous mapping are not sufficient.
+    image[0x1000:0x1004] = words(0x10000001)
+    assert not any(row['rom_offset'] == 0x1008 for row in
+                   audit(bytes(image), segments, functions, full_scan=True)['candidates'])
+    image[0x1000:0x1004] = words(0x03e00008)
+    assert not any(row['rom_offset'] == 0x1008 for row in
+                   audit(bytes(image), segments+segments, functions, full_scan=True)['candidates'])
+    assert not any(row['rom_offset'] == 0x1008 for row in
+                   audit(bytes(image), segments, functions, full_scan=True,
+                         review_ranges=[(0x1080, 0x1100)])['candidates'])
