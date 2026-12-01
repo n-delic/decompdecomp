@@ -95,7 +95,7 @@ class Serve:
     """A real `decomp serve` in a subprocess of its own home, with no DISPLAY and no WAYLAND_DISPLAY, printing what
     it prints; the way it runs on a server, read here like a user would."""
 
-    def __init__(self, home: Path, restart: dict | None = None):
+    def __init__(self, home: Path, restart: dict | None = None, own_group: bool = False):
         home.mkdir(parents=True, exist_ok=True)
         free = socket.socket()
         free.bind(("127.0.0.1", 0))
@@ -113,8 +113,10 @@ class Serve:
             argv[-1:] = ["--port", str(port), "serve"]
         self.asked = port
         self.lines: list[str] = []
+        # own_group (Windows): a process group of its own, so a Ctrl-Break sent to it reaches it and not pytest
+        group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if own_group and os.name == "nt" else {}
         self.proc = subprocess.Popen(argv, env=env,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **group)
         threading.Thread(target=self._read, daemon=True).start()
         for _ in range(300):  # it answers /health once the server runs (the port it took is in server.json)
             try:
@@ -280,6 +282,30 @@ def test_only_the_newest_codes_wait(monkeypatch):
     with pytest.raises(ValueError):
         sessions.spend(codes[0])
     assert all(sessions.valid(sessions.spend(code)) for code in codes[1:])
+
+
+def test_codes_made_at_once_both_work(monkeypatch):
+    """The TUI's `b` (its own thread) and `decomp serve` run again (the server's thread) make a code at the same
+    moment: neither costs the other its code. The TUI's stops partway, at its second look at the clock (the codes
+    still waiting already read), while the other is made."""
+    sessions, other, done, reads, real = Sessions(), [], threading.Event(), [], time.monotonic
+
+    def server_thread() -> None:
+        other.append(sessions.new_code())
+        done.set()
+
+    def clock() -> float:
+        if threading.current_thread() is threading.main_thread():
+            reads.append(1)
+            if len(reads) == 2:  # (the first is _fresh's own, before it reads the codes)
+                threading.Thread(target=server_thread, daemon=True).start()
+                done.wait(0.5)  # (with the lock the other waits for this one instead: half a second, then on)
+        return real()
+
+    monkeypatch.setattr(sessions_module, "time", argparse.Namespace(monotonic=clock))
+    mine = sessions.new_code()
+    assert done.wait(5)
+    assert sessions.valid(sessions.spend(mine)) and sessions.valid(sessions.spend(other[0]))
 
 
 def test_an_update_restarts_serve_as_serve(monkeypatch):
@@ -458,3 +484,66 @@ def test_a_signal_stops_serve_as_quit_does(tmp_path, signame):
         assert serve.proc.wait(timeout=30) == 0, "\n".join(serve.lines)  # not -15 or -1: death by the signal
     finally:
         serve.stop()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Ctrl-Break: Windows")
+def test_ctrl_break_stops_serve_as_quit_does(tmp_path):
+    """Windows' Ctrl-Break (SIGBREAK) ends `decomp serve` through quit_app too, and exits 0: not 0xC000013A, which is
+    a process Ctrl-Break ended where it stood. (The signal test above can't send it: it's POSIX only.)"""
+    serve = Serve(tmp_path / "home", own_group=True)
+    try:
+        serve.link()  # (printed once its handlers are in place)
+        serve.proc.send_signal(signal.CTRL_BREAK_EVENT)
+        assert serve.proc.wait(timeout=30) == 0, "\n".join(serve.lines)
+    finally:
+        serve.stop()
+
+
+HANGS = """
+import asyncio, signal, socket
+import uvicorn
+from decompnet.app import cli
+
+async def app(scope, receive, send):
+    if scope["type"] == "lifespan":
+        while (await receive())["type"] != "lifespan.shutdown":
+            await send({"type": "lifespan.startup.complete"})
+        await send({"type": "lifespan.shutdown.complete"})
+        return
+    print("asked", flush=True)
+    await asyncio.sleep(600)  # a request that doesn't end: a helper's open MCP stream, say
+
+sock = socket.socket()
+sock.bind(("127.0.0.1", 0))
+sock.listen()
+server = uvicorn.Server(cli.server_config(app))
+signal.signal(signal.SIGTERM, lambda signum, frame: setattr(server, "should_exit", True))  # the server stops
+print(sock.getsockname()[1], flush=True)
+server.run(sockets=[sock])
+print("stopped", flush=True)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a signal to a process: POSIX")
+def test_a_signal_doesnt_wait_for_a_request_that_never_ends():
+    """A stopped server gives requests still running SHUTDOWN_GRACE_SECONDS, then ends them: with no limit, one that
+    never ended kept the app up for good. The web server as the app sets it up (server_config), stopped by a signal,
+    before an app that hangs. (`decomp serve` doesn't wait at all: a signal there goes to quit_app, _serve.)"""
+    from decompnet.app import cli
+
+    proc = subprocess.Popen([sys.executable, "-c", HANGS], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    hanging = None
+    try:
+        port = int(proc.stdout.readline())
+        hanging = socket.create_connection(("127.0.0.1", port))
+        hanging.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        while (line := proc.stdout.readline()) and line.strip() != "asked":  # the request is in the app now
+            pass
+        asked = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        said = proc.communicate(timeout=30)[0]
+        assert "stopped" in said and time.monotonic() - asked < cli.SHUTDOWN_GRACE_SECONDS + 10, said
+    finally:
+        if hanging is not None:
+            hanging.close()
+        proc.kill()

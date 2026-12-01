@@ -1215,3 +1215,37 @@ def test_compiler_profile_jobs_stream_progress_and_reuse_active_task(app, monkey
         release.set()
     bad = client.post('/api/compiler/test-default', headers={'X-Decomp': '1'}, json={**data, 'action': 'unsupported'})
     assert bad.status_code == 400
+
+
+def test_your_own_try_in_the_gui_is_not_held_to_an_agents_compile_limit(app, monkeypatch):
+    """#286: the claim's compile limit is for agents spending a plan's tokens. Try claims the function as "you", so
+    past a small function's limit every Try came back "Not compiled: … Call release_function now …", which the GUI
+    showed as a bare "It didn't compile:"."""
+    from decompnet import network
+    from decompnet.network import compile_limit, stall_budget
+
+    from .test_loading import tiny_game
+
+    client, net, _ = app
+    slug = "try-limit"
+    tiny_game(net, slug)
+    you, _ = net.local_agent("you")
+    net.claim_row(you, slug, "func_0")
+    fn = net._function("func_0", slug)
+    with net.store.tx() as db:  # a claim past an agent's limit: none of its compiles built
+        for _ in range(compile_limit(stall_budget(fn["n_insns"]))):
+            db.execute("INSERT INTO attempts(function_id,agent_id,score,compiled,context_version,source,created_at) "
+                       "VALUES(?,?,NULL,0,1,'int func_0(){}',?)", (fn["id"], you.id, time.time()))
+    built = []
+    monkeypatch.setattr(network.Network, "attempt", lambda self, agent, name, source, project=None: (
+        built.append((agent.name, name)) or {"text": "❌ COMPILE ERROR (context v1)\nfunc_0.c:1: error",
+                                            "score": None, "matched": False}))
+    response = client.post("/api/try", headers={"X-Decomp": "1"},
+                           json={"slug": slug, "name": "func_0", "source": "int func_0(void) { return 0; }"})
+    assert response.status_code == 200, response.text
+    assert built == [("you", "func_0")]  # it was built
+    assert "Not compiled" not in response.json()["text"]
+    # and your compile results don't count down a limit you don't have
+    assert "left on this claim" not in net.stall_note(fn["id"], you.id)
+    assert "last compile without a better score" not in net.stall_note(fn["id"], you.id)
+    net.remove_project(slug)

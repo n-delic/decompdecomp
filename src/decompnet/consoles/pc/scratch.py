@@ -208,6 +208,11 @@ EXPORTS, IMPORTS, EXCEPTIONS, BASE_RELOCATIONS = 0, 1, 3, 5  # the data director
 SECTION_HEADER_BYTES, SECTION_FLAGS_AT = 40, 36
 CODE_AND_EXECUTABLE = 0x20000020  # IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE
 PE_PROBE_BYTES, PE_HEADERS_BYTES = 0x1000, 0x200  # is_pe reads this much of a file, or the PE header and this much more
+# an Xbox game's view (consoles/xbox/scratch.py pe_view) holds its XBE whole, and says in the DOS header where: "XBEH",
+# then its place and size in the view. In the XBE: the base address at 0x104, the section count and the section
+# headers' address at 0x11C, and 56-byte section headers (flags, address, VirtualSize...)
+XBE_MARK, XBE_MAGIC = 0x28, b"XBEH"
+XBE_BASE_AT, XBE_SECTIONS_AT, XBE_SECTION_BYTES = 0x104, 0x11C, 56
 # the import directory: 20-byte descriptors, each with a table of entries (a name's address, or an ordinal): 4 bytes
 # each in a 32-bit program, the ordinal flag their top bit; 8 bytes in a 64-bit one
 IMPORT_DESCRIPTOR_BYTES = 20
@@ -286,10 +291,36 @@ def read_pe(data: bytes) -> PE:
         flags = struct.unpack_from("<I", data, header + SECTION_FLAGS_AT)[0]
         sections.append(Section(name.rstrip(b"\0").decode("latin-1"), base + va, vsize, offset,
                                 min(size, max(0, len(data) - offset)), bool(flags & CODE_AND_EXECUTABLE)))
+    xbe = _xbe_vsizes(data, count)  # (an Xbox game's view: each section as the XBE maps it, for loaded_size)
+    for s in sections:
+        if 0 < xbe.get(s.va, 0) < s.vsize:
+            s.vsize = xbe[s.va]
     pe = PE(data, base, image_size, base + entry_rva, timestamp, sections, x64=magic == PE32_PLUS_MAGIC,
             directories=opt + DIRECTORIES_AT[magic])
     pe.imports = _imports(pe)
     return pe
+
+
+def _xbe_vsizes(data: bytes, most: int) -> dict[int, int]:
+    """An Xbox game's view: the XBE's own VirtualSize of each of its sections, by address (empty for a Windows
+    program). The view writes each section's VirtualSize as at least its bytes in the file, and can't say less: its
+    bytes' SHA-1 is the game's identity. So the XBE inside it, kept whole, says how much of each the loader maps."""
+    if data[XBE_MARK:XBE_MARK + 4] != XBE_MAGIC or len(data) < XBE_MARK + 12:
+        return {}
+    at, size = struct.unpack_from("<II", data, XBE_MARK + 4)
+    xbe = data[at:at + size]
+    if len(xbe) < XBE_SECTIONS_AT + 8 or xbe[:4] != XBE_MAGIC:
+        return {}
+    base = struct.unpack_from("<I", xbe, XBE_BASE_AT)[0]
+    count, table = struct.unpack_from("<II", xbe, XBE_SECTIONS_AT)
+    out = {}
+    for number in range(min(count, most)):  # (no more than the view's own sections)
+        header = table - base + XBE_SECTION_BYTES * number
+        if header < 0 or header + 12 > len(xbe):
+            break
+        va, vsize = struct.unpack_from("<II", xbe, header + 4)
+        out[va] = vsize
+    return out
 
 
 def _imports(pe: PE) -> dict[int, str]:
@@ -453,9 +484,9 @@ class Build:
         elif self.own is None and (near := self.stand_in):
             bits = "64-bit " if self.x64 else ""
             year, theirs = VISUAL_STUDIO[self.version], f"{Build(self.machine, *near).compiler}{bits and ', 64-bit'}"
-            # (#278: the user's own copy of its version builds such a game exactly, a 64-bit one with the copy's
-            # 64-bit compiler: kits/visualcpp.py)
-            own = (f"; or set up your own Visual C++ {year} copy{' with its 64-bit compiler' if self.x64 else ''} in "
+            # (#278: the user's own copy of its version builds such a game, with the nearest build of it they have
+            # (own_copy), and only with the copy's compiler for the game's width: kits/visualcpp.py reads each)
+            own = (f"; or set up your own Visual C++ {year} copy with its {'64' if self.x64 else '32'}-bit compiler in "
                    "Setup (the Visual C++ kit)")
             if self.newer_than_pack:
                 newest = "64-bit compiler decompdecomp has" if self.x64 else "decompdecomp has"

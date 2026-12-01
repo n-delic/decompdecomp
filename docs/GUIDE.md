@@ -298,6 +298,69 @@ window; the tray icon where available (or `decomp`) brings it back. **Quit** end
 **Updates.** When a new version is available, the app asks you one time. One click installs it and restarts the app.
 Helper agents continue their work. To change this behavior, go to Settings.
 
+## On a server: decomp serve
+
+decompdecomp needs no desktop. On a machine with no screen to open a window on — a server in a colo, say —
+`decomp serve` runs the same app in a terminal: the server, the agents and the autopilot, with a text front end (the
+TUI) in place of the window. The full GUI reaches your own browser through an SSH tunnel. Use the TUI, the browser,
+or both at once.
+
+`decomp serve` takes no options and stays in the foreground, so run it inside `screen` or `tmux` to keep it running
+after you log out:
+
+```
+screen -S decomp
+decomp serve
+```
+
+Detach with `Ctrl-A d` (`tmux`: `Ctrl-B d`) and log out; later, `screen -r decomp` (`tmux attach`) brings the TUI
+back. When it updates itself, it comes back as `decomp serve` again.
+
+**The TUI.** Three screens — `1` your projects, `2` the function map, `3` the agents at work and the app's log —
+with `?` listing the keys. This first version only reads: everything that changes a project is done in the browser.
+`q` (or `Ctrl-C`) stops decompdecomp and its agents (it asks first); to leave it running, detach from `screen` or
+`tmux` instead. `kill` or `decomp stop` in another shell stops it cleanly too: helpers stopped and progress saved,
+as Quit does. What the screens show is in [TUI.md](TUI.md).
+
+**The browser.** On your own machine, open a tunnel to the server and browse to the address at the tunnel's end:
+
+```
+ssh -L 6464:127.0.0.1:6464 user@server
+```
+
+The second 6464 is the app's port on the server: it's 6464 unless something else there holds it, and the TUI's top
+line shows the one it took. The first is the port on your machine, and any free one will do — if your own
+decompdecomp already holds 6464, use `ssh -L 6465:127.0.0.1:6464 user@server` and browse to
+`http://127.0.0.1:6465`.
+
+The TUI opens on a one-time link for the browser: select it with the mouse and copy it as anywhere in your terminal
+(`Escape` closes it; `b` shows a fresh one). Open it through the tunnel — on another port at your end, change the
+port in the link to that one. It pairs that browser with the app, and everything works as in the window. Each link
+works once, within 15 minutes; after a restart, pair again. Running `decomp serve` again in another shell, while the
+first one runs, prints a fresh link too. Browsing to the app without pairing shows a page saying how to get a link.
+
+The app still listens on `127.0.0.1` only: nothing is exposed on the network, and reaching it takes a login to the
+server. A paired browser is accepted only under the names `127.0.0.1` and `localhost`, so a web page can't reach the
+app by pointing a name of its own at your machine, and changes still need a header a page from another site can't
+send. Sessions live in the app's memory: a browser stays paired until the app stops. A SOCKS proxy
+(`ssh -D 1080 user@server`) works as well: point the browser at `127.0.0.1:1080`, have it send localhost through
+the proxy, and browse to the app's own address.
+
+Two things the browser can't do on a server: the **Browse…** buttons open a file chooser on the server's screen,
+which a server doesn't have — type the path instead. And a game to import has to be on the server already (copy it
+there with `scp`).
+
+**Colours.** The map uses the window's colours where the terminal shows 256 colours or more, and one basic colour per
+status where it doesn't (the Linux console, or `screen` without `term screen-256color` in `~/.screenrc`). Its colours
+are the dark theme's; for a light terminal, `Ctrl-P` in the TUI picks a light theme.
+
+A copy run from a git checkout is a development copy, with its own projects folder (`~/Decomp-dev`) and port
+(6474): the TUI's top line and its empty projects screen say so.
+
+Where there's no terminal at all (a service, or output to a pipe), `decomp serve` serves the browser only: it prints
+the address and the pairing link, and waits. `Ctrl-C` (on Windows, `Ctrl-Break` too), `kill` or `decomp stop` stops
+it cleanly.
+
 ## Your work
 
 **Saving.** decompdecomp saves the work on each N64, PlayStation and PlayStation 2 project by itself as it changes, as plain

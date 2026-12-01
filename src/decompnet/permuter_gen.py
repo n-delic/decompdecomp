@@ -175,6 +175,9 @@ class Restorer:
                 call = _call_args(text, m.end() - 1)
                 prototype_end = call[1] if call else len(text)
                 continue
+            if not m.group(2) and (end := _function_pointer(text, m, types)):  # `T (*cb)(...)` isn't a temporary
+                prototype_end = end
+                continue
             out.append(text[last:m.start()])
             out.append(f"{m.group(1)}{m.group(2)} = DDctor(" if m.group(2) else f"DDnew_{m.group(1)}(")
             last = m.end()
@@ -379,18 +382,15 @@ def expand_macros(header: str) -> str:
     return "\n".join(lines)
 
 
-# a string or character literal, whose brackets and commas aren't the call's (`f(char s[sizeof("(")])`)
-_LITERAL = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'')
-
-
 def _call_args(text: str, at: int) -> tuple[list[str], int] | None:
     """The arguments of the call whose `(` is at `at` (split at its own commas), and where it ends; None if it
-    doesn't close on this text."""
+    doesn't close on this text. A bracket or comma in a string, a character or a comment isn't the call's
+    (`f(char s[sizeof("(")])`, `f(s32 a /* don't */, s32 b)`)."""
     depth, args, start, i = 0, [], at + 1, at
     while i < len(text):
         ch = text[i]
-        if ch in "\"'" and (literal := _LITERAL.match(text, i)):
-            i = literal.end()
+        if ch in "\"'/" and (skipped := _COMMENT.match(text, i)):
+            i = skipped.end()
             continue
         if ch in "([{":
             depth += 1
@@ -440,13 +440,40 @@ def _parameter_list(arguments: list[str], types: set[str]) -> bool:
     return all(_parameter(argument, types) for argument in arguments)
 
 
+def _statement(text: str, at: int) -> str:
+    """The text of the statement `at` is in, from its start (after the last `;`, `{` or `}`) up to `at`."""
+    return text[max(text.rfind(c, 0, at) for c in ";{}") + 1:at]
+
+
+# a pointer declarator in parentheses, `T (*cb)(...)`'s `*cb` (`**cb`, `* const cb`, `*table[4]`)
+_POINTER_DECLARATOR = re.compile(r"\s*(?:\*\s*(?:(?:const|volatile)\s+)*)+[A-Za-z_]\w*(?:\s*\[[^\]]*\])*\s*")
+_DECLARATION_START = re.compile(r"\s*(?:(?:extern|static|const|volatile|register)\s+)*")
+
+
+def _function_pointer(text: str, match: re.Match, types: set[str]) -> int | None:
+    """Where `T (*name)(parameters)` at `match` ends, if it declares a pointer to a function: on its own
+    (`s32 (*cb)(s32, s32);`) or as a parameter (`extern s32 *fn(s32 (*cb)(s32, s32));`, whose `T *name(` the
+    prototype check never sees). It had the shape of a temporary, `s32(*cb)`, and became `DDnew_s32(*cb)(s32, s32)`,
+    which pycparser refused. A parameter list of types can't be a call's arguments; an empty one can
+    (`Foo(*p)()` calls the temporary), so then it must start a statement, where C++ reads a declaration too."""
+    inner = _call_args(text, match.end() - 1)
+    if inner is None or len(inner[0]) != 1 or not _POINTER_DECLARATOR.fullmatch(inner[0][0]):
+        return None
+    after = re.match(r"\s*\(", text[inner[1]:])
+    parameters = _call_args(text, inner[1] + after.end() - 1) if after else None
+    if parameters is None or not _parameter_list(parameters[0], types):
+        return None
+    if not "".join(parameters[0]).strip() and not _DECLARATION_START.fullmatch(_statement(text, match.start())):
+        return None
+    return parameters[1]
+
+
 def _prototype(text: str, match: re.Match, types: set[str]) -> bool:
     """Whether `T t(...)` at `match` declares a function instead of building a local. #301: agent-written and
     m2c-derived C has prototypes in a body (`extern s32 OSDisableInterrupts(void);`, `void fn_8011176C(void **,
     void *, void *)`), which this took for `T t = DDctor(...)`: one such line made the permuter unable to read the
     whole function."""
-    statement = text[max(text.rfind(c, 0, match.start()) for c in ";{}") + 1:match.start()]
-    if match.group(1) == "void" or re.match(r"\s*extern\b", statement):
+    if match.group(1) == "void" or re.match(r"\s*extern\b", _statement(text, match.start())):
         return True
     call = _call_args(text, match.end() - 1)
     return call is not None and _parameter_list(call[0], types)
