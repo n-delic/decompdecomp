@@ -1118,7 +1118,7 @@ def test_runtime_rescan_does_not_replace_a_captured_sprite_with_an_inference(tmp
 
 
 def test_requested_scene_passes_submitted_tasks_to_compressed_asset_readers(tmp_path, monkeypatch):
-    from decompassets.n64 import runtime_lsb_lz, runtime_packed_graphics
+    from decompassets.n64 import runtime_dictionary_sprites, runtime_lsb_lz, runtime_packed_graphics
 
     rom = tmp_path/'game.z64'
     rom.write_bytes(bytes.fromhex('80371240') + b'original')
@@ -1126,6 +1126,7 @@ def test_requested_scene_passes_submitted_tasks_to_compressed_asset_readers(tmp_
     monkeypatch.setattr(detector, 'regions', lambda *_: [])
     monkeypatch.setattr(runtime_packed_graphics, 'regions', lambda *args, **kwargs: [])
     monkeypatch.setattr(runtime_lsb_lz, 'has_resources', lambda *_: True)
+    monkeypatch.setattr(runtime_dictionary_sprites, 'has_resources', lambda *_: True)
     calls = []
 
     def run(path, vis, *, dumps=None, frame_dumps=None, vi_frame_dumps=None, **kwargs):
@@ -1145,7 +1146,11 @@ def test_requested_scene_passes_submitted_tasks_to_compressed_asset_readers(tmp_
     monkeypatch.setattr(runtime_lsb_lz, 'regions', lambda image, frames, **kwargs:
                         [dict(offset=100, size=16, kind='image', layout=runtime_lsb_lz.LAYOUT)]
                         if any(ram == b'late' and task == b'task' for ram, task in frames) else [])
+    monkeypatch.setattr(runtime_dictionary_sprites, 'regions', lambda image, frames, **kwargs:
+                        [dict(offset=200, size=16, kind='image', layout=runtime_dictionary_sprites.LAYOUT)]
+                        if any(ram == b'late' and task == b'task' for ram, task in frames) else [])
     result = runtime_textures.observe(b'image', rom, sha1(rom.read_bytes()).hexdigest(),
         context={'runtime_scene':dict(vis=12000, inputs='600:START,608:', controller_pak=True)})
     assert calls == [(12000, '600:START,608:', True, [6000, 9000, 10800, 11880])]
     assert any(asset.get('layout') == runtime_lsb_lz.LAYOUT for asset in result)
+    assert any(asset.get('layout') == runtime_dictionary_sprites.LAYOUT for asset in result)
