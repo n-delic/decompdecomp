@@ -8,6 +8,13 @@ from . import emulator, loaded_code
 VIS = (1200, 2400, 4000, 5000)
 
 
+def _prefer_captured(previous, candidate):
+    """A later inferred view must not erase a capture of the same asset."""
+    if previous and previous.get('confidence') == 'validated' and candidate.get('confidence') == 'inferred':
+        return previous
+    return candidate
+
+
 def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _: None, status=None, context=None):
     """Return assets backed by captured RAM and unique bytes in the analysis image."""
     def capture(*args, **kwargs):
@@ -329,7 +336,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                     merged[key]['vertices'] = sum(item['vertices'] for item in previous)
                     merged[key]['triangles'] = sum(item['triangles'] for item in previous)
                 else:
-                    merged[key] = asset
+                    merged[key] = _prefer_captured(merged.get(key), asset)
             direct += runtime_ring12_indexed.regions(image, snapshots, check=getattr(log, 'check_cancel', lambda: None))
             direct += runtime_ring12_local_models.regions(image, snapshots, check=getattr(log, 'check_cancel', lambda: None))
             direct += runtime_repeated_models.regions(image, snapshots,
@@ -350,7 +357,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                        asset.get('width'), asset.get('height'), asset.get('format'),
                        asset.get('palette_offset'), asset.get('palette_little_endian'), asset.get('palette'),
                        asset.get('palette_format'), asset.get('odd_row_swap'), asset.get('polygon_offset'))
-                unique[key] = asset
+                unique[key] = _prefer_captured(unique.get(key), asset)
             # A bank may appear in several runs. Conflicting observed bases are
             # ambiguous and must not be promoted to playable samples.
             bases = {}
@@ -362,8 +369,10 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
             assets = list(unique.values()) + list(merged.values()) + list(audio.values()) + music + sprites + list(model_banks.values()) + indexed_images
         if run.timed_out:
             log('Runtime observation timed out; any completed snapshots are still included.')
-        graphics = sum(a.get('media') != 'audio' and a.get('kind') != 'audio' for a in assets)
-        log(f'Found {graphics} graphics regions backed by runtime commands and cartridge bytes.')
+        graphics = [a for a in assets if a.get('media') != 'audio' and a.get('kind') != 'audio']
+        inferred = sum(a.get('confidence') == 'inferred' for a in graphics)
+        log(f'Found {len(graphics)-inferred} graphics regions backed by runtime commands and cartridge bytes.'
+            + (f' Another {inferred} regions use inferred runtime-correlated data.' if inferred else ''))
         if audio:
             log(f'Found {len(audio)} audio regions backed by relocated runtime controls.')
         if music:

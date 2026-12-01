@@ -950,3 +950,19 @@ def test_later_scene_validates_optional_controller_pak():
     assert not rom_explorer.scene_request({'vis': 60, 'inputs': '1:A'}).get('controller_pak', False)
     with pytest.raises(NetworkError):
         rom_explorer.scene_request({'vis': 60, 'inputs': '1:A', 'controller_pak': 'yes'})
+
+
+def test_rescan_retains_stronger_capture_and_combines_texture_choices():
+    from decompnet.app.rom_scan_worker import _retain_assets
+
+    inferred = dict(offset=8, size=16, kind='image', layout='runtime-indexed-sprite-stream',
+                    palette='aa', confidence='inferred', reason='inferred',
+                    textures=[dict(preview_settings={'offset': 1})], texture_count=1)
+    captured = dict(inferred, confidence='validated', reason='captured',
+                    textures=[dict(preview_settings={'offset': 2})])
+    assets = [inferred]
+    _retain_assets(assets, [captured])
+    assert len(assets) == 1
+    assert assets[0]['confidence'] == 'validated' and assets[0]['reason'] == 'captured'
+    assert {x['preview_settings']['offset'] for x in assets[0]['textures']} == {1, 2}
+    assert assets[0]['texture_count'] == 2
