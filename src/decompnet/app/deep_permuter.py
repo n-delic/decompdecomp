@@ -2330,15 +2330,14 @@ class Search(Permuter):
             if score is not None and score > 0:
                 provenance = current_trial() or {}
                 own = getattr(self.net, '_last_diffs', {}).get((agent.id, fn['id']))
-                # Only a local near-miss needs diff rows to resume its second edge. Random
-                # trials keep their compact score cache; do not grow it by a full diff per compile.
-                feedback = ({'score': score, 'rows': own[0]} if own and provenance.get('kind') == 'deep local repair'
-                            and (best <= score <= best*1.25 or permuter_focus.classify(own[0]) != policy_focus or
-                                 best <= score <= best*2 and search_frontier.structure_recovery(rows,own[0],proj['arch']) or
-                                 best <= score <= best*4 and search_frontier.mask_recovery(rows,own[0],proj['arch'])) else score)
-                if isinstance(feedback,dict):feedback['output']=getattr(self,'_trial_output',None)
+                feedback = score
+                if own and provenance.get('kind') == 'deep local repair':
+                    feedback = search_history.local_feedback(
+                        rows, own[0], policy_focus, proj['arch'], best, score, self._trial_output)
                 packed_feedback = json.dumps(search_history.feedback(feedback), separators=(',', ':'))
-                reason = 'deep function search; path: ' + ' → '.join(provenance.get('lineage', []))
+                reason = 'deep function search'
+                if isinstance(feedback, dict) and 'rows' in feedback:
+                    reason += '; path: ' + ' → '.join(provenance.get('lineage', []))
                 if self.miss_cache is not None:
                     self.miss_cache.record(key, 'miss', reason, packed_feedback)
                 else:

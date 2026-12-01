@@ -350,3 +350,26 @@ def test_prune_settled_removes_matched_and_asm_search_caches_only(data):
     assert collected['pruned_settled_effects']==1
     assert {r['function_id'] for r in net.store.all('SELECT function_id FROM reuse_trials')}=={nosource_fid}
     assert {r['function_id'] for r in net.store.all('SELECT function_id FROM repair_input_effects')}=={nosource_fid}
+
+
+def test_routine_local_miss_keeps_score_and_fingerprint_without_diff(data):
+    net, _, _, fid = data
+    parent = [('i', 'addiu $v0,$a0,4', 'addiu $v0,$a0,8')]
+    routine = [('i', 'addiu $v0,$a0,4', 'addiu $v0,$a0,9')]
+    repaired = [(' ', 'addiu $v0,$a0,4', 'addiu $v0,$a0,4')]
+    from decompnet.app import permuter_focus
+
+    focus = permuter_focus.classify(parent)
+    compact = search_history.local_feedback(parent, routine, focus, 'mips', 5, 5, 'output')
+    assert compact == {'score': 5, 'output': 'output'}
+    assert search_history.local_feedback(parent, routine, focus, 'mips', 5, 4, 'better')['rows'] == routine
+    assert search_history.local_feedback(parent, repaired, focus, 'mips', 5, 5, 'repair')['rows'] == repaired
+
+    key = search_history.signature('inputs', 'candidate')
+    with search_history.function_turn(Log(), net.store, fid) as misses:
+        misses.record(key, 'miss', 'deep function search', json.dumps(compact))
+    with search_history.function_turn(Log(), net.store, fid) as misses:
+        outcome, packed = misses.get(key)
+        assert outcome == 'miss'
+        assert json.loads(packed) == compact
+        assert misses.get(search_history.signature('changed inputs', 'candidate')) is None
