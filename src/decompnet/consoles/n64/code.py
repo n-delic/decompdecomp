@@ -807,7 +807,13 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
     overlaps = [item for item in loaded.get('overlap_segments', ())
                 if not any(a < item[1] and item[0] < b for a,b,_ in (*taken, *found))]
     found = sorted(found + overlaps)
-    found, runtime = inferred_overlays.runtime_mappings(rom, found, loaded.get('moved_ranges', ()), taken)
+    observed_ranges = list(loaded.get('moved_ranges', ()))
+    if not packed and loaded.get('snapshots'):
+        from . import indexed_overlay_directory
+
+        observed_ranges.extend(indexed_overlay_directory.observed_ranges(
+            rom, loaded['snapshots'], check=getattr(log, 'check_cancel', lambda: None)))
+    found, runtime = inferred_overlays.runtime_mappings(rom, found, observed_ranges, taken)
     found = inferred_overlays.extend_adjacent_frame(rom, found)
     found = inferred_overlays.extend_tail_wrapper(rom, found, taken)
     found, banks = inferred_overlays.split_concatenated(rom, found, getattr(log, 'check_cancel', lambda: None),
@@ -963,6 +969,14 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
         else:
             config.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding='utf-8')
             log('Recovered overlapping code-bank addresses from their independent internal calls.')
+    if not packed and loaded.get('snapshots'):
+        from . import indexed_overlay_directory
+
+        current = yaml.safe_load(config.read_text(encoding='utf-8'))
+        staged, count, unverified = indexed_overlay_directory.stage(current, rom, loaded['snapshots'], log)
+        if count:
+            config.write_text(yaml.safe_dump(staged, sort_keys=False), encoding='utf-8')
+            indexed_overlay_directory.coverage_note(workdir, unverified)
     kib = sum(en - st for st, en, _ in found) // 1024
     log(f"found {len(found)} more code segment{'s' if len(found) != 1 else ''} the game loads later ({kib} KiB)")
     if not packed and loaded.get('decoded_programs'):
