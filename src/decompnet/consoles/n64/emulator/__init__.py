@@ -86,10 +86,12 @@ def current(folder: Path, log=print) -> Path:
     """The installed emulator, its frontend and plugins built again if this version's source differs from what built
     them (an install older than that, without the headers to build them, is installed again)."""
     stamp = folder / "programs.sha256"
-    if stamp.is_file() and stamp.read_text().strip() == _stamp():
+    programs = ("mupenre-frontend", *(f"{name}.{SO}" for name in ("input", "video", "audio")))
+    if (stamp.is_file() and stamp.read_text().strip() == _stamp()
+            and all((folder / name).is_file() for name in programs)):
         return folder
     if (folder / "include" / "m64p_types.h").is_file():
-        log("building the reversing emulator's frontend again (its source changed)")
+        log("building the reversing emulator's frontend and plugins again (a program is missing or its source changed)")
         _programs(folder)
         return folder
     from .... import toolchains
