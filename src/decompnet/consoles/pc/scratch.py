@@ -2312,7 +2312,8 @@ def _source(root: Path, unit: str) -> str:
 
 def split_unit(root: Path, version: str, source: str, at: str, new: str) -> dict:
     """Divide `source`'s unit in functions.json at function `at` (its symbol): it and the functions after it go to
-    `new`'s (src/auto/<unit>.cpp), right after it, with the file's compiler (file_compilers.json). Returns each
+    `new`'s (src/auto/<unit>.cpp), right after it, with the file's compiler (file_compilers.json) and its flags
+    (file_flags.json: /Oy- where its functions keep a frame, which they keep in the new file too). Returns each
     config file changed, with what it held before."""
     path = root / "config" / version / "functions.json"
     text = path.read_text(encoding="utf-8")
@@ -2342,6 +2343,12 @@ def split_unit(root: Path, version: str, source: str, at: str, new: str) -> dict
     if source in (own := file_compilers(root, version)):
         saved[compilers] = compilers.read_text(encoding="utf-8")
         _write_compilers(compilers, {**own, new: own[source]})
+    # Without its flags the new file built without /Oy-, and its open functions that keep a frame couldn't match:
+    # nothing said so (only matched functions are checked after a split), and agents went on trying them without it
+    flags = flags_file(root, version)
+    if source in (extra := file_flags(root, version)):
+        saved[flags] = flags.read_text(encoding="utf-8")
+        _write_compilers(flags, {**extra, new: list(extra[source])})
     return saved
 
 

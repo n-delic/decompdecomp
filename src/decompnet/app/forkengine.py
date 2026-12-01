@@ -1692,10 +1692,11 @@ class ForkEngine:
 
     def _split_source(self, agent: Agent | None, slug: str, console, path: str, at: str, new_name: str) -> str:
         """split_file for a console that divides source files in its config (Console.split_source: DS's delinks.txt):
-        the function `at` and those after it in the file go to a new one, with their C and the file's compiler. Kept
-        only if the game still builds as it did (byte for byte, where the console checks) and every match holds. On a
-        DS game agents found a function built by another CodeWarrior version than its file's other functions: in a
-        file of its own, it can have its own (try_compiler)."""
+        the function `at` and those after it in the file go to a new one, with their C and the file's compiler and
+        flags (PC's /Oy-). Kept only if the game still builds as it did (byte for byte, where the console checks) and
+        every match holds; otherwise every config file the console changed (its `saved`) is put back. On a DS game
+        agents found a function built by another CodeWarrior version than its file's other functions: in a file of its
+        own, it can have its own (try_compiler)."""
         proj, fp, cfg = self.get(slug)
         version = (fp.manifest or {}).get("version") or cfg.get("version")
         rel = path.strip().lstrip("./")
