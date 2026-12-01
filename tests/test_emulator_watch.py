@@ -84,6 +84,29 @@ def test_a_call_watch_gives_the_arguments_and_where_it_came_from(game):
     assert "a0-a3 800B3418 802C88EC" in text and "words at a0: 00000800 10001C1C" in text
 
 
+def test_a_watch_runs_the_original_when_analysis_is_derived(game, tmp_path):
+    net, console, monkeypatch = game
+    fake = FakeEmulator([])
+    monkeypatch.setattr(console, 'emulator', fake)
+    (tmp_path / 'original.z64').write_bytes(b'original cartridge')
+    with net.store.tx() as db:
+        row = db.execute("SELECT config FROM projects WHERE slug='game'").fetchone()
+        cfg = json.loads(row['config'])
+        cfg['rom']['program'] = 'original.z64'
+        cfg['rom']['sha1'] = hashlib.sha1(b'original cartridge').hexdigest()
+        db.execute("UPDATE projects SET config=? WHERE slug='game'", (json.dumps(cfg),))
+    with net.progress.view():
+        emulator_watch.watch(net, 'game', 'start_heading', 'call', vis=5)
+    assert fake.calls[0][0] == tmp_path / 'original.z64'
+    (tmp_path / 'original.z64').write_bytes(b'changed cartridge')
+    with net.progress.view(), pytest.raises(NetworkError, match='differs from the imported copy'):
+        emulator_watch.watch(net, 'game', 'start_heading', 'call', vis=6)
+    (tmp_path / 'original.z64').unlink()
+    with net.progress.view(), pytest.raises(NetworkError, match='original game is missing'):
+        emulator_watch.watch(net, 'game', 'start_heading', 'call', vis=7)
+    assert len(fake.calls) == 1
+
+
 def test_a_long_run_answers_still_running_then_its_result_once(game):
     net, console, monkeypatch = game
     gate = threading.Event()

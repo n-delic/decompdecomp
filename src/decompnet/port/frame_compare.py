@@ -599,9 +599,10 @@ def align_seeds(game: Path, rom: Path, inputs: str, work: Path, pace_log: Path, 
 
 def compare_run(game: Path, rom: Path, points: list[int], inputs: str, work: Path, out: Path, *, tolerance: int = 3,
                 pace: bool = True, seeds_at: int | None = None, port_shifts: dict[str, int] | None = None, after: int = 0, stop=lambda: False,
-                progress=lambda text, done, total: None) -> list[dict]:
+                progress=lambda text, done, total: None, console_rom: Path | None = None) -> list[dict]:
     """The port's pictures against the console's at the game's graphics tasks `points` (counted from 1), both run with
-    `inputs` (timed in graphics tasks) and drawn by the port's renderer. One entry for each task and picture:
+    `inputs` (timed in graphics tasks) and drawn by the port's renderer. `console_rom` selects the original cartridge
+    when the port uses a different analysis image. One entry for each task and picture:
     {"task", "image", "width", "lines", "differ_pct", "beyond_pct", "near_pct", "file"} (the side-by-side PNG in `out`:
     console, port, their difference x4), or {"task", "missing": "console"|"port"|"size"} when a side drew nothing or another size.
     What makes the two runs one (found on a racing game, docs/PORTING.md): the port starts from the console's own save
@@ -614,7 +615,7 @@ def compare_run(game: Path, rom: Path, points: list[int], inputs: str, work: Pat
     progress("Building the renderer", 0, 4)
     program = build(work)
     progress("Running the original game in the emulator", 1, 4)
-    console = run_console(rom, sorted(set(points) | {early}), inputs, work, "frames", stop=stop,
+    console = run_console(console_rom or rom, sorted(set(points) | {early}), inputs, work, "frames", stop=stop,
                           extra_env={"EMU_TASK_LOG": str(pace_log)} if pace else None, seeds_at=seeds_at)
     if stop():
         return []

@@ -98,7 +98,8 @@ def answer(net, agent, slug, function, revision, calls=2, vis=3600, input=''):
         raise NetworkError('Install Zig and WABT through Setup before comparing candidate behavior.')
     context = net._context(proj['id'], fn['unit'])
     header = context['header'] if context else ''
-    rom = Path(proj['root']) / net.cfg(proj)['rom']['file']
+    from .analysis_image import original_path
+    rom = original_path(proj, net.cfg(proj))
     key = ('candidate-behaviour', id(net), slug, fn['id'], agent.id, revision, scope, calls, vis, input.strip())
     done, value = behaviour.later(key, lambda: _build_and_compare(net, slug, proj, fn, console, rom, source,
                                                                  header, calls, vis, input.strip()))

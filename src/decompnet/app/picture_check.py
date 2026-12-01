@@ -95,6 +95,9 @@ def check(net, slug: str, tasks: int = 6000, inputs: str = "", tolerance: int = 
     out.mkdir(parents=True)
     report({"phase": "Building the port", "step": 1, "steps": 3})
     repo, cfg, rom = play.game(net, slug)
+    from .analysis_image import original_path
+
+    console_rom = original_path(proj, cfg)
     program = build.build(repo, console=cfg.get("platform", "n64"), log=log, **play.inputs(net, slug, log))
     chosen = points(tasks)
     seeds_at = None
@@ -112,7 +115,8 @@ def check(net, slug: str, tasks: int = 6000, inputs: str = "", tolerance: int = 
 
     try:
         results = frame_compare.compare_run(program, rom, chosen, inputs.strip(), work, out, tolerance=int(tolerance),
-                                            pace=pace, seeds_at=seeds_at, stop=stop.is_set, progress=progress)
+                                            pace=pace, seeds_at=seeds_at, stop=stop.is_set, progress=progress,
+                                            console_rom=console_rom)
     finally:
         shutil.rmtree(work, ignore_errors=True)  # the RAM dumps: 8 MB each
     if stop.is_set():

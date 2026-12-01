@@ -175,8 +175,8 @@ def _project(net, slug: str):
 
 def _sides(net, slug: str, proj, console, log, stop=lambda: False):
     """The recompiled C's harness (Recompile first, when it never ran) and the port's program, with its ROM."""
-    root = Path(proj["root"])
-    rom = root / net.cfg(proj)["rom"]["file"]
+    from .analysis_image import original_path
+    rom = original_path(proj, net.cfg(proj))
     from . import recompile
     entry = int.from_bytes(rom.read_bytes()[8:12], "big")
     with recompile.ready(net, slug, proj, console.recompiler, log, stop) as folder:
@@ -220,7 +220,8 @@ def compare(net, slug: str, function: str, calls: int = 3, vis: int = 3600, from
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     log(f"recording {function}'s first {calls} calls in the reversing emulator")
-    rom = root / net.cfg(proj)["rom"]["file"]
+    from .analysis_image import original_path
+    rom = original_path(proj, net.cfg(proj))
     run = console.emulator.run(rom, vis, inputs=input.strip(), breaks=[vram], report_from=from_vi,
                                expansion_pak=expansion_pak, record=(folder, calls), timeout=1500)
     if not run.recorded:
@@ -276,7 +277,8 @@ def batch(net, slug: str, vis: int = 3600, input: str = "", expansion_pak: bool 
     stop = getattr(log, "cancel_event", None) or threading.Event()
     report = getattr(log, "progress", None) or (lambda value: None)
     root = Path(proj["root"])
-    rom = root / net.cfg(proj)["rom"]["file"]
+    from .analysis_image import original_path
+    rom = original_path(proj, net.cfg(proj))
     settings = {"vis": int(vis), "input": input.strip(), "expansion_pak": bool(expansion_pak)}
     with net.progress.view():
         rows = net.project_store(proj["id"]).all(

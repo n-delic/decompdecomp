@@ -5,8 +5,31 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from decompnet.app import picture_check
 from decompnet.port import frame_compare
+
+
+def test_frame_comparison_runs_original_on_console_and_analysis_on_port(tmp_path, monkeypatch):
+    original = tmp_path / 'original.z64'
+    analysis = tmp_path / 'analysis.z64'
+    calls = []
+    monkeypatch.setattr(frame_compare, 'build', lambda work: tmp_path / 'renderer')
+    monkeypatch.setattr(frame_compare, 'run_console', lambda rom, *a, **kw: calls.append(('console', rom)) or {})
+
+    class PortStarted(Exception):
+        pass
+
+    def prime(game, rom, *a, **kw):
+        calls.append(('port', rom))
+        raise PortStarted
+
+    monkeypatch.setattr(frame_compare, 'prime_save', prime)
+    with pytest.raises(PortStarted):
+        frame_compare.compare_run(tmp_path / 'port', analysis, [1], '', tmp_path / 'work', tmp_path / 'out',
+                                  console_rom=original)
+    assert calls == [('console', original), ('port', analysis)]
 
 
 def test_points_are_windows_of_consecutive_tasks_from_after_the_save_is_read():
