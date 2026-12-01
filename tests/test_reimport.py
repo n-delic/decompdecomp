@@ -518,7 +518,8 @@ def test_reimport_pairs_saved_matches_by_overlay_and_address(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize('saved_status', ['matched', 'open'])
-def test_reimport_rejudges_saved_c_when_a_referenced_symbol_moves(tmp_path, monkeypatch, saved_status):
+@pytest.mark.parametrize('move_entry', [False, True])
+def test_reimport_rejudges_saved_c_when_a_referenced_symbol_moves(tmp_path, monkeypatch, saved_status, move_entry):
     import hashlib
 
     from decompnet import consoles
@@ -546,8 +547,9 @@ def test_reimport_rejudges_saved_c_when_a_referenced_symbol_moves(tmp_path, monk
                        (pid, name, addr, 4, 'func'))
     def replacement(work, *args, **kwargs):
         (work/'splat.yaml').write_text('segments: []\n')
-        functions = [split.RomFunction('keep', 0x80000000, 0, 'unit',
-                     [split.AsmLine(0, 0x80000000, 0x24020001, 'addiu', 'v0, zero, 1')], work/'keep.s'),
+        address = 0x80003000 if move_entry else 0x80000000
+        functions = [split.RomFunction('keep', address, 0, 'unit',
+                     [split.AsmLine(0, address, 0x24020001, 'addiu', 'v0, zero, 1')], work/'keep.s'),
                      split.RomFunction('new_moved', 0x80002000, 4, 'unit',
                      [split.AsmLine(4, 0x80002000, 0x24020002, 'addiu', 'v0, zero, 2')], work/'moved.s')]
         return split.SplitResult(functions, [], [], {}, work/'splat.yaml', 'KMC', '', image='rom.z64')
