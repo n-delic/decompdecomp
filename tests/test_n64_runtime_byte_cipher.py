@@ -90,7 +90,76 @@ def test_second_loader_variant_uses_the_same_bounded_recovery(monkeypatch):
     monkeypatch.setattr(cipher, '_LOADER_WITH_DATA', digest)
     ranges = [(0x100, offset + 4, 0x80001000)]
     assert cipher.find(image, ranges) == (offset, len(code), address, 20)
-    assert cipher.analysis(image, ranges)[offset:offset + len(code)] == code
+    assert cipher.analysis(image, ranges) is None  # incomplete second stage
+    legacy = image[:offset] + code + image[offset + len(code):]
+    assert cipher.verify_analysis(image, legacy, ranges)
+
+
+def second_stage_fixture(monkeypatch):
+    original, offset, address, _ = encoded_fixture(monkeypatch)
+    image = bytearray(original)
+    size, loader = 32, 0x120
+    second_address = address + size
+    words = [0x27bdffe8, 0xafbf0014, 0x0c000000 | ((second_address >> 2) & 0x3ffffff),
+             0x8fbf0014, 0x03e00008, 0x27bd0018, 0, 0]
+    first = struct.pack('>8I', *words)
+    second = bytes(range(80))
+    key = sum(address.to_bytes(4, 'big')) & 0xff
+
+    def encode(data):
+        data = bytearray(data)
+        for at in range(0, len(data), 4):
+            data[at + 2] = (data[at + 2] + key) & 0xff
+            data[at + 3] = (data[at + 3] - key) & 0xff
+        return data
+
+    image[offset:offset + size] = encode(first)
+    image[offset + size:offset + size + 80] = encode(second)
+    struct.pack_into('>II', image, loader + 0x8c, 0x3c060000 | ((second_address + 0x8000) >> 16),
+                     0x24c60000 | (second_address & 0xffff))
+    struct.pack_into('>I', image, loader + 0xa0, 0x24040050)
+    monkeypatch.setattr(cipher, '_LOADER', 'unknown')
+    monkeypatch.setattr(cipher, '_LOADER_WITH_DATA', hashlib.sha256(image[loader:loader + cipher._LOADER_SIZE]).hexdigest())
+    monkeypatch.setattr(cipher, '_SECOND_STAGE', hashlib.sha256(second).hexdigest())
+    return bytes(image), offset, address, first, second
+
+
+def test_second_stage_is_decoded_and_legacy_image_stays_valid(monkeypatch):
+    image, offset, address, first, second = second_stage_fixture(monkeypatch)
+    ranges = [(0x100, offset + 4, 0x80001000)]
+    decoded = cipher.analysis(image, ranges)
+    assert decoded[offset:offset + len(first)] == first
+    assert decoded[offset + len(first):offset + len(first) + len(second)] == second
+    assert cipher.verify_analysis(image, decoded, ranges)
+    legacy = image[:offset] + first + image[offset + len(first):]
+    assert cipher.verify_analysis(image, legacy, ranges)
+    changed = bytearray(decoded)
+    changed[offset + len(first) + 8] ^= 1
+    assert not cipher.verify_analysis(image, bytes(changed), ranges)
+
+
+def test_second_stage_declines_changed_body(monkeypatch):
+    image, offset, _, first, _ = second_stage_fixture(monkeypatch)
+    damaged = bytearray(image)
+    damaged[offset + len(first) + 8] ^= 1
+    assert cipher.analysis(bytes(damaged), [(0x100, offset + 4, 0x80001000)]) is None
+
+
+def test_add_marks_second_stage_as_code(tmp_path, monkeypatch):
+    image, offset, _, first, second = second_stage_fixture(monkeypatch)
+    end = offset + len(first) + len(second)
+    config = tmp_path / 'game.yaml'
+    config.write_text(yaml.safe_dump({'options': {'target_path': 'rom.z64'}, 'segments': [
+        {'name': 'main', 'type': 'code', 'start': 0x100, 'vram': 0x80001000,
+         'subsegments': [[0x100, 'c', 'main'], [offset + 4, 'data'], [end + 16, 'c', 'later']]},
+        [len(image)],
+    ]}), encoding='utf-8')
+    (tmp_path / 'rom.z64').write_bytes(image)
+    name = cipher.add(config, tmp_path, 'rom.z64', log=lambda _: None)
+    assert name == 'rom.runtime-decoded.z64'
+    subs = yaml.safe_load(config.read_text())['segments'][0]['subsegments']
+    assert subs[2:4] == [[offset + len(first), 'c', f'runtime_decoded_{offset + len(first):08X}'], [end, 'data']]
+    assert cipher.verify_analysis(image, (tmp_path / name).read_bytes(), code_ranges(config))
 
 
 @pytest.mark.parametrize('case', ['loader', 'target', 'overlap', 'invalid_code'])
