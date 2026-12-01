@@ -265,8 +265,9 @@ def restart(port: int, secret: str, window: bool, serve: bool = False) -> None:
 class Updater:
     """The app's update state: the last check (cached) and an update being installed."""
 
-    def __init__(self, before_restart, port: int, secret: str, serve: bool = False):
+    def __init__(self, before_restart, port: int, secret: str, serve: bool = False, restart_failed=None):
         self.before_restart, self.port, self.secret, self.serve = before_restart, port, secret, serve
+        self.restart_failed = restart_failed  # (`decomp serve`: its TUI closed for a restart that didn't happen)
         self.last: dict | None = None
         self.job = {"state": "idle", "log": [], "error": None}
         self._lock = threading.Lock()
@@ -308,8 +309,10 @@ class Updater:
             try:
                 self.before_restart()
                 restart(self.port, self.secret, window.is_open(), self.serve)
-            except OSError as e:  # still the old version: say so (`decomp` starts the new one)
+            except Exception as e:  # still the old version (execve's OSError, mostly): say so (`decomp` starts the new)
                 self.job.update(state="error", error=f"the update is installed, but restarting failed ({e}): "
                                                        "quit decompdecomp and start it again")
+                if self.restart_failed is not None:
+                    self.restart_failed()
 
         threading.Thread(target=run, daemon=True, name="update").start()

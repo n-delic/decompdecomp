@@ -204,6 +204,29 @@ def test_apply_installs_what_a_fresh_check_finds(monkeypatch):
     assert installed == [new]
 
 
+@pytest.mark.parametrize("error", [OSError("exec format error"), RuntimeError("anything else")])
+def test_a_failed_restart_is_said_and_handed_back(monkeypatch, error):
+    """The update is installed but the restart fails (execve's OSError, or anything else): the job says so, and
+    `restart_failed` runs (`decomp serve` closed its TUI for the restart: tui.stay lets it print the link and go on)."""
+    monkeypatch.setattr(updates, "check", lambda: {"available": True, "latest": {"commit": "2" * 40}})
+    monkeypatch.setattr(updates, "can_apply", lambda: (True, ""))
+    monkeypatch.setattr(updates, "install", lambda found, log=print: None)
+    monkeypatch.setattr(updates.time, "sleep", lambda s: None)
+
+    def restart(port, secret, window, serve=False):
+        raise error
+
+    monkeypatch.setattr(updates, "restart", restart)
+    stayed = []
+    up = updates.Updater(lambda: None, 0, "", serve=True, restart_failed=lambda: stayed.append(True))
+    up.apply()
+    import threading
+    for t in threading.enumerate():
+        if t.name == "update":
+            t.join(10)
+    assert stayed == [True] and up.job["state"] == "error" and "restarting failed" in up.job["error"]
+
+
 def test_a_pre_release_comes_before_its_release():
     """An alpha must update to its beta and to the release (comparing only the numbers, 1.0.0-alpha == 1.0.0)."""
     order = ["0.11.5", "1.0.0-alpha", "1.0.0a1", "1.0.0-beta.2", "1.0.0rc1", "1.0.0", "1.0.1", "1.1.0"]

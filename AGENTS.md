@@ -21,6 +21,7 @@ from GitHub. `main` is what users update from.
 ```bash
 uv sync
 uv run decomp                 # the development copy of the app, in its own window; projects in ~/Decomp-dev
+uv run decomp serve           # the same with no window: the TUI in this terminal, the GUI paired to a browser
 uv run pytest -q              # the test suite; many tests skip when a compiler or tool isn't installed
 uv run pytest tests/test_forks.py -q   # one file
 uv run ruff check src tests projects   # the linter (CI runs it and the tests)
@@ -71,10 +72,10 @@ depends only on the processor (relocations, disassembly, hand-written assembly, 
 (`mips.py`, `ppc.py`, `x86.py`, `arm.py`). Consoles only public decomps cover are in `consoles/public.py`.
 
 1. **ROM mode** (N64, PS1, PS2): `src/decompnet/rom/` splits the game (splat/spimdisasm, `split.py`; the console adds the
-   code splat misses), and `rom/match.py` *links* each compiled candidate at the function's real address and
-   compares bytes. Driven by `app/engine/` (one module per topic, `__init__.py` lists them; `common.py` holds what they
-   share). Exported as a rebuildable tree by `rom/export*.py`.
-3. **PROJECT mode** (GameCube/Wii/PC/DS started from scratch, and public decomps forked by repository address): a
+   code splat misses), and `rom/match.py` *links* each compiled candidate at the function's real address and compares bytes.
+   Driven by `app/engine/` (one module per topic, `__init__.py` lists them; `common.py` holds what they share). Exported
+   as a rebuildable tree by `rom/export*.py`.
+2. **PROJECT mode** (GameCube/Wii/PC/DS started from scratch, and public decomps forked by repository address): a
    community-shaped project on disk with an `objdiff.json`; objdiff judges each unit. The console makes the project
    (`consoles/gc_wii/scratch.py`: dtk-template; `consoles/pc/scratch.py`: Ghidra finds functions, decompdecomp
    delinks them into COFF objects itself, from `consoles/pc/project_template/`; `consoles/nds/scratch.py`: ds-decomp,
@@ -132,6 +133,7 @@ What's the same for every agent (starting, restarting, waiting out usage limits,
 is in `app/agents.py`. The rest of the app asks `agents.get(kind)` and never compares agent names: an agent-specific
 `if` outside `agents/` is a bug (`tests/test_agent_kinds.py` checks it, the GUI too: it gets facts like
 `uses_endpoints` from the server).
+
 Adding an agent (copy `agents/template.py`, fill in its parts, register it, pass `tests/test_agent_kinds.py`):
 CONTRIBUTING.md, "Adding an agent".
 
@@ -147,9 +149,8 @@ helpers it starts), `app/window.py` + `app/gtkwindow.py` + `app/macwindow.py` + 
 system GTK/WebKitGTK, macOS uses Cocoa/WebKit through the app's Python; the page answers only a window with the
 secret in its user agent; Linux and Windows have a tray icon; tests set `DECOMP_WINDOW=0` and `DECOMP_TRAY=0`),
 `app/sessions.py` (`decomp serve`'s browser pairing: one-time codes and session cookies, the one exception to the
-window's secret),
-`app/prompt_settings.py` (global and per-helper prompt overrides), `app/tool_policy.py` (which MCP tools helpers may use),
-`app/manual_mcp.py` (project-scoped credentials for manual MCP clients),
+window's secret), `app/prompt_settings.py` (global and per-helper prompt overrides), `app/tool_policy.py` (which
+MCP tools helpers may use), `app/manual_mcp.py` (project-scoped credentials for manual MCP clients),
 `app/edition.py` (release or development copy), `app/saves.py` (a ROM project's work as plain files, and a project
 restored from them), `app/readable.py` (polishing matched code), `app/knowledge.py` (what agents learn, shared once
 two models agree), `app/drafts.py` + `app/permute.py` (background drafts and the permuter), `structs.py` (struct
@@ -174,6 +175,9 @@ linting). In short:
 - Errors shown to the user or agent are `ForkError` / `NetworkError` with a sentence they can act on.
 - Every behavior change gets a test in `tests/`. Tests that need a real game or a compiler skip when it isn't there
   (CI has none of them); small homemade games/objects live in `projects/demo-*` and are built by their own scripts.
+- The TUI (`src/decompnet/app/tui/`, the terminal front end `decomp serve` runs; `docs/TUI.md`) reads the `/api/`
+  routes, and `tests/test_tui.py` runs it against the real app. A change to a route it reads updates the TUI in the
+  same pull request; `tui/client.py`'s `READS` lists every field it takes from each answer.
 - `uv run ruff check src tests projects` passes (CI runs it). No formatter: don't run `ruff format`.
 - A change goes on a branch named `<type>/<short-name>`, the type one of `feat`, `fix`, `refactor`, `perf`, `docs`,
   `test`, `ci`, `build`, `chore`, `revert` (`fix/ps2-long-symbol-names`); a pull request from any other branch fails
@@ -187,9 +191,9 @@ linting). In short:
   `X.Y.Z-alpha` (`-beta`, `-rc`); `updates.version_key` orders them before X.Y.Z.
 - A release is a `vX.Y.Z` tag on main. `.github/workflows/release.yml` builds the `.deb`, the `.rpm`, the AppImage
   (`packaging/linux/build.sh`, which also runs locally) and the Windows setup bundle (`packaging/windows/build.ps1`),
-  then attaches them to the GitHub release; it can be run by hand
-  for a pushed tag (`gh workflow run release -f tag=vX.Y.Z`). Linux package copies set `DECOMP_PACKAGE` and don't
-  update themselves; the Windows copy updates its bundled packages in place.
+  then attaches them to the GitHub release; it can be run by hand for a pushed tag
+  (`gh workflow run release -f tag=vX.Y.Z`). Linux package copies set `DECOMP_PACKAGE` and don't update themselves;
+  the Windows copy updates its bundled packages in place.
 - What's planned is in ROADMAP.md, with a table of which feature works on which platform: when a feature ships or
   reaches another platform, update the table and move its item to done.
 - A change that adds or changes a console's support, or how decompdecomp is installed or downloaded, also updates
