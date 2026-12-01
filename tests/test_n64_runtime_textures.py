@@ -41,6 +41,7 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
         runtime_lz30_models,
         runtime_lz30_textures,
         runtime_packed_graphics,
+        runtime_paired_ci8_view,
         runtime_ptr_audio,
         runtime_repeated_models,
         runtime_ring12_indexed,
@@ -56,7 +57,8 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
     monkeypatch.setattr(runtime_textures.emulator,'installed',lambda:tmp_path)
     def run(path,vis,*,dumps,timeout,**kwargs):
         calls.append((vis,kwargs.get('inputs',''),kwargs.get('controller_pak',False)))
-        for dump in dumps.values():dump.write_bytes(b'later' if vis==12000 else b'opening')
+        for at, dump in dumps.items():
+            dump.write_bytes(b'final' if vis == 12000 and at == 12000 else b'later' if vis == 12000 else b'opening')
         return SimpleNamespace(timed_out=False)
     monkeypatch.setattr(runtime_textures.emulator,'run',run)
     monkeypatch.setattr(detector,'regions',lambda image,snapshots:[dict(offset=2 if b'later' in snapshots else 1,size=1,layout='test')])
@@ -77,6 +79,8 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
         name = 'later' if b'later' in snapshots else 'opening'
         return [dict(offset=7,layout='runtime-packed-model',meshes=[dict(commands=name,base=0,vertices=4,triangles=2)])]
     monkeypatch.setattr(runtime_packed_graphics,'regions',packed)
+    observed = []
+    monkeypatch.setattr(runtime_paired_ci8_view, 'regions', lambda image, snapshots, assets, **kwargs: observed.append(snapshots) or [])
     monkeypatch.setattr(runtime_audio,'regions',lambda *args:[])
     monkeypatch.setattr(runtime_ptr_audio,'regions',lambda *args:[])
     monkeypatch.setattr(runtime_rnc_music, 'regions', lambda image, snapshots, **kwargs:
@@ -92,6 +96,7 @@ def test_requested_scene_adds_later_textures_and_merges_loaded_meshes(tmp_path, 
     model = next(a for a in result if a['offset']==7)
     assert {m['commands'] for m in model['meshes']} == {'opening','later'}
     assert calls[-1] == (12000,'600:START,608:',True)
+    assert observed[0] == [b'final', b'later', b'opening']
 
 
 def test_requested_scene_timeout_is_reported_instead_of_publishing_an_incomplete_scan(tmp_path, monkeypatch):
