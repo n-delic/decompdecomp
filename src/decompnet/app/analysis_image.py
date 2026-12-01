@@ -12,6 +12,23 @@ def _digest(value):
     return isinstance(value,str) and re.fullmatch(r'[0-9a-fA-F]{40}',value)
 
 
+def original_path(proj, cfg):
+    """Return the retained game for execution, not its derived analysis image."""
+    rom = cfg['rom']
+    root = Path(proj['root']).resolve()
+    path = (root / (rom.get('program') or rom['file'])).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        raise NetworkError('The original game is missing from this project folder. Restore your copy before running it.')
+    if expected := rom.get('sha1'):
+        if not _digest(expected):
+            raise NetworkError('The original game hash is invalid. Reimport your copy before running it.')
+        with path.open('rb') as stream:
+            actual = hashlib.file_digest(stream, 'sha1').hexdigest()
+        if actual != expected.lower():
+            raise NetworkError('The original game differs from the imported copy. Restore it before running it.')
+    return path
+
+
 def verify(image, proj, cfg, *, check=lambda: None):
     check()
     rom = cfg.get('rom', {})

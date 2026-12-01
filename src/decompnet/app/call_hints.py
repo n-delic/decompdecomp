@@ -167,7 +167,8 @@ def record(net, slug: str, function: str, calls: int = CALLS, vis: int = 3600, f
     where = folder(proj, function)
     shutil.rmtree(where, ignore_errors=True)
     (where / 'rec').mkdir(parents=True)
-    rom = Path(proj['root']) / net.cfg(proj)['rom']['file']
+    from .analysis_image import original_path
+    rom = original_path(proj, net.cfg(proj))
     log(f"recording {function}'s first {calls} calls in the reversing emulator")
     run = console.emulator.run(rom, vis, inputs=input.strip(), breaks=[fn['vram']], report_from=from_vi,
                                expansion_pak=expansion_pak, record=(where / 'rec', calls), timeout=1500)

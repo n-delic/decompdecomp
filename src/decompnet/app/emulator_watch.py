@@ -90,9 +90,9 @@ def watch(net, slug: str, target: str, kind: str = "write", vis: int = 600, from
         raise NetworkError(f"vis is 1 to {MAX_VIS} (60 a second), and from_vi below it")
     length = max(1, min(int(length), 0x10000))
     max_hits = max(1, min(int(max_hits), 200))
-    from pathlib import Path
     cfg = net.cfg(proj)
-    rom = Path(proj["root"]) / cfg["rom"]["file"]
+    from .analysis_image import original_path
+    rom = original_path(proj, cfg)
     if not rom.is_file():
         raise NetworkError(f"the game's ROM isn't at {rom} any more: import it again to run it")
     address, label = _address(net, proj, target, kind)
