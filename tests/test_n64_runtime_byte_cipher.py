@@ -43,6 +43,46 @@ def test_audited_code_is_decoded_and_verified(monkeypatch):
     assert not cipher.verify_analysis(image[:-1], decoded, ranges)
 
 
+def test_observation_runs_the_verified_original_cartridge(tmp_path, monkeypatch):
+    original, offset, _, _ = encoded_fixture(monkeypatch)
+    ranges = [(0x100, offset + 4, 0x80001000)]
+    decoded = cipher.analysis(original, ranges)
+    cartridge = tmp_path / 'rom.z64'
+    analysis_path = tmp_path / 'rom.runtime-decoded.z64'
+    cartridge.write_bytes(original)
+    analysis_path.write_bytes(decoded)
+    assert cipher.observation_image(analysis_path, decoded, ranges) == cartridge
+    assert cipher.observation_image(cartridge, original, ranges) == cartridge
+    cartridge.write_bytes(original[:-1] + b'\x01')
+    assert cipher.observation_image(analysis_path, decoded, ranges) is None
+    cartridge.unlink()
+    assert cipher.observation_image(analysis_path, decoded, ranges) is None
+
+
+def test_indirect_observation_runs_the_verified_cartridge(tmp_path, monkeypatch):
+    from decompnet import consoles
+    from decompnet.consoles.n64 import emulator, runtime_indirect
+
+    original, offset, _, _ = encoded_fixture(monkeypatch)
+    cfg = {'segments': [{'name': 'main', 'type': 'code', 'start': 0x100, 'vram': 0x80001000,
+                         'subsegments': [[0x100, 'c', 'main']]}, [offset + 4]]}
+    config = tmp_path / 'game.yaml'
+    config.write_text(yaml.safe_dump(cfg))
+    ranges = code_ranges(config)
+    decoded = cipher.analysis(original, ranges)
+    cartridge = tmp_path / 'rom.z64'
+    target = tmp_path / 'rom.runtime-decoded.z64'
+    cartridge.write_bytes(original)
+    target.write_bytes(decoded)
+    monkeypatch.setattr(emulator, 'installed', lambda: tmp_path)
+    monkeypatch.setattr(runtime_indirect, 'observe', lambda path, data, functions, log:
+                        {'observations': [(path, data)], 'complete': True})
+    result = consoles.get('n64').observe_indirect_calls(target, decoded, [], lambda *_: None)
+    assert result == {'observations': [(cartridge, decoded)], 'complete': True}
+    cartridge.unlink()
+    assert consoles.get('n64').observe_indirect_calls(target, decoded, [], lambda *_: None)['complete'] is False
+
+
 @pytest.mark.parametrize('case', ['loader', 'target', 'overlap', 'invalid_code'])
 def test_ambiguous_or_changed_input_is_not_decoded(case, monkeypatch):
     image, offset, address, _ = encoded_fixture(monkeypatch)

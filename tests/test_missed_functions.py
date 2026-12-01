@@ -43,6 +43,35 @@ def splat_config():
         {"type": "bin", "start": 0x1028}, [0x2000]]}
 
 
+def test_runtime_search_observes_the_cartridge_for_decoded_analysis(tmp_path, monkeypatch):
+    from decompnet.consoles.n64 import code, emulator, loaded_code, runtime_byte_cipher
+
+    decoded = image()
+    cfg = splat_config()
+    cfg['options']['target_path'] = 'rom.runtime-decoded.z64'
+    config = tmp_path / 'game.yaml'
+    config.write_text(yaml.safe_dump(cfg))
+    (tmp_path / 'rom.runtime-decoded.z64').write_bytes(decoded)
+    cartridge = tmp_path / 'rom.z64'
+    cartridge.write_bytes(b'original')
+    monkeypatch.setattr(runtime_byte_cipher, 'verify_analysis', lambda original, analysis, ranges:
+                        original == b'original' and analysis == decoded)
+    monkeypatch.setattr(code, 'complete_gaps', lambda *a, **kw: [])
+    monkeypatch.setattr(emulator, 'installed', lambda: tmp_path)
+
+    class Observed(Exception):
+        pass
+
+    def observe(path, analysis, *args, **kwargs):
+        assert path == cartridge
+        assert analysis == decoded
+        raise Observed
+
+    monkeypatch.setattr(loaded_code, 'find', observe)
+    with pytest.raises(Observed):
+        missed_functions(config, decoded, log=lambda *_: None)
+
+
 def test_the_search_writes_what_it_finds_into_splats_config(tmp_path):
     config = tmp_path / "game.yaml"
     config.write_text(yaml.safe_dump(splat_config()))

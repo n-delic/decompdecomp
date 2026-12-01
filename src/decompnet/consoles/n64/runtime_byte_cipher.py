@@ -73,6 +73,20 @@ def verify_analysis(original, decoded, ranges):
     return len(original) == len(decoded) and analysis(original, ranges) == decoded
 
 
+def observation_image(path, decoded, ranges):
+    """Run the original cartridge when analysis code has already been decoded."""
+    path = Path(path)
+    marker = '.runtime-decoded'
+    if not path.stem.endswith(marker):
+        return path
+    original = path.with_name(path.stem[:-len(marker)] + path.suffix)
+    try:
+        cartridge = original.read_bytes()
+    except OSError:
+        return None
+    return original if verify_analysis(cartridge, decoded, ranges) else None
+
+
 def add(config, workdir, image, log=print):
     """Use a private decoded image when the existing code/data seam is unambiguous."""
     import yaml

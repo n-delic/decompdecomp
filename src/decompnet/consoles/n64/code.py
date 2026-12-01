@@ -1267,6 +1267,16 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
     moved_data = set()
     reviews = []
     if emulator.installed() and image.is_file() and image.read_bytes() == rom:
+        # The runtime loader would decode an already decoded analysis image a
+        # second time. Sample its verified original cartridge instead.
+        from .runtime_byte_cipher import observation_image
+
+        image = observation_image(image, rom, taken)
+        if image is None:
+            log('Skipped runtime observations: the original cartridge is missing or does not match the analysis image.')
+    else:
+        image = None
+    if emulator.installed() and image is not None and image.is_file():
         log('Running the game to check for directly called code missing from its mappings.')
         cancel = getattr(log, 'cancel_event', None)
         def inspect(dumps):

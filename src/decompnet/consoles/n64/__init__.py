@@ -568,6 +568,15 @@ class Nintendo64(Console):
 
         if not emulator.installed() or not image_path.is_file() or image_path.read_bytes() != image:
             return {'observations': [], 'complete': False}
+        if image_path.stem.endswith('.runtime-decoded'):
+            from ...rom import split
+            from .runtime_byte_cipher import observation_image
+
+            configs = list(image_path.parent.glob('*.yaml'))
+            image_path = observation_image(image_path, image, split.code_ranges(configs[0])) if len(configs) == 1 else None
+            if image_path is None:
+                log('Skipped runtime observations: the original cartridge is missing or does not match the analysis image.')
+                return {'observations': [], 'complete': False}
         return runtime_indirect.observe(image_path, image, functions, log)
 
     def preserve_reimport_entries(self, net, project, result, image, rows, log=print):
