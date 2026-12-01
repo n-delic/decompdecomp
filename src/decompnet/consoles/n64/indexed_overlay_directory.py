@@ -194,11 +194,20 @@ def stage(config, image, snapshots, log=print):
     check = getattr(log, 'check_cancel', lambda: None)
     result = config
     count = 0
+
+    class Quiet:
+        check_cancel = staticmethod(check)
+
+        def __call__(self, *_):
+            pass
+
     for bank in read(image, snapshots=snapshots, check=check):
         check()
         # Other overlays can reuse these addresses; their references cannot
         # establish entries in this bank without independent scope evidence.
-        bodies = recover(image, bank, log=log)
+        # A candidate may be rejected by stage_one, so do not report recovery
+        # until the configuration actually contains it.
+        bodies = recover(image, bank, log=Quiet())
         updated = stage_one(result, bank, bodies)
         if updated is not None:
             result = updated

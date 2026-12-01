@@ -159,3 +159,18 @@ def test_stage_does_not_treat_another_overlays_call_as_a_bank_entry():
     assert count == 1
     bank = next(s for s in result['segments'] if isinstance(s, dict) and s.get('name') == 'indexed_bank_00000410')
     assert [(s[0], s[1]) for s in bank['subsegments']] == [(0x410, 'c'), (0x428, 'bin')]
+
+
+def test_stage_does_not_report_recovery_when_rom_parent_is_not_raw():
+    image = fixture()
+    for i in range(3):
+        struct.pack_into('>I', image, 0x400+4*i, 0x801a1000)
+    for i, word in enumerate((0x27bdffe8, 0xafbf0014, 0x8fbf0014, 0x03e00008, 0x27bd0018)):
+        struct.pack_into('>I', image, 0x410+4*i, word)
+    ram = bytearray(0x1a1100)
+    ram[0x1a1000:0x1a1100] = image[0x410:0x510]
+    cfg = {'segments': [{'type': 'code', 'name': 'existing', 'start': 0, 'vram': 0x80001000,
+                         'subsegments': [[0, 'c', 'existing']]}, [0x1000]]}
+    messages = []
+    staged, count = stage(cfg, image, [bytes(ram)], log=messages.append)
+    assert staged == cfg and count == 0 and messages == []
