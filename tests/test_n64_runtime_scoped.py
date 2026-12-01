@@ -169,6 +169,19 @@ def test_indirect_call_requires_jalr_register_and_unmodified_delay_slot():
     regs[2] = 0x80000200
     ram[0x304:0x308] = words(0x24420004)
     assert _indirect_call_site(ram, 0x80000308, 0x80000200, regs) is None
+    # Scheduled argument setup preserves the observed target register.
+    ram[0x304:0x308] = words(0x02002021)  # addu $a0, $s0, $zero
+    assert _indirect_call_site(ram, 0x80000308, 0x80000200, regs) == 0x80000300
+    ram[0x304:0x308] = words(0x24640001)  # addiu $a0, $v1, 1
+    assert _indirect_call_site(ram, 0x80000308, 0x80000200, regs) == 0x80000300
+    ram[0x304:0x308] = words(0x02001021)  # addu $v0, $s0, $zero
+    assert _indirect_call_site(ram, 0x80000308, 0x80000200, regs) is None
+    ram[0x304:0x308] = words(0x261f0001)  # addiu $ra, $s0, 1
+    assert _indirect_call_site(ram, 0x80000308, 0x80000200, regs) is None
+    ram[0x304:0x308] = words(0x8e040000)  # lw $a0, 0($s0): may fault
+    assert _indirect_call_site(ram, 0x80000308, 0x80000200, regs) is None
+    ram[0x304:0x308] = words(0x08000000)  # control transfer
+    assert _indirect_call_site(ram, 0x80000308, 0x80000200, regs) is None
 
 
 def test_observed_execution_requires_breakpoint_capture_of_the_exact_body(tmp_path, monkeypatch):
@@ -372,3 +385,36 @@ def test_missing_emulator_is_reported_without_starting_a_game(tmp_path, monkeypa
     messages = []
     assert observe(tmp_path, {'rom':{'file':'rom.z64'}}, rom, segments, [], messages.append) == []
     assert any('not installed' in message for message in messages)
+
+
+def test_observe_records_indirect_call_with_scheduled_argument(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from decompnet.consoles.n64 import emulator
+
+    body = words(0x27bdffe0, *[0x24020000 + i for i in range(14)], 0x03e00008, 0)
+    rom, ram = bytearray(0x1000), bytearray(0x1000)
+    rom[0x100:0x100+len(body)] = body
+    ram[0x200:0x200+len(body)] = body
+    ram[0x300:0x308] = words(0x0060f809, 0x02002021)  # jalr $v1; addu $a0, $s0, $zero
+    (tmp_path / 'rom.z64').write_bytes(rom)
+    candidate = {'rom_offset': 0x100, 'vram': 0x80000100, 'extent_bytes': len(body)}
+    monkeypatch.setattr(emulator, 'installed', lambda: tmp_path)
+
+    def run(source, vis, *, dumps=None, record=None, breaks=(), **kwargs):
+        if dumps:
+            path = next(iter(dumps.values()))
+            path.write_bytes(ram)
+            return SimpleNamespace(dumps={60: path}, timed_out=False)
+        (record[0] / f'{breaks[0]:08X}_0.rdram').write_bytes(ram)
+        return SimpleNamespace(hits=[SimpleNamespace(pc=breaks[0], vi=58, ra=0x80000308)],
+                               timed_out=False, vis=1800)
+
+    regs = [0]*32
+    regs[3] = 0x80000200
+    monkeypatch.setattr(emulator, 'run', run)
+    monkeypatch.setattr(emulator, 'read_recording', lambda _: SimpleNamespace(gpr=regs))
+    result = observe(tmp_path, {'rom': {'file': 'rom.z64'}}, bytes(rom), [], [], lambda *_: None,
+                     candidates=[candidate])
+    assert result[0]['executed']
+    assert result[0]['indirect_call_site'] == 0x80000300

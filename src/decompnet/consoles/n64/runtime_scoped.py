@@ -181,6 +181,25 @@ def _return_call_site(ram, return_address, target):
     return address if word >> 26 == 3 and destination == target else None
 
 
+def _indirect_delay_preserves_target(word, source):
+    """Allow non-trapping register operations that cannot change the captured target or return address."""
+    if word == 0:
+        return True
+    op, rd, rt, funct = word >> 26, (word >> 11) & 31, (word >> 16) & 31, word & 63
+    # Deliberately exclude loads, stores, control flow, traps and unknown
+    # encodings: the register snapshot is taken after the delay instruction.
+    if op == 0 and funct in (0, 2, 3, 4, 6, 7, 0x21, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2a, 0x2b,
+                              0x2d, 0x2f, 0x38, 0x3a, 0x3b, 0x3c, 0x3e, 0x3f):
+        dest = rd
+    elif op in (9, 10, 11, 12, 13, 14, 15, 25):
+        dest = rt
+    else:
+        return False
+    import rabbitizer
+
+    return dest not in (source, 31) and rabbitizer.Instruction(word).isValid()
+
+
 def _indirect_call_site(ram, return_address, target, registers):
     """Accept a JALR only when its unchanged source register held the captured entry address."""
     if type(return_address) is not int or return_address < 8 or return_address % 4:
@@ -192,7 +211,8 @@ def _indirect_call_site(ram, return_address, target, registers):
     word, delay = struct.unpack_from('>II', ram, offset)
     source, destination = (word >> 21) & 31, (word >> 11) & 31
     if (word >> 26 != 0 or word & 63 != 9 or word & 0x001f07c0 or destination != 31 or source in (0, 31)
-            or delay != 0 or source >= len(registers) or registers[source] & 0xffffffff != target):
+            or not _indirect_delay_preserves_target(delay, source) or source >= len(registers)
+            or registers[source] & 0xffffffff != target):
         return None
     return address
 
