@@ -446,3 +446,106 @@ def test_scoped_recovery_keeps_a_resident_child_in_its_parent():
     # If the remaining scope intersects the global range, do not guess.
     conflict = [(0x280, 0x300, 0x80000280), (0x400, 0x500, 0x80000290)]
     assert inferred_overlays.resident_children(config, conflict, {0x280, 0x400}, taken) == {0x280, 0x400}
+
+
+def test_three_shared_entry_banks_leave_data_gaps_unmapped():
+    image = bytearray(0x16000)
+    starts = (0x1000, 0x8000, 0xf000)
+    ends = (0x6000, 0xd000, 0x16000)
+    base = 0x80100000
+    for start, end in zip(starts, ends):
+        positions = [start+i*0x100 for i in range(12)] + [end-36]
+        for i, at in enumerate(positions):
+            target = base + positions[(i+1) % len(positions)]-start
+            jump = 0x08000000 | (((base+at-start+24) >> 2) & 0x3ffffff)
+            words = (0x27bdffe8, 0xafbf0014, 0x0c000000 | ((target >> 2) & 0x3ffffff),
+                     0, jump, 0, 0x8fbf0014, 0x03e00008, 0x27bd0018)
+            struct.pack_into('>9I', image, at, *words)
+    for end, start in zip(ends, starts[1:]):
+        image[end:start] = b'\x01\x02\x03\x04' * ((start-end)//4)
+    found = [(starts[0], ends[-1], base)]
+    result, changed = inferred_overlays.split_concatenated(bytes(image), found)
+    assert result == [(start, end, base) for start, end in zip(starts, ends)]
+    assert changed == set(starts)
+    baseline = bytes(image)
+    # Calls in the other banks cannot substitute for independent local calls.
+    missing = bytearray(baseline)
+    for at in [starts[2]+i*0x100 for i in range(12)] + [ends[2]-36]:
+        struct.pack_into('>I', missing, at+8, 0)
+    assert inferred_overlays.split_concatenated(bytes(missing), found) == (found, set())
+    # A mapped caller into an otherwise omitted gap blocks the split.
+    target = base + ends[0]-starts[0] + 4
+    caller = struct.pack('>I', 0x0c000000 | ((target >> 2) & 0x3ffffff))
+    assert inferred_overlays.split_concatenated(baseline+caller, found,
+        taken=[(len(baseline), len(baseline)+4, 0x80000400)]) == (found, set())
+    # A possible function in the first gap makes its ownership uncertain.
+    struct.pack_into('>I', image, ends[0]+4, 0x27bdffe8)
+    assert inferred_overlays.split_concatenated(bytes(image), found) == (found, set())
+
+
+def test_fourth_shared_bank_can_be_proven_by_seven_closed_local_calls():
+    image = bytearray(0x1d000)
+    starts = (0x1000, 0x8000, 0xf000, 0x16000)
+    ends = (0x6000, 0xd000, 0x14000, 0x1d000)
+    base = 0x80100000
+    for bank, (start, end) in enumerate(zip(starts, ends)):
+        positions = [start+i*0x100 for i in range(12 if bank < 3 else 7)] + [end-36]
+        for i, at in enumerate(positions):
+            # The last bank has eight closed entries but only seven distinct local callees.
+            target = base + positions[(i+1) % (len(positions) if bank < 3 else 7)]-start
+            jump = 0x08000000 | (((base+at-start+24) >> 2) & 0x3ffffff)
+            words = (0x27bdffe8, 0xafbf0014, 0x0c000000 | ((target >> 2) & 0x3ffffff),
+                     0, jump, 0, 0x8fbf0014, 0x03e00008, 0x27bd0018)
+            struct.pack_into('>9I', image, at, *words)
+    for end, start in zip(ends, starts[1:]):
+        image[end:start] = b'\x01\x02\x03\x04' * ((start-end)//4)
+    found = [(starts[0], ends[-1], base)]
+    result, changed = inferred_overlays.split_concatenated(bytes(image), found)
+    assert result == [(start, end, base) for start, end in zip(starts, ends)]
+    assert changed == set(starts)
+    # A bank with only six independently called bodies is not enough evidence.
+    struct.pack_into('>I', image, starts[3]+6*0x100+8, 0)
+    struct.pack_into('>I', image, ends[3]-36+8, 0)
+    assert inferred_overlays.split_concatenated(bytes(image), found) == (found, set())
+
+
+def test_newly_closed_competing_bank_keeps_the_range_for_review(monkeypatch):
+    from decompnet.arch import mips_code_recovery
+
+    image = bytearray(0x1d000)
+    starts = (0x1000, 0x8000, 0xf000, 0x16000)
+    ends = (0x6000, 0xd000, 0x14000, 0x1d000)
+    base = 0x80100000
+    for start, end in zip(starts, ends):
+        positions = [start+i*0x100 for i in range(12)] + [end-36]
+        for i, at in enumerate(positions):
+            target = base+positions[(i+1) % len(positions)]-start
+            jump = 0x08000000 | (((base+at-start+24) >> 2) & 0x3ffffff)
+            struct.pack_into('>9I', image, at, 0x27bdffe8, 0xafbf0014,
+                             0x0c000000 | ((target >> 2) & 0x3ffffff), 0, jump, 0,
+                             0x8fbf0014, 0x03e00008, 0x27bd0018)
+    for end, start in zip(ends, starts[1:]):
+        image[end:start] = b'\x01\x02\x03\x04' * ((start-end)//4)
+    alternate = starts[1]+0x60
+    alternate_entries = {alternate+i*0x100 for i in range(7)}
+    for at in alternate_entries:
+        struct.pack_into('>I', image, at, 0x27bdffe8)
+    found = [(starts[0], ends[-1], base)]
+    previous = mips_code_recovery.called_extent
+    initial = set(sorted(alternate_entries)[:5])
+    def original_proofs(image, at, end, vram, **kwargs):
+        if at in initial and vram-at == base-alternate:
+            return 36
+        return previous(image, at, end, vram, **kwargs)
+    monkeypatch.setattr(mips_code_recovery, 'called_extent', original_proofs)
+    assert inferred_overlays.split_concatenated(bytes(image), found)[0] == [
+        (start, end, base) for start, end in zip(starts, ends)]
+
+    # Another valid closure family can raise a nearby competing placement to
+    # the proof threshold; it must not be silently treated as the first bank.
+    def expanded(image, at, end, vram, **kwargs):
+        if at in alternate_entries and vram-at == base-alternate:
+            return 36
+        return previous(image, at, end, vram, **kwargs)
+    monkeypatch.setattr(mips_code_recovery, 'called_extent', expanded)
+    assert inferred_overlays.split_concatenated(bytes(image), found) == (found, set())
