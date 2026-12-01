@@ -165,6 +165,17 @@ _LIBULTRA['f8c7ae14df7341881346b1ceaf838d2219291279'] = {
         ('osSetIntMask', 160, False, 'os/setintmask.s'),
 }
 _LIBULTRA['b31db97a665dcc5c1a100a886b1ca76eea565d8c'] = _LIBULTRA['f8c7ae14df7341881346b1ceaf838d2219291279']
+# Both complete C bodies match the corresponding named Leo reboot routines in
+# another build instruction by instruction; only their linked addresses differ.
+# The two analysis images differ only in whether the final stage is decoded.
+_LEO_REFERENCE = 'https://github.com/pret/pokestadium/blob/95e9b2ab4f96c42e9d208c3951aa7116e8ae02b1/src/libleo/bootdisk.c'
+_LIBULTRA['28629c79a40c2b06d321d062dd080c3c9630a4be'] = {
+    'cea0625215123a136bd3184b26a16c12e1824283511ffb9b222d3455d7f2a103':
+        ('LeoBootGame', 316, True, _LEO_REFERENCE),
+    '3d7fd92a4edf000a34f12ebb810f5c18524258d1b16a7dbe04f94e5312dced7b':
+        ('__LeoBootGame2', 828, True, _LEO_REFERENCE),
+}
+_LIBULTRA['5fa5edaba83fc7f19b6e365b50fc6e14392baabf'] = _LIBULTRA['28629c79a40c2b06d321d062dd080c3c9630a4be']
 SIZES = tuple(sorted({size for entries in _KNOWN.values() for _, size in entries.values()}
                      | {entry[1] for entries in _LIBULTRA.values() for entry in entries.values()}))
 
@@ -186,8 +197,8 @@ def identify(code: bytes, image_sha1: str) -> dict | None:
     entry = _LIBULTRA.get(image_sha1, {}).get(digest)
     if entry:
         name, size, from_c, file = entry
-        corpus = 'libultra C library' if from_c else 'libultra handwritten assembly'
-        reference = {'reference': f'https://github.com/decompals/ultralib/blob/main/src/{file}'}
+        corpus = '64DD Leo C library' if file == _LEO_REFERENCE else 'libultra C library' if from_c else 'libultra handwritten assembly'
+        reference = {'reference': file if file == _LEO_REFERENCE else f'https://github.com/decompals/ultralib/blob/main/src/{file}'}
     else:
         runtime = _KNOWN.get(image_sha1, {}).get(digest)
         if runtime is None:

@@ -52,6 +52,21 @@ def test_linked_identity_rejects_a_changed_body_or_image(monkeypatch):
     assert sdk_linked.identify(code, 'b'*40) is None
 
 
+@pytest.mark.parametrize('image', ['28629c79a40c2b06d321d062dd080c3c9630a4be',
+                                  '5fa5edaba83fc7f19b6e365b50fc6e14392baabf'])
+@pytest.mark.parametrize(('digest', 'size', 'name'), [
+    ('cea0625215123a136bd3184b26a16c12e1824283511ffb9b222d3455d7f2a103', 316, 'LeoBootGame'),
+    ('3d7fd92a4edf000a34f12ebb810f5c18524258d1b16a7dbe04f94e5312dced7b', 828, '__LeoBootGame2'),
+])
+def test_leo_reboot_c_is_bound_to_the_complete_body_and_analysis(monkeypatch, image, digest, size, name):
+    monkeypatch.setattr(sdk_linked.hashlib, 'sha256', lambda _: SimpleNamespace(hexdigest=lambda: digest))
+    proof = sdk_linked.identify(bytes(size), image)
+    assert proof['name'] == name and proof['from_c'] and proof['corpus'] == '64DD Leo C library'
+    assert proof['reference'] == sdk_linked._LEO_REFERENCE
+    assert sdk_linked.identify(bytes(size), '0' * 40) is None
+    assert sdk_linked.identify(bytes(size + 4), image) is None
+
+
 @pytest.mark.parametrize(('digest', 'size', 'name'), [
     ('48aaeb35564e08822c2bdb27216388c251c5694800d6ecdfcf7e097b9a755ac0', 28, '__d_to_ll'),
     ('f8bea959cb8ea987ad5d91b842cf546fb7d18ff8fc740c2e8417d4270aad84cd', 28, '__f_to_ll'),
