@@ -9,3 +9,14 @@ assert.throws(()=>context.romModelGltf({}),/no supported triangles/);const bad={
 console.log('Static glTF exports preserve parts, floats, colours, UVs, embedded PNG links, alignment and explicit omissions');
 
 const upright=context.romModelGltf({...context.model,up_axis:'-Y'});const uvBuffer=Buffer.from(upright.buffers[0].uri.split(',')[1],'base64');const upAccessor=upright.accessors[upright.meshes[0].primitives[0].attributes.POSITION];const at=upright.bufferViews[upAccessor.bufferView].byteOffset;assert.equal(uvBuffer.readFloatLE(at+16),-1);assert.equal(upAccessor.min[1],-1);
+
+const mixed=context.romModelGltf({...context.model,materials:[
+  {image:'data:image/png;base64,one',wrap_s:'mirror',wrap_t:'clamp'},
+  {image:'data:image/png;base64,two',wrap:'clamp'},
+  {image:'data:image/png;base64,three',wrap_s:'mirror',wrap_t:'clamp'},
+]});
+assert.deepEqual(JSON.parse(JSON.stringify(mixed.samplers)),[
+  {magFilter:9728,minFilter:9728,wrapS:33648,wrapT:33071},
+  {magFilter:9728,minFilter:9728,wrapS:33071,wrapT:33071},
+]);
+assert.deepEqual(Array.from(mixed.textures,x=>x.sampler),[0,1,0]);

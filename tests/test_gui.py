@@ -845,6 +845,12 @@ def test_rom_model_gltf_preserves_geometry_materials_and_source_limits():
                    capture_output=True,text=True,timeout=GUI_TIMEOUT_SECONDS)
 
 
+@pytest.mark.skipif(not NODE,reason='node is not installed')
+def test_rom_model_surface_preserves_texture_wrapping_per_axis():
+    subprocess.run([NODE,str(Path(__file__).with_name('gui_rom_model_surface.js'))],check=True,
+                   capture_output=True,text=True,timeout=GUI_TIMEOUT_SECONDS)
+
+
 def test_variant_jobs_acknowledge_delays_reattach_stop_and_ignore_stale_views():
     if NODE is None:
         pytest.skip('needs node to run the GUI scripts')
