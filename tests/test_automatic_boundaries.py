@@ -1528,6 +1528,49 @@ def test_continuation_join_is_kept_without_other_repairs():
     assert any('Joined 1 unentered framed continuations' in line for line in logs)
 
 
+@pytest.mark.parametrize('case', ['valid', 'named', 'stack_load', 'transfer', 'frame_mismatch'])
+def test_float_load_scheduled_before_frame_can_join_unentered_continuation(case):
+    first = 0xc7a80000 if case == 'stack_load' else 0xc4e80000  # lwc1 from $sp or $a3
+    tail = 0x08000410 if case == 'transfer' else 0xe7a60004
+    restore = 0x27bd0020 if case == 'frame_mismatch' else 0x27bd0028
+    words = [first, 0x27bdffd8, 0xf7b80020, tail, 0x46001007, 0xd7b80020, 0x03e00008, restore]
+    image, functions, segments = fixture(words, cuts=(0, 16, 32))
+    symbols = [f'other_entry = 0x{BASE+16:08X};'] if case == 'named' else ()
+    result = repair(functions, [], image, consoles.get('n64'), segments, symbols=symbols)
+    if case == 'valid':
+        assert [(fn.rom, fn.size) for fn in result] == [(0, 32)]
+        assert b''.join(line.word.to_bytes(4, 'big') for line in result[0].lines) == image
+    else:
+        assert any(fn.rom == 16 for fn in result)
+
+
+@pytest.mark.parametrize('case', ['alignment', 'called_tail', 'called_alignment', 'named_tail'])
+def test_removed_call_like_alignment_does_not_protect_a_later_continuation(case):
+    def call(offset):
+        return 0x0c000000 | (((BASE + offset) >> 2) & 0x3ffffff)
+
+    previous = [0x27bdffe0, 0xafbf001c, 0x8fbf001c, 0x03e00008, 0x27bd0020]
+    filler = [call(52)]
+    other = [0x8fa20010, 0x03e00008, 0]
+    head = [0xc4e80000, 0x27bdffd8, 0xf7b80020, 0xe7a60004]
+    tail = [0x46001007, 0xd7b80020, 0x03e00008, 0x27bd0028]
+    driver = [call(24), 0, call(36), 0]
+    if case == 'called_tail':
+        driver += [call(52), 0]
+    elif case == 'called_alignment':
+        driver += [call(20), 0]
+    driver += [0x03e00008, 0]
+    words = previous + filler + other + head + tail + driver
+    image, functions, segments = fixture(words, cuts=(0, 20, 24, 36, 52, 68, len(words)*4))
+    symbols = [f'other_entry = 0x{BASE+52:08X};'] if case == 'named_tail' else ()
+    result = repair(functions, [], image, consoles.get('n64'), segments, symbols=symbols)
+    if case == 'alignment':
+        assert next(fn for fn in result if fn.rom == 36).size == 32
+        assert not any(fn.rom == 52 for fn in result)
+    else:
+        assert any(fn.rom == 52 for fn in result)
+
+
 @pytest.mark.parametrize('case', ['valid', 'named', 'nonzero_padding', 'not_called', 'bad_constant'])
 def test_leading_constant_before_called_frame_is_left_in_image(case):
     call = 0x0c000000 | (((BASE+32 if case != 'not_called' else BASE+64)>>2)&0x3ffffff)

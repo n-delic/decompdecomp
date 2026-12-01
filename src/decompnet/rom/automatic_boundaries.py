@@ -24,6 +24,33 @@ def _has_delay_slot(word):
     return rabbitizer.Instruction(word).hasDelaySlot()
 
 
+def _continuation_frame(head):
+    if head is None or not head.lines:
+        return 0
+    frame = head.lines[0].word
+    if len(head.lines) > 1 and frame >> 26 == 0x31 and (frame >> 21) & 31 != 29:
+        # A compiler can schedule an independent floating-point load before opening its frame.
+        frame = head.lines[1].word
+    return frame if frame & 0xffff0000 == 0x27bd0000 and frame & 0x8000 else 0
+
+
+def _unentered_framed_continuation(head, tail, owner, entered, referenced, data_index):
+    frame = _continuation_frame(head)
+    if (not frame or owner(tail)[0] < 0 or owner(head) != owner(tail)
+            or head.rom + head.size != tail.rom or head.vram + head.size != tail.vram
+            or tail.size < 8 or not tail.lines or is_frame(tail.lines[0].word)
+            or any(line.word == JR_RA for line in head.lines)
+            or tail.lines[-2].word != JR_RA or tail.lines[-1].word != 0x27bd0000 | ((-frame) & 0xffff)
+            or tail.vram in entered or referenced(tail) or data_index.overlaps(head.rom, tail.rom + tail.size)):
+        return False
+    import rabbitizer
+    last = rabbitizer.Instruction(head.lines[-1].word)
+    return (last.isValid() and not last.hasDelaySlot()
+            and not rabbitizer.Instruction(tail.lines[0].word).hasDelaySlot()
+            and (len(head.lines) < 2 or not rabbitizer.Instruction(head.lines[-2].word).hasDelaySlot())
+            and last.getOpcodeName() not in ('eret', 'break', 'syscall', 'teq', 'tne', 'tge', 'tgeu', 'tlt', 'tltu'))
+
+
 def _has_address_in_range(sorted_addrs, lo, hi):
     """Return True if any address in sorted_addrs satisfies lo <= addr < hi."""
     if lo >= hi or not sorted_addrs:
@@ -1801,29 +1828,14 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
             data.append(DataSymbol(fn.name, fn.vram, fn.rom, 0, 'func'))
             saved_stack_tails += 1
             continue
-        if (previous is not None and owner(fn)[0] >= 0 and owner(previous) == owner(fn)
-                and previous.rom+previous.size == fn.rom and previous.vram+previous.size == fn.vram
-                and previous.lines[0].word & 0xffff0000 == 0x27bd0000
-                and previous.lines[0].word & 0x8000 and fn.size >= 8
-                and not is_frame(fn.lines[0].word)
-                and not any(line.word == JR_RA for line in previous.lines)
-                and fn.lines[-2].word == JR_RA
-                and fn.lines[-1].word == 0x27bd0000 | ((-previous.lines[0].word) & 0xffff)
-                and fn.vram not in entered_addresses and not referenced(fn)
-                and not data_index.overlaps(previous.rom, fn.rom+fn.size)):
-            import rabbitizer
-            tail = rabbitizer.Instruction(previous.lines[-1].word)
-            if (tail.isValid() and not tail.hasDelaySlot()
-                    and not rabbitizer.Instruction(fn.lines[0].word).hasDelaySlot()
-                    and (len(previous.lines) < 2 or not rabbitizer.Instruction(previous.lines[-2].word).hasDelaySlot())
-                    and tail.getOpcodeName() not in ('eret', 'break', 'syscall', 'teq', 'tne', 'tge', 'tgeu', 'tlt', 'tltu')):
-                # A framed function falls straight into an unentered continuation
-                # that restores its exact frame before returning.
-                kept[-1] = replace(previous, lines=previous.lines+fn.lines,
-                                   labels=previous.labels | fn.labels,
-                                   entry_aliases={**previous.entry_aliases, **fn.entry_aliases})
-                recovered_continuations += 1
-                continue
+        if _unentered_framed_continuation(previous, fn, owner, entered_addresses, referenced, data_index):
+            # A framed function falls straight into an unentered continuation
+            # that restores its exact frame before returning.
+            kept[-1] = replace(previous, lines=previous.lines+fn.lines,
+                               labels=previous.labels | fn.labels,
+                               entry_aliases={**previous.entry_aliases, **fn.entry_aliases})
+            recovered_continuations += 1
+            continue
         if overlay_end_marker(fn, previous, following, image, order, segments) and not referenced(fn):
             data.append(DataSymbol(fn.name, fn.vram, fn.rom, 4, 'data'))
             markers += 1
@@ -2107,6 +2119,41 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
     if shared_delay_entries:
         log(f'Preserved {shared_delay_entries} called NOP entries shared with a return delay slot.')
     final = kept if dropped or markers or recovered_data or recovered_shared or recovered_fallthrough or recovered_continuations or shared_delay_entries or return_wrappers or backward_loops or cache_prefixes or saved_stack_tails else result if changed else functions
+    if dropped and any(_continuation_frame(head) and head.rom+head.size == tail.rom
+                       and head.vram+head.size == tail.vram and tail.size >= 8
+                       and tail.lines[-2].word == JR_RA for head, tail in zip(final, final[1:])):
+        # A discarded alignment word can decode as a call. Its stale edge must
+        # not keep a later continuation separate, but real remaining calls,
+        # pointers and explicitly named entries must still protect it.
+        starts = {fn.vram for fn in final}
+        names = {fn.name: fn.vram for fn in final}
+        fresh_pointers, fresh_refs, _, _, _ = _scan_image_and_references(
+            final, image, console, starts, slots, store_tails, shared, names)
+        fresh_pointers = _discard_payload_pointers(
+            fresh_pointers, image, order, console.import_nonpointer_ranges(image, segments))
+        for dest, offset, segment in shared:
+            fresh_refs[dest].discard((offset, segment))
+            if not fresh_refs[dest]:
+                del fresh_refs[dest]
+        fresh_entered = explicit | fresh_pointers | set(fresh_refs)
+
+        def fresh_referenced(fn):
+            return (fn.vram in explicit or fn.vram in fresh_pointers
+                    or any(offset != fn.rom for offset, _ in fresh_refs.get(fn.vram, ()))
+                    or data_index.overlaps(fn.rom, fn.rom + fn.size))
+
+        revised, joined = [], 0
+        for fn in final:
+            head = revised[-1] if revised else None
+            if _unentered_framed_continuation(head, fn, owner, fresh_entered, fresh_referenced, data_index):
+                revised[-1] = replace(head, lines=head.lines+fn.lines, labels=head.labels | fn.labels,
+                                      entry_aliases={**head.entry_aliases, **fn.entry_aliases})
+                joined += 1
+            else:
+                revised.append(fn)
+        if joined:
+            final = revised
+            log(f'Joined {joined} unentered framed continuations after removing alignment references.')
     # Closing called bodies can expose a stale fragment that was initially part
     # of a larger piece. Recheck the frozen result with the same entry guards.
     late_stale = stale_code_copies(final, image, order, console, segments, owner, explicit,
