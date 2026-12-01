@@ -51,7 +51,7 @@ if (r/'fail-full').exists():sys.exit(1)
     class Store:
         def all(self,query,*args):
             if "status='matched'" in query:return rows
-            if 'FROM symbols' in query:return []
+            if 'FROM symbols' in query or "status='asm'" in query:return []
             return [{'name':x['name'],'vram':x['vram']}for x in rows]
         def one(self,query,*args):return None if 'FROM attempts' in query else {'n':len(rows)}
     net=SimpleNamespace(project_row=lambda slug:{'id':1,'config':json.dumps(cfg)},cfg=lambda proj:cfg,
@@ -831,7 +831,7 @@ def test_automatic_sync_refreshes_old_bytematch_report_without_new_matches(proje
     workflow.write_text(bytematch.GENERATED_HEADER + '\n')
     commit(root)
 
-    def report(stage, command, log, *, install, verified_manifest):
+    def report(stage, command, log, *, install, verified_manifest, sdk_entries):
         assert (stage / verified_manifest['output']).read_bytes() == (stage / verified_manifest['image']).read_bytes()
         return b'{"version": 2}'
 

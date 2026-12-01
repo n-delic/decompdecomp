@@ -449,6 +449,7 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                     if bytematch.write_workflow(stage,manifest,slug):files.add(bytematch.WORKFLOW_PATH)
                     bytematch_report=bytematch.generate_report(
                         stage, command, log, install=automatic, verified_manifest=manifest,
+                        sdk_entries=bytematch.verified_sdk_entries(store, proj),
                     )
             if upgraded:
                 if not accepted:  # (a rejected match may have left symbols behind)
@@ -466,6 +467,7 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                 repository_sync_build.verify_image(stage, manifest, inside)
                 bytematch_report = bytematch.generate_report(
                     stage, command, log, install=automatic, verified_manifest=manifest,
+                    sdk_entries=bytematch.verified_sdk_entries(store, proj),
                 )
                 if bytematch_report is not None:
                     files.add(bytematch.WORKFLOW_PATH)

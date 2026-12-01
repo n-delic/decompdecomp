@@ -185,3 +185,31 @@ def test_linked_report_uses_verified_c_and_counts_one_function_per_export_entry(
     assert matched['functions'][0]['fuzzy_match_percent'] == 100.0
     assert assembly['metadata']['complete'] is False
     assert [fn['name'] for fn in assembly['functions']] == ['assembly']
+
+
+def test_sdk_category_requires_exact_export_identity_and_assembly():
+    functions = [
+        {'seg': 'game', 'name': 'matched', 'vram': 100, 'rom': 10, 'c': 'src/matched.c'},
+        {'seg': 'game', 'name': 'sdk', 'vram': 100, 'rom': 20},
+        {'seg': 'game', 'name': 'other_overlay', 'vram': 100, 'rom': 30},
+        {'seg': 'game', 'name': 'changed_boundary', 'vram': 200, 'rom': 40},
+    ]
+    units = [
+        {'name': f"game/{fn['name']}", 'functions': [{'name': fn['name'], 'size': '20'}]}
+        for fn in functions
+    ]
+    units.append({'name': 'custom', 'measures': {'total_data': '10', 'matched_data': '5'}})
+    report = bytematch.linked_report(
+        {'units': units}, {'functions': functions}, {(100, 10, 20), (100, 20, 20), (200, 40, 16)},
+    )
+    game, sdk = report['categories']
+    assert (game['name'], sdk['name']) == ('Game code', 'SDK')
+    assert report['measures']['total_functions'] == 4
+    assert game['measures']['total_functions'] == 3
+    assert game['measures']['matched_functions'] == 1
+    assert game['measures']['matched_data_percent'] == 50.0
+    assert sdk['measures']['total_functions'] == 1
+    assert sdk['measures']['matched_functions'] == 0
+    assert [unit['metadata']['progress_categories'] for unit in units] == [
+        ['game'], ['sdk'], ['game'], ['game'], ['game'],
+    ]

@@ -48,7 +48,7 @@ def workflow_yaml(artifact: str) -> str:
     """Render the ubuntu-latest workflow that uploads report.json from the orphan branch."""
     return (
         f'{GENERATED_HEADER} produced\n'
-        '# during verified local build syncs, without needing a self-hosted runner.\n'
+        '# during verified local build syncs, with separate Game code and SDK measures.\n'
         'name: ByteMatch progress\n'
         'on:\n'
         '  push:\n'
@@ -116,23 +116,42 @@ def _code_measures(measures: dict, units: list[dict]) -> None:
     )
 
 
-def linked_report(report: dict, manifest: dict) -> dict:
+def verified_sdk_entries(store, proj) -> set[tuple[int, int, int]]:
+    """Identify exact ROM entries with current SDK proof, including their original byte extent."""
+    from .source_assembly import verified
+
+    rows = store.all(
+        "SELECT * FROM functions WHERE project_id=? AND status='asm' "
+        "AND json_extract(meta,'$.verified_assembly.kind')='sdk' AND rom_offset IS NOT NULL", proj['id'],
+    )
+    return {(row['vram'], row['rom_offset'], row['size']) for row in rows if verified(proj, row)}
+
+
+def linked_report(report: dict, manifest: dict, sdk_entries=None) -> dict:
     """Use verified linked C and the export's function boundaries for its per-entry objdiff units."""
     entries = {f"{fn['seg']}/{fn['name']}": fn for fn in manifest['functions']}
     units = report.get('units', [])
     changed = False
     for unit in units:
         entry = entries.get(unit['name'])
-        if entry is None:
-            continue
-        primary = [fn for fn in unit.get('functions', []) if fn['name'] == entry['name']]
+        primary = [fn for fn in unit.get('functions', []) if entry and fn['name'] == entry['name']]
+        metadata = unit.get('metadata', {})
+        complete = bool(entry and entry.get('c'))
+        if sdk_entries is not None:
+            sdk = len(primary) == 1 and not complete and (
+                entry['vram'], entry.get('rom'), int(primary[0]['size'])
+            ) in sdk_entries
+            categories = metadata.get('progress_categories', [])
+            metadata['progress_categories'] = [
+                category for category in categories if category not in ('game', 'sdk')
+            ] + ['sdk' if sdk else 'game']
+            unit['metadata'] = metadata
         if len(primary) != 1:
             continue
         fn = primary[0]
         size = int(fn['size'])
         # ByteMatch uses the item score to decide whether to show a function as matched.
         # Objdiff's original report on disk still has the unlinked object scores.
-        complete = bool(entry.get('c'))
         fn['fuzzy_match_percent'] = 100.0 if complete else 0.0
         unit['functions'] = primary
         metadata = unit.setdefault('metadata', {})
@@ -147,17 +166,32 @@ def linked_report(report: dict, manifest: dict) -> dict:
             'fuzzy_match_percent': fn['fuzzy_match_percent'],
         }])
         changed = True
-    if changed:
-        _code_measures(report.setdefault('measures', {}), [unit['measures'] for unit in units])
+    if changed or sdk_entries is not None:
+        _code_measures(report.setdefault('measures', {}), [unit.get('measures', {}) for unit in units])
+        if sdk_entries is not None:
+            categories = report.get('categories', [])
+            report['categories'] = [
+                {'id': 'game', 'name': 'Game code'}, {'id': 'sdk', 'name': 'SDK'},
+                *(category for category in categories if category['id'] not in ('game', 'sdk')),
+            ]
         for category in report.get('categories', []):
-            _code_measures(category.setdefault('measures', {}), [
-                unit['measures'] for unit in units
+            members = [
+                unit.get('measures', {}) for unit in units
                 if category['id'] in unit.get('metadata', {}).get('progress_categories', [])
-            ])
+            ]
+            measures = category.setdefault('measures', {})
+            _code_measures(measures, members)
+            if sdk_entries is not None and category['id'] in ('game', 'sdk'):
+                data = sum(int(unit.get('total_data', 0)) for unit in members)
+                measures['total_data'] = str(data)
+                for key in ('matched_data', 'complete_data'):
+                    count = sum(int(unit.get(key, 0)) for unit in members)
+                    measures[key] = str(count)
+                    measures[key + '_percent'] = 100 * count / data if data else 100.0
     return report
 
 
-def generate_report(stage: Path, command, log, *, install=False, verified_manifest=None) -> bytes | None:
+def generate_report(stage: Path, command, log, *, install=False, verified_manifest=None, sdk_entries=None) -> bytes | None:
     """Build objdiff targets and run ``objdiff-cli report generate`` in ``stage``.
 
     Returns the generated ``report.json`` bytes, or ``None`` if ``objdiff-cli`` is
@@ -189,7 +223,7 @@ def generate_report(stage: Path, command, log, *, install=False, verified_manife
     if verified_manifest is None:
         return output.read_bytes()
     try:
-        report = linked_report(json.loads(output.read_bytes()), verified_manifest)
+        report = linked_report(json.loads(output.read_bytes()), verified_manifest, sdk_entries)
     except (KeyError, TypeError, ValueError) as error:
         log(f'Skipping ByteMatch report generation: could not reconcile the objdiff report ({error}).')
         return None
