@@ -1118,7 +1118,12 @@ def test_runtime_rescan_does_not_replace_a_captured_sprite_with_an_inference(tmp
 
 
 def test_requested_scene_passes_submitted_tasks_to_compressed_asset_readers(tmp_path, monkeypatch):
-    from decompassets.n64 import runtime_dictionary_sprites, runtime_lsb_lz, runtime_packed_graphics
+    from decompassets.n64 import (
+        runtime_dictionary_sprites,
+        runtime_lsb_lz,
+        runtime_lzw_model_evidence,
+        runtime_packed_graphics,
+    )
 
     rom = tmp_path/'game.z64'
     rom.write_bytes(bytes.fromhex('80371240') + b'original')
@@ -1128,6 +1133,7 @@ def test_requested_scene_passes_submitted_tasks_to_compressed_asset_readers(tmp_
     monkeypatch.setattr(runtime_lsb_lz, 'has_resources', lambda *_: True)
     monkeypatch.setattr(runtime_dictionary_sprites, 'has_resources', lambda *_: True)
     calls = []
+    model = dict(offset=300, size=16, digest='example', layout='indexed-lzw-models', kind='3d model', confidence='inferred')
 
     def run(path, vis, *, dumps=None, frame_dumps=None, vi_frame_dumps=None, **kwargs):
         for dump in (dumps or {}).values():
@@ -1149,8 +1155,25 @@ def test_requested_scene_passes_submitted_tasks_to_compressed_asset_readers(tmp_
     monkeypatch.setattr(runtime_dictionary_sprites, 'regions', lambda image, frames, **kwargs:
                         [dict(offset=200, size=16, kind='image', layout=runtime_dictionary_sprites.LAYOUT)]
                         if any(ram == b'late' and task == b'task' for ram, task in frames) else [])
+    monkeypatch.setattr(runtime_lzw_model_evidence, 'corroborate', lambda image, frames, assets, **kwargs:
+                        [dict(model, runtime_evidence=[dict(mesh=0, observed_quads=8, source_quads=10)])]
+                        if assets and any(ram == b'late' and task == b'task' for ram, task in frames) else [])
     result = runtime_textures.observe(b'image', rom, sha1(rom.read_bytes()).hexdigest(),
-        context={'runtime_scene':dict(vis=12000, inputs='600:START,608:', controller_pak=True)})
+        context={'paired_assets':[model], 'runtime_scene':dict(vis=12000, inputs='600:START,608:', controller_pak=True)})
     assert calls == [(12000, '600:START,608:', True, [6000, 9000, 10800, 11880])]
     assert any(asset.get('layout') == runtime_lsb_lz.LAYOUT for asset in result)
     assert any(asset.get('layout') == runtime_dictionary_sprites.LAYOUT for asset in result)
+    assert next(asset for asset in result if asset.get('layout') == 'indexed-lzw-models')['runtime_evidence'][0]['observed_quads'] == 8
+    assert 'runtime_evidence' not in model
+
+
+def test_runtime_model_evidence_replaces_the_matching_static_model(monkeypatch):
+    from decompassets import n64
+    from decompnet.consoles.n64 import Nintendo64
+
+    model = dict(offset=300, size=16, digest='one', layout='indexed-lzw-models', kind='3d model')
+    other = dict(offset=400, size=16, digest='two', layout='indexed-lzw-models', kind='3d model')
+    enriched = dict(model, runtime_evidence=[dict(mesh=0, observed_quads=8, source_quads=10)])
+    monkeypatch.setattr(n64, 'regions', lambda *args, **kwargs: [model, other])
+    monkeypatch.setattr(runtime_textures, 'observe', lambda *args, **kwargs: [enriched])
+    assert Nintendo64().asset_regions(b'image', context={'runtime_rom':'game'}) == [other, enriched]
