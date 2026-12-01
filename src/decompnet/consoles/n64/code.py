@@ -723,6 +723,12 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
     found = find_segments(rom, taken, tuple(s.rom_end for s in known), log=log,
                           declared=tuple((s.rom_start, s.rom_end, s.vram) for s in known),source_ranges=sources) if taken else []
     if sources:found=_within_sources(found,sources)
+    if not packed and taken:
+        from . import scene_directory
+
+        if (banks := scene_directory.read(original_rom, taken, check=getattr(log, 'check_cancel', lambda: None))) and scene_directory.add(
+                config, original_rom, found, banks, log):
+            return original
     if not packed and taken and (banks := copied_overlays.read(original_rom, taken)):
         copied_overlays.add(config, original_rom, found, banks, log)
         return original

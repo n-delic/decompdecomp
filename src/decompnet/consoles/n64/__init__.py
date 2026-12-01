@@ -22,6 +22,7 @@
 - runtime_ring.py: a source-backed ring-buffer program identified by its loader and runtime bytes.
 - runtime_textures.py: bounded emulator snapshots for texture loads whose pixels match the cartridge.
 - level_overlay_table.py: shared-slot level banks and adjacent helpers verified from loader instructions.
+- scene_directory.py: indexed code, data and BSS banks verified against their resident loader.
 - named_map_overlays.py: named shared-slot banks bounded by resident directory records.
 - inferred_overlays.py: overlapping code-bank mappings supported by independently called local entries.
 - reloc_fragments.py: text and linked addresses from consecutive relocation-section fragments.
