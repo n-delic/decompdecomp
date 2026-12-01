@@ -93,6 +93,20 @@ def test_full_bytes_endianness_size_and_no_relocation_requirement(tmp_path,monke
     assert known_proof(N64,proj,{'target':BODY,'relocs':'[[0,4,123]]'}) is None
 
 
+def test_leo_linked_identity_requires_the_complete_exact_body(monkeypatch):
+    from decompnet.app.sdk_assembly import known_identity
+
+    body = bytes(range(80))  # synthetic; the actual SDK body is not in the tests
+    digest = hashlib.sha256(body).hexdigest()
+    monkeypatch.setattr(pack, 'LIBLEO_ASSEMBLY', {digest: ('leoToy', 80, 'test', 'https://example.com/leo')})
+    cfg = {'kind': 'rom'}
+    proof = known_identity(N64, cfg, body, has_relocs=True)
+    assert proof['name'] == 'leoToy' and proof['linked_exact']
+    assert proof['reference'] == 'https://example.com/leo'
+    assert known_identity(N64, cfg, body[:-1] + b'\xff', has_relocs=True) is None
+    assert known_identity(N64, cfg, body[:-4], has_relocs=True) is None
+
+
 def test_only_explicit_exact_linked_identity_can_accept_relocations():
     from decompnet.app.sdk_assembly import known_identity
 

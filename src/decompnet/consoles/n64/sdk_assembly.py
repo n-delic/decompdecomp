@@ -468,8 +468,17 @@ KMC_ASSEMBLY = {
         ('__muldi3', 56, 'KMC 64-bit integer multiply'),
 }
 
+# The complete cache-reset transfer agrees instruction for instruction with
+# the independently documented 64DD Leo bootstrap, including its jump slot.
+LIBLEO_ASSEMBLY = {
+    'b6c1cab206cfca9d60d5a0f9e61c07c5ba5c32e10d67b0ac6855647b597b4528':
+        ('__LeoBootGame3', 80, '64DD Leo reboot cache reset',
+         'https://github.com/pret/pokestadium/blob/0fefc12f07648e8651554de2ad7e735023f4aed4/src/libleo/bootstrap.s'),
+}
+
 SIZES = tuple(sorted({size for _, size, _, _ in KNOWN.values()} | {size for size, _ in _MTX_CAT_ASM}
-                     | {size for _, size, _ in KNOWN_C.values()} | {size for _, size, _ in KMC_ASSEMBLY.values()}))
+                     | {size for _, size, _ in KNOWN_C.values()} | {size for _, size, _ in KMC_ASSEMBLY.values()}
+                     | {size for _, size, _, _ in LIBLEO_ASSEMBLY.values()}))
 
 
 # The cartridge's entry stub (libultra's makerom boot code, which the port replaces with its own start-up): clear BSS
@@ -514,6 +523,11 @@ def identify(code,big_endian=True):
     if big_endian and (entry := identify_entry(code)):return entry
     if not big_endian or len(code) not in SIZES:return None
     digest=hashlib.sha256(code).hexdigest()
+    if (leo := LIBLEO_ASSEMBLY.get(digest)) and len(code) == leo[1]:
+        name, size, variant, reference = leo
+        return {'name': name, 'names': [name], 'corpus': '64DD Leo handwritten assembly', 'bytes': size,
+                'target_sha256': digest, 'reference': reference, 'variant': variant, 'linked_exact': True,
+                'evidence': 'The complete linked body matches the Leo bootstrap instruction by instruction.'}
     if (kmc := KMC_ASSEMBLY.get(digest)) and len(code) == kmc[1]:
         name, size, variant = kmc
         return {'name': name, 'names': [name], 'corpus': 'KMC handwritten runtime', 'bytes': size,
