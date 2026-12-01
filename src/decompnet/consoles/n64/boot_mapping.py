@@ -211,6 +211,80 @@ def extend_startup_trap(config: Path, rom: bytes, log=print, *, found=()) -> boo
     return True
 
 
+def extend_startup_trap_nop(config: Path, rom: bytes, log=print, *, found=()) -> bool:
+    """Keep a trap's following NOP in boot code before a run of return stubs.
+
+    A debugger or exception handler could resume after BREAK, so retain the
+    original instruction in the boot assembly instead of classifying it as
+    unreachable padding or a separate function.
+    """
+    cfg = yaml.safe_load(config.read_text(encoding='utf-8'))
+    if not _extend_startup_trap_nop(cfg, rom, found):
+        return False
+    config.write_text(yaml.safe_dump(cfg, sort_keys=False, default_flow_style=None), encoding='utf-8')
+    log('Kept the post-trap instruction in the boot assembly before the return stubs.')
+    return True
+
+
+def _extend_startup_trap_nop(cfg, rom, found=()):
+    from ...arch.mips_references import references
+
+    layout = segments_from_config_data(cfg)
+    entry = next((segment for segment in layout if segment.name == 'entry'), None)
+    main = next((segment for segment in layout if segment.name == 'main'), None)
+    if entry is None or main is None or entry.rom_end != main.rom_start:
+        return False
+    by_name = {row.get('name'): row for row in cfg['segments'] if isinstance(row, dict)}
+    raw_entry, raw_main = by_name['entry'], by_name['main']
+    lo, at, address = entry.rom_start, main.rom_start, main.vram
+    if (not 0x1000 <= lo < at-12 < at+36 <= min(0x2000, len(rom))
+            or raw_entry.get('subsegments') != [[lo, 'hasm']]
+            or raw_main.get('subsegments') != [[at, 'c', 'main']]
+            or raw_main.get('follows_vram') != 'entry' or raw_main.get('bss_size')
+            or entry.vram-lo != address-at or (address+4) % 16):
+        return False
+    call, delay, trap, nop = struct.unpack_from('>4I', rom, at-12)
+    if (call >> 26 != 3 or delay or trap & 0xfc00003f != 0x0d or nop
+            or rom[at+4:at+36] != struct.pack('>8I', *([JR_RA, 0]*4))):
+        return False
+    # A separately named pointer or direct/materialized target still needs its
+    # own entry. Scan independently discovered mappings too, including bytes
+    # the first split did not make into functions.
+    needle = address.to_bytes(4, 'big')
+    if any(match.start() % 4 == 0 for match in re.finditer(re.escape(needle), rom)):
+        return False
+    mappings = {(segment.rom_start, segment.rom_end, segment.vram) for segment in layout}
+    mappings.update((start, end, vram) for start, end, vram, *_ in found)
+    if any(vram <= address < vram+end-start and vram-start != address-at
+           for start, end, vram, *_ in found):
+        return False
+    if any(target == address for start, end, vram in mappings if 0 <= start < end <= len(rom)
+           for target, _, _ in references(rom, start, end, vram)):
+        return False
+    if any(segment is not entry and segment is not main and segment.contains(address, 4) for segment in layout):
+        return False
+    raw_main.update(start=at+4, vram=address+4, subsegments=[[at+4, 'c', 'main']])
+    return True
+
+
+def preserved_startup_trap_nop(cfg, rom, offset, vram, size):
+    """Recheck the boot proof before archiving a superseded standalone entry."""
+    import copy
+
+    if size != 4:
+        return False
+    candidate = copy.deepcopy(cfg)
+    entries = {s.get('name'): s for s in candidate['segments'] if isinstance(s, dict)}
+    main = entries.get('main')
+    if not main or main.get('start') != offset + 4 or main.get('vram') != vram + 4:
+        return False
+    subsegments = main.get('subsegments') or []
+    if not subsegments or subsegments[0] != [offset + 4, 'c', 'main']:
+        return False
+    main.update(start=offset, vram=vram, subsegments=[[offset, 'c', 'main']])
+    return _extend_startup_trap_nop(candidate, rom)
+
+
 def extend_startup_descriptor(config: Path, rom: bytes, log=print) -> bool:
     """Keep a printable word after a terminal trap with the boot assembly."""
     cfg = yaml.safe_load(config.read_text(encoding='utf-8'))
