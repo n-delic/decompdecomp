@@ -140,6 +140,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 direct += runtime_textures.regions(image, snapshots)
                 packed += runtime_packed_graphics.regions(image, snapshots, progress=progress)
                 sounds += runtime_audio.regions(image, snapshots) + (runtime_ptr_audio.regions(image, snapshots) if raw_samples else [])
+            scene_captures = []
             if scene:
                 log('Observing the requested later scene with the controller script.')
                 progress(dict(phase='Observing the requested scene',done=0,total=1))
@@ -153,6 +154,7 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
                 captures = [path.read_bytes() for path in late.values() if path.is_file()]
                 if extra.timed_out or len(captures) != len(late):
                     raise NetworkError('The later-scene observation did not finish. Try a shorter duration or sequence.')
+                scene_captures = captures
                 snapshots += captures
                 direct += runtime_textures.regions(image,captures)
                 packed += runtime_packed_graphics.regions(image,captures,progress=progress)
@@ -290,7 +292,8 @@ def observe(image, rom, expected_sha1, *, log=lambda _: None, progress=lambda _:
             from decompassets.n64 import runtime_paired_ci8_view
 
             paired_views = runtime_paired_ci8_view.regions(
-                image, snapshots, (context or {}).get('paired_assets', ()),
+                image, list(dict.fromkeys([*reversed(scene_captures), *snapshots])),
+                (context or {}).get('paired_assets', ()),
                 check=getattr(log, 'check_cancel', lambda: None), progress=progress)
             captured_assets = packed + frame_assets + paired_views
             local = [a for a in captured_assets if a.get('layout') == 'runtime-rnc-f3dlx-model']
