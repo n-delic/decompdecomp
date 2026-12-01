@@ -1245,3 +1245,24 @@ def test_scoped_recovery_receives_later_runtime_snapshots(tmp_path, monkeypatch)
     monkeypatch.setattr(runtime_scoped, 'closure', lambda rom, segments, functions, samples, **kw: seen.extend(samples) or [])
     missed_functions(config, rom, known_functions=[(0x1000, 0x1010, 0x80001000)])
     assert seen == [later, additional]
+
+
+def test_staged_recovery_replaces_the_completed_scan_progress(tmp_path, monkeypatch):
+    from decompnet.consoles.n64 import runtime_staging
+
+    snapshots = []
+    class Log:
+        def __call__(self, _message):
+            pass
+
+        def progress(self, value):
+            snapshots.append(value)
+
+    def verify(*args, **kwargs):
+        assert snapshots[-1] == {'phase': 'Checking 1 recovered bodies against existing functions'}
+        return True
+
+    monkeypatch.setattr(runtime_staging, 'verify', verify)
+    config = tmp_path / 'game.yaml'
+    config.write_text(yaml.safe_dump(splat_config()))
+    assert missed_functions(config, image(), log=Log()) == [(0x1010, 0x1020, 0x80001010)]

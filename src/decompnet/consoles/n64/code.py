@@ -1408,6 +1408,10 @@ def missed_functions(config: Path, rom: bytes, log=print, known_functions=(), *,
         from . import runtime_staging
 
         log(f'Checking {len(candidates)} recovered bodies in a temporary split.')
+        # The preceding scan can report 100% long before this split finishes.
+        # Its duration is unknown until the proposed bodies have been checked.
+        progress = getattr(log, 'progress', lambda _value: None)
+        progress({'phase': f'Checking {len(candidates)} recovered bodies against existing functions'})
         with tempfile.TemporaryDirectory(prefix='decomp-overlay-config-') as tmp:
             staged = Path(tmp) / 'game.yaml'
             scopes = {e['rom_start']: e['scope'] for e in inherited + scoped}
