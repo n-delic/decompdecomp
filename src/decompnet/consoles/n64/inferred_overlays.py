@@ -486,6 +486,82 @@ def drop_pointer_fragments(image, found, taken=()):
     return [segment for segment in found if segment[0] not in remove]
 
 
+def _shared_entry_banks(image, lo, hi, vram, targets, entries, check, taken, found):
+    """Separate three or more independently called banks sharing one entry address."""
+    from ...arch.mips_code_recovery import called_extent
+
+    if vram not in targets or len(targets)*len(entries) > _MAX_PAIRS:
+        return None
+    scores = collections.Counter(target-at for target in targets for at in entries
+                                 if not (target-at) % 16 and 0x7f000000 < target-at < 0x81000000)
+    possible = []
+    uncertain = False
+    for mapping, score in scores.items():
+        if score < 6:
+            continue
+        start = vram-mapping
+        if not lo <= start < hi-4096 or (start-lo) % 16:
+            continue
+        check()
+        closed = [at for target in targets if lo <= (at := target-mapping) < hi-8
+                  and called_extent(image, at, hi, target, cpu='vr4300')]
+        if len(closed) >= 7:
+            possible.append((start, mapping, closed))
+        elif len(closed) >= 6:
+            uncertain = True
+    possible.sort()
+    if uncertain or not 3 <= len(possible) <= 8 or possible[0][0] != lo:
+        return None
+    if len({start for start, _, _ in possible}) != len(possible):
+        return None
+    banks, gaps = [], []
+    for index, (start, mapping, closed) in enumerate(possible):
+        check()
+        stop = possible[index+1][0] if index+1 < len(possible) else hi
+        if stop-start < 4096 or sum(start <= at < stop for at in closed) < 7:
+            return None
+        end = stop
+        if index+1 < len(possible):
+            # End at the last complete framed return before a non-code gap.
+            ret = image.rfind(b'\x03\xe0\x00\x08', start, stop)
+            end = ret+8
+            if (ret < start or ret % 4 or not 64 <= stop-end <= 8192 or not any(image[end:stop])
+                    or any(is_frame(int.from_bytes(image[at:at+4], 'big'))
+                           or int.from_bytes(image[at:at+4], 'big') == JR_RA for at in range(end, stop, 4))):
+                return None
+            if not any(start <= at < end and is_frame(int.from_bytes(image[at:at+4], 'big'))
+                       and (size := called_extent(image, at, stop, at+mapping, cpu='vr4300'))
+                       and at+size == end for at in entries):
+                return None
+            gaps.append((end, stop, mapping))
+        local_targets = {0x80000000 | ((word & 0x3ffffff) << 2)
+                         for at in range(start, end, 4)
+                         if (word := int.from_bytes(image[at:at+4], 'big')) >> 26 == 3}
+        local_closed = {at for target in local_targets if start <= (at := target-mapping) < end-8
+                        and called_extent(image, at, end, target, cpu='vr4300')}
+        if len(local_closed) < 7:
+            return None
+        banks.append((start, end, start+mapping))
+    # A call into an omitted gap makes ownership uncertain. Only a call within
+    # its own bank rules out the competing overlapping gap mapping.
+    sources = [*taken, *(row for row in found if row != (lo, hi, vram)), *banks]
+    for start, end, base in sources:
+        if start < 0 or end > len(image) or start >= end or (start | end) % 4:
+            continue
+        check()
+        for at in range(start, end, 4):
+            word = int.from_bytes(image[at:at+4], 'big')
+            if word >> 26 != 3:
+                continue
+            target = 0x80000000 | ((word & 0x3ffffff) << 2)
+            if base <= target < base+end-start:
+                continue
+            if any(gap_start <= target-mapping < gap_end
+                   for gap_start, gap_end, mapping in gaps):
+                return None
+    return banks
+
+
 def split_concatenated(image, found, check=lambda: None, *, taken=()):
     """Split adjacent banks when two called entries share an address and a data gap."""
     from ...arch.mips_code_recovery import called_extent
@@ -500,6 +576,11 @@ def split_concatenated(image, found, check=lambda: None, *, taken=()):
         targets = {0x80000000 | ((word & 0x3ffffff) << 2) for word in words if word >> 26 == 3}
         entries = [lo+i*4 for i, word in enumerate(words)
                    if is_frame(word) or i >= 2 and words[i-2] == JR_RA]
+        multiple = _shared_entry_banks(image, lo, hi, vram, targets, entries, check, taken, found)
+        if multiple:
+            result.extend(multiple)
+            changed.update(start for start, _, _ in multiple)
+            continue
         candidates = []
         for target in targets:
             delta = target - vram
