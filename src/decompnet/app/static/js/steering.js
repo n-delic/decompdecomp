@@ -1925,6 +1925,43 @@ async function refreshReimport() {
     if(state.job && !reimportHandled.has(state.job))await followReimport(state.job,slug,gen);
   } catch(e) { if(S.slug===slug && S.gen===gen)showJobError($("reimportLog"),e.message); }
 }
+$("reimportAttemptHistory").onclick = async () => {
+  const slug=S.slug;
+  dialog('Earlier attempts and evidence','<p class="small muted">These records were saved before a function changed or was removed. Scores refer to the earlier target.</p><div id="reimportHistoryRows"></div><button id="reimportHistoryOlder" class="ghost small-btn" type="button">Load records</button><div id="reimportHistoryLog"></div><pre id="reimportHistorySource" hidden></pre><details id="reimportHistoryHeader" hidden><summary>Header used for this attempt</summary><pre></pre></details><details id="reimportHistoryDetails" hidden><summary>Saved details</summary><pre></pre></details>','reimport-history');
+  const rows=$('reimportHistoryRows'), older=$('reimportHistoryOlder'), log=$('reimportHistoryLog');
+  const source=$('reimportHistorySource'), header=$('reimportHistoryHeader'), details=$('reimportHistoryDetails');
+  let before=0, request=0;
+  const current=()=>S.dialogKind==='reimport-history' && rows.isConnected && S.slug===slug;
+  const query=`/api/reimport-attempt-history?slug=${encodeURIComponent(slug)}`;
+  older.onclick=async()=>{
+    const done=beginWork(log,'Loading earlier records',[older],'Records loaded');
+    try {
+      const page=await api(query+`&before=${before}`); if(!current())return;
+      rows.replaceChildren();request++;source.hidden=true;header.hidden=true;details.hidden=true;
+      if(!page.attempts.length)rows.textContent='No earlier attempts or repair evidence are saved for this project.';
+      for(const item of page.attempts){
+        const evidence=item.kind==='repair_evidence';
+        const row=document.createElement('div');row.className='agent-result-row small';
+        const label=document.createElement('span');label.className='grow reimport-history-label';
+        label.textContent=evidence ? `${item.function_name} · Saved repair evidence` : `${item.function_name} · ${clock(item.attempted_at)} · ${item.agent || 'Unknown agent'} · ${item.score==null ? 'Did not compile' : `Earlier score ${item.score}`}`;
+        const button=document.createElement('button');button.type='button';button.className='ghost';button.textContent=evidence ? 'View evidence' : 'View attempt';
+        button.onclick=async()=>{
+          const read=++request, ready=beginWork(log,evidence ? 'Loading repair evidence' : 'Loading earlier attempt',[button],evidence ? 'Evidence loaded' : 'Attempt loaded');
+          try {
+            const detail=await api(query+`&attempt=${item.id}`);if(!current() || read!==request)return;
+            source.textContent=detail.source ?? 'Source was not retained for this attempt.';source.hidden=evidence;
+            header.querySelector('pre').textContent=detail.header ?? '';header.hidden=detail.header==null;
+            details.querySelector('pre').textContent=JSON.stringify(detail.details || {},null,2);details.hidden=!Object.keys(detail.details || {}).length;
+          } catch(error) {if(current())showJobError(log,error.message);} finally {ready();}
+        };
+        row.append(label);row.append(button);rows.append(row);
+      }
+      before=page.before;older.hidden=before==null;older.textContent='Older records';
+    } catch(error) {if(current())showJobError(log,error.message);} finally {done();}
+  };
+  await older.onclick();
+};
+
 $("reimportBtn").onclick = async () => {
   const slug=S.slug, gen=S.gen, button=$("reimportBtn"), log=$("reimportLog");
   if(reimportStarting || reimportFollower)return;

@@ -1227,6 +1227,8 @@ details.more[open] > summary::before { content: "− "; }
 .agent-results-dialog header p { margin: 0; font: 12px var(--mono); overflow-wrap: anywhere; }
 .agent-result-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .agent-result-row button { text-align: left; overflow-wrap: anywhere; font-family: var(--mono); }
+.reimport-history-label { min-width: 0; overflow-wrap: anywhere; }
+#reimportHistorySource, #reimportHistoryHeader pre, #reimportHistoryDetails pre { max-width: 100%; overflow: auto; }
 
 /* Function actions share the same disclosure component as compiler settings and peer projects. */
 .function-work { margin: 8px 0 24px; display: grid; gap: 12px; }

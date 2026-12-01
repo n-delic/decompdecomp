@@ -55,6 +55,13 @@ def attempt_history(net, slug, query):
                    int(query['attempt']) if query.get('attempt') else None)
 
 
+@project_route("/api/reimport-attempt-history")
+def reimport_attempt_history(net, slug, query):
+    from .reimport_history import history
+    return history(net, slug, int(query.get('before', 0)),
+                   int(query['attempt']) if query.get('attempt') else None)
+
+
 def projects_brief(net):
     """`/api/projects?brief=1`: every project's slug and title."""
     from .project_labels import projects

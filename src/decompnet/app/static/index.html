@@ -1096,6 +1096,8 @@
             <div id="reimportGame">
               <p class="muted small">Reanalyse the game already saved in this project folder. You only need to choose a file if that copy is missing or cannot be verified. Matched C is kept only for functions whose target bytes are unchanged; changed functions reopen. Notes, settings and saved progress are kept. Helpers stop while the game is reimported.</p>
               <div class="row"><button class="ghost small-btn" id="reimportBtn" type="button">Reimport game</button><button class="ghost small-btn" id="reimportStop" type="button" hidden>Stop</button><span class="muted small" id="reimportStatus" role="status"></span></div>
+              <p class="small muted">Attempts from before a changed or removed function can be reviewed separately; their scores refer to the earlier target. They are kept in the project database and are not included in saved progress folders.</p>
+              <button class="ghost small-btn" id="reimportAttemptHistory" type="button">View earlier attempts and evidence</button>
               <pre class="joblog" id="reimportLog" hidden></pre>
             </div>
           </div>

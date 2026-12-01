@@ -536,12 +536,14 @@ class ImportMixin:
                     db.execute("DELETE FROM symbols WHERE project_id=?", (pid,))
 
                 from ...rom.shared_entries import intentional
+                from .. import reimport_history
                 shared_entries = intentional(res.functions, console, res.segments, rom)
                 lost = []
                 for name, old in gone.items():
                     if name in getattr(res, 'retained_join_archives', ()):
                         # Keep the absorbed row and its ID for boundary history/undo.
                         continue
+                    reimport_history.archive(db, pid, old, now, removed=True, check=check_cancel)
                     for table in ("claims", "attempts", "twin_misses"):
                         db.execute(f"DELETE FROM {table} WHERE function_id=?", (old["id"],))
                     db.execute("UPDATE notes SET function_id=NULL, text=? || COALESCE(text, '') "
@@ -710,6 +712,7 @@ class ImportMixin:
                             # user's source is still useful; never erase it when replacing the target.
                             db.execute('INSERT INTO notes(project_id,function_id,text,created_at) VALUES(?,?,?,?)',
                                        (pid, old['id'], f"[{old['name']} before reimport: saved C]\n{saved}", now))
+                        reimport_history.archive(db, pid, old, now, check=check_cancel)
                         for table in ("claims", "attempts", "twin_misses"):
                             db.execute(f"DELETE FROM {table} WHERE function_id=?", (old["id"],))
                         db.execute(
