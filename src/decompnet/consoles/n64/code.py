@@ -963,6 +963,13 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
         else:
             config.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding='utf-8')
             log('Recovered overlapping code-bank addresses from their independent internal calls.')
+    if not packed and loaded.get('snapshots'):
+        from . import indexed_overlay_directory
+
+        current = yaml.safe_load(config.read_text(encoding='utf-8'))
+        staged, count = indexed_overlay_directory.stage(current, rom, loaded['snapshots'], log)
+        if count:
+            config.write_text(yaml.safe_dump(staged, sort_keys=False), encoding='utf-8')
     kib = sum(en - st for st, en, _ in found) // 1024
     log(f"found {len(found)} more code segment{'s' if len(found) != 1 else ''} the game loads later ({kib} KiB)")
     if not packed and loaded.get('decoded_programs'):

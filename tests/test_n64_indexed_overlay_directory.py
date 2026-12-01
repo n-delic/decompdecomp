@@ -1,0 +1,111 @@
+"""A repeated directory alone never proves bank placement or code."""
+import struct
+from copy import deepcopy
+
+from decompnet.consoles.n64.indexed_overlay_directory import (
+    Bank,
+    closed_entries,
+    read,
+    recover,
+    segment,
+    stage,
+    stage_one,
+)
+
+
+def fixture():
+    image = bytearray(0x1000)
+    for i, value in enumerate((0x801a1010, 0x801a1020, 0x801a1030)):
+        struct.pack_into('>I', image, 0x400+4*i, value)
+    image[0x410:0x510] = bytes(range(256))
+    for at in (0x100, 0x110, 0x120):
+        struct.pack_into('>4I', image, at, 0x400, 0x410, 0x410, 0x510)
+    return image
+
+
+def test_requires_matching_runtime_bytes_and_repeated_records():
+    image = fixture()
+    observed = (0x410, 0x801a1000, bytes(image[0x410:0x450]))
+    assert read(image, [observed]) == [Bank(0x400, 0x410, 0x510, 0x801a1000)]
+    assert read(image, []) == []
+    assert read(image, [(0x410, 0x801a1000, b'x'*64)]) == []
+    assert read(image, [(0x410, 0x801a1000, bytes(image[0x410:0x44f]))]) == []
+    image[0x120:0x130] = bytes(16)
+    assert read(image, [observed]) == []
+
+
+def test_ambiguous_mappings_and_overlapping_records_rejected():
+    image = fixture()
+    data = bytes(image[0x410:0x450])
+    assert read(image, [(0x410, 0x801a1000, data), (0x410, 0x801a2000, data)]) == []
+    for at in (0x180, 0x190, 0x1a0):
+        struct.pack_into('>4I', image, at, 0x400, 0x410, 0x410, 0x500)
+    assert read(image, [(0x410, 0x801a1000, data)]) == []
+
+
+def test_snapshots_require_complete_match_and_unique_placement():
+    image = fixture()
+    ram = bytearray(0x1a1200)
+    ram[0x1a1000:0x1a1100] = image[0x410:0x510]
+    assert read(image, snapshots=[bytes(ram)]) == [Bank(0x400, 0x410, 0x510, 0x801a1000)]
+    ram[0x1a1080] ^= 1
+    assert read(image, snapshots=[bytes(ram)]) == []
+    ram[0x1a1080] ^= 1
+    ram[0x1a1100:0x1a1200] = image[0x410:0x510]
+    assert read(image, snapshots=[bytes(ram)]) == []
+
+
+def test_closed_entries_and_called_recovery_exclude_incomplete_bodies():
+    image = fixture()
+    for i in range(3):
+        struct.pack_into('>I', image, 0x400+4*i, 0x801a1000)
+    caller = (0x27bdffe8, 0xafbf0014, 0x0c068408, 0, 0x8fbf0014, 0x03e00008, 0x27bd0018)
+    callee = (0x27bdffe8, 0xafbf0014, 0x8fbf0014, 0x03e00008, 0x27bd0018)
+    for at, words in ((0x410, caller), (0x430, callee)):
+        for i, word in enumerate(words):
+            struct.pack_into('>I', image, at+4*i, word)
+    bank = Bank(0x400, 0x410, 0x510, 0x801a1000)
+    assert closed_entries(image, bank) == [(0x410, 0x42c, 0x801a1000)]
+    assert recover(image, bank, log=lambda _: None) == [
+        (0x410, 0x42c, 0x801a1000), (0x430, 0x444, 0x801a1020)]
+    struct.pack_into('>I', image, 0x440, 0)
+    assert recover(image, bank, log=lambda _: None) == [(0x410, 0x42c, 0x801a1000)]
+    struct.pack_into('>I', image, 0x400, 0x801a2000)
+    assert closed_entries(image, bank) == []
+
+
+def test_scoped_staging_preserves_unproved_bytes_and_existing_config():
+    cfg = {'segments': [
+        {'type': 'code', 'name': 'other', 'start': 0, 'vram': 0x801a1000,
+         'subsegments': [[0, 'c', 'other']], 'exclusive_ram_id': 'overlays'},
+        {'type': 'bin', 'start': 0x100}, [0x1000]]}
+    original = deepcopy(cfg)
+    bank = Bank(0x400, 0x410, 0x510, 0x801a1000)
+    bodies = [(0x420, 0x440, 0x801a1010), (0x450, 0x470, 0x801a1040)]
+    layout = segment(bank, bodies, 'slot', 'overlays')
+    assert [(s[0], s[1]) for s in layout['subsegments']] == [
+        (0x410, 'bin'), (0x420, 'c'), (0x440, 'bin'), (0x450, 'c'), (0x470, 'bin')]
+    assert segment(bank, bodies+[(0x460, 0x480, 0x801a1050)], 'slot', 'overlays') is None
+    result = stage_one(cfg, bank, bodies)
+    assert cfg == original and result is not None
+    assert result['segments'][2]['exclusive_ram_id'] == 'overlays'
+    cfg['segments'][1]['type'] = 'code'
+    assert stage_one(cfg, bank, bodies) is None
+
+
+def test_stage_uses_captured_bank_and_preserves_other_bytes():
+    image = fixture()
+    for i in range(3):
+        struct.pack_into('>I', image, 0x400+4*i, 0x801a1000)
+    words = (0x27bdffe8, 0xafbf0014, 0x8fbf0014, 0x03e00008, 0x27bd0018)
+    for i, word in enumerate(words):
+        struct.pack_into('>I', image, 0x410+4*i, word)
+    ram = bytearray(0x1a1100)
+    ram[0x1a1000:0x1a1100] = image[0x410:0x510]
+    cfg = {'segments': [{'type': 'bin', 'start': 0}, [0x1000]]}
+    original = deepcopy(cfg)
+    staged, count = stage(cfg, image, [bytes(ram)], log=lambda _: None)
+    assert count == 1 and cfg == original
+    assert [(s[0], s[1]) for s in staged['segments'][1]['subsegments']] == [(0x410, 'c'), (0x424, 'bin')]
+    ram[0x1a1080] ^= 1
+    assert stage(cfg, image, [bytes(ram)], log=lambda _: None) == (cfg, 0)
