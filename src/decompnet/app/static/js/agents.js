@@ -794,7 +794,7 @@ function renderLauncher(box, compact = true) {
       <p class="muted small">${esc(a.signin)}</p><pre class="joblog" data-log hidden></pre>`;
   } else if (a.uses_endpoints) {
     const eps = S.st.settings.endpoints || [];
-    const why = `<p class="muted small">The app talks to the model itself: nothing else to install, and no other program's update can break it. Any OpenAI-compatible provider works (OpenAI, Anthropic, DeepSeek, OpenRouter) or a model on this computer; you pay your provider for what it uses.</p>`;
+    const why = `<p class="muted small">The app talks to the model itself: nothing else to install, and no other program's update can break it. Anthropic and any OpenAI-compatible provider work (OpenAI, DeepSeek, OpenRouter), or a model on this computer; you pay your provider for what it uses.</p>`;
     LZ.eps = (LZ.eps || []).filter((id) => eps.some((e) => e.id === id));
     const live = new Set(eps.map((e) => e.id));
     LZ.models = LZ.models.filter((m) => typeof m === "object" && live.has(m.endpoint));
@@ -1021,8 +1021,8 @@ function renderLauncher(box, compact = true) {
   };
 }
 
-/* API endpoints: OpenAI-compatible servers (DeepSeek, a llama.cpp box on the network...), each with its own address,
-   model and key. The same fields in the launcher and on the Agents & models page. */
+/* API endpoints: OpenAI-compatible servers (DeepSeek, a llama.cpp box on the network...) and Anthropic's own API, each
+   with its own address, model and key. The same fields in the launcher and on the Agents & models page. */
 function hostOf(url) { return String(url || "").replace(/^\w+:\/\//, "").split("/")[0]; }
 function endpointFields(e, compact = false) {
   const presets = S.st.api_presets, prov = presets[e.provider] ? e.provider : "custom";

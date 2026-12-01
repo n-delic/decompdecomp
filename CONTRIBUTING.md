@@ -327,7 +327,7 @@ connector, `agents/__init__.py`.
 | `agents/kimi.py` | Kimi Code | npm CLI, stdin prompt bridge and private settings |
 | `agents/zcode.py` | ZCode CLI | `zcode --output-format stream-json`, its own settings file for the app's MCP server, the prompt in an attached file |
 | `agents/ohmy.py` | Oh My Pi | `omp -p --mode json`, a settings overlay that keeps the user's own MCP servers out and the session's `.mcp.json` in |
-| `agents/api.py` | API helper | No program: the app's own loop for any OpenAI-compatible API, and the saved endpoints' presets |
+| `agents/api.py` | API helper | No program: the app's own loop for any OpenAI-compatible API and Anthropic's Messages API (`agents/api_anthropic.py`), and the saved endpoints' presets |
 
 Around them:
 

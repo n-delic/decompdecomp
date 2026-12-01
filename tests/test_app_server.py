@@ -1203,7 +1203,7 @@ def test_parse_agent_output():
 def test_builtin_api_agent_matches_a_function(app, monkeypatch):
     """A scripted OpenAI-compatible model: claim, compile the right C, stop. The tool loop must do the rest."""
     client, net, manager = app
-    slug = net.store.one("SELECT slug FROM projects")["slug"]
+    slug = net.store.one("SELECT slug FROM projects WHERE slug LIKE 'demo-%'")["slug"]  # others add projects
     script = iter([
         {"tool_calls": [{"id": "1", "type": "function", "function": {"name": "claim_function", "arguments": json.dumps({"function": "func_800007F4"})}}]},
         {"tool_calls": [{"id": "2", "type": "function", "function": {"name": "compile_and_diff", "arguments": json.dumps(
@@ -1244,7 +1244,7 @@ def test_builtin_api_agent_matches_a_function_through_anthropics_own_api(app, mo
     """The same scripted match through Anthropic's Messages API (agents/api_anthropic.py): the loop's conversation is
     translated at the edge, the prefix is cached, and the model's thinking goes back with its calls."""
     client, net, manager = app
-    slug = net.store.one("SELECT slug FROM projects")["slug"]
+    slug = net.store.one("SELECT slug FROM projects WHERE slug LIKE 'demo-%'")["slug"]  # others add projects
     source = "s32 func_800007F4(s32 v) { return v < 0 ? -v : v; }"
     script = iter([
         [{"type": "thinking", "thinking": "Claim it first.", "signature": "sig1"},

@@ -15,7 +15,9 @@ What the native route adds:
 - for the Claude 5 models, whose thinking is bound to the conversation that produced it: folding and trimming edit
   earlier turns, so the request asks the API to drop the thinking blocks that no longer fit (`drop_block`) instead of
   refusing it; a block refused anyway is stripped and the request sent once more (`strip_thinking`);
-- server-side fallbacks for the models that can decline a request (`fallbacks: "default"`).
+- server-side fallbacks for the models that can decline a request (`fallbacks: "default"`);
+- streamed replies (`streamed` puts them back together): thinking counts toward `max_tokens`, and at xhigh or max
+  effort a hard function could spend all that a request without streaming has room for before its first tool call.
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ import re
 
 HOST = "api.anthropic.com"
 VERSION = "2023-06-01"
-MAX_TOKENS = 16000  # room for thinking and a reply without streaming (non-streamed requests longer than this time out)
+MAX_TOKENS = 64000  # room for thinking (which counts toward it) and a reply; requests are streamed, so none times out
+OLD_MAX_TOKENS = 16000  # the models without adaptive thinking: some refuse more
 NATIVE = "anthropic_content"  # an assistant message's own content blocks, as the API sent them
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 EFFORT_ALIASES = {"minimal": "low"}
@@ -33,10 +36,19 @@ BINDING_BETA = "thinking-binding-controls-2026-08-01"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # Models without adaptive thinking (Claude 3, and 4.0-4.5 by name or dated snapshot): they get no thinking settings.
 NO_ADAPTIVE = re.compile(r"^claude-(?:3|instant)|-4(?:-[0-5])?(?:-\d{8})?$")
-# Claude 5 models, whose thinking blocks carry the conversation that produced them (preserved thinking).
+# Claude 5 models, whose thinking blocks carry the conversation that produced them (preserved thinking). With its
+# beta header every model that takes `thinking` accepts the setting; it does nothing on those that don't run the check.
 BOUND = re.compile(r"^claude-(?:fable|mythos|(?:opus|sonnet|haiku)-5)")
 # Models whose safety classifiers may decline a request, which a server-side fallback then finishes.
-FALLBACKS = re.compile(r"^claude-(?:fable-5-[12]|opus-5(?:-5)?|sonnet-5-5)$")
+FALLBACKS = re.compile(r"^claude-(?:fable-5(?:-[12])?|opus-5(?:-5)?|sonnet-5-5)$")
+# A request declined before any output is billed in these categories only (its tokens are reported either way).
+BILLED_DECLINES = ("bio", "frontier_llm", "reasoning_extraction")
+# What a model wrote before another took over mid-reply that mustn't go back, or (its tool calls) be run.
+DECLINED_BLOCKS = ("thinking", "redacted_thinking", "connector_text", "tool_use")
+# An error event in a stream that had started with a 200: the status the same error has without streaming.
+ERROR_STATUS = {"invalid_request_error": 400, "authentication_error": 401, "billing_error": 402, "permission_error": 403,
+                "not_found_error": 404, "request_too_large": 413, "rate_limit_error": 429, "api_error": 500,
+                "timeout_error": 504, "overloaded_error": 529}
 INVALID_SIGNATURE = re.compile(r"invalid\W+signature\W+in\W+.?thinking", re.I)
 
 
@@ -75,8 +87,9 @@ def request(chat: dict) -> dict:
     model = str(chat.get("model") or "")
     tools = [_tool(t) for t in chat.get("tools") or [] if isinstance(t, dict) and t.get("function")]
     system, messages = _messages(chat.get("messages") or [], with_tools=bool(tools))
-    body = {"model": model, "max_tokens": max(int(chat.get("max_tokens") or 0), MAX_TOKENS), "messages": messages,
-            "cache_control": {"type": "ephemeral"}}  # the automatic breakpoint, at the end of the conversation
+    room = OLD_MAX_TOKENS if NO_ADAPTIVE.search(model) else MAX_TOKENS
+    body = {"model": model, "max_tokens": max(int(chat.get("max_tokens") or 0), room), "messages": messages,
+            "stream": True, "cache_control": {"type": "ephemeral"}}  # the automatic breakpoint, at the end of the conversation
     if system:
         # the second breakpoint: tools and system prompt stay the same all session, so they cache even when an
         # earlier turn was trimmed
@@ -116,15 +129,75 @@ def refused_thinking(text: str) -> bool:
     return bool(INVALID_SIGNATURE.search(text or ""))
 
 
+def streamed(events) -> tuple[int, dict] | None:
+    """A streamed answer (its events, as dicts) put back together: the status and body it would have had without
+    streaming. None when the stream broke off before its end."""
+    out, blocks, partial = {}, {}, {}
+    for e in events:
+        kind, i = e.get("type"), e.get("index")
+        if kind == "error":
+            return ERROR_STATUS.get((e.get("error") or {}).get("type"), 500), e
+        if kind == "message_start":
+            out = dict(e.get("message") or {})
+        elif kind == "content_block_start":
+            blocks[i] = dict(e.get("content_block") or {})
+        elif kind == "content_block_delta" and i in blocks:
+            delta = e.get("delta") or {}
+            if delta.get("type") == "input_json_delta":
+                partial[i] = partial.get(i, "") + (delta.get("partial_json") or "")
+            elif (key := {"text_delta": "text", "thinking_delta": "thinking",
+                          "signature_delta": "signature"}.get(delta.get("type"))):
+                blocks[i][key] = (blocks[i].get(key) or "") + (delta.get(key) or "")
+        elif kind == "message_delta":
+            out |= e.get("delta") or {}
+            # cumulative counts: they replace those of message_start, which had the cache's
+            out["usage"] = (out.get("usage") or {}) | {k: v for k, v in (e.get("usage") or {}).items() if v is not None}
+        elif kind == "message_stop":
+            for n, text in partial.items():
+                try:
+                    blocks[n]["input"] = json.loads(text or "{}")
+                except ValueError:  # cut off (max_tokens, a decline): `reply` drops the call
+                    blocks[n]["input"] = {}
+            return 200, out | {"content": [blocks[n] for n in sorted(blocks)]}
+    return None
+
+
+def _kept(body: dict) -> list[dict]:
+    """The answer's blocks that may go back, whose tool calls may be run. Not: what a model that declined mid-reply
+    left before another took over (the `fallback` block stays where it is: the API checks the thinking around it);
+    any call of a declined reply; the last call of one cut off at max_tokens, whose input may be missing its end."""
+    blocks = [b for b in body.get("content") or [] if isinstance(b, dict)]
+    switch = max((i for i, b in enumerate(blocks) if b.get("type") == "fallback"), default=0)
+    blocks = [b for i, b in enumerate(blocks) if i >= switch or b.get("type") not in DECLINED_BLOCKS]
+    if body.get("stop_reason") == "refusal":
+        return [b for b in blocks if b.get("type") != "tool_use"]
+    if body.get("stop_reason") == "max_tokens" and blocks and blocks[-1].get("type") == "tool_use":
+        return blocks[:-1]
+    return blocks
+
+
+def stopped(choice: dict) -> str:
+    """Why a reply ended before the model was done ("" when it was): declined, or out of room. Neither means that the
+    model can't call tools, which is what a reply without calls was taken for."""
+    if choice.get("finish_reason") == "refusal":
+        return f"declined the request: {choice.get('why') or 'no reason given'}"
+    if choice.get("finish_reason") == "max_tokens":
+        return ("used all the tokens a reply may have (its thinking counts) before it finished: choose a lower effort "
+                "for this helper")
+    return ""
+
+
 def reply(body: dict) -> dict:
     """A Messages answer as a chat-completions reply: its text, its tool calls, its thinking (for the feed) and its own
-    blocks (`NATIVE`, sent back as they came), and its usage as the API reports it (api.api_usage reads both)."""
-    blocks = [b for b in body.get("content") or [] if isinstance(b, dict)]
+    blocks (`NATIVE`, sent back as they came, but for what `_kept` leaves out), and its usage as the API reports it
+    (api.api_usage reads both)."""
+    blocks = _kept(body)
     text = "\n".join(b.get("text") or "" for b in blocks if b.get("type") == "text").strip()
     calls = [{"id": b.get("id"), "type": "function",
               "function": {"name": b.get("name"), "arguments": json.dumps(b.get("input") or {})}}
              for b in blocks if b.get("type") == "tool_use"]
     thinking = "\n".join(b.get("thinking") or "" for b in blocks if b.get("type") == "thinking").strip()
+    why = ""
     if body.get("stop_reason") == "refusal":
         details = body.get("stop_details") or {}
         why = details.get("explanation") or details.get("category") or "no reason given"
@@ -134,15 +207,31 @@ def reply(body: dict) -> dict:
         msg["tool_calls"] = calls
     if thinking:
         msg["reasoning_content"] = thinking
-    return {"id": body.get("id"), "model": body.get("model"), "usage": body.get("usage") or {},
-            "choices": [{"index": 0, "message": msg, "finish_reason": body.get("stop_reason")}]}
+    spent = dict(body.get("usage") or {})
+    if spent.get("iterations"):  # which declines are billed depends on their category, which only the blocks name
+        declines = [(b.get("trigger") or {}).get("category") for b in body.get("content") or []
+                    if isinstance(b, dict) and b.get("type") == "fallback"]
+        spent["iterations"] = _billed(spent["iterations"], declines)
+    return {"id": body.get("id"), "model": body.get("model"), "usage": spent,
+            "choices": [{"index": 0, "message": msg, "finish_reason": body.get("stop_reason"), "why": why}]}
+
+
+def _billed(attempts: list, declines: list) -> list[dict]:
+    """The attempts of `usage.iterations` that cost something: the last (it made the reply), each that wrote
+    something, and one declined before that in a billed category (`declines`: each decline's, in order)."""
+    attempts = [a for a in attempts if isinstance(a, dict)]
+    return [a for i, a in enumerate(attempts) if i == len(attempts) - 1 or a.get("output_tokens")
+            or (i < len(declines) and declines[i] in BILLED_DECLINES)]
 
 
 def usage(u: dict) -> dict:
-    """The Messages API's usage as `usage` items count it: input excludes what was read from or written to the cache."""
+    """The Messages API's usage as `usage` items count it: input excludes what was read from or written to the cache.
+    After a fallback the top-level counts are the last attempt's alone; `iterations` has each one (`reply` keeps the
+    billed ones)."""
+    attempts = u.get("iterations") or [u]
+
     def n(key):
-        v = u.get(key)
-        return v if isinstance(v, int) else 0
+        return sum(a[key] for a in attempts if isinstance(a.get(key), int))
     return {"input": n("input_tokens"), "cache_read": n("cache_read_input_tokens"),
             "cache_write": n("cache_creation_input_tokens"), "output": n("output_tokens"), "turns": 1}
 

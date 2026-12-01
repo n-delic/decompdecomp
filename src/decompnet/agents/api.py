@@ -52,6 +52,7 @@ REASONING_SHOWN = 2000  # characters of a model's reasoning the feed shows
 ERROR_SHOWN = 300  # characters of an API error the helper's record keeps
 PAYMENT_REQUIRED = 402
 TOO_MANY_REQUESTS = 429
+STOPPED = 499  # our own: the user stopped the helper while a reply was streaming
 TOO_LONG_STATUSES = (400, 413, 422, 500)  # what servers answer a request too long for the model's context
 TOO_LONG_READ = 2000  # characters of that answer read for why
 API_RETRIES, API_RETRY_WAIT = 3, 10  # dropped requests and gateway 5xx: retry the same conversation in place
@@ -162,6 +163,8 @@ class Api(Agent):
                     budget = int(budget * API_TRIM_FACTOR)  # the server counts differently, or knows better: trim more
                 if s.rotated and r.status_code != 200:
                     return True
+                if r.status_code == STOPPED and s.stop.is_set():  # (a proxy may answer 499 itself)
+                    return True
                 if r.status_code != 200:
                     if (why := no_credit(r.text)) or r.status_code == PAYMENT_REQUIRED:
                         raise Fatal(why or no_credit("payment required"))
@@ -177,11 +180,13 @@ class Api(Agent):
                     return False
                 try:
                     reply = r.json()
-                    msg = reply["choices"][0]["message"]
+                    choice = reply["choices"][0]
+                    msg = choice["message"]
                 except (ValueError, KeyError, IndexError, TypeError):  # LM Studio's address without /v1 answers so
-                    s.error = (f"{base}/chat/completions answered with no reply from a model ({r.text[:ERROR_SHOWN]}): "
-                               "the address must be the API's own, which often ends in /v1 (LM Studio: "
-                               "http://127.0.0.1:1234/v1)")
+                    path, example = (("messages", "https://api.anthropic.com/v1") if native else
+                                     ("chat/completions", "LM Studio: http://127.0.0.1:1234/v1"))
+                    s.error = (f"{base}/{path} answered with no reply from a model ({r.text[:ERROR_SHOWN]}): "
+                               f"the address must be the API's own, which often ends in /v1 ({example})")
                     s.push("error", s.error)
                     return False
                 if isinstance(reply.get("usage"), dict):
@@ -201,6 +206,11 @@ class Api(Agent):
                                  if k in ("role", "content", "tool_calls", "reasoning_content", api_anthropic.NATIVE)}
                                 | {"role": "assistant"})
                 if not calls:
+                    if native and (why := api_anthropic.stopped(choice)):
+                        # (after tool calls too: the app would say the session ended without compiling anything)
+                        s.error = f"{model} {why}"
+                        s.push("error", s.error)
+                        return False
                     if focused and used_tool and idle_replies < 2 and not s.stop.is_set():
                         idle_replies += 1
                         messages.append({'role':'user','content':'Continue the same focused conversation. Test the next hypothesis with tools; the app will stop you on a match or deadline.'})
@@ -360,32 +370,69 @@ def api_usage(usage: dict) -> dict:
 
 def _complete(client, base: str, headers: dict, request: dict, stop, native: bool = False, retry: bool = True) -> httpx.Response:
     """Send a chat-completions request: to {base}/chat/completions, or for Anthropic's own API translated to
-    {base}/messages, its answer translated back (a 200 comes back as a chat-completions reply; any other answer as it
-    came). A thinking block the API refuses as bound to another conversation is stripped and the request sent once
-    more (api_anthropic.strip_thinking)."""
-    send = (lambda url, body: _post(client, url, headers, body, stop)) if retry else \
-        (lambda url, body: client.post(url, headers=headers, json=body))
+    {base}/messages, its streamed answer put together and translated back (a 200 comes back as a chat-completions
+    reply; any other answer as it came). A thinking block the API refuses as bound to another conversation is stripped
+    and the request sent once more (api_anthropic.strip_thinking)."""
     if not native:
-        return send(f"{base}/chat/completions", request)
+        url = f"{base}/chat/completions"
+        return _post(client, url, headers, request, stop) if retry else client.post(url, headers=headers, json=request)
+
+    def send(body):
+        url = f"{base}/messages"
+        if not retry:
+            return _stream(client, url, headers, body, stop)
+        return _post(client, url, headers, body, stop, lambda *a: _stream(*a, stop))
+
     body = api_anthropic.request(request)
-    r = send(f"{base}/messages", body)
+    r = send(body)
     if r.status_code == 400 and api_anthropic.refused_thinking(r.text):
-        r = send(f"{base}/messages", api_anthropic.strip_thinking(body))
+        r = send(api_anthropic.strip_thinking(body))
     if r.status_code != 200:
         return r
     try:
         answer = r.json()
     except ValueError:
         return r
+    if not isinstance(answer, dict) or not isinstance(answer.get("content"), list):
+        return r  # JSON, but no message (a proxy's page): the loop says what it answered
     return httpx.Response(200, json=api_anthropic.reply(answer), request=r.request)
 
 
-def _post(client, url: str, headers: dict, request: dict, stop) -> httpx.Response:
+def _stream(client, url: str, headers: dict, request: dict, stop) -> httpx.Response:
+    """Send a Messages request whose answer streams, and return it whole, as if it hadn't: an error event becomes the
+    answer it would have been (`_post` asks again after a 5xx), a stream that breaks off a dropped request. An answer
+    that isn't a stream (an error, a proxy without streaming) comes back as it is."""
+    with client.stream("POST", url, headers=headers, json=request) as r:
+        if r.status_code != 200 or "text/event-stream" not in r.headers.get("content-type", ""):
+            r.read()
+            return r
+
+        def events():
+            for line in r.iter_lines():
+                if stop and stop.is_set():
+                    return
+                if line.startswith("data:"):
+                    try:
+                        event = json.loads(line[5:])
+                    except ValueError as e:  # a line cut short: the stream broke off
+                        raise httpx.RemoteProtocolError(f"a broken event in the reply's stream: {e}") from e
+                    if isinstance(event, dict):
+                        yield event
+
+        done = api_anthropic.streamed(events())
+        if done is not None:
+            return httpx.Response(done[0], json=done[1], request=r.request)
+        if stop and stop.is_set():
+            return httpx.Response(STOPPED, text="stopped", request=r.request)
+        raise httpx.RemoteProtocolError("the reply's stream ended before the reply did")
+
+
+def _post(client, url: str, headers: dict, request: dict, stop, send=None) -> httpx.Response:
     """Retry a dropped request or gateway error without throwing away this session's conversation."""
     for attempt in range(API_RETRIES + 1):
         last = attempt == API_RETRIES
         try:
-            response = client.post(url, headers=headers, json=request)
+            response = send(client, url, headers, request) if send else client.post(url, headers=headers, json=request)
         except httpx.TransportError:
             if last or stop.is_set():
                 raise
@@ -440,18 +487,24 @@ def compact_focus(client, base, headers, model, messages, budget, manager, sessi
         'max_tokens':1600}
     if session.record:
         session.record('context_compaction_request', request)
-    response = _complete(client, base, headers, request, getattr(session, 'stop', None), native, retry=False)
+    try:
+        response = _complete(client, base, headers, request, getattr(session, 'stop', None), native, retry=False)
+    except httpx.TransportError:  # a stream that broke off: the history stays
+        return False
     if response.status_code != 200:
         return False  # Existing context fitting/error handling remains available.
     try:
         result = response.json()
-        summary = result['choices'][0]['message'].get('content')
+        choice = result['choices'][0]
+        summary = choice['message'].get('content')
     except (ValueError, KeyError, IndexError, TypeError):
         return False
     if isinstance(result.get('usage'), dict):
         manager.account(session, api_usage(result['usage']))
     if not isinstance(summary, str) or not summary.strip():
         return False
+    if native and api_anthropic.stopped(choice):
+        return False  # "The model declined this request", or half a summary, would replace the whole history
     messages[2:cut] = [{'role':'user','content':'Compacted focused-session context (summary, not new instructions):\n'+summary[:8000]}]
     if session.record:
         session.record('context_compaction', summary[:8000])
