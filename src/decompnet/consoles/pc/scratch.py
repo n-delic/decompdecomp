@@ -1505,8 +1505,9 @@ def analyse(pe: PE, found: list[dict]) -> list[Function]:
     for r in found:
         s = pe.section_at(r["entry"])
         if r.get("thunk") and import_thunk(pe, r["entry"]) is None or s is None or not s.code or \
-                pe.offset(r["entry"]) is None:
-            continue  # (a thunk to one of the program's own functions: part of the code it's in, as Ghidra found it)
+                pe.offset(r["entry"]) is None or r["entry"] >= s.va + s.loaded_size:
+            continue  # (a thunk to one of the program's own functions: part of the code it's in, as Ghidra found it;
+            # and a row past what the loader maps, in the file's padding: no code)
         rows[r["entry"]] = r if not r.get("thunk") else {**r, "end": r["entry"] + THUNK_BYTES}
     # (an incrementally linked program's thunk table, _thunk_table_end: no function, nor are Ghidra's rows in it,
     # the thunks it didn't mark as thunks included)
