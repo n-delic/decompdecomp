@@ -65,3 +65,27 @@ def test_reused_banks_in_32_byte_level_records_are_deduplicated():
     assert len(slots) == 4
     helper = companion(data, taken, slots)
     assert helper and (helper.start,helper.end) == (0x7000,0x8000)
+
+
+def test_shared_target_directory_recovers_indexed_overlay_banks():
+    import struct
+
+    from decompnet.consoles.n64 import level_overlay_table
+
+    image = bytearray(0x20000)
+    # 5 ROM offsets defining 4 contiguous 0x1000-byte code banks starting at 0x10000
+    offsets = [0x10000, 0x11000, 0x12000, 0x13000, 0x14000]
+    for a in offsets[:-1]:
+        image[a:a + 8] = struct.pack('>2I', 0x03e00008, 0)
+    # Write offset array at 0x2000 inside taken=(0x1000, 0x4000, 0x80000400)
+    struct.pack_into('>5I', image, 0x2000, *offsets)
+    # Write 4 indexed 24-byte records at 0x2030 all targeting 0x8011fda0
+    for idx in range(4):
+        struct.pack_into('>6I', image, 0x2030 + idx * 24, idx, 0xf5, 0x8011fda0, 0x8012d2d0, 0x8012d290, 0x8012d2d0)
+    slots = level_overlay_table.read(bytes(image), [(0x1000, 0x4000, 0x80000400)])
+    assert [(s.start, s.end, s.vram) for s in slots] == [
+        (0x10000, 0x11000, 0x8011fda0),
+        (0x11000, 0x12000, 0x8011fda0),
+        (0x12000, 0x13000, 0x8011fda0),
+        (0x13000, 0x14000, 0x8011fda0),
+    ]
