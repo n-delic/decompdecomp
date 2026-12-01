@@ -302,6 +302,15 @@ an image view alongside the member's local model view. The display list proves t
 dimensions and palette; runtime use, model material bindings and scene placement remain
 unverified. The member is checked again before previewing.
 
+### Sprites with a group-correlated palette
+
+Some compressed sprite banks record an identifier for each group member. When at
+least two distinct sprites in one group uniquely match captured pixels and the same captured
+palette, other bounded sprites with that group and identifier can be previewed using that
+palette. These additional previews are marked **inferred**: neither their runtime use nor
+their palette is claimed as a direct capture. Conflicting or ambiguous captures disable
+the inference. A later scan retains stronger captured evidence for an identical asset.
+
 ### Texture browser and playback
 
 Open the sibling **Texture browser** card for detected banks and structurally recognized

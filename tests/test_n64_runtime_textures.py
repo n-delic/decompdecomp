@@ -1057,3 +1057,51 @@ def test_packed_frame_meshes_keep_distinct_source_proofs(tmp_path, monkeypatch):
     assets = runtime_textures.observe(b'image', rom, sha1(rom.read_bytes()).hexdigest())
     model = next(asset for asset in assets if asset['layout'] == 'runtime-f3dlx-packed-frames')
     assert [mesh['source_header'] for mesh in model['meshes']] == [30, 40]
+
+
+def test_runtime_observation_distinguishes_captured_and_inferred_graphics(tmp_path, monkeypatch):
+    rom = tmp_path / 'game.z64'
+    rom.write_bytes(bytes.fromhex('80371240') + b'original')
+    monkeypatch.setattr(runtime_textures.emulator, 'installed', lambda: tmp_path)
+
+    def run(path, vis, *, dumps, timeout, **kwargs):
+        for dump in dumps.values():
+            dump.write_bytes(b'ram')
+        return SimpleNamespace(timed_out=False)
+
+    monkeypatch.setattr(runtime_textures.emulator, 'run', run)
+    monkeypatch.setattr(detector, 'regions', lambda image, snapshots: [
+        dict(offset=1, size=1, layout='one', kind='image', confidence='validated'),
+        dict(offset=2, size=1, layout='two', kind='image', confidence='inferred'),
+    ])
+    log = []
+    runtime_textures.observe(b'analysis', rom, sha1(rom.read_bytes()).hexdigest(), log=log.append)
+    assert any('Found 1 graphics regions backed by runtime' in line and
+               '1 regions use inferred runtime-correlated data' in line for line in log)
+    captured = dict(confidence='validated')
+    inferred = dict(confidence='inferred')
+    assert runtime_textures._prefer_captured(captured, inferred) is captured
+    assert runtime_textures._prefer_captured(inferred, captured) is captured
+
+
+def test_runtime_rescan_does_not_replace_a_captured_sprite_with_an_inference(tmp_path, monkeypatch):
+    from decompassets.n64 import runtime_packed_graphics
+
+    rom = tmp_path / 'game.z64'
+    rom.write_bytes(bytes.fromhex('80371240') + b'original')
+    monkeypatch.setattr(runtime_textures.emulator, 'installed', lambda: tmp_path)
+
+    def run(path, vis, *, dumps, timeout, **kwargs):
+        for dump in dumps.values():
+            dump.write_bytes(b'ram')
+        return SimpleNamespace(timed_out=False)
+
+    monkeypatch.setattr(runtime_textures.emulator, 'run', run)
+    monkeypatch.setattr(detector, 'regions', lambda *_: [])
+    captured = dict(offset=1, size=1, layout='runtime-indexed-sprite-stream', kind='image',
+                    confidence='validated', reason='captured')
+    inferred = dict(captured, confidence='inferred', reason='inferred')
+    monkeypatch.setattr(runtime_packed_graphics, 'regions', lambda *args, **kwargs: [captured, inferred])
+    assets = runtime_textures.observe(b'analysis', rom, sha1(rom.read_bytes()).hexdigest())
+    assert len(assets) == 1
+    assert assets[0]['confidence'] == 'validated' and assets[0]['reason'] == 'captured'

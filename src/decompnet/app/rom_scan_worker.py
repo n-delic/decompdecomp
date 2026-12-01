@@ -50,6 +50,15 @@ def _retain_assets(assets, previous):
                 current['triangles'] = sum(item.get('triangles',0) for item in current[field])
             elif 'texture_count' in current:
                 current['texture_count'] = len(current[field])
+        if old.get('confidence') == 'validated' and current.get('confidence') == 'inferred':
+            # Keep combined bank members while retaining the earlier capture's
+            # stronger evidence and explanation for the same interpretation.
+            combined = {field: current[field] for field in ('textures', 'meshes') if field in current}
+            counts = {field: current[field] for field in ('texture_count', 'vertices', 'triangles') if field in current}
+            current.clear()
+            current.update(old)
+            current.update(combined)
+            current.update(counts)
     # Separate scenes can expose conflicting relocations for the same sound
     # bank. As in the runtime scanner, neither base is a playable verdict.
     bases = {}
