@@ -194,6 +194,7 @@ def stage(config, image, snapshots, log=print):
     check = getattr(log, 'check_cancel', lambda: None)
     result = config
     count = 0
+    unverified = 0
 
     class Quiet:
         check_cancel = staticmethod(check)
@@ -212,6 +213,8 @@ def stage(config, image, snapshots, log=print):
         if updated is not None:
             result = updated
             count += 1
+            entries = {_WORD.unpack_from(image, at)[0] for at in range(bank.header, bank.start, 4)} - {0}
+            unverified += len(entries - {address for _, _, address in bodies})
     if count:
         log(f'Recovered closed functions in {count} runtime-observed directory bank(s); other bytes remain raw.')
-    return result, count
+    return result, count, unverified

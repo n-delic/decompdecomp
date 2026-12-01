@@ -967,9 +967,14 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
         from . import indexed_overlay_directory
 
         current = yaml.safe_load(config.read_text(encoding='utf-8'))
-        staged, count = indexed_overlay_directory.stage(current, rom, loaded['snapshots'], log)
+        staged, count, unverified = indexed_overlay_directory.stage(current, rom, loaded['snapshots'], log)
         if count:
             config.write_text(yaml.safe_dump(staged, sort_keys=False), encoding='utf-8')
+            message = (f'{unverified} entry points in runtime-observed directory banks need boundary review; '
+                       'other loaded bytes remain raw and may include code.')
+            coverage = workdir/'analysis-coverage.json'
+            notes = json.loads(coverage.read_text(encoding='utf-8')) if coverage.is_file() else []
+            coverage.write_text(json.dumps(list(dict.fromkeys([*notes, message]))), encoding='utf-8')
     kib = sum(en - st for st, en, _ in found) // 1024
     log(f"found {len(found)} more code segment{'s' if len(found) != 1 else ''} the game loads later ({kib} KiB)")
     if not packed and loaded.get('decoded_programs'):

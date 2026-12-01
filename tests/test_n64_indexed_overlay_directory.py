@@ -104,11 +104,11 @@ def test_stage_uses_captured_bank_and_preserves_other_bytes():
     ram[0x1a1000:0x1a1100] = image[0x410:0x510]
     cfg = {'segments': [{'type': 'bin', 'start': 0}, [0x1000]]}
     original = deepcopy(cfg)
-    staged, count = stage(cfg, image, [bytes(ram)], log=lambda _: None)
-    assert count == 1 and cfg == original
+    staged, count, unverified = stage(cfg, image, [bytes(ram)], log=lambda _: None)
+    assert count == 1 and unverified == 0 and cfg == original
     assert [(s[0], s[1]) for s in staged['segments'][1]['subsegments']] == [(0x410, 'c'), (0x424, 'bin')]
     ram[0x1a1080] ^= 1
-    assert stage(cfg, image, [bytes(ram)], log=lambda _: None) == (cfg, 0)
+    assert stage(cfg, image, [bytes(ram)], log=lambda _: None) == (cfg, 0, 0)
 
 
 def test_stage_rejects_bss_and_global_envelope_collisions():
@@ -155,7 +155,7 @@ def test_stage_does_not_treat_another_overlays_call_as_a_bank_entry():
         {'type': 'bin', 'start': 0x700}, [0x1000]]}
     observed = Bank(0x400, 0x410, 0x510, 0x801a1000)
     assert recover(image, observed, [(0x600, 0x700, 0x801b0000)], log=lambda _: None) == []
-    result, count = stage(cfg, image, [bytes(ram)], log=lambda _: None)
+    result, count, unverified = stage(cfg, image, [bytes(ram)], log=lambda _: None)
     assert count == 1
     bank = next(s for s in result['segments'] if isinstance(s, dict) and s.get('name') == 'indexed_bank_00000410')
     assert [(s[0], s[1]) for s in bank['subsegments']] == [(0x410, 'c'), (0x428, 'bin')]
@@ -172,5 +172,18 @@ def test_stage_does_not_report_recovery_when_rom_parent_is_not_raw():
     cfg = {'segments': [{'type': 'code', 'name': 'existing', 'start': 0, 'vram': 0x80001000,
                          'subsegments': [[0, 'c', 'existing']]}, [0x1000]]}
     messages = []
-    staged, count = stage(cfg, image, [bytes(ram)], log=messages.append)
-    assert staged == cfg and count == 0 and messages == []
+    staged, count, unverified = stage(cfg, image, [bytes(ram)], log=messages.append)
+    assert staged == cfg and count == 0 and unverified == 0 and messages == []
+
+
+def test_stage_counts_unproved_header_entries():
+    image = fixture()
+    for i, address in enumerate((0x801a1000, 0x801a1020, 0x801a1020)):
+        struct.pack_into('>I', image, 0x400+4*i, address)
+    for i, word in enumerate((0x27bdffe8, 0xafbf0014, 0x8fbf0014, 0x03e00008, 0x27bd0018)):
+        struct.pack_into('>I', image, 0x410+4*i, word)
+    ram = bytearray(0x1a1100)
+    ram[0x1a1000:0x1a1100] = image[0x410:0x510]
+    cfg = {'segments': [{'type': 'bin', 'start': 0}, [0x1000]]}
+    _, count, unverified = stage(cfg, image, [bytes(ram)], log=lambda _: None)
+    assert (count, unverified) == (1, 1)
