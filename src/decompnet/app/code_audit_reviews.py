@@ -58,7 +58,9 @@ def runtime_checkpoint(net,pid,revision_id,image):
     """Keep completed breakpoint checks across cancellation, tied to the exact audit input."""
     store=net.project_store(pid)
     checkpoint_key=f'code-audit-runtime:{pid}'
-    identity='3:'+hashlib.sha256(image).hexdigest()+':'+revision_id
+    # Bump this when location or breakpoint interpretation changes: an old
+    # negative (or an executed entry without a callsite) must be checked again.
+    identity='4:'+hashlib.sha256(image).hexdigest()+':'+revision_id
     row=store.one('SELECT value FROM settings WHERE key=?',checkpoint_key)
     try:
         saved=json.loads(row['value']) if row else {}

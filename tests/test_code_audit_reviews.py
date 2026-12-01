@@ -181,3 +181,22 @@ def test_full_indirect_scan_resumes_completed_functions_and_invalidates_inputs(t
     assert reviews.indirect_checkpoint(net,pid,'changed',bytes(260),functions,'big')['load']() is None
     assert reviews.indirect_checkpoint(net,pid,'layout',b'x'*260,functions,'big')['load']() is None
     assert reviews.indirect_checkpoint(net,pid,'layout',bytes(260),functions,'little')['load']() is None
+
+
+def test_runtime_checkpoint_rechecks_evidence_from_older_interpretation(tmp_path):
+    net, pid, _ = fixture(tmp_path)
+    item = {'rom_start':16, 'rom_end':80, 'vram':4096, 'executed':True, 'execution_retrace':58}
+    checkpoint = reviews.runtime_checkpoint(net, pid, 'layout', bytes(128))
+    checkpoint(item, save=True)
+    store = net.project_store(pid)
+    key = f'code-audit-runtime:{pid}'
+    saved = json.loads(store.one('SELECT value FROM settings WHERE key=?', key)['value'])
+    saved['identity'] = saved['identity'].replace('4:', '3:', 1)
+    with store.tx() as db:
+        db.execute('UPDATE settings SET value=? WHERE key=?', (json.dumps(saved), key))
+    current = reviews.runtime_checkpoint(net, pid, 'layout', bytes(128))
+    assert current(item) is None
+    recovered = {**item, 'indirect_call_site':8192}
+    current(recovered, save=True)
+    assert reviews.runtime_checkpoint(net, pid, 'layout', bytes(128))(item) == {
+        'executed':True, 'execution_retrace':58, 'indirect_call_site':8192}
