@@ -151,6 +151,39 @@ def test_complete_bank_callees_can_corroborate_a_call_free_fragment():
         [fragment], set())
 
 
+def test_pointer_header_is_data_only_with_a_corroborated_bank_and_no_entry_references():
+    from decompnet.consoles.n64.indexed_dma_directory import data_headers
+
+    image, resident, banks = fixture()
+    bank = banks[0]
+    for index, offset in enumerate((0x40, 0x80, 0xc0)):
+        struct.pack_into('>5I', image, bank.start+offset, 0x27bdffe8, 0xafbf0014,
+                         0x8fbf0014, 0x03e00008, 0x27bd0018)
+        struct.pack_into('>I', image, bank.start+4*index,
+                         0x0c000000 | (((bank.vram+offset) >> 2) & 0x03ffffff))
+    header = (bank.header, bank.start, 0x80090000)
+    found = [header, (bank.start, bank.end, bank.vram)]
+    assert data_headers(image, [bank], found, resident) == [header]
+    original = bytes(image[bank.header:bank.start])
+    struct.pack_into('>I', image, bank.header, 0x80000000)
+    assert data_headers(image, [bank], found, resident) == []
+    image[bank.header:bank.start] = original
+    assert data_headers(image, [bank], [header, (bank.start, bank.end, 0x80120000)], resident) == []
+    assert data_headers(image, [bank], found, resident + [header]) == []
+    # A direct call to the proposed header keeps it under review.
+    struct.pack_into('>I', image, 0x500, 0x0c000000 | ((header[2] >> 2) & 0x03ffffff))
+    assert data_headers(image, [bank], found, resident) == []
+    # The same is true of an address constructed as a possible indirect entry.
+    struct.pack_into('>3I', image, 0x500, 0x3c088009, 0, 0x25080000)
+    assert data_headers(image, [bank], found, resident) == []
+    struct.pack_into('>15I', image, 0x500, 0x3c088009, *([0] * 12), 0x01004825, 0x25290000)
+    assert data_headers(image, [bank], found, resident) == []
+    # An unclassified ROM region can carry an indirect entry pointer too.
+    struct.pack_into('>15I', image, 0x500, *([0] * 15))
+    struct.pack_into('>I', image, 0x4500, header[2])
+    assert data_headers(image, [bank], found, resident) == []
+
+
 def test_header_entries_recover_only_closed_functions_in_unambiguous_gaps():
     from decompnet.consoles.n64.indexed_dma_directory import entry_bodies
 

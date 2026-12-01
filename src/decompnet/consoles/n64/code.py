@@ -827,6 +827,11 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
     if entries:
         found = sorted(found + entries)
         log(f'Recovered {len(entries)} closed functions named by loader headers.')
+    headers = indexed_dma_directory.data_headers(rom, declared, found, taken,
+                                                  check=getattr(log, 'check_cancel', lambda: None)) if not packed else []
+    if headers:
+        found = [part for part in found if part not in headers]
+        log(f'Kept {len(headers)} proven loader pointer headers as raw data.')
     found = inferred_overlays.extend_adjacent_frame(rom, found)
     found = inferred_overlays.extend_tail_wrapper(rom, found, taken)
     found, banks = inferred_overlays.split_concatenated(rom, found, getattr(log, 'check_cancel', lambda: None),

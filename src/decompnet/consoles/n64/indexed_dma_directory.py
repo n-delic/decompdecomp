@@ -172,3 +172,79 @@ def entry_bodies(image, banks, found, taken=(), *, check=lambda: None):
                 continue
             result.append((start, end, address))
     return sorted(result)
+
+
+def data_headers(image, banks, found, taken=(), *, check=lambda: None):
+    """Identify isolated directory headers mis-inferred as executable banks.
+
+    The loader reads these words as pointers. Only set one aside when its
+    complete bank has independent closed callees, its existing code mapping
+    agrees with the loader, and no direct or materialized reference supports
+    the separately inferred header address.
+    """
+    from .inferred_overlays import _closed_bank_calls
+
+    found, taken = tuple(found), tuple(taken)
+    candidates = []
+    for bank in banks:
+        check()
+        if not (0 <= bank.header < bank.start < bank.end <= len(image)) or (bank.header | bank.start) % 4:
+            continue
+        pointers = {value for (value,) in struct.iter_unpack('>I', image[bank.header:bank.start]) if value}
+        if len(pointers) < 2 or any(value % 4 or not bank.vram <= value < bank.vram + bank.end-bank.start
+                                    for value in pointers):
+            continue
+        headers = [part for part in found if part[0] == bank.header and part[1] == bank.start]
+        overlaps = [(lo, hi, base) for lo, hi, base in found if lo < bank.end and bank.start < hi]
+        if (len(headers) != 1 or any(lo < bank.start and bank.header < hi for lo, hi, _ in taken)
+                or any(part != headers[0] and part[0] < bank.start and bank.header < part[1] for part in found)
+                or not overlaps or any(base - lo != bank.vram - bank.start for lo, _, base in overlaps)
+                or _closed_bank_calls(image, bank.start, bank.end, bank.vram) < 3):
+            continue
+        candidates.append(headers[0])
+    if not candidates:
+        return []
+    needed = {base + offset for lo, hi, base in candidates for offset in range(0, hi-lo, 4)}
+    # An unclassified region may still contain an indirect entry pointer.
+    referenced = set()
+    for at in range(0, len(image) & ~3, 0x10000):
+        check()
+        block = memoryview(image)[at:min(at + 0x10000, len(image) & ~3)]
+        referenced.update(word for (word,) in struct.iter_unpack('>I', block) if word in needed)
+    upper = {value >> 16 for value in needed} | {((value + 0x8000) >> 16) & 0xffff for value in needed}
+    for lo, hi, base in (*taken, *found):
+        check()
+        if not 0 <= lo < hi <= len(image) or (lo | hi) % 4:
+            return []
+        high_by_register = [set() for _ in range(32)]
+        for i, (word,) in enumerate(struct.iter_unpack('>I', memoryview(image)[lo:hi])):
+            if not i % 16384:
+                check()
+            pc, op = base + i*4, word >> 26
+            if word in needed:
+                referenced.add(word)
+            if op in (2, 3):
+                target = ((pc + 4) & 0xf0000000) | ((word & 0x3ffffff) << 2)
+            elif op in (1, 4, 5, 6, 7, 20, 21, 22, 23) or op == 17 and (word >> 21) & 31 == 8:
+                target = pc + 4 + _signed(word & 0xffff)*4
+            else:
+                target = None
+            if target in needed:
+                referenced.add(target)
+            if op == 15:
+                register, high = (word >> 16) & 31, word & 0xffff
+                if register and high in upper:
+                    high_by_register[register].add(high << 16)
+            elif op in (9, 13, 32, 33, 35, 36, 37, 40, 41, 43):
+                for high in high_by_register[(word >> 21) & 31]:
+                    value = high | (word & 0xffff) if op == 13 else (high + _signed(word & 0xffff)) & 0xffffffff
+                    if value in needed:
+                        referenced.add(value)
+            elif op == 0 and word & 63 in (0x21, 0x25):
+                # Keep possible moves even if an earlier value may have been
+                # overwritten; false references conservatively retain code.
+                rs, rt, rd = (word >> 21) & 31, (word >> 16) & 31, (word >> 11) & 31
+                if rd and (not rs or not rt):
+                    high_by_register[rd].update(high_by_register[rs or rt])
+    return [part for part in candidates if not any(part[2] <= target < part[2] + part[1]-part[0]
+                                                    for target in referenced)]
