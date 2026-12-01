@@ -22,6 +22,27 @@ def test_the_emulator_is_pinned_and_built_from_source():
         assert (emulator.HERE / name).is_file()
 
 
+@pytest.mark.parametrize('missing', ['mupenre-frontend', 'input', 'video', 'audio'])
+def test_current_repairs_a_missing_program_even_with_a_matching_stamp(tmp_path, monkeypatch, missing):
+    (tmp_path / 'include').mkdir()
+    (tmp_path / 'include' / 'm64p_types.h').touch()
+    (tmp_path / 'programs.sha256').write_text(emulator._stamp())
+    programs = ['mupenre-frontend', *(f'{name}.{emulator.SO}' for name in ('input', 'video', 'audio'))]
+    missing = missing if missing == 'mupenre-frontend' else f'{missing}.{emulator.SO}'
+    for name in programs:
+        if name != missing:
+            (tmp_path / name).touch()
+    builds = []
+    def build(folder):
+        builds.append(folder)
+        (folder / missing).touch()
+    monkeypatch.setattr(emulator, '_programs', build)
+    assert emulator.current(tmp_path, log=lambda _: None) == tmp_path
+    assert builds == [tmp_path]
+    assert emulator.current(tmp_path, log=lambda _: None) == tmp_path
+    assert builds == [tmp_path]
+
+
 def test_the_frontends_report_is_read():
     log = ("core: Unable to open rom database file '(null)'.\n"
            "watch 2452 8002DC78 8002DB3C 00000001 00000000 802A4594 00000003 802A4594\n"
