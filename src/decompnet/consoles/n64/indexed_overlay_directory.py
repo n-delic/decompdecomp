@@ -92,6 +92,13 @@ def closed_entries(image, bank, *, check=lambda: None):
     return found
 
 
+def observed_ranges(image, snapshots, *, check=lambda: None):
+    """Offer complete directory-backed captures to the existing mapping judge."""
+    if not snapshots:
+        return []
+    return [(bank.start, bank.end, bank.vram) for bank in read(image, snapshots=snapshots, check=check)]
+
+
 def recover(image, bank, resident=(), log=print):
     """Follow header entries and their calls; return only independently closed bodies."""
     from . import loader_code

@@ -5,6 +5,7 @@ from copy import deepcopy
 from decompnet.consoles.n64.indexed_overlay_directory import (
     Bank,
     closed_entries,
+    observed_ranges,
     read,
     recover,
     segment,
@@ -53,6 +54,31 @@ def test_snapshots_require_complete_match_and_unique_placement():
     ram[0x1a1080] ^= 1
     ram[0x1a1100:0x1a1200] = image[0x410:0x510]
     assert read(image, snapshots=[bytes(ram)]) == []
+
+
+def test_observed_directory_can_correct_an_existing_inferred_mapping():
+    from decompnet.consoles.n64 import inferred_overlays
+
+    image = fixture()
+    base = 0x801a1000
+    body = (0x27bdffe8, 0xafbf0014, 0x8fbf0014, 0x03e00008, 0x27bd0018)
+    for at in (0x450, 0x480, 0x4b0):
+        struct.pack_into('>5I', image, at, *body)
+    for index, at in enumerate((0x450, 0x480, 0x4b0)):
+        struct.pack_into('>I', image, 0x4d0+4*index, 0x0c000000 | ((base+at-0x410) >> 2 & 0x3ffffff))
+    ram = bytearray(0x1a1100)
+    ram[0x1a1000:0x1a1100] = image[0x410:0x510]
+    old = (0x420, 0x530, 0x80090010)
+    ranges = observed_ranges(image, [bytes(ram)])
+    mapped, changed = inferred_overlays.runtime_mappings(image, [old], ranges)
+    assert mapped == [(0x420, 0x510, base+0x10), (0x510, 0x530, 0x80090100)]
+    assert changed == {0x420}
+    ram[0x1a1080] ^= 1
+    assert observed_ranges(image, [bytes(ram)]) == []
+    image[0x4d0:0x4dc] = bytes(12)
+    ram[0x1a1000:0x1a1100] = image[0x410:0x510]
+    ranges = observed_ranges(image, [bytes(ram)])
+    assert inferred_overlays.runtime_mappings(image, [old], ranges) == ([old], set())
 
 
 def test_closed_entries_and_called_recovery_exclude_incomplete_bodies():
