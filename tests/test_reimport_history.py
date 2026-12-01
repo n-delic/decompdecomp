@@ -55,6 +55,34 @@ def test_archive_rolls_back_with_failed_reimport(tmp_path):
     assert store.one('SELECT COUNT(*) AS n FROM reimport_attempt_history WHERE project_id=?', pid)['n'] == 0
 
 
+def test_archive_keeps_repair_examples_and_their_linked_analysis(tmp_path):
+    store = Store(tmp_path/'history.db')
+    with store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,arch,config) VALUES('game','Game','/tmp','mips','{}')").lastrowid
+        fid = db.execute('INSERT INTO functions(project_id,name,target) VALUES(?,?,?)', (pid, 'entry', b'code')).lastrowid
+        before = db.execute('INSERT INTO attempts(function_id,source) VALUES(?,?)', (fid, 'before')).lastrowid
+        after = db.execute('INSERT INTO attempts(function_id,source) VALUES(?,?)', (fid, 'after')).lastrowid
+        db.execute('CREATE TABLE repair_examples(id INTEGER PRIMARY KEY, project_id INTEGER, attempt_id INTEGER, '
+                   'before_attempt_id INTEGER, evidence TEXT)')
+        db.execute('CREATE TABLE repair_outcome_analysis(example_id INTEGER, report TEXT)')
+        db.execute('CREATE TABLE repair_example_votes(example_id INTEGER, agent_id INTEGER)')
+        db.execute('CREATE TABLE repair_coverage_verdicts(attempt_id INTEGER, family TEXT)')
+        db.execute('INSERT INTO repair_examples VALUES(?,?,?,?,?)', (4, pid, after, before, 'complete evidence'))
+        db.execute('INSERT INTO repair_outcome_analysis VALUES(?,?)', (4, 'analysis report'))
+        db.execute('INSERT INTO repair_example_votes VALUES(?,?)', (4, 17))
+        db.execute('INSERT INTO repair_coverage_verdicts VALUES(?,?)', (after, 'family'))
+        archive(db, pid, db.execute('SELECT * FROM functions WHERE id=?', (fid,)).fetchone(), 1234)
+        db.execute('DELETE FROM attempts WHERE function_id=?', (fid,))
+    rows = store.all('SELECT record FROM reimport_attempt_history WHERE project_id=? ORDER BY attempt_id', pid)
+    first, second = [json.loads(zlib.decompress(row['record'])) for row in rows]
+    for record in (first, second):
+        example, = record['archived_details']['repair_examples']
+        assert example['evidence'] == 'complete evidence'
+        assert example['related']['repair_outcome_analysis'][0]['report'] == 'analysis report'
+        assert example['related']['repair_example_votes'][0]['agent_id'] == 17
+    assert second['archived_details']['repair_coverage_verdicts']['family'] == 'family'
+
+
 def test_cancellation_during_archive_rolls_back_attempts(tmp_path):
     store = Store(tmp_path/'history.db')
     with store.tx() as db:

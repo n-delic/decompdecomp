@@ -16,7 +16,11 @@ def archive(db, project_id, old, now, *, check=lambda: None):
     target = old['target']
     digest = hashlib.sha256(target).hexdigest() if target else None
     related_tables = [name for name in ('attempt_hints', 'repair_attempt_settings',
-                                       'repair_attempt_mismatches', 'repair_attempt_provenance')
+                                       'repair_attempt_mismatches', 'repair_attempt_provenance',
+                                       'repair_coverage_verdicts')
+                      if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()]
+    has_examples = bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_examples'").fetchone())
+    example_tables = [name for name in ('repair_example_votes', 'repair_outcome_analysis', 'repair_analysis_queue')
                       if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()]
     headers = {}
     last, count = 0, 0
@@ -45,6 +49,19 @@ def archive(db, project_id, old, now, *, check=lambda: None):
                 detail = db.execute(f'SELECT * FROM {name} WHERE attempt_id=?', (row['id'],)).fetchone()
                 if detail is not None:
                     record['archived_details'][name] = dict(detail)
+            if has_examples:
+                examples = []
+                for example in db.execute('SELECT * FROM repair_examples WHERE project_id=? '
+                                          'AND (attempt_id=? OR before_attempt_id=?)',
+                                          (project_id, row['id'], row['id'])).fetchall():
+                    check()
+                    saved = dict(example)
+                    saved['related'] = {name: [dict(item) for item in db.execute(
+                        f'SELECT * FROM {name} WHERE example_id=?', (example['id'],)).fetchall()]
+                        for name in example_tables}
+                    examples.append(saved)
+                if examples:
+                    record['archived_details']['repair_examples'] = examples
             encoded = json.dumps(record, default=_encode, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
             db.execute('INSERT INTO reimport_attempt_history(project_id,function_name,rom_offset,vram,target_sha256,'
                        'attempt_id,archived_at,context_sha256,score,compiled,attempted_at,agent_id,source_available,record_sha256,record) '
