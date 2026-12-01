@@ -820,3 +820,25 @@ def test_a_commit_that_cannot_stage_its_files_leaves_nothing_staged(project, mon
         repository_git.commit_files(root, names, lambda line: None, 'message')
     assert len(adds) == 2 and text(root, 'diff', '--cached', '--name-only') == ''
     assert all((root/name).read_text() == 'new' for name in names)
+
+
+def test_automatic_sync_refreshes_old_bytematch_report_without_new_matches(project, monkeypatch):
+    from decompnet.app import bytematch
+    root, _, rows = project
+    rows.clear()
+    workflow = root / bytematch.WORKFLOW_PATH
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(bytematch.GENERATED_HEADER + '\n')
+    commit(root)
+
+    def report(stage, command, log, *, install, verified_manifest):
+        assert (stage / verified_manifest['output']).read_bytes() == (stage / verified_manifest['image']).read_bytes()
+        return b'{"version": 2}'
+
+    report.stubbed = True
+    monkeypatch.setattr(bytematch, 'generate_report', report)
+    result = automatic(project, monkeypatch)
+    assert result['accepted'] == [] and result['committed']
+    assert bytematch.WORKFLOW_PATH in text(root, 'show', '--name-only', '--format=', 'HEAD')
+    assert text(root, 'show', 'bytematch-report:report.json') == '{"version": 2}'
+    assert automatic(project, monkeypatch)['committed'] is None

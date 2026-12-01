@@ -64,6 +64,14 @@ def _link_alone(stage, names, rollbacks):
     return [name for name in names if name not in changed]
 
 
+def verify_image(stage, manifest, inside):
+    original=manifest.get('cartridge',{}).get('image',manifest['image'])
+    output=inside(stage,manifest['output']).read_bytes()
+    expected=manifest.get('cartridge',{}).get('sha1',manifest['sha1'])
+    if hashlib.sha1(output).hexdigest()!=expected or output!=inside(stage,original).read_bytes():
+        raise NetworkError('The rebuilt image differs from the original. The checkout was not changed.')
+
+
 def verify(stage, root, manifest, files, accepted, skipped, rollbacks, command, inside, log):
     """A reported failing addition can revert independently; unrelated failures leave the whole checkout alone."""
     retry=False
@@ -76,11 +84,7 @@ def verify(stage, root, manifest, files, accepted, skipped, rollbacks, command, 
         argv=[hostenv.console_python(),'-c',CACHED_BUILD] if cached else [hostenv.console_python(),'build.py']
         code,text=command(stage,argv,log)
         if not code:
-            original=manifest.get('cartridge',{}).get('image',manifest['image'])
-            output=inside(stage,manifest['output']).read_bytes()
-            expected=manifest.get('cartridge',{}).get('sha1',manifest['sha1'])
-            if hashlib.sha1(output).hexdigest()!=expected or output!=inside(stage,original).read_bytes():
-                raise NetworkError('The rebuilt image differs from the original. The checkout was not changed.')
+            verify_image(stage, manifest, inside)
             return manifest
         hit=re.search(r'in or after ([^);\n]+)',text)
         failed=rollbacks.pop(hit[1],None) if hit else None

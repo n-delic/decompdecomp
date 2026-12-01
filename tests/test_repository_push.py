@@ -570,3 +570,26 @@ def test_pull_rejudges_independent_upgrades_and_requires_identical_build(progres
     assert judged == ([] if case == 'edited_build' else ['incoming draft\n', 'local draft\n'])
     assert (root/'build.py').read_text() == '# local layout\n'
     assert not (root/'rebuilt.bin').exists()
+
+
+def test_source_and_bytematch_report_push_together(progress):
+    from decompnet.app import bytematch
+    net, root, remote = progress
+    def log(_):
+        pass
+
+    before = git(remote, 'rev-parse', 'HEAD')
+    head = commit(root)
+    report = bytematch.store_report_branch(root, b'{"version": 2}', log)
+    hook = remote/'hooks/update'
+    hook.write_text('#!/bin/sh\ntest "$1" != refs/heads/bytematch-report\n')
+    hook.chmod(0o755)
+    with pytest.raises(NetworkError, match='remain local'):
+        repository_push.run(net, 'game', str(root), log)
+    assert git(remote, 'rev-parse', 'HEAD') == before
+
+    hook.unlink()
+    result = repository_push.run(net, 'game', str(root), log)
+    assert result['bytematch_report']
+    assert git(remote, 'rev-parse', 'HEAD') == head
+    assert git(remote, 'rev-parse', 'refs/heads/bytematch-report') == report

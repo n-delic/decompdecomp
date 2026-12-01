@@ -119,13 +119,17 @@ def _repository_with_remote(tmp_path: Path) -> tuple[Path, Path]:
 
 def test_stored_report_is_published_once_and_only_when_it_changes(tmp_path: Path):
     checkout, remote = _repository_with_remote(tmp_path)
-    assert not bytematch.publish_stored_report(checkout, 'origin', lambda _: None)  # (nothing stored yet)
+    assert bytematch.stored_report_refspec(checkout, 'origin', lambda _: None) is None  # (nothing stored yet)
     bytematch.store_report_branch(checkout, b'{"v": 1}\n', lambda _: None)
     assert _git(checkout, 'status', '--short') == ''
-    assert bytematch.publish_stored_report(checkout, 'origin', lambda _: None)
-    assert not bytematch.publish_stored_report(checkout, 'origin', lambda _: None)
+    refspec = bytematch.stored_report_refspec(checkout, 'origin', lambda _: None)
+    assert refspec is not None
+    _git(checkout, 'push', 'origin', refspec)
+    assert bytematch.stored_report_refspec(checkout, 'origin', lambda _: None) is None
     bytematch.store_report_branch(checkout, b'{"v": 2}\n', lambda _: None)
-    assert bytematch.publish_stored_report(checkout, 'origin', lambda _: None)
+    refspec = bytematch.stored_report_refspec(checkout, 'origin', lambda _: None)
+    assert refspec is not None
+    _git(checkout, 'push', 'origin', refspec)
     assert _git(remote, 'rev-list', '--count', bytematch.REPORT_BRANCH) == '1'
     assert _git(remote, 'show', f'{bytematch.REPORT_BRANCH}:{bytematch.REPORT_FILE}') == '{"v": 2}'
 
@@ -133,7 +137,7 @@ def test_stored_report_is_published_once_and_only_when_it_changes(tmp_path: Path
 def test_a_report_branch_holding_other_files_is_never_force_pushed(tmp_path: Path):
     checkout, remote = _repository_with_remote(tmp_path)
     _git(checkout, 'branch', bytematch.REPORT_BRANCH)  # (someone's own branch of that name: README.md in it)
-    assert not bytematch.publish_stored_report(checkout, 'origin', lambda _: None)
+    assert bytematch.stored_report_refspec(checkout, 'origin', lambda _: None) is None
     assert _git(remote, 'branch', '--list', bytematch.REPORT_BRANCH) == ''
 
 
@@ -153,3 +157,31 @@ def test_generate_report_installs_the_pinned_objdiff_when_missing(tmp_path: Path
     assert installed == []
     assert bytematch.generate_report(tmp_path, fake_command, lambda _: None, install=True) == b'{}'
     assert installed == ['objdiff-cli']
+
+
+def test_linked_report_uses_verified_c_and_counts_one_function_per_export_entry():
+    manifest = {'functions': [
+        {'seg': 'game', 'name': 'matched', 'c': 'src/matched.c'},
+        {'seg': 'game', 'name': 'assembly'},
+    ]}
+    report = {'measures': {'total_data': '4'}, 'categories': [{'id': 'game'}], 'units': [
+        {'name': 'game/matched', 'metadata': {'progress_categories': ['game']},
+         'functions': [{'name': 'matched', 'size': '20', 'fuzzy_match_percent': 99.0}]},
+        {'name': 'game/assembly', 'metadata': {'complete': True, 'progress_categories': ['game']},
+         'functions': [{'name': 'assembly', 'size': '12'}, {'name': 'data_label', 'size': '100'}]},
+    ]}
+
+    result = bytematch.linked_report(report, manifest)
+    assert result['measures']['total_data'] == '4'
+    for measures in (result['measures'], result['categories'][0]['measures']):
+        assert measures['total_functions'] == 2
+        assert measures['matched_functions'] == measures['complete_units'] == 1
+        assert measures['matched_functions_percent'] == 50.0
+        assert measures['total_code'] == '32'
+        assert measures['matched_code'] == measures['complete_code'] == '20'
+        assert measures['matched_code_percent'] == measures['fuzzy_match_percent'] == 62.5
+    matched, assembly = result['units']
+    assert matched['metadata']['source_path'] == 'src/matched.c'
+    assert matched['functions'][0]['fuzzy_match_percent'] == 100.0
+    assert assembly['metadata']['complete'] is False
+    assert [fn['name'] for fn in assembly['functions']] == ['assembly']

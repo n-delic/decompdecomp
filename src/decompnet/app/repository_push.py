@@ -94,18 +94,18 @@ def run(net, slug, folder, log, *, validate=None):
         log('Pushing commit '+head[:12]+' to origin/'+ref.removeprefix('refs/heads/')+'…')
         if validate:validate(root, branch, ref, url)
         check()
-        git(root, 'push', '--', 'origin', head+':'+ref,
-            error='Push to origin failed. Your commits remain local. Check origin, permissions and Git credentials, then retry. No force push was attempted.')
+        # GitHub Actions reads the report branch on main's push event. Update both
+        # refs together so the run cannot publish the previous commit's report.
+        from . import bytematch
+        report_refspec = bytematch.stored_report_refspec(root, 'origin', log)
+        args = ['--', 'origin', head+':'+ref]
+        if report_refspec:
+            log('Pushing the ByteMatch report with the source commit…')
+            args = ['--atomic', *args, report_refspec]
+        git(root, 'push', *args,
+            error='Push to origin failed. Your commits remain local. Check origin, permissions and Git credentials, then retry. The source branch was not force-pushed.')
         # Refresh the exact destination even with a custom fetch refspec. Never change an upstream.
         git(root, 'update-ref', 'refs/remotes/origin/'+ref.removeprefix('refs/heads/'), head)
         log('Pushed existing commits to origin. Uncommitted files were left untouched.')
-        result = {'pushed':True, 'commit':head, 'destination':'origin/'+ref.removeprefix('refs/heads/'),
-                  'status':describe(root, branch, ref)}
-        # An automatic build sync leaves its ByteMatch report on the local report branch for this push.
-        from . import bytematch
-        try:
-            result['bytematch_report'] = bytematch.publish_stored_report(root, 'origin', log)
-        except NetworkError as error:
-            result['bytematch_error'] = str(error)
-            log(f'{error} The pushed commits are unaffected; the next push retries the report.')
-        return result
+        return {'pushed':True, 'commit':head, 'destination':'origin/'+ref.removeprefix('refs/heads/'),
+                'status':describe(root, branch, ref), 'bytematch_report':bool(report_refspec)}

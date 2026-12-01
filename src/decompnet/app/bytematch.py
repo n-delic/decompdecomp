@@ -1,6 +1,7 @@
 """ByteMatch progress report generation and lightweight GitHub Actions workflow."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -58,6 +59,7 @@ def workflow_yaml(artifact: str) -> str:
         "      - 'build.json'\n"
         "      - 'build.py'\n"
         "      - 'objdiff.json'\n"
+        f"      - '{WORKFLOW_PATH}'\n"
         '  workflow_dispatch:\n'
         'permissions:\n'
         '  contents: read\n'
@@ -93,7 +95,69 @@ def write_workflow(stage: Path, manifest: dict | None = None, slug: str | None =
     return True
 
 
-def generate_report(stage: Path, command, log, *, install=False) -> bytes | None:
+def _code_measures(measures: dict, units: list[dict]) -> None:
+    totals = {key: sum(int(unit.get(key, 0)) for unit in units) for key in (
+        'total_code', 'matched_code', 'complete_code', 'total_functions', 'matched_functions',
+        'total_units', 'complete_units',
+    )}
+    code = totals['total_code']
+    functions = totals['total_functions']
+    measures.update(
+        totals,
+        total_code=str(code),
+        matched_code=str(totals['matched_code']),
+        complete_code=str(totals['complete_code']),
+        matched_code_percent=100 * totals['matched_code'] / code if code else 100.0,
+        complete_code_percent=100 * totals['complete_code'] / code if code else 100.0,
+        matched_functions_percent=100 * totals['matched_functions'] / functions if functions else 100.0,
+        fuzzy_match_percent=sum(
+            int(unit.get('total_code', 0)) * unit.get('fuzzy_match_percent', 0.0) for unit in units
+        ) / code if code else 100.0,
+    )
+
+
+def linked_report(report: dict, manifest: dict) -> dict:
+    """Use verified linked C and the export's function boundaries for its per-entry objdiff units."""
+    entries = {f"{fn['seg']}/{fn['name']}": fn for fn in manifest['functions']}
+    units = report.get('units', [])
+    changed = False
+    for unit in units:
+        entry = entries.get(unit['name'])
+        if entry is None:
+            continue
+        primary = [fn for fn in unit.get('functions', []) if fn['name'] == entry['name']]
+        if len(primary) != 1:
+            continue
+        fn = primary[0]
+        size = int(fn['size'])
+        # ByteMatch uses the item score to decide whether to show a function as matched.
+        # Objdiff's original report on disk still has the unlinked object scores.
+        complete = bool(entry.get('c'))
+        fn['fuzzy_match_percent'] = 100.0 if complete else 0.0
+        unit['functions'] = primary
+        metadata = unit.setdefault('metadata', {})
+        metadata['complete'] = complete
+        if complete:
+            metadata['source_path'] = entry['c']
+        measures = unit.setdefault('measures', {})
+        _code_measures(measures, [{
+            'total_code': size, 'matched_code': size if complete else 0,
+            'complete_code': size if complete else 0, 'total_functions': 1,
+            'matched_functions': int(complete), 'total_units': 1, 'complete_units': int(complete),
+            'fuzzy_match_percent': fn['fuzzy_match_percent'],
+        }])
+        changed = True
+    if changed:
+        _code_measures(report.setdefault('measures', {}), [unit['measures'] for unit in units])
+        for category in report.get('categories', []):
+            _code_measures(category.setdefault('measures', {}), [
+                unit['measures'] for unit in units
+                if category['id'] in unit.get('metadata', {}).get('progress_categories', [])
+            ])
+    return report
+
+
+def generate_report(stage: Path, command, log, *, install=False, verified_manifest=None) -> bytes | None:
     """Build objdiff targets and run ``objdiff-cli report generate`` in ``stage``.
 
     Returns the generated ``report.json`` bytes, or ``None`` if ``objdiff-cli`` is
@@ -122,7 +186,14 @@ def generate_report(stage: Path, command, log, *, install=False) -> bytes | None
     if code or not output.is_file():
         log('Skipping ByteMatch report generation: objdiff-cli report generate failed.\n' + text[-400:])
         return None
-    return output.read_bytes()
+    if verified_manifest is None:
+        return output.read_bytes()
+    try:
+        report = linked_report(json.loads(output.read_bytes()), verified_manifest)
+    except (KeyError, TypeError, ValueError) as error:
+        log(f'Skipping ByteMatch report generation: could not reconcile the objdiff report ({error}).')
+        return None
+    return json.dumps(report).encode()
 
 
 def report_commit(root: Path, report_bytes: bytes) -> str:
@@ -142,24 +213,20 @@ def store_report_branch(root: Path, report_bytes: bytes, log) -> str:
     return commit
 
 
-def publish_stored_report(root: Path, remote: str, log) -> bool:
-    """Push the local report branch when origin's differs. It is a one-commit orphan replaced on every report, so
-    replacing origin's copy (a force push of that branch only) is the intended update."""
+def stored_report_refspec(root: Path, remote: str, log) -> str | None:
+    """Return a push refspec if the local report branch differs from the remote copy."""
     local = repository_git.git(root, 'rev-parse', '--verify', '--quiet', f'refs/heads/{REPORT_BRANCH}', missing=True)
     if not local:
-        return False
+        return None
     if repository_git.git(root, 'cat-file', '-t', local) != 'commit' or repository_git.git(
             root, 'ls-tree', '--name-only', local) != REPORT_FILE:
         log(f'Not publishing {REPORT_BRANCH}: it holds more than the ByteMatch report.')
-        return False
+        return None
     listed = repository_git.git(root, 'ls-remote', '--heads', '--', remote, f'refs/heads/{REPORT_BRANCH}',
                                 error=f'Could not check {remote}/{REPORT_BRANCH}.')
     if listed and listed.split()[0] == local:
-        return False
-    log(f'Publishing ByteMatch report to {remote}/{REPORT_BRANCH}…')
-    repository_git.git(root, 'push', '--force', '--', remote, f'{local}:refs/heads/{REPORT_BRANCH}',
-                       error=f'Could not push ByteMatch report to {remote}/{REPORT_BRANCH}.')
-    return True
+        return None
+    return f'+{local}:refs/heads/{REPORT_BRANCH}'
 
 
 def push_report_branch(root: Path, report_bytes: bytes, upstream: tuple[str, str], log) -> bool:

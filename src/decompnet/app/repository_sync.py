@@ -407,7 +407,7 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
 
     `automatic` (auto_repository_sync, after automatic match commits): progress/ and the root README.md's summary
     are the app's live save, which it keeps writing, so they neither block the sync nor are part of its commit. The verified build files are committed locally and never pushed; the ByteMatch report waits on the local
-    report branch for the next push. Nothing is committed when no new match was accepted."""
+    report branch for the next push. An existing report can also be refreshed without new matches."""
     store = net.project_store(slug)
     root=checkout(folder, clean=False)
     blocking = (lambda paths: any(_build_path(p) for p in paths)) if automatic else None
@@ -439,10 +439,6 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
             from . import build_tools
             upgraded=build_tools.upgrade(root,stage,command,log)
             manifest,owned,files,accepted,skipped,rollbacks=integrate(net,proj,root,stage,log,stop_if_broken=automatic,parallel=True)
-            if automatic and not accepted and not upgraded:
-                log('No new verified matches to add to the build.')
-                return {'folder':str(root),'accepted':[],'skipped':skipped,'changes':'','verified_build':False,
-                        'committed':None}
             if accepted:
                 manifest=repository_sync_build.verify(stage,root,manifest,files,accepted,skipped,rollbacks,command,inside,log)
                 repository_sync_build.remove_unused_headers(stage,files)
@@ -451,12 +447,32 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                     build_tools.refresh(stage,log)
                     update_objdiff(stage,manifest);files.update({'objdiff.json'} if (stage/'objdiff.json').exists() else set())
                     if bytematch.write_workflow(stage,manifest,slug):files.add(bytematch.WORKFLOW_PATH)
-                    bytematch_report=bytematch.generate_report(stage,command,log,install=automatic)
+                    bytematch_report=bytematch.generate_report(
+                        stage, command, log, install=automatic, verified_manifest=manifest,
+                    )
             if upgraded:
                 if not accepted:  # (a rejected match may have left symbols behind)
                     shutil.copyfile(inside(root,'build.json'),inside(stage,'build.json'))
                     build_tools.refresh(stage)
                 files.update(upgraded)
+            workflow = stage / bytematch.WORKFLOW_PATH
+            if (not accepted and (stage/'objdiff.json').is_file() and workflow.is_file()
+                    and bytematch.write_workflow(stage, manifest, slug)):
+                # Refresh an existing report even if every verified source is already in the build.
+                log('Verifying the complete repository build before refreshing the ByteMatch report…')
+                code, text = command(stage, [hostenv.console_python(), 'build.py'], log)
+                if code:
+                    raise NetworkError('Full repository build failed. The checkout was not changed.\n'+text)
+                repository_sync_build.verify_image(stage, manifest, inside)
+                bytematch_report = bytematch.generate_report(
+                    stage, command, log, install=automatic, verified_manifest=manifest,
+                )
+                if bytematch_report is not None:
+                    files.add(bytematch.WORKFLOW_PATH)
+            if automatic and not accepted and not upgraded and bytematch_report is None:
+                log('No new verified matches to add to the build.')
+                return {'folder':str(root),'accepted':[],'skipped':skipped,'changes':'','verified_build':False,
+                        'committed':None}
             for name in files:
                 if name.startswith('src/'):
                     owned[name]=digest(inside(stage,name))
@@ -488,8 +504,9 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
         if automatic:
             from . import repository_git
             count = len(accepted)
-            title = (f'Add {count} verified match{"es" * (count != 1)} to the build' if count or not upgraded
-                     else 'Update to the standalone build')
+            title = (f'Add {count} verified match{"es" * (count != 1)} to the build' if count else
+                     'Refresh verified ByteMatch progress' if bytematch_report is not None else
+                     'Update to the standalone build')
             commit = repository_git.commit_files(
                 root, files, log, title + '\n\n'
                 'Synced by decompdecomp after automatic match commits; every function passed `build.py check` and '
