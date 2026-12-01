@@ -11,7 +11,7 @@ def _encode(value):
     raise TypeError(f'Unsupported attempt field: {type(value).__name__}')
 
 
-def archive(db, project_id, old, now, *, check=lambda: None):
+def archive(db, project_id, old, now, *, removed=False, check=lambda: None):
     """Store every old attempt inside the reimport transaction, before deleting it."""
     target = old['target']
     digest = hashlib.sha256(target).hexdigest() if target else None
@@ -22,6 +22,30 @@ def archive(db, project_id, old, now, *, check=lambda: None):
     has_examples = bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='repair_examples'").fetchone())
     example_tables = [name for name in ('repair_example_votes', 'repair_outcome_analysis', 'repair_analysis_queue')
                       if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()]
+
+    def examples_for(predicate, parameters):
+        examples = []
+        if has_examples:
+            for example in db.execute(f'SELECT * FROM repair_examples WHERE project_id=? AND ({predicate})',
+                                      (project_id, *parameters)).fetchall():
+                check()
+                saved = dict(example)
+                saved['related'] = {name: [dict(item) for item in db.execute(
+                    f'SELECT * FROM {name} WHERE example_id=?', (example['id'],)).fetchall()]
+                    for name in example_tables}
+                examples.append(saved)
+        return examples
+
+    # Deleting a removed function also deletes examples with no surviving
+    # attempt link, so keep those as their own browsable evidence entry.
+    if removed and (examples := examples_for('function_id=?', (old['id'],))):
+        record = {'source': None, 'archived_details': {'repair_examples': examples}}
+        encoded = json.dumps(record, default=_encode, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        db.execute('INSERT INTO reimport_attempt_history(project_id,function_name,rom_offset,vram,target_sha256,'
+                   'attempt_id,archived_at,attempted_at,source_available,record_sha256,record,kind) '
+                   'VALUES(?,?,?,?,?,0,?,?,0,?,?,?)',
+                   (project_id, old['name'], old['rom_offset'], old['vram'], digest, now, now,
+                    hashlib.sha256(encoded).hexdigest(), zlib.compress(encoded), 'repair_evidence'))
     headers = {}
     last, count = 0, 0
     while True:
@@ -49,19 +73,9 @@ def archive(db, project_id, old, now, *, check=lambda: None):
                 detail = db.execute(f'SELECT * FROM {name} WHERE attempt_id=?', (row['id'],)).fetchone()
                 if detail is not None:
                     record['archived_details'][name] = dict(detail)
-            if has_examples:
-                examples = []
-                for example in db.execute('SELECT * FROM repair_examples WHERE project_id=? '
-                                          'AND (attempt_id=? OR before_attempt_id=?)',
-                                          (project_id, row['id'], row['id'])).fetchall():
-                    check()
-                    saved = dict(example)
-                    saved['related'] = {name: [dict(item) for item in db.execute(
-                        f'SELECT * FROM {name} WHERE example_id=?', (example['id'],)).fetchall()]
-                        for name in example_tables}
-                    examples.append(saved)
-                if examples:
-                    record['archived_details']['repair_examples'] = examples
+            examples = examples_for('attempt_id=? OR before_attempt_id=?', (row['id'], row['id']))
+            if examples:
+                record['archived_details']['repair_examples'] = examples
             encoded = json.dumps(record, default=_encode, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
             db.execute('INSERT INTO reimport_attempt_history(project_id,function_name,rom_offset,vram,target_sha256,'
                        'attempt_id,archived_at,context_sha256,score,compiled,attempted_at,agent_id,source_available,record_sha256,record) '
@@ -104,7 +118,7 @@ def history(net, slug, before=0, attempt=None):
                 raise ValueError('The archived header failed its checksum; restore a database backup.')
             header = raw.decode('utf-8')
         return {'source': record.get('source'), 'header': header, 'details': record.get('archived_details', {})}
-    rows = store.all('SELECT id,function_name,rom_offset,vram,attempt_id,archived_at,score,compiled,'
+    rows = store.all('SELECT id,function_name,rom_offset,vram,attempt_id,archived_at,score,compiled,kind,'
                      'attempted_at,agent_id,source_available FROM reimport_attempt_history '
                      'WHERE project_id=? AND id<? ORDER BY id DESC LIMIT 101',
                      project['id'], before or 9223372036854775807)

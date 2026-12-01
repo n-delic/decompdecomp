@@ -12,18 +12,25 @@ const ctx={$,S:{slug:'game',dialogKind:''},encodeURIComponent,document:{createEl
   beginWork(_log,_text,buttons){buttons.forEach(b=>b.disabled=true);return()=>buttons.forEach(b=>b.disabled=false);},
   showJobError(log,message){log.error=message;},
   async api(url){calls.push(url);if(url.includes('&attempt=9'))return {source:'<source>',header:'<header>'};
+    if(url.includes('&attempt=8'))return {source:null,header:null,details:{example:'evidence'}};
     if(url.includes('&before=7'))return {attempts:[],before:null};
-    return {attempts:[{id:9,function_name:'<removed>',attempted_at:1,agent:'agent',score:5}],before:7};}};
+    return {attempts:[{id:9,function_name:'<removed>',attempted_at:1,agent:'agent',score:5},
+      {id:8,function_name:'<orphan>',attempted_at:1,kind:'repair_evidence'}],before:7};}};
 vm.createContext(ctx);vm.runInContext(source,ctx);
 (async()=>{
   await $('reimportAttemptHistory').onclick();
   const rows=$('reimportHistoryRows'), older=$('reimportHistoryOlder');
-  assert.equal(rows.children.length,1);assert.match(rows.children[0].children[0].textContent,/<removed>/);
+  assert.equal(rows.children.length,2);assert.match(rows.children[0].children[0].textContent,/<removed>/);
   assert.match(rows.children[0].children[0].textContent,/Earlier score 5/);
   await rows.children[0].children[1].onclick();
   assert.equal($('reimportHistorySource').textContent,'<source>');
   assert.equal($('reimportHistoryHeader').querySelector('pre').textContent,'<header>');
   assert.equal($('reimportHistoryHeader').hidden,false);
+  assert.match(rows.children[1].children[0].textContent,/Saved repair evidence/);
+  assert.equal(rows.children[1].children[1].textContent,'View evidence');
+  await rows.children[1].children[1].onclick();
+  assert.equal($('reimportHistorySource').hidden,true);
+  assert.equal($('reimportHistoryDetails').hidden,false);
   await older.onclick();assert.equal(older.hidden,true);assert.match(rows.textContent,/No earlier attempts/);
   assert(calls.some(url=>url.includes('slug=game') && url.includes('before=7')));
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -83,6 +83,52 @@ def test_archive_keeps_repair_examples_and_their_linked_analysis(tmp_path):
     assert second['archived_details']['repair_coverage_verdicts']['family'] == 'family'
 
 
+def test_removed_function_keeps_repair_evidence_without_an_attempt(tmp_path):
+    store = Store(tmp_path/'history.db')
+    with store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,arch,config) VALUES('game','Game','/tmp','mips','{}')").lastrowid
+        fid = db.execute('INSERT INTO functions(project_id,name,target) VALUES(?,?,?)', (pid, 'removed', b'code')).lastrowid
+        db.execute('CREATE TABLE repair_examples(id INTEGER PRIMARY KEY, project_id INTEGER, '
+                   'function_id INTEGER REFERENCES functions(id) ON DELETE CASCADE, '
+                   'attempt_id INTEGER, before_attempt_id INTEGER, evidence TEXT)')
+        db.execute('CREATE TABLE repair_outcome_analysis(example_id INTEGER REFERENCES repair_examples(id) '
+                   'ON DELETE CASCADE, report TEXT)')
+        db.execute('INSERT INTO repair_examples VALUES(?,?,?,?,?,?)', (4, pid, fid, None, None, 'unlinked evidence'))
+        db.execute('INSERT INTO repair_outcome_analysis VALUES(?,?)', (4, 'analysis report'))
+        old = db.execute('SELECT * FROM functions WHERE id=?', (fid,)).fetchone()
+        assert archive(db, pid, old, 1234, removed=True) == 0
+        db.execute('DELETE FROM functions WHERE id=?', (fid,))
+    net = SimpleNamespace(_project=lambda _: {'id': pid}, project_store=lambda _: store, store=store)
+    page = history(net, 'game')
+    assert len(page['attempts']) == 1 and page['attempts'][0]['kind'] == 'repair_evidence'
+    details = history(net, 'game', attempt=page['attempts'][0]['id'])['details']
+    example, = details['repair_examples']
+    assert example['evidence'] == 'unlinked evidence'
+    assert example['related']['repair_outcome_analysis'][0]['report'] == 'analysis report'
+
+
+def test_existing_attempt_archive_gets_kind_on_upgrade(tmp_path):
+    import sqlite3
+
+    from decompnet.header_storage import Codec
+
+    path = tmp_path/'history.db'
+    store = Store(path)
+    with store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,arch,config) VALUES('game','Game','/tmp','mips','{}')").lastrowid
+        fid = db.execute('INSERT INTO functions(project_id,name,target) VALUES(?,?,?)', (pid, 'entry', b'code')).lastrowid
+        db.execute('INSERT INTO attempts(function_id,source) VALUES(?,?)', (fid, 'old source'))
+        archive(db, pid, db.execute('SELECT * FROM functions WHERE id=?', (fid,)).fetchone(), 1234)
+    store.conn.close()
+    with sqlite3.connect(path) as db:
+        Codec().register(db)
+        db.execute('ALTER TABLE reimport_attempt_history DROP COLUMN kind')
+    upgraded = Store(path)
+    row = upgraded.one('SELECT kind,record FROM reimport_attempt_history WHERE project_id=?', pid)
+    assert row['kind'] == 'attempt'
+    assert json.loads(zlib.decompress(row['record']))['source'] == 'old source'
+
+
 def test_cancellation_during_archive_rolls_back_attempts(tmp_path):
     store = Store(tmp_path/'history.db')
     with store.tx() as db:

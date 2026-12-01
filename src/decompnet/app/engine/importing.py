@@ -540,7 +540,7 @@ class ImportMixin:
                     if name in getattr(res, 'retained_join_archives', ()):
                         # Keep the absorbed row and its ID for boundary history/undo.
                         continue
-                    reimport_history.archive(db, pid, old, now, check=check_cancel)
+                    reimport_history.archive(db, pid, old, now, removed=True, check=check_cancel)
                     for table in ("claims", "attempts", "twin_misses"):
                         db.execute(f"DELETE FROM {table} WHERE function_id=?", (old["id"],))
                     db.execute("UPDATE notes SET function_id=NULL, text=? || COALESCE(text, '') "

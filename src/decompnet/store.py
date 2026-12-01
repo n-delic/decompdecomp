@@ -135,7 +135,8 @@ CREATE TABLE IF NOT EXISTS reimport_attempt_history(
   id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, function_name TEXT NOT NULL,
   rom_offset INTEGER, vram INTEGER, target_sha256 TEXT, attempt_id INTEGER NOT NULL,
   archived_at REAL NOT NULL, context_sha256 TEXT, score INTEGER, compiled INTEGER,
-  attempted_at REAL, agent_id INTEGER, source_available INTEGER NOT NULL, record_sha256 TEXT NOT NULL, record BLOB NOT NULL);
+  attempted_at REAL, agent_id INTEGER, source_available INTEGER NOT NULL, record_sha256 TEXT NOT NULL, record BLOB NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'attempt');
 CREATE INDEX IF NOT EXISTS idx_reimport_attempt_project ON reimport_attempt_history(project_id, id);
 CREATE TABLE IF NOT EXISTS reimport_context_history(
   project_id INTEGER NOT NULL, digest TEXT NOT NULL, header BLOB NOT NULL,
@@ -295,6 +296,7 @@ CREATE TABLE IF NOT EXISTS compiler_tests(
 
 # Columns added after the first release; applied in place to existing databases.
 MIGRATIONS = [
+    ("reimport_attempt_history", "kind", "TEXT NOT NULL DEFAULT 'attempt'"),
     ("attempts", "score_before", "INTEGER"),
     ("attempts", "score_improved", "INTEGER"),
     ("notes", "session_id", "INTEGER"),
