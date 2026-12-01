@@ -32,7 +32,7 @@ def _mapped(address, length, resident):
     return next(iter(matches)) if len(matches) == 1 else None
 
 
-def _loader(image, words, pc, resident):
+def _loader(image, words, pc, resident, mapped):
     """Recognize a complete two-transfer loader and its indexed ROM directory."""
     fixed = {0: 0x308fffff, 3: 0x000fc100, 4: 0x03191021, 5: 0x8c470000,
              10: 0x8c480004, 15: 0x01073023, 16: 0xac690000, 17: 0x00c95021,
@@ -73,18 +73,20 @@ def _loader(image, words, pc, resident):
             or bank_dest - header_dest > 0x400 or control_end != control + 4
             or callee_rom is None or not is_frame(int.from_bytes(image[callee_rom:callee_rom+4], 'big'))):
         return None
-    table_rom = _mapped(table, 16, resident)
-    return (table_rom, bank_dest) if table_rom is not None and table_rom % 4 == 0 else None
+    # The directory may be in a resident segment's data, outside its text.
+    table_rom = _mapped(table, 16, mapped)
+    return (table_rom, table, bank_dest) if table_rom is not None and table_rom % 4 == 0 else None
 
 
-def _records(image, table, vram, check):
+def _records(image, table, table_vram, vram, mapped, check):
     found = set()
     empty = 0
     for index in range(_MAX_ROWS):
         if not index % 32:
             check()
         at = table + index * _ROW.size
-        if at + _ROW.size > len(image):
+        if (at + _ROW.size > len(image)
+                or _mapped(table_vram + index * _ROW.size, _ROW.size, mapped) != at):
             break
         header, start, duplicate, end = _ROW.unpack_from(image, at)
         if not (header or start or duplicate or end):
@@ -105,9 +107,10 @@ def _records(image, table, vram, check):
     return found if len(found) >= 4 else set()
 
 
-def read(image, resident, *, check=lambda: None):
-    """Return unambiguous banks backed by a complete resident DMA loader."""
+def read(image, resident, *, mapped=None, check=lambda: None):
+    """Find the loader in text and resolve its directory in mapped ROM data."""
     resident = tuple(resident)
+    mapped = tuple(mapped) if mapped is not None else resident
     loaders = set()
     for lo, hi, vram in resident:
         if not 0 <= lo < hi <= len(image) or (lo | hi) % 4:
@@ -117,13 +120,13 @@ def read(image, resident, *, check=lambda: None):
                 check()
             if int.from_bytes(image[at:at+4], 'big') != 0x308fffff:
                 continue
-            if result := _loader(image, _WORDS.unpack_from(image, at), vram + at - lo, resident):
+            if result := _loader(image, _WORDS.unpack_from(image, at), vram + at - lo, resident, mapped):
                 loaders.add(result)
                 if len(loaders) > _MAX_LOADERS:
                     return []
     candidates = set()
-    for table, vram in sorted(loaders):
-        candidates.update(_records(image, table, vram, check))
+    for table, table_vram, vram in sorted(loaders):
+        candidates.update(_records(image, table, table_vram, vram, mapped, check))
         if len(candidates) > _MAX_RECORDS:
             return []
     # Two loader interpretations for the same or overlapping bytes are not

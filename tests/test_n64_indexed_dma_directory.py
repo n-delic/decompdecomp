@@ -62,6 +62,21 @@ def test_unmapped_or_ambiguous_table_and_unframed_transfer_are_rejected():
     assert read(image, resident) == []
 
 
+def test_directory_in_resident_data_is_mapped_but_loader_stays_in_text():
+    image, mapped, banks = fixture()
+    text = [(0, 0x700, 0x80000400)]  # the directory begins later in this segment
+    assert read(image, text) == []
+    assert read(image, text, mapped=mapped) == banks
+    assert read(image, text, mapped=mapped + [(0x1000, 0x2000, 0x80000400)]) == []
+    assert read(image, [(0, 0x200, 0x80000400)], mapped=mapped) == []  # transfer callee is not text
+    # All four records are in the ROM, but the fourth is outside this mapping.
+    assert read(image, text, mapped=[(0, 0x830, 0x80000400)]) == []
+    # A second mapping beginning at the fourth record makes that record ambiguous.
+    assert read(image, text, mapped=mapped + [(0x1830, 0x1900, 0x80000c30)]) == []
+    # A table mapping must not make a loader in data executable.
+    assert read(image, [(0x400, 0x700, 0x80000800)], mapped=mapped) == []
+
+
 def test_a_bad_header_cannot_supply_the_required_record_set():
     image, resident, banks = fixture()
     struct.pack_into('>I', image, banks[0].header, 0x80000000)

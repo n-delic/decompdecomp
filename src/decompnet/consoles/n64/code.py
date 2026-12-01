@@ -817,7 +817,8 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
     if not packed:
         from . import indexed_dma_directory
 
-        declared = indexed_dma_directory.read(rom, taken, check=getattr(log, 'check_cancel', lambda: None))
+        mapped = [(s.rom_start, s.rom_end, s.vram) for s in known]
+        declared = indexed_dma_directory.read(rom, taken, mapped=mapped, check=getattr(log, 'check_cancel', lambda: None))
         declared_ranges = [(bank.start, bank.end, bank.vram) for bank in declared]
         mappings.extend(declared_ranges)
     found, runtime = inferred_overlays.runtime_mappings(rom, found, mappings, taken, declared=declared_ranges)
