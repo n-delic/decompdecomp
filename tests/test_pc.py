@@ -456,6 +456,67 @@ def test_what_the_compiler_makes_for_a_function_keeps_its_own_name():
     assert _coff_names(out) == [b"func_140001000", *x64]
 
 
+# C++ of our own with what Visual C++ names after a function: a local object with a destructor (an unwind funclet),
+# try/catch (a catch block), a static set up by a call (its guard), and a datum named by its address
+EH_SOURCE = """\
+struct Guard { int *p; Guard(int *q) : p(q) { ++*p; } ~Guard() { --*p; } };
+extern void may_throw(int n);
+int D_00405000;
+int func_00401010(int n) { Guard g(&D_00405000); may_throw(n); return n + 1; }
+int func_00401040(int n) { try { may_throw(n); } catch (int e) { return e; } return 0; }
+int *func_00401080(int n) { static int s = n * D_00405000; return &s; }
+"""
+EH_COMPILERS = [("msvc", "6.0"), ("msvc", "7.0"), ("msvc", "7.1"), ("msvc2005", "8.0"), ("msvc2005", "8.0SP1"),
+                ("msvc2005", "9.0"), ("msvc2005", "9.0SP1"), ("msvc2005", "10.0"), ("msvc2005", "10.0SP1"),
+                ("msvc2015", "14.16"), ("msvc2015", "14.16-x64")]
+
+
+@pytest.mark.parametrize(("pack", "version"), EH_COMPILERS)
+def test_each_visual_cpp_has_only_the_function_itself_renamed(tmp_path, own_wine_prefix, pack, version):
+    """What each Visual C++ really names after a function (its exception handler, unwind funclets, catch blocks,
+    exception tables, a static and its guard) keeps its name, and the function and the datum get the original's,
+    each defined once: names.py once gave them all the function's name. Compiled here from our own C++ with the
+    flags a project uses (/GX, /EHsc from 2005 on); skips where the pack (or wibo, or wine for 2017) isn't."""
+    from decompnet import wine
+
+    if toolchains.installed(pack) is None:
+        pytest.skip(f"needs Visual C++ {version} ({pack}, proprietary)")
+    wide = version.endswith("-x64")
+    if sys.platform == "win32":
+        runs, env = [], None
+    elif pack == "msvc2015":
+        if not _wine_ready():
+            pytest.skip("needs wine for Visual C++ 2017")
+        runs, env = [wine.find()], wine.environment(wine.prepare(log=lambda *_: None))
+    elif toolchains.installed("wibo") is None:
+        pytest.skip("needs wibo")
+    else:
+        runs, env = [str(toolchains.binary("wibo"))], None
+    folder = toolchains.path(pack) / version
+    cl = next(p for p in (folder / "Bin").iterdir() if p.name.lower() == "cl.exe")
+    (tmp_path / "eh.cpp").write_text(EH_SOURCE)
+    eh = "/GX" if version in ("6.0", "7.0", "7.1") else "/EHsc"
+    done = subprocess.run([*runs, str(cl), "/nologo", "/c", "/O2", eh, "eh.cpp"], cwd=tmp_path, env=env,
+                          capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+    assert done.returncode == 0 and (tmp_path / "eh.obj").exists(), done.stdout + done.stderr
+    obj = (tmp_path / "eh.obj").read_bytes()
+    names, rebuild = _template_tool("names"), _template_tool("rebuild")
+    lead = "" if wide else "_"
+    original = {b"func_00401010": f"{lead}func_00401010".encode(), b"func_00401040": f"{lead}func_00401040".encode(),
+                b"func_00401080": f"{lead}func_00401080".encode(), b"D_00405000": f"{lead}D_00405000".encode()}
+    renamed = names.rename(obj, original, wide=wide)
+    before, after = _coff_names(obj), _coff_names(renamed)
+    _, symbols = rebuild.read_coff(renamed)
+    defined = [s[0].encode() for s in symbols if s and s[2] > 0]
+    for target in original.values():  # each function and the datum: the original's name, defined once
+        assert defined.count(target) == 1, (version, target, [n for n in before if target.lstrip(b"_") in n])
+    made = [(b, a) for b, a in zip(before, after) if b != a]
+    assert all(a in original.values() for _, a in made), (version, made)
+    # what the compiler made for them holds their names and keeps it (and this compiler did make some)
+    kept = [b for b, a in zip(before, after) if b == a and re.search(rb"func_004010[148]0|D_00405000", b)]
+    assert kept, (version, before)
+
+
 def test_the_rebuild_compares_a_functions_own_code_not_a_funclet_of_the_same_name():
     """An object names.py gave several definitions of one symbol (a function and its unwind funclet in .text$x):
     from_c kept the last one as the function, so a function with exception handling never rebuilt from its C."""
