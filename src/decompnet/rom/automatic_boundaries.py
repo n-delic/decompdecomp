@@ -1870,6 +1870,12 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
                                 and previous.rom+previous.size == fn.rom
                                 and previous.vram+previous.size == fn.vram and is_frame(fn.lines[0].word))
         both_called = same_owner and previous.vram in direct_calls and fn.vram in direct_calls
+        both_local_called = (same_owner and owner(fn)[0] >= 0 and previous.size in (4, 12)
+                             and previous.rom+previous.size == fn.rom
+                             and previous.vram+previous.size == fn.vram and
+                             all(any(not previous.rom <= source < fn.rom+fn.size
+                                     for source in local_direct_calls.get((bank_key(fn), target), ()))
+                                 for target in (previous.vram, fn.vram)))
         # A single argument adjustment can also be an independently callable
         # prefix to a leaf, even when only the shared entry is called here.
         arg_adjust = (same_owner and previous.size == 4 and previous.lines
@@ -1877,7 +1883,7 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
                       and 4 <= (previous.lines[0].word >> 21) & 31 <= 7
                       and (previous.lines[0].word >> 21) & 31 == (previous.lines[0].word >> 16) & 31)
         possible_shuffle = same_owner and fn.vram in direct_calls and (previous.size in (8, 12) or arg_adjust)
-        external = external_entries(previous, fn) if possible_fallthrough or both_called or possible_shuffle else set()
+        external = external_entries(previous, fn) if possible_fallthrough or both_called or both_local_called or possible_shuffle else set()
         fallthrough = (possible_fallthrough
                        and shared_fallthrough_frame(previous,fn,image,console,order,segments,external,data))
         if (same_owner
@@ -1885,6 +1891,8 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
                      and shared_entry_leaf(previous,fn,image,console,order,segments,entered)
                      or (both_called or possible_shuffle)
                      and shared_called_leaf(previous,fn,image,console,order,segments,external,data)
+                     or (both_local_called and
+                         compressed_shared_leaf(previous,fn,image,console,order,segments,external,data))
                      or fallthrough)):
             kept[-1] = replace(previous,lines=previous.lines+fn.lines,
                                labels=previous.labels|fn.labels,
@@ -2270,6 +2278,98 @@ def shared_return_wrapper(head, body, continuation, image, console, order, segme
                 or instruction.getOpcodeName() in ('eret','break','syscall','teq','tne','tge','tgeu','tlt','tltu')):
             return False
     return bool(console.asm_reason(image[head.rom:end]))
+
+
+def compressed_shared_leaf(head, tail, image, console, order, segments, entered, data):
+    """Join called entries only when competing mapped bytes are the compressed source of this body."""
+    import zlib
+
+    import rabbitizer
+
+    from ..arch.mips import rabbitizer_category
+    from ..arch.mips_gaps import extent
+
+    if (head.piece or tail.piece or head.entry_aliases or tail.entry_aliases
+            or head.rom+head.size != tail.rom or head.vram+head.size != tail.vram
+            or tail.size < 16 or any(head.vram < address < tail.vram+tail.size and address != tail.vram
+                                    for address in entered)):
+        return False
+    words = [line.word for line in head.lines]
+    # The known short wrappers either copy an argument or add a constant to
+    # the incoming float. Other setup sequences need their own evidence.
+    float_setup = (len(words) == 3 and words[0] >> 16 == 0x3c01
+                   and words[1] >> 16 == 0xc42d and words[2] == 0x460d6300)
+    if words != [0x00a03020] and not float_setup:
+        return False
+    end = tail.rom+tail.size
+    if (end > len(image) or any(d.rom is not None and d.rom < end and head.rom < d.rom+d.size for d in data)
+            or image[head.rom:end] != b''.join(line.word.to_bytes(4, order) for part in (head, tail) for line in part.lines)
+            or identified_sdk_tail(console, image, tail)):
+        return False
+    owners = [s for s in segments if s.contains(head.vram, end-head.rom)]
+    real = [s for s in owners if s.rom_start <= head.rom < end <= s.rom_end
+            and s.vram + head.rom-s.rom_start == head.vram]
+    if len(real) != 1 or len(owners) < 2:
+        return False
+
+    def invalid_entry(at, vram):
+        for delta in (0, 4):
+            if at+delta+4 > len(image):
+                return False
+            instruction = rabbitizer.Instruction(int.from_bytes(image[at+delta:at+delta+4], order),
+                                                 vram+delta, rabbitizer_category(console.cpu_variant))
+            if not instruction.isValid():
+                return True
+            if instruction.hasDelaySlot() or instruction.getOpcodeName() in (
+                    'eret', 'break', 'syscall', 'teq', 'tne', 'tge', 'tgeu', 'tlt', 'tltu'):
+                return False
+        return False
+
+    for source in owners:
+        if source is real[0]:
+            continue
+        raw_head = source.rom_start + head.vram-source.vram
+        raw_tail = source.rom_start + tail.vram-source.vram
+        if not invalid_entry(raw_head, head.vram) or not invalid_entry(raw_tail, tail.vram):
+            return False
+        # A complete bounded stream must expand to these exact instructions at
+        # the same virtual address; coincidence with an unrelated stream is not enough.
+        search = raw_head
+        matched = False
+        for _ in range(32):
+            header = image.rfind(b'\x11\x73', source.rom_start, search)
+            if header < 0:
+                break
+            search = header
+            if header+5 > raw_head:
+                continue
+            size = int.from_bytes(image[header+2:header+5], 'big')
+            if not 0 < size <= 4*1024*1024:
+                continue
+            virtual = source.vram + header-source.rom_start
+            offset = head.vram-virtual
+            if offset < 0 or offset+end-head.rom > size:
+                continue
+            decoder = zlib.decompressobj(-15)
+            try:
+                decoded = decoder.decompress(image[header+5:min(source.rom_end, len(image))], size+1)
+            except zlib.error:
+                continue
+            consumed = min(source.rom_end, len(image)) - (header+5) - len(decoder.unused_data)
+            if (decoder.eof and len(decoded) == size and raw_tail+8 <= header+5+consumed
+                    and decoded[offset:offset+end-head.rom] == image[head.rom:end]):
+                matched = True
+                break
+        if not matched:
+            return False
+    options = dict(big_endian=console.big_endian, cpu=console.cpu_variant, asm_check=console.asm_reason)
+    complete = (leaf_extent(image, head.rom, end, head.vram, **options) == end-head.rom
+                or assembly_extent(image, head.rom, end, head.vram, console, order) == end-head.rom)
+    if not complete:
+        return False
+    flow = extent(image, tail.rom, end, tail.vram, order, cpu=console.cpu_variant)
+    return (flow['direct_flow_closed'] and not flow['step_limit'] and flow['extent_bytes'] == tail.size
+            and flow['decoded_instructions']*4 == tail.size)
 
 
 def shared_called_leaf(head, tail, image, console, order, segments, entered, data):
