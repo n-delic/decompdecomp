@@ -123,3 +123,39 @@ def test_stage_rejects_bss_and_global_envelope_collisions():
     cfg['segments'].insert(1, {'type': 'code', 'name': 'last', 'start': 0x80, 'vram': 0x801a1200,
                               'subsegments': [[0x80, 'c', 'last']]})
     assert stage_one(cfg, bank, bodies) is None
+
+
+def test_stage_rejects_explicitly_placed_bss_collision():
+    bank = Bank(0x400, 0x410, 0x510, 0x801a1000)
+    bodies = [(0x410, 0x424, 0x801a1000)]
+    cfg = {'segments': [
+        {'type': 'code', 'name': 'parent', 'start': 0, 'vram': 0x80001000,
+         'subsegments': [[0, 'c', 'parent'], {'type': 'bss', 'vram': 0x801a0f80}], 'bss_size': 0x100},
+        {'type': 'bin', 'start': 0x100}, [0x1000]]}
+    assert stage_one(cfg, bank, bodies) is None
+    cfg['segments'][0]['subsegments'][1]['vram'] = 0x801a0d00
+    assert stage_one(cfg, bank, bodies) is not None
+
+
+def test_stage_does_not_treat_another_overlays_call_as_a_bank_entry():
+    image = fixture()
+    for i in range(3):
+        struct.pack_into('>I', image, 0x400+4*i, 0x801a1000)
+    words = (0x27bdffe8, 0xafbf0014, 0x24020000, 0x8fbf0014, 0x03e00008, 0x27bd0018)
+    for i, word in enumerate(words):
+        struct.pack_into('>I', image, 0x410+4*i, word)
+    # Another overlay uses the same virtual address for an unrelated entry.
+    struct.pack_into('>2I', image, 0x600, 0x0c068404, 0)
+    ram = bytearray(0x1a1100)
+    ram[0x1a1000:0x1a1100] = image[0x410:0x510]
+    cfg = {'segments': [
+        {'type': 'bin', 'start': 0},
+        {'type': 'code', 'start': 0x600, 'vram': 0x801b0000, 'name': 'other',
+         'subsegments': [[0x600, 'c', 'other']], 'exclusive_ram_id': 'other_slot'},
+        {'type': 'bin', 'start': 0x700}, [0x1000]]}
+    observed = Bank(0x400, 0x410, 0x510, 0x801a1000)
+    assert recover(image, observed, [(0x600, 0x700, 0x801b0000)], log=lambda _: None) == []
+    result, count = stage(cfg, image, [bytes(ram)], log=lambda _: None)
+    assert count == 1
+    bank = next(s for s in result['segments'] if isinstance(s, dict) and s.get('name') == 'indexed_bank_00000410')
+    assert [(s[0], s[1]) for s in bank['subsegments']] == [(0x410, 'c'), (0x428, 'bin')]
