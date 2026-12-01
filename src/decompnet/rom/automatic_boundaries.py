@@ -1731,6 +1731,23 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
     recovered_data=[]
     predecessors={(fn.rom+fn.size,fn.vram+fn.size):fn for fn in result if fn.size>=8}
     kept=[];dropped=markers=recovered_shared=recovered_fallthrough=recovered_continuations=shared_delay_entries=return_wrappers=backward_loops=cache_prefixes=saved_stack_tails=0;ordered=sorted(result,key=lambda f:(owner(f),f.rom))
+    leading_zero_targets = {fn.vram+delta for fn in ordered if fn.size == 4 and not fn.lines[0].word
+                            and owner(fn)[0] >= 0 and segments[owner(fn)[0]].rom_start == fn.rom
+                            for delta in (0, 4)}
+    raw_leading_references = None
+
+    def raw_leading_targets():
+        nonlocal raw_leading_references
+        if raw_leading_references is None:
+            from ..arch.mips_references import references as raw_references
+
+            raw_leading_references = {target for segment in segments
+                                      for target, _, _ in raw_references(image, segment.rom_start,
+                                                                         min(segment.rom_end, len(image)), segment.vram,
+                                                                         big_endian=console.big_endian)
+                                      if target in leading_zero_targets}
+        return raw_leading_references
+
     local_direct_calls = defaultdict(set)
     def bank_key(source):
         index = owner(source)[0]
@@ -2020,17 +2037,24 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
         if (fn.size == 4 and not fn.lines[0].word and owner(fn)[0] >= 0
                 and segments[owner(fn)[0]].rom_start == fn.rom
                 and following is not None and owner(fn) == owner(following)
-                and following.rom == fn.rom+4 and following.vram == fn.vram+4
+                and following.rom-fn.rom in (4, 8) and following.vram-fn.vram == following.rom-fn.rom
                 and following.vram % 16 == 0 and following.vram in direct_calls
-                and not referenced(fn)
-                and image[fn.rom:fn.rom+4] == bytes(4)
-                and leaf_extent(image, following.rom, following.rom+following.size, following.vram,
-                                big_endian=console.big_endian, cpu=console.cpu_variant,
-                                asm_check=console.asm_reason) == following.size):
-            # An unreferenced NOP before a called, aligned leaf can be a
-            # mapping's leading alignment, rather than a function of its own.
-            dropped += 1
-            continue
+                and not referenced(fn) and not data_index.overlaps(fn.rom, following.rom)
+                and image[fn.rom:following.rom] == bytes(following.rom-fn.rom)
+                and not any(at in entered_addresses or at in raw_leading_targets()
+                            for at in range(fn.vram, following.vram, 4))
+                and not any(not match.start() % 4 for at in range(fn.vram, following.vram, 4)
+                            for match in re.finditer(re.escape(at.to_bytes(4, order)), image))):
+            from ..arch.mips_gaps import extent
+
+            # A called closed leaf can follow one or two unentered alignment
+            # words at a mapping's start. Check its flow even if the separate
+            # assembly classifier has no C verdict for the leaf.
+            flow = extent(image, following.rom, following.rom+following.size, following.vram,
+                          order, console.cpu_variant)
+            if flow['direct_flow_closed'] and flow['return_sites'] and flow['extent_bytes'] == following.size:
+                dropped += 1
+                continue
         if (filler_extent(fn.size,fn.lines[0].word) and following is not None
                 and owner(fn)==owner(following) and following.rom==fn.rom+4 and following.vram==fn.vram+4):
             returned = (previous is not None and owner(previous)==owner(fn)
