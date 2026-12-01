@@ -244,7 +244,7 @@ def _run(net, slug, log, scene=None):
                 if marker not in seen:
                     seen.add(marker)
                     previous_assets.append(asset)
-    log('Reading the analysis image and imported mappings. No compiler or AI calls are made.')
+    log('Reading the analysis image and imported mappings.')
     source = _source(net,proj)
     path = source['path']
     store = net.project_store(proj['id'])

@@ -51,6 +51,47 @@ def read(image, taken):
                 records = sorted(set(records), key=lambda r: r.start)
                 if len(records) >= 4 and all(a.end == b.start for a, b in zip(records, records[1:])):
                     return records
+    return _shared_target_directory(image, taken)
+
+
+def _shared_target_directory(image, taken):
+    """Find a ROM-offset array paired with nearby 24-byte indexed records sharing one RAM slot."""
+    floor = max((end for _, end, _ in taken), default=0)
+    limit = len(image)
+    for start, end, _ in taken:
+        words = struct.unpack_from(f'>{(end - start) // 4}I', image, start)
+        n = len(words)
+        i = 0
+        while i < n - 4:
+            if not (floor <= words[i] < limit and words[i] % 16 == 0):
+                i += 1
+                continue
+            j = i
+            while j < n and floor <= words[j] < limit and words[j] % 16 == 0:
+                j += 1
+            if j - i >= 5:
+                offsets = sorted(set(words[i:j]))
+                best, cur = [], []
+                for a, b in zip(offsets, offsets[1:]):
+                    if 0x400 <= b - a <= 0x40000 and b'\x03\xe0\x00\x08' in image[a:b]:
+                        cur.append((a, b))
+                        if len(cur) > len(best):
+                            best = cur
+                    else:
+                        cur = []
+                if len(best) >= 4:
+                    # Look nearby after the offset array for indexed 24-byte records naming one RAM slot.
+                    for rec in range(j, min(j + 64, n - 24)):
+                        if not (words[rec] == 0 and words[rec + 6] == 1
+                                and words[rec + 12] == 2 and words[rec + 18] == 3):
+                            continue
+                        target = words[rec + 2]
+                        if (0x80000400 <= target < 0x80800000 and target % 16 == 0
+                                and words[rec + 8] == target and words[rec + 14] == target
+                                and words[rec + 20] == target
+                                and all(target < words[rec + k * 6 + 3] <= 0x80800000 for k in range(4))):
+                            return [Slot(a, b, target) for a, b in best]
+            i = j
     return []
 
 

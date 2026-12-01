@@ -374,6 +374,24 @@ def register(app: App) -> None:
             return fail(e)
         return JSONResponse({"ok": True})
 
+    # A joined room (/api/collab/stop and start are the host's sharing).
+    @mcp.custom_route("/api/collab/pause", methods=["POST"])
+    async def api_collab_pause(request: Request) -> Response:
+        return await _change_room(request, net.stop_room)
+
+    @mcp.custom_route("/api/collab/resume", methods=["POST"])
+    async def api_collab_resume(request: Request) -> Response:
+        return await _change_room(request, net.start_room)
+
+    async def _change_room(request: Request, change) -> Response:
+        if (bad := guard(request, write=True)):
+            return bad
+        try:
+            await call(change, str((await body(request)).get("slug", "")))
+        except NetworkError as e:
+            return fail(e)
+        return JSONResponse({"ok": True})
+
     def shutdown_rooms() -> None:
         net.shutting_down = True
         for server, _ in list(share["servers"].values()):server.should_exit = True

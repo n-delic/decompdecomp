@@ -2875,6 +2875,22 @@ def test_room_retry_all_processes_snapshot_beyond_five_and_continues_errors(app,
     assert job['state']=='done' and calls==[rows[0]['key']]
 
 
+@pytest.mark.parametrize('action,route',[('stop','pause'),('start','resume')])
+def test_room_stop_and_start_routes_are_guarded_and_give_refusals(app,monkeypatch,action,route):
+    from decompnet.network import NetworkError
+    client,net,_=app
+    asked=[]
+    monkeypatch.setattr(net,action+'_room',asked.append)
+    path='/api/collab/'+route
+    assert client.post(path,json={'slug':'game'}).status_code in (401,403) and asked==[]
+    response=client.post(path,json={'slug':'game'},headers={'X-Decomp':'1'})
+    assert response.json()=={'ok':True} and asked==['game']
+    def refuse(_):raise NetworkError('Nothing to change.')
+    monkeypatch.setattr(net,action+'_room',refuse)
+    response=client.post(path,json={'slug':'game'},headers={'X-Decomp':'1'})
+    assert response.status_code>=400 and response.json()['error']=='Nothing to change.'
+
+
 def test_background_work_routes_are_guarded(app, monkeypatch):
     from decompnet.app.routes import state
 

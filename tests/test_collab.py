@@ -450,6 +450,21 @@ def test_reconnect_after_the_host_restarts(room, built):  # noqa: F811
     assert "CLAIMED" in guest.claim(agent, gslug)
 
 
+def test_a_stopped_room_carries_on_as_the_same_member(room):
+    host, slug, guest, gslug, client, code, link = room
+    guest.links[gslug].sync()
+    member, cursor = guest.links[gslug].member, dict(guest.links[gslug].cursor)
+    members = [(m["name"], m.get("left")) for m in host.rooms[slug].members()]
+    guest.stop_room(gslug)
+    assert gslug not in guest.links
+    assert [(m["name"], m.get("left")) for m in host.rooms[slug].members()] == members
+    again = guest.start_room(gslug, client=client, start=False)
+    assert again.member == member and again.cursor == cursor
+    again.sync()
+    assert not again.refused and again.status()["state"] == "connected"
+    assert len(host.rooms[slug].members()) == len(members)
+
+
 def test_closing_the_room_locks_guests_out(room):
     host, slug, guest, gslug, client, code, link = room
     host.rooms[slug].close()

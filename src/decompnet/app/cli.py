@@ -816,6 +816,22 @@ def auto_commit_cmd(args) -> int:
         return 1
 
 
+def room_cmd(args) -> int:
+    """Stop a room the project joined without leaving it, or start it again. Nothing is printed about the room."""
+    running = _running_app()
+    if running is None:
+        print(f"{edition.NAME} isn't running for {home_dir()}: start it (`decomp`) first", file=sys.stderr)
+        return 1
+    try:
+        _ask(running, "/api/collab/" + {"stop": "pause", "start": "resume"}[args.action], {"slug": args.project})
+    except SystemExit as stopped:
+        print(stopped, file=sys.stderr)
+        return 1
+    print(f"stopped {args.project}'s room, without leaving it: `decomp room start {args.project}` starts it again"
+          if args.action == "stop" else f"started {args.project}'s room again")
+    return 0
+
+
 def shortcut(args) -> int:
     from .launcher import install_launcher
 
@@ -869,6 +885,9 @@ def main(argv: list[str] | None = None) -> int:
     ac.add_argument("project", help="the project's slug")
     ac.add_argument("--folder", default="", help="the Git checkout to commit matches into")
     ac.add_argument("--off", action="store_true", help="turn them off (matches still waiting to commit are cancelled)")
+    rm = sub.add_parser("room", help="stop a room a project joined without leaving it, or start it again (the running app does it)")
+    rm.add_argument("action", choices=("stop", "start"))
+    rm.add_argument("project", help="the project's slug")
     up = sub.add_parser("update", help="install the newest decompdecomp (the running app restarts into it)")
     up.add_argument("--check", action="store_true", help="only say whether there is one")
     he = sub.add_parser("hosted-export", help="write a project as a small hosted file, for decomp-mcp-gateway hosted serve")
@@ -901,7 +920,7 @@ def main(argv: list[str] | None = None) -> int:
     limits.no_core_dumps()
     return {"setup": setup, "stop": stop, "shortcut": shortcut, "update": update_cmd, "import": import_cmd,
             "agents": agents_cmd, "commit": repository_cmd, "push": repository_cmd,
-            "pull": pull_cmd, "sync": sync_cmd, "auto-commit": auto_commit_cmd,
+            "pull": pull_cmd, "sync": sync_cmd, "auto-commit": auto_commit_cmd, "room": room_cmd,
             "install-info": install_info, "hosted-export": hosted_export,
             "judge-worker": judge_worker, "hosted-link": hosted_link,
             "hosted-publish": hosted_publish}.get(args.cmd, run)(args)

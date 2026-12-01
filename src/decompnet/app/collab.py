@@ -780,6 +780,49 @@ def _queued_saved_progress(net, proj, info: dict, room: str, url: str) -> tuple[
     return None
 
 
+# A stopped room (RoomMixin.stop_room): its `link` settings, kept whole under another name (they hold the member's
+# token, as `link` does), and its queue's rows, out of the table another room's link would clear.
+PAUSED_LINK = "paused_link"
+
+
+def _insert_queue(db, pid: int, rows) -> None:
+    db.executemany("INSERT OR REPLACE INTO saved_progress(project_id,room,url,name,kind,source,score,vram,size,"
+                   "best_comparable) VALUES(?,?,?,?,?,?,?,?,?,?)", [(pid, *row) for row in rows])
+
+
+def paused_queue(db, pid: int) -> list[list]:
+    row = db.execute("SELECT value FROM settings WHERE key=?", (f"paused-room-queue:{pid}",)).fetchone()
+    return json.loads(row["value"]) if row else []
+
+
+def _save_paused_queue(db, pid: int, rows) -> None:
+    key = f"paused-room-queue:{pid}"
+    if rows:
+        db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps([list(row) for row in rows])))
+    else:
+        db.execute("DELETE FROM settings WHERE key=?", (key,))
+
+
+def pause_queue(db, pid: int) -> None:
+    rows = db.execute("SELECT room,url,name,kind,source,score,vram,size,best_comparable FROM saved_progress "
+                      "WHERE project_id=? ORDER BY name", (pid,)).fetchall()
+    _save_paused_queue(db, pid, [tuple(row) for row in rows])
+    db.execute("DELETE FROM saved_progress WHERE project_id=?", (pid,))
+
+
+def resume_queue(db, pid: int) -> None:
+    # Any rows here are from a room joined and left since: mixed with these, _queued_saved_progress would drop them all.
+    db.execute("DELETE FROM saved_progress WHERE project_id=?", (pid,))
+    _insert_queue(db, pid, paused_queue(db, pid))
+    _save_paused_queue(db, pid, [])
+
+
+def _refuse_stopped(slug: str, cfg: dict, room: str) -> None:
+    """Joining a stopped room again would make a second member and strand the stopped one's queue."""
+    if (cfg.get(PAUSED_LINK) or {}).get("room") == room:
+        raise NetworkError(f"this project's connection to that room is stopped: run `decomp room start {slug}` first")
+
+
 class Link:
     """The guest's connection to a host's room."""
 
@@ -808,14 +851,41 @@ class Link:
         self.synced = False  # caught up with the host since the app started
         self.saved_progress = _queued_saved_progress(net, proj, info, self.room, self.url)
         self._stop = threading.Event()
+        self._paused = threading.Event()  # stopped but not left (RoomMixin.stop_room): nothing more reaches the host
+        self._threads: list[threading.Thread] = []
         self._lock = threading.Lock()
         self._saved_progress_lock = threading.RLock()
         self.fork = bool(net.fork_slug(slug))  # a git source tree: follows the host's commits (forkroom.py)
         self.head = info.get("head", "")
 
+    # -- stopped, but not left (RoomMixin.stop_room)
+
+    def pause(self) -> None:
+        """Send nothing more, not even that this member left."""
+        self._paused.set()
+        self.stop()
+
+    def _check_paused(self) -> None:
+        if self._paused.is_set():  # (not Refused: whatever was being sent stays queued)
+            raise NetworkError("this project's room is stopped")
+
+    def finishing(self) -> bool:
+        """Whether work that began before pause() may still be under way."""
+        worker = getattr(self, "_reconcile_worker", None)
+        return (self._lock.locked() or any(t.is_alive() for t in self._threads)
+                or (worker is not None and worker.is_alive()))
+
+    def _config_key(self, cfg: dict) -> str | None:
+        """Where this link's settings are now. A write that finishes after the room was stopped follows them there;
+        one that finishes after the project left, or joined another room, has nowhere to go."""
+        if not self._paused.is_set():
+            return "link" if "link" in cfg else None
+        return next((key for key in (PAUSED_LINK, "link") if (cfg.get(key) or {}).get("token") == self.token), None)
+
     # -- transport
 
     def _req(self, method: str, path: str, data: dict | None = None) -> dict:
+        self._check_paused()
         headers = {"authorization": f"Bearer {self.token}", "x-room": self.room}
         quick={'timeout':httpx.Timeout(5,connect=3)} if path in ('/collab/claim','/collab/release','/collab/best','/collab/leave') else {}
         try:
@@ -837,6 +907,7 @@ class Link:
         return out
 
     def _raw(self, path: str, params: dict) -> bytes:
+        self._check_paused()
         headers = {"authorization": f"Bearer {self.token}", "x-room": self.room}
         try:
             r = self.client.get(f"{self.url}{path}", params={**params, "room": self.room}, headers=headers,
@@ -893,6 +964,7 @@ class Link:
                 for field in ('compiler_settings','function_contexts'):
                     if field in snapshot:st[field]=snapshot[field]
                 self._recovered_matches=True
+            self._check_paused()  # an answer that came after the room was stopped isn't applied
             self.apply(st)
             had_cache = self.cached
             self.cached = True
@@ -927,16 +999,19 @@ class Link:
             with self.net.project_store(self.slug).tx() as db:
                 row = db.execute('SELECT config FROM projects WHERE id=?', (proj['id'],)).fetchone()
                 cfg = json.loads(row['config']) if row else {}
-                if 'link' not in cfg:
+                key = self._config_key(cfg)
+                if key is None:
                     return
-                db.execute("DELETE FROM saved_progress WHERE project_id=?", (proj["id"],))
+                rows = []
                 if self.saved_progress:
                     candidates, best_comparable = self.saved_progress
-                    db.executemany("INSERT OR REPLACE INTO saved_progress(project_id,room,url,name,kind,source,score,"
-                                   "vram,size,best_comparable) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                                   [(proj["id"], self.room, self.url, *row)
-                                    for row in _saved_progress_rows(candidates, best_comparable)])
-                if cfg["link"].pop("saved_progress", None) is not None:
+                    rows = [(self.room, self.url, *row) for row in _saved_progress_rows(candidates, best_comparable)]
+                if key == PAUSED_LINK:
+                    _save_paused_queue(db, proj["id"], rows)
+                else:
+                    db.execute("DELETE FROM saved_progress WHERE project_id=?", (proj["id"],))
+                    _insert_queue(db, proj["id"], rows)
+                if cfg[key].pop("saved_progress", None) is not None:
                     db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
 
     def _forget_saved_progress(self, name: str) -> None:
@@ -945,7 +1020,13 @@ class Link:
         with self._saved_progress_lock:
             pid = self.project_id if self.project_id is not None else self.net.project_row(self.slug)["id"]
             with self.net.project_store(self.slug).tx() as db:
-                db.execute("DELETE FROM saved_progress WHERE project_id=? AND name=?", (pid, name))
+                # only this room's: the project may have stopped it and joined another meanwhile
+                db.execute("DELETE FROM saved_progress WHERE project_id=? AND name=? AND room=? AND url=?",
+                           (pid, name, self.room, self.url))
+                if self._paused.is_set():
+                    cfg = json.loads(db.execute("SELECT config FROM projects WHERE id=?", (pid,)).fetchone()["config"])
+                    if self._config_key(cfg) == PAUSED_LINK:
+                        _save_paused_queue(db, pid, [row for row in paused_queue(db, pid) if row[2] != name])
             if self.saved_progress:
                 candidates, best_comparable = self.saved_progress
                 left = [candidate for candidate in candidates if candidate["name"] != name]
@@ -957,9 +1038,10 @@ class Link:
         with self.net.project_store(self.slug).tx() as db:
             row = db.execute('SELECT config FROM projects WHERE id=?', (proj['id'],)).fetchone()
             cfg = json.loads(row['config']) if row else {}
-            if "link" in cfg:  # (left the room meanwhile: nothing to keep)
-                cfg["link"]["cursor"] = cursor
-                cfg["link"]["cached"] = self.cached
+            key = self._config_key(cfg)
+            if key is not None:  # (left the room meanwhile: nothing to keep)
+                cfg[key]["cursor"] = cursor
+                cfg[key]["cached"] = self.cached
                 db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
             else:
                 return
@@ -1030,6 +1112,7 @@ class Link:
         forks = self.net.forks
         proj, fp, _ = forks.get(self.slug)
         data = self._raw("/collab/bundle", {"have": self.head})
+        self._check_paused()
         if data:
             with forks._tree(proj).exclusive():
                 tip = forkroom.pull(fp.root, data, ref or forkroom.branch(fp.root))
@@ -1079,6 +1162,8 @@ class Link:
                         continue
                     self.sync()
                 except NetworkError as e:
+                    if self._paused.is_set():
+                        return
                     current = str(e)
                     if current != problem:
                         logger.warning("room %s sync failed: %s; retrying", self.slug, current)
@@ -1093,8 +1178,10 @@ class Link:
                         logger.info("room %s sync recovered", self.slug)
                     problem = ""
                 self._stop.wait(0 if self.behind else every)  # catching up: the next page at once
-        threading.Thread(target=heartbeat, daemon=True, name=f"room-heartbeat-{self.slug}").start()
-        threading.Thread(target=loop, daemon=True, name=f"link-{self.slug}").start()
+        self._threads = [threading.Thread(target=heartbeat, daemon=True, name=f"room-heartbeat-{self.slug}"),
+                         threading.Thread(target=loop, daemon=True, name=f"link-{self.slug}")]
+        for thread in self._threads:
+            thread.start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -1129,8 +1216,10 @@ def _project_configs(net, slug=None):
 def _linked_project(net, sha1: str | None, room: str):
     for p in _project_configs(net):
         cfg = json.loads(p["config"])
-        if forkroom.project_identity(cfg) == sha1 and (cfg.get("link") or {}).get("room") == room:
-            return p["slug"], cfg["link"]
+        if forkroom.project_identity(cfg) == sha1:
+            if (cfg.get("link") or {}).get("room") == room:
+                return p["slug"], cfg["link"]
+            _refuse_stopped(p["slug"], cfg, room)
     return None, None
 
 
@@ -1141,7 +1230,7 @@ def _saved_progress(net, *, slug: str | None = None, identity: str | None = None
         cfg = json.loads(project["config"])
         if identity is not None and forkroom.project_identity(cfg) != identity:
             continue
-        linked = cfg.get("link") or {}
+        linked = cfg.get("link") or cfg.get(PAUSED_LINK) or {}
         if room is not None and linked.get("room") is not None:
             linked_url = str(linked.get("url") or "").rstrip("/")
             if linked["room"] != room or (url is not None and linked_url != url.rstrip("/")):
@@ -1267,6 +1356,7 @@ def reconnect(net, slug: str, link: str, log=print, client: httpx.Client | None 
     cfg = json.loads(proj["config"])
     if forkroom.project_identity(cfg) != hello.get("sha1"):
         raise NetworkError(f"that link is for {hello['title']}, a different game than this project")
+    _refuse_stopped(slug, cfg, hello["room"])
     info = dict(cfg.get("link") or {})
     if info.get("token"):
         r = http.get(f"{url}/collab/whoami", params={"room": hello["room"]},

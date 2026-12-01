@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
 
 from ...agent_notes import valid_inputs
@@ -18,11 +19,18 @@ from ...search_notes import boilerplate
 log = logging.getLogger(__name__)
 
 
+# One change of a project's room at a time: a stop between a new link's settings and its threads starting would
+# leave it running with nothing to keep its state in.
+_CHANGING = threading.RLock()
+
+
 class RoomMixin:
     def link_project(self, slug: str, info: dict, client=None, start: bool = True):
-        store = self.project_store(slug)
-        from ..collab import Link
+        with _CHANGING:
+            return self._link_project(slug, info, client, start)
 
+    def _link_project(self, slug: str, info: dict, client, start: bool):
+        store = self.project_store(slug)
         proj = self._project(slug)
         cfg = json.loads(proj["config"])  # a copy of its own: changed below
         old_link = cfg.get("link") or {}
@@ -36,11 +44,72 @@ class RoomMixin:
         cfg["link"] = info
         with store.tx() as db:
             db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
+        return self._open_link(slug, info, client, start)
+
+    def _open_link(self, slug: str, info: dict, client=None, start: bool = True):
+        from ..collab import Link
+
         link = Link(self, slug, info["url"], info["room"], info["token"], info["member"], client=client)
         self.links[slug] = link
         if start:
             link.run()
         return link
+
+    def stop_room(self, slug: str) -> None:
+        """Stop a joined room without leaving it: nothing is sent to the host, and everything this member needs to
+        carry on (its token, place and waiting work) is put aside for start_room. Restarts leave it stopped."""
+        from ..collab import PAUSED_LINK, pause_queue
+
+        with _CHANGING:
+            pid = Network._project(self, slug)["id"]
+            store = self.project_store(pid)
+            cfg = json.loads(store.one("SELECT config FROM projects WHERE id=?", pid)["config"])
+            if PAUSED_LINK in cfg:
+                raise NetworkError("this project already has a stopped room" + (
+                    ": leave the room it has joined since before starting that one" if cfg.get("link") else ""))
+            if not cfg.get("link"):
+                raise NetworkError("this project hasn't joined a room, so there is nothing to stop")
+            link = self.links.get(slug)
+            if link is not None:
+                link.pause()  # before the move: a write that comes after it goes where the settings went
+            try:
+                with store.tx() as db:
+                    cfg = json.loads(db.execute("SELECT config FROM projects WHERE id=?", (pid,)).fetchone()["config"])
+                    cfg[PAUSED_LINK] = cfg.pop("link")
+                    pause_queue(db, pid)
+                    db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), pid))
+            except BaseException:
+                if link is not None:  # still joined: carry on with a new connection
+                    self._open_link(slug, cfg.get("link") or cfg[PAUSED_LINK], client=link.client,
+                                    start=bool(link._threads))
+                raise
+            self.links.pop(slug, None)
+            if link is not None:
+                self.stopped_links[slug] = link
+
+    def start_room(self, slug: str, client=None, start: bool = True):
+        """Carry on in the room stop_room stopped, as the same member, from where it was."""
+        from ..collab import PAUSED_LINK, resume_queue
+
+        with _CHANGING:
+            pid = Network._project(self, slug)["id"]
+            store = self.project_store(pid)
+            old = self.stopped_links.get(slug)
+            if old is not None and old.finishing():
+                raise NetworkError("the room is still finishing what it was doing when it was stopped: "
+                                   "try again in a minute")
+            with store.tx() as db:
+                cfg = json.loads(db.execute("SELECT config FROM projects WHERE id=?", (pid,)).fetchone()["config"])
+                if not cfg.get(PAUSED_LINK):
+                    raise NetworkError("this project has no stopped room to start")
+                if cfg.get("link") or slug in self.links:
+                    raise NetworkError("this project has joined another room since: leave that one before starting "
+                                       "the stopped one")
+                info = cfg["link"] = cfg.pop(PAUSED_LINK)
+                resume_queue(db, pid)
+                db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), pid))
+            self.stopped_links.pop(slug, None)
+            return self._open_link(slug, info, client, start)
 
     def restore_links(self) -> None:
         for row in self.store.all("SELECT slug FROM projects"):
@@ -56,18 +125,20 @@ class RoomMixin:
 
     def unlink(self, slug: str) -> None:
         store = self.project_store(slug)
-        link = self.links.pop(slug, None)
+        with _CHANGING:
+            link = self.links.pop(slug, None)
+            if link is not None:
+                link.stop()
+            proj = self._project(slug)
+            with store.tx() as db:
+                cfg = json.loads(db.execute("SELECT config FROM projects WHERE id=?", (proj["id"],)).fetchone()["config"])
+                cfg.pop("link", None)  # (a stopped room isn't the one being left: start_room brings it back)
+                db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
         if link is not None:
-            link.stop()
             try:
                 link._req("POST", "/collab/leave", {})
             except NetworkError:
                 pass
-        proj = self._project(slug)
-        cfg = json.loads(proj["config"])  # a copy of its own: changed below
-        cfg.pop("link", None)
-        with store.tx() as db:
-            db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
 
     def _link(self, project: str | None):
         if not self.links:
