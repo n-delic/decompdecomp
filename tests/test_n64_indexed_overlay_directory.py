@@ -201,3 +201,33 @@ def test_coverage_note_preserves_prior_notes_without_duplicates(tmp_path):
     notes = json.loads(path.read_text())
     assert notes[0] == 'existing review' and len(notes) == 2
     assert '2 entry points' in notes[1] and 'remain raw' in notes[1]
+
+
+def test_export_split_preserves_raw_gaps_in_observed_bank(tmp_path):
+    import subprocess
+    import sys
+
+    import yaml
+
+    from decompnet.rom.export import _export_segments
+
+    bank = Bank(0x10, 0x20, 0x60, 0x80001000)
+    bodies = [(0x20, 0x28, 0x80001000), (0x30, 0x38, 0x80001010)]
+    observed = segment(bank, bodies, 'indexed_bank', 'observed')
+    config = {'options': {'platform': 'n64', 'basename': 'demo', 'target_path': 'demo.z64',
+                          'base_path': '.', 'compiler': 'IDO'},
+              'segments': [{'type': 'bin', 'start': 0}, observed, [0x60]]}
+    rows = [{'name': 'first', 'rom_offset': 0x20, 'vram': 0x80001000, 'size': 8, 'status': 'open'},
+            {'name': 'second', 'rom_offset': 0x30, 'vram': 0x80001010, 'size': 8, 'status': 'open'}]
+    image = bytearray(range(0x60))
+    for off in (0x20, 0x30):
+        struct.pack_into('>2I', image, off, 0x03e00008, 0)
+    (tmp_path/'demo.z64').write_bytes(image)
+    (tmp_path/'symbol_addrs.txt').write_text('')
+    exported = _export_segments(config, rows)
+    (tmp_path/'splat.yaml').write_text(yaml.safe_dump(exported, sort_keys=False))
+    result = subprocess.run([sys.executable, '-m', 'splat', 'split', 'splat.yaml'], cwd=tmp_path,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path/'assets/indexed_bank_raw_00000028.bin').read_bytes() == image[0x28:0x30]
+    assert (tmp_path/'assets/indexed_bank_raw_00000038.bin').read_bytes() == image[0x38:0x60]
