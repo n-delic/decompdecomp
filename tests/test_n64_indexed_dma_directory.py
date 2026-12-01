@@ -101,3 +101,36 @@ def test_loader_mapping_still_needs_internal_code_corroboration():
     image[bank.start+0x180:bank.start+0x18c] = bytes(12)
     ranges = [(b.start, b.end, b.vram) for b in read(image, resident)]
     assert inferred_overlays.runtime_mappings(image, [old], ranges, resident) == ([old], set())
+
+
+def test_complete_bank_callees_can_corroborate_a_call_free_fragment():
+    from decompnet.consoles.n64 import inferred_overlays
+
+    image, resident, banks = fixture()
+    bank = banks[0]
+    for index, offset in enumerate((0x40, 0x80, 0xc0)):
+        struct.pack_into('>5I', image, bank.start+offset, 0x27bdffe8, 0xafbf0014,
+                         0x8fbf0014, 0x03e00008, 0x27bd0018)
+        struct.pack_into('>I', image, bank.start+4*index,
+                         0x0c000000 | (((bank.vram+offset) >> 2) & 0x03ffffff))
+    ranges = [(b.start, b.end, b.vram) for b in read(image, resident)]
+    old_base = 0x80090000
+    fragment = (bank.start+0x100, bank.end, old_base+0x100)
+    expected = (fragment[0], fragment[1], bank.vram+0x100)
+    assert inferred_overlays.runtime_mappings(image, [fragment], ranges, resident) == ([fragment], set())
+    assert inferred_overlays.runtime_mappings(image, [fragment], ranges, resident, declared=ranges) == (
+        [expected], {fragment[0]})
+    competing = ranges + [(bank.start, bank.end, 0x80120000)]
+    assert inferred_overlays.runtime_mappings(image, [fragment], competing, resident, declared=ranges) == (
+        [fragment], set())
+    # Two closed callees alone cannot carry the placement into this fragment.
+    third = image[bank.start+0xc0:bank.start+0xd4]
+    image[bank.start+0xc0:bank.start+0xd4] = bytes(20)
+    assert inferred_overlays.runtime_mappings(image, [fragment], ranges, resident, declared=ranges) == (
+        [fragment], set())
+    image[bank.start+0xc0:bank.start+0xd4] = third
+    # A closed entry also called at the old placement leaves the ambiguity unresolved.
+    struct.pack_into('>I', image, bank.start+0x10,
+                     0x0c000000 | (((old_base+0x40) >> 2) & 0x03ffffff))
+    assert inferred_overlays.runtime_mappings(image, [fragment], ranges, resident, declared=ranges) == (
+        [fragment], set())

@@ -813,12 +813,14 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
 
         mappings.extend(indexed_overlay_directory.observed_ranges(
             rom, loaded['snapshots'], check=getattr(log, 'check_cancel', lambda: None)))
+    declared_ranges = []
     if not packed:
         from . import indexed_dma_directory
 
         declared = indexed_dma_directory.read(rom, taken, check=getattr(log, 'check_cancel', lambda: None))
-        mappings.extend((bank.start, bank.end, bank.vram) for bank in declared)
-    found, runtime = inferred_overlays.runtime_mappings(rom, found, mappings, taken)
+        declared_ranges = [(bank.start, bank.end, bank.vram) for bank in declared]
+        mappings.extend(declared_ranges)
+    found, runtime = inferred_overlays.runtime_mappings(rom, found, mappings, taken, declared=declared_ranges)
     found = inferred_overlays.extend_adjacent_frame(rom, found)
     found = inferred_overlays.extend_tail_wrapper(rom, found, taken)
     found, banks = inferred_overlays.split_concatenated(rom, found, getattr(log, 'check_cancel', lambda: None),
