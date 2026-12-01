@@ -821,12 +821,18 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
         declared_ranges = [(bank.start, bank.end, bank.vram) for bank in declared]
         mappings.extend(declared_ranges)
     found, runtime = inferred_overlays.runtime_mappings(rom, found, mappings, taken, declared=declared_ranges)
+    entries = indexed_dma_directory.entry_bodies(rom, declared, found, taken,
+                                                check=getattr(log, 'check_cancel', lambda: None)) if not packed else []
+    if entries:
+        found = sorted(found + entries)
+        log(f'Recovered {len(entries)} closed functions named by loader headers.')
     found = inferred_overlays.extend_adjacent_frame(rom, found)
     found = inferred_overlays.extend_tail_wrapper(rom, found, taken)
     found, banks = inferred_overlays.split_concatenated(rom, found, getattr(log, 'check_cancel', lambda: None),
                                                        taken=taken)
     found, scoped = inferred_overlays.recover(rom, found, taken, getattr(log, 'check_cancel', lambda: None),
-                                             changed=runtime | banks | {start for start,_,_ in overlaps})
+                                             changed=runtime | banks | {start for start,_,_ in overlaps}
+                                             | {start for start,_,_ in entries})
     # Corrected addresses can expose a called prologue whose frame lies beyond
     # the scanner's original alignment tail.
     from .code_tails import bridge_called_frame, bridge_observed_delay_cut

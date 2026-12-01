@@ -134,3 +134,27 @@ def test_complete_bank_callees_can_corroborate_a_call_free_fragment():
                      0x0c000000 | (((old_base+0x40) >> 2) & 0x03ffffff))
     assert inferred_overlays.runtime_mappings(image, [fragment], ranges, resident, declared=ranges) == (
         [fragment], set())
+
+
+def test_header_entries_recover_only_closed_functions_in_unambiguous_gaps():
+    from decompnet.consoles.n64.indexed_dma_directory import entry_bodies
+
+    image, resident, banks = fixture()
+    bank = banks[0]
+    body = (0x27bdffe8, 0xafbf0014, 0x8fbf0014, 0x03e00008, 0x27bd0018)
+    for index, offset in enumerate((0x40, 0x80, 0xc0)):
+        struct.pack_into('>5I', image, bank.start+offset, *body)
+        struct.pack_into('>I', image, bank.start+4*index,
+                         0x0c000000 | (((bank.vram+offset) >> 2) & 0x03ffffff))
+    struct.pack_into('>2I', image, bank.header, bank.vram+0x140, bank.vram+0x180)
+    struct.pack_into('>5I', image, bank.start+0x140, *body)
+    struct.pack_into('>5I', image, bank.start+0x180, *body)
+    assert bank in read(image, resident)
+    found = [(bank.start, bank.start+0x100, bank.vram)]
+    expected = [(bank.start+offset, bank.start+offset+20, bank.vram+offset) for offset in (0x140, 0x180)]
+    assert entry_bodies(image, [bank], found, resident) == expected
+    assert entry_bodies(image, [bank], found+[(bank.start+0x100, bank.start+0x120, 0x80090000)], resident) == []
+    assert entry_bodies(image, [bank], found+[(bank.start+0x140, bank.start+0x154, bank.vram+0x140)], resident) == expected[1:]
+    # A pointer to an unclosed frame remains unclassified.
+    struct.pack_into('>I', image, bank.start+0x18c, 0)
+    assert entry_bodies(image, [bank], found, resident) == expected[:1]

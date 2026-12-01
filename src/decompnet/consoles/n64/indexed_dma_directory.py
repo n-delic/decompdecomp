@@ -131,3 +131,41 @@ def read(image, resident, *, check=lambda: None):
     return sorted((row for row in candidates if not any(
         row != other and row.header < other.end and other.header < row.end for other in candidates)),
         key=lambda row: row.start)
+
+
+def entry_bodies(image, banks, found, taken=(), *, check=lambda: None):
+    """Recover closed header-pointed functions in gaps of an already corroborated bank."""
+    from ...arch.mips import is_frame
+    from ...arch.mips_code_recovery import called_extent
+    from .inferred_overlays import _closed_bank_calls
+
+    found, taken = tuple(found), tuple(taken)
+    result = []
+    for bank in banks:
+        check()
+        overlaps = [(lo, hi, base) for lo, hi, base in found if lo < bank.end and bank.start < hi]
+        mapping = bank.vram - bank.start
+        if (not overlaps or any(base - lo != mapping for lo, _, base in overlaps)
+                or _closed_bank_calls(image, bank.start, bank.end, bank.vram) < 3):
+            continue
+        tables = [dict(rom_start=bank.start, rom_end=bank.end, vram=bank.vram)]
+        pointers = sorted({word for (word,) in struct.iter_unpack('>I', image[bank.header:bank.start]) if word})
+        for address in pointers:
+            check()
+            start = bank.start + address - bank.vram
+            if not bank.start <= start < bank.end or start % 4:
+                continue
+            # A frame can be scheduled after a short leaf-like prologue. Do not
+            # turn arbitrary data pointers into entries merely because they decode.
+            prefix = image[start:min(start+16, bank.end)]
+            if len(prefix) % 4 or not any(is_frame(word) for (word,) in struct.iter_unpack('>I', prefix)):
+                continue
+            size = called_extent(image, start, bank.end, address, cpu='vr4300', table_ranges=tables)
+            if not size:
+                continue
+            end = start + size
+            if (any(lo < end and start < hi for lo, hi, _ in (*found, *taken, *result))
+                    or any(base < address+size and address < base+hi-lo for lo, hi, base in taken)):
+                continue
+            result.append((start, end, address))
+    return sorted(result)
