@@ -231,3 +231,13 @@ def test_export_split_preserves_raw_gaps_in_observed_bank(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path/'assets/indexed_bank_raw_00000028.bin').read_bytes() == image[0x28:0x30]
     assert (tmp_path/'assets/indexed_bank_raw_00000038.bin').read_bytes() == image[0x38:0x60]
+
+
+def test_coverage_note_zero_does_not_claim_missing_entries(tmp_path):
+    import json
+
+    from decompnet.consoles.n64.indexed_overlay_directory import coverage_note
+
+    coverage_note(tmp_path, 0)
+    note, = json.loads((tmp_path/'analysis-coverage.json').read_text())
+    assert 'remain raw' in note and '0 entry' not in note

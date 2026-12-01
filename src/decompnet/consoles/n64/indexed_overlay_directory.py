@@ -224,8 +224,12 @@ def coverage_note(workdir, unverified):
     """Retain review work across splitting and project import."""
     import json
 
-    message = (f'{unverified} entry points in runtime-observed directory banks need boundary review; '
-               'other loaded bytes remain raw and may include code.')
+    message = ('Bytes in runtime-observed directory banks remain raw and may include code.')
+    if unverified:
+        message = (f'{unverified} entry point{"s" if unverified != 1 else ""} in runtime-observed directory '
+                   f'banks need{"" if unverified != 1 else "s"} boundary review; '
+                   'other loaded bytes remain raw '
+                   'and may include code.')
     coverage = workdir/'analysis-coverage.json'
     notes = json.loads(coverage.read_text(encoding='utf-8')) if coverage.is_file() else []
     coverage.write_text(json.dumps(list(dict.fromkeys([*notes, message]))), encoding='utf-8')
