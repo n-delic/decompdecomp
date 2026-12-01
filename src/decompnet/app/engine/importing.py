@@ -697,6 +697,12 @@ class ImportMixin:
                                         db.execute('INSERT INTO notes(project_id,function_id,text,created_at) VALUES(?,?,?,?)',
                                                    (pid, old['id'], f"[{old['name']} before reimport: saved C]\n{source}", now))
                                         source = rebound
+                                rebound = _preserve_moved_references(source, moved_symbols, symbols,
+                                                                     current_name=old['name'])
+                                if rebound != source:
+                                    db.execute('INSERT INTO notes(project_id,function_id,text,created_at) VALUES(?,?,?,?)',
+                                               (pid, old['id'], f"[{old['name']} before reimport: saved C]\n{source}", now))
+                                    source = rebound
                                 agent_id = old['matched_agent_id'] if old['status'] == 'matched' else old['best_agent_id']
                                 rejudge.append((old['name'], source, agent_id))
                         if not source and (saved := old['matched_source'] or old['best_source']):
