@@ -130,8 +130,12 @@ class Nintendo64(Console):
                                                 context={'read_code': read, **evidence, 'paired_assets': assets},
                                                 progress=kwargs.get('progress', lambda _: None))
             banks = {a['bank_offset'] for a in observed if a.get('audio_kind') == 'sample bank'}
+            enriched = {(a['offset'], a['size'], a['digest']) for a in observed
+                        if a.get('layout') == 'indexed-lzw-models' and a.get('runtime_evidence')}
             assets = [a for a in assets if not (a.get('audio_kind') in ('unresolved bank', 'sample bank')
-                                                and a['offset'] in banks)]
+                                                and a['offset'] in banks)
+                      and not (a.get('layout') == 'indexed-lzw-models'
+                               and (a['offset'], a['size'], a.get('digest')) in enriched)]
             assets += observed
         return assets
 
