@@ -18,9 +18,9 @@ vm.createContext(ctx);vm.runInContext(source,ctx);
 (async()=>{
   await $('reimportAttemptHistory').onclick();
   const rows=$('reimportHistoryRows'), older=$('reimportHistoryOlder');
-  assert.equal(rows.children.length,1);assert.match(rows.children[0].textContent,/<removed>/);
-  assert.match(rows.children[0].textContent,/Earlier score 5/);
-  await rows.children[0].children[0].onclick();
+  assert.equal(rows.children.length,1);assert.match(rows.children[0].children[0].textContent,/<removed>/);
+  assert.match(rows.children[0].children[0].textContent,/Earlier score 5/);
+  await rows.children[0].children[1].onclick();
   assert.equal($('reimportHistorySource').textContent,'<source>');
   assert.equal($('reimportHistoryHeader').querySelector('pre').textContent,'<header>');
   assert.equal($('reimportHistoryHeader').hidden,false);

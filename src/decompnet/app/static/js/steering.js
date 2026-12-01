@@ -1927,7 +1927,7 @@ async function refreshReimport() {
 }
 $("reimportAttemptHistory").onclick = async () => {
   const slug=S.slug;
-  dialog('Earlier attempts','<p class="small muted">These attempts were made before a function changed or was removed. Scores refer to the earlier target.</p><div id="reimportHistoryRows"></div><button id="reimportHistoryOlder" type="button">Load attempts</button><div id="reimportHistoryLog"></div><pre id="reimportHistorySource" hidden></pre><details id="reimportHistoryHeader" hidden><summary>Header used for this attempt</summary><pre></pre></details><details id="reimportHistoryDetails" hidden><summary>Attempt details</summary><pre></pre></details>','reimport-history');
+  dialog('Earlier attempts','<p class="small muted">These attempts were made before a function changed or was removed. Scores refer to the earlier target.</p><div id="reimportHistoryRows"></div><button id="reimportHistoryOlder" class="ghost small-btn" type="button">Load attempts</button><div id="reimportHistoryLog"></div><pre id="reimportHistorySource" hidden></pre><details id="reimportHistoryHeader" hidden><summary>Header used for this attempt</summary><pre></pre></details><details id="reimportHistoryDetails" hidden><summary>Attempt details</summary><pre></pre></details>','reimport-history');
   const rows=$('reimportHistoryRows'), older=$('reimportHistoryOlder'), log=$('reimportHistoryLog');
   const source=$('reimportHistorySource'), header=$('reimportHistoryHeader'), details=$('reimportHistoryDetails');
   let before=0, request=0;
@@ -1940,8 +1940,9 @@ $("reimportAttemptHistory").onclick = async () => {
       rows.replaceChildren();request++;source.hidden=true;header.hidden=true;details.hidden=true;
       if(!page.attempts.length)rows.textContent='No earlier attempts are saved for this project.';
       for(const item of page.attempts){
-        const row=document.createElement('p');row.className='small';
-        row.textContent=`${item.function_name} · ${clock(item.attempted_at)} · ${item.agent || 'Unknown agent'} · ${item.score==null ? 'Did not compile' : `Earlier score ${item.score}`}`;
+        const row=document.createElement('div');row.className='agent-result-row small';
+        const label=document.createElement('span');label.className='grow reimport-history-label';
+        label.textContent=`${item.function_name} · ${clock(item.attempted_at)} · ${item.agent || 'Unknown agent'} · ${item.score==null ? 'Did not compile' : `Earlier score ${item.score}`}`;
         const button=document.createElement('button');button.type='button';button.className='ghost';button.textContent='View attempt';
         button.onclick=async()=>{
           const read=++request, ready=beginWork(log,'Loading earlier attempt',[button],'Attempt loaded');
@@ -1952,7 +1953,7 @@ $("reimportAttemptHistory").onclick = async () => {
             details.querySelector('pre').textContent=JSON.stringify(detail.details || {},null,2);details.hidden=!Object.keys(detail.details || {}).length;
           } catch(error) {if(current())showJobError(log,error.message);} finally {ready();}
         };
-        row.append(button);rows.append(row);
+        row.append(label);row.append(button);rows.append(row);
       }
       before=page.before;older.hidden=before==null;older.textContent='Older attempts';
     } catch(error) {if(current())showJobError(log,error.message);} finally {done();}
