@@ -807,13 +807,18 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
     overlaps = [item for item in loaded.get('overlap_segments', ())
                 if not any(a < item[1] and item[0] < b for a,b,_ in (*taken, *found))]
     found = sorted(found + overlaps)
-    observed_ranges = list(loaded.get('moved_ranges', ()))
+    mappings = list(loaded.get('moved_ranges', ()))
     if not packed and loaded.get('snapshots'):
         from . import indexed_overlay_directory
 
-        observed_ranges.extend(indexed_overlay_directory.observed_ranges(
+        mappings.extend(indexed_overlay_directory.observed_ranges(
             rom, loaded['snapshots'], check=getattr(log, 'check_cancel', lambda: None)))
-    found, runtime = inferred_overlays.runtime_mappings(rom, found, observed_ranges, taken)
+    if not packed:
+        from . import indexed_dma_directory
+
+        declared = indexed_dma_directory.read(rom, taken, check=getattr(log, 'check_cancel', lambda: None))
+        mappings.extend((bank.start, bank.end, bank.vram) for bank in declared)
+    found, runtime = inferred_overlays.runtime_mappings(rom, found, mappings, taken)
     found = inferred_overlays.extend_adjacent_frame(rom, found)
     found = inferred_overlays.extend_tail_wrapper(rom, found, taken)
     found, banks = inferred_overlays.split_concatenated(rom, found, getattr(log, 'check_cancel', lambda: None),

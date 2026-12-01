@@ -198,7 +198,7 @@ def _unentered_empty_tail(image, start, end, address):
 
 
 def runtime_mappings(image, found, ranges, taken=()):
-    """Apply RAM-observed placements when internal calls also support them."""
+    """Apply independently established placements when internal calls also support them."""
     result, changed = [], set()
     for lo,hi,vram in found:
         evidence = [(start,end,base) for start,end,base in ranges if start < hi and lo < end]
