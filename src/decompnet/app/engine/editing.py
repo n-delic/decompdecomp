@@ -790,6 +790,15 @@ class EditMixin:
         finally:
             self._sym_override.pop(proj["id"], None)
         if broken:
+            # one that fails as it is (before the rename) isn't broken by it: a matched caller that no longer
+            # matches on re-verification would otherwise block every rename of its callees and stall polishing
+            names = {n for n, _ in broken}
+            before_rows = [r for r in affected if new_of.get(r["name"], r["name"]) in names]
+            before_header = lambda fn: current_ctx[self._effective_unit(fn, units)]["header"]
+            before = {new_of.get(n, n) for n, _ in self.regression_test(
+                proj, None, only=before_rows, header_for=before_header)}
+            broken = [(n, why) for n, why in broken if n not in before]
+        if broken:
             listing = "\n".join(f"- {n}: {why}" for n, why in broken[:10])
             return f"❌ REJECTED: renaming breaks {len(broken)} matched function(s).\n{listing}"
         msg = message.strip() or ", ".join(f"rename {old} -> {new}" for old, new in pairs[:3]) + (" ..." if len(pairs) > 3 else "")

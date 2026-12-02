@@ -43,12 +43,27 @@ def test_new_spelling_capture_is_also_checked(tmp_path,monkeypatch):
 
 def test_failed_affected_match_keeps_original_name_and_sources(tmp_path,monkeypatch):
     net,_=prepare(tmp_path,monkeypatch)
-    monkeypatch.setattr(net,'regression_test',lambda *args,**kwargs:[('caller','no longer matches')])
+    monkeypatch.setattr(net,'regression_test',lambda *args,**kwargs:[('caller','no longer matches')] if kwargs.get('sources') else [])
     agent,_=net.local_agent('you')
     assert net.rename_symbol(agent,'game','old','new').startswith('❌')
     assert net.store.one("SELECT name FROM functions WHERE vram=4096")[0] == 'old'
     assert 'old()' in net.store.one("SELECT matched_source FROM functions WHERE name='caller'")[0]
     assert not net._sym_override
+
+
+def test_rename_ignores_caller_already_failing_before_rename(tmp_path,monkeypatch):
+    net,_=prepare(tmp_path,monkeypatch)
+    calls=[]
+    def regression(proj,header,sources=None,only=None,**kwargs):
+        calls.append((bool(sources), bool(net._sym_override), [r['name'] for r in only]))
+        return [('caller','compiles but no longer matches (score 1)')]
+    monkeypatch.setattr(net,'regression_test',regression)
+    agent,_=net.local_agent('you')
+    assert net.rename_symbol(agent,'game','old','new').startswith('✅')
+    assert net.store.one("SELECT name FROM functions WHERE vram=4096")[0] == 'new'
+    assert 'new()' in net.store.one("SELECT matched_source FROM functions WHERE name='caller'")[0]
+    assert calls[0] == (True, True, ['new', 'caller'])
+    assert calls[-1] == (False, False, ['caller'])
 
 
 def test_rename_does_not_decode_unaffected_function_payloads(tmp_path, monkeypatch):
@@ -164,7 +179,7 @@ def test_failed_builtin_fallback_rolls_back_flags_names_and_sources(tmp_path,mon
     net,_=prepare(tmp_path,monkeypatch)
     cfg={'kind':'rom','compiler':{'toolchain':'gcc-2.7.2-kmc','flags':['-O2']}}
     with net.store.tx() as db:db.execute('UPDATE projects SET config=?',(json.dumps(cfg),))
-    monkeypatch.setattr(net,'regression_test',lambda *args,**kwargs:[('caller','no longer matches')])
+    monkeypatch.setattr(net,'regression_test',lambda *args,**kwargs:[('caller','no longer matches')] if kwargs.get('sources') else [])
     result=net.rename_symbol(net.local_agent('you')[0],'game','old','memcpy')
     assert result.startswith('❌')
     assert json.loads(net.project_row('game')['config'])==cfg
