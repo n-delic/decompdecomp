@@ -48,10 +48,26 @@ def dependencies(root, source):
 BATCH_CALLEES = 256
 
 
+CALLEE_NAMES = 64
+_NOT_CALLEES = {'if', 'for', 'while', 'switch', 'sizeof', 'return', 'do', 'else', 'case'}
+
+
 def _callee_names(fn, source):
-    from .forks.csource import _blank
-    return sorted(set(re.findall(r'\b([A-Za-z_]\w*)\s*\(',_blank(source))) -
-                  {fn['name'],'if','for','while','switch','sizeof'})[:16]
+    """The names the function's body calls, at most CALLEE_NAMES of them.
+
+    Read from the body only, without m2c's macros (`M2C_FIELD(`...): the whole file's prototypes and macros came
+    first alphabetically, and with a cap of 16 a 2011-instruction N64 function with ~50 callees lost
+    `playSoundEffect` and `nextRandom`, so `callee_arity_trim` never saw their matched one-parameter definitions and
+    left m2c's extra arguments (5875 -> 5785 once dropped)."""
+    from .forks.csource import _blank, find
+    clean = _blank(source)
+    span = find(source, fn['name'])
+    if span:
+        opening = clean.find('{', span[0], span[1])
+        if opening >= 0:
+            clean = clean[opening:span[1]]
+    names = set(re.findall(r'\b([A-Za-z_]\w*)\s*\(', clean)) - _NOT_CALLEES - {fn['name']}
+    return sorted(name for name in names if not name.startswith('M2C_'))[:CALLEE_NAMES]
 
 
 def _callee_rows(store, project_id, names, max_source_chars=None):
