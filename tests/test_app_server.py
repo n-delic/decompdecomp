@@ -28,12 +28,12 @@ PORT, SECRET = 6499, "s3cret-for-tests"
 
 def test_agent_local_pass_settings_can_be_disabled_and_validate_budgets(app):
     client,net,*_=app
-    assert net.agent_local_repairs['enabled']
+    assert net.agent_local_repairs['enabled'] and net.agent_local_repairs['trials'] == 3
     headers={'X-Decomp':'1'}
     for bad in ({'agent_local_trials':True},{'agent_local_trials':7},{'agent_local_seconds':16},{'agent_local_enabled':'yes'}):
         assert client.post('/api/settings',json=bad,headers=headers).status_code==400
     response=client.post('/api/settings',json={'agent_local_enabled':True,'agent_local_trials':3,'agent_local_seconds':4},headers=headers)
-    assert response.status_code==200 and net.agent_local_repairs=={'enabled':True,'trials':3,'seconds':4,'targeted_only':False}
+    assert response.status_code==200 and net.agent_local_repairs=={'enabled':True,'trials':3,'seconds':4}
     response=client.post('/api/settings',json={'agent_local_enabled':False},headers=headers)
     assert response.status_code==200 and not net.agent_local_repairs['enabled']
 

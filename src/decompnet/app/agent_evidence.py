@@ -149,6 +149,12 @@ def _remember_baseline(net,request_scope,source,measured):
         del cache[next(iter(cache))]
 
 
+def current_submission(net, fn, source, measurement):
+    """A just-judged submission can stand in for a diagnostic recompile on the same inputs."""
+    return (measurement.get('source') == source and measurement.get('rows') is not None
+            and measurement.get('input_scope') == build_key(net, fn)[0])
+
+
 def preflight(net,agent,slug,fn,source):
     """One scoped baseline check before machine-generated variants; failures do not consume a claim try."""
     try:

@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from decompnet.app import agent_local_pass, agent_tokens, tools
 from tests.test_claims import _game
 from tests.test_rom import built  # noqa: F401
@@ -12,7 +14,7 @@ def test_pass_honors_explicit_disable_and_returns_selected_revision_without_recu
         db.execute('UPDATE functions SET best_source=?,best_score=10',(source,))
         db.execute('UPDATE projects SET config=?',(json.dumps({'kind':'rom'}),))
     net.claim_row(agent,'game','f');fn=net._function('f','game')
-    net._agent_outcomes={(agent.id,fn['id']):{'source':source,'score':10,'rows':[]}}
+    net._agent_outcomes={(agent.id,fn['id']):{'source':source,'score':10,'rows':[('i','li $v0,2','li $v0,1')]}}
     seen=[]
     def run(net,a,slug,function,revision,**kwargs):
         seen.append(kwargs)
@@ -37,7 +39,7 @@ def test_shared_dispatch_runs_pass_for_api_and_mcp_entry_points(monkeypatch):
     seen=[]
     monkeypatch.setitem(tools.HANDLERS,'project_info',lambda *a,**kw:'facts')
     monkeypatch.setattr(tools,'project_tools',lambda *a,**kw:['project_info'])
-    monkeypatch.setattr(agent_local_pass,'after_tool',lambda *args:seen.append(args[3]) or args[-1])
+    monkeypatch.setattr(agent_local_pass,'submit',lambda *args:seen.append(args[3]) or args[-1](*args[:3]))
     from types import SimpleNamespace
     assert tools._dispatch(SimpleNamespace(),SimpleNamespace(id=1),'game','project_info',{})=='facts'
     assert seen==['project_info']
@@ -80,14 +82,26 @@ def test_real_compile_submission_can_match_in_the_local_pass(tmp_path,monkeypatc
     monkeypatch.setattr(net.twins,'after_match',lambda *args:None)
     a,_=net.local_agent('solver');name='func_80000808'
     net.claim_row(a,slug,name)
-    monkeypatch.setattr(agent_local_pass.local_experiments,'available',lambda *args,**kwargs:{'literal':[DAMAGE]})
-    agent_local_pass.configure(net,{'agent_local_enabled':True,'agent_local_trials':1,'agent_local_seconds':15})
+    previous = DAMAGE.replace('= 60;', '= 62;')
+    assert 'score 300' in tools.call(net, a, slug, 'compile_and_diff', {'function': name, 'source': previous})
+
+    def proposals(net, agent, slug, fn, source, revision, requested):
+        if 'target_constant' not in requested:
+            return {}
+        sources = [DAMAGE.replace('= 60;', f'= {value};') for value in (62, 63, 64, 60, 65)]
+        return {'target_constant': sources}
+
+    monkeypatch.setattr(agent_local_pass.local_experiments, '_available', proposals)
+    agent_local_pass.configure(net, {'agent_local_seconds': 15})
     result=tools.call(net,a,slug,'compile_and_diff',{'function':name,'source':DAMAGE.replace('= 60;','= 61;')})
-    assert 'Automatic local pass:' in result and 'MATCH! Saved by the normal judge' in result,result
+    assert 'Automatic local pass: 3 compile attempts' in result and 'MATCH! Saved by the normal judge' in result,result
+    assert 'score 300' in result and 'Submission before the local pass:' in result
+    attempts = net.store.all('SELECT source FROM attempts ORDER BY id')
+    assert len(attempts) == 5 and sum(row['source'] == previous for row in attempts) == 1
     fn=net._function(name,slug)
     assert fn['status']=='matched' and fn['matched_source']==DAMAGE
     provenance=net.store.one('SELECT provenance FROM repair_attempt_provenance ORDER BY attempt_id DESC LIMIT 1')
-    assert 'automatic agent local pass' in provenance['provenance'] and 'literal' in provenance['provenance']
+    assert 'automatic agent local pass' in provenance['provenance'] and 'target_constant' in provenance['provenance']
 
     capture=net.store.one('SELECT status FROM repair_examples ORDER BY id DESC LIMIT 1')
     assert capture['status']=='implemented'
@@ -99,7 +113,7 @@ def test_optional_repair_failure_preserves_compile_reply(tmp_path, monkeypatch, 
     source = 'int f(void){return 1;}'
     fn = net.claim_row(agent, 'game', 'f')
     net._record(fn, agent, 10, source, 0)
-    net._agent_outcomes = {(agent.id, fn['id']): {'source': source, 'score': 10}}
+    net._agent_outcomes = {(agent.id, fn['id']): {'source': source, 'score': 10, 'rows': [('i','li $v0,2','li $v0,1')]}}
     agent_local_pass.configure(net, {'agent_local_enabled': True})
 
     def fail(*args, **kwargs):
@@ -111,3 +125,41 @@ def test_optional_repair_failure_preserves_compile_reply(tmp_path, monkeypatch, 
     assert 'Your submission was judged' in reply
     assert 'test generator error' in caplog.text
     assert net._function('f', 'game')['best_score'] == 10
+
+
+@pytest.mark.parametrize("best, previous_score, marker, scope, score, expected", [
+    (None, None, 'i', 'build', 10, True),
+    (60, 60, 'i', 'build', 10, True),
+    (10, 10, 'i', 'build', 10, True),
+    (10, 10, 'same', 'build', 10, False),
+    (10, 10, 'i', 'different-build', 10, False),
+    (10, 10, 'i', 'build', 20, False),
+    (None, None, 'i', 'build', 100, False),
+    (None, None, 'r', 'build', 100, True),
+    (10, 10, 'i', 'build', 5, False),
+    (10, 10, 'i', 'build', 0, False),
+])
+def test_promising_compiles_use_pre_submission_best_and_build_scope(best, previous_score, marker, scope, score, expected):
+    old_rows = [('i', 'target', 'previous')]
+    rows = old_rows if marker == 'same' else [(marker, 'target', 'new')]
+    previous = {'score': previous_score, 'input_scope': 'build', 'rows': old_rows}
+    measured = {'score': score, 'input_scope': scope, 'rows': rows}
+    assert agent_local_pass.promising(best, previous, measured) is expected
+
+
+def test_automatic_repairs_skip_a_stale_build_instead_of_recompiling(tmp_path, monkeypatch):
+    net, _ = _game(tmp_path, [('f', 10, 'open')])
+    agent, _ = net.local_agent('solver')
+    source = 'int f(void){return 1;}'
+    fn = net.claim_row(agent, 'game', 'f')
+    net._record(fn, agent, 10, source, 0)
+    _, revision = agent_tokens.candidate(net, agent, 'game', 'f')
+    submission = {'source': source, 'score': 10, 'rows': [('i', 'target', 'candidate')], 'input_scope': 'old-build'}
+
+    monkeypatch.setattr(agent_local_pass.local_experiments.agent_evidence, 'preflight',
+                        lambda *args: pytest.fail('Automatic repair must not recompile the stale baseline'))
+    monkeypatch.setattr(agent_local_pass.local_experiments, 'available',
+                        lambda *args, **kwargs: pytest.fail('Automatic repair must not generate against stale inputs'))
+    reply = agent_local_pass.local_experiments.run(net, agent, 'game', 'f', revision, submission=submission)
+    assert 'Build inputs or candidate changed' in reply
+    assert net.store.one('SELECT COUNT(*) AS n FROM attempts')['n'] == 1

@@ -276,7 +276,7 @@ only for a precise patch with a unique anchor. If you explored a worse candidate
 before proposing its next step. If there is no usable candidate, leave those findings in notes.
 A handoff is advisory. The next agent sees it on the claim while it applies.
 """
-MATCHING_WORKFLOW = 'On hard functions, get_function(section="work") gives one measured objective, current C and recent trials. Use try_local_repairs(compare=true) to compare up to three measured options, then choose a continuation. Prefer compile_patch for small edits and compile_and_diff for substantial rewrites. Keep the returned candidate revision. Do not fetch get_candidate after a successful patch unless the source is lost or stale. Same-function edits must be sequential. compile_variants runs up to six independent supplied alternatives against one revision and returns the chosen continuation; keep the baseline on ties. Automatic repairs are explicit via try_local_repairs, never a substitute for submitted variants. A saved historical score can differ from the current verified baseline; compare current trials to the rechecked baseline. Global share_knowledge is only for reusable game/compiler matching tips; function-specific findings belong in release notes. Optional tools may be disabled: use the available schema. guide(topic="agent-experiments") explains repair families, selectors, recovery, compiler trials and paging. Detailed tool help is guide(topic="tool:NAME").'
+MATCHING_WORKFLOW = 'On hard functions, get_function(section="work") gives one measured objective, current C and recent trials. Use try_local_repairs(compare=true) to compare up to three measured options, then choose a continuation. Prefer compile_patch for small edits and compile_and_diff for substantial rewrites. Keep the returned candidate revision. Do not fetch get_candidate after a successful patch unless the source is lost or stale. Same-function edits must be sequential. compile_variants runs up to six independent supplied alternatives against one revision and returns the chosen continuation; keep the baseline on ties. A promising single submission may get a few automatic local repairs after its own verdict. Request more with try_local_repairs. A saved historical score can differ from the current verified baseline; compare current trials to the rechecked baseline. Global share_knowledge is only for reusable game/compiler matching tips; function-specific findings belong in release notes. Optional tools may be disabled: use the available schema. guide(topic="agent-experiments") explains repair families, selectors, recovery, compiler trials and paging. Detailed tool help is guide(topic="tool:NAME").'
 WORK_PROMPT += "\n" + REPAIR_GUIDANCE + HANDOFF_GUIDANCE + MATCHING_WORKFLOW
 FORK_PROMPT += "\n" + REPAIR_GUIDANCE + HANDOFF_GUIDANCE + MATCHING_WORKFLOW
 
@@ -1118,7 +1118,7 @@ def _dispatch(net,agent,slug,name,args, *, count_usage=True):
         for case_id in snapshot:
             cases.pop(case_id, None)
     from . import session_budget
-    from .agent_local_pass import after_tool
+    from .agent_local_pass import submit
     budget=session_budget.current(net,agent,slug)
     if budget:
         budget.begin()
@@ -1144,7 +1144,7 @@ def _dispatch(net,agent,slug,name,args, *, count_usage=True):
         compact_handshake = handshake and name == 'project_info' and not args.get('detail', False)
         tracking = track_matches(slug, agent.id) if name in REPAIR_CAPTURE_TOOLS else nullcontext([])
         with (net.progress.view() if compact_handshake else nullcontext(), tracking as matches):
-            result=HANDLERS[name](net,agent,slug,**named)
+            result = submit(net, agent, slug, name, named, HANDLERS[name])
         if name == 'claim_function' and isinstance(result, str):
             from .claim_state import claimed_name
             result += focused_agents.convert(net, agent, slug, claimed_name(net, agent, slug, named))
@@ -1158,7 +1158,6 @@ def _dispatch(net,agent,slug,name,args, *, count_usage=True):
         if name in {'report_boundary', 'report_data_region', 'report_candidate_issue', 'suggest_boundary'}:
             from .session_followups import investigation_completed
             investigation_completed(net, agent, slug, name)
-        result=after_tool(net,agent,slug,name,named,result)
         if name in {'compile_patch','compile_and_diff','try_local_repairs','compile_family','compile_variants','compiler_experiments'}:
             function=named.get('function','')
             if function and ',' not in function:

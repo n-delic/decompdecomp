@@ -65,14 +65,20 @@ FAMILIES = ('inferred_frame_reservation','frame_branch_tail_sequence','value_tra
 
 
 def near_match_priority(rows, score, instructions, arch):
-    if not rows or not isinstance(score, int) or not 0 < score <= max(100, (instructions or 0) * 5):
+    if not rows or not isinstance(score, int) or score <= 0:
         return []
     from .allocation_evidence import plan
+    from .permuter_focus import normalized
 
+    changes = [row[0] for row in normalized(rows) if row[0] != ' ']
+    if arch == 'mips' and 0 < len(changes) <= 2 and set(changes) == {'i'}:
+        return ['target_constant']
+    if score > max(100, (instructions or 0) * 5):
+        return []
     return [family for family in plan(rows, arch)['families'] if family in FAMILIES and family not in EXPERIMENTAL]
 
 
-def run(net, agent, slug, function, revision, families=None, max_trials=6, *, seconds=60, provenance_kind='agent batch', focused_only=False, anchor='', compare=False):
+def run(net, agent, slug, function, revision, families=None, max_trials=6, *, seconds=60, provenance_kind='agent batch', focused_only=False, anchor='', compare=False, submission=None):
     if isinstance(max_trials,bool) or not isinstance(max_trials,int) or not 1<=max_trials<=6:
         raise NetworkError('Use max_trials from 1 to 6.')
     if families is not None and (not isinstance(families,list) or not families or len(families)>len(FAMILIES)
@@ -89,7 +95,9 @@ def run(net, agent, slug, function, revision, families=None, max_trials=6, *, se
             raise agent_tokens.stale(net,agent,fn,revision,source,actual)
         if not isinstance(anchor, str) or len(anchor) > 4096 or (anchor and source.count(anchor) != 1):
             raise NetworkError('Use an exact, unique C anchor of at most 4096 characters in this candidate revision.')
-        checked = agent_evidence.preflight(net,agent,slug,fn,source)
+        if submission is not None and not agent_evidence.current_submission(net, fn, source, submission):
+            return 'Build inputs or candidate changed before automatic repairs.'
+        checked = submission if submission is not None else agent_evidence.preflight(net,agent,slug,fn,source)
         if checked and checked.get('error'):
             return agent_evidence.blocked_message(checked, actual)
         if time.monotonic()>=deadline:
@@ -111,14 +119,18 @@ def run(net, agent, slug, function, revision, families=None, max_trials=6, *, se
                 preferred = [family for family in preferred if family not in ineffective]
         now = time.monotonic()
         discovery_deadline = now + max(0, (deadline - now) * 0.35)
+        options = {}
+        if submission is not None:
+            from .search_evidence import judged_sources
+            options['judged'] = judged_sources(net, net._project(slug), fn)
         pools = Pools()
         if preferred:
             pools = available(net, agent, slug, fn, source, revision, preferred,
-                              deadline=now + (discovery_deadline - now) * 0.8, desired=max_trials)
+                              deadline=now + (discovery_deadline - now) * 0.8, desired=max_trials, **options)
         if not focused_only and (anchor or not preferred or sum(map(len, pools.values())) < max_trials):
             extra = available(net, agent, slug, fn, source, revision,
                               [family for family in requested if family not in preferred],
-                              deadline=discovery_deadline, desired=max_trials if families is not None else 0)
+                              deadline=discovery_deadline, desired=max_trials if families is not None else 0, **options)
             pools.update(extra)
             pools.incomplete = getattr(pools, 'incomplete', False) or getattr(extra, 'incomplete', False)
         from decomprepair.repair_localisation import order as local_order
@@ -163,7 +175,7 @@ def run(net, agent, slug, function, revision, families=None, max_trials=6, *, se
         if time.monotonic() >= deadline:return 'Local repair time budget reached during proposal generation; no variants submitted.'
         result=agent_tokens.variants(net,agent,slug,function,revision,[{'old':source,'new':s} for _,s in selected], 'local repairs',
                                      seconds=seconds,deadline=deadline,provenance_kind=provenance_kind,variant_families=[family for family,_ in selected],
-                                     **({'present_options': True} if compare else {}))
+                                     present_options=compare, submission=submission)
         observations=getattr(net,'_local_trial_observations',{}).get((agent.id,fn['id']),[])
         repair_ranking.remember(net, fn, effect_scope, baseline,
                                 ((family, candidate, measured) for (family, candidate), measured in zip(selected, observations)))
@@ -202,7 +214,7 @@ class Pools(dict):
     incomplete = False
 
 
-def available(net, agent, slug, fn, source, revision, requested, *, deadline=None, desired=0):
+def available(net, agent, slug, fn, source, revision, requested, *, deadline=None, desired=0, judged=()):
     from . import repair_generation, rtl_value_trace, verified_unit_context
     proj = net._project(slug)
     ctx = net._context(proj['id'],fn['unit'])
@@ -212,10 +224,19 @@ def available(net, agent, slug, fn, source, revision, requested, *, deadline=Non
     durable_scope=agent_tokens.target_scope(net,fn,'')
     revision_scope=agent_tokens.target_scope(net,fn,revision)
     from decomprepair.repair_preflight import invalid_call
-    def eligible(family,candidate):
-        return candidate!=source and not invalid_call(candidate,fn['name']) and not agent_tokens.compiled_before(net,fn,candidate,durable_scope) and not agent_tokens.target_tried(net,fn,revision,'local:'+family,candidate,revision_scope)
-    with repair_generation.session(net,scope,deadline,requested,accept=eligible,goal=desired) as state:
-        result = Pools(_available(net,agent,slug,fn,source,revision,requested))
+    def unjudged(candidate):
+        return not judged or hashlib.sha256(candidate.encode()).hexdigest() not in judged
+
+    def eligible(family, candidate):
+        return (candidate != source and unjudged(candidate) and not invalid_call(candidate, fn['name'])
+                and not agent_tokens.compiled_before(net, fn, candidate, durable_scope)
+                and not agent_tokens.target_tried(net, fn, revision, 'local:' + family, candidate, revision_scope))
+
+    with repair_generation.session(net, scope, deadline, requested, accept=eligible, goal=desired) as state:
+        result = Pools(_available(net, agent, slug, fn, source, revision, requested))
+        if judged:
+            for family, candidates in result.items():
+                result[family] = [candidate for candidate in candidates if unjudged(candidate)]
         result.incomplete = state.incomplete
         result.generation_metrics = state.metrics
         return result

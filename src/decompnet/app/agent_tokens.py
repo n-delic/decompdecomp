@@ -893,7 +893,7 @@ def local_family(net, agent, slug, function, revision, family, old='', declarati
         return (f'Selected declaration {declaration}.\n' if declaration else '') + result
 
 
-def variants(net, agent, slug, function, revision, patches, family="explicit patches", *, seconds=60, deadline=None, provenance_kind='agent batch', variant_families=None, combine=False, present_options=False):
+def variants(net, agent, slug, function, revision, patches, family="explicit patches", *, seconds=60, deadline=None, provenance_kind='agent batch', variant_families=None, combine=False, present_options=False, submission=None):
     """Independent alternatives against one snapshot, with one deadline across preparation and trials."""
     if deadline is None:
         deadline = time.monotonic() + seconds
@@ -919,7 +919,9 @@ def variants(net, agent, slug, function, revision, patches, family="explicit pat
             return 'No variants submitted. ' + budget_reached
         checked = None
         if family != 'explicit patches':
-            checked = agent_evidence.preflight(net,agent,slug,fn,source)
+            if submission is not None and not agent_evidence.current_submission(net, fn, source, submission):
+                return 'Build inputs or candidate changed before automatic repair trials.'
+            checked = submission if submission is not None else agent_evidence.preflight(net,agent,slug,fn,source)
             if checked and checked.get('error'):
                 return agent_evidence.blocked_message(checked, actual)
             if time.monotonic() >= deadline:

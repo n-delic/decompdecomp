@@ -87,17 +87,30 @@ def _remember_fingerprint(net, fn, scope, source_digest, entry):
                    (key, json.dumps({'scope': scope, 'history': history[-HISTORY:]})))
 
 
+def _saved_history(net, fn):
+    row = net.project_store(fn['project_id']).one('SELECT value FROM settings WHERE key=?',
+                                                   'agent-output-history:' + str(fn['id']))
+    return json.loads(row['value']) if row else {}
+
+
+def judged_sources(net, proj, fn):
+    """Recent source digests with comparable judge results, including manual submissions."""
+    scope = experiment_evidence.build_scope(net, proj, fn)
+    saved = _saved_history(net, fn)
+    result = {digest for digest, _, _ in saved['history']} if saved.get('scope') == scope else set()
+    with _POOL_LOCK:
+        result.update(getattr(net, '_search_evidence', {}).get((fn['id'], scope), {}))
+    return result
+
+
 def repeated_hint(net, proj, fn, source):
-    store = net.project_store(fn['project_id'])
-    row = store.one('SELECT value FROM settings WHERE key=?', 'agent-output-history:' + str(fn['id']))
-    if not row:
+    saved = _saved_history(net, fn)
+    if not saved or saved['scope'] != experiment_evidence.build_scope(net, proj, fn):
         return ''
-    saved = json.loads(row['value'])
-    if saved['scope'] != experiment_evidence.build_scope(net, proj, fn):
-        return ''
+    history = saved['history']
     digest = hashlib.sha256(source.encode()).hexdigest()
-    current = next((output for key, output, _ in saved['history'] if key == digest), None)
-    siblings = [family for key, output, family in saved['history'] if output == current and key != digest]
+    current = next((output for key, output, _ in history if key == digest), None)
+    siblings = [family for key, output, family in history if output == current and key != digest]
     if not siblings:
         return ''
     families = ', '.join(dict.fromkeys(siblings))[:150]
