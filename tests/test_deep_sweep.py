@@ -1553,3 +1553,21 @@ def test_import_errors_from_earlier_passes_are_requeued(sweep):
     obj.record(fn,'old-scope','error',1,10,error="RuntimeError: No module named 'decomprepair'")
     obj.recover_room_transport('game')
     assert net.store.one('SELECT state,error FROM deep_permutation_passes WHERE function_id=?',fn['id'])['state']=='pending'
+
+
+def test_early_repair_pass_visits_each_function_before_full_search(sweep, monkeypatch):
+    obj, net, _, _ = sweep
+    obj.save('game', obj.config('game') | {'all_repairs': True})
+    calls = []
+
+    def search(net, slug, name, minutes, variants, log, *, all_repairs, repair_preview=False):
+        assert all_repairs
+        calls.append((name, repair_preview))
+        return {'tested': 1, 'matched': False, 'best_score': 50}
+
+    monkeypatch.setattr(deep_permuter, 'run', search)
+    log = Log()
+    log.repair_preview = True
+    obj.run('game', 1, 10, log)
+    assert calls == [('f0', True), ('f1', True), ('f0', False), ('f1', False)]
+    assert obj.history('game', net._function('f0', 'game'))['completed']

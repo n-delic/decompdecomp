@@ -721,7 +721,8 @@ def test_evidence_prioritises_targeted_repairs_and_limits_generic_ones():
     assert repair_ranking.weak_limits([('s', 'sw $v0, 4($sp)', 'sw $v0, 8($sp)')], 'mips')['local_storage'] == 8
 
 
-def test_local_queue_caps_generic_storage_trials_without_supporting_evidence(monkeypatch):
+@pytest.mark.parametrize('all_repairs', [False, True])
+def test_local_queue_caps_generic_storage_only_in_bounded_mode(monkeypatch, all_repairs):
     net = setup(monkeypatch)
     candidates = [f'generic{i}' for i in range(8)]
 
@@ -734,8 +735,9 @@ def test_local_queue_caps_generic_storage_trials_without_supporting_evidence(mon
     monkeypatch.setattr(Permuter, '_score', lambda self, agent, proj, fn, source, best, fork: seen.append(source) or best)
     fn = net.function()
     search = deep_permuter.Search(net, 1, 30, Log(), fn)
+    search.all_repairs = all_repairs
     search.local_repairs(AGENT, net.project_row('game'), fn, fn['best_score'], None)
-    assert seen == candidates[:2]
+    assert seen == (candidates if all_repairs else candidates[:2])
 
 
 def test_structurally_distinct_high_score_seed_can_recover_exact_match(monkeypatch):
@@ -1838,3 +1840,28 @@ def test_local_repairs_round_robin_families_so_chatty_families_do_not_starve_new
     ])
     proposals, _ = search._local_proposals(fn['best_source'], proj, {**fn, 'asm': ''}, [])
     assert ('newer_tail', 'tail_winner') in proposals[:3]
+
+
+def test_family_first_keeps_fast_prefix_and_every_candidate():
+    from decompnet.app.repair_ranking import family_first
+
+    candidates = ['a1', 'a2', 'a3', 'a4', 'a5', 'b1', 'b2', 'c1']
+    labels = {candidate: candidate[0] for candidate in candidates}
+    assert family_first(candidates, labels) == ['a1', 'a2', 'a3', 'a4', 'b1', 'c1', 'a5', 'b2']
+
+
+def test_regional_pairs_require_independent_instruction_and_statement_edits():
+    from decompnet.app.deep_repair_feedback import RegionalPairs
+
+    parent = 'int f(void) {\nint x = 1;\nint y = 2;\nreturn x + y;\n}'
+    first = parent.replace('x = 1', 'x = 3')
+    second = parent.replace('y = 2', 'y = 4')
+    before = [('r', 'first', 'old first'), ('r', 'second', 'old second')]
+    repaired_first = [(' ', 'first', 'first'), before[1]]
+    repaired_second = [before[0], (' ', 'second', 'second')]
+    pairs = RegionalPairs()
+    assert pairs.offer(parent, first, before, repaired_first, set()) is None
+    assert pairs.offer(parent, second, before, repaired_first, set()) is None
+    combined = pairs.offer(parent, second, before, repaired_second, set())
+    assert combined is not None
+    assert 'x = 3' in combined and 'y = 4' in combined

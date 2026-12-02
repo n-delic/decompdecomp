@@ -142,7 +142,7 @@ def signature(net, proj, fn, minutes, variants, compiler_profiles=None, shared=N
     if rank_candidates:
         inputs += ('cpu-constant-order-v1',)
     if (cfg or (sweeps.config(proj['slug']) if sweeps else {})).get('all_repairs', True):
-        inputs += ('all-repairs-v1',)
+        inputs += ('all-repairs-v2',)
     fork = shared['fork'] if shared is not None and 'fork' in shared else net.fork_slug(proj['slug'])
     if not fork and (stamp := targeted_retry.stamp(proj, fn, residual, rules)):
         inputs += (stamp,)
@@ -478,6 +478,7 @@ class Sweeps:
             log.check_cancel()
             self.started_at[slug] = time.monotonic()
         try:
+            log.repair_preview = True
             return self.run(slug, minutes, variants, log, threads, loop)
         finally:
             with self.lock:
@@ -652,7 +653,8 @@ class Sweeps:
         result['stalled_passes'] = 0 if improved else self.stalled(slug, before) + 1
         proj = self.net.project_row(slug)
         stable = build_scope == candidate_scope.key(self.net, proj, before)
-        state = 'completed' if stable else 'pending'
+        preview_pending = result.get('repair_preview') and not result['matched']
+        state = 'completed' if stable and not preview_pending else 'pending'
         self.record(fresh, signature(self.net, proj, fresh, minutes, variants, result.get('compiler_profiles'),
                                      None, result.get('targeted_retry'), rank_candidates=result.get('rank_candidates')),
                     state, minutes, variants, result)
@@ -740,6 +742,7 @@ class Sweeps:
         maximum = getattr(log.compile_pool, 'maximum', False)
         count = deep_throughput.lanes(True) if maximum and not threads else workers.clamp(threads) if threads != 1 else 1
         stats = {'visited': twin_trials + recovered_matches, 'tested': twin_trials + recovery_trials, 'matched': twin_matches + recovered_matches, 'rotated':0, 'activity': Activity(log)}
+        preview_sweep = getattr(log, 'repair_preview', False) and self.config(slug).get('all_repairs', False)
         visited_turns = set()
         caught_up = set()  # (finished functions given the profile probe this run: once each)
         lock = threading.Lock()  # (the counters are shared by every thread's function)
@@ -828,7 +831,7 @@ class Sweeps:
 
                 failed = threading.Event()
                 def execute(fid, blocked, pid=proj['id'], total=total, minutes=minutes, variants=variants,
-                            expanded_budget=cycle > 1):
+                            expanded_budget=cycle > 1, repair_preview=preview_sweep):
                     log.check_cancel()
                     store = self._store(slug)
                     proj = store.one('SELECT * FROM projects WHERE id=?', pid)
@@ -845,8 +848,8 @@ class Sweeps:
                     if previous and previous['scope'] == scope and (previous['state'] == 'error' or (not loop and previous['state'] == 'completed')):
                         return
                     state = self.search_one(slug, proj, fn, scope, minutes, variants, log, stats, lock, total, blocked,
-                                            expanded_budget=expanded_budget)
-                    if state == 'rotated' or (loop and state == 'completed'):
+                                            expanded_budget=expanded_budget, **({'repair_preview': True} if repair_preview else {}))
+                    if not repair_preview and (state == 'rotated' or (loop and state == 'completed')):
                         with lock:
                             visited_turns.add(fid)
                             stats['rotated'] += int(state == 'rotated')
@@ -871,7 +874,8 @@ class Sweeps:
                         continue
                     rows = {r['id']: r for r in store.all(f"""SELECT f.id,f.project_id,f.name,f.size,f.vram,f.unit,f.status,f.best_score,
                         f.best_source,f.target,f.relocs,f.asm,f.seed,d.scope AS pass_scope,d.state AS pass_state,
-                        json_extract(d.result,'$.targeted_retry') AS pass_residual,c.expires_at AS claim_expires FROM functions f
+                        json_extract(d.result,'$.targeted_retry') AS pass_residual,
+                        json_extract(d.result,'$.repair_preview') AS pass_preview,c.expires_at AS claim_expires FROM functions f
                         LEFT JOIN deep_permutation_passes d ON d.function_id=f.id
                         LEFT JOIN claims c ON c.function_id=f.id
                         WHERE f.project_id=? AND f.status='open' AND {IN_BUILD}
@@ -894,6 +898,9 @@ class Sweeps:
                                 continue
                             if not fn['best_source'] or fn['best_score'] is None:
                                 waiting += 1
+                                continue
+                            if preview_sweep and (fn['pass_preview'] or fn['pass_state'] == 'completed') and fn['pass_scope'] == signature(
+                                    self.net, proj, fn, minutes, variants, profiles, shared, fn['pass_residual'], rank_candidates=cfg['rank_candidates']):
                                 continue
                             # Never-tried/pending candidates need no costly historical-scope comparison.
                             if (fn['pass_state'] == 'error' or (not loop and fn['pass_state'] == 'completed')) and fn['pass_scope'] == signature(
@@ -918,6 +925,10 @@ class Sweeps:
                         submitted += 1
                     activity.prepare(scanned, total, candidates, waiting)
                 activity.prepare(scanned, total, candidates, waiting, done=True)
+                if preview_sweep and not futures:
+                    preview_sweep = False
+                    log('Early repair turns finished. Continuing with the full repair queue.')
+                    continue
                 if loop and visited_turns and not submitted and not futures:
                     cycle += 1
                     minutes *= 2
@@ -977,7 +988,7 @@ class Sweeps:
             with lock:
                 stats['matched'] += 1
 
-    def search_one(self, slug, proj, fn, scope, minutes, variants, log, stats, lock, total, blocked, *, expanded_budget=False):
+    def search_one(self, slug, proj, fn, scope, minutes, variants, log, stats, lock, total, blocked, *, expanded_budget=False, repair_preview=False):
         """One function's bounded turn, on whichever thread is free."""
         log.check_cancel()
         activity = stats["activity"]
@@ -1010,6 +1021,8 @@ class Sweeps:
                 options['rank_candidates'] = True
             if cfg.get('all_repairs', False):
                 options['all_repairs'] = True
+            if repair_preview:
+                options['repair_preview'] = True
             if expanded_budget:
                 options['expanded_budget'] = True
             lanes = getattr(log, 'deep_lanes', None)
@@ -1022,11 +1035,13 @@ class Sweeps:
                     log(f'{fn["name"]}: no worker process could take this turn; it runs in the app.')
             if result is None:
                 result = deep_permuter.run(self.net, slug, fn['name'], minutes, variants, function_log, **options)
+            if repair_preview:
+                result['repair_preview'] = True
             with looking(self.net):
                 state = self.completed(slug, fn, minutes, variants, result, build_scope)
             activity.update(fn['name'], {'phase': 'matched' if result['matched'] else 'finished', **result}, finished=True)
             with lock:
-                stats['visited'] += 1
+                stats['visited'] += int(not repair_preview or result['matched'])
                 stats['tested'] += result['tested']
                 stats['matched'] += int(result['matched'])
         except NetworkError as error:

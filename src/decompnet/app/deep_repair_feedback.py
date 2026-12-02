@@ -66,3 +66,32 @@ class Feedback:
         before = self.proofs.get(parent,{})
         if before.get('granularity','function')!='function':return []
         return offer(self.state,parent,source,family,score,before.get('score'),before.get('output'),output,header=header,path=path)
+
+
+class RegionalPairs:
+    """Try a few disjoint edits that independently repair different target instructions."""
+
+    def __init__(self):
+        self.parents = {}
+        self.remaining = 4
+
+    def offer(self, parent, source, before, after, seen):
+        if not self.remaining:
+            return None
+        from .deep_line_order import merge
+        from .region_repairs import resolution
+
+        diff = resolution(before, after)
+        if not diff.get('removed_count') or diff['introduced_count'] or diff['removed_count'] > len(diff['removed']):
+            return None
+        repaired = set(diff['removed'])
+        siblings = self.parents.setdefault(parent, [])
+        for other, other_repaired in siblings:
+            if repaired.isdisjoint(other_repaired):
+                combined = merge(parent, other, source)
+                if combined and combined not in seen:
+                    self.remaining -= 1
+                    return combined
+        if len(siblings) < 8:
+            siblings.append((source, repaired))
+        return None

@@ -121,6 +121,21 @@ def round_robin(candidates, labels, default='local_repair'):
     return [item for batch in zip_longest(*groups.values()) for item in batch if item is not None]
 
 
+def family_first(candidates, labels, fast=4):
+    """Keep a short priority prefix, then visit every family before its remaining variants."""
+    prefix = candidates[:fast]
+    represented = {labels.get(candidate, 'local_repair') for candidate in prefix}
+    first, remaining = [], []
+    for candidate in candidates[fast:]:
+        family = labels.get(candidate, 'local_repair')
+        if family in represented:
+            remaining.append(candidate)
+        else:
+            represented.add(family)
+            first.append(candidate)
+    return prefix + first + remaining
+
+
 def round_robin_pairs(pairs):
     """Interleave `(family, candidate)` pairs one per family in first-appearance order."""
     from itertools import zip_longest

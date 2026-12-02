@@ -1570,6 +1570,7 @@ class Search(Permuter):
         source = _candidate_source(fn, best)
         if fn['status'] == 'matched':return 0, source
         ordinary_phase = self.phase
+        all_repairs = getattr(self, 'all_repairs', False)
         flags = compiler_for(self.net.cfg(proj), fn['vram'], fn).get('flags', []) if not fork else []
         trials = 0
         detours_used = set()
@@ -1640,6 +1641,7 @@ class Search(Permuter):
             layout_frontiers.offer(layout_state,saved_layout,header)
         layout_frontiers.offer(layout_state,source,header)
         layout_probes=0
+        regional_pairs = deep_repair_feedback.RegionalPairs()
         expanded = set()
         residual_bursts = 0
         residual_frame_followups = 0
@@ -1779,6 +1781,8 @@ class Search(Permuter):
                 queue = list(dict.fromkeys(pinned+body))
                 priority = repair_ranking.evidence_priority(rank_rows)
                 queue.sort(key=lambda candidate: priority.get(labels.get(candidate), len(priority)))
+                if all_repairs:
+                    queue = repair_ranking.family_first(repair_ranking.guarded_first(queue, labels), labels)
                 if loan:queue=feedback.continuation(source,queue,labels,self.local_seen)
                 if lane is not None and not use_shared_queue:
                     queue = [c for c in queue if int(hashlib.sha256(c.encode()).hexdigest(),16)%lane.count == lane.index]
@@ -1886,7 +1890,7 @@ class Search(Permuter):
                 queue = []
                 incoming = None
             parents = {}
-            weak_limits = repair_ranking.weak_limits(rows, proj['arch'])
+            weak_limits = {} if all_repairs else repair_ranking.weak_limits(rows, proj['arch'])
 
             from .deep_lookahead import MAXIMUM_DEPTH, Window
             initial_depth = MAXIMUM_DEPTH if getattr(self, 'all_repairs', False) else 3
@@ -1909,14 +1913,16 @@ class Search(Permuter):
                     if not queue:
                         if shared_entry is not None:
                             claim_size = min(ahead.depth, max_trials - trials) if max_trials is not None else ahead.depth
-                            queue = shared_entry.claim(max(1, claim_size), refill=refill_shared)
+                            claimed = shared_entry.claim(max(1, claim_size), refill=refill_shared)
+                            queue = claimed
                             labels.update(shared_entry.labels)
                             allocation_lane.update(shared_entry.allocation_lane)
                             queue = [candidate for candidate in queue if candidate not in self.local_seen]
                             queue_set = set(queue)
                             queue_dirty = True
                             if not queue:
-                                shared_entry = None
+                                if not claimed:
+                                    shared_entry = None
                                 continue
                         else:
                             try:choices,generated_labels,elapsed=next(incoming)
@@ -1929,7 +1935,7 @@ class Search(Permuter):
                             queue_set = set(queue)
                             queue_dirty = True
                             if not queue:continue
-                    if queue_dirty:
+                    if queue_dirty and not all_repairs:
                         feedback.order(queue,labels,source,parents)
                         queue=repair_ranking.guarded_first(queue,labels)
                         if observed_order:
@@ -2014,6 +2020,13 @@ class Search(Permuter):
                     feedback.record(parent_source, candidate, labels.get(candidate, 'local_repair'), parent_path, score,
                                     measured_rows, measured_output, reused,
                                     getattr(self, '_trial_output_granularity', 'function'))
+                    if all_repairs and not reused and score is not None and score >= best:
+                        child = regional_pairs.offer(parent_source, candidate, parent_rows, measured_rows, queue_set | self.local_seen)
+                        if child:
+                            labels[child] = 'independent_region_pair'
+                            parents[child] = (parent_source, parent_rows, parent_path)
+                            queue.insert(0, child)
+                            queue_set.add(child)
                     layout_frontiers.offer(layout_state, candidate, header)
                     lane = getattr(self, "parallel_lane", None)
                     if score is not None and 0 < score < feedback.proofs.get(parent_source, {}).get('score', score) and layout_probes < 6:
@@ -2524,12 +2537,17 @@ def run(net, slug, name, minutes, max_variants, log, *args, **kwargs):
     return result
 
 
-def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, threads_per_function=1, maximum_throughput=False, compile_slots=0, *, expanded_budget=False, rank_candidates=False, all_repairs=False):
+def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, threads_per_function=1, maximum_throughput=False, compile_slots=0, *, expanded_budget=False, rank_candidates=False, all_repairs=False, repair_preview=False):
     from .deep_profiles import validate as validate_profiles
     from .deep_sweep import looking
 
     validate_profiles(compiler_profiles)
-    if all_repairs:
+    if repair_preview:
+        all_repairs, minutes, max_variants, expanded_budget = True, 1, 48, True
+        log.maximum_seconds = 60
+        threads_per_function = 1
+        maximum_throughput = False
+    elif all_repairs:
         minutes, max_variants, expanded_budget = ALL_REPAIRS_MINUTES, ALL_REPAIRS_VARIANTS, True
     if not expanded_budget:
         validate_limits(minutes, max_variants)
@@ -2871,7 +2889,8 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
                 finally:
                     search._let_go(agent, fn)
             if all_repairs and reason not in ('Matched', 'Exact diagnostic needs ordinary review', PROFILE_LEAD):
-                reason = 'Every known repair tried'
+                reason = {'burst_budget': 'Variant limit reached', 'depth_limit': 'Repair depth limit reached'}.get(
+                    search.local_status.get('reason'), 'Supported repair candidates exhausted')
             elif reason not in ('Matched', 'Exact diagnostic needs ordinary review', PROFILE_LEAD):
                 search.check()
                 search.phase = 'random rewrites'

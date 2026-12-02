@@ -1358,6 +1358,15 @@ use the usual order, and every match still passes the ordinary judge.
 For a longer search of one function, open its drawer and expand **Deep permuter · this function**.
 Choose a time limit and maximum candidate compiles, then select **Run deep permuter**.
 
+Project-wide **Try every known repair** gives each eligible function an early turn
+of up to 48 candidate compiles or one minute. It then continues the full search
+on the remaining functions and reuses valid results from the early turns.
+Local proposal batches give a short lead to the highest-priority candidates,
+then sample each applicable family before returning to its other proposals.
+When two measured edits fix separate instruction regions and touch different
+source lines, the Deep Permuter can combine them for another ordinary judge trial.
+
+
 Deep searches give targeted repairs most of the initial budget. Every verified improvement
 earns the whole budget again, so a function that keeps getting closer keeps being searched,
 and after a round that improved it the search passes all run again on the new C. The search
