@@ -959,16 +959,17 @@ class ForkEngine:
                 for r in self.net.store.all("SELECT * FROM functions WHERE project_id=? AND status='matched'",
                                             proj["id"])}
 
-    def _lost_matches(self, fp: ForkProject, matched: dict[tuple[str, str, int], str], log=print):
+    def _lost_matches(self, fp: ForkProject, matched: dict[tuple[str, str, int], str], broken_before: set[str],
+                      log=print):
         """Build the whole project and measure it: the matched functions that don't match now (a unit that no
         longer builds, a function its report no longer has or scores below 100%), by name, with the report and the
-        units that didn't build, for sync to take as they are. A report objdiff can't make loses them all."""
+        units that didn't build, for sync to take as they are. A function in a unit that didn't build before the
+        change either (`broken_before`: a source an agent left mid-edit) isn't counted: that isn't the change's
+        doing, and sync reopens it as it does without one. A report objdiff can't make raises (ObjdiffError,
+        ForkError): what the change did can't be told then."""
         failed: list[str] = []
         fp.build_all(log=log, failed=failed)
-        try:
-            rep = fp.report()
-        except (ObjdiffError, ForkError):
-            return sorted(matched.values()), None, set()
+        rep = fp.report()
         broken = fp.failed_units(failed)
         data = {u.name: _data_symbols(u.target) for u in fp.units()}
         scores: dict[tuple[str, str, int], float] = {}
@@ -980,10 +981,12 @@ class ForkEngine:
                 k = nth[(u["name"], f["name"])]
                 nth[(u["name"], f["name"])] += 1
                 scores[(u["name"], f["name"], k)] = float(f.get("fuzzy_match_percent") or 0)
-        lost = sorted(name for key, name in matched.items() if key[0] in broken or scores.get(key, 0) < 100)
+        lost = sorted(name for key, name in matched.items()
+                      if key[0] not in broken_before and (key[0] in broken or scores.get(key, 0) < 100))
         return lost, rep, broken
 
-    def reanalyse(self, slug: str, step, paths=("config",), fix=False, log=print, matches=False) -> str | None:
+    def reanalyse(self, slug: str, step, paths=("config",), fix=False, log=print, matches=False,
+                  again: list[str] | None = None) -> str | None:
         """A console's improved analysis of its games, applied to a project made before it (Console.on_start): `step`
         changes the project's `paths` (its config, its build tools; its source files keep their ranges, so the work in
         them stays) and may add files (source files for code it found), and says what it found, as a sentence, or None
@@ -992,7 +995,11 @@ class ForkEngine:
         and so does one that differs otherwise than before, unless `fix` (a fix to its build, which may mend part).
         `matches` (a change to its build tools): every function that matched before is measured again, and one that
         no longer matches takes the change back too. The rebuild check never looks at matches, and the sync after it
-        would reopen them, so agents would start rewriting C that was right.
+        would reopen them, so agents would start rewriting C that was right. A unit that didn't build before the
+        change either doesn't count against it (_lost_matches).
+        `again`: a change taken back for a reason that isn't its own is said there (the project didn't build without
+        it either, or objdiff couldn't measure it with it), so the caller can try it again later rather than count it
+        as tried; it stays empty when the change was kept or the change itself was the reason.
         The project's feed says what happened. Returns the sentence (None: nothing changed)."""
         proj, fp, cfg = self.get(slug)
         console = consoles.get(cfg.get("platform"))
@@ -1010,9 +1017,15 @@ class ForkEngine:
                 (fp.root / rel).unlink(missing_ok=True)
 
         measured, broken = None, set()  # (the report the matches were measured by: sync takes it)
+        later = " for now" if again is not None else ""
         with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
             before = (fp.manifest or {}).get("rebuild") or {}
             matched = self._matched_now(proj) if matches else {}
+            broken_before: set[str] = set()
+            if matched:  # (what doesn't build before the change isn't its doing: a source an agent left mid-edit)
+                failed: list[str] = []
+                fp.build_all(log=log, failed=failed)
+                broken_before = fp.failed_units(failed)
             there = untracked()
             try:
                 said = step(fp)
@@ -1027,20 +1040,33 @@ class ForkEngine:
                 # the config says more about the same bytes: a rebuild that differs where it didn't is its doing
                 kept = all(setup) and (not checks or after.get("identical") or not before.get("identical") and (
                     fix or after.get("detail") == before.get("detail")))
-                lost = []
+                lost, unmeasured = [], None
                 if kept and matched:
-                    lost, measured, broken = self._lost_matches(fp, matched, log=log)
-                    kept = not lost
+                    try:
+                        lost, measured, broken = self._lost_matches(fp, matched, broken_before, log=log)
+                    except (ObjdiffError, ForkError) as e:
+                        unmeasured = str(e)
+                    kept = not lost and unmeasured is None
                 if not kept:
                     undo()
-                    for cmd in fp.setup_commands(version):
-                        fp.run(cmd, log=log)
-                    if lost:  # (the objects go back to what the old tools made, so the next measure agrees)
+                    restored = [fp.run(cmd, log=log)[0] for cmd in fp.setup_commands(version)]
+                    if lost or unmeasured is not None:  # (the objects go back to what the old ones made)
                         fp.build_all(log=log)
+                    if unmeasured is not None:
+                        said = (f"a new analysis of the game ({said}) was taken back{later}: objdiff couldn't "
+                                f"measure the project with it, so its matches couldn't be checked ({unmeasured})")
+                        if again is not None:
+                            again.append("objdiff couldn't measure the project")
+                    elif lost:
                         shown = ", ".join(lost[:LOST_SHOWN]) + (f" and {len(lost) - LOST_SHOWN} more"
                                                                if len(lost) > LOST_SHOWN else "")
                         said = (f"a new analysis of the game ({said}) was taken back: {len(lost)} matched "
                                 f"function{'s' * (len(lost) != 1)} no longer matched with it ({shown})")
+                    elif not all(setup) and not all(restored):  # (a source that doesn't compile stops the build)
+                        said = (f"a new analysis of the game ({said}) was taken back{later}: the game doesn't build "
+                                "with it, and doesn't without it either, so that isn't its doing")
+                        if again is not None:
+                            again.append("the project doesn't build")
                     else:
                         said = (f"a new analysis of the game ({said}) was taken back: the game "
                                 f"{'no longer rebuilt byte for byte' if all(setup) else 'no longer built'} with it")

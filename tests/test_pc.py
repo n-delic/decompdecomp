@@ -699,6 +699,162 @@ def test_new_build_tools_that_lose_a_match_are_taken_back(tmp_path, monkeypatch)
     assert status() == {"_func_00401000": "matched", "_func_00401010": "matched"}
 
 
+def _tools_project(tmp_path, monkeypatch):
+    """A PC project of two units, u (_func_00401000) and w (_func_00402000), both matched, on a stand-in build: what
+    its tools do is the text of tools/names.py, `state["broken"]` the units whose source doesn't compile (an agent's
+    edit), `state["setup"]` whether its setup runs. "breaks" tools break w, "flaky" ones make objdiff fail."""
+    from decompnet.app.engine import RomNetwork
+    from decompnet.forks.objdiff import ObjdiffError
+    from decompnet.forks.project import Unit
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    (root / "config" / "v").mkdir(parents=True)
+    (root / "config" / "v" / "functions.json").write_text(json.dumps({"units": {
+        "u": [{"name": "_func_00401000", "addr": 0x401000, "relocs": []}],
+        "w": [{"name": "_func_00402000", "addr": 0x402000, "relocs": []}]}}, indent=1))
+    (root / "tools").mkdir()
+    names = root / "tools" / "names.py"
+    names.write_text("old\n")
+    (root / ".decomp.wtf.json").write_text(json.dumps({"version": "v"}))
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "origin": "scratch", "version": "v",
+                                                  "platform": "pc", "ready": True}, "x")
+    state = {"broken": set(), "setup": True}
+
+    def broken() -> set[str]:
+        return state["broken"] | ({"w"} if names.read_text() == "breaks\n" else set())
+
+    def build_all(self, log=None, failed=None):  # (-k 0: every unit it can, the ones that fail named)
+        if failed is not None:
+            failed.extend(sorted(broken()))
+        return not broken(), ""
+
+    def report(self):  # (a unit that didn't build has no object: objdiff scores its function 0)
+        if names.read_text() == "flaky\n":
+            raise ObjdiffError("objdiff stopped")
+        return {"units": [{"name": unit, "functions": [{"name": fn, "size": "8",
+                                                         "fuzzy_match_percent": 0.0 if unit in broken() else 100.0}]}
+                          for unit, fn in (("u", "_func_00401000"), ("w", "_func_00402000"))]}
+
+    def git(self, *args):  # (undo's checkout puts back what HEAD has)
+        if args[:2] == ("checkout", "HEAD"):
+            names.write_text("old\n")
+        return True, ""
+
+    monkeypatch.setattr(ForkProject, "report", report)
+    monkeypatch.setattr(ForkProject, "units", lambda self: [Unit("u", None, None, "src/auto/u.cpp", False, None),
+                                                            Unit("w", None, None, "src/auto/w.cpp", False, None)])
+    monkeypatch.setattr(ForkProject, "failed_units", lambda self, targets: set(targets))
+    monkeypatch.setattr(ForkProject, "setup_commands", lambda self, version: [["ninja", "prepare"]])
+    monkeypatch.setattr(ForkProject, "run", lambda self, cmd, log=print, **kw: (state["setup"], ""))
+    monkeypatch.setattr(ForkProject, "build_all", build_all)
+    monkeypatch.setattr(ForkProject, "git", git)
+    monkeypatch.setattr(type(consoles.get("pc")), "check_rebuild",
+                        lambda self, fp, version, log=print: {"identical": True})
+    net.forks.sync("p", log=lambda *_: None)
+    assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "matched"}
+
+    def tools(text):
+        def step(fp):
+            names.write_text(text)
+            return "its build has the fixes"
+        return step
+    return net, names, state, tools
+
+
+def _statuses(net) -> dict[str, str]:
+    return {r["name"]: r["status"] for r in net.store.all("SELECT name, status FROM functions")}
+
+
+def _last_feed(net) -> str:
+    return net.store.all("SELECT detail FROM events WHERE kind='analysis' ORDER BY id")[-1]["detail"]
+
+
+def test_a_unit_that_did_not_build_before_new_tools_does_not_take_them_back(tmp_path, monkeypatch):
+    """An agent left w's source mid-edit when the app started, so w doesn't build, with the new tools or without.
+    The guard counted w's matched function as lost, took good tools back, blamed them in the feed, and the start
+    recorded them as tried. A unit that didn't build before the tools isn't their doing: they're kept, and sync
+    reopens w's function as any measure does while its source doesn't compile. A unit the tools break still takes
+    them back, named."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["broken"] = {"w"}
+    again: list[str] = []
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None, matches=True,
+                               again=again) == "its build has the fixes"
+    assert again == [] and names.read_text() == "keeps\n"
+    assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "open"}
+    # w builds again (the agent fixed it), and tools that break it are what's taken back
+    names.write_text("old\n")
+    state["broken"] = set()
+    net.forks.sync("p", log=lambda *_: None)
+    assert net.forks.reanalyse("p", tools("breaks\n"), paths=("tools",), log=lambda *_: None, matches=True,
+                               again=again) is None
+    assert again == [] and names.read_text() == "old\n"
+    assert "1 matched function no longer matched with it (_func_00402000)" in _last_feed(net), _last_feed(net)
+    assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "matched"}
+
+
+def test_new_tools_objdiff_cannot_measure_are_taken_back_for_now(tmp_path, monkeypatch):
+    """objdiff failing to measure the project with the new tools counted every match as lost: the feed named every
+    matched function and the start recorded the tools as tried. Now the tools are taken back for now, the feed says
+    objdiff couldn't measure, no match is touched, and the caller is told to try again."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    again: list[str] = []
+    assert net.forks.reanalyse("p", tools("flaky\n"), paths=("tools",), log=lambda *_: None, matches=True,
+                               again=again) is None
+    assert again == ["objdiff couldn't measure the project"] and names.read_text() == "old\n"
+    said = _last_feed(net)
+    assert "taken back for now: objdiff couldn't measure the project" in said and "_func_" not in said, said
+    assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "matched"}
+
+
+def test_new_tools_for_a_project_that_does_not_build_either_way_are_taken_back_for_now(tmp_path, monkeypatch):
+    """A source that doesn't compile stops the project's setup (`ninja prepare`), with the new tools or without:
+    the feed said the game "no longer built" with them, and the start recorded them as tried. Now it says the game
+    doesn't build either way, and the caller is told to try again. Setup failing only with the tools is theirs."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["setup"] = False
+    again: list[str] = []
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None, matches=True,
+                               again=again) is None
+    assert again == ["the project doesn't build"] and names.read_text() == "old\n"
+    assert "doesn't build with it, and doesn't without it either" in _last_feed(net), _last_feed(net)
+    assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "matched"}
+
+
+@pytest.mark.parametrize(("reasons", "recorded"), [([], "new"), (["objdiff couldn't measure the project"], "old")])
+def test_tools_taken_back_for_a_reason_not_theirs_are_tried_at_the_next_start(tmp_path, monkeypatch, reasons,
+                                                                              recorded):
+    """WindowsPC.on_start records the template's tools version once it has tried them, so they aren't tried again
+    until they change: kept, or taken back for what they did. Taken back for a reason that isn't theirs
+    (forkengine.reanalyse's `again`), the version isn't recorded, and the next start tries them again."""
+    from decompnet.app.engine import RomNetwork
+    from decompnet.consoles.pc import scratch
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    (root / "orig").mkdir(parents=True)
+    (root / "orig" / "v.exe").write_bytes(b"MZ")
+    (root / ".decomp.wtf.json").write_text(json.dumps({"version": "v", "created": "from scratch", "analysis": 7,
+                                                        "tools": "old"}))
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "origin": "scratch", "version": "v",
+                                                  "platform": "pc", "ready": True}, "x")
+    monkeypatch.setattr(scratch, "tools_version", lambda: "new")
+    monkeypatch.setattr(scratch, "missing", lambda *args: None)
+    asked = []
+
+    def reanalyse(slug, step, paths=("config",), fix=False, log=print, matches=False, again=None):
+        asked.append((paths, matches, again is not None))
+        again.extend(reasons)
+        return None
+    monkeypatch.setattr(net.forks, "reanalyse", reanalyse)
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    assert asked == [(("tools",), True, True)]
+    assert json.loads((root / ".decomp.wtf.json").read_text())["tools"] == recorded
+
+
 def test_an_agents_constructor_and_destructor_name_the_functions_they_are(tmp_path, monkeypatch):
     """A Visual C++ game's small exception-using functions are often constructors and destructors, and a class's two
     are at two addresses: named after one address (func_004A8330::func_004A8330), only that one paired. Written as
