@@ -84,4 +84,5 @@ When it won't match
 - Look at how matched neighbours handle the same structs and calls.
 - Stuck (compile_and_diff says when: the brief names the function's move-on number and every result shows the
   count, "no better in 2/6 compiles (move on at 6)"): `release_function` with notes on what you tried and the
-  remaining diff.
+  remaining diff. One claim gets at most twice that number of compiles without a better score (in a row or not);
+  then compile_and_diff takes no more and the release goes through.

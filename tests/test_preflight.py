@@ -12,7 +12,7 @@ import pytest
 
 from decompnet.app import agents as agents_mod
 from decompnet.app.engine import RomNetwork
-from decompnet.forks.project import ForkProject
+from decompnet.forks.project import ForkProject, _ninja_lines
 
 GONE = "/home/olduser/.local/share/uv/tools/decompnet/bin/python"
 
@@ -59,9 +59,11 @@ def test_build_problem_keeps_a_path_with_spaces_whole(tmp_path):
                   f'PY = "{tool}"\nrule cc\n  command = $PY -c $in\n'):  # a top-level variable too
         (root / "build.ninja").write_text(ninja)
         assert fp.build_problem() is None, ninja
-    (root / "build.ninja").write_text(f'rule cc\n  command = "{gone}" -c $in\n')
-    why = fp.build_problem()
-    assert why is not None and gone in why  # the whole path, not its start at the space
+    for ninja in (f'rule cc\n  command = "{gone}" -c $in\n',
+                  f"rule cc\n  command = {shlex.join([gone, '-c'])} $in\n"):  # single-quoted, checked on Windows too
+        (root / "build.ninja").write_text(ninja)
+        why = fp.build_problem()
+        assert why is not None and gone in why, ninja  # the whole path, not its start at the space
     (root / "build.ninja").write_text('rule cc\n  command = "/home/olduser/No$ Such$:Tool/cc" -c $in\n')
     why = fp.build_problem()
     assert why is not None and "/home/olduser/No Such:Tool/cc" in why  # ninja's $  and $: undone
@@ -72,6 +74,26 @@ def test_build_problem_keeps_a_path_with_spaces_whole(tmp_path):
     assert why is not None and "/home/olduser/My," in why
 
 
+
+
+def test_ninja_lines_go_on_by_the_dollars_at_a_lines_end():
+    """A line goes on only when it ends in an odd number of $ ($$ is a dollar), and goes on as many times as it's
+    wrapped: each read here is what ninja 1.13 reads."""
+    assert _ninja_lines("  command = echo a $\n    b $\n    c\nbuild o: r") == ["  command = echo a b c", "build o: r"]
+    assert _ninja_lines("X = a$$\nY = b") == ["X = a$$", "Y = b"]  # a dollar at the end: a line of its own
+    assert _ninja_lines("X = a$$$\n    b\nY = c") == ["X = a$$b", "Y = c"]  # a dollar, then a $ that goes on
+
+
+def test_build_problem_names_a_twice_wrapped_path_whole(tmp_path):
+    """ninja_syntax wraps again when what's left is still past its width: a path with two spaces can end two
+    lines in "$", and the missing program is named from all three."""
+    root = tmp_path / "ws" / "p"
+    root.mkdir(parents=True)
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    (root / "build.ninja").write_text('rule cc\n  command = "/home/olduser/Library/Application $\n'
+                                      '      Support/My $\n      Tools/cc" -c $in\n')
+    why = ForkProject(root).build_problem()
+    assert why is not None and "/home/olduser/Library/Application Support/My Tools/cc" in why
 
 def test_build_problem_doesnt_go_on_from_a_comment(tmp_path):
     """ninja never goes on from a comment, even one ending in "$": the line after it is a line of its own, so its

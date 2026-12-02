@@ -285,6 +285,30 @@ def test_only_the_newest_codes_wait(monkeypatch):
     assert all(sessions.valid(sessions.spend(code)) for code in codes[1:])
 
 
+def test_codes_made_at_once_both_work(monkeypatch):
+    """The TUI's `b` (its own thread) and `decomp serve` run again (the server's thread) make a code at the same
+    moment: neither costs the other its code. The TUI's stops partway, at its second look at the clock (the codes
+    still waiting already read), while the other is made."""
+    sessions, other, done, reads, real = Sessions(), [], threading.Event(), [], time.monotonic
+
+    def server_thread() -> None:
+        other.append(sessions.new_code())
+        done.set()
+
+    def clock() -> float:
+        if threading.current_thread() is threading.main_thread():
+            reads.append(1)
+            if len(reads) == 2:  # (the first is _fresh's own, before it reads the codes)
+                threading.Thread(target=server_thread, daemon=True).start()
+                done.wait(0.5)  # (with the lock the other waits for this one instead: half a second, then on)
+        return real()
+
+    monkeypatch.setattr(sessions_module, "time", argparse.Namespace(monotonic=clock))
+    mine = sessions.new_code()
+    assert done.wait(5)
+    assert sessions.valid(sessions.spend(mine)) and sessions.valid(sessions.spend(other[0]))
+
+
 def test_an_update_restarts_serve_as_serve(monkeypatch):
     """An update replaces the process with the new version, on the same port with the same secret: `decomp serve`
     comes back as `decomp serve`, the app with a window as itself."""
@@ -489,7 +513,7 @@ def test_ctrl_break_stops_serve_as_quit_does(tmp_path):
 
 
 HANGS = """
-import asyncio, socket
+import asyncio, signal, socket
 import uvicorn
 from decompnet.app import cli
 
@@ -506,7 +530,7 @@ sock = socket.socket()
 sock.bind(("127.0.0.1", 0))
 sock.listen()
 server = uvicorn.Server(cli.server_config(app))
-cli._stop_on_signals(server)
+signal.signal(signal.SIGTERM, lambda signum, frame: setattr(server, "should_exit", True))  # the server stops
 print(sock.getsockname()[1], flush=True)
 server.run(sockets=[sock])
 print("stopped", flush=True)
@@ -515,9 +539,9 @@ print("stopped", flush=True)
 
 @pytest.mark.skipif(os.name == "nt", reason="a signal to a process: POSIX")
 def test_a_signal_doesnt_wait_for_a_request_that_never_ends():
-    """A signal's stop gives requests still running SHUTDOWN_GRACE_SECONDS, then ends them, as `decomp stop` doesn't
-    wait at all: with no limit, one that never ended kept the app up for good. The web server as `decomp serve` sets
-    it up (server_config, _stop_on_signals), before an app that hangs."""
+    """A stopped server gives requests still running SHUTDOWN_GRACE_SECONDS, then ends them: with no limit, one that
+    never ended kept the app up for good. The web server as the app sets it up (server_config), stopped by a signal,
+    before an app that hangs. (`decomp serve` doesn't wait at all: a signal there goes to quit_app, _serve.)"""
     from decompnet.app import cli
 
     proc = subprocess.Popen([sys.executable, "-c", HANGS], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

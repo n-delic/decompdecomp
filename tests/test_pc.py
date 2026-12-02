@@ -1231,13 +1231,13 @@ def test_a_game_builds_with_its_own_visual_cpp_or_the_nearest_the_packs_have_and
         older = game(product, build, linker=0xCC if year == "2012" else 0xDE)
         assert (older.pack_version, older.exact, older.blockers()) == ("10.0SP1", False, [])
         assert f"no Visual C++ {year} yet" in older.cannot_match()[0] and "2010 SP1" in older.cannot_match()[0]
-        assert f"set up your own Visual C++ {year} copy in Setup" in older.cannot_match()[0]  # (no 64-bit word)
+        assert f"set up your own Visual C++ {year} copy with its 32-bit compiler in Setup" in older.cannot_match()[0]
     for build, year in ((30137, "2019"), (31937, "2022")):
         newer = game(0x105, build)
         assert (newer.pack_version, newer.exact, newer.blockers()) == ("14.16", False, [])
         assert f"Visual C++ {year}" in newer.cannot_match()[0] and "newer than" in newer.cannot_match()[0]
         assert "ROADMAP.md" in newer.cannot_match()[0]
-        assert f"set up your own Visual C++ {year} copy in Setup" in newer.cannot_match()[0]  # (no 64-bit word)
+        assert f"set up your own Visual C++ {year} copy with its 32-bit compiler in Setup" in newer.cannot_match()[0]
     assert all(not v.endswith("-x64") for v in scratch_pe.RICH_BUILDS.values())
 
 
@@ -3609,9 +3609,11 @@ def test_the_32_bit_sweep_stops_where_the_loaded_code_ends():
 
 def test_the_32_bit_thunk_table_stops_where_the_loaded_code_ends():
     """Review of #302: the thunk table's scan, and the first row looked for before it, ran to the end of .text in the
-    file, so `jmp`s in the padding past VirtualSize joined the table — eating a Ghidra row there — and the padding
-    read as code before the first function. Both stop at what the loader maps; the row past the loaded end stays as
-    Ghidra said it, one byte (the nit the review notes)."""
+    file, so `jmp`s in the padding past VirtualSize joined the table, and the padding read as code before the first
+    function. Both stop at what the loader maps. A Ghidra row past the loaded end (a 5-byte `jmp` in the padding) was
+    a one-byte function; it's dropped, as code the loader never maps. (With such rows dropped, neither bound changes
+    what this finds: a table can only run past the loaded end when the loaded code is all thunks and padding, with no
+    row left to look before. This test now pins the dropped row; the bounds stay, as on the 64-bit path.)"""
     code = bytearray(0x200)
     code[:0x10] = bytes.fromhex("e92b000000e926000000").ljust(0x10, b"\x90")  # two thunks to +0x30
     for at in range(0x10, 0x2E, 5):  # more of them in the file's padding, past what the loader maps
@@ -3622,8 +3624,7 @@ def test_the_32_bit_thunk_table_stops_where_the_loaded_code_ends():
     struct.pack_into("<I", exe, text + 8, 0x10)  # VirtualSize
     pe = scratch_pe.read_pe(bytes(exe))
     assert [(s.vsize, s.size, s.loaded_size) for s in pe.sections[:1]] == [(0x10, 0x200, 0x10)]
-    assert [(f.addr, f.size) for f in scratch_pe.analyse(pe, [_row(TEXT + 0x1F, TEXT + 0x24)])] == \
-        [(TEXT + 0x1F, 1)]
+    assert scratch_pe.analyse(pe, [_row(TEXT + 0x1F, TEXT + 0x24)]) == []
 
 
 @pytest.mark.parametrize("shape", ["rvas", "offsets", "a constant"])

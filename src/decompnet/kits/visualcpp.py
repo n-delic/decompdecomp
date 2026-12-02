@@ -34,6 +34,7 @@ FIRST = 9  # the first 32-bit cl (Visual C++ 2.0); 8.x is Visual C++ 1.x, 16-bit
 BIN = ("bin", "bin/Hostx86/x86", "bin/Hostx64/x86")  # (a 2017 copy's compiler for 32-bit programs, by host)
 
 X64_BIN = ("bin/amd64", "bin/x86_amd64", "bin/Hostx64/x64", "bin/Hostx86/x64")
+X64_FIRST = 14  # the first Visual C++ with a 64-bit compiler (2005, c2.dll 14.x); older copies have none to look for
 
 
 def _children(folder: Path | None) -> list[Path]:
@@ -128,14 +129,21 @@ class VisualCpp(Kit):
         build = self.build(folder)
         if build is None:
             return "its c2.dll has no version resource: decompdecomp can't tell which build it is"
-        say = f"Visual C++ {build}"
+        say = [f"Visual C++ {build}"]
         major = int(build.split(".")[0])
         if major < FIRST:
             return f"Visual C++ {build} is 16-bit (1.x): decompdecomp builds 32-bit programs only"
+        # (#278: many 2005 editions and default installs left the x64 compilers out; a 64-bit game then builds with
+        # another copy or a pack's, so Setup says why this one isn't used. An x64-only copy says nothing here: its
+        # build is all a 32-bit game's note needs.)
+        if major >= X64_FIRST and _bin(folder) is not None and _bin(folder, X64_BIN) is None:
+            say.append("it has no 64-bit compiler (bin/x86_amd64 or bin/amd64 up to 2015, bin/Hostx86/x64 or "
+                       "bin/Hostx64/x64 from 2017 on), so 64-bit games can't use it: install this Visual C++ again "
+                       "with its x64 compilers to get one")
         if any(major in r for r in SDKS) and not self.sdk(folder, build):
-            return (f"{say}; no Windows SDK was found beside it (Windows Kits), so a game's #include <windows.h> "
-                    "won't find its headers")
-        return say
+            say.append("no Windows SDK was found beside it (Windows Kits), so a game's #include <windows.h> won't find "
+                       "its headers")
+        return "; ".join(say)
 
 
 VISUALCPP = VisualCpp()

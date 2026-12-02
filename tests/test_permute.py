@@ -594,6 +594,72 @@ def test_decomp_permuter_reads_a_prototype_with_a_function_pointer_parameter():
                             and "DDctor" not in v and "DDnew_" not in v for v in variants)
 
 
+def test_a_comment_or_a_character_in_a_prototypes_parameters_isnt_one_of_its_brackets():
+    """#331 skipped strings and characters when it found a prototype's end, but not comments: in
+    `extern s32 f(s32 a /* don't */, s32 b); /* can't */` the two apostrophes made one character, which stepped over
+    the `)`, so the prototype ran to the end of the body and a constructor after it wasn't rewritten. A character
+    (`')'`, `','`) isn't a bracket or a comma either."""
+    from decompnet.permuter_gen import Restorer
+
+    source = ("void use(s32 n)\n{\n"
+              "    extern s32 f(s32 a /* don't */, s32 b); /* can't */\n"
+              "    Vec w(2.0f, n);\n"
+              "    extern s32 g(char c[sizeof(')')], char d[sizeof(',')]);\n"
+              "    Vec u(3.0f, n);\n"
+              "}\n")
+    r = Restorer(source, {"s32", "Vec"})
+    assert "extern s32 f(s32 a /* don't */, s32 b); /* can't */" in r.source
+    assert "extern s32 g(char c[sizeof(')')], char d[sizeof(',')]);" in r.source
+    assert "Vec w = DDctor(2.0f, n);" in r.source and "Vec u = DDctor(3.0f, n);" in r.source
+    assert r.restore(r.source) == source
+
+
+def test_a_function_pointer_declared_on_its_own_or_as_a_parameter_is_left_whole():
+    """`s32 (*cb)(s32, s32);` has a temporary's shape, `s32(...)`, and became `DDnew_s32(*cb)(s32, s32)`, which
+    pycparser refused; so did one in the parameters of a prototype returning a pointer, whose `T *name(` the prototype
+    check doesn't see. A pointer declarator in parentheses followed by a parameter list is left whole; with an empty
+    list only where a statement starts, as `n = Foo(*p)();` calls the temporary it builds."""
+    from decompnet.permuter_gen import Restorer
+
+    source = ("void use(s32 n, s32 *p)\n{\n"
+              "    s32 (*cb)(s32, s32);\n"
+              "    extern s32 *fn(s32 (*cb)(s32, s32));\n"
+              "    s32 (*handlers[4])(Foo *, s32);\n"
+              "    static s32 (* const done)(void) = 0;\n"
+              "    s32 (*none)();\n"
+              "    n = Foo(*p)(n, 1);\n"
+              "    n = Foo(*p)();\n"
+              "}\n")
+    r = Restorer(source, {"s32", "Foo"})
+    for line in ("s32 (*cb)(s32, s32);", "extern s32 *fn(s32 (*cb)(s32, s32));", "s32 (*handlers[4])(Foo *, s32);",
+                 "static s32 (* const done)(void) = 0;", "s32 (*none)();"):
+        assert line in r.source
+    assert "n = DDnew_Foo(*p)(n, 1);" in r.source and "n = DDnew_Foo(*p)();" in r.source
+    assert r.restore(r.source) == source
+
+
+@needs_tool
+def test_decomp_permuter_reads_a_function_pointer_declared_on_its_own():
+    """`s32 (*cb)(s32, s32);` in a body became `DDnew_s32(*cb)(s32, s32);`, and pycparser rejected the whole
+    function; likewise one in the parameters of `extern s32 *fn(...)`."""
+    source = ("void use(s32 n)\n{\n"
+              "    extern s32 *fn(s32 (*cb)(s32, s32));\n"
+              "    s32 (*cb)(s32, s32);\n"
+              "    cb = 0;\n"
+              "    n += *fn(cb);\n"
+              "    if (n) return;\n"
+              "}\n")
+    job = {"header": permute.permuter_header(HEADER, source), "source": source, "function": "use", "family": "base",
+           "seed": 1, "count": 8}
+    gen = permute.Generator()
+    try:
+        variants = gen.batch(job)
+    finally:
+        gen.close()
+    assert variants and all("extern s32 *fn(s32 (*cb)(s32, s32));" in v and "s32 (*cb)(s32, s32);" in v
+                            and "DDnew_" not in v for v in variants)
+
+
 def test_macros_called_with_a_type_and_object_like_ones_are_put_in_the_functions_c():
     """`F(int, 0x20) = v` and `MATCH_VOLATILE bool found` aren't C pycparser reads: 13 of an Xbox game's near
     misses stopped at one. A macro called with values stays a call, for the randomizer to move."""

@@ -107,6 +107,46 @@ def test_a_damaged_xbe_or_its_disc_has_no_identity(tmp_path):
     assert XBOX.identity(xbe) is None and XBOX.identity(disc) is None
 
 
+def _tiny_xbe(code: bytes, vsize: int) -> bytes:
+    """An XBE (retail keys) whose one section, .text at 0x11000, is `code`, `vsize` bytes of it mapped: the headers
+    at the base address 0x10000 (the section headers at 0x10180, its name at 0x101C0, the certificate at 0x10200),
+    the section from 0x1000 in the file. Its kernel thunk table is empty, at 0x11100."""
+    base, text, headers = 0x10000, 0x11000, 0x1000
+    head = bytearray(headers)
+    head[:4] = xbox.MAGIC
+    struct.pack_into("<8I", head, 0x104, base, headers, text + len(code) - base, xbox.IMAGE_HEADER, 0, base + 0x200, 1,
+                     base + 0x180)
+    struct.pack_into("<I", head, 0x128, text ^ xbox.KEYS["retail"][0])  # the entry point
+    struct.pack_into("<I", head, 0x158, text + 0x100 ^ xbox.KEYS["retail"][1])  # the kernel thunk table
+    struct.pack_into("<9I", head, 0x180, xbox.EXECUTABLE, text, vsize, headers, len(code), base + 0x1C0, 0, 0, 0)
+    head[0x1C0:0x1C6] = b".text\0"
+    return bytes(head) + code
+
+
+def test_an_xbes_sweep_stops_where_its_loaded_code_ends():
+    """Review of #302: the view writes each section's VirtualSize as at least its bytes in the file (its SHA-1 is the
+    game's identity, so it can't say less), so the PC path's bound at the loaded code didn't apply to XBEs. read_pe
+    reads the XBE's own VirtualSize from the XBE inside the view: .text 0x20 bytes of 0x200 in the file, a
+    `push ebp; mov ebp, esp; pop ebp; ret` at +0x20, which the loader never maps. The view's bytes are as they were."""
+    code = bytearray(0x200)
+    code[:0x20] = bytes.fromhex("31c0c3").ljust(0x20, b"\xcc")  # xor eax, eax; ret
+    code[0x20:0x25] = bytes.fromhex("558bec5dc3")
+    data = _tiny_xbe(bytes(code), 0x20)
+    view = xbox.pe_view(data)
+    assert hashlib.sha1(view).hexdigest() == "c52045a9d3b6519e6f62e8b15faa83fffa2277de"  # (as on main)
+    pe = pc.read_pe(view)
+    text = pe.section_at(0x11000)
+    assert (text.va, text.vsize, text.size, text.loaded_size) == (0x11000, 0x20, 0x200, 0x20)
+    assert pe.section_at(0x11020) is text  # (still in the section: only what the sweep reads stops)
+    rows = [{"entry": 0x11000, "end": 0x11003, "name": "FUN_00011000", "source": "DEFAULT", "purge": 0,
+             "convention": "__cdecl"}]
+    assert [(f.addr, f.size) for f in pc.analyse(pe, rows)] == [(0x11000, 3)]
+    data = _tiny_xbe(bytes(code), 0)  # (no VirtualSize: the file's size, and the sweep reads all of it)
+    pe = pc.read_pe(xbox.pe_view(data))
+    assert pe.section_at(0x11000).loaded_size == 0x200
+    assert [(f.addr, f.size) for f in pc.analyse(pe, rows)] == [(0x11000, 3), (0x11020, 5)]
+
+
 def test_the_xdks_library_sections_are_set_aside(demo, tmp_path):
     xbe = xbox.read_xbe(demo[0].read_bytes())
     assert xbox.library_sections(xbe) == set()

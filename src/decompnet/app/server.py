@@ -16,6 +16,7 @@ import os
 import secrets
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import anyio
@@ -35,8 +36,11 @@ from .support import Jobs, Settings, session_options
 START_PAUSE_SECONDS = 0.02  # between projects in the console work at start (consoles_start)
 
 
-def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Sessions | None = None):
-    """`pair`: `decomp serve`'s browser sessions. The app with its own window passes nothing, and never accepts one."""
+def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Sessions | None = None,
+          on_exit: Callable[[], None] | None = None, on_stay: Callable[[], None] | None = None):
+    """`pair`: `decomp serve`'s browser sessions. The app with its own window passes nothing, and never accepts one.
+    `on_exit`: run first when the process is about to end or restart (`decomp serve` gives its terminal back);
+    `on_stay`: run when an update's restart failed after that, and the process goes on."""
     mcp_url = f"http://127.0.0.1:{port}/mcp"
     build_id = (updates.installed().get("commit") or "")[:12]  # a branch install: the commit it came from
     manager = agents.Manager(net, home, mcp_url)
@@ -56,6 +60,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
 
     def quit_app() -> None:
         """Quit means quit: the window, every helper with everything it started, then the server."""
+        if on_exit is not None:
+            on_exit()
         window.close_app()
         manager.shutdown()
         flush_progress()
@@ -211,14 +217,16 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
         return JSONResponse({"error": str(e)}, status_code=code)
 
     def before_restart() -> None:  # helpers stop now and resume in the new version; the window closes with the process
+        if on_exit is not None:
+            on_exit()
         manager.shutdown()
         flush_progress()
 
     # the app's parts add their routes (routes/__init__.py says which is where); forks come after state and projects,
     # whose autopilot and with_project they use
+    updater = updates.Updater(before_restart, port, secret, serve=pair is not None, restart_failed=on_stay)
     app = routes.App(net, mcp, home, port, secret, mcp_url, build_id, manager, jobs, settings, allowed_hosts,
-                     guard, body, call, fail, updater=updates.Updater(before_restart, port, secret, serve=pair is not None),
-                     busy=busy, quit_app=quit_app, sessions=pair)
+                     guard, body, call, fail, updater=updater, busy=busy, quit_app=quit_app, sessions=pair)
     for part in (pages, state, projects, forks, setup, life, rooms):
         part.register(app)
 

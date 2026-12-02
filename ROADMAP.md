@@ -64,7 +64,12 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Rooms: decompile together | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 Where to start on a gap:
-- **PS4**: Linux x86-64 imports decrypted ELF and judges with strict objdiff. Synthetic tests cover leaf functions and same-file, cross-file and import calls, including rejection of incorrect callees and code. The checked rows are covered by the demo conformance tests. Other rows stay “—” until exercised through the real PS4 engine: twins, permuting, polishing, saves/README cards, rooms, shared knowledge, Check again and verdicts need console-specific validation. Autopilot, header-aware drafts, compiler switching/surveys, source splitting, piece joining, class/structure recovery, reimport and whole-game export remain implementation gaps. Encrypted SELF/PKG and PRX modules are unsupported.
+- **PS4**: Linux x86-64 imports decrypted ELF and judges with strict objdiff. Synthetic tests cover leaf functions and same-file,
+  cross-file and import calls, including rejection of incorrect callees and code. The checked rows are covered by the demo
+  conformance tests. Other rows stay “—” until exercised through the real PS4 engine: twins, permuting, polishing,
+  `saves/README` cards, rooms, shared knowledge, Check again and verdicts need console-specific validation. Autopilot,
+  header-aware drafts, compiler switching/surveys, source splitting, piece joining, class/structure recovery, reimport and
+  whole-game export remain implementation gaps. Encrypted SELF/PKG and PRX modules are unsupported.
 - **Long C++ names in exports and Windows paths.** Progress saves shorten source filenames to fit a filesystem
   component, but ROM exports still write the full symbol name (`rom/export_build.py`), and the save change does not
   account for Windows' 260-character path limit. Extend the same safe naming and path handling to exports and check
@@ -88,21 +93,21 @@ Where to start on a gap:
   2012-2013's with 2010's, a 64-bit game with 2017's 64-bit compiler or, for any other build, your own x64 copy: Newer
   Windows games, below, is the plan for the packs' own compilers. A class’s constructors are one real name
   (`CFoo::CFoo`), so of two at two addresses (a copy constructor) only one can be written as a constructor:
-  names.py would need the mangled signature in "names". A
-  game's own DLLs come along when its folder or .exe is given by path; a dropped .exe comes alone (a browser doesn't
-  hand over the folder), a project made before can't take its DLLs in yet (Reimport analyses the programs
-  a project has), a project restored or cloned asks only for the .exe (`ForkProject.needs` names one file: the DLLs go in
-  `orig/` by hand, as its README says), and a game whose .exe can't start (for ARM, mostly /GL, protected) can't start
-  from its DLLs either. Visual C++ 2017 inlines a file's small functions into their callers, defined before them or after: a
-  project's file that holds two of the original's (about 4 KiB of functions each) needs `split_file` where the second
-  starts before its callers match (the guide says so).
+  names.py would need the mangled signature in "names". A game's own DLLs come along when its folder or .exe is
+  given by path; a dropped .exe comes alone (a browser doesn't hand over the folder), a project made before can't take
+  its DLLs in yet (Reimport analyses the programs a project has), a project restored or cloned asks only for the .exe
+  (`ForkProject.needs` names one file: the DLLs go in `orig/` by hand, as its README says), and a game whose .exe
+  can't start (for ARM, mostly /GL, protected) can't start from its DLLs either. Visual C++ 2017 inlines a file's small
+  functions into their callers, defined before them or after: a project's file that holds two of the original's (about 4 KiB
+  of functions each) needs `split_file` where the second starts before its callers match (the guide says so).
 - **Windows PC debug symbols** (`consoles/pc/debuginfo.py`): Ghidra's function boundaries stay Ghidra's, though a
   PDB gives each function's size; CodeView embedded in the program (NB09, NB11: Visual C++ 4-5 with /PDB:NONE)
   and Visual C++ 4's 16-bit type records aren't read; a class's methods aren't written into its struct (C++ calls a
   method only through a declaration in the class), and optimised code's register locals (2005's S_LOCAL ranges)
   aren't listed. A game's PDB has to be beside its program, or dropped with it, at import: a project made before
   can't take one in yet.
-- **Compiler comparison in project mode** needs a source-file trial and an objdiff-backed apply path for each project console. The current saved-C comparison panel runs on ROM projects, including GBA and PS3.
+- **Compiler comparison in project mode** needs a source-file trial and an objdiff-backed apply path for each project
+  console. The current saved-C comparison panel runs on ROM projects, including GBA and PS3.
 - **Function-end reports** cut MIPS, ARM/Thumb and PPC functions (`engine._cut`) and, in project mode, a console's own
   (`Console.cut_function`: PC's functions.json). DS and GameCube/Wii projects need theirs, so their agents aren't
   offered `report_boundary` yet.
@@ -122,6 +127,16 @@ Where to start on a gap:
   of the project.
 
 ## Recently done
+
+- **decompdecomp on a server: `decomp serve` and its TUI.** A machine with no desktop runs the whole app (the
+  server, the agents, the autopilot, updates) with no window and no tray icon, in the foreground of a terminal
+  (`screen` or `tmux`). In the window's place: a text front end in that terminal (projects, the function map with
+  search, the agents at work and the log; read-only in this first version, docs/TUI.md), and the full GUI in your
+  own browser, paired once by a one-time link through an SSH tunnel. The app still listens on 127.0.0.1 only; a link
+  works once, within 15 minutes, and a session ends with the app. An update restarts it as `decomp serve` again;
+  `kill` or the terminal going away stops it as Quit does. `tests/test_tui.py` runs the TUI against the real app, so
+  an API change that breaks it fails there. Why: long-running agents belong on a machine that stays up, and
+  decompdecomp refused to start without a display.
 
 - **Browse compiler profiles.** Group applied ranges by compiler and arguments, compiler family, or address;
   sort by range count, verification status, compiler name, or address. Expand profiles and the default settings to see function links,
@@ -919,6 +934,12 @@ Before building it, find out:
   IP, so only tunnelled rooms could be listed; room names need limits, and a host or the directory can delist one.
 
 The answer goes here: build it, build part of it, or not, and why.
+
+### `decomp serve`: a TUI that acts, and browsers you can unpair
+
+The TUI only reads. Next, in rough order: a function's source, assembly and diff; actions on functions; steering the
+agents; setup and import ([docs/TUI.md](docs/TUI.md#roadmap) has the list). A paired browser stays paired until the
+app stops: a list of the paired browsers, with a way to end one, would suit a server several people log in to.
 
 ## Later
 
