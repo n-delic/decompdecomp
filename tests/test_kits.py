@@ -207,6 +207,14 @@ def test_setup_says_when_a_copy_has_no_64_bit_compiler(tmp_path, monkeypatch, he
         both = make_vc(tmp_path / x64.replace("/", "-"), "14.0.50727.42", "VC/bin")
         make_vc(both.parent, "14.0.50727.42", x64)
         assert kit.verify(both) == "Visual C++ 14.0.50727.42"
+    unread = make_vc(tmp_path / "vs2005-unread", "14.0.50727.42", "VC/bin")  # (an x64 c2.dll with no version:
+    (unread / "bin" / "x86_amd64").mkdir()  # compilers() can't read it, so no 64-bit compiler, and Setup says why)
+    (unread / "bin" / "x86_amd64" / "cl.exe").write_bytes(b"")
+    (unread / "bin" / "x86_amd64" / "c2.dll").write_bytes(b"")
+    assert not any(c.version.endswith("-x64") for c in kit.compilers(unread))
+    said = kit.verify(unread)
+    assert "its 64-bit compiler (bin/x86_amd64) has a c2.dll with no version resource" in said
+    assert "64-bit games can't use it" in said
     vc6 = make_vc(tmp_path / "vs6", "12.0.8168.0", "VC98/bin")  # (before 2005 Microsoft had no 64-bit compiler)
     assert kit.verify(vc6) == "Visual C++ 12.0.8168.0"
 

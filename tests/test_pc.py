@@ -1260,7 +1260,7 @@ def test_a_64_bit_game_builds_with_the_64_bit_compiler_the_packs_have_and_says_s
     vs2010 = game(0xAB, 40219, linker=0x9D)
     assert vs2010.pack_version == "14.16-x64" and not vs2010.exact
     assert "no 64-bit Visual C++ 2010 yet" in vs2010.cannot_match()[0]
-    # (#278: the user's own copy with its 64-bit compiler builds either exactly, which the import says)
+    # (#278: the user's own copy with its 64-bit compiler builds either, with the nearest build of it they have)
     for older_or_newer, year in ((vs2010, "2010"), (vs2019, "2019")):
         assert f"set up your own Visual C++ {year} copy with its 64-bit compiler in Setup" in \
             older_or_newer.cannot_match()[0]
