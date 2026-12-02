@@ -2643,13 +2643,20 @@ def split_address_tables_after_return(functions, data, image, order, console, ow
                 continue
             removed.update(range(start,end,4))
             result.append(replace(fn, lines=fn.lines[:index], labels={label for label in fn.labels if label < entry}))
-            result.append(replace(fn, name=f'func_{following:08X}', vram=following, rom=end,
+            result.append(replace(fn, name=_scoped_name(fn, following), vram=following, rom=end,
                                   lines=fn.lines[(end-fn.rom)//4:],
                                   labels={label for label in fn.labels if label >= following}))
             break
         else:
             result.append(fn)
     return result, removed
+
+
+def _scoped_name(fn, vram):
+    """Preserve any overlay/segment suffix (e.g. _program_80200000_43) when splitting a function."""
+    prefix = f'func_{fn.vram:08X}'
+    suffix = fn.name[len(prefix):] if fn.name.startswith(prefix) else ''
+    return f'func_{vram:08X}{suffix}'
 
 
 def split_aligned_frames(functions, data, image, order, console, owner, segments, entered):
@@ -2678,7 +2685,7 @@ def split_aligned_frames(functions, data, image, order, console, owner, segments
         split = fn.vram+size
         head, tail = fn.lines[:size//4], fn.lines[size//4:]
         result.append(replace(fn, lines=head, labels={label for label in fn.labels if label < split}))
-        result.append(replace(fn, name=f'func_{split:08X}', vram=split, rom=start, lines=tail,
+        result.append(replace(fn, name=_scoped_name(fn, split), vram=split, rom=start, lines=tail,
                               labels={label for label in fn.labels if label >= split}))
     return result
 
@@ -2708,7 +2715,7 @@ def split_alignment_after_leaf(functions, data, image, order, console, owner, se
             result.append(fn)
             continue
         result.append(replace(fn,lines=fn.lines[:split-2],labels={label for label in fn.labels if label<address-8}))
-        result.append(replace(fn,name=f'func_{address-8:08X}',vram=address-8,rom=end-8,lines=fn.lines[split-2:],labels=set()))
+        result.append(replace(fn,name=_scoped_name(fn, address-8),vram=address-8,rom=end-8,lines=fn.lines[split-2:],labels=set()))
     return result
 
 

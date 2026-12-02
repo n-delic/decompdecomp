@@ -307,10 +307,13 @@ def add(config, workdir, image, rom, boot_ranges, log):
         boot_chunked_bits.drop_impossible_bss(segments)
     repeated = {vram for vram, _, _ in programs if sum(vram == other for other, _, _ in programs) > 1}
     # Distinct starting addresses can still overlap when one program extends
-    # into another overlay's slot; all programs then need scoped symbols.
-    overlapping = any(a < b+len(bt)+len(bd) and b < a+len(at)+len(ad)
-                      for i, (a, at, ad) in enumerate(programs)
-                      for b, bt, bd in programs[i+1:])
+    # into another overlay's slot; overlapping programs need scoped symbols,
+    # while non-overlapping resident programs keep their plain names.
+    overlapping = {
+        i for i, (a, at, ad) in enumerate(programs)
+        if any(a < b+len(bt)+len(bd) and b < a+len(at)+len(ad)
+               for j, (b, bt, bd) in enumerate(programs) if j != i)
+    }
     replacing = any(boot_brs.replacement_entry(rom[0x1000:0x1010], text)
                     and vram < base + end - start and base < vram + len(text) + len(data)
                     for vram, text, data in programs for start, end, base in boot_ranges)
@@ -365,9 +368,13 @@ def add(config, workdir, image, rom, boot_ranges, log):
         if len(data) > tail:
             parts.append([start + len(text), 'data', name])
         segment = dict(name=name, type='code', start=start, vram=vram, subsegments=parts)
-        if overlapping or replacing:
-            segment.update(exclusive_ram_id='replaced_boot' if replacing else f'gzip_slot_{vram:08X}', symbol_name_format=f'$VRAM_{name}',
+        if replacing:
+            segment.update(exclusive_ram_id='replaced_boot', symbol_name_format=f'$VRAM_{name}',
                            symbol_name_format_no_rom=f'$VRAM_{name}')
+        elif overlapping:
+            segment.update(exclusive_ram_id=f'gzip_slot_{vram:08X}')
+            if index in overlapping:
+                segment.update(symbol_name_format=f'$VRAM_{name}', symbol_name_format_no_rom=f'$VRAM_{name}')
         segments.append(segment)
         if tail:
             segments.append(dict(type='bin', start=start + len(text) + len(data) - tail))

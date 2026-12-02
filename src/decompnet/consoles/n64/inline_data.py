@@ -61,6 +61,8 @@ _LITERALS = (
     # The task's verified boot and text pointers address RSP code in this DMA bank.
     # Keep the microcode's tail out of the VR4300 function inventory.
     ('000000000000000009000419', 5736, 5728, '4a6a97f4bc7f9fd0382c92e810f62763d18bc0674515ea23f03ef2abe90df621'),
+    # Inline constant loaded by lw in the resident program between randf and sinf.
+    ('00000000000000003c07000a', 48, 16, 'd4a69617ae48e3fa16b69c4138687f7ee6d39cc82b3e786150426831a41464d9'),
 )
 
 

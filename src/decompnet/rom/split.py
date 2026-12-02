@@ -964,6 +964,23 @@ def _finish_split(workdir, rom_name, config, image, console, compiler, gp, out, 
     unique = repair(unique, data, rom, console, segments, symbols=symbols or (), log=log, inline_data=inline_data,
                     excluded=excluded)
     unique = merge_switch_cases(unique, data, rom, big_endian, segments)
+    # A repair pass can recover identically-named entries in distinct overlay segments.
+    from collections import Counter
+
+    name_counts = Counter(fn.name for fn in unique)
+    if any(count > 1 for count in name_counts.values()):
+        reseen: dict[str, int] = {}
+        deduped = []
+        for fn in unique:
+            if name_counts[fn.name] > 1:
+                fn.name = f"{fn.segment}_{fn.name}"
+            if fn.name in reseen:
+                if reseen[fn.name] == fn.rom:
+                    continue
+                fn.name = f"{fn.name}_{fn.rom:X}"
+            reseen[fn.name] = fn.rom
+            deduped.append(fn)
+        unique = deduped
     # A later repair can recover code over a former gap; only retain exclusions
     # that remain outside every function in the same ROM-to-RAM mapping.
     excluded = [(lo, vram, size) for lo, vram, size in excluded if not any(
