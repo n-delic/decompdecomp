@@ -136,10 +136,17 @@ class VisualCpp(Kit):
         # (#278: many 2005 editions and default installs left the x64 compilers out; a 64-bit game then builds with
         # another copy or a pack's, so Setup says why this one isn't used. An x64-only copy says nothing here: its
         # build is all a 32-bit game's note needs.)
-        if major >= X64_FIRST and _bin(folder) is not None and _bin(folder, X64_BIN) is None:
-            say.append("it has no 64-bit compiler (bin/x86_amd64 or bin/amd64 up to 2015, bin/Hostx86/x64 or "
-                       "bin/Hostx64/x64 from 2017 on), so 64-bit games can't use it: install this Visual C++ again "
-                       "with its x64 compilers to get one")
+        # (the same test compilers() makes, so the note and the compilers a 64-bit game can use always agree)
+        if major >= X64_FIRST and _bin(folder) is not None and not any(c.version.endswith("-x64")
+                                                                        for c in self.compilers(folder)):
+            if (x64 := _bin(folder, X64_BIN)) is None:
+                say.append("it has no 64-bit compiler (bin/x86_amd64 or bin/amd64 up to 2015, bin/Hostx86/x64 or "
+                           "bin/Hostx64/x64 from 2017 on), so 64-bit games can't use it: install this Visual C++ "
+                           "again with its x64 compilers to get one")
+            else:
+                say.append(f"its 64-bit compiler ({x64.relative_to(folder).as_posix()}) has a c2.dll with no "
+                           "version resource, so 64-bit games can't use it: install this Visual C++ again with its "
+                           "x64 compilers to get a whole one")
         if any(major in r for r in SDKS) and not self.sdk(folder, build):
             say.append("no Windows SDK was found beside it (Windows Kits), so a game's #include <windows.h> won't find "
                        "its headers")

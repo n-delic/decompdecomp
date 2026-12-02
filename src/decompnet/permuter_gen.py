@@ -385,7 +385,8 @@ def expand_macros(header: str) -> str:
 def _call_args(text: str, at: int) -> tuple[list[str], int] | None:
     """The arguments of the call whose `(` is at `at` (split at its own commas), and where it ends; None if it
     doesn't close on this text. A bracket or comma in a string, a character or a comment isn't the call's
-    (`f(char s[sizeof("(")])`, `f(s32 a /* don't */, s32 b)`)."""
+    (`f(char s[sizeof("(")])`, `f(s32 a /* don't */, s32 b)`). The permuter's own text has no comments by then
+    (plain_c takes them out before a Restorer reads it): this is for one given raw C, as the tests give it."""
     depth, args, start, i = 0, [], at + 1, at
     while i < len(text):
         ch = text[i]
