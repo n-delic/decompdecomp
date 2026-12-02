@@ -487,16 +487,7 @@ def test_a_signal_stops_serve_as_quit_does(tmp_path, signame):
         serve.stop()
 
 
-def no_console() -> bool:
-    """Ctrl-Break is sent through the console this process shares with its children (GenerateConsoleCtrlEvent).
-    pytest started from an IDE may have none, and sending one there fails with WinError 6, "The handle is invalid"."""
-    import ctypes
-
-    return not ctypes.windll.kernel32.GetConsoleWindow()
-
-
 @pytest.mark.skipif(os.name != "nt", reason="Ctrl-Break: Windows")
-@pytest.mark.skipif(os.name == "nt" and no_console(), reason="no console to send Ctrl-Break through")
 def test_ctrl_break_stops_serve_as_quit_does(tmp_path):
     """Windows' Ctrl-Break (SIGBREAK) ends `decomp serve` through quit_app too, and exits 0: not 0xC000013A, which is
     a process Ctrl-Break ended where it stood. (The signal test above can't send it: it's POSIX only.)"""
@@ -505,8 +496,8 @@ def test_ctrl_break_stops_serve_as_quit_does(tmp_path):
         serve.link()  # (printed once its handlers are in place)
         try:
             serve.proc.send_signal(signal.CTRL_BREAK_EVENT)
-        except OSError as e:  # a console no_console() didn't catch: the environment, not the app
-            pytest.skip(f"couldn't send Ctrl-Break: {e}")
+        except OSError as e:  # no console to send it through (pytest from an IDE): the environment, not the app
+            pytest.skip(f"no console to send Ctrl-Break through: {e}")
         assert serve.proc.wait(timeout=30) == 0, "\n".join(serve.lines)
     finally:
         serve.stop()
@@ -583,4 +574,6 @@ def test_a_signal_doesnt_wait_for_a_request_that_never_ends():
     finally:
         if hanging is not None:
             hanging.close()
-        proc.kill()
+        if proc.poll() is None:  # as Serve.stop does: killed and reaped, not left to GC
+            proc.kill()
+            proc.wait(timeout=10)
