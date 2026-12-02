@@ -18,7 +18,7 @@ processors (PowerPC's `lfs` from the small data, x86's `fld`) have no reader yet
 import re
 import struct
 
-LIMIT = 16  # symbols per function
+LIMIT = 256  # symbols per function (a 3,047-instruction N64 renderer loads 109 pool constants; the library combines them all)
 _LOAD = re.compile(r'\b(lwc1|ldc1)\s+\$\w+\s*,\s*%(?:lo\(\s*([A-Za-z_]\w*)\s*\)\s*\(\s*\$at\s*\)|gp_rel\(\s*([A-Za-z_]\w*)\s*\)\s*\(\s*\$gp\s*\))')
 
 

@@ -204,3 +204,11 @@ def test_a_second_function_at_the_same_address_still_makes_a_word_shared():
     net.xrefs = lambda proj: {'used_by': net.used_by, 'used_by_ids': {0x8000930C: {1, 2}}}
     assert float_literal_words.read(net, PROJ, dict(FN, id=1)) == {}
     assert net.reads == 0
+
+
+def test_every_pool_constant_of_a_large_function_is_a_candidate():
+    """A 3,047-instruction SN GCC 2.8.1 renderer loads 109 pool floats and doubles; sixteen were offered, all of them
+    together took it from 83374 to 69338 (-mfp32)."""
+    asm = 'glabel f\n' + ''.join(f'/* 0 0 0 */  lui $at, %hi(D_8000{0x1880 + 4 * i:04X})\n'
+                                 f'/* 0 0 0 */  lwc1 $fv0, %lo(D_8000{0x1880 + 4 * i:04X})($at)\n' for i in range(40))
+    assert len(float_literal_words.loads(asm)) == 40
