@@ -1000,3 +1000,61 @@ def test_loop_cursor_pass_scores_fixed_index_through_advancing_cursor(monkeypatc
 
     assert search.loop_cursor_pass(AGENT, net.project_row('game'), fn, 35, None) == 15
     assert any('sum += cursor[1] + cursor[2];' in candidate for candidate in tried)
+
+
+def test_shared_queue_generates_once_and_distributes_without_duplicates():
+    shared = {'deadline': 1e9, 'extendable': False}
+    ready = threading.Event()
+    lanes = [deep_parallel.Lane(i, 3, 1e9, ready, shared=shared) for i in range(3)]
+    built = []
+    barrier = threading.Barrier(3)
+    claimed_by_lane = [[] for _ in range(3)]
+
+    def build():
+        built.append(1)
+        items = [f'int f(void) {{ return {i}; }}' for i in range(12)]
+        return items, {c: 'fam' for c in items}, set(), None, None
+
+    def worker(lane):
+        barrier.wait(timeout=5)
+        entry = lane.shared_candidates(('src', False, False, False, 0), build, lambda: None)
+        while True:
+            batch = entry.claim(2)
+            if not batch:
+                break
+            claimed_by_lane[lane.index].extend(batch)
+
+    threads = [threading.Thread(target=worker, args=(lane,)) for lane in lanes]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+
+    assert len(built) == 1
+    all_claimed = [c for chunk in claimed_by_lane for c in chunk]
+    assert len(all_claimed) == 12
+    assert len(set(all_claimed)) == 12
+
+
+def test_neutral_plateau_pass_uses_lookahead_window(monkeypatch):
+    net = setup(monkeypatch)
+    fn = {**net.function(), 'name': 'f', 'best_source': 'int f(void) { return 0; }'}
+    search = deep_permuter.Search(net, 1, 20, Log())
+    candidates = [f'int f(void) {{ return {i}; }}' for i in range(1, 7)]
+    monkeypatch.setattr('decompnet.app.draft_repairs.variants', lambda *a, **k: list(candidates))
+    monkeypatch.setattr(search, '_score', lambda agent, proj, fn, candidate, best, fork: 40)
+    ensured = []
+    from decompnet.app import deep_lookahead
+    original_ensure = deep_lookahead.Window.ensure
+    def spy_ensure(self, sources):
+        ensured.append(list(sources))
+        return original_ensure(self, sources)
+    monkeypatch.setattr(deep_lookahead.Window, 'ensure', spy_ensure)
+    search.neutral_plateau_pass(SimpleNamespace(id=1, name='a'), net.project_row('game'), fn, 30, None)
+    assert ensured and len(ensured[0]) == 6
+
+
+def test_lookahead_window_accepts_initial_depth():
+    from decompnet.app import deep_lookahead
+    w = deep_lookahead.Window(None, None, None, None, None, initial_depth=deep_lookahead.MAXIMUM_DEPTH)
+    assert w.depth == deep_lookahead.MAXIMUM_DEPTH

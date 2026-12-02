@@ -7,10 +7,10 @@ MAXIMUM_DEPTH=8  # measured: 24 compile slots were 15% busy at a depth of two to
 
 
 class Window:
-    def __init__(self,search,agent,proj,fn,fork):
+    def __init__(self,search,agent,proj,fn,fork,*,initial_depth=3):
         self.search,self.agent,self.proj,self.fn,self.fork=search,agent,proj,fn,fork
         self.stack=ExitStack()
-        self.depth=3
+        self.depth=max(1, min(MAXIMUM_DEPTH, initial_depth))
         self.tickets=[]
 
     def ensure(self,sources):

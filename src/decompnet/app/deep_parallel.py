@@ -1,6 +1,7 @@
 """Independent deep-search paths with one function budget and one published result."""
 import threading
 import time
+from collections import deque
 from concurrent.futures import as_completed
 
 from ..network import NetworkError
@@ -11,6 +12,50 @@ def validate_threads(count):
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 256:
         raise NetworkError('Choose 1–256 threads per function.')
     return count
+
+
+class SharedQueue:
+    """Single-producer, multi-consumer candidate queue shared across a function's parallel lanes."""
+
+    def __init__(self):
+        self.ready = threading.Event()
+        self.lock = threading.Lock()
+        self.queue = deque()
+        self.labels = {}
+        self.allocation_lane = set()
+        self.cursor = None
+        self.incoming = None
+        self.error = None
+
+    def wait(self, check):
+        while not self.ready.wait(0.05):
+            check()
+        if self.error is not None:
+            raise self.error
+
+    def finish(self, queue, labels, allocation_lane, cursor, incoming):
+        self.queue = deque(queue)
+        self.labels = dict(labels)
+        self.allocation_lane = set(allocation_lane)
+        self.cursor = cursor
+        self.incoming = incoming
+
+    def claim(self, count, refill=None):
+        """Pop up to `count` candidates for this lane, refilling from a shared stream if empty."""
+        with self.lock:
+            while not self.queue and self.incoming is not None and refill is not None:
+                batch, batch_labels, batch_alloc, batch_cursor = refill(self.incoming)
+                if batch is None:
+                    self.incoming = None
+                    break
+                self.labels.update(batch_labels)
+                self.allocation_lane.update(batch_alloc)
+                self.cursor = batch_cursor
+                self.queue.extend(batch)
+            claimed = []
+            while self.queue and len(claimed) < count:
+                claimed.append(self.queue.popleft())
+            return claimed
 
 
 class Lane:
@@ -36,6 +81,33 @@ class Lane:
         self.preflight_done = True
         if self.index == 0:
             self.ready.set()
+
+    def acquire_shared_candidates(self, key):
+        """Return (SharedQueue, is_owner) for this key across all lanes of this function."""
+        cache_lock = self.shared.setdefault('candidates_lock', threading.Lock())
+        cache = self.shared.setdefault('candidates', {})
+        with cache_lock:
+            entry = cache.get(key)
+            owner = entry is None
+            if owner:
+                entry = SharedQueue()
+                cache[key] = entry
+        return entry, owner
+
+    def shared_candidates(self, key, build, check):
+        """Generate and rank candidates once per key across all lanes of this function."""
+        entry, owner = self.acquire_shared_candidates(key)
+        if owner:
+            try:
+                entry.finish(*build())
+            except BaseException as exc:
+                entry.error = exc
+                raise
+            finally:
+                entry.ready.set()
+            return entry
+        entry.wait(check)
+        return entry
 
 
 def run(net, slug, name, minutes, variants, log, profiles, count, *, rank_candidates=False, all_repairs=False):

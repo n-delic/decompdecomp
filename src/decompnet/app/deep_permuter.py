@@ -936,26 +936,37 @@ class Search(Permuter):
                 continue
             done.add(state)
             frontier, allowance = [(state, path)], min(budget, self.NEUTRAL_STATE)
+            from .deep_lookahead import MAXIMUM_DEPTH, Window
             for _ in range(self.NEUTRAL_DEPTH):
                 rows = [[(family, child, trail) for family, child in children(parent)] for parent, trail in frontier]
                 neutral = []
-                for family, child, trail in (item for row in itertools.zip_longest(*rows) for item in row if item):
-                    if allowance <= 0 or not lowest:
-                        break
-                    if child not in scored:
-                        allowance -= 1
-                        budget -= 1
-                        self.check()
-                        with repair_trial({'kind': 'deep local repair', 'family': '+'.join(trail + (family,))}):
-                            scored[child] = self._score(agent, proj, fn, child, lowest, fork)
-                    score = scored[child]
-                    if score is None or child in done:
-                        continue
-                    if score < level:
-                        heapq.heappush(states, (score, next(order), child, trail + (family,)))
-                        lowest = min(lowest, score)
-                    elif score == level:
-                        neutral.append((family, (child, trail + (family,))))
+                level_items = [item for row in itertools.zip_longest(*rows) for item in row if item]
+                with Window(self, agent, proj, fn, fork, initial_depth=MAXIMUM_DEPTH) as ahead:
+                    for idx, (family, child, trail) in enumerate(level_items):
+                        if allowance <= 0 or not lowest:
+                            break
+                        if child not in scored:
+                            limit_ahead = min(ahead.depth, allowance)
+                            upcoming = [child]
+                            for _, next_child, _ in level_items[idx + 1:]:
+                                if len(upcoming) >= limit_ahead:
+                                    break
+                                if next_child not in scored:
+                                    upcoming.append(next_child)
+                            ahead.ensure(upcoming)
+                            allowance -= 1
+                            budget -= 1
+                            self.check()
+                            with repair_trial({'kind': 'deep local repair', 'family': '+'.join(trail + (family,))}):
+                                scored[child] = self._score(agent, proj, fn, child, lowest, fork)
+                        score = scored[child]
+                        if score is None or child in done:
+                            continue
+                        if score < level:
+                            heapq.heappush(states, (score, next(order), child, trail + (family,)))
+                            lowest = min(lowest, score)
+                        elif score == level:
+                            neutral.append((family, (child, trail + (family,))))
                 if allowance <= 0 or not lowest or not neutral:
                     break
                 frontier = [item for _, item in self.neutral_frontier(neutral, self.NEUTRAL_WIDTH)]
@@ -1713,85 +1724,18 @@ class Search(Permuter):
                 if child not in self.local_seen] if (shape['register_only'] or shape['scheduling'] or shape['allocation_schedule']) else []
             bit_pass = bool(bit_choices) and not focused_pass
             cleanup_pass = bool(cleanup) and not focused_pass and not bit_pass
-            if focused_pass:
-                choices = [child for _,child in focused_choices]
-                labels.update({child:family for family,child in focused_choices})
-            elif bit_pass:
-                choices = [child for _,child in bit_choices]
-                labels.update({child:family for family,child in bit_choices})
-            elif cleanup_pass:
-                choices = [child for _, child in cleanup]
-                labels.update({child: family for family, child in cleanup})
-            else:
-                if pool is not None and ACTIVE.get() is None:
-                    self.phase = 'generating local proposals'
-                    self.report(force=True)
-                    def generation_check():
-                        self.check()
-                        self.report()
-                    proposals=pool.proposal_pool()
-                    if pool.maximum and hasattr(proposals,'stream'):
-                        incoming=iter(proposals.stream(args,options,generation_check))
-                        choices,generated_labels,elapsed=next(incoming,([],{},0))
-                    else:
-                        choices,generated_labels,elapsed=proposals.generate(args,options,generation_check)
-                    labels.update(generated_labels)
-                    pool.metrics.add('local_generation',elapsed)
-                    self.phase = ordinary_phase
-                else:
-                    choices = draft_repairs.variants(*args,labels=labels,**options)
-                if not fork and proj['arch'] == 'mips' and compiler_for(self.net.cfg(proj), fn['vram'], fn).get('toolchain') == 'gcc-2.7.2-kmc':
-                    from . import generation_calls
-                    instructions = repair_ranking.instruction_rows(rows)
-                    focused = [pair for result in generation_calls.library([
-                        ('decomprepair.kmc_operand_repairs.variants', (source, fn['name'], header, instructions)),
-                        ('decomprepair.kmc_type_repairs.variants', (source, fn['name'], header, instructions))])
-                        for pair in generation_calls.pairs(result)]
-                    for family, candidate in focused:
-                        labels[candidate] = family
-                        choices.insert(0, candidate)
-                from . import hazard_line_repairs
-                for family,candidate in hazard_line_repairs.variants(source,fn['name'],header,proj['arch'],rows):
-                    labels[candidate]=family
-                    choices.append(candidate)
-                from . import targeted_debug_layout
-                for family,candidate in targeted_debug_layout.variants(source,fn['name'],header,proj['arch'],flags,
-                        {'rows':rows,'repair_locations':located(source)}):
-                    labels[candidate]=family
-                    choices.insert(0,candidate)
-                from . import scan_load_repairs
-                guided_scans=scan_load_repairs.variants(source,fn['name'],header,proj['arch'],rows,located(source))
-                for family,candidate in guided_scans:labels[candidate]=family
-                choices=list(dict.fromkeys([c for _,c in guided_scans]+choices))
-                from . import targeted_storage_repairs
-                for family,candidate in targeted_storage_repairs.variants(source,fn['name'],header,proj['arch'],rows,located(source)):
-                    labels[candidate]=family
-                    choices.append(candidate)
-                from . import expression_recipes
-                for candidate in expression_recipes.variants(self.net, lineage.profile, source):
-                    labels[candidate] = 'learned_expression'
-                    choices.append(candidate)
-                stack = stack_padding_repairs.grow(source, fn['name'], proj['arch'], rows)
-                for candidate in stack:
-                    labels.setdefault(candidate, 'stack_padding')
-                from . import branch_frame_recovery
-                branch_frames=branch_frame_recovery.variants(source,fn["name"],header,proj["arch"],rows)
-                for family,candidate in branch_frames:labels[candidate]=family
-                choices += [s for _,s in branch_frames]
-                choices += stack
-                from decomprepair import normalization_repairs
-                normalization_repairs.extend_frame(choices, labels, source, fn['name'], proj['arch'], rows)
-                for family, candidate in permuter_local.variants(source, fn['name']):
-                    labels.setdefault(candidate, family)
-                    choices.append(candidate)
-            from . import cross_function_repairs
-            cross = cross_function_repairs.variants(self.net, proj, fn, source, header) if not fork else []
-            for family, candidate in cross:
-                labels[candidate] = family
-                choices.append(candidate)
+            lane = getattr(self, "parallel_lane", None)
+            use_shared_queue = lane is not None and hasattr(lane, 'acquire_shared_candidates') and getattr(lane, 'count', 1) > 1
+            shared_entry = None
+            shared_owner = True
+            if use_shared_queue:
+                shared_key = (source, focused_pass, bit_pass, cleanup_pass, self.refinement_rounds % 2)
+                shared_entry, shared_owner = lane.acquire_shared_candidates(shared_key)
             def prepare_choices(choices,labels=labels,feedback=feedback,source=source,rows=rows,
                                 proj=proj,fn=fn,lineage=lineage,path=path,header=header,
-                                source_locations=source_locations,branch_frames=branch_frames,loan=loan,bit_pass=bit_pass):
+                                source_locations=source_locations,branch_frames=(),loan=loan,bit_pass=bit_pass,
+                                lane=lane,use_shared_queue=use_shared_queue):
+                from . import cross_function_repairs
                 for candidate in choices:self.efficiency.generated(labels.get(candidate,'local_repair'),candidate)
                 families = list(dict.fromkeys(labels.get(c, 'local_repair') for c in choices))
                 from . import region_repairs
@@ -1832,34 +1776,151 @@ class Search(Permuter):
                 priority = repair_ranking.evidence_priority(rank_rows)
                 queue.sort(key=lambda candidate: priority.get(labels.get(candidate), len(priority)))
                 if loan:queue=feedback.continuation(source,queue,labels,self.local_seen)
-                lane = getattr(self, "parallel_lane", None)
-                if lane is not None:
+                if lane is not None and not use_shared_queue:
                     queue = [c for c in queue if int(hashlib.sha256(c.encode()).hexdigest(),16)%lane.count == lane.index]
                 return queue,allocation_lane,cursor
-            queue,allocation_lane,cursor=prepare_choices(choices)
+            if shared_owner:
+                try:
+                    if focused_pass:
+                        choices = [child for _,child in focused_choices]
+                        labels.update({child:family for family,child in focused_choices})
+                    elif bit_pass:
+                        choices = [child for _,child in bit_choices]
+                        labels.update({child:family for family,child in bit_choices})
+                    elif cleanup_pass:
+                        choices = [child for _, child in cleanup]
+                        labels.update({child: family for family, child in cleanup})
+                    else:
+                        if pool is not None and ACTIVE.get() is None:
+                            self.phase = 'generating local proposals'
+                            self.report(force=True)
+                            def generation_check():
+                                self.check()
+                                self.report()
+                            proposals=pool.proposal_pool()
+                            if pool.maximum and hasattr(proposals,'stream'):
+                                incoming=iter(proposals.stream(args,options,generation_check))
+                                choices,generated_labels,elapsed=next(incoming,([],{},0))
+                            else:
+                                choices,generated_labels,elapsed=proposals.generate(args,options,generation_check)
+                            labels.update(generated_labels)
+                            pool.metrics.add('local_generation',elapsed)
+                            self.phase = ordinary_phase
+                        else:
+                            choices = draft_repairs.variants(*args,labels=labels,**options)
+                        if not fork and proj['arch'] == 'mips' and compiler_for(self.net.cfg(proj), fn['vram'], fn).get('toolchain') == 'gcc-2.7.2-kmc':
+                            from . import generation_calls
+                            instructions = repair_ranking.instruction_rows(rows)
+                            focused = [pair for result in generation_calls.library([
+                                ('decomprepair.kmc_operand_repairs.variants', (source, fn['name'], header, instructions)),
+                                ('decomprepair.kmc_type_repairs.variants', (source, fn['name'], header, instructions))])
+                                for pair in generation_calls.pairs(result)]
+                            for family, candidate in focused:
+                                labels[candidate] = family
+                                choices.insert(0, candidate)
+                        from . import hazard_line_repairs
+                        for family,candidate in hazard_line_repairs.variants(source,fn['name'],header,proj['arch'],rows):
+                            labels[candidate]=family
+                            choices.append(candidate)
+                        from . import targeted_debug_layout
+                        for family,candidate in targeted_debug_layout.variants(source,fn['name'],header,proj['arch'],flags,
+                                {'rows':rows,'repair_locations':located(source)}):
+                            labels[candidate]=family
+                            choices.insert(0,candidate)
+                        from . import scan_load_repairs
+                        guided_scans=scan_load_repairs.variants(source,fn['name'],header,proj['arch'],rows,located(source))
+                        for family,candidate in guided_scans:labels[candidate]=family
+                        choices=list(dict.fromkeys([c for _,c in guided_scans]+choices))
+                        from . import targeted_storage_repairs
+                        for family,candidate in targeted_storage_repairs.variants(source,fn['name'],header,proj['arch'],rows,located(source)):
+                            labels[candidate]=family
+                            choices.append(candidate)
+                        from . import expression_recipes
+                        for candidate in expression_recipes.variants(self.net, lineage.profile, source):
+                            labels[candidate] = 'learned_expression'
+                            choices.append(candidate)
+                        stack = stack_padding_repairs.grow(source, fn['name'], proj['arch'], rows)
+                        for candidate in stack:
+                            labels.setdefault(candidate, 'stack_padding')
+                        from . import branch_frame_recovery
+                        branch_frames=branch_frame_recovery.variants(source,fn["name"],header,proj["arch"],rows)
+                        for family,candidate in branch_frames:labels[candidate]=family
+                        choices += [s for _,s in branch_frames]
+                        choices += stack
+                        from decomprepair import normalization_repairs
+                        normalization_repairs.extend_frame(choices, labels, source, fn['name'], proj['arch'], rows)
+                        for family, candidate in permuter_local.variants(source, fn['name']):
+                            labels.setdefault(candidate, family)
+                            choices.append(candidate)
+                    from . import cross_function_repairs
+                    cross = cross_function_repairs.variants(self.net, proj, fn, source, header) if not fork else []
+                    for family, candidate in cross:
+                        labels[candidate] = family
+                        choices.append(candidate)
+                    queue,allocation_lane,cursor=prepare_choices(choices, branch_frames=branch_frames)
+                    if shared_entry is not None:
+                        shared_entry.finish(queue, labels, allocation_lane, cursor, incoming)
+                        queue = []
+                        incoming = None
+                except BaseException as exc:
+                    if shared_entry is not None:
+                        shared_entry.error = exc
+                    raise
+                finally:
+                    if shared_entry is not None:
+                        shared_entry.ready.set()
+            else:
+                shared_entry.wait(self.check)
+                labels.update(shared_entry.labels)
+                allocation_lane = set(shared_entry.allocation_lane)
+                cursor = shared_entry.cursor
+                queue = []
+                incoming = None
             parents = {}
             weak_limits = repair_ranking.weak_limits(rows, proj['arch'])
 
-            from .deep_lookahead import Window
-            with Window(self,agent,proj,fn,fork) as ahead:
-                while queue or incoming is not None:
+            from .deep_lookahead import MAXIMUM_DEPTH, Window
+            initial_depth = MAXIMUM_DEPTH if getattr(self, 'all_repairs', False) else 3
+            def refill_shared(stream, labels=labels, pool=pool, cursor=cursor, prepare_choices=prepare_choices):
+                try:
+                    batch_choices, generated_labels, elapsed = next(stream)
+                except StopIteration:
+                    return None, {}, set(), cursor
+                batch_labels = dict(labels)
+                batch_labels.update(generated_labels)
+                if pool is not None:
+                    pool.metrics.add('local_generation', elapsed)
+                q, alloc, cur = prepare_choices(batch_choices, labels=batch_labels)
+                return q, batch_labels, alloc, cur
+
+            with Window(self,agent,proj,fn,fork,initial_depth=initial_depth) as ahead:
+                while queue or incoming is not None or shared_entry is not None:
                     if not queue:
-                        try:choices,generated_labels,elapsed=next(incoming)
-                        except StopIteration:
-                            incoming=None;continue
-                        labels.update(generated_labels)
-                        pool.metrics.add('local_generation',elapsed)
-                        queue,allocation_lane,cursor=prepare_choices(choices)
-                        queue=[candidate for candidate in queue if candidate not in self.local_seen]
-                        if not queue:continue
+                        if shared_entry is not None:
+                            claim_size = min(ahead.depth, max_trials - trials) if max_trials is not None else ahead.depth
+                            queue = shared_entry.claim(max(1, claim_size), refill=refill_shared)
+                            labels.update(shared_entry.labels)
+                            allocation_lane.update(shared_entry.allocation_lane)
+                            queue = [candidate for candidate in queue if candidate not in self.local_seen]
+                            if not queue:
+                                shared_entry = None
+                                continue
+                        else:
+                            try:choices,generated_labels,elapsed=next(incoming)
+                            except StopIteration:
+                                incoming=None;continue
+                            labels.update(generated_labels)
+                            pool.metrics.add('local_generation',elapsed)
+                            queue,allocation_lane,cursor=prepare_choices(choices)
+                            queue=[candidate for candidate in queue if candidate not in self.local_seen]
+                            if not queue:continue
                     feedback.order(queue,labels,source,parents)
                     queue=repair_ranking.guarded_first(queue,labels)
                     if observed_order:
                         queue.sort(key=lambda child: observed_order.get(child, len(observed_choices)))
                     candidate=queue.pop(0)
                     observed_order.pop(candidate, None)
-                    lane = getattr(self, "parallel_lane", None)
-                    if lane is not None and int(hashlib.sha256(candidate.encode()).hexdigest(), 16) % lane.count != lane.index:
+                    if lane is not None and not use_shared_queue and int(hashlib.sha256(candidate.encode()).hexdigest(), 16) % lane.count != lane.index:
                         continue
                     if phase_deadline is not None and time.monotonic() >= phase_deadline:
                         self.local_status = {'reason': 'phase_budget', **counters}
@@ -1874,7 +1935,7 @@ class Search(Permuter):
                         self.local_status = {'reason': 'burst_budget', **counters}
                         self.log(f'Local search paused at its burst budget; {trials} proposals visited.')
                         return self._saved_result(proj, fn, best)
-                    lookahead=min(4,max_trials-trials) if max_trials is not None else 4
+                    lookahead=min(ahead.depth,max_trials-trials) if max_trials is not None else ahead.depth
                     # Do not compile ahead past a low-yield family's allowance.
                     ahead.ensure([candidate] + [child for child in queue[:lookahead-1]
                                                if labels.get(child) not in weak_limits])
@@ -2548,6 +2609,7 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
     if compiler_profiles > 1 and net.fork_slug(slug):
         raise NetworkError('Multiple compiler profiles require a ROM project; imported builds own their compiler settings.')
     search = Search(net, minutes, max_variants, log, fn)
+    search.all_repairs = all_repairs
     search.compile_pool = getattr(log, 'compile_pool', None)
     search.escalate(stalled_passes(net, proj, fn))
     if rank_candidates:
