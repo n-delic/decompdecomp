@@ -74,8 +74,6 @@ def test_build_problem_keeps_a_path_with_spaces_whole(tmp_path):
     assert why is not None and "/home/olduser/My," in why
 
 
-
-
 def test_ninja_lines_go_on_by_the_dollars_at_a_lines_end():
     """A line goes on only when it ends in an odd number of $ ($$ is a dollar), and goes on as many times as it's
     wrapped: each read here is what ninja 1.13 reads."""
@@ -95,6 +93,7 @@ def test_build_problem_names_a_twice_wrapped_path_whole(tmp_path):
     why = ForkProject(root).build_problem()
     assert why is not None and "/home/olduser/Library/Application Support/My Tools/cc" in why
 
+
 def test_build_problem_doesnt_go_on_from_a_comment(tmp_path):
     """ninja never goes on from a comment, even one ending in "$": the line after it is a line of its own, so its
     program is still checked. And after a "$" that does go on, ninja strips only spaces: a tab stays."""
@@ -110,6 +109,7 @@ def test_build_problem_doesnt_go_on_from_a_comment(tmp_path):
     (root / "build.ninja").write_text('rule cc\n  command = "/home/olduser/No $\n\tSuch/cc" x\n')
     why = fp.build_problem()
     assert why is not None and "/home/olduser/No \tSuch/cc" in why
+
 
 def _ninja_syntax():
     """The ninja_syntax.py the DS template writes build.ninja with (its tools/, not an import path)."""
