@@ -684,6 +684,14 @@ def test_rejecting_every_match_leaves_the_build_as_it_was(project,monkeypatch):
     assert (root/'build.json').read_bytes()==before
 
 
+def test_a_sync_by_hand_that_adds_nothing_leaves_the_checkout_clean(project):
+    root,_,rows=project;run(project);commit(root)
+    rows.append({'id':3,'name':'gone','vram':12288,'matched_source':'void gone(void) {}','unit':''})
+    result=run(project)
+    assert result['accepted']==[] and 'gone' in [s['function'] for s in result['skipped']]
+    assert text(root,'status','--porcelain')=='' and result['changes']==''
+
+
 def test_functions_sharing_an_address_keep_their_own_match_and_compiler(project,monkeypatch):
     root,_,rows=project
     manifest=json.loads((root/'build.json').read_text())

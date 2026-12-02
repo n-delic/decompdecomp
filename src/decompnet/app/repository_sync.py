@@ -20,11 +20,19 @@ from ..rom import export_workers
 from . import bytematch, repository_operations, repository_sync_build
 
 STATE = 'decompdecomp-sync.json'
+STATE_NOTES = ('skipped', 'matched_app')  # what the last run saw; nothing reads them to decide anything
 MAX_CHECKOUT_CHANGES = 40
 
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def only_notes_differ(old, new):
+    """Whether two versions of the sync state differ only in what the last run saw, not in what the sync owns."""
+    def kept(state):
+        return {key: value for key, value in state.items() if key not in STATE_NOTES}
+    return isinstance(old, dict) and isinstance(new, dict) and kept(old) == kept(new)
 
 
 def inside(root, relative):
@@ -483,7 +491,10 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                     'verified_build':bool(accepted) or previous.get('verified_build',False),'matched_app':store.one("SELECT COUNT(*) n FROM functions WHERE project_id=? AND status='matched'",proj['id'])['n']}
             if build_tools.current(stage):report[build_tools.RECORD]=build_tools.hashes()
             elif previous.get(build_tools.RECORD):report[build_tools.RECORD]=previous[build_tools.RECORD]
-            (stage/STATE).write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');files.add(STATE)
+            # A sync by hand that changed nothing must not leave the checkout dirty with only its list of rejections:
+            # nobody would commit that, and it stopped the next pull.
+            if commit_push or not only_notes_differ(previous, report):
+                (stage/STATE).write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');files.add(STATE)
             if commit_push and not automatic:
                 from . import saves
                 log('Saving all portable progress, including drafts, notes and compiler settings…')
@@ -520,7 +531,8 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
             return {'folder':str(root),'accepted':accepted,'skipped':skipped,'changes':'','verified_build':True,
                     'committed':commit}
         changed=git(root,'status','--short','--untracked-files=all').decode()
-        log('Sync complete. Review and commit these files:\n'+changed)
+        log('Sync complete. Review and commit these files:\n'+changed if changed else
+            'Sync complete. No files in the checkout changed.')
         result = {'folder':str(root),'accepted':accepted,'skipped':skipped,'changes':changed,'verified_build':bool(accepted)}
         if commit_push:
             if bytematch_report is not None:

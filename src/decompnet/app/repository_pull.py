@@ -65,6 +65,22 @@ def _has_local_progress(net, slug, root):
     return repository_progress.linked_checkout(net, slug, root) and bool(_dirty(root))
 
 
+def _drop_sync_notes(root, head, output):
+    """Restore a sync state that only gained the last run's rejections: an earlier build sync that added nothing left it
+    uncommitted (1,509 of them, from a build.py that could not run), and every pull then stopped on that one file."""
+    name = repository_sync.STATE
+    if not git(root, 'diff', '--name-only', head, '--', name):
+        return
+    try:
+        old = json.loads(repository_sync.git(root, 'show', f'{head}:{name}'))
+        new = json.loads(repository_sync.inside(root, name).read_bytes())
+    except (OSError, ValueError):
+        return
+    if repository_sync.only_notes_differ(old, new):
+        git(root, 'checkout', head, '--', name)
+        output(f'Restored {name}: an earlier build sync had only noted which matches it left out.')
+
+
 def _checkpoint(net, slug, root, head, target, branch, output):
     for state in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'):
         path = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-path', state))
@@ -72,6 +88,7 @@ def _checkpoint(net, slug, root, head, target, branch, output):
             raise NetworkError('Finish the Git operation already in progress before pulling from origin.')
     if git(root, 'diff', '--cached', '--name-only'):
         raise NetworkError('Commit or stash tracked changes already staged in the checkout before pulling.')
+    _drop_sync_notes(root, head, output)
     output('Checking local saved progress before merging…')
     files, paths, _ = repository_progress.snapshot(net, slug, root, output, allow_unrelated_edits=True)
     # Unrelated untracked files can stay local. Git still checks for collisions when applying the merge.

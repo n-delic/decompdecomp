@@ -467,6 +467,35 @@ def test_pull_checkpoints_autosaved_match_and_keeps_it_over_upstream_draft(progr
     assert git(root, 'status', '--porcelain') == '?? private-notes.txt'
 
 
+@pytest.mark.parametrize('changed', ['notes', 'ownership'])
+def test_pull_restores_a_sync_state_that_only_noted_rejections(progress, tmp_path, changed):
+    import json
+
+    from decompnet.app import repository_pull, repository_sync
+
+    net, root, remote = progress
+    state = {'format': 1, 'owned': {}, 'accepted': [], 'verified_build': True}
+    commit(root, repository_sync.STATE, json.dumps(state))
+    git(root, 'push', 'origin', 'HEAD')
+    other = incoming(remote, tmp_path)
+    commit(other, repository_sync.STATE, json.dumps({**state, 'accepted': ['upstream']}))
+    git(other, 'push', 'origin', 'HEAD')
+    local = {**state, 'matched_app': 1, 'skipped': [{'function': 'f', 'reason': 'ImportError'}]}
+    if changed == 'ownership':
+        local['owned'] = {'src/f.c': 'abc'}
+    (root/repository_sync.STATE).write_text(json.dumps(local, indent=2))
+
+    review = repository_pull.run(net, 'game', str(root), print)['pull_review']
+    if changed == 'ownership':
+        with pytest.raises(NetworkError, match=repository_sync.STATE):
+            repository_pull.run(net, 'game', str(root), print, review=review['token'])
+        assert json.loads((root/repository_sync.STATE).read_text()) == local
+    else:
+        repository_pull.run(net, 'game', str(root), print, review=review['token'])
+        assert json.loads((root/repository_sync.STATE).read_text())['accepted'] == ['upstream']
+        assert not git(root, 'status', '--porcelain', '--untracked-files=no')
+
+
 def test_pull_keeps_unrelated_tracked_edits_out_of_the_checkpoint(progress, tmp_path):
     from decompnet.app import repository_pull
 
