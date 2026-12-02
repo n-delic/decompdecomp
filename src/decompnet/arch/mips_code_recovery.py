@@ -144,25 +144,40 @@ def _return_value_move(word):
 def _loop_epilogue(word, frame, finish, limit, amount):
     """Match the compiler's unused cleanup after a closed worker loop."""
     registers = {*range(16,24), 30, 31}
+    fp_registers = {*range(20, 32, 2)}
     saved = set()
-    for at in range(frame+4, min(frame+64,finish), 4):
+    saved_fp = set()
+    for at in range(frame+4, min(frame+80,finish), 4):
         value = word(at)
         reg, slot = (value>>16)&31, value&0xffff
         if value>>21 == 0x57d and reg in registers and slot < amount and not slot%4:
             saved.add((reg,slot))
+        elif value>>21 == 0x7bd and reg in fp_registers and slot + 8 <= amount and not slot%8:
+            saved_fp.add((reg,slot))
     if not any(reg == 31 for reg,_ in saved) or len(saved)<2:
         return None
     restored = set()
-    for at in range(finish, min(finish+64,limit-4), 4):
+    restored_fp = set()
+    pop = 0x27bd0000 | amount
+    for at in range(finish, min(finish+80,limit-4), 4):
         value = word(at)
-        if value == JR_RA and restored == saved and word(at+4) == (0x27bd0000|amount):
+        if value == JR_RA and restored == saved and restored_fp == saved_fp and word(at+4) == pop:
             return at+8-finish
-        if value>>21 != 0x47d:
+        if (value == pop and restored == saved and restored_fp == saved_fp
+                and at+8 < limit and word(at+4) == JR_RA and word(at+8) == 0):
+            return at+12-finish
+        if value>>21 == 0x47d:
+            pair = ((value>>16)&31, value&0xffff)
+            if pair not in saved or pair in restored:
+                return None
+            restored.add(pair)
+        elif value>>21 == 0x6bd:
+            pair = ((value>>16)&31, value&0xffff)
+            if pair not in saved_fp or pair in restored_fp:
+                return None
+            restored_fp.add(pair)
+        else:
             return None
-        pair = ((value>>16)&31, value&0xffff)
-        if pair not in saved or pair in restored:
-            return None
-        restored.add(pair)
     return None
 
 

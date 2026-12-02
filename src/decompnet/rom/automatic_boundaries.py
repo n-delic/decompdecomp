@@ -3757,25 +3757,40 @@ def shared_slot_calls(functions, image, console, segments):
         else:
             groups.append([segment])
     calls=defaultdict(list)
+    internal=defaultdict(list)
+    jumps=defaultdict(list)
+    internal_jumps=defaultdict(list)
     for fn in functions:
         for line in fn.lines:
-            if line.word>>26!=3:continue
+            op = line.word>>26
+            if op not in (2, 3):continue
             dest=((line.vram+4)&0xf0000000)|((line.word&0x3ffffff)<<2)
             for group_index, group in enumerate(groups):
                 for segment in group:
-                    if (segment.contains(dest,4)
-                            and not (group[0].rom_start<=line.rom<group[-1].rom_end
-                                     and line.vram-line.rom==segment.vram-segment.rom_start)):
-                        calls[group_index].append((dest,line.rom,fn.segment,
-                                                   dest-segment.vram+segment.rom_start,group[0].rom_start))
+                    if not segment.contains(dest,4):
+                        continue
+                    item = (dest,line.rom,fn.segment,dest-segment.vram+segment.rom_start,group[0].rom_start)
+                    same_group = (group[0].rom_start<=line.rom<group[-1].rom_end
+                                  and line.vram-line.rom==segment.vram-segment.rom_start)
+                    if op == 3:
+                        (internal if same_group else calls)[group_index].append(item)
+                    elif not (fn.vram <= dest < fn.vram + fn.size):
+                        (internal_jumps if same_group else jumps)[group_index].append(item)
     out,slots=[],[]
     for group_index,found in calls.items():
         targets={c[3]:c[4] for c in found}
         if len(targets)<SHARED_SLOT_CALLS:continue
         fit=sum(1 for at,start in targets.items() if at==start or is_frame(word(at) or 0) or word(at-8)==JR_RA)
         if fit*2<len(targets):
-            out += [c[:3] for c in found]
+            out += [c[:3] for c in found] + [c[:3] for c in jumps.get(group_index, ())]
             slots += groups[group_index]
+            inside = internal.get(group_index, ())
+            inside_targets = {c[3]:c[4] for c in inside}
+            if len(inside_targets) >= SHARED_SLOT_CALLS:
+                inside_fit = sum(1 for at,start in inside_targets.items()
+                                 if at==start or is_frame(word(at) or 0) or word(at-8)==JR_RA)
+                if inside_fit*2 < len(inside_targets):
+                    out += [c[:3] for c in inside] + [c[:3] for c in internal_jumps.get(group_index, ())]
     return out,slots
 
 
