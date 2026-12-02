@@ -5,6 +5,7 @@ and every compile failed with "/bin/sh: 1: ...: not found" (five compiles, two s
 import json
 import shlex
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -80,6 +81,32 @@ def test_ninja_lines_go_on_by_the_dollars_at_a_lines_end():
     assert _ninja_lines("  command = echo a $\n    b $\n    c\nbuild o: r") == ["  command = echo a b c", "build o: r"]
     assert _ninja_lines("X = a$$\nY = b") == ["X = a$$", "Y = b"]  # a dollar at the end: a line of its own
     assert _ninja_lines("X = a$$$\n    b\nY = c") == ["X = a$$b", "Y = c"]  # a dollar, then a $ that goes on
+
+
+def test_ninja_lines_joins_a_long_wrapped_line_in_one_go():
+    """A program of 32,164 functions has a build line naming every object, which ninja_syntax wraps into about
+    20,000 lines. Joining the whole line again for each one took a minute, with the interpreter's lock held, on
+    every attempt (build_problem): the app stopped answering. Each piece is joined once now."""
+    objs = [f"build/auto/text_{i:08X}.obj" for i in range(32164)]
+    wrapped, line = [], "build all_source: phony"
+    for obj in objs:
+        if len(line) + 1 + len(obj) > 76:
+            wrapped.append(line + " $")
+            line = "    " + obj
+        else:
+            line += " " + obj
+    text = "\n".join(wrapped + [line, "build o: r"])
+    start = time.monotonic()
+    lines = _ninja_lines(text)
+    assert time.monotonic() - start < 5  # (about 20 ms; the old join took 60 s)
+    assert lines == ["build all_source: phony " + " ".join(objs), "build o: r"]
+
+
+def test_ninja_lines_reads_a_line_its_pieces_make_a_comment_and_a_last_dollar_as_before():
+    """A line that's only spaces and a "$" goes on, and a "#" after it starts a comment, which doesn't go on. A
+    file that ends on a "$" keeps it."""
+    assert _ninja_lines(" $\n# a $\nb") == [" # a $", "b"]
+    assert _ninja_lines("X = a $") == ["X = a $"]
 
 
 def test_build_problem_names_a_twice_wrapped_path_whole(tmp_path):

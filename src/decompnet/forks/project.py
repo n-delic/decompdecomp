@@ -109,15 +109,26 @@ def _ninja_lines(text: str) -> list[str]:
     """build.ninja's lines joined the way ninja reads them. ninja_syntax wraps a line past 78 columns at a space,
     even one inside a quoted path, with "$" at the end and the rest indented on the next line (#320): that line
     goes on after the next line's leading spaces (spaces only: a tab stays part of the value). A comment never
-    goes on, even one ending in "$": the line after it is a line of its own."""
+    goes on, even one ending in "$": the line after it is a line of its own.
+    A line's pieces are kept apart and joined once, when it ends, and only the newest piece is looked at for the
+    "$" that carries it on: what came before it ends in an even run of "$" (or none) once its own "$" is taken off,
+    so the newest piece alone decides. Joining and searching the whole line again for each piece took a minute for
+    a link line of 32,164 objects, about 20,000 pieces, with the interpreter's lock held all the while."""
     lines: list[str] = []
-    goes_on = False
+    pieces: list[str] = []  # the line being read, each piece with the "$" that carried it on taken off
+    blank = True  # nothing but spaces in the line so far: a "#" now makes it a comment
     for line in text.split("\n"):
-        if goes_on:
-            lines[-1] = lines[-1][:-1] + line.lstrip(" ")
+        piece = line.lstrip(" ") if pieces else line
+        comment = blank and piece.lstrip(" ").startswith("#")
+        if not comment and piece.endswith("$") and _NINJA_CONTINUED.search(piece):
+            pieces.append(piece[:-1])
+            blank = blank and not pieces[-1].strip(" ")
         else:
-            lines.append(line)
-        goes_on = not lines[-1].lstrip(" ").startswith("#") and _NINJA_CONTINUED.search(lines[-1]) is not None
+            pieces.append(piece)
+            lines.append("".join(pieces))
+            pieces, blank = [], True
+    if pieces:  # the file ended on a "$" with no line after it: that "$" stays, as it was
+        lines.append("".join(pieces) + "$")
     return lines
 
 
