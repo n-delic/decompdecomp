@@ -3589,6 +3589,62 @@ def test_the_games_own_dlls_are_found_and_the_others_left_out_with_why(tmp_path)
     assert scratch_pe.exports(found[0].pe) == {0x10001000: "Engine_Init", 0x10001010: "Engine_Data"}
 
 
+CUT_SHORT_SAYS = "decompdecomp can't start this program: its headers say more than the file holds"
+
+
+def test_a_program_whose_headers_run_past_its_end_is_refused_with_a_sentence(tmp_path):
+    """A download cut off or a damaged copy (php-src's 133-byte "tiny PE" was one such: its data directories run past
+    its end) is refused with a ForkError that says so, not a Python struct.error."""
+    whole = _tiny_exe(bytes.fromhex("33c0c3"))
+    opt = 0x40 + 24
+    directories, sections = opt + 96, opt + 0xE0
+    count_too_big = bytearray(whole)
+    struct.pack_into("<H", count_too_big, 0x40 + 6, 100)  # a section table of 100 sections, past the end
+    optional_too_big = bytearray(whole)
+    struct.pack_into("<H", optional_too_big, 0x40 + 20, 0xFFFF)  # an optional header longer than the file
+    cuts = {"in its optional header": whole[:opt + 40], "in its data directory table": whole[:directories + 12],
+            "in its section table": whole[:sections + 20], "a section count": bytes(count_too_big),
+            "an optional header size": bytes(optional_too_big)}
+    for what, data in cuts.items():
+        game = tmp_path / "game.exe"
+        game.write_bytes(data)
+        with pytest.raises(ForkError, match=CUT_SHORT_SAYS):
+            scratch_pe.game_info(game)
+        with pytest.raises(ForkError, match=CUT_SHORT_SAYS):
+            scratch_pe.read_pe(data)
+        assert scratch_pe.describe(data).damaged, what
+    assert not scratch_pe.describe(whole).damaged and scratch_pe.headers_fit(whole)
+
+
+def test_a_data_directory_or_imports_past_the_end_read_as_none():
+    """A directory outside the file reads as (0, 0), like a program without one; an import directory that points past
+    the end (its section says more than the file holds) reads as no imports."""
+    code = bytes.fromhex("33c0c3").ljust(0x10, b"\x90")
+    data = bytearray(_tiny_exe(code))
+    opt = 0x40 + 24
+    struct.pack_into("<II", data, opt + 0xE0 + 8, 0x1000, 0x1000)  # .text: 0x1000 bytes, though the file has 0x10
+    struct.pack_into("<II", data, opt + 96 + 8, 0x1800, 40)  # the import directory, in .text but past the file's end
+    pe = scratch_pe.read_pe(bytes(data))
+    assert pe.directory(scratch_pe.IMPORTS) == (0x1800, 40) and pe.imports == {} and pe.dlls == []
+    assert pe.directory(60) == (0, 0)  # (the table's place is past the end of the file)
+    struct.pack_into("<II", data, opt + 96 + 8, 0x7000, 40)  # outside any section
+    assert scratch_pe.read_pe(bytes(data)).imports == {}
+
+
+def test_a_dll_cut_short_is_left_out_and_the_game_still_imports(tmp_path):
+    top = tmp_path / "game"
+    top.mkdir()
+    (top / "game.exe").write_bytes(_tiny_program(bytes.fromhex("33c0c3"), 0x400000, dll=False))
+    engine = _tiny_program(DLL_CODE, 0x10000000, relocs=DLL_RELOCS)
+    (top / "engine.dll").write_bytes(engine)
+    (top / "logic.dll").write_bytes(engine[:0xC0])  # cut in its data directory table
+    main = scratch_pe.read_pe((top / "game.exe").read_bytes())
+    found, left_out = scratch_pe.find_modules(top / "game.exe", main)
+    assert [m.rel for m in found] == ["engine.dll"] and left_out == [("logic.dll", scratch_pe.DAMAGED)]
+    assert scratch_pe.left_out_lines(left_out) == [
+        "left out, cut short or damaged: their headers say more than the file holds: logic.dll"]
+
+
 def test_a_dlls_exports_are_named_as_c_and_cpp_write_them():
     for raw, name in (("Init", "Init"), ("_Init@4", "Init"), ("@Mix@8", "Mix"), ("?start@App@@QAEXXZ", "App::start"),
                       ("?start@UI@Game@@QAEXXZ", "Game::UI::start"), ("?init@@YAXXZ", "init"),

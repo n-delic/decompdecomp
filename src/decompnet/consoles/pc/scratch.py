@@ -167,9 +167,11 @@ class PE:
     directories: int = 0  # where its optional header's data directories start, in the file
 
     def directory(self, number: int) -> tuple[int, int]:
-        """(address relative to the image base, size) of one of its data directories (EXPORTS, IMPORTS...)."""
-        return struct.unpack_from("<II", self.data, self.directories + DIRECTORY_BYTES * number) \
-            if self.directories else (0, 0)
+        """(address relative to the image base, size) of one of its data directories (EXPORTS, IMPORTS...); (0, 0),
+        as for a program without one, where the table would be past the end of the file."""
+        at = self.directories + DIRECTORY_BYTES * number
+        return struct.unpack_from("<II", self.data, at) \
+            if self.directories and at + DIRECTORY_BYTES <= len(self.data) else (0, 0)
 
     def section_at(self, addr: int) -> Section | None:
         return next((s for s in self.sections if s.va <= addr < s.va + max(s.vsize, s.size)), None)
@@ -208,6 +210,11 @@ EXPORTS, IMPORTS, EXCEPTIONS, BASE_RELOCATIONS = 0, 1, 3, 5  # the data director
 SECTION_HEADER_BYTES, SECTION_FLAGS_AT = 40, 36
 CODE_AND_EXECUTABLE = 0x20000020  # IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE
 PE_PROBE_BYTES, PE_HEADERS_BYTES = 0x1000, 0x200  # is_pe reads this much of a file, or the PE header and this much more
+LINKER_FIELDS_BYTES = 4  # the optional header's magic and linker version, which describe reads of any program
+# a program whose headers say more than the file holds: a download cut off, a damaged copy (headers_fit). Windows
+# runs some such (a hand-made 133-byte "tiny PE" whose data directories run past its end), but no game is one
+CUT_SHORT = ("its headers say more than the file holds, so it looks cut short or damaged: PC games start from the "
+             "game's own .exe, as its install put it")
 # an Xbox game's view (consoles/xbox/scratch.py pe_view) holds its XBE whole, and says in the DOS header where: "XBEH",
 # then its place and size in the view. In the XBE: the base address at 0x104, the section count and the section
 # headers' address at 0x11C, and 56-byte section headers (flags, address, VirtualSize...)
@@ -273,10 +280,29 @@ def is_pe(head: bytes) -> bool:
          struct.unpack_from("<H", head, at + OPTIONAL_HEADER_AT)[0]) in PE_KINDS
 
 
+def headers_fit(data: bytes) -> bool:
+    """Whether a Windows program's headers are in the file: the optional header (as long as the COFF header says, and
+    at least to the data directories this reads, EXPORTS to BASE_RELOCATIONS), then the section table. A program
+    cut short or damaged has headers that run past its end."""
+    at = _pe_header(data)
+    if at is None:
+        return False
+    count, opt_size = (struct.unpack_from("<H", data, at + field)[0]
+                       for field in (SECTION_COUNT_AT, OPTIONAL_HEADER_SIZE_AT))
+    opt = at + OPTIONAL_HEADER_AT
+    if opt + LINKER_FIELDS_BYTES > len(data):
+        return False
+    magic = struct.unpack_from("<H", data, opt)[0]
+    read = opt + DIRECTORIES_AT[magic] + DIRECTORY_BYTES * (BASE_RELOCATIONS + 1) if magic in DIRECTORIES_AT else 0
+    return max(opt + opt_size + SECTION_HEADER_BYTES * count, read) <= len(data)
+
+
 def read_pe(data: bytes) -> PE:
     at = _pe_header(data)
     if at is None or not is_pe(data[:max(PE_PROBE_BYTES, at + PE_HEADERS_BYTES)]):
         raise ForkError("this isn't a 32-bit or 64-bit x86 Windows program (.exe): PC games start from their .exe")
+    if not headers_fit(data):
+        raise ForkError(f"decompdecomp can't start this program: {CUT_SHORT}.")
     count, _, _, _, opt_size = struct.unpack_from("<HIIIH", data, at + SECTION_COUNT_AT)
     timestamp = struct.unpack_from("<I", data, at + TIMESTAMP_AT)[0]
     opt = at + OPTIONAL_HEADER_AT
@@ -387,6 +413,7 @@ class Build:
     compiled: int = 0  # every compiled file the Rich header counts
     wrapper: str | None = None  # the DRM or packer it's recognised by
     own: kits.OwnCompiler | None = None  # the user's own Visual C++ that builds it, when the packs' don't (own_copy)
+    damaged: bool = False  # its headers say more than the file holds (headers_fit): it looks cut short or damaged
 
     @property
     def compiler(self) -> str:
@@ -454,6 +481,8 @@ class Build:
     def blockers(self) -> list[str]:
         """Why decompdecomp can't start a project for this program, each with what it means: none, it can."""
         out = []
+        if self.damaged:
+            out.append(CUT_SHORT)
         if self.machine not in (X86, X64):
             out.append(f"it's a {self.machine} program, and decompdecomp starts PC games from 32-bit x86 and 64-bit "
                        "x64 ones, the processors Visual C++ games were built for")
@@ -560,7 +589,7 @@ def is_windows_program(head: bytes) -> bool:
 def describe(data: bytes) -> Build:
     """What the program's headers say about how it was built: its processor, the Visual C++ that compiled most of it
     (the Rich header's compilers, counted by file; without one, the linker's version), how much of it was built for
-    link-time code generation, and the DRM or packer its sections show."""
+    link-time code generation, the DRM or packer its sections show, and whether its headers fit in the file."""
     at = _pe_header(data)
     if at is None:
         raise ForkError("this isn't a Windows program (.exe): PC games start from their .exe")
@@ -586,7 +615,8 @@ def describe(data: bytes) -> Build:
         version = max(by_version, key=by_version.get)
         number = max(k[1] for k in files if k[0] == version and files[k] * MAIN_BUILD_SHARE >= by_version[version])
     else:  # no Rich header (stripped, or a store's signature in its place): the linker's version names the toolset
-        major, minor = data[at + OPTIONAL_HEADER_AT + LINKER_VERSION_AT:at + OPTIONAL_HEADER_AT + LINKER_VERSION_AT + 2]
+        linker = data[at + OPTIONAL_HEADER_AT + LINKER_VERSION_AT:at + OPTIONAL_HEADER_AT + LINKER_VERSION_AT + 2]
+        major, minor = linker if len(linker) == 2 else (0, 0)  # (a file cut short before it: headers_fit says so)
         # (Visual C++ 2.x's linker is 2.5x, 4.x's 3.0 to 4.2, 5.0's 5.0; a Rich header began with 6.0's tools)
         version = {2: "2.0", 3: "4.0", 4: f"4.{min(minor // 10, 2)}", 5: "5.0", 6: "6.0",
                    7: "7.1" if minor >= 10 else "7.0"}.get(major, f"{major}.{minor // 10 if major == 14 else 0}")
@@ -602,7 +632,7 @@ def describe(data: bytes) -> Build:
     # (a copy of the user's own is read for the program's target, x86 or x64: kits/visualcpp.py reads both)
     machine = MACHINES.get(machine_id, f"machine type {machine_id:#x}")
     return Build(machine, version, number, whole, sum(files.values()), wrapper,
-                 own_copy(version, number, "x64" if machine == X64 else "x86"))
+                 own_copy(version, number, "x64" if machine == X64 else "x86"), not headers_fit(data))
 
 
 def program_compilers(data: bytes) -> list[tuple[str, int, str, bool]]:
@@ -676,6 +706,7 @@ MODULE_YEAR = 365 * 24 * 3600
 PLAUSIBLE_TIMESTAMPS = (788918400, 2208988800)  # 1995 to 2040: a build's time (reproducible builds hash it instead)
 RUNTIME, STAND_IN, MIDDLEWARE, PROTECTION, PLUGIN = "runtime", "stand-in", "middleware", "protection", "plugin"
 LATER, NO_ROOM, NOT_PROGRAM, OTHER_MACHINE = "later", "no room", "not a program", "other processor"
+DAMAGED = "damaged"
 # what's not the game's own, by the DLL's name: what Windows and Visual C++ install, what a wrapper or a fix replaces
 # (in a game's folder a ddraw.dll is dgVoodoo's or a widescreen fix's: the real one is Windows'), licensed middleware
 # (sound, video, physics, a store's SDK) and copy protection
@@ -704,6 +735,7 @@ LEFT_OUT = {
     LATER: "built a year or more after the program: a mod's, a fix's or a launcher's, not the game's own",
     NO_ROOM: "their addresses are the program's or another DLL's, and without base relocations they can't move",
     NOT_PROGRAM: "not 32-bit x86 or 64-bit x64 Windows programs decompdecomp reads",
+    DAMAGED: "cut short or damaged: their headers say more than the file holds",
     OTHER_MACHINE: "built for another processor than the program (a 32-bit DLL beside a 64-bit program, or the other "
                    "way): the game's program can't load them",
 }
@@ -825,6 +857,9 @@ def find_modules(game: Path, main: PE) -> tuple[list[Module], list[tuple[str, st
             left_out.append((rel.as_posix(), NOT_PROGRAM))
             continue
         built = describe(data)
+        if built.damaged:
+            left_out.append((rel.as_posix(), DAMAGED))
+            continue
         if blockers := built.blockers():
             left_out.append((rel.as_posix(), "; ".join(blockers)))
             continue
