@@ -359,8 +359,11 @@ Where to start on a gap:
   (constructors and destructors paired by their class) or delink.py never reached one. The template's tools have a
   version (`scratch.tools_version`, the manifest's "tools"): a project with another gets them when the app starts
   (`WindowsPC.on_start`, `scratch.write_tools`), keeping its compiler and flags, in one commit and feed line, kept
-  only when the rebuild check stays as it was and tried once per version; agents' sources are never touched. A demo
-  project made by the previous release got them with its rebuild identical.
+  only when the rebuild check stays as it was and every matched function still matches (a unit that didn't build
+  before doesn't count), and tried once per version, unless they were taken back because the project didn't build
+  without them either or objdiff couldn't measure it: then again at the next start. A DS project's tools step
+  checks its matches the same way. Agents' sources are never touched. A demo project made by the previous release
+  got them with its rebuild identical.
 - **Windows PC: `split_file`, and a compiler per source file.** A PC project's source files are runs of about 4 KiB
   of functions, so one can span two of the game's files, or two compilers (a game's Rich header often counts objects
   of Visual C++ 6.0 and 7.1). `split_file` divides one (`WindowsPC.split_source`: a unit of functions.json), kept

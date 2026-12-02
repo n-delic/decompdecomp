@@ -5,12 +5,15 @@
 
 The game's functions and data are known by address: func_0041B470, D_0066DDA4. Written in C++, as a free function or
 a class's method (`void Town::func_0041B470(int)`), MSVC mangles the name (`?func_0041B470@Town@@QAEXH@Z`); this
-renames every symbol whose name holds func_<address> or D_<address> to the name the original's object gives it
-(`@func_0041B470@8`, `_D_0066DDA4`), in the object itself. A real name the project gave one (functions.json's
-"names", kept by decompdecomp's rename_symbol or read from the game's debug information: func_0041B470 ->
-UpdateTown, or a method's Town::Update) counts as its address too, written in C or C++. So is a constructor's or
-destructor's (`CFoo::CFoo`, `CFoo::~CFoo`, which decompdecomp gives a function an agent writes as one):
-`??0CFoo@@QAE@XZ` and `??1CFoo@@QAE@XZ` pair with it, and so do calls to them. Other names are left as they are.
+renames every symbol named func_<address> or D_<address>, as C or C++ spells it, to the name the original's object
+gives it (`@func_0041B470@8`, `_D_0066DDA4`), in the object itself. What the compiler makes for a function and
+names after it (its exception handler `__ehhandler$?func_0041B470@@YAXXZ`, unwind funclets, exception tables, a
+local static `?s@?1??func_0041B470@@YAXXZ@4HA`) only holds the name, and keeps its own. A real name the project
+gave one (functions.json's "names", kept by decompdecomp's rename_symbol or read from the game's debug information:
+func_0041B470 -> UpdateTown, or a method's Town::Update) counts as its address too, written in C or C++. So is a
+constructor's or destructor's (`CFoo::CFoo`, `CFoo::~CFoo`, which decompdecomp gives a function an agent writes as
+one): `??0CFoo@@QAE@XZ` and `??1CFoo@@QAE@XZ` pair with it, and so do calls to them. Other names are left as they
+are.
 A 64-bit game's addresses have 9 digits or more (func_140001000), and its C names no underscore in front (x64
 decorates none: `D_140003000`). Standard library only. Made by decompdecomp.
 """
@@ -53,20 +56,28 @@ def address_of(name: bytes, real: dict[bytes, bytes], wide: bool = False) -> byt
     CFoo::~CFoo). `wide`: a 64-bit program's, whose C names are as they are (`UpdateTown`)."""
     if name.startswith((b".", b"$")):  # (a section's, and the compiler's own for a function: a 64-bit one's
         return None  # $pdata$func_140001000 and $unwind$func_140001000, its exception data)
-    if m := REF.search(name):
+    # The address counts only as the name itself, not anywhere in it: Visual C++ names what it makes for a function
+    # after the function's own name (its exception handler __ehhandler$?func_00401000@@YAXXZ, an unwind funclet
+    # __unwindfunclet$?func_00401000@@YAXXZ$0, a local static ?s@?1??func_00401000@@YAXXZ@4HA), and renamed to the
+    # function's symbol they gave the object several definitions of it.
+    if name[:3] in (b"??0", b"??1"):  # a constructor, a destructor: by its class, outer scopes first (A::CFoo::~CFoo)
+        scopes = name[3:].split(b"@@", 1)[0].split(b"@")[::-1]
+        own = scopes[-1]  # (a class named after an address: ??1func_004D9DD0@@QAE@XZ)
+        word = b"::".join(scopes) + b"::" + b"~" * (name[2:3] == b"1") + scopes[-1]
+        scopes = []
+    elif name.startswith(b"?"):  # a method by its class too (Town::Update: debug information, a DLL's exports)
+        word, _, rest = name[1:].partition(b"@")
+        own = word
+        scopes = [] if rest.startswith(b"@") else rest.split(b"@@", 1)[0].split(b"@")[::-1]
+    else:
+        own = word = (name[1:] if name[:1] in (b"_", b"@") and not wide else name).split(b"@", 1)[0]
+        scopes = []
+    if m := REF.fullmatch(own):
         return m.group(1) + b"_" + m.group(2).upper()
     if not real:
         return None
-    if name[:3] in (b"??0", b"??1"):  # a constructor, a destructor: by its class, outer scopes first (A::CFoo::~CFoo)
-        scopes = name[3:].split(b"@@", 1)[0].split(b"@")[::-1]
-        word = b"::".join(scopes) + b"::" + b"~" * (name[2:3] == b"1") + scopes[-1]
-    elif name.startswith(b"?"):  # a method by its class too (Town::Update: debug information, a DLL's exports)
-        word, _, rest = name[1:].partition(b"@")
-        scopes = [] if rest.startswith(b"@") else rest.split(b"@@", 1)[0].split(b"@")[::-1]
-        if scopes and (key := real.get(b"::".join([*scopes, word]))) is not None:
-            return key
-    else:
-        word = (name[1:] if name[:1] in (b"_", b"@") and not wide else name).split(b"@", 1)[0]
+    if scopes and (key := real.get(b"::".join([*scopes, word]))) is not None:
+        return key
     return real.get(word)
 
 
