@@ -773,8 +773,7 @@ naming its SDK in `headers`), and goes into `RICH_BUILDS`, so its games build wi
   /MD from 2015 on; older games doing so (msvcrt.dll, msvcr71...) don't yet. /MD is the whole project's, from the
   program: a DLL of the game's built the other way (/MT where the program has /MD, or the reverse) builds as the
   program does, and its calls into the C runtime may not match; the import says which. Giving each program its
-  own needs per-file flags that a file keeps through split_file (it keeps its compiler, but not its flags: /Oy- is
-  lost the same way).
+  own needs per-file flags that a file keeps through split_file.
 - **E, whole-program optimisation.** With /GL the linker generates the code for the whole program, so one file's
   object says nothing about the program's bytes. Find out whether some functions can be judged by compiling their
   file with /GL and linking it with /LTCG against stubs; until then a mostly-/GL game isn't started.

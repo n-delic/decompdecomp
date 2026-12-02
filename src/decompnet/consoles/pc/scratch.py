@@ -2310,11 +2310,11 @@ def _source(root: Path, unit: str) -> str:
         else cpp.with_suffix(".c").as_posix()
 
 
-def split_unit(root: Path, version: str, source: str, at: str, new: str) -> dict:
+def split_unit(root: Path, version: str, source: str, at: str, new: str, keep: set[str] = frozenset()) -> dict:
     """Divide `source`'s unit in functions.json at function `at` (its symbol): it and the functions after it go to
     `new`'s (src/auto/<unit>.cpp), right after it, with the file's compiler (file_compilers.json) and its flags
-    (file_flags.json: /Oy- where its functions keep a frame, which they keep in the new file too). Returns each
-    config file changed, with what it held before."""
+    (file_flags.json), /Oy- as the functions moved say (split_flags). `keep`: the matched functions (their symbols).
+    Returns each config file changed, with what it held before."""
     path = root / "config" / version / "functions.json"
     text = path.read_text(encoding="utf-8")
     info = json.loads(text)
@@ -2332,6 +2332,10 @@ def split_unit(root: Path, version: str, source: str, at: str, new: str) -> dict
     if at not in names[1:]:
         raise ForkError(f"{at} isn't one of {source}'s functions after its first")
     k = names.index(at)
+    flags = flags_file(root, version)
+    extra = file_flags(root, version)
+    moved = info["units"][unit][k:]
+    wanted = split_flags(root, info, unit, moved, extra.get(source, []), keep) if flags.exists() else []
     units = {}
     for u, fns in info["units"].items():
         units[u] = fns[:k] if u == unit else fns
@@ -2343,13 +2347,37 @@ def split_unit(root: Path, version: str, source: str, at: str, new: str) -> dict
     if source in (own := file_compilers(root, version)):
         saved[compilers] = compilers.read_text(encoding="utf-8")
         _write_compilers(compilers, {**own, new: own[source]})
-    # Without its flags the new file built without /Oy-, and its open functions that keep a frame couldn't match:
-    # nothing said so (only matched functions are checked after a split), and agents went on trying them without it
-    flags = flags_file(root, version)
-    if source in (extra := file_flags(root, version)):
+    if wanted:  # (none: the new file builds with the project's flags, and needs no line)
         saved[flags] = flags.read_text(encoding="utf-8")
-        _write_compilers(flags, {**extra, new: list(extra[source])})
+        _write_compilers(flags, {**extra, new: wanted})
     return saved
+
+
+def split_flags(root: Path, info: dict, unit: str, moved: list[dict], flags: list[str],
+                keep: set[str] = frozenset()) -> list[str]:
+    """The flags a file split off `unit` builds with: `flags` (its source's), with /Oy- as the functions `moved` say
+    (keeps_frames). A new file without its source's /Oy- built its open functions that keep a frame without it, and
+    none could match; one given /Oy- when its functions keep none (a tail of another original file's functions)
+    can't match them either. Where nothing says, the source's flags: a matched function among `moved` (`keep`: it
+    matches with them), the program not in the project, functions that don't say (all small, or with handlers), a
+    64-bit program (x64 has no /Oy)."""
+    # shortcut: one file has one set of flags, so a tail holding a matched function keeps the source's though its
+    # open functions keep no frame (another original file's, after the matched one); split_file again before them
+    # gives them their own, and search_flags tries one without /Oy-. Choosing per function needs per-function flags
+    if keep & {fn["name"] for fn in moved}:
+        return list(flags)
+    try:
+        pe = programs(root, info)[unit_module(unit)]
+    except (OSError, KeyError, ValueError):  # (the user's copy not in the project yet)
+        return list(flags)
+    if pe.x64:
+        return list(flags)
+    frames = keeps_frames(pe, [Function(fn["addr"], fn["size"], fn["name"], [], unit) for fn in moved
+                               if not fn.get("generated")])
+    if frames is None:
+        return list(flags)
+    rest = [f for f in flags if f != FRAME_FLAG]
+    return [*rest, FRAME_FLAG] if frames else rest
 
 
 def compilers_file(root: Path, version: str) -> Path:

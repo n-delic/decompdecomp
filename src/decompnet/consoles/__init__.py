@@ -489,10 +489,11 @@ class Console:
         """A regex for how source files spell `old`, which rename_symbol replaces with the new name."""
         return rf"\b{re.escape(old)}\b"
 
-    def split_source(self, fp, version: str, source: str, at: str, new: str) -> dict:
+    def split_source(self, fp, version: str, source: str, at: str, new: str, keep: set[str] = frozenset()) -> dict:
         """Divide `source` (relative to the project) at function `at` (its symbol) in the project's config: its code
-        from there on becomes `new`'s, which builds with the compiler `source` has. Returns each config file changed,
-        with what it held before (to take it back)."""
+        from there on becomes `new`'s, which builds with the compiler `source` has (and its flags, where the console
+        keeps them per file: `keep`, the matched functions, may decide them). Returns each config file changed, with
+        what it held before (to take it back)."""
         raise RomError(f"{self.name} projects divide their source files in their own way")
 
     def join_functions(self, fp, first: str, last: str, keep: set[str], log=print) -> str:

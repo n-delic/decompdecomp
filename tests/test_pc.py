@@ -2086,6 +2086,54 @@ def test_a_source_file_with_no_flags_of_its_own_is_divided_with_none(tmp_path):
     assert flags not in saved and scratch_pe.file_flags(root, "game") == other
 
 
+# three functions of 0x30 bytes (enough to say whether they keep a frame: scratch.FRAME_MIN_BYTES), each keeping an
+# ebp frame or not: push ebp; mov ebp, esp ... pop ebp; ret, or mov eax, [esp+4] ... ret
+WITH_FRAME = PUSH_FRAME + b"\x90" * 0x2B + bytes.fromhex("5dc3")
+NO_FRAME = bytes.fromhex("8b442404") + b"\x90" * 0x2B + b"\xc3"
+THREE = [_row(0x401000, 0x401030), _row(0x401030, 0x401060), _row(0x401060, 0x401090)]
+
+
+def _split_flags(tmp_path: Path, program: bytes, flags: dict, keep: set[str] = frozenset()) -> dict:
+    """A one-file project of `program` (THREE's functions) with `flags` in file_flags.json, split at its second
+    function: file_flags.json after."""
+    root = _project(tmp_path, program, THREE)
+    _one_file(root)
+    scratch_pe.flags_file(root, "game").write_text(json.dumps(flags))
+    scratch_pe.split_unit(root, "game", "src/auto/text_00401000.cpp", "_func_00401030", "src/auto/b.cpp", keep)
+    return scratch_pe.file_flags(root, "game")
+
+
+def test_a_file_split_off_gets_oy_as_its_own_functions_keep_a_frame(tmp_path):
+    """Review of the split fix: /Oy- was given to a whole source file because enough of its functions keep a frame,
+    and a tail split off it can keep none (another original file's functions); copied to it, /Oy- made them unable to
+    match. The new file gets /Oy- as the functions moved say, its other flags as they were; a file without /Oy- whose
+    tail keeps frames gives it to the new file; where nothing says, or a matched function moved, the source's flags."""
+    source = "src/auto/text_00401000.cpp"
+    frameless_tail = WITH_FRAME + NO_FRAME + NO_FRAME
+    assert _split_flags(tmp_path / "a", frameless_tail, {source: ["/Oy-", "/O1"]}) == {
+        source: ["/Oy-", "/O1"], "src/auto/b.cpp": ["/O1"]}
+    assert _split_flags(tmp_path / "b", frameless_tail, {source: ["/Oy-"]}) == {source: ["/Oy-"]}  # (no line)
+    # a matched function among them matches with the source's flags: they stay (the split checks it still matches)
+    assert _split_flags(tmp_path / "c", frameless_tail, {source: ["/Oy-"]}, keep={"_func_00401060"}) == {
+        source: ["/Oy-"], "src/auto/b.cpp": ["/Oy-"]}
+    # a file built without /Oy- (it has matched code, set_frame_flags' `keep`) whose tail keeps frames
+    assert _split_flags(tmp_path / "d", NO_FRAME + WITH_FRAME + WITH_FRAME, {}) == {"src/auto/b.cpp": ["/Oy-"]}
+    # functions too small to say: the source's
+    small = WITH_FRAME + (bytes.fromhex("8b442404c3") + b"\xcc" * 0x2B) * 2
+    root = _project(tmp_path / "e", small, [THREE[0], _row(0x401030, 0x401035), _row(0x401060, 0x401065)])
+    _one_file(root)
+    scratch_pe.flags_file(root, "game").write_text(json.dumps({source: ["/Oy-"]}))
+    scratch_pe.split_unit(root, "game", source, "_func_00401030", "src/auto/b.cpp")
+    assert scratch_pe.file_flags(root, "game")["src/auto/b.cpp"] == ["/Oy-"]
+    # the user's copy of the program not in the project: the source's
+    root = _project(tmp_path / "f", frameless_tail, THREE)
+    _one_file(root)
+    (root / "orig" / "game.exe").unlink()
+    scratch_pe.flags_file(root, "game").write_text(json.dumps({source: ["/Oy-"]}))
+    scratch_pe.split_unit(root, "game", source, "_func_00401030", "src/auto/b.cpp")
+    assert scratch_pe.file_flags(root, "game")["src/auto/b.cpp"] == ["/Oy-"]
+
+
 def test_each_pc_source_file_can_have_its_own_visual_cpp(tmp_path):
     """file_compiler, set_file_compiler, file_ranges and set_own_compiler on a PC project: what try_compiler and the
     Settings panel's compiler per file stand on. A project whose configure.py reads no map has none."""
