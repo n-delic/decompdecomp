@@ -22,6 +22,14 @@ def runnable(lane, arch=None, unlimited=False, directives=False):
             and (not directives or getattr(repair, 'directives', False))]
 
 
+def wanted(repair):
+    """Whether a generation session that names its families (repair_generation.session) asks for one of this repair's:
+    the hand-wired modules are skipped by their FAMILIES, but a declared module is called through the registry, which
+    has none, so every Rust module ran for a prove_chain that named one family (a 5,820-instruction function: 943 s)."""
+    from . import repair_generation
+    return any(repair_generation.wanted(family) for family in repair.families) if repair.families else True
+
+
 def families():
     """Every family name the declared repairs label children with: what the agents are told they may ask for."""
     return tuple(family for repair in registry.all() for family in repair.families)

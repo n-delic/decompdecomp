@@ -336,11 +336,21 @@ def current_name(source, name, vram):
     return source
 
 
-def generator(judge, name):
+def generator(judge, name, families=None):
+    """`families` (a set of names, None for all): only those families generate. Without it every family ran and the
+    others' children were thrown away afterwards: 943 s per step on a 5,820-instruction function for one named family."""
     from decompnet.app import draft_repairs, repair_asm
     vram = (getattr(judge, "request", None) or {}).get("function", {}).get("vram")
 
     def generate(source):
+        if families is None:
+            return _generate(source)
+        import types
+        from decompnet.app import repair_generation
+        with repair_generation.session(types.SimpleNamespace(), ("prove_chain", name), None, families):
+            return _generate(source)
+
+    def _generate(source):
         source = current_name(source, name, vram)
         labels = draft_repairs.Labels()
         # as the app gives it to the families: callees and data under the names this source spells
@@ -422,7 +432,8 @@ def main(argv=None):
                 judge.compiler["flags"] = (a.flags.split() if a.flags
                                            else fp_fingerprints.flipped(judge.compiler["flags"]))
             print(f"profile: {judge.compiler['toolchain']} {' '.join(judge.compiler['flags'])}")
-        generate = generator(judge, a.function)
+        families = None if a.families == "all" else {f.strip() for f in a.families.split(",") if f.strip()}
+        generate = generator(judge, a.function, None if a.list else families)
         if a.list:
             counts = {}
             for family, _ in generate(source):
@@ -430,7 +441,6 @@ def main(argv=None):
             for family, n in sorted(counts.items(), key=lambda row: (-row[1], row[0])):
                 print(f"{n:5}  {family}")
             return
-        families = None if a.families == "all" else {f.strip() for f in a.families.split(",") if f.strip()}
         final, _, _ = prove(source, generate, judge.score, families, a.steps, a.children,
                             combine=a.combine, combine_limit=a.combine_limit,
                             rows=None if a.no_rows else judge.rows, lookahead=a.lookahead,

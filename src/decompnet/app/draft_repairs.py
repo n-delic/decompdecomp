@@ -725,6 +725,7 @@ def _spelled(source: str, name: str, arch: str, asm: str = '', flags=(), labels=
         # `volatile struct` frame and `#define sp14 stack.filter` never reached the registry, so no chain left its 2760.
         context = library_registry.draft_context(source, name, header, arch, asm, flags, words, callees, tables)
         directive = [pair for repair in library_registry.runnable('draft', arch, unlimited=limit is None, directives=True)
+                     if library_registry.wanted(repair)
                      for pair in registry.pairs(repair, _generated(repair.function(), **repair.arguments(context)))]
         choices = early + directive + _generated(macro_repairs.variants, source,name,generate,header)
         if labels is not None:
@@ -1017,6 +1018,8 @@ def _spelled(source: str, name: str, arch: str, asm: str = '', flags=(), labels=
     # its declared order, so a new module needs no wiring here. The beam's unlimited pass also runs the `beam` lane.
     context = library_registry.draft_context(source, name, header, arch, asm, flags, words, callees, tables)
     for repair in library_registry.runnable('draft', arch, unlimited=limit is None):
+        if not library_registry.wanted(repair):
+            continue
         for family, text in registry.pairs(repair, _generated(repair.function(), **repair.arguments(context))):
             proposals.append(text)
             labels[text] = family

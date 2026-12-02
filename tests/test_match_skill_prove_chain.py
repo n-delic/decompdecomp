@@ -308,3 +308,35 @@ def test_a_capped_step_sees_every_family_before_it_takes_a_child():
     final, best, chain = prove_chain.prove("start", many, lambda t: judged.append(t) or scores[t], None, children=3,
                                            max_judged=10, log=lambda _: None)
     assert (final, best) == ("big", 330) and chain == [("large", 330)] and len(judged) <= 1 + 10
+
+
+def test_named_families_skip_other_declared_modules(monkeypatch):
+    """--families generates only those families: a declared (registry) module of another family is never called, so a
+    one-family chain on a 5,820-instruction function no longer runs every family first (943 s a step, now 53 s)."""
+    import types
+
+    from decompnet.app import draft_repairs, library_registry
+
+    called = []
+
+    def repair(module, family):
+        def function(**_):
+            called.append(module)
+            return []
+        return types.SimpleNamespace(module=module, families=(family,), function=lambda: function,
+                                     arguments=lambda context: {}, runs_in=lambda lane, arch: True,
+                                     directives=False)
+
+    repairs = [repair("wanted_mod", "wanted_family"), repair("other_mod", "other_family")]
+    monkeypatch.setattr(library_registry.registry, "all", lambda: repairs)
+    judge = types.SimpleNamespace(asm="", arch="mips", compiler={"flags": [], "toolchain": "x"}, header="")
+    generate = prove_chain.generator(judge, "f", {"wanted_family"})
+    monkeypatch.setattr(draft_repairs, "variants", lambda *a, **k: [r.function()() for r in
+                                                                     library_registry.runnable("draft")
+                                                                     if library_registry.wanted(r)] and [])
+    monkeypatch.setattr(draft_repairs, "pairs", lambda texts, labels: [])
+    generate("void f(void) {}\n")
+    assert called == ["wanted_mod"]
+    called.clear()
+    prove_chain.generator(judge, "f")("void f(void) {}\n")
+    assert called == ["wanted_mod", "other_mod"]
