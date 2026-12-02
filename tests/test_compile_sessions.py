@@ -236,3 +236,31 @@ def test_headers_are_trusted_for_the_recheck_window_then_read_again(builds, monk
         assert (calls[-1][0] / 'include' / 'types.h').read_bytes() == b'typedef long T;\n'
         run('int entry(){return 11;}')
         assert len(reads) == 2 and len(staged) == 2
+
+
+def test_parallel_batches_reuse_staged_headers_and_refresh_changed_inputs(builds, monkeypatch):
+    from pathlib import Path
+
+    from decompnet import candidate_runner
+    from decompnet.app import mcp_gateway
+
+    cfg, _, include = builds
+    monkeypatch.setattr(mcp_gateway, 'program', lambda: 'gateway')
+    headers = []
+    def run(jobs, **_):
+        inc = Path(jobs[0].cwd).parent / 'include' / 'types.h'
+        headers.append((inc, inc.stat().st_mtime_ns, inc.read_bytes()))
+        for job in jobs:
+            (Path(job.cwd) / 'func.o').write_bytes(b'object')
+        return [candidate_runner.CandidateResult(0, '', '', False, 0) for _ in jobs]
+    monkeypatch.setattr(candidate_runner, 'run_batch', run)
+    monkeypatch.setattr('decompnet.inline_helpers.check', lambda *args: None)
+    sources = ['int entry(void){return 1;}', 'int entry(void){return 2;}']
+    with compile_sessions.session():
+        for _ in range(2):
+            assert all(result.ok for result in compiler.compile_sources_batch(cfg, '', sources))
+        assert headers[0] == headers[1]
+        (include/'types.h').write_bytes(b'typedef long T;\n')
+        assert all(result.ok for result in compiler.compile_sources_batch(cfg, '', sources))
+        assert headers[2][0] == headers[1][0] and headers[2][2] == b'typedef long T;\n'
+    assert not headers[0][0].exists()

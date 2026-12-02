@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -473,7 +473,6 @@ def _compile_here(cfg: CompilerConfig, context_header: str, source: str, trusted
         except SourceRejected as e:
             return CompileResult(False, None, f"rejected: {e}")
 
-    from contextlib import nullcontext
     session = compile_sessions.current() if cfg.identity is not None and _ARTIFACT_SINK.get() is None else None
     setup_started = time.monotonic()
     prepared = session.prepare(cfg, context_header) if session else None
@@ -662,18 +661,21 @@ def compile_sources_batch(
     timeout_s = min(cfg.timeout, limits.compiler_time_limit())
     timeout_ms = max(1, int(timeout_s * 1000))
 
-    with _workspace("decompnet-batch-") as tmp:
+    session = compile_sessions.current() if cfg.identity is not None else None
+    prepared = session.prepare(cfg, context_header) if session else None
+    with nullcontext(prepared) if prepared is not None else _workspace("decompnet-batch-") as tmp:
         batch_dir = Path(tmp)
         shared_inc = batch_dir / "include"
-        shared_inc.mkdir()
-        for d in cfg.include_dirs:
-            shutil.copytree(d, shared_inc, dirs_exist_ok=True)
-        for header in shared_inc.rglob("*"):
-            if header.is_file() and header.suffix.lower() in (".h", ".hpp", ".hxx", ".inc", ".inl"):
-                data = header.read_bytes()
-                if b"\r\n" in data:
-                    header.write_bytes(data.replace(b"\r\n", b"\n"))
-        (shared_inc / "context.h").write_text(context_header, encoding="utf-8", newline="\n")
+        if prepared is None:
+            shared_inc.mkdir()
+            for d in cfg.include_dirs:
+                shutil.copytree(d, shared_inc, dirs_exist_ok=True)
+            for header in shared_inc.rglob("*"):
+                if header.is_file() and header.suffix.lower() in (".h", ".hpp", ".hxx", ".inc", ".inl"):
+                    data = header.read_bytes()
+                    if b"\r\n" in data:
+                        header.write_bytes(data.replace(b"\r\n", b"\n"))
+            (shared_inc / "context.h").write_text(context_header, encoding="utf-8", newline="\n")
 
         jobs: list[candidate_runner.CandidateJob] = []
         work_dirs: list[tuple[int, str, Path, str]] = []

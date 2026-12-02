@@ -6,6 +6,7 @@ No environment, command-line authentication or HTTP headers are recorded here.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import time
@@ -14,12 +15,21 @@ from pathlib import Path
 
 from ..network import NetworkError
 
+BUFFER_SECONDS = 1.0
+BUFFER_EVENTS = 64
+BUFFER_BYTES = 128 * 1024
+BUFFERED_KINDS = frozenset({'text', 'think', 'info', 'usage'})
+
 
 class Transcripts:
     def __init__(self, store, *, catalog=None, sessions=None):
         self.store = store
         self.catalog = store if catalog is None else catalog
         self.sessions = store if sessions is None else sessions
+        self._lock = threading.Lock()
+        self._pending = {}
+        self._last_info = {}
+        self._timer = None
         with store.tx() as db:
             db.execute('CREATE TABLE IF NOT EXISTS helper_messages('
                        'id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, created_at REAL NOT NULL, '
@@ -60,7 +70,7 @@ class Transcripts:
                    "COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key='helper-message-id-floor'),0))+1),?,?,?,?)",
                    (session,created,kind,text))
 
-    def append(self, session, kind, value, secrets=(), *, helper=None):
+    def append(self, session, kind, value, secrets=(), *, helper=None, buffered=False):
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
         for secret in secrets:
             if secret:
@@ -69,6 +79,57 @@ class Transcripts:
         text = re.sub(r'(?i)("(?:api_key|access_token|refresh_token|authorization|password)"\s*:\s*)"(?:\\.|[^"\\])*"',
                       r'\1"[redacted]"', text)
         text = re.sub(r'(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+', 'Bearer [redacted]', text)
+        event = (time.time(), kind, text)
+        key = (session, helper)
+        with self._lock:
+            if buffered and kind == 'info':
+                if self._last_info.get(key) == text:
+                    return
+                self._last_info[key] = text
+            else:
+                self._last_info.pop(key, None)
+            byte_count, events = self._pending.get(key, (0, []))
+            if buffered and kind in BUFFERED_KINDS:
+                events.append(event)
+                byte_count += len(text.encode())
+                self._pending[key] = (byte_count, events)
+                if len(events) >= BUFFER_EVENTS or byte_count >= BUFFER_BYTES:
+                    self._flush_locked(key)
+                elif self._timer is None:
+                    self._timer = threading.Timer(BUFFER_SECONDS, self._flush_timer)
+                    self._timer.daemon = True
+                    self._timer.start()
+            else:
+                self._write(session, helper, [*events, event])
+                self._pending.pop(key, None)
+
+    def _flush_locked(self, key):
+        if key in self._pending:
+            self._write(*key, self._pending[key][1])
+            del self._pending[key]
+
+    def _flush_timer(self):
+        with self._lock:
+            self._timer = None
+            try:
+                for key in list(self._pending):
+                    self._flush_locked(key)
+            except Exception:
+                logging.getLogger('decompdecomp').exception('Could not flush recent transcript messages.')
+
+    def _flush_sessions(self, session_ids):
+        for key in list(self._pending):
+            if key[0] in session_ids:
+                self._flush_locked(key)
+
+    def finish(self, session, helper):
+        with self._lock:
+            key = (session, helper)
+            self._flush_locked(key)
+            self._last_info.pop(key, None)
+
+    def _write(self, session, helper, events):
+        kind = events[-1][1]
         owner = self.sessions.one('SELECT * FROM helper_sessions WHERE id=?', session) if self.sessions.one(
             "SELECT 1 FROM sqlite_master WHERE name='helper_sessions'") else None
         if helper is None and owner:helper = owner['helper_id']
@@ -85,7 +146,8 @@ class Transcripts:
             if db.execute('SELECT 1 FROM settings WHERE key=?',('helper-transcript-session-cleared:'+str(session),)).fetchone():return
             if helper is not None and db.execute('SELECT 1 FROM settings WHERE key=?',
                                                  ('helper-transcripts-removed:'+str(helper),)).fetchone():return
-            self._insert(db,session,time.time(),kind,text)
+            for created, event_kind, text in events:
+                self._insert(db, session, created, event_kind, text)
             for change in changes:
                 if db.execute('INSERT OR IGNORE INTO helper_score_events VALUES(?,?)', (session,change['id'])).rowcount:
                     self._insert(db,session,change['created_at'],'score_improvement',json.dumps(dict(change)))
@@ -100,6 +162,9 @@ class Transcripts:
                              session, slug, helper)
         if session and row is None:
             raise NetworkError('This session does not belong to this project and helper.')
+        if whole and row:
+            with self._lock:
+                self._flush_sessions({session})
         events = self.store.all('SELECT * FROM helper_messages WHERE session_id=? AND id>? ORDER BY id' + ('' if whole else ' LIMIT 26'),
                                session, max(0, after)) if row else []
         events = [dict(event) for event in events]
@@ -128,7 +193,9 @@ class Transcripts:
         name = re.sub(r'[^a-zA-Z0-9_-]', '_', slug)[:80] or 'project'
         path = directory / f'{name}-agent-{helper}-transcripts-{uuid.uuid4().hex[:8]}.json'
         # Freeze the event boundary so a running agent cannot extend the export indefinitely.
-        boundary = self.store.one('SELECT MAX(id) AS last FROM helper_messages')['last'] or 0
+        with self._lock:
+            self._flush_sessions({session['id'] for session in sessions})
+            boundary = self.store.one('SELECT MAX(id) AS last FROM helper_messages')['last'] or 0
         count = 0
         try:
             directory.mkdir(parents=True, exist_ok=True)
@@ -182,7 +249,7 @@ class ProjectTranscripts:
                 self.stores[store] = Transcripts(TranscriptStore(path,project_namespace=pid,repair_archive=self.net.store.conn.repair_archive,require_existing=migrated), catalog=self.net.store, sessions=store)
             return self.stores[store]
 
-    def append(self, session, kind, value, secrets=(), *, helper=None, project=None):
+    def append(self, session, kind, value, secrets=(), *, helper=None, project=None, buffered=False):
         if project is not None:
             target = self.for_project(project)
         else:
@@ -201,7 +268,7 @@ class ProjectTranscripts:
                     pid = next(ids[0] for candidate, ids in self.net.project_stores() if candidate is store and ids)
                     self.for_project(pid)
                 target = self.stores[store]
-        return target.append(session, kind, value, secrets, helper=helper)
+        return target.append(session, kind, value, secrets, helper=helper, buffered=buffered)
 
     def read(self, slug, *args, **kwargs):return self.for_project(slug).read(slug, *args, **kwargs)
     def export(self, slug, helper):return self.for_project(slug).export(slug, helper)

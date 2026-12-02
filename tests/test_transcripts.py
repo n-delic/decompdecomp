@@ -331,7 +331,7 @@ def test_removing_helper_clears_all_its_exchanges_and_keeps_summaries_and_other_
     manager.remove(session.id)
     assert not net.store.all('SELECT * FROM helper_messages WHERE session_id IN (?,?)',first,second)
     assert not net.store.all('SELECT * FROM helper_score_events WHERE session_id=?',first)
-    assert net.store.one('SELECT text FROM helper_messages WHERE session_id=?',other_row)['text']=='keep this transcript'
+    assert manager.transcript('demo', 2, other_row, whole=True)['events'][0]['text'] == 'keep this transcript'
     assert net.store.one('SELECT text FROM helper_messages WHERE session_id=?',legacy)['text']=='legacy history'
     summary=net.store.one('SELECT usd,input_tokens FROM helper_sessions WHERE id=?',first)
     assert summary['input_tokens']==123 and summary['usd']==2
@@ -359,3 +359,23 @@ def test_cleared_transcripts_stay_cleared_after_restart_and_late_session_start(s
     session.record('text','late new session')
     assert not net.store.all('SELECT * FROM helper_messages')
     assert net.store.one('SELECT COUNT(*) n FROM helper_sessions')['n']==2
+
+
+def test_managed_messages_batch_without_losing_replies_or_errors(setup, monkeypatch):
+    from decompnet.app import transcripts
+
+    _, manager, session, row = setup
+    monkeypatch.setattr(transcripts, 'BUFFER_SECONDS', 60)
+    target = manager.transcripts.for_project('demo')
+    session.push('info', 'waiting')
+    session.push('info', 'waiting')
+    session.push('text', 'reply')
+    assert target.store.all('SELECT * FROM helper_messages WHERE session_id=?', row) == []
+    session.push('error', 'actionable failure')
+    assert [(r['kind'], r['text']) for r in target.store.all(
+        'SELECT kind,text FROM helper_messages WHERE session_id=? ORDER BY id', row)] == [
+        ('info', 'waiting'), ('text', 'reply'), ('error', 'actionable failure')]
+    session.push('text', 'last reply private-key')
+    target.finish(row, session.id)
+    assert target.store.one('SELECT text FROM helper_messages WHERE session_id=? ORDER BY id DESC LIMIT 1',
+                            row)['text'] == 'last reply [redacted]'

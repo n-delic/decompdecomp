@@ -404,7 +404,19 @@ class AutopilotMixin:
     def _autopilot_one_work(self, agent, proj, fid: int, *, repair_only=False, retry_draft=False) -> str:
         now = time.time()
         store = self.project_store(proj['id'])
-        from .. import autopilot_claims
+        from .. import autopilot_claims, draft_reports
+        if _draft_pipeline.get() and not repair_only and not retry_draft:
+            previous = draft_reports.read(self, fid, project_id=proj['id'])
+            if previous.get('complete'):
+                fn = store.one('SELECT * FROM functions WHERE id=?', fid)
+                if fn is None or fn['status'] != 'open':
+                    return 'skip'
+                ctx = self._context(proj['id'], fn['unit'])
+                plan, _, _ = self._draft_plan(fn, proj, ctx=ctx)
+                data_asm = '\n'.join(self._jtbl_asm(proj, fn))
+                inputs = draft_reports.key(plan, ctx['header'], data_asm, fn)
+                if draft_reports.reusable(previous, inputs, compiler_for(self.cfg(proj), fn['vram'], fn)):
+                    return 'skip'  # No candidate to judge, so there is no claim to acquire or release.
         identities = autopilot_claims.identities(self,store)
         with compile_timing.phase('claim_write'), store.tx() as db:
             autopilot_claims.expire(self,db,fid,identities)
@@ -426,12 +438,10 @@ class AutopilotMixin:
             plan, toolchain, context = self._draft_plan(fn, proj, ctx=ctx)
             own = compiler_for(self.cfg(proj), fn["vram"], fn)
             data_asm = "\n".join(self._jtbl_asm(proj, fn))
-            from .. import draft_reports, initial_draft_repairs
+            from .. import initial_draft_repairs
             input_key = draft_reports.key(plan, ctx['header'], data_asm, fn)
             previous = draft_reports.read(self, fid, project_id=proj['id'])
-            external_inputs = own.get('cmd') or own.get('ro_paths') or any(flag.startswith(('-I','-include','-imacros')) for flag in own.get('flags',[]))
-            if (not retry_draft and not external_inputs and previous.get('key') == input_key and previous.get('complete')
-                    and draft_reports.tried_everything(previous)):
+            if not retry_draft and draft_reports.reusable(previous, input_key, own):
                 return 'skip'
             target_asm = self._asm_text(fn, proj)
             # Eligibility is known before any generation. Reuse this exact captured
@@ -463,7 +473,7 @@ class AutopilotMixin:
                     draft = None
             if not draft:
                 report['complete'] = True
-                draft_reports.save(self, fid, report, project_id=proj['id'])
+                draft_reports.save(self, fid, report, project_id=proj['id'], batch_complete=_draft_pipeline.get())
                 return 'fail'
             # (its compiler named in it: the same draft is worth judging again with another compiler)
             note = f"/* machine draft (m2c) for {toolchain} {' '.join(own.get('flags', []))}, tried by autopilot */\n"
@@ -619,7 +629,7 @@ class AutopilotMixin:
                 if d.bytes_match:
                     break
             report['complete'] = True
-            draft_reports.save(self, fid, report, project_id=proj['id'])
+            draft_reports.save(self, fid, report, project_id=proj['id'], batch_complete=_draft_pipeline.get())
             if not _draft_pipeline.get():
                 fresh = store.one('SELECT * FROM functions WHERE id=? AND project_id=?',fid,proj['id'])
                 if fresh is not None and fresh['status'] == 'open' and fresh['best_source'] != fn['best_source'] and return_repair(self, agent, proj, fresh):

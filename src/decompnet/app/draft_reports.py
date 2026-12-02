@@ -26,6 +26,17 @@ def tried_everything(report):
     return bool(report.get('scored') or report.get('matched') or report.get('repairs') == repairs())
 
 
+def reusable(report, input_key, compiler):
+    """A complete receipt is reusable only when the judge inputs are captured."""
+    flags = compiler.get('flags') or ()
+    if isinstance(flags, str):
+        flags = flags.split()
+    from ..compiler import _captured_include_paths
+    external = compiler.get('cmd') or compiler.get('ro_paths') or not _captured_include_paths(flags)
+    return (not external and report.get('key') == input_key and report.get('complete')
+            and tried_everything(report))
+
+
 def generation(net, fid, *, project_id=None):
     store = net.project_store(project_id) if project_id is not None else net.store
     row = store.one('SELECT value FROM settings WHERE key=?',GENERATION_PREFIX+str(fid))
@@ -48,13 +59,20 @@ def read(net, fid, *, project_id=None):
     except (ValueError,TypeError):return {}
 
 
-def save(net, fid, report, *, project_id=None):
+def save(net, fid, report, *, project_id=None, batch_complete=False):
     report = dict(copy.deepcopy(report), updated_at=time.time())
     store = net.project_store(project_id) if project_id is not None else net.store
-    from .trial_bookkeeping import submit
-    submit(store,[('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                   (PREFIX+str(fid),json.dumps(report)))],immediate=bool(report.get('complete')),
-           memo=(('draft-report',fid),report))
+    from .trial_bookkeeping import count
+    # The receipt is advisory. Completed work and its exact verdict are already durable.
+    # Keep the newest receipt in the lane's batch. A delayed write cannot replace
+    # a later receipt published by a different worker.
+    count(store, """INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET
+                 value=excluded.value WHERE CASE WHEN json_valid(settings.value) THEN
+                    COALESCE(json_extract(settings.value,'$.updated_at'),0) <= json_extract(excluded.value,'$.updated_at')
+                    AND json_remove(settings.value,'$.updated_at') IS NOT json_remove(excluded.value,'$.updated_at')
+                 ELSE 1 END""",
+          (PREFIX+str(fid),json.dumps(report)),1,immediate=bool(report.get('complete') and not batch_complete),
+          memo=(('draft-report',fid),report))
 
 
 def failure(report, phase, family, reason):

@@ -1199,7 +1199,11 @@ class Progress:
             "projected_manifest,config_key,dirty_token) VALUES(?,'{}','{}',?,2,NULL,NULL,?,?) "
             "ON CONFLICT(project_id) DO UPDATE SET disk='{}',projected='{}',updated_at=excluded.updated_at,"
             "format=2,disk_manifest=NULL,projected_manifest=NULL,"
-            "config_key=excluded.config_key,dirty_token=excluded.dirty_token",
+            "config_key=excluded.config_key,dirty_token=excluded.dirty_token "
+            "WHERE progress_state.format IS NOT 2 OR progress_state.disk IS NOT '{}' "
+            "OR progress_state.projected IS NOT '{}' OR progress_state.disk_manifest IS NOT NULL "
+            "OR progress_state.projected_manifest IS NOT NULL OR progress_state.config_key IS NOT excluded.config_key "
+            "OR progress_state.dirty_token IS NOT excluded.dirty_token",
             (project_id, time.time(), baseline.config_key, baseline.dirty_token))
         if packed is not ...:
             db.execute(MANIFEST_SCHEMA)
@@ -1207,7 +1211,8 @@ class Progress:
                 db.execute("DELETE FROM progress_manifests WHERE project_id=?", (project_id,))
             else:
                 db.execute("INSERT INTO progress_manifests(project_id,manifest) VALUES(?,?) "
-                           "ON CONFLICT(project_id) DO UPDATE SET manifest=excluded.manifest", (project_id, packed))
+                           "ON CONFLICT(project_id) DO UPDATE SET manifest=excluded.manifest "
+                           "WHERE progress_manifests.manifest IS NOT excluded.manifest", (project_id, packed))
         if legacy is not None:
             release(db, [legacy["disk"], legacy["projected"]])
 
@@ -1218,9 +1223,9 @@ class Progress:
             chunk = tokens[start:start + 400]
             db.execute(f"DELETE FROM progress_dirty_file WHERE project_id=? AND token IN ({','.join('?' * len(chunk))})",
                        (project_id, *chunk))
-        row = db.execute("SELECT token FROM progress_dirty WHERE project_id=?", (project_id,)).fetchone()
-        if row is not None and row["token"] == token:
-            db.execute("UPDATE progress_dirty SET functions=0,headers=0,metadata=0 WHERE project_id=?", (project_id,))
+        db.execute("UPDATE progress_dirty SET functions=0,headers=0,metadata=0 "
+                   "WHERE project_id=? AND token IS ? AND (functions!=0 OR headers!=0 OR metadata!=0)",
+                   (project_id, token))
 
     @staticmethod
     def _pending_match_checks(store, pid: int) -> dict[int, str]:

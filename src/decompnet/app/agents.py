@@ -470,6 +470,9 @@ class Session:
         return str(self.options.get("model") or "")
 
     def push(self, kind: str, text: str) -> None:
+        prior = self.feed[-1] if self.feed else None
+        if kind == 'info' and prior and prior['type'] == kind and prior['text'] == text:
+            return  # Avoid repeating the same status in the feed, transcript and file log.
         if self.record and kind in ("text", "think", "error", "info", "termination"):
             self.record(kind, text)
         self.seq += 1
@@ -1904,7 +1907,8 @@ class Manager:
         agent_row=self.net.store.one('SELECT id FROM agents WHERE name=?',s.agent_name)
         s.context_budget=start(self.net,agent_row['id'],s.slug,s.options) if agent_row else None
         s.rotated=False
-        s.record = lambda kind, value: self.transcripts.append(row, kind, value, (s.options.get('api_key'),), helper=s.id, project=s.slug)
+        s.record = lambda kind, value: self.transcripts.append(
+            row, kind, value, (s.options.get('api_key'),), helper=s.id, project=s.slug, buffered=True)
         return row
 
     def record_agent(self, agent, slug, kind, value):
@@ -1982,6 +1986,7 @@ class Manager:
         with self.net.project_store(s.slug).tx() as db:
             agent_notes.finish(db, row)
         s.record = None
+        self.transcripts.for_project(s.slug).finish(row, s.id)
 
     @agent_startup.current_projects
     def prepare_session(self, s: Session, agent=None, *, token=None) -> None:

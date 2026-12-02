@@ -272,3 +272,14 @@ def test_offline_compaction_opens_project_databases_with_their_namespace(tmp_pat
         assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
     out = capsys.readouterr().out
     assert out.split('8.sqlite3:')[1].splitlines()[1].strip() == 'a deleted project: compacted only'
+
+
+def test_identical_progress_snapshot_and_ack_are_sqlite_noops(project):
+    net, pid, _ = project
+    baseline = net.progress._baseline(pid)
+    packed = net.store.one('SELECT manifest FROM progress_manifests WHERE project_id=?', pid)['manifest']
+    with net.store.tx() as db:
+        before = db.total_changes
+        net.progress._write_state(db, pid, baseline, packed)
+        net.progress._ack_dirty(db, pid, baseline.dirty_token, [])
+        assert db.total_changes == before
