@@ -3607,7 +3607,7 @@ def test_the_32_bit_sweep_stops_where_the_loaded_code_ends():
         [(TEXT, 3), (TEXT + 0x20, 5)]
 
 
-def test_the_32_bit_thunk_table_stops_where_the_loaded_code_ends():
+def test_a_32_bit_ghidra_row_past_the_loaded_code_is_dropped():
     """Review of #302: the thunk table's scan, and the first row looked for before it, ran to the end of .text in the
     file, so `jmp`s in the padding past VirtualSize joined the table, and the padding read as code before the first
     function. Both stop at what the loader maps. A Ghidra row past the loaded end (a 5-byte `jmp` in the padding) was
