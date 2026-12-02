@@ -338,10 +338,10 @@ class WindowsPC(Console):
     # shortcut: a unit's .c renamed .cpp changes no file here (shows after the next change), name src/ if it matters
     compiler_config = (".decomp.wtf.json", "config/**/*")  # file_compilers.json and functions.json
 
-    def split_source(self, fp, version: str, source: str, at: str, new: str) -> dict:
+    def split_source(self, fp, version: str, source: str, at: str, new: str, keep: set[str] = frozenset()) -> dict:
         from . import scratch
 
-        return scratch.split_unit(fp.root, version, source, at, new)
+        return scratch.split_unit(fp.root, version, source, at, new, keep)
 
     # Each source file can have its own Visual C++ (config/<version>/file_compilers.json, which tools/configure.py
     # reads): a game's Rich header often counts objects of two versions (6.0 and 7.1), as DS games mix CodeWarrior's

@@ -2039,12 +2039,15 @@ def _one_file(root: Path) -> None:
 
 def test_a_source_file_is_divided_at_a_function_and_keeps_its_compiler(tmp_path):
     """split_file on PC: the file's unit in functions.json ends where the function starts, and a new one, right after
-    it, holds the rest, built with the file's compiler; the code still rebuilds byte for byte."""
+    it, holds the rest, built with the file's compiler and its flags (/Oy-: the new file lost it, and its open
+    functions that keep a frame couldn't match); the code still rebuilds byte for byte."""
     root = _project(tmp_path, PROGRAM, ROWS)
     _one_file(root)
     source, new = "src/auto/text_00401000.cpp", "src/auto/text_00401020.cpp"
     compilers = scratch_pe.compilers_file(root, "game")
     compilers.write_text(json.dumps({source: "7.1"}))
+    flags = scratch_pe.flags_file(root, "game")
+    flags.write_text(json.dumps({source: ["/Oy-"]}))
     for at, name, why in (("_func_00401000", new, "after its first"), ("_func_0040FFFF", new, "after its first"),
                           ("_func_00401020", "src/game/b.cpp", "src/auto/<name>.cpp"),
                           ("_func_00401020", source, "exists already")):
@@ -2055,13 +2058,80 @@ def test_a_source_file_is_divided_at_a_function_and_keeps_its_compiler(tmp_path)
     config = root / "config" / "game" / "functions.json"
     before = config.read_text()
     saved = scratch_pe.split_unit(root, "game", source, "_func_00401020", new)
-    assert saved == {config: before, compilers: json.dumps({source: "7.1"})}
+    # (_split_source puts each of them back when the split fails or a match would stop holding)
+    assert saved == {config: before, compilers: json.dumps({source: "7.1"}), flags: json.dumps({source: ["/Oy-"]})}
     units = json.loads(config.read_text())["units"]
     assert {u: [fn["name"] for fn in fns] for u, fns in units.items()} == {
         "text_00401000": ["_func_00401000", "_func_0040100F"], "text_00401020": ["_func_00401020"]}
     assert scratch_pe.file_compilers(root, "game") == {source: "7.1", new: "7.1"}
+    assert scratch_pe.file_flags(root, "game") == {source: ["/Oy-"], new: ["/Oy-"]}
     _delink(root)
     assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
+def test_a_source_file_with_no_flags_of_its_own_is_divided_with_none(tmp_path):
+    """split_file on PC: a file built with the project's flags alone gives the new file none of its own either, and
+    leaves file_flags.json alone (another file's flags stay as they were; a project without the file gets none)."""
+    root = _project(tmp_path, PROGRAM, ROWS)
+    _one_file(root)
+    source, new = "src/auto/text_00401000.cpp", "src/auto/text_00401020.cpp"
+    flags = scratch_pe.flags_file(root, "game")
+    saved = scratch_pe.split_unit(root, "game", source, "_func_00401020", new)
+    assert not flags.exists() and flags not in saved
+    config = root / "config" / "game" / "functions.json"
+    config.write_text(saved[config])  # (the split undone, as _split_source does)
+    other = {"src/auto/text_00405000.cpp": ["/Oy-"]}
+    flags.write_text(json.dumps(other))
+    saved = scratch_pe.split_unit(root, "game", source, "_func_00401020", new)
+    assert flags not in saved and scratch_pe.file_flags(root, "game") == other
+
+
+# three functions of 0x30 bytes (enough to say whether they keep a frame: scratch.FRAME_MIN_BYTES), each keeping an
+# ebp frame or not: push ebp; mov ebp, esp ... pop ebp; ret, or mov eax, [esp+4] ... ret
+WITH_FRAME = PUSH_FRAME + b"\x90" * 0x2B + bytes.fromhex("5dc3")
+NO_FRAME = bytes.fromhex("8b442404") + b"\x90" * 0x2B + b"\xc3"
+THREE = [_row(0x401000, 0x401030), _row(0x401030, 0x401060), _row(0x401060, 0x401090)]
+
+
+def _split_flags(tmp_path: Path, program: bytes, flags: dict, keep: set[str] = frozenset()) -> dict:
+    """A one-file project of `program` (THREE's functions) with `flags` in file_flags.json, split at its second
+    function: file_flags.json after."""
+    root = _project(tmp_path, program, THREE)
+    _one_file(root)
+    scratch_pe.flags_file(root, "game").write_text(json.dumps(flags))
+    scratch_pe.split_unit(root, "game", "src/auto/text_00401000.cpp", "_func_00401030", "src/auto/b.cpp", keep)
+    return scratch_pe.file_flags(root, "game")
+
+
+def test_a_file_split_off_gets_oy_as_its_own_functions_keep_a_frame(tmp_path):
+    """Review of the split fix: /Oy- was given to a whole source file because enough of its functions keep a frame,
+    and a tail split off it can keep none (another original file's functions); copied to it, /Oy- made them unable to
+    match. The new file gets /Oy- as the functions moved say, its other flags as they were; a file without /Oy- whose
+    tail keeps frames gives it to the new file; where nothing says, or a matched function moved, the source's flags."""
+    source = "src/auto/text_00401000.cpp"
+    frameless_tail = WITH_FRAME + NO_FRAME + NO_FRAME
+    assert _split_flags(tmp_path / "a", frameless_tail, {source: ["/Oy-", "/O1"]}) == {
+        source: ["/Oy-", "/O1"], "src/auto/b.cpp": ["/O1"]}
+    assert _split_flags(tmp_path / "b", frameless_tail, {source: ["/Oy-"]}) == {source: ["/Oy-"]}  # (no line)
+    # a matched function among them matches with the source's flags: they stay (the split checks it still matches)
+    assert _split_flags(tmp_path / "c", frameless_tail, {source: ["/Oy-"]}, keep={"_func_00401060"}) == {
+        source: ["/Oy-"], "src/auto/b.cpp": ["/Oy-"]}
+    # a file built without /Oy- (it has matched code, set_frame_flags' `keep`) whose tail keeps frames
+    assert _split_flags(tmp_path / "d", NO_FRAME + WITH_FRAME + WITH_FRAME, {}) == {"src/auto/b.cpp": ["/Oy-"]}
+    # functions too small to say: the source's
+    small = WITH_FRAME + (bytes.fromhex("8b442404c3") + b"\xcc" * 0x2B) * 2
+    root = _project(tmp_path / "e", small, [THREE[0], _row(0x401030, 0x401035), _row(0x401060, 0x401065)])
+    _one_file(root)
+    scratch_pe.flags_file(root, "game").write_text(json.dumps({source: ["/Oy-"]}))
+    scratch_pe.split_unit(root, "game", source, "_func_00401030", "src/auto/b.cpp")
+    assert scratch_pe.file_flags(root, "game")["src/auto/b.cpp"] == ["/Oy-"]
+    # the user's copy of the program not in the project: the source's
+    root = _project(tmp_path / "f", frameless_tail, THREE)
+    _one_file(root)
+    (root / "orig" / "game.exe").unlink()
+    scratch_pe.flags_file(root, "game").write_text(json.dumps({source: ["/Oy-"]}))
+    scratch_pe.split_unit(root, "game", source, "_func_00401030", "src/auto/b.cpp")
+    assert scratch_pe.file_flags(root, "game")["src/auto/b.cpp"] == ["/Oy-"]
 
 
 def test_each_pc_source_file_can_have_its_own_visual_cpp(tmp_path):

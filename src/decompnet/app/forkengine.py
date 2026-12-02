@@ -1694,10 +1694,12 @@ class ForkEngine:
 
     def _split_source(self, agent: Agent | None, slug: str, console, path: str, at: str, new_name: str) -> str:
         """split_file for a console that divides source files in its config (Console.split_source: DS's delinks.txt):
-        the function `at` and those after it in the file go to a new one, with their C and the file's compiler. Kept
-        only if the game still builds as it did (byte for byte, where the console checks) and every match holds. On a
-        DS game agents found a function built by another CodeWarrior version than its file's other functions: in a
-        file of its own, it can have its own (try_compiler)."""
+        the function `at` and those after it in the file go to a new one, with their C and the file's compiler and
+        flags (PC's /Oy-, as the functions moved keep a frame or not, or as a matched one among them needs). Kept
+        only if the game still builds as it did (byte for byte, where the console checks) and
+        every match holds; otherwise every config file the console changed (its `saved`) is put back. On a DS game
+        agents found a function built by another CodeWarrior version than its file's other functions: in a file of its
+        own, it can have its own (try_compiler)."""
         proj, fp, cfg = self.get(slug)
         version = (fp.manifest or {}).get("version") or cfg.get("version")
         rel = path.strip().lstrip("./")
@@ -1739,7 +1741,7 @@ class ForkEngine:
             before = (fp.manifest or {}).get("rebuild") or {}
             saved = {old_path: text}
             try:
-                saved.update(console.split_source(fp, version, rel, sym, new))
+                saved.update(console.split_source(fp, version, rel, sym, new, keep=protected))
                 new_path.write_text(new_text, encoding="utf-8")
                 old_path.write_text(rest, encoding="utf-8")
                 for cmd in fp.setup_commands(version):
@@ -1774,9 +1776,15 @@ class ForkEngine:
         self.sync(slug, log=lambda *_: None)
         with self.net.store.tx() as db:
             self.net._event(db, proj["id"], agent.id if agent else None, "split", f"{rel} → {new}")
+        flags = {s: console.file_flags(fp, s) for s in (rel, new)}
+        differ = ""
+        if flags[rel] is not None and flags[rel] != flags[new]:  # (PC: /Oy- as the functions moved keep a frame)
+            theirs, its = " ".join(flags[new] or []) or "no flags of its own", " ".join(flags[rel]) or "none"
+            differ = (f" It builds with {theirs} where {rel} has {its}: the functions moved keep an ebp frame or not "
+                      "(search_flags tries others).")
         return (f"✅ {rel} is divided: {new} now holds {fn['name']} and what follows it ({moved} function "
                 "definitions moved with them), with the file's compiler (try_compiler switches the new file's); the "
-                "game still builds as it did and every match still matches.")
+                "game still builds as it did and every match still matches." + differ)
 
     SOURCE_SUFFIXES = (".c", ".h", ".cpp", ".hpp", ".cp", ".cc", ".inc")
 

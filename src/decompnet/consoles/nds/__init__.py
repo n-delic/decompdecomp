@@ -170,7 +170,7 @@ class NintendoDS(Console):
             raise ForkError(f"{old} isn't one of the game's symbols")
         return saved
 
-    def split_source(self, fp, version: str, source: str, at: str, new: str) -> dict:
+    def split_source(self, fp, version: str, source: str, at: str, new: str, keep: set[str] = frozenset()) -> dict:
         """The source file's block in its module's delinks.txt ends where function `at` starts, and `new`'s, from
         there to where it ended, follows it (its data stays with the file); `new` gets the file's compiler
         (file_compilers.json)."""
