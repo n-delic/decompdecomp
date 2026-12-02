@@ -1188,11 +1188,14 @@ def register(app: App) -> None:
         if not isinstance(data.get('repeat', False), bool):
             raise ValueError('Repeat must be true or false.')
         from ..deep_sweep import DEFAULT_VARIANTS
-        return sweeps.start(slug, data.get('minutes', 5), data.get('max_variants', DEFAULT_VARIANTS), data.get('repeat', False),
+        all_repairs = data.get('all_repairs', True)
+        minutes = data.get('minutes', None if all_repairs else 5)
+        max_variants = data.get('max_variants', None if all_repairs else DEFAULT_VARIANTS)
+        return sweeps.start(slug, minutes, max_variants, data.get('repeat', False),
                             data.get('threads', 0), data.get('compiler_profiles', 1), data.get('loop', True),
                             data.get('threads_per_function', 1), data.get('maximum_throughput', False), data.get('compile_slots', 0),
                             data.get('rank_candidates', False), data.get('function_order', 'smart'),
-                            all_repairs=data.get('all_repairs', False))
+                            all_repairs=all_repairs)
 
     def p_function_notes(slug, request, data):
         from ..function_history import notes_page

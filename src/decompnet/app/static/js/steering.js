@@ -2842,7 +2842,7 @@ function openDeepOptions(startLabel = "") {
     closeDialog();
     if (startLabel) return startDeepSweep();
   };
-  (settings.disabled ? $("deepSweepOptionsDone") : $("deepSweepMinutes")).focus();
+  (settings.disabled ? $("deepSweepOptionsDone") : ($("deepSweepAllRepairs").checked ? $("deepSweepAllRepairs") : $("deepSweepMinutes"))).focus();
 }
 function retryDeepUpdates(slug, version) {
   clearTimeout(deepSweepRetryTimer);
@@ -3063,6 +3063,8 @@ function renderDeepOptionsSummary() {
   const minutes = Number($("deepSweepMinutes").value) || 5;
   const allRepairs = $("deepSweepAllRepairs").checked;
   $("deepSweepMinutes").disabled = $("deepSweepVariants").disabled = allRepairs;
+  $("deepSweepMinutes").required = $("deepSweepVariants").required = !allRepairs;
+  if ($("deepSweepBudgetFields")) $("deepSweepBudgetFields").hidden = allRepairs;
   $("deepSweepOptionsSummary").textContent = `${allRepairs ? "every known repair" : `${minutes} min`} per function${$("deepSweepMaximum").checked ? " · maximum CPU" : ""}${$("deepSweepRankCandidates").checked ? " · CPU ranking" : ""}${$("deepSweepLoop").checked ? " · looping" : ""}`;
 }
 function setDeepRunVisibility(running) {
@@ -3222,7 +3224,7 @@ async function renderDeepSweep() {
       $("deepSweepFunctionThreads").value = status.threads_per_function || 1;
       $("deepSweepMaximum").checked = !!status.maximum_throughput;
       $("deepSweepRankCandidates").checked = !!status.rank_candidates;
-      $("deepSweepAllRepairs").checked = !!status.all_repairs;
+      $("deepSweepAllRepairs").checked = status.all_repairs !== false;
       $("deepSweepOrder").value = status.function_order || "smart";
       $("deepSweepCompileSlots").value = status.compile_slots || "";
       $("deepSweepRepeat").checked = false;
@@ -3335,7 +3337,10 @@ async function startDeepSweep() {
   let job = null;
   const runAgain = deepSweepSnapshot?.has_activity && !deepSweepSnapshot.queue_left && !!deepSweepSnapshot.queue_done;
   try {
-    const result = await api("/api/permuter/pass", {method:"POST", body:{slug, action:"start", minutes:Number($("deepSweepMinutes").value), max_variants:Number($("deepSweepVariants").value), compiler_profiles:Number($("deepSweepProfiles").value), repeat:$("deepSweepRepeat").checked || runAgain, loop:$("deepSweepLoop").checked, threads:Number($("deepSweepThreads").value) || 0, threads_per_function:Number($("deepSweepFunctionThreads").value), maximum_throughput:$("deepSweepMaximum").checked, rank_candidates:$("deepSweepRankCandidates").checked, all_repairs:$("deepSweepAllRepairs").checked, compile_slots:Number($("deepSweepCompileSlots").value) || 0, function_order:$("deepSweepOrder").value}});
+    const allRepairs = $("deepSweepAllRepairs").checked;
+    const body = {slug, action:"start", compiler_profiles:Number($("deepSweepProfiles").value), repeat:$("deepSweepRepeat").checked || runAgain, loop:$("deepSweepLoop").checked, threads:Number($("deepSweepThreads").value) || 0, threads_per_function:Number($("deepSweepFunctionThreads").value), maximum_throughput:$("deepSweepMaximum").checked, rank_candidates:$("deepSweepRankCandidates").checked, all_repairs:allRepairs, compile_slots:Number($("deepSweepCompileSlots").value) || 0, function_order:$("deepSweepOrder").value};
+    if (!allRepairs) { body.minutes = Number($("deepSweepMinutes").value); body.max_variants = Number($("deepSweepVariants").value); }
+    const result = await api("/api/permuter/pass", {method:"POST", body});
     job = result.job;
     if (S.slug === slug) renderDeepQueueState(result);
   } catch (error) {

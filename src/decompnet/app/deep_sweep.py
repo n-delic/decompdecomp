@@ -141,7 +141,7 @@ def signature(net, proj, fn, minutes, variants, compiler_profiles=None, shared=N
     inputs = ('deep-pass-profiles-v1', count, target, fn['best_source'], minutes, variants)
     if rank_candidates:
         inputs += ('cpu-constant-order-v1',)
-    if (cfg or (sweeps.config(proj['slug']) if sweeps else {})).get('all_repairs', False):
+    if (cfg or (sweeps.config(proj['slug']) if sweeps else {})).get('all_repairs', True):
         inputs += ('all-repairs-v1',)
     fork = shared['fork'] if shared is not None and 'fork' in shared else net.fork_slug(proj['slug'])
     if not fork and (stamp := targeted_retry.stamp(proj, fn, residual, rules)):
@@ -308,7 +308,7 @@ class Sweeps:
         with looking(self.net):  # (its settings row: no saved files needed)
             proj = self.net.project_row(slug)
         row = self._store(slug).one('SELECT value FROM settings WHERE key=?', f'deep-sweep:{proj["id"]}')
-        return {'threads': 0, 'threads_per_function': 1, 'compiler_profiles': 1, 'loop': True, 'rank_candidates': False, 'all_repairs': False, 'function_order': 'smart'} | (json.loads(row['value']) if row else {'enabled': False, 'minutes': 5, 'max_variants': DEFAULT_VARIANTS})
+        return {'threads': 0, 'threads_per_function': 1, 'compiler_profiles': 1, 'loop': True, 'rank_candidates': False, 'all_repairs': True, 'function_order': 'smart'} | (json.loads(row['value']) if row else {'enabled': False, 'minutes': 5, 'max_variants': DEFAULT_VARIANTS})
 
     def save(self, slug, cfg):
         with looking(self.net):
@@ -564,7 +564,7 @@ class Sweeps:
                                    'completed': completed, 'errors': errors, 'attention': attention, 'state': job.get('state', 'idle'), **current,
                                    'progress': job.get('progress', {}), 'error': job.get('error')}
 
-    def start(self, slug, minutes=5, max_variants=DEFAULT_VARIANTS, repeat=False, threads=0, compiler_profiles=1, loop=True, threads_per_function=1, maximum_throughput=False, compile_slots=0, rank_candidates=False, function_order='smart', *, all_repairs=False):
+    def start(self, slug, minutes=5, max_variants=DEFAULT_VARIANTS, repeat=False, threads=0, compiler_profiles=1, loop=True, threads_per_function=1, maximum_throughput=False, compile_slots=0, rank_candidates=False, function_order='smart', *, all_repairs=True):
         throughput = deep_throughput.options(maximum_throughput, compile_slots)
         from . import deep_profiles
         if not isinstance(loop, bool):
@@ -580,6 +580,12 @@ class Sweeps:
         validate_threads(threads_per_function)
         if compiler_profiles > 1 and self.net.fork_slug(slug):
             raise NetworkError('Multiple compiler profiles require a ROM project; imported builds own their compiler settings.')
+        if all_repairs:
+            saved = self.config(slug)
+            if minutes is None:
+                minutes = saved.get('minutes', 5)
+            if max_variants is None:
+                max_variants = saved.get('max_variants', DEFAULT_VARIANTS)
         if (isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= 120 or
                 isinstance(max_variants, bool) or not isinstance(max_variants, int) or not 1 <= max_variants <= 1000000):
             raise NetworkError('Choose 1–120 minutes and 1–1,000,000 variants per function.')

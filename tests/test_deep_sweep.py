@@ -27,7 +27,7 @@ def sweep(tmp_path, monkeypatch):
     monkeypatch.setattr(deep_sweep, 'POLL_SECONDS', 0)
     monkeypatch.setattr(deep_sweep.random, 'shuffle', lambda batch: None)
     calls = []
-    def search(net, slug, name, minutes, variants, log):
+    def search(net, slug, name, minutes, variants, log, **_):
         calls.append(name)
         with net.store.tx() as db:
             db.execute('UPDATE functions SET best_score=25,best_source=? WHERE name=?',
@@ -72,7 +72,7 @@ def test_budget_or_context_changes_retry_completed_passes(sweep, monkeypatch):
     obj.run('game',1,10,Log())
     assert obj.run('game',2,10,Log())['functions_tested'] == 2
     old = net._context
-    monkeypatch.setattr(net,'_context',lambda *args:dict(old(*args) or {}) | {'header':'typedef int changed;'})
+    monkeypatch.setattr(net,'_context',lambda *args, **_:dict(old(*args) or {}) | {'header':'typedef int changed;'})
     assert obj.history('game',net._function('f0','game'))['stale']
     assert obj.run('game',2,10,Log())['functions_tested'] == 2
 
@@ -80,7 +80,7 @@ def test_budget_or_context_changes_retry_completed_passes(sweep, monkeypatch):
 def test_cancelled_function_is_not_complete_and_can_resume(sweep, monkeypatch):
     obj, net, calls, _ = sweep
     log = Log()
-    def cancel(*args):
+    def cancel(*args, **_):
         log.cancelled = True
         log.check_cancel()
     original = deep_permuter.run
@@ -115,7 +115,7 @@ def test_claimed_candidates_are_searched_while_unusable_candidates_wait(sweep, m
 
 def test_bad_candidates_are_errors_not_completed_and_changed_inputs_retry(sweep, monkeypatch):
     obj,net,calls,_=sweep
-    def bad(*args):
+    def bad(*args, **_):
         from decompnet.network import NetworkError
         raise NetworkError('Saved C no longer compiles')
     monkeypatch.setattr(deep_permuter,'run',bad)
@@ -128,7 +128,7 @@ def test_bad_candidates_are_errors_not_completed_and_changed_inputs_retry(sweep,
 def test_changed_build_during_search_does_not_finish_the_new_build(sweep, monkeypatch):
     obj,net,calls,_=sweep
     original=deep_permuter.run
-    def change(*args):
+    def change(*args, **_):
         result=original(*args)
         # Cancel before another turn; only inspect the completed first invocation.
         with net.store.tx() as db:
@@ -151,7 +151,7 @@ def test_start_stop_and_restart_require_manual_resume_and_prevent_parallel_sweep
 
     obj,net,calls,_=sweep
     entered,finish=threading.Event(),threading.Event()
-    def block(*args):
+    def block(*args, **_):
         entered.set()
         finish.wait(2)
         args[-1].check_cancel()
@@ -172,7 +172,7 @@ def test_start_stop_and_restart_require_manual_resume_and_prevent_parallel_sweep
     assert not obj.history('game',net._function('f0','game'))['completed']
     starts=[]
     restarted=Sweeps(net,Jobs())
-    monkeypatch.setattr(restarted,'start',lambda *args:starts.append(args))
+    monkeypatch.setattr(restarted,'start',lambda *args, **_:starts.append(args))
     restarted.resume()
     assert starts == []
     assert not restarted.config('game')['enabled']
@@ -185,7 +185,7 @@ def test_claim_race_is_retried_even_if_other_worker_already_released_it(sweep, m
     obj,net,calls,_=sweep
     original=deep_permuter.run
     first=[True]
-    def race(*args):
+    def race(*args, **_):
         if first.pop() if first else False:
             raise NetworkError('This function was claimed meanwhile; try again after it is released.')
         return original(*args)
@@ -199,7 +199,7 @@ def test_single_function_search_also_records_a_completed_pass(monkeypatch):
     from tests.test_deep_permuter import setup
     net=setup(monkeypatch)
     obj=Sweeps(net,Jobs());net.deep_sweeps=obj
-    monkeypatch.setattr(Permuter,'_score',lambda *args:40)
+    monkeypatch.setattr(Permuter,'_score',lambda *args, **_:40)
     result=deep_permuter.run(net,'game','f',1,1,Log())
     assert result['reason']=='Variant limit reached'
     assert obj.history('game',net.function())['completed']
@@ -214,7 +214,7 @@ def test_sweep_records_one_stalled_pass_through_the_real_search(monkeypatch):
     net = setup(monkeypatch)
     obj = Sweeps(net, Jobs())
     net.deep_sweeps = obj
-    monkeypatch.setattr(Permuter, '_score', lambda *args: 40)
+    monkeypatch.setattr(Permuter, '_score', lambda *args, **_: 40)
     proj, fn = net.project_row('game'), net.function()
     scope = deep_sweep.signature(net, proj, fn, 1, 1)
     log = Log()
@@ -255,7 +255,7 @@ def test_cancelled_search_keeps_partial_improvements_and_does_not_round_to_full_
     with net.store.tx() as db:
         db.execute('UPDATE functions SET n_insns=100')
     run_log = Log()
-    def cancel(net, slug, name, minutes, variants, log):
+    def cancel(net, slug, name, minutes, variants, log, **_):
         obj.improvement(net._function(name, slug), 1)
         run_log.cancelled = True
         log.check_cancel()
@@ -273,7 +273,7 @@ def test_single_search_publishes_improvements_before_completion(monkeypatch):
     net = setup(monkeypatch)
     obj = Sweeps(net, Jobs())
     net.deep_sweeps = obj
-    monkeypatch.setattr(Permuter, '_score', lambda *args: 20)
+    monkeypatch.setattr(Permuter, '_score', lambda *args, **_: 20)
     log = Log()
     original = log.progress
     observed = []
@@ -311,7 +311,7 @@ def test_functions_are_searched_on_several_threads_at_once(sweep, monkeypatch):
     meeting = threading.Barrier(2, timeout=10)
     names = {}
 
-    def search(net, slug, name, minutes, variants, log):
+    def search(net, slug, name, minutes, variants, log, **_):
         names[name] = threading.current_thread().name
         meeting.wait()
         return {'tested': 3, 'matched': False, 'reason': 'Time limit reached', 'best_score': 25}
@@ -435,7 +435,7 @@ def test_restart_reshuffles_interrupted_functions(sweep, monkeypatch):
     obj, net, calls, _ = sweep
     selected = []
     log = Log()
-    def interrupted(*args):
+    def interrupted(*args, **_):
         selected.append(args[2])
         log.cancelled = True
         log.check_cancel()
@@ -467,7 +467,7 @@ def test_measurements_accumulate_by_family_and_phase_without_rewriting_old_total
 
 def test_project_sweeps_do_not_enable_early_rotation(sweep,monkeypatch):
     obj,net,calls,_=sweep
-    def search(net,slug,name,minutes,variants,log):
+    def search(net,slug,name,minutes,variants,log, **_):
         assert not getattr(log,'adaptive_budget',False)
         calls.append((name,minutes))
         return {'tested':32,'matched':False,'reason':'Time limit reached'}
@@ -603,7 +603,7 @@ def test_queue_separates_rotated_errors_and_removed_functions(sweep):
 def test_profile_count_is_remembered_forwarded_and_invalidates_completion(sweep, monkeypatch):
     obj, net, _, _ = sweep
     counts = []
-    def search(net, slug, name, minutes, variants, log, compiler_profiles=1):
+    def search(net, slug, name, minutes, variants, log, compiler_profiles=1, **_):
         counts.append(compiler_profiles)
         return {'tested':2, 'matched':False, 'reason':'Time limit reached', 'best_score':50,
                 'compiler_profiles':compiler_profiles}
@@ -680,7 +680,7 @@ def test_shared_preparation_preserves_scope_and_reads_context_once(sweep, monkey
     expected = [deep_sweep.signature(net, proj, fn, 1, 10) for fn in functions]
     contexts = []
     original = net._context
-    def context(*args):
+    def context(*args, **_):
         contexts.append(args)
         return original(*args)
     monkeypatch.setattr(net, '_context', context)
@@ -697,7 +697,7 @@ def test_search_starts_before_full_preparation_and_reports_checked_total(sweep, 
                        (f'extra{i}', 0x80002000+i*32))
     log = Log()
     seen = []
-    def search(net, slug, name, minutes, variants, function_log):
+    def search(net, slug, name, minutes, variants, function_log, **_):
         prep = log.updates[-1]['preparation']
         seen.append(dict(prep))
         return {'tested': 0, 'matched': False, 'reason': 'Time limit reached', 'best_score': 50}
@@ -737,7 +737,7 @@ def test_waiting_turn_goes_behind_other_candidates(sweep, monkeypatch):
     obj, net, calls, _ = sweep
     original = deep_permuter.run
     attempts = []
-    def search(*args):
+    def search(*args, **_):
         name = args[2]
         attempts.append(name)
         if len(attempts) == 1:
@@ -755,7 +755,7 @@ def test_free_workers_refill_before_slow_turn_finishes(sweep, monkeypatch):
     slow_started, refilled = threading.Event(), threading.Event()
     outer_log = Log()
     counts = {}
-    def search(net, slug, name, minutes, variants, log):
+    def search(net, slug, name, minutes, variants, log, **_):
         counts[name] = counts.get(name, 0) + 1
         if name == 'f0':
             slow_started.set()
@@ -788,10 +788,10 @@ def test_saturated_queue_does_not_reload_waiting_rows_on_worker_timeouts(sweep, 
     started, release = Event(), Event()
     with net.store.tx() as db:
         db.execute("UPDATE functions SET best_source=NULL,best_score=NULL WHERE name='f1'")
-    monkeypatch.setattr(deep_sweep.deep_source_recovery, 'prepare', lambda net, proj, fn, log: fn)
+    monkeypatch.setattr(deep_sweep.deep_source_recovery, 'prepare', lambda net, proj, fn, log, **_: fn)
     log = Log()
 
-    def search(*args):
+    def search(*args, **_):
         started.set()
         assert release.wait(3)
         log.cancelled = True
@@ -919,7 +919,7 @@ def test_function_threads_are_persisted_and_dispatched(sweep, monkeypatch):
     monkeypatch.setattr(deep_permuter, 'run', search)
     result = obj.run('game', 1, 10, Log(), threads=2)
     assert result['functions_tested'] == 2
-    assert seen == [{'compiler_profiles':1, 'threads_per_function':3}]*2
+    assert seen == [{'compiler_profiles':1, 'threads_per_function':3, 'all_repairs':True}]*2
     assert obj.status('game')['threads_per_function'] == 3
     reopened = Sweeps(net, Jobs())
     assert reopened.config('game')['threads_per_function'] == 3
@@ -940,12 +940,12 @@ def test_controls_and_start_stop_do_not_wait_for_saved_statistics(sweep, monkeyp
     clock = [100]
     monkeypatch.setattr(deep_sweep, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
     entered, release = threading.Event(), threading.Event()
-    def slow(*args):
+    def slow(*args, **_):
         entered.set()
         assert release.wait(5)
     monkeypatch.setattr(obj, 'run', slow)
-    monkeypatch.setattr(obj, 'status', lambda *a: pytest.fail('Controls must not scan statistics'))
-    monkeypatch.setattr(obj, 'attention', lambda *a: pytest.fail('Controls must not load attention history'))
+    monkeypatch.setattr(obj, 'status', lambda *a, **_: pytest.fail('Controls must not scan statistics'))
+    monkeypatch.setattr(obj, 'attention', lambda *a, **_: pytest.fail('Controls must not load attention history'))
     try:
         result = obj.start('game', threads=2, threads_per_function=3)
         assert entered.wait(2)
@@ -976,7 +976,7 @@ def test_runtime_continues_from_saved_total_and_freezes_on_exit(sweep, monkeypat
     clock = [200]
     monkeypatch.setattr(deep_sweep, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
 
-    def run(*args):
+    def run(*args, **_):
         clock[0] = 207
         assert obj.control('game')['runtime_seconds'] == 47
         if fails:
@@ -997,7 +997,7 @@ def test_maximum_throughput_controls_persist_for_returning_project(sweep, monkey
     import time
     obj,net,_,_=sweep
     seen=[]
-    monkeypatch.setattr(obj,'run',lambda *args:seen.append(args))
+    monkeypatch.setattr(obj,'run',lambda *args, **_:seen.append(args))
     started=obj.start('game',1,10,threads=2,maximum_throughput=True,compile_slots=10)
     for _ in range(100):
         if obj.jobs.jobs[started['job']]['state']!='running':break
@@ -1132,18 +1132,18 @@ def test_rejudges_saved_candidates_before_search(sweep, monkeypatch):
         return SimpleNamespace(ok=source == good, log='undeclared name', obj=b'object')
 
     monkeypatch.setattr(net, '_compile', compile_source)
-    monkeypatch.setattr(net, '_evaluate', lambda *args: (object(), False, []))
-    monkeypatch.setattr(net, '_score_candidate', lambda *args: SimpleNamespace(score=36, bytes_match=False))
+    monkeypatch.setattr(net, '_evaluate', lambda *args, **_: (object(), False, []))
+    monkeypatch.setattr(net, '_score_candidate', lambda *args, **_: SimpleNamespace(score=36, bytes_match=False))
     monkeypatch.setattr(net, 'can_draft', lambda proj: True)
     monkeypatch.setattr(net, '_autopilot_one', lambda *args, **kw: pytest.fail('History yielded a baseline'))
     original = deep_permuter.run
 
-    def search(net, slug, name, *args):
+    def search(net, slug, name, *args, **kwargs):
         if name == 'f0':
             current = net._function(name, slug)
             assert current['best_score'] == 36
             assert current['best_source'] == good
-        return original(net, slug, name, *args)
+        return original(net, slug, name, *args, **kwargs)
 
     monkeypatch.setattr(deep_permuter, 'run', search)
     obj.run('game', 1, 10, Log())
@@ -1252,7 +1252,7 @@ def test_a_finished_function_still_gets_a_probe_it_has_not_had(sweep, monkeypatc
     assert calls == ['f0', 'f1']
     monkeypatch.setattr(obj, 'probe_pending', lambda proj, fid: True)  # (still pending: asked once a run all the same)
     monkeypatch.setattr(profile_probe_autopilot, 'catch_up',
-                        lambda engine, slug, fid, minutes, variants, log: probed.append(fid) or True)
+                        lambda engine, slug, fid, minutes, variants, log, **_: probed.append(fid) or True)
     result = obj.run('game', 1, 10, Log(), loop=False)
     assert len(probed) == 2 == len(set(probed)) and result['matched'] == 2
     assert calls == ['f0', 'f1']  # no function was searched again
@@ -1336,7 +1336,7 @@ def test_new_focused_rule_retries_only_the_matching_completed_pass(sweep, monkey
         for name in ('f0', 'f1'):
             db.execute("UPDATE functions SET best_score=10,best_source=?,asm=? WHERE name=?",
                        (BYTE_GUARD.replace('f0', name), asm if name == 'f0' or not legacy else '', name))
-    def search(net, slug, name, minutes, variants, log):
+    def search(net, slug, name, minutes, variants, log, **_):
         calls.append(name)
         fn = net._function(name, slug)
         return {'tested': 5, 'matched': False, 'best_score': 10, 'reason': 'Variant limit reached',
@@ -1367,7 +1367,7 @@ def test_cpu_ranking_reopens_completed_sweep_and_reaches_search(sweep, monkeypat
     assert obj.control('game')['rank_candidates'] is True
     calls = []
 
-    def search(net, slug, name, minutes, variants, log, *, rank_candidates):
+    def search(net, slug, name, minutes, variants, log, *, rank_candidates, **_):
         calls.append((name, rank_candidates))
         return {'tested': 1, 'matched': False, 'rank_candidates': rank_candidates}
 
@@ -1381,6 +1381,8 @@ def test_cpu_ranking_reopens_completed_sweep_and_reaches_search(sweep, monkeypat
 
 def test_all_repairs_reopens_completed_sweep_and_reaches_search(sweep, monkeypatch):
     obj, net, _, _ = sweep
+    assert obj.control('game')['all_repairs'] is True
+    obj.save('game', obj.config('game') | {'all_repairs': False})
     assert obj.run('game', 1, 10, Log())['functions_tested'] == 2
     obj.save('game', obj.config('game') | {'all_repairs': True})
     assert obj.history('game', net._function('f0', 'game'))['stale']
@@ -1394,6 +1396,12 @@ def test_all_repairs_reopens_completed_sweep_and_reaches_search(sweep, monkeypat
     monkeypatch.setattr(deep_permuter, 'run', search)
     assert obj.run('game', 1, 10, Log())['functions_tested'] == 2
     assert calls == [('f0', True), ('f1', True)]
+    # Budget is optional when all_repairs is enabled, and required when disabled.
+    started = obj.start('game', minutes=None, max_variants=None, all_repairs=True)
+    assert started['all_repairs'] is True
+    obj.stop('game')
+    with pytest.raises(NetworkError, match='1–120 minutes'):
+        obj.start('game', minutes=None, max_variants=None, all_repairs=False)
     with pytest.raises(NetworkError, match='every known repair'):
         obj.start('game', all_repairs='yes')
 
@@ -1401,7 +1409,7 @@ def test_all_repairs_reopens_completed_sweep_and_reaches_search(sweep, monkeypat
 def test_done_functions_lists_permutations_score_improvement_and_stop_reason(sweep, monkeypatch):
     obj, net, _, _ = sweep
 
-    def search(net, slug, name, minutes, variants, log):
+    def search(net, slug, name, minutes, variants, log, **_):
         if name == 'f0':
             with net.store.tx() as db:
                 db.execute("UPDATE functions SET best_score=10 WHERE name='f0'")
@@ -1530,7 +1538,7 @@ def test_status_sends_the_first_rewrite_rows_and_the_export_all_of_them(sweep, m
 
 def test_a_missing_package_stops_the_pass_and_keeps_the_queue_instead_of_marking_errors(sweep, monkeypatch):
     obj,net,calls,_=sweep
-    def broken(*args):
+    def broken(*args, **_):
         raise RuntimeError("No module named 'decomprepair'")
     monkeypatch.setattr(deep_permuter,'run',broken)
     with pytest.raises(Exception, match='could not load part of itself'):

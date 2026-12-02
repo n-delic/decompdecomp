@@ -333,6 +333,7 @@ vm.runInContext(source.slice(source.indexOf("let deepSweepFollowing"), source.in
   ctx.api=url=>url.includes('view=control') ? new Promise(resolve=>{releaseControl=resolve;}) : Promise.resolve({state:'idle',has_activity:false});
   const loading=ctx.renderDeepSweep();
   element('deepSweepSettings').dataset.editedSlug='edited-options';
+  element('deepSweepAllRepairs').checked=false;
   element('deepSweepMinutes').value='19';
   releaseControl({state:'idle',minutes:5,max_variants:10000});
   await loading;

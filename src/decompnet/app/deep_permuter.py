@@ -1659,19 +1659,9 @@ class Search(Permuter):
             self.local_seen.add(source)
             rows = source_rows.get(source,[])
             labels = {}
+            from . import generation_calls
             from .repair_generation import ACTIVE
             pool = getattr(self,'compile_pool',None)
-            args = (source,fn['name'],proj['arch'],repair_asm.current(self.net,proj,fn['asm'] or '',source),flags)
-            options = dict(limit=None,header=header,tables=switch_tables.read(self.net,proj,fn),
-                callees=draft_repairs.capture_followup_repairs.callee_evidence(self.net,proj,fn,source),
-                entry_scope=draft_repairs.promoted_entry_repairs.scope(self.net,proj,fn),
-                words=float_literal_words.read(self.net,proj,fn))
-            # A fresh winner may no longer need an earlier lifetime wrapper. Generate this
-            # small inverse pass before the broad proposal pool, sharing all ordinary budgets.
-            from . import generation_calls
-            cleanup = [(family, child) for family, child in generation_calls.generate(
-                'repair_cleanup.variants', (source, fn['name'], header, proj['arch']), {})
-                if child not in self.local_seen]
             branch_frames=[]
             incoming=None
             frame_choices = [(family,child) for family,child in generation_calls.generate(
@@ -1680,10 +1670,12 @@ class Search(Permuter):
                              generation_calls.generate('combined_store_repairs.variants', (source, fn['name']), {})
                              if child not in self.local_seen]
             from . import callee_frame_evidence
+            callees = None
             buffer_choices = []
             if callee_frame_evidence.observe(self.net, proj, fn, rows):
+                callees = draft_repairs.capture_followup_repairs.callee_evidence(self.net,proj,fn,source)
                 buffer_choices = [(family, child) for family, child in draft_repairs.capture_followup_repairs.variants(
-                    source, fn['name'], header, options['callees'])
+                    source, fn['name'], header, callees)
                     if family == 'callee_buffer_extent' and child not in self.local_seen]
             observed_choices = []
             if not fork and proj['arch'] == 'mips' and self.measured_winner(fn, source):
@@ -1717,12 +1709,24 @@ class Search(Permuter):
             observed_order = {child:index for index,(_,child) in enumerate(observed_choices)}
             focused_choices = observed_choices + buffer_choices + store_choices + frame_choices
             focused_pass = bool(focused_choices)
-            shape=allocation_evidence.diagnose(rows,proj['arch'])
-            bit_choices = [(family,child) for family,child in generation_calls.generate(
-                'decomprepair.bit_predicate_repairs.variants', (source,fn['name'],header,proj['arch']),
-                dict(options['entry_scope']))
-                if child not in self.local_seen] if (shape['register_only'] or shape['scheduling'] or shape['allocation_schedule']) else []
+            entry_scope = None
+            bit_choices = []
+            if not focused_pass:
+                shape = allocation_evidence.diagnose(rows, proj['arch'])
+                if shape['register_only'] or shape['scheduling'] or shape['allocation_schedule']:
+                    entry_scope = draft_repairs.promoted_entry_repairs.scope(self.net, proj, fn)
+                    bit_choices = [(family,child) for family,child in generation_calls.generate(
+                        'decomprepair.bit_predicate_repairs.variants', (source,fn['name'],header,proj['arch']),
+                        dict(entry_scope))
+                        if child not in self.local_seen]
             bit_pass = bool(bit_choices) and not focused_pass
+            # A fresh winner may no longer need an earlier lifetime wrapper. Generate this
+            # small inverse pass before the broad proposal pool, sharing all ordinary budgets.
+            cleanup = []
+            if not focused_pass and not bit_pass:
+                cleanup = [(family, child) for family, child in generation_calls.generate(
+                    'repair_cleanup.variants', (source, fn['name'], header, proj['arch']), {})
+                    if child not in self.local_seen]
             cleanup_pass = bool(cleanup) and not focused_pass and not bit_pass
             lane = getattr(self, "parallel_lane", None)
             use_shared_queue = lane is not None and hasattr(lane, 'acquire_shared_candidates') and getattr(lane, 'count', 1) > 1
@@ -1791,6 +1795,11 @@ class Search(Permuter):
                         choices = [child for _, child in cleanup]
                         labels.update({child: family for family, child in cleanup})
                     else:
+                        args = (source,fn['name'],proj['arch'],repair_asm.current(self.net,proj,fn['asm'] or '',source),flags)
+                        options = dict(limit=None,header=header,tables=switch_tables.read(self.net,proj,fn),
+                            callees=callees if callees is not None else draft_repairs.capture_followup_repairs.callee_evidence(self.net,proj,fn,source),
+                            entry_scope=entry_scope if entry_scope is not None else draft_repairs.promoted_entry_repairs.scope(self.net,proj,fn),
+                            words=float_literal_words.read(self.net,proj,fn))
                         if pool is not None and ACTIVE.get() is None:
                             self.phase = 'generating local proposals'
                             self.report(force=True)
@@ -1893,6 +1902,8 @@ class Search(Permuter):
                 q, alloc, cur = prepare_choices(batch_choices, labels=batch_labels)
                 return q, batch_labels, alloc, cur
 
+            queue_set = set(queue)
+            queue_dirty = True
             with Window(self,agent,proj,fn,fork,initial_depth=initial_depth) as ahead:
                 while queue or incoming is not None or shared_entry is not None:
                     if not queue:
@@ -1902,6 +1913,8 @@ class Search(Permuter):
                             labels.update(shared_entry.labels)
                             allocation_lane.update(shared_entry.allocation_lane)
                             queue = [candidate for candidate in queue if candidate not in self.local_seen]
+                            queue_set = set(queue)
+                            queue_dirty = True
                             if not queue:
                                 shared_entry = None
                                 continue
@@ -1913,12 +1926,17 @@ class Search(Permuter):
                             pool.metrics.add('local_generation',elapsed)
                             queue,allocation_lane,cursor=prepare_choices(choices)
                             queue=[candidate for candidate in queue if candidate not in self.local_seen]
+                            queue_set = set(queue)
+                            queue_dirty = True
                             if not queue:continue
-                    feedback.order(queue,labels,source,parents)
-                    queue=repair_ranking.guarded_first(queue,labels)
-                    if observed_order:
-                        queue.sort(key=lambda child: observed_order.get(child, len(observed_choices)))
+                    if queue_dirty:
+                        feedback.order(queue,labels,source,parents)
+                        queue=repair_ranking.guarded_first(queue,labels)
+                        if observed_order:
+                            queue.sort(key=lambda child: observed_order.get(child, len(observed_choices)))
+                        queue_dirty = False
                     candidate=queue.pop(0)
+                    queue_set.discard(candidate)
                     observed_order.pop(candidate, None)
                     if lane is not None and not use_shared_queue and int(hashlib.sha256(candidate.encode()).hexdigest(), 16) % lane.count != lane.index:
                         continue
@@ -1936,9 +1954,17 @@ class Search(Permuter):
                         self.log(f'Local search paused at its burst budget; {trials} proposals visited.')
                         return self._saved_result(proj, fn, best)
                     lookahead=min(ahead.depth,max_trials-trials) if max_trials is not None else ahead.depth
-                    # Do not compile ahead past a low-yield family's allowance.
-                    ahead.ensure([candidate] + [child for child in queue[:lookahead-1]
-                                               if labels.get(child) not in weak_limits])
+                    # Do not compile ahead past a low-yield family's allowance, and skip already-seen entries so
+                    # the speculative compile window stays full up to ahead.depth.
+                    ahead_batch = [candidate]
+                    if lookahead > 1:
+                        for child in queue:
+                            if child in self.local_seen or labels.get(child) in weak_limits:
+                                continue
+                            ahead_batch.append(child)
+                            if len(ahead_batch) >= lookahead:
+                                break
+                    ahead.ensure(ahead_batch)
                     if candidate in allocation_lane:
                         self.phase = 'register allocation lifetimes'
                         self.allocation_trials += 1
@@ -1977,54 +2003,74 @@ class Search(Permuter):
                         self.local_status = {'reason': 'matched', **counters}
                         self.log('Exact match found; stopping local repairs for this function.')
                         return self._saved_result(proj, fn, 0)
-                    measured_output=None if getattr(self,'_trial_reused',False) else getattr(self,'_trial_output',None)
-                    measured_rows=(self._cached_rows if getattr(self,'_trial_reused',False) else repair_ranking.evidence(self.net,fn['id'],agent.id))
-                    if not getattr(self,'_trial_reused',False):
+                    reused = getattr(self, '_trial_reused', False)
+                    measured_output = None if reused else getattr(self, '_trial_output', None)
+                    measured_rows = self._cached_rows if reused else repair_ranking.evidence(self.net, fn['id'], agent.id)
+                    if not reused:
                         from .region_repairs import resolution_text
-                        if change := resolution_text(parent_rows,measured_rows):self.log(change)
-                    feedback.record(parent_source,candidate,labels.get(candidate,'local_repair'),parent_path,score,measured_rows,measured_output,getattr(self,'_trial_reused',False),getattr(self,'_trial_output_granularity','function'))
-                    layout_frontiers.offer(layout_state,candidate,header)
-                    if score is not None and 0<score<feedback.proofs.get(parent_source,{}).get('score',score) and layout_probes<6:
-                        for family,child in layout_frontiers.followups(layout_state,parent_source,candidate,labels.get(candidate,''),header):
-                            if child in self.local_seen or child in queue:continue
-                            labels[child]=family
-                            parents[child]=(candidate,measured_rows,parent_path+[labels.get(candidate,'local_repair')])
-                            queue.insert(0,child)
-                            layout_probes+=1
-                            if layout_probes>=6:break
-                    if not getattr(self,'_trial_reused',False):
-                        proof=feedback.proofs.get(parent_source,{})
-                        repair_sequences.observe(self.net,lineage.profile,lineage.focus,parent_path,
-                            labels.get(candidate,'local_repair'),proof.get('score'),score,proof.get('output'),
-                            measured_output,exact=score==0,elapsed_ms=(time.monotonic()-sequence_started)*1000)
-                        source_locations[candidate]=getattr(self,'_trial_locations',None)
+                        if change := resolution_text(parent_rows, measured_rows):
+                            self.log(change)
+                        queue_dirty = True
+                    feedback.record(parent_source, candidate, labels.get(candidate, 'local_repair'), parent_path, score,
+                                    measured_rows, measured_output, reused,
+                                    getattr(self, '_trial_output_granularity', 'function'))
+                    layout_frontiers.offer(layout_state, candidate, header)
+                    lane = getattr(self, "parallel_lane", None)
+                    if score is not None and 0 < score < feedback.proofs.get(parent_source, {}).get('score', score) and layout_probes < 6:
+                        for family, child in layout_frontiers.followups(layout_state, parent_source, candidate, labels.get(candidate, ''), header):
+                            if child in self.local_seen or child in queue_set:
+                                continue
+                            if lane is not None and int(hashlib.sha256(child.encode()).hexdigest(), 16) % lane.count != lane.index:
+                                continue
+                            labels[child] = family
+                            parents[child] = (candidate, measured_rows, parent_path + [labels.get(candidate, 'local_repair')])
+                            queue.insert(0, child)
+                            queue_set.add(child)
+                            queue_dirty = True
+                            layout_probes += 1
+                            if layout_probes >= 6:
+                                break
+                    if not reused:
+                        proof = feedback.proofs.get(parent_source, {})
+                        repair_sequences.observe(self.net, lineage.profile, lineage.focus, parent_path,
+                            labels.get(candidate, 'local_repair'), proof.get('score'), score, proof.get('output'),
+                            measured_output, exact=score == 0, elapsed_ms=(time.monotonic() - sequence_started) * 1000)
+                        source_locations[candidate] = getattr(self, '_trial_locations', None)
 
-                    if not getattr(self,'_trial_reused',False):
-                        for pair in feedback.pairs(parent_source,candidate,labels.get(candidate,'local_repair'),score,measured_output,header,parent_path):
+                        for pair in feedback.pairs(parent_source, candidate, labels.get(candidate, 'local_repair'), score, measured_output, header, parent_path):
                             child = pair['source']
-                            if child in self.local_seen or child in queue:continue
+                            if child in self.local_seen or child in queue_set:
+                                continue
+                            if lane is not None and int(hashlib.sha256(child.encode()).hexdigest(), 16) % lane.count != lane.index:
+                                continue
                             labels[child] = 'paired_inert'
-                            parents[child] = (parent_source,parent_rows,pair['path'][:-1])
-                            queue.insert(min(3,len(queue)),child)
-                    if cursor and parent_source == source:cursor.measured(labels.get(candidate),candidate,score)
+                            parents[child] = (parent_source, parent_rows, pair['path'][:-1])
+                            queue.insert(min(3, len(queue)), child)
+                            queue_set.add(child)
+                            queue_dirty = True
+                    if cursor and parent_source == source:
+                        cursor.measured(labels.get(candidate), candidate, score)
                     counters['output_feedback'] = feedback.summary()
                     self.local_status.update(counters)
-                    if candidate in feedback.loan_sources:counters['sequence_evaluations']=counters.get('sequence_evaluations',0)+1
+                    if candidate in feedback.loan_sources:
+                        counters['sequence_evaluations'] = counters.get('sequence_evaluations', 0) + 1
                     if score is None:
                         counters['compile_failed'] += 1
                     if score is not None and score > 0:
-                        measured_rows = (self._cached_rows if getattr(self, '_trial_reused', False)
-                                         else repair_ranking.evidence(self.net, fn['id'], agent.id))
-                        if getattr(self, '_trial_reused', False) and not measured_rows:
+                        if reused and not measured_rows:
                             continue
                         if (labels.get(candidate) == residual_trials.residual_source_repairs.FRAME
-                                and residual_frame_followups < 2 and score <= best*2):
-                            for family,child in residual_trials.followups(candidate,fn['name'],header,parent_rows,measured_rows):
-                                if child in self.local_seen or child in queue:
+                                and residual_frame_followups < 2 and score <= best * 2):
+                            for family, child in residual_trials.followups(candidate, fn['name'], header, parent_rows, measured_rows):
+                                if child in self.local_seen or child in queue_set:
+                                    continue
+                                if lane is not None and int(hashlib.sha256(child.encode()).hexdigest(), 16) % lane.count != lane.index:
                                     continue
                                 labels[child] = family
-                                parents[child] = (candidate,measured_rows,parent_path+[labels[candidate]])
-                                queue.insert(0,child)
+                                parents[child] = (candidate, measured_rows, parent_path + [labels[candidate]])
+                                queue.insert(0, child)
+                                queue_set.add(child)
+                                queue_dirty = True
                                 residual_frame_followups += 1
                                 if residual_frame_followups == 2:
                                     break
