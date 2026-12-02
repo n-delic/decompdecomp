@@ -11,7 +11,7 @@ A 310-scored N64 sound-loop function (`sn-n64-281` default profile): two guarded
 $f2, $f2` whose result nothing reads (`if (A->anim == 0x17B) ...; if (B->anim == 0x18B) ...`).
 
 The source change, and the measured result before and after (scores, the judge used):
-Unsolved. Every dead `(f64)` value is deleted by flow (or by cse's trivially-dead pass); a volatile load keeps the
+Solved later: `finding/dead-float-extend-kept-by-nested-identical-arm-compares.md` (a two-level identical-arm compare). Unsolved at the time. Every dead `(f64)` value is deleted by flow (or by cse's trivially-dead pass); a volatile load keeps the
 `lwc1` but not the `cvt`. Inline asm and `register ... asm("$f2")` are refused by the judge (compiler.py).
 Observation: a compare that survives flow and is deleted later keeps both insns. `f` set in both ifs and
 `if (f > 0.0) { D += K; } else { D += K; }` after them: jump1 keeps the identical arms (no cross-jumping before
