@@ -1631,7 +1631,8 @@ class Manager:
                 self._wait(s, 'Waiting for project metadata before the next model request.', time.time()+5,
                            'This helper retries automatically when local metadata is ready.')
                 continue
-            if counts is not None and (policy.get("match_below") is not None or policy.get("max_tries") or policy.get("model_untried")):
+            if (counts is not None and not self.net._selection_size(policy)
+                    and (policy.get("match_below") is not None or policy.get("max_tries") or policy.get("model_untried"))):
                 if not counts["selected"] and not self.net.project_store(s.slug).one(
                         "SELECT 1 FROM claims WHERE agent_id=?", agent.id):
                     below = policy.get("match_below")

@@ -53,3 +53,11 @@ assert(els.get('fnRows').innerHTML.includes('class="st working">permuter'));
 c.S.claims=[];c.applyClaims(false);c.renderList();
 assert(els.get('fnFilter').innerHTML.includes('Working<span>0</span>'));
 assert(els.get('fnRows').innerHTML.includes('No function matches'));
+
+fields['[data-selection-strategy]'].value = 'finishing';
+fields['[data-selection-size]'] = {value:'350'};
+assert.equal(c.readSelection({querySelector:s=>fields[s]}).max_insns,350);
+assert(c.selectionFields({strategy:'finishing',max_insns:350}).includes('value="finishing" selected'));
+assert(c.selectionFields({strategy:'finishing',max_insns:350}).includes('value="350"'));
+fields['[data-selection-size]'].value = '3.5';
+assert.throws(()=>c.readSelection({querySelector:s=>fields[s]}), /maximum instructions/);

@@ -307,14 +307,14 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
         selectionFields({unchanged_compiles: 0}).includes('value="0"')];
     })(),
     selectionCap: (() => {
-      const box = (tries) => ({querySelector: (sel) => ({value: sel === "[data-selection-unchanged]" ? "" : sel === "[data-selection-stall]" ? "" : sel === "[data-selection-below]" ? "" : sel === "[data-selection-tries]" ? tries : "hardest"})});
+      const box = (tries) => ({querySelector: (sel) => ({value: (sel === "[data-selection-unchanged]" || sel === "[data-selection-size]") ? "" : sel === "[data-selection-stall]" ? "" : sel === "[data-selection-below]" ? "" : sel === "[data-selection-tries]" ? tries : "hardest"})});
       let rejected = false;
       try { readSelection(box("1.5")); } catch (_) { rejected = true; }
       return [readSelection(box("12")), rejected, selectionFields({max_tries: 12}).includes('value="12"')];
     })(),
     // the launcher keeps the last effort picked: Claude Code's xhigh isn't one opencode offers
     selection: (() => {
-      const box = (raw, strategy) => ({querySelector: (sel) => ({value: sel === "[data-selection-unchanged]" ? "" : sel === "[data-selection-stall]" ? "" : sel === "[data-selection-below]" ? raw : sel === "[data-selection-tries]" ? "" : strategy})});
+      const box = (raw, strategy) => ({querySelector: (sel) => ({value: (sel === "[data-selection-unchanged]" || sel === "[data-selection-size]") ? "" : sel === "[data-selection-stall]" ? "" : sel === "[data-selection-below]" ? raw : sel === "[data-selection-tries]" ? "" : strategy})});
       let rejected = false;
       try { readSelection(box("101", "hardest")); } catch (_) { rejected = true; }
       return [readSelection(box("80", "hardest")), readSelection(box("", "untried")), rejected,

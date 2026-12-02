@@ -13,6 +13,17 @@ Use compiler_experiments for up to six independent source/profile trials from th
 
 The app keeps the closest attempt per function built under another profile (from try_compiler, compiler_experiments, search_flags or a suggestion's check). get_function(section="brief") and the claim show it when it scores better than the saved best, with its C and how to use it: start there before rewriting from a poor best. Only a judged exact match changes anything. So before releasing a function whose C is closer under another profile, run it once through compiler_experiments or try_compiler.
 
+## Finishing queue
+
+Choose **Finish near matches** in the helper’s Work settings to take the lowest saved nonzero score first among
+functions with a scored candidate. The default maximum is 400 instructions. The size limit applies to automatic
+assignments and leaves any current claim available to finish. The app still observes claims, model pauses and
+other work filters. For a large function, use a focused assignment or choose a different queue.
+
+Compile replies show one measured mismatch region for the continuation revision. Use its exact C anchor for a
+small edit when one is available, or inspect the candidate first. The suggested repair families are hypotheses.
+The normal automatic repair pass applies to promising submissions in this queue.
+
 ## Explicit repairs and batches
 
 Use try_local_repairs before guessing families: it discovers applicable repairs or tries a named families list against one snapshot with at most six compiles. Use compile_patch for small local edits; compile_and_diff is for whole-function rewrites. Wait for each same-function edit response before another edit; separate functions can run in parallel. Batches select the best continuation, keeping baseline on ties; apply selected changes in the response. Missing signedness/declaration_order selectors choose the next untried valid target. Use compile_variants for up to six independent small alternatives. Explicit batch requests always run the supplied variants. A promising single compile can trigger an automatic repair pass. Its reply shows the submitted verdict and any selected repair. Use try_local_repairs for further trials. Batch claims hydrate only the first function; load queued functions with get_function(section='brief'). Session context budgets start a fresh session with saved work and experiments.

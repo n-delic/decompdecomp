@@ -155,6 +155,7 @@ REGION_BYTES = 0x40000  # one part of the game: 256 KB of code
 REGION_PRIOR = 8  # tries' worth of the game's overall share, so a part judged on two functions isn't judged yet
 FAILING_SHARE, FAILING_TRIED = 0.15, 20
 SIZE_STEP = 64  # instructions: functions within one step are "about the same size"
+FINISHING_MAX_INSNS = 400
 FINISH_SIZE_STEP = 32  # the same for "finish", in finer steps: there the file closest to done decides within one
 _REGION = (f"(SELECT vram / {REGION_BYTES} AS region, SUM(status = 'matched') AS won, "
            f"SUM(status = 'matched' OR attempts > 0) AS tried FROM functions WHERE project_id = :pid "
@@ -191,6 +192,7 @@ STRATEGIES = {
     # the lowest saved score first, absolute (fewest wrong bytes), not relative to size like closest: what a hand
     # matcher (the match-function skill) can finish soonest; given up on least breaks ties
     "nearest": "f.best_score IS NULL, f.best_score ASC, f.abandons ASC, f.n_insns ASC",
+    "finishing": "f.best_score ASC, f.n_insns ASC, f.abandons ASC, f.id ASC",
     # a first pass over everything before polishing near misses: what nobody compiled yet, then easiest's order
     "untried": f"f.attempts > 0, {_EASIEST}",
     "random": "RANDOM()",
@@ -574,6 +576,7 @@ def claim_query(strategy: str) -> str:
                  AND f.id NOT IN ({WAITING})))
             AND f.id NOT IN (SELECT value FROM json_each(:batch_sdk))
             AND (:max_insns IS NULL OR f.n_insns <= :max_insns)
+            AND ({int(strategy != 'finishing')} OR (f.best_score > 0 AND f.n_insns > 0))
             AND (:below IS NULL OR f.best_score IS NULL OR
                  MAX(0.0, 100.0 * (1.0 - CAST(f.best_score AS REAL) / MAX(1, f.n_insns * 100))) < :below)
             AND (:tries IS NULL OR (SELECT COUNT(*) FROM attempts a
@@ -1471,6 +1474,15 @@ class Network:
             if not isinstance(policy['model_untried'], bool):
                 raise NetworkError('Never tried by model must be true or false.')
             result['model_untried'] = policy['model_untried']
+        size = policy.get("max_insns")
+        if size is not None and size != "":
+            try:
+                value = float(size)
+            except (ValueError, TypeError, OverflowError):
+                raise NetworkError("Maximum instructions must be a positive whole number") from None
+            if isinstance(size, bool) or not 1 <= value <= 1_000_000 or not value.is_integer():
+                raise NetworkError("Maximum instructions must be a whole number from 1 to 1000000")
+            result["max_insns"] = int(value)
         limit = policy.get("max_tries")
         if limit is not None and limit != "":
             try:
@@ -1499,6 +1511,11 @@ class Network:
                 raise NetworkError('Unchanged-output compiles must be a whole number from 0 to 1000')
             result['unchanged_compiles']=int(value)
         return result
+
+    @staticmethod
+    def _selection_size(policy, strategy=None):
+        strategy = policy.get("strategy") or strategy
+        return policy.get("max_insns") or (FINISHING_MAX_INSNS if strategy == "finishing" else None)
 
     def set_selection(self, project: str, agent: str, policy: dict | None) -> dict:
         policy = self.validate_selection(policy)
@@ -1581,6 +1598,7 @@ class Network:
     def selection_counts(self, project: str, agent: Agent) -> dict:
         """One current policy/blocked scan for the runner; claims still recheck availability."""
         policy = self.selection(project, agent.name)
+        cap = self._selection_size(policy)
         proj = self._project(project)
         from .model_checks import tried
         excluded = tried(self, project, agent) if policy.get('model_untried') else set()
@@ -1596,11 +1614,12 @@ class Network:
             "f.id NOT IN (SELECT function_id FROM claims WHERE expires_at>?)),0) available "
             "FROM functions f JOIN projects p ON p.id=f.project_id WHERE p.slug=? "
             "AND f.id NOT IN (SELECT value FROM json_each(?)) "
-            "AND f.status='open' AND (? IS NULL OR f.best_score IS NULL OR "
+            "AND f.status='open' AND (? IS NULL OR f.n_insns<=?) "
+            "AND (?=0 OR (f.best_score>0 AND f.n_insns>0)) AND (? IS NULL OR f.best_score IS NULL OR "
             "MAX(0.0, 100.0 * (1.0 - CAST(f.best_score AS REAL) / MAX(1, f.n_insns * 100))) < ?) "
             "AND (? IS NULL OR (SELECT COUNT(*) FROM attempts a WHERE a.function_id=f.id AND a.agent_id=?) < ?)",
             json.dumps(list(paused)), json.dumps(list(unavailable)), time.time(), project, json.dumps(list(excluded)),
-            policy.get('match_below'), policy.get('match_below'), policy.get('max_tries'), agent.id, policy.get('max_tries'))
+            cap, cap, policy.get("strategy") == "finishing", policy.get('match_below'), policy.get('match_below'), policy.get('max_tries'), agent.id, policy.get('max_tries'))
         return dict(row)
 
     def _selection_cooling(self, proj, agent: Agent) -> set[int]:
@@ -1623,6 +1642,7 @@ class Network:
 
     def selection_remaining(self, project: str, agent: Agent, *, include_paused: bool = False, available_only: bool = False) -> int:
         policy = self.selection(project, agent.name)
+        cap = self._selection_size(policy)
         from .model_checks import tried
         excluded = tried(self, project, agent) if policy.get('model_untried') else set()
         from . import claim_stalls
@@ -1636,10 +1656,11 @@ class Network:
             "SELECT COUNT(*) AS n FROM functions f JOIN projects p ON p.id=f.project_id WHERE p.slug=? "
             "AND f.id NOT IN (SELECT value FROM json_each(?)) "
             "AND (?=0 OR f.id NOT IN (SELECT function_id FROM claims WHERE expires_at>?)) "
-            "AND f.status='open' AND (? IS NULL OR f.best_score IS NULL OR "
+            "AND f.status='open' AND (? IS NULL OR f.n_insns<=?) "
+            "AND (?=0 OR (f.best_score>0 AND f.n_insns>0)) AND (? IS NULL OR f.best_score IS NULL OR "
             "MAX(0.0, 100.0 * (1.0 - CAST(f.best_score AS REAL) / MAX(1, f.n_insns * 100))) < ?) "
             "AND (? IS NULL OR (SELECT COUNT(*) FROM attempts a WHERE a.function_id=f.id AND a.agent_id=?) < ?)",
-            project, json.dumps(list(excluded)), available_only, time.time(), policy.get("match_below"), policy.get("match_below"), policy.get("max_tries"), agent.id,
+            project, json.dumps(list(excluded)), available_only, time.time(), cap, cap, policy.get("strategy") == "finishing", policy.get("match_below"), policy.get("match_below"), policy.get("max_tries"), agent.id,
             policy.get("max_tries"))["n"]
 
     def selection_wait_reason(self, project: str, agent: Agent, *, counts: dict | None = None) -> tuple[str, str]:
@@ -1651,6 +1672,11 @@ class Network:
         paused = max(0, selected - eligible)
         filtered = max(0, total - selected)
         facts = [f"{paused} unchanged candidates paused in this worker's selection"] if paused else []
+        policy = self.selection(project, agent.name)
+        if policy.get('strategy') == 'finishing':
+            facts.append(f"Finishing queue takes scored candidates up to {self._selection_size(policy)} instructions")
+        elif cap := self._selection_size(policy):
+            facts.append(f"Automatic assignments are capped at {cap} instructions")
         from .app.boundary_repairs import blocked as boundary_blocked
         review_ids=boundary_blocked(self,self._project(project))
         review_count=self.project_store(project).one("SELECT COUNT(*) n FROM functions WHERE status='open' AND gone_mark IS NULL AND id IN (SELECT value FROM json_each(?))",json.dumps(list(review_ids)))['n']
@@ -1876,6 +1902,7 @@ class Network:
         tried = store.one("SELECT SUM(status = 'matched') AS won, SUM(status = 'matched' OR attempts > 0) "
                           "AS tried FROM functions WHERE project_id=? AND status != 'asm'", proj["id"])
         overall = (tried["won"] or 0) / tried["tried"] if tried["tried"] else 0.5
+        caps = [cap for cap in (self._selection_size(policy, strategy), CLAIM_SIZE_CAP.get()) if cap is not None]
         args = {"retry_grants": json.dumps(retry_grants),
                 "batch_sdk": json.dumps(batch_from.get("deferred", []) if batch_from is not None else []),
                 "batch_unit": batch_from["unit"] if batch_from is not None else None,
@@ -1887,7 +1914,7 @@ class Network:
                 "routing_trial": routing_trial,
                 "mine": self._own_release_cutoff(store, agent.id, now, proj), "custom": custom,
                 "below": policy.get("match_below"), "tries": policy.get("max_tries"),
-                "max_insns": CLAIM_SIZE_CAP.get(),
+                "max_insns": min(caps, default=None),
                 "machine_pending": json.dumps(self._machine_pending(proj, agent))}
         return claim_query(strategy), args
 

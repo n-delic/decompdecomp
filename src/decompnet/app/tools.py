@@ -522,11 +522,16 @@ def _claim(net: RomNetwork, agent: Agent, slug: str, function: str, strategy: st
 
 
 def _claim_capped(net, agent, slug, function, strategy, count, fallback):
+    from ..network import CLAIM_SIZE_CAP
     from . import work_availability
     focused=agent.id in getattr(net,'_agent_focus',{})
-    if not focused and not function and (waiting := work_availability.cached(net,agent,slug)):
+    restricted = CLAIM_SIZE_CAP.get() is not None or (
+        strategy == 'finishing' and net.selection(slug, agent.name).get('strategy') != 'finishing')
+    if not restricted and not focused and not function and (waiting := work_availability.cached(net,agent,slug)):
         return waiting
     def packet(text):
+        if restricted and text.startswith(('Nothing to claim', 'Nothing left to claim')):
+            return text
         return work_availability.observe(net,agent,slug,text)
     if focused:
         function=net.focus_target(agent,slug,function)
@@ -1354,7 +1359,7 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
 
         Args:
             function: optional name or address (0x80001234) of a specific function
-            strategy: no_compiling_c (only functions without a recorded successful C compilation), untried (no compile attempts first), finish (forks' default: the files closest to being linked first), easiest (fewest
+            strategy: finishing (lowest nonzero score, at most 400 instructions by default), no_compiling_c (only functions without a recorded successful C compilation), untried (no compile attempts first), finish (forks' default: the files closest to being linked first), easiest (fewest
                 instructions; ROM projects' default), closest (nearly matched already, relative to size), nearest
                 (lowest saved score first), hardest, random
             count: up to 6: small functions come as a batch (neighbours in one file) to write together and

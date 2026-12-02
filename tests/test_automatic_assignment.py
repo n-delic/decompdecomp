@@ -92,3 +92,27 @@ def test_tool_policy_is_per_worker_and_matches_mcp_and_api(tmp_path, monkeypatch
     assert 'disabled' in tools.call(net, manual, 'game', 'release_and_continue',
                                     {'function': 'first', 'notes': 'Test'})
     assert session.snapshot()['automatic_assignment']
+
+
+@pytest.mark.parametrize('kind', ['rom', 'fork'])
+def test_finishing_assignment_picks_lowest_scored_small_function_and_then_waits(tmp_path, monkeypatch, kind):
+    net, worker, _, budget = setup(tmp_path, monkeypatch, kind=kind)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET n_insns=301,best_score=120,abandons=3 WHERE name='first'")
+        db.execute("UPDATE functions SET n_insns=2433,best_score=8,abandons=0 WHERE name='second'")
+        db.execute("INSERT INTO functions(project_id,name,n_insns,status,best_score) VALUES(1,'unscored',20,'open',NULL)")
+        db.execute("INSERT INTO functions(project_id,name,n_insns,status,best_score) VALUES(1,'closest',383,'open',105)")
+    net.set_selection('game', worker.name, {'strategy': 'finishing'})
+    assert net.selection_counts('game', worker)['available'] == net.selection_remaining('game', worker) == 2
+    assert 'CLAIMED closest' in automatic_assignment.claim(net, worker, 'game')
+
+    def match(net, agent, slug, function, source):
+        net._record(net._function(function, slug), agent, 0, source, 1, matched=True)
+        return 'Verified match'
+
+    monkeypatch.setitem(tools.HANDLERS, 'compile_and_diff', match)
+    result = tools.call(net, worker, 'game', 'compile_and_diff', {'function': 'closest', 'source': 'int closest(void) { return 0; }'})
+    assert 'CLAIMED first' in result
+    result = tools.call(net, worker, 'game', 'compile_and_diff', {'function': 'first', 'source': 'int first(void) { return 0; }'})
+    assert 'No eligible work' in result and budget.waiting
+    assert net.selection_counts('game', worker)['available'] == net.selection_remaining('game', worker) == 0

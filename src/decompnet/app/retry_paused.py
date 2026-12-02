@@ -34,14 +34,16 @@ def retry(net, project, agent, limit=5, log=lambda *_: None):
                 if pause_scope.identity(net,proj,agent)!=identity:
                     raise NetworkError('This worker changed models during retry. Check its settings and retry again.')
                 policy=net.selection(project,agent.name)
+                cap = net._selection_size(policy)
                 fn=net.project_store(proj['id']).one("SELECT f.*,s.value AS stall FROM functions f JOIN settings s ON s.key=? || f.id || ? "
                     "WHERE f.id=? AND f.project_id=? AND f.status='open' "
                     "AND NOT EXISTS (SELECT 1 FROM claims WHERE function_id=f.id) "
+                    "AND (? IS NULL OR f.n_insns<=?) AND (?!='finishing' OR (f.best_score>0 AND f.n_insns>0)) "
                     "AND (? IS NULL OR best_score IS NULL OR MAX(0.0,100.0*(1.0-CAST(best_score AS REAL)/MAX(1,n_insns*100)))<?) "
                     "AND (? IS NULL OR (SELECT COUNT(*) FROM attempts a WHERE a.function_id=f.id AND a.agent_id=?)<?) "
                     "AND (?!='no_compiling_c' OR (best_score IS NULL AND NOT EXISTS "
                     "(SELECT 1 FROM attempts WHERE function_id=f.id AND compiled=1)))",
-                    claim_stalls.PREFIX,identity[0],after,proj['id'],policy.get('match_below'),policy.get('match_below'),
+                    claim_stalls.PREFIX,identity[0],after,proj['id'],cap,cap,policy.get('strategy',''),policy.get('match_below'),policy.get('match_below'),
                     policy.get('max_tries'),agent.id,policy.get('max_tries'),policy.get('strategy',''))
                 if fn is not None and policy.get('model_untried') and fn['id'] in model_checks.tried(net,project,agent):
                     fn=None

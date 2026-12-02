@@ -169,3 +169,22 @@ def test_automatic_release_publishes_current_handoff(tmp_path, monkeypatch):
         db.execute("UPDATE context_versions SET header='typedef int changed;'")
     assert not agent_review.handoff_brief(net, 'game', fn, SOURCE)
     assert proj['id'] == fn['project_id']
+
+
+def test_compile_reply_pairs_a_mapped_region_with_current_c_and_repair(tmp_path):
+    net, agent, fn = game(tmp_path)
+    rows = [('>', '', 'nop'), (' ', 'move $t0, $a0', 'move $t0, $a0'),
+            ('i', 'addiu $v0, $zero, 2', 'addiu $v0, $zero, 1')]
+    net.keep_diff(agent.id, fn['id'], rows)
+    text = ('score 150\n### Compiled C lines associated with differences\n'
+            '| 2 | `return 1;` | Operand | `addiu $v0, $zero, 2` | `addiu $v0, $zero, 1` |')
+    evidence = agent_tokens.outcome(net, agent, fn, SOURCE, text)
+    reply = frontload(net, agent, 'game', 'f', 'compile detail')
+    assert reply.index('Next mismatch to investigate') < reply.index('compile detail')
+    assert 'T: addiu $v0, $zero, 2 | C: addiu $v0, $zero, 1' in reply
+    assert 'Exact C anchor for compile_patch: "    return 1;"' in reply
+    assert 'try_local_repairs' in reply
+    evidence['rows'] = rows + [rows[-1]]
+    assert 'Exact C anchor for compile_patch' not in frontload(net, agent, 'game', 'f', 'compile detail')
+    evidence['input_scope'] = 'previous-build'
+    assert 'Next mismatch to investigate' not in frontload(net, agent, 'game', 'f', 'compile detail')

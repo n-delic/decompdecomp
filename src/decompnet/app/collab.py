@@ -523,7 +523,9 @@ def host_app(net, rooms: dict[str, Room]) -> Starlette:
             fn=net._function(str(d.get('function') or ''),room.slug)
             return {'function':fn['name'] if fn['status']=='open' else None,
                     'vram':fn['vram'], 'claim_token':''}
-        fn = net.claim_row(agent, room.slug, d.get("function") or None, str(d.get("strategy") or "easiest"))
+        from ..network import claim_size_cap
+        with claim_size_cap(d.get("max_insns")):
+            fn = net.claim_row(agent, room.slug, d.get("function") or None, str(d.get("strategy") or "easiest"))
         if fn is None:  # what's left and why, as the host's own agents hear it (functions this agent said no C makes,
             # its own releases; the user told when only verdicts are left): a guest got a bare "nothing left"
             return {"function": None, "vram": None, "claim_token": "",
@@ -928,8 +930,12 @@ class Link:
     def claim(self, agent: Agent, function: str | None, strategy: str) -> tuple[str | None, str]:
         """(the function the host handed out, or None; and then why: what the host says is left, "" from a host
         that doesn't say)."""
-        result = self._req("POST", "/collab/claim", {"agent": agent.name, "function": function, "strategy": strategy,
-                                                    "selection": self.net.selection(self.slug, agent.name)})
+        from ..network import CLAIM_SIZE_CAP
+        selection = self.net.selection(self.slug, agent.name)
+        payload = {"agent": agent.name, "function": function, "strategy": strategy, "selection": selection}
+        if (cap := CLAIM_SIZE_CAP.get()) is not None:
+            payload["max_insns"] = cap
+        result = self._req("POST", "/collab/claim", payload)
         if result.get('function') and result.get('claim_token'):
             leases=self.__dict__.setdefault('_release_claim_tokens',{})
             leases[agent.id,result['function']]=result['claim_token']

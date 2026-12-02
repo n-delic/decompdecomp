@@ -163,3 +163,24 @@ def test_automatic_repairs_skip_a_stale_build_instead_of_recompiling(tmp_path, m
     reply = agent_local_pass.local_experiments.run(net, agent, 'game', 'f', revision, submission=submission)
     assert 'Build inputs or candidate changed' in reply
     assert net.store.one('SELECT COUNT(*) AS n FROM attempts')['n'] == 1
+
+
+def test_finishing_queue_uses_real_three_try_pass(tmp_path):
+    from decompnet import toolchains
+    from decompnet.app import automatic_assignment
+    from tools.benchmark_agent_repairs import setup
+
+    if not toolchains.installed('gcc-2.7.2-kmc'):
+        pytest.skip('needs gcc-2.7.2-kmc')
+    net = setup(tmp_path)
+    agent, _ = net.local_agent('finisher')
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_score=700,best_source='int add_immediate(int x) { return 0; }' "
+                   "WHERE name='add_immediate'")
+    net.set_selection('bench', agent.name, {'strategy': 'finishing'})
+    agent_local_pass.configure(net, {})
+    assert 'add_immediate' in automatic_assignment.claim(net, agent, 'bench')
+    reply = tools.call(net, agent, 'bench', 'compile_and_diff',
+                       {'function': 'add_immediate', 'source': 'int add_immediate(int x) { return x + 61; }'})
+    assert 'Automatic local pass:' in reply and 'MATCH! Saved by the normal judge' in reply
+    assert net._function('add_immediate', 'bench')['status'] == 'matched'

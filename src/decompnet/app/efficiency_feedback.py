@@ -1,6 +1,7 @@
 """Compact continuation and mismatch advice; never a replacement for the exact judge."""
 import json
 import re
+from collections import Counter
 
 from .permuter_focus import classify, normalized
 
@@ -67,16 +68,66 @@ def patch_anchors(text, source):
     mapping = feedback_note(text)
     indices = {int(number) - 1 for number in re.findall(r'^\| (\d+) \|', mapping, re.M)}
     lines = source.splitlines(keepends=True)
-    anchors = []
-    for index in sorted(indices):
-        if not 0 <= index < len(lines) or not lines[index].strip():
-            continue
-        anchor = lines[index].rstrip('\r\n')
-        if source.count(anchor) != 1:
-            anchor = ''.join(lines[max(0, index - 1):index+2]).rstrip('\r\n')
-        if 0 < len(anchor) <= 320 and source.count(anchor) == 1:
-            anchors.append(anchor)
-    return list(dict.fromkeys(anchors))[:3]
+    anchors = [_line_anchor(source, lines, index) for index in sorted(indices)]
+    return list(dict.fromkeys(anchor for anchor in anchors if anchor))[:3]
+
+
+def _line_anchor(source, lines, index):
+    if not 0 <= index < len(lines) or not lines[index].strip():
+        return ''
+    anchor = lines[index].rstrip('\r\n')
+    if source.count(anchor) != 1:
+        anchor = ''.join(lines[max(0, index - 1):index + 2]).rstrip('\r\n')
+    return anchor if 0 < len(anchor) <= 320 and source.count(anchor) == 1 else ''
+
+
+def next_region(evidence, source, fn, arch):
+    """Use one relevant diff window and pair it only with a compiler-mapped C anchor."""
+    from ..source_lines import _code, feedback_note
+    from .allocation_evidence import plan
+    from .local_experiments import EXPERIMENTAL, FAMILIES, near_match_priority
+
+    rows = normalized(evidence.get('rows'))
+    different = [i for i, row in enumerate(rows) if row[0] != ' ']
+    if not different:
+        return ''
+    chosen = different[0]
+    anchor = ''
+    if mapping := feedback_note(evidence.get('line_note') or ''):
+        locations = {}
+        lines = source.splitlines(keepends=True)
+        for line in mapping.splitlines():
+            match = re.match(r'^\| (\d+) \|', line)
+            if match and ' | Rendering only | ' not in line:
+                candidate = _line_anchor(source, lines, int(match[1]) - 1)
+                if candidate:
+                    locations.setdefault(line.split(' | ', 3)[-1], set()).add(candidate)
+        if locations:
+            pairs = Counter(tuple(rows[index][1:]) for index in different)
+            for index in different:
+                _, target, compiled = rows[index]
+                if pairs[target, compiled] != 1 or max(len(target.strip()), len(compiled.strip())) > 120:
+                    continue
+                matches = locations.get(f'{_code(target, 120)} | {_code(compiled, 120)} |', set())
+                if len(matches) == 1:
+                    chosen, anchor = index, next(iter(matches))
+                    break
+    window = instruction_window(rows, chosen).splitlines()
+    region = rows[max(0, chosen - 2):chosen + 3]
+    families = near_match_priority(region, evidence.get('score'), fn['n_insns'], arch)
+    if not families:
+        families = [family for family in plan(region, arch)['families'] if family in FAMILIES and family not in EXPERIMENTAL]
+    families = families[:3]
+    lines = ['Next mismatch to investigate (T = target, C = candidate):', *window[1:-1]]
+    if anchor:
+        lines.append('Exact C anchor for compile_patch: ' + json.dumps(anchor))
+    else:
+        lines.append('No verified C anchor for this region. Inspect the current candidate before patching.')
+    if families:
+        lines.append('Repair families to check with try_local_repairs: ' + ', '.join(families) + '.')
+    else:
+        lines.append('Use try_local_repairs to discover applicable families for this revision.')
+    return '\n'.join(lines)
 
 
 def instruction_window(rows, index=None):
@@ -158,9 +209,17 @@ def frontload(net, agent, slug, function, text):
     text = re.sub(r'(?m)^Continuation state:[^\n]*\n?', '', text).strip()
     if fn['status'] == 'open' and 'claim=held' in state:
         evidence = getattr(net, '_agent_outcomes', {}).get((agent.id, fn['id'])) or {}
-        if evidence.get('source') == source and revision and revision[1] == current_revision and evidence.get('anchors'):
-            state += '\nExact C anchors near the measured mismatch for this revision: ' + json.dumps(evidence['anchors'])
-        edit = evidence.get('patch_receipt')
-        if evidence.get('source') == source and edit:
-            state += '\nAccepted edit in this continuation: ' + json.dumps(edit)
+        from .agent_evidence import current_submission
+        scoped = evidence.get('input_scope')
+        fresh = bool(scoped and current_submission(net, fn, source, evidence))
+        if evidence.get('source') == source and (fresh or not scoped):
+            region = ''
+            if fresh and evidence.get('score') and 'REPEAT:' not in text:
+                region = next_region(evidence, source, fn, net.project_row(slug, sync=False)['arch'])
+            if region:
+                state += '\n' + region
+            elif evidence.get('anchors'):
+                state += '\nExact C anchors near the measured mismatch for this revision: ' + json.dumps(evidence['anchors'])
+            if edit := evidence.get('patch_receipt'):
+                state += '\nAccepted edit in this continuation: ' + json.dumps(edit)
     return state + '\n\n' + text

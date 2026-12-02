@@ -4,7 +4,8 @@ import json
 import pytest
 
 from decompnet.app.engine import RomNetwork
-from decompnet.network import NetworkError
+from decompnet.network import Network, NetworkError
+from tests.test_claims import _game
 
 
 @pytest.fixture
@@ -398,3 +399,34 @@ def test_claim_function_passes_max_insns_to_the_queue(net):
     a, _ = net.local_agent('claude-tool')
     text = tools.call(net, a, 'game', 'claim_function', {'strategy': 'hardest', 'max_insns': 150})
     assert 'middle' in text and 'large' not in text.split('\n', 1)[0]
+
+
+@pytest.mark.parametrize('value', [True, 1.5, 0, -1, 1_000_001])
+def test_invalid_instruction_limits(value):
+    with pytest.raises(NetworkError, match='Maximum instructions'):
+        Network.validate_selection({'max_insns': value})
+
+
+def test_per_call_cap_can_only_narrow_saved_cap(tmp_path):
+    from decompnet.network import claim_size_cap
+
+    net, _ = _game(tmp_path, [('small', 100, 'open'), ('medium', 300, 'open'), ('large', 700, 'open')])
+    agent, _ = net.local_agent('worker')
+    net.set_selection('game', agent.name, {'strategy': 'hardest', 'max_insns': 400})
+    assert net.selection_counts('game', agent)['available'] == 2
+    with claim_size_cap(200):
+        assert net.claim_row(agent, 'game')['name'] == 'small'
+    other, _ = net.local_agent('other')
+    net.set_selection('game', other.name, {'strategy': 'hardest', 'max_insns': 400})
+    with claim_size_cap(1000):
+        assert net.claim_row(other, 'game')['name'] == 'medium'
+
+
+def test_empty_one_off_size_filter_does_not_put_worker_to_sleep(net, monkeypatch):
+    from decompnet.app import tools
+
+    agent, _ = net.local_agent('a')
+    monkeypatch.setattr(net, '_brief', lambda fn, *args, **kw: fn['name'])
+    result = tools.call(net, agent, 'game', 'claim_function', {'max_insns': 1})
+    assert 'Nothing to claim' in result and 'Work availability:' not in result
+    assert tools.call(net, agent, 'game', 'claim_function', {'strategy': 'hardest'}) == 'large'

@@ -230,3 +230,14 @@ def test_source_free_explicit_retry_grants_one_turn_without_any_match_credit(tmp
     assert not claim_stalls.blocked(net,proj,b)
     assert net._function('f0','game')['status']=='open'
     assert not net.store.one('SELECT 1 FROM attempts')
+
+
+def test_retry_only_grants_candidates_inside_finishing_queue(tmp_path):
+    net, (agent, _, _) = setup(tmp_path, 3)
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET n_insns=401 WHERE name='f0'")
+        db.execute("UPDATE functions SET best_score=NULL WHERE name='f1'")
+    for fn in net.store.all('SELECT * FROM functions'):
+        claim_stalls.released(net, fn, agent=agent, exhausted=True)
+    net.set_selection('game', agent.name, {'strategy': 'finishing'})
+    assert retry_paused.retry(net, 'game', agent)['functions'] == ['f2']

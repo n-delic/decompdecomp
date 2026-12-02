@@ -694,9 +694,11 @@ def outcome(net, agent, fn, source, text):
     value = {'source': source, 'score': score, 'rows': list(kept[0]) if kept else None,
              'legend': kept[1] if kept else scoring.LEGEND, 'warnings': warnings,
              'build_failed': 'COMPILE ERROR' in text or 'BUILD ERROR' in text}
+    from ..source_lines import feedback_note
     from .agent_evidence import build_key
     from .efficiency_feedback import patch_anchors
-    value['anchors'] = patch_anchors(text, source) if kept else []
+    value['line_note'] = feedback_note(text) if kept else ''
+    value['anchors'] = patch_anchors(value['line_note'], source) if kept else []
     current=net.project_store(fn['project_id']).one('SELECT * FROM functions WHERE id=?',fn['id'])
     if current is not None:
         value['input_scope']=build_key(net,current)[0]

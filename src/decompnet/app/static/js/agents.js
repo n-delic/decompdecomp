@@ -401,7 +401,7 @@ function renderSessions(sessions, refreshCosts = true) {
       ${rate == null ? '' : `<span class="small muted">${compactAgentNumber(rate)} reported tokens / match${s.estimated_cost != null && b?.matched ? ` · ≈ ${money(s.estimated_cost / b.matched)} / match` : ''}</span>`}
       ${agentEfficiency(s)}
       ${s.metrics_since ? `<span class="small muted">Metrics since reset · ${new Date(s.metrics_since * 1000).toLocaleString()}</span>` : ''}
-      ${s.focus_id ? "" : `<span class="small muted">Work settings · ${s.per_session || 8} ${s.task==='assets'?'regions':s.task==='data'?'data units':'functions'}/session${["readable","assets","boundary","data","port"].includes(s.task) ? "" : ` · ${esc(QUEUE_STRATEGIES.find(([v]) => v === (s.selection?.strategy || ""))?.[1] || "Automatic")}${s.automatic_assignment ? " · automatic assignment" : ""}${s.focus_near_matches ? " · focuses on stuck near-matches" : ""}${s.selection?.model_untried ? " · never checked by this model" : ""}${s.selection?.match_below != null ? ` · below ${esc(s.selection.match_below)}%` : ""}${s.selection?.stall_compiles ? ` · move on after ${esc(s.selection.stall_compiles)} without improvement` : ""}${s.selection?.max_tries ? ` · max ${esc(s.selection.max_tries)} tries` : ""}`}</span>`}
+      ${s.focus_id ? "" : `<span class="small muted">Work settings · ${s.per_session || 8} ${s.task==='assets'?'regions':s.task==='data'?'data units':'functions'}/session${["readable","assets","boundary","data","port"].includes(s.task) ? "" : ` · ${esc(QUEUE_STRATEGIES.find(([v]) => v === (s.selection?.strategy || ""))?.[1] || "Automatic")}${s.automatic_assignment ? " · automatic assignment" : ""}${s.focus_near_matches ? " · focuses on stuck near-matches" : ""}${s.selection?.model_untried ? " · never checked by this model" : ""}${s.selection?.match_below != null ? ` · below ${esc(s.selection.match_below)}%` : ""}${s.selection?.max_insns || s.selection?.strategy === "finishing" ? ` · up to ${esc(s.selection?.max_insns || 400)} instructions` : ""}${s.selection?.stall_compiles ? ` · move on after ${esc(s.selection.stall_compiles)} without improvement` : ""}${s.selection?.max_tries ? ` · max ${esc(s.selection.max_tries)} tries` : ""}`}</span>`}
       ${s.last_message ? `<div class="agent-message"><b class="small">Latest agent reply${["starting", "working", "waiting"].includes(s.state) ? " · helper continues" : ""}</b><q class="said">${esc(s.last_message)}</q></div>` : ''}
       </div></details></div>`;
   }).join("");
@@ -538,6 +538,7 @@ const QUEUE_STRATEGIES = [
   ["untried", "Untried first", "Zero-attempt functions first, favouring smaller functions; already-tried functions can follow."],
   ["no_compiling_c", "No compiling C yet", "Only functions without a recorded successful C compilation or scored candidate. Includes never-tried functions and compile failures; stops when none remain."],
   ["hardest", "Largest first", "Most instructions first. Size does not necessarily mean difficulty."],
+  ["finishing", "Finish near matches", "Lowest saved mismatch score first among functions with a scored candidate. Defaults to at most 400 instructions."],
   ["closest", "Closest to matching", "Scored candidates first; fewer abandonments, then the smallest mismatch relative to function size."],
   ["finish", "Finish source files", "Favours reusable matches, fewer abandonments and smaller functions; among similar sizes, files with fewer unmatched functions come first."],
   ["random", "Random", "Random eligible function. Your filters, active claims and dependency rules still apply."]
@@ -556,17 +557,21 @@ function selectionFields(policy = {}) {
     <label class="check"><input data-selection-model-untried type="checkbox" ${policy.model_untried ? "checked" : ""}><span>Only functions never checked by this model</span></label>
     <p class="small muted">Uses recorded model IDs across workers and sessions, ignoring effort suffixes. Requires an explicit model. Candidate submissions count, including compile errors; claims alone do not. Unknown historical model usage cannot be reconstructed. Oldest checked first puts never-checked functions first.</p>
     <label class="field"><span>Only functions below match % (optional)</span><input data-selection-below type="number" min="0" max="100" step="any" placeholder="No limit" value="${esc(policy.match_below ?? "")}"></label>
+    <label class="field"><span>Maximum instructions per automatic assignment (optional)</span><input data-selection-size type="number" min="1" max="1000000" step="1" placeholder="Queue default" value="${esc(policy.max_insns ?? "")}"></label>
     <label class="field"><span>Max tries per function (optional)</span><input data-selection-tries type="number" min="1" max="10000" step="1" placeholder="Unlimited" value="${esc(policy.max_tries ?? "")}"></label>
     <label class="field"><span>Move on after outputs already seen in this claim (optional; 0 disables)</span><input data-selection-unchanged type="number" min="0" max="1000" step="1" placeholder="Automatic: 8" value="${esc(policy.unchanged_compiles ?? "")}"></label>
     <label class="field"><span>Move on after compiles without improvement (optional)</span><input data-selection-stall type="number" min="1" max="1000" step="1" placeholder="Automatic: 3–10 by function size" value="${esc(policy.stall_compiles ?? "")}"></label>
     <p class="muted small">Without improvement counts consecutive submissions that do not improve this claim's best score; an improvement resets the count. Blank uses 3–10 depending on function size. This is a move-on threshold, not a total compile cap. Max tries counts this worker's candidate submissions, including compile errors, across sessions and restarts. At the limit its best attempt is saved and the function is released for another worker. Compiler/flag searches are separate.
-    Unscored functions are included. Untried first favours functions with no compile attempts.
+    Finish near matches uses scored candidates. Untried first favours functions with no compile attempts.
     Changes to the no-improvement threshold take effect on the next compile or release check. An explicit strategy overrides adaptive model routing. A change applies after the current function; the percentage filter also applies to named claims.</p>`;
 }
 function readSelection(box) {
   const raw = box.querySelector("[data-selection-below]").value.trim();
   const below = raw === "" ? null : Number(raw);
   if (below !== null && (!Number.isFinite(below) || below < 0 || below > 100)) throw new Error("Use a match percentage from 0 to 100.");
+  const sizeRaw = box.querySelector("[data-selection-size]")?.value?.trim() || "";
+  const size = sizeRaw === "" ? null : Number(sizeRaw);
+  if (size !== null && (!Number.isInteger(size) || size < 1 || size > 1000000)) throw new Error("Use a whole number from 1 to 1000000 for maximum instructions.");
   const tries = box.querySelector("[data-selection-tries]").value.trim();
   const max = tries === "" ? null : Number(tries);
   if (max !== null && (!Number.isInteger(max) || max < 1 || max > 10000)) throw new Error("Use a whole number from 1 to 10000 for max tries.");
@@ -579,6 +584,7 @@ function readSelection(box) {
   return { ...(box.querySelector("[data-assembly-metadata]") ? {assembly_metadata: box.querySelector("[data-assembly-metadata]").checked} : {}), ...(unchanged === null ? {} : { unchanged_compiles: unchanged }), strategy: box.querySelector("[data-selection-strategy]").value, match_below: below,
     ...(box.querySelector("[data-selection-model-untried]")?.checked ? { model_untried: true } : {}),
     ...(stall === null ? {} : { stall_compiles: stall }),
+    ...(size === null ? {} : { max_insns: size }),
     ...(max === null ? {} : { max_tries: max }) };
 }
 const EFFORT_NAMES = { minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max", ultra: "Ultra" };
