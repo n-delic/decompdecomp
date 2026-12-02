@@ -48,7 +48,7 @@ STALL_LOOKBACK = 16  # compiles stall_note reads back: more than the biggest bud
 # (#286). This one counts them over the whole claim (_no_gain); a compile that beats the claim's best doesn't count,
 # so a big function that keeps getting better is never cut off (STALL_BUDGET stops growing at 256 instructions, and
 # a flat count gave a 2000-instruction function as few compiles as a 300-instruction one). Past it, compile_and_diff
-# refuses and release_function goes through. decompdecomp's own workers (MACHINE_AGENTS) are not limited.
+# refuses and release_function goes through. Who it doesn't hold: LIMIT_EXEMPT (decompdecomp's own workers, "you").
 COMPILE_LIMIT = 2
 # The game's own code (an SQL condition on `functions`): not what the project sets aside as library code, middleware
 # or the C runtime (config/<version>/set_aside.json, objdiff.game_measures; while its scope is the game's own code).
