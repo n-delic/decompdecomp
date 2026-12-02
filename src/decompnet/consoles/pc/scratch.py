@@ -2361,6 +2361,8 @@ def split_flags(root: Path, info: dict, unit: str, moved: list[dict], flags: lis
     can't match them either. Where nothing says, the source's flags: a matched function among `moved` (`keep`: it
     matches with them), the program not in the project, functions that don't say (all small, or with handlers), a
     64-bit program (x64 has no /Oy)."""
+    # (files split off before split_flags got no flags at all, and keep none: ROADMAP.md, "Files split off before
+    # split_file kept their flags", until an analysis step repairs them)
     # shortcut: one file has one set of flags, so a tail holding a matched function keeps the source's though its
     # open functions keep no frame (another original file's, after the matched one); split_file again before them
     # gives them their own, and search_flags tries one without /Oy-. Choosing per function needs per-function flags
