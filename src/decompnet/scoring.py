@@ -539,7 +539,7 @@ def _comparison_key(fn):
 
 def score(target: FunctionObj, candidate: FunctionObj, *, native=True) -> DiffResult:
     """Identical scoring without allocating diagnostic rows for ordinary misses."""
-    return _candidate_diff(target, candidate, details=False, native=native)
+    return _cached_comparison(target, candidate, details=False, native=native)
 
 
 def _candidate_diff(target, candidate, *, details=True, native=True):
@@ -553,19 +553,23 @@ def _candidate_diff(target, candidate, *, details=True, native=True):
 
 
 def diff(target: FunctionObj, candidate: FunctionObj, *, native=True) -> DiffResult:
+    return _cached_comparison(target, candidate, details=True, native=native)
+
+
+def _cached_comparison(target, candidate, *, details, native):
     # Advisory instruction comparisons only. Link verdicts and source locations are
     # computed by callers for the actual object, even when two C variants emit alike.
     session = compile_sessions.current()
     key = None
     if session is not None and len(target.code) + len(candidate.code) <= 32768:
-        key = (_comparison_key(target), _comparison_key(candidate))
+        key = (details, native, _comparison_key(target), _comparison_key(candidate))
         cached = session.comparisons.get(key)
         if cached is not None:
             session.comparisons.move_to_end(key)
             from .compile_timing import add
             add('comparison_hits', 1)
             return DiffResult(cached.score, cached.max_score, list(cached.rows), cached.bytes_match)
-    result = _candidate_diff(target, candidate, native=native)
+    result = _candidate_diff(target, candidate, details=details, native=native)
     if key is not None and result.score > 0 and not result.bytes_match:
         # Bound both retained machine bytes and potentially large diagnostic rows.
         size = len(repr((key, result)).encode())

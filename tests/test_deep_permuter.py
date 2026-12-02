@@ -1865,3 +1865,17 @@ def test_regional_pairs_require_independent_instruction_and_statement_edits():
     combined = pairs.offer(parent, second, before, repaired_second, set())
     assert combined is not None
     assert 'x = 3' in combined and 'y = 4' in combined
+
+
+def test_measured_sibling_order_preserves_candidates():
+    from decompnet.app.deep_repair_feedback import Feedback
+
+    parent = 'int f(void) {\nint x = 1;\nint y = 2;\nreturn x + y;\n}'
+    first = parent.replace('x = 1', 'x = 3')
+    second = parent.replace('y = 2', 'y = 4')
+    sibling_family = {first: 'same', second: 'same'}
+    queue = [first, 'other', second]
+    Feedback.prioritize_siblings(queue, sibling_family, 'same', parent, {3}, True, False)
+    assert queue == [second, 'other', first]
+    Feedback.prioritize_siblings(queue, sibling_family, 'same', parent, {3}, False, True)
+    assert queue == ['other', second, first]

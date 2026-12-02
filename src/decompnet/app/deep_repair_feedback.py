@@ -48,6 +48,20 @@ class Feedback:
         repair_effects.rotate(self.state)
         queue[:]=[n['source'] for n in self.state['pending']]
 
+    @staticmethod
+    def prioritize_siblings(queue, labels, family, parent, relevant, productive, inert):
+        """Keep every candidate and move measured-inert siblings behind unprobed families."""
+        if inert:
+            queue.sort(key=lambda candidate: labels.get(candidate) == family)
+        elif productive and relevant:
+            from .deep_line_order import touched_lines
+
+            indices = [index for index, candidate in enumerate(queue) if labels.get(candidate) == family][:24]
+            siblings = sorted((queue[index] for index in indices),
+                              key=lambda candidate: -len(touched_lines(parent, candidate) & relevant))
+            for index, sibling in zip(indices, siblings, strict=True):
+                queue[index] = sibling
+
     def eligible(self, source, depth, arch):
         proof=self.proofs.get(source,{})
         return proof.get('granularity','function')=='function' and repair_sequence_lane.eligible(proof,depth,arch)

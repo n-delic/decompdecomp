@@ -30,6 +30,8 @@ class BatchJudgment:
 class Ticket:
     started = False  # already running (a batch could not take it): another worker may compile it alone
     batch_judgment = None
+    exact_hint = False
+    target_bytes = None
     batch = None  # (group, net, proj, header, fn) when it may compile with others (Pool._run_batch)
 
     def __init__(self, key, snapshot, run, check):
@@ -213,6 +215,11 @@ class Pool:
             finally:
                 compile_timing.ORIGIN.reset(token)
             ticket.checkpoint()
+            target = ticket.target_bytes
+            if target and result.ok and result.obj:
+                # A relocation-free winner can contain the whole target directly. This is only
+                # admission advice: ELF data, placement or relocations can still disprove it.
+                ticket.exact_hint = target in result.obj
             ticket.future.set_result(result)
         except BaseException as error:
             ticket.future.set_exception(error)
@@ -328,6 +335,8 @@ class Pool:
             return True
         if results is None:
             return False
+        if os.environ.get("DECOMP_N64_BATCH_JUDGE") != "0":
+            self._judge_random_batch(group, results, net, proj, fn)
         for ticket, result in zip(group, results, strict=True):
             if result is None:
                 self._run_one(ticket)
@@ -343,20 +352,25 @@ class Pool:
             return
         eligible = [(ticket, result) for ticket, result in zip(group, results)
                     if result is not None and not isinstance(result, batch_compile.CombinedCandidate)
-                    and result.ok and result.obj and getattr(result, "batched", False)
+                    and result.ok and result.obj
                     and getattr(ticket, "random_rewrite", False) and not ticket.stopped.is_set()]
         if len(eligible) < 2:
             return
         # This is speculative. Any failure leaves the normal single-object judge available.
         try:
             with compile_timing.collect(group[0].compile_counts, append=True), compile_timing.phase("batch_judge"):
-                batch = judge(fn, proj, [result.obj for _, result in eligible])
+                objects = list(dict.fromkeys(result.obj for _, result in eligible))
+                batch = judge(fn, proj, objects)
         except Exception:
             return
         if batch is None:
             return
         scope, verdicts = batch
-        for (ticket, result), verdict in zip(eligible, verdicts, strict=True):
+        if len(objects) != len(verdicts):
+            return
+        by_object = dict(zip(objects, verdicts, strict=True))
+        for ticket, result in eligible:
+            verdict = by_object[result.obj]
             if verdict is not None:
                 ticket.batch_judgment = BatchJudgment(result, scope, *verdict)
                 compile_timing.add("batch_judged", 1)
@@ -408,6 +422,9 @@ def chunk(search, agent, proj, fn, sources, fork):
                 snapshot = search.net._compile_snapshot(proj, fn, header, source)
                 ticket = Ticket(key[1], snapshot,
                                 lambda source=source:search.net._compile(proj, header, source, fn), check)
+                target = fn['target']
+                if getattr(search, 'all_repairs', False) and isinstance(target, bytes) and len(target) >= 8:
+                    ticket.target_bytes = target
                 if hasattr(search.net, '_compile_batch') or hasattr(search.net, '_compile_parallel_batch'):
                     # what batch_compile / parallel candidate runner needs: the run's group and this candidate
                     ticket.batch = ((id(search.net), proj['id'], fn['id'], header), search.net, proj, header, fn)

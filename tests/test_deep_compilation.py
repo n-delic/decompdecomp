@@ -491,3 +491,44 @@ def test_candidates_a_batch_cannot_take_are_compiled_alone_by_the_lanes_workers(
         pool.close()
     assert results == [b'candidate 0', b'alone', b'candidate 2', b'alone', b'candidate 4', b'alone', b'candidate 6']
     assert groups == [7] and len(set(threads)) > 1  # (three candidates compiled alone, on more than one worker)
+
+
+def test_ready_exact_can_pass_a_slow_candidate_and_keep_it_eligible():
+    from types import SimpleNamespace
+
+    from decompnet.app.deep_lookahead import Window
+
+    def ticket():
+        return deep_compilation.Ticket(None, None, None, None)
+
+    head, exact, miss = ticket(), ticket(), ticket()
+    assert head.future.set_running_or_notify_cancel()
+    exact.batch_judgment = SimpleNamespace(clean=True, diff=SimpleNamespace(bytes_match=True))
+    exact.future.set_result(None)
+    miss.future.set_result(None)
+    search = SimpleNamespace(_ahead={'slow': head, 'winner': exact, 'miss': miss})
+    window = Window(search, None, None, None, None)
+    assert window.ready_exact('slow', {'slow', 'winner', 'miss'}) == 'winner'
+    assert window.started_siblings({'slow', 'miss'}) == ['slow', 'miss']
+    head.future.set_result(None)
+    assert window.ready_exact('slow', {'slow', 'miss'}) == 'slow'
+
+
+def test_batch_judge_compares_identical_objects_once():
+    from types import SimpleNamespace
+
+    diff = SimpleNamespace(bytes_match=False)
+    calls = []
+
+    def judge(fn, proj, objects):
+        calls.append(objects)
+        return 'scope', [('candidate', diff, True)] * len(objects)
+
+    tickets = [deep_compilation.Ticket(None, None, None, None) for _ in range(3)]
+    for ticket in tickets:
+        ticket.random_rewrite = True
+    results = [SimpleNamespace(ok=True, obj=obj) for obj in (b'one', b'two', b'one')]
+    net = SimpleNamespace(_judge_random_batch=judge)
+    deep_compilation.Pool(1)._judge_random_batch(tickets, results, net, None, None)
+    assert calls == [[b'one', b'two']]
+    assert [ticket.batch_judgment.compiled for ticket in tickets] == results

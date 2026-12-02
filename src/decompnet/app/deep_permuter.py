@@ -1890,6 +1890,7 @@ class Search(Permuter):
                 queue = []
                 incoming = None
             parents = {}
+            sampled_effects = set()
             weak_limits = {} if all_repairs else repair_ranking.weak_limits(rows, proj['arch'])
 
             from .deep_lookahead import MAXIMUM_DEPTH, Window
@@ -1971,6 +1972,14 @@ class Search(Permuter):
                             if len(ahead_batch) >= lookahead:
                                 break
                     ahead.ensure(ahead_batch)
+                    if all_repairs:
+                        preferred = ahead.ready_exact(candidate, set(ahead_batch))
+                        if preferred != candidate:
+                            queue[queue.index(preferred)] = candidate
+                            queue_set.remove(preferred)
+                            queue_set.add(candidate)
+                            candidate = preferred
+                            family = labels.get(candidate)
                     if candidate in allocation_lane:
                         self.phase = 'register allocation lifetimes'
                         self.allocation_trials += 1
@@ -2013,10 +2022,19 @@ class Search(Permuter):
                     measured_output = None if reused else getattr(self, '_trial_output', None)
                     measured_rows = self._cached_rows if reused else repair_ranking.evidence(self.net, fn['id'], agent.id)
                     if not reused:
-                        from .region_repairs import resolution_text
+                        from .region_repairs import resolution, resolution_text
                         if change := resolution_text(parent_rows, measured_rows):
                             self.log(change)
                         queue_dirty = True
+                        if all_repairs and parent_source == source and family not in sampled_effects and score is not None:
+                            sampled_effects.add(family)
+                            effect = resolution(parent_rows, measured_rows)
+                            locations = source_locations.get(source) or {}
+                            mapping = locations.get('mapping') or {}
+                            relevant = {entry['line'] for entry in mapping.get('lines', ()) if 'line' in entry}
+                            feedback.prioritize_siblings(queue, labels, family, source, relevant,
+                                                         bool(effect.get('removed_count')),
+                                                         measured_output is not None and measured_output == parent_proof.get('output'))
                     feedback.record(parent_source, candidate, labels.get(candidate, 'local_repair'), parent_path, score,
                                     measured_rows, measured_output, reused,
                                     getattr(self, '_trial_output_granularity', 'function'))
@@ -2126,8 +2144,28 @@ class Search(Permuter):
                     if score is not None and score < best:
                         source_rows[candidate] = repair_ranking.evidence(self.net,fn['id'],agent.id)
                         lineage.retain(parent_source,candidate,labels.get(candidate,'local_repair'),exact=score==0,max_steps=repair_sequences.MAX_STEPS+repair_sequence_lane.EXTRA_DEPTH if candidate in feedback.loan_sources else repair_sequences.MAX_STEPS)
+                        if all_repairs and (best - score) * 4 >= best:
+                            self._productive_windows = 2
                         best = score
                         fresh = self.net._function(fn['name'], proj['slug'])
+                        if all_repairs and not fork and source == parent_source:
+                            for sibling in ahead.started_siblings(queue_set - self.local_seen):
+                                if fresh['status'] == 'matched' or (max_trials is not None and trials >= max_trials) or self.tested >= self.limit:
+                                    break
+                                self.local_seen.add(sibling)
+                                trials += 1
+                                with repair_trial({'kind': 'deep local repair',
+                                                   'family': labels.get(sibling, 'local_repair'),
+                                                   'lineage': path + [labels.get(sibling, 'local_repair')]}):
+                                    sibling_score = self._score(agent, proj, fresh, sibling, best, fork)
+                                if sibling_score is not None and sibling_score < best:
+                                    best, candidate = sibling_score, sibling
+                                    source_rows[sibling] = repair_ranking.evidence(self.net, fn['id'], agent.id)
+                                    lineage.retain(source, sibling, labels.get(sibling, 'local_repair'), exact=best == 0)
+                                    fresh = self.net._function(fn['name'], proj['slug'])
+                            if fresh['status'] == 'matched':
+                                self.local_status = {'reason': 'matched', **counters}
+                                return self._saved_result(proj, fn, 0)
                         if score > 0 and fresh['best_source'] == candidate:
                             best = self._repair_preflight(agent, proj, fresh, best, fork)
                             proj = self.net.project_row(proj['slug'])
