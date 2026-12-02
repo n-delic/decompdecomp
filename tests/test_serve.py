@@ -5,6 +5,7 @@
 import argparse
 import json
 import os
+import queue
 import signal
 import socket
 import subprocess
@@ -462,14 +463,26 @@ def test_a_signal_stops_serve_as_quit_does(tmp_path, signame):
         serve.stop()
 
 
+def no_console() -> bool:
+    """Ctrl-Break is sent through the console this process shares with its children (GenerateConsoleCtrlEvent).
+    pytest started from an IDE may have none, and sending one there fails with WinError 6, "The handle is invalid"."""
+    import ctypes
+
+    return not ctypes.windll.kernel32.GetConsoleWindow()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Ctrl-Break: Windows")
+@pytest.mark.skipif(os.name == "nt" and no_console(), reason="no console to send Ctrl-Break through")
 def test_ctrl_break_stops_serve_as_quit_does(tmp_path):
     """Windows' Ctrl-Break (SIGBREAK) ends `decomp serve` through quit_app too, and exits 0: not 0xC000013A, which is
     a process Ctrl-Break ended where it stood. (The signal test above can't send it: it's POSIX only.)"""
     serve = Serve(tmp_path / "home", own_group=True)
     try:
         serve.link()  # (printed once its handlers are in place)
-        serve.proc.send_signal(signal.CTRL_BREAK_EVENT)
+        try:
+            serve.proc.send_signal(signal.CTRL_BREAK_EVENT)
+        except OSError as e:  # a console no_console() didn't catch: the environment, not the app
+            pytest.skip(f"couldn't send Ctrl-Break: {e}")
         assert serve.proc.wait(timeout=30) == 0, "\n".join(serve.lines)
     finally:
         serve.stop()
@@ -508,17 +521,41 @@ def test_a_signal_doesnt_wait_for_a_request_that_never_ends():
     from decompnet.app import cli
 
     proc = subprocess.Popen([sys.executable, "-c", HANGS], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    lines: queue.Queue[str | None] = queue.Queue()
+    seen: list[str] = []
+
+    def read() -> None:
+        for line in proc.stdout:
+            lines.put(line.strip())
+        lines.put(None)  # it ended
+
+    def until(wanted) -> str:
+        """What it prints, up to the first line `wanted` takes. A thread reads, and this waits 30 s at most: a child
+        that never prints that line fails the test instead of hanging the suite."""
+        end = time.monotonic() + 30
+        while (left := end - time.monotonic()) > 0:
+            try:
+                line = lines.get(timeout=left)
+            except queue.Empty:
+                break
+            if line is None:
+                break
+            seen.append(line)
+            if wanted(line):
+                return line
+        raise AssertionError("\n".join(seen) or "it printed nothing")
+
+    threading.Thread(target=read, daemon=True).start()
     hanging = None
     try:
-        port = int(proc.stdout.readline())
+        port = int(until(str.isdigit))
         hanging = socket.create_connection(("127.0.0.1", port))
         hanging.sendall(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-        while (line := proc.stdout.readline()) and line.strip() != "asked":  # the request is in the app now
-            pass
+        until(lambda line: line == "asked")  # the request is in the app now
         asked = time.monotonic()
         proc.send_signal(signal.SIGTERM)
-        said = proc.communicate(timeout=30)[0]
-        assert "stopped" in said and time.monotonic() - asked < cli.SHUTDOWN_GRACE_SECONDS + 10, said
+        until(lambda line: line == "stopped")
+        assert time.monotonic() - asked < cli.SHUTDOWN_GRACE_SECONDS + 10, "\n".join(seen)
     finally:
         if hanging is not None:
             hanging.close()
