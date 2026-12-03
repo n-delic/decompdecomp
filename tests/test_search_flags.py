@@ -255,7 +255,7 @@ def test_apply_comparison_uses_scoped_claim_while_autopilot_holds_other_work(tmp
     def compile(proj, header, candidate, fn):
         assert net.store.one("SELECT 1 FROM claims WHERE function_id=?", ids[0])
         compiled.append(candidate)
-        return SimpleNamespace(ok=compile_ok, obj=b"object")
+        return SimpleNamespace(ok=compile_ok, obj=b"object", log="")
 
     monkeypatch.setattr(net, "_compile", compile)
     monkeypatch.setattr(net, "_evaluate", lambda *a: (SimpleNamespace(code=b"code", relocs=[]), matched, []))

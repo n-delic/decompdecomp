@@ -361,7 +361,8 @@ def test_your_copy_of_a_packs_compiler_builds_the_same_object_from_your_folder(t
     monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(scratch))
     mine = tmp_path / "my compiler"
     shutil.copytree(toolchains.require(pack), mine, symlinks=True)
-    console = next(c for c in consoles.CONSOLES if any(x.id == pack for x in c.fixed_compilers))
+    # (only a console that takes kits has fixed_compilers)
+    console = next(c for c in consoles.CONSOLES if c.kits and any(x.id == pack for x in c.fixed_compilers))
     flags = toolchains.get(pack).flags
     body = "int add(int a, int b) { return a + b * 3; }"
     if toolchains.installed(pack).get('archive_parts'):
