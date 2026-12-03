@@ -554,13 +554,38 @@ def test_nothing_to_claim_says_who_holds_what_and_what_you_set_aside(tmp_path):
     net.claim_row(b, "game", "theirs")
     said = net.claim(a, "game")
     assert "2 functions are open" in said, said
-    assert "theirs (b, 29 min left)" in said, said
+    assert "theirs (b, 30 min left)" in said, said
     assert "1 you released yourself" in said and 'function="mine"' in said, said
     assert net.claim_row(a, "game", "mine")["name"] == "mine"  # by name: at once
     with net.store.tx() as db:
         db.execute("UPDATE functions SET status='matched'")
         db.execute("DELETE FROM claims")
     assert "every function matches" in net.claim(a, "game")
+
+
+def test_nothing_to_claim_reports_full_lease_on_coarse_and_fine_clocks(tmp_path, monkeypatch):
+    """#341: on Python 3.12 on Windows, time.time() moves in ~15.6 ms ticks, so a claim and an empty claim right
+    after it saw exactly 1800 s left ("30 min") while high-resolution clocks saw 1799.99 s ("29 min")."""
+    for step in (0.0, 0.0001):  # 0.0 = same coarse tick; 0.0001 = fine clock advancing microseconds later
+        now = 1_700_000_000.0
+        def fake_time(dt=step):
+            nonlocal now
+            val = now
+            now += dt
+            return val
+        monkeypatch.setattr(network.time, "time", fake_time)
+        sub = tmp_path / f"step_{step}"
+        sub.mkdir()
+        net, _ = _game(sub, [("theirs", 6, "open")])
+        a, _ = net.local_agent("a")
+        b, _ = net.local_agent("b")
+        net.claim_row(b, "game", "theirs")
+        said = net.claim(a, "game")
+        assert "theirs (b, 30 min left)" in said, (step, said)
+    assert network.minutes_left(1800.0, 0.0) == 30
+    assert network.minutes_left(1741.0, 0.0) == 30
+    assert network.minutes_left(1740.0, 0.0) == 29
+    assert network.minutes_left(0.0, 5.0) == 0
 
 
 def test_you_set_a_function_aside_at_once_and_give_it_back(tmp_path):

@@ -28,7 +28,7 @@ from pathlib import Path
 
 from .. import scoring
 from ..forks.project import ForkProject
-from ..network import GAME_CODE, IN_BUILD, Agent, NetworkError
+from ..network import GAME_CODE, IN_BUILD, Agent, NetworkError, minutes_left
 
 CLAIM_SECONDS = 30 * 60
 # The order polishing takes functions in (starred ones first): SMALL_INSNS to BIG_INSNS biggest first, where the logic
@@ -282,7 +282,7 @@ class Readability:
             row = self.net.store.one("SELECT name FROM agents WHERE id=?", who)
             held.append((f"the file {unit}", row["name"] if row else None, until))
         held.sort(key=lambda h: h[2])
-        shown = ", ".join(f"{name} ({who or '?'}, {max(0, int(until - now)) // 60} min left)"
+        shown = ", ".join(f"{name} ({who or '?'}, {minutes_left(until, now)} min left)"
                           for name, who, until in held[:10])
         return (f"Nothing to take right now: what's left to polish is held by other helpers: {shown}"
                 f"{', ...' if len(held) > 10 else ''}. Each is free again when its helper finishes it or its claim "

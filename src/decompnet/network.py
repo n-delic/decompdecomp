@@ -25,6 +25,7 @@ from .project import compiler_config, compiler_for
 from .store import Store
 
 CLAIM_TTL = 30 * 60
+SECONDS_PER_MINUTE = 60
 # A function an agent just released goes to the back of the queue for this long, for every agent: the next one
 # starts on something fresh instead of passing the same function back and forth. Asked for by name, it comes at once.
 # For agents of the released one's model family it stays at the back until the shared header or the compiler changes
@@ -452,6 +453,14 @@ def _ago(ts: float | None) -> str:
     return f"{s}s ago" if s < 120 else f"{s // 60}m ago" if s < 7200 else f"{s // 3600}h ago"
 
 
+def minutes_left(until: float, now: float | None = None) -> int:
+    """Whole minutes left until `until`, rounded up so a fresh lease reads its full length on both high-resolution
+    clocks and coarse 15.6 ms ones (#341)."""
+    if now is None:
+        now = time.time()
+    return (max(0, int(until - now)) + SECONDS_PER_MINUTE - 1) // SECONDS_PER_MINUTE
+
+
 class Network:
     def __init__(self, db_path: str | Path, claim_ttl: int = CLAIM_TTL):
         self.store = Store(db_path)
@@ -733,7 +742,7 @@ class Network:
                          "left for you here. Stop working on this project.")
             return "\n".join(lines)
         if held:
-            shown = ", ".join(f"{r['name']} ({r['agent'] or '?'}, {max(0, int(r['expires_at'] - now)) // 60} min left)"
+            shown = ", ".join(f"{r['name']} ({r['agent'] or '?'}, {minutes_left(r['expires_at'], now)} min left)"
                               for r in held[:10])
             lines.append(f"{len(held)} held by other agents: {shown}{', ...' if len(held) > 10 else ''}. Each is "
                          "free again when its agent matches or releases it, or when its lease runs out.")
@@ -813,7 +822,7 @@ class Network:
                 other = db.execute("SELECT agent_id, expires_at FROM claims WHERE function_id=?", (fn["id"],)).fetchone()
                 if other is not None:
                     raise NetworkError(f"{fn['name']} is claimed by {self._agent_name(other['agent_id'])} "
-                                       f"for another {int(other['expires_at'] - now) // 60} min")
+                                       f"for another {minutes_left(other['expires_at'], now)} min")
                 db.execute("INSERT INTO claims VALUES(?,?,?,?)", (fn["id"], agent.id, now, now + self.claim_ttl))
                 self._event(db, fn["project_id"], agent.id, "claim", fn["name"])
             else:
@@ -1073,7 +1082,7 @@ class Network:
                          f"not the project's")
         if claim:
             who = "you" if agent and claim["agent_id"] == agent.id else self._agent_name(claim["agent_id"])
-            lines.append(f"claimed by {who}, lease expires in {int(claim['expires_at'] - time.time()) // 60} min "
+            lines.append(f"claimed by {who}, lease expires in {minutes_left(claim['expires_at'])} min "
                          f"(each compile_and_diff renews it)")
         if fn["status"] != "matched":
             lines.append(move_on_brief(fn))
