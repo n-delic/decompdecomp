@@ -979,6 +979,33 @@ def _by_address(path: Path = MAP):
     return lambda text: pattern.sub(lambda m: rename[m.group(1)], text)
 
 
+DEMO_MATCHED = ("clamp_s32", "player_take_damage", "entity_default_hp", "settings_get", "mix_score")
+
+
+def _demo_matched(net, slug: str, agent) -> list[str]:
+    """The game's types in include/common.h and the demo's first functions matched (DEMO_MATCHED), as
+    test_agents_match_functions makes them, for a test that counts on them: run alone (-k) or in another order, it
+    makes them itself. What's done already is left alone: the types go in only when common.h hasn't them, and a
+    function is attempted only when its row isn't matched, so in file order this changes nothing. Their rows' names
+    (func_<address>, decorated), in DEMO_MATCHED's order."""
+    syms, rename, sub = _map(), _addresses(), _by_address()
+    common = Path(net.project_row(slug)["root"]) / "include" / "common.h"
+    # (by its Player struct: a later rename, g_settings's, changes other lines of them)
+    if "typedef struct Player {" not in common.read_text():
+        header = (GAME.parent / "game.h").read_text().split("#define NULL ((void *)0)", 1)[1].rsplit("#endif", 1)[0]
+        header += "extern s32 g_settings[6];\n"
+        assert net.forks.edit_file(agent, slug, "include/common.h", "", sub(header), "the game's types").startswith("✅")
+    source = GAME.read_text() + (DEMO / "pcmain.c").read_text()
+    matched = []
+    for name in DEMO_MATCHED:
+        decorated = next(s for s in syms if re.sub(r"^[_@]|@\d+$", "", s) == name)
+        matched.append(decorated.replace(name, rename[name]))
+        if net._function(matched[-1], slug)["status"] != "matched":
+            res = net.attempt(agent, matched[-1], sub(csource.get(source, name)), slug)
+            assert res["matched"], res["text"]
+    return matched
+
+
 @pytest.fixture(scope="module")
 def pc(tmp_path_factory):
     from decompnet.app.engine import RomNetwork
@@ -1015,16 +1042,11 @@ def test_agents_match_functions(pc):
     net, slug = pc
     syms = _map()
     agent, _ = net.local_agent("pc-agent")
-    header = (GAME.parent / "game.h").read_text().split("#define NULL ((void *)0)", 1)[1].rsplit("#endif", 1)[0]
     rename = _addresses()
     sub = _by_address()
-    header += "extern s32 g_settings[6];\n"
-    assert net.forks.edit_file(agent, slug, "include/common.h", "", sub(header), "the game's types").startswith("✅")
     source = GAME.read_text() + (DEMO / "pcmain.c").read_text()
-    for name in ("clamp_s32", "player_take_damage", "entity_default_hp", "settings_get", "mix_score"):
-        decorated = next(s for s in syms if re.sub(r"^[_@]|@\d+$", "", s) == name)
-        res = net.attempt(agent, decorated.replace(name, rename[name]), sub(csource.get(source, name)), slug)
-        assert res["matched"], res["text"]
+    matched = _demo_matched(net, slug, agent)
+    assert {n: net._function(n, slug)["status"] for n in matched} == {n: "matched" for n in matched}
     # C++: a class's method, whatever MSVC mangles its name to, pairs with the original's function
     abs_name = rename["abs_s32"]
     assert net.forks.edit_file(agent, slug, "include/common.h", "", f"struct Num {{ static s32 {abs_name}(s32 v); }};\n",
@@ -1196,6 +1218,7 @@ def test_agents_divide_a_file_and_give_it_its_own_compiler(pc):
     judge, real names and Check again work on the files it made (AGENTS.md: every feature on the console)."""
     net, slug = pc
     agent, _ = net.local_agent("pc-agent")
+    _demo_matched(net, slug, agent)  # (player_take_damage's match is what keeps 7.1 off the second file, below)
     root = Path(net.project_row(slug)["root"])
     syms = _map()
     assert net.forks.split_file(agent, slug, "src/auto/text_00401000.cpp",
@@ -3424,6 +3447,7 @@ def test_a_file_built_with_another_visual_cpp_keeps_its_own_and_says_which_match
     """The survey's and range checks' evidence, built for real: the file holding player_take_damage (matched with
     6.0, otherwise with 7.1) built with 7.1 refutes 7.1 for it, and the file is its own compiler's again after."""
     net, slug = pc
+    _demo_matched(net, slug, net.local_agent("pc-agent")[0])  # (player_take_damage matched)
     root = Path(net.project_row(slug)["root"])
     name = next(r["name"] for r in net.store.all("SELECT name FROM functions WHERE project_id=? AND status='matched'",
                                                  net.project_row(slug)["id"]) if f"{_map()['_player_take_damage']:08X}" in r["name"])
@@ -3435,7 +3459,7 @@ def test_a_file_built_with_another_visual_cpp_keeps_its_own_and_says_which_match
     assert net.filecompilers.verdict(slug, source, "MSVC/7.1") == "refuted"
     assert scratch_pe.file_compilers(root, "demoquest") == before
     assert net.forks.file_scores(slug, source, "MSVC/6.0")[0][name] == 100  # (built with its own again)
-    # the demo's Rich header names 6.0 only, and every file is 6.0's again (the test before): nothing else to try
+    # the demo's Rich header names 6.0 only, and the file built with 7.1 is 6.0's again: nothing else to try
     assert "the survey has no other compiler to try" in net.compiler_map_text(slug)
 
 
