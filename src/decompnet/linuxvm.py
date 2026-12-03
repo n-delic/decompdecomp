@@ -147,35 +147,30 @@ def _invoke(argv: list[str], payload: bytes, timeout: float, name: str, check_ca
 
     if check_cancel:
         check_cancel()
-    from .compiler import WorkDirProblem, work_parent
+    from .compiler import active_work_parent
 
-    try:
-        parent = work_parent()  # (one for every compile: where its work folder goes too)
-    except WorkDirProblem:  # (a compile has already said so; preparing the tools doesn't wait for it)
-        parent = None
-    transfer = tempfile.TemporaryFile(dir=parent)
-    transfer.write(payload)
-    transfer.seek(0)
-    proc = subprocess.Popen(argv, stdin=transfer, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env(), creationflags=NO_WINDOW)
-    started = time.monotonic()
-    try:
-        while True:
-            if check_cancel:
-                check_cancel()
-            try:
-                out, err = proc.communicate(timeout=0.1)
-                return subprocess.CompletedProcess(argv, proc.returncode, out, err)
-            except subprocess.TimeoutExpired:
-                if time.monotonic() - started > timeout:
-                    raise subprocess.TimeoutExpired(argv, timeout)
-    except BaseException:
+    # (one for every compile: where its work folder goes too; closed however this ends, even a failed write)
+    with tempfile.TemporaryFile(dir=active_work_parent()) as transfer:
+        transfer.write(payload)
+        transfer.seek(0)
+        proc = subprocess.Popen(argv, stdin=transfer, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env(), creationflags=NO_WINDOW)
+        started = time.monotonic()
         try:
-            _plain([*_docker(), 'rm', '--force', name], 10)
-        finally:
-            stop_process_tree(proc)
-        raise
-    finally:
-        transfer.close()
+            while True:
+                if check_cancel:
+                    check_cancel()
+                try:
+                    out, err = proc.communicate(timeout=0.1)
+                    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() - started > timeout:
+                        raise subprocess.TimeoutExpired(argv, timeout)
+        except BaseException:
+            try:
+                _plain([*_docker(), 'rm', '--force', name], 10)
+            finally:
+                stop_process_tree(proc)
+            raise
 
 
 def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
@@ -205,8 +200,11 @@ def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
         with tarfile.open(fileobj=stream, mode='w:gz', compresslevel=1) as archive:
             for index, directory in enumerate(directories):
                 archive.add(directory.resolve(), arcname=str(index), filter=lambda info: None if '__pycache__' in Path(info.name).parts else info)
+        from .compiler import use_work_dir
+
         name = 'decomp-tools-' + uuid.uuid4().hex
-        result = _invoke([*_container(name, write_tools=True), 'prepare', key, runtime], stream.getvalue(), 120, name)
+        with use_work_dir(None):  # (the toolchain's archive, tens of MB: not for a small compile RAM disk)
+            result = _invoke([*_container(name, write_tools=True), 'prepare', key, runtime], stream.getvalue(), 120, name)
         if result.returncode:
             raise VMError('Could not prepare the guest compiler cache.\n' + result.stderr.decode(errors='replace')[-2000:])
         _prepared.add(cache)

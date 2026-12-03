@@ -304,10 +304,19 @@ async function showSettingsPage() {
   };
   $("compileDir").value = st.settings.compile_dir || "";
   $("compileDirRequired").checked = !!st.settings.compile_dir_required;
+  // the panel, the home page's notice and the field (the path as the server keeps it) say the same after Save or Check
   const showCompileDir = async () => {
-    try { $("compileDirStatus").innerHTML = compileDirText(await api("/api/compile-dir")); } catch (e) { $("compileDirStatus").textContent = e.message; }
+    try {
+      const d = await api("/api/compile-dir");
+      if (S.st) S.st.compile_dir = d;
+      renderCompileDirNotice();
+      $("compileDirStatus").innerHTML = compileDirText(d);
+    } catch (e) { $("compileDirStatus").textContent = e.message; }
   };
-  $("compileDirSave").onclick = () => save({ compile_dir: $("compileDir").value.trim(), compile_dir_required: $("compileDirRequired").checked }, "Compile folder saved.").then(showCompileDir);
+  $("compileDirSave").onclick = () => save({ compile_dir: $("compileDir").value.trim(), compile_dir_required: $("compileDirRequired").checked }, "Compile folder saved.").then(() => {
+    if (S.st && S.st.settings) $("compileDir").value = S.st.settings.compile_dir || "";
+    return showCompileDir();
+  });
   $("compileDirCheck").onclick = showCompileDir;
   $("compileDirPick").onclick = async () => {
     try {
@@ -321,10 +330,20 @@ async function showSettingsPage() {
   $("budgetSet").onchange = () => save({ budget_usd: Number($("budgetSet").value) || 0 }, "Budget saved.");
 }
 
+/* Room on a disk, as the compile folder's messages say it (MB of 1,048,576 bytes, as compiler.py counts): 0 bytes
+   to a few TB. */
+function diskSpace(n) {
+  const GB = 1024 ** 3, TB = 1024 ** 4;
+  if (n >= TB) return `${(n / TB).toFixed(1)} TB`;
+  if (n >= GB) return `${(n / GB).toFixed(1)} GB`;
+  if (n >= 1048576) return `${(n / 1048576).toFixed(n < 10485760 ? 1 : 0)} MB`;
+  return n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
+}
+
 /* Where compiles work now (compiler.work_dir_status), as Settings' Compile folder panel and the home page say it. */
 function compileDirText(d) {
   if (d.stopped) return `<b class="err-text">Compiles stop:</b> ${esc(d.problem)}.`;
-  const where = `Compiles work in <span class="mono">${esc(d.folder || "")}</span> (${esc(d.source)}): ${d.free == null ? "?" : MB(d.free)} free of ${d.total == null ? "?" : MB(d.total)}.`;
+  const where = `Compiles work in <span class="mono">${esc(d.folder || "")}</span> (${esc(d.source)}): ${d.free == null ? "?" : diskSpace(d.free)} free of ${d.total == null ? "?" : diskSpace(d.total)}.`;
   return d.problem ? `<b class="err-text">Not used:</b> ${esc(d.problem)}. ${where}` : where;
 }
 

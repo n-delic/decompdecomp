@@ -83,14 +83,9 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
         settings.data.update(auto_update=False, check_updates=False)
         settings.save()
     net.auto_compiler = bool(settings.data.get("auto_compiler"))
-    compiler.configure_work_dir(settings.data.get("compile_dir", ""), settings.data.get("compile_dir_required"))
-    where = compiler.work_dir_status()  # (in the log at every start: the TUI's log pane shows it too)
-    if where["problem"]:
-        jobs.logger.warning("compile folder: %s%s", where["problem"],
-                            ": compiles stop until it's fixed (Settings, Compile folder)" if where["stopped"]
-                            else ": compiles use the system's temp folder meanwhile")
-    else:
-        jobs.logger.info("compiles work in %s (%s)", where["folder"], where["source"])
+    compiler.configure_work_dir(settings.data.get("compile_dir", ""), settings.data.get("compile_dir_required"),
+                                settings.data.get("compile_dir_mount"))
+    compiler.log_work_dir(jobs.logger)  # (in the log at every start: the TUI's log pane shows it too)
 
     def compiles_stopped(slug: str, why: str) -> None:
         """The compile folder the user requires can't be used (compiler.WorkDirProblem): the project's helpers stop,

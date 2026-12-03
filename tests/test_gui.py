@@ -158,6 +158,15 @@ def test_a_running_compiler_comparison_can_be_stopped(gui):
     assert stop['stopping'] == 'Stopping…' and stop['cancels'] == 1
 
 
+def test_compile_folder_settings_and_home_notice():
+    """Settings' Compile folder panel and the home page's notice (tests/gui_compile_dir.js): the room as KB to TB, a
+    problem and a stop said, the notice shown only while there's one."""
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_compile_dir.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
+
+
 def test_a_gba_rom_is_told_by_its_header_as_the_server_tells_it(gui):
     gba = gui["checks"]["gba"]
     assert gba["good"] == ["gba", "ADQE", "DEMOQUEST"]

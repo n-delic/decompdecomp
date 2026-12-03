@@ -263,6 +263,8 @@ def _run(net, slug: str, name: str, minutes: int, max_variants: int, log):
             reason = "Variant limit reached" if search.tested >= search.limit else "Time limit reached"
     except SearchLimit as error:
         reason = str(error)
+    except WorkDirProblem as error:  # (a turn checks the compile folder before it holds the function: permute.py)
+        reason = f"Compiles can't run, {error} (Settings, Compile folder)"
     finally:
         search.report()
     current = net._function(name, slug)

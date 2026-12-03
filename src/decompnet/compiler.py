@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from decompnet import hostenv
 from decompnet.hostenv import NO_WINDOW
 
 from . import limits, linuxvm, wsl
@@ -38,10 +39,37 @@ SHM = Path("/dev/shm")
 # 75 MB. Below this the folder counts as full (work_parent, compile_source).
 ROOM_NEEDED = 256 * 1024 * 1024
 # The compile folder chosen in Settings (app/routes/setup.py), and whether compiles must use it: then a compile
-# refuses to run elsewhere rather than writing to the system's temp folder (configure_work_dir)
-_CHOSEN = {"folder": "", "required": False}
-_WARNED: set[str] = set()  # problems already in the log: a full RAM disk is said once, not for every compile
+# refuses to run elsewhere rather than writing to the system's temp folder (configure_work_dir). One tuple, replaced
+# whole under _WORK_LOCK, so a compile on another thread never reads a folder with the other setting's requirement.
+_WORK_LOCK = threading.Lock()
+_CHOSEN: tuple[str, bool] = ("", False)
+# (folder, kind) already in the log: a full RAM disk is said once, not for every compile or every MB it loses. A
+# folder's entries go when it works again, so a second failure later is said again.
+_WARNED: set[tuple[str, str]] = set()
+# How many compiles a folder filled during, since the app started or the setting changed (compile_source): the room
+# is back once such a compile's files are gone, so _usable can't see it; Settings and the home page show the count.
+_FILLS: dict[str, int] = {}
+# Folders known to be mount points: the one saved in Settings when it was one then (compile_dir_mount), and any
+# chosen folder seen as one since the app started. Such a folder that isn't one any more is a RAM disk that's gone,
+# leaving the empty folder it was mounted on, on the disk: Linux keeps that folder after a restart (_usable).
+_MOUNTS: set[str] = set()
+# The folder the compile running on this thread chose (None: the system's temp folder), for the files a compile
+# writes outside its work folder: WSL's script, the Linux runner's transfer file (active_work_parent)
+_UNSET = object()
+_ACTIVE_WORK_DIR: contextvars.ContextVar[object] = contextvars.ContextVar("compiler_work_dir", default=_UNSET)
 log = logging.getLogger("decompdecomp")
+
+
+@contextmanager
+def use_work_dir(parent: str | None):
+    """Inside this block, the files a compile writes outside its work folder go in `parent` (None: the system's temp
+    folder): the compile's own choice, so a retry in the system's temp folder takes them along. Preparing a tool
+    (prepare_tools in wsl.py and linuxvm.py) uses None: its archive is tens of MB, too big for a small RAM disk."""
+    token = _ACTIVE_WORK_DIR.set(parent)
+    try:
+        yield
+    finally:
+        _ACTIVE_WORK_DIR.reset(token)
 
 
 @contextmanager
@@ -146,6 +174,18 @@ def _wrap(cfg: CompilerConfig, work: Path, argv: list[str]) -> list[str]:
     raise RuntimeError(f"unknown sandbox mode {mode!r}")
 
 
+def _compiler_env(cfg: CompilerConfig, work: Path) -> dict[str, str] | None:
+    """A compile's own temporary files in its work folder: GCC without -pipe writes its assembly to TMPDIR (TEMP and
+    TMP on Windows), which is the app's, on the disk. Only in a compile (compile_source's work folder, in the compile
+    folder) and only without a sandbox: bwrap gives the compiler a /tmp in memory of its own. None: the app's own."""
+    if _ACTIVE_WORK_DIR.get() is _UNSET or _sandbox_mode(cfg) != "none":
+        return None
+    tmp = work / ".tmp"
+    tmp.mkdir(exist_ok=True)
+    names = ("TEMP", "TMP") if os.name == "nt" else ("TMPDIR",)
+    return {**os.environ, **{name: str(tmp) for name in names}}
+
+
 def _exec(cfg: CompilerConfig, work: Path, argv: list[str], timeout: float, cwd: Path | None = None, **stage):
     """`stage`: in WSL, run on a copy in WSL's own file system (wsl.run's outputs, inputs and stage)."""
     if _sandbox_mode(cfg) == "linux-vm":
@@ -163,7 +203,7 @@ def _exec(cfg: CompilerConfig, work: Path, argv: list[str], timeout: float, cwd:
     timeout = min(timeout, limits.compiler_time_limit())
     proc = subprocess.Popen(_wrap(cfg, work, argv), cwd=cwd or work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW,
-                            start_new_session=os.name != "nt")
+                            start_new_session=os.name != "nt", env=_compiler_env(cfg, work))
     limits.attach_job(proc)  # (Windows: so what the compiler starts is stopped with it)
     started = time.monotonic()
     try:
@@ -224,11 +264,33 @@ class WorkDirProblem(RuntimeError):
     the permuters don't count it as a variant that didn't compile. Network._compile stops the project's helpers."""
 
 
-def configure_work_dir(folder: str = "", required: bool = False) -> None:
+def normalize_work_dir(text: str | None) -> str:
+    """A compile folder as the user typed it (spaces, quotes, ~, C:\\ in WSL) as a path, or "" for none. Quotes go
+    before the emptiness check: hostenv.local_path('""') is "." (the app's own folder)."""
+    cleaned = str(text or "").strip().strip('"').strip("'").strip()
+    return str(hostenv.local_path(cleaned)) if cleaned else ""
+
+
+def configure_work_dir(folder: str = "", required: bool = False, mounted: bool = False) -> None:
     """The compile folder from Settings, and whether compiles must use it. DECOMP_COMPILE_DIR, when it's set, takes the
-    folder's place (a launch's own choice), but not the requirement."""
-    _CHOSEN.update(folder=str(folder or "").strip(), required=bool(required))
-    _WARNED.clear()
+    folder's place (a launch's own choice), but not the requirement. `mounted`: the folder was a mount point when it
+    was saved (is_mount_point), so it must be one to be used."""
+    global _CHOSEN
+    with _WORK_LOCK:
+        _CHOSEN = (normalize_work_dir(folder), bool(required))
+        _WARNED.clear()
+        _FILLS.clear()
+        _MOUNTS.clear()
+        if mounted and _CHOSEN[0]:
+            _MOUNTS.add(_CHOSEN[0])
+
+
+def is_mount_point(folder: str) -> bool:
+    """Whether `folder` is a mount point now (a RAM disk's own folder), for Settings to keep with it."""
+    try:
+        return bool(folder) and os.path.isabs(folder) and os.path.ismount(folder)
+    except OSError:
+        return False
 
 
 def _room(folder: str | Path) -> int | None:
@@ -239,15 +301,23 @@ def _room(folder: str | Path) -> int | None:
         return None
 
 
-def _usable(folder: str) -> str | None:
-    """Why `folder` can't take a compile's files, or None when it can."""
+def _usable(folder: str) -> tuple[str, str] | None:
+    """(kind, why) when `folder` can't take a compile's files, or None when it can. `kind` ("missing", "unwritable",
+    "full") keys the log line, `why` says it."""
+    if not os.path.isabs(folder):  # (it would be found from whatever folder the app was started in)
+        return "relative", f"{folder} isn't a full path (like /Volumes/DecompRAM or R:\\)"
     if not os.path.isdir(folder):
-        return f"{folder} isn't there (a RAM disk is gone after a restart: make it again)"
+        return "missing", f"{folder} isn't there (a RAM disk is gone after a restart: make it again)"
+    with _WORK_LOCK:
+        known = folder in _MOUNTS
+    if known and not is_mount_point(folder):
+        return "unmounted", (f"{folder} isn't mounted: it's the empty folder a RAM disk was on, on the disk (mount the "
+                             "RAM disk again, or save the folder again in Settings to use it as it is)")
     if not os.access(folder, os.W_OK | os.X_OK):
-        return f"{folder} can't be written"
+        return "unwritable", f"{folder} can't be written"
     free = _room(folder)
     if free is not None and free < ROOM_NEEDED:
-        return f"{folder} is full ({free // (1024 * 1024)} MB free, compiles need {ROOM_NEEDED // (1024 * 1024)} MB)"
+        return "full", f"{folder} is full ({free // (1024 * 1024)} MB free, compiles need {ROOM_NEEDED // (1024 * 1024)} MB)"
     return None
 
 
@@ -260,29 +330,59 @@ def _shm() -> str | None:
     return None
 
 
-def _warn_once(problem: str) -> None:
-    if problem not in _WARNED:
-        _WARNED.add(problem)
-        log.warning("compile folder: %s", problem)
+def _warn_once(folder: str, kind: str, message: str) -> None:
+    with _WORK_LOCK:
+        if (folder, kind) in _WARNED:
+            return
+        _WARNED.add((folder, kind))
+    log.warning("compile folder: %s", message)
 
 
-def _resolve() -> tuple[str | None, str, str | None, bool]:
-    """(folder or None for the system's temp folder, where it comes from, why the chosen folder isn't used,
-    whether compiles stop for it). See work_parent."""
-    env = os.environ.get("DECOMP_COMPILE_DIR")
-    chosen = env or _CHOSEN["folder"]
+def _works_again(folder: str, kinds: tuple[str, ...] | None = None) -> None:
+    """`folder` can take compiles again: what was wrong with it is said again if it comes back. Not "wsl" unless
+    named (`kinds`): _usable can't see what WSL can, so only a yes from wsl.sees clears it."""
+    with _WORK_LOCK:
+        _WARNED.difference_update({key for key in _WARNED if key[0] == folder and
+                                   (key[1] in kinds if kinds is not None else key[1] != "wsl")})
+
+
+def _filled(folder: str) -> int:
+    """One more compile that `folder` filled during. Said in the log at the 1st, 10th, 100th...: often enough to see
+    a RAM disk that's too small, not once per compile."""
+    with _WORK_LOCK:
+        count = _FILLS[folder] = _FILLS.get(folder, 0) + 1
+    if count == 1 or (count >= 10 and str(count).strip("0") == "1"):
+        log.warning("compile folder: %s filled during %s; make it bigger (Settings, Compile folder)", folder,
+                    "a compile" if count == 1 else f"{count} compiles")
+    return count
+
+
+def _resolve() -> tuple[str | None, str, tuple[str, str, str] | None, bool]:
+    """(folder or None for the system's temp folder, where it comes from, (folder, kind, why) of the chosen folder
+    that isn't used, whether compiles stop for it). See work_parent."""
+    with _WORK_LOCK:
+        saved, required = _CHOSEN
+    env = normalize_work_dir(os.environ.get("DECOMP_COMPILE_DIR"))
+    chosen = env or saved
     problem = None
     if chosen:
-        problem = _usable(chosen)
-        if problem is None:
+        bad = _usable(chosen)
+        if bad is None:
+            if chosen not in _MOUNTS and is_mount_point(chosen):  # (DECOMP_COMPILE_DIR, or mounted since it was saved)
+                with _WORK_LOCK:
+                    _MOUNTS.add(chosen)
+            _works_again(chosen)
             return chosen, "DECOMP_COMPILE_DIR" if env else "settings", None, False
-        if _CHOSEN["required"]:
+        problem = (chosen, *bad)
+        if required:
             return None, "", problem, True
-    elif _CHOSEN["required"]:
+    elif required:
         if (shm := _shm()) is not None:
+            _works_again(str(SHM))
             return shm, "shared memory", None, False
-        why = _usable(str(SHM)) if SHM.is_dir() else None
-        return None, "", why or "no compile folder is chosen (Settings, Compile folder)", True
+        bad = _usable(str(SHM)) if SHM.is_dir() else None
+        return None, "", (str(SHM), *bad) if bad else ("", "unchosen", "no compile folder is chosen "
+                                                                       "(Settings, Compile folder)"), True
     named = next((name for name in ("TMPDIR", "TEMP", "TMP") if os.environ.get(name)), None)
     if named:
         return None, named, problem, False
@@ -290,20 +390,50 @@ def _resolve() -> tuple[str | None, str, str | None, bool]:
     return shm, "shared memory" if shm else "system", problem, False
 
 
+def _instead(folder: str | None, source: str) -> str:
+    """What compiles use while the chosen folder can't be: the next folder down, named."""
+    if source in ("TMPDIR", "TEMP", "TMP", "shared memory"):
+        return f"compiles use {folder or tempfile.gettempdir()} ({source}) meanwhile"
+    return f"compiles use the system's temp folder ({tempfile.gettempdir()}) meanwhile"
+
+
 def work_dir_status() -> dict:
     """Where compiles work now and why, for Settings and the home page. `source`: "DECOMP_COMPILE_DIR", "settings",
     "TMPDIR" (or TEMP, TMP), "shared memory" or "system". `problem`: why the chosen folder isn't used; with `stopped`,
     compiles refuse to run until it's fixed."""
+    with _WORK_LOCK:
+        saved, required = _CHOSEN
     folder, source, problem, stopped = _resolve()
     shown = folder or (None if stopped else tempfile.gettempdir())
     try:
         usage = shutil.disk_usage(shown) if shown else None
     except OSError:
         usage = None
+    chosen = normalize_work_dir(os.environ.get("DECOMP_COMPILE_DIR")) or saved
+    with _WORK_LOCK:
+        fills = _FILLS.get(chosen, 0) if chosen else 0
+    why = problem[2] if problem else None
+    if why is None and fills:
+        why = (f"{chosen} filled during {'a compile' if fills == 1 else f'{fills} compiles'} since the app started: "
+               "make it bigger")
+    if why is None and chosen and folder == chosen and wsl.seen(chosen) is False:
+        why = f"WSL can't see {chosen}, so WSL compiles don't use it: mount its drive in WSL (ls {wsl.path(chosen)})"
     return {"folder": shown, "source": source, "free": usage.free if usage else None,
-            "total": usage.total if usage else None, "chosen": _CHOSEN["folder"],
-            "env": os.environ.get("DECOMP_COMPILE_DIR") or "", "required": _CHOSEN["required"], "problem": problem,
-            "stopped": stopped}
+            "total": usage.total if usage else None, "chosen": saved,
+            "env": normalize_work_dir(os.environ.get("DECOMP_COMPILE_DIR")), "required": required,
+            "problem": why, "stopped": stopped, "fills": fills}
+
+
+def log_work_dir(logger: logging.Logger | None = None) -> dict:
+    """Where compiles work now, in the log (at start and when Settings changes it: the TUI's log pane shows it)."""
+    where = work_dir_status()
+    if where["problem"]:
+        (logger or log).warning("compile folder: %s: %s", where["problem"],
+                                "compiles stop until it's fixed (Settings, Compile folder)" if where["stopped"]
+                                else _instead(where["folder"], where["source"]))
+    else:
+        (logger or log).info("compiles work in %s (%s)", where["folder"], where["source"])
+    return where
 
 
 def work_parent() -> str | None:
@@ -318,47 +448,92 @@ def work_parent() -> str | None:
 
     A chosen folder that's missing, can't be written or is full is said in the log once and passed over, unless
     compiles must use it (configure_work_dir): then this raises WorkDirProblem (and says it in the log once)."""
-    folder, _, problem, stopped = _resolve()
+    folder, source, problem, stopped = _resolve()
     if stopped:
-        _warn_once(problem + ": compiles stop until it's fixed (Settings, Compile folder)")
-        raise WorkDirProblem(problem)
+        _warn_once(problem[0], problem[1], problem[2] + ": compiles stop until it's fixed (Settings, Compile folder)")
+        raise WorkDirProblem(problem[2])
     if problem:
-        _warn_once(problem + ": compiles use the system's temp folder meanwhile")
+        _warn_once(problem[0], problem[1], f"{problem[2]}: {_instead(folder, source)}")
     return folder
+
+
+def active_work_parent() -> str | None:
+    """Where a file a compile writes outside its work folder goes (WSL's script, the Linux runner's transfer file):
+    in a compile, the folder that compile chose (None after a retry in the system's temp folder); outside one,
+    work_parent(), or None when compiles are stopped (whoever compiles has already raised it)."""
+    active = _ACTIVE_WORK_DIR.get()
+    if active is not _UNSET:
+        return active  # type: ignore[return-value]
+    try:
+        return work_parent()
+    except WorkDirProblem:
+        return None
+
+
+# What our own writes in a compile folder raise when it fills, turns read-only or goes away while a compile runs
+_FULL = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_GONE = {errno.ENOENT, errno.EACCES, errno.EPERM, getattr(errno, "EROFS", errno.EACCES)}
 
 
 def compile_source(cfg: CompilerConfig, context_header: str, source: str, trusted: bool = False) -> CompileResult:
     """Compile one function's C with the project's compiler in the sandbox, with the shared header as context.h.
     Agents' C (not `trusted`) is checked first. C++ is tried for what doesn't compile as C when the toolchain builds
-    both."""
+    both.
+
+    WorkDirProblem goes to the caller (see the class): the compile folder the user requires can't be used, or it
+    filled or went away while this compile ran. Without the requirement, such a compile is done again once in the
+    system's temp folder, and the log says why once."""
     if not trusted:
         try:
             check_source(source)
         except SourceRejected as e:
             return CompileResult(False, None, f"rejected: {e}")
 
-    parent = work_parent()  # (WorkDirProblem goes to the caller: see the class)
-    try:
-        result = _compile_in(cfg, context_header, source, parent)
-    except OSError as e:
-        if parent is None or e.errno not in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
-            raise
-        result = None
-    room = _room(parent) if parent is not None else None
-    if parent is not None and (result is None or (not result.ok and room is not None and room < ROOM_NEEDED)):
-        # it filled while this compile ran (a RAM disk too small, /dev/shm shared with other programs): once more
-        # in the system's temp folder, unless compiles must not write there
-        problem = f"{parent} is full"
-        if _CHOSEN["required"]:
-            _warn_once(problem + ": compiles stop until it's fixed (Settings, Compile folder)")
+    parent = work_parent()
+    with _WORK_LOCK:
+        required = _CHOSEN[1]
+    if parent is not None and _sandbox_mode(cfg) == "wsl" and wsl.sees(parent):
+        _works_again(parent, ("wsl",))
+    elif parent is not None and _sandbox_mode(cfg) == "wsl":
+        # a RAM disk WSL hasn't mounted: its compiles would fail as C that doesn't compile
+        why = f"WSL can't see {parent} (mount its drive in WSL: ls {wsl.path(parent)})"
+        if required:
+            _warn_once(parent, "wsl", why + ": WSL compiles stop until it's fixed (Settings, Compile folder)")
+            raise WorkDirProblem(why)
+        _warn_once(parent, "wsl", why + ": WSL compiles use the system's temp folder meanwhile")
+        parent = None
+    for again in (False, True):
+        try:
+            return _compile_in(cfg, context_header, source, parent)
+        except OSError as e:
+            if parent is None:
+                raise
+            if e.errno in _FULL:
+                kind, problem = "filled", f"{parent} is full"
+            elif e.errno in _GONE and (bad := _usable(parent)) is not None:  # (not a compiler that's missing)
+                kind, problem = bad
+            else:
+                raise
+        if kind == "filled":
+            fills = _filled(parent)
+            if required and not again:
+                # Other compiles' files filled it, and they're gone now (or soon): once more in the same folder,
+                # which work_parent checks again. A second fill in a row is the folder being too small: that stops
+                # compiles as a full folder does.
+                parent = work_parent()
+                continue
+            problem = f"{parent} filled during {fills} compiles: make it bigger"
+        if required:
+            _warn_once(parent, kind, problem + ": compiles stop until it's fixed (Settings, Compile folder)")
             raise WorkDirProblem(problem)
-        _warn_once(problem + ": compiles use the system's temp folder meanwhile")
-        result = _compile_in(cfg, context_header, source, None)
-    return result
+        if kind != "filled":  # (_filled has said it)
+            _warn_once(parent, kind, f"{problem}: {_instead(None, 'system')}")
+        return _compile_in(cfg, context_header, source, None)
+    raise AssertionError("unreachable")
 
 
 def _compile_in(cfg: CompilerConfig, context_header: str, source: str, parent: str | None) -> CompileResult:
-    with tempfile.TemporaryDirectory(prefix="decompnet-", dir=parent) as tmp:
+    with use_work_dir(parent), tempfile.TemporaryDirectory(prefix="decompnet-", dir=parent) as tmp:
         work = Path(tmp)
         inc = work / "include"
         inc.mkdir()
@@ -378,7 +553,12 @@ def _compile_in(cfg: CompilerConfig, context_header: str, source: str, parent: s
         if not result.ok and cfg.cplusplus and not result.log.startswith("compiler timed out"):
             cpp = _compile_as(cfg, work, root, source, "cpp")
             if cpp.ok or _CPP.search(source):
-                return cpp
+                result = cpp
+        # A failed compile in a folder that's now nearly full, or gone (an ejected RAM disk): the compiler may have
+        # failed for that (its own "No space left" or "No such file" is only in its log). Asked here, before the
+        # folder is removed, which gives the room back; and only for a failure, so a compile that worked asks nothing.
+        if not result.ok and parent is not None and (bad := _usable(parent)) is not None:
+            raise OSError(errno.ENOSPC if bad[0] == "full" else errno.ENOENT, f"{parent}: {bad[1]}")
         return result
 
 
