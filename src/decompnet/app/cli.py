@@ -34,6 +34,8 @@ SHUTDOWN_GRACE_SECONDS = 3  # a signal's stop gives requests still running this 
 READY_WAIT_SECONDS = 20
 READY_POLL_SECONDS = 0.2
 REQUEST_BODY_LIMIT = 80 * 1024 * 1024  # a game file sent by the GUI's import
+WINDOWS_BACKLOG = 64  # Windows select() caps at 512 sockets; SelectorEventLoop accepts up to backlog + 1 per tick (#348)
+LISTEN_BACKLOG = WINDOWS_BACKLOG if sys.platform == "win32" else 128
 
 
 def home_dir() -> Path:
@@ -126,7 +128,7 @@ def _listen(start: int, exact: bool = False) -> socket.socket:
         for _attempt in range(PORTS_TO_TRY if exact else 1):
             try:
                 sock.bind(("127.0.0.1", port))
-                sock.listen(128)
+                sock.listen(LISTEN_BACKLOG)
                 return sock
             except OSError:
                 time.sleep(READY_POLL_SECONDS if exact else 0)
@@ -242,7 +244,7 @@ def run(args, serve: bool = False) -> int:
     if not restarted or restarted.get("window", True):
         _open_when_ready(port)
     try:
-        uvicorn.Server(server_config(app)).run(sockets=[sock])
+        run_server(uvicorn.Server(server_config(app)), sockets=[sock])
     except Exception:  # quit_app ends the process at once: say why first, or the app just vanishes
         log.exception("the server stopped")
         traceback.print_exc()
@@ -290,7 +292,7 @@ def _serve(app, sock, port: int, secret: str, home: Path, pair, restarted, quit_
         """The server's thread. If it ends (a failed start or lifespan, a crash), the app ends, as it did when the
         server ran on the main thread: otherwise the TUI would poll a dead server, or the printed link lead nowhere."""
         try:
-            server.run(sockets=[sock])
+            run_server(server, sockets=[sock])
         except BaseException:
             log.exception("the server stopped")
         else:
@@ -328,7 +330,24 @@ def _serve(app, sock, port: int, secret: str, home: Path, pair, restarted, quit_
     return 0
 
 
-def server_config(app):
+def run_server(server, sockets: list[socket.socket] | None = None) -> None:
+    """Run a uvicorn Server, using SelectorEventLoop on Windows so a reset before AcceptEx doesn't close the listener.
+
+    CPython's Windows proactor closes the listening socket on transient AcceptEx failures such as WinError 64 when a
+    queued client aborts before accept completes (#348, CPython #93821), leaving the process alive with a dead
+    listener. Paired with WINDOWS_BACKLOG in server_config, SelectorEventLoop drains resets in small batches without
+    overflowing Windows select()'s 512-socket limit.
+    """
+    if sys.platform == "win32":
+        import asyncio
+
+        with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+            runner.run(server.serve(sockets=sockets))
+    else:
+        server.run(sockets=sockets)
+
+
+def server_config(app, **options):
     """The web server's settings. Its own logging setup gives its loggers a terminal of their own, so an error
     inside it ("Exception in ASGI application") never reached the app's log: none of its own setup, then, and
     its messages go where every other one goes (support.file_log). No line per request: the page asks every second.
@@ -341,7 +360,13 @@ def server_config(app):
     import uvicorn
 
     logging.getLogger("uvicorn").setLevel(logging.WARNING)
-    return uvicorn.Config(app, log_config=None, access_log=False, timeout_graceful_shutdown=SHUTDOWN_GRACE_SECONDS)
+    defaults = {"log_config": None, "access_log": False, "timeout_graceful_shutdown": SHUTDOWN_GRACE_SECONDS}
+    if sys.platform == "win32":
+        # Windows select() handles at most ~512 sockets, and SelectorEventLoop drains up to backlog + 1 per tick;
+        # uvicorn's 2048 default would raise ValueError under a burst of client resets (#348).
+        defaults["backlog"] = WINDOWS_BACKLOG
+    defaults.update(options)
+    return uvicorn.Config(app, **defaults)
 
 
 def update_cmd(args) -> int:

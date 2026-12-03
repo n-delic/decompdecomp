@@ -805,6 +805,9 @@ def test_serve_keeps_running_when_the_tui_ends_by_an_error(monkeypatch, tmp_path
         def run(self, sockets):
             threading.Event().wait()  # (it serves until the process ends)
 
+        async def serve(self, sockets=None):
+            return self.run(sockets)
+
     from decompnet.app.sessions import Sessions
     monkeypatch.setattr("signal.signal", lambda *how: None)  # (not pytest's own Ctrl-C)
     monkeypatch.setattr(uvicorn, "Server", Server)
@@ -839,6 +842,9 @@ def test_serve_stops_when_its_server_does(monkeypatch, tmp_path, capsys):
 
         def run(self, sockets):
             raise OSError("the lifespan failed")
+
+        async def serve(self, sockets=None):
+            return self.run(sockets)
 
     from decompnet.app.sessions import Sessions
     monkeypatch.setattr("signal.signal", lambda *how: None)
