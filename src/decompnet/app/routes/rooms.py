@@ -18,7 +18,7 @@ from starlette.responses import JSONResponse, Response
 
 from ... import hostenv
 from ...network import NetworkError
-from .. import collab
+from .. import cli, collab
 from ..support import MAX_DISC
 from . import App
 
@@ -52,9 +52,9 @@ def register(app: App) -> None:
                 port = sock.getsockname()[1]
         # The Windows app runs under pythonw, where stdout is None; Uvicorn's default formatter calls stdout.isatty().
         # The app's file logger already records room-server errors, so this server needs no terminal logging.
-        server = uvicorn.Server(uvicorn.Config(collab.host_app(net, net.rooms), host=host, port=port, log_level="warning",
-                                               log_config=None, access_log=False))
-        threading.Thread(target=server.run, daemon=True, name=f"collab-{port}").start()
+        server = uvicorn.Server(cli.server_config(collab.host_app(net, net.rooms), host=host, port=port,
+                                                  log_level="warning", timeout_graceful_shutdown=None))
+        threading.Thread(target=cli.run_server, args=(server,), daemon=True, name=f"collab-{port}").start()
         for _ in range(100):
             if server.started:
                 break
