@@ -3825,6 +3825,15 @@ def test_a_dlls_data_functions_and_files_are_its_own(tmp_path):
     assert "a1 10 10 01 10 c3" in scratch_pe.read_data(root, manifest, "D_10011000", 8)
     with pytest.raises(ForkError, match="or its DLLs"):
         scratch_pe.read_data(root, manifest, "D_20000000", 8)
+    # a pointer from a DLL into the .exe, or from the .exe into a DLL, is shown as one
+    for program, at, target in (("data/logic.dll", 0x10011008, 0x401000), ("game.exe", 0x401008, 0x10011000)):
+        copy = root / "orig" / program
+        data = bytearray(copy.read_bytes())
+        struct.pack_into("<I", data, 0x200 + 8, target)  # (in .text's padding: its file offset is 0x200)
+        copy.write_bytes(bytes(data))
+        scratch_pe._PROGRAMS.clear()
+        said = scratch_pe.read_data(root, manifest, f"D_{at:08X}", 4)
+        assert f"pointers in it: +0x0 -> 0x{target:08X}" in said, said
     with pytest.raises(ForkError, match="two programs"):
         scratch_pe.join_functions(root, "game", "_func_10001010", "_func_10011000")
     with pytest.raises(ForkError, match="src/auto/logic/"):
