@@ -3476,6 +3476,29 @@ def test_a_pc_project_is_reimported_with_a_new_analysis_and_keeps_its_matches(tm
                                                                                                     "changed nothing")
 
 
+def test_a_pc_projects_header_names_its_visual_cpp_not_codewarrior(tmp_path, monkeypatch):
+    """The project header's compiler chip read "CodeWarrior MSVC/14.16": the GUI put CodeWarrior before any compiler
+    id, from when every project started from scratch was a GameCube, Wii or DS one. The overview names it now, as
+    Settings does: the compiler the project builds with now, else the one it was started with."""
+    from decompnet.app.forkengine import ForkEngine
+
+    net, root = _registered(tmp_path, monkeypatch, PROGRAM, ROWS)
+    proj, _, cfg = net.forks.get("p")
+    net.forks._save_cfg(proj, {**cfg, "compiler": "MSVC/14.16"})
+    ov = net.overview("p")  # (a project made before file_compilers.json: Settings has no compiler for it)
+    assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/14.16", "Visual C++ 14.16 (2017)")
+    scratch_pe.compilers_file(root, "game").write_text("{}")  # its own is .decomp.wtf.json's, 6.0, changed since
+    ov = net.overview("p")
+    assert ov["compiler_label"] == ov["compiler"]["name"] == "Visual C++ 6.0" and ov["compiler_name"] == "MSVC/14.16"
+    monkeypatch.setattr(type(net), "project_missing", lambda self, proj: "its folder isn't there")
+    ov = net.overview("p")  # (what the database knows, for a project whose folder is missing)
+    assert ov["missing"] and ov["compiler_label"] == "Visual C++ 14.16 (2017)"
+    # GameCube, Wii and DS projects keep what their header said: their consoles name their CodeWarriors so
+    assert ForkEngine._compiler_label({"compiler": "GC/1.3.2"}, {}) == "CodeWarrior GC/1.3.2"
+    assert ForkEngine._compiler_label({"compiler": "DS/2.0/sp1p5"}, {}) == "CodeWarrior for DS 2.0/sp1p5"
+    assert ForkEngine._compiler_label({}, {}) == ""
+
+
 # ---------------------------------------------------------------------------------------------------- the game's DLLs
 YEAR = 365 * 24 * 3600
 BUILT = 1_017_000_000  # (2002: a build's time)
