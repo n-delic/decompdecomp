@@ -133,11 +133,11 @@ class CompilerMixin:
     ANSWER_STRETCHES = 12  # stretches that look built by another compiler, listed in the answer
 
     def compiler_map(self, proj, fresh: bool = False) -> compilermap.CompilerMap | None:
-        """Which compiler built each part of a MIPS game: matches, the judge's confirmations and the habits that rule
+        """Which compiler built each part of a game: matches, the judge's confirmations and the habits that rule
         compilers out. Rebuilt when a match, a range or a confirmation changes it, one build at a time per project;
         meanwhile the last map answers, unless `fresh` (wait for the one that's current). GTA San Andreas: each match
         made the map stale, and every waiting brief and map request rebuilt it at once, 600-870 ms each.
-        None: not MIPS code."""
+        None: this console has no compiler map."""
         if not self.is_rom(proj) or arch.COMPILER_MAP not in self.console(proj).features:
             return None
         cached = self._cmaps.get(proj["id"])
@@ -184,7 +184,7 @@ class CompilerMixin:
         built = compilermap.build(
             [(r["vram"], r["size"], r["target"], label(compiler_for(cfg, r["vram"], r)), r["status"] == "matched",
               (lambda c: (c[0], tuple(c[1])) if c else None)(confirmed.get(str(r["vram"])))) for r in rows],
-            bool(cfg.get("big_endian", True)))
+            bool(cfg.get("big_endian", True)), habits=arch.CODE_HABITS in self.console(proj).features)
         self._cmaps[proj["id"]] = (key, built)
         return built
 
@@ -201,7 +201,7 @@ class CompilerMixin:
         proj = self._project(slug)
         cmap = self.compiler_map(proj, fresh=True)  # an agent asked: what the evidence says now
         if cmap is None:
-            raise NetworkError("the compiler map reads MIPS code (PlayStation 2, PlayStation, N64) for now")
+            raise NetworkError(f"{self.console(proj).name} has no compiler map yet")
         started = ""
         if survey:
             started = self.start_survey(slug)["state"] + ". "
@@ -430,7 +430,7 @@ class CompilerMixin:
         proj = self._project(slug)
         phase_done('Project settings',began)
         if not self.is_rom(proj) or arch.COMPILER_MAP not in self.console(proj).features:
-            raise NetworkError("the compiler map reads MIPS code (PlayStation 2, PlayStation, N64) for now")
+            raise NetworkError(f"{self.console(proj).name} has no compiler map yet")
         # A bulk comparison can judge pairs without building a compiler map first.
         cached=self._cmaps.get(proj['id'])
         cmap=cached[1] if all_installed and cached else (None if all_installed else self.compiler_map(proj))
@@ -886,7 +886,7 @@ class CompilerMixin:
         cfg = self.cfg(proj)
         main = (cfg["compiler"]["toolchain"], tuple(cfg["compiler"]["flags"]))
         ranges = cfg.get("compiler_ranges", [])
-        cmap = self.compiler_map(proj)  # None: not MIPS code (no map, no survey)
+        cmap = self.compiler_map(proj)  # None: this console has no map (no map, no survey)
         state = self.surveys.get(slug) or {}
         if cmap is not None:
             last = cfg.get("compiler_survey") or {}

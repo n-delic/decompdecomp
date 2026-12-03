@@ -1,4 +1,5 @@
-"""Which compiler built each part of a game (MIPS: PS2, N64), from evidence the judge stands behind.
+"""Which compiler built each part of a game, from evidence the judge stands behind. The code habits below are MIPS's
+(PS2, N64); other processors (GBA) go by matches and the judge alone.
 
 Big games mix compilers: GTA San Andreas is EE-GCC 2.95 with CodeWarrior and GCC 2.9x libraries linked in. The import
 guesses one compiler for the whole game (rom/ps2.py: guess_compiler), and agents found the exceptions by hand, one
@@ -135,11 +136,13 @@ class CompilerMap:
                 and (r.end - r.start >= proof_bytes or r.functions >= proof_functions)]
 
 
-def build(functions: list[tuple[int, int, bytes, Label, bool, Label | None]], big_endian: bool) -> CompilerMap:
+def build(functions: list[tuple[int, int, bytes, Label, bool, Label | None]], big_endian: bool,
+          habits: bool = True) -> CompilerMap:
     """The map from (address, size, code, the compiler the game builds it with today, matched, the compiler the
-    judge confirmed for it or None) of every function."""
+    judge confirmed for it or None) of every function. Without `habits` (code quirks() can't read: only MIPS) the
+    matches and the judge's confirmations alone decide."""
     funcs = sorted(functions)
-    q = {f[0]: _quirks_of(f[2], big_endian) for f in funcs if len(f[2]) // 4 >= MIN_INSNS}
+    q = {f[0]: _quirks_of(f[2], big_endian) if habits else Counter() for f in funcs if len(f[2]) // 4 >= MIN_INSNS}
     known: dict[int, Label] = {f[0]: f[5] or f[3] for f in funcs if f[4] or f[5]}  # matched or confirmed
     kinds = sorted({kind(f[3]) for f in funcs} | {kind(lab) for lab in known.values()})
     examples = Counter(kind(lab) for a, lab in known.items() if a in q)

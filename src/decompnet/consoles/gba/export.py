@@ -138,7 +138,8 @@ def _docs(out: Path, title: str, matched: int, total: int, fallback) -> None:
     (out / "README.md").write_text(f"""# {title} (decompilation)
 
 A matching decompilation of {title} for the Game Boy Advance, started with {DECOMPDECOMP}.
-{matched} of {total} functions are C that agbcc compiles to exactly the original code; the rest is still assembly.
+{matched} of {total} functions are C that agbcc (or old_agbcc, where the game used it) compiles to exactly the original code; the rest is
+still assembly.
 `build.py` rebuilds the ROM from this tree and checks it against your original, byte for byte.
 
 {START_YOUR_OWN}

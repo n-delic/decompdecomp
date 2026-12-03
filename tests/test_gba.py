@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import time
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from decompnet import consoles, toolchains
 from decompnet.app.engine import RomNetwork
 from decompnet.consoles.gba import GBA, candidates, header
 from decompnet.consoles.gba import split as gba_split
+from decompnet.elfobj import _function_symbols
 from decompnet.forks import csource
 from decompnet.rom import RomError
 
@@ -593,7 +595,8 @@ def test_the_export_rebuilds_the_demo(gba_project):
 def test_the_permuter_uses_the_gcc_weights_for_agbcc():
     from decompnet.app.permute import weight_family
 
-    assert weight_family({"compiler": {"toolchain": "agbcc"}}, None, False) == "gcc"
+    for toolchain in ("agbcc", "old_agbcc"):
+        assert weight_family({"compiler": {"toolchain": toolchain}}, None, False) == "gcc"
 
 
 def test_the_export_builds_each_function_with_its_own_compiler(tmp_path):
@@ -641,3 +644,71 @@ def test_a_mac_agbcc_build_that_crashes_on_a_bad_source_is_not_installed(tmp_pat
     fake.chmod(0o755)
     with pytest.raises(toolchains.ToolchainError, match="compile errors"):
         toolchains._check_agbcc(fake, tmp_path)
+
+
+@pytest.mark.skipif(bool(MILESTONE_MISSING), reason="needs " + ", ".join(MILESTONE_MISSING))
+def test_a_function_old_agbcc_built_gets_its_own_range_and_rebuilds(tmp_path):
+    """Nintendo's sound and flash code, and some early games, were built with old_agbcc. The demo is all agbcc, so a
+    copy of it gets one function's old_agbcc code in place of agbcc's: the map's survey finds it, a compiler range
+    holds it, and the export builds each side with its own compiler."""
+    _build_demo()
+    (tmp_path / "scratch").mkdir()
+    first = RomNetwork(tmp_path / "scratch" / "app.db", tmp_path / "scratch")
+    slug = first.import_rom(ROM, confirmed=True, log=lambda *_: None)
+    assert first.edit_context(first.local_agent("gba-old")[0], slug, "", _game_context(), "the demo's types").startswith("✅")
+    _name_demo(first, slug)
+    name, source = _game_function(first, slug, "checksum_save")
+    proj = first.project_row(slug)
+    row = first.store.one("SELECT * FROM functions WHERE project_id=? AND name=?", proj["id"], name)
+    old = {**proj, "config": json.dumps({**first.cfg(proj), "compiler": {"toolchain": "old_agbcc",
+                                                                         "flags": ["-mthumb-interwork", "-O2"]}})}
+    built = first._compile(old, first._context(proj["id"], row["unit"])["header"], source, row)
+    assert built.ok, built.log
+    elf = ELFFile(BytesIO(built.obj))
+    shndx, offset, size = _function_symbols(elf)[name]
+    code = elf.get_section(shndx).data()[offset & ~1:(offset & ~1) + size]
+    assert size == row["size"] and code != row["target"]  # position-independent, and the two compilers differ
+    rom = bytearray(ROM.read_bytes())
+    rom[row["vram"] - header.BASE:row["vram"] - header.BASE + size] = code
+    patched = tmp_path / "old.gba"
+    patched.write_bytes(rom)
+
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(patched, confirmed=True, log=lambda *_: None)
+    agent, _ = net.local_agent("gba-old")
+    assert net.edit_context(agent, slug, "", _game_context(), "the demo's types").startswith("✅")
+    _name_demo(net, slug)
+    name, source = _game_function(net, slug, "checksum_save")
+    assert not net.attempt(agent, name, source, slug)["matched"]
+    net.release(agent, name, "", slug)
+    assert net.try_compiler(agent, slug, name, "old_agbcc", source=source, structured=True)["exact"]
+    assert "The game builds with agbcc" in net.compiler_map_text(slug)
+    assert "score     0  -mthumb-interwork -O2" in net.search_flags(agent, slug, name, "old_agbcc", source)
+    survey = net.survey_compilers(slug, all_installed=True, function=name)
+    assert survey["confirmed"] == 1, survey
+    net.set_compiler_ranges(slug, [[row["vram"], row["vram"] + size]], "old_agbcc")
+    result = net.attempt(agent, name, source, slug)
+    assert result["matched"], result["text"]
+    assert [p["toolchain"] for p in net.compiler_answer(slug, display_only=True)["parts"]] == ["old_agbcc"]
+    exported = net.export_rom(slug, log=lambda *_: None)
+    assert exported["identical"] and exported["matched"] == 1, exported.get("log")
+
+
+def test_old_agbcc_is_agbccs_older_build_from_the_same_install():
+    old, new = toolchains.get("old_agbcc"), toolchains.get("agbcc")
+    assert old.runtime_from == "agbcc" and old.parts == new.parts and old.supported == new.supported
+    assert toolchains.path("old_agbcc") == toolchains.path("agbcc")
+    assert "{tc}/bin/old_agbcc" in old.cmd[2] and "{tc}/bin/agbcc" not in old.cmd[2]
+    assert [c.id for c in GBA.compilers] == ["agbcc", "old_agbcc"]
+
+
+def test_the_gba_compiler_map_goes_by_matches_not_mips_habits():
+    from decompnet import arch, compilermap
+
+    assert arch.COMPILER_MAP in GBA.features and arch.CODE_HABITS not in GBA.features
+    game, old = ("agbcc", ("-O2",)), ("old_agbcc", ("-O2",))
+    code = bytes(range(64))
+    found = compilermap.build([(0x08000000 + n * 64, 64, code, game, n != 1, old if n == 1 else None)
+                               for n in range(3)], big_endian=False, habits=False)
+    assert not found.never and not found.contradicted
+    assert found.examples[compilermap.kind(old)] == 1 and found.examples[compilermap.kind(game)] == 2

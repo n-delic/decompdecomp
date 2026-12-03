@@ -16,7 +16,10 @@ checksum; its built ROM isn't committed).
 - The ARM/Thumb judge is arch/arm.py's (`ArmTarget`, `link`): each candidate is linked at its ROM address and compared
   byte for byte.
 
-Not yet (ROADMAP.md): old_agbcc/agbcc_arm as selectable compilers and compiler ranges, ARM look-alikes/twins, the
+Compilers: agbcc, and old_agbcc for the parts built with the older build (compiler ranges, found by matches and the
+judge's survey).
+
+Not yet (ROADMAP.md): agbcc_arm as a selectable compiler, ARM look-alikes/twins, the
 permuter's GBA weights, C++ classes and struct layouts, and GBA debug symbols.
 """
 
@@ -25,6 +28,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ... import arch as processors
 from ...rom import Picked, RomError
 from .. import BETA, EXPORT, ROM, Compiler, Console
 
@@ -42,6 +46,7 @@ class GameBoyAdvance(Console):
     layout = "luvdis"
     compilers = (
         Compiler("agbcc", "agbcc", "most Game Boy Advance games (pret's rebuild of GCC 2.95)", guess="AGBCC"),
+        Compiler("old_agbcc", "old_agbcc", "some early games, and Nintendo's SDK sound and flash code"),
     )
     kits = ("own-gba",)  # another build of one of its compilers, the user's (kits/owncompiler.py)
     guides = ("arm", "gba")
@@ -51,7 +56,8 @@ class GameBoyAdvance(Console):
     ram = (0x02000000, 0x0A000000)
     demo = "demo-gba"
     demo_tools = ("agbcc", "arm-gnu", "luvdis")
-    own_features = frozenset({EXPORT})
+    # the compiler map too: ARM has no code habits to read, so it goes by matches and the judge's survey
+    own_features = frozenset({EXPORT, processors.COMPILER_MAP})
     as_flags = ("-mcpu=arm7tdmi",)
     image_ext = ".gba"
     asm_preamble = '.syntax unified\n.text\n'

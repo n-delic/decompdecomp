@@ -1,7 +1,8 @@
 # Matching GBA code built with agbcc
 
 agbcc is pret's rebuild of the GCC 2.95-era compiler most Game Boy Advance games used. The same release has
-`old_agbcc` for some early games and `agbcc_arm` for ARM code. Typical flags are `-mthumb-interwork -O2`; the
+`old_agbcc` for some early games and Nintendo's sound and flash code (`try_compiler` can use it, per function or
+address range) and `agbcc_arm` for ARM code. Typical flags are `-mthumb-interwork -O2`; the
 project sets them, and every function is judged with them.
 
 What moves the output

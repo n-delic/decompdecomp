@@ -154,6 +154,12 @@ def _registry_data() -> dict:
     specs = tomllib.loads(resources.files("decompnet").joinpath("toolchains.toml").read_text(encoding="utf-8"))
     specs["ido-7.1-ncc"] = {**specs["ido-7.1"], "name": "IDO 7.1 NCC", "runtime_from": "ido-7.1",
                            "cc": ["{tc}/NCC", "-c"], "source_extension": "cpp"}
+    # agbcc's older build (-DOLD_COMPILER), in the same install: early GBA games, and Nintendo's sound and flash code
+    agbcc = specs["agbcc"]
+    specs["old_agbcc"] = {**agbcc, "name": "old_agbcc", "runtime_from": "agbcc", "cc": ["{tc}/bin/old_agbcc"],
+                          "description": "agbcc's older build, installed with it: some early Game Boy Advance games, "
+                                         "and Nintendo's SDK sound (m4a) and flash code.",
+                          "cmd": [a.replace("{tc}/bin/agbcc", "{tc}/bin/old_agbcc") for a in agbcc["cmd"]]}
     return {**specs, **{k.id: k.toolchain() for k in kits.KITS}}
 
 
