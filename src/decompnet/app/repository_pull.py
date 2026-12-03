@@ -153,7 +153,7 @@ def _merge(net, slug, root, head, target, ahead, name, commits, destination, sel
                     root, 'merge-tree', '--write-tree', '--name-only', '-z', head, target, merge_preview=True,
                     error='Git could not check the merge. Use Git 2.38 or newer and check that both branches share a history.')
                 output.progress({'phase': 'Comparing saved matches and best attempts', 'queued': False})
-                prepared = repository_pull_progress.prepare(net, slug, root, head, target, preview, check)
+                prepared = repository_pull_progress.prepare(net, slug, root, head, target, preview, check, output)
         except repository_pull_progress.NeedsReview as exc:
             saved = ('Your progress is saved in a local commit.' if checkpoint
                      else 'Your local branch still contains your saved work.')

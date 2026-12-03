@@ -10,6 +10,7 @@ import re
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,6 +34,7 @@ class Core(Network):
         repair_rules.configure(self.workspace)   # the library's declarative rules live in the home (DECOMP_REPAIR_RULES)
         self._syms: dict[int, SymbolTable] = {}
         self._sym_override: dict[int, SymbolTable] = {}
+        self._judged_symbols = threading.local()  # (judging_symbols)
         # project id -> held by one rename at a time, from reading the symbols to writing the new name: two at once
         # replaced each other's trial symbol table and checked sources the other had just changed.
         self._rename_locks: dict[int, threading.RLock] = {}
@@ -256,7 +258,24 @@ class Core(Network):
             raise NetworkError(f"{what} is for ROM projects. In a fork, the project's own headers and source files are "
                                "the shared context: use read_file, search_code and edit_file")
 
+    @contextmanager
+    def judging_symbols(self, project_id: int, extra: list[Symbol]):
+        """For this thread only, also resolve names the project doesn't have yet: a pull compiles origin's C against
+        them before the merged save is read in."""
+        table = self.symbols(project_id).copy()
+        for symbol in extra:
+            table.alias(symbol)
+        tables = self._judged_symbols.__dict__.setdefault('tables', {})
+        tables[project_id] = table
+        try:
+            yield
+        finally:
+            del tables[project_id]
+
     def symbols(self, project_id: int) -> SymbolTable:
+        judged = getattr(self._judged_symbols, 'tables', {})
+        if project_id in judged:
+            return judged[project_id]
         if project_id in self._sym_override:
             return self._sym_override[project_id]
         if project_id not in self._syms:

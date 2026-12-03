@@ -346,7 +346,7 @@ def test_pull_merge_conflict_leaves_checkout_untouched(progress, tmp_path, neste
 
 
 @pytest.mark.parametrize('different_headers', [False, True])
-def test_pull_keeps_matches_and_lower_scores_in_diverged_progress(progress, tmp_path, different_headers):
+def test_pull_keeps_matches_and_lower_scores_in_diverged_progress(progress, tmp_path, monkeypatch, different_headers):
     import json
 
     from decompnet.app import repository_pull, repository_pull_progress, save_readme, saves
@@ -400,13 +400,21 @@ def test_pull_keeps_matches_and_lower_scores_in_diverged_progress(progress, tmp_
     upstream = progress_commit(other, 'remote progress', {'f': None, 'g': 3, 'i': 9})
     git(other, 'push', 'origin', 'HEAD')
     review = repository_pull.run(net, 'game', str(root), print)['pull_review']
+    compiled = []
     if different_headers:
-        with pytest.raises(NetworkError, match='changed saved headers, symbols or target layout'):
-            repository_pull.run(net, 'game', str(root), print, review=review['token'])
-        assert git(root, 'rev-parse', 'HEAD') == local
-        assert git(root, 'status', '--porcelain') == ''
-        assert 'local progress' in (root/'best/f.c').read_text()
-        return
+        # Saved scores made under other headers say nothing: both versions are compiled under the merged one. Here
+        # origin's f matches, and this computer's g turns out closer than origin's, whatever the records said.
+        with net.store.tx() as db:
+            db.execute("INSERT INTO functions(project_id,name,vram,size,n_insns,status,unit) "
+                       "SELECT project_id,'g',4097,4,1,'open','' FROM functions WHERE name='f'")
+
+        def verdict(proj, header, fn, source):
+            compiled.append((fn['name'], header))
+            if fn['name'] == 'f':
+                return 'remote' in source, 0 if 'remote' in source else 40, None
+            return False, 2 if 'local' in source else 5, None
+
+        monkeypatch.setattr(net, '_saved_match_verdict', verdict)
     result = repository_pull.run(net, 'game', str(root), print, review=review['token'])
 
     assert 'best saved progress for 2 functions' in result['message']
@@ -417,8 +425,10 @@ def test_pull_keeps_matches_and_lower_scores_in_diverged_progress(progress, tmp_
     assert data['f']['matched_by'] == 'remote progress'
     assert not (root/'best/f.c').exists()
     assert 'remote progress' in (root/'src/f.c').read_text()
-    assert data['g']['best_score'] == 3
-    assert 'remote progress' in (root/'best/g.c').read_text()
+    assert data['g']['best_score'] == (2 if different_headers else 3)
+    assert ('local' if different_headers else 'remote') + ' progress' in (root/'best/g.c').read_text()
+    assert [name for name, _ in compiled] == (['f', 'f', 'g', 'g'] if different_headers else [])
+    assert all('typedef long s32;' in header for _, header in compiled)
     assert set(data) == {'f', 'g', 'h', 'i'}
     readme = (root/'README.md').read_text()
     assert readme.startswith('My project notes\n')
@@ -426,7 +436,9 @@ def test_pull_keeps_matches_and_lower_scores_in_diverged_progress(progress, tmp_
     assert '1 / 4 functions matched' in (root/save_readme.CARD).read_text()
     assert [item['text'] for item in json.loads((root/saves.NOTES_FILE).read_text())] == ['local progress', 'remote progress']
     proof = json.loads((root/saves.VERIFICATION_FILE).read_text())
-    assert proof['matches']['f']['source_sha256'] == 'remote-source'
+    assert ('f' in proof['matches']) != different_headers  # (reading the save back proves a compiled one again)
+    if not different_headers:
+        assert proof['matches']['f']['source_sha256'] == 'remote-source'
     assert proof['sources']['remote-source'] == 'source snapshot'
 
 
@@ -474,6 +486,30 @@ def test_notes_one_branch_cleared_and_the_other_added_to_merge_without_review():
     local = [*base, {'function': 'h', 'text': 'mine'}]
     remote = [base[1], {'function': 'i', 'text': 'theirs'}]
     assert [note['text'] for note in portable._merge_notes(base, local, remote)] == ['kept', 'mine', 'theirs']
+
+
+def test_competing_versions_the_layout_decides_need_no_compiler():
+    from decompnet.app import repository_pull_progress as portable
+
+    old = {'f': {'name': 'f', 'vram': 0, 'size': 8}}
+    split = {'f': {'name': 'f', 'vram': 0, 'size': 4}}
+    versions = ('mine', 'theirs')
+    assert portable._settled_by_layout('f', versions, [old, split, old], split) == 1
+    assert portable._settled_by_layout('f', versions, [old, old, split], split) == 2
+    assert portable._settled_by_layout('f', versions, [old, old, old], old) is None
+    assert portable._settled_by_layout('f', (portable._ABSENT, 'theirs'), [old, old, old], old) == 2
+    with pytest.raises(portable.Incomparable, match='removed or renamed f'):
+        portable._settled_by_layout('f', versions, [old, old, {}], {})
+
+
+def test_names_only_origin_has_resolve_while_a_pull_compiles(progress):
+    from decompnet.rom.symbols import Symbol
+
+    net, _, _ = progress
+    pid = net.project_row('game')['id']
+    with net.judging_symbols(pid, [Symbol('gOriginOnly', 0x8000, 4, 'data')]):
+        assert net.symbols(pid).resolve('gOriginOnly') == 0x8000
+    assert net.symbols(pid).resolve('gOriginOnly') is None
 
 
 def test_saved_lists_both_branches_changed_merge_record_by_record():

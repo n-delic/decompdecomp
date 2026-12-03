@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from ..project import compiler_for
-from . import repository_progress, repository_sync, save_readme, saves
+from . import repository_progress, repository_pull_judge, repository_sync, save_readme, saves
 from .repository_git import git
 
 _ABSENT = object()
@@ -202,7 +202,22 @@ def _report_blobs(root, prefix, entries, conflicts, manifests, merged):
     return blobs
 
 
-def _plan(root, revisions, prefix, conflicts, check):
+def _settled_by_layout(name, versions, layouts, merged):
+    """Which of two competing versions wins without compiling: the one left by a branch that removed its saved code,
+    or the one written for boundaries only its branch changed. None: both have to be compiled."""
+    entry = merged.get(name)
+    if entry is None:
+        raise Incomparable(f'One branch removed or renamed {name} while the other changed its saved code.')
+    if entry.get('status') == 'asm':
+        raise Incomparable(f'One branch set {name} aside as assembly while the other changed its saved code.')
+    old, mine, theirs = [side.get(name) for side in layouts]
+    if mine != theirs:
+        return 2 if mine == old else 1
+    present = [index for index, version in enumerate(versions, 1) if version is not _ABSENT]
+    return present[0] if len(present) == 1 else None
+
+
+def _plan(root, revisions, prefix, conflicts, check, judge=None, tree=None):
     entries = [_entries(root, rev, prefix) for rev in revisions]
     manifest_path = prefix + saves.MANIFEST
     if any(side.get(manifest_path, (None,))[0] != '100644' for side in entries):
@@ -216,6 +231,13 @@ def _plan(root, revisions, prefix, conflicts, check):
     layouts = [{entry['name']: entry for entry in side.get('layout', ())} for side in manifests]
     names = dict.fromkeys(name for side in manifests for name in side['functions'])
     functions, winners, updates = {}, {}, {}
+    # Saved scores cannot be compared through a header or target layout change.
+    context = ('platform', 'layout', 'symbols', 'headers', 'function_headers')
+    headers = [{path: entry for path, entry in side.items() if path.startswith(prefix + 'include/')}
+               for side in entries]
+    moved = (any(any(side.get(key) != base.get(key) for key in context) for side in manifests[1:])
+             or any(side != headers[0] for side in headers[1:]))
+    contested, judged = {}, {}
     for name in names:
         check()
         old, left, right = [_candidate(side, paths, prefix, name) for side, paths in zip(manifests, entries)]
@@ -225,32 +247,30 @@ def _plan(root, revisions, prefix, conflicts, check):
             winner = 1
         elif left == old:
             winner = 2
-        else:
+        elif judge is None:
             winner = _winner(left, right, manifests[1:], layouts, name)
+        else:
+            try:
+                winner = None if moved else _winner(left, right, manifests[1:], layouts, name)
+            except Incomparable:
+                winner = None
+            if winner is None:
+                contested[name] = (old, left, right)
+                continue
         chosen = (old, left, right)[winner]
         if chosen is not _ABSENT:
             functions[name] = chosen[0]
-        paths = {candidate[1] for candidate in (old, left, right) if candidate is not _ABSENT}
+        paths = _paths((old, left, right))
         if left != right and (left != old and right != old or paths & conflicts):
-            for candidate, side in zip((old, left, right), entries):
-                owned = {candidate[1]} if candidate is not _ABSENT else set()
-                if (paths - owned) & side.keys():
-                    raise Incomparable
-            winners[name] = winner
-            updates.update({path: None for path in paths})
-            if chosen is not _ABSENT:
-                updates[chosen[1]] = chosen[2]
-    # Saved scores cannot be compared through a header or target layout change.
-    if winners:
-        context = ('platform', 'layout', 'symbols', 'headers', 'function_headers')
-        headers = [{path: entry for path, entry in side.items() if path.startswith(prefix + 'include/')}
-                   for side in entries]
-        if (any(any(side.get(key) != base.get(key) for key in context) for side in manifests[1:])
-                or any(side != headers[0] for side in headers[1:])):
-            raise Incomparable('The branches changed saved headers, symbols or target layout. '
-                               'Competing candidates need to be judged against the merged project.')
+            _take((old, left, right), entries, winner, chosen, winners, updates, name)
+    if contested:
+        _judge(judge, contested, manifests, layouts, entries, prefix, conflicts, tree,
+               functions, winners, updates, judged)
+    if winners and moved and judge is None:
+        raise Incomparable('The branches changed saved headers, symbols or target layout. '
+                           'Competing candidates need to be judged against the merged project.')
     try:
-        blobs = _merged_metadata(root, prefix, entries, conflicts, manifests, functions, winners)
+        blobs = _merged_metadata(root, prefix, entries, conflicts, manifests, functions, winners, judged)
     except (NeedsReview, ValueError, KeyError, TypeError, AttributeError):
         if winners:
             raise Incomparable from None
@@ -261,20 +281,73 @@ def _plan(root, revisions, prefix, conflicts, check):
     return updates, blobs, len(winners)
 
 
-def _merged_metadata(root, prefix, entries, conflicts, manifests, functions, winners):
+def _paths(versions):
+    return {version[1] for version in versions if version is not _ABSENT}
+
+
+def _take(versions, entries, winner, chosen, winners, updates, name):
+    """Record one side's version of a function as the merge's: its file replaces whatever either side had."""
+    paths = _paths(versions)
+    for version, side in zip(versions, entries):
+        owned = {version[1]} if version is not _ABSENT else set()
+        if (paths - owned) & side.keys():
+            raise Incomparable
+    winners[name] = winner
+    updates.update({path: None for path in paths})
+    if chosen is not _ABSENT:
+        updates[chosen[1]] = chosen[2]
+
+
+def _judge(judge, contested, manifests, layouts, entries, prefix, conflicts, tree, functions, winners, updates, judged):
+    """Settle the competing versions the saved records can't, compiling those the layout doesn't decide."""
+    merged = _merged_settings(manifests)
+    layout = {entry['name']: entry for entry in merged.get('layout') or ()}
+    compile_, settled = {}, {}
+    for name, versions in contested.items():
+        winner = _settled_by_layout(name, versions[1:], layouts, layout)
+        if winner is None:
+            compile_[name] = versions[1:]
+        else:
+            chosen = versions[winner]
+            settled[name] = winner, _ABSENT if chosen is _ABSENT else chosen[0]
+    if compile_:
+        try:
+            judged.update(judge(compile_, merged, tree, prefix, conflicts))
+        except repository_pull_judge.Unjudgeable as error:
+            raise Incomparable(str(error)) from None
+    for name, (winner, info) in (settled | judged).items():
+        chosen = contested[name][winner]
+        if chosen is not _ABSENT:
+            path = prefix + ('src/' if 'matched_by' in info else 'best/') + saves._source_file(name)
+            chosen = info, path, chosen[2]
+            functions[name] = info
+        _take(contested[name], entries, winner, chosen, winners, updates, name)
+
+
+def _merged_settings(manifests):
+    """Everything in the manifests but the functions' own records and the history beside them, merged."""
     special = {'functions', 'saved_at', 'revision', 'notes', 'verification', *_RECORDS}
     manifest = _merge_mapping(*({key: value for key, value in side.items() if key not in special}
                                  for side in manifests))
     for key in _RECORDS:
         if any(key in side for side in manifests):
             manifest[key] = _merge_records(key, *(side.get(key, []) for side in manifests))
+    return manifest
+
+
+def _merged_metadata(root, prefix, entries, conflicts, manifests, functions, winners, judged):
+    manifest = _merged_settings(manifests)
     for name, winner in winners.items():
+        if name in judged:
+            continue  # (compiled with the merged settings)
         if name in functions and _profile(manifest, name, functions[name]) != _profile(manifests[winner], name, functions[name]):
             raise Incomparable
     manifest.update(functions=functions, saved_at=max(side.get('saved_at', 0) for side in manifests),
                     revision=max(side.get('revision', 0) for side in manifests) + 1,
                     notes=_merge_notes(*(side.get('notes', []) for side in manifests)),
                     verification=_merge_proof(manifests, winners))
+    for name in judged:  # (its proof was made with one side's inputs; reading the save back makes a new one)
+        manifest['verification'].get('matches', {}).pop(name, None)
     if manifest.get('format') not in saves.SPLIT_FORMATS:
         # Format 1 keeps notes and verification in the manifest itself.
         blobs = {prefix + saves.MANIFEST: (json.dumps(manifest, indent=1) + '\n').encode()}
@@ -287,7 +360,7 @@ def _merged_metadata(root, prefix, entries, conflicts, manifests, functions, win
     return blobs
 
 
-def prepare(net, slug, root, head, target, preview, check):
+def prepare(net, slug, root, head, target, preview, check, report=None):
     """Prepare a two-parent commit with a private index. The caller applies it only after rechecking HEAD."""
     clean, payload = preview
     parts = payload.split(b'\0')
@@ -316,8 +389,12 @@ def prepare(net, slug, root, head, target, preview, check):
         if conflicts:
             raise NeedsReview
         return None
+    proj = net.project_store(slug).one('SELECT * FROM projects WHERE slug=?', slug) if report else None
+    # (only ROM projects keep a portable save two computers merge; a project-mode checkout holds its source itself)
+    judge = (repository_pull_judge.Judge(net, proj, root, report, check)
+             if proj is not None and net.is_rom(proj) else None)
     try:
-        updates, blobs, count = _plan(root, (bases[0], head, target), prefix, conflicts, check)
+        updates, blobs, count = _plan(root, (bases[0], head, target), prefix, conflicts, check, judge, tree)
     except Incomparable:
         raise
     except NeedsReview:

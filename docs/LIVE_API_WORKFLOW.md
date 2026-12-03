@@ -269,9 +269,14 @@ both branches have new commits, the review also shows the local-only count. Choo
 … from origin** to preserve both histories in a local merge commit. For a linked portable
 save, competing versions of the same function keep the saved match or, for two comparable
 attempts, the one with the lower recorded score. The chosen C and its manifest record travel
-together. A tie between attempts keeps the local version. Normal saved-progress sync judges
-changed C against the game. If source settings differ or other changes need review, resolve
-them in your Git client. In-app merging of diverged branches requires Git 2.38 or newer.
+together. A tie between attempts keeps the local version. Where recorded scores can't be
+compared, because the histories differ in headers, symbols, layout or compiler settings, the pull
+compiles both versions with the merged ones and keeps the better; if only one history changed that
+function's boundaries, its version wins. Notes and the saved lists merge item by item. Normal
+saved-progress sync judges changed C against the game. A function one history renamed or set aside
+while the other changed it, one list item or header line both changed differently, or changes
+outside the save need review: resolve them in your Git client. In-app merging of diverged branches
+requires Git 2.38 or newer.
 A pull only updates the local checkout.
 
 A busy repository queues the push with Stop available. Queued pushes receive the next turn
