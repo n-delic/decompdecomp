@@ -133,32 +133,95 @@ def mount() -> str:
     return _mount
 
 
-# /dev/shm when it's there, can be written, gives 32-bit inode numbers and has room (256 MB, compiler.ROOM_NEEDED);
-# else /tmp. Either way it says the room /dev/shm has, for the log.
-_STAGE_ROOT = ("free=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $4}'); echo \"shm ${free:-none} KB free\"; "
-               "if [ -d /dev/shm ] && [ -w /dev/shm ] && ! grep -q ' /dev/shm tmpfs .*inode64' /proc/mounts "
-               "&& [ \"${free:-0}\" -ge 262144 ]; then echo /dev/shm; else echo /tmp; fi")
+def _stage_probe() -> str:
+    """The shell that picks run(stage=...)'s folder: /dev/shm when it's a tmpfs mount (not a folder on the virtual
+    disk) that can be written, gives 32-bit inode numbers and has the room compiles need (compiler.ROOM_NEEDED); else
+    /tmp. Either way it says the room /dev/shm has, for the log. inode64 is matched as a whole mount option, not as
+    part of another one."""
+    from .compiler import ROOM_NEEDED
+
+    return ("free=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $4}'); echo \"shm ${free:-none} KB free\"; "
+            "if [ -d /dev/shm ] && [ -w /dev/shm ] && grep -q ' /dev/shm tmpfs ' /proc/mounts "
+            "&& ! grep -Eq ' /dev/shm tmpfs ([^ ]*,)?inode64([, ]|$)' /proc/mounts "
+            f"&& [ \"${{free:-0}}\" -ge {ROOM_NEEDED // 1024} ] 2>/dev/null; then echo /dev/shm; else echo /tmp; fi")
 
 
-@functools.cache
+STAGE_RETRY_SECONDS = 60  # a probe WSL didn't answer (it was starting) is asked again after this, as status() does
+_stage_lock = threading.Lock()
+_stage: tuple[str, bool, float] | None = None  # (root, answered, when)
+
+
 def _stage_root() -> str:
-    """Where run(stage=...) folders go inside WSL: /dev/shm, which is memory, when the distribution has it, else /tmp.
-    WSL's /tmp is on its virtual disk, a file on the Windows drive, so each compile there was a write to the SSD.
-    Not a /dev/shm mounted with inode64: the old 32-bit compilers stage because their inode numbers are 32 bits
-    (run), and inode64 gives tmpfs files numbers past that."""
-    try:
-        code, out = _run(["-e", "sh", "-c", _STAGE_ROOT], 60)
-    except (OSError, subprocess.SubprocessError) as e:
-        log.warning("WSL compiles stage in /tmp, on WSL's virtual disk: WSL didn't say whether /dev/shm can take them (%s)", e)
-        return "/tmp"
-    lines = out.strip().splitlines() if not code else []
-    root = "/dev/shm" if lines[-1:] == ["/dev/shm"] else "/tmp"
-    room = next((line for line in lines if line.startswith("shm ")), "shm: no answer")
-    if root == "/tmp":
-        log.warning("WSL compiles stage in /tmp, on WSL's virtual disk: its /dev/shm can't take them (%s)", room)
-    else:
-        log.info("WSL compiles stage in /dev/shm (%s)", room)
-    return root
+    """Where run(stage=...) folders go inside WSL: /dev/shm, which is memory, when the distribution has a tmpfs
+    there, else /tmp. WSL's /tmp is on its virtual disk, a file on the Windows drive, so each compile there was a
+    write to the SSD. Not a /dev/shm mounted with inode64: the old 32-bit compilers stage because their inode numbers
+    are 32 bits (run), and inode64 gives tmpfs files numbers past that.
+
+    Asked once per run, under a lock (compiles run on several threads at once). An answer is kept; no answer (WSL
+    still starting, a timeout) is /tmp for STAGE_RETRY_SECONDS, then asked again. The answer is looked for among the
+    lines, not as the last one: _run adds wsl.exe's own warnings (a proxy, .wslconfig) after the command's output."""
+    global _stage
+    with _stage_lock:
+        if _stage is not None and (_stage[1] or time.monotonic() - _stage[2] < STAGE_RETRY_SECONDS):
+            return _stage[0]
+        try:
+            code, out = _run(["-e", "sh", "-c", _stage_probe()], 60)
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("WSL compiles stage in /tmp, on WSL's virtual disk: WSL didn't say whether /dev/shm can take "
+                        "them (%s)", e)
+            _stage = ("/tmp", False, time.monotonic())
+            return "/tmp"
+        lines = [line.strip() for line in out.splitlines()] if not code else []
+        answered = "/dev/shm" in lines or "/tmp" in lines
+        root = "/dev/shm" if "/dev/shm" in lines else "/tmp"
+        room = next((line for line in lines if line.startswith("shm ")), "shm: no answer")
+        if root == "/tmp":
+            log.warning("WSL compiles stage in /tmp, on WSL's virtual disk: its /dev/shm can't take them (%s)", room)
+        else:
+            log.info("WSL compiles stage in /dev/shm (%s)", room)
+        _stage = (root, answered, time.monotonic())
+        return root
+
+
+def _forget_stage_root() -> None:
+    """For tests: ask WSL again."""
+    global _stage
+    with _stage_lock:
+        _stage = None
+
+
+_seen_lock = threading.Lock()
+_seen: dict[str, tuple[bool, float]] = {}  # Windows folder -> (WSL sees it, when asked)
+
+
+def sees(folder: str) -> bool:
+    """Whether WSL can reach `folder` (its /mnt/<drive> path): a RAM disk made after WSL started, or one WSL doesn't
+    mount, isn't there for it, and every WSL compile in it would fail as C that doesn't compile. Asked once per
+    folder; a no is asked again after STAGE_RETRY_SECONDS (the drive may be mounted since)."""
+    with _seen_lock:
+        known = _seen.get(folder)
+        if known is not None and (known[0] or time.monotonic() - known[1] < STAGE_RETRY_SECONDS):
+            return known[0]
+        try:
+            code, _ = _run(["-e", "test", "-d", path(folder)], 60)
+            yes = code == 0
+        except (OSError, subprocess.SubprocessError):
+            yes = False
+        _seen[folder] = (yes, time.monotonic())
+        return yes
+
+
+def seen(folder: str) -> bool | None:
+    """What sees() last found for `folder`, without asking WSL (None: not asked yet). For Settings' status."""
+    with _seen_lock:
+        known = _seen.get(folder)
+    return None if known is None else known[0]
+
+
+def _forget_seen() -> None:
+    """For tests: ask WSL again."""
+    with _seen_lock:
+        _seen.clear()
 
 
 def stage_dir() -> str:
@@ -189,7 +252,10 @@ def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
         lines += [f'  cp -R {q(path(directory))} "$stage"/{q(directory.name)} || exit 1' for directory in directories]
         lines += ['  touch "$stage/.ready" || exit 1',
                   f'  mv -T "$stage" {q(cache)} 2>/dev/null || [ -f {q(cache + "/.ready")} ] || exit 1', "fi"]
-        with tempfile.TemporaryDirectory(prefix="decomp-wsl-tools-") as work:
+        from .compiler import use_work_dir
+
+        # (the compiler's copy runs from here once: the system's temp folder, not a small compile RAM disk)
+        with use_work_dir(None), tempfile.TemporaryDirectory(prefix="decomp-wsl-tools-") as work:
             copied = run(["sh", "-c", "\n".join(lines)], Path(work), 120)
         if copied.returncode:
             raise OSError(f"WSL couldn't copy the compiler to its Linux filesystem: {copied.stderr[-400:]}")
@@ -208,10 +274,15 @@ def run(argv: list[str], cwd: Path, timeout: float, *, outputs: list[str] | None
     up there fails with "Value too large for defined data type"."""
     q, here = shlex.quote, path(cwd)
     if outputs is None:
-        body = f"cd {q(here)} || exit 1\nexec {shlex.join(argv)}\n"
+        # (the compiler's own temporary files in memory too, when WSL has room there: GCC without -pipe writes its
+        # assembly to TMPDIR, which is /tmp on WSL's virtual disk otherwise)
+        tmp = f"export TMPDIR={q(_stage_root())}\n" if _stage_root() == "/dev/shm" else ""
+        body = f"{tmp}cd {q(here)} || exit 1\nexec {shlex.join(argv)}\n"
     else:
         stage = stage or stage_dir()
-        lines = [f"rm -rf {q(stage)} && mkdir -p {q(stage)} || exit 1", f"trap {q('rm -rf ' + q(stage))} EXIT"]
+        # (TMPDIR: the compiler's own temporary files go in the stage folder too, and go with it)
+        lines = [f"rm -rf {q(stage)} && mkdir -p {q(stage)} || exit 1", f"trap {q('rm -rf ' + q(stage))} EXIT",
+                 f"export TMPDIR={q(stage)}"]
         for i in inputs if inputs is not None else ["."]:
             into = posixpath.join(stage, posixpath.dirname(i))
             lines.append(f"mkdir -p {q(into)} && cp -R {q(posixpath.join(here, i))} {q(into + '/')} || exit 1")
@@ -219,7 +290,10 @@ def run(argv: list[str], cwd: Path, timeout: float, *, outputs: list[str] | None
         lines += [f"cd {q(stage)} || exit 1", shlex.join(argv), "rc=$?"]
         lines += [f"[ ! -e {q(o)} ] || cp {q(o)} {q(posixpath.join(here, o))} || rc=1" for o in outputs]
         body = "\n".join([*lines, 'exit "$rc"', ""])
-    fd, script = tempfile.mkstemp(prefix="decomp-wsl-", suffix=".sh")
+    from .compiler import active_work_parent
+
+    # (one for every compile: in the compile's folder, as its work folder is, not in Windows' TEMP on the SSD)
+    fd, script = tempfile.mkstemp(prefix="decomp-wsl-", suffix=".sh", dir=active_work_parent())
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(body.encode())  # LF line ends, whatever the platform

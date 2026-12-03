@@ -1359,24 +1359,28 @@ def test_your_own_try_in_the_gui_is_not_held_to_an_agents_compile_limit(app, mon
     net.remove_project(slug)
 
 
-def test_the_compile_folder_is_chosen_in_settings_and_said_where_compiles_work(app, tmp_path):
+def test_the_compile_folder_is_chosen_in_settings_and_said_where_compiles_work(app, tmp_path, monkeypatch, caplog):
     from decompnet import compiler
 
+    monkeypatch.delenv("DECOMP_COMPILE_DIR", raising=False)
     client, _, _ = app
     ram = tmp_path / "ramdisk"
     ram.mkdir()
     try:
-        saved = client.post("/api/settings", headers={"X-Decomp": "1"},
-                            json={"compile_dir": f" {ram} ", "compile_dir_required": True}).json()
+        with caplog.at_level("INFO", logger="decompdecomp"):
+            saved = client.post("/api/settings", headers={"X-Decomp": "1"},
+                                json={"compile_dir": f' "{ram}" ', "compile_dir_required": True}).json()
         assert saved["compile_dir"] == str(ram) and saved["compile_dir_required"] is True
+        assert any(f"compiles work in {ram} (settings)" in r.getMessage() for r in caplog.records)  # (the TUI too)
         where = client.get("/api/compile-dir").json()
-        assert where["chosen"] == str(ram) and where["required"] is True and where["stopped"] is False
-        assert where["folder"] == str(ram) or where["source"] == "DECOMP_COMPILE_DIR"
-        assert compiler.work_parent() in (str(ram), os.environ.get("DECOMP_COMPILE_DIR"))
+        assert where["chosen"] == str(ram) and where["folder"] == str(ram) and where["source"] == "settings"
+        assert where["required"] is True and where["stopped"] is False
+        assert compiler.work_parent() == str(ram)
         ram.rmdir()  # the RAM disk gone: compiles stop, and the home page hears why
         state = client.get("/api/state").json()["compile_dir"]
-        if not os.environ.get("DECOMP_COMPILE_DIR"):
-            assert state["stopped"] and "isn't there" in state["problem"]
+        assert state["stopped"] and "isn't there" in state["problem"]
+        quotes = client.post("/api/settings", headers={"X-Decomp": "1"}, json={"compile_dir": '""'}).json()
+        assert quotes["compile_dir"] == ""  # (not ".", the app's own folder)
     finally:
         client.post("/api/settings", headers={"X-Decomp": "1"}, json={"compile_dir": "", "compile_dir_required": False})
     assert compiler.work_dir_status()["chosen"] == "" and not compiler.work_dir_status()["required"]

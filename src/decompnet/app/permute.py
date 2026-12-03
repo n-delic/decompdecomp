@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import consoles, permuter_gen, scoring, seeds, toolchains
-from ..compiler import WorkDirProblem
+from ..compiler import WorkDirProblem, work_parent
 from ..hostenv import NO_WINDOW
 from ..network import NetworkError
 from ..permuter import mutate
@@ -287,6 +287,8 @@ class Permuter:
             db.execute("DELETE FROM claims WHERE function_id=? AND agent_id=?", (fn["id"], agent.id))
 
     def _permute(self, agent, proj, fn, st: State) -> None:
+        if not self.net.fork_slug(proj["slug"]):  # (a fork's build never uses the compile folder)
+            work_parent()  # WorkDirProblem before the hold: a turn that can't compile isn't counted (permuted)
         if st.stop.is_set() or not self._hold(agent, fn):
             return
         st.add(tried=1)
