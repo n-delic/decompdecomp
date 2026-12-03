@@ -52,6 +52,9 @@ out. Read them first.** In short:
   skips when it isn't there; use or extend a demo game instead.
 - Don't add a dependency for a few lines. capstone, pyelftools and httpx are already there.
 - Errors shown to users or agents are sentences they can act on.
+- A file written for every compile goes in a folder made with `tempfile` in `compiler.work_parent()`, never in
+  the project's folder or `~/Decomp`: the permuters compile millions of times, and what they write there wears
+  users' SSDs (docs/GUIDE.md, "Compiles and your SSD").
 - `uv run ruff check src tests projects` passes. There's no formatter: don't reformat code you didn't change.
 - **The TUI reads the API.** `decomp serve`'s terminal front end (`src/decompnet/app/tui`) is a client of the
   `/api/` routes, and `tests/test_tui.py` runs it against the real app. If your change to a route fails that test,

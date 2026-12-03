@@ -256,7 +256,8 @@ WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
 # How hard a commit waits for the disk. In WAL mode, NORMAL writes each commit to the log without waiting for the
 # drive to have it, and waits only at checkpoints. The database can't be damaged by that: a crash of the app keeps
 # every commit, and a power cut or a crash of the whole system can lose the last few, never the file. FULL waited
-# for the drive at every commit: thousands an hour from agents and the permuters, each a forced write to the SSD.
+# for the drive at every commit: thousands an hour from agents and the permuters, each a forced write to the SSD
+# (docs/GUIDE.md, "Compiles and your SSD").
 SYNCHRONOUS = "NORMAL"
 IN_MEMORY = ":memory:"  # a database only its own connection sees: reads go through the writer's connection
 

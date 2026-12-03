@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import logging
 import os
 import posixpath
 import secrets
@@ -28,6 +29,7 @@ INSTALL = "In PowerShell as administrator: wsl --install (then restart Windows a
 _lock = threading.Lock()
 _status: tuple[bool, str, float] | None = None
 _mount: str | None = None
+log = logging.getLogger("decompdecomp")
 _tools_lock = threading.Lock()
 _prepared_tools: set[str] = set()
 
@@ -131,9 +133,37 @@ def mount() -> str:
     return _mount
 
 
+# /dev/shm when it's there, can be written, gives 32-bit inode numbers and has room (256 MB, compiler.ROOM_NEEDED);
+# else /tmp. Either way it says the room /dev/shm has, for the log.
+_STAGE_ROOT = ("free=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $4}'); echo \"shm ${free:-none} KB free\"; "
+               "if [ -d /dev/shm ] && [ -w /dev/shm ] && ! grep -q ' /dev/shm tmpfs .*inode64' /proc/mounts "
+               "&& [ \"${free:-0}\" -ge 262144 ]; then echo /dev/shm; else echo /tmp; fi")
+
+
+@functools.cache
+def _stage_root() -> str:
+    """Where run(stage=...) folders go inside WSL: /dev/shm, which is memory, when the distribution has it, else /tmp.
+    WSL's /tmp is on its virtual disk, a file on the Windows drive, so each compile there was a write to the SSD.
+    Not a /dev/shm mounted with inode64: the old 32-bit compilers stage because their inode numbers are 32 bits
+    (run), and inode64 gives tmpfs files numbers past that."""
+    try:
+        code, out = _run(["-e", "sh", "-c", _STAGE_ROOT], 60)
+    except (OSError, subprocess.SubprocessError) as e:
+        log.warning("WSL compiles stage in /tmp, on WSL's virtual disk: WSL didn't say whether /dev/shm can take them (%s)", e)
+        return "/tmp"
+    lines = out.strip().splitlines() if not code else []
+    root = "/dev/shm" if lines[-1:] == ["/dev/shm"] else "/tmp"
+    room = next((line for line in lines if line.startswith("shm ")), "shm: no answer")
+    if root == "/tmp":
+        log.warning("WSL compiles stage in /tmp, on WSL's virtual disk: its /dev/shm can't take them (%s)", room)
+    else:
+        log.info("WSL compiles stage in /dev/shm (%s)", room)
+    return root
+
+
 def stage_dir() -> str:
     """A new folder in WSL's own file system, for run(stage=...)."""
-    return f"/tmp/decompnet-{secrets.token_hex(8)}"
+    return f"{_stage_root()}/decompnet-{secrets.token_hex(8)}"
 
 
 def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
