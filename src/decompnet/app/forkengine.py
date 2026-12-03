@@ -4277,7 +4277,7 @@ class ForkEngine:
                 **consoles.get(cfg.get("platform")).project_facts(),
                 "repo_url": cfg.get("repo_url"), "fork_kind": cfg.get("fork_kind"), "version": cfg.get("version"),
                 "origin": cfg.get("origin"), "compiler_name": cfg.get("compiler"), "versions": [],
-                "ready": bool(cfg.get("ready")), "needs": None,
+                "compiler_label": self._compiler_label(cfg, {}), "ready": bool(cfg.get("ready")), "needs": None,
                 "rom": {"game_code": cfg.get("version") or "", "region": consoles.name(cfg.get("platform")),
                         "title": proj["name"]},
                 "compiler": {"toolchain": "project", "name": "Project's own build", "flags": [], "installed": True,
@@ -4295,18 +4295,20 @@ class ForkEngine:
             self._preflight_once(slug)
         m = cfg.get("measures") or {}
         need = fp.needs(cfg.get("version")) if not cfg.get("ready") else None
+        facts = self._compiler_facts(fp, cfg) if cfg.get("ready") else {}
         return {
             "slug": slug, "title": proj["name"], "description": proj["description"], "kind": "fork",
             **consoles.get(cfg.get("platform")).project_facts(),
             "repo_url": cfg.get("repo_url"), "fork_kind": cfg.get("fork_kind"), "version": cfg.get("version"),
             "origin": cfg.get("origin"), "compiler_name": cfg.get("compiler"),
+            "compiler_label": self._compiler_label(cfg, facts),
             "versions": fp.versions(), "ready": bool(cfg.get("ready")), "needs": need,
             "rom": {"game_code": cfg.get("version") or "", "region": consoles.name(cfg.get("platform")),
                     "title": proj["name"]},
             "compiler": {"toolchain": "project", "name": "Project's own build", "flags": [], "installed": True,
                          "proprietary": False, "supported": True},
             "compilers": [],
-            **(self._compiler_facts(fp, cfg) if cfg.get("ready") else {}),
+            **facts,
             "functions": agg["total"] or 0, "matched": agg["matched"] or 0, "bytes": agg["bytes"] or 0,
             "matched_bytes": agg["matched_bytes"] or 0, "set_aside": agg["set_aside"] or 0,
             "set_aside_bytes": agg["set_aside_bytes"] or 0, "attempts": agg["attempts"] or 0,
@@ -4318,6 +4320,17 @@ class ForkEngine:
             # why it doesn't build on this computer (preflight; checked once a run when its page first opens)
             "build_problem": cfg.get("build_problem") if cfg.get("ready") else None,
         }
+
+    @staticmethod
+    def _compiler_label(cfg: dict, facts: dict) -> str:
+        """The compiler the project header names, by its console's name for it ("Visual C++ 14.16 (2017)",
+        "CodeWarrior GC/1.3.2"): the one the project builds with now, as Settings names it (_compiler_facts, which
+        follows a compiler changed in Settings), else the one it was started with; "" when it has none.
+        (`compiler_name` is that one's id: the header once put "CodeWarrior" before any id, from when every project
+        started from scratch was a GameCube, Wii or DS one, and a PC game's read "CodeWarrior MSVC/14.16".)"""
+        if facts:
+            return facts["compiler"]["name"]
+        return consoles.compiler_name(cfg["compiler"]) if cfg.get("compiler") else ""
 
     def _scope_facts(self, proj, fp: ForkProject, cfg: dict) -> dict:
         """What the project covers, for its page and Settings: `scope`, `left_out` (functions its progress leaves
