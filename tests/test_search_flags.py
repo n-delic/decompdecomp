@@ -52,6 +52,36 @@ def test_a_project_with_the_wrong_flags_hears_which_ones_match(built, tmp_path):
         net.search_flags(agent, slug, "func_800007D0")
 
 
+@pytest.mark.parametrize("toolchain", ["agbcc", "old_agbcc", "agbcc-own-0123abcd"])
+def test_agbcc_gets_only_flags_it_accepts(toolchain):
+    """The generic GCC list asked agbcc for scheduling switches it refuses; a user's own build gets the same list."""
+    variants = RomNetwork(":memory:", ".").flag_variants(toolchain, ["-mthumb-interwork", "-O2"])
+    assert variants[0] == ["-mthumb-interwork", "-O2"] and ["-O2"] in variants
+    assert ["-mthumb-interwork", "-O1"] in variants
+    assert (["-mthumb-interwork", "-O2", "-fprologue-bugfix"] in variants) == (not toolchain.startswith("old_"))
+    assert not any("schedule" in flag or flag.startswith(("-g", "-G")) for v in variants for flag in v)
+    assert ["-mthumb-interwork", "-O2"] in RomNetwork(":memory:", ".").flag_variants(toolchain, ["-O2"])
+
+
+def test_a_console_without_a_compiler_map_still_compares_installed_compilers(tmp_path, monkeypatch):
+    """"Find better compiler settings" was hidden on consoles without a compiler map (GBA had none): the comparison
+    builds no map, only the survey reads one."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    cfg = {"kind": "rom", "platform": "ps3", "compiler": {"toolchain": "ps3dev-gcc", "flags": ["-O2"]}}
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,config) VALUES(?,?,?,?)",
+                         ("demo", "Demo", str(tmp_path), json.dumps(cfg))).lastrowid
+        db.execute("INSERT INTO functions(project_id,name,vram,n_insns,best_source,best_score) VALUES(?,?,?,?,?,?)",
+                   (pid, "func_00010000", 0x10000, 4, "int f(void){return 0;}", 100))
+    monkeypatch.setattr(net, "_comparison_candidates", lambda *a: [("ps3dev-gcc", ("-O2",))])
+    monkeypatch.setattr(net, "_comparison_digest", lambda *a: "digest")
+    monkeypatch.setattr(net, "_judge_with", lambda *a: (False, SimpleNamespace(percent=90), ""))
+    said = net.run_compiler_comparison("demo", log=lambda line: None)
+    assert said["tried"] == 1 and said["improvements"][0]["best"] == 90
+    with pytest.raises(Exception, match="no compiler map"):
+        net.survey_compilers("demo")
+
+
 @pytest.mark.parametrize("toolchain", ["gcc-2.7.2-kmc", "ee-gcc-2.95.3"])
 @pytest.mark.parametrize("debug", [None, "-g", "-g2", "-g3"])
 def test_gcc_debug_search_replaces_the_debug_level(toolchain, debug):
@@ -68,7 +98,7 @@ def test_gcc_debug_search_replaces_the_debug_level(toolchain, debug):
 
 @pytest.mark.parametrize("toolchain,platform", [
     ("gcc-2.7.2-kmc", "n64"), ("gcc-2.7.2-psx", "ps"), ("ee-gcc-2.95.3", "ps2"), ("ps3dev-gcc", "ps3"),
-    ("ido-7.1", "n64"), ("mwcps2-3.0.1", "ps2"), ("pspsnc-1.2.7503", "psp")])
+    ("ido-7.1", "n64"), ("mwcps2-3.0.1", "ps2"), ("pspsnc-1.2.7503", "psp"), ("agbcc", "gba")])
 def test_the_cap_never_cuts_a_variant(monkeypatch, toolchain, platform):
     """A new entry used to push the last ones off the list without a word: the cap holds the longest list a family
     makes, whatever the function's own flags are."""

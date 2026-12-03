@@ -43,10 +43,10 @@ def machine_draft(store, fn, source: str | None) -> bool:
 
 # Flag search (search_flags): the flags of each compiler family worth trying
 FLAG_FAMILIES = (("ido", "ido"), ("mwcps2", "mwcps2"), ("mwccpsp", "mwcps2"), ("ee-gcc", "ee"), ("gcc", "gcc"),
-                 ("psp-gcc", "gcc"), ("pspsnc", "snc"))
+                 ("psp-gcc", "gcc"), ("pspsnc", "snc"), ("agbcc", "agbcc"), ("old_agbcc", "old_agbcc"))
 FLAG_LEVELS = {"gcc": ("-O1", "-O2", "-O3", "-Os"), "ee": ("-O1", "-O2", "-O3", "-Os"),
                "ido": ("-O1", "-O2", "-O3", "-g"), "mwcps2": ("-O1", "-O2", "-O3", "-O4"),
-               "snc": ("-O0", "-O1", "-O2", "-O4")}  # SNC: -O3 builds as -O2 and -O5 as -O4; it has no -Os
+               "agbcc": ("-O1", "-O2", "-O3", "-Os"), "old_agbcc": ("-O1", "-O2", "-O3", "-Os"), "snc": ("-O0", "-O1", "-O2", "-O4")}  # SNC: -O3 builds as -O2 and -O5 as -O4; it has no -Os
 # (an entry with a space is one variant of several flags. A library function in an N64 game was built with GCC's
 # scheduling off: -fno-schedule-insns2 took its strcmp from 97.2% to 99.1%, and both passes off matched it once the
 # C read its loads in the game's order)
@@ -59,7 +59,12 @@ FLAG_EXTRAS = {"gcc": ("-fno-strength-reduce", "-fno-schedule-insns", "-fno-sche
                        "-fno-expensive-optimizations", "-fno-schedule-insns -fno-schedule-insns2",
                        "-fno-cse-follow-jumps -fno-cse-skip-blocks"),
                "ee": ("-fno-strength-reduce", "-fno-schedule-insns", "-fno-common"),
-               "ido": (), "mwcps2": (), "snc": ("-Xsched=0",)}  # SNC's instruction scheduling off
+               "ido": (), "mwcps2": (), "snc": ("-Xsched=0",),  # SNC's instruction scheduling off
+               # agbcc (GCC 2.95 for the GBA) refuses the usual scheduling switches; -fprologue-bugfix is its own
+               "agbcc": ("-fno-strength-reduce", "-fno-expensive-optimizations",
+                         "-fno-cse-follow-jumps -fno-cse-skip-blocks", "-fprologue-bugfix"),
+               "old_agbcc": ("-fno-strength-reduce", "-fno-expensive-optimizations",
+                             "-fno-cse-follow-jumps -fno-cse-skip-blocks")}  # it refuses -fprologue-bugfix
 SMALL_DATA_SIZES = (0, 8)
 # Each variant costs one compile and judge, in search_flags and in every pass that walks the list (preflight, profile
 # probes, source preparation), so a flag shown only by one symptom belongs in a probe (profile_hypotheses) instead.
@@ -376,7 +381,7 @@ class CompilerMixin:
             raise NetworkError("A compiler comparison is already running for this project. Wait for it to finish.")
         try:
             check = getattr(log, 'check_cancel', None)
-            with compiler.cancellable(check):
+            with compiler.cancellable(check or (lambda: None)):  # a plain log (scripts, tests) can't be stopped
                 if check:
                     check()
                 return self.survey_compilers(slug, log=log, all_installed=True, function=function,
@@ -429,9 +434,10 @@ class CompilerMixin:
         self._rom_only(slug, "the compiler survey")
         proj = self._project(slug)
         phase_done('Project settings',began)
-        if not self.is_rom(proj) or arch.COMPILER_MAP not in self.console(proj).features:
+        # An installed-compiler comparison only compiles and judges, so every ROM console has it (GBA games had no
+        # panel while they lacked a compiler map it never builds); the survey reads the map.
+        if not self.is_rom(proj) or not all_installed and arch.COMPILER_MAP not in self.console(proj).features:
             raise NetworkError(f"{self.console(proj).name} has no compiler map yet")
-        # A bulk comparison can judge pairs without building a compiler map first.
         cached=self._cmaps.get(proj['id'])
         cmap=cached[1] if all_installed and cached else (None if all_installed else self.compiler_map(proj))
         cfg = self.cfg(proj)
@@ -1089,6 +1095,9 @@ class CompilerMixin:
             for g in SMALL_DATA_SIZES:
                 if base[at] != str(g):
                     out.append(base[:at] + [str(g)] + base[at + 1:])
+        elif family in ("agbcc", "old_agbcc"):  # whether the game's Thumb code can be called from ARM code changes every return
+            interwork = "-mthumb-interwork"
+            out.append([f for f in base if f != interwork] if interwork in base else [interwork, *base])
         out += [v for v in CompilerMixin.debug_flag_variants(toolchain, base) if v not in out]
         out += [[*base, *extra.split()] for extra in extras if not set(extra.split()) <= set(base)]
         return out[:MAX_FLAG_VARIANTS]

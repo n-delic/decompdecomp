@@ -2493,7 +2493,7 @@ function renderCompilerParts(a) {
 for (const id of ["compilerGroup", "compilerSort"]) $(id).onchange = () => { if (compilerPartsAnswer) renderCompilerParts(compilerPartsAnswer); };
 function renderCompilerAnswer(a) {
   $("compilerCleanup").hidden = S.ov.kind === "fork";
-  $("installedCompilerTest").hidden = S.ov.kind === "fork" || !a.mips;
+  $("installedCompilerTest").hidden = S.ov.kind === "fork";  // every ROM console, with a compiler map or not
   const parts = a.parts || [];
   const defaultOpen = $("compilerAnswer").querySelector("[data-default-functions]")?.open;
   setHtml($("compilerAnswer"), `<div class="compiler-default"><span class="small muted">Default settings</span><div><b>${esc(a.compiler)}</b></div><code class="compiler-arguments">${esc(a.flags || "No arguments")}</code></div>

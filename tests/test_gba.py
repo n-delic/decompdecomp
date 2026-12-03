@@ -592,6 +592,33 @@ def test_the_export_rebuilds_the_demo(gba_project):
     assert not any("no longer matches" in why for _, why in result.get("fallback", []))
 
 
+@pytest.mark.skipif(MILESTONE_MISSING, reason="needs " + ", ".join(MILESTONE_MISSING))
+def test_the_compiler_comparison_finds_and_applies_the_demos_flags(tmp_path):
+    """Right C under the wrong project flags: the comparison finds the flags that match and applies them, and every
+    variant it tries is one agbcc builds with."""
+    _build_demo()
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(ROM, confirmed=True, log=lambda *_: None)
+    agent, _ = net.local_agent("gba-flags")
+    said = net.edit_context(agent, slug, "", _game_context(), "the demo's types")
+    assert said.startswith("✅"), said
+    _name_demo(net, slug)
+    net._update_cfg(slug, lambda c: c["compiler"].__setitem__("flags", ["-mthumb-interwork", "-O1"]))
+    for function in ("entity_spawn", "player_take_damage", "count_alive_entities", "game_tick"):
+        name, source = _game_function(net, slug, function)
+        matched = net.attempt(agent, name, source, slug)["matched"]
+        net.release(agent, name, "", slug)
+        if not matched:
+            break
+    assert not matched, "every sample matches at -O1 too"
+    assert "MATCHES with" in net.search_flags(agent, slug, name, source=source)
+    result = net.run_compiler_comparison(slug, log=lambda *_: None, function=name, apply_matches=True)
+    ranked = result["comparison"]["ranked"]
+    assert result["applied_count"] == 1, result
+    assert all(r["percent"] is not None for r in ranked), [r for r in ranked if r["percent"] is None]
+    assert net._function(name, slug)["status"] == "matched"
+
+
 def test_the_permuter_uses_the_gcc_weights_for_agbcc():
     from decompnet.app.permute import weight_family
 
