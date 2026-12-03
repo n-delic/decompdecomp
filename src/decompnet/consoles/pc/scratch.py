@@ -1953,6 +1953,7 @@ def _source_units(functions: list[Function], pe: PE | None, sources: dict[int, s
 
     starts = sorted(sources)
     keys: dict[str, str] = {}
+    taken: set[str] = set()
     out: dict[str, list[Function]] = {}
     rest = []
     for fn in functions:
@@ -1964,12 +1965,27 @@ def _source_units(functions: list[Function], pe: PE | None, sources: dict[int, s
         if source not in keys:
             stem = re.sub(r"[^A-Za-z0-9_]", "_", source.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]) or "unit"
             key, n = stem, 2
-            while key in keys.values() or re.fullmatch(r"text_[0-9A-F]{8,16}", key):
+            while _unit_taken(key, taken):
                 key, n = f"{stem}_{n}", n + 1
             keys[source] = key
+            taken.add(key.casefold())
         out.setdefault(keys[source], []).append(fn)
     out.update(units(rest, pe))
     return dict(sorted(out.items(), key=lambda unit: unit[1][0].addr))
+
+
+# Names Windows keeps for devices: a file named con.cpp or Com1.obj can't be made there, whatever its case.
+RESERVED_NAMES = frozenset({"con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)),
+                            *(f"lpt{n}" for n in range(1, 10))})
+
+
+def _unit_taken(key: str, taken: set[str]) -> bool:
+    """Whether a source file's unit can't be named `key`: another file has it (`taken`, casefolded, because macOS's and
+    Windows' file systems ignore case, so Util and util would write the same src/auto/Util.cpp and Util.obj), it's
+    a name Windows keeps for a device, or it looks like the name of a file without debug information (text_<address>,
+    any case)."""
+    folded = key.casefold()
+    return folded in taken or folded in RESERVED_NAMES or re.fullmatch(r"text_[0-9a-f]{8,16}", folded) is not None
 
 
 def _entry(pe: PE, f: Function) -> dict:

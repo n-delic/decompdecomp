@@ -310,6 +310,29 @@ def test_functions_go_in_the_games_own_source_files():
         "text_00401000": [0x401000], "thing": [0x401010, 0x401040], "thing_2": [0x401020, 0x401030]}
 
 
+def test_source_files_whose_names_differ_only_in_case_get_two_units():
+    """The game's Util.cpp and the C library's util.c: on macOS's and Windows' file systems, which ignore case, units
+    named Util and util would both write src/auto/Util.cpp and Util.obj."""
+    fns = [scratch.Function(a, 0x10, f"_func_{a:08X}") for a in (0x401000, 0x402000)]
+    got = scratch.units(fns, None, {0x401000: "C:/game/Util.cpp", 0x402000: "f:/vc98/crt/src/util.c"})
+    assert list(got) == ["Util", "util_2"]
+
+
+def test_a_source_file_named_like_a_windows_device_gets_another_unit_name():
+    """CON.cpp, nul.c, com1.cpp: Windows can't make a file of a device's name, in any case."""
+    fns = [scratch.Function(a, 0x10, f"_func_{a:08X}") for a in (0x401000, 0x401010, 0x401020, 0x401030)]
+    sources = {0x401000: "C:/game/CON.cpp", 0x401010: "C:/game/nul.c", 0x401020: "C:/game/Com1.cpp",
+               0x401030: "C:/game/console.cpp"}
+    assert list(scratch.units(fns, None, sources)) == ["CON_2", "nul_2", "Com1_2", "console"]
+
+
+def test_a_source_file_named_like_a_unit_without_debug_information_gets_another_name():
+    """TEXT_00401000.cpp would be src/auto/text_00401000.cpp on macOS, the name of the file before it."""
+    fns = [scratch.Function(a, 0x10, f"_func_{a:08X}") for a in (0x401000, 0x401010)]
+    got = scratch.units(fns, None, {0x401010: "C:/game/TEXT_00401000.cpp"})
+    assert list(got) == ["text_00401000", "TEXT_00401000_2"]
+
+
 def test_a_project_gets_the_names_the_types_and_each_functions_brief(tmp_path):
     root, version = tmp_path / "p", "game"
     (root / "config" / version).mkdir(parents=True)
