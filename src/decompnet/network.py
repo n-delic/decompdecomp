@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import agents, scoring
-from .compiler import compile_source
+from .compiler import WorkDirProblem, compile_source
 from .elfobj import FunctionObj, Reloc, extract_function
 from .project import compiler_config, compiler_for
 from .store import Store
@@ -466,6 +466,8 @@ class Network:
     def __init__(self, db_path: str | Path, claim_ttl: int = CLAIM_TTL):
         self.store = Store(db_path)
         self.claim_ttl = claim_ttl
+        # (slug, why) -> None: the app stops the project's helpers when the compile folder can't be used (_compile)
+        self.on_compiles_stopped = None
         self._pool = ThreadPoolExecutor(max_workers=8)
         # (agent id, function id) -> its last compile's diff rows and their legend, for last_diff
         self._last_diffs: dict[tuple[int, int], tuple[list, str]] = {}
@@ -639,11 +641,20 @@ class Network:
         return row["name"] if row else "?"
 
     def _compile(self, proj, header: str, source: str, fn=None):
-        """Compiled with the project's compiler, or for `fn` the one its address range is built with."""
+        """Compiled with the project's compiler, or for `fn` the one its address range is built with.
+
+        When the compile folder the user requires can't be used (compiler.WorkDirProblem), the project's helper
+        agents are stopped (on_compiles_stopped, the app's) before it goes on up: a disk problem is nothing an agent
+        can fix, and every tool call it made meanwhile would cost tokens for nothing."""
         cfg = json.loads(proj["config"])
         if fn is not None and cfg.get("compiler_ranges"):
             cfg = {**cfg, "compiler": compiler_for(cfg, fn["vram"])}
-        return compile_source(compiler_config(Path(proj["root"]), cfg), header, source)
+        try:
+            return compile_source(compiler_config(Path(proj["root"]), cfg), header, source)
+        except WorkDirProblem as e:
+            if self.on_compiles_stopped is not None:
+                self.on_compiles_stopped(proj["slug"], str(e))
+            raise
 
     def _evaluate(self, fn, proj, obj: bytes) -> tuple[FunctionObj | None, bool | None, list[str]]:
         """(candidate, verdict, problems) for a compiled object. verdict None means: decide by comparing

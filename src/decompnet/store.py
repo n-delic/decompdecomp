@@ -253,6 +253,12 @@ END;
 # The write-ahead log is cut back to this after a checkpoint. Without a limit it never shrinks: the owner's grew to
 # 90 MB beside a 172 MB database, and every start read through it.
 WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
+# How hard a commit waits for the disk. In WAL mode, NORMAL writes each commit to the log without waiting for the
+# drive to have it, and waits only at checkpoints. The database can't be damaged by that: a crash of the app keeps
+# every commit, and a power cut or a crash of the whole system can lose the last few, never the file. FULL waited
+# for the drive at every commit: thousands an hour from agents and the permuters, each a forced write to the SSD
+# (docs/GUIDE.md, "Compiles and your SSD").
+SYNCHRONOUS = "NORMAL"
 IN_MEMORY = ":memory:"  # a database only its own connection sees: reads go through the writer's connection
 
 
@@ -265,6 +271,7 @@ class Store:
         self.conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.execute(f"PRAGMA synchronous={SYNCHRONOUS}")
         self.conn.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
