@@ -4,6 +4,7 @@ stage folder; the database's syncs. A deep permuter search compiles every varian
 
 import errno
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -172,7 +173,7 @@ def test_wsls_probe_skips_a_shared_memory_with_64_bit_inodes(tmp_path):
         mounts.write_text(f"tmpfs /dev/shm tmpfs {options} 0 0\n")
         probe = _probe(mounts, "1048576")
         said = subprocess.run(["sh", "-c", probe], capture_output=True, text=True).stdout.split()
-        assert said[-1] == root and said[0] == "shm"
+        assert said[-1] == root and said[0] == "distro" and "shm" in said
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs the probe with the system's sh")
@@ -182,7 +183,7 @@ def test_wsls_probe_skips_a_full_shared_memory(tmp_path, free, root):
     mounts.write_text("tmpfs /dev/shm tmpfs rw,nosuid,nodev 0 0\n")
     probe = _probe(mounts, free)
     said = subprocess.run(["sh", "-c", probe], capture_output=True, text=True).stdout.split("\n")
-    assert said[0] == f"shm {free or 'none'} KB free" and said[1] == root
+    assert said[0].startswith("distro ") and said[1] == f"shm {free or 'none'} KB free" and said[2] == root
 
 
 def test_the_linux_runners_transfer_goes_where_compiles_work(tmp_path, monkeypatch, no_temp_vars):
@@ -755,3 +756,157 @@ def test_a_folder_seen_as_a_mount_point_must_stay_one(tmp_path, monkeypatch, no_
 def test_settings_keep_whether_the_folder_is_a_mount_point():
     assert compiler.is_mount_point(os.path.abspath(os.sep)) and not compiler.is_mount_point("")
     assert not compiler.is_mount_point("relative") and not compiler.is_mount_point("/no/such/folder")
+
+
+
+# The PS2 report (EE-GCC 2.95.2 on Windows 11): a Linux-only compiler there runs in WSL, and its work folder (the source,
+# a copy of the project's headers) went to Windows' TEMP, on the SSD, for every compile before WSL copied it in.
+
+def test_a_wsl_compile_works_in_wsls_memory_when_no_folder_is_chosen(tmp_path, monkeypatch, no_temp_vars):
+    shm = tmp_path / "wsl-dev-shm"
+    shm.mkdir()
+    monkeypatch.setattr(wsl, "windows_shm", lambda: str(shm))
+    used = []
+    monkeypatch.setattr(compiler, "_compile_in", lambda cfg, h, s, parent: used.append(parent) or
+                        compiler.CompileResult(True, b"", ""))
+    compile_source(CompilerConfig(cmd=WHERE, sandbox="none", wsl=True), "", "int f(void) { return 1; }")
+    compile_source(CompilerConfig(cmd=WHERE, sandbox="none"), "", "int f(void) { return 1; }")
+    assert used == [str(shm), compiler.work_parent()]  # (a compile that doesn't run in WSL: as before)
+    ram = tmp_path / "ramdisk"
+    ram.mkdir()
+    monkeypatch.setattr(wsl, "sees", lambda folder: True)
+    compiler.configure_work_dir(str(ram))  # (a folder the user chose comes first)
+    used.clear()
+    compile_source(CompilerConfig(cmd=WHERE, sandbox="none", wsl=True), "", "int f(void) { return 1; }")
+    assert used == [str(ram)]
+
+
+def test_wsls_memory_as_windows_reaches_it(tmp_path, monkeypatch):
+    """\\\\wsl.localhost\\<distribution>\\dev\\shm, from the distribution WSL's probe named; only when its /dev/shm can
+    take compiles."""
+    monkeypatch.setattr(wsl.sys, "platform", "win32")
+    monkeypatch.setattr(wsl, "_run", lambda args, timeout: (0, "distro Debian\nshm 4044620 KB free\n/dev/shm\n"))
+    seen = []
+    monkeypatch.setattr(wsl.os.path, "isdir", lambda p: seen.append(p) or p.startswith("\\\\wsl.localhost\\"))
+    wsl._forget_stage_root()
+    try:
+        assert wsl.windows_shm() == "\\\\wsl.localhost\\Debian\\dev\\shm"
+        monkeypatch.setattr(wsl.os.path, "isdir", lambda p: p.startswith("\\\\wsl$\\"))  # (Windows 10)
+        assert wsl.windows_shm() == "\\\\wsl$\\Debian\\dev\\shm"
+        monkeypatch.setattr(wsl, "_stage_root", lambda: "/tmp")
+        assert wsl.windows_shm() is None
+    finally:
+        wsl._forget_stage_root()
+
+
+def test_wsl_finds_its_own_files_from_their_windows_path(monkeypatch):
+    monkeypatch.setattr(wsl.sys, "platform", "win32")
+    assert wsl.path("\\\\wsl.localhost\\Debian\\dev\\shm\\decompnet-1\\func.c") == "/dev/shm/decompnet-1/func.c"
+    assert wsl.path("\\\\wsl$\\Debian\\dev\\shm") == "/dev/shm"
+
+
+# The PC report (a Mac Studio, many Deep permuter searches at once): a project built with its own build writes its
+# unit's object for every try, and ninja its log and deps beside it. forks/memory.py keeps that folder in memory.
+
+def _project(tmp_path: Path) -> tuple[Path, list[Path]]:
+    root = tmp_path / "games" / "game-game"
+    objs = root / "build" / "game" / "src" / "auto"
+    objs.mkdir(parents=True)
+    (objs / "text_00401000.obj").write_bytes(b"built")
+    (root / "build" / "game" / "target").mkdir()
+    return root, [objs / "text_00401000.obj", objs / "text_00402000.obj"]
+
+
+def test_a_projects_objects_folder_is_build_version_and_the_first_folder_its_objects_share(tmp_path):
+    from decompnet.forks import memory
+
+    root, bases = _project(tmp_path)
+    assert memory.objects_dir(root, bases) == root / "build" / "game" / "src"
+    assert memory.objects_dir(root, [None, *bases]) == root / "build" / "game" / "src"
+    assert memory.objects_dir(root, [root / "out" / "a.o"]) is None  # (laid out otherwise: left alone)
+    assert memory.objects_dir(root, [root / "build" / "a.o"]) is None
+    assert memory.objects_dir(root, []) is None
+
+
+def test_a_projects_objects_move_to_memory_and_back(tmp_path):
+    from decompnet.forks import memory
+
+    root, bases = _project(tmp_path)
+    ram = tmp_path / "ramdisk"
+    ram.mkdir()
+    folder = memory.objects_dir(root, bases)
+    target = memory.place(root, folder, str(ram))
+    assert target.parents[3] == ram / memory.FOLDER  # <compile folder>/decompdecomp-builds/<project>/build/game/src
+    assert os.path.islink(folder) or os.path.isjunction(folder)
+    assert (folder / "auto" / "text_00401000.obj").read_bytes() == b"built"  # (what was built came along)
+    assert (target / "auto" / "text_00401000.obj").is_file()
+    (folder / "auto" / "text_00402000.obj").write_bytes(b"a try")  # the build writes through the link: in memory
+    assert (target / "auto" / "text_00402000.obj").read_bytes() == b"a try"
+    assert (root / "build" / "game" / "target").is_dir() and not os.path.islink(root / "build" / "game" / "target")
+    assert memory.place(root, folder, str(ram)) == target  # (nothing to do: one link checked)
+    shutil.rmtree(target)  # a restart: the RAM disk is empty
+    assert memory.place(root, folder, str(ram)) == target and target.is_dir()
+    assert memory.place(root, folder, None) == folder  # no compile folder in memory: an ordinary folder again
+    assert folder.is_dir() and not os.path.islink(folder)
+    assert ram.is_dir() and (ram / memory.FOLDER).is_dir()  # (the link went, never what it pointed to)
+
+
+def test_two_projects_of_one_name_never_share_objects(tmp_path):
+    from decompnet.forks import memory
+
+    ram = tmp_path / "ramdisk"
+    ram.mkdir()
+    one, bases_one = _project(tmp_path / "home1")
+    two, bases_two = _project(tmp_path / "home2")
+    a = memory.place(one, memory.objects_dir(one, bases_one), str(ram))
+    b = memory.place(two, memory.objects_dir(two, bases_two), str(ram))
+    assert a != b and one.name == two.name
+
+
+def test_the_objects_of_a_project_thats_gone_are_cleared(tmp_path):
+    from decompnet.forks import memory
+
+    ram = tmp_path / "ramdisk"
+    ram.mkdir()
+    kept, bases_kept = _project(tmp_path / "kept")
+    gone, bases_gone = _project(tmp_path / "gone")
+    a = memory.place(kept, memory.objects_dir(kept, bases_kept), str(ram))
+    b = memory.place(gone, memory.objects_dir(gone, bases_gone), str(ram))
+    memory._unlink(memory.objects_dir(gone, bases_gone))
+    shutil.rmtree(tmp_path / "gone")
+    memory.prune(str(ram))
+    assert a.is_dir() and not b.exists()
+
+
+def test_a_projects_build_puts_its_objects_in_memory_and_its_temporary_files_there(tmp_path, monkeypatch,
+                                                                                   no_temp_vars):
+    """ForkProject's build steps: the objects folder placed before each, and the step's TMPDIR in the compile folder."""
+    from decompnet.forks.project import ForkProject, Unit
+
+    root, bases = _project(tmp_path)
+    ram = tmp_path / "ramdisk"
+    ram.mkdir()
+    compiler.configure_work_dir(str(ram))
+    fp = ForkProject(root)
+    monkeypatch.setattr(ForkProject, "units", lambda self: [Unit(b.stem, None, b, None, False, None) for b in bases])
+    name = "TEMP" if os.name == "nt" else "TMPDIR"
+    code, said, _ = fp._execute([sys.executable, "-c", f"import os; print(os.environ[{name!r}])"], lambda *_: None,
+                                60, None)
+    assert code == 0 and said[-1].strip() == str(ram)
+    folder = root / "build" / "game" / "src"
+    assert os.path.islink(folder) or os.path.isjunction(folder)
+    compiler.configure_work_dir()  # no compile folder: back on the disk at the next step
+    fp._execute([sys.executable, "-c", "pass"], lambda *_: None, 60, None)
+    assert folder.is_dir() and not os.path.islink(folder)
+
+
+def test_with_require_it_a_projects_build_stops_its_helpers_and_doesnt_run(tmp_path, monkeypatch, no_temp_vars):
+    from decompnet.app.forkengine import ForkEngine
+
+    told = []
+    engine = ForkEngine.__new__(ForkEngine)
+    engine.net = type("Net", (), {"on_compiles_stopped": staticmethod(lambda slug, why: told.append((slug, why)))})()
+    compiler.configure_work_dir(str(tmp_path / "gone"), required=True)
+    with pytest.raises(compiler.WorkDirProblem, match="isn't there"):
+        engine._build_units({"id": 1, "slug": "game"}, None, [])
+    assert told and told[0][0] == "game"

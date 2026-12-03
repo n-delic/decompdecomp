@@ -310,9 +310,15 @@ adds up: one Mac wrote 36.9 TB in a week. Where those files go:
 - Without one, the folder `TMPDIR` names (or `TEMP` or `TMP`).
 - Without those, on Linux, `/dev/shm`, which is memory: nothing to set up.
 - Otherwise the system's temp folder, which on macOS and Windows is on the SSD.
-- On Windows, the Linux-only compilers that run in WSL stage their files in WSL's `/dev/shm` when it has room,
-  instead of its `/tmp` on WSL's virtual disk, and keep their own temporary files there too. The log says which,
-  once per start.
+- On Windows, the Linux-only compilers that run in WSL (EE-GCC for PS2, the N64 and PS1 GCCs) work in WSL's
+  `/dev/shm` when it has room, reached from Windows as `\\wsl.localhost\<distribution>\dev\shm`: nothing to set up,
+  and nothing written to Windows' temp folder or WSL's virtual disk. A compile folder you choose comes first. The
+  log says which, once per start.
+- In a project built with its own build (PC, Xbox, PS4, GameCube, Wii, DS), each try rebuilds its unit's object,
+  and ninja rewrites its log beside it. When the compile folder is memory (a RAM disk you chose, or `/dev/shm` on
+  Linux), the folder those objects are built in (`build/<version>/src`) lives there, and the project keeps a link to
+  it (a junction on Windows). The original objects split from the game stay on the disk. After a restart the build
+  makes the missing objects again at its first run.
 
 A RAM disk is yours to make, and the app leaves it to you: make it 1 GB or more. On macOS,
 `hdiutil attach -nomount ram://2097152` makes a 1 GB one and prints its device (`/dev/disk4`, say);
@@ -350,8 +356,8 @@ itself loses power or crashes, the last few seconds of changes may not be there 
 than wear out SSDs.
 
 What still goes to the disk: what's worth keeping (matches, improvements, the attempts helper agents make, in the
-database) and, in a project built with its own build (fork mode, every Windows PC game), each try's source file and
-object in the project's folder, which its build reads there. A RAM disk doesn't change those yet.
+database); a project's source file, which a try changes and puts back (only from its first changed 4 KB); and, for a
+compiler run through Wine (the newer Visual C++ versions), its own temporary files in Wine's folder.
 
 ## On a server: decomp serve
 

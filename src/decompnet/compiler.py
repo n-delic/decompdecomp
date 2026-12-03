@@ -457,6 +457,18 @@ def work_parent() -> str | None:
     return folder
 
 
+def memory_parent() -> str | None:
+    """The compile folder when it's memory (a folder chosen in Settings or DECOMP_COMPILE_DIR, or Linux's /dev/shm),
+    for what a project's own build writes (forks/memory.py); None when compiles work in TMPDIR or the system's temp
+    folder, which keeping a project's objects in would gain nothing. Raises WorkDirProblem as work_parent does when the
+    folder the user requires can't be used."""
+    folder = work_parent()
+    with _WORK_LOCK:
+        saved = _CHOSEN[0]
+    chosen = normalize_work_dir(os.environ.get("DECOMP_COMPILE_DIR")) or saved
+    return folder if folder is not None and (folder == chosen or folder == str(SHM)) else None
+
+
 def active_work_parent() -> str | None:
     """Where a file a compile writes outside its work folder goes (WSL's script, the Linux runner's transfer file):
     in a compile, the folder that compile chose (None after a retry in the system's temp folder); outside one,
@@ -500,8 +512,12 @@ def compile_source(cfg: CompilerConfig, context_header: str, source: str, truste
         if required:
             _warn_once(parent, "wsl", why + ": WSL compiles stop until it's fixed (Settings, Compile folder)")
             raise WorkDirProblem(why)
-        _warn_once(parent, "wsl", why + ": WSL compiles use the system's temp folder meanwhile")
+        _warn_once(parent, "wsl", why + ": WSL compiles use WSL's /dev/shm or the system's temp folder meanwhile")
         parent = None
+    if parent is None and _sandbox_mode(cfg) == "wsl" and (shm := wsl.windows_shm()) is not None:
+        # No compile folder of the user's (or one WSL can't see): WSL's own memory, which Windows reaches too, rather
+        # than Windows' TEMP on the SSD. WSL then copies the work folder from memory to memory.
+        parent = shm
     for again in (False, True):
         try:
             return _compile_in(cfg, context_header, source, parent)

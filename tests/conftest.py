@@ -1,5 +1,8 @@
 import os
 import tempfile
+from pathlib import Path
+
+import pytest
 
 # the apps the tests start never look for updates on the network (tests/test_updates.py checks that part offline)
 os.environ.setdefault("DECOMP_UPDATES", "off")
@@ -33,3 +36,13 @@ def pytest_sessionfinish(session, exitstatus):
 
         wine.stop(Path(WINE_PREFIX))
         shutil.rmtree(WINE_PREFIX, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_memory_of_the_hosts(monkeypatch):
+    """Tests don't put compiles or projects' objects in the machine's real /dev/shm (compiler.SHM): a test that wants
+    it sets SHM to a folder of its own."""
+    from decompnet import compiler
+
+    monkeypatch.setattr(compiler, "SHM", Path("/nonexistent-shm-for-tests"))
+    monkeypatch.delenv("DECOMP_COMPILE_DIR", raising=False)  # (nor a RAM disk of the user's)
