@@ -12,6 +12,7 @@ import json
 import time
 from collections import OrderedDict
 
+from ..compiler import WorkDirProblem
 from ..network import NetworkError
 from ..project import compiler_for
 from . import permuter_local, workers
@@ -20,6 +21,8 @@ from .permute import Permuter, State
 # Its own worker, not the automatic permuter's "permuter" (network.MACHINE_AGENTS): sharing that name, a claim the
 # automatic permuter took between this search's turns looked like the search's own, and ended it (#244).
 AGENT = "deep-permuter"
+# How far short of the hold it wants a search's claim may be before it's written again (_renew)
+RENEW_SLACK = 60
 
 
 def max_searches() -> int:
@@ -94,6 +97,14 @@ class Search(Permuter):
         None made every project-mode turn end right after trial_run, untried (#244)."""
         now = time.time()
         expires = now + max(0, self.deadline - time.monotonic()) + 120
+        # Read first: the search's deadline is fixed, so the hold it wants hardly moves, and a write for every variant
+        # (millions in a long search) was a database commit, a write to the disk, for each compile.
+        held = self.net.store.one("SELECT expires_at FROM claims WHERE function_id=? AND agent_id=? AND expires_at>?",
+                                  fn["id"], agent.id, now)
+        if held is None:
+            return False
+        if held["expires_at"] >= expires - RENEW_SLACK:
+            return True
         with self.net.store.tx() as db:
             return db.execute("UPDATE claims SET expires_at=? WHERE function_id=? AND agent_id=? AND expires_at>?",
                               (expires, fn["id"], agent.id, now)).rowcount > 0
@@ -171,7 +182,10 @@ class Search(Permuter):
         self.tested += 1
         if self.held and not self._renew(agent, fn):  # (another worker may have it by now: record nothing for it)
             raise SearchLimit("The function is no longer held by this search")
-        score = super()._score(agent, proj, fn, source, best, fork)
+        try:
+            score = super()._score(agent, proj, fn, source, best, fork)
+        except WorkDirProblem as e:  # (not a variant that doesn't compile: none can until the folder is back)
+            raise SearchLimit(f"Compiles can't run, {e} (Settings, Compile folder)") from None
         if self.input_scope(proj, fn, fork) != scope:
             raise SearchLimit("Compiler, header or target changed; run the search again")
         if scope is not None:
@@ -249,6 +263,8 @@ def _run(net, slug: str, name: str, minutes: int, max_variants: int, log):
             reason = "Variant limit reached" if search.tested >= search.limit else "Time limit reached"
     except SearchLimit as error:
         reason = str(error)
+    except WorkDirProblem as error:  # (a turn checks the compile folder before it holds the function: permute.py)
+        reason = f"Compiles can't run, {error} (Settings, Compile folder)"
     finally:
         search.report()
     current = net._function(name, slug)

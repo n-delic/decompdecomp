@@ -385,3 +385,31 @@ def test_the_automatic_permuters_claim_between_turns_is_waited_out(tmp_path, mon
 def test_deep_searches_leave_a_worker_for_the_rest(monkeypatch, cores, searches):
     monkeypatch.setattr(deep_permuter.workers, "WORKERS", cores)
     assert deep_permuter.max_searches() == searches
+
+
+def test_a_search_writes_its_claim_once_not_for_every_variant(tmp_path, monkeypatch):
+    """Each variant checks the search still holds its function. Its deadline is fixed, so the hold it wants hardly
+    moves: that's a read, not a database commit (a write to the disk) per compile, millions in a long search."""
+    from decompnet.app.permute import Permuter
+
+    net = setup(tmp_path)
+    agent, _ = net.local_agent(deep_permuter.AGENT)
+    proj, fn = net.project_row("game"), net._function("f", "game")
+    search = deep_permuter.Search(net, 10, 100, Log())
+    monkeypatch.setattr(Permuter, "_score", lambda *args: 40)
+    assert search._hold(agent, fn)
+    try:
+        held = net.store.one("SELECT expires_at FROM claims WHERE function_id=?", fn["id"])["expires_at"]
+        writes = []
+        tx = net.store.tx
+        monkeypatch.setattr(net.store, "tx", lambda *a, **k: writes.append(1) or tx(*a, **k))
+        for n in range(20):
+            assert search._score(agent, proj, fn, f"candidate {n}", 40, None) == 40
+        assert not writes and search.tested == 20
+        assert net.store.one("SELECT expires_at FROM claims WHERE function_id=?", fn["id"])["expires_at"] == held
+        with tx() as db:  # a hold that ran short is written again
+            db.execute("UPDATE claims SET expires_at=?", (time.time() + 30,))
+        assert search._renew(agent, fn) and len(writes) == 1
+        assert net.store.one("SELECT expires_at FROM claims WHERE function_id=?", fn["id"])["expires_at"] > time.time() + 500
+    finally:
+        search._let_go(agent, fn)

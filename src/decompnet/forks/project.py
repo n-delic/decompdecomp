@@ -18,6 +18,7 @@ import collections
 import functools
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -624,6 +625,25 @@ class ForkProject:
         code, out, hints = self._execute(cmd, log, timeout, failed, platform)
         return code == 0, _said(out) + ("\n\n" + hints if hints else "")
 
+    def _objects_in_memory(self) -> str | None:
+        """The units' objects folder put where it belongs before a build step (forks/memory.py): in the compile folder
+        when that's memory, else on the disk. Returns the compile folder in memory, or None. WorkDirProblem when the
+        compile folder the user requires can't be used: the step doesn't run (ForkEngine._build_units stops the
+        project's helpers)."""
+        from .. import compiler
+        from . import memory
+
+        parent = compiler.memory_parent()
+        try:
+            bases = [u.base for u in self.units()]
+        except (ForkError, OSError, ValueError):  # (configure before objdiff.json exists)
+            return parent
+        try:
+            memory.place(self.root, memory.objects_dir(self.root, bases), parent)
+        except OSError as e:  # (it stays where it is: a build there still works)
+            logging.getLogger("decompdecomp").warning("project builds: %s's objects can't move: %s", self.root, e)
+        return parent
+
     def _execute(self, cmd: list[str], log, timeout: float, failed: list[str] | None,
                  platform: str | None = None) -> tuple[int | None, list[str], str]:
         """Run a build step: (its exit code, None when it couldn't start or ran out of time; every line it printed,
@@ -634,6 +654,9 @@ class ForkProject:
         the project's build lock, for hours (#114, whose fix this is)."""
         env = dict(os.environ)
         env["PATH"] = os.pathsep.join([*(str(d) for d in _tool_dirs()), env.get("PATH", "")])
+        if (memory := self._objects_in_memory()) is not None:
+            # (the build's own temporary files too: compile.py's, names.py's, a GCC's assembly)
+            env.update({name: memory for name in (("TEMP", "TMP") if os.name == "nt" else ("TMPDIR",))})
         # what its console's builds need (Console.build_env)
         if (platform := (self.manifest or {}).get("platform") or platform):
             from .. import consoles

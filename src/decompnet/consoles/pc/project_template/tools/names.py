@@ -72,7 +72,10 @@ def address_of(name: bytes, real: dict[bytes, bytes], wide: bool = False) -> byt
     else:
         own = word = (name[1:] if name[:1] in (b"_", b"@") and not wide else name).split(b"@", 1)[0]
         scopes = []
-    if m := REF.fullmatch(own):
+    # (C that names the function as its symbol is spelled, `_func_00401000`, is still that function: Visual C++ makes
+    # it `__func_00401000` or `@_func_00401000@8`, so the address is the name once its leading underscores are off.
+    # What the compiler makes for a function starts with a word of its own: __ehhandler$, __unwindfunclet$...)
+    if m := REF.fullmatch(own.lstrip(b"_")):
         return m.group(1) + b"_" + m.group(2).upper()
     if not real:
         return None

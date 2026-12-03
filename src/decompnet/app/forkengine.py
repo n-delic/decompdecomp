@@ -27,7 +27,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import arch, classes, coffobj, consoles, similarity, structs, toolchains
+from .. import arch, classes, coffobj, compiler, consoles, similarity, structs, toolchains
 from ..forks import (
     convention,
     csource,
@@ -642,12 +642,25 @@ class ForkEngine:
         return builds.build(unit, lambda units: self._build_units(proj, fp, units))
 
     def _build_units(self, proj, fp: ForkProject, units: list) -> list[tuple[bool, str]]:
+        self._compile_folder_usable(proj)
         with self._build_locks[proj["id"]]:  # (and nothing changes the build's files meanwhile)
             return fp.build_units(units)
 
     def _build_all(self, proj, fp: ForkProject, failed: list[str] | None = None) -> tuple[bool, str]:
+        self._compile_folder_usable(proj)
         with self._build_locks[proj["id"]]:
             return fp.build_all(failed=failed)
+
+    def _compile_folder_usable(self, proj) -> None:
+        """WorkDirProblem when the compile folder the user requires can't be used: a project's build puts its objects
+        there (forks/memory.py), and with Require it they go nowhere else. The project's helpers are stopped first,
+        as Network._compile does for a ROM project's compile: a disk is nothing an agent can fix."""
+        try:
+            compiler.memory_parent()
+        except compiler.WorkDirProblem as e:
+            if self.net.on_compiles_stopped is not None:
+                self.net.on_compiles_stopped(proj["slug"], str(e))
+            raise
 
     @contextmanager
     def trial_run(self, proj, unit_name: str):

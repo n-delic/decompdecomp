@@ -155,6 +155,10 @@ the optional tools. A change applies when the next session of a helper agent sta
 click **Create connection**. Copy the URL and the token into your tool. Keep the token private: it can change the work of that
 project. Keep decompdecomp open while the tool works. Click **Revoke** to stop the connection.
 
+**Spare your SSD.** The permuters compile every variant they try. On Linux they work in memory already. On macOS
+and Windows, make a RAM disk and choose it in **Settings → Compile folder**. See
+[Compiles and your SSD](docs/GUIDE.md#installation-details).
+
 **ROM library.** In **Settings → ROM library**, choose a folder with your extracted game files. Click **Search ROM library** on an imported project's setup page to fill in a
 verified match.
 

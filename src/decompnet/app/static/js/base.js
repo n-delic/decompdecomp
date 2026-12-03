@@ -306,7 +306,7 @@ async function loadState() {
     $("navBranch").textContent = `⑂ ${i.branch} @ ${(i.commit || "?").slice(0, 7)}`;
     $("navBranch").title = `Installed from the ${i.branch} branch, not a release: it can break, and a problem you report should say so (Report a problem does). Settings switches back to releases.`;
   }
-  markPlatforms(); agentsFound(); reportLink(); renderBridgesNotice(); return S.st;
+  markPlatforms(); agentsFound(); reportLink(); renderBridgesNotice(); renderCompileDirNotice(); return S.st;
 }
 /* The app looks for installed agents in the background (it runs each one's CLI: seconds): ask again until it's done,
    then show their models where agents are picked. */
