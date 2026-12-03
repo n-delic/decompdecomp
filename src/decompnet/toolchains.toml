@@ -1383,7 +1383,14 @@ cmd = ["/bin/sh", "-c", "src=\"$1\"; obj=\"$2\"; inc=\"$3\"; shift 3; \"{tc:arm-
 [[agbcc.parts]]
 url = "https://github.com/pret/agbcc/releases/download/release/agbcc.tar.gz"
 sha256 = "bcf0197e3e27d8e08506a142e25fa68ea7f6679a98347a6406804eb3f9ff4d29"
-platforms = ["linux-x86_64"]  # (Windows runs it inside WSL 2; the release has no macOS build)
+platforms = ["linux-x86_64"]  # (Windows runs it inside WSL 2)
+[[agbcc.parts]]  # the release has no macOS build: the same pinned source as "agbcc-source", built natively
+url = "https://codeload.github.com/pret/agbcc/tar.gz/da598c1d918402c42c0c0d7128ba14567f3175e9"
+sha256 = "f69ae187a6133b1d353a01a86c1da92a9e38df06c6d3e08e2ae360ea051c1b60"
+file = "agbcc-da598c1d918402c42c0c0d7128ba14567f3175e9.tar.gz"
+subdir = "agbcc-da598c1d918402c42c0c0d7128ba14567f3175e9"
+build = "agbcc"
+platforms = ["macos-arm64"]  # (arm-gnu, which it needs, has no Intel Mac build)
 
 [arm-gnu]
 name = "Arm GNU Toolchain (arm-none-eabi)"

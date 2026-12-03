@@ -622,3 +622,22 @@ def test_the_export_builds_each_function_with_its_own_compiler(tmp_path):
     # and the export writes what the build needs to know that
     source = Path(gba_export.__file__).read_text()
     assert '"compiler_ranges"' in source and '"function_compilers"' in source
+
+
+def test_agbcc_has_a_mac_build_from_the_same_source_agents_read():
+    """pret releases agbcc for Linux only, so a GBA project on a Mac said "agbcc has no build for this computer
+    yet": the Mac builds the pinned source instead."""
+    tc = toolchains.get("agbcc")
+    (mac,), (source,) = tc.parts_for("macos-arm64"), toolchains.get("agbcc-source").parts
+    assert mac["build"] == "agbcc"
+    assert (mac["url"], mac["sha256"]) == (source["url"], source["sha256"])
+    assert toolchains.get(tc.requires[0]).parts_for("macos-arm64")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake compiler is a shell script")
+def test_a_mac_agbcc_build_that_crashes_on_a_bad_source_is_not_installed(tmp_path):
+    fake = tmp_path / "agbcc"
+    fake.write_text('#!/bin/sh\ncase "$2" in *good.i) echo "f:" > "$4";; *) kill -SEGV $$;; esac\n')
+    fake.chmod(0o755)
+    with pytest.raises(toolchains.ToolchainError, match="compile errors"):
+        toolchains._check_agbcc(fake, tmp_path)

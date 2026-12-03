@@ -825,6 +825,8 @@ def _install(tid: str, *, accept_license: bool, force: bool, log, linux: bool | 
                 continue
             if part.get("build") == "mips-binutils":
                 _build_mips_binutils(archive, dest, part.get("subdir"), log)
+            elif part.get("build") == "agbcc":
+                _build_agbcc(archive, dest, part.get("subdir"), log)
             elif part.get("build") == "wabt":
                 _build_wabt(archive, dest, part.get("subdir"), log)
             elif part.get("build") == "sdl3":
@@ -1673,6 +1675,69 @@ def _date_generated(source: Path, generated: tuple[str, ...], what: str) -> None
         if not (source / name).is_file():
             raise ToolchainError(f"The pinned {what} source has no generated {name}.")
         os.utime(source / name, (now, now))
+
+
+# The old compilers are K&R C that Apple's clang rejects by default; these only turn those errors off. agbcc's own
+# Makefile keeps -Werror-implicit-function-declaration: on arm64 a variadic function called undeclared reads garbage.
+_AGBCC_QUIET = ("-g -std=gnu11 -Werror-implicit-function-declaration -Wno-error=incompatible-pointer-types "
+                "-Wno-error=incompatible-function-pointer-types -Wno-error=int-conversion -Wno-error=implicit-int "
+                "-Wno-error=return-type")
+_AGBCC_ARM_QUIET = ("-g -std=gnu89 -w -Wno-implicit-function-declaration -Wno-implicit-int -Wno-int-conversion "
+                    "-Wno-return-type -Wno-incompatible-function-pointer-types")
+
+
+def _build_agbcc(archive: Path, dest: Path, subdir: str | None, log) -> None:
+    """Build the checksum-pinned pret/agbcc natively on a Mac, which its releases have no build for: agbcc,
+    old_agbcc and agbcc_arm the way its build.sh makes them (unoptimised), and the headers as its install.sh lays
+    them out, so the install has the release's bin/ and include/. (Its libgcc.a and libc.a aren't built: nothing
+    here links them.)"""
+    what = "agbcc"
+    if not shutil.which("/usr/bin/clang") or not shutil.which("/usr/bin/make"):
+        raise ToolchainError(f"Building {what} needs Xcode Command Line Tools: run `xcode-select --install`, "
+                             "then try again.")
+    with tempfile.TemporaryDirectory(prefix="decomp-agbcc-") as tmp:
+        source = Path(tmp) / "source"
+        source.mkdir()
+        _extract(archive, source, subdir)
+        (dest / "bin").mkdir(parents=True, exist_ok=True)
+        # one job: the Makefile doesn't say its objects need the headers it generates
+        for goal, name in (("old", "old_agbcc"), ("normal", "agbcc")):
+            _old_gnu_build(source, [
+                ["/usr/bin/make", "-C", "gcc", "clean"],
+                ["/usr/bin/make", "-C", "gcc", goal, "-j1", "CC=/usr/bin/clang", f"BASE_CFLAGS={_AGBCC_QUIET}"],
+            ], _AGBCC_QUIET, name, log)
+            shutil.copy2(source / "gcc" / name, dest / "bin" / name)
+        _old_gnu_build(source / "gcc_arm", [
+            ["./configure", "--target=arm-elf", "--host=i386-linux-gnu"],
+            ["/usr/bin/make", "cc1", "CC=/usr/bin/clang", f"CFLAGS={_AGBCC_ARM_QUIET}"],
+        ], _AGBCC_ARM_QUIET, "agbcc_arm", log)
+        shutil.copy2(source / "gcc_arm" / "cc1", dest / "bin" / "agbcc_arm")
+        shutil.copytree(source / "libc" / "include", dest / "include")
+        shutil.copytree(source / "ginclude", dest / "include", dirs_exist_ok=True)
+        for name in ("agbcc", "old_agbcc", "agbcc_arm"):
+            (dest / "bin" / name).chmod(0o755)
+            _check_agbcc(dest / "bin" / name, Path(tmp))
+
+
+def _check_agbcc(compiler: Path, tmp: Path) -> None:
+    """A native build that compiles a function and reports a compile error instead of crashing."""
+    good, broken = tmp / "good.i", tmp / "broken.i"
+    good.write_text("int f(int a) { return a * 3; }\n", encoding="utf-8")
+    broken.write_text("int f(void) { return undeclared; }\n", encoding="utf-8")
+    runs = {}
+    for src in (good, broken):
+        try:
+            runs[src] = subprocess.run([str(compiler), "-O2", str(src), "-o", str(src.with_suffix(".s"))],
+                                       capture_output=True, text=True, errors="replace", timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"The native {compiler.name} failed its check: {error}") from error
+    asm = good.with_suffix(".s").read_text(errors="replace") if good.with_suffix(".s").is_file() else ""
+    if runs[good].returncode or not re.search(r"^f:", asm, re.M):
+        raise ToolchainError(f"The native {compiler.name} doesn't compile; not installing it.\n"
+                             + runs[good].stderr[-2000:])
+    if runs[broken].returncode <= 0 or "undeclared" not in runs[broken].stderr:
+        raise ToolchainError(f"The native {compiler.name} doesn't report compile errors (exit "
+                             f"{runs[broken].returncode}); not installing it.\n" + runs[broken].stderr[-2000:])
 
 
 def _build_gcc_kmc(archive: Path, dest: Path, subdir: str | None, log) -> None:

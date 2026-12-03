@@ -2961,7 +2961,9 @@ functions as C. What's left:
 
 - **Compilers and ranges.** agbcc's release also has `old_agbcc` and `agbcc_arm`, but the console lists only `agbcc`:
   selecting them per file and the compiler map/range checks/suggestions (`try_compiler`, `search_flags`) are MIPS
-  only. GBA games built with another of the three need them.
+  only. GBA games built with another of the three need them. Before `agbcc_arm` is offered: it writes a wrong high word for
+  some `double` constants on 64-bit hosts, the Linux release and the Mac build alike
+  (docs/learnings/experiment/agbcc-native-arm64-build.md).
 - **Free matches.** ARM/Thumb look-alikes and twins, and the permuter's GBA weights (`agbcc` now maps to GCC's
   weights, but it wasn't run here); twins across games need the per-function Thumb mode too.
 - **Code readers.** C++ classes (`get_class`), struct layouts (`guess_struct`, no `Arch.field_accesses` for ARM) and
