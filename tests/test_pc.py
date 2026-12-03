@@ -438,6 +438,11 @@ def test_what_the_compiler_makes_for_a_function_keeps_its_own_name():
         assert names.address_of(sym, {}) is None, sym
         assert names.address_of(sym, {b"UpdateTown": b"func_00401000"}) is None, sym
     assert names.address_of(b"D_140003000", {}, wide=True) == b"D_140003000"  # x64's C names: no underscore
+    # C that names a function as its symbol is spelled (`int __fastcall _func_00401000(int, int)`, an agent copying
+    # the row's name) is still that function, as before #345: Visual C++ adds its own underscore or @ to it
+    spelled = [b"__func_00401000", b"@_func_00401000@8", b"__func_00401000@8", b"?_func_00401000@@YAXXZ", b"__D_00405000"]
+    assert [names.address_of(sym, {}) for sym in spelled] == [b"func_00401000"] * 4 + [b"D_00405000"]
+    assert names.address_of(b"_func_140001000", {}, wide=True) == b"func_140001000"
     assert names.address_of(b"func_140001000", {}, wide=True) == b"func_140001000"
     assert names.address_of(b"__ehhandler$?func_140001000@@YAXXZ", {}, wide=True) is None
     # in the object: the function gets the original's symbol, what the compiler made for it keeps its name

@@ -208,7 +208,9 @@ def test_search_flags_tries_named_visual_cpp_71_flags_on_a_file(demo, project):
                                                  net.project_row(slug)["id"]) if address in r["name"].upper())
     _, fp, _ = net.forks.get(slug)
     source = fp.unit(net._function(name, slug)["unit"]).source
-    code = f"int __fastcall {name.strip('@').split('@')[0]}(int a, int b) {{\n    return (a * 31) ^ (b >> 3);\n}}\n"
+    # (its C name without what the row's convention added: Ghidra may have taken it for __fastcall, @func_X@8, or
+    # missed it, and the import found it as __cdecl code, _func_X)
+    code = f"int __fastcall {name.lstrip('_@').split('@')[0]}(int a, int b) {{\n    return (a * 31) ^ (b >> 3);\n}}\n"
     agent, _ = net.local_agent("xbox-agent")
     xbox.set_file_flags(fp, source, ["/Od"])
     with pytest.raises(Exception, match=r"isn't taken by Visual C\+\+ 7.1"):
