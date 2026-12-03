@@ -168,6 +168,9 @@ def main() -> None:
     # build.ninja, so ninja runs this again and shows why
     with open("build.ninja.tmp", "w", encoding="utf-8") as f:
         n = ninja_syntax.Writer(f)
+        # ninja's own log and deps (.ninja_log, .ninja_deps), rewritten on every build, go with the built objects:
+        # decompdecomp keeps that folder in memory when it has a compile folder there (forks/memory.py)
+        n.variable("builddir", (BUILD / "src").as_posix())
         n.rule("delink", f"{PY} tools/delink.py {CONFIG.as_posix()} {(BUILD / 'target').as_posix()}", restat=True)
         compiler = [PYTHON, "tools/compile.py", "--config", CONFIG.as_posix()]
         # The runner invokes the compiler and names.py separately: cmd /c misparsed quoted compiler paths.

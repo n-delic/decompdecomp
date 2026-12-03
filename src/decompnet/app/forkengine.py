@@ -27,7 +27,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import arch, classes, coffobj, consoles, similarity, structs, toolchains
+from .. import arch, classes, coffobj, compiler, consoles, similarity, structs, toolchains
 from ..forks import (
     convention,
     csource,
@@ -654,12 +654,47 @@ class ForkEngine:
         return builds.build(unit, lambda units: self._build_units(proj, fp, units))
 
     def _build_units(self, proj, fp: ForkProject, units: list) -> list[tuple[bool, str]]:
+        memory = self._compile_folder_usable(proj)
         with self._build_locks[proj["id"]]:  # (and nothing changes the build's files meanwhile)
-            return fp.build_units(units)
+            results = fp.build_units(units)
+        if not all(ok for ok, _ in results) and self._folder_failed(proj, memory):
+            with self._build_locks[proj["id"]]:
+                results = fp.build_units(units)
+        return results
 
     def _build_all(self, proj, fp: ForkProject, failed: list[str] | None = None) -> tuple[bool, str]:
+        memory = self._compile_folder_usable(proj)
         with self._build_locks[proj["id"]]:
-            return fp.build_all(failed=failed)
+            result = fp.build_all(failed=failed)
+        if not result[0] and self._folder_failed(proj, memory):
+            if failed is not None:
+                failed.clear()  # (what the failed build named was the folder's doing)
+            with self._build_locks[proj["id"]]:
+                result = fp.build_all(failed=failed)
+        return result
+
+    def _compile_folder_usable(self, proj) -> str | None:
+        """WorkDirProblem when the compile folder the user requires can't be used: a project's build puts its objects
+        there (forks/memory.py), and with Require it they go nowhere else. The project's helpers are stopped first,
+        as Network._compile does for a ROM project's compile: a disk is nothing an agent can fix. Returns the compile
+        folder in memory the build is about to use, or None."""
+        try:
+            return compiler.memory_parent()
+        except compiler.WorkDirProblem as e:
+            if self.net.on_compiles_stopped is not None:
+                self.net.on_compiles_stopped(proj["slug"], str(e))
+            raise
+
+    def _folder_failed(self, proj, memory: str | None) -> bool:
+        """Whether a build that failed with its objects in `memory` failed because that folder filled or went away
+        (compiler.after_failed_build): then it's built again on the disk (True), or, with Require it, the project's
+        helpers are stopped and WorkDirProblem goes up. Never an agent's BUILD ERROR: a disk is nothing it can fix."""
+        try:
+            return compiler.after_failed_build(memory)
+        except compiler.WorkDirProblem as e:
+            if self.net.on_compiles_stopped is not None:
+                self.net.on_compiles_stopped(proj["slug"], str(e))
+            raise
 
     @contextmanager
     def trial_run(self, proj, unit_name: str):
@@ -3403,15 +3438,19 @@ class ForkEngine:
             code, after, path, before = self._place(proj, fp, unit, fn, source, names, comment, prelude)
             with self.net.store.tx() as db:  # claim bookkeeping, as for ROM projects
                 self.net._expire_claims(db)
-                claim = db.execute("SELECT agent_id FROM claims WHERE function_id=?", (fn["id"],)).fetchone()
+                claim = db.execute("SELECT agent_id, expires_at FROM claims WHERE function_id=?",
+                                   (fn["id"],)).fetchone()
                 if claim is not None and claim["agent_id"] != agent.id:
                     raise NetworkError(f"{fn['name']} is claimed by {self.net._agent_name(claim['agent_id'])}")
                 now = time.time()
                 if claim is None and fn["status"] != "matched":
                     db.execute("INSERT INTO claims VALUES(?,?,?,?)",
                                (fn["id"], agent.id, now, now + self.net.claim_ttl))
-                elif claim is not None:
-                    db.execute("UPDATE claims SET expires_at=? WHERE function_id=?",
+                elif claim is not None and claim["expires_at"] < now + self.net.claim_ttl / 2:
+                    # (a hold with more than half its time left isn't written again: the permuters' tries ran this
+                    # for every variant, a database commit each, and it cut a Deep permuter search's longer hold
+                    # short, so the search wrote its own back on the next variant)
+                    db.execute("UPDATE claims SET expires_at=MAX(expires_at, ?) WHERE function_id=?",
                                (now + self.net.claim_ttl, fn["id"]))
             # What matches in the file as it is now is what this change must keep (not the database's idea of it,
             # which a change outside decompdecomp or a different measurement can leave behind)
