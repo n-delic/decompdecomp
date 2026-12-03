@@ -104,14 +104,39 @@ def _winner(local, remote, manifests, layouts, name):
 
 
 def _merge_notes(base, local, remote):
-    try:
-        return _three_way(base, local, remote)
-    except NeedsReview:
-        # Concurrent append-only notes can be combined. Edits or removals need review.
-        keys = [{json.dumps(note, sort_keys=True): note for note in side} for side in (base, local, remote)]
-        if all(keys[0].keys() <= side.keys() for side in keys[1:]):
-            return list((keys[1] | keys[2]).values())
-        raise
+    """Notes are separate remarks, not one document: keep what either side added and drop what either removed. A
+    branch whose matches cleared 119 old notes beside nine new ones here stopped a pull."""
+    if local == remote or remote == base:
+        return local
+    old, mine, theirs = [{json.dumps(note, sort_keys=True): note for note in side} for side in (base, local, remote)]
+    return [note for key, note in (mine | theirs).items() if key not in old or key in mine and key in theirs]
+
+
+# Lists of independent records in the manifest, and what tells one record from another.
+_RECORDS = {'layout': 'name', 'symbols': 'name', 'set_aside': 'name', 'global_types': 'address'}
+
+
+def _merge_records(key, base, local, remote):
+    """Two computers that both save progress both add to these lists, so merge them record by record. A record both
+    changed differently still needs review."""
+    if local == remote or remote == base:
+        return local
+    if local == base:
+        return remote
+    sides = [{entry[_RECORDS[key]]: entry for entry in side or ()} for side in (base, local, remote)]
+    if any(len(keyed) != len(side or ()) for keyed, side in zip(sides, (base, local, remote))):
+        raise NeedsReview(f'Both histories changed the saved {key}, which has repeated entries.')
+    merged = []
+    for name in dict.fromkeys((*sides[1], *sides[2], *sides[0])):
+        old, mine, theirs = [side.get(name, _ABSENT) for side in sides]
+        if mine != theirs and old != mine and old != theirs:
+            raise NeedsReview(f'Both histories changed {json.dumps(name)} differently in the saved {key}.')
+        chosen = theirs if mine == old else mine
+        if chosen is not _ABSENT:
+            merged.append(chosen)
+    if key == 'layout':
+        merged.sort(key=lambda entry: entry['vram'])
+    return merged
 
 
 def _merge_proof(manifests, winners):
@@ -237,9 +262,12 @@ def _plan(root, revisions, prefix, conflicts, check):
 
 
 def _merged_metadata(root, prefix, entries, conflicts, manifests, functions, winners):
-    special = {'functions', 'saved_at', 'revision', 'notes', 'verification'}
+    special = {'functions', 'saved_at', 'revision', 'notes', 'verification', *_RECORDS}
     manifest = _merge_mapping(*({key: value for key, value in side.items() if key not in special}
                                  for side in manifests))
+    for key in _RECORDS:
+        if any(key in side for side in manifests):
+            manifest[key] = _merge_records(key, *(side.get(key, []) for side in manifests))
     for name, winner in winners.items():
         if name in functions and _profile(manifest, name, functions[name]) != _profile(manifests[winner], name, functions[name]):
             raise Incomparable

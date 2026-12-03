@@ -467,6 +467,29 @@ def test_pull_checkpoints_autosaved_match_and_keeps_it_over_upstream_draft(progr
     assert git(root, 'status', '--porcelain') == '?? private-notes.txt'
 
 
+def test_notes_one_branch_cleared_and_the_other_added_to_merge_without_review():
+    from decompnet.app import repository_pull_progress as portable
+
+    base = [{'function': 'f', 'text': 'old'}, {'function': 'g', 'text': 'kept'}]
+    local = [*base, {'function': 'h', 'text': 'mine'}]
+    remote = [base[1], {'function': 'i', 'text': 'theirs'}]
+    assert [note['text'] for note in portable._merge_notes(base, local, remote)] == ['kept', 'mine', 'theirs']
+
+
+def test_saved_lists_both_branches_changed_merge_record_by_record():
+    from decompnet.app import repository_pull_progress as portable
+
+    def row(name, vram, size=4):
+        return {'name': name, 'vram': vram, 'size': size}
+
+    base = [row('a', 0, 8), row('b', 8)]
+    local = [row('a', 0), row('a2', 4), row('b', 8)]  # (split a)
+    remote = [row('a', 0, 8), row('c', 12)]  # (removed b, added c)
+    assert portable._merge_records('layout', base, local, remote) == [row('a', 0), row('a2', 4), row('c', 12)]
+    with pytest.raises(portable.NeedsReview, match='"a" differently in the saved layout'):
+        portable._merge_records('layout', base, local, [row('a', 0, 12), row('b', 8)])
+
+
 @pytest.mark.parametrize('changed', ['notes', 'ownership'])
 def test_pull_restores_a_sync_state_that_only_noted_rejections(progress, tmp_path, changed):
     import json
