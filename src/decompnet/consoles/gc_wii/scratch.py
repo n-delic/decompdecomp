@@ -497,15 +497,16 @@ def set_own_compiler(root: Path, source_dir: str, compiler: str, own: str, sourc
 
 
 def file_ranges(root: Path, version: str, source_dir: str) -> dict[str, list[tuple[int, int]]]:
-    """{source file (relative to the project): [(start, end)]} of its .text, from the splits.txt of the program and of
-    every module (Settings switches the files whose code is in an address range). A module's addresses are offsets in
-    the module, as its splits.txt has them."""
+    """{source file (relative to the project): [(start, end)]} of its .text (or .textN), from the splits.txt of the
+    program and of every module (Settings switches the files whose code is in an address range). A module's addresses
+    are offsets in the module, as its splits.txt has them."""
     out: dict[str, list[tuple[int, int]]] = {}
     prefix = source_dir.strip("/") + "/"
     for path in sorted((root / "config" / version).rglob("splits.txt")):
         for f in dtksplits.Splits.parse(_read(path)).files:
-            if ".text" in f.sections:
-                out.setdefault(prefix + f.name, []).append(f.sections[".text"])
+            for sec, rng in f.sections.items():
+                if re.fullmatch(r"\.text\d*", sec):
+                    out.setdefault(prefix + f.name, []).append(rng)
     return out
 
 
@@ -564,16 +565,44 @@ def _standard_module_sections(root: Path, game_id: str) -> list[str]:
     return named
 
 
-def _unique_in(path: Path) -> list[str]:
+def _splits_sections(path: Path) -> tuple[list[str], list[str | None]]:
+    """The section lines and their names from a splits.txt `Sections:` block, in index order."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
-        return []
+        return [], []
     m = re.search(r"^Sections:\n((?:\t.*\n?)+)", text, re.M)
     if not m:
-        return []
+        return [], []
     lines = m.group(1).rstrip("\n").split("\n")
     names = [(_SECTION_LINE.match(line) or [None, None])[1] for line in lines]
+    return lines, names
+
+
+def _splits_section(root: Path, game_id: str, index: int) -> str | None:
+    """The section name at `index` in `splits.txt`, when present (#316: dtk errors identify sections by index,
+    and a program with multiple `.text` sections renames earlier ones to `.text3` etc. in `splits.txt`)."""
+    _, names = _splits_sections(root / "config" / game_id / "splits.txt")
+    if 0 <= index < len(names) and names[index]:
+        return names[index]
+    return None
+
+
+def _section_name(root: Path, game_id: str, index: int, dol: bytes | None = None) -> str:
+    """Resolve dtk's section `index` to its name in `splits.txt`, else from `dol`, else `.text`."""
+    if (name := _splits_section(root, game_id, index)):
+        return name
+    if dol is not None:
+        sections = _dtk_sections(dol)
+        if 0 <= index < len(sections):
+            return sections[index][0]
+    return ".text"
+
+
+def _unique_in(path: Path) -> list[str]:
+    lines, names = _splits_sections(path)
+    if not lines:
+        return []
     renamed = []
     for i, name in enumerate(names):
         if name and names.count(name) > 1 and name in names[i + 1:]:
@@ -599,7 +628,7 @@ def _name_entry(root: Path, game_id: str, dol: bytes) -> bool:
     if re.search(r"^__start = ", text, re.M):
         return False
     entry = struct.unpack_from(">I", dol, DOL_ENTRY_AT)[0]
-    new, n = re.subn(rf"^\w+ = (\.init|\.text):0x{entry:08X};", rf"__start = \1:0x{entry:08X};", text, count=1, flags=re.M)
+    new, n = re.subn(rf"^\w+ = (\.(?:init|text)\d*):0x{entry:08X};", rf"__start = \1:0x{entry:08X};", text, count=1, flags=re.M)
     if n:
         path.write_text(new, encoding="utf-8")
     return bool(n)
@@ -625,7 +654,7 @@ def differing_files(root: Path, game_id: str, log_tail: str) -> list[str] | None
     return failed or None
 
 
-def _overlap_hint(root: Path, game_id: str, log_tail: str) -> str | None:
+def _overlap_hint(root: Path, game_id: str, log_tail: str, dol: bytes | None = None) -> str | None:
     """dtk stops at "Overlapping functions A-B -> C" when hand-written code looks like a function starting inside
     another: Mario Kart Wii's DWCi_Np_CPUCopyFast, a copy routine with entry points of its own, which dtk's first
     analysis cuts in two and then can't read back. The fix is the community's: one function. A function of dtk's
@@ -634,17 +663,21 @@ def _overlap_hint(root: Path, game_id: str, log_tail: str) -> str | None:
     m = _OVERLAP.search(log_tail)
     if not m:
         return None
+    sec_idx = int(m.group(1))
     start, end, inner = int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16)
+    # #316: resolve the section index from splits.txt (e.g. `.text3` on a DOL with multiple `.text` sections)
+    # instead of hardcoding `.text`, which would point at the last `.text` range after `_unique_sections`.
+    section = _section_name(root, game_id, sec_idx, dol)
     path = root / "config" / game_id / "symbols.txt"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    line_re = r"^(\S+) = \.text:0x([0-9A-Fa-f]{8});(.*?)size:0x([0-9A-Fa-f]+)(.*)$"
+    line_re = rf"^(\S+) = {re.escape(section)}:0x([0-9A-Fa-f]{{8}});(.*?)size:0x([0-9A-Fa-f]+)(.*)$"
     lines = text.splitlines()
     at = next((i for i, ln in enumerate(lines) if (mm := re.match(line_re, ln)) and int(mm.group(2), 16) == start), None)
     before = next((i for i, ln in enumerate(lines) if (mm := re.match(line_re, ln))
                    and int(mm.group(2), 16) + int(mm.group(4), 16) == start and "type:function" in ln), None)
     if before is not None:  # one function: the one before takes A's code
         mm = re.match(line_re, lines[before])
-        lines[before] = f"{mm.group(1)} = .text:0x{mm.group(2)};{mm.group(3)}size:0x{end - int(mm.group(2), 16):X}{mm.group(5)}"
+        lines[before] = f"{mm.group(1)} = {section}:0x{mm.group(2)};{mm.group(3)}size:0x{end - int(mm.group(2), 16):X}{mm.group(5)}"
         if at is not None:
             del lines[at]
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -654,14 +687,15 @@ def _overlap_hint(root: Path, game_id: str, log_tail: str) -> str | None:
         if f" {size}" in lines[at]:
             return None  # already said: dtk didn't take it
         mm = re.match(line_re, lines[at])
-        lines[at] = f"{mm.group(1)} = .text:0x{mm.group(2)};{mm.group(3)}{size}{mm.group(5)}"
+        lines[at] = f"{mm.group(1)} = {section}:0x{mm.group(2)};{mm.group(3)}{size}{mm.group(5)}"
     else:
-        lines.append(f"fn_{start:08X} = .text:0x{start:08X}; // type:function {size}")
+        lines = [ln for ln in lines if not re.match(rf"^\S+ = \S+:0x{start:08X};", ln)]
+        lines.append(f"fn_{start:08X} = {section}:0x{start:08X}; // type:function {size}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return f"0x{start:08X}"
 
 
-_MISSING_FUNCTION = re.compile(r"Failed to find function symbol @ \d+:0x([0-9A-Fa-f]{8})")
+_MISSING_FUNCTION = re.compile(r"Failed to find function symbol @ (\d+):0x([0-9A-Fa-f]{8})")
 
 
 def _dol_read(dol: bytes, address: int, size: int) -> bytes:
@@ -693,18 +727,19 @@ def _declare_function(root: Path, game_id: str, dol: bytes, log_tail: str) -> tu
     m = _MISSING_FUNCTION.search(log_tail)
     if not m or not re.search(r"While processing object '[^']*' \(module ID 0\)", log_tail):
         return None  # (a module's table is relocated at load time: its addresses aren't in the file)
-    address = int(m.group(1), 16)
+    sec_idx, address = int(m.group(1)), int(m.group(2), 16)
     sections = _dtk_sections(dol)
     size = _exception_table_size(dol, address, sections)
     section = next((s for s in sections if s[1] <= address < s[1] + s[2]), None)
     if size is None or section is None:
         return None
+    sec_name = _splits_section(root, game_id, sec_idx) or section[0]
     path = root / "config" / game_id / "symbols.txt"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    if re.search(rf"^\S+ = {re.escape(section[0])}:0x{address:08X}; // type:function size:0x{size:X}\b", text, re.M):
+    if re.search(rf"^\S+ = {re.escape(sec_name)}:0x{address:08X}; // type:function size:0x{size:X}\b", text, re.M):
         return None  # already declared, and dtk still fails: something else is wrong
     lines = [ln for ln in text.splitlines() if not re.match(rf"^\S+ = \S+:0x{address:08X};", ln)]
-    lines.append(f"fn_{address:08X} = {section[0]}:0x{address:08X}; // type:function size:0x{size:X}")
+    lines.append(f"fn_{address:08X} = {sec_name}:0x{address:08X}; // type:function size:0x{size:X}")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return f"0x{address:08X}", size
 
@@ -731,14 +766,15 @@ def _code_units(root: Path, game_id: str) -> list[tuple[str | None, int, int, st
                           *[(m.get("name"), m.get("units") or []) for m in (cfg.get("modules") or [])]]:
         for unit in units:
             m = re.match(r"auto_\d+_([0-9A-F]{8})_(\w+)$", unit.get("name", ""))
-            if not m or m.group(2) != "text":
+            if not m or not re.fullmatch(r"text\d*", m.group(2)):
                 continue
+            sec_name = f".{m.group(2)}"
             with open(root / unit["object"], "rb") as f:
-                sec = ELFFile(f).get_section_by_name(".text")
+                sec = ELFFile(f).get_section_by_name(sec_name)
                 size = sec["sh_size"] if sec is not None else 0
             if size:
                 start_ = int(m.group(1), 16)
-                out.append((module, start_, start_ + size, ".text"))
+                out.append((module, start_, start_ + size, sec_name))
     return sorted(out, key=lambda u: (u[0] or "", u[1]))
 
 
@@ -845,7 +881,7 @@ write_asm: true
             break
         if _name_entry(root, gid, info["dol"]):
             log("the program's entry point is __start (CodeWarrior links from it)")
-        elif (hint := _overlap_hint(root, gid, tail)):
+        elif (hint := _overlap_hint(root, gid, tail, info["dol"])):
             log(f"code at {hint} is hand-written, with branch targets of its own: analysing again")
         elif (renamed := _unique_sections(root, gid)):
             log(f"the program has sections of its own (named {', '.join(renamed)} here): analysing again")

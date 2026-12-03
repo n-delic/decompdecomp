@@ -208,3 +208,136 @@ def test_modules_that_need_a_module_the_disc_keeps_compressed_are_left_out_at_on
     assert scratch_dtk._drop_module(tmp_path, gid, tail) == ["ev000b", "ev000c"]
     text = cfg.read_text()
     assert "\n- object: files/adv00.rel" in text and "\n- object: files/ev000b.rel" not in text and "# - object: files/ev000c.rel" in text
+
+
+def _ppc_elf(section_name: str, size: int) -> bytes:
+    """A minimal big-endian PowerPC ELF object with one code section of `size` bytes."""
+    ehdr_bytes, shdr_bytes = 52, 40
+    names = b"\0" + section_name.encode() + b"\0.shstrtab\0"
+    data = bytes(size)
+    shdrs = [
+        bytes(shdr_bytes),
+        struct.pack(">10I", 1, 1, 6, 0, ehdr_bytes, size, 0, 0, 4, 0),
+        struct.pack(">10I", 1 + len(section_name) + 1, 3, 0, 0, ehdr_bytes + size, len(names), 0, 0, 1, 0),
+    ]
+    ehdr = (b"\x7fELF" + bytes([1, 2, 1]) + bytes(9)
+            + struct.pack(">HHIIIIIHHHHHH", 1, 20, 1, 0, 0, ehdr_bytes + size + len(names), 0, ehdr_bytes, 0, 0,
+                          shdr_bytes, len(shdrs), 2))
+    return ehdr + data + names + b"".join(shdrs)
+
+
+def test_overlap_hint_uses_renamed_section_when_program_has_multiple_text_sections(tmp_path):
+    """#316: a GameCube program with multiple .text sections has earlier ones renamed (e.g. .text3) in splits.txt
+    while the last keeps .text. When dtk stops on overlapping functions in section 3, _overlap_hint must emit
+    .text3 (from splits.txt), not hardcoded .text (which points at the later .text range)."""
+    from decompnet.consoles.gc_wii.scratch import _overlap_hint, _unique_sections
+
+    gid = "GABC01"
+    config = tmp_path / "config" / gid
+    config.mkdir(parents=True)
+    (config / "splits.txt").write_text(
+        "Sections:\n"
+        "\t.init       type:code align:4\n"
+        "\textab       type:rodata align:4\n"
+        "\textabindex  type:rodata align:4\n"
+        "\t.text       type:code align:4\n"
+        "\t.rodata     type:rodata align:32\n"
+        "\t.text       type:code align:4\n"
+        "\t.rodata     type:rodata align:8\n\n"
+        "auto_03_80005E40_text:\n"
+        "\t.text       start:0x80005E40 end:0x80057968\n",
+        encoding="utf-8",
+    )
+    (config / "symbols.txt").write_text("fn_80057968 = .text:0x80057968; // type:function size:0x8\n", encoding="utf-8")
+
+    assert _unique_sections(tmp_path, gid) == [".text3", ".rodata4"]
+    assert not (config / "symbols.txt").exists()
+
+    tail = "Caused by:\n    Overlapping functions 3:0x80057968-3:0x8005937C -> 3:0x80057970\nninja: error"
+    assert _overlap_hint(tmp_path, gid, tail) == "0x80057968"
+    assert (config / "symbols.txt").read_text(encoding="utf-8") == \
+        "fn_80057968 = .text3:0x80057968; // type:function size:0x8\n"
+    assert _overlap_hint(tmp_path, gid, tail) is None  # said once: no loop
+
+    # Merging into a preceding function in .text3 also keeps the .text3 section name.
+    (config / "symbols.txt").write_text(
+        "fn_80057900 = .text3:0x80057900; // type:function size:0x68\n"
+        "fn_80057968 = .text3:0x80057968; // type:function size:0x8\n",
+        encoding="utf-8",
+    )
+    assert _overlap_hint(tmp_path, gid, tail) == "0x80057900"
+    assert (config / "symbols.txt").read_text(encoding="utf-8").splitlines() == [
+        "fn_80057900 = .text3:0x80057900; // type:function size:0x1A7C",
+    ]
+
+
+def test_declare_function_uses_renamed_section_from_splits(tmp_path, monkeypatch):
+    """#316: _declare_function also honours the renamed section name in splits.txt (e.g. .text3) instead of the
+    unrenamed duplicate .text from dtk dol info."""
+    from decompnet.consoles.gc_wii import scratch as scratch_dtk
+
+    index = 0x80008000
+    entries = struct.pack(">3I", 0x8004C13C, 0x128, 0x80007008)
+    dol = bytearray(0x100)
+    struct.pack_into(">I", dol, 7 * 4, 0x100)
+    struct.pack_into(">I", dol, 72 + 7 * 4, index)
+    struct.pack_into(">I", dol, 144 + 7 * 4, len(entries))
+    dol += entries
+    monkeypatch.setattr(scratch_dtk, "_dtk_sections", lambda _: [
+        (".init", 0x80003100, 0x100),
+        ("extab", 0x80003200, 0x100),
+        ("extabindex", index, len(entries)),
+        (".text", 0x80009000, 0x50000),
+        (".rodata", 0x80060000, 0x1000),
+        (".text", 0x80100000, 0x20000),
+    ])
+    config = tmp_path / "config" / "GABC01"
+    config.mkdir(parents=True)
+    (config / "splits.txt").write_text(
+        "Sections:\n\t.init       type:code align:4\n\textab       type:rodata align:4\n"
+        "\textabindex  type:rodata align:4\n\t.text3      type:code align:4\n"
+        "\t.rodata4    type:rodata align:32\n\t.text       type:code align:4\n",
+        encoding="utf-8",
+    )
+    tail = ("Failed: While processing object 'main.dol' (module ID 0)\n\nCaused by:\n"
+            "    Failed to find function symbol @ 3:0x8004C13C\nninja: error")
+    assert scratch_dtk._declare_function(tmp_path, "GABC01", bytes(dol), tail) == ("0x8004C13C", 0x128)
+    assert (config / "symbols.txt").read_text(encoding="utf-8") == \
+        "fn_8004C13C = .text3:0x8004C13C; // type:function size:0x128\n"
+
+
+def test_code_units_and_file_ranges_include_renamed_text_sections(tmp_path):
+    """#316: a GameCube program with multiple .text sections produces auto_..._text3 units alongside auto_..._text;
+    both get source files and appear in file_ranges."""
+    import json
+
+    from decompnet.consoles.gc_wii.scratch import _code_units, file_ranges
+
+    gid = "GABC01"
+    (tmp_path / "build" / gid / "obj").mkdir(parents=True)
+    (tmp_path / "build" / gid / "obj" / "init.o").write_bytes(_ppc_elf(".init", 0x10))
+    (tmp_path / "build" / gid / "obj" / "text3.o").write_bytes(_ppc_elf(".text3", 0x40))
+    (tmp_path / "build" / gid / "obj" / "text.o").write_bytes(_ppc_elf(".text", 0x20))
+    (tmp_path / "build" / gid / "config.json").write_text(json.dumps({
+        "units": [
+            {"name": "auto_00_80003100_init", "object": f"build/{gid}/obj/init.o"},
+            {"name": "auto_03_80005E40_text3", "object": f"build/{gid}/obj/text3.o"},
+            {"name": "auto_05_80100000_text", "object": f"build/{gid}/obj/text.o"},
+        ],
+    }), encoding="utf-8")
+    assert _code_units(tmp_path, gid) == [
+        (None, 0x80005E40, 0x80005E80, ".text3"),
+        (None, 0x80100000, 0x80100020, ".text"),
+    ]
+
+    (tmp_path / "config" / gid).mkdir(parents=True)
+    (tmp_path / "config" / gid / "splits.txt").write_text(
+        "Sections:\n\t.text3      type:code align:4\n\t.text       type:code align:4\n\n"
+        "auto/text_80005E40.c:\n\t.text3      start:0x80005E40 end:0x80005E80\n\n"
+        "auto/text_80100000.c:\n\t.text       start:0x80100000 end:0x80100020\n",
+        encoding="utf-8",
+    )
+    assert file_ranges(tmp_path, gid, "src") == {
+        "src/auto/text_80005E40.c": [(0x80005E40, 0x80005E80)],
+        "src/auto/text_80100000.c": [(0x80100000, 0x80100020)],
+    }
