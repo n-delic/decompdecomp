@@ -100,6 +100,12 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
     compiler.configure_work_dir(settings.data.get("compile_dir", ""), settings.data.get("compile_dir_required"),
                                 settings.data.get("compile_dir_mount"))
     compiler.log_work_dir(jobs.logger)  # (in the log at every start: the TUI's log pane shows it too)
+    try:
+        from ..forks import memory
+
+        memory.prune(compiler.memory_parent())
+    except (compiler.WorkDirProblem, OSError):
+        pass
 
     def compiles_stopped(slug: str, why: str) -> None:
         """The compile folder the user requires can't be used (compiler.WorkDirProblem): the project's helpers stop,

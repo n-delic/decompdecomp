@@ -332,6 +332,9 @@ def register(app: App) -> None:
             compiler.configure_work_dir(settings.data.get("compile_dir", ""), settings.data.get("compile_dir_required"),
                                         settings.data.get("compile_dir_mount"))
             compiler.log_work_dir(jobs.logger)  # (the TUI's log pane hears of the change too)
+            from ...forks import memory
+
+            memory.forget()  # (a project whose objects didn't fit is tried again in the folder as it is now)
         settings.save()
         return JSONResponse(settings.public())
 

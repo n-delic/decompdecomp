@@ -111,6 +111,10 @@ def path(p: str | Path) -> str:
     """A Windows path as WSL sees it (C:\\Users\\me -> /mnt/c/Users/me). Unchanged off Windows."""
     if sys.platform != "win32":
         return str(p)
+    unc = PureWindowsPath(str(p))
+    if unc.drive.lower().startswith(("\\\\wsl$\\", "\\\\wsl.localhost\\")):
+        # WSL's own files as Windows reaches them (\\wsl$\Debian\dev\shm\x): /dev/shm/x in WSL
+        return "/" + "/".join(unc.parts[1:])
     win = PureWindowsPath(os.path.abspath(str(p)))
     drive = win.drive.rstrip(":").lower()
     if not drive or len(drive) != 1:
@@ -140,7 +144,8 @@ def _stage_probe() -> str:
     part of another one."""
     from .compiler import ROOM_NEEDED
 
-    return ("free=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $4}'); echo \"shm ${free:-none} KB free\"; "
+    return ("echo \"distro ${WSL_DISTRO_NAME:-}\"; "
+            "free=$(df -Pk /dev/shm 2>/dev/null | awk 'NR==2 {print $4}'); echo \"shm ${free:-none} KB free\"; "
             "if [ -d /dev/shm ] && [ -w /dev/shm ] && grep -q ' /dev/shm tmpfs ' /proc/mounts "
             "&& ! grep -Eq ' /dev/shm tmpfs ([^ ]*,)?inode64([, ]|$)' /proc/mounts "
             f"&& [ \"${{free:-0}}\" -ge {ROOM_NEEDED // 1024} ] 2>/dev/null; then echo /dev/shm; else echo /tmp; fi")
@@ -149,6 +154,7 @@ def _stage_probe() -> str:
 STAGE_RETRY_SECONDS = 60  # a probe WSL didn't answer (it was starting) is asked again after this, as status() does
 _stage_lock = threading.Lock()
 _stage: tuple[str, bool, float] | None = None  # (root, answered, when)
+_distro = ""  # the distribution WSL runs compiles in, as its probe said (windows_shm)
 
 
 def _stage_root() -> str:
@@ -160,7 +166,7 @@ def _stage_root() -> str:
     Asked once per run, under a lock (compiles run on several threads at once). An answer is kept; no answer (WSL
     still starting, a timeout) is /tmp for STAGE_RETRY_SECONDS, then asked again. The answer is looked for among the
     lines, not as the last one: _run adds wsl.exe's own warnings (a proxy, .wslconfig) after the command's output."""
-    global _stage
+    global _stage, _distro
     with _stage_lock:
         if _stage is not None and (_stage[1] or time.monotonic() - _stage[2] < STAGE_RETRY_SECONDS):
             return _stage[0]
@@ -175,12 +181,30 @@ def _stage_root() -> str:
         answered = "/dev/shm" in lines or "/tmp" in lines
         root = "/dev/shm" if "/dev/shm" in lines else "/tmp"
         room = next((line for line in lines if line.startswith("shm ")), "shm: no answer")
+        _distro = next((line[len("distro "):].strip() for line in lines if line.startswith("distro ")), "")
         if root == "/tmp":
             log.warning("WSL compiles stage in /tmp, on WSL's virtual disk: its /dev/shm can't take them (%s)", room)
         else:
             log.info("WSL compiles stage in /dev/shm (%s)", room)
         _stage = (root, answered, time.monotonic())
         return root
+
+
+def windows_shm() -> str | None:
+    """WSL's /dev/shm as Windows reaches it (\\\\wsl$\\<distribution>\\dev\\shm), for a WSL compile's work folder
+    when the user chose none: without it that folder (the source, a copy of the project's headers) went to Windows'
+    TEMP, on the SSD, for every compile, before WSL copied it in. None off Windows, or when WSL's /dev/shm can't take
+    compiles (_stage_root) or Windows can't reach it."""
+    if sys.platform != "win32" or _stage_root() != "/dev/shm" or not _distro:
+        return None
+    for host in ("wsl.localhost", "wsl$"):  # (wsl.localhost from Windows 11; wsl$ everywhere)
+        unc = f"\\\\{host}\\{_distro}\\dev\\shm"
+        try:
+            if os.path.isdir(unc):
+                return unc
+        except OSError:
+            continue
+    return None
 
 
 def _forget_stage_root() -> None:
