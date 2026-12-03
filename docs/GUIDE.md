@@ -298,6 +298,49 @@ window; the tray icon where available (or `decomp`) brings it back. **Quit** end
 **Updates.** When a new version is available, the app asks you one time. One click installs it and restarts the app.
 Helper agents continue their work. To change this behavior, go to Settings.
 
+**Compiles and your SSD.** The permuters and a long Deep permuter search compile every variant they try, millions in
+a long search, and each compile writes the function's source, the project's headers and an object. On an SSD that
+adds up: one Mac wrote 36.9 TB in a week. Where those files go:
+
+- The folder chosen in **Settings → Compile folder**, or `DECOMP_COMPILE_DIR` in its place for one launch. Point it
+  at a RAM disk you made, and compiles never touch the SSD. It takes compiles alone: an import's big temporary files
+  (a disc image, Ghidra's analysis) still go to the system's temp folder, so a small RAM disk is enough.
+- Without one, the folder `TMPDIR` names (or `TEMP` or `TMP`).
+- Without those, on Linux, `/dev/shm`, which is memory: nothing to set up.
+- Otherwise the system's temp folder, which on macOS and Windows is on the SSD.
+- On Windows, the Linux-only compilers that run in WSL stage their files in WSL's `/dev/shm` when it has room,
+  instead of its `/tmp` on WSL's virtual disk. The log says which, once per start.
+
+A RAM disk is yours to make, and the app leaves it to you: make it 1 GB or more. On macOS,
+`hdiutil attach -nomount ram://2097152` makes a 1 GB one and prints its device (`/dev/disk4`, say);
+`diskutil erasevolume APFS DecompRAM /dev/disk4` mounts it at `/Volumes/DecompRAM`; `diskutil eject DecompRAM`
+gives the memory back. Windows has none of its own: [AIM Toolkit](https://sourceforge.net/projects/aim-toolkit/),
+the open-source successor to the long-used ImDisk Toolkit, makes one (it installs a driver, so it needs
+administrator rights). The Linux-only compilers that run in WSL copy their files from it, so WSL must see its drive
+too (`ls /mnt/r` in Ubuntu for R:). A RAM disk is gone after a restart, which is fine for these files: each is kept
+for one compile.
+
+**Check** in the Compile folder panel says where compiles work now and how much room is left. Compiles need 256 MB
+free there: several run at once, one per core, each with a copy of the project's headers. When the folder is
+missing, can't be written or has less room, compiles use the system's temp folder meanwhile, and the log says so
+once. Tick **Require it** to have them stop instead, until the RAM disk is back: then nothing is written to the SSD
+without you knowing. The helper agents of a project whose compile can't run are stopped, with the reason on their
+cards, rather than told about it: they can't fix a disk, and every try would cost tokens. The permuters and the
+autopilot stop too, a Deep permuter search ends saying why, and the home page shows it until it's fixed. With
+nothing chosen, **Require it** takes Linux's `/dev/shm` and stops compiles anywhere else. A compile whose folder
+fills while it runs is done again in the system's temp folder, or, with **Require it**, stops the same way.
+
+**The database waits for the disk less.** decompdecomp writes every attempt, claim and improvement to its database
+(`~/Decomp/.decomp/decomp.db`). It now lets the system write each change out when it's ready, rather than waiting
+for the drive at every change (SQLite's `synchronous=NORMAL`), which was thousands of forced writes an hour. The
+database can't be damaged by this, and quitting or a crash of the app loses nothing. The one trade: if the computer
+itself loses power or crashes, the last few seconds of changes may not be there after the restart. We'd rather that
+than wear out SSDs.
+
+What still goes to the disk: what's worth keeping (matches, improvements, the attempts helper agents make, in the
+database) and, in a project built with its own build (fork mode, every Windows PC game), each try's source file and
+object in the project's folder, which its build reads there. A RAM disk doesn't change those yet.
+
 ## On a server: decomp serve
 
 decompdecomp needs no desktop. On a machine with no screen to open a window on — a server in a colo, say —

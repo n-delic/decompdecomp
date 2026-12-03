@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import consoles, permuter_gen, scoring, seeds, toolchains
+from ..compiler import WorkDirProblem
 from ..hostenv import NO_WINDOW
 from ..network import NetworkError
 from ..permuter import mutate
@@ -248,6 +249,8 @@ class Permuter:
     def _turn(self, agent, proj, fn, st: State) -> None:
         try:
             self._permute(agent, proj, fn, st)
+        except WorkDirProblem:  # the compile folder can't be used: no turn can compile until it's back (its log line)
+            st.stop.set()
         except NetworkError as e:  # the project refused its source (a helper the file hasn't): an answer, not a crash
             log.info("permuter: %s: %s (left to agents)", fn["name"], str(e).splitlines()[0])
             with self.net.store.tx() as db:  # the same best attempt is refused every time: no more turns on it

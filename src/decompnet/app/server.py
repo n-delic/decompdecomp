@@ -26,7 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from .. import agents as kinds
-from .. import hostenv, wine
+from .. import compiler, hostenv, wine
 from ..network import NetworkError
 from . import agents, collab, routes, saves, sessions, tools, updates, window
 from .engine import RomNetwork
@@ -83,6 +83,25 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, pair: sessions.Se
         settings.data.update(auto_update=False, check_updates=False)
         settings.save()
     net.auto_compiler = bool(settings.data.get("auto_compiler"))
+    compiler.configure_work_dir(settings.data.get("compile_dir", ""), settings.data.get("compile_dir_required"))
+    where = compiler.work_dir_status()  # (in the log at every start: the TUI's log pane shows it too)
+    if where["problem"]:
+        jobs.logger.warning("compile folder: %s%s", where["problem"],
+                            ": compiles stop until it's fixed (Settings, Compile folder)" if where["stopped"]
+                            else ": compiles use the system's temp folder meanwhile")
+    else:
+        jobs.logger.info("compiles work in %s (%s)", where["folder"], where["source"])
+
+    def compiles_stopped(slug: str, why: str) -> None:
+        """The compile folder the user requires can't be used (compiler.WorkDirProblem): the project's helpers stop,
+        with the reason on their cards, rather than spend tokens on compiles that can't run. The home page says it
+        too (/api/state's compile_dir). They're started again by the user once the folder is back."""
+        for s in list(manager.sessions.values()):
+            if s.slug == slug and s.state in agents.LIVE:
+                s.why = f"stopped: compiles can't run, {why} (Settings, Compile folder)"
+                manager.stop(s.id, by=agents.BY_ITSELF)
+                jobs.logger.warning("helper %s on %s stopped: compiles can't run, %s", s.id, slug, why)
+    net.on_compiles_stopped = compiles_stopped
     manager.budget = lambda: float(settings.data.get("budget_usd") or 0)
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 

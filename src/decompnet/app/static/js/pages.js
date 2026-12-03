@@ -302,9 +302,30 @@ async function showSettingsPage() {
       if (path) $("romLibrary").value = path;
     } catch (e) { toast(esc(e.message), "err"); }
   };
+  $("compileDir").value = st.settings.compile_dir || "";
+  $("compileDirRequired").checked = !!st.settings.compile_dir_required;
+  const showCompileDir = async () => {
+    try { $("compileDirStatus").innerHTML = compileDirText(await api("/api/compile-dir")); } catch (e) { $("compileDirStatus").textContent = e.message; }
+  };
+  $("compileDirSave").onclick = () => save({ compile_dir: $("compileDir").value.trim(), compile_dir_required: $("compileDirRequired").checked }, "Compile folder saved.").then(showCompileDir);
+  $("compileDirCheck").onclick = showCompileDir;
+  $("compileDirPick").onclick = async () => {
+    try {
+      const { path } = await api("/api/pick", { method: "POST", body: { kind: "folder", title: "Compile folder" } });
+      if (path) $("compileDir").value = path;
+    } catch (e) { toast(esc(e.message), "err"); }
+  };
+  showCompileDir();
   $("perSession").onchange = () => save({ per_session: Number($("perSession").value) }, "Saved.");
   $("autopilotSet").onchange = () => save({ autopilot: $("autopilotSet").checked }, "Saved.");
   $("budgetSet").onchange = () => save({ budget_usd: Number($("budgetSet").value) || 0 }, "Budget saved.");
+}
+
+/* Where compiles work now (compiler.work_dir_status), as Settings' Compile folder panel and the home page say it. */
+function compileDirText(d) {
+  if (d.stopped) return `<b class="err-text">Compiles stop:</b> ${esc(d.problem)}.`;
+  const where = `Compiles work in <span class="mono">${esc(d.folder || "")}</span> (${esc(d.source)}): ${d.free == null ? "?" : MB(d.free)} free of ${d.total == null ? "?" : MB(d.total)}.`;
+  return d.problem ? `<b class="err-text">Not used:</b> ${esc(d.problem)}. ${where}` : where;
 }
 
 /* ------------------------------------------------------------------ updates (app/updates.py)

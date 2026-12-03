@@ -128,6 +128,16 @@ Where to start on a gap:
 
 ## Recently done
 
+- **Compiles spare the SSD.** A compile's work folder (its source, the project's headers, its object) goes in the
+  folder chosen in Settings → Compile folder (or `DECOMP_COMPILE_DIR`), then `TMPDIR`, then on Linux `/dev/shm`,
+  which is memory. A chosen folder that's missing or full is passed over and said once in the log, or, with Require
+  it, stops compiles: the project's helpers are stopped with the reason rather than told, the permuters and
+  autopilot stop, and the home page says why; a compile whose folder fills while it runs is done again elsewhere.
+  WSL's compiles stage in WSL's `/dev/shm` instead of `/tmp` on its virtual disk; a Deep permuter search writes its
+  claim once, not for every variant; and the database commits with `synchronous=NORMAL`, waiting for the drive only
+  at checkpoints. docs/GUIDE.md says where compiles work and what the database trade is. Why: users saw their SSD's
+  life drop by 3% in a week of deep permuter searches (36.9 TB written on a Mac whose SSD can't be replaced).
+
 - **decompdecomp on a server: `decomp serve` and its TUI.** A machine with no desktop runs the whole app (the
   server, the agents, the autopilot, updates) with no window and no tray icon, in the foreground of a terminal
   (`screen` or `tmux`). In the window's place: a text front end in that terminal (projects, the function map with
@@ -919,6 +929,14 @@ In a fork built with ninja, a unit whose build fails at a step before its object
 generated source) counts as not building: `ninja -t query` says what each failed step goes into. A make-built fork
 has no such query, so only the failed target itself is counted, and an edit that breaks such a step there can still
 be kept as breaking nothing. Make's own dry run (`make -n -W <file>`) or its database (`make -p`) could say the same.
+
+### Fewer writes for each try in fork mode
+
+In a project built with its own build (every Windows PC game), each try writes its unit's source file, and the build
+writes the object (on PC twice: cl.exe, then tools/names.py's renaming) and a line of ninja's log, all in the
+project's folder on the disk, where the compile folder (Settings) doesn't reach. The source is already written only
+from its first changed 4 KB (forkengine's `_rewrite`). Next: names.py writes the object only when a name changed,
+and a try that isn't kept could build in a copy of the unit kept in `work_parent()` rather than in `build/`.
 
 ### A list of open rooms (to investigate)
 

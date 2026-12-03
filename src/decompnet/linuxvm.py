@@ -147,7 +147,13 @@ def _invoke(argv: list[str], payload: bytes, timeout: float, name: str, check_ca
 
     if check_cancel:
         check_cancel()
-    transfer = tempfile.TemporaryFile()
+    from .compiler import WorkDirProblem, work_parent
+
+    try:
+        parent = work_parent()  # (one for every compile: where its work folder goes too)
+    except WorkDirProblem:  # (a compile has already said so; preparing the tools doesn't wait for it)
+        parent = None
+    transfer = tempfile.TemporaryFile(dir=parent)
     transfer.write(payload)
     transfer.seek(0)
     proc = subprocess.Popen(argv, stdin=transfer, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env(), creationflags=NO_WINDOW)

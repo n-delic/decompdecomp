@@ -1333,3 +1333,42 @@ def test_your_own_try_in_the_gui_is_not_held_to_an_agents_compile_limit(app, mon
     assert "left on this claim" not in net.stall_note(fn["id"], you.id)
     assert "last compile without a better score" not in net.stall_note(fn["id"], you.id)
     net.remove_project(slug)
+
+
+def test_the_compile_folder_is_chosen_in_settings_and_said_where_compiles_work(app, tmp_path):
+    from decompnet import compiler
+
+    client, _, _ = app
+    ram = tmp_path / "ramdisk"
+    ram.mkdir()
+    try:
+        saved = client.post("/api/settings", headers={"X-Decomp": "1"},
+                            json={"compile_dir": f" {ram} ", "compile_dir_required": True}).json()
+        assert saved["compile_dir"] == str(ram) and saved["compile_dir_required"] is True
+        where = client.get("/api/compile-dir").json()
+        assert where["chosen"] == str(ram) and where["required"] is True and where["stopped"] is False
+        assert where["folder"] == str(ram) or where["source"] == "DECOMP_COMPILE_DIR"
+        assert compiler.work_parent() in (str(ram), os.environ.get("DECOMP_COMPILE_DIR"))
+        ram.rmdir()  # the RAM disk gone: compiles stop, and the home page hears why
+        state = client.get("/api/state").json()["compile_dir"]
+        if not os.environ.get("DECOMP_COMPILE_DIR"):
+            assert state["stopped"] and "isn't there" in state["problem"]
+    finally:
+        client.post("/api/settings", headers={"X-Decomp": "1"}, json={"compile_dir": "", "compile_dir_required": False})
+    assert compiler.work_dir_status()["chosen"] == "" and not compiler.work_dir_status()["required"]
+
+
+def test_a_stopped_compile_folder_stops_that_projects_helpers_with_the_reason(app):
+    """Not one more tool call each: a disk problem is nothing a helper can fix (Network._compile)."""
+    _, net, manager = app
+    here = agents.Session("api-folder-1", "api", "Here", "here-game", "api-folder-1", {}, state="working")
+    there = agents.Session("api-folder-2", "api", "There", "other-game", "api-folder-2", {}, state="working")
+    try:
+        manager.sessions.update({here.id: here, there.id: there})
+        net.on_compiles_stopped("here-game", "/Volumes/DecompRAM isn't there")
+        assert here.state == "stopped" and here.stopped_by == agents.BY_ITSELF and here.stop.is_set()
+        assert "compiles can't run, /Volumes/DecompRAM isn't there" in here.why
+        assert there.state == "working" and not there.stop.is_set()
+    finally:
+        for s in (here, there):
+            manager.sessions.pop(s.id, None)
