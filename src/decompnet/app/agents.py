@@ -42,6 +42,7 @@ from pathlib import Path
 from decompnet.hostenv import NO_WINDOW
 
 from .. import agents, consoles, network
+from ..compiler import WorkDirProblem
 from ..network import NetworkError
 from . import tools
 from .engine import RomNetwork
@@ -1103,6 +1104,8 @@ class Manager:
                 s.error = str(e)
                 self._pause(s, str(e))
                 break
+            except WorkDirProblem:  # the compile folder: Network._compile has stopped the session and said why
+                ok = False
             except Exception as e:  # keep the runner alive; show what happened
                 log.exception("helper %s failed", s.agent_name)
                 s.error = f"{type(e).__name__}: {e}"

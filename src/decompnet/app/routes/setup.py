@@ -324,11 +324,14 @@ def register(app: App) -> None:
             settings.data["rom_library"] = str(data["rom_library"] or "").strip()
         if "compile_dir" in data or "compile_dir_required" in data:
             if "compile_dir" in data:  # (a path as the user typed it: ~, quotes, C:\ in WSL)
-                text = str(data["compile_dir"] or "").strip()
-                settings.data["compile_dir"] = str(hostenv.local_path(text)) if text else ""
+                settings.data["compile_dir"] = compiler.normalize_work_dir(data["compile_dir"])
+                # (a RAM disk's own folder: one that's no longer a mount point later is the disk under it)
+                settings.data["compile_dir_mount"] = compiler.is_mount_point(settings.data["compile_dir"])
             if "compile_dir_required" in data:
                 settings.data["compile_dir_required"] = bool(data["compile_dir_required"])
-            compiler.configure_work_dir(settings.data.get("compile_dir", ""), settings.data.get("compile_dir_required"))
+            compiler.configure_work_dir(settings.data.get("compile_dir", ""), settings.data.get("compile_dir_required"),
+                                        settings.data.get("compile_dir_mount"))
+            compiler.log_work_dir(jobs.logger)  # (the TUI's log pane hears of the change too)
         settings.save()
         return JSONResponse(settings.public())
 
