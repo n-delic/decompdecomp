@@ -20,10 +20,11 @@ not what the code does.
 decomp-repair `arm_call_veneer_indirect` writes the call through the `if`'s condition, or through what the statement
 just before stored (`self->cb = f; sub_X(self);`), with leading parameters passed to a call that had none. Measured
 from the saved bests with the isolated judge: this function and four more of 8 to 22 instructions go 10 -> 0. Five
-others saved at 20 (the same two stores of function addresses, then the call) get the call right and stay at 20 on
-`movs r1, #0x17; movs r3, #0` emitted in the other order before three byte stores: not solved here.
+others saved at 20 (two stores of function addresses, then the call) get the call right and stay at 20 on
+`movs r1, #0x17; movs r3, #0` in the other order before three byte stores; `constant_store_local`, run on that child,
+takes all five to 0 (a two-step chain).
 
 Not covered: an unconditional call through a pointer that is loaded and not stored (m2c drops the load, so the source
 has no pointer to call through). Naming the thunks in the assembly given to m2c would cover it.
 
-The measurements for the other functions are isolated-judge evidence; only the 18-instruction one was submitted.
+The measurements for the other nine functions are isolated-judge evidence; only the 18-instruction one was submitted.
