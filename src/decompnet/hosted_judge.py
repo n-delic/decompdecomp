@@ -20,7 +20,8 @@ Requests:
   carries "code", a digest of the candidate's instructions: two sources with one digest compiled the same (the skill's
   invariant-spelling hint, invariant.py).
 - {"op": "function", "slug", "name", "vram" (optional, for overlays)} -> {"name", "vram", "target" (hex), "unit",
-  "arch", "asm" (the target's assembly text), "asm_names" ({split name: current name} of its renamed symbols),
+  "arch", "asm" (the target's assembly text), "asm_names" ({name in "asm": name drafts read} of its renamed symbols and of
+  the calls its console respells, for repair_asm.apply),
   "header" (the project's typedefs and externs the judge prepends),
   "compiler": {"toolchain", "flags"} (this function's own profile), "tables" ([[low, [targets...]], ...]: its jump
   tables, as switch_tables.read), "callees" (its callees' matched C, capture_followup_repairs.callee_evidence) and
@@ -191,7 +192,8 @@ def function_info(net, request: dict) -> dict:
     # script that calls variants without them never sees those families fire.
     return {"name": fn["name"], "vram": fn["vram"], "target": bytes(fn["target"] or b"").hex(), "unit": fn["unit"],
             "arch": proj["arch"], "big_endian": bool(proj["big_endian"]), "asm": fn["asm"] or "",
-            # the assembly's automatic names that have been renamed since: the families read the C's spelling (#4304)
+            # the assembly's names that drafts read otherwise now (renamed symbols, respelled calls): the families read
+            # the C's spelling (#4304)
             "asm_names": repair_asm.renames(net, proj, fn["asm"] or ""),
             "header": net._context(proj["id"], fn["unit"])["header"],
             "tables": [[low, list(targets)] for low, targets in switch_tables.read(net, proj, fn)],

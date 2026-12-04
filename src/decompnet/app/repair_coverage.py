@@ -12,7 +12,7 @@ from ..project import compiler_config
 from ..repair_changes import TOKEN, without_comments
 from ..repair_comparison import complete_snapshot, differences
 from ..repair_feedback import _settings
-from . import draft_repairs, permuter_focus, repair_generation, repair_ranking
+from . import draft_repairs, permuter_focus, repair_asm, repair_generation, repair_ranking
 from .engine.judging import search_evaluation
 from .function_names import canonical_source
 
@@ -249,7 +249,8 @@ def verify(feedback, example):
         scope = ('coverage', evidence['target_sha256'], settings['context_sha256'], tuple(profile['flags']))
         families = draft_repairs.AGENT_FAMILIES + TYPE_FAMILIES
         with repair_generation.session(net, scope, min(deadline, time.monotonic() + 2), families):
-            batch = list(islice(proposals(source, fn['name'], proj['arch'], evidence.get('target_asm') or '',
+            asm = repair_asm.current(net, proj, evidence.get('target_asm') or '', source)
+            batch = list(islice(proposals(source, fn['name'], proj['arch'], asm,
                                           profile['flags'], header, profile, rows, example['category'], after['source']),
                                 TRIALS))
         yield from batch

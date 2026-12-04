@@ -144,7 +144,7 @@ def recalled(net, proj, fn, found) -> dict | None:
 def repair(search, agent, proj, fn, profile, parent, score, judge) -> tuple[int | None, str]:
     """Draft repairs on `parent` under `profile`, round after round while a child scores better, within REPAIR_BUDGET
     compiles: (best score, its C). `judge(text)` is deep_profiles.probe's verdict (0 exact; an exact child stops)."""
-    from . import draft_repairs
+    from . import draft_repairs, repair_asm
     try:
         header = search.net._context(proj["id"], fn["unit"])["header"]
     except Exception:  # noqa: BLE001 - the repairs read the header when there is one
@@ -156,7 +156,8 @@ def repair(search, agent, proj, fn, profile, parent, score, judge) -> tuple[int 
         if left <= 0:
             break
         try:
-            children = draft_repairs.variants(parent, fn["name"], arch, fn["asm"] if "asm" in fn.keys() else "",
+            asm = fn["asm"] if "asm" in fn.keys() else ""
+            children = draft_repairs.variants(parent, fn["name"], arch, repair_asm.current(search.net, proj, asm, parent),
                                               flags=profile["flags"], header=header, limit=left)
         except Exception:  # noqa: BLE001 - a repair family that fails leaves the draft as it was
             log.info("neighbour level: no repairs of %s", fn["name"], exc_info=True)

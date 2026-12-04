@@ -15,7 +15,15 @@ from ..network import NetworkError
 from ..project import compiler_for
 from ..repair_feedback import trial as repair_trial
 from ..rom.symbols import AUTO_NAME
-from . import donor_sources, draft_repairs, free_candidates, repair_ranking, shared_reuse, source_preparation
+from . import (
+    donor_sources,
+    draft_repairs,
+    free_candidates,
+    repair_asm,
+    repair_ranking,
+    shared_reuse,
+    source_preparation,
+)
 from .cross_fanout import Fanout, count
 from .permute import Permuter
 from .similar_matches import trial_key
@@ -239,7 +247,8 @@ def run(twins,slug,job=None,*,only=None):
                             repaired=True
                             labels={}
                             context=net.forks.permuter_header(slug,b['name']) if fork else header
-                            variants=draft_repairs.variants(candidate,b['name'],shared_reuse.machine(net,proj)[0],b['asm'] or '',
+                            variants=draft_repairs.variants(candidate,b['name'],shared_reuse.machine(net,proj)[0],
+                                                            repair_asm.current(net,fresh,b['asm'] or '',candidate),
                                                             labels=labels,header=context,limit=None,entry_scope=draft_repairs.promoted_entry_repairs.scope(net,proj,b))
                             order=repair_ranking.order(dict.fromkeys(labels.get(s,'local_repair') for s in variants),
                                                        repair_ranking.evidence(net,b['id'],agent.id),arch=proj['arch'])

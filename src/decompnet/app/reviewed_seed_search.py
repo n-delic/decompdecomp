@@ -3,7 +3,14 @@ import hashlib
 import time
 
 from ..network import NetworkError
-from . import allocation_search, allocation_targeting, compiler_experiments, draft_repairs, reviewed_search_seeds
+from . import (
+    allocation_search,
+    allocation_targeting,
+    compiler_experiments,
+    draft_repairs,
+    repair_asm,
+    reviewed_search_seeds,
+)
 
 TRIAL_LIMIT = 12
 SECONDS = 30
@@ -86,7 +93,8 @@ def run(search, agent, proj, fn, *, generated_only=False):
         labels, choices = {}, []
         guided = allocation_targeting.proposals(root['source'],fn['name'],header,baseline['rows'],evidence,proj['arch'])
         if not baseline['exact'] and not guided:
-            choices = draft_repairs.variants(root['source'], fn['name'], proj['arch'], fn['asm'] or '',
+            choices = draft_repairs.variants(root['source'], fn['name'], proj['arch'],
+                repair_asm.current(net, proj, fn['asm'] or '', root['source']),
                 profile['flags'], labels=labels, limit=None, header=header)
             guided = allocation_search.proposals(root['source'], fn['name'], proj['arch'], baseline['rows'], choices, labels, evidence, header)
         pool = [('reviewed_seed', root['source'], baseline)]

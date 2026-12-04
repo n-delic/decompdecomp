@@ -641,16 +641,17 @@ def best_first(net, proj, donors, targets, leads, deadline) -> dict[int, float]:
     return out
 
 
-def donor_repairs(proj, b, source: str, settings, header: str) -> list[str]:
+def donor_repairs(net, proj, b, source: str, settings, header: str) -> list[str]:
     """What a near miss under a donor's profile is changed into, to be judged under that profile: its globals used as
     the target uses them, then the draft pass's first repair children. A match once needed a repair child compiled with
     a look-alike's profile, and every probe of another profile judged only the C as it was."""
     from decomprepair import global_site_forms
 
-    from . import draft_repairs
-    found = [text for _, text in global_site_forms.variants(source, b['name'], asm=b['asm'] or '')[:SITE_FORMS]]
+    from . import draft_repairs, repair_asm
+    asm = repair_asm.current(net, proj, b['asm'] or '', source)
+    found = [text for _, text in global_site_forms.variants(source, b['name'], asm=asm)[:SITE_FORMS]]
     try:
-        found += draft_repairs.variants(source, b['name'], proj['arch'], b['asm'] or '',
+        found += draft_repairs.variants(source, b['name'], proj['arch'], asm,
                                         tuple((settings or {}).get('flags') or ()), limit=DONOR_REPAIRS,
                                         header=header)[:DONOR_REPAIRS]
     except NetworkError:  # the proposal worker failed: the target-guided rewrites are still worth their compiles
@@ -1004,7 +1005,7 @@ def run(twins, slug: str, job, *, function_ids=None) -> int:
             if net.project_store(proj['id']).one('SELECT status FROM functions WHERE id=?', b['id'])['status'] != 'open':
                 continue
             publish_progress(job, 'Repairing similar donor code', function=b['name'])
-            for variant in donor_repairs(proj, b, prelude + source, settings, header):
+            for variant in donor_repairs(net, proj, b, prelude + source, settings, header):
                 if exhausted():
                     if not incomplete:
                         resume(0)

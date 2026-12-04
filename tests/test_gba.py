@@ -20,6 +20,7 @@ import pytest
 from elftools.elf.elffile import ELFFile
 
 from decompnet import consoles, toolchains
+from decompnet.app import repair_asm
 from decompnet.app.engine import RomNetwork
 from decompnet.compiler import compile_source
 from decompnet.consoles.gba import GBA, candidates, header
@@ -437,6 +438,21 @@ def _bodies(names: list[str]) -> dict[str, tuple[Path, str]]:
             if name not in found and (body := _body(text, name, names)):
                 found[name] = (path, body)
     return found
+
+
+def test_the_repair_lanes_read_the_demos_thunk_calls_by_name(gba_project):
+    net, slug = gba_project
+    proj = net.project_row(slug)
+    row = net.store.one("SELECT * FROM functions WHERE project_id=? AND name='inflateEnd'", proj["id"])
+    stored = row["asm"]
+    thunks = repair_asm.renames(net, proj, stored)
+    (old, new), = thunks.items()
+    assert old.startswith("sub_") and new == "_call_via_r2"
+    read = repair_asm.current(net, proj, stored, "int inflateEnd(void *z) { return 0; }")
+    assert f"bl {new}" in read and old not in read
+    # a draft saved before still calls the address name, and keeps it
+    assert repair_asm.current(net, proj, stored, f"void inflateEnd(void) {{ {old}(); }}") == stored
+    assert net.store.one("SELECT asm FROM functions WHERE id=?", row["id"])["asm"] == stored
 
 
 def test_splits_and_adds_fix_the_merged_and_missed_demo_functions(gba_project):

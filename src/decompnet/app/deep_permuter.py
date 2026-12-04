@@ -1334,7 +1334,8 @@ class Search(Permuter):
                 continue
             choices = ([('rechecked_saved_attempt', source)] if exact else generation_calls.generate(
                 'diff_gated_repairs.proposals',
-                (source, fn['name'], header, proj['arch'], profile['toolchain'], diff.rows, fn['asm']),
+                (source, fn['name'], header, proj['arch'], profile['toolchain'], diff.rows,
+                 repair_asm.current(self.net, proj, fn['asm'] or '', source)),
                 dict(flags=profile['flags'], big_endian=bool(proj['big_endian']))))
             for family, child in choices[:2]:
                 if self.tested >= stop:
@@ -1390,7 +1391,8 @@ class Search(Permuter):
             step = None
             for family, child in generation_calls.generate(
                     'diff_gated_repairs.proposals',
-                    (source, fn['name'], header, proj['arch'], profile['toolchain'], diff.rows, fn['asm']),
+                    (source, fn['name'], header, proj['arch'], profile['toolchain'], diff.rows,
+                     repair_asm.current(self.net, proj, fn['asm'] or '', source)),
                     dict(flags=profile['flags'], big_endian=bool(proj['big_endian']))):
                 if self.tested >= stop:
                     break
@@ -1697,7 +1699,8 @@ class Search(Permuter):
                 observed_choices = [(family, child) for family, child in generation_calls.generate(
                     'diff_gated_repairs.proposals',
                     (source, fn['name'], header, proj['arch'], settings.get('toolchain',''),
-                     self.winner_diff[0], fn['asm'], self.winner_jump_tables),
+                     self.winner_diff[0], repair_asm.current(self.net, proj, fn['asm'] or '', source),
+                     self.winner_jump_tables),
                     dict(flags=list(settings.get('flags',())), big_endian=bool(proj['big_endian'])),
                     resolve=resolve_symbol, symbols=symbol_table,
                     read_data=read_data if hasattr(self.net,'reader') and resolve_symbol else None)

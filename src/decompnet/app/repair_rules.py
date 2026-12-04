@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 
 from ..network import NetworkError
-from . import agent_tokens
+from . import agent_tokens, repair_asm
 
 try:
     from decomprepair import rules
@@ -98,7 +98,8 @@ def run(net, agent, slug, function, rule):
     source, _ = agent_tokens.candidate(net, agent, slug, function)
     if not source:
         raise NetworkError(f'{function} has no C yet to try the rule on: draft or compile something first.')
-    children = rules.apply(compiled, source, fn['name'], fn['asm'] or '', _header(net, slug, proj, fn))
+    asm = repair_asm.current(net, proj, fn['asm'] or '', source)  # as the lanes will give it to the saved rule
+    children = rules.apply(compiled, source, fn['name'], asm, _header(net, slug, proj, fn))
     if not children:
         raise NetworkError(
             f'The rule is valid but makes nothing on {function}\'s current C, so it was not saved. Compare its "match" with '
