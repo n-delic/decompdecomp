@@ -23,6 +23,9 @@ What runs, for each open function, smallest first:
   cached per (function, text, build inputs, profile) and never compiled twice, and only an EXACT pair is rechecked and
   applied, for that function only, through `suggest` and the project's own rule for automatic compiler changes (with
   them off, the exact pair waits on the project page). Never a project default or a compiler range, never a score.
+- for a function far from matching whose nearest matched neighbours mostly share another optimisation level
+  (neighbour_levels.py), its own flags at that level are judged first, and the closest text at that level is then
+  repaired under it (draft repairs, bounded), an exact child applied the same way, for that function only;
 - the closest pair that was not exact is kept as the function's closest attempt under another profile
   (profile_attempts.py), which briefs hand on. It changes no score and no setting.
 
@@ -42,7 +45,15 @@ import hashlib
 import json
 import logging
 
-from . import deep_permuter, deep_profiles, fp_fingerprints, profile_attempts, profile_detection, project_activity
+from . import (
+    deep_permuter,
+    deep_profiles,
+    fp_fingerprints,
+    neighbour_levels,
+    profile_attempts,
+    profile_detection,
+    project_activity,
+)
 from .deep_profile_sweep import _ready
 
 log = logging.getLogger("decompdecomp")
@@ -103,16 +114,19 @@ def _fp_variant(arch, profile, code, big_endian) -> list[str] | None:
     return fp_fingerprints.flipped(flags) if fp_fingerprints.why(flags, code, (), big_endian) else None
 
 
-def plan(arch, own, used, code, big_endian=True, near=()) -> list[dict]:
+def plan(arch, own, used, code, big_endian=True, near=(), level=None) -> list[dict]:
     """The profiles to judge one function's texts under, in order: the used ones (at most MAX_USED), those of its
     matched neighbours (`near`) not among them, then the other float-register file of its own profile and of each of
-    those. Never its own profile, never one twice."""
+    those. Never its own profile, never one twice. `level` (neighbour_levels.finding) goes first: the function's own
+    flags at the level most of its nearest matched neighbours share."""
     seen, out = {key(own)}, []
 
     def add(profile, why):
         if key(profile) not in seen:
             seen.add(key(profile))
             out.append({"toolchain": profile["toolchain"], "flags": list(profile["flags"]), "why": why})
+    if level is not None:
+        add(level["profile"], f"{level['count']} of its {level['of']} nearest matched neighbours use {level['level']}")
     chosen = used[:MAX_USED]
     for profile in chosen:
         add(profile, f"{profile['matched']} matched functions of this project use it")
@@ -200,30 +214,52 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
     own = deep_profiles._profile(own)
     arch = proj["arch"] if "arch" in proj.keys() else "mips"
     big = bool(proj["big_endian"]) if "big_endian" in proj.keys() else True
-    profiles = plan(arch, own, used, bytes(fn["target"] or b""), big, neighbour_profiles(net, proj, cfg, fn, used))
+    # (a function far from matching whose neighbours share another level: judged and repaired at it, neighbour_levels)
+    found = neighbour_levels.finding(net, proj, cfg, fn, own) if neighbour_levels.far(fn) else None
+    profiles = plan(arch, own, used, bytes(fn["target"] or b""), big, neighbour_profiles(net, proj, cfg, fn, used), found)
     if not profiles:
         return "skip"
     if finished(net, proj, fn, profiles):
         return "done"
     if not net.permuter._hold(agent, fn, count_turn=False, seconds=HOLD_SECONDS):
         return "busy"
-    best = None
+    best = level_best = None
     try:
         candidates = texts(net, proj, fn)
         if not candidates:  # (a draft or saved C changes the marker, and then it is looked at again)
             _record(net, proj, fn, profiles, "nothing", None)
             return "skip"
-        search = deep_permuter.Search(net, SEARCH_MINUTES, len(profiles) * len(candidates) + VERIFY,
+        repairs = neighbour_levels.REPAIR_BUDGET if found else 0
+        search = deep_permuter.Search(net, SEARCH_MINUTES, len(profiles) * len(candidates) + VERIFY + repairs,
                                       _Log(fn["name"], cancelled), fn)
         search.phase = "drafts under other profiles"
         for profile in profiles:
             for which, text in candidates:
                 score = deep_profiles.probe(search, agent, proj, fn, text, profile, scored=True, review_variants=False)
                 if score == 0:
+                    if found and key(profile) == key(found["profile"]):
+                        neighbour_levels.remember(net, proj, fn, found, 0, which)
                     _record(net, proj, fn, profiles, "matched", {**profile, "score": 0, "text": which})
                     return "matched"
                 if score is not None and (best is None or score < best["score"]):
                     best = {**profile, "score": score, "text": which, "source": text}
+                if (found and score is not None and key(profile) == key(found["profile"])
+                        and (level_best is None or score < level_best["score"])):
+                    level_best = {**profile, "score": score, "text": which, "source": text}
+        if level_best is not None:  # (the closest draft at the neighbours' level, repaired under it)
+            level = found["profile"]
+            score, text = neighbour_levels.repair(
+                search, agent, proj, fn, level, level_best["source"], level_best["score"],
+                lambda child: deep_profiles.probe(search, agent, proj, fn, child, level, scored=True,
+                                                  review_variants=False))
+            if text != level_best["source"]:
+                level_best = {**level_best, "score": score, "text": "repaired " + level_best["text"], "source": text}
+                if score is not None and score < best["score"]:
+                    best = level_best
+            neighbour_levels.remember(net, proj, fn, found, score, level_best["text"])
+            if score == 0:
+                _record(net, proj, fn, profiles, "matched", {**level, "score": 0, "text": level_best["text"]})
+                return "matched"
     except deep_permuter.SearchLimit as error:
         if str(error).startswith(WAITING):  # (the exact pair is on the project page: judging on would only repeat it)
             _record(net, proj, fn, profiles, "waiting", None)
@@ -239,6 +275,9 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
         net.permuter._let_go(agent, fn)
     if best is not None:
         profile_attempts.keep(net, proj, fn, best["toolchain"], best["flags"], best["score"], best["source"])
+    if level_best is not None and level_best is not best:  # (kept when closer than the attempt kept before)
+        profile_attempts.keep(net, proj, fn, level_best["toolchain"], level_best["flags"], level_best["score"],
+                              level_best["source"])
     _record(net, proj, fn, profiles, "tried", best and {k: best[k] for k in ("toolchain", "flags", "score", "text")})
     return "tried"
 

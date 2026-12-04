@@ -77,6 +77,8 @@ def brief(net, fn, agent, header):
     lines.extend(history(net, fn))
     from .profile_attempts import brief_lines as other_profile
     lines += other_profile(net, proj, fn)
+    from .neighbour_levels import brief_lines as neighbour_level
+    lines += neighbour_level(net, proj, fn)
     if source:
         from .deep_handoff import brief as deep_brief
         from .search_evidence import repeated_hint
