@@ -1040,6 +1040,12 @@ async function renderTeam(box) {
     return null;
   });
   if (!info || !teamOpen()) return;
+  // The overview can be older than the room (joined after it loaded): trust the server's answer, so a guest
+  // always sees Leave room instead of the host's Start sharing.
+  if (info.room && info.room.role === "guest") {
+    S.ov.room = info.room;
+    return renderTeam(box);
+  }
   renderHost(box, info);
   teamTimer = setInterval(async () => {
     if (!teamOpen()) { clearInterval(teamTimer); return; }
@@ -1079,7 +1085,20 @@ function renderGuest(box, room) {
   $("roomReconnect").onclick = openReconnect;
   $("roomLeave").onclick = async () => {
     if (!confirm("Leave this room? Your local copy of the project stays; it stops syncing.")) return;
-    await api("/api/collab/leave", { method: "POST", body: { slug: S.slug } }).catch((e) => toast(esc(e.message), "err"));
+    const button = $("roomLeave");
+    button.disabled = true;
+    button.textContent = "Leaving…";
+    try {
+      await api("/api/collab/leave", { method: "POST", body: { slug: S.slug } });
+      clearInterval(teamTimer);
+      S.ov.room = null;
+      toast("Left the room. Your local copy stays.");
+      renderTeam(box);
+    } catch (e) {
+      toast(esc(e.message), "err");
+      button.disabled = false;
+      button.textContent = "Leave room";
+    }
   };
 }
 
