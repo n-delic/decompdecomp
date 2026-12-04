@@ -82,3 +82,18 @@ def test_another_linked_conversion_build_is_image_and_size_bound(monkeypatch, di
     assert proof['name'] == name and proof['from_c'] and proof['bytes'] == size
     assert sdk_linked.identify(bytes(size), '0' * 40) is None
     assert sdk_linked.identify(bytes(size + 4), image) is None
+
+
+@pytest.mark.parametrize(('digest', 'size', 'name'), [
+    ('c7aef2cbbfa32126c10f8cd6163fc19354ae5ac61f6b7aeb8bf5c8c773a3d290', 1268, '__umoddi3'),
+    ('0725799e5dedf7255d099304853ea4690453c16a0f37ff5a9c87f2c7f16c370a', 1516, '__divdi3'),
+])
+def test_sn_gcc_281_libgcc_division_is_sdk_c_bound_to_its_image(monkeypatch, digest, size, name):
+    """An N64 game built with SN GCC 2.8.1 left its libgcc 64-bit division helpers open as game code."""
+    image = '329f4d560b0ba7da622edd9b84523e86e265fffe'
+    monkeypatch.setattr(sdk_linked.hashlib, 'sha256', lambda _: SimpleNamespace(hexdigest=lambda: digest))
+    proof = sdk_linked.identify(bytes(size), image)
+    assert proof['name'] == name and proof['from_c'] and proof['corpus'] == sdk_linked.CORPUS
+    assert size in sdk_linked.SIZES
+    assert sdk_linked.identify(bytes(size), '0'*40) is None
+    assert sdk_linked.identify(bytes(size + 4), image) is None

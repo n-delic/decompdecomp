@@ -43,6 +43,15 @@ _KNOWN = {
     'd2fb7f03a895a0c2c61de58c63af9b2db2439c75': {
         'e84a336c930ad662e6d7934775bf971486654b8051a1c107e9f0aaf5aa3e99a8': ('__udivmoddi4', 1596),
     },
+    # libgcc2.c's __umoddi3 and __divdi3 as SN GCC 2.8.1 built them, with __udivmoddi4 inlined and each body's own
+    # reference to a clz table. Told by their only callers, libultra's own C: _Litob indexes its digit table with the
+    # `%` of an unsigned long long through the first, and lldiv's quotient is the `/` of two long longs through the
+    # second (it then multiplies back for the remainder). The bodies follow libgcc2's udiv_qrnnd_c steps; they refer
+    # to linked addresses, so only this image's copies are listed.
+    '329f4d560b0ba7da622edd9b84523e86e265fffe': {
+        'c7aef2cbbfa32126c10f8cd6163fc19354ae5ac61f6b7aeb8bf5c8c773a3d290': ('__umoddi3', 1268),
+        '0725799e5dedf7255d099304853ea4690453c16a0f37ff5a9c87f2c7f16c370a': ('__divdi3', 1516),
+    },
 }
 # The PI manager references the EPI DMA entry. The scheduler uses linked
 # addresses for queues and OS globals when saving and restoring context.
