@@ -44,6 +44,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -928,12 +929,16 @@ class Programs:
         return b"" if pe is None else pe.read(addr, n)
 
 
+def program(root: Path, path: str, base: int | None) -> PE:
+    """One program of a project, at the address the project gives it (`base`: None, the one its header prefers)."""
+    data = (root / path).read_bytes()
+    return read_pe(data if base is None else rebase(data, base))
+
+
 def programs(root: Path, info: dict) -> dict[str, PE]:
     """Each program of a project (functions.json's `info`) by its source files' folder ("" for the .exe), at the
     address the project gives it."""
-    return {name: read_pe(data if base is None else rebase(data, base))
-            for name, (path, _, base) in _delink_tool().programs(info).items()
-            for data in [(root / path).read_bytes()]}
+    return {name: program(root, path, base) for name, (path, _, base) in _delink_tool().programs(info).items()}
 
 
 # ---------------------------------------------------------------------------------------------------- analysis
@@ -1933,13 +1938,19 @@ def mark_exception_stubs(root: Path, version: str) -> int | None:
     return len(marked)
 
 
-def _padding(pe: PE, before: Function, after: Function) -> int | None:
-    """The byte the gap between two neighbouring functions is filled with, when it's only what aligns the next one
-    (fewer than FUNCTION_ALIGN bytes of one filler, up to an aligned start); None: no gap, or more than that."""
-    end = before.addr + before.size
-    gap = pe.read(end, after.addr - end) if 0 < after.addr - end < FUNCTION_ALIGN else b""
-    return gap[0] if gap and after.addr % FUNCTION_ALIGN == 0 and gap.count(gap[:1]) == len(gap) and \
+def _padding(pe: PE, end: int, start: int) -> int | None:
+    """The byte the gap from `end` (a function's end) to `start` (the next one's) is filled with, when it's only what
+    aligns the next one (fewer than FUNCTION_ALIGN bytes of one filler, up to an aligned start); None: no gap, or
+    more than that."""
+    gap = pe.read(end, start - end) if 0 < start - end < FUNCTION_ALIGN else b""
+    return gap[0] if gap and start % FUNCTION_ALIGN == 0 and gap.count(gap[:1]) == len(gap) and \
         gap[0] in PADDING_BYTES else None
+
+
+def _joined(pe: PE | None, filler: int | None, end: int, start: int) -> bool:
+    """Whether a function at `start` is in the run of the one ending at `end`: it follows it, or only the padding the
+    program's linker puts before every function (`filler`, linker_padding) lies between them."""
+    return start == end or (pe is not None and filler is not None and _padding(pe, end, start) == filler)
 
 
 def linker_padding(pe: PE, functions: list[Function]) -> int | None:
@@ -1952,7 +1963,7 @@ def linker_padding(pe: PE, functions: list[Function]) -> int | None:
         return 0xCC
     found: dict[int, int] = {}
     for a, b in zip(functions, functions[1:]):
-        if (byte := _padding(pe, a, b)) is not None:
+        if (byte := _padding(pe, a.addr + a.size, b.addr)) is not None:
             found[byte] = found.get(byte, 0) + 1
     byte = max(found, key=found.get, default=None)
     return byte if byte is not None and found[byte] * ALIGNED_SHARE >= len(functions) else None
@@ -1971,14 +1982,38 @@ def units(functions: list[Function], pe: PE | None = None, sources: dict[int, st
     out: dict[str, list[Function]] = {}
     cur: list[Function] = []
     for fn in functions:
-        if cur and (fn.addr + fn.size - cur[0].addr > UNIT_BYTES or fn.addr != cur[-1].addr + cur[-1].size and
-                    (filler is None or _padding(pe, cur[-1], fn) != filler)):
+        if cur and (fn.addr + fn.size - cur[0].addr > UNIT_BYTES
+                    or not _joined(pe, filler, cur[-1].addr + cur[-1].size, fn.addr)):
             out[f"text_{cur[0].addr:08X}"] = cur
             cur = []
         cur.append(fn)
     if cur:
         out[f"text_{cur[0].addr:08X}"] = cur
     return out
+
+
+def runs(functions: list[Function], pe: PE | None = None, filler: int | None = None) -> list[tuple[int, int]]:
+    """[(start, end)] of the runs of neighbouring functions among `functions`: each from its first function's start to
+    its last function's end, two functions being in one run as units() puts them in one file (_joined)."""
+    out: list[tuple[int, int]] = []
+    for fn in sorted(functions, key=lambda f: f.addr):
+        if out and _joined(pe, filler, out[-1][1], fn.addr):
+            out[-1] = (out[-1][0], fn.addr + fn.size)
+        else:
+            out.append((fn.addr, fn.addr + fn.size))
+    return out
+
+
+def unit_spans(files: dict[str, list[Function]], pes: dict[str, PE]) -> dict[str, list[tuple[int, int]]]:
+    """{source file: [(start, end)]} of where each file's functions are (runs), a gap between two of them judged as
+    units() judges it: with the filler its program's linker aligns functions with (linker_padding, over the program's
+    functions in `files`). A program not in `pes` has every gap end a run."""
+    code: dict[str, list[Function]] = {}
+    for unit, fns in files.items():
+        code.setdefault(unit_module(unit), []).extend(fns)
+    filler = {name: linker_padding(pe, sorted(fns, key=lambda f: f.addr)) for name, fns in code.items()
+              if (pe := pes.get(name)) is not None}
+    return {unit: runs(fns, pes.get(unit_module(unit)), filler.get(unit_module(unit))) for unit, fns in files.items()}
 
 
 def _source_units(functions: list[Function], pe: PE | None, sources: dict[int, str]) -> dict[str, list[Function]]:
@@ -2356,12 +2391,27 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
                  + kept, key=lambda f: f.addr)
     if [(f.addr, f.size, f.name) for f in new] == [(f.addr, f.size, f.name) for f in old]:
         return None
-    spans = [(fns[0]["addr"], fns[-1]["addr"] + fns[-1]["size"], unit) for unit, fns in info["units"].items() if fns]
+    # where each file's code is: its runs of neighbouring functions, as file_ranges has them (a file's debug
+    # information puts its functions wherever the linker placed them, so one from its first to its last function
+    # took in other files' code between). A new function no run holds goes to the file of the functions just before
+    # and just after it when they're one file's: it's between two of that file's functions, with nothing of another
+    # file's there; any other gets a file of its own.
+    by_unit: dict[str, list[Function]] = {}
+    for f in old:
+        by_unit.setdefault(f.unit, []).append(f)
+    spans = [(start, end, unit) for unit, its in unit_spans(by_unit, pes).items() for start, end in its]
+    starts = [f.addr for f in old]
     stay = {id(f) for f in kept}
     homeless: dict[str, list[Function]] = {}
     for f in (f for f in new if id(f) not in stay):
         program = next((name for name, pe in pes.items() if pe.section_at(f.addr) is not None), "")
         f.unit = next((unit for start, end, unit in spans if start <= f.addr < end and unit_module(unit) == program), "")
+        if not f.unit:
+            k = bisect.bisect_right(starts, f.addr)
+            before, after = old[k - 1] if k else None, old[k] if k < len(old) else None
+            if (before is not None and after is not None and before.unit == after.unit
+                    and unit_module(before.unit) == program):
+                f.unit = before.unit
         if not f.unit:
             homeless.setdefault(program, []).append(f)
     added = {}
@@ -2493,11 +2543,49 @@ def set_file_compiler(root: Path, version: str, source: str, compiler: str, defa
     _write_compilers(compilers_file(root, version), found)
 
 
+_RANGES: dict[Path, tuple] = {}  # functions.json -> (the files its ranges read, their stamps, the ranges), as _PROGRAMS
+
+
+def _stamps(paths: list[Path]) -> list[tuple[int, int]] | None:
+    """Each file's (mtime, size), to read the files again only when one changed; None while one isn't there or changed
+    just now (a second write within the file system's clock tick could leave the same stamp: forkengine._config_stamp)."""
+    out, recent = [], time.time_ns() - 2_000_000_000
+    for path in paths:
+        try:
+            info = path.stat()
+        except OSError:
+            return None
+        if info.st_mtime_ns > recent:
+            return None
+        out.append((info.st_mtime_ns, info.st_size))
+    return out
+
+
 def file_ranges(root: Path, version: str) -> dict[str, list[tuple[int, int]]]:
-    """{source file: [(start, end)]} of its functions' code, from functions.json."""
-    info = json.loads((root / "config" / version / "functions.json").read_text(encoding="utf-8"))
-    return {_source(root, u): [(fns[0]["addr"], fns[-1]["addr"] + fns[-1]["size"])]
-            for u, fns in info["units"].items() if fns}
+    """{source file: [(start, end)]} of its code, from functions.json: a span per run of its functions (unit_spans).
+    Where the game's debug information names a source file's functions wherever the linker placed them, other files'
+    between, the file has a span per stretch of its code; one from its first function to its last took those files'
+    code for its (a compiler set for an address range took them too, and the compiler map showed the file over
+    them). Read again when functions.json or a program changes: the gaps between a file's functions are in its bytes."""
+    path = root / "config" / version / "functions.json"
+    if (known := _RANGES.get(path)) is not None and _stamps(known[0]) == known[1]:
+        return known[2]
+    info = json.loads(path.read_text(encoding="utf-8"))
+    programs_of = _delink_tool().programs(info) if info.get("exe") else {}  # (a file that names none: every gap ends a span)
+    pes = {}
+    for name, (rel, _, base) in programs_of.items():
+        try:  # (a program the project has no copy of: in its files every gap ends a span too)
+            pes[name] = program(root, rel, base)
+        except (OSError, ValueError, ForkError):
+            pass
+    files = {u: [Function(fn["addr"], fn["size"], fn["name"]) for fn in fns] for u, fns in info["units"].items() if fns}
+    spans = unit_spans(files, pes)
+    out = {_source(root, u): spans[u] for u in files}
+    read = [path, *(root / rel for rel, _, _ in programs_of.values())]
+    if (stamps := _stamps(read)) is not None:
+        _RANGES.clear()
+        _RANGES[path] = (read, stamps, out)
+    return out
 
 
 def set_own_compiler(root: Path, manifest: dict, compiler: str, sources: list[str]) -> list[str]:

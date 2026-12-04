@@ -2536,6 +2536,96 @@ def test_each_pc_source_file_can_have_its_own_visual_cpp(tmp_path):
     assert first not in scratch_pe.file_compilers(root, "game")
 
 
+# twelve steps of 0x10 bytes, each a function of 9 padded with nops. A project whose game's debug information named
+# its files has them as APART_FILES says: game.cpp's at 0x401000 and 0x401040, lib.cpp's at 0x401010, 0x401030 and
+# 0x401060 between and after them (the linker placed them there), and a file of the five neighbours from 0x401070;
+# the code at 0x401020 and 0x401050 is in no file yet (the first analysis found no function there)
+STEP = FRAME_RET.ljust(0x10, b"\x90")
+APART = STEP * 12
+APART_ROWS = [_row(TEXT + 0x10 * k, TEXT + 9 + 0x10 * k) for k in range(12)]
+APART_FILES = {"game": (0x401000, 0x401040), "lib": (0x401010, 0x401030, 0x401060),
+               "text_00401070": (0x401070, 0x401080, 0x401090, 0x4010A0, 0x4010B0)}
+
+
+def _apart(root: Path) -> Path:
+    """A PC project of APART (_project) with APART_FILES for its source files, and its objects delinked for them."""
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    one = {fns[0]["addr"]: fns[0] for fns in info["units"].values()}
+    info["units"] = {unit: [one[addr] for addr in addrs] for unit, addrs in APART_FILES.items()}
+    path.write_text(json.dumps(info))
+    for unit in APART_FILES:
+        (root / "src" / "auto" / f"{unit}.cpp").write_text('#include "common.h"\n')
+    _delink(root)
+    return root
+
+
+def test_a_source_files_code_in_several_places_is_several_spans(tmp_path, monkeypatch):
+    """Where the game's debug information names a source file's functions wherever the linker placed them, other
+    files' between, the file's code is a span per stretch of it, not one from its first function to its last: the
+    compiler set for an address range, _file_of and the compiler map go by where each file's code is (game.cpp's one
+    span took lib.cpp's in, and its compiler with it). A file of neighbouring functions the linker pads stays one
+    span; without the program to read the padding in, each is one."""
+    from decompnet.app.forkengine import ForkEngine
+
+    net, root = _registered(tmp_path, monkeypatch, APART, APART_ROWS)
+    _apart(root)
+    scratch_pe.compilers_file(root, "game").write_text("{}")
+    pc = consoles.get("pc")
+    fp = net.forks.get("p")[1]
+    game, lib, whole = ("src/auto/game.cpp", "src/auto/lib.cpp", "src/auto/text_00401070.cpp")
+    code = lambda *addrs: [(a, a + 0x10) for a in addrs]  # noqa: E731  (analyse takes each function's nops in)
+    apart = {game: code(0x401000, 0x401040), lib: code(0x401010, 0x401030, 0x401060), whole: [(0x401070, 0x4010B9)]}
+    assert pc.file_ranges(fp) == apart
+    switched = []
+    monkeypatch.setattr(ForkEngine, "set_file_compiler_by_hand",
+                        lambda self, slug, source, compiler: switched.append(source))
+    assert net.forks.set_compiler_ranges("p", [[0x401030, 0x401040]], "MSVC/7.1") == "1 source file built with Visual C++ 7.1."
+    assert switched == [lib]
+    assert net.filecompilers._file_of("p", 0x401030) == lib and net.filecompilers._file_of("p", 0x401020) is None
+    assert sorted(net.filecompilers.build("p").of) == [0x401000, 0x401010, 0x401030, 0x401040, 0x401060, 0x401070]
+    assert "3 source files, 0 of them with another compiler." in net.compiler_map_text("p")
+    # the last file's functions as the linker pads them: 9 bytes each, 7 of nops before the next (APART's bytes)
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    for fn in info["units"]["text_00401070"]:
+        fn["size"] = len(FRAME_RET)
+    path.write_text(json.dumps(info))
+    padded = [(0x401070 + 0x10 * k, 0x401070 + 0x10 * k + len(FRAME_RET)) for k in range(5)]
+    assert pc.file_ranges(fp)[whole] == [(0x401070, 0x4010B9)]  # one file: the nops between are its linker's padding
+    (root / "orig" / "game.exe").unlink()
+    assert pc.file_ranges(fp) == {**apart, whole: padded}  # no copy to read them in: every gap ends a span
+
+
+def test_a_small_function_of_another_file_between_two_functions_ends_a_span():
+    """Six bytes of another file's code between two of game.cpp's functions, before an aligned start: by its size
+    the gap could be the linker's padding (under 16 bytes, up to an aligned start), and units() reads what's in it."""
+    F = scratch_pe.Function
+    code = FRAME_RET + bytes.fromhex("ff2500000000") + b"\x90" + STEP * 4
+    files = {"game": [F(0x401000, len(FRAME_RET), "_a"), F(0x401010, len(FRAME_RET), "_b")], "crt": [F(0x401009, 6, "_c")],
+             "text_00401020": [F(0x401020 + 0x10 * k, len(FRAME_RET), f"_{k}") for k in range(4)]}
+    spans = scratch_pe.unit_spans(files, {"": scratch_pe.read_pe(_tiny_exe(code))})
+    assert spans == {"game": [(0x401000, 0x401009), (0x401010, 0x401019)], "crt": [(0x401009, 0x40100F)],
+                     "text_00401020": [(0x401020, 0x401059)]}
+
+
+def test_a_reimport_puts_a_new_function_in_the_file_whose_code_is_around_it(tmp_path):
+    """Reimport on a project whose files' functions the linker placed apart: a function the new analysis finds
+    between two of lib.cpp's goes to lib.cpp (it went to game.cpp, whose span ran from its first function to its last
+    over lib.cpp's), one between a function of game.cpp's and one of lib.cpp's gets a file of its own, and the game
+    still rebuilds byte for byte."""
+    root = _apart(_project(tmp_path, APART, APART_ROWS))
+    assert scratch_pe.reanalyse_program(root, "game", {"": APART_ROWS}) == (
+        "12 functions (it had 10), 2 of them new or with another extent, 1 new source files; its 0 matched functions kept")
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert {u: [fn["addr"] for fn in fns] for u, fns in units.items()} == {
+        "game": [0x401000, 0x401040], "lib": [0x401010, 0x401020, 0x401030, 0x401060], "text_00401050": [0x401050],
+        "text_00401070": [0x401070, 0x401080, 0x401090, 0x4010A0, 0x4010B0]}
+    assert (root / "src" / "auto" / "text_00401050.cpp").is_file()
+    _delink(root)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
 # a function that calls an import through its thunk, the thunks (RtlUnwind's, closesocket's), then a function that
 # calls the second thunk; the import address table's slots are at the end of the code
 SLOTS = {0x401F00: "RtlUnwind", 0x401F04: "closesocket"}
@@ -3274,6 +3364,22 @@ def test_the_survey_confirms_another_visual_cpp_and_its_neighbouring_file_applie
     assert "1 functions confirmed in 3 files" in text and "#1 0x401020-0x401030 Visual C++ 7.1: confirmed by" in text
     answer = net.compiler_answer("p")
     assert answer["checks"][0]["status"] == "confirmed" and answer["survey"]["confirmed"] == 1
+
+
+def test_a_functions_brief_says_when_the_map_says_its_file_looks_built_by_another_compiler(tmp_path, monkeypatch):
+    """get_function's line from the compiler map: a file between two the survey confirmed built with 7.1 looks built
+    by it too, and its functions' briefs say so (the map is asked at the span the function is in); one in a file the
+    map doesn't doubt says nothing."""
+    net, root, switched = _file_compiler_project(tmp_path, monkeypatch,
+                                                 {**_only_with("00401020"), **_only_with("00401040")})
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(void);' WHERE project_id=?", (net.project_row("p")["id"],))
+    assert net.filecompilers.survey("p")["confirmed"] == 2
+    source = "src/auto/text_00401030.cpp"
+    assert net.filecompilers.brief("p", net._function("_func_00401030", "p"), source) == [
+        f"The compiler map says {source} looks built by Visual C++ 7.1: if it won't match, "
+        'try_compiler("_func_00401030", "MSVC/7.1").']
+    assert net.filecompilers.brief("p", net._function("_func_00401000", "p"), "src/auto/text_00401000.cpp") == []
 
 
 def test_a_suggested_file_compiler_both_neighbours_refute_is_a_quirk(tmp_path, monkeypatch):

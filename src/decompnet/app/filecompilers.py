@@ -62,11 +62,13 @@ class FileCompilers:
         return consoles.get(cfg.get("platform")).file_compiler(fp, "") is not None
 
     def _files(self, slug: str) -> list[tuple[int, int, str, str]]:
-        """(start, end, source, its compiler) of every source file with code, in address order."""
+        """(start, end, source, its compiler) of every source file's code, in address order: one line per span of a file
+        (Console.file_ranges), so a file whose functions the linker placed apart, other files' between, counts where
+        each of its stretches is and nowhere between them."""
         _, fp, cfg = self.net.forks.get(slug)
         console = consoles.get(cfg.get("platform"))
-        out = [(spans[0][0], spans[-1][1], source, console.file_compiler(fp, source))
-               for source, spans in console.file_ranges(fp).items() if spans]
+        out = [(start, end, source, console.file_compiler(fp, source))
+               for source, spans in console.file_ranges(fp).items() for start, end in spans]
         return sorted(out)
 
     def _rows_by_file(self, proj) -> dict[str, list]:
@@ -130,8 +132,10 @@ class FileCompilers:
             started += f"Weighing {self.recheck(slug)} open range check(s) again (in the background). "
         files = self._files(slug)
         own = console.file_compiler(fp, "")
-        lines = [f"{started}The project builds with {consoles.compiler_name(own)}; {len(files)} source files, "
-                 f"{sum(1 for *_, c in files if c != own)} of them with another compiler."]
+        others = {source for *_, source, c in files if c != own}  # (a file with code in several places is one file)
+        lines = [f"{started}The project builds with {consoles.compiler_name(own)}; "
+                 f"{len({source for _, _, source, _ in files})} source files, "
+                 f"{len(others)} of them with another compiler."]
         said = console.program_compilers(fp)
         if said:
             lines.append("What the program says built it (its files, by compiler): " + "; ".join(
@@ -177,7 +181,9 @@ class FileCompilers:
         try:
             _, fp, cfg = self.net.forks.get(slug)
             own = consoles.get(cfg.get("platform")).file_compiler(fp, source)
-            span = next(((start, end) for start, end, s, _ in self._files(slug) if s == source), None)
+            at = fn["vram"]  # (the span the function is in: a file with code in several places may differ by span)
+            span = next(((start, end) for start, end, s, _ in self._files(slug)
+                         if s == source and (at is None or start <= at < end)), None)
             looks = self.build(slug).of.get(span[0]) if span else None
         except Exception:  # never stands between an agent and the function
             log.exception("the compiler map failed")
@@ -222,7 +228,8 @@ class FileCompilers:
         rows = self._rows_by_file(proj)
         state = state if state is not None else {}
         n = found = 0
-        for _, _, source, own in self._files(slug):
+        # a file once, however many stretches its code is in
+        for source, own in dict.fromkeys((source, own) for _, _, source, own in self._files(slug)):
             if n >= limit:
                 break
             if not any(f["status"] == "open" and f["best_source"] for f in rows.get(source, ())):
@@ -447,7 +454,9 @@ class FileCompilers:
         if not files:
             self._wait(slug, c, "waiting: this project has no source files with code yet")
             return
-        at = {source: k for k, (_, _, source, _) in enumerate(files)}
+        at: dict[str, int] = {}
+        for k, (_, _, source, _) in enumerate(files):
+            at.setdefault(source, k)  # (a file with code in several places: the walk starts at its first stretch)
         inside = lambda k: any(a < files[k][1] and files[k][0] < b for a, b in c["spans"])  # noqa: E731
         o = at.get(c["origin"], next((k for k in range(len(files)) if inside(k)), None))
         if o is None:
