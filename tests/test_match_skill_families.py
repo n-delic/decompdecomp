@@ -3,6 +3,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "match-function" / "scripts"
 spec = importlib.util.spec_from_file_location("skill_families", SCRIPTS / "families.py")
 families = importlib.util.module_from_spec(spec)
@@ -45,3 +47,22 @@ def test_every_query_word_must_match_and_the_output_is_one_line_per_family(tmp_p
 def test_the_installed_library_is_listed_and_its_wired_families_are_found(capsys):
     families.main(["call_one_shot_scope"])
     assert "call_scope_repairs" in capsys.readouterr().out
+
+
+def test_a_rust_only_family_is_listed_with_its_processors():
+    declared = [{"module": "call_veneer", "families": ("call_veneer",), "archs": ("arm", "thumb"),
+                 "needs": ("source", "name", "asm")},
+                {"module": "bare_rust", "families": (), "archs": (), "needs": ("source",)}]
+    assert families.rust_only_rows(declared) == [
+        ("call_veneer", "call_veneer", "Rust-only repair; processors: arm, thumb; reads: source, name, asm."),
+        ("bare_rust", "bare_rust", "Rust-only repair; processors: any; reads: source."),
+    ]
+
+
+def test_the_installed_rust_only_families_are_searchable(capsys):
+    from decomprepair import _rust_core
+    if not (_rust_core.available() and _rust_core.rust_only_repairs()):
+        pytest.skip("the library's Rust core isn't built here")
+    item = _rust_core.rust_only_repairs()[0]
+    families.main([item["module"]])
+    assert item["module"] in capsys.readouterr().out

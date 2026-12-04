@@ -2,8 +2,9 @@
 """A searchable one-line-per-family list of the decomp-repair library: family, module, what it is for.
 
 Step 5 of the skill says to check what already exists before writing a rewrite, and ten minutes of grep over the
-library's docstrings has found the fix more than once. This does that grep. It reads the *installed* library's source
-(never imports it), so it is always the version this environment runs:
+library's docstrings has found the fix more than once. This does that grep. It reads the *installed* library's source, so it is
+always the version this environment runs. A Rust-only family has no Python file to read (every new family is one), so
+the installed library's own registry names those, with the processors they run on; their purpose isn't installed:
 
     families.py [QUERY ...] [--all] [--library DIR]
 
@@ -98,6 +99,30 @@ def catalogue(folder, include_helpers=False):
     return rows
 
 
+def rust_only_rows(repairs):
+    """Rows for the library's Rust-only repairs (`_rust_core.rust_only_repairs()`), which `catalogue` can't see: no
+    .py file declares them. A search that missed them had agents writing a family the library already had."""
+    rows = []
+    for item in repairs:
+        purpose_text = (f"Rust-only repair; processors: {', '.join(item['archs']) or 'any'}; "
+                        f"reads: {', '.join(item['needs'])}.")
+        rows += [(family, item["module"], purpose_text) for family in item["families"] or (item["module"],)]
+    return rows
+
+
+def installed_rust_only():
+    """The installed library's Rust-only declarations, saying so when its Rust core isn't there to list them."""
+    try:
+        from decomprepair import _rust_core
+        if _rust_core.available():
+            return _rust_core.rust_only_repairs()
+    except (ImportError, AttributeError, OSError):
+        pass
+    print("the library's Rust core isn't built here: Rust-only families are missing from this list "
+          "(run with a setup.py session's venv python)", file=sys.stderr)
+    return []
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("query", nargs="*")
@@ -105,8 +130,11 @@ def main(argv=None):
     ap.add_argument("--library")
     a = ap.parse_args(argv)
     words = [w.lower() for w in a.query]
-    shown = [row for row in catalogue(library_dir(a.library), a.all)
-             if all(w in " ".join(row).lower() for w in words)]
+    rows = catalogue(library_dir(a.library), a.all)
+    if not a.library:
+        listed = {row[:2] for row in rows}
+        rows += [row for row in rust_only_rows(installed_rust_only()) if row[:2] not in listed]
+    shown = [row for row in rows if all(w in " ".join(row).lower() for w in words)]
     for family, module, text in sorted(shown):
         print(f"{family}  {module}  {text}")
     print(f"{len(shown)} families", file=sys.stderr)
