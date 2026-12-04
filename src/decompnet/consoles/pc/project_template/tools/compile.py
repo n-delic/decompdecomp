@@ -64,10 +64,10 @@ def _has_mspdb(folder: Path) -> bool:
 
 
 def _dll_dirs(compiler: str) -> list[str]:
-    """DLL directories a cross-hosted cl.exe needs on WINEPATH. A 2005-2013 x86_amd64 compiler's mspdb*.dll sits in
-    its parent `bin`, not beside it; a 2017 Hostx86/x64 compiler's sit in the sibling Hostx86/x86; and some tools are
-    in Common7/IDE. Without these the x64 cross can't load mspdb*.dll. Empty when they're already beside cl.exe (2015+
-    native x64 and ordinary compiles), so those are unchanged."""
+    """DLL directories a cross-hosted cl.exe needs where its DLLs are looked for (_with_dll_dirs). A 2005-2013
+    x86_amd64 compiler's mspdb*.dll sits in its parent `bin`, not beside it; a 2017 Hostx86/x64 compiler's sit in the
+    sibling Hostx86/x86; and some tools are in Common7/IDE. Without these the x64 cross can't load mspdb*.dll. Empty
+    when they're already beside cl.exe (2015+ native x64 and ordinary compiles), so those are unchanged."""
     cl = Path(compiler)
     if _has_mspdb(cl.parent):
         return []
@@ -103,6 +103,14 @@ def _winepath_from_dirs(dirs: list[str], existing: str = "") -> str:
     return ";".join(p for p in [*(windows_path(d) for d in dirs), existing] if p)
 
 
+def _with_dll_dirs(env: dict, dirs: list[str], platform: str = sys.platform) -> dict:
+    """`env` with _dll_dirs' folders where a cross-hosted cl.exe's DLLs are looked for: on Windows, where cl.exe runs
+    by itself (configure.py's runner), the front of PATH; under wibo or wine, WINEPATH, which Windows ignores."""
+    if platform == "win32":
+        return {**env, "PATH": ";".join(p for p in [*dirs, env.get("PATH", "")] if p)}
+    return {**env, "WINEPATH": _winepath_from_dirs(dirs, env.get("WINEPATH", ""))}
+
+
 def main() -> int:
     """Keep the compiler's arguments intact, and never rename symbols after a failed compile."""
     parser = argparse.ArgumentParser()
@@ -127,9 +135,7 @@ def main() -> int:
         f"/Fo{path(args.output)}", path(args.source)]
     extra = _dll_dirs(args.compiler)
     if extra:
-        current = env if env is not None else dict(os.environ)
-        current["WINEPATH"] = _winepath_from_dirs(extra, current.get("WINEPATH", ""))
-        env = current
+        env = _with_dll_dirs(env if env is not None else dict(os.environ), extra)
     if args.wine:
         # wine's output to a file, then ours: the services the first wine program after a new server starts
         # (services.exe, winedevice.exe, rpcss.exe...) keep what it was given for as long as the server runs, and

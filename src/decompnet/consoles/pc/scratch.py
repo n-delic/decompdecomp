@@ -2872,7 +2872,7 @@ def _named_data(root: Path, manifest: dict, name: str) -> str | None:
 
 def read_data(root: Path, manifest: dict, name: str, length: int = READ_DEFAULT_BYTES) -> str:
     """What read_data shows on a PC project: the bytes at a D_<address> (or any address) in the user's copy, the
-    addresses its words point to, and a string or floats when it reads as one."""
+    addresses its words point to (in any of the game's programs), and a string or floats when it reads as one."""
     m = re.fullmatch(r"_?D_([0-9A-Fa-f]{8,16})|(?:0x)?([0-9A-Fa-f]{6,16})", name)
     real = None
     if m is None and (key := _named_data(root, manifest, name)) is not None:  # a real name given since
@@ -2897,8 +2897,9 @@ def read_data(root: Path, manifest: dict, name: str, length: int = READ_DEFAULT_
         out.append(f"  +0x{i:03X}: {chunk.hex(' '):<47}  {''.join(chr(c) if c in PRINTABLE else '.' for c in chunk)}")
     words = [w for (w,) in struct.iter_unpack("<I", data[:len(data) // 4 * 4])]
     width, form = (8, "<Q") if pe.x64 else (4, "<I")  # (a 64-bit program's pointers are 8 bytes)
+    every = _programs_of(root, manifest)  # (a pointer from the .exe into a game's DLL, or back, is one too)
     ptrs = [(width * i, w) for i, (w,) in enumerate(struct.iter_unpack(form, data[:len(data) // width * width]))
-            if pe.contains(w)]
+            if any(p.contains(w) for p in every)]
     if ptrs:
         out.append("pointers in it: " + ", ".join(f"+0x{at:X} -> 0x{w:08X}" for at, w in ptrs[:POINTERS_SHOWN]))
     floats = [struct.unpack("<f", struct.pack("<I", w))[0] for w in words[:FLOATS_SHOWN]]
