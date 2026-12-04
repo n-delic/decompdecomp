@@ -295,6 +295,11 @@ class Console:
         $gp-relative: small_gp)."""
         return list(toolchains.get(toolchain).flags)
 
+    def initial_compiler_ranges(self, functions: list, compiler: dict) -> list[dict]:
+        """The compiler ranges a split knows already, for code only another of the console's compilers builds (GBA:
+        its ARM functions). `compiler`: the one the rest of the game gets."""
+        return []
+
     # flags search_flags tries on its games beyond what its compiler family's search does ("-mminimal-toc")
     flag_extras: tuple[str, ...] = ()
 

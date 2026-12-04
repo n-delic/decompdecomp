@@ -11,6 +11,7 @@ import time
 
 from ... import arch
 from ...network import CLAIM_ORDERS, Agent, NetworkError
+from ...project import compiler_for
 from ...rom import split
 from ...rom.symbols import IDENT, Symbol, SymbolTable
 from .. import profile_attempts
@@ -151,6 +152,9 @@ class EditMixin:
         syms.add(Symbol(new_name, new.vram, new.size, "func"))
         target = self._make_target(proj, new, syms)
         meta = console.function_meta(new)
+        if ranges := console.initial_compiler_ranges([new], compiler_for(self.cfg(proj), new.vram)):
+            self._update_cfg(proj["slug"], lambda cfg: cfg.__setitem__("compiler_ranges", sorted(
+                [*cfg.get("compiler_ranges", []), *ranges], key=lambda r: r["start"])))
         with self.project_store(proj['id']).tx() as db:
             db.execute("INSERT INTO functions(project_id,name,size,n_insns,target,relocs,asm,seed,unit,vram,rom_offset,"
                        "status,meta) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",

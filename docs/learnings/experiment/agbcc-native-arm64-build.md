@@ -16,7 +16,8 @@ and a float/long long stress file) at `-mthumb-interwork` with -O0, -O1 and -O2,
 run in a VM. agbcc and old_agbcc: 699 of 699 successful compiles each gave identical assembly, and the other 81
 failed on both. agbcc_arm: 699 identical, 78 failed on both, 3 differed, all the stress file: the high word of a
 1e300 double constant. Both builds write a wrong word there (neither writes 0x7e37e43c), and not the same one: a
-64-bit-host bug the release has too. agbcc_arm isn't a selectable compiler yet.
+64-bit-host bug the release has too, wider than these three differences show: see
+../finding/agbcc-arm-float-pool-words.md, which fixes it in the Mac build.
 
 Failed experiments that would otherwise be repeated: `make -C gcc` with more than one job fails (objects need
 `genrtl.h` before anything says so). agbcc (Thumb) has no `-quiet` option.

@@ -57,6 +57,34 @@ def setup() -> None:
         disassemble()
 
 
+def boundaries(work: Path) -> Path:
+    """functions.cfg as luvdis can use it. It only reads Thumb and skips `arm_func` lines, so each ARM function's
+    start and end go in as Thumb ones: that puts a label there to split the assembly at (arm_piece then writes the
+    ARM function's own)."""
+    cfg = (ROOT / "functions.cfg").read_text(encoding="utf-8")
+    arm_only = [f for f in B["functions"] if not f["thumb"]]
+    if not arm_only:
+        return ROOT / "functions.cfg"
+    taken = {f["addr"] for f in B["functions"] if f["thumb"]}
+    end = B["base"] + (ROOT / B["image"]).stat().st_size
+    for f in arm_only:
+        cfg += f"thumb_func 0x{f['addr']:X} {f['name']}\n"
+    for after in sorted({f["addr"] + f["size"] for f in arm_only} - taken - {f["addr"] for f in arm_only}):
+        if after < end:
+            cfg += f"thumb_func 0x{after:X} after_arm_{after:08X}\n"
+    path = work / "boundaries.cfg"
+    path.write_text(cfg, encoding="utf-8")
+    return path
+
+
+def arm_piece(fn: dict, image: bytes) -> str:
+    """An ARM function still in assembly: its words from your copy, which assemble back to themselves."""
+    code = image[fn["addr"] - B["base"]:fn["addr"] - B["base"] + fn["size"]]
+    words = "".join(f"    .4byte 0x{int.from_bytes(code[i:i + 4], 'little'):08X}\n" for i in range(0, len(code), 4))
+    return (f'.syntax unified\n.text\n    .arm\n    .global {fn["name"]}\n    .type {fn["name"]}, %function\n'
+            f'{fn["name"]}:\n{words}')
+
+
 def disassemble() -> None:
     """luvdis's assembly of your copy, with the names in functions.cfg, split into one file per function."""
     from decompnet.consoles.gba.split import _luvdis
@@ -64,7 +92,7 @@ def disassemble() -> None:
     print("disassembling your copy (luvdis)")
     work = ROOT / "build" / "luvdis"
     work.mkdir(parents=True, exist_ok=True)
-    text, _ = _luvdis(ROOT / B["image"], work, ROOT / "functions.cfg")
+    text, _ = _luvdis(ROOT / B["image"], work, boundaries(work))
     end = text.index("@ End embedded Luvdis macros")
     end = text.index("\n", end) + 1
     asm = ROOT / "asm"
@@ -72,6 +100,10 @@ def disassemble() -> None:
     (asm / "macros.inc").write_text(text[:end].replace(".syntax unified\n", "").replace(".text\n", ""),
                                     encoding="utf-8")
     addr = {f["name"]: f["addr"] for f in B["functions"]}
+    after = {f["addr"] + f["size"] for f in B["functions"] if not f["thumb"]}
+    addr.update({f"after_arm_{a:08X}": a for a in after})
+    arm_only = {f["name"]: f for f in B["functions"] if not f["thumb"]}
+    image = (ROOT / B["image"]).read_bytes()
     pieces, cur, lines = [], B["base"], []
 
     def flush() -> None:
@@ -79,8 +111,9 @@ def disassemble() -> None:
             first = next((m.group(1) for l in lines if (m := _START.match(l))), None)
             name = first if first and addr.get(first) == cur else "rom_header" if cur == B["base"] else f"_{cur:08X}"
             path = asm / f"{name}.s"
-            path.write_text('.syntax unified\n.include "macros.inc"\n.text\n' + "\n".join(lines) + "\n",
-                            encoding="utf-8")
+            own = arm_piece(arm_only[name], image) if name in arm_only else (
+                '.syntax unified\n.include "macros.inc"\n.text\n' + "\n".join(lines) + "\n")
+            path.write_text(own, encoding="utf-8")
             pieces.append({"addr": cur, "src": path.relative_to(ROOT).as_posix(), "name": name})
 
     for line in text[end:].splitlines():
@@ -230,12 +263,14 @@ def linker_script(items: list[tuple[int, str, str]], c_objs: dict[str, str]) -> 
     # An absolute function symbol needs its Thumb bit, or GNU ld treats it as ARM and inserts an interworking veneer
     # (`bl udivmod` from Thumb code went to __udivmod_from_thumb at 0x08008060 instead of 0x08000160).
     wanted = {fn["name"]: fn["addr"] | (1 if fn["thumb"] else 0) for fn in B["functions"]} | B["symbols"]
+    arm_names = {fn["name"] for fn in B["functions"] if not fn["thumb"]}
     # luvdis's labels (_08001234) jumped to from another piece: their names are their addresses
     for p in json.loads((ROOT / "asm" / "pieces.json").read_text(encoding="utf-8")):
         text = (ROOT / p["src"]).read_text(encoding="utf-8")
         own = set(re.findall(r"^(_[0-9A-F]{8}):", text, re.M))
         wanted.update({lab: int(lab[1:], 16) for lab in set(_LABEL.findall(text)) - own})
-        wanted.update({name: int(name[4:], 16) | 1 for name in re.findall(r"\b(sub_[0-9A-F]{8})\b", text)})
+        wanted.update({name: int(name[4:], 16) | 1 for name in re.findall(r"\b(sub_[0-9A-F]{8})\b", text)
+                       if name not in arm_names})
     lines += [f"{name} = 0x{addr:08X};" for name, addr in sorted(wanted.items(), key=lambda kv: kv[1]) if name not in defined]
     return "\n".join(lines) + "\n"
 

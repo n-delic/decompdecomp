@@ -160,6 +160,11 @@ def _registry_data() -> dict:
                           "description": "agbcc's older build, installed with it: some early Game Boy Advance games, "
                                          "and Nintendo's SDK sound (m4a) and flash code.",
                           "cmd": [a.replace("{tc}/bin/agbcc", "{tc}/bin/old_agbcc") for a in agbcc["cmd"]]}
+    # ... and its ARM compiler (gcc_arm/): the C that was built as ARM code. It is a whole GCC cc1, so -quiet
+    specs["agbcc_arm"] = {**agbcc, "name": "agbcc_arm", "runtime_from": "agbcc", "cc": ["{tc}/bin/agbcc_arm"],
+                          "description": "agbcc's ARM compiler, installed with it: Game Boy Advance functions built as "
+                                         "ARM code rather than Thumb.",
+                          "cmd": [a.replace('"{tc}/bin/agbcc" ', '"{tc}/bin/agbcc_arm" -quiet ') for a in agbcc["cmd"]]}
     return {**specs, **{k.id: k.toolchain() for k in kits.KITS}}
 
 
@@ -1683,6 +1688,25 @@ def _date_generated(source: Path, generated: tuple[str, ...], what: str) -> None
         os.utime(source / name, (now, now))
 
 
+# agbcc_arm (gcc_arm/) has the same 64-bit host bug: HOST_WIDE_INT is 32 bits and a double was copied through two
+# 8-byte operand slots, so a pooled constant's second word came from padding (1e300 as 0x77, 0x8800759c for
+# 0x7e37e43c, 0x8800759c). pret's Linux release has it too; agbcc and old_agbcc don't.
+# Its literal pools are printed by two patterns of arm.md with the same body: each is named by its own opening.
+_ARM_POOL_OPENING = ('(define_insn "consttable_{size}"\n  [(unspec_volatile [(match_operand 0 "" "")] {unspec})]\n'
+                     '  ""\n  "*\n{{\n  switch (GET_MODE_CLASS (GET_MODE (operands[0])))\n    {{\n'
+                     '    case MODE_FLOAT:\n    {{\n      union real_extract u;\n      ')
+_AGBCC_ARM_EDITS = {
+    "rtl.h": _CONST_DOUBLE_EDITS["rtl.h"],
+    "real.h": _PSX_CONST_DOUBLE_EDITS["real.h"],
+    "emit-rtl.c": _PSX_CONST_DOUBLE_EDITS["emit-rtl.c"],
+    "varasm.c": _PSX_CONST_DOUBLE_EDITS["varasm.c"],
+    "config/arm/arm.c": (("bcopy ((char *) &CONST_DOUBLE_LOW (operands[1]), (char *) &u,\n\t\t     sizeof (u));",
+                          "decomp_cd_get (operands[1], (char *) &u, sizeof (u));"),),
+    "config/arm/arm.md": tuple(
+        (_ARM_POOL_OPENING.format(size=size, unspec=unspec) + "bcopy ((char *) &CONST_DOUBLE_LOW (operands[0]), "
+         "(char *) &u, sizeof u);", _ARM_POOL_OPENING.format(size=size, unspec=unspec)
+         + "decomp_cd_get (operands[0], (char *) &u, sizeof u);") for size, unspec in ((4, 2), (8, 3))),
+}
 # The old compilers are K&R C that Apple's clang rejects by default; these only turn those errors off. agbcc's own
 # Makefile keeps -Werror-implicit-function-declaration: on arm64 a variadic function called undeclared reads garbage.
 _AGBCC_QUIET = ("-g -std=gnu11 -Werror-implicit-function-declaration -Wno-error=incompatible-pointer-types "
@@ -1713,6 +1737,7 @@ def _build_agbcc(archive: Path, dest: Path, subdir: str | None, log) -> None:
                 ["/usr/bin/make", "-C", "gcc", goal, "-j1", "CC=/usr/bin/clang", f"BASE_CFLAGS={_AGBCC_QUIET}"],
             ], _AGBCC_QUIET, name, log)
             shutil.copy2(source / "gcc" / name, dest / "bin" / name)
+        _edit_exactly(source / "gcc_arm", {}, _AGBCC_ARM_EDITS, "agbcc_arm")
         _old_gnu_build(source / "gcc_arm", [
             ["./configure", "--target=arm-elf", "--host=i386-linux-gnu"],
             ["/usr/bin/make", "cc1", "CC=/usr/bin/clang", f"CFLAGS={_AGBCC_ARM_QUIET}"],
@@ -1723,6 +1748,22 @@ def _build_agbcc(archive: Path, dest: Path, subdir: str | None, log) -> None:
         for name in ("agbcc", "old_agbcc", "agbcc_arm"):
             (dest / "bin" / name).chmod(0o755)
             _check_agbcc(dest / "bin" / name, Path(tmp))
+        _check_agbcc_arm_pools(dest / "bin" / "agbcc_arm", Path(tmp))
+
+
+def _check_agbcc_arm_pools(compiler: Path, tmp: Path) -> None:
+    """Refuse a native agbcc_arm whose literal pools don't hold the IEEE words of the constants (_AGBCC_ARM_EDITS)."""
+    source = tmp / "pools.i"
+    source.write_text("double f(double x) { return x * 1e300; }\nfloat g(float x) { return x * 3e38f; }\n",
+                      encoding="utf-8")
+    try:
+        subprocess.run([str(compiler), "-O2", str(source), "-o", str(source.with_suffix(".s"))],
+                       capture_output=True, text=True, errors="replace", timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ToolchainError(f"The native {compiler.name} failed its check: {error}") from error
+    asm = source.with_suffix(".s").read_text(errors="replace") if source.with_suffix(".s").is_file() else ""
+    if "0x7e37e43c, 0x8800759c" not in asm or "0x7f61b1e6" not in asm:
+        raise ToolchainError(f"The native {compiler.name} writes wrong floating-point constants; not installing it.")
 
 
 def _check_agbcc(compiler: Path, tmp: Path) -> None:

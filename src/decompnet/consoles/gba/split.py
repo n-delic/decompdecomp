@@ -10,11 +10,14 @@ and the addresses its code refers to. The judge (`arch/arm.py`) compares a candi
 
 from __future__ import annotations
 
+import bisect
 import re
 import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import capstone
 
 from ... import toolchains
 from ...arch.arm import arm_b_dest, thumb_bl_dest
@@ -184,6 +187,155 @@ def _refs(code: bytes, addr: int, literals: set[int], off: int, thumb: bool) -> 
     return out
 
 
+def _word(rom: bytes, off: int) -> int:
+    return int.from_bytes(rom[off:off + 4], "little")
+
+
+_ARM_BX_LR = 0xE12FFF1E
+_ARM_MOV_IP_SP = 0xE1A0C00D  # agbcc_arm's frame: `mov ip, sp` before the push
+
+
+def arm_prologue(rom: bytes, off: int) -> bool:
+    """Whether the words at `off` open an ARM function that saves its return address: `stmfd sp!, {..., lr}`,
+    alone or after `mov ip, sp`."""
+    if off % 4 or not 0 <= off <= len(rom) - 8:
+        return False
+    if _word(rom, off) == _ARM_MOV_IP_SP:
+        off += 4
+    return _word(rom, off) & 0xFFFF4000 == 0xE92D4000
+
+
+def arm_end(rom: bytes, off: int, limit: int) -> int | None:
+    """The offset just past the ARM function at `off`, its literal pool included, or None when the words from there
+    don't read as one: every word up to a return that no branch or jump table of its own reaches past has to be an
+    ARM instruction (or a pool word the code loads)."""
+    limit = min(limit, len(rom), off + 0x8000) & ~3
+    # compiled ARM code opens with an unconditional instruction; Thumb code and data rarely read as one
+    if off % 4 or not 0 <= off <= limit - 4 or _word(rom, off) >> 28 != 0xE:
+        return None
+    md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
+    pool: set[int] = set()
+    furthest, pos = off, off
+    while pos < limit:
+        if pos in pool:
+            pos += 4
+            continue
+        word = _word(rom, pos)
+        if word >> 28 == 0xF or not word or next(md.disasm(rom[pos:pos + 4], BASE + pos, 1), None) is None:
+            return None
+        always = word >> 28 == 0xE
+        if word & 0x0F7F0000 == 0x051F0000:  # ldr rX, [pc, #imm]: a pool word
+            at = pos + 8 + (word & 0xFFF) * (1 if word & 0x00800000 else -1)
+            if pos < at <= limit - 4:
+                pool.add(at & ~3)
+        if word & 0x0F000000 == 0x0A000000:  # b: a branch inside the function (or, unconditional, a way out)
+            target = pos + 8 + 4 * ((word & 0x7FFFFF) - (word & 0x800000))
+            if off <= target < limit:
+                furthest = max(furthest, target)
+        returns = (word == _ARM_BX_LR
+                   or word & 0xFE108000 == 0xE8108000 and (word >> 16) & 0xF in (11, 13)  # ldm fp/sp, {..., pc}
+                   or word & 0x0FFFFFF0 == 0x012FFF10 and always and pos - 4 >= off  # ldm {.., lr} then bx lr/rN
+                   and _word(rom, pos - 4) & 0x0E100000 == 0x08100000)
+        if word & 0x0FFFFFF0 == 0x008FF100 or word & 0x0FFFFFF0 == 0x079FF100:  # add/ldr pc, pc, rX, lsl #2: a switch
+            entry = pos + 8
+            while word & 0x0FFFFFF0 == 0x079FF100 and entry <= limit - 4 and BASE + off <= _word(rom, entry) < BASE + limit:
+                pool.add(entry)
+                furthest = max(furthest, _word(rom, entry) - BASE)
+                entry += 4
+        pos += 4
+        if (returns or always and word & 0x0F000000 == 0x0A000000) and pos > furthest:
+            if not returns and furthest == off:
+                return None  # a lone branch is a veneer or a table, not a function
+            while pos in pool:
+                pos += 4
+            return pos
+    return None
+
+
+def arm_asm(code: bytes, addr: int, name: str) -> str:
+    """A listing for ARM code (luvdis only reads Thumb) written as luvdis writes: the macro, labels where branches and
+    loads go, and the pool words, so m2c reads it too."""
+    md = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
+    pool = _arm_literals(code)
+    lines, labels = [], set()
+    for off in range(0, len(code) - 3, 4):
+        word = _word(code, off)
+        ins = None if off in pool else next(md.disasm(code[off:off + 4], addr + off, 1), None)
+        if ins is None:
+            inside = off in pool and addr <= word < addr + len(code)  # a jump table's entry
+            if inside:
+                labels.add(word)
+            lines.append(f".4byte _{word:08X}" if inside else f".4byte 0x{word:08X}")
+            continue
+        text = f"{ins.mnemonic} {ins.op_str}".strip()
+        if word & 0x0E000000 == 0x0A000000:  # b, bl
+            target = addr + off + 8 + 4 * ((word & 0x7FFFFF) - (word & 0x800000))
+            if addr <= target < addr + len(code):
+                labels.add(target)
+                text = f"{ins.mnemonic} _{target:08X}"
+            else:
+                text = f"{ins.mnemonic} sub_{target:08X}"
+        elif word & 0x0F7F0000 == 0x051F0000:  # ldr rX, [pc, #imm]
+            at = off + 8 + (word & 0xFFF) * (1 if word & 0x00800000 else -1)
+            if at in pool:
+                labels.add(addr + at)
+                text = f"{text.split(',')[0]}, _{addr + at:08X} @ =0x{_word(code, at):08X}"
+        lines.append(text)
+    out = [f"\tarm_func_start {name}", f"{name}: @ {addr:08X}"]
+    for k, text in enumerate(lines):
+        at = addr + 4 * k
+        out.append(f"_{at:08X}: {text}" if at in labels and text.startswith(".") else
+                   f"_{at:08X}:\n\t{text}" if at in labels else f"\t{text}")
+    return "\n".join(out) + "\n"
+
+
+def _arm_function(rom: bytes, off: int, end: int, name: str, segment: str = "rom") -> GbaFunction:
+    addr, code = BASE + off, rom[off:end]
+    refs = _refs(code, addr, {off + at for at in _arm_literals(code)}, off, False)
+    return GbaFunction(name, addr, off, code, arm_asm(code, addr, name), max(1, len(code) // 4), False, refs, False,
+                       segment)
+
+
+def _arm_literals(code: bytes) -> set[int]:
+    """Offsets of the pool and jump-table words in one ARM function's bytes."""
+    out = set()
+    for pos in range(0, len(code) - 3, 4):
+        if pos in out:
+            continue
+        word = _word(code, pos)
+        if word & 0x0F7F0000 == 0x051F0000:
+            at = pos + 8 + (word & 0xFFF) * (1 if word & 0x00800000 else -1)
+            if pos < at <= len(code) - 4:
+                out.add(at & ~3)
+        if word & 0x0FFFFFF0 == 0x079FF100:
+            entry = pos + 8
+            while entry <= len(code) - 4 and BASE <= _word(code, entry) < BASE + (32 << 20):
+                out.add(entry)
+                entry += 4
+    return out
+
+
+def arm_functions(rom: bytes, taken: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """(start, end) offsets of the ARM functions in what the Thumb functions (`taken`, sorted) left unclaimed:
+    ARM prologues whose code reads as ARM up to its return."""
+    out: list[tuple[int, int]] = []
+    starts = [a for a, _ in taken]
+    # the only words that can be `stmfd sp!, {..., lr}`: little-endian ?? ?? 2D E9
+    for m in re.finditer(rb"(?=\x2d\xe9)", rom):
+        off = m.start() - 2
+        if off % 4 or off < 0 or not arm_prologue(rom, off):
+            continue
+        if off >= 4 and _word(rom, off - 4) == _ARM_MOV_IP_SP:
+            off -= 4
+        k = bisect.bisect_right(starts, off)
+        if (k and off < taken[k - 1][1]) or (out and off < out[-1][1]):
+            continue
+        end = arm_end(rom, off, starts[k] if k < len(starts) else len(rom))
+        if end is not None:
+            out.append((off, end))
+    return out
+
+
 def split(rom_path: Path, workdir: Path, log=print) -> list[GbaFunction]:
     """Every function in the ROM: its bytes (code and the literal pool it loads), assembly, mode and size."""
     rom = rom_path.read_bytes()
@@ -215,6 +367,11 @@ def split(rom_path: Path, workdir: Path, log=print) -> list[GbaFunction]:
         names.add(name)
         out.append(GbaFunction(name, addr, off, code, text, max(1, len(code) // (2 if thumb else 4)), thumb,
                                _refs(code, addr, literals, off, thumb), helper is not None))
+    arm = arm_functions(rom, [(f.rom, f.rom + len(f.code)) for f in out])
+    if arm:
+        out += [_arm_function(rom, a, b, f"sub_{BASE + a:08X}") for a, b in arm]
+        out.sort(key=lambda f: f.vram)
+        log(f"found {len(arm)} ARM functions (luvdis only reads Thumb)")
     log(f"found {len(out)} functions")
     return out
 
@@ -322,10 +479,14 @@ def _return_end(rom: bytes, off: int, limit: int) -> int | None:
 
 
 def function_at(rom: bytes, addr: int, limit: int, name: str) -> GbaFunction | None:
-    """A function the splitter missed at `addr`: a Thumb prologue run to its return, with its literal pool."""
+    """A function the splitter missed at `addr`: ARM code that reads as one to its return, or a Thumb run to its
+    return, with its literal pool."""
     off = addr - BASE
     if not BASE <= addr < BASE + len(rom):
         return None
+    arm = arm_end(rom, off, limit - BASE)
+    if arm is not None:
+        return _arm_function(rom, off, arm, name)
     literals = candidates.literal_words(rom, [addr])
     body = next(candidates.bodies(rom, [addr], literals), None)
     if candidates.plausible_function(rom, off):

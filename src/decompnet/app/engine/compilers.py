@@ -43,10 +43,12 @@ def machine_draft(store, fn, source: str | None) -> bool:
 
 # Flag search (search_flags): the flags of each compiler family worth trying
 FLAG_FAMILIES = (("ido", "ido"), ("mwcps2", "mwcps2"), ("mwccpsp", "mwcps2"), ("ee-gcc", "ee"), ("gcc", "gcc"),
-                 ("psp-gcc", "gcc"), ("pspsnc", "snc"), ("agbcc", "agbcc"), ("old_agbcc", "old_agbcc"))
+                 ("psp-gcc", "gcc"), ("pspsnc", "snc"), ("agbcc_arm", "agbcc_arm"), ("agbcc", "agbcc"), ("old_agbcc", "old_agbcc"))
 FLAG_LEVELS = {"gcc": ("-O1", "-O2", "-O3", "-Os"), "ee": ("-O1", "-O2", "-O3", "-Os"),
                "ido": ("-O1", "-O2", "-O3", "-g"), "mwcps2": ("-O1", "-O2", "-O3", "-O4"),
-               "agbcc": ("-O1", "-O2", "-O3", "-Os"), "old_agbcc": ("-O1", "-O2", "-O3", "-Os"), "snc": ("-O0", "-O1", "-O2", "-O4")}  # SNC: -O3 builds as -O2 and -O5 as -O4; it has no -Os
+               "agbcc": ("-O1", "-O2", "-O3", "-Os"), "old_agbcc": ("-O1", "-O2", "-O3", "-Os"),
+               "agbcc_arm": ("-O1", "-O2", "-O3", "-Os"),
+               "snc": ("-O0", "-O1", "-O2", "-O4")}  # SNC: -O3 builds as -O2 and -O5 as -O4; it has no -Os
 # (an entry with a space is one variant of several flags. A library function in an N64 game was built with GCC's
 # scheduling off: -fno-schedule-insns2 took its strcmp from 97.2% to 99.1%, and both passes off matched it once the
 # C read its loads in the game's order)
@@ -64,7 +66,10 @@ FLAG_EXTRAS = {"gcc": ("-fno-strength-reduce", "-fno-schedule-insns", "-fno-sche
                "agbcc": ("-fno-strength-reduce", "-fno-expensive-optimizations",
                          "-fno-cse-follow-jumps -fno-cse-skip-blocks", "-fprologue-bugfix"),
                "old_agbcc": ("-fno-strength-reduce", "-fno-expensive-optimizations",
-                             "-fno-cse-follow-jumps -fno-cse-skip-blocks")}  # it refuses -fprologue-bugfix
+                             "-fno-cse-follow-jumps -fno-cse-skip-blocks"),  # it refuses -fprologue-bugfix
+               # ARM code: with or without the APCS frame, and its two instruction schedulers (which it does have)
+               "agbcc_arm": ("-fomit-frame-pointer", "-fno-schedule-insns", "-fno-schedule-insns2",
+                             "-fno-strength-reduce", "-fno-expensive-optimizations")}
 SMALL_DATA_SIZES = (0, 8)
 # Each variant costs one compile and judge, in search_flags and in every pass that walks the list (preflight, profile
 # probes, source preparation), so a flag shown only by one symptom belongs in a probe (profile_hypotheses) instead.
@@ -1095,7 +1100,7 @@ class CompilerMixin:
             for g in SMALL_DATA_SIZES:
                 if base[at] != str(g):
                     out.append(base[:at] + [str(g)] + base[at + 1:])
-        elif family in ("agbcc", "old_agbcc"):  # whether the game's Thumb code can be called from ARM code changes every return
+        elif family in ("agbcc", "old_agbcc", "agbcc_arm"):  # whether the game's Thumb code can be called from ARM code changes every return
             interwork = "-mthumb-interwork"
             out.append([f for f in base if f != interwork] if interwork in base else [interwork, *base])
         out += [v for v in CompilerMixin.debug_flag_variants(toolchain, base) if v not in out]

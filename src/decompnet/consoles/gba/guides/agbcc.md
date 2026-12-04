@@ -2,10 +2,11 @@
 
 agbcc is pret's rebuild of the GCC 2.95-era compiler most Game Boy Advance games used. The same release has
 `old_agbcc` for some early games and Nintendo's sound and flash code (`try_compiler` can use it, per function or
-address range) and `agbcc_arm` for ARM code. Typical flags are `-mthumb-interwork -O2`; the
-project sets them, and every function is judged with them. When C looks right but won't match, `search_flags` tries
--O1/-O3/-Os, thumb interwork on or off, `-fprologue-bugfix` (agbcc only) and a few GCC options; agbcc refuses the scheduling
-switches (`-fno-schedule-insns2`) other GCCs take.
+address range) and `agbcc_arm` for the functions built as ARM code (their ranges are set when the game is split).
+Typical flags are `-mthumb-interwork -O2`; the project sets them, and every function is judged with them. When C looks
+right but won't match, `search_flags` tries -O1/-O3/-Os, thumb interwork on or off, `-fprologue-bugfix` (agbcc only),
+`-fomit-frame-pointer` (agbcc_arm) and a few GCC options; agbcc refuses the scheduling switches
+(`-fno-schedule-insns2`) other GCCs take.
 
 What moves the output
 - Local declaration order and first use change register allocation. Reorder before rewriting.

@@ -10,17 +10,18 @@ checksum; its built ROM isn't committed).
 
 - split.py: luvdis (with luvdis_run.py and candidates.py) finds the functions, and names the code nothing calls
   directly; a function's assembly, bytes, Thumb/ARM mode and references come from it, and it cuts/adds functions at
-  Thumb's 2-byte boundaries.
+  Thumb's 2-byte boundaries. luvdis only reads Thumb: ARM functions are found by their prologue in what it left
+  (and read to their return), listed by split.py itself.
 - export.py, export_build.py: luvdis assembly for the functions still in assembly, the matched C built with agbcc, and
   a tree whose build rebuilds the cartridge byte for byte.
 - The ARM/Thumb judge is arch/arm.py's (`ArmTarget`, `link`): each candidate is linked at its ROM address and compared
   byte for byte.
 
-Compilers: agbcc, and old_agbcc for the parts built with the older build (compiler ranges, found by matches and the
-judge's survey).
+Compilers: agbcc, old_agbcc for the parts built with the older build (compiler ranges, found by matches and the
+judge's survey), and agbcc_arm for ARM functions (ranges set when they're split).
 
-Not yet (ROADMAP.md): agbcc_arm as a selectable compiler, ARM look-alikes/twins, the
-permuter's GBA weights, C++ classes and struct layouts, and GBA debug symbols.
+Not yet (ROADMAP.md): finding ARM functions that save nothing on the stack (a split or added function is read as ARM),
+ARM look-alikes/twins, the permuter's GBA weights, C++ classes and struct layouts, and GBA debug symbols.
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ class GameBoyAdvance(Console):
     compilers = (
         Compiler("agbcc", "agbcc", "most Game Boy Advance games (pret's rebuild of GCC 2.95)", guess="AGBCC"),
         Compiler("old_agbcc", "old_agbcc", "some early games, and Nintendo's SDK sound and flash code"),
+        Compiler("agbcc_arm", "agbcc_arm", "functions built as ARM code; the other two only make Thumb"),
     )
     kits = ("own-gba",)  # another build of one of its compilers, the user's (kits/owncompiler.py)
     guides = ("arm", "gba")
@@ -81,6 +83,23 @@ class GameBoyAdvance(Console):
         from . import header
 
         return Picked(self.id, data, "rom.gba", header.read_info(data), False)
+
+    def initial_compiler_ranges(self, functions: list, compiler: dict) -> list[dict]:
+        """agbcc and old_agbcc only make Thumb: each run of ARM functions gets a range built with agbcc_arm, or
+        their drafts and matches could never succeed. (A user's own compiler may build both: left alone.)"""
+        if compiler.get("toolchain") not in ("agbcc", "old_agbcc"):
+            return []
+        ranges, run = [], None
+        for fn in sorted(functions, key=lambda f: f.vram):
+            if self.function_meta(fn)["thumb"]:
+                run = None
+            elif run:
+                run["end"] = fn.vram + fn.size
+            else:
+                run = {"start": fn.vram, "end": fn.vram + fn.size, "toolchain": "agbcc_arm",
+                       "flags": self.default_flags("agbcc_arm", 0)}
+                ranges.append(run)
+        return ranges
 
     def split_game(self, workdir: Path, picked: Picked, *, symbols: list[str] | None = None, log=print):
         """luvdis finds the functions; the candidate pass adds the code nothing calls directly (split.py)."""

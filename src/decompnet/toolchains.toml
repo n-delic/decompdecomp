@@ -1390,6 +1390,7 @@ sha256 = "f69ae187a6133b1d353a01a86c1da92a9e38df06c6d3e08e2ae360ea051c1b60"
 file = "agbcc-da598c1d918402c42c0c0d7128ba14567f3175e9.tar.gz"
 subdir = "agbcc-da598c1d918402c42c0c0d7128ba14567f3175e9"
 build = "agbcc"
+recipe = 2  # agbcc_arm's floating-point constants (toolchains.py, _AGBCC_ARM_EDITS)
 platforms = ["macos-arm64"]  # (arm-gnu, which it needs, has no Intel Mac build)
 
 [arm-gnu]

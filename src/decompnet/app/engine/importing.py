@@ -393,6 +393,11 @@ class ImportMixin:
             cfg.pop("autopilot", None)
             cfg.pop("kernel_calls_named", None)
             cfg.pop("system_calls_named", None)
+        # what the split knows another compiler built, where the project (a reimported one) has no range of its own
+        held = cfg.get("compiler_ranges") or []
+        if ranges := [new for new in console.initial_compiler_ranges(res.functions, cfg["compiler"])
+                      if not any(r["start"] < new["end"] and new["start"] < r["end"] for r in held)]:
+            cfg["compiler_ranges"] = sorted([*held, *ranges], key=lambda r: r["start"])
         header = BASE_HEADER.format(title=info["title"]) + (GP_NOTE if consoles.small_gp(cfg) else "")
         header += self._debug_types(debug, cfg, workdir, log)
         # Name unique assembly signatures before building symbols. A reimport
