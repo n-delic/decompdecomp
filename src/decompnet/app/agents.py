@@ -1352,7 +1352,8 @@ class Manager:
                 if (text := k.clean_stderr(line)) and (not errors or errors[-1] != text):
                     errors.append(text)
         threading.Thread(target=feed_prompt, daemon=True).start()
-        threading.Thread(target=drain_err, daemon=True).start()
+        err_reader = threading.Thread(target=drain_err, daemon=True)
+        err_reader.start()
         saw_tool = False
         said: collections.deque = collections.deque(maxlen=20)
         state: dict = {}
@@ -1378,6 +1379,9 @@ class Manager:
         s.proc = None
         if s.stop.is_set():
             return True
+        # its last stderr lines (why it stopped) may still be on their way to `errors`; a process it left
+        # running can hold stderr open, so don't wait long
+        err_reader.join(timeout=5)
         everything = " ".join([*said, *errors])
         if refused:
             raise Fatal(refused)  # every retry would meet it the same way
