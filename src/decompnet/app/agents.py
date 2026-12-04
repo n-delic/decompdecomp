@@ -106,6 +106,9 @@ ROOM_STALE = 30
 PREP_WAIT = 15 * 60  # longest wait for start_files before the helpers start anyway
 ORDER_WAIT = 2 * 60  # longest wait for the twins' first ordering
 STOP_GRACE = 5  # seconds between asking a helper's processes to end (SIGTERM) and ending them (SIGKILL)
+# seconds to wait, after a helper exits, for the last of its stderr (why it stopped): a process it left running can
+# keep stderr open, so not long
+STDERR_WAIT = 5
 
 # Every process a helper starts carries this in its environment, set to the app's home: quitting ends them, even one
 # that left the helper's process group (opencode 2 starts a background `opencode serve --service`, which outlived
@@ -1340,6 +1343,7 @@ class Manager:
         s.proc, s.pid_start = proc, _proc_start(proc.pid)
         self._save(s)  # its process, should the app crash: the next start ends it
         errors: collections.deque = collections.deque(maxlen=20)
+        errors_lock = threading.Lock()  # the reader below can still be adding to it after STDERR_WAIT
 
         def feed_prompt():
             try:
@@ -1349,10 +1353,13 @@ class Manager:
 
         def drain_err():
             for line in proc.stderr:
-                if (text := k.clean_stderr(line)) and (not errors or errors[-1] != text):
-                    errors.append(text)
+                if text := k.clean_stderr(line):
+                    with errors_lock:
+                        if not errors or errors[-1] != text:
+                            errors.append(text)
         threading.Thread(target=feed_prompt, daemon=True).start()
-        threading.Thread(target=drain_err, daemon=True).start()
+        err_reader = threading.Thread(target=drain_err, daemon=True)
+        err_reader.start()
         saw_tool = False
         said: collections.deque = collections.deque(maxlen=20)
         state: dict = {}
@@ -1378,7 +1385,10 @@ class Manager:
         s.proc = None
         if s.stop.is_set():
             return True
-        everything = " ".join([*said, *errors])
+        err_reader.join(timeout=STDERR_WAIT)
+        with errors_lock:
+            stderr_said = list(errors)  # what every check below reads, even if the reader is still going
+        everything = " ".join([*said, *stderr_said])
         if refused:
             raise Fatal(refused)  # every retry would meet it the same way
         if LIMIT.search(everything):
@@ -1395,17 +1405,17 @@ class Manager:
             return False
         if (code != 0 or not saw_tool) and AUTH_FAILED.search(everything):
             s.auth_failed = True
-            said_it = next((t for t in [*errors, *said] if AUTH_FAILED.search(t)), "")
+            said_it = next((t for t in [*stderr_said, *said] if AUTH_FAILED.search(t)), "")
             s.error = said_it.strip()[:200] or "its sign-in failed"
             s.push("error", f"{k.name}'s sign-in failed (exit code {code}): {s.error}")
             return False
         if code != 0:
-            tail =" · ".join(list(errors)[-3:]) or last_error or f"exited with code {code}"
+            tail =" · ".join(stderr_said[-3:]) or last_error or f"exited with code {code}"
             s.error = tail[:300]
             s.push("error", f"exited with code {code}: {tail[:600]}" if tail != f"exited with code {code}" else tail)
             return False
         if not saw_tool:
-            s.error = "the agent never used the decomp tools" + (f": {list(errors)[-1]}" if errors else "")
+            s.error = "the agent never used the decomp tools" + (f": {stderr_said[-1]}" if stderr_said else "")
             s.push("error", s.error)
             return False
         s.error = ""
