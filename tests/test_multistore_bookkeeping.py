@@ -101,3 +101,21 @@ def test_later_store_failure_does_not_replay_an_earlier_commit(monkeypatch):
         assert good.transactions==1
     assert good.conn.execute('SELECT value FROM stats').fetchone()[0]==1
     assert bad.conn.execute('SELECT value FROM nonexistent').fetchone()[0]==1
+
+
+def test_a_fresh_project_database_gives_a_search_brief(tmp_path):
+    """A demo N64 game imported into a home with a database per project: its first claim failed with "no such table:
+    repair_input_effects", because the brief prepared that table in the central store and read it from the project's."""
+    from decompnet.app import search_evidence
+    from decompnet.app.engine import RomNetwork
+    from tests.test_claims import _ordered_game
+    from tests.test_project_database_migration import close
+    net=_ordered_game(tmp_path,'rom');close(net)
+    net=RomNetwork(tmp_path/'app.db',tmp_path,project_databases=True)
+    try:
+        project=net.project_store('game')
+        fn=project.one('SELECT * FROM functions ORDER BY id LIMIT 1')
+        assert not project.one("SELECT 1 FROM sqlite_master WHERE name='repair_input_effects'")
+        search_evidence.brief(net,net.project_row('game',sync=False),fn,'int f(void) { return 1; }')
+        assert project.one("SELECT 1 FROM sqlite_master WHERE name='repair_input_effects'")
+    finally:close(net)

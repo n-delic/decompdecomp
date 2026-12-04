@@ -223,8 +223,9 @@ def brief(net, proj, fn, source=None):
         if rows and allocation_evidence.diagnose(rows,proj['arch'])['register_cycles']:
             lines.append(allocation_evidence.text(rows,proj['arch']))
             if clue := allocation_search.brief(net,proj,fn,source,rows):lines.append(clue)
-    experiment_evidence.prepare(net)
-    rows = net.project_store(fn['project_id']).all('SELECT family,attempted,same_output,no_edit,improved,worse,failed FROM repair_input_effects WHERE function_id=? AND scope=? ORDER BY attempted DESC LIMIT 3',fn['id'],experiment_evidence.scope(net, proj, fn, source))
+    # (the project's own store: with a database per project the central one never holds this table, and a fresh
+    # project's first claim failed with "no such table: repair_input_effects")
+    rows = experiment_evidence.prepare(net, fn['project_id']).all('SELECT family,attempted,same_output,no_edit,improved,worse,failed FROM repair_input_effects WHERE function_id=? AND scope=? ORDER BY attempted DESC LIMIT 3',fn['id'],experiment_evidence.scope(net, proj, fn, source))
     if rows:
         lines.append('Current-input local trials: '+'; '.join(f"{r['family']}: {r['attempted']} proposals, {r['same_output']} identical output, {r['no_edit']} no edits, {r['worse']} worse, {r['failed']} failed, {r['improved']} improvements" for r in rows)+'. Unchanged source/build inputs need not repeat ineffective trials; a changed lifetime or declaration shape starts fresh evidence. These families remain available.')
     cached = net.project_store(fn['project_id']).all("SELECT family,COUNT(*) AS n FROM agent_family_targets WHERE function_id=? AND scope=? AND family IN ('compiled-miss','compiled-error') GROUP BY family", fn['id'], agent_tokens.target_scope(net,fn,''))

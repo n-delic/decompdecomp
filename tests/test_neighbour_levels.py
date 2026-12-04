@@ -177,3 +177,21 @@ def test_the_brief_says_which_level_the_neighbours_use_and_what_a_draft_there_sc
     assert '### Neighbours use -O1' in text and '11 of its 12 nearest' in text and 'scores 1234' in text
     assert 'flags="-G0 -mips3 -O1"' in text and 'for this function only' in text
     assert neighbour_levels.brief_lines(net, PROJ, {**FN, 'status': 'matched'}) == []
+
+
+def test_get_functions_summary_names_the_neighbours_level_and_its_score(monkeypatch):
+    """get_function's default section is its one-line summary: an agent that read only that never learnt that the
+    neighbours use another level."""
+    net, store, judged, kept = arrange(monkeypatch, {}, {})
+    monkeypatch.setattr('decompnet.app.profile_detection.supported', lambda n, p: True)
+    assert 'no draft judged there yet' in neighbour_levels.hint(net, PROJ, FN)
+    neighbour_levels.remember(net, PROJ, FN, neighbour_levels.decide(KMC, neighbours(11, 1)), 370, 'fresh draft')
+    assert neighbour_levels.hint(net, PROJ, FN).startswith('11 of its 12 nearest matched neighbours use -O1')
+    assert 'scores 370' in neighbour_levels.hint(net, PROJ, FN)
+    assert neighbour_levels.hint(net, PROJ, {**FN, 'status': 'matched'}) == ''
+    from decompnet.app import agent_tokens
+    net.project_row = lambda slug, sync=True: PROJ
+    net._function = lambda name, slug: FN
+    monkeypatch.setattr('decompnet.app.stub_candidates.hint', lambda *a: '')
+    monkeypatch.setattr('decompnet.app.profile_attempts.hint', lambda *a: '')
+    assert 'nearest matched neighbours use -O1' in agent_tokens.function_view(net, None, 'p', FN['name'])

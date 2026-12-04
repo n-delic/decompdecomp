@@ -175,18 +175,33 @@ def repair(search, agent, proj, fn, profile, parent, score, judge) -> tuple[int 
     return score, parent
 
 
-def brief_lines(net, proj, fn) -> list[str]:
-    """The brief's lines: the neighbours' level and, once judged, what a draft at it scores."""
+def _seen(net, proj, fn) -> tuple[dict | None, dict | None]:
+    """(the finding, what a draft at its level scored) for an open function, or (None, None)."""
     try:
         from .profile_detection import supported
         if fn["status"] != "open" or not supported(net, proj):
-            return []
+            return None, None
         found = finding(net, proj, net.cfg(proj), fn)
-        if found is None:
-            return []
-        seen = recalled(net, proj, fn, found)
+        return (found, recalled(net, proj, fn, found)) if found else (None, None)
     except Exception:  # noqa: BLE001 - a hint is never worth failing the brief
         log.info("neighbour level brief of %s", fn["name"], exc_info=True)
+        return None, None
+
+
+def hint(net, proj, fn) -> str:
+    """get_function's summary line: the neighbours' level and its score, the brief having the rest."""
+    found, seen = _seen(net, proj, fn)
+    if found is None:
+        return ""
+    scored = f"a draft there scores {seen['score']}" if seen else "no draft judged there yet"
+    return (f"{found['count']} of its {found['of']} nearest matched neighbours use {found['level']}, not its own level "
+            f"({scored}): get_function(section=\"brief\") says how to try it.")
+
+
+def brief_lines(net, proj, fn) -> list[str]:
+    """The brief's lines: the neighbours' level and, once judged, what a draft at it scores."""
+    found, seen = _seen(net, proj, fn)
+    if found is None:
         return []
     level_, flags = found["level"], " ".join(found["profile"]["flags"])
     scored = (f"a draft at {level_} scores {seen['score']} (best under the function's own profile: "
