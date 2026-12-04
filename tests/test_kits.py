@@ -243,6 +243,19 @@ def test_a_cross_hosted_cl_puts_its_mspdb_folder_and_common7_on_the_path(tmp_pat
     assert mod._dll_dirs(str(bin_ / "x86_amd64" / "cl.exe")) == []
 
 
+def test_a_cross_hosted_cl_gets_its_dll_folders_on_path_on_windows_and_winepath_elsewhere():
+    """On Windows cl.exe runs by itself (configure.py's runner) and Windows finds its DLLs on PATH, not WINEPATH: a
+    2005-2013 x86_amd64 cross compiler's mspdb*.dll in the parent bin needs that folder at the front of PATH."""
+    mod = _pc_compile_module()
+    dirs = [r"C:\VS9\VC\bin", r"C:\VS9\Common7\IDE"]
+    env = mod._with_dll_dirs({"PATH": r"C:\Windows\system32", "OTHER": "kept"}, dirs, "win32")
+    assert env == {"PATH": r"C:\VS9\VC\bin;C:\VS9\Common7\IDE;C:\Windows\system32", "OTHER": "kept"}
+    assert mod._with_dll_dirs({}, dirs, "win32") == {"PATH": r"C:\VS9\VC\bin;C:\VS9\Common7\IDE"}
+    dirs = ["/vs9/VC/bin", "/vs9/Common7/IDE"]
+    env = mod._with_dll_dirs({"PATH": "/usr/bin", "WINEPATH": r"C:\x"}, dirs, "darwin")
+    assert env == {"PATH": "/usr/bin", "WINEPATH": r"Z:\vs9\VC\bin;Z:\vs9\Common7\IDE;C:\x"}
+
+
 def test_the_installed_vc9_cross_cl_finds_its_mspdb_in_the_parent_bin():
     cross = toolchains.root() / "msvc2005/9.0/Bin/x86_amd64/cl.exe"
     if not cross.exists():
@@ -583,6 +596,9 @@ def test_a_2005_to_2013_copy_with_both_x64_compilers_takes_the_cross_one_wibo_ru
         (copy / "bin" / blank / "c2.dll").write_bytes(b"")
         [own] = kits.get("visualcpp").compilers(copy)
         assert own.exe == copy / "bin" / kept / "cl.exe" and own.runner == ("wine" if kept == "amd64" else "wibo")
+        # (an x64-only copy: its build and Setup's line read the folder compilers() takes)
+        assert kits.get("visualcpp").build(copy) == "15.0.30729.1"
+        assert kits.get("visualcpp").verify(copy).startswith("Visual C++ 15.0.30729.1")
 
 
 def test_setup_names_the_other_toolsets_of_a_visual_studio(tmp_path, monkeypatch):

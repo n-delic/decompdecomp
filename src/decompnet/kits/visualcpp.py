@@ -100,7 +100,7 @@ class VisualCpp(Kit):
 
     def build(self, folder: Path) -> str | None:
         """c2.dll's file version, "15.0.30729.1" (2008's): cl's version, then the build number."""
-        return _build(_bin(folder) or _bin(folder, X64_BIN))
+        return _build(_bin(folder) or _x64_bin(folder))  # (the x64 folder compilers() reads, for an x64-only copy)
 
     def sdk(self, folder: Path, build: str) -> list[Path]:
         """The Windows SDK header folders beside the copy that its Visual C++ needs (none to look for: 2010 and
