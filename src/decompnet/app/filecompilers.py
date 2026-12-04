@@ -26,6 +26,7 @@ import hashlib
 import logging
 import threading
 import time
+from collections import Counter
 
 from .. import compilermap, consoles
 from ..network import NetworkError
@@ -62,18 +63,20 @@ class FileCompilers:
         return consoles.get(cfg.get("platform")).file_compiler(fp, "") is not None
 
     def _files(self, slug: str) -> list[tuple[int, int, str, str]]:
-        """(start, end, source, its compiler) of every source file with code, in address order."""
+        """(start, end, source, its compiler) of every source file's code, in address order: one line per span of a file
+        (Console.file_ranges), so a file whose functions the linker placed apart, other files' between, counts where
+        each of its stretches is and nowhere between them."""
         _, fp, cfg = self.net.forks.get(slug)
         console = consoles.get(cfg.get("platform"))
-        out = [(spans[0][0], spans[-1][1], source, console.file_compiler(fp, source))
-               for source, spans in console.file_ranges(fp).items() if spans]
+        out = [(start, end, source, console.file_compiler(fp, source))
+               for source, spans in console.file_ranges(fp).items() for start, end in spans]
         return sorted(out)
 
     def _rows_by_file(self, proj) -> dict[str, list]:
         """The project's functions by their source file."""
         out: dict[str, list] = {}
-        for r in self.net.store.all("SELECT id, name, status, meta, best_source FROM functions WHERE project_id=?",
-                                    proj["id"]):
+        for r in self.net.store.all("SELECT id, name, vram, status, meta, best_source FROM functions "
+                                    "WHERE project_id=?", proj["id"]):
             if (source := self.net.forks._meta(r).get("source")):
                 out.setdefault(source, []).append(r)
         return out
@@ -99,21 +102,59 @@ class FileCompilers:
 
     # ------------------------------------------------------------------ the map
 
-    def build(self, slug: str) -> compilermap.CompilerMap:
-        """The map over the project's files (compilermap.build, a file for a function: no code habits, only the
-        judge's evidence and the files' compilers)."""
+    def _items(self, slug: str) -> list[tuple[int, int, str, str, bool, str | None]]:
+        """(start, end, source, its compiler, matched, the compiler the judge confirmed) of each stretch of a file's
+        code (_files), from the functions in that stretch: a file with code in several places has its evidence where
+        those functions are, not at each of its stretches (where it made a file between two of them look built by the
+        same compiler, on evidence that was never its own)."""
         proj = self.net.project_row(slug)
         rows = self._rows_by_file(proj)
         confirmed = (self.net.cfg(proj).get("file_survey") or {}).get("confirmed", {})
-        by_file = {}
-        for source, fns in rows.items():
-            said = [confirmed[f["name"]] for f in fns if f["name"] in confirmed]
-            by_file[source] = (any(f["status"] == "matched" for f in fns), said[0] if said else None)
-        items = []
-        for start, end, source, own in self._files(slug):
-            matched, said = by_file.get(source, (False, None))
-            items.append((start, end - start, b"", (own, ()), matched, (said, ()) if said else None))
-        return compilermap.build(items, big_endian=False)
+        files = self._files(slug)
+        stretches = Counter(source for _, _, source, _ in files)
+        out = []
+        for start, end, source, own in files:  # (a file of one stretch: all its functions, an address known or not)
+            fns = [f for f in rows.get(source, ())
+                   if stretches[source] == 1 or (f["vram"] is not None and start <= f["vram"] < end)]
+            said = next((confirmed[f["name"]] for f in fns if f["name"] in confirmed), None)
+            out.append((start, end, source, own, any(f["status"] == "matched" for f in fns), said))
+        return out
+
+    def build(self, slug: str, items: list | None = None) -> compilermap.CompilerMap:
+        """The map over the project's files (compilermap.build, a stretch of a file's code for a function: no code
+        habits, only the judge's evidence and the files' compilers)."""
+        items = self._items(slug) if items is None else items
+        return compilermap.build([(start, end - start, b"", (own, ()), matched, (said, ()) if said else None)
+                                  for start, end, _, own, matched, said in items], big_endian=False)
+
+    def elsewhere(self, slug: str) -> list[tuple[compilermap.Run, int, int]]:
+        """The map's runs that look built by another compiler than today's, each with how many source files it
+        covers and how many of them the judge confirmed with its compiler: a file with code in several places of a
+        run counts once (the map's own counts are of stretches)."""
+        items = self._items(slug)
+        out = []
+        for run in self.build(slug, items).runs:
+            if not run.differs():
+                continue
+            inside = [item for item in items if run.start <= item[0] < run.end]
+            sure = {source for _, _, source, _, _, said in inside
+                    if said and compilermap.kind((said, ())) == compilermap.kind(run.label)}
+            out.append((run, len({item[2] for item in inside}), len(sure)))
+        return out
+
+    def _function_spans(self, slug: str, function: str) -> list[list[int]]:
+        """[[start, end]] of the stretch of its file's code a function is in: a file with code in several places is
+        suggested where the function is, not over the files between its stretches."""
+        fn = self.net.forks._fn(slug, function)
+        source = self.net.forks._meta(fn).get("source")
+        at = fn["vram"]
+        spans = [[s, e] for s, e, src, _ in self._files(slug) if src == source]
+        if len(spans) > 1:  # (one stretch: that one, an address known or not)
+            spans = [[s, e] for s, e in spans if at is not None and s <= at < e]
+        if not spans:
+            raise NetworkError(f"{function} isn't in any of {source or 'its file'}'s code: give the address range "
+                               "of the files to suggest the compiler for")
+        return spans
 
     def _file_of(self, slug: str, addr: int) -> str | None:
         return next((source for start, end, source, _ in self._files(slug) if start <= addr < end), None)
@@ -130,8 +171,10 @@ class FileCompilers:
             started += f"Weighing {self.recheck(slug)} open range check(s) again (in the background). "
         files = self._files(slug)
         own = console.file_compiler(fp, "")
-        lines = [f"{started}The project builds with {consoles.compiler_name(own)}; {len(files)} source files, "
-                 f"{sum(1 for *_, c in files if c != own)} of them with another compiler."]
+        others = {source for *_, source, c in files if c != own}  # (a file with code in several places is one file)
+        lines = [f"{started}The project builds with {consoles.compiler_name(own)}; "
+                 f"{len({source for _, _, source, _ in files})} source files, "
+                 f"{len(others)} of them with another compiler."]
         said = console.program_compilers(fp)
         if said:
             lines.append("What the program says built it (its files, by compiler): " + "; ".join(
@@ -140,19 +183,18 @@ class FileCompilers:
         if len(self.candidates(slug)) < 2:
             lines.append(f"Every compiler it names is built here with {consoles.compiler_name(own)}: the survey has no "
                          "other compiler to try.")
-        cmap = self.build(slug)
         matched: dict[str, int] = {}
         for source, fns in self._rows_by_file(proj).items():
             mine = console.file_compiler(fp, source)
             matched[mine] = matched.get(mine, 0) + sum(f["status"] == "matched" for f in fns)
         lines.append("Matched functions, by the compiler of their file: "
                      + (", ".join(f"{consoles.compiler_name(c)}: {n}" for c, n in matched.items() if n) or "none yet"))
-        differ = [r for r in cmap.runs if r.differs()]
+        differ = self.elsewhere(slug)
         if differ:
             lines.append("Where files look built by another compiler than today's (from the judge's confirmations):")
-            for r in differ[:STRETCHES_SHOWN]:
-                lines.append(f"- 0x{r.start:08X}-0x{r.end:08X}: {consoles.compiler_name(r.label[0])}, {r.functions} "
-                             f"files ({r.confirmed} confirmed by the judge); today "
+            for r, files_in, sure in differ[:STRETCHES_SHOWN]:
+                lines.append(f"- 0x{r.start:08X}-0x{r.end:08X}: {consoles.compiler_name(r.label[0])}, {files_in} "
+                             f"files ({sure} confirmed by the judge); today "
                              f"{consoles.compiler_name(r.assigned.most_common(1)[0][0][0])}")
         else:
             lines.append("The judge confirms no other compiler than each file's own so far.")
@@ -177,7 +219,9 @@ class FileCompilers:
         try:
             _, fp, cfg = self.net.forks.get(slug)
             own = consoles.get(cfg.get("platform")).file_compiler(fp, source)
-            span = next(((start, end) for start, end, s, _ in self._files(slug) if s == source), None)
+            at = fn["vram"]  # (the span the function is in: a file with code in several places may differ by span)
+            span = next(((start, end) for start, end, s, _ in self._files(slug)
+                         if s == source and (at is None or start <= at < end)), None)
             looks = self.build(slug).of.get(span[0]) if span else None
         except Exception:  # never stands between an agent and the function
             log.exception("the compiler map failed")
@@ -222,7 +266,8 @@ class FileCompilers:
         rows = self._rows_by_file(proj)
         state = state if state is not None else {}
         n = found = 0
-        for _, _, source, own in self._files(slug):
+        # a file once, however many stretches its code is in
+        for source, own in dict.fromkeys((source, own) for _, _, source, own in self._files(slug)):
             if n >= limit:
                 break
             if not any(f["status"] == "open" and f["best_source"] for f in rows.get(source, ())):
@@ -260,11 +305,11 @@ class FileCompilers:
         """Each run of the map the judge says another compiler built, as the autopilot's suggestion."""
         agent, _ = self.net.local_agent("autopilot")
         out = []
-        for run in self.build(slug).runs:
-            if run.differs() and run.confirmed:
+        for run, files_in, sure in self.elsewhere(slug):
+            if sure:
                 compiler = run.label[0]
-                text = (f"The compiler map: {run.functions} source files at 0x{run.start:X}-0x{run.end:X} look built by "
-                        f"{consoles.compiler_name(compiler)}; {run.confirmed} of them have a function that matches "
+                text = (f"The compiler map: {files_in} source files at 0x{run.start:X}-0x{run.end:X} look built by "
+                        f"{consoles.compiler_name(compiler)}; {sure} of them have a function that matches "
                         "with it and not with its file's compiler.")
                 out.append(self.suggest(agent, slug, text, compiler, None, f"0x{run.start:X}-0x{run.end:X}"))
         return out
@@ -282,10 +327,8 @@ class FileCompilers:
         if tc is None:
             raise NetworkError(f"no compiler {compiler!r} for this game; its own: {', '.join(c.id for c in ours)}")
         spans = parse_ranges(ranges)
-        if not spans and function:  # the file the function is in
-            fn = self.net.forks._fn(slug, function)
-            source = self.net.forks._meta(fn).get("source")
-            spans = [[s, e] for s, e, src, _ in self._files(slug) if src == source]
+        if not spans and function:  # the stretch of its file the function is in
+            spans = self._function_spans(slug, function)
         if not spans and tc == console.file_compiler(fp, ""):
             raise NetworkError("that's already the project's compiler")
         found: list[dict] = []
@@ -447,9 +490,12 @@ class FileCompilers:
         if not files:
             self._wait(slug, c, "waiting: this project has no source files with code yet")
             return
-        at = {source: k for k, (_, _, source, _) in enumerate(files)}
         inside = lambda k: any(a < files[k][1] and files[k][0] < b for a, b in c["spans"])  # noqa: E731
-        o = at.get(c["origin"], next((k for k in range(len(files)) if inside(k)), None))
+        # the walk starts at the origin's stretch the check is about (a file with code in several places: the one
+        # its spans overlap), else at the first stretch they overlap, else at the origin's first
+        o = next((k for k in range(len(files)) if files[k][2] == c["origin"] and inside(k)),
+                 next((k for k in range(len(files)) if inside(k)),
+                      next((k for k in range(len(files)) if files[k][2] == c["origin"]), None)))
         if o is None:
             self._wait(slug, c, "waiting: the suggested files are not in the project any more")
             return
@@ -461,9 +507,14 @@ class FileCompilers:
                 evidence[source] = self.verdict(slug, source, c["toolchain"])
             return evidence[source]
 
+        seen = {files[o][2]}  # (a file with code in several places is one neighbour, and never the origin's own)
+
         def walk(rng) -> list[Step]:
             out, outside = [], 0
             for k in rng:
+                if files[k][2] in seen:
+                    continue
+                seen.add(files[k][2])
                 if not inside(k):
                     outside += 1
                     if outside > REACH:

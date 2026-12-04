@@ -4544,7 +4544,7 @@ class ForkEngine:
             raise NetworkError("this project's own build sets its compilers")
         own, parts = found
         files = self.net.filecompilers
-        elsewhere = [r for r in files.build(slug).runs if r.differs()]
+        elsewhere = files.elsewhere(slug)  # (run, source files, of them confirmed): a file counts once
         survey, state = cfg.get("file_survey") or {}, files.surveys.get(slug) or {}
         checks = cfg.get("file_checks") or []
         fields = "name,vram,status" if include_functions else "vram"
@@ -4558,7 +4558,7 @@ class ForkEngine:
         return {"compiler": consoles.compiler_name(own), "flags": "", "compiler_map": has_map,
                 "mips": has_map, "unit": "source file",
                 "elsewhere": [{"start": r.start, "end": r.end, "compiler": consoles.compiler_name(r.label[0]),
-                               "functions": r.functions, "confirmed": r.confirmed} for r in elsewhere[:12]],
+                               "functions": n, "confirmed": sure} for r, n, sure in elsewhere[:12]],
                 "elsewhere_count": len(elsewhere),
                 "checking": (state.get("state") == "running" or files.working(slug)
                              or any(c["status"] == "checking" for c in checks)),
