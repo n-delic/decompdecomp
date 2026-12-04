@@ -15,6 +15,10 @@ What moves the output
 - Loop shape: `for`, `while` and `do {} while` produce different block layouts.
 - `if (a) { if (b) }` against `if (a && b)`, early returns against one exit.
 - Temporaries: introduce or remove one; reuse a variable for two values.
+- A constant the target loads before a call into a pushed register (`movs r5, #0` ... `bl` ... `strb r5`) is a local
+  assigned before the call.
+- A byte mask derived from the constant stored just before (`movs r0, #0xf` ... `subs r0, #0x12`) can be a bit-field
+  clear after a store through a struct member; a plain `*p &= -3` narrows the mask to `movs r0, #0xfd`.
 - Casts like `(u16)`/`(s32)` on subexpressions change when truncation happens.
 - `register u32 x asm("r4")` pins a variable to a register; pret projects use it sparingly where nothing else works.
   Prefer natural code first.
