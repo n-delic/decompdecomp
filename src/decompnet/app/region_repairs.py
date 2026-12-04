@@ -112,14 +112,14 @@ def focus(rows,evidence=None):
     return [r for r,i in zip(valid,positions) if max(0,first-1)<=i//REGION_INSNS<=first+1]
 
 
-def order(families, rows, evidence=None):
+def order(families, rows, evidence=None, arch=None):
     """Interleave region-focused and whole-function hypotheses; exclude neither."""
     from itertools import zip_longest
 
     from . import repair_ranking
-    whole = repair_ranking.order(families,rows)
+    whole = repair_ranking.order(families,rows,arch=arch)
     focused = focus(rows,evidence)
-    local = repair_ranking.order(families,focused) if focused else whole
+    local = repair_ranking.order(families,focused,arch=arch) if focused else whole
     return list(dict.fromkeys(x for pair in zip_longest(local,whole) for x in pair if x is not None))
 
 

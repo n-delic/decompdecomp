@@ -36,7 +36,7 @@ def proposals(source, name, arch, asm, flags, header, profile, rows, category, w
                 yield labels[candidate], candidate
                 continue
             pools[labels[candidate]].append(candidate)
-    order = repair_ranking.order(list(pools), rows)
+    order = repair_ranking.order(list(pools), rows, arch=arch)
     if category == 'types':
         order = sorted(order, key=lambda family: family not in TYPE_FAMILIES)
     # Give each likely family one trial before spending another trial on the same rule.

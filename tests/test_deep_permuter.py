@@ -475,7 +475,7 @@ def test_learned_connected_recipes_run_first_and_each_winner_retargets_its_own_d
     monkeypatch.setattr(draft_repairs,'variants',variants)
     seen=[];ranked=[]
     original=repair_ranking.order
-    def rank(families,rows):ranked.append(rows);return original(families,rows)
+    def rank(families,rows,**kw):ranked.append(rows);return original(families,rows,**kw)
     monkeypatch.setattr(repair_ranking,'order',rank)
     search=deep_permuter.Search(net,1,20,Log(),fn);search.winner_diff=(initial,'legend')
     def judge(agent,proj,fn,source,best,fork):

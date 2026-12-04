@@ -6,7 +6,14 @@ from collections import Counter, OrderedDict
 
 from . import permuter_focus
 
-REGISTER = re.compile(r'\$[A-Za-z0-9]+\b')
+_NO_REGISTERS = re.compile(r'(?!)')
+
+
+def registers(arch=None):
+    """The pattern of `arch`'s register names in a diff row (MIPS when the caller names none). Only MIPS writes
+    `$s0`: with that one pattern for every processor, a GBA game's pure r4/r5 swap was never seen as one."""
+    from ..arch import get
+    return get(arch or 'mips').register_names or _NO_REGISTERS
 
 
 _DIAGNOSES = OrderedDict()
@@ -43,11 +50,12 @@ def _diagnose(rows, arch=None):
     valid = all(isinstance(r,(list,tuple)) and len(r)==3 and all(isinstance(c,str) for c in r) for r in rows)
     rows = [r for r in rows if isinstance(r,(list,tuple)) and len(r)==3 and all(isinstance(c,str) for c in r)]
     changed = [r for r in rows if r[0]!=' ']
+    register = registers(arch)
     mapping, reverse = {}, {}
     coherent = bool(changed) and valid
     for marker,left,right in changed:
-        a,b = REGISTER.findall(left),REGISTER.findall(right)
-        if marker != 'r' or REGISTER.sub('$reg',left) != REGISTER.sub('$reg',right) or not a or len(a)!=len(b):
+        a,b = register.findall(left),register.findall(right)
+        if marker != 'r' or register.sub('$reg',left) != register.sub('$reg',right) or not a or len(a)!=len(b):
             coherent = False
             continue
         for target,candidate in zip(a,b):
@@ -59,7 +67,7 @@ def _diagnose(rows, arch=None):
     left = Counter(r[1] for r in changed if r[1])
     right = Counter(r[2] for r in changed if r[2])
     scheduling = bool(changed) and left == right
-    normalized = lambda side: Counter(REGISTER.sub('$reg', r[side]) for r in changed if r[side])
+    normalized = lambda side: Counter(register.sub('$reg', r[side]) for r in changed if r[side])
     allocation_schedule = any(r[0] == 'o' for r in changed) and not scheduling and normalized(1) == normalized(2)
     frame = None
     if arch == 'mips':
@@ -72,9 +80,9 @@ def _diagnose(rows, arch=None):
     merging=bool(target_count and .8*target_count<=candidate_count<target_count and
                  any(n>=3 and candidate_calls[c]<n for c,n in target_calls.items()))
     copy_near=bool(changed) and sum(r[0]=='>' for r in changed)==1 and all(
-        (m=='r' and REGISTER.sub('$reg',a)==REGISTER.sub('$reg',b)) or
+        (m=='r' and register.sub('$reg',a)==register.sub('$reg',b)) or
         (m=='>' and not a and re.fullmatch(r'move\s+\$\w+,\s*\$\w+',b)) for m,a,b in changed)
-    return {'frame_only_gap':(frame or {}).get('frame_only_gap'),'return_copy_rotation':hints.get('return_copy_rotation',[]),'target_instructions':target_count,'candidate_instructions':candidate_count,'possible_tail_merging':merging,'copy_near_miss':copy_near,'register_only': valid and bool(changed) and all(marker=='r' and REGISTER.sub('$reg',left)==REGISTER.sub('$reg',right) for marker,left,right in changed), 'register_map':swaps, 'register_cycles':cycles(swaps), 'register_chains':hints.get('register_chains',[]), 'branch_target':hints.get('branch_target',False), 'delay_slot':hints.get('delay_slot',False), 'scheduling':scheduling, 'allocation_schedule':allocation_schedule,
+    return {'frame_only_gap':(frame or {}).get('frame_only_gap'),'return_copy_rotation':hints.get('return_copy_rotation',[]),'target_instructions':target_count,'candidate_instructions':candidate_count,'possible_tail_merging':merging,'copy_near_miss':copy_near,'register_only': valid and bool(changed) and all(marker=='r' and register.sub('$reg',left)==register.sub('$reg',right) for marker,left,right in changed), 'register_map':swaps, 'register_cycles':cycles(swaps), 'register_chains':hints.get('register_chains',[]), 'branch_target':hints.get('branch_target',False), 'delay_slot':hints.get('delay_slot',False), 'scheduling':scheduling, 'allocation_schedule':allocation_schedule,
             'target_frame':(frame or {}).get('target_frame'), 'candidate_frame':(frame or {}).get('candidate_frame'),
             'spill_offsets':slots, 'differences':len(changed)}
 

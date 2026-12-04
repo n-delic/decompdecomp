@@ -9,6 +9,7 @@ the feature shows as missing on that console, not as an `if` somewhere in the en
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -125,6 +126,9 @@ class Arch:
     asset_flow: Callable[..., dict] | None = None  # block-local calls and buffer accesses for ROM Explorer
 
     gcc_register_aliases: Callable[[int], tuple[str, ...]] | None = None
+    # the register names in a diff row's text, as this processor's disassembly writes them: the search's register
+    # clues (app/allocation_evidence.py) compare rows with these blanked
+    register_names: re.Pattern | None = None
     object_functions: Callable[..., dict] | None = None  # explicit private procedure metadata missing from .symtab
     object_placeholders: Callable[..., dict] | None = None  # proven unused inline-return stubs
     split_immediates: Callable[[bytes, bool, set[int]], set[int]] | None = None
@@ -132,20 +136,30 @@ class Arch:
     object_draft_assembly: Callable[..., str | None] | None = None  # exact object instructions for draft generation
 
 
+_MIPS_REGISTERS = re.compile(r'\$[A-Za-z0-9]+\b')
+_ARM_REGISTERS = re.compile(r'\b(?:r(?:1[0-5]|\d)|s[blp]|fp|ip|lr|pc)\b')
+_PPC_REGISTERS = re.compile(r'\b(?:[rfv](?:3[01]|[12]\d|\d)|cr[0-7]|sp|rtoc)\b')
+_X86_REGISTERS = re.compile(r'\b(?:[re]?(?:ax|bx|cx|dx|si|di|bp|sp)|[abcd][lh]|[sd]il|[bs]pl|r(?:1[0-5]|[89])[dwb]?|[xyz]mm\d+)\b')
+
 ARCHES = [
     Arch("mips", "MIPS", mips.CAPSTONE, mips.RELOC_MASKS, mips.asm_reason, True,
          frozenset({COMPILER_MAP, CODE_HABITS, CLASSES, BOUNDARIES, STRUCTS}), mips_fields.read_facts, called_code_extent=mips_code_recovery.called_extent, padding_reason=mips.padding_reason, gcc_register_aliases=mips.gcc_register_aliases,
          asset_flow=mips_assets.read, source_local_storage=mips_local_storage.read, source_scalar_destination=mips_local_storage.scalar_destination, initial_draft_evidence=mips_drafts.read, source_hazard_rows=mips_hazards.rows_witness, source_return_paths=mips_return_paths.read, return_contract=mips_return_paths.contract, call_sites=mips_callsites.sites, call_hints=mips_call_hints.summarize, source_return_contract=mips_returns.result, source_stack_call_store=mips_returns.stack_call_store, repair_search_hints=mips_search.read, object_functions=mips_debug.functions, object_placeholders=mips_debug.placeholders, instruction_regions=mips_regions.read, build_tool_paths=mips_tools.build_paths, stack_frame_growth=mips_stack.frame_growth, stack_layout=mips_stack.repair_layout, source_operand_changes=mips_source_recovery.operand_changes, source_extra_narrowing=mips_source_recovery.extra_narrowing, source_private_abi=mips_source_recovery.private_abi, source_pointer_lifetime=mips_pointer_lifetime.read, source_pointer_snapshot=mips_source_recovery.pointer_snapshot_order, source_switch_blocks=mips_source_recovery.blocks, source_recovery_hints=mips_source_recovery.recovery_hints, source_tail_branch=mips_source_recovery.tail_branch, source_tail_dispatch=mips_tail_dispatch.read, source_symbol_bindings=mips_source_symbols.bindings, boundary_reason=mips.boundary_reason, boundary_instruction=mips.boundary_instruction, built_floats=mips.built_floats, edit_hint=mips.edit_hint, variants={mips.ALLEGREX: mips.allegrex_lines},
          is_padding=mips.is_padding, ends_in_delay_branch=mips.ends_in_delay_branch, split_immediates=mips_immediates.split_immediates,
-         object_draft_assembly=mips_object_drafts.assembly),
-    Arch("ppc", "PowerPC", ppc.CAPSTONE, ppc.RELOC_MASKS, ppc.asm_reason, is_padding=ppc.is_padding),
-    Arch("ppc64", "PowerPC64", ppc64.CAPSTONE, ppc64.RELOC_MASKS, ppc64.asm_reason, features=frozenset({BOUNDARIES}), is_padding=ppc.is_padding),
+         object_draft_assembly=mips_object_drafts.assembly, register_names=_MIPS_REGISTERS),
+    Arch("ppc", "PowerPC", ppc.CAPSTONE, ppc.RELOC_MASKS, ppc.asm_reason, is_padding=ppc.is_padding,
+         register_names=_PPC_REGISTERS),
+    Arch("ppc64", "PowerPC64", ppc64.CAPSTONE, ppc64.RELOC_MASKS, ppc64.asm_reason, features=frozenset({BOUNDARIES}), is_padding=ppc.is_padding,
+         register_names=_PPC_REGISTERS),
     Arch("x86", "x86", x86.CAPSTONE, x86.RELOC_MASKS, features=frozenset({CLASSES, STRUCTS}),
-         field_accesses=x86_fields.read_facts, float_operands=x86.float_operands, method_draft=x86.method_draft, is_padding=x86.is_padding),
-    Arch("x86_64", "x86-64", x86.CAPSTONE_64, x86.RELOC_MASKS_64, is_padding=x86.is_padding),
-    Arch("arm", "ARM", arm.CAPSTONE, arm.RELOC_MASKS, arm.asm_reason, features=frozenset({BOUNDARIES}), is_padding=arm.arm_is_padding),
+         field_accesses=x86_fields.read_facts, float_operands=x86.float_operands, method_draft=x86.method_draft, is_padding=x86.is_padding,
+         register_names=_X86_REGISTERS),
+    Arch("x86_64", "x86-64", x86.CAPSTONE_64, x86.RELOC_MASKS_64, is_padding=x86.is_padding,
+         register_names=_X86_REGISTERS),
+    Arch("arm", "ARM", arm.CAPSTONE, arm.RELOC_MASKS, arm.asm_reason, features=frozenset({BOUNDARIES}), is_padding=arm.arm_is_padding,
+         register_names=_ARM_REGISTERS),
     Arch("thumb", "Thumb", arm.THUMB_CAPSTONE, arm.THUMB_RELOC_MASKS, arm.asm_reason,
-         features=frozenset({BOUNDARIES}), is_padding=arm.thumb_is_padding),
+         features=frozenset({BOUNDARIES}), is_padding=arm.thumb_is_padding, register_names=_ARM_REGISTERS),
 ]
 _BY_ID = {a.id: a for a in ARCHES}
 UNKNOWN = Arch("", "an unknown processor", {})

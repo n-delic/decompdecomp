@@ -19,7 +19,7 @@ def test_first_block_focus_preserves_target_position_and_ignores_later_noise():
 
 def test_region_and_global_families_interleave_without_dropping_any(monkeypatch):
     from decompnet.app import repair_ranking
-    monkeypatch.setattr(repair_ranking,'order',lambda families,r:list(reversed(families)) if len(r)<len(rows({17,49})) else families)
+    monkeypatch.setattr(repair_ranking,'order',lambda families,r,**_:list(reversed(families)) if len(r)<len(rows({17,49})) else families)
     assert region_repairs.order(['a','b','c','d'],rows({1,40}))==['d','a','c','b']
 
 

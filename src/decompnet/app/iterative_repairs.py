@@ -385,7 +385,7 @@ def targeted_pool(source, report, fn, arch, flags, header='', tables=(), callees
         for text in normalization_repairs.frame_variants(source, fn['name'], report.get('rows') or []):
             proposals.append(text)
             labels[text] = 'spill_normalization'
-    families = region_repairs.order(list(dict.fromkeys(labels[p] for p in proposals)), report.get('rows') or [],report.get('instruction_resolution'))
+    families = region_repairs.order(list(dict.fromkeys(labels[p] for p in proposals)), report.get('rows') or [],report.get('instruction_resolution'),arch=arch)
     families = repair_selection.order(families, report.get('repair_path', []))
     pools = [[p for p in proposals if labels[p]==family] for family in families]
     result = list(dict.fromkeys(p for row in zip_longest(*pools) for p in row if p is not None))

@@ -417,7 +417,7 @@ def _available(net, agent, slug, fn, source, revision, requested):
                 and not agent_tokens.target_tried(net,fn,revision,'local:'+family,candidate,revision_scope)):
                 filtered[family].append(candidate)
     pools=filtered
-    ranked = repair_ranking.order(pools,repair_ranking.evidence(net,fn['id'],agent.id))
+    ranked = repair_ranking.order(pools,repair_ranking.evidence(net,fn['id'],agent.id),arch=proj['arch'])
     if pools.get('floating_initializer_order'):
         ranked = ['floating_initializer_order', *(family for family in ranked if family != 'floating_initializer_order')]
     effect_scope=repair_ranking.effect_scope(net,fn,source)

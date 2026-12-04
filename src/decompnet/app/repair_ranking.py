@@ -146,12 +146,12 @@ def round_robin_pairs(pairs):
     return [item for batch in zip_longest(*groups.values()) for item in batch if item is not None]
 
 
-def order(families, rows):
+def order(families, rows, arch=None):
     from .allocation_evidence import diagnose
     from .permuter_focus import classify, normalized
     rows = normalized(rows)
-    focus = classify(rows)
-    diagnosis = diagnose(rows)
+    focus = classify(rows, arch)
+    diagnosis = diagnose(rows, arch)
     markers = {row[0] for row in rows if row[0] != ' '}
     from decomprepair.normalization_repairs import frame_gap
 

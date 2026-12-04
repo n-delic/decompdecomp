@@ -139,12 +139,13 @@ def pipeline_recovery(before, after, arch=None):
                 and structure(rows)<structure(before))
 
 
-def shape_axes(rows):
+def shape_axes(rows, arch=None):
     """Independent register-content/order clues; both still need the normal judge."""
     rows=permuter_focus.normalized(rows)
     if not rows or any(not isinstance(r,(list,tuple)) or len(r)!=3 or not all(isinstance(v,str)for v in r)for r in rows):return None
     target=[r[1] for r in rows if r[1]];candidate=[r[2] for r in rows if r[2]]
-    normalized=lambda items:[allocation_evidence.REGISTER.sub('$reg',v)for v in items]
+    register=allocation_evidence.registers(arch)
+    normalized=lambda items:[register.sub('$reg',v)for v in items]
     a,b=normalized(target),normalized(candidate)
     if len(a)>512 or Counter(a)!=Counter(b):return None
     order=len(a)-sum(block.size for block in SequenceMatcher(None,a,b,autojunk=False).get_matching_blocks())
@@ -167,7 +168,7 @@ def _select_frontier_rust(pool, *, node, rows, arch, baseline, baseline_score):
     exe = mcp_gateway.program()
     if exe is None:
         return None
-    axes = shape_axes(baseline)
+    axes = shape_axes(baseline, arch)
     base_missing = missing_operations(baseline) if baseline_score is not None else 0
     payload_nodes = []
     for n in pool:
@@ -266,7 +267,7 @@ class Frontier:
                 'allocation': allocation_evidence.signature(rows,arch),
                 'region_gain': region_repairs.gain(region_repairs.snapshot(baseline,arch),region_repairs.snapshot(rows,arch)),
                 'damage': region_repairs.damage(region_repairs.snapshot(baseline,arch), region_repairs.snapshot(rows,arch)),
-                'axes':shape_axes(rows),
+                'axes':shape_axes(rows,arch),
                 'output': hashlib.sha256(repr(rows or source).encode()).hexdigest()}
         pool = [n for n in self.nodes if n['source'] != source]+[node]
         rust_selected = _select_frontier_rust(
@@ -287,7 +288,7 @@ class Frontier:
             selected.append(min(layouts,key=lambda n:(n['fitness'],n['score'])))
         # Allocation and ordering are separate search lanes. Keep an order recovery
         # even if its numeric score rises; it never replaces the saved winner.
-        axes=shape_axes(baseline)
+        axes=shape_axes(baseline,arch)
         if axes:
             for axis in (0,1):
                 eligible=[n for n in pool if n.get('axes') is not None and n['axes'][axis]<axes[axis]
