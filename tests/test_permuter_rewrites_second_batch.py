@@ -1,7 +1,9 @@
 """decomprepair 0.5.9's rewrites reach the repairs the deep pass and autopilot try. Each shape is from an N64 game's
 function that finished 10,000 deep-permuter variants with no improvement; the rewrite made it exact."""
+from types import SimpleNamespace
+
 from decompnet import seeds
-from decompnet.app import draft_repairs
+from decompnet.app import draft_repairs, repair_generation
 
 FLAGS = ['-G0', '-mips3', '-mgp32', '-mfp32', '-O2']
 HEADER = ('typedef int s32;\ntypedef unsigned int u32;\ntypedef signed char s8;\ntypedef unsigned char u8;\n'
@@ -12,6 +14,13 @@ def offered(source, family, asm=''):
     labels = {}
     texts = draft_repairs.variants(source, 'f', 'mips', asm, FLAGS, labels, limit=None, header=HEADER)
     return [t for t in texts if labels.get(t) == family]
+
+
+def offered_alone(source, family, asm=''):
+    """`offered`, asking for this family only, as an agent that names it does. In the full pool a family whose C
+    another one also writes can lose the label to it, which says nothing about whether it is wired."""
+    with repair_generation.session(SimpleNamespace(), family, None, [family]):
+        return offered(source, family, asm)
 
 
 def test_twin_constants_from_the_targets_immediates():
@@ -34,7 +43,7 @@ s16 f(s32 arg0) {
 }
 '''
     asm = 'lh         $v0, %lo(D_800CF554)($at)\n'
-    assert any('(s16 *)((s8 *)&D_800CF554' in t for t in offered(source, 'symbol_access_width', asm))
+    assert any('(s16 *)((s8 *)&D_800CF554' in t for t in offered_alone(source, 'symbol_access_width', asm))
 
 
 def test_a_load_before_the_global_store():
@@ -46,7 +55,7 @@ void f(void *arg0) {
     D_800C7E6C = M2C_FIELD(arg0, u8 *, 0x44);
 }
 '''
-    assert any('0x44);\n    D_800E1A68 = 0;' in t for t in offered(source, 'load_before_store'))
+    assert any('0x44);\n    D_800E1A68 = 0;' in t for t in offered_alone(source, 'load_before_store'))
 
 
 def test_the_callers_parameter_passed_through():

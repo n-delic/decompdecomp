@@ -88,6 +88,11 @@ def _source(net, proj):
                 sheets=config_images.sheets(config) if config else [])
 
 
+def image_path(net, proj):
+    """The image a scan read: a ROM project's own copy, or the game file a fork's user put in it."""
+    return _source(net,proj)['path']
+
+
 def _project(net, slug):
     proj = net.project_row(slug)
     if _source(net,proj) is None:

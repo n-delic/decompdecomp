@@ -1,7 +1,9 @@
 """decomprepair 0.5.12 to 0.5.25's families reach the repairs the deep pass and autopilot try. Each comes from N64 functions
 that used a whole 10,000-variant deep pass with no improvement; the library's own tests hold their shapes."""
+from types import SimpleNamespace
+
 from decompnet import seeds
-from decompnet.app import draft_repairs
+from decompnet.app import draft_repairs, repair_generation
 
 FAMILIES = ('assignment_at_use', 'comparison_sides', 'narrow_shift_pair', 'pointer_byte_step', 'returned_flag',
             'goto_search_loop', 'signed_division', 'stack_object_extent', 'stack_object_size', 'switch_range',
@@ -151,7 +153,9 @@ def test_braced_early_return_reaches_guard_inversion():
     return 1;
 }'''
     labels = {}
-    texts = draft_repairs.variants(source, 'f', 'mips', '', FLAGS, labels, limit=None, header=HEADER)
+    # asked for by name: in the full pool another family writes the same C and takes the label
+    with repair_generation.session(SimpleNamespace(), 'guard', None, ['guard_inversion']):
+        texts = draft_repairs.variants(source, 'f', 'mips', '', FLAGS, labels, limit=None, header=HEADER)
     assert any(labels.get(text) == 'guard_inversion' and 'if (p != NULL)' in text for text in texts)
 
 

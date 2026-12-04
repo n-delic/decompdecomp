@@ -165,7 +165,14 @@ def _missing(console) -> list[str]:
             return tc.supported and toolchains.installed(tool) is not None
         except toolchains.ToolchainError:  # a program on PATH, not a toolchain
             return shutil.which(tool) is not None
+    def stopped(tool: str) -> str | None:
+        """Installed but unable to start here: wine, Rosetta, or a Linux runner nobody prepared (the PS2's)."""
+        try:
+            return toolchains.runtime_error(tool)
+        except toolchains.ToolchainError:  # a program on PATH
+            return None
     missing = [t for t in console.demo_tools if not there(t)]
+    missing += [why for t in console.demo_tools if t not in missing and (why := stopped(t))]
     # Read the demo's own prerequisites, including consoles added after this test.
     build = ROOT / "projects" / getattr(console, "demo", "") / "build.py"
     if build.is_file() and "zlib-n64" in build.read_text() and not ZLIB.exists():
@@ -321,8 +328,12 @@ def test_rom_explorer_reads_the_imported_image_without_changing_targets(demo):
     from decompnet.app import rom_explorer
 
     console,net,slug,game,_=demo
-    if console.mode!=consoles.ROM:
-        with net.progress.view(), pytest.raises(NetworkError,match='original-image mapping'):
+    # A project-mode game is explored when its own game file is found by its SHA-1 (the GameCube demo's main.dol);
+    # without one it says what is missing.
+    explorable=console.mode==consoles.ROM or rom_explorer._source(net,net.project_row(slug)) is not None
+    assert explorable or console.id!='gc'
+    if not explorable:
+        with net.progress.view(), pytest.raises(NetworkError,match='ROM Explorer'):
             rom_explorer.listing(net,slug)
         return
     class ScanLog:

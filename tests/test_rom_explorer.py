@@ -627,6 +627,26 @@ def test_a_forked_decomp_explores_the_users_own_game(fork):
         assert 'hello wo' in rom_explorer.detail(net,'game',text['id'],report['image_hash'])['preview']
 
 
+def test_asset_investigators_read_a_forks_own_game(fork):
+    """A fork has no `rom` in its config: claiming a region and looking for similar ones failed with KeyError."""
+    from decompnet.app import asset_agents, asset_validation
+
+    net,pid,root=fork
+    with net.progress.view():
+        rom_explorer.run(net,'game',Log())
+        report=rom_explorer.listing(net,'game')
+        run=asset_agents.prepare(net,'game',dict(mode='range',start=0,end=report['size']))
+        investigator,_=net.local_agent('fork-asset-investigator')
+        session=SimpleNamespace(id='fork-assets',slug='game',label='Investigator',model='fixture',
+                                stop=threading.Event(),options=dict(task='assets',asset_run=run))
+        asset_agents.bind(net,session,investigator)
+        packet=json.loads(asset_agents.claim(net,investigator,'game'))
+        window=packet['window']
+        assert bytes.fromhex(window['hex'])==(root/'game.z64').read_bytes()[window['start']:window['end']]
+        assert asset_validation.similar(net,'game',report,packet['region']['id'],{})['examined']
+        asset_agents.stop(net,'game',SimpleNamespace(sessions={}))
+
+
 def test_a_fork_config_that_splits_another_image_maps_no_segments(fork):
     net,pid,root=fork
     (root/'game.yaml').write_text('options:\n  target_path: decompressed.z64\nsegments:\n'

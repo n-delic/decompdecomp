@@ -282,9 +282,8 @@ def inspect(net,agent,slug,region,claim_token,offset=None,length=256,evidence_pa
         start=integer(offset if offset is not None else detail['start'],'ROM offset',detail['start'],detail['end']-1)
         length=integer(length,'Byte count',1,4096);end=min(detail['end'],start+length)
     except AssetError as exc:raise NetworkError(str(exc)) from None
-    from pathlib import Path
     proj=rom_explorer._project(net,slug)
-    with (Path(proj['root'])/net.cfg(proj)['rom']['file']).open('rb') as stream:stream.seek(start);raw=stream.read(end-start)
+    with rom_explorer.image_path(net,proj).open('rb') as stream:stream.seek(start);raw=stream.read(end-start)
     reads=json.loads(held['reads']);reads=(reads+[[start,end]])[-64:]
     with store.tx() as db:db.execute('UPDATE asset_queue SET reads=? WHERE run=? AND region=?',(json.dumps(reads),held['run'],region))
     summary=_region_summary({k:detail[k] for k in ('id','start','end','kind')} | detail)

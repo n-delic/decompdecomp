@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import mmap
-from pathlib import Path
 
 from ..network import NetworkError
 from ..rom.asset_formats import AssetError
@@ -54,7 +53,7 @@ def similar(net,slug,report,region,proposal,page=0):
     try:page=integer(page,'Similar regions page',0,1000000)
     except AssetError as exc:raise NetworkError(str(exc)) from None
     source=next(r for r in report['regions'] if r['id']==region)
-    proj=rom_explorer._project(net,slug);path=Path(proj['root'])/net.cfg(proj)['rom']['file']
+    proj=rom_explorer._project(net,slug);path=rom_explorer.image_path(net,proj)
     matches=[];examined=0
     with path.open('rb') as stream,mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ) as image:
         if hashlib.sha256(image).hexdigest()!=report['image_hash']:raise NetworkError('The image changed. Finish a fresh ROM Explorer scan.')
