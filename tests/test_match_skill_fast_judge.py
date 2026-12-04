@@ -244,3 +244,11 @@ def test_a_flag_line_given_to_judge_as_a_string_is_not_split_into_characters(tmp
         assert judge.compiler["flags"] == ["-G0", "-O1", "-mfp32"]
     finally:
         judge.close()
+
+
+def test_diff_says_the_judges_reason_before_the_rows():
+    fast = load("fast_judge")
+    why = "`_0801FFA4` is not a known function."
+    assert fast.diff_report({"detail": why, "diff": "1 operand"}) == [why, "1 operand"]
+    assert fast.diff_report({"detail": "", "diff": "1 operand"}) == ["1 operand"]
+    assert fast.diff_report({"detail": why}) == [why]

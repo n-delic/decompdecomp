@@ -129,6 +129,13 @@ class Judge:
             self.proc.kill()
 
 
+def diff_report(reply):
+    """What `--diff` prints: the judge's own reason, then the rows. The reason holds what rows can't show (a name
+    that doesn't link reads as "1 operand" in the rows)."""
+    detail, rows = reply.get("detail") or "", reply.get("diff") or ""
+    return [text for text in (detail if detail not in rows else "", rows) if text]
+
+
 def profile_line(judge, toolchain=None, replaced=None):
     """Which compiler and flags the scores that follow are of, and where they came from."""
     came = [f"compiler {'from --toolchain' if toolchain else 'of the function'}",
@@ -176,7 +183,8 @@ def main(argv=None):
             reply = judge.judge(text, diff=a.diff, rows=limit)
             print(reply.get("score") if len(a.source) == 1 else f"{path}: {reply.get('score')}")
             if a.diff:
-                print(reply.get("diff") or reply.get("detail") or "")
+                for line in diff_report(reply):
+                    print(line)
             if reply.get("score") and text not in {t for t, _ in codes}:
                 codes.append((text, reply.get("code")))
         import invariant

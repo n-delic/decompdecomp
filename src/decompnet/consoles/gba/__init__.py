@@ -102,9 +102,9 @@ class GameBoyAdvance(Console):
         return ranges
 
     def draft_call_names(self, asm: str, name_at) -> str:
-        from .split import thunk_calls
+        from .split import label_calls, thunk_calls
 
-        return thunk_calls(asm, name_at)
+        return thunk_calls(label_calls(asm), name_at)
 
     def split_game(self, workdir: Path, picked: Picked, *, symbols: list[str] | None = None, log=print):
         """luvdis finds the functions; the candidate pass adds the code nothing calls directly (split.py)."""

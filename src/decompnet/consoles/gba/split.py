@@ -156,6 +156,18 @@ def _holds_pool_address(lines: list[str], at: int, register: str) -> bool:
     return False
 
 
+_LABEL_CALL = re.compile(r"^(\s*bl\s+)_([0-9A-F]{8})\b", re.M)
+
+
+def label_calls(asm: str) -> str:
+    """`asm` with each `bl _ADDR` to a label outside it spelled `bl sub_ADDR`. luvdis writes the bare label where it
+    found a call target but made no function there, and m2c drafted a call to that name, which no symbol table
+    resolves: a draft that could never link, 10 points from a match with nothing else wrong. The function's own labels
+    (a long jump written as `bl`) stay."""
+    own = set(re.findall(r"^_([0-9A-F]{8}):", asm, re.M))
+    return _LABEL_CALL.sub(lambda m: m[0] if m[2] in own else f"{m[1]}sub_{m[2]}", asm)
+
+
 def thunk_calls(asm: str, name_at) -> str:
     """`asm` with each `bl sub_X` that calls a `_call_via_rN` thunk spelled by the thunk's name. luvdis names a call's
     target by its address, so m2c drafted a plain call (`sub_X();`, the pointer in the wrong register) where it writes

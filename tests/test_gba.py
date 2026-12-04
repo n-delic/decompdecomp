@@ -941,3 +941,9 @@ def test_draft_assembly_names_calls_through_a_register_by_their_thunk():
               "_08000010: .4byte sub_08009A10\n")
     assert consoles.get("gba").draft_call_names(stored, name_at) == stored
     assert consoles.get("n64").draft_call_names(asm, name_at) == asm
+
+
+def test_draft_assembly_names_a_call_to_a_bare_label_as_a_function():
+    asm = ("f:\n\tbl _0801FFA4\n\tbl _08000010\n_08000010:\n\tb _08000010\n")
+    wanted = asm.replace("bl _0801FFA4", "bl sub_0801FFA4")
+    assert consoles.get("gba").draft_call_names(asm, lambda address: ("D_0", 4)) == wanted

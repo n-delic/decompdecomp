@@ -883,7 +883,8 @@ class Console:
 
     def draft_call_names(self, asm: str, name_at) -> str:
         """The assembly drafts and briefs read, with calls spelled as the draft decompiler knows them. `name_at`:
-        an address -> (symbol, offset into it) in this project (GBA: libgcc's call-through-a-register thunks)."""
+        an address -> (symbol, offset into it) in this project (GBA: libgcc's call-through-a-register thunks, and calls
+        to a bare luvdis label)."""
         return asm
 
     # Drafts of its own, where m2c can't read the code (PC: consoles/pc/drafts.py): autopilot, the background drafter
