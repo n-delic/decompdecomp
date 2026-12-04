@@ -924,3 +924,20 @@ def test_the_gba_compiler_map_goes_by_matches_not_mips_habits():
                                for n in range(3)], big_endian=False, habits=False)
     assert not found.never and not found.contradicted
     assert found.examples[compilermap.kind(old)] == 1 and found.examples[compilermap.kind(game)] == 2
+
+
+def test_draft_assembly_names_calls_through_a_register_by_their_thunk():
+    thunks = {0x08001000: "_call_via_r1", 0x08001004: "_call_via_r2_0000"}
+
+    def name_at(address):
+        return (thunks[address], 0) if address in thunks else ("sub_08000F00", address - 0x08000F00)
+
+    asm = ("f:\n\tldr r1, [r0, #0x20]\n\tcmp r1, #0x00\n\tbeq _0800000C\n\tbl sub_08001000\n_0800000C:\n"
+           "\tbl sub_08001004\n\tbl sub_08000F10\n")
+    assert gba_split.thunk_calls(asm, name_at) == asm.replace("sub_08001000", "_call_via_r1").replace(
+        "sub_08001004", "_call_via_r2")
+    # a pointer just loaded from the pool: m2c would resolve it and call the symbol directly, so the call stays
+    stored = ("f:\n\tldr r1, _08000010 @ =0x08009A11\n\tstr r1, [r0, #0x20]\n\tbl sub_08001000\n"
+              "_08000010: .4byte sub_08009A10\n")
+    assert consoles.get("gba").draft_call_names(stored, name_at) == stored
+    assert consoles.get("n64").draft_call_names(asm, name_at) == asm

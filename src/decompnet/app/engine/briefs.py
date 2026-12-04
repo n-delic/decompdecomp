@@ -95,7 +95,9 @@ class BriefMixin:
     def _asm_text(self, fn, proj) -> str:
         if not self.is_rom(proj):
             return super()._asm_text(fn, proj)
-        return split.draft_asm(self.rename_tokens(proj, fn["asm"]), fn["name"], fn["vram"])
+        asm = self.console(proj).draft_call_names(self.rename_tokens(proj, fn["asm"]),
+                                                  lambda address: self.symbols(proj["id"]).name_at(address))
+        return split.draft_asm(asm, fn["name"], fn["vram"])
 
     def _header_index(self, project_id: int, ctx, for_m2c: bool = True) -> seeds.HeaderIndex:
         """The declarations of a header version, read once: as m2c reads them (C only), or all of them (the brief's,

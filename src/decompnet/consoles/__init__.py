@@ -881,6 +881,11 @@ class Console:
         """m2c's target for drafts of code `compiler` built, without the language; "" when m2c can't read it."""
         return self.m2c
 
+    def draft_call_names(self, asm: str, name_at) -> str:
+        """The assembly drafts and briefs read, with calls spelled as the draft decompiler knows them. `name_at`:
+        an address -> (symbol, offset into it) in this project (GBA: libgcc's call-through-a-register thunks)."""
+        return asm
+
     # Drafts of its own, where m2c can't read the code (PC: consoles/pc/drafts.py): autopilot, the background drafter
     # and redraft use these in a game started from scratch
     own_drafts = False

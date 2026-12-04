@@ -139,6 +139,41 @@ def call_via(code: bytes) -> str | None:
     return None
 
 
+_NAMED_CALL = re.compile(r"^(\s*bl\s+)sub_([0-9A-Fa-f]{7,8})\b")
+_THUNK = re.compile(r"_call_via_(r\d+)(?:_[0-9A-Fa-f]+)?\Z")
+
+
+def _holds_pool_address(lines: list[str], at: int, register: str) -> bool:
+    """Whether the last write to `register` before line `at`, in its straight-line run, loaded a literal-pool word."""
+    for line in reversed(lines[:at]):
+        words = line.replace(",", " ").split()
+        if not words:
+            continue
+        if words[0].endswith(":") or words[0] in ("bl", "b"):
+            return False
+        if len(words) > 1 and words[1] == register and not words[0].startswith(("str", "cmp", "push", "tst")):
+            return words[0].startswith("ldr") and "@" in line and "=" in line.split("@", 1)[1]
+    return False
+
+
+def thunk_calls(asm: str, name_at) -> str:
+    """`asm` with each `bl sub_X` that calls a `_call_via_rN` thunk spelled by the thunk's name. luvdis names a call's
+    target by its address, so m2c drafted a plain call (`sub_X();`, the pointer in the wrong register) where it writes
+    the call through rN's pointer for `_call_via_rN`: near misses of a GBA game. A call through a register just
+    loaded with a literal-pool address keeps its old spelling: m2c resolves that pointer and writes a direct call to
+    the symbol, which links to the symbol and not the thunk. `name_at`: address -> (symbol, offset into it)."""
+    lines = asm.split("\n")
+    for k, line in enumerate(lines):
+        call = _NAMED_CALL.match(line)
+        if not call:
+            continue
+        name, offset = name_at(int(call[2], 16))
+        thunk = None if offset else _THUNK.match(name or "")
+        if thunk and not _holds_pool_address(lines, k, thunk[1]):
+            lines[k] = f"{call[1]}_call_via_{thunk[1]}{line[call.end():]}"
+    return "\n".join(lines)
+
+
 def _asm_blocks(asm: str) -> dict[int, tuple[str, bool]]:
     """address -> (luvdis's assembly for that function, is Thumb)."""
     out: dict[int, tuple[str, bool]] = {}
