@@ -699,11 +699,13 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
         recovered = raw_slots.recover_registered(rom, slots, taken, log)
         if raw_slots.add(config, rom, recovered, slots, log):
             return original
-    if taken and (slots := level_overlay_table.read(rom, taken)):
+    if taken and (slots := level_overlay_table.read(
+            rom, taken, segments=[(s.rom_start, s.rom_end, s.vram) for s in split.segments_from_config(config)])):
         recovered = raw_slots.recover_registered(rom, slots, taken, log)
         if helper := level_overlay_table.companion(rom, taken, slots):
             recovered += raw_slots.recover_registered(rom, [helper], taken, log)
-        if raw_slots.add(config, rom, recovered, slots, log, preserve_gaps=True):
+        mapped = [slot for slot in slots if any(lo < slot.end and slot.start < hi for lo, hi, _ in recovered)]
+        if mapped and raw_slots.add(config, rom, recovered, mapped, log, preserve_gaps=True):
             return original
     packed = unpack_code(rom)
     locations = []

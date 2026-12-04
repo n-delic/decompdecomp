@@ -89,3 +89,16 @@ def test_shared_target_directory_recovers_indexed_overlay_banks():
         (0x12000, 0x13000, 0x8011fda0),
         (0x13000, 0x14000, 0x8011fda0),
     ]
+    # Tables living in a data subsegment outside code-only `taken` are found via `segments`.
+    assert level_overlay_table.read(bytes(image), [(0x1000, 0x1800, 0x80000400)]) == []
+    from_segments = level_overlay_table.read(
+        bytes(image),
+        [(0x1000, 0x1800, 0x80000400)],
+        segments=[(0x1000, 0x4000, 0x80000400)],
+    )
+    assert [(s.start, s.end, s.vram) for s in from_segments] == [
+        (0x10000, 0x11000, 0x8011fda0),
+        (0x11000, 0x12000, 0x8011fda0),
+        (0x12000, 0x13000, 0x8011fda0),
+        (0x13000, 0x14000, 0x8011fda0),
+    ]

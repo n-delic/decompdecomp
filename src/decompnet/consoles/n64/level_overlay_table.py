@@ -4,7 +4,7 @@ import struct
 from .raw_slots import Slot
 
 
-def read(image, taken):
+def read(image, taken, *, segments=None):
     """Require the indexed loader and a contiguous directory of independently bounded banks."""
     floor = max((end for _, end, _ in taken), default=0)
     for start, end, vram in taken:
@@ -51,7 +51,7 @@ def read(image, taken):
                 records = sorted(set(records), key=lambda r: r.start)
                 if len(records) >= 4 and all(a.end == b.start for a, b in zip(records, records[1:])):
                     return records
-    return _shared_target_directory(image, taken)
+    return _shared_target_directory(image, segments or taken)
 
 
 def _shared_target_directory(image, taken):
