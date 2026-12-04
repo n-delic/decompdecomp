@@ -628,12 +628,100 @@ def test_the_permuter_uses_the_gcc_weights_for_agbcc():
         assert weight_family({"compiler": {"toolchain": toolchain}}, None, False) == "gcc"
 
 
-def test_the_export_builds_each_function_with_its_own_compiler(tmp_path):
-    """The GBA export compiled every function with the game's compiler; one matched with another compiler (its
-    address range's, or its own verified profile) didn't rebuild."""
+def _gba_build(tmp_path, build: dict):
+    """The exported tree's build.py, loaded from a folder holding `build` as its build.json."""
     import importlib.util
     import shutil
 
+    from decompnet.consoles.gba import export as gba_export
+
+    (tmp_path / "build.json").write_text(json.dumps(build))
+    shutil.copyfile(Path(gba_export.__file__).with_name("export_build.py"), tmp_path / "build.py")
+    spec = importlib.util.spec_from_file_location("gba_build_under_test", tmp_path / "build.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(toolchains.installed("arm-gnu") is None, reason="needs arm-gnu")
+def test_the_export_links_code_that_reaches_into_other_pieces(tmp_path):
+    """Hand-written code loads a literal pool that lies past the next function's start (or in a "function" the split
+    saw inside the pool): its piece didn't assemble ("invalid offset, value too big"). Behind that, a `bl` to another
+    piece's label got a veneer, and names only the C used (a call under another name, a D_ pointer to Thumb code)
+    were undefined or lost the Thumb bit."""
+    original = """.syntax unified
+.thumb
+    ldr r0, pool
+    bl inner
+    bx lr
+    .align 2, 0
+    movs r0, #0
+    bx lr
+pool: .4byte 0x03000A24
+inner: bx lr
+    .align 2, 0
+    push {lr}
+    bl callee
+    ldr r0, ref
+    pop {pc}
+    .align 2, 0
+ref: .4byte 0x08000025
+    bx lr
+    .align 2, 0
+    bx lr
+    .align 2, 0
+callee = . - 4
+"""
+    pieces = {
+        "sub_08000000": "sub_08000000:\n    ldr r0, sub_0800000C @ =0x03000A24\n    bl _08000010\n    bx lr\n    .align 2, 0\n",
+        "sub_08000008": "    .global sub_08000008\nsub_08000008:\n    movs r0, #0\n    bx lr\nsub_0800000C:\n"
+                        "    .4byte 0x03000A24\n_08000010:\n    bx lr\n    .align 2, 0\n",
+        "sub_08000024": "    bx lr\n    .align 2, 0\n",
+        "_call_via_r1": "    bx lr\n    .align 2, 0\n",
+    }
+    c_object = """.syntax unified
+.thumb
+    .global sub_08000014
+    .thumb_func
+sub_08000014:
+    push {lr}
+    bl sub_08000028
+    ldr r0, ref
+    pop {pc}
+    .align 2, 0
+ref: .4byte D_08000024
+"""
+    addrs = {"sub_08000000": 0, "sub_08000008": 8, "sub_08000014": 0x14, "sub_08000024": 0x24, "_call_via_r1": 0x28}
+    module = _gba_build(tmp_path, {"image": "baserom.gba", "output": "build/game.gba", "base": header.BASE,
+                                   "symbols": {}, "functions": [
+                                       {"name": n, "addr": header.BASE + a, "size": 4, "thumb": True}
+                                       for n, a in addrs.items()]})
+    (tmp_path / "asm").mkdir()
+    (tmp_path / "build").mkdir()
+    assemble = lambda src, obj: module.run([module.arm("as"), *module.AS_FLAGS, "-o", obj, src])
+    (tmp_path / "build" / "original.s").write_text(original)
+    assemble("build/original.s", "build/original.o")
+    module.run([module.arm("ld"), "-Ttext", hex(header.BASE), "-e", hex(header.BASE), "-o", "build/original.elf",
+                "build/original.o"])
+    module.run([module.arm("objcopy"), "-O", "binary", "build/original.elf", "baserom.gba"])
+    listed = []
+    for name, body in pieces.items():
+        src, at = f"asm/{name}.s", header.BASE + addrs[name]
+        body = module.far_pool_loads(body, at, {n: header.BASE + a for n, a in addrs.items()})
+        (tmp_path / src).write_text(".syntax unified\n.text\n.thumb\n" + body)
+        assemble(src, f"asm/{name}.o")
+        listed.append({"addr": at, "src": src, "name": name, "obj": f"asm/{name}.o"})
+    (tmp_path / "asm" / "pieces.json").write_text(json.dumps(listed))
+    (tmp_path / "build" / "c.s").write_text(c_object)
+    assemble("build/c.s", "build/c.o")
+    module.setup = lambda: None
+    module.build_objects = lambda: (listed, {"sub_08000014": "build/c.o"})
+    assert module.build()
+
+
+def test_the_export_builds_each_function_with_its_own_compiler(tmp_path):
+    """The GBA export compiled every function with the game's compiler; one matched with another compiler (its
+    address range's, or its own verified profile) didn't rebuild."""
     from decompnet.consoles.gba import export as gba_export
 
     game = {"toolchain": "agbcc", "flags": ["-O2"]}
@@ -641,11 +729,7 @@ def test_the_export_builds_each_function_with_its_own_compiler(tmp_path):
                                                     "flags": ["-O1"]}],
              "function_compilers": {"own": {"function": "own", "vram": 0x08000600, "toolchain": "agbcc", "flags": ["-O0"]}},
              "functions": []}
-    (tmp_path / "build.json").write_text(json.dumps(build))
-    shutil.copyfile(Path(gba_export.__file__).with_name("export_build.py"), tmp_path / "build.py")
-    spec = importlib.util.spec_from_file_location("gba_build_under_test", tmp_path / "build.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = _gba_build(tmp_path, build)
     module.compiler_config = lambda root, cfg: cfg["compiler"]
     flags = lambda name, addr: module.own_config({"name": name, "addr": addr}, {})["flags"]
     assert flags("plain", 0x08000100) == ["-O2"]
