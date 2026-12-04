@@ -99,7 +99,11 @@ class WindowsPC(Console):
     # {}` block that only says where to go on is joined to its function: x86.resumes), which games of any version
     # have. (Two more rules of #138 read where a function starts and ends, the code before the first function
     # Ghidra found and, from 2015 on, the int3 after a call that never returns: they come from Ghidra's list, so they
-    # reach a project made before them by Reimport.) Its build tools have a version of their own (the manifest's "tools":
+    # reach a project made before them by Reimport. So do the relocations a program's base relocation table lists,
+    # scratch.PE.base_relocations, in place of the guess from the image's range: they change what the delinked objects
+    # hold, and a matched function keeps the ones its C matches with. Before that, a function agents join or cut, or
+    # one whose last instruction is completed, is read again (scratch.join) and gets them alone, beside its
+    # neighbours' guessed ones.) Its build tools have a version of their own (the manifest's "tools":
     # scratch.tools_version), so each change to them reaches it
     ANALYSIS = 7
 
