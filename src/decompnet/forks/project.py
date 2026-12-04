@@ -283,6 +283,19 @@ def project_macro(name: str) -> bool:
     return not name.startswith("_") and name == name.upper() and name not in PREDEFINED
 
 
+def keep_going(cmd: list[str]) -> list[str]:
+    """A build command told to go on past sources that don't compile: ninja's -k 0, make's -k. Left as it is when it
+    already has one, or isn't ninja or make."""
+    if not cmd:
+        return cmd
+    stem = Path(cmd[0]).stem.lower()
+    if stem.startswith("ninja") and "-k" not in cmd:
+        return [cmd[0], "-k", "0", *cmd[1:]]
+    if stem in ("make", "gmake", "mingw32-make") and "-k" not in cmd and "--keep-going" not in cmd:
+        return [cmd[0], "-k", *cmd[1:]]
+    return cmd
+
+
 def _ninja_where(args: list[str]) -> list[str]:
     """Of a project's ninja arguments (objdiff.json `custom_args`), the ones that say which build it is: `-f FILE`
     and `-C DIR`, apart or joined (`-fother.ninja`). Targets and the rest (`-j8`, `all_source`) aren't a query's."""
@@ -617,15 +630,17 @@ class ForkProject:
         raise ForkError("decompdecomp can't tell how to build this project; follow its README, then refresh")
 
     def run(self, cmd: list[str], log=print, timeout: float = 3600, failed: list[str] | None = None,
-            platform: str | None = None) -> tuple[bool, str]:
+            platform: str | None = None, stopped: list[bool] | None = None) -> tuple[bool, str]:
         """Run a build step in the project. Targets the build reports as failed (ninja's FAILED:, make's Error lines)
         are added to `failed`. `platform`: its console, for a project whose manifest isn't written yet (its import's
-        first build: a game built with Visual C++ 2017 then built without wine's settings)."""
-        code, out, hints = self._execute(cmd, log, timeout, failed, platform)
+        first build: a game built with Visual C++ 2017 then built without wine's settings). `stopped` gets True when
+        the step was stopped before its end (out of time or memory): the targets it named are only the ones it got
+        to then."""
+        code, out, hints = self._execute(cmd, log, timeout, failed, platform, stopped)
         return code == 0, _said(out) + ("\n\n" + hints if hints else "")
 
     def _execute(self, cmd: list[str], log, timeout: float, failed: list[str] | None,
-                 platform: str | None = None) -> tuple[int | None, list[str], str]:
+                 platform: str | None = None, stopped: list[bool] | None = None) -> tuple[int | None, list[str], str]:
         """Run a build step: (its exit code, None when it couldn't start or ran out of time; every line it printed,
         or why it didn't run; what buildhelp.explain makes of a failure, or ""). `platform`: as in run. The time
         limit holds while the step still prints, or hangs with its output open, and stops it with everything it
@@ -681,6 +696,8 @@ class ForkProject:
             reader.join(OUTPUT_SECONDS)
             release_job(proc)
             said = [ln for ln in list(out) if not _NOISE.match(ln)][-40:]
+            if stopped is not None:
+                stopped.append(True)
             return None, [*said, f"stopped: the build didn't finish in {timeout:.0f} seconds, so it was stopped with "
                                  "everything it started. A compiler that never finishes on this code is the usual "
                                  "cause: change the code that was just added."], ""
@@ -695,6 +712,8 @@ class ForkProject:
         if watchdog.exceeded:
             code = 1
             out.append(watchdog.message())
+        if stopped is not None and (watchdog.exceeded or killed_for_memory(code)):
+            stopped.append(True)
         lines = list(out)  # (what was read: a reader still going adds to its own list, not this one)
         if quiet[0]:
             log(f"({quiet[0]} repeated lines and linker warnings not shown)")
@@ -950,6 +969,12 @@ class ForkProject:
         # (the build's targets are named from the folder it runs in: `-C sub` says final.o for sub/final.o)
         want = {os.path.normpath(t) for t in [*targets, *self._made_from(targets)]}
         return {u.name for u in self.units() if u.base is not None and self._target(u.base) in want}
+
+    def loose_targets(self, targets: list[str]) -> list[str]:
+        """Of the targets a build reports as failed, the ones that are no unit's: neither a unit's source object nor
+        a step one is made from (failed_units), such as the object of a source file objdiff.json doesn't list."""
+        objs = {self._target(u.base) for u in self.units() if u.base is not None}
+        return [t for t in dict.fromkeys(targets) if os.path.normpath(t) not in objs and not self.failed_units([t])]
 
     def _build_dir(self) -> str:
         """The folder the build runs in, relative to the root: the project's `-C DIR` (ninja's and make's), else ".".
