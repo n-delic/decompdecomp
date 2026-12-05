@@ -27,6 +27,20 @@ def _declined(why):
     return None
 
 
+def _unnative_invocation(mode, invocation):
+    """Why the gateway cannot run this compiler invocation itself, or ''. Each cause is named: the log once said "a none sandbox"
+    when the real cause was WSL, a Linux VM or a C++ retry."""
+    if mode != 'none':
+        return f'the compiler runs in a {mode} sandbox'
+    if getattr(invocation, 'wsl', False):
+        return 'the compiler runs through WSL'
+    if getattr(invocation, 'linux_vm', False):
+        return 'the compiler runs in a Linux VM'
+    if getattr(invocation, 'cplusplus', False) and getattr(invocation, 'source_extension', '') == 'c':
+        return 'the compiler retries C as C++'
+    return ''
+
+
 def prepare(net, slug, name, profile=None):
     """(plan dict, stage folder) for `name` in `slug`, or None when the app's own judge must judge it. The caller removes the
     stage folder when the search is over.
@@ -62,8 +76,9 @@ def prepare(net, slug, name, profile=None):
     except Exception as error:  # noqa: BLE001 - a setup problem is the app's to report when it judges
         return _declined(f'the compiler is not set up ({error})')
     mode = compiler._sandbox_mode(invocation)
-    if mode != 'none' or invocation.wsl or invocation.linux_vm or (invocation.cplusplus and invocation.source_extension == 'c'):
-        return _declined(f'compiler runs in a {mode} sandbox or retries as C++')
+    reason = _unnative_invocation(mode, invocation)
+    if reason:
+        return _declined(reason)
     header = net._context(proj['id'], fn['unit'])['header']
     if header.startswith(compiler.DONOR_UNIT_HEADER):
         return _declined('a donor unit')

@@ -105,6 +105,7 @@ def child(tmp_path, monkeypatch):
     monkeypatch.setenv('FAKE_DIR', str(folder))
     monkeypatch.setenv('DECOMP_MCP_GATEWAY', str(script))
     monkeypatch.setenv('DECOMP_RUST_PERMUTER', 'on')
+    monkeypatch.setenv('DECOMP_RUST_STAND_IN', '1')  # the fake child stands in without the library (real passes go to Python)
     monkeypatch.setenv('DECOMP_RUST_PREPASS', 'off')  # (the first moves have their own tests below: here the child is what is observed)
     monkeypatch.delenv('DECOMP_RUST_PERMUTER_CHILDREN', raising=False)
     rust_permuter._reset_slots()
@@ -735,3 +736,44 @@ def test_the_rust_prepass_runs_inside_a_native_profile_session(net, monkeypatch)
     monkeypatch.setattr(deep_permuter, '_run', prepass)
     deep_permuter._rust_or_python(net, 'game', 'f', 1, 10, lambda *a: None, 1, {})
     assert seen == ['open', ('prepass', True), 'closed']
+
+
+def test_without_the_library_a_real_pass_searches_in_python_and_says_why_once(net, child, monkeypatch, caplog):
+    from decompnet.app import native_library
+    monkeypatch.delenv('DECOMP_RUST_STAND_IN')
+    monkeypatch.setattr(native_library, 'engine_library', lambda *a: None)
+    monkeypatch.setattr(rust_permuter, 'missing_library_reason', lambda lib: 'built abc, pinned def')
+    rust_permuter._LIBRARY_NOTED.clear()
+    with caplog.at_level('WARNING'):
+        for _ in range(2):
+            with pytest.raises(rust_permuter.Unavailable) as raised:
+                run(net, Log())
+            assert raised.value.quiet
+    assert not (child / 'args.json').exists()  # the stand-in never started
+    assert len([r for r in caplog.records if 'built abc, pinned def' in r.getMessage()]) == 1
+
+
+def test_the_missing_library_reason_names_both_refs(tmp_path, monkeypatch):
+    from decompnet.app import native_library
+    (tmp_path / 'bin').mkdir()
+    (tmp_path / 'bin' / native_library._rust_lib_name()).write_text('x')
+    (tmp_path / 'bin' / native_library.REPAIR_LIBRARY_MARK).write_text('old1')
+    monkeypatch.setattr(native_library, 'package_folder', lambda: tmp_path)
+    monkeypatch.setattr(native_library, 'repair_library_pin', lambda: {'ref': 'new2'})
+    monkeypatch.setattr(native_library.repair_library, 'state', '')
+    assert rust_permuter.missing_library_reason(native_library) == (
+        'the built library is for another decomp-repair ref (built old1, pinned new2)')
+    monkeypatch.setattr(native_library.repair_library, 'state', 'building')
+    assert 'being built' in rust_permuter.missing_library_reason(native_library)
+
+
+def test_the_native_judge_decline_names_the_real_cause():
+    from types import SimpleNamespace as N
+
+    from decompnet.app.deep_judge_plan import _unnative_invocation
+    base = dict(wsl=False, linux_vm=False, cplusplus=False, source_extension='c')
+    assert _unnative_invocation('none', N(**base)) == ''
+    assert _unnative_invocation('bwrap', N(**base)) == 'the compiler runs in a bwrap sandbox'
+    assert 'WSL' in _unnative_invocation('none', N(**{**base, 'wsl': True}))
+    assert 'Linux VM' in _unnative_invocation('none', N(**{**base, 'linux_vm': True}))
+    assert 'C++' in _unnative_invocation('none', N(**{**base, 'cplusplus': True}))

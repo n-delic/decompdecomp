@@ -252,6 +252,43 @@ def _engine_arguments(net, slug, fn):
     return ['--engine-lib', str(library), '--engine-config', json.dumps(context)]
 
 
+def _stand_in_allowed():
+    """Whether a search without the library's engine may run the child's stand-in engine: only on explicit opt-in (tests, a
+    developer trying the child), never in a real pass."""
+    return os.environ.get('DECOMP_RUST_STAND_IN', '').strip().lower() in ('1', 'on', 'true', 'yes')
+
+
+_LIBRARY_NOTED = []
+
+
+def _note_missing_library():
+    """Say once per process why Rust searches go to Python: the library is being built, or missing (and why)."""
+    if _LIBRARY_NOTED:
+        return
+    _LIBRARY_NOTED.append(True)
+    from . import native_library
+    log.warning('Deep searches run in Python until the repair library is ready: %s.', missing_library_reason(native_library))
+
+
+def missing_library_reason(native_library):
+    if getattr(native_library.repair_library, 'state', '') == 'building':
+        return 'it is being built in the background'
+    pin = native_library.repair_library_pin()
+    package = native_library.package_folder()
+    if pin is None:
+        return 'its pin (repair_library.toml) is missing or incomplete'
+    if package is None:
+        return 'there is no package folder to build it in'
+    library = package / 'bin' / native_library._rust_lib_name()
+    if not library.is_file():
+        return f'it is not built ({library} is missing)'
+    try:
+        built = (package / 'bin' / native_library.REPAIR_LIBRARY_MARK).read_text(encoding='ascii').strip()
+    except OSError:
+        built = 'unknown'
+    return f"the built library is for another decomp-repair ref (built {built}, pinned {pin['ref']})"
+
+
 def wants(net, slug, *, rank_candidates=False, all_repairs=False):
     """Whether a Rust child would take this function now (a gateway that can search, and nothing in the function's mode it cannot do)."""
     return not _eligible(net, slug, rank_candidates, all_repairs) and program() is not None
@@ -414,7 +451,13 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
     if all_repairs:  # every known repair once per function, no random rewriting: the library's profile, as in the Python pass
         command += engine + ['--search-profile', 'all_repairs']
     else:
-        command += _engine_arguments(net, slug, fn)
+        found = _engine_arguments(net, slug, fn)
+        if not found and not _stand_in_allowed():
+            # The stand-in engine (adjacent-statement swaps) judged by the app's Python judge tested nothing in minutes of a real
+            # pass: the Python search, with every repair family, is the better use of the budget until the library is built.
+            _note_missing_library()
+            raise Unavailable("the repair library's search engine is not built", quiet=True)
+        command += found
     environment = {key: value for key, value in os.environ.items() if key != 'DECOMP_GATEWAY_WINDOW_SECRET'}
     if maximum is None:  # a maximum-throughput pass that searches one function at a time says so itself (deep_permuter._parallel_or_rust)
         maximum = getattr(getattr(function_log, 'compile_pool', None), 'maximum', False)

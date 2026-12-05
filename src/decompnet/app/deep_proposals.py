@@ -22,6 +22,7 @@ from .proposal_crashes import Crashes
 from .purpose_work import Executor
 
 MAX_CACHE = 32*1024*1024
+IDLE_SECONDS = float(os.environ.get('DECOMP_PROPOSAL_IDLE_SECONDS') or 60)  # an idle generator closes after this long
 RETRIES = 2  # a request whose worker died is asked again of a fresh one this many times before the pass fails
 log = logging.getLogger('decompdecomp')
 
@@ -183,6 +184,8 @@ class Pool:
         self.measured = weakref.WeakSet()
         self.submitted = 0
         self.running = 0
+        self.idle_seconds = IDLE_SECONDS
+        self.reaper = None
 
     def work(self, request, check):
         with self.lock:self.running += 1
@@ -213,11 +216,39 @@ class Pool:
                     log.info('Asking a fresh proposal worker again (%d lost)',crashes.lost)
                     continue
                 with self.lock:
-                    if not self.stop.is_set() and not worker.closed.is_set():self.idle.append(worker);return result
+                    if not self.stop.is_set() and not worker.closed.is_set():
+                        worker.idle_since=time.monotonic()
+                        self.idle.append(worker)
+                        self._watch_idle()
+                        return result
                 worker.close()
                 return result
         finally:
             with self.lock:self.running -= 1
+
+    def _watch_idle(self):
+        """(Under the lock.) Start the thread that closes generators idle for `idle_seconds`: a lane whose functions go to the Rust
+        search asks for none, and each held an interpreter (~50 MB) for the rest of the pass, 74 of them in one N64 pass."""
+        if self.reaper is None or not self.reaper.is_alive():
+            self.reaper = threading.Thread(target=self._reap, daemon=True, name='deep-proposals-idle')
+            self.reaper.start()
+
+    def reap_idle(self, now=None):
+        """Close the generators idle for longer than `idle_seconds`; how many are still idle."""
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            expired = [w for w in self.idle if now-getattr(w,'idle_since',now) >= self.idle_seconds]
+            self.idle = [w for w in self.idle if w not in expired]
+            self.workers = [w for w in self.workers if w not in expired and not w.closed.is_set()]
+            left = len(self.idle)
+        for worker in expired:worker.close()
+        return left
+
+    def _reap(self):
+        while not self.stop.wait(max(1.0, self.idle_seconds/4)):
+            if not self.reap_idle():
+                with self.lock:
+                    if not self.idle:self.reaper = None;return
 
     def submit(self, args, kwargs, check):
         if self.background:kwargs = {**kwargs, '_background':True}
