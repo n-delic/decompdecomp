@@ -9,7 +9,7 @@ one search per function, and `SLOTS` bounds how many children this process keeps
 The child's side (fixed protocol, one JSON object per line):
   args    --project-db PATH --function ID --minutes F --max-variants N --profile N [--seed N]
   stdin   {"cmd":"stop"}
-  stdout  {"type":"start"} {"type":"progress","tried","compiled","best","elapsed","family"}
+  stdout  {"type":"start"} {"type":"progress","tried","compiled","reused","best","elapsed","family"}
           {"type":"match","source","family"} {"type":"done","reason":"match|budget|stopped|exhausted|error","tried","best","message"}
 It saves what it verifies in the project database itself, as the Python search does ("verified improvements are saved
 immediately"); a match is also re-judged here through `net.attempt` when the database does not show it, so a child can never make
@@ -82,12 +82,14 @@ def _supports(exe):
             _PROBED[key + '#all_repairs'] = _PROBED[key] and '--search-profile' in text
             _PROBED[key + '#records'] = _PROBED[key + '#native'] and '--records-scope' in text
             _PROBED[key + '#seeds'] = _PROBED[key] and '--seed-candidates' in text
+            _PROBED[key + '#trials'] = _PROBED[key + '#native'] and '--trial-scope' in text
             _PROBED[key + '#expand'] = _PROBED[key + '#seeds'] and 'expand?' in text
             _PROBED[key + '#arm'] = _PROBED[key + '#native'] and 'judge plans: mips, arm' in text
             _PROBED[key + '#rank'] = _PROBED[key] and '--rank-immediates' in text
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = _PROBED[key + '#records'] = False
             _PROBED[key + '#seeds'] = _PROBED[key + '#arm'] = _PROBED[key + '#expand'] = _PROBED[key + '#rank'] = False
+            _PROBED[key + '#trials'] = False
     return _PROBED[key]
 
 
@@ -184,6 +186,21 @@ def _records_scope(exe, net, slug, fn):
         return experiment_evidence.build_scope(net, net.project_row(slug), fn)
     except Exception:  # noqa: BLE001 - records are advisory: without a scope the app's judge writes them
         log.exception('The records scope could not be computed for %s; the app writes the records.', fn['name'])
+        return ''
+
+
+def _trial_scope(exe, net, fn):
+    """The scope the child reads and writes judged misses under in `reuse_trials` (gateway/src/deep_trials.rs): the Python
+    search's own (`agent_tokens.target_scope` of the saved C, which covers the target, the compiler and its flags, the header
+    and the build inputs), so a candidate the first look or a Python search judged is not compiled again, nor the other way
+    round. '' when the gateway cannot, or the scope cannot be computed: the child then remembers only what it saw itself."""
+    if not _PROBED.get(str(exe) + '#trials'):
+        return ''
+    from . import agent_tokens
+    try:
+        return agent_tokens.target_scope(net, fn, '')
+    except Exception:  # noqa: BLE001 - the cache is advisory: without a scope every candidate is compiled
+        log.exception('The trial scope could not be computed for %s; the Rust search compiles every candidate.', fn['name'])
         return ''
 
 
@@ -819,7 +836,7 @@ def _progress(function_log, event, minutes, variants, start=None, n_insns=None, 
     best = start if best is None else best
     elapsed = float(event.get('elapsed') or 0)
     tested, compiled = int(event.get('tried') or 0), int(event.get('compiled') or 0)
-    report({'phase': 'rust search', 'tested': tested, 'compiled': compiled,
+    report({'phase': 'rust search', 'tested': tested, 'compiled': compiled, 'skipped': int(event.get('reused') or 0),
             'starting_score': start, 'starting_percent': _percent(start, n_insns),
             'best_score': best, 'best_percent': _percent(best, n_insns), 'improvements': improvements,
             'candidates_per_second': tested / elapsed if elapsed > 0 else 0.0,
@@ -891,6 +908,8 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
             if scope:
                 command += ['--records-scope', scope]
                 judge_argv.append('--shared-history')  # the child writes records too: this judge keeps no stale copy of the history
+            if trial_scope := _trial_scope(exe, net, fn):
+                command += ['--trial-scope', trial_scope]
         state['judge'] = 'native' if native is not None else 'app'
         command += ['--judge-argv', json.dumps(judge_argv)]
         seeds = []
@@ -1013,6 +1032,7 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
         elif kind == 'done':
             state['done'] = event
             state['tried'] = int(event.get('tried') or state['tried'])
+            state['reused'] = int(event.get('reused') or 0)
             if event.get('best') is not None:
                 state['best'] = event['best']
             return
@@ -1028,7 +1048,7 @@ def _result(net, slug, name, before, state, function_log, started):
     current = net._function(name, slug)
     reason = REASONS[done['reason']]
     function_log(f"{reason}: {state['tried']:,} candidates tested by the Rust search. Verified improvements are saved immediately.")
-    return {'function': name, 'reason': reason if not matched else 'Matched', 'tested': state['tried'], 'skipped': 0, 'rejected': 0,
+    return {'function': name, 'reason': reason if not matched else 'Matched', 'tested': state['tried'], 'skipped': state.get('reused', 0), 'rejected': 0,
             'refinement_rounds': 0, 'matched': matched or current['status'] == 'matched', 'engine': 'rust',
             'starting_score': before['best_score'], 'best_score': current['best_score'],
             'improvements': int(current['best_score'] is not None and (before['best_score'] is None or current['best_score'] < before['best_score'])),

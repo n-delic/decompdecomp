@@ -25,7 +25,8 @@ if args[:1] != ["deep-permute"]:
     sys.exit(2)
 if "--help" in args:
     print(("usage: deep-permute --project-db PATH --function ID --minutes F --max-variants N --profile N [--seed N]"
-           + (" [--judge rust --judge-plan FILE" + (" [--records-scope HASH]" if os.environ.get("FAKE_RECORDS") else "") + "]"
+           + (" [--judge rust --judge-plan FILE" + (" [--records-scope HASH]" if os.environ.get("FAKE_RECORDS") else "")
+                                                     + (" [--trial-scope HASH]" if os.environ.get("FAKE_TRIALS") else "") + "]"
               if os.environ.get("FAKE_NATIVE") else "")
            + (" [--search-profile default|all_repairs]" if os.environ.get("FAKE_ALL_REPAIRS") else "")
            + (" [--seed-candidates FILE]" if os.environ.get("FAKE_SEEDS") else "")
@@ -549,6 +550,21 @@ def test_a_gateway_that_writes_the_records_is_given_their_scope_and_the_judge_ke
     fn = net._function('f0', 'game')
     assert arguments[arguments.index('--records-scope') + 1] == experiment_evidence.build_scope(net, net.project_row('game'), fn)
     assert '--shared-history' in json.loads(arguments[arguments.index('--judge-argv') + 1])
+
+
+def test_the_native_search_shares_the_python_searchs_judged_misses(net, child, monkeypatch, tmp_path):
+    """The child reads and writes `reuse_trials` under the Python search's own scope, so the first look's misses are not
+    compiled again by the full search; a gateway that cannot is given no scope."""
+    from decompnet.app import agent_tokens
+    native_plan(monkeypatch, tmp_path)
+    run(net, Log())
+    assert '--trial-scope' not in json.loads((child / 'args.json').read_text())
+    monkeypatch.setenv('FAKE_TRIALS', '1')
+    monkeypatch.setattr(rust_permuter, '_PROBED', {})
+    run(net, Log())
+    arguments = json.loads((child / 'args.json').read_text())
+    fn = net._function('f0', 'game')
+    assert arguments[arguments.index('--trial-scope') + 1] == agent_tokens.target_scope(net, fn, '')
 
 
 def test_the_app_writes_the_records_when_the_gateway_cannot_or_it_is_switched_off(net, child, monkeypatch, tmp_path):
