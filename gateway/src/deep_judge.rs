@@ -184,6 +184,14 @@ pub enum Compiled {
     Failed,
 }
 
+/// With `DECOMP_DEEP_JUDGE_TRACE`, say why a candidate did not compile (the compiler's own words, which the folder's removal would lose).
+fn why_failed(job: &Path, how: &str) {
+    if std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some() {
+        let log = std::fs::read_to_string(job.join("compile.log")).unwrap_or_default();
+        eprintln!("deep judge: did not compile ({how}): {}", log.trim().chars().take(240).collect::<String>().replace('\n', " | "));
+    }
+}
+
 fn compile(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool) -> Result<Compiled, String> {
     std::fs::create_dir_all(job).map_err(|error| format!("cannot make {}: {error}", job.display()))?;
     std::fs::write(job.join(&plan.source_name), plan.file(source)).map_err(|error| format!("cannot write the candidate: {error}"))?;
@@ -208,12 +216,14 @@ fn compile(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool) -> Resul
         if started.elapsed() >= plan.timeout || stopped.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
+            why_failed(job, &format!("{} after {} ms", if stopped.load(Ordering::Relaxed) { "stopped" } else { "timed out" }, started.elapsed().as_millis()));
             return Ok(Compiled::Failed);
         }
         std::thread::sleep(Duration::from_millis(2));
     };
     let object = job.join("func.o");
     if !status.success() || !object.exists() {
+        why_failed(job, &format!("{status}"));
         return Ok(Compiled::Failed);
     }
     std::fs::read(&object).map(Compiled::Object).map_err(|error| format!("cannot read the object: {error}"))

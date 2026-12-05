@@ -410,3 +410,30 @@ def test_the_app_judge_alone_when_the_gateway_lacks_the_native_one_or_the_plan_s
     monkeypatch.setattr(deep_judge_plan, 'prepare', lambda *a: pytest.fail('switched off'))
     monkeypatch.setenv('DECOMP_RUST_JUDGE', 'off')
     run(net, Log())
+
+
+def test_a_childs_compile_workers_are_its_share_of_what_the_app_lets_compile(monkeypatch):
+    from decompnet.app import deep_throughput
+    monkeypatch.delenv('DECOMP_RUST_PERMUTER_WORKERS', raising=False)
+    monkeypatch.setattr(deep_throughput, 'width', lambda maximum, slots: 16)
+    assert rust_permuter.workers() == 16, 'a lone search gets the whole width'
+    assert rust_permuter.workers(running=4) == 4, 'four running share sixteen compiles'
+    assert rust_permuter.workers(running=64) == 1, 'never less than one'
+    monkeypatch.setenv('DECOMP_RUST_PERMUTER_WORKERS', '3')
+    assert rust_permuter.workers(running=4) == 3
+
+
+def test_children_that_run_together_count_each_other_and_leave_when_they_end(monkeypatch):
+    rust_permuter._reset_slots()
+    assert [rust_permuter._enter(), rust_permuter._enter(), rust_permuter._enter()] == [1, 2, 3]
+    rust_permuter._leave()
+    rust_permuter._leave()
+    assert rust_permuter._enter() == 2
+    rust_permuter._reset_slots()
+
+
+def test_the_child_is_told_how_many_workers_it_has(net, child, monkeypatch):
+    monkeypatch.setenv('DECOMP_RUST_PERMUTER_WORKERS', '2')
+    run(net)
+    arguments = json.loads((child / 'args.json').read_text())
+    assert arguments[arguments.index('--workers') + 1] == '2'

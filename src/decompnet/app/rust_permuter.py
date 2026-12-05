@@ -124,6 +124,34 @@ def slots(maximum=False):
         return _SLOTS['semaphore']
 
 
+def workers(maximum=False, running=1):
+    """Compiles one child runs at once: what the app lets compile (`deep_throughput.width`) shared between the children running when it
+    starts, as the Python search's lanes share it. A child's own default (4) times every child the app runs oversubscribed the
+    machine: eight children on an eight-core Mac were thirty-two compilers. A lone search gets the whole width, and the children that
+    start after it split what is left of the share (the first keeps what it was given: the total stays near the width, not on it).
+    `DECOMP_RUST_PERMUTER_WORKERS` sets it."""
+    from . import deep_throughput
+    try:
+        chosen = int(os.environ.get('DECOMP_RUST_PERMUTER_WORKERS') or 0)
+    except ValueError:
+        chosen = 0
+    if chosen > 0:
+        return chosen
+    return max(1, deep_throughput.width(maximum, 0) // max(1, running))
+
+
+def _enter():
+    """One more child running: how many are, this one included."""
+    with _SLOTS_LOCK:
+        _SLOTS['running'] = _SLOTS.get('running', 0) + 1
+        return _SLOTS['running']
+
+
+def _leave():
+    with _SLOTS_LOCK:
+        _SLOTS['running'] = max(0, _SLOTS.get('running', 1) - 1)
+
+
 def _reset_slots():
     with _SLOTS_LOCK:
         _SLOTS.clear()
@@ -293,8 +321,10 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
                                            '--workspace', str(net.workspace), '--slug', slug, '--function', name])]
     command += _engine_arguments(net, slug, fn)
     environment = {key: value for key, value in os.environ.items() if key != 'DECOMP_GATEWAY_WINDOW_SECRET'}
-    semaphore = slots(getattr(getattr(function_log, 'compile_pool', None), 'maximum', False))
+    maximum = getattr(getattr(function_log, 'compile_pool', None), 'maximum', False)
+    semaphore = slots(maximum)
     _acquire(semaphore, function_log)
+    command += ['--workers', str(workers(maximum, _enter()))]
     started = time.monotonic()
     process = native = None
     state = {'tried': 0, 'best': fn['best_score'], 'match': None, 'done': None, 'started': False}
@@ -324,6 +354,7 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
             if native is not None:
                 shutil.rmtree(native[1], ignore_errors=True)
             _clear_claims(net, fn)
+            _leave()
             semaphore.release()
 
 
