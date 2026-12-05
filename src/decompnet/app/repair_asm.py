@@ -54,3 +54,9 @@ def apply(asm: str, names: dict, source: str) -> str:
 def current(net, proj, asm: str, source: str) -> str:
     """The stored `asm` as a repair family reading `source` should see it; the stored text itself is never changed."""
     return apply(asm, renames(net, proj, asm), source)
+
+
+def canonical(net, proj, asm: str) -> str:
+    """The target's current symbol names, even when a donor source does not yet spell them."""
+    names = renames(net, proj, asm)
+    return _AUTO.sub(lambda match: names.get(match[0], match[0]), asm or '')

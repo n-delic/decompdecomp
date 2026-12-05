@@ -95,3 +95,10 @@ def test_the_donor_profile_repairs_read_the_respelled_calls(monkeypatch):
     row = {'name': 'f', 'asm': STORED}
     similar_matches.donor_repairs(GbaNet(), GBA | {'arch': 'arm'}, row, 'void f(void) { sub_0801FFA4(); }', {}, '')
     assert 'bl sub_0801FFA4\n' in seen[0] and row['asm'] == STORED
+
+
+def test_canonical_assembly_names_every_current_target_without_a_source():
+    out = repair_asm.canonical(Net(), {}, ASM)
+    assert 'jal        sprintf' in out and 'jal        strcmp' in out and '%lo(sBusy)' in out
+    assert 'jal        func_80045398' in out
+    assert repair_asm.canonical(object(), {}, ASM) == ASM
