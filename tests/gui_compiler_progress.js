@@ -272,23 +272,18 @@ assert(!failureContext.profileFailureGroups([{function:'<unsafe>',reason:'<unsaf
   const env={compilerDisplayedGroups:[{compiler:'Example compiler',parts:[{toolchain:'gcc',flag_list:['-O2']}]}],
     S:{slug:'example',dialogKind:'compiler-default-test'},$:()=>({hidden:false}),esc:String,
     dialog:()=>body,beginWork:()=>()=>{},profileFailureGroups:()=>'',
-    api:async(url,options)=>{requests.push(options.body);return {job:1};},
+    api:async(url,options)=>{if(options)requests.push(options.body);return {job:1};},
+    renderStats:()=>{},renderProjectSettings:()=>{},loadCompilerAnswer:async()=>{},
     followJob:async()=>result,showJobError:(_,message)=>{throw new Error(message);}};
   vm.createContext(env);
   vm.runInContext(scopeSource.slice(scopeSource.indexOf('async function testProfileAsDefault'),scopeSource.indexOf('const compilerGroupsOpen')),env);
+  // The test applies its passing functions by itself, through the rechecking apply job.
   await env.testProfileAsDefault({dataset:{profileTestDefault:'0'}},'nonmatches');
-  assert.equal(node('[data-apply-matches]').hidden,false);
-  assert.match(node('[data-apply-matches-button]').textContent,/Recheck & apply 1/);
-  assert.match(node('[data-default-verdict]').textContent,/only functions that still match/);
-  // Follow the actual button handler through its request and final refreshed result.
-  env.S.slug='different-project';
-  result={total:1,checked:1,passed:0,failed:1,matches:[],failures:[]};
-  await node('[data-apply-matches-button]').onclick();
   assert.equal(requests[1].action,'apply-matches');
   assert.equal(requests[1].receipt,'server-proof');
   assert.deepEqual(Array.from(requests[1].functions),['candidate']);
   assert.equal(node('[data-apply-matches]').hidden,true);
-  assert.match(node('[data-default-verdict]').textContent,/0 new matches saved/);
+  assert.match(node('[data-default-verdict]').textContent,/1 new matches saved/);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
 assert.doesNotMatch(read('steering'), /Busy functions are skipped\./);
