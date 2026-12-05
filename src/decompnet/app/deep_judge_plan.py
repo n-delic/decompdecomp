@@ -7,14 +7,19 @@ against (`rom/desktop_judge.py`'s batch request) and the project's ROM inputs. A
 `None`, and the search keeps judging it through the app (`deep_judge_worker.py`), as before.
 
 What makes a function eligible is what the native path reproduces: a ROM-mode MIPS function of a console the gateway links
-(`rust_desktop_judge`), compiled by a plain command with no sandbox wrapper, WSL or VM and no C++ retry, in a project that is not a
-room or an import. The plan's compile is the driver's command; the app may run the same compile as the compiler's own steps
-(`direct_gcc.py`), which a probe proved to give the same object."""
+(`rust_desktop_judge`), compiled by a plain command with no sandbox wrapper, WSL or VM, in a project that is not a room or an import.
+The plan's compile is the driver's command; the app may run the same compile as the compiler's own steps (`direct_gcc.py`), which a
+probe proved to give the same object.
+
+A toolchain that compiles C++ too retries a C source that does not compile as C++ (`compiler.build`). The plan says so
+(`cplusplus_retry`): what compiles as C is judged natively, exactly as the app does, and every C compile that fails is the app's to
+retry and judge. (On 27 of 3,788 open functions of one N64 game this was the only reason the native judge was not used.)"""
 import importlib
 import json
 import logging
 import shutil
 import tempfile
+import threading
 from dataclasses import asdict
 from pathlib import Path
 
@@ -22,22 +27,30 @@ log = logging.getLogger('decompdecomp')
 VERSION = 1
 
 
+_LAST = threading.local()
+
+
 def _declined(why):
     log.info('deep judge: the native judge is not used (%s)', why)
+    _LAST.why = why
     return None
+
+
+def prepare_explained(net, slug, name, profile=None):
+    """`(prepare(...), why)`: `why` is '' when there is a plan, else the sentence for why the app's judge keeps this function."""
+    _LAST.why = ''
+    return prepare(net, slug, name, profile), getattr(_LAST, 'why', '')
 
 
 def _unnative_invocation(mode, invocation):
     """Why the gateway cannot run this compiler invocation itself, or ''. Each cause is named: the log once said "a none sandbox"
-    when the real cause was WSL, a Linux VM or a C++ retry."""
+    when the real cause was WSL, a Linux VM or a C++ retry. (A C++ retry no longer is one: the plan carries `cplusplus_retry`.)"""
     if mode != 'none':
         return f'the compiler runs in a {mode} sandbox'
     if getattr(invocation, 'wsl', False):
         return 'the compiler runs through WSL'
     if getattr(invocation, 'linux_vm', False):
         return 'the compiler runs in a Linux VM'
-    if getattr(invocation, 'cplusplus', False) and getattr(invocation, 'source_extension', '') == 'c':
-        return 'the compiler retries C as C++'
     return ''
 
 
@@ -127,6 +140,8 @@ def prepare(net, slug, name, profile=None):
             'rom_offset': fn['rom_offset'],
             'project_inputs': inputs,
             'max_bytes': compiler.MAX_SOURCE_BYTES,
+            # the toolchain compiles C++ too: a C source that fails to compile is retried as C++ by the app (compiler.build)
+            'cplusplus_retry': bool(invocation.cplusplus and invocation.source_extension == 'c'),
         }
         path = stage / 'plan.json'
         path.write_text(json.dumps(plan), encoding='utf-8')

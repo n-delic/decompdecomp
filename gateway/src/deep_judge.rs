@@ -60,6 +60,66 @@ static FORBIDDEN: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 static MANGLED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_]\w*?__(?:[FQCtH]|\d)").unwrap());
 
 /// `compiler.check_source`: C that could match without being C, or reach outside the sandbox, is refused (the candidate fails).
+/// Whether `source` names one of `aliases` (what the function was called before) as an identifier token outside a comment, a string or a
+/// character constant: what `function_names.rename_identifiers` replaces, so what the app's judge must rename before it compiles.
+/// `func_80028380` inside `func_80028380_overlay_001` is another identifier and is not renamed, so the plain substring test this
+/// replaces sent every candidate of an overlay function to the app. The scan follows the app's token pattern
+/// (`//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_]\w*`) at each position; whatever it cannot tell (an unterminated
+/// comment or string) is read as the pattern would, a character that starts no token.
+pub fn mentions_alias(source: &str, aliases: &[String]) -> bool {
+    if !aliases.iter().any(|alias| source.contains(alias.as_str())) {
+        return false;
+    }
+    let bytes = source.as_bytes();
+    let (mut at, end) = (0, bytes.len());
+    while at < end {
+        let byte = bytes[at];
+        if byte == b'/' && at + 1 < end && bytes[at + 1] == b'/' {
+            while at < end && bytes[at] != b'\n' {
+                at += 1;
+            }
+            continue;
+        }
+        if byte == b'/' && at + 1 < end && bytes[at + 1] == b'*' {
+            if let Some(close) = source[at + 2..].find("*/") {
+                at += 2 + close + 2;
+                continue;
+            }
+        }
+        if byte == b'"' || byte == b'\'' {
+            let mut look = at + 1;
+            let mut closed = false;
+            while look < end {
+                if bytes[look] == b'\\' && look + 1 < end {
+                    look += 2;
+                } else if bytes[look] == byte {
+                    closed = true;
+                    break;
+                } else {
+                    look += 1;
+                }
+            }
+            if closed {
+                at = look + 1;
+                continue;
+            }
+        }
+        if byte.is_ascii_alphabetic() || byte == b'_' {
+            let start = at;
+            while at < end && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_' || bytes[at] >= 0x80) {
+                at += 1;
+            }
+            let token = &source[start..at];
+            if aliases.iter().any(|alias| alias == token) {
+                return true;
+            }
+            continue;
+        }
+        at += 1;
+    }
+    false
+}
+
 pub fn check_source(source: &str, max_bytes: usize) -> Result<(), &'static str> {
     if source.len() > max_bytes {
         return Err("source too large");
@@ -112,6 +172,9 @@ pub struct Plan {
     pub rom_offset: i64,
     pub project_inputs: Value,
     pub max_bytes: usize,
+    /// A C source the compiler cannot compile is retried by the app as C++ (a toolchain that compiles C++ too, `compiler.build`): the
+    /// native path keeps what compiles as C (the app's result, unchanged) and hands every failure of the C compile to the app.
+    pub cplusplus_retry: bool,
 }
 
 impl Plan {
@@ -149,6 +212,7 @@ impl Plan {
             rom_offset: value["rom_offset"].as_i64().ok_or("the judge plan has no `rom_offset`")?,
             project_inputs: value["project_inputs"].clone(),
             max_bytes: value["max_bytes"].as_u64().map(|n| n as usize).unwrap_or(MAX_SOURCE_BYTES),
+            cplusplus_retry: value["cplusplus_retry"].as_bool().unwrap_or(false),
         })
     }
 
@@ -224,6 +288,10 @@ fn compile(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool) -> Resul
     let object = job.join("func.o");
     if !status.success() || !object.exists() {
         why_failed(job, &format!("{status}"));
+        if plan.cplusplus_retry {
+            // (a timeout or a stop returned above: the app does not retry those either)
+            return Err("the compile failed as C: the app retries it as C++".into());
+        }
         return Ok(Compiled::Failed);
     }
     std::fs::read(&object).map(Compiled::Object).map_err(|error| format!("cannot read the object: {error}"))
@@ -511,7 +579,7 @@ impl Shared {
 
     /// What the native path alone says about a candidate, with nothing sent to the app's judge.
     pub fn native_only(&self, source: &str) -> Native {
-        if self.plan.aliases.iter().any(|alias| source.contains(alias.as_str())) {
+        if mentions_alias(source, &self.plan.aliases) {
             return Native::Declined("a name the function had before".into());
         }
         if check_source(source, self.plan.max_bytes).is_err() {
@@ -763,6 +831,7 @@ mod tests {
             rom_offset: 0,
             project_inputs: Value::Null,
             max_bytes: 1000,
+            cplusplus_retry: false,
         }
     }
 
@@ -822,11 +891,16 @@ mod tests {
     /// A compiler that is a shell script: it "compiles" by copying the candidate (after the header lines) to the object, or fails
     /// when the candidate says FAIL.
     fn fake(stage: &Path, linker: Linker, answer: Verdict, best: Option<i64>) -> (Arc<Shared>, Arc<Recorded>) {
+        fake_with(stage, linker, answer, best, false)
+    }
+
+    fn fake_with(stage: &Path, linker: Linker, answer: Verdict, best: Option<i64>, cplusplus_retry: bool) -> (Arc<Shared>, Arc<Recorded>) {
         let script = stage.join("cc.sh");
         std::fs::write(&script, "#!/bin/sh\ngrep -q FAIL \"$1\" && exit 1\ncp \"$1\" \"$2\"\n").unwrap();
         let _ = Command::new("chmod").arg("+x").arg(&script).status();
         let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(answer), batches: Mutex::new(vec![]) });
-        let judge = plan(stage, &["/bin/sh", script.to_str().unwrap(), "{src}", "{obj}"]);
+        let mut judge = plan(stage, &["/bin/sh", script.to_str().unwrap(), "{src}", "{obj}"]);
+        judge.cplusplus_retry = cplusplus_retry;
         (Shared::new(judge, linker, recorder.clone(), best), recorder)
     }
 
@@ -857,6 +931,37 @@ mod tests {
         assert_eq!((shared.counters.rejected.load(Ordering::Relaxed), shared.counters.failed.load(Ordering::Relaxed)), (1, 1));
         assert!(!stage.join("jobs/1").exists(), "a compile folder is removed");
         let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn a_candidate_mentions_an_old_name_only_as_an_identifier_outside_comments_and_strings_as_the_app_renames_it() {
+        let golden: Value = serde_json::from_str(include_str!("../../tests/golden/alias_mentions.json")).unwrap();
+        let aliases: Vec<String> = golden["aliases"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+        let cases = golden["cases"].as_array().unwrap();
+        assert!(cases.len() >= 10);
+        for case in cases {
+            let source = case["source"].as_str().unwrap();
+            assert_eq!(mentions_alias(source, &aliases), case["mentions"].as_bool().unwrap(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn a_c_source_that_does_not_compile_is_the_apps_to_retry_as_cplusplus_and_one_that_does_is_judged_here() {
+        let stage = scratch("cplusplus");
+        let answer = Verdict { score: Some(7), matched: false, fatal: None };
+        let (shared, recorder) = fake_with(&stage, Box::new(|_| Err("no".into())), answer.clone(), Some(100), true);
+        // a failed C compile is the app's to retry as C++ (a class's method, `new`, templates): its verdict is the one that counts
+        assert_eq!(shared.judge_one("FAIL"), answer);
+        assert_eq!(recorder.seen.lock().unwrap().as_slice(), ["FAIL"]);
+        assert_eq!((shared.counters.failed.load(Ordering::Relaxed), shared.counters.delegated.load(Ordering::Relaxed)), (0, 1));
+        // a toolchain that does not compile C++ keeps the old answer: no score, nothing sent to the app
+        let other = scratch("cplusplus-off");
+        let (shared, recorder) = fake_with(&other, Box::new(|_| Err("no".into())), answer, Some(100), false);
+        assert_eq!(shared.judge_one("FAIL"), Verdict::default());
+        assert!(recorder.seen.lock().unwrap().is_empty());
+        assert_eq!(shared.counters.failed.load(Ordering::Relaxed), 1);
+        let _ = std::fs::remove_dir_all(&stage);
+        let _ = std::fs::remove_dir_all(&other);
     }
 
     #[test]

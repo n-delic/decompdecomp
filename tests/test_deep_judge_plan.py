@@ -5,6 +5,7 @@ compile with the project's compiler, `_evaluate` (the ROM link), `scoring.diff`,
 (`permute.Permuter._score_work` without what it records). Candidates the native path refuses or cannot compile must be exactly the
 ones the app has no score for, and ones it declines must be the app's to judge. Skipped without the demo's compiler or a built
 gateway."""
+import dataclasses
 import json
 import re
 import subprocess
@@ -130,6 +131,43 @@ def test_a_plan_is_declined_for_what_the_native_path_cannot_reproduce(demo, monk
     name, _ = _function(net, slug, symbols, 'abs_s32')
     monkeypatch.setitem(net.links, slug, object())
     assert deep_judge_plan.prepare(net, slug, name) is None  # a room is the host's to judge
+
+
+def test_a_c_source_of_a_toolchain_that_retries_as_cplusplus_gets_a_plan_that_says_so(demo, monkeypatch):
+    """What the app compiles as C stays C, and what it retries as C++ it retries: the plan carries the flag, it is not declined."""
+    from decompnet.network import Network
+    net, slug, symbols = demo
+    name, _ = _function(net, slug, symbols, 'abs_s32')
+    real = Network._invocation
+
+    def invocation(proj, fn):
+        cfg, inv = real(proj, fn)
+        return cfg, dataclasses.replace(inv, cplusplus=True, source_extension='c')
+
+    for plain in (True, False):
+        if not plain:
+            monkeypatch.setattr(Network, '_invocation', staticmethod(invocation))
+        prepared, why = deep_judge_plan.prepare_explained(net, slug, name)
+        if prepared is None:
+            pytest.skip(f'the native judge is not eligible for this project here ({why})')
+        plan_path, stage = prepared
+        try:
+            plan = json.loads(Path(plan_path).read_text())
+            _, inv = Network._invocation(net.project_row(slug), net._function(name, slug))
+            assert plan['cplusplus_retry'] == bool(inv.cplusplus and inv.source_extension == 'c')
+            assert why == ''
+        finally:
+            import shutil
+            shutil.rmtree(stage, ignore_errors=True)
+    assert plan['cplusplus_retry'] is True  # the second pass ran with a C++-retrying toolchain
+
+
+def test_the_reason_a_function_has_no_plan_is_named(demo, monkeypatch):
+    net, slug, symbols = demo
+    name, _ = _function(net, slug, symbols, 'abs_s32')
+    monkeypatch.setitem(net.links, slug, object())
+    result, why = deep_judge_plan.prepare_explained(net, slug, name)
+    assert result is None and 'rooms' in why
 
 
 def test_the_plan_is_what_the_apps_compile_would_run(demo):
