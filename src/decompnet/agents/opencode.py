@@ -8,6 +8,8 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from . import FREE_ALLOWANCE, SAID_CHARS, Agent, args_brief, error_text, number, read_json, tool_name, usage_item
@@ -187,6 +189,8 @@ class Opencode(Agent):
         database = (workdir / "opencode.db").resolve()
         if standalone:
             self.seed_database(database)
+        else:
+            _seed_legacy_database(self.user_database(), database)
         return cmd + model_args, {"OPENCODE_DB": str(database)}
 
     @staticmethod
@@ -300,6 +304,64 @@ class Opencode(Agent):
             return line
         m = re.search(r'\berror="((?:[^"\\]|\\.)*)"', line)
         return m.group(1).replace('\\"', '"') if m and re.search(r"level=error\b", line, re.I) else ""
+
+
+_LEGACY_AUTH_TABLES = ('account', 'control_account', 'credential', 'account_state')
+_LEGACY_MIGRATION_TABLES = ('migration', 'data_migration', '__drizzle_migrations')
+
+
+def _seed_legacy_database(source: Path, target: Path) -> None:
+    """OpenCode 1.19 can also store its provider login in SQLite. Keep helper history separate."""
+    if source.resolve() == target or not source.is_file():
+        return
+    partial = None
+    try:
+        with closing(sqlite3.connect(source.resolve().as_uri() + '?mode=ro', uri=True, timeout=1)) as src:
+            src.execute('BEGIN')  # schema, account state and tokens must come from the same snapshot
+            schema = src.execute("SELECT type,name,sql FROM sqlite_master WHERE type IN ('table','index') "
+                                 "AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY type DESC").fetchall()
+            tables = {name for kind, name, _ in schema if kind == 'table'}
+            if not {'session', 'account', 'account_state'} <= tables or 'session_v2' in tables:
+                return
+            if target.exists():
+                with closing(sqlite3.connect(target, timeout=1)) as dst, dst:
+                    _copy_legacy_accounts(src, dst, tables, fresh=False)
+                return
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix='.opencode-seed-', delete=False) as temp:
+                partial = Path(temp.name)
+            with closing(sqlite3.connect(partial)) as dst, dst:
+                dst.execute('BEGIN')
+                for _, _, sql in schema:
+                    dst.execute(sql)
+                _copy_legacy_accounts(src, dst, tables, fresh=True)
+            partial.replace(target)
+    except (sqlite3.Error, OSError):
+        # A legacy schema mismatch must leave the helper's existing database intact.
+        pass
+    finally:
+        if partial is not None:
+            partial.unlink(missing_ok=True)
+
+
+def _copy_legacy_accounts(src, dst, tables, *, fresh):
+    names = _LEGACY_AUTH_TABLES + (_LEGACY_MIGRATION_TABLES if fresh else ())
+    schema = {table: src.execute(f'PRAGMA table_info({table})').fetchall() for table in names if table in tables}
+    if not fresh and any(columns != dst.execute(f'PRAGMA table_info({table})').fetchall()
+                         for table, columns in schema.items()):
+        return
+    for table, columns in schema.items():
+        rows = src.execute(f'SELECT * FROM {table}').fetchall()
+        if not rows:
+            continue
+        placeholders = ','.join('?' for _ in columns)
+        if fresh or table == 'account_state':
+            dst.executemany(f'INSERT OR REPLACE INTO {table} VALUES ({placeholders})', rows)
+        elif 'time_updated' in {column[1] for column in columns}:
+            # An isolated helper may have refreshed its own token. Only import a newer user value.
+            fields = [column[1].replace('"', '""') for column in columns if not column[5]]
+            update = ','.join(f'"{name}"=excluded."{name}"' for name in fields)
+            dst.executemany(f'INSERT INTO {table} VALUES ({placeholders}) ON CONFLICT DO UPDATE SET {update} '
+                            f'WHERE excluded.time_updated > {table}.time_updated', rows)
 
 
 OPENCODE = Opencode()
