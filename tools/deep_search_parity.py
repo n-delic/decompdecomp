@@ -23,6 +23,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -106,6 +107,19 @@ def fell_back(run):
     return bool(lines) and lines[-1].startswith('Search engine: Python') or any('searching in Python' in line for line in (run or {}).get('log', []))
 
 
+JUDGE_LINE = re.compile(r'deep judge: native (\d+) judged here, (\d+) rejected by the source check, (\d+) did not compile, (\d+) judged by the app')
+
+
+def judge_share(log_text):
+    """{'native', 'app', 'did_not_compile'} from the gateway's last `deep judge: native N judged here ...` line (its own account of
+    which judge scored the run's candidates), or None when it printed none."""
+    found = JUDGE_LINE.findall(log_text or '')
+    if not found:
+        return None
+    native, rejected, failed, app = (int(value) for value in found[-1])
+    return {'native': native, 'app': app, 'did_not_compile': failed, 'rejected': rejected}
+
+
 def families_that_won(run):
     """The repair families a run's own records credit with an improvement or a match."""
     return sorted({row['family'] for row in (run or {}).get('families', []) if row.get('improved') or row.get('matched')})
@@ -118,6 +132,8 @@ def summarise(functions):
     py_walls, rust_walls, py_tested, rust_tested = [], [], [], []
     nondeterministic = fallbacks = rust_runs_total = 0
     missed = {}
+    native = app = 0
+    mostly_app = []
     for name, entry in functions.items():
         python, rust = entry.get('python'), entry.get('rust', [])
         verdict = classify(python, rust)
@@ -133,10 +149,16 @@ def summarise(functions):
             py_tested.append(outcome(python)[2])
         for run in rust:
             rust_runs_total += 1
+            share = run.get('judge') or {}
+            native += share.get('native', 0)
+            app += share.get('app', 0)
             fallbacks += fell_back(run)
             if not run.get('error'):
                 rust_walls.append(run['wall'])
                 rust_tested.append(outcome(run)[2])
+        shares = [run.get('judge') for run in rust if run.get('judge')]
+        if shares and sum(x['native'] for x in shares) < 0.1 * max(1, sum(x['native'] + x['app'] for x in shares)):
+            mostly_app.append(name)
         if verdict['verdict'] == 'worse':
             for family in families_that_won(python):
                 missed[family] = missed.get(family, 0) + 1
@@ -157,6 +179,9 @@ def summarise(functions):
         'median_wall_rust': statistics.median(rust_walls) if rust_walls else None,
         'candidates_per_second_python': py_rate,
         'candidates_per_second_rust': rust_rate,
+        'candidates_judged_natively': native,
+        'candidates_judged_by_the_app': app,
+        'functions_judged_mostly_by_the_app': sorted(mostly_app),
         'families_python_won_where_rust_is_worse': dict(sorted(missed.items(), key=lambda item: (-item[1], item[0]))),
     }
 
@@ -178,6 +203,11 @@ def markdown(summary, functions, skipped=None):
         lines.append(f"Median wall time: Python {summary['median_wall_python']:.1f} s, Rust {summary['median_wall_rust']:.1f} s; "
                      f"candidates per second: Python {summary['candidates_per_second_python'] or 0:.1f}, "
                      f"Rust {summary['candidates_per_second_rust'] or 0:.1f}.")
+        lines.append('')
+    if summary['candidates_judged_natively'] + summary['candidates_judged_by_the_app']:
+        total = summary['candidates_judged_natively'] + summary['candidates_judged_by_the_app']
+        lines.append(f"Judging in the Rust runs: {summary['candidates_judged_natively']} of {total} candidates ({100 * summary['candidates_judged_natively'] / total:.0f}%) "
+                     f"were judged natively; {len(summary['functions_judged_mostly_by_the_app'])} functions were judged mostly (over 90%) by the app's Python judge.")
         lines.append('')
     if summary['worse']:
         lines += ['## Where Rust is worse', '', '| function | size (bytes) | start | Python | Rust runs |', '|---|---|---|---|---|']
@@ -371,6 +401,10 @@ def run_one(args):
     except BaseException as error:  # noqa: BLE001 - one function's failure is a result, not the end of the benchmark
         result['error'] = f'{type(error).__name__}: {str(error)[:300]}'
     result['wall'] = time.monotonic() - started
+    gateway_log = os.environ.get('PARITY_GW_LOG')
+    if gateway_log and Path(gateway_log).is_file():
+        result['judge'] = judge_share(Path(gateway_log).read_text(errors='replace'))
+        Path(gateway_log).unlink(missing_ok=True)
     result['log'] = log.lines[-40:]
     Path(args.out).write_text(json.dumps(result))
     shutil.rmtree(run_dir, ignore_errors=True)
@@ -381,8 +415,12 @@ def bench(args):
     out = Path(args.out)
     (out / 'runs').mkdir(parents=True, exist_ok=True)
     env_base = dict(os.environ, DECOMP_WINDOW='0', DECOMP_TRAY='0', DECOMPNET_TOOLCHAINS=args.toolchains, PYTHONPATH=str(ROOT / 'src'),
-                    DECOMP_RUST_PREPASS=os.environ.get('DECOMP_RUST_PREPASS', ''), HOME=str(out / 'home'))
+                    DECOMP_RUST_PREPASS=os.environ.get('DECOMP_RUST_PREPASS', ''), HOME=str(out / 'home'),
+                    DECOMP_PROCESS_NAMES='0')  # (named hard links of a uv-managed Python do not start: see the report)
     (out / 'home').mkdir(exist_ok=True)
+    wrapper = out / 'gateway-wrapper.sh'  # the gateway's own stderr (which judge scored what) goes to a file per run
+    wrapper.write_text('#!/bin/sh\nexec "$PARITY_GATEWAY" "$@" 2>>"$PARITY_GW_LOG"\n')
+    wrapper.chmod(0o755)
     jobs = []
     for entry in sample['functions']:
         jobs.append((entry['name'], 'python', 0))
@@ -398,8 +436,10 @@ def bench(args):
         if mode == 'python':
             env['DECOMP_RUST_PERMUTER'] = 'off'
         else:
-            env.update(DECOMP_RUST_PERMUTER='on', DECOMP_MCP_GATEWAY=args.gateway, DECOMP_REPAIR_ENGINE_LIB=args.engine_lib,
+            env.update(DECOMP_RUST_PERMUTER='on', DECOMP_MCP_GATEWAY=str(wrapper), PARITY_GATEWAY=str(Path(args.gateway).resolve()),
+                       PARITY_GW_LOG=str(out / 'scratch' / f'gw-{abs(hash(name)) % 10**8}-{index}.log'), DECOMP_REPAIR_ENGINE_LIB=args.engine_lib,
                        DECOMP_RUST_PERMUTER_WORKERS=str(args.slots))
+            (out / 'scratch').mkdir(parents=True, exist_ok=True)
         command = ['nice', '-n', '10', sys.executable, str(Path(__file__).resolve()), 'run-one', '--base', args.base, '--slug', sample['slug'],
                    '--function', name, '--mode', mode, '--minutes', str(args.minutes), '--variants', str(args.variants),
                    '--slots', str(args.slots), '--scratch', str(out / 'scratch' / f'{mode}-{index}-{abs(hash(name)) % 10**8}'),

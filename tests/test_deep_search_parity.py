@@ -106,3 +106,22 @@ def test_the_markdown_lists_worse_functions_by_size_and_score_and_names_the_miss
     assert '## Where Rust is worse' in text and '| worse | 400 | 90 | matched | 20 (300), 20 (300) |' in text
     assert '- switch_x: 1' in text
     json.dumps(summary)  # the JSON report is the same numbers
+
+
+def test_the_gateways_own_account_of_who_judged_is_read_from_its_last_summary_line():
+    text = ("deep judge: delegated to the app's judge: a name the function had before\n"
+            "deep judge: native 5 judged here, 1 rejected by the source check, 2 did not compile, 7 judged by the app (could be kept: 0, declined: 7), 0 disagreements\n"
+            "deep judge: native 120 judged here, 0 rejected by the source check, 4 did not compile, 0 judged by the app (could be kept: 1, declined: 0), 0 disagreements\n")
+    assert parity.judge_share(text) == {'native': 120, 'app': 0, 'did_not_compile': 4, 'rejected': 0}
+    assert parity.judge_share('nothing here') is None and parity.judge_share(None) is None
+
+
+def test_the_summary_counts_which_judge_scored_the_rust_runs_candidates():
+    data = functions()
+    data['same']['rust'][0]['judge'] = {'native': 90, 'app': 10, 'did_not_compile': 0, 'rejected': 0}
+    data['same']['rust'][1]['judge'] = {'native': 100, 'app': 0, 'did_not_compile': 0, 'rejected': 0}
+    data['worse']['rust'][0]['judge'] = {'native': 0, 'app': 199, 'did_not_compile': 0, 'rejected': 0}
+    summary = parity.summarise(data)
+    assert summary['candidates_judged_natively'] == 190 and summary['candidates_judged_by_the_app'] == 209
+    assert summary['functions_judged_mostly_by_the_app'] == ['worse']
+    assert 'were judged natively' in parity.markdown(summary, data)
