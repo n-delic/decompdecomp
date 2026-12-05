@@ -655,16 +655,21 @@ struct FunctionRow {
 }
 
 /// A stored text column: plain text, or zlib-compressed bytes.
-fn text_of(value: rusqlite::types::ValueRef) -> Option<String> {
+/// A text column as stored: plain text, a 32-byte SHA-256 key into text_payloads (large_text_storage.py: every draft of 512 bytes or
+/// more, so most saved C), or an older zlib blob. Reading the key as zlib failed, so such functions had "no draft to search from" and
+/// the app searched them in Python.
+fn text_of(db: &Connection, value: rusqlite::types::ValueRef) -> Option<String> {
     use rusqlite::types::ValueRef;
     use std::io::Read;
+    if let Some(text) = crate::native::stored_text(db, value).flatten() {
+        return Some(text);
+    }
     match value {
         ValueRef::Blob(bytes) => {
             let mut text = String::new();
             flate2::read::ZlibDecoder::new(bytes).read_to_string(&mut text).ok()?;
             Some(text)
         }
-        ValueRef::Text(text) => String::from_utf8(text.to_vec()).ok(),
         _ => None,
     }
 }
@@ -684,7 +689,7 @@ fn load_function(path: &str, which: &str) -> Result<FunctionRow, String> {
             name: row.get(1)?,
             status: row.get(2)?,
             best_score: row.get(3)?,
-            best_source: text_of(row.get_ref(4)?),
+            best_source: text_of(&db, row.get_ref(4)?),
         })
     };
     let found = match by_id {
@@ -993,6 +998,34 @@ for line in sys.stdin:
         judge.stop(Duration::from_secs(2));
         assert!(started.elapsed() < Duration::from_secs(1));
         assert!(judge.judge(BASE).fatal.is_some(), "a stopped judge answers nothing");
+    }
+
+    #[test]
+    fn a_draft_stored_as_a_payload_key_is_read_not_taken_for_no_draft() {
+        // large_text_storage.py keeps saved C of 512 bytes or more as the 32-byte SHA-256 of a text_payloads row; reading those bytes
+        // as zlib failed, and the search fell back to Python with "has no draft to search from".
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+        let folder = std::env::temp_dir().join(format!("deep-permute-payload-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let db = folder.join("project.sqlite3");
+        let _ = std::fs::remove_file(&db);
+        let source = format!("int f(void) {{ return 1; }}\n{}", "/* padding */\n".repeat(60));
+        let digest = Sha256::digest(source.as_bytes());
+        let mut packer = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        packer.write_all(source.as_bytes()).unwrap();
+        let payload = packer.finish().unwrap();
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch("CREATE TABLE functions(id INTEGER PRIMARY KEY, name TEXT, status TEXT, best_score INTEGER, best_source TEXT);
+                                CREATE TABLE text_payloads(hash TEXT PRIMARY KEY, payload BLOB NOT NULL, raw_bytes INTEGER NOT NULL);").unwrap();
+            let key: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+            conn.execute("INSERT INTO text_payloads VALUES(?1,?2,?3)", rusqlite::params![key, payload, source.len() as i64]).unwrap();
+            conn.execute("INSERT INTO functions VALUES(3,'g','open',140,?1)", rusqlite::params![digest.to_vec()]).unwrap();
+        }
+        let row = load_function(db.to_str().unwrap(), "g").unwrap();
+        assert_eq!(row.best_source.as_deref(), Some(source.as_str()));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

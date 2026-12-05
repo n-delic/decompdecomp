@@ -692,7 +692,7 @@ fn project_info(db: &Connection, project: &Project, arguments: &Value) -> Option
 
 /// A text column as the app's views give it (large_text_storage.py): plain text, or the SHA-256 of a payload in
 /// text_payloads, zlib-compressed (payload_storage.unpack, checksum included).
-fn stored_text(db: &Connection, value: ValueRef) -> Option<Option<String>> {
+pub(crate) fn stored_text(db: &Connection, value: ValueRef) -> Option<Option<String>> {
     match value {
         ValueRef::Null => Some(None),
         ValueRef::Text(t) => Some(Some(String::from_utf8(t.to_vec()).ok()?)),
