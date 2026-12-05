@@ -182,7 +182,7 @@ linting). In short:
 - `uv run ruff check src tests projects` passes (CI runs it). No formatter: don't run `ruff format`.
 - A change goes on a branch named `<type>/<short-name>`, the type one of `feat`, `fix`, `refactor`, `perf`, `docs`,
   `test`, `ci`, `build`, `chore`, `revert` (`fix/ps2-long-symbol-names`); a pull request from any other branch fails
-  `.github/workflows/labels.yml`, and the prefix labels it. An issue you open (`gh issue create`) gets `--label`
+  `.github/workflows/branch-name.yml`, and the prefix labels it (`labels.yml`). An issue you open (`gh issue create`) gets `--label`
   for its kind (`bug`, `enhancement`, `documentation`, `question`) and for each console (`n64`, `psx`, `ps2`, `gc`, `wii`,
   `pc`, `ds`, `new-console`) and system (`linux`, `windows`) it's about: `gh label list` has them all.
 - Releases bump the version in four places together: `pyproject.toml`, `src/decompnet/__init__.py`,
