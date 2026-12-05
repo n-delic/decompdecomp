@@ -129,6 +129,29 @@ class Opencode(Agent):
                               r'|This Go model trains on request data|Allow paid endpoints that train on request data'
                               r'|\bModel [^\n]{1,120} has been deprecated\b|' + re.escape(FREE_ALLOWANCE),error,re.I))
 
+    def fatal_hint(self, error: str, model: str, command: list[str], env: dict) -> str:
+        database = env.get('OPENCODE_DB')
+        provider, _ = self._account(model)
+        if (not database or '--standalone' not in command or not provider or provider == 'opencode'
+                or not re.search(r'\bModelUnavailableError\b|\bprovider\.no-route:', error, re.I)):
+            return ""
+        folder = str(Path(database).parent)
+        if os.name == 'nt':
+            def quote(text):
+                return "'" + text.replace("'", "''") + "'"
+
+            enter = f"Set-Location -LiteralPath {quote(folder)}; $env:OPENCODE_DB = {quote(database)}"
+            cli = f"& {quote(command[0])}"
+        else:
+            from shlex import quote
+
+            enter = f"cd {quote(folder)} && export OPENCODE_DB={quote(database)}"
+            cli = quote(command[0])
+        return (f"This helper has its own OpenCode database. In a terminal, run `{enter}` and "
+                f"`{cli} auth list --standalone` to check the available sign-ins. If the provider is missing, "
+                f"run `{cli} auth login --standalone` and select {provider}. "
+                f"Check the available models with `{cli} models --standalone` in the same terminal.")
+
     def config_model(self) -> str | None:
         base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
         return read_json(base / "opencode" / "opencode.json").get("model") or None

@@ -371,6 +371,10 @@ class Agent:
         tools): the helper pauses with it, instead of starting again."""
         return False
 
+    def fatal_hint(self, error: str, model: str, command: list[str], env: dict) -> str:
+        """Optional recovery instructions for a fatal error from this CLI invocation."""
+        return ""
+
     # ------------------------------------------------------------------ an agent built into the app
 
     def run(self, manager, session, agent) -> bool:

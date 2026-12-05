@@ -2269,6 +2269,7 @@ class Manager:
                 return True
             agent_startup.stage(s, "Preparing agent CLI")
             cmd, env, prompt = self._command(s, token, workdir)
+            cli_command = cmd
         except ReadPending as error:
             raise StartupMetadataPending('Shared startup metadata is still being prepared.') from error
         if s.rotated:return True
@@ -2411,6 +2412,8 @@ class Manager:
 
         refused = refused or next((text for text in errors if k.fatal(text)), "")
         if refused:
+            if hint := k.fatal_hint(refused, s.model, cli_command, env):
+                refused += ' ' + hint
             raise Fatal(refused + " Review the agent settings and resolve this error before restarting.")  # every retry would meet it the same way
         # stderr_failure only reports this after confirming the selected primary stream was refused;
         # a title request can fail for the same reason while the main model turn still works. Pause
