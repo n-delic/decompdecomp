@@ -557,6 +557,10 @@ class Console:
         `-G`) are in the app; what is this console's own (which older or library compiler its games mixed in) is here."""
         return []
 
+    def progress_image_spans(self, image: bytes) -> dict[str, list[tuple[int, int]]]:
+        """Verified data and coprocessor code ranges keyed by progress category, at ROM offsets."""
+        return {}
+
     sdk_assembly_sizes: tuple[int, ...] = ()
 
     def sdk_assembly_identity(self, code: bytes, big_endian: bool = True) -> dict | None:

@@ -88,6 +88,11 @@ def spans(image):
 
     yield from audio_spans(image)
     yield from graphics_spans(image)
+    yield from data_spans(image)
+
+
+def data_spans(image):
+    """Verified data and padding, excluding coprocessor code."""
     # Long runs of zero and all-one words after a closed return are padding or
     # data, even when an all-one word happens to decode as an unaligned store.
     pattern = rb'\x03\xe0\x00\x08....((?:\x00\x00\x00\x00|\xff\xff\xff\xff){8,1024})'

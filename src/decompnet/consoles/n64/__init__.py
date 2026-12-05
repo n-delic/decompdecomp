@@ -273,6 +273,12 @@ class Nintendo64(Console):
     def profile_probes(self, facts):
         return profile_probes.probes(facts)
 
+    def progress_image_spans(self, image):
+        from .inline_data import data_spans
+        from .rsp_prefix import audio_spans, graphics_spans
+
+        return {'rsp': [*audio_spans(image), *graphics_spans(image)], 'data': list(data_spans(image))}
+
     def sdk_without_source(self, corpora):
         # n_audio (libn_audio / libgn_audio, the app's table or the user's archives): ultralib has none of its C. A
         # name the ultralib rebuild has too is libultra's own, and goes the usual way.

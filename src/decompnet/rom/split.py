@@ -869,6 +869,25 @@ def parse_data(path: Path) -> list[DataSymbol]:
     return [s for s in syms if s.vram]
 
 
+def describes_data(path: Path, name: str, rom: int, vram: int, size: int) -> bool:
+    """Check a split's data-only labels cover the reported entry at both addresses."""
+    text = path.read_text(encoding="utf-8")
+    for line in text.splitlines():
+        instruction = _INSN.match(line)
+        if _GLABEL.match(line) or _JLABEL.match(line) or (instruction and not _DATA.match(line)):
+            return False
+    end = rom
+    for symbol in parse_data(path):
+        if symbol.rom is None or symbol.rom != end or symbol.vram - vram != end - rom:
+            continue
+        if end == rom and symbol.name != name:
+            continue
+        end += symbol.size
+        if end >= rom + size:
+            return size > 0
+    return False
+
+
 def split_rom(workdir: Path, rom_name: str = "rom.z64", console=None, picked: Picked | None = None, log=print,
               symbols: list[str] | None = None) -> SplitResult:
     """Run splat on workdir/rom_name and return every function and data symbol it found. `console` (the one splat

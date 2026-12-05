@@ -850,3 +850,25 @@ def test_automatic_sync_refreshes_old_bytematch_report_without_new_matches(proje
     assert bytematch.WORKFLOW_PATH in text(root, 'show', '--name-only', '--format=', 'HEAD')
     assert text(root, 'show', 'bytematch-report:report.json') == '{"version": 2}'
     assert automatic(project, monkeypatch)['committed'] is None
+
+
+def test_first_bytematch_report_can_publish_without_new_matches(project, monkeypatch):
+    from decompnet.app import bytematch
+
+    root, _, rows = project
+    rows.clear()
+    manifest = json.loads((root / 'build.json').read_text())
+    assert bytematch.write_workflow(root, manifest, 'game')
+    commit(root)
+    original = (root / bytematch.WORKFLOW_PATH).read_bytes()
+
+    def report(*args, **kwargs):
+        return b'{"units": []}'
+
+    report.stubbed = True
+    monkeypatch.setattr(bytematch, 'generate_report', report)
+    synced = automatic(project, monkeypatch)
+    assert synced['accepted'] == [] and synced['committed']
+    assert text(root, 'show', 'bytematch-report:report.json') == '{"units": []}'
+    assert (root / bytematch.WORKFLOW_PATH).read_bytes() != original
+    assert automatic(project, monkeypatch)['committed'] is None

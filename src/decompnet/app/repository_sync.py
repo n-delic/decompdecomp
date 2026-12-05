@@ -17,7 +17,7 @@ from .. import hostenv, limits, toolchains
 from ..network import NetworkError
 from ..project import compiler_for
 from ..rom import export_workers
-from . import bytematch, repository_operations, repository_sync_build
+from . import bytematch, repository_git, repository_operations, repository_sync_build
 
 STATE = 'decompdecomp-sync.json'
 STATE_NOTES = ('skipped', 'matched_app')  # what the last run saw; nothing reads them to decide anything
@@ -435,7 +435,6 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
         head=git(root,'rev-parse','HEAD')
         upstream = None
         if commit_push and not automatic:
-            from . import repository_git
             upstream = repository_git.prepare(root, log)
         if not (root/'build.json').is_file() or not (root/'build.py').is_file():
             raise NetworkError('Choose an existing decompdecomp build.json/build.py export checkout. No files were changed.')
@@ -458,16 +457,20 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                     if bytematch.write_workflow(stage,manifest,slug):files.add(bytematch.WORKFLOW_PATH)
                     bytematch_report=bytematch.generate_report(
                         stage, command, log, install=automatic, verified_manifest=manifest,
-                        sdk_entries=bytematch.verified_sdk_entries(store, proj),
+                        sdk_entries=bytematch.verified_sdk_entries(store, proj, net),
                     )
             if upgraded:
                 if not accepted:  # (a rejected match may have left symbols behind)
                     inside(stage,'build.json').write_bytes(upgraded_manifest)
                 files.update(upgraded)
-            workflow = stage / bytematch.WORKFLOW_PATH
-            if (not accepted and (stage/'objdiff.json').is_file() and workflow.is_file()
-                    and bytematch.write_workflow(stage, manifest, slug)):
-                # Refresh an existing report even if every verified source is already in the build.
+            if not accepted and (stage/'objdiff.json').is_file() and bytematch.managed_workflow(stage):
+                workflow_changed = bytematch.write_workflow(stage, manifest, slug)
+                has_report = repository_git.git(root, 'rev-parse', '--verify', '--quiet',
+                                                'refs/heads/' + bytematch.REPORT_BRANCH, missing=True)
+            else:
+                workflow_changed, has_report = False, True
+            if workflow_changed or not has_report:
+                # First reports and format upgrades also need a verified build.
                 log('Verifying the complete repository build before refreshing the ByteMatch report…')
                 code, text = command(stage, [hostenv.console_python(), 'build.py'], log)
                 if code:
@@ -475,10 +478,12 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                 repository_sync_build.verify_image(stage, manifest, inside)
                 bytematch_report = bytematch.generate_report(
                     stage, command, log, install=automatic, verified_manifest=manifest,
-                    sdk_entries=bytematch.verified_sdk_entries(store, proj),
+                    sdk_entries=bytematch.verified_sdk_entries(store, proj, net),
                 )
                 if bytematch_report is not None:
                     files.add(bytematch.WORKFLOW_PATH)
+            if bytematch_report is not None and bytematch.write_workflow(stage, manifest, slug, report=bytematch_report):
+                files.add(bytematch.WORKFLOW_PATH)
             if automatic and not accepted and not upgraded and bytematch_report is None:
                 log('No new verified matches to add to the build.')
                 return {'folder':str(root),'accepted':[],'skipped':skipped,'changes':'','verified_build':False,
@@ -515,7 +520,6 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
         if not automatic or net.cfg(net.project_row(slug)).get('repository_sync_folder') != str(root):
             net._update_cfg(slug,lambda cfg:cfg.update(repository_sync_folder=str(root)))
         if automatic:
-            from . import repository_git
             count = len(accepted)
             title = (f'Add {count} verified match{"es" * (count != 1)} to the build' if count else
                      'Refresh verified ByteMatch progress' if bytematch_report is not None else

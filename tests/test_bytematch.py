@@ -213,3 +213,80 @@ def test_sdk_category_requires_exact_export_identity_and_assembly():
     assert [unit['metadata']['progress_categories'] for unit in units] == [
         ['game'], ['sdk'], ['game'], ['game'], ['game'],
     ]
+
+
+def test_generate_verified_report_classifies_sdk_rsp_and_data(tmp_path, monkeypatch):
+    import hashlib
+    import json
+
+    from decompnet.app import bytematch_classification
+
+    image = bytes(range(100))
+    (tmp_path / 'rom.z64').write_bytes(image)
+    (tmp_path / 'objdiff.json').write_text('{}')
+    (tmp_path / 'data.s').write_text(
+        'dlabel constants\n'
+        '    /* 000020 80000020 20212223 */ .word 0x20212223\n'
+        'dlabel next_constant\n'
+        '    /* 000024 80000024 24252627 */ .word 0x24252627\n'
+    )
+    (tmp_path / 'mixed.s').write_text(
+        'dlabel mixed\n'
+        '    /* 000048 80000048 48494A4B */ .word 0x48494A4B\n'
+        '    /* 00004C 8000004C 03E00008 */ jr $ra\n'
+    )
+    descriptions = [
+        ('matched', 0, {'c': 'src/matched.c'}),
+        ('sdk', 8, {}),
+        ('rsp', 16, {}),
+        ('partial_rsp', 28, {}),
+        ('constants', 32, {'asm': 'data.s'}),
+        ('wrong_digest', 48, {}),
+        ('mixed', 72, {'asm': 'mixed.s'}),
+    ]
+    base = 0x80000000
+    manifest = {
+        'image': 'rom.z64', 'sha1': hashlib.sha1(image).hexdigest(),
+        'functions': [
+            {'name': name, 'seg': 'main', 'rom': offset, 'vram': base + offset, **extra}
+            for name, offset, extra in descriptions
+        ],
+    }
+    report = {'units': [
+        {'name': f'main/{name}', 'functions': [{'name': name, 'size': '8'}]}
+        for name, _, _ in descriptions
+    ]}
+    console = bytematch_classification.consoles.get(None)
+    monkeypatch.setattr(type(console), 'progress_image_spans', lambda self, image: {'rsp': [(16, 32)]})
+    monkeypatch.setattr(toolchains, 'installed', lambda _: True)
+    monkeypatch.setattr(toolchains, 'binary', lambda _: 'objdiff')
+
+    def command(root, argv, log):
+        if argv[0] == 'objdiff':
+            Path(argv[-1]).write_text(json.dumps(report))
+        return 0, ''
+
+    result = bytematch.generate_report(
+        tmp_path, command, lambda _: None, verified_manifest=manifest,
+        sdk_entries={
+            (base + 8, 8, 8): hashlib.sha256(image[8:16]).hexdigest(),
+            (base + 48, 48, 8): hashlib.sha256(image[8:16]).hexdigest(),
+        },
+    )
+    result = json.loads(result)
+    by_category = {item['id']: item['measures'] for item in result['categories']}
+    assert by_category['sdk']['total_functions'] == by_category['rsp']['total_functions'] == 1
+    assert by_category['game']['total_functions'] == 4
+    assert by_category['game']['matched_functions'] == 1
+    assert result['measures']['total_code'] == '48'
+    assert 'main/constants' not in {unit['name'] for unit in result['units']}
+
+
+def test_workflow_keeps_published_report_digest_until_report_changes(tmp_path):
+    workflow = tmp_path / bytematch.WORKFLOW_PATH
+    assert bytematch.write_workflow(tmp_path, {}, 'demo', report=b'first')
+    first = workflow.read_bytes()
+    assert not bytematch.write_workflow(tmp_path, {}, 'demo')
+    assert not bytematch.write_workflow(tmp_path, {}, 'demo', report=b'first')
+    assert bytematch.write_workflow(tmp_path, {}, 'demo', report=b'second')
+    assert workflow.read_bytes() != first
