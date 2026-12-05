@@ -2914,21 +2914,49 @@ def _header_compiles(root: Path, version: str, unit: str, log, platform: str = "
     return ForkProject(root).run(["ninja", obj], log=log, timeout=TOOL_SECONDS, platform=platform)[0]
 
 
-_PROGRAMS: dict[tuple, list[PE]] = {}  # (paths, mtimes) -> the parsed programs, for data_bytes
+_PROGRAMS: dict[tuple, list[PE]] = {}  # (each file's path and _stamp) -> the parsed programs, for data_bytes
+
+
+def _stamp(path: Path) -> tuple[str, tuple[int, int, int] | None]:
+    """A file's path and what says it changed (its modification time, status-change time and size), for the key of
+    the parsed programs: None where there's no file (the copy isn't in the project yet, a DLL's is missing), so the key
+    is made all the same and reading the file says so. The status-change time catches a copy that kept the old one's
+    modification time (cp -p, rsync -t, a Finder copy); on Windows it's the creation time, and the size helps there."""
+    try:
+        st = path.stat()
+        return str(path), (st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    except OSError:
+        return str(path), None
+
+
+def _functions_json(config: Path) -> dict:
+    return json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
 
 
 def _programs_of(root: Path, manifest: dict) -> list[PE]:
-    """The user's copies (the .exe, then the game's DLLs: functions.json's "modules"), parsed once per change of
-    them (a diff reads several constants)."""
-    config = root / "config" / manifest["version"] / "functions.json"
-    paths = [root / manifest["game"]["path"], *([config] if config.is_file() else [])]
-    key = tuple((str(path), path.stat().st_mtime_ns) for path in paths)
-    if key not in _PROGRAMS:
-        info = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+    """The user's copies (the .exe, then the game's DLLs: functions.json's "modules"), parsed once per change of any
+    of them (a diff reads several constants): the key is every file's path and stamp, a DLL's too. functions.json
+    says which DLLs there are: it's read when it changed, and until then they're the ones the key names."""
+    exe, config = root / manifest["game"]["path"], root / "config" / manifest["version"] / "functions.json"
+    head = (_stamp(exe), _stamp(config))
+    known = next(iter(_PROGRAMS.copy()), ())  # (its one entry's files: a copy, another agent's thread may replace it)
+    info = None
+    if known[:len(head)] == head:
+        dlls = [Path(path) for path, _ in known[len(head):]]
+    else:
+        info = _functions_json(config)
+        named = _delink_tool().programs(info) if info.get("modules") else {}
+        dlls = [root / path for name, (path, _, _) in named.items() if name]
+    key = (*head, *(_stamp(path) for path in dlls))
+    found = _PROGRAMS.get(key)
+    if found is None:
+        if info is None:  # (a DLL changed under a functions.json that didn't)
+            info = _functions_json(config)
         modules = programs(root, info) if info.get("modules") else {}
+        found = [read_pe(exe.read_bytes()), *(pe for name, pe in modules.items() if name)]
         _PROGRAMS.clear()
-        _PROGRAMS[key] = [read_pe(paths[0].read_bytes()), *(pe for name, pe in modules.items() if name)]
-    return _PROGRAMS[key]
+        _PROGRAMS[key] = found
+    return found
 
 
 def _program_at(root: Path, manifest: dict, addr: int) -> PE | None:
