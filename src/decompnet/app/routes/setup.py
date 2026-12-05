@@ -570,5 +570,6 @@ def register(app: App) -> None:
                 return fail(ValueError("Could not save the recheck setting. Check the app data folder's permissions and try again."))
             if pause_key in data:
                 net.progress.matched_rechecks_paused = settings.data[pause_key]
+                net.permuter.configure(settings.data)
             return JSONResponse(settings.public())
         return await app.call(save_settings)

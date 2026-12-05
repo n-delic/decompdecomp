@@ -496,13 +496,15 @@ def child(db_path: str, workspace: str) -> None:
             if action == "shutdown":
                 break
             if action == "configure":
-                permuter.configure(message["settings"])
+                settings = message["settings"]
+                net.progress.matched_rechecks_paused = settings.get("saved_match_rechecks_paused", False)
+                permuter.configure(settings)
                 try:  # (background passes here keep the app's own CPU limit for maintenance work)
                     from . import maintenance
-                    maintenance.configure_cpu(message["settings"].get("maintenance_cpu_percent", 0))
+                    maintenance.configure_cpu(settings.get("maintenance_cpu_percent", 0))
                 except ValueError:
                     pass
-                workers.configure(max(1, workers.clamp(message["settings"].get("worker_threads")) - 1))
+                workers.configure(max(1, workers.clamp(settings.get("worker_threads")) - 1))
             elif action == "links":
                 linked = set(message["slugs"])
                 for slug in linked:

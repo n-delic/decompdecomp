@@ -59,6 +59,27 @@ def test_app_owned_code_update_changes_worker_revision(tmp_path, monkeypatch):
     assert permuter_worker.revision() != before
 
 
+def test_child_configuration_applies_saved_match_recheck_pause(tmp_path, monkeypatch):
+    import io
+    import json
+
+    from decompnet.app import engine
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    monkeypatch.setattr(engine, "RomNetwork", lambda *_: net)
+    monkeypatch.setattr(permuter_worker, "_worker_logging", lambda: None)
+
+    def messages():
+        for paused in (True, False):
+            yield json.dumps({"action": "configure", "settings": {"saved_match_rechecks_paused": paused}})
+            assert net.progress.matched_rechecks_paused is paused
+        yield '{"action":"shutdown"}'
+
+    monkeypatch.setattr(permuter_worker.sys, "stdin", messages())
+    monkeypatch.setattr(permuter_worker.sys, "stdout", io.StringIO())
+    permuter_worker.child("unused.db", str(tmp_path))
+
+
 def test_permuter_restarts_without_replacing_the_app_engine(tmp_path, monkeypatch):
     internal = tmp_path / ".decomp"
     internal.mkdir()

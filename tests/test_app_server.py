@@ -219,18 +219,21 @@ def test_saved_match_recheck_pause_is_validated_saved_and_applied_live(app, monk
         rejected = client.post('/api/settings', json={key: True}, headers=headers)
     assert rejected.status_code == 400
     assert not net.progress.matched_rechecks_paused
+    assert not net.permuter._settings.get(key, False)
 
     try:
         response = client.post('/api/settings', json={key: True}, headers=headers)
         assert response.status_code == 200
         assert response.json()[key] is True
         assert net.progress.matched_rechecks_paused
+        assert net.permuter._settings[key] is True
         saved = json.loads((net.workspace / '.decomp' / 'settings.json').read_text())
         assert saved[key] is True
     finally:
         response = client.post('/api/settings', json={key: False}, headers=headers)
     assert response.json()[key] is False
     assert not net.progress.matched_rechecks_paused
+    assert net.permuter._settings[key] is False
 
 
 def test_two_cli_sessions_claim_different_open_functions(app):
