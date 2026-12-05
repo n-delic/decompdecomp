@@ -39,6 +39,7 @@ class RustJudge:
         self.process = None
         self.project_key = None
         self.available = True
+        self._inputs = None  # (identity, symbols, inputs, key): the last project's inputs, see _project_inputs
 
     def close(self):
         process, self.process = self.process, None
@@ -114,11 +115,28 @@ class RustJudge:
         return verifier_link.link_rom(obj, target, symbols, read,
                                       lambda action, request, _: self._project_request(action, request, symbols, read))
 
+    def _project_inputs(self, read, symbols):
+        """The project's inputs and their key, built once per symbol table, project and image. Building them copies every
+        symbol into two dicts and hashes their JSON, about 5 ms for a game with 12,000 symbols, and the deep search's
+        Python lanes asked for them on every candidate they linked: most of the pass's "Linking" time, with the link itself
+        already in Rust. The image files' identities (a stat each) are still read every time, so a rebuilt image is noticed;
+        a table changed in place (`add`, `rename`) changes its counts or is a new table after the engine's generation bump."""
+        project = read.project
+        root, config = project["root"], project["config"]
+        cfg = read.net.cfg(project)
+        images = image_identity(root, cfg["rom"]["file"])
+        identity = (id(symbols), len(symbols.by_name), len(symbols.by_addr), str(root), config, images)
+        cached = self._inputs
+        if cached is not None and cached[0] == identity and cached[1] is symbols:
+            return cached[2], cached[3]
+        inputs = read.inputs(symbols)
+        key = hashlib.sha256(json.dumps((inputs, images), sort_keys=True).encode()).hexdigest()
+        self._inputs = (identity, symbols, inputs, key)  # (the table is held, so its id cannot be reused while cached)
+        return inputs, key
+
     def _project_request(self, action, request, symbols, read):
         try:
-            inputs = read.inputs(symbols)
-            identities = image_identity(inputs["root"], inputs["image"])
-            key = hashlib.sha256(json.dumps((inputs, identities), sort_keys=True).encode()).hexdigest()
+            inputs, key = self._project_inputs(read, symbols)
         except (OSError, ValueError, KeyError, TypeError):
             return None
         request["project_key"] = key
