@@ -6,6 +6,6 @@
 [source]
 repository = "RetroReversing/decomp-repair"
 version = "0.6.734"
-ref = "0c12644a6076bd0ae0460958fbc561c9f2ac702c"
-url = "https://github.com/RetroReversing/decomp-repair/archive/0c12644a6076bd0ae0460958fbc561c9f2ac702c.tar.gz"
-sha256 = "f9119b3ec20a18c677a0f0634b5bfd05fb631e9eef6bd2b2e7f4973f5d41d6ee"
+ref = "ab9329a8249c28a4058b726b0505c2378a7155d9"
+url = "https://github.com/RetroReversing/decomp-repair/archive/ab9329a8249c28a4058b726b0505c2378a7155d9.tar.gz"
+sha256 = "05c5dc9ef5c57461c0cab60fb88af728190566dccddd9eff62ea34e6349c8150"
