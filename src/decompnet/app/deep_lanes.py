@@ -474,6 +474,8 @@ def child(db_path, workspace, background, shared_compiles=False, coordinator=Fal
     out = sys.stdout
     sys.stdout = sys.stderr  # nothing printed may corrupt the messages
     net = RomNetwork(db_path, Path(workspace))
+    from .permuter_worker import follow_symbol_edits
+    follow_symbol_edits(net)  # (a rename in the app drops only the app's symbol table: this lane's follows the database)
     net.deep_sweeps = Sweeps(net, None)  # (recording only: the pass itself stays in the app)
     net.progress.passive = True  # the app keeps the saved tree in sync (Progress.sync)
     output = threading.Lock()

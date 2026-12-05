@@ -344,24 +344,24 @@ class CompilerMixin:
         return fn["matched_source"] if fn["status"] == "matched" and fn["matched_source"] else self._source_of(fn)
 
     def compiler_profile_usage(self, proj):
-        """Current assignments, not historical alternatives that happened to compile."""
-        cfg = self.cfg(proj)
-        profiles = {}
-        fallback={}
-        for own in (cfg.get('function_compilers') or {}).values():
-            fallback.setdefault((own.get('function'),own.get('vram')),own)
-        for fn in self.project_store(proj['id']).all("SELECT name,unit,vram,rom_offset,status FROM functions WHERE project_id=?", proj["id"]):
-            row=dict(fn)
-            if row.get('rom_offset') is None:
-                own=fallback.get((row.get('name'),row['vram']))
-                profile=({**cfg['compiler'],'toolchain':own['toolchain'],'flags':own['flags']} if own else compiler_for(cfg,row['vram']))
-            else:profile=compiler_for(cfg,row['vram'],row)
-            key = (profile["toolchain"], tuple(profile["flags"]))
-            if key not in profiles:
-                profiles[key] = {"toolchain": key[0], "flags": list(key[1]), "functions": 0, "matched": 0}
-            profiles[key]["functions"] += 1
-            profiles[key]["matched"] += int(fn["status"] == "matched")
-        return list(profiles.values())
+        """Current assignments, not historical alternatives that happened to compile.
+
+        Read again only when the project's settings or its functions' names, addresses, offsets or statuses change
+        (the store's `compiler_rows` and `audit_layout` revisions): the profile sweep asked on every deep turn, a scan
+        of every function of the game each time."""
+        store = self.project_store(proj['id'])
+        try:
+            config = proj['config']  # (a sqlite3.Row's `in` looks at its values, not its columns)
+        except (KeyError, IndexError):
+            config = None
+        if config is None or not hasattr(store, 'read_version'):
+            return _read_profile_usage(self, proj)  # (a stand-in engine with no revisions to follow)
+        key = (config, store.read_version('compiler_rows', proj['id']), store.read_version('audit_layout', proj['id']))
+        kept = self.__dict__.setdefault('_profile_usage', {})
+        found = kept.get((id(store), proj['id']))
+        if found is None or found[0] != key:
+            found = kept[(id(store), proj['id'])] = (key, _read_profile_usage(self, proj))
+        return [dict(profile, flags=list(profile['flags'])) for profile in found[1]]
 
     def compiler_test_result(self, proj, fn):
         row = self.project_store(proj['id']).one("SELECT * FROM compiler_tests WHERE function_id=?", fn["id"])
@@ -1517,3 +1517,24 @@ class CompilerMixin:
         self._apply_compiler_config(proj, cfg, log=log)
         with self.project_store(proj['id']).tx() as db:
             self._event(db, proj["id"], None, "compiler", f"{tc.name} {' '.join(cfg['compiler']['flags'])}")
+
+
+def _read_profile_usage(self, proj):
+    """`compiler_profile_usage` read from the database (self: the engine)."""
+    cfg = self.cfg(proj)
+    profiles = {}
+    fallback={}
+    for own in (cfg.get('function_compilers') or {}).values():
+        fallback.setdefault((own.get('function'),own.get('vram')),own)
+    for fn in self.project_store(proj['id']).all("SELECT name,unit,vram,rom_offset,status FROM functions WHERE project_id=?", proj["id"]):
+        row=dict(fn)
+        if row.get('rom_offset') is None:
+            own=fallback.get((row.get('name'),row['vram']))
+            profile=({**cfg['compiler'],'toolchain':own['toolchain'],'flags':own['flags']} if own else compiler_for(cfg,row['vram']))
+        else:profile=compiler_for(cfg,row['vram'],row)
+        key = (profile["toolchain"], tuple(profile["flags"]))
+        if key not in profiles:
+            profiles[key] = {"toolchain": key[0], "flags": list(key[1]), "functions": 0, "matched": 0}
+        profiles[key]["functions"] += 1
+        profiles[key]["matched"] += int(fn["status"] == "matched")
+    return list(profiles.values())

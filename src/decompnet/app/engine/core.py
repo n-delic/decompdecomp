@@ -35,6 +35,9 @@ class Core(Network):
         self._syms: dict[int, SymbolTable] = {}
         self._sym_override: dict[int, SymbolTable] = {}
         self._judged_symbols = threading.local()  # (judging_symbols)
+        # one build of a project's symbol table at a time: a deep lane starts about 30 turns at once, and each built the
+        # whole table itself while the cache was empty (~40 s of one lane's CPU on an N64 game)
+        self._syms_build = threading.Lock()
         # project id -> held by one rename at a time, from reading the symbols to writing the new name: two at once
         # replaced each other's trial symbol table and checked sources the other had just changed.
         self._rename_locks: dict[int, threading.RLock] = {}
@@ -278,6 +281,12 @@ class Core(Network):
             return judged[project_id]
         if project_id in self._sym_override:
             return self._sym_override[project_id]
+        if project_id in self._syms:
+            return self._syms[project_id]
+        with self.__dict__.setdefault('_syms_build', threading.Lock()):
+            return self._build_symbols(project_id)
+
+    def _build_symbols(self, project_id: int) -> SymbolTable:
         if project_id not in self._syms:
             rows = self.project_store(project_id).all(
                 "SELECT s.name, s.address, s.size, s.kind, f.id IS NOT NULL AS fn FROM symbols s "
