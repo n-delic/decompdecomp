@@ -76,8 +76,9 @@ def _supports(exe):
             _PROBED[key] = reply.returncode == 0 and '--project-db' in text
             _PROBED[key + '#native'] = _PROBED[key] and '--judge-plan' in text
             _PROBED[key + '#all_repairs'] = _PROBED[key] and '--search-profile' in text
+            _PROBED[key + '#records'] = _PROBED[key + '#native'] and '--records-scope' in text
         except (OSError, subprocess.SubprocessError):
-            _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = False
+            _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = _PROBED[key + '#records'] = False
     return _PROBED[key]
 
 
@@ -97,6 +98,22 @@ def _native_judge(exe, net, slug, name):
     except Exception:  # noqa: BLE001 - the native judge is an optimisation: whatever stops its plan leaves the app's judge
         log.exception('The native judge could not be planned for %s; the app judges its candidates.', name)
         return None
+
+
+def _records_scope(exe, net, slug, fn):
+    """The scope the child files a trial's records under (`experiment_evidence.build_scope`: the target and the compiler's identity),
+    when this gateway writes them itself (gateway/src/deep_records.rs), else ''. Python computes it once because it is the one that
+    knows the project's compiler settings; the child writes what `deep_records.write` would, in the project's own database, so the
+    app's judge process is not needed for them. `DECOMP_DEEP_NATIVE_RECORDS=off` keeps the app writing them."""
+    if (os.environ.get('DECOMP_DEEP_NATIVE_RECORDS', '').strip().lower() in DISABLED
+            or os.environ.get('DECOMP_DEEP_JUDGE_RECORDS', '').strip().lower() in DISABLED or not _PROBED.get(str(exe) + '#records')):
+        return ''
+    from . import experiment_evidence
+    try:
+        return experiment_evidence.build_scope(net, net.project_row(slug), fn)
+    except Exception:  # noqa: BLE001 - records are advisory: without a scope the app's judge writes them
+        log.exception('The records scope could not be computed for %s; the app writes the records.', fn['name'])
+        return ''
 
 
 def program():
@@ -230,7 +247,45 @@ def _engine_arguments(net, slug, fn):
     library = native_library.engine_library()
     if library is None:
         return []
-    return ['--engine-lib', str(library), '--engine-config', json.dumps(engine_context(net, slug, fn))]
+    context = engine_context(net, slug, fn)
+    return ['--engine-lib', str(library), '--engine-config', json.dumps(context)]
+
+
+def wants(net, slug, *, rank_candidates=False, all_repairs=False):
+    """Whether a Rust child would take this function now (a gateway that can search, and nothing in the function's mode it cannot do)."""
+    return not _eligible(net, slug, rank_candidates, all_repairs) and program() is not None
+
+
+def why_python(net, slug, *, rank_candidates=False, all_repairs=False):
+    """Why this function's search runs in Python, as a sentence for the search log, or '' when a Rust child takes it. The log says which
+    engine searched every time, so a user is never left guessing whether a run used Rust."""
+    if mode() == 'off':
+        return 'DECOMP_RUST_PERMUTER=off'
+    reason = _eligible(net, slug, rank_candidates, all_repairs)
+    if reason:
+        return reason
+    if program() is None:
+        return 'this gateway build has no Rust search (deep-permute)'
+    return ''
+
+
+_WARNED = set()
+
+
+def _describe_start(event, judge):
+    """(line for the search log, warning or '') from the child's `start` event: which engine and which judge this run uses."""
+    stand_in = event.get('engine') != 'rust-search'
+    engine = 'its stand-in engine (adjacent-statement swaps only)' if stand_in else "decomp-repair's search engine"
+    workers = int(event.get('workers') or 0)
+    line = (f"Search engine: Rust ({engine}; {'native judge' if judge == 'native' else 'the app judge'}"
+            f"{f', {workers} workers' if workers else ''}).")
+    warning = ''
+    if stand_in:
+        why = event.get('engine_fallback') or 'the engine library was not found'
+        warning = ('Warning: the Rust search is running on its stand-in engine, which tries far fewer rewrites than the full search '
+                   f'({why}). The library is built in the background from the pinned decomp-repair release (app/native_library.py); '
+                   'until it is installed, set DECOMP_RUST_PERMUTER=off to keep the Python search.')
+    return line, warning
 
 
 def _eligible(net, slug, rank_candidates, all_repairs):
@@ -333,8 +388,8 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
         command += ['--seed', str(int(seed))]
     # The child owns the loop, the budgets and Stop; the app's own judge (deep_judge_worker, one child per worker) compiles, links
     # and compares, so a match is what the app says is byte-identical and every attempt is written by the code that always did.
-    command += ['--judge-argv', json.dumps([sys.executable, '-m', 'decompnet.app.deep_judge_worker', '--db', str(net.store.path),
-                                           '--workspace', str(net.workspace), '--slug', slug, '--function', name])]
+    judge_argv = [sys.executable, '-m', 'decompnet.app.deep_judge_worker', '--db', str(net.store.path),
+                  '--workspace', str(net.workspace), '--slug', slug, '--function', name]
     if all_repairs:  # every known repair once per function, no random rewriting: the library's profile, as in the Python pass
         command += engine + ['--search-profile', 'all_repairs']
     else:
@@ -353,6 +408,12 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
         native = _native_judge(exe, net, slug, name)
         if native is not None:  # the child judges on its own threads; the app's judge above still records whatever could be kept
             command += ['--judge', 'rust', '--judge-plan', native[0]]
+            scope = _records_scope(exe, net, slug, fn)
+            if scope:
+                command += ['--records-scope', scope]
+                judge_argv.append('--shared-history')  # the child writes records too: this judge keeps no stale copy of the history
+        state['judge'] = 'native' if native is not None else 'app'
+        command += ['--judge-argv', json.dumps(judge_argv)]
         try:
             process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                        encoding='utf-8', bufsize=1, env=environment, creationflags=NO_WINDOW)
@@ -361,7 +422,8 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
         events, errors = queue.Queue(), deque(maxlen=12)
         _readers(process, events, errors)
         _loop(process, events, errors, state, function_log, minutes, max_variants, started)
-        return _result(net, slug, name, fn, state, function_log, started)
+        result = _result(net, slug, name, fn, state, function_log, started)
+        return result
     except Unavailable as error:
         error.tested = max(error.tested, state['tried'])
         error.seconds = max(error.seconds, time.monotonic() - started)
@@ -404,7 +466,13 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
         kind = event.get('type')
         if kind == 'start':
             state['started'] = True
-            function_log('Rust search started.')
+            line, warning = _describe_start(event, state.get('judge'))
+            function_log(line)
+            if warning:
+                function_log(warning)
+                if warning not in _WARNED:  # the application log says it once per process, not once per function
+                    _WARNED.add(warning)
+                    log.warning(warning)
         elif kind == 'progress':
             state['tried'] = int(event.get('tried') or state['tried'])
             if event.get('best') is not None:

@@ -81,12 +81,13 @@ class NetJudge:
     """One function's judge on the app's engine. The engine, the Search and the agent are the ones the Deep Permuter's worker makes."""
 
     @classmethod
-    def open(cls, db_path, workspace, slug, name):
+    def open(cls, db_path, workspace, slug, name, shared_history=False):
         from .engine import RomNetwork
-        return cls(RomNetwork(db_path, Path(workspace)), slug, name)
+        return cls(RomNetwork(db_path, Path(workspace)), slug, name, shared_history)
 
-    def __init__(self, net, slug, name):
+    def __init__(self, net, slug, name, shared_history=False):
         from . import deep_permuter
+        self.shared_history = shared_history  # the Rust process writes the records too: see `__call__`
         self.net = net
         self.slug, self.name = slug, name
         self.proj = self.net.project_row(slug)
@@ -124,6 +125,14 @@ class NetJudge:
         if fn['status'] != 'open':
             return {'fatal': f'{self.name} is {fn["status"]}, not open any more'}
         best = fn['best_score'] if fn['best_score'] is not None else NO_BEST
+        # When the Rust process writes the function's records itself (gateway/src/deep_records.rs, `--shared-history`), the output history
+        # this process kept in memory (`search_evidence._HISTORY`, loaded once and written back whole) is stale after any of its writes:
+        # forget it before a candidate and write what the candidate leaves at once, so the two writers never overwrite each other.
+        # (Only then: with every candidate judged here, one transaction each would cost what batching saves.)
+        from . import search_evidence, trial_bookkeeping
+        store = self.net.project_store(fn['project_id'])
+        if self.shared_history:
+            search_evidence.forget_history(store, fn['id'])
         try:
             # The family the engine proposed it under, as the Deep Permuter's own search names a candidate's: what the trial is
             # counted under (experiment_evidence) and what the saved output history says made it.
@@ -133,6 +142,10 @@ class NetJudge:
                 score = self.search._score(self.agent, self.proj, fn, source, best, self.fork)
         except NetworkError as error:
             return {'error': str(error)}
+        finally:
+            if self.shared_history:
+                trial_bookkeeping.flush(store)
+                search_evidence.forget_history(store, fn['id'])
         return {'score': score, 'matched': score == 0}
 
     def records(self, items: list, bases: dict) -> int:
@@ -147,10 +160,11 @@ def main(argv=None) -> int:
     parser.add_argument('--workspace', required=True)
     parser.add_argument('--slug', required=True)
     parser.add_argument('--function', required=True)
+    parser.add_argument('--shared-history', action='store_true', help='the Rust process writes the function\'s records as well')
     args = parser.parse_args(argv)
     logging.basicConfig(stream=sys.stderr, level=logging.INFO)
     stdout, sys.stdout = sys.stdout, sys.stderr  # whatever else prints stays out of the protocol
-    serve(NetJudge.open(args.db, args.workspace, args.slug, args.function), sys.stdin, stdout)
+    serve(NetJudge.open(args.db, args.workspace, args.slug, args.function, args.shared_history), sys.stdin, stdout)
     return 0
 
 

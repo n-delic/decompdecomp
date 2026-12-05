@@ -30,6 +30,7 @@ mod candidate_runner;
 mod deep_frontier;
 mod deep_engine;
 mod deep_judge;
+mod deep_records;
 mod deep_permute;
 mod mips_link;
 mod mips_elf;
@@ -1140,6 +1141,9 @@ fn main() {
     }
     if args.first().map(String::as_str) == Some("deep-judge-score") {
         std::process::exit(deep_judge::score_serve(&args[1..]));
+    }
+    if args.first().map(String::as_str) == Some("deep-records") {
+        std::process::exit(deep_records::serve());
     }
     if args.first().map(String::as_str) == Some("deep-permute") {
         std::process::exit(deep_permute::serve(&args[1..]));

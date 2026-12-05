@@ -23,7 +23,8 @@ if args[:1] != ["deep-permute"]:
     sys.exit(2)
 if "--help" in args:
     print(("usage: deep-permute --project-db PATH --function ID --minutes F --max-variants N --profile N [--seed N]"
-           + (" [--judge rust --judge-plan FILE]" if os.environ.get("FAKE_NATIVE") else "")
+           + (" [--judge rust --judge-plan FILE" + (" [--records-scope HASH]" if os.environ.get("FAKE_RECORDS") else "") + "]"
+              if os.environ.get("FAKE_NATIVE") else "")
            + (" [--search-profile default|all_repairs]" if os.environ.get("FAKE_ALL_REPAIRS") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
     sys.exit(0)
 folder = os.environ["FAKE_DIR"]
@@ -39,7 +40,8 @@ open(mark, "w").close()
 with open(os.path.join(folder, "peak.log"), "a") as out:
     out.write(str(len(os.listdir(running))) + "\n")
 try:
-    emit(type="start")
+    emit(type="start", engine=os.environ.get("FAKE_ENGINE", "rust-search"), workers=4,
+         engine_fallback=os.environ.get("FAKE_ENGINE_FALLBACK"))
     if mode == "crash":
         sys.stderr.write("boom: out of memory\n"); sys.stderr.flush()
         emit(type="progress", tried=7, compiled=5, best=40, elapsed=0.1, family="x")
@@ -101,6 +103,7 @@ def child(tmp_path, monkeypatch):
     monkeypatch.setenv('FAKE_DIR', str(folder))
     monkeypatch.setenv('DECOMP_MCP_GATEWAY', str(script))
     monkeypatch.setenv('DECOMP_RUST_PERMUTER', 'on')
+    monkeypatch.setenv('DECOMP_RUST_PREPASS', 'off')  # (the first moves have their own tests below: here the child is what is observed)
     monkeypatch.delenv('DECOMP_RUST_PERMUTER_CHILDREN', raising=False)
     rust_permuter._reset_slots()
     rust_permuter._PROBED.clear()
@@ -130,7 +133,7 @@ def test_progress_and_the_result_reach_the_same_log_the_python_search_uses(net, 
     assert result['reason'] == 'Time or candidate limit reached' and result['starting_score'] == 50
     assert log.updates[0]['phase'] == 'rust search' and log.updates[0]['tested'] == 3 and log.updates[0]['current_family'] == 'reorder'
     assert log.updates[0]['variant_limit'] == 100 and 0 <= log.updates[0]['seconds_left'] <= 3
-    assert any('Rust search started' in line for line in log.lines)
+    assert any(line.startswith('Search engine: Rust') for line in log.lines)
     arguments = json.loads((child / 'args.json').read_text())
     assert arguments[0] == 'deep-permute' and arguments[arguments.index('--profile') + 1] == '2'
     assert arguments[arguments.index('--max-variants') + 1] == '100'
@@ -387,12 +390,13 @@ def test_the_python_search_gets_what_is_left_of_the_budget_after_a_crash(net, ch
     assert any('searching in Python' in line and 'out of memory' in line for line in log.lines)
 
 
-def test_without_a_gateway_the_python_search_runs_unchanged_and_quietly(net, monkeypatch):
+def test_without_a_gateway_the_python_search_runs_unchanged_and_says_so(net, monkeypatch):
     monkeypatch.setenv('DECOMP_MCP_GATEWAY', '0')
     calls, log = [], Log()
     monkeypatch.setattr(deep_permuter, '_run', lambda *args, **kwargs: calls.append((args[3], args[4], kwargs)) or {'matched': False, 'tested': 0})
     deep_permuter._rust_or_python(net, 'game', 'f0', 10, 100, log, 3, {'all_repairs': True})
-    assert calls == [(10, 100, {'all_repairs': True})] and log.lines == []
+    assert calls == [(10, 100, {'all_repairs': True})]
+    assert len(log.lines) == 1 and log.lines[0].startswith('Search engine: Python (')  # the one line that says which engine searched
 
 
 def test_stop_during_a_rust_search_is_not_a_fallback(net, child, monkeypatch):
@@ -497,4 +501,120 @@ def test_a_search_on_several_threads_falls_back_to_the_python_lanes(net, monkeyp
     monkeypatch.setattr(rust_permuter, 'run', unavailable)
     monkeypatch.setattr(deep_parallel, 'run', lambda *args, **kwargs: calls.append((args[3], args[4], args[7], kwargs)) or {'matched': False, 'tested': 0})
     deep_permuter._rust_or_parallel(net, 'game', 'f0', 10, 100, log, 1, 8, {'all_repairs': True}, False)
-    assert calls == [(10, 100, 8, {'all_repairs': True})] and log.lines == []
+    assert calls == [(10, 100, 8, {'all_repairs': True})]
+    assert len(log.lines) == 1 and log.lines[0].startswith('Search engine: Python (')  # the one line that says which engine searched
+
+
+def native_plan(monkeypatch, tmp_path):
+    from decompnet.app import deep_judge_plan
+    stage = tmp_path / 'stage'
+    stage.mkdir()
+    (stage / 'plan.json').write_text('{}')
+    monkeypatch.setenv('FAKE_NATIVE', '1')
+    monkeypatch.setattr(rust_permuter, '_PROBED', {})
+    monkeypatch.setattr(deep_judge_plan, 'prepare', lambda *a: (str(stage / 'plan.json'), stage))
+
+
+def test_a_gateway_that_writes_the_records_is_given_their_scope_and_the_judge_keeps_no_stale_history(net, child, monkeypatch, tmp_path):
+    """The child files a trial's rows under the scope Python computes (the target and the compiler's identity), and the app's judge
+    process, which still judges what could be kept, forgets its held output history around each request so the two never clobber."""
+    from decompnet.app import experiment_evidence
+    native_plan(monkeypatch, tmp_path)
+    monkeypatch.setenv('FAKE_RECORDS', '1')
+    run(net, Log())
+    arguments = json.loads((child / 'args.json').read_text())
+    fn = net._function('f0', 'game')
+    assert arguments[arguments.index('--records-scope') + 1] == experiment_evidence.build_scope(net, net.project_row('game'), fn)
+    assert '--shared-history' in json.loads(arguments[arguments.index('--judge-argv') + 1])
+
+
+def test_the_app_writes_the_records_when_the_gateway_cannot_or_it_is_switched_off(net, child, monkeypatch, tmp_path):
+    native_plan(monkeypatch, tmp_path)
+    run(net, Log())  # a gateway whose help does not list --records-scope
+    arguments = json.loads((child / 'args.json').read_text())
+    assert '--records-scope' not in arguments and '--shared-history' not in json.loads(arguments[arguments.index('--judge-argv') + 1])
+    monkeypatch.setenv('FAKE_RECORDS', '1')
+    monkeypatch.setattr(rust_permuter, '_PROBED', {})
+    monkeypatch.setenv('DECOMP_DEEP_NATIVE_RECORDS', 'off')
+    run(net, Log())
+    assert '--records-scope' not in json.loads((child / 'args.json').read_text())
+
+
+
+
+def test_the_first_moves_run_once_before_the_child_and_a_match_there_never_reaches_it(net, child, monkeypatch):
+    """The Python search's one-shot first moves (other compilers, the saved baseline, machine drafts, mined rules) come before the
+    child, which has none of them: what they match ends the turn, and what they spent comes off the child's budget."""
+    monkeypatch.delenv('DECOMP_RUST_PREPASS')
+    calls = []
+
+    def first_moves(net_, slug, name, minutes, variants, log, profiles, **options):
+        calls.append(options)
+        assert options['prepass_only'] is True
+        return outcomes.pop(0)
+
+    monkeypatch.setattr(deep_permuter, '_run', first_moves)
+    outcomes = [{'function': 'f0', 'matched': True, 'tested': 4, 'reason': 'Matched'}]
+    result = deep_permuter._rust_or_python(net, 'game', 'f0', 2, 100, Log(), 1, {})
+    assert result['matched'] and result['tested'] == 4 and not (child / 'args.json').exists()  # the child never started
+    outcomes[:] = [{'prepass': True, 'tested': 7, 'seconds': 30.0, 'best_score': 40}]
+    result = deep_permuter._rust_or_python(net, 'game', 'f0', 2, 100, Log(), 1, {})
+    arguments = json.loads((child / 'args.json').read_text())
+    assert result['engine'] == 'rust' and arguments[arguments.index('--max-variants') + 1] == '93'
+    assert float(arguments[arguments.index('--minutes') + 1]) == 1.5  # 2 minutes less the 30 s the first moves took
+    assert len(calls) == 2
+
+
+def test_no_first_moves_when_the_child_will_not_search_or_they_are_switched_off(net, child, monkeypatch):
+    monkeypatch.setattr(deep_permuter, '_run', lambda *a, **k: pytest.fail('the first moves ran'))
+    assert deep_permuter._rust_or_python(net, 'game', 'f0', 1, 50, Log(), 1, {})['engine'] == 'rust'
+    monkeypatch.delenv('DECOMP_RUST_PREPASS')
+    monkeypatch.setattr(rust_permuter, 'wants', lambda *a, **k: False)  # a room, a ranked order: the Python search does everything
+    ran = []
+    monkeypatch.setattr(deep_permuter, '_run', lambda *a, **k: ran.append(k) or {'matched': False, 'tested': 0})
+    rust_permuter_run = rust_permuter.run
+    monkeypatch.setattr(rust_permuter, 'run', lambda *a, **k: (_ for _ in ()).throw(rust_permuter.Unavailable('no', quiet=True)))
+    deep_permuter._rust_or_python(net, 'game', 'f0', 1, 50, Log(), 1, {})
+    assert ran == [{}] and rust_permuter_run  # one whole search, not a prepass
+
+
+
+
+def test_the_log_says_which_engine_and_judge_searched(net, child):
+    log = Log()
+    run(net, log)
+    assert any(line.startswith("Search engine: Rust (decomp-repair's search engine; ") and '4 workers' in line for line in log.lines)
+    assert not any(line.startswith('Warning') for line in log.lines)
+
+
+def test_the_stand_in_engine_is_a_warning_in_the_log_and_once_in_the_application_log(net, child, monkeypatch, caplog):
+    monkeypatch.setenv('FAKE_ENGINE', 'swap-stub')
+    monkeypatch.setenv('FAKE_ENGINE_FALLBACK', 'no engine library was given')
+    rust_permuter._WARNED.clear()
+    first, second = Log(), Log()
+    with caplog.at_level('WARNING'):
+        run(net, first)
+        run(net, second)
+    for log in (first, second):  # every run's own log carries it: that is where the user reads about this search
+        assert any('stand-in engine' in line for line in log.lines if line.startswith('Warning'))
+        assert any(line.startswith('Search engine: Rust (its stand-in engine') for line in log.lines)
+    assert any('no engine library was given' in line for line in first.lines)
+    assert len([record for record in caplog.records if 'stand-in engine' in record.getMessage()]) == 1
+
+
+def test_the_search_log_says_why_a_function_is_searched_in_python(net, child, monkeypatch):
+    monkeypatch.setenv('DECOMP_RUST_PERMUTER', 'off')
+    assert rust_permuter.why_python(net, 'game') == 'DECOMP_RUST_PERMUTER=off'
+    monkeypatch.setenv('DECOMP_RUST_PERMUTER', 'on')
+    assert rust_permuter.why_python(net, 'game') == ''
+    assert 'ranked' in rust_permuter.why_python(net, 'game', rank_candidates=True)
+    monkeypatch.setattr(net, 'fork_slug', lambda slug: True)
+    assert 'imported' in rust_permuter.why_python(net, 'game')
+
+
+def test_a_python_search_announces_itself_in_the_log(net, monkeypatch):
+    monkeypatch.setenv('DECOMP_RUST_PERMUTER', 'off')
+    log = Log()
+    monkeypatch.setattr(deep_permuter, '_run', lambda *a, **k: {'tested': 0, 'matched': False})
+    deep_permuter._rust_or_python(net, 'game', 'f0', 1, 10, log, 1, {})
+    assert log.lines[0] == 'Search engine: Python (DECOMP_RUST_PERMUTER=off).'

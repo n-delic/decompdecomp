@@ -8,11 +8,13 @@ when the targeted repairs run out.
 import copy
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import sys
 import threading
 import time
+import types
 from collections import OrderedDict
 from contextlib import ExitStack, nullcontext
 from itertools import islice
@@ -2703,8 +2705,20 @@ def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, 
 
 def _rust_or_python(net, slug, name, minutes, variants, log, compiler_profiles, order):
     """One function's search in a Rust child process when the gateway has one (rust_permuter), else, or when the child cannot
-    finish, the Python search with what is left of the budget. A Stop is not a fallback: it ends the turn as before."""
+    finish, the Python search with what is left of the budget. A Stop is not a fallback: it ends the turn as before.
+    """
     from . import rust_permuter
+    python_because = rust_permuter.why_python(net, slug, **order)
+    if python_because:
+        log(f'Search engine: Python ({python_because}).')
+    if rust_permuter.wants(net, slug, **order) and os.environ.get('DECOMP_RUST_PREPASS', '').strip().lower() not in rust_permuter.DISABLED:
+        # The one-shot first moves the Python search makes (other compilers, the saved baseline, machine drafts, mined rules): a
+        # function one of them matches never reaches the child, and what they improved is what the child starts from.
+        first = _run(net, slug, name, minutes, variants, log, compiler_profiles, prepass_only=True, **order)
+        if not first.get('prepass'):
+            return first
+        spent = types.SimpleNamespace(tested=first['tested'], seconds=first['seconds'])
+        minutes, variants = rust_permuter.remaining(minutes, variants, spent)
     try:
         return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, **order)
     except rust_permuter.Unavailable as error:
@@ -2720,6 +2734,9 @@ def _rust_or_parallel(net, slug, name, minutes, variants, log, compiler_profiles
     so a pass with it on never used the Rust search."""
     from . import rust_permuter
     from .deep_parallel import run as parallel
+    python_because = rust_permuter.why_python(net, slug, **order)
+    if python_because:
+        log(f'Search engine: Python ({python_because}).')
     try:
         return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, maximum=maximum or None, **order)
     except rust_permuter.Unavailable as error:
@@ -2735,11 +2752,16 @@ def _rust_or_parallel(net, slug, name, minutes, variants, log, compiler_profiles
 @buffered
 @batched
 @claim_stalls.snapshot_rules  # one function's search is one operation: its lane fingerprints the repair code once
-def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, lane=None, rank_candidates=False, all_repairs=False):
-    """Visit the supported local repairs, then spend the remaining budget on random permutations."""
+def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, lane=None, rank_candidates=False, all_repairs=False,
+         prepass_only=False):
+    """Visit the supported local repairs, then spend the remaining budget on random permutations.
+
+    `prepass_only`: the first moves only (the project's other compilers, the saved baseline, the machine drafts, the saved drafts'
+    repairs, mined rules), then, when the function is still open, `{'prepass': True, 'tested', 'seconds'}` instead of the passes the Rust
+    search replaces (rust_permuter): what a Rust child cannot do is a few compiles of the saved C and its drafts, once per function."""
     proj, fn = validate_function(net, slug, name)
     sweeps = getattr(net, 'deep_sweeps', None) if lane is None else None
-    owns_completion = sweeps is not None and not getattr(log, 'sweep_owns_completion', False)
+    owns_completion = sweeps is not None and not getattr(log, 'sweep_owns_completion', False) and not prepass_only
     if owns_completion:
         from ..candidate_scope import key
         build_scope = key(net, proj, fn)
@@ -2893,6 +2915,9 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
                     if baseline and (lane is None or lane.index == 0):
                         baseline = search.mined_rule_pass(agent, proj, fn, baseline, fork)
                         fn = net._function(name, slug)
+                    if prepass_only and baseline != 0:
+                        return {'prepass': True, 'tested': search.tested, 'seconds': time.monotonic() - search.started_at,
+                                'best_score': net._function(name, slug)['best_score']}
                     measured_baseline = baseline
                     relabel = baseline and not fork and search.can_relabel_switch(fn)
                     if baseline and not relabel and (lane is None or lane.index == 0):

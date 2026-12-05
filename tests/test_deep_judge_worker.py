@@ -106,3 +106,33 @@ def test_the_net_judge_records_through_the_permuters_own_score(monkeypatch):
     assert net.function()['status'] == 'matched'
     assert [best for _, best in calls][1:3] == [40, 20]  # each judged against the function's best at that moment
     assert worker('anything')['fatal'].endswith('not open any more')
+
+
+def test_a_judge_that_shares_the_history_with_the_rust_process_forgets_its_copy_and_writes_at_once(monkeypatch):
+    """The Rust process writes the output history too: this process's held copy would erase it when written back whole."""
+    from decompnet.app import search_evidence, trial_bookkeeping
+    from decompnet.app.permute import Permuter
+    from tests.test_deep_permuter import setup
+    net = setup(monkeypatch)
+    monkeypatch.setattr(Permuter, '_score', lambda self, agent, proj, fn, source, best, fork: 100)
+    events = []
+    monkeypatch.setattr(search_evidence, 'forget_history', lambda store, function_id: events.append(('forget', function_id)))
+    monkeypatch.setattr(trial_bookkeeping, 'flush', lambda store=None: events.append(('flush',)))
+    shared = deep_judge_worker.NetJudge(net, 'game', 'f', True)
+    shared('candidate')
+    assert [event[0] for event in events] == ['forget', 'flush', 'forget']
+    events.clear()
+    alone = deep_judge_worker.NetJudge(net, 'game', 'f')  # every candidate judged here: batching stays, one transaction each would cost more
+    alone('candidate')
+    assert events == []
+
+
+def test_forgetting_the_held_history_makes_the_next_write_read_the_saved_one(monkeypatch):
+    from decompnet.app import search_evidence
+    store = object()
+    search_evidence._HISTORY[id(store), 5] = {'scope': 's', 'history': [['d', 'o', 'f']]}
+    search_evidence._HISTORY[id(store), 6] = {'scope': 's', 'history': []}
+    search_evidence.forget_history(store, 5)
+    assert (id(store), 5) not in search_evidence._HISTORY and (id(store), 6) in search_evidence._HISTORY
+    search_evidence.forget_history(store, 99)  # nothing held: nothing to do
+    search_evidence._HISTORY.pop((id(store), 6), None)

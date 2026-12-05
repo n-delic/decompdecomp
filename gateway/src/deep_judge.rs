@@ -276,6 +276,14 @@ pub struct Shared {
     jobs: AtomicU64,
     pub counters: Counters,
     records: Mutex<Records>,
+    /// Where the records are written when this process writes them (`write_records_natively`): none, and the app's judge does.
+    native_records: Mutex<Option<NativeRecords>>,
+}
+
+struct NativeRecords {
+    connection: rusqlite::Connection,
+    function_id: i64,
+    scope: String,
 }
 
 /// What the app's records of a search need from the candidates judged here (see `record`): kept in memory, sent in batches.
@@ -314,6 +322,7 @@ impl Shared {
             reported: AtomicBool::new(false),
             jobs: AtomicU64::new(0),
             counters: Counters::default(),
+            native_records: Mutex::new(None),
             records: Mutex::new(Records { on: false, base: String::new(), bases: HashMap::new(), outputs: HashMap::new(), pending: vec![], since: Instant::now() }),
         })
     }
@@ -405,6 +414,13 @@ impl Shared {
         }
     }
 
+    /// Write the records here, in the project's database, instead of through the app's judge process (deep_records.rs).
+    pub fn write_records_natively(&self, db_path: &Path, function_id: i64, scope: &str) -> Result<(), String> {
+        let connection = crate::deep_records::open(db_path)?;
+        *self.native_records.lock().unwrap() = Some(NativeRecords { connection, function_id, scope: scope.to_string() });
+        Ok(())
+    }
+
     /// The app kept `source` as the function's best: later candidates are measured against it.
     fn new_base(&self, source: &str, output: Option<String>) {
         if !self.records.lock().unwrap().on {
@@ -469,7 +485,16 @@ impl Shared {
                 wanted.iter().filter_map(|key| records.bases.get(key).map(|text| (key.clone(), Value::String(text.clone())))).collect();
             (items, bases)
         };
-        let written = self.recorder.records(&items, &bases);
+        let written = match self.native_records.lock().unwrap().as_mut() {
+            Some(native) => match crate::deep_records::write(&mut native.connection, native.function_id, &native.scope, &items, &bases) {
+                Ok(written) => written,
+                Err(error) => {
+                    eprintln!("deep judge: the records were not written: {error}");
+                    0
+                }
+            },
+            None => self.recorder.records(&items, &bases),
+        };
         if written < items.len() && std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some() {
             eprintln!("deep judge: {} of {} records written", written, items.len());
         }
@@ -831,6 +856,34 @@ mod tests {
         drop(batches);
         shared.flush_records(true);
         assert_eq!(recorder.batches.lock().unwrap().len(), 1, "nothing pending, nothing sent");
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn natively_written_records_land_in_the_database_and_never_reach_the_apps_judge() {
+        let stage = scratch("native-records");
+        let (shared, recorder) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        let db = stage.join("project.sqlite3");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL; CREATE TABLE functions(id INTEGER PRIMARY KEY, best_source TEXT); CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO functions VALUES(7,'int f(void) { return 0; }');",
+            )
+            .unwrap();
+        }
+        shared.keep_records("int f(void) { return 0; }");
+        shared.write_records_natively(&db, 7, "scope-1").unwrap();
+        shared.judge_with("FAIL", "reorder");
+        shared.record("int f(void) { return 1; }", "reorder", Some(130), 100, Some("rs1:aa".into()), Instant::now());
+        shared.flush_records(true);
+        assert!(recorder.batches.lock().unwrap().is_empty(), "the app's judge is not asked to write them");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let (attempted, failed, worse): (i64, i64, i64) =
+            conn.query_row("SELECT attempted,failed,worse FROM repair_input_effects WHERE family='reorder'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+        assert_eq!((attempted, failed, worse), (2, 1, 1));
+        let saved: String = conn.query_row("SELECT value FROM settings WHERE key='agent-output-history:7'", [], |row| row.get(0)).unwrap();
+        assert!(saved.contains("rs1:aa") && saved.contains("scope-1"));
         let _ = std::fs::remove_dir_all(&stage);
     }
 

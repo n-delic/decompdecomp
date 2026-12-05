@@ -382,6 +382,62 @@ impl Judge for ProcJudge {
     }
 }
 
+/// The app's judge process started when it is first needed, not when the search starts.
+///
+/// With `--judge rust` the process judges every candidate itself and only a candidate that could be kept (a match, a new best, or one
+/// it declines) goes to the app's judge, which writes the attempt, the best and the match. Most deep searches never find one: starting
+/// the Python process (it imports the whole engine and opens the project) for each of them is the cost this avoids. The start
+/// is the first request, so the first improvement waits for it (a couple of seconds, once); a start that fails answers that request
+/// with a fatal verdict, as a judge that ended does.
+pub struct LazyJudge {
+    argv: Vec<String>,
+    started: Mutex<Option<Result<Arc<ProcJudge>, String>>>,
+}
+
+impl LazyJudge {
+    pub fn new(argv: Vec<String>) -> LazyJudge {
+        LazyJudge { argv, started: Mutex::new(None) }
+    }
+
+    fn judge_process(&self) -> Result<Arc<ProcJudge>, String> {
+        let mut started = self.started.lock().unwrap();
+        started.get_or_insert_with(|| ProcJudge::spawn(&self.argv).map(Arc::new)).clone()
+    }
+
+    /// Whether the app's judge process was ever started (for the run's summary and the tests).
+    pub fn was_started(&self) -> bool {
+        matches!(*self.started.lock().unwrap(), Some(Ok(_)))
+    }
+}
+
+impl Judge for LazyJudge {
+    fn judge(&self, source: &str) -> Verdict {
+        match self.judge_process() {
+            Ok(judge) => judge.judge(source),
+            Err(why) => Verdict { score: None, matched: false, fatal: Some(why) },
+        }
+    }
+
+    fn judge_family(&self, source: &str, family: &str) -> Verdict {
+        match self.judge_process() {
+            Ok(judge) => judge.judge_family(source, family),
+            Err(why) => Verdict { score: None, matched: false, fatal: Some(why) },
+        }
+    }
+
+    fn records(&self, items: &[Value], bases: &serde_json::Map<String, Value>) -> usize {
+        self.judge_process().map_or(0, |judge| judge.records(items, bases))
+    }
+
+    fn stop(&self, grace: Duration) {
+        // a process that was never started has nothing to stop (and a stop must not start one)
+        let running = self.started.lock().unwrap().as_ref().and_then(|started| started.as_ref().ok().cloned());
+        if let Some(judge) = running {
+            judge.stop(grace);
+        }
+    }
+}
+
 /// A judge with no compiler, for tests and demonstrations: a candidate's score is how many lines differ from a target text, and
 /// it matches when they are equal.
 pub struct TargetJudge {
@@ -590,6 +646,8 @@ struct Args {
     judge_plan: Option<String>,
     /// `--search-profile all_repairs`: the library's every-known-repair pass (the app's "all repairs" mode). Needs `--engine-lib`.
     search_profile: Option<String>,
+    /// `experiment_evidence.build_scope`, computed by the app once: with it the records are written here instead of by the app's judge.
+    records_scope: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -643,6 +701,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             Some("all_repairs") => Some("all_repairs".to_string()),
             Some(other) => return Err(format!("unknown --search-profile {other} (default or all_repairs)")),
         },
+        records_scope: found.get("records-scope").map(|text| text.to_string()).filter(|text| !text.is_empty()),
     })
 }
 
@@ -737,18 +796,24 @@ fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -
     let path = args.judge_plan.as_deref().ok_or("--judge rust needs --judge-plan <file>")?;
     let plan = crate::deep_judge::Plan::load(std::path::Path::new(path))?;
     let link = crate::deep_judge::Shared::rom_linker(&plan)?;
-    let recorder: Arc<dyn Judge> = Arc::new(ProcJudge::spawn(argv)?);
+    let recorder: Arc<dyn Judge> = Arc::new(LazyJudge::new(argv.to_vec())); // started by the first candidate that could be kept
     let shared = crate::deep_judge::Shared::new(plan, link, recorder, function.best_score);
     if std::env::var("DECOMP_DEEP_JUDGE_RECORDS").map_or(true, |value| value != "off") {
         if let Some(base) = function.best_source.as_deref().filter(|text| !text.trim().is_empty()) {
             shared.keep_records(base);
+            if let Some(scope) = &args.records_scope {
+                // written here, in the project's own database, with the app's writer lock (deep_records.rs)
+                if let Err(error) = shared.write_records_natively(std::path::Path::new(&args.project_db), function.id, scope) {
+                    eprintln!("deep judge: records go through the app's judge instead: {error}");
+                }
+            }
         }
     }
     Ok((0..args.workers).map(|_| Arc::new(crate::deep_judge::NativeJudge(Arc::clone(&shared))) as Arc<dyn Judge>).collect())
 }
 
 /// What `deep-permute --help` prints. The app's supervisor (app/rust_permuter.py) runs it to learn that this gateway can search.
-const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file>] | --judge-target <file> [--judge-delay-ms N])";
+const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])";
 
 pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -861,6 +926,52 @@ mod tests {
 
     fn options(max: u64, minutes: f64) -> Options {
         Options { function: "f".into(), function_id: 1, minutes, max_variants: max, profile: 1, seed: 1, starting_best: None, engine_name: "swap-stub" }
+    }
+
+    #[test]
+    fn the_apps_judge_process_starts_with_the_first_request_and_never_for_a_stop() {
+        let mark = std::env::temp_dir().join(format!("deep-permute-lazy-{}", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        let script = format!("touch {}; while read line; do echo '{{\"id\":1,\"score\":5,\"matched\":false}}'; done", mark.display());
+        let lazy = LazyJudge::new(vec!["/bin/sh".into(), "-c".into(), script]);
+        lazy.stop(Duration::from_millis(50)); // a search that never needed the app's judge ends without starting it
+        assert!(!lazy.was_started() && !mark.exists());
+        assert_eq!(lazy.judge("int f;").score, Some(5));
+        assert!(lazy.was_started() && mark.exists());
+        lazy.stop(Duration::from_millis(500));
+        let _ = std::fs::remove_file(&mark);
+        let broken = LazyJudge::new(vec!["/definitely/not/a/program".into()]);
+        let verdict = broken.judge("int f;");
+        assert!(verdict.fatal.unwrap().contains("could not start the judge") && verdict.score.is_none());
+    }
+
+    #[test]
+    fn a_long_saved_source_is_read_from_the_apps_payload_storage() {
+        // the app keeps text of 512 bytes or more as the 32-byte hash of a zlib payload in text_payloads (large_text_storage.py):
+        // reading the column as text or as zlib itself found "no draft" for every real function and sent each search back to Python
+        use sha2::{Digest, Sha256};
+        use std::io::Write as _;
+        let source = format!("int f(void) {{\n{}}}\n", "    x = x + 1;\n".repeat(80));
+        assert!(source.len() > 512);
+        let digest = Sha256::digest(source.as_bytes());
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        packed.write_all(source.as_bytes()).unwrap();
+        let payload = packed.finish().unwrap();
+        let path = std::env::temp_dir().join(format!("deep-permute-long-{}.sqlite3", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE functions(id INTEGER PRIMARY KEY, name TEXT, status TEXT, best_score INTEGER, best_source);
+             CREATE TABLE text_payloads(hash TEXT PRIMARY KEY, payload BLOB NOT NULL, raw_bytes INTEGER NOT NULL);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO text_payloads VALUES(?,?,?)", rusqlite::params![hex, payload, source.len() as i64]).unwrap();
+        conn.execute("INSERT INTO functions VALUES(7,'f','open',100,?)", rusqlite::params![digest.to_vec()]).unwrap();
+        drop(conn);
+        let loaded = load_function(path.to_str().unwrap(), "7").unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(loaded.best_source.as_deref(), Some(source.as_str()));
     }
 
     #[test]

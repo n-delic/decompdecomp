@@ -87,6 +87,13 @@ def _remember_fingerprint(net, fn, scope, source_digest, entry):
                    (key, json.dumps({'scope': scope, 'history': history[-HISTORY:]})))
 
 
+def forget_history(store, function_id):
+    """Drop the output history this process holds for a function, so the next write reads the saved one again. Another writer (the
+    Rust deep-permute process) keeps that row too, and a held copy written back whole would erase what it added."""
+    with _HISTORY_LOCK:
+        _HISTORY.pop((id(store), function_id), None)
+
+
 def _saved_history(net, fn):
     row = net.project_store(fn['project_id']).one('SELECT value FROM settings WHERE key=?',
                                                    'agent-output-history:' + str(fn['id']))
