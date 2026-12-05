@@ -365,7 +365,15 @@ def make_venv(root, log):
     # reaches the app over its HTTP connection and never needs a gateway of its own.
     env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(venv), DECOMP_BUILD_GATEWAY="0")
     with open(log, "w") as out:
-        subprocess.run(["uv", "sync"], cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=True)
+        try:
+            subprocess.run(["uv", "sync"], cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=True)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            return
+    # the failure itself, not just where it was logged: a bare "see sync.log" hid why the venv was missing
+    tail = "\n".join(Path(log).read_text(errors="replace").strip().splitlines()[-15:])
+    sys.exit(f"uv sync failed (full output in {log}):\n{tail}")
 
 
 def sync_session(holder):
@@ -373,10 +381,7 @@ def sync_session(holder):
     root = session_dir(holder)
     if not (root / "repo").is_dir():
         sys.exit(f"no session worktree {root / 'repo'}")
-    try:
-        make_venv(root, root / "sync.log")
-    except subprocess.CalledProcessError:
-        sys.exit(f"uv sync failed; see {root / 'sync.log'}")
+    make_venv(root, root / "sync.log")
     print(f"synced {root / 'venv'} to {root / 'repo'}", flush=True)
     return 0
 

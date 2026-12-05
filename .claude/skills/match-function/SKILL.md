@@ -191,7 +191,7 @@ Scripts live in `.claude/skills/match-function/scripts/`; read the latest from o
 checkout: `git fetch -q origin && git archive origin/main .claude/skills/match-function/scripts | tar -x -C /tmp/dd-skill`
 (`mkdir -p` it first), then run `python3 /tmp/dd-skill/.claude/skills/match-function/scripts/setup.py SLUG [FUNC]
 --repo <primary checkout>`. It picks a holder, builds `/tmp/dd-<holder>/` with a worktree off origin/main (`repo/`, detached:
-`git switch -c <type>/<name>` there) and a private venv (synced to that worktree's lock file; after you `git pull`/rebase there, run `setup.py sync <holder>`; never `uv sync` the primary checkout; the sync sets `DECOMP_BUILD_GATEWAY=0` so no session builds the Rust gateway, so do the same if you sync by hand), creates the project-scoped MCP connection (token in
+`git switch -c <type>/<name>` there) and a private venv (synced to that worktree's lock file; after you `git pull`/rebase there, run `setup.py sync <holder>`; never `uv sync` the primary checkout; if setup's sync fails it now prints the `uv sync` error (rerun `uv sync` by hand in the session's repo, with the private `UV_PROJECT_ENVIRONMENT`, to see more); the sync sets `DECOMP_BUILD_GATEWAY=0` so no session builds the Rust gateway, so do the same if you sync by hand), creates the project-scoped MCP connection (token in
 `connection.json`, mode 0600, never printed), claims once (when none is given: the nearest open function, lowest saved score first, of at most 800 instructions;
 `--max-size N` changes the cap, 0 for any size; `--random` takes a random one instead) and renews the claim
 every 5 minutes until it matches. It prints the environment; use that worktree's own `scripts/` and venv python from then
@@ -920,19 +920,20 @@ For each manual step that moved the score, answer: **could the permuter have don
 
 - Yes, but it didn't: find out why (cap, ordering, budget, a rewrite that never applies to this shape) and fix it.
 - No: write the rewrite or the search guide. Smallest useful form: a function in decomp-repair that takes source
-  and returns variants, with a test that fails without it (see `call_scope_repairs.py` for the shape). Prove it by
+  and returns variants, with a test that fails without it (see an existing `src/modules/*.rs` for the shape). Prove it by
   running it on the function you just matched: starting from the state *before* your fix, it must reach the fix.
-- **Every new `decomp-repair` family is Rust-only (no `.py` twin).** Implement it in `rust/src/modules/<family>.rs`
-  exporting `pub const REPAIR_META: RustRepairMeta`, `pub fn variants(...)`, and `pub fn dispatch(...)`, with a
-  `#[cfg(test)]` unit test. Register it in `rust/src/modules/mod.rs` (`pub mod`, `RUST_ONLY_REPAIRS`, and `dispatch`)
-  and add its name to `RUST_ONLY_MODULES` in `tests/test_rust_only_repairs.py`. Verify locally with:
+- **Every new `decomp-repair` family is Rust-only (no `.py` twin).** The library is a pure Rust crate (std only, no
+  Python). Add one file, `src/modules/<family>.rs`, exporting `pub const REPAIR_META: RustRepairMeta`,
+  `pub fn variants(...)` and `pub fn dispatch(...)`, with a `#[cfg(test)]` unit test; the build script derives the
+  module table from the files, so there is nothing to register by hand (never edit the generated table). Verify in
+  your decomp-repair clone, one cargo command at a time (a release build takes minutes):
   ```bash
-  cd rust && cargo test --lib -- <family> && cargo build --release
-  cp target/release/libdecomprepair_core.dylib ../src/decomprepair/   # .so on Linux
-  cd .. && uv run pytest tests/test_rust_only_repairs.py tests/test_registry.py -q
-  rm -f src/decomprepair/libdecomprepair_core.dylib                   # never commit the binary
+  cargo test --release        # unit tests, tests/registry.rs (REPAIR_META is well formed), the golden corpus replay
+  decomprepair run <family> FILE.c --function F     # (target/release/decomprepair) the children it proposes
   ```
-  The app discovers every `RUST_ONLY_REPAIRS` entry automatically through `decomprepair/registry.py` and
+  `decomprepair propose FILE.c --function F --only <family>` runs the same module through the registry. A change that
+  alters an answer the golden corpus records is deliberate: regenerate those lines as `tests/golden/README.md` says.
+  The app discovers every `REPAIR_META` declaration automatically through the library's registry and
   `app/library_registry.py` (draft repair path, Deep Permuter beam, local lane, and agent family list), so **there is
   no app wiring to write**. Offer steps that only pay off together as one combined child.
 

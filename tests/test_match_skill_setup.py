@@ -326,6 +326,23 @@ def test_the_venv_is_synced_inside_the_worktree_into_the_private_environment_onl
     assert setup.main(["stop", "claude-t2"]) == 0
 
 
+def test_a_failed_uv_sync_prints_its_error(world, monkeypatch, tmp_path):
+    """The failure used to say only "see sync.log", so a missing venv stayed unexplained until `uv sync` was rerun by hand."""
+    setup, app, home, primary = world
+    root = tmp_path / "session"
+    (root / "repo").mkdir(parents=True)
+
+    def fake_run(cmd, **kwargs):
+        kwargs["stdout"].write("error: no solution found: decomprepair==9.9 is unavailable\n")
+        kwargs["stdout"].flush()
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(SystemExit) as failure:
+        setup.make_venv(root, root / "sync.log")
+    assert "decomprepair==9.9 is unavailable" in str(failure.value) and "sync.log" in str(failure.value)
+
+
 def test_try_submits_a_candidate_as_the_session_through_compile_and_diff(world, capsys, monkeypatch, tmp_path):
     setup, app, home, primary = world
     seen = []
