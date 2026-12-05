@@ -1,16 +1,16 @@
 # Moves the decomprepair pin to the library's newest release, so no agent tags the library or bumps the pin by hand
 # (they raced each other for tag numbers). The library's own release workflow tags each batch of merged changes; this runs
 # every 20 minutes (and by hand: `gh workflow run library-pin`), and when a newer tag exists it rewrites the pin
-# (tools/bump_library.py), runs `uv lock`, checks the app still imports and runs the library's tests here, opens a
-# pull request and merges it. A family the app doesn't call yet (tests/test_library_family_wiring.py) doesn't block the
+# (tools/bump_library.py), runs `uv lock`, checks the app still imports and runs the library's tests here, then
+# pushes the tested pin directly to main. A family the app doesn't call yet (tests/test_library_family_wiring.py) doesn't block the
 # pin, since wiring it needs the new tag installed: the run goes red, its summary names the unreached modules, and an
 # issue is opened too when the repository has issues turned on (this one does not, so the red run is the alarm).
-# Smoke tests failing does block it: nothing is merged, the run goes red.
+# Smoke tests failing does block it: nothing is pushed, the run goes red.
 # The library's release workflow also starts this run right after each release (its last step, which needs the secret
 # DECOMPDECOMP_DISPATCH_TOKEN there), because GitHub delays and often skips scheduled runs; the cron stays as the
 # fallback. Back-to-back runs are safe: they queue in one concurrency group, a run finding the pin already current does
-# nothing, and a pin branch/PR that exists is reused rather than duplicated.
-# Needs no secret here: the workflow's own token opens and merges the PR (Settings > Actions allows it, and main isn't protected).
+# nothing. If main advances during testing, the push is rejected and the next run tests on the new tip.
+# The workflow token has write access to main.
 name: library-pin
 on:
   schedule:
@@ -18,7 +18,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
-  pull-requests: write
   issues: write
 concurrency:
   group: library-pin
@@ -50,25 +49,17 @@ jobs:
           set -o pipefail
           uv run pytest -q -o addopts= tests/test_library_family_wiring.py 2>&1 | tee wiring.log
       - if: steps.bump.outputs.version != ''
-        name: Open and merge the pin pull request
+        name: Push the pin to main
         env:
           VERSION: ${{ steps.bump.outputs.version }}
           SUMMARY: ${{ steps.bump.outputs.summary }}
         run: |
           set -euo pipefail
-          branch="chore/decomprepair-$VERSION"
           git config user.name "decomprepair pin"
           git config user.email "actions@users.noreply.github.com"
-          git checkout -q -b "$branch"
           git add pyproject.toml uv.lock
           git commit -q -m "Use decomprepair $VERSION: ${SUMMARY:-a new release}" -m "Moved by the library-pin workflow (tools/bump_library.py) after the library's release workflow tagged v$VERSION."
-          git push -q --force origin "$branch"
-          url="$(gh pr list --head "$branch" --state open --json url --jq '.[0].url')"
-          if [ -z "$url" ]; then
-            url="$(gh pr create --base main --head "$branch" --title "Use decomprepair $VERSION: ${SUMMARY:-a new release}" \
-              --body "Moves the pin to the library's newest release. Opened and merged by .github/workflows/library-pin.yml; the smoke tests passed. Wiring: ${{ steps.wiring.outcome }}.")"
-          fi
-          gh pr merge "$url" --merge --delete-branch
+          git push origin HEAD:refs/heads/main
       - if: steps.bump.outputs.version != '' && steps.wiring.outcome == 'failure'
         name: Fail loudly when a family isn't wired
         env:

@@ -61,13 +61,18 @@ def workflow():
     return yaml.safe_load((ROOT / ".github" / "workflows" / "library-pin.yml").read_text())
 
 
-def test_the_workflow_runs_on_a_schedule_by_hand_and_merges_through_its_own_token(workflow):
+def test_the_workflow_runs_on_a_schedule_by_hand_and_pushes_directly_with_its_own_token(workflow):
     triggers = workflow.get(True) or workflow["on"]  # YAML reads a bare `on` as true
     assert "schedule" in triggers and "workflow_dispatch" in triggers
-    assert workflow["permissions"] == {"contents": "write", "pull-requests": "write", "issues": "write"}
+    assert workflow["permissions"] == {"contents": "write", "issues": "write"}
     text = (ROOT / ".github" / "workflows" / "library-pin.yml").read_text()
     assert "secrets." not in text  # needs no secret
-    assert "gh pr merge" in text and "tests/test_library_family_wiring.py" in text and "git tag" not in text
+    steps = workflow["jobs"]["pin"]["steps"]
+    push = next(s for s in steps if s.get("name") == "Push the pin to main")
+    assert push["if"] == "steps.bump.outputs.version != ''"
+    assert "git push origin HEAD:refs/heads/main" in push["run"].splitlines()
+    assert "git add pyproject.toml uv.lock" in push["run"]
+    assert "gh pr " not in text and "git tag" not in text
 
 
 def test_the_workflow_fails_loudly_when_a_family_is_not_wired_but_not_when_smoke_tests_pass(workflow):
@@ -80,7 +85,7 @@ def test_the_workflow_fails_loudly_when_a_family_is_not_wired_but_not_when_smoke
     smoke = next(s for s in steps if "Smoke" in s.get("name", ""))
     assert "continue-on-error" not in smoke  # a smoke failure stops the pin
     order = [s.get("name") or s.get("id") or s.get("run", "")[:20] for s in steps]
-    assert order.index(smoke["name"]) < order.index("Open and merge the pin pull request")
+    assert order.index(smoke["name"]) < order.index("Push the pin to main")
 
 
 TAGS = "\n".join(f"{'a' * 40}\trefs/tags/v0.5.{n}" for n in (640, 641, 642))
