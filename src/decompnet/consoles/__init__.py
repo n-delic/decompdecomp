@@ -118,6 +118,7 @@ class Console:
                      if not c.like or c.like in mine)
 
     rust_desktop_judge = False  # ordinary ROM candidates can use the native attempt worker
+    rust_deep_judge = ''  # the processor the gateway's deep judge links this console's misses for ('arm'); MIPS: rust_desktop_judge
     id = ""  # what project configs store as their platform ("n64")
     name = ""  # what the app calls it: "Nintendo 64"
     short = ""  # where space is short (the sidebar): "N64"

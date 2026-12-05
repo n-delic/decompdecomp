@@ -28,6 +28,7 @@ mod twins_prints;
 mod automatic_boundaries;
 mod candidate_runner;
 mod deep_frontier;
+mod deep_arm;
 mod deep_engine;
 mod deep_judge;
 mod deep_records;

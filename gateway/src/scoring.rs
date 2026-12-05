@@ -465,6 +465,12 @@ fn run_diff(req: &Request) -> Value {
     })
 }
 
+/// `scoring-diff`'s answer for a request already in memory (the native ARM judge, deep_arm.rs).
+pub fn diff_value(request: Value) -> Result<Value, String> {
+    let request: Request = serde_json::from_value(request).map_err(|error| error.to_string())?;
+    Ok(run_diff(&request))
+}
+
 pub fn serve() -> i32 {
     let mut input = String::new();
     if let Err(err) = io::stdin().read_to_string(&mut input) {

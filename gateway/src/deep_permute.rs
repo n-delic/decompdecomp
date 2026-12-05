@@ -934,7 +934,7 @@ fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -
 }
 
 /// What `deep-permute --help` prints. The app's supervisor (app/rust_permuter.py) runs it to learn that this gateway can search.
-const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--seed-candidates <JSON file>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])";
+const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--seed-candidates <JSON file>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm";
 
 pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {

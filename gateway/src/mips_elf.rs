@@ -57,6 +57,11 @@ fn string(bytes: &[u8], at: usize) -> Parsed<&str> {
 
 impl<'a> Elf<'a> {
     pub(crate) fn read(bytes: &'a [u8]) -> Parsed<Self> {
+        Self::read_machine(bytes, 8) // EM_MIPS
+    }
+
+    /// A 32-bit relocatable object of one processor (`e_machine`).
+    pub(crate) fn read_machine(bytes: &'a [u8], machine: u32) -> Parsed<Self> {
         if !bytes.starts_with(b"\x7fELF\x01") || !matches!(bytes.get(5), Some(1 | 2)) {
             return None;
         }
@@ -66,8 +71,8 @@ impl<'a> Elf<'a> {
             sections: Vec::new(),
             names: 0,
         };
-        if elf.int(16, 2)? != 1 || elf.int(18, 2)? != 8 {
-            // ET_REL, EM_MIPS
+        if elf.int(16, 2)? != 1 || elf.int(18, 2)? != machine {
+            // ET_REL
             return None;
         }
         let start = elf.int(32, 4)? as usize;

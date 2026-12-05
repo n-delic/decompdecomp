@@ -6,8 +6,8 @@ command with its headers staged on disk (`compiler._compile_here`'s setup), the 
 against (`rom/desktop_judge.py`'s batch request) and the project's ROM inputs. A function this cannot describe exactly gets
 `None`, and the search keeps judging it through the app (`deep_judge_worker.py`), as before.
 
-What makes a function eligible is what the native path reproduces: a ROM-mode MIPS function of a console the gateway links
-(`rust_desktop_judge`), compiled by a plain command with no sandbox wrapper, WSL or VM, in a project that is not a room or an import.
+What makes a function eligible is what the native path reproduces: a ROM-mode function of a console the gateway links
+(MIPS: `rust_desktop_judge`; ARM and Thumb: `rust_deep_judge`, whose misses alone are native), compiled by a plain command with no sandbox wrapper, WSL or VM, in a project that is not a room or an import.
 The plan's compile is the driver's command; the app may run the same compile as the compiler's own steps (`direct_gcc.py`), which a
 probe proved to give the same object.
 
@@ -54,6 +54,13 @@ def _unnative_invocation(mode, invocation):
     return ''
 
 
+def processor_of(console, proj):
+    """'mips' or 'arm' when the gateway's deep judge links this project's functions itself, else ''."""
+    if proj['arch'] == 'mips':
+        return 'mips' if getattr(console, 'rust_desktop_judge', False) else ''
+    return getattr(console, 'rust_deep_judge', '')
+
+
 def prepare(net, slug, name, profile=None):
     """(plan dict, stage folder) for `name` in `slug`, or None when the app's own judge must judge it. The caller removes the
     stage folder when the search is over.
@@ -71,14 +78,16 @@ def prepare(net, slug, name, profile=None):
     if slug in getattr(net, 'links', ()) or net.fork_slug(slug) or not net.is_rom(proj):
         return _declined('rooms, imports and project-mode games are judged by the app')
     console = net.console(proj)
-    if proj['arch'] != 'mips' or not getattr(console, 'rust_desktop_judge', False) or 'rom_offset' not in fn.keys():
+    processor = processor_of(console, proj)
+    if not processor or 'rom_offset' not in fn.keys():
         return _declined(f'{console.name}: the gateway does not link this console natively')
     target = net._rom_target(fn)
-    if type(target) is not match.RomTarget:
-        return _declined('an overlay or special target')
     canonical = net._target_obj(fn, proj)
-    if not scoring.native_mips_comparison(canonical, canonical):
-        return _declined('the comparison is not native')
+    if processor == 'mips':
+        if type(target) is not match.RomTarget:
+            return _declined('an overlay or special target')
+        if not scoring.native_mips_comparison(canonical, canonical):
+            return _declined('the comparison is not native')
     try:
         if profile is None:
             cfg, invocation = Network._invocation(proj, fn)
@@ -96,9 +105,11 @@ def prepare(net, slug, name, profile=None):
     if header.startswith(compiler.DONOR_UNIT_HEADER):
         return _declined('a donor unit')
     symbols = net.symbols(proj['id'])
-    read = PackReader(net, proj, fn)
     try:
-        inputs = read.inputs(symbols)
+        if processor == 'mips':
+            inputs = PackReader(net, proj, fn).inputs(symbols)
+        else:  # (the ARM link only resolves names: it never reads the ROM, gateway/src/deep_arm.rs)
+            inputs = {'names': {name: symbol.address for name, symbol in symbols.by_name.items()}}
     except (OSError, ValueError, KeyError, TypeError) as error:
         return _declined(f'the project inputs cannot be read ({error})')
     stage = Path(tempfile.mkdtemp(prefix='deep-judge-'))
@@ -126,6 +137,7 @@ def prepare(net, slug, name, profile=None):
         plan_target = {**asdict(target), 'code': target.code.hex()}
         plan = {
             'version': VERSION,
+            'processor': processor,
             'stage': str(stage),
             'include': str(include),
             'argv': list(invocation.cmd),
@@ -135,7 +147,7 @@ def prepare(net, slug, name, profile=None):
             'timeout_ms': max(1, int(min(invocation.timeout, compiler.limits.compiler_time_limit()) * 1000)),
             'aliases': sorted(aliases),
             'target': plan_target,
-            'comparison': comparison_input(canonical),
+            'comparison': comparison_input(canonical) if processor == 'mips' else None,
             'align_branches': bool(scoring.ALIGN_BRANCH_TARGETS),
             'rom_offset': fn['rom_offset'],
             'project_inputs': inputs,

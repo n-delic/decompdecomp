@@ -7,6 +7,8 @@
 //! (`app/deep_judge_plan.py`: the compile command with its staged headers, the target, the comparison and the project's ROM inputs),
 //! so what runs here is exactly the command and the inputs the app's own judge would use.
 //!
+//! A Game Boy Advance plan (`processor: arm`) links and scores with deep_arm.rs instead, and answers only misses.
+//!
 //! What stays Python's, always, for anything that could be kept: a candidate that matches or beats the best is judged again by
 //! the app's judge (`--judge-argv`, `deep_judge_worker.py` -> `Search._score`), which writes the attempt, the best source, the
 //! diff rows and the match, and whose verdict is the one the search sees. The native score only ever ranks candidates that are not
@@ -175,6 +177,8 @@ pub struct Plan {
     /// A C source the compiler cannot compile is retried by the app as C++ (a toolchain that compiles C++ too, `compiler.build`): the
     /// native path keeps what compiles as C (the app's result, unchanged) and hands every failure of the C compile to the app.
     pub cplusplus_retry: bool,
+    /// The processor this plan's target is linked for: `mips` (the default) or `arm` (deep_arm.rs).
+    pub processor: String,
 }
 
 impl Plan {
@@ -213,6 +217,7 @@ impl Plan {
             project_inputs: value["project_inputs"].clone(),
             max_bytes: value["max_bytes"].as_u64().map(|n| n as usize).unwrap_or(MAX_SOURCE_BYTES),
             cplusplus_retry: value["cplusplus_retry"].as_bool().unwrap_or(false),
+            processor: value["processor"].as_str().unwrap_or("mips").to_string(),
         })
     }
 
@@ -402,6 +407,11 @@ impl Shared {
 
     /// The real link-and-score: `mips_rom::link_bytes` against the project's ROM, then the prepared comparison's summary.
     pub fn rom_linker(plan: &Plan) -> Result<Linker, String> {
+        match plan.processor.as_str() {
+            "mips" => {}
+            "arm" => return crate::deep_arm::linker(plan),
+            other => return Err(format!("the native judge cannot link for `{other}`")),
+        }
         let project = rom_project::Project::load(plan.project_inputs.clone())?;
         let comparison = mips_diff::PreparedComparison::from_value(&plan.comparison)?.ok_or("the target cannot be compared natively")?;
         let (target, offset, align) = (plan.target.clone(), plan.rom_offset, plan.align_branches);
@@ -593,7 +603,8 @@ impl Shared {
             Ok(Compiled::Failed) => return Native::Failed,
             Err(message) => return Native::Declined(message),
         };
-        if needs_unmangle(&object) {
+        // (the app's ARM link reads the object's names as they are)
+        if self.plan.processor == "mips" && needs_unmangle(&object) {
             return Native::Declined("names the app's unmangler may rewrite".into());
         }
         match (self.link)(&object) {
@@ -899,6 +910,7 @@ mod tests {
             project_inputs: Value::Null,
             max_bytes: 1000,
             cplusplus_retry: false,
+            processor: "mips".into(),
         }
     }
 

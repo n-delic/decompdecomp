@@ -15,7 +15,7 @@ checksum; its built ROM isn't committed).
 - export.py, export_build.py: luvdis assembly for the functions still in assembly, the matched C built with agbcc, and
   a tree whose build rebuilds the cartridge byte for byte.
 - The ARM/Thumb judge is arch/arm.py's (`ArmTarget`, `link`): each candidate is linked at its ROM address and compared
-  byte for byte.
+  byte for byte. The Deep Permuter's misses are scored in the gateway (gateway/src/deep_arm.rs, `rust_deep_judge`).
 
 Compilers: agbcc, old_agbcc for the parts built with the older build (compiler ranges, found by matches and the
 judge's survey), and agbcc_arm for ARM functions (ranges set when they're split).
@@ -42,6 +42,7 @@ class GameBoyAdvance(Console):
     short = "GBA"
     status = BETA  # its demo builds; no real game has been split and rebuilt byte for byte yet
     arch = "arm"
+    rust_deep_judge = "arm"  # gateway/src/deep_arm.rs
     big_endian = False
     mode = ROM
     layout = "luvdis"

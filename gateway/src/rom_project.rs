@@ -199,7 +199,7 @@ impl Project {
     }
 }
 
-fn automatic_address(name: &str) -> Option<i64> {
+pub(crate) fn automatic_address(name: &str) -> Option<i64> {
     let name = name.strip_suffix('\n').unwrap_or(name);
     let (prefix, tail) = name.split_once('_')?;
     if !matches!(

@@ -82,9 +82,10 @@ def _supports(exe):
             _PROBED[key + '#all_repairs'] = _PROBED[key] and '--search-profile' in text
             _PROBED[key + '#records'] = _PROBED[key + '#native'] and '--records-scope' in text
             _PROBED[key + '#seeds'] = _PROBED[key] and '--seed-candidates' in text
+            _PROBED[key + '#arm'] = _PROBED[key + '#native'] and 'judge plans: mips, arm' in text
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = _PROBED[key + '#records'] = False
-            _PROBED[key + '#seeds'] = False
+            _PROBED[key + '#seeds'] = _PROBED[key + '#arm'] = False
     return _PROBED[key]
 
 
@@ -132,6 +133,9 @@ def _native_judge(exe, net, slug, name):
         return None
     from . import deep_judge_plan
     try:
+        proj = net.project_row(slug)
+        if deep_judge_plan.processor_of(net.console(proj), proj) == 'arm' and not _PROBED.get(str(exe) + '#arm'):
+            return None  # an older gateway cannot read an ARM plan: the app's judge
         return deep_judge_plan.prepare(net, slug, name)
     except Exception:  # noqa: BLE001 - the native judge is an optimisation: whatever stops its plan leaves the app's judge
         log.exception('The native judge could not be planned for %s; the app judges its candidates.', name)
