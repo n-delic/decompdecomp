@@ -97,3 +97,23 @@ def test_sn_gcc_281_libgcc_division_is_sdk_c_bound_to_its_image(monkeypatch, dig
     assert size in sdk_linked.SIZES
     assert sdk_linked.identify(bytes(size), '0'*40) is None
     assert sdk_linked.identify(bytes(size + 4), image) is None
+
+
+def test_reviewed_entries_split_a_verified_merged_body(monkeypatch):
+    from decompnet.rom.split import AsmLine, RomFunction
+
+    words = (0x24020001, 0x03e00008, 0, 0x24020002, 0x03e00008, 0)
+    image = b''.join(word.to_bytes(4, 'big') for word in words)
+    base = 0x80001000
+    monkeypatch.setattr(sdk_linked, '_REVIEWED_IMAGE', hashlib.sha1(image).hexdigest())
+    monkeypatch.setattr(sdk_linked, '_REVIEWED_BLOCKS', [(0, 24, hashlib.sha256(image).hexdigest())])
+    monkeypatch.setattr(sdk_linked, '_REVIEWED_ENTRIES', [(0, 12), (12, 24)])
+    lines = [AsmLine(i * 4, base + i * 4, word, '', '') for i, word in enumerate(words)]
+    fn = RomFunction('merged', base, 0, 'code', lines, '', set())
+    result = SimpleNamespace(functions=[fn])
+
+    sdk_linked.split_reviewed_entries(result, image)
+    assert [(part.rom, part.size) for part in result.functions] == [(0, 12), (12, 12)]
+    result.functions[:] = [fn]
+    sdk_linked.split_reviewed_entries(result, image[:-1] + b'\x01')
+    assert result.functions == [fn]

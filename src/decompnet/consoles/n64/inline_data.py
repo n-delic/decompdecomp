@@ -91,8 +91,39 @@ def spans(image):
     yield from data_spans(image)
 
 
+# Unentered alignment words verified against this complete image. The first
+# word sits after a closed CPU return and just before the RSP image.
+_REVIEWED_PADDING_IMAGE = '9672fa010a06adf01074c9720ee46031f5d9e101'
+_REVIEWED_PADDING = (
+    (0x4D1DC, 0x4D1E0),
+    (0x50FA8, 0x50FAC),
+    (0x516B4, 0x516B8),
+    (0x51D4C, 0x51D50),
+    (0x5242C, 0x52430),
+    (0x527BC, 0x527C0),
+    (0x532D8, 0x532DC),
+    (0x54EF4, 0x54EF8),
+    (0x5698C, 0x56990),
+    (0x56D08, 0x56D0C),
+    (0x56F48, 0x56F4C),
+    (0x56F9C, 0x56FA0),
+    (0x57104, 0x57108),
+    (0x594D4, 0x594D8),
+    (0x5966C, 0x59670),
+    (0x59C1C, 0x59C20),
+    (0x59D18, 0x59D1C),
+    (0x59F08, 0x59F0C),
+    (0x5A688, 0x5A68C),
+    (0x5FE4C, 0x5FE50),
+    (0x5FF58, 0x5FF5C),
+    (0x60078, 0x6007C),
+    (0x60544, 0x60548),
+)
+
 def data_spans(image):
     """Verified data and padding, excluding coprocessor code."""
+    if hashlib.sha1(image).hexdigest() == _REVIEWED_PADDING_IMAGE:
+        yield from _REVIEWED_PADDING
     # Long runs of zero and all-one words after a closed return are padding or
     # data, even when an all-one word happens to decode as an unaligned store.
     pattern = rb'\x03\xe0\x00\x08....((?:\x00\x00\x00\x00|\xff\xff\xff\xff){8,1024})'

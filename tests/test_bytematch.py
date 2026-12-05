@@ -238,6 +238,7 @@ def test_generate_verified_report_classifies_sdk_rsp_and_data(tmp_path, monkeypa
     descriptions = [
         ('matched', 0, {'c': 'src/matched.c'}),
         ('sdk', 8, {}),
+        ('matched_sdk', 56, {'c': 'src/matched_sdk.c'}),
         ('rsp', 16, {}),
         ('partial_rsp', 28, {}),
         ('constants', 32, {'asm': 'data.s'}),
@@ -271,14 +272,16 @@ def test_generate_verified_report_classifies_sdk_rsp_and_data(tmp_path, monkeypa
         sdk_entries={
             (base + 8, 8, 8): hashlib.sha256(image[8:16]).hexdigest(),
             (base + 48, 48, 8): hashlib.sha256(image[8:16]).hexdigest(),
+            (base + 56, 56, 8): hashlib.sha256(image[56:64]).hexdigest(),
         },
     )
     result = json.loads(result)
     by_category = {item['id']: item['measures'] for item in result['categories']}
-    assert by_category['sdk']['total_functions'] == by_category['rsp']['total_functions'] == 1
+    assert by_category['sdk']['total_functions'] == 2
+    assert by_category['sdk']['matched_functions'] == by_category['rsp']['total_functions'] == 1
     assert by_category['game']['total_functions'] == 4
     assert by_category['game']['matched_functions'] == 1
-    assert result['measures']['total_code'] == '48'
+    assert result['measures']['total_code'] == '56'
     assert 'main/constants' not in {unit['name'] for unit in result['units']}
 
 

@@ -185,6 +185,44 @@ _LIBULTRA['28629c79a40c2b06d321d062dd080c3c9630a4be'] = {
         ('__LeoBootGame2', 828, True, _LEO_REFERENCE),
 }
 _LIBULTRA['5fa5edaba83fc7f19b6e365b50fc6e14392baabf'] = _LIBULTRA['28629c79a40c2b06d321d062dd080c3c9630a4be']
+# Reviewed linked entries: the exception block agrees with a known SDK build,
+# and the memory copy, LookAt and RDB helpers agree with their library sources.
+_REVIEWED_IMAGE = '9672fa010a06adf01074c9720ee46031f5d9e101'
+_REVIEWED_ENTRIES = (
+    (0x560A0, 0x563C0, '3b658d3205867a5ab71eb35781e21e272b6dfa47afce083646da1960d1f5af19',
+     'bcopy', False, 'libc/bcopy.s'),
+    (0x563C0, 0x56920, '778588cbdef3da125fb6ff2f7a3e9b48a62a764957fe1c196b20e1edca26a0c8',
+     'guLookAtReflectF', True, 'gu/lookatref.c'),
+    (0x56920, 0x5698C, 'cb86a80ef42c01e10e97eeac3924cd3ae2a11d793a9754c57a7299f366c20ec9',
+     'guLookAtReflect', True, 'gu/lookatref.c'),
+    (0x5AB20, 0x5AB54, '072951807f98765f04fc200c49d312665844841e854a09d825c5d9117b9dc33a',
+     '__osExceptionPreamble', False, 'os/exceptasm.s'),
+    (0x5AB54, 0x5B520, '5688db340e243cac7219cad2ef9de9b980c922c511851e516e45cc2ac14fa168',
+     '__osException', False, 'os/exceptasm.s'),
+    (0x5B520, 0x5B610, '44a5811acd6c9d8c624ab8da48e6c3bad35d96c86856fceabc92e0a42d42635c',
+     'send_mesg', False, 'os/exceptasm.s'),
+    (0x5B770, 0x5B8EC, '8f818460db32a9bf40fef16a41ecfc0058072e6d40cdc4d090d74c8f2f24c4d6',
+     '__osDispatchThread', False, 'os/exceptasm.s'),
+    (0x5B8EC, 0x5B8F8, '9b418ced657ef8b811832ed16cab49bf4c01c7217a236fd3e856b9ed8311daf5',
+     '__osCleanupThread', False, 'os/exceptasm.s'),
+    (0x5B900, 0x5B974, 'aa8a7d45246e34dab1dec1a77349a9cd2cf9d19224c09ec31c3ab37f00934fc6',
+     'osInitRdb', True, 'os/initrdb.c'),
+)
+_LIBULTRA[_REVIEWED_IMAGE] = {
+    digest: (name, end - start, from_c, source)
+    for start, end, digest, name, from_c, source in _REVIEWED_ENTRIES
+}
+# A split can trim the final alignment nop from the memory-copy routine.
+_LIBULTRA[_REVIEWED_IMAGE]['7a8576245f42a86f8db2583eda5f1e2ae908120fa2abda59d18eb9e53c614ad5'] = (
+    'bcopy', 796, False, 'libc/bcopy.s',
+)
+# The original report can still have adjacent SDK entries in one unit.
+_REVIEWED_BLOCKS = (
+    (0x560A0, 0x5698C, '317b9dd7244850c34d5f651c712c83a407f84d356c77251d22a813021f3fff91'),
+    (0x5AB20, 0x5B610, '639af5884afddda838418fa701108bc172cf25307a9ce7e914963cb7620cdb65'),
+    (0x5B770, 0x5B974, 'd5f5ae7a9075d1f6db1fc5e63d7b57ba2188bdf394eae6decd810168e950e379'),
+)
+
 SIZES = tuple(sorted({size for entries in _KNOWN.values() for _, size in entries.values()}
                      | {entry[1] for entries in _LIBULTRA.values() for entry in entries.values()}))
 
@@ -275,3 +313,38 @@ def _split_cleanup_padding(result,digest):
         head, tail = split_function(fn, cleanup, f'func_{cleanup:08X}')
         result.functions[index:index+2] = [head, tail]
         return
+
+
+def reviewed_spans(image: bytes):
+    """SDK spans for verified exports, including legacy merged report units."""
+    if hashlib.sha1(image).hexdigest() != _REVIEWED_IMAGE:
+        return
+    for start, end, digest in _REVIEWED_BLOCKS:
+        if hashlib.sha256(image[start:end]).hexdigest() == digest:
+            yield start, end
+
+
+def split_reviewed_entries(result, image: bytes) -> None:
+    """Separate the reviewed SDK entry points when the disassembler merged them."""
+    spans = tuple(reviewed_spans(image))
+    if not spans:
+        return
+    from ...rom.split import split_function
+
+    cuts = sorted({bound for start, end, *_ in _REVIEWED_ENTRIES for bound in (start, end)})
+    functions = []
+    for fn in result.functions:
+        if fn.rom is None:
+            functions.append(fn)
+            continue
+        boundaries = [cut for cut in cuts if fn.rom < cut < fn.rom + fn.size]
+        if boundaries and any(start <= fn.rom and fn.rom + fn.size <= end for start, end in spans):
+            body = b''.join(line.word.to_bytes(4, 'big') for line in fn.lines)
+            if body == image[fn.rom:fn.rom + fn.size]:
+                for cut in boundaries:
+                    address = fn.vram + cut - fn.rom
+                    head, fn = split_function(fn, address, f'func_{address:08X}')
+                    if any(line.word for line in head.lines):
+                        functions.append(head)
+        functions.append(fn)
+    result.functions[:] = functions

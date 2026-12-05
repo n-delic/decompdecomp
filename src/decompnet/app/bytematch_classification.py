@@ -10,7 +10,7 @@ from .source_assembly import verified
 def sdk_entries(store, proj, net=None):
     """Map the original SDK entry and extent to the digest of its linked bytes."""
     rows = store.all(
-        "SELECT * FROM functions WHERE project_id=? AND status='asm' AND rom_offset IS NOT NULL", proj['id'],
+        "SELECT * FROM functions WHERE project_id=? AND status IN ('asm', 'matched') AND rom_offset IS NOT NULL", proj['id'],
     )
     if not rows:
         return {}
@@ -55,7 +55,7 @@ def classify(stage, manifest, units, sdk):
     for unit in units:
         name = unit['name']
         entry = entries.get(name)
-        if not entry or entry.get('c'):
+        if not entry:
             continue
         rom, vram = entry.get('rom'), entry.get('vram')
         primary = [fn for fn in unit.get('functions', []) if fn['name'] == entry['name']]
@@ -65,7 +65,8 @@ def classify(stage, manifest, units, sdk):
         if size <= 0 or not 0 <= rom <= len(image) - size:
             continue
         if category := next((kind for kind, spans in ranges.items()
-                             if any(start <= rom and rom + size <= end for start, end in spans)), None):
+                             if (kind == 'sdk' or not entry.get('c'))
+                             and any(start <= rom and rom + size <= end for start, end in spans)), None):
             kinds[name] = category
             continue
         body = image[rom:rom + size]
@@ -77,7 +78,7 @@ def classify(stage, manifest, units, sdk):
         ):
             kinds[name] = 'sdk'
             continue
-        if asm := entry.get('asm'):
+        if (asm := entry.get('asm')) and not entry.get('c'):
             path = inside(stage, asm)
             if path.is_file() and split.describes_data(path, entry['name'], rom, vram, size):
                 kinds[name] = 'data'

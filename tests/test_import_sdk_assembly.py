@@ -90,7 +90,7 @@ def test_full_bytes_endianness_size_and_no_relocation_requirement(tmp_path,monke
     assert pack.identify(BODY[:-1]+b'\1') is None
     from decompnet.app.sdk_assembly import known_proof
     proj={'config':json.dumps({'kind':'rom','compiler':{'toolchain':'gcc-2.7.2-kmc'}})}
-    assert known_proof(N64,proj,{'target':BODY,'relocs':'[[0,4,123]]'}) is None
+    assert known_proof(N64,proj,{'target':BODY,'size':len(BODY),'relocs':'[[0,4,123]]'}) is None
 
 
 def test_leo_linked_identity_requires_the_complete_exact_body(monkeypatch):

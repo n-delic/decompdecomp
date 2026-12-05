@@ -277,7 +277,8 @@ class Nintendo64(Console):
         from .inline_data import data_spans
         from .rsp_prefix import audio_spans, graphics_spans
 
-        return {'rsp': [*audio_spans(image), *graphics_spans(image)], 'data': list(data_spans(image))}
+        return {'rsp': [*audio_spans(image), *graphics_spans(image)], 'data': list(data_spans(image)),
+                'sdk': list(sdk_linked.reviewed_spans(image))}
 
     def sdk_without_source(self, corpora):
         # n_audio (libn_audio / libgn_audio, the app's table or the user's archives): ultralib has none of its C. A
@@ -447,7 +448,9 @@ class Nintendo64(Console):
         result = super().split_game(workdir, picked, symbols=symbols, log=log)
         result = finish_import(result, workdir, picked.filename, self, symbols=symbols, log=log)
         sdk_linked.split_scheduler(result, picked.info.get('sha1', ''))
-        recover_terminal_display_lists(result, (workdir / result.image).read_bytes(), log)
+        image = (workdir / result.image).read_bytes()
+        sdk_linked.split_reviewed_entries(result, image)
+        recover_terminal_display_lists(result, image, log)
         add_to_split(result, workdir, picked.data, log)
         return result
 

@@ -144,7 +144,9 @@ def linked_report(report: dict, manifest: dict, sdk_entries=None, *, kinds=None)
         primary = [fn for fn in unit.get('functions', []) if entry and fn['name'] == entry['name']]
         metadata = unit.get('metadata', {})
         complete = bool(entry and entry.get('c'))
-        category = (kinds or {}).get(unit['name']) if not complete else None
+        category = (kinds or {}).get(unit['name'])
+        if complete and category != 'sdk':
+            category = None
         if category == 'data':
             changed = True
             continue
