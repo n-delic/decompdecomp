@@ -367,8 +367,11 @@ class Settings:
                     raise ValueError("the context size is a number of tokens, like 16384" if k == "context_tokens"
                                      else "the session limit is a number, like 1") from None
         current = self.endpoint(str(data.get("id") or ""))
-        preset = API_PRESETS.get(str(data.get("provider") or (current or {}).get("provider") or "custom"), {})
+        provider = str(data.get("provider") or (current or {}).get("provider") or "custom")
+        preset = API_PRESETS.get(provider, {})
         for k in ("base_url", "model"):  # "Add" on an empty form added an endpoint that failed only when started
+            if k == "model" and provider == "openai":
+                continue
             if k in data and not str(data[k] or "").strip() and not preset.get(k):
                 raise ValueError("Give the endpoint's API address and model, like https://api.deepseek.com/v1 and "
                                  "deepseek-chat.")
@@ -456,12 +459,16 @@ def spread_sessions(settings: Settings, manager, picked: list[str], count: int, 
         entry = endpoint_entry(first | typed)
         if first and entry["base_url"].rstrip("/") != first["base_url"].rstrip("/"):
             entry.pop("api_key", None)
-        if not entry.get("base_url") or not entry.get("model"):
+        if not entry.get("base_url"):
             raise ValueError("add an API endpoint first (Agents & models): its address and model")
+        if not entry["model"]:
+            raise ValueError("Choose an API model before starting an agent.")
         return [(entry, count)]
     eps = [settings.endpoint(e) for e in picked]
     if any(e is None for e in eps):
         raise ValueError("an endpoint you picked isn't saved any more: pick again")
+    if not str(given.get("model") or "").strip() and any(not e["model"] for e in eps):
+        raise ValueError("Choose an API model before starting an agent.")
     busy = {e["id"]: sum(1 for x in manager.sessions.values() if x.options.get("endpoint") == e["id"]
                          and x.state in ("starting", "working", "waiting") and not x.stop.is_set()) for e in eps}
     plan = {e["id"]: 0 for e in eps}

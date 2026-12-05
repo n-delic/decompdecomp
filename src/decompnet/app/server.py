@@ -256,6 +256,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         now = options | (session_options(saved) if saved is not None else {})
         if options.get("picked_model"):
             now["model"] = str(options["picked_model"])
+        elif not now.get("model") and options.get("model"):
+            now["model"] = options["model"]
         return now
     manager.options_now = options_now
     def resume_work():

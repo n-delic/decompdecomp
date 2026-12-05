@@ -1011,16 +1011,19 @@ def test_api_models_are_discovered_and_started_only_on_their_saved_endpoint(tmp_
     assert "secret-one" not in json.dumps(saved) and "secret-two" not in json.dumps(saved)
 
 
-def test_an_endpoint_lists_at_most_100_models(tmp_path, monkeypatch):
-    """An OpenAI-compatible server may list hundreds of models; the launcher's picker shows this many at most."""
+@pytest.mark.parametrize("provider", ["custom", "openai"])
+def test_endpoint_model_catalog(tmp_path, monkeypatch, provider):
+    """OpenAI exposes the whole catalog for the saved key, including with no default model."""
     from decompnet.app import support
     from decompnet.app.routes import setup
 
     from .test_loading import tiny_game
 
     settings = support.Settings(tmp_path / "settings.json")
-    entry = settings.save_endpoint({"provider": "custom", "name": "many", "base_url": "http://many.test/v1",
-                                    "model": "fallback"})
+    entry = settings.save_endpoint(
+        {"provider": "openai", "api_key": "sk-test", "model": ""} if provider == "openai"
+        else {"provider": "custom", "base_url": "http://many.test/v1", "model": "fallback"}
+    )
     settings.save()
     net = RomNetwork(tmp_path / "decomp.db", tmp_path)
     tiny_game(net)
@@ -1033,12 +1036,21 @@ def test_an_endpoint_lists_at_most_100_models(tmp_path, monkeypatch):
         def json(self):
             return {"data": [{"id": f"model-{i}"} for i in range(setup.MAX_ENDPOINT_MODELS + 1)]}
 
-    monkeypatch.setattr(setup.httpx, "get", lambda url, **kwargs: Response())
+    def get(url, *, headers, timeout):
+        if provider == "openai":
+            assert url == "https://api.openai.com/v1/models"
+            assert headers == {"Authorization": "Bearer sk-test"}
+        return Response()
+
+    monkeypatch.setattr(setup.httpx, "get", get)
     client = TestClient(mcp.streamable_http_app(transport_security=security, host="127.0.0.1"),
                         base_url=f"http://127.0.0.1:{PORT}", headers=WINDOW)
     models = client.get(f"/api/endpoints/models?id={entry['id']}").json()["models"]
-    assert len(models) == setup.MAX_ENDPOINT_MODELS
-    assert models[0]["id"] == "model-0" and models[-1]["id"] == f"model-{setup.MAX_ENDPOINT_MODELS - 1}"
+    if provider == "openai":
+        assert [model["id"] for model in models] == sorted(f"model-{i}" for i in range(setup.MAX_ENDPOINT_MODELS + 1))
+    else:
+        assert len(models) == setup.MAX_ENDPOINT_MODELS
+        assert models[0]["id"] == "model-0" and models[-1]["id"] == f"model-{setup.MAX_ENDPOINT_MODELS - 1}"
 
 
 def test_anthropic_endpoint_lists_its_models_with_its_own_headers(tmp_path, monkeypatch):
@@ -1080,7 +1092,11 @@ def test_anthropic_endpoint_lists_its_models_with_its_own_headers(tmp_path, monk
     assert "Authorization" not in asked["headers"]
 
 
-def test_a_picked_api_model_survives_restart_and_resume(tmp_path, monkeypatch):
+@pytest.mark.parametrize("endpoint_data", [
+    {"provider": "custom", "base_url": "http://one.test/v1", "model": "endpoint-default"},
+    {"provider": "openai", "api_key": "sk-test"},
+])
+def test_a_picked_api_model_survives_restart_and_resume(tmp_path, monkeypatch, endpoint_data):
     """A helper started on the endpoint's second model came back on its default after a restart, which recorded its
     costs against the wrong model."""
     from decompnet.app import support
@@ -1088,8 +1104,7 @@ def test_a_picked_api_model_survives_restart_and_resume(tmp_path, monkeypatch):
     from .test_loading import tiny_game
 
     settings = support.Settings(tmp_path / "settings.json")
-    entry = settings.save_endpoint({"provider": "custom", "name": "one", "base_url": "http://one.test/v1",
-                                    "model": "endpoint-default"})
+    entry = settings.save_endpoint(endpoint_data)
     settings.save()
     net = RomNetwork(tmp_path / "decomp.db", tmp_path)
     tiny_game(net)

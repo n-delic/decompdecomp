@@ -187,7 +187,11 @@ def register(app: App) -> None:
                 rows = []
             models = [{"id": str(row["id"]), "name": str(row.get("name") or row.get("display_name") or row["id"])}
                       for row in rows if isinstance(row, dict) and row.get("id")]
-            return JSONResponse({"models": models[:MAX_ENDPOINT_MODELS]})
+            if entry["provider"] == "openai":
+                models = sorted({model["id"]: model for model in models}.values(), key=lambda model: model["id"])
+            else:
+                models = models[:MAX_ENDPOINT_MODELS]
+            return JSONResponse({"models": models})
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, TypeError):
             return JSONResponse({"models": [], "unavailable": True})
 
@@ -286,7 +290,9 @@ def register(app: App) -> None:
                 if requested_models:
                     if any(not isinstance(model, dict) or not model.get("endpoint") for model in requested_models):
                         raise ValueError("choose API models from a saved endpoint")
-                    choices = [(str(model["endpoint"]), str(model["model"])) for model in requested_models]
+                    choices = [(str(model["endpoint"]), str(model.get("model") or "").strip()) for model in requested_models]
+                    if any(not model for _, model in choices):
+                        raise ValueError("Choose an API model before starting an agent.")
                     entries = {eid: settings.endpoint(eid) for eid, _ in choices}
                     if any(entry is None for entry in entries.values()):
                         raise ValueError("an endpoint you picked isn't saved any more: pick again")

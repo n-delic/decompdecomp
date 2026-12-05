@@ -657,7 +657,7 @@ function modelOptions(a) {
 function selectableModels(a) {
   if (a.uses_endpoints) {
     const eps = (S.st.settings.endpoints || []).filter((e) => (LZ.eps || []).includes(e.id));
-    const listed = eps.flatMap((e) => (LZ.endpointModels[e.id] || []).map((m) => ({
+    const listed = eps.flatMap((e) => (LZ.endpointModels[e.id]?.models || []).map((m) => ({
       id: `${e.id}::${m.id}`, endpoint: e.id, model: m.id, name: `${e.name} · ${m.name}`,
     })));
     for (const chosen of LZ.models) if (typeof chosen === "object" && eps.some((e) => e.id === chosen.endpoint) &&
@@ -820,24 +820,33 @@ function renderLauncher(box, compact = true) {
     const live = new Set(eps.map((e) => e.id));
     LZ.models = LZ.models.filter((m) => typeof m === "object" && live.has(m.endpoint));
     if (LZ.apiSingleModel && !live.has(LZ.apiSingleModel.endpoint)) LZ.apiSingleModel = null;
-    for (const e of eps) if (LZ.eps.includes(e.id) && !LZ.endpointModels[`loaded:${e.id}`] && !LZ.endpointModels[`loading:${e.id}`]) {
-      LZ.endpointModels[`loading:${e.id}`] = true;
+    const catalog = LZ.endpointModels;
+    const picked = eps.filter((e) => LZ.eps.includes(e.id));
+    for (const e of picked) if (!LZ.adding && !catalog[e.id]) {
+      const entry = catalog[e.id] = { models: [], loading: true };
       api(`/api/endpoints/models?id=${encodeURIComponent(e.id)}`).then((result) => {
-        LZ.endpointModels[e.id] = result.models || [];
-        LZ.endpointModels[`loaded:${e.id}`] = true;
-        if (box.isConnected) renderLauncher(box, compact);
-      }).catch(() => { LZ.endpointModels[e.id] = []; LZ.endpointModels[`loaded:${e.id}`] = true; if (box.isConnected) renderLauncher(box, compact); });
+        entry.models = result.models || [];
+      }).catch(() => {}).finally(() => {
+        entry.loading = false;
+        if (catalog === LZ.endpointModels && box.isConnected && !LZ.adding && LZ.kind === a.id) {
+          renderLauncher(box, compact);
+        }
+      });
     }
+    const loading = picked.some((e) => catalog[e.id]?.loading);
+    const needsModel = picked.some((e) => !e.model);
+    const modelPrompt = needsModel ? "Choose a model…" : `Default · ${picked[0]?.model || "endpoint model"}`;
     body = eps.length && !LZ.adding ? `<div class="ep-pick">${eps.map((e) => `<label class="check inline"><input type="checkbox" data-ep="${esc(e.id)}" ${LZ.eps.includes(e.id) ? "checked" : ""}>
-        <span><b>${esc(e.name)}</b> <span class="mono small">${esc(e.model)}</span><br><span class="muted small mono">${esc(hostOf(e.base_url))}${e.max_sessions ? ` · at most ${e.max_sessions} at once` : ""}</span></span></label>`).join("")}</div>
+        <span><b>${esc(e.name)}</b> <span class="mono small">${esc(e.model || "Choose model at launch")}</span><br><span class="muted small mono">${esc(hostOf(e.base_url))}${e.max_sessions ? ` · at most ${e.max_sessions} at once` : ""}</span></span></label>`).join("")}</div>
       <p class="muted small">${eps.length > 1 ? "Tick several to spread the sessions across them. " : ""}<a class="link" href="#/agents">Manage endpoints</a> · <button type="button" class="link-btn" data-act="add-ep">Add one</button></p>`
       : `<div class="lz-fields">${endpointFields({ provider: "deepseek" }, compact)}</div>${eps.length ? `<p class="muted small"><button type="button" class="link-btn" data-act="pick-ep">Back to your endpoints</button></p>` : ""}`;
     const apiModels = selectableModels(a);
-    const singleOptions = [{ id: "", name: `Default · ${eps.find((e) => LZ.eps.includes(e.id))?.model || "endpoint model"}` },
+    const singleOptions = [{ id: "", name: modelPrompt, disabled: needsModel },
       ...apiModels.map((m) => ({ id: m.id, name: m.name })), { id: "__multiple", name: "Multiple models" }, { id: "__other", name: "Another model…" }];
     const selectedApi = LZ.apiSingleModel ? `${LZ.apiSingleModel.endpoint}::${LZ.apiSingleModel.model}` : "";
     const singleCustom = LZ.apiSingleModel && !apiModels.some((m) => m.id === selectedApi);
-    body = why + body + (eps.length && !LZ.adding ? `<label class="field"><span>Model</span><select data-f="api-model">${singleOptions.map((o) => `<option value="${esc(o.id)}" ${(LZ.multiple ? o.id === "__multiple" : singleCustom ? o.id === "__other" : o.id === selectedApi) ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select></label>
+    body = why + body + (eps.length && !LZ.adding ? `<label class="field"><span>Model</span><select data-f="api-model">${singleOptions.map((o) => `<option value="${esc(o.id)}" ${o.disabled ? "disabled" : ""} ${(LZ.multiple ? o.id === "__multiple" : singleCustom ? o.id === "__other" : o.id === selectedApi) ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select>
+      ${loading ? '<span class="muted small" role="status">Loading models…</span>' : picked.length && !apiModels.length ? '<span class="muted small">No models listed. Choose “Another model…” to enter a model ID.</span>' : ""}</label>
       ${LZ.multiple ? `<div class="field"><span>Choose models</span><div class="lz-models">${apiModels.map((m) => `<label class="check inline"><input type="checkbox" data-model-choice="${esc(m.id)}" ${LZ.models.some((x) => x.endpoint === m.endpoint && x.model === m.model) ? "checked" : ""}><span>${esc(m.name)}</span></label>`).join("")}</div>${apiModels.length ? `<span class="muted small" data-model-limit>Each selected model gets ${LZ.count} session${LZ.count === 1 ? "" : "s"}.</span>` : `<span class="muted small">Model listing unavailable; type a model name below and add it for the selected endpoints.</span>`}</div>` : ""}
       ${!LZ.multiple && (singleCustom || LZ.apiCustomModel) ? `<input data-f="api-custom" class="mono lz-custom" placeholder="API model name" value="${esc(LZ.apiCustomModel || LZ.apiSingleModel?.model || "")}">` : ""}
       ${LZ.multiple ? `<div class="row"><input data-f="api-custom" class="mono" placeholder="API model name"><button type="button" class="ghost small-btn" data-act="add-api-model">Add model to selected endpoints</button></div>` : ""}${effortField(a)}` : "");
@@ -926,9 +935,14 @@ function renderLauncher(box, compact = true) {
   const label = () => {
     const btn = box.querySelector('[data-act="start"]');
     if (btn) {
-      btn.textContent = launchLabel(a, LZ.model, LZ.count, LZ.models);
+      const savingOpenAI = box.querySelector('[data-f="prov"]')?.value === "openai" &&
+        !box.querySelector('[data-f="model"]').value.trim();
+      btn.textContent = savingOpenAI ? "Save endpoint and choose a model" : launchLabel(a, LZ.model, LZ.count, LZ.models);
       const total = (LZ.multiple ? LZ.models.length : 1) * LZ.count;
-      btn.disabled = (LZ.multiple && !LZ.models.length) || total > MAX_PER_START;
+      const needsApiModel = a.uses_endpoints && !LZ.adding && !box.querySelector('[data-f="prov"]') &&
+        (S.st.settings.endpoints || []).some((e) => (LZ.eps || []).includes(e.id) && !e.model);
+      btn.disabled = (LZ.multiple && !LZ.models.length) || total > MAX_PER_START ||
+        (needsApiModel && !LZ.multiple && !LZ.apiSingleModel?.model?.trim());
     }
     const limit = box.querySelector("[data-model-limit]");
     if (limit) limit.textContent = `Each selected model gets ${LZ.count} session${LZ.count === 1 ? "" : "s"}.`;
@@ -960,6 +974,7 @@ function renderLauncher(box, compact = true) {
   if (apiCustom && !LZ.multiple) apiCustom.oninput = () => {
     LZ.apiCustomModel = apiCustom.value.trim();
     if (LZ.apiSingleModel) LZ.apiSingleModel.model = LZ.apiCustomModel;
+    label();
   };
   box.querySelectorAll("[data-model-choice]").forEach((c) => {
     c.onchange = () => {
@@ -975,7 +990,7 @@ function renderLauncher(box, compact = true) {
   box.querySelectorAll("[data-step]").forEach((b) => { b.onclick = () => { LZ.count = Math.max(1, Math.min(MAX_AT_ONCE, LZ.count + Number(b.dataset.step))); box.querySelector(".stepper output").textContent = LZ.count; label(); }; });
   const per = box.querySelector('[data-f="per"]');
   if (per) per.onchange = () => { LZ.per = Math.max(1, Math.min(MAX_PER_SESSION, Number(per.value) || S.st.settings.per_session)); };
-  wireEndpointFields(box);
+  wireEndpointFields(box, label);
   box.querySelectorAll("[data-ep]").forEach((c) => { c.onchange = () => {
     LZ.eps = [...box.querySelectorAll("[data-ep]:checked")].map((x) => x.dataset.ep);
     LZ.models = LZ.models.filter((m) => LZ.eps.includes(m.endpoint));
@@ -999,7 +1014,14 @@ function renderLauncher(box, compact = true) {
     rerender();
   };
   const addEp = box.querySelector('[data-act="add-ep"]'), pickEp = box.querySelector('[data-act="pick-ep"]');
-  if (addEp) addEp.onclick = () => { LZ.adding = true; rerender(); };
+  if (addEp) addEp.onclick = () => {
+    LZ.adding = true;
+    LZ.apiSingleModel = null;
+    LZ.apiCustomModel = "";
+    LZ.multiple = false;
+    LZ.models = [];
+    rerender();
+  };
   if (pickEp) pickEp.onclick = () => { LZ.adding = false; rerender(); };
   const inst = box.querySelector('[data-act="install"]');
   if (inst) inst.onclick = async () => {
@@ -1025,10 +1047,18 @@ function renderLauncher(box, compact = true) {
     if (a.uses_endpoints) {
       if (box.querySelector('[data-f="prov"]')) {  // a new endpoint, typed in here: saved, then started on
         const before = new Set((S.st.settings.endpoints || []).map((e) => e.id));
-        try { S.st.settings = await api("/api/settings", { method: "POST", body: { endpoint: endpointData(box) } }); } catch (e) { return toast(esc(e.message), "err"); }
+        go.disabled = true;
+        try {
+          S.st.settings = await api("/api/settings", { method: "POST", body: { endpoint: endpointData(box) } });
+        } catch (e) {
+          return toast(esc(e.message), "err");
+        } finally {
+          go.disabled = false;
+        }
         const added = (S.st.settings.endpoints || []).find((e) => !before.has(e.id));
         LZ.eps = added ? [added.id] : LZ.eps;
         LZ.adding = false;
+        if (added && !added.model) return rerender();
       }
       if (!(LZ.eps || []).length) return toast("Tick an endpoint to start on.", "err");
       if (LZ.multiple) return startAgents(a, "", LZ.count, go, {}, LZ.models);
@@ -1042,25 +1072,52 @@ function renderLauncher(box, compact = true) {
   };
 }
 
+// Focused and boundary agents already use a datalist so users can type model IDs too.
+async function fillAgentModelList(input, list, agent, entry) {
+  const request = Symbol();
+  list.modelRequest = request;
+  input.value = agent?.uses_endpoints ? entry?.model || "" : agent?.default_model || "";
+  input.placeholder = entry && !entry.model ? "Choose or type a model ID" : "Agent default";
+  list.replaceChildren();
+  let models = agent?.models || [];
+  if (agent?.uses_endpoints && entry) {
+    const result = await api(`/api/endpoints/models?id=${encodeURIComponent(entry.id)}`).catch(() => null);
+    if (!list.isConnected || list.modelRequest !== request) return;
+    models = result?.models || [];
+  }
+  for (const model of models) {
+    const option = document.createElement("option");
+    option.value = model.id;
+    option.label = model.name || model.id;
+    list.append(option);
+  }
+}
+
 /* API endpoints: OpenAI-compatible servers (DeepSeek, a llama.cpp box on the network...) and Anthropic's own API, each
    with its own address, model and key. The same fields in the launcher and on the Agents & models page. */
 function hostOf(url) { return String(url || "").replace(/^\w+:\/\//, "").split("/")[0]; }
 function endpointFields(e, compact = false) {
   const presets = S.st.api_presets, prov = presets[e.provider] ? e.provider : "custom";
   return `<label class="field"><span>Provider</span><select data-f="prov">${Object.entries(presets).map(([k, p]) => `<option value="${k}" ${k === prov ? "selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>
-    <label class="field"><span>Model</span><input data-f="model" class="mono" value="${esc(e.model || presets[prov].model)}"></label>
+    <label class="field"><span data-endpoint-model-label>${prov === "openai" ? "Default model (optional)" : "Model"}</span><input data-f="model" class="mono" value="${esc(e.model ?? presets[prov].model)}" placeholder="${prov === "openai" ? "Choose when starting an agent" : ""}"></label>
     <label class="field wide"><span>API address</span><input data-f="base" class="mono" value="${esc(e.base_url || presets[prov].base_url)}" placeholder="http://gpu-box:8080/v1"></label>
     <label class="field wide"><span>API key (stored only on this computer, sent only to this address)</span><input data-f="key" type="password" placeholder="${e.has_key ? esc(e.api_key) : "paste your key (none for local models)"}" autocomplete="off"></label>
     ${compact ? "" : `<label class="field"><span>Name</span><input data-f="name" value="${esc(e.id ? e.name : "")}" placeholder="${esc(e.id ? e.name : "e.g. gpu-box")}"></label>
     <label class="field"><span>Context size (tokens)</span><input data-f="ctx" class="mono" inputmode="numeric" placeholder="automatic" value="${esc(String(e.context_tokens || ""))}"></label>
     <label class="field"><span>Sessions at once</span><input data-f="max" class="mono" inputmode="numeric" placeholder="no limit" value="${esc(String(e.max_sessions || ""))}"></label>`}`;
 }
-function wireEndpointFields(box) {
+function wireEndpointFields(box, changed = () => {}) {
   box.querySelectorAll('[data-f="prov"]').forEach((sel) => {
+    const scope = sel.closest(".ep-card, .lz-fields") || box;
+    const model = scope.querySelector('[data-f="model"]');
+    model.oninput = changed;
     sel.onchange = () => {
-      const p = S.st.api_presets[sel.value], scope = sel.closest(".ep-card, .lz-fields") || box;
-      scope.querySelector('[data-f="model"]').value = p.model;
+      const p = S.st.api_presets[sel.value], openai = sel.value === "openai";
+      scope.querySelector("[data-endpoint-model-label]").textContent = openai ? "Default model (optional)" : "Model";
+      model.placeholder = openai ? "Choose when starting an agent" : "";
+      model.value = p.model;
       scope.querySelector('[data-f="base"]').value = p.base_url;
+      changed();
     };
   });
 }
@@ -1074,6 +1131,9 @@ function endpointData(scope, id = "") {
 
 function showLaunch() {
   if (!S.st || !S.slug) return;
+  LZ.endpointModels = {};
+  const endpoints = S.st.settings.endpoints || [];
+  if (!LZ.eps?.some((id) => endpoints.some((e) => e.id === id)) && endpoints.length) LZ.eps = [endpoints[0].id];
   $("launchPop").hidden = false;
   $("phStart").setAttribute("aria-expanded", "true");
   renderLauncher($("launchPopBody"));

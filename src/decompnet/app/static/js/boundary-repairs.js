@@ -93,7 +93,12 @@ async function openBoundaryReview(initial='') {
   const available=(S.st.agents||[]).filter(a=>a.installed||a.uses_endpoints),kind=get('[data-boundary-kind]'),endpoint=get('[data-boundary-endpoint]'),model=get('[data-boundary-model]');
   for(const a of available){const o=document.createElement('option');o.value=a.id;o.textContent=a.name;kind.append(o);}
   for(const e of S.st.settings.endpoints||[]){const o=document.createElement('option');o.value=e.id;o.textContent=e.name;endpoint.append(o);}
-  const updateModel=()=>{const a=available.find(a=>a.id===kind.value),e=(S.st.settings.endpoints||[]).find(e=>e.id===endpoint.value);get('[data-boundary-endpoint-field]').hidden=!a?.uses_endpoints;model.value=a?.uses_endpoints?e?.model||'':a?.default_model||'';const list=get('#boundary-models');list.replaceChildren();for(const m of a?.models||[]){const o=document.createElement('option');o.value=m.id;o.textContent=m.name||m.id;list.append(o);}};
+  const updateModel=()=>{
+    const a=available.find(a=>a.id===kind.value);
+    const entry=a?.uses_endpoints ? (S.st.settings.endpoints||[]).find(e=>e.id===endpoint.value) : null;
+    get('[data-boundary-endpoint-field]').hidden=!a?.uses_endpoints;
+    fillAgentModelList(model,get('#boundary-models'),a,entry);
+  };
   kind.onchange=endpoint.onchange=updateModel;updateModel();get('[data-boundary-investigate]').disabled=!available.length;
   if(!available.length)get('[data-boundary-agent-status]').textContent='Configure an agent in Agents & models to request advice.';
   const read=async()=>{

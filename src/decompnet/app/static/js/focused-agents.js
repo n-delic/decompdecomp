@@ -19,9 +19,7 @@ function openFocusedAgent(slug, name) {
     const agent = available.find(a => a.id === kind.value);
     get('[data-focus-endpoint-field]').hidden = !agent?.uses_endpoints;
     const entry = (S.st.settings.endpoints || []).find(e => e.id === endpoint.value);
-    model.value = agent?.uses_endpoints ? entry?.model || '' : agent?.default_model || '';
-    const list = get('#focus-models'); list.replaceChildren();
-    for (const item of agent?.models || []) { const option = document.createElement('option'); option.value = item.id; option.textContent = item.name || item.id; list.append(option); }
+    fillAgentModelList(model, get('#focus-models'), agent, agent?.uses_endpoints ? entry : null);
   }
   kind.onchange = endpoint.onchange = updateModel; updateModel();
   const start = get('[data-focus-start]'), stop = get('[data-focus-stop]'), status = get('[data-focus-status]');
