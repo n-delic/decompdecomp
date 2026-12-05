@@ -372,3 +372,39 @@ def test_fork_revisions_update_in_order_and_accept_python_metadata_spelling():
 def test_branch_update_displays_the_fork_release_spelling(monkeypatch):
     monkeypatch.setattr(updates, '_get', lambda *_: b'version = "1.0.9+rr.2"\n')
     assert updates._branch_version('RetroReversing/decompdecomp', 'a' * 40) == '1.0.9-rr.2'
+
+
+def test_a_restart_builds_an_outdated_repair_library_before_it_stops_anything(monkeypatch):
+    # Built behind the new process, a new pin took effect only at the start after that one: two restarts.
+    from decompnet.app import native_library
+    order = []
+    monkeypatch.setattr(updates.time, 'sleep', lambda seconds: None)
+    monkeypatch.setattr(updates, 'restart', lambda *args, **kwargs: order.append('restart'))
+    monkeypatch.setattr(native_library, 'repair_library_outdated', lambda: True)
+    monkeypatch.setattr(native_library, 'ensure_repair_library', lambda: order.append('build') or True)
+    updater = updates.Updater(lambda: order.append('stop workers'), 1, 'secret')
+    updater.job = {'state': 'restarting', 'log': [], 'error': None}
+    updater._relaunch(False)
+    assert order == ['build', 'stop workers', 'restart']
+    assert any('ready' in line for line in updater.job['log'])
+
+
+def test_a_restart_goes_on_when_the_repair_library_is_current_or_cannot_be_built(monkeypatch):
+    from decompnet.app import native_library
+    order = []
+    monkeypatch.setattr(updates.time, 'sleep', lambda seconds: None)
+    monkeypatch.setattr(updates, 'restart', lambda *args, **kwargs: order.append('restart'))
+    monkeypatch.setattr(native_library, 'repair_library_outdated', lambda: False)
+    monkeypatch.setattr(native_library, 'ensure_repair_library', lambda: pytest.fail('a current library was built again'))
+    updater = updates.Updater(lambda: order.append('stop workers'), 1, 'secret')
+    updater.job = {'state': 'restarting', 'log': [], 'error': None}
+    updater._relaunch(False)
+
+    def broken():
+        raise OSError('no cargo')
+
+    monkeypatch.setattr(native_library, 'repair_library_outdated', lambda: True)
+    monkeypatch.setattr(native_library, 'ensure_repair_library', broken)
+    updater._relaunch(False)
+    assert order == ['stop workers', 'restart', 'stop workers', 'restart']
+    assert any('could not be built now (no cargo)' in line for line in updater.job['log'])

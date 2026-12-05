@@ -246,6 +246,20 @@ def _install(library: Path, package: Path, ref: str) -> bool:
     return True
 
 
+def repair_library_outdated(package: Path | None = None) -> bool:
+    """Whether the pinned Rust library is not the one installed: what a restart should build before it replaces the process, so
+    the new process starts on it (built behind the app instead, it only took effect at the start after that one)."""
+    package = package or package_folder()
+    pin = repair_library_pin()
+    if package is None or pin is None:
+        return False
+    try:
+        current = (package / "bin" / REPAIR_LIBRARY_MARK).read_text(encoding="ascii").strip()
+    except OSError:
+        current = ""
+    return current != pin["ref"] or not (package / "bin" / _rust_lib_name()).is_file()
+
+
 def ensure_repair_library(package: Path | None = None) -> bool:
     """Make the installed `decomprepair` package run its repairs on the pinned pure-Rust library. True when it does, now or already.
 

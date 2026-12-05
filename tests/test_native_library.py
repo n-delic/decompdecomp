@@ -104,3 +104,14 @@ def test_the_app_builds_the_kernels_before_anything_imports_the_library():
             "cli.run(None)\n")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "[]"
+
+
+def test_a_library_from_another_ref_is_outdated(package, monkeypatch):
+    monkeypatch.setattr(native_library, 'repair_library_pin', lambda: {'ref': 'new', 'url': 'https://x', 'sha256': 'y'})
+    bin_folder = package / 'bin'
+    bin_folder.mkdir(exist_ok=True)
+    (bin_folder / native_library._rust_lib_name()).write_bytes(b'lib')
+    (bin_folder / native_library.REPAIR_LIBRARY_MARK).write_text('old', encoding='ascii')
+    assert native_library.repair_library_outdated(package)
+    (bin_folder / native_library.REPAIR_LIBRARY_MARK).write_text('new', encoding='ascii')
+    assert not native_library.repair_library_outdated(package)

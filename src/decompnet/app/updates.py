@@ -354,12 +354,28 @@ class Updater:
         self.job["state"] = "restarting"
         self.job["log"].append("restarting decompdecomp")
         time.sleep(1)  # the page sees "restarting" before the server goes away
+        self._build_repair_library()
         try:
             self.before_restart()
             restart(self.port, self.secret, window.is_open())
         except (OSError, NetworkError) as e:  # still the old version: say so (`decomp` starts the new one)
             self.job.update(state="error", error=f"{'the update is installed, but ' if installed else ''}restarting failed ({e}): "
                                                    "quit decompdecomp and start it again")
+
+    def _build_repair_library(self) -> None:
+        """Build the pinned Rust repair library before anything stops, while the app keeps working, so the process the restart
+        starts loads it. Built behind the new process instead, it took a second restart to use. A failed build only costs speed:
+        the restart goes on, and the new process builds it behind itself as before."""
+        from . import native_library
+        try:
+            if not native_library.repair_library_outdated():
+                return
+            self.job["log"].append("building the Rust repair library for this version first (a few minutes; work goes on meanwhile)")
+            built = native_library.ensure_repair_library()
+            self.job["log"].append("the Rust repair library is ready" if built else
+                                   "the Rust repair library could not be built now; the app builds it after it starts")
+        except Exception as error:  # noqa: BLE001 - an optional speed-up must never stop a restart
+            self.job["log"].append(f"the Rust repair library could not be built now ({error}); the app builds it after it starts")
 
     def restart_now(self) -> bool:
         """Restart into the code on disk without installing anything (a checkout after `git pull`/`uv sync`).
