@@ -15,6 +15,10 @@ pair is still found, rechecked and applied by the app's judge path, and every re
 is about to ask for one at a time, and `deep-judge-batch` (gateway/src/deep_judge.rs) judges them on its own worker threads instead of
 one compile after another; `score` then answers from what was judged ahead, with the same rule (only a miss is taken).
 
+`detailed` is the same miss with the judge's difference rows and link problems (`"detail": true`, gateways that print `--detail` in their
+usage): the compiler preflight (matching_preflight) reads both to pick its next profiles, and took them from a Python compile and score
+of every probe in each lane before.
+
 `DECOMP_RUST_PROFILE_JUDGE=off` keeps the app's judge for them."""
 import contextlib
 import json
@@ -45,6 +49,19 @@ def supported(exe):
             reply = subprocess.run([key, 'deep-judge-score', '--help'], capture_output=True, text=True, timeout=3.0,
                                    check=False, creationflags=NO_WINDOW)
             _PROBED[key] = reply.returncode == 0 and FLAG in (reply.stdout + reply.stderr)
+        except (OSError, subprocess.SubprocessError):
+            _PROBED[key] = False
+    return _PROBED[key]
+
+
+def detail_supported(exe):
+    """Whether this gateway's `deep-judge-score` answers a miss's rows and link problems (`--detail` in its usage)."""
+    key = str(exe) + '#detail'
+    if key not in _PROBED:
+        try:
+            reply = subprocess.run([str(exe), 'deep-judge-score', '--help'], capture_output=True, text=True, timeout=3.0,
+                                   check=False, creationflags=NO_WINDOW)
+            _PROBED[key] = reply.returncode == 0 and '--detail' in (reply.stdout + reply.stderr)
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = False
     return _PROBED[key]
@@ -110,22 +127,43 @@ class Scorer:
 
     def score(self, fn, profile, source):
         """The miss score (>= 1) of `source` under `profile`, or None: the app's judge decides this one."""
+        reply = self._ask(fn, profile, source, False)
+        if reply is None:
+            return None
+        self.scored += 1
+        return reply['score']
+
+    def detailed(self, fn, profile, source):
+        """`{'score', 'rows', 'problems'}` for a miss of `source` under `profile`, or None: the app's judge decides this one."""
+        if self.broken or not detail_supported(self.exe):
+            return None
+        reply = self._ask(fn, profile, source, True, ahead=False)
+        if reply is None or not isinstance(reply.get('rows'), list) or not isinstance(reply.get('problems'), list):
+            return None
+        self.scored += 1
+        rows = [tuple(row) for row in reply['rows'] if isinstance(row, list) and len(row) == 3 and all(isinstance(c, str) for c in row)]
+        return {'score': reply['score'], 'rows': rows, 'problems': [str(p) for p in reply['problems']]}
+
+    def _ask(self, fn, profile, source, detail, ahead=True):
+        """The child's reply for a miss (its score made >= 1), or None: an exact pair, a failure, a decline or no plan."""
         if self.broken or fn['name'] != self.name:
             return None
         from . import compiler_flags
         from .function_names import canonical_source
         if compiler_flags.known(self.net, profile['toolchain'], list(profile['flags'])):
             return None  # (a flag set this compiler refused before: the app's judge says so as it did)
-        if (ahead := self.ahead.get((_key(profile), source))) is not None:
-            self.scored += 1
-            return ahead
+        if ahead and (known := self.ahead.get((_key(profile), source))) is not None:
+            return {'score': known}
         with self.lock:
             plan = self._plan(profile)
             if plan is None:
                 return None
             try:
                 process = self._child()
-                process.stdin.write(json.dumps({'plan': plan, 'source': canonical_source(fn, source)}) + '\n')
+                request = {'plan': plan, 'source': canonical_source(fn, source)}
+                if detail:
+                    request['detail'] = True
+                process.stdin.write(json.dumps(request) + '\n')
                 process.stdin.flush()
                 line = self.replies.get(timeout=REPLY_SECONDS)
                 if line is None:
@@ -137,8 +175,8 @@ class Scorer:
                 return None
         if reply.get('result') != 'scored' or reply.get('exact') or not isinstance(reply.get('score'), int):
             return None  # an exact pair, a compile failure, a declined source: the app's judge, as before
-        self.scored += 1
-        return max(1, reply['score'])
+        reply['score'] = max(1, reply['score'])
+        return reply
 
     def prefetch(self, fn, pairs):
         """Judge [(profile, source)] at once on the gateway's worker threads, keeping the misses for `score`. A pair that is exact,
@@ -257,3 +295,16 @@ def prefetch(net, fn, pairs):
         scorer.prefetch(fn, pairs)
     except Exception:  # noqa: BLE001 - an optimisation: anything unexpected leaves the one-by-one path
         log.exception('Native profile prefetch failed for %s', fn['name'])
+
+
+def detailed(net, fn, profile, source):
+    """A native miss with its difference rows and link problems for the open session's function, or None (no session, an older
+    gateway, or the app's judge must decide: an exact pair, a compile failure, a declined source)."""
+    scorer = _CURRENT.get()
+    if scorer is None or scorer.net is not net:
+        return None
+    try:
+        return scorer.detailed(fn, profile, source)
+    except Exception:  # noqa: BLE001 - an optimisation: anything unexpected leaves the app's judge
+        log.exception('Native detailed score failed for %s', fn['name'])
+        return None

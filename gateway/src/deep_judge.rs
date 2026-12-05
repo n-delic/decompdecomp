@@ -316,6 +316,9 @@ pub struct Linked {
     pub output: String,
     /// The judge's difference rows of the candidate (`[marker, target, candidate]`), for the search to rank by; empty when not computed.
     pub rows: Vec<[String; 3]>,
+    /// The link's problems (`\`name\` is not a known symbol...`, the same sentences the app's ROM link writes), for the compiler
+    /// preflight's relocation and helper-call checks; empty when it linked cleanly.
+    pub problems: Vec<String>,
 }
 
 /// The native path's own answer for one candidate.
@@ -432,8 +435,9 @@ impl Shared {
                 .map(|rows| rows.iter().filter_map(|row| Some([row[0].as_str()?.to_string(), row[1].as_str()?.to_string(), row[2].as_str()?.to_string()])).collect())
                 .unwrap_or_default();
             let exact = linked["exact"].as_bool().ok_or("the link has no verdict")?;
+            let problems = linked["problems"].as_array().map(|items| items.iter().filter_map(|item| item.as_str().map(String::from)).collect()).unwrap_or_default();
             let output = format!("rs1:{}", hex(&Sha256::digest(format!("{}\n{}", linked["code"].as_str().unwrap_or(""), linked["relocs"]).as_bytes())));
-            Ok(Linked { exact, score, output, rows })
+            Ok(Linked { exact, score, output, rows, problems })
         }))
     }
 
@@ -715,7 +719,7 @@ impl mips_rom::Reader for ProjectReader<'_> {
 
 /// The usage `deep-judge-score --help` prints. `--plan-per-line` in it is what the app probes for before it asks this process to
 /// score its pre-search profile checks (app/native_profile_judge.py).
-pub const SCORE_USAGE: &str = "usage: decomp-mcp-gateway deep-judge-score --judge-plan <file>\n       decomp-mcp-gateway deep-judge-score --plan-per-line\n\nReads {\"source\": ...} lines (with --plan-per-line, {\"plan\": <file>, \"source\": ...}) on stdin and prints one native verdict per line.";
+pub const SCORE_USAGE: &str = "usage: decomp-mcp-gateway deep-judge-score --judge-plan <file>\n       decomp-mcp-gateway deep-judge-score --plan-per-line\n\nReads {\"source\": ...} lines (with --plan-per-line, {\"plan\": <file>, \"source\": ...}) on stdin and prints one native verdict per line.\nA request with \"detail\": true also gets the miss's rows and link problems (--detail).";
 
 fn load_shared(path: &str) -> Result<Arc<Shared>, String> {
     struct None_;
@@ -729,8 +733,12 @@ fn load_shared(path: &str) -> Result<Arc<Shared>, String> {
     Ok(Shared::new(plan, link, Arc::new(None_), None))
 }
 
-fn verdict_json(shared: &Shared, source: &str) -> Value {
+/// One request's native verdict. With `"detail": true` a scored reply also carries the judge's difference rows and the link's problems:
+/// the compiler preflight (app/matching_preflight.py) reads both from a miss to choose its next profiles, so a lane need not compile
+/// and score the saved C again in Python.
+fn verdict_json(shared: &Shared, source: &str, detail: bool) -> Value {
     match shared.native_only(source) {
+        Native::Scored(linked) if detail => json!({"result": "scored", "score": if linked.exact { 0 } else { linked.score.max(1) }, "exact": linked.exact, "output": linked.output, "rows": linked.rows, "problems": linked.problems}),
         Native::Scored(linked) => json!({"result": "scored", "score": if linked.exact { 0 } else { linked.score.max(1) }, "exact": linked.exact, "output": linked.output}),
         Native::Rejected => json!({"result": "rejected"}),
         Native::Failed => json!({"result": "failed"}),
@@ -774,12 +782,13 @@ pub fn score_serve(args: &[String]) -> i32 {
         let Ok(line) = line else { return 1 };
         let Ok(request) = serde_json::from_str::<Value>(&line) else { continue };
         let source = request["source"].as_str().unwrap_or("");
+        let detail = request["detail"].as_bool().unwrap_or(false);
         let reply = match &fixed {
-            Some(shared) => verdict_json(shared, source),
+            Some(shared) => verdict_json(shared, source, detail),
             None => {
                 let path = request["plan"].as_str().unwrap_or("").to_string();
                 match plans.entry(path.clone()).or_insert_with(|| load_shared(&path)) {
-                    Ok(shared) => verdict_json(shared, source),
+                    Ok(shared) => verdict_json(shared, source, detail),
                     Err(why) => json!({"result": "declined", "why": why.clone()}),
                 }
             }
@@ -831,7 +840,7 @@ pub fn batch_serve(args: &[String]) -> i32 {
                     Err(_) => break,
                 };
                 let mut reply = match job["plan"].as_str().map(|path| shared_for(&plans, path)) {
-                    Some(Ok(shared)) => verdict_json(&shared, job["source"].as_str().unwrap_or("")),
+                    Some(Ok(shared)) => verdict_json(&shared, job["source"].as_str().unwrap_or(""), job["detail"].as_bool().unwrap_or(false)),
                     Some(Err(message)) => json!({"result": "declined", "why": message}),
                     None => json!({"result": "declined", "why": "the job names no plan"}),
                 };
@@ -866,6 +875,7 @@ mod tests {
     #[test]
     fn the_score_usage_names_the_flag_the_app_probes_for() {
         assert!(SCORE_USAGE.contains("--plan-per-line"));
+        assert!(SCORE_USAGE.contains("--detail"));
         assert_eq!(score_serve(&["--help".to_string()]), 0);
         assert_eq!(score_serve(&["--nonsense".to_string()]), 2);
     }
@@ -1060,10 +1070,10 @@ mod tests {
     fn an_improvement_or_a_match_is_judged_again_by_the_app_and_its_verdict_wins() {
         let stage = scratch("improving");
         let answer = Verdict { score: Some(0), matched: true, fatal: None };
-        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: true, score: 0, output: String::new(), rows: vec![] })), answer.clone(), Some(50));
+        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: true, score: 0, output: String::new(), rows: vec![], problems: vec![] })), answer.clone(), Some(50));
         // inject the objects the real path would see: bypass the compile by calling the decision directly
         let verdict = {
-            let linked = Linked { exact: true, score: 0, output: String::new(), rows: vec![] };
+            let linked = Linked { exact: true, score: 0, output: String::new(), rows: vec![], problems: vec![] };
             if linked.exact || 7 < shared.best().unwrap() { shared.authoritative("x", Some(linked)) } else { unreachable!() }
         };
         assert_eq!(verdict, answer);
@@ -1072,7 +1082,7 @@ mod tests {
         assert_eq!(shared.counters.mismatches.load(Ordering::Relaxed), 0);
         // a native score the app disagrees with is counted, and the app's answer is the one returned
         *recorder.answer.lock().unwrap() = Verdict { score: Some(9), matched: false, fatal: None };
-        let verdict = shared.authoritative("y", Some(Linked { exact: false, score: 4, output: String::new(), rows: vec![] }));
+        let verdict = shared.authoritative("y", Some(Linked { exact: false, score: 4, output: String::new(), rows: vec![], problems: vec![] }));
         assert_eq!(verdict.score, Some(9));
         assert_eq!(shared.counters.mismatches.load(Ordering::Relaxed), 1);
         let _ = std::fs::remove_dir_all(&stage);
@@ -1160,10 +1170,10 @@ mod tests {
     fn a_kept_improvement_becomes_the_base_and_its_output_the_prior_of_what_follows() {
         let stage = scratch("rebase");
         let answer = Verdict { score: Some(40), matched: false, fatal: None };
-        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: false, score: 40, output: "rs1:new".into(), rows: vec![] })), answer, Some(100));
+        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: false, score: 40, output: "rs1:new".into(), rows: vec![], problems: vec![] })), answer, Some(100));
         shared.keep_records("int f(void) { return 0; }");
         // the app keeps a candidate that beat the best: it is what later candidates are measured against
-        let verdict = shared.authoritative_for("int f(void) { return 5; }", Some(Linked { exact: false, score: 40, output: "rs1:new".into(), rows: vec![] }), "reorder");
+        let verdict = shared.authoritative_for("int f(void) { return 5; }", Some(Linked { exact: false, score: 40, output: "rs1:new".into(), rows: vec![], problems: vec![] }), "reorder");
         assert_eq!(verdict.score, Some(40));
         shared.record("int f(void) { return 6; }", "swap", Some(60), 40, Some("rs1:other".into()), Instant::now());
         shared.flush_records(true);

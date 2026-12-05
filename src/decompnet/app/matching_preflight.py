@@ -2,6 +2,7 @@
 import hashlib
 import json
 import threading
+from types import SimpleNamespace
 
 from .. import compiler, toolchains
 from ..network import NetworkError
@@ -162,7 +163,7 @@ def _run(net, proj, fn, log, check, max_profiles):
                         result['pending'] += 1
                         continue
                     ensure()
-                    exact, diff, problems = net._judge_with(proj, fn, own['toolchain'], list(flags), source)
+                    exact, diff, problems = _judge(net, proj, fn, own['toolchain'], list(flags), source)
                     result['tested'] += 1
                     ensure()  # An interrupted in-flight profile remains retryable.
                     item = {'toolchain': own['toolchain'], 'flags': list(flags), 'source': source,
@@ -334,6 +335,18 @@ def _run(net, proj, fn, log, check, max_profiles):
                 log('Compiler preflight found a better source/profile hypothesis: '+' '.join(best['flags'])+
                     '. Partial results need review; exact results also respect automatic compiler settings.')
     return result
+
+
+def _judge(net, proj, fn, toolchain, flags, source):
+    """`net._judge_with`'s (exact, diff, problems) for one probe. Inside a deep search's native session (native_profile_judge) a miss
+    comes from the gateway with its rows and link problems, so the lane process no longer compiles, links and scores every probe in
+    Python; an exact result, a compile failure or anything the native judge declines is judged by the app exactly as before."""
+    from . import native_profile_judge
+    native = native_profile_judge.detailed(net, fn, {'toolchain': toolchain, 'flags': list(flags)}, source)
+    if native is None:
+        return net._judge_with(proj, fn, toolchain, list(flags), source)
+    diff = SimpleNamespace(score=native['score'], rows=native['rows'], bytes_match=False)
+    return False, diff, '\n'.join(native['problems'])
 
 
 def named_since(net, proj, item):

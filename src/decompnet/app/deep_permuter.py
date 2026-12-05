@@ -2723,8 +2723,8 @@ def _rust_or_python(net, slug, name, minutes, variants, log, compiler_profiles, 
         # function one of them matches never reaches the child, and what they improved is what the child starts from.
         # (their profile checks' misses are scored by the gateway's native judge meanwhile: native_profile_judge)
         # The learnt rewrites (mined_rule_pass) are the Rust search's first phase when the gateway takes them (`learnt_first`). The rest
-        # stays here, each needing more than a score from the native judge: compiler preflight reads the judge's difference rows and
-        # link problems and applies settings through the app; the profile sweep and probe apply an exact pair through the app; the
+        # stays here, each needing more than a score from the native judge: compiler preflight's probe misses (with their difference
+        # rows and link problems) are judged by the gateway (matching_preflight._judge), but it applies settings through the app; the profile sweep and probe apply an exact pair through the app; the
         # baseline, relocated-source, saved-draft and draft-restart passes make their C with the Python repair library. (ROADMAP.md)
         from . import native_profile_judge
         learnt = rust_permuter.learnt_first(net, slug, **order)

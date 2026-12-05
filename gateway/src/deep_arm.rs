@@ -156,7 +156,7 @@ pub fn linker(plan: &Plan) -> Result<Linker, String> {
             .map(|rows| rows.iter().filter_map(|row| Some([row[0].as_str()?.to_string(), row[1].as_str()?.to_string(), row[2].as_str()?.to_string()])).collect())
             .unwrap_or_default();
         let output = format!("rs1:{}", crate::mips_rom::hex(&Sha256::digest(format!("{}\n[]", crate::mips_rom::hex(&code)).as_bytes())));
-        Ok(Linked { exact: false, score, output, rows })
+        Ok(Linked { exact: false, score, output, rows, problems: vec![] })
     }))
 }
 
