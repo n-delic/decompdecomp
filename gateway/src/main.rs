@@ -32,6 +32,7 @@ mod deep_engine;
 mod deep_judge;
 mod deep_records;
 mod deep_permute;
+mod deep_lanes;
 mod mips_link;
 mod mips_elf;
 mod mips_ecoff;
@@ -1144,6 +1145,9 @@ fn main() {
     }
     if args.first().map(String::as_str) == Some("deep-records") {
         std::process::exit(deep_records::serve());
+    }
+    if args.first().map(String::as_str) == Some("deep-lanes") {
+        std::process::exit(deep_lanes::serve(&args[1..]));
     }
     if args.first().map(String::as_str) == Some("deep-permute") {
         std::process::exit(deep_permute::serve(&args[1..]));

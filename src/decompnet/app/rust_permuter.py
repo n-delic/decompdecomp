@@ -36,6 +36,7 @@ from . import process_names
 log = logging.getLogger("decompdecomp")
 
 SUBCOMMAND = 'deep-permute'
+LANES_SUBCOMMAND = 'deep-lanes'
 STOP_SECONDS = 5.0     # a child asked to stop has this long to say `done` before it is terminated
 GRACE_SECONDS = 120.0  # a child may run this far past its own budget (compiles in flight, final saves) before it counts as hung
 POLL_SECONDS = 0.25
@@ -387,6 +388,263 @@ def _end(process):
             pass
 
 
+class _Child:
+    """A search in a `deep-permute` process of its own: what an older gateway (no `deep-lanes`) or `DECOMP_RUST_LANES=off` runs."""
+
+    def __init__(self, command, environment):
+        try:
+            self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                            encoding='utf-8', bufsize=1, env=environment, creationflags=NO_WINDOW)
+        except OSError as error:
+            raise Unavailable(f'the Rust search could not start ({error})') from error
+        self.events, self.errors = queue.Queue(), deque(maxlen=12)
+        _readers(self.process, self.events, self.errors)
+
+    def stop(self):
+        _send(self.process, 'stop')
+
+    def wait(self):
+        return self.process.wait()
+
+    def end(self):
+        _end(self.process)
+
+
+def lanes_enabled():
+    """`DECOMP_RUST_LANES=off` gives every Rust search its own `deep-permute` process again (and frontier picks their own
+    `deep-frontier` process), as before the shared lane process."""
+    return os.environ.get('DECOMP_RUST_LANES', '').strip().lower() not in DISABLED
+
+
+def _lanes_supported(exe):
+    """Whether this gateway has `deep-lanes` (asked once per program with `--help`, like `deep-permute`)."""
+    key = str(exe) + '#lanes'
+    if key not in _PROBED:
+        try:
+            reply = subprocess.run([str(exe), LANES_SUBCOMMAND, '--help'], capture_output=True, text=True, timeout=PROBE_SECONDS,
+                                   check=False, creationflags=NO_WINDOW)
+            _PROBED[key] = reply.returncode == 0 and '"turn"' in reply.stdout and '"frontier"' in reply.stdout
+        except (OSError, subprocess.SubprocessError):
+            _PROBED[key] = False
+    return _PROBED[key]
+
+
+class LaneServer:
+    """One long-lived `decomp-mcp-gateway deep-lanes` per app or lane process (gateway/src/deep_lanes.rs). Each Rust search is a
+    turn on its own thread there and each frontier pick of the Python search a request answered in-process, instead of a new
+    process for every function and every pick: starting `deep-frontier` from a large Python process cost a deep pass's lanes
+    about 520 CPU seconds. A turn is exactly a `deep-permute` run with the same arguments; only the process is shared."""
+
+    def __init__(self, exe, environment=None):
+        environment = environment or {key: value for key, value in os.environ.items() if key != 'DECOMP_GATEWAY_WINDOW_SECRET'}
+        self.process = subprocess.Popen([process_names.rust(exe, LANES_SUBCOMMAND), LANES_SUBCOMMAND], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', bufsize=1,
+                                        env=environment, creationflags=NO_WINDOW)
+        self.lock = threading.Lock()
+        self.ident = 0
+        self.turns = {}
+        self.frontiers = {}
+        self.errors = deque(maxlen=12)
+        self.closed = False
+        threading.Thread(target=self._out, daemon=True, name='rust-lanes-out').start()
+        threading.Thread(target=self._err, daemon=True, name='rust-lanes-err').start()
+
+    def _out(self):
+        for line in self.process.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                self.errors.append(line.strip()[:300])
+                continue
+            ident = event.get('ident')
+            if event.get('type') == 'frontier':
+                with self.lock:
+                    waiting = self.frontiers.pop(ident, None)
+                if waiting is not None:
+                    waiting[1] = event
+                    waiting[0].set()
+                continue
+            with self.lock:
+                turn = self.turns.get(ident)
+            if turn is None:
+                continue
+            if event.get('type') == 'ended':
+                turn.code = int(event.get('code') or 0)
+                with self.lock:
+                    self.turns.pop(ident, None)
+                turn.ended.set()
+                turn.events.put(None)  # (after its `done`; without one the caller reports the turn as stopped unexpectedly)
+            else:
+                turn.events.put(event)
+        # The process is gone: every turn and pick waiting on it ends now.
+        self.closed = True
+        with self.lock:
+            turns, self.turns = list(self.turns.values()), {}
+            frontiers, self.frontiers = list(self.frontiers.values()), {}
+        for turn in turns:
+            turn.code = self.process.poll() if self.process.poll() is not None else -1
+            turn.ended.set()
+            turn.events.put(None)
+        for waiting in frontiers:
+            waiting[0].set()
+
+    def _err(self):
+        for line in self.process.stderr:
+            self.errors.append(line.strip()[:300])
+
+    def alive(self):
+        return not self.closed and self.process.poll() is None
+
+    def send(self, message):
+        try:
+            with self.lock:
+                self.process.stdin.write(json.dumps(message) + '\n')
+                self.process.stdin.flush()
+        except (OSError, ValueError) as error:
+            raise Unavailable(f'the Rust lane process is not running ({error})') from error
+
+    def _next(self):
+        with self.lock:
+            self.ident += 1
+            return self.ident
+
+    def turn(self, args):
+        ident = self._next()
+        turn = _LaneTurn(self, ident)
+        with self.lock:
+            self.turns[ident] = turn
+        try:
+            self.send({'cmd': 'turn', 'ident': ident, 'args': [str(arg) for arg in args]})
+        except Unavailable:
+            with self.lock:
+                self.turns.pop(ident, None)
+            raise
+        return turn
+
+    def frontier(self, request, timeout=10.0):
+        """The selected indices for a `select_frontier` request, or None (the caller picks in Python)."""
+        ident = self._next()
+        waiting = [threading.Event(), None]
+        with self.lock:
+            self.frontiers[ident] = waiting
+        try:
+            self.send({'cmd': 'frontier', 'ident': ident, 'request': {k: v for k, v in request.items() if k != 'op'}})
+        except Unavailable:
+            with self.lock:
+                self.frontiers.pop(ident, None)
+            return None
+        if not waiting[0].wait(timeout):
+            with self.lock:
+                self.frontiers.pop(ident, None)
+            return None
+        reply = waiting[1] or {}
+        indices = reply.get('selected_indices')
+        return indices if isinstance(indices, list) else None
+
+    def close(self):
+        try:
+            self.send({'cmd': 'shutdown'})
+            self.process.stdin.close()
+        except (Unavailable, OSError, ValueError):
+            pass
+        try:
+            self.process.wait(STOP_SECONDS * 3)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+
+
+class _LaneTurn:
+    """One search in the shared lane process, shaped like `_Child` for `_loop`."""
+
+    def __init__(self, server, ident):
+        self.server, self.ident = server, ident
+        self.events, self.errors = queue.Queue(), server.errors
+        self.ended = threading.Event()
+        self.code = None
+
+    def stop(self):
+        try:
+            self.server.send({'cmd': 'stop', 'ident': self.ident})
+        except Unavailable:
+            pass  # (the process is gone: the turn has ended with it)
+
+    def wait(self):
+        self.ended.wait()
+        return self.code
+
+    def end(self):
+        if self.ended.is_set():
+            return
+        self.stop()
+        if not self.ended.wait(STOP_SECONDS * 2):
+            # A thread cannot be killed: the turn keeps its thread until it ends or the lane process is restarted (`_server`
+            # restarts it once it holds too many such turns). The function's claims are cleared by the caller as before.
+            log.warning('A Rust lane turn did not stop within %.0f s; it is left to finish in the lane process.', STOP_SECONDS * 2)
+            with _SERVER_LOCK:
+                _SERVER['abandoned'] = _SERVER.get('abandoned', 0) + 1
+
+
+_SERVER = {}
+_SERVER_LOCK = threading.Lock()
+ABANDONED_LIMIT = 4  # hung turns a lane process may hold before the next turn starts a fresh one
+
+
+def lane_server(exe=None):
+    """This process's shared `deep-lanes` process, started (or restarted) on demand; None when the gateway has none or it is off."""
+    if not lanes_enabled():
+        return None
+    if exe is None:
+        from . import mcp_gateway
+        exe = mcp_gateway.program()
+        if exe is None:
+            return None
+    if not _lanes_supported(exe):
+        return None
+    with _SERVER_LOCK:
+        server = _SERVER.get('server')
+        if server is not None and server.alive() and _SERVER.get('abandoned', 0) < ABANDONED_LIMIT and _SERVER.get('exe') == str(exe):
+            return server
+        old = server
+        try:
+            server = LaneServer(exe)
+        except OSError as error:
+            log.warning('The Rust lane process could not start (%s); each search starts its own process.', error)
+            return None
+        _SERVER.update(server=server, exe=str(exe), abandoned=0)
+    if old is not None:
+        # (its live turns, if any, end when it exits: their callers see the turn stop and fall back as for a crash)
+        threading.Thread(target=old.close, daemon=True, name='rust-lanes-close').start()
+    return server
+
+
+def close_lane_server():
+    with _SERVER_LOCK:
+        server = _SERVER.pop('server', None)
+        _SERVER.clear()
+    if server is not None:
+        server.close()
+
+
+def frontier(request):
+    """`select_frontier` answered by the shared lane process, or None when there is none (the caller starts `deep-frontier`)."""
+    server = lane_server()
+    if server is None:
+        return None
+    return server.frontier(request)
+
+
+def _start(exe, command, environment):
+    """The search as a turn of the shared lane process, else in a process of its own."""
+    server = lane_server(exe)
+    if server is not None:
+        try:
+            return server.turn(command[2:])  # (command[0:2]: the program and `deep-permute`)
+        except Unavailable as error:
+            log.warning('The Rust lane process could not take a search (%s); it runs in its own process.', error)
+    return _Child(command, environment)
+
+
 def _percent(score, n_insns):
     """deep_permuter.Search.metrics' percent: the ordinary score scale, a near miss never rounded up to 100%."""
     if score is None or not n_insns:
@@ -479,14 +737,8 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
                 judge_argv.append('--shared-history')  # the child writes records too: this judge keeps no stale copy of the history
         state['judge'] = 'native' if native is not None else 'app'
         command += ['--judge-argv', json.dumps(judge_argv)]
-        try:
-            process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                       encoding='utf-8', bufsize=1, env=environment, creationflags=NO_WINDOW)
-        except OSError as error:
-            raise Unavailable(f'the Rust search could not start ({error})') from error
-        events, errors = queue.Queue(), deque(maxlen=12)
-        _readers(process, events, errors)
-        _loop(process, events, errors, state, function_log, minutes, max_variants, started)
+        process = _start(exe, command, environment)
+        _loop(process, process.events, process.errors, state, function_log, minutes, max_variants, started)
         result = _result(net, slug, name, fn, state, function_log, started)
         return result
     except Unavailable as error:
@@ -496,7 +748,7 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
     finally:
         try:
             if process is not None:
-                _end(process)
+                process.end()
         finally:
             if native is not None:
                 shutil.rmtree(native[1], ignore_errors=True)
@@ -534,7 +786,7 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
         try:
             function_log.check_cancel()
         except BaseException:
-            _send(process, 'stop')  # (Stop: the child saves what it verified, then says done; `_end` waits for that)
+            process.stop()  # (Stop: the child saves what it verified, then says done; `end` waits for that)
             raise
         now = time.monotonic()
         if now > deadline:

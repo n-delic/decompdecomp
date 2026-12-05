@@ -7,6 +7,19 @@
   One frozen original 907-instruction case recovered its prior 99.8% near match
   automatically; exact completion and broader held-out effectiveness remain open.
 
+- Done (stage a of the Rust deep lanes): one long-lived `decomp-mcp-gateway deep-lanes` process per app or lane
+  process runs every Rust deep search as a turn on its own thread and answers the Python search's frontier picks
+  in-process (`app/rust_permuter.py`, `LaneServer`; `gateway/src/deep_lanes.rs`), instead of a `deep-permute`
+  process per function and a `deep-frontier` process per pick. `DECOMP_RUST_LANES=off` and older gateways keep a
+  process each. Planned: (a2) the pass sends Rust-eligible turns to one shared lane process directly, without a
+  Python lane process, once the first moves (`_run(prepass_only=True)`: other compilers, saved baseline, machine
+  drafts, mined rules), SDK and twin set-asides and the twin trial no longer need the lane's Python; (b) adaptive
+  repair weighting (`adaptive_repairs`: pooled outcomes read from SQLite every turn) kept in the lane process for a
+  whole pass; (c) compiler preflight, learnt rewrites and the twin trial in Rust where equivalence can be shown.
+  Rooms, imported builds and ranked passes stay in Python (`rust_permuter._eligible`), as does a turn whose
+  repair library is not built. A hung turn's thread cannot be killed: after four, the next search starts a
+  fresh lane process.
+
 - Planned: a cap on concurrent user-started deep searches across the app, kept below the shared
   workers. Upstream's deep permuter (#244, n-delic 1.0.10-alpha.2) caps them so searches can't take every
   shared worker on a small machine; ours limits CPU through the shared compile pool and refuses a second

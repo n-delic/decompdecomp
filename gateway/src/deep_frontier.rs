@@ -392,6 +392,13 @@ fn record_pass(req: &RecordPassRequest) -> Result<(), String> {
     Ok(())
 }
 
+/// One `select_frontier` request (the JSON `deep-frontier` reads), answered in this process: the selected indices, or why not.
+/// `deep-lanes` serves these over its pipe, so the Python search no longer starts a process for every pick.
+pub fn select_frontier_value(request: &serde_json::Value) -> Result<Vec<usize>, String> {
+    let req: SelectFrontierRequest = serde_json::from_value(request.clone()).map_err(|err| format!("parse request: {err}"))?;
+    Ok(select_frontier(&req))
+}
+
 pub fn serve() -> i32 {
     let mut input = String::new();
     if let Err(err) = io::stdin().read_to_string(&mut input) {

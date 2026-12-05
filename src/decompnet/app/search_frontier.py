@@ -222,6 +222,13 @@ def _select_frontier_rust(pool, *, node, rows, arch, baseline, baseline_score):
         'baseline_missing_operations': int(base_missing),
         'nodes': payload_nodes,
     }
+    from . import rust_permuter
+    # The shared lane process answers in-process; starting `deep-frontier` for every pick cost a pass's lanes ~520 CPU s.
+    indices = rust_permuter.frontier(payload)
+    if indices is not None:
+        if any(not isinstance(i, int) or not (0 <= i < len(pool)) for i in indices):
+            return None
+        return [pool[i] for i in indices]
     try:
         proc = subprocess.run(
             [str(exe), 'deep-frontier'],
