@@ -124,7 +124,7 @@ _CHECK = re.compile(r"^build (\S+[/\\]ok): check\b")  # dtk-template writes buil
 # program each runs first (build_problem)
 _NINJA_PROGRAM = re.compile(r"^(?:([A-Za-z_][\w.-]*)|\s+command)\s*=\s*(.*)$")
 # A target the build couldn't make: ninja's "FAILED: out.o", make's "make: *** [Makefile:12: out.o] Error 1"
-_FAILED = re.compile(r"^FAILED: (.+)$|^g?make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*?:\d+: )?([^\]]+)\] Error")
+_FAILED = re.compile(r"^FAILED: (.+)$|^g?make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*?:\d+: )?([^\]]+)\] (?:Error|Segmentation fault)")
 _BUILD_ERROR = re.compile(r"(?:fatal error:|\berror:|\bError:|No such file or directory|"
                           r"command not found|cannot execute binary|ModuleNotFoundError:|Traceback \(most recent|^within )")
 # CodeWarrior's linker warnings are harmless and can run to thousands of lines.
@@ -1809,12 +1809,17 @@ class ForkProject:
             if (not ok and sys.platform == "darwin" and platform.machine() == "arm64"
                     and Path(cmd[0]).name in ("make", "gmake") and "toolchain" in cmd[1:]
                     and self._needs_linux_multilib()):
-                for _ in range(4):
-                    if ok or "Segmentation fault" not in tail:
+                crashes: collections.Counter[str] = collections.Counter()
+                while not ok and "Segmentation fault" in tail:
+                    # Completed objects survive a crash. Allow later recipes their own
+                    # retries, and stop if the same recipe keeps crashing.
+                    target = next((match[2] for line in tail.splitlines()
+                                   if (match := _FAILED.match(line)) and match[2] not in (None, "toolchain")),
+                                  "toolchain")
+                    if crashes[target] >= 4:
                         break
-                    # A host compiler can crash transiently under x86 emulation. Make keeps
-                    # the objects already built and continues at the failed target.
-                    log("the compiler toolchain build crashed under x86 emulation; resuming make toolchain")
+                    crashes[target] += 1
+                    log(f"x86 emulation crashed while building {target}; resuming make toolchain")
                     ok, tail = self.run(cmd, log=tee)
             if not ok and (missing := re.search(r"No rule to make target [`'‘](baserom[\w.-]*\.z64)['’]", tail)) \
                     and getattr(self, "_rom_placed", None) and not (self.root / missing.group(1)).exists():

@@ -198,11 +198,13 @@ def test_macos_source_built_linux_toolchain_uses_isolated_docker_context(tmp_pat
     assert not fp._docker_only_macos()
 
 
-def test_macos_emulated_toolchain_setup_retries_a_compiler_crash(tmp_path, monkeypatch):
+@pytest.mark.parametrize("persistent", [False, True])
+def test_macos_emulated_toolchain_retries_each_failed_target(tmp_path, monkeypatch, persistent):
     from decompnet.forks import project as project_module
 
     fp = ForkProject(tmp_path)
-    (tmp_path / "objdiff.json").write_text("{}")
+    if not persistent:
+        (tmp_path / "objdiff.json").write_text("{}")
     monkeypatch.setattr(project_module.sys, "platform", "darwin")
     monkeypatch.setattr(project_module.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(fp, "_needs_linux_multilib", lambda: True)
@@ -210,16 +212,28 @@ def test_macos_emulated_toolchain_setup_retries_a_compiler_crash(tmp_path, monke
     commands = []
     messages = []
 
+    targets = ["genconfig"] * 5 if persistent else ["emit-rtl.o", "gencodes", "dwarf2out.o",
+                                                      "fold-const.o", "genconfig", "insn-recog.o"]
+
     def run(cmd, **kwargs):
         commands.append(cmd)
-        if len(commands) == 1:
-            return False, "cc: internal compiler error: Segmentation fault signal terminated program cc1"
+        if len(commands) <= len(targets):
+            target = targets[len(commands) - 1]
+            failure = ("Segmentation fault (core dumped)" if target.endswith(".o")
+                       else "Error 139")
+            return False, (f"Segmentation fault\nmake[1]: *** [Makefile:502: {target}] {failure}\n"
+                           "make: *** [Makefile:65: toolchain] Error 2")
         return True, ""
 
     monkeypatch.setattr(fp, "run", run)
-    fp.setup(log=messages.append)
-    assert commands == [["make", "toolchain"], ["make", "toolchain"], ["make", "setup"]]
-    assert any("resuming make toolchain" in message for message in messages)
+    if persistent:
+        with pytest.raises(NetworkError, match="setup step failed: make toolchain"):
+            fp.setup(log=messages.append)
+        assert commands == [["make", "toolchain"]] * 5
+    else:
+        fp.setup(log=messages.append)
+        assert commands == [["make", "toolchain"]] * 7 + [["make", "setup"]]
+        assert len(messages) == 6
 
 
 @pytest.fixture(scope="module")
