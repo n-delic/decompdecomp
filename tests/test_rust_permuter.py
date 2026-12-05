@@ -29,6 +29,7 @@ if "--help" in args:
               if os.environ.get("FAKE_NATIVE") else "")
            + (" [--search-profile default|all_repairs]" if os.environ.get("FAKE_ALL_REPAIRS") else "")
            + (" [--seed-candidates FILE]" if os.environ.get("FAKE_SEEDS") else "")
+           + (" [--rank-immediates 0x..]" if os.environ.get("FAKE_RANK") else "")
            + (" (of {{family, source, expand?}})" if os.environ.get("FAKE_EXPAND") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
     sys.exit(0)
 folder = os.environ["FAKE_DIR"]
@@ -629,7 +630,10 @@ def test_the_search_log_says_why_a_function_is_searched_in_python(net, child, mo
     assert rust_permuter.why_python(net, 'game') == 'DECOMP_RUST_PERMUTER=off'
     monkeypatch.setenv('DECOMP_RUST_PERMUTER', 'on')
     assert rust_permuter.why_python(net, 'game') == ''
-    assert 'ranked' in rust_permuter.why_python(net, 'game', rank_candidates=True)
+    assert 'ranked' in rust_permuter.why_python(net, 'game', rank_candidates=True)  # this gateway does not rank
+    monkeypatch.setenv('FAKE_RANK', '1')
+    rust_permuter._PROBED.clear()
+    assert rust_permuter.why_python(net, 'game', rank_candidates=True) == ''
     monkeypatch.setattr(net, 'fork_slug', lambda slug: True)
     assert 'imported' in rust_permuter.why_python(net, 'game')
 
@@ -914,3 +918,21 @@ def test_the_python_relocated_pass_skips_only_the_call_base_branch_while_the_rus
     finally:
         dp._RELOCATED_IN_RUST.reset(token)
     assert dp._relocated_argument(source) and not dp._relocated_argument('void f(void) {}')
+
+
+def test_a_ranked_pass_searches_in_rust_with_the_targets_constants_as_data(net, child, monkeypatch):
+    """The CPU constant ranking runs in the Rust search (gateway/src/deep_rank.rs): the app reads the target's LUI/ORI constants
+    as the Python order does and passes them; a target without any passes none (the Python order leaves its batches alone too)."""
+    monkeypatch.setenv('FAKE_RANK', '1')
+    with net.project_store('game').tx() as db:
+        db.execute("UPDATE projects SET big_endian=1 WHERE slug='game'")
+        db.execute("UPDATE functions SET target=?, relocs='[]' WHERE name='f0'", (bytes.fromhex('3c02000f3442423f03e0000800821021'),))
+    run(net, rank_candidates=True)
+    arguments = json.loads((child / 'args.json').read_text())
+    assert arguments[arguments.index('--rank-immediates') + 1] == '0xf423f'
+    run(net)
+    assert '--rank-immediates' not in json.loads((child / 'args.json').read_text())
+    with net.project_store('game').tx() as db:
+        db.execute("UPDATE functions SET target=? WHERE name='f0'", (bytes.fromhex('03e0000800821021'),))
+    run(net, rank_candidates=True)
+    assert '--rank-immediates' not in json.loads((child / 'args.json').read_text())

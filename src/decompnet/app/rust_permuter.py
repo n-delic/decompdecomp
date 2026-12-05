@@ -84,9 +84,10 @@ def _supports(exe):
             _PROBED[key + '#seeds'] = _PROBED[key] and '--seed-candidates' in text
             _PROBED[key + '#expand'] = _PROBED[key + '#seeds'] and 'expand?' in text
             _PROBED[key + '#arm'] = _PROBED[key + '#native'] and 'judge plans: mips, arm' in text
+            _PROBED[key + '#rank'] = _PROBED[key] and '--rank-immediates' in text
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = _PROBED[key + '#records'] = False
-            _PROBED[key + '#seeds'] = _PROBED[key + '#arm'] = _PROBED[key + '#expand'] = False
+            _PROBED[key + '#seeds'] = _PROBED[key + '#arm'] = _PROBED[key + '#expand'] = _PROBED[key + '#rank'] = False
     return _PROBED[key]
 
 
@@ -413,9 +414,24 @@ def _eligible(net, slug, rank_candidates, all_repairs):
         return 'a room search needs the host'
     if net.fork_slug(slug):
         return 'imported builds are searched in Python'
-    if rank_candidates:
-        return 'ranked passes are searched in Python'
+    if rank_candidates and not _rank_supported():
+        return 'ranked passes need a gateway that ranks candidates (--rank-immediates), so they are searched in Python'
     return ''
+
+
+def _rank_supported():
+    """Whether this build's Rust search ranks its batches by the target's constants (`--rank-immediates`, gateway/src/deep_rank.rs),
+    as app/deep_candidate_order.py does in the Python search. An older gateway does not: a ranked pass then stays in Python."""
+    exe = program()
+    return exe is not None and _supports(exe) and _PROBED.get(str(exe) + '#rank', False)
+
+
+def _rank_arguments(net, slug, fn):
+    """`--rank-immediates` for a ranked pass: the target's LUI/ORI constants the Python order ranks against, read by the app (the
+    processor's `split_immediates`, relocations left out). None to rank: no argument, as the Python order then leaves batches alone."""
+    from .deep_candidate_order import target_immediates
+    target = target_immediates(net.project_row(slug, sync=False), fn)
+    return ['--rank-immediates', ','.join(f'{value:#x}' for value in sorted(target))] if target else []
 
 
 def _readers(process, events, errors):
@@ -859,6 +875,8 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
         maximum = getattr(getattr(function_log, 'compile_pool', None), 'maximum', False)
     semaphore = slots(maximum)
     _acquire(semaphore, function_log)
+    if rank_candidates:
+        command += _rank_arguments(net, slug, fn)
     command += ['--workers', str(workers(maximum, _enter()))]
     started = time.monotonic()
     process = native = seeds_folder = None

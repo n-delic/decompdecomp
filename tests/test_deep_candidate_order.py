@@ -92,3 +92,14 @@ def test_native_literals_and_rank_order_match_python(monkeypatch):
     python = deep_candidate_order.for_function(project, function, lambda _: None)(PARENT, candidates)
     assert native == python
     assert native[0] is EXACT
+
+
+def test_the_python_order_matches_the_rust_searchs_fixture():
+    """The same batch as gateway/src/deep_rank.rs's `a_batch_is_ordered_stably_by_the_bits_its_new_literals_miss_the_targets_by`
+    comes out in the same order here, so a ranked pass ranks alike in either search."""
+    order = deep_candidate_order.for_function({'arch': 'mips', 'big_endian': True},
+                                              {'target': bytes.fromhex('3c0280013442000003e00008'), 'relocs': '[]'}, lambda _: None)
+    batch = ['int f(void) { return 0x80000000; }', 'int f(void) { return 0x80030000; }', 'int f(void) { return 0x80010000; }',
+             'int f(void) { return 0x80000000 + 1; }', 'int f(void) { return 0x800f0000; }', 'int f(void) { return 0x80020000; }']
+    ranked = order('int f(void) { return 0x80000000; }', batch)
+    assert [batch.index(source) + 1 for source in ranked] == [3, 2, 6, 5, 1, 4]

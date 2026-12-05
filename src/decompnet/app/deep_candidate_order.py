@@ -59,12 +59,18 @@ def _literals(source):
     return _python_literals(source)
 
 
-def for_function(project, function, log):
+def target_immediates(project, function):
+    """The constants the target builds with an adjacent LUI/ORI pair (relocations left out): what a batch is ranked against here
+    and, passed as data, in the Rust search (rust_permuter `--rank-immediates`, gateway/src/deep_rank.rs)."""
     reader = arch.get(project['arch']).split_immediates
     if reader is None or not function['target']:
-        return None
+        return set()
     relocated = {reloc[0] & ~3 for reloc in json.loads(function['relocs'] or '[]')}
-    target = reader(function['target'], bool(project['big_endian']), relocated)
+    return reader(function['target'], bool(project['big_endian']), relocated)
+
+
+def for_function(project, function, log):
+    target = target_immediates(project, function)
     if not target:
         return None
     parent_literals = lru_cache(maxsize=1)(_literals)

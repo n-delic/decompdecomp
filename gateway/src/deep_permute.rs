@@ -811,6 +811,9 @@ struct Args {
     records_scope: Option<String>,
     /// A JSON file of `[{"family","source"}]` the app made before the search (the learnt rewrites): judged first (`SeededEngine`).
     seed_candidates: Option<String>,
+    /// `--rank-immediates`: the target's LUI/ORI constants; with them each batch is ranked as the Python search's
+    /// `rank_candidates` order ranked it (deep_rank.rs).
+    rank_immediates: Option<Vec<u32>>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -866,6 +869,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
         },
         records_scope: found.get("records-scope").map(|text| text.to_string()).filter(|text| !text.is_empty()),
         seed_candidates: found.get("seed-candidates").map(|text| text.to_string()).filter(|text| !text.is_empty()),
+        rank_immediates: match found.get("rank-immediates") {
+            Some(text) => Some(crate::deep_rank::parse(text)?),
+            None => None,
+        },
     })
 }
 
@@ -977,7 +984,7 @@ fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -
 }
 
 /// What `deep-permute --help` prints. The app's supervisor (app/rust_permuter.py) runs it to learn that this gateway can search.
-const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--seed-candidates <JSON file of {family, source, expand?}>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm";
+const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--seed-candidates <JSON file of {family, source, expand?}>] [--rank-immediates <0x..,0x..>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm";
 
 pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -1040,6 +1047,15 @@ pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
         },
         _ => (Box::new(SwapEngine::new(&config)), "swap-stub", None),
     };
+    // the CPU constant ranking wraps each engine, the one opened on an improved C too, so a batch is ranked against its own root
+    let ranking = args.rank_immediates.clone();
+    let rank = move |engine: Box<dyn SearchEngine>, source: &str| -> Box<dyn SearchEngine> {
+        match &ranking {
+            Some(target) => Box::new(crate::deep_rank::RankedEngine::new(engine, source, target)),
+            None => engine,
+        }
+    };
+    let engine = rank(engine, &config.source);
     let mut engine: Box<dyn SearchEngine> = if seeds.is_empty() {
         engine
     } else {
@@ -1047,13 +1063,14 @@ pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
         let (library, base) = (args.engine_lib.clone().filter(|_| engine_name == "rust-search"), config.clone());
         let open = move |source: &str| -> Box<dyn SearchEngine> {
             let config = Config { source: source.to_string(), ..base.clone() };
-            match (&library, &wanted) {
+            let engine: Box<dyn SearchEngine> = match (&library, &wanted) {
                 (Some(library), Some(wanted)) => match crate::deep_engine::RustEngine::open(library, &config, wanted) {
                     Ok(engine) => Box::new(engine),
                     Err(_) => Box::new(SwapEngine::new(&config)),
                 },
                 _ => Box::new(SwapEngine::new(&config)),
-            }
+            };
+            rank(engine, source)
         };
         let seeded = SeededEngine::new(seeds, function.best_score, engine, Box::new(open));
         match args.engine_lib.clone() {
@@ -1088,7 +1105,8 @@ pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     emit(out, json!({"type": "start", "function": options.function, "function_id": options.function_id, "name": config.name, "best": options.starting_best,
                      "workers": judges.len(), "minutes": options.minutes, "max_variants": options.max_variants,
                      "profile": options.profile, "seed": options.seed, "engine": options.engine_name,
-                     "stalled_passes": stalled, "width_scale": config.width_scale, "engine_fallback": engine_fallback}));
+                     "stalled_passes": stalled, "width_scale": config.width_scale, "engine_fallback": engine_fallback,
+                     "ranked_immediates": args.rank_immediates.as_ref().map(Vec::len)}));
     let outcome = search(&mut *engine, judges, &options, stop, out);
     if outcome.reason == "error" { 1 } else { 0 }
 }
