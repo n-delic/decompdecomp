@@ -3,12 +3,14 @@
 The child here is a small script that speaks the protocol (`decomp-mcp-gateway deep-permute`'s side is built separately), so what
 is tested is the supervisor: progress relay, a match judged by the app, Stop, a crash, a hang, bounded parallelism, and every way
 the Rust search is unavailable."""
+import contextlib
 import json
 import os
 import stat
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -653,3 +655,83 @@ def test_a_silent_child_shows_as_waiting_and_a_hung_one_says_what_it_last_printe
     assert any(line.startswith('Rust search: no report for') for line in log.lines)
     assert any('Rust search stopped after' in line and 'Its last output' in line for line in log.lines)
     assert any('hung' in record.getMessage() for record in caplog.records)
+
+
+def _fake_scoring_gateway(tmp_path, flag=True):
+    """A gateway whose `deep-judge-score` answers a miss of 5 for 'miss' sources and exact for the rest."""
+    import sys
+    script = tmp_path / 'gateway'
+    script.write_text(f'''#!{sys.executable}
+import json, sys
+if sys.argv[1:] == ['deep-judge-score', '--help']:
+    print('usage' + (' --plan-per-line' if {flag!r} else ''))
+    sys.exit(0)
+for line in sys.stdin:
+    request = json.loads(line)
+    miss = 'miss' in request['source']
+    print(json.dumps({{'result': 'scored', 'score': 5 if miss else 0, 'exact': not miss, 'plan': request['plan']}}), flush=True)
+''')
+    script.chmod(0o755)
+    return script
+
+
+def test_the_pre_search_profile_checks_are_scored_natively_when_the_gateway_can(monkeypatch, tmp_path):
+    from decompnet.app import compiler_flags, deep_judge_plan, native_profile_judge
+    exe = _fake_scoring_gateway(tmp_path)
+    monkeypatch.setattr(rust_permuter, 'program', lambda: exe)
+    native_profile_judge._PROBED.clear()
+    stages = []
+
+    def prepare(net, slug, name, profile=None):
+        stage = tmp_path / f"stage-{profile['toolchain']}"
+        stage.mkdir()
+        stages.append(stage)
+        return str(stage / 'plan.json'), stage
+    monkeypatch.setattr(deep_judge_plan, 'prepare', prepare)
+    monkeypatch.setattr(compiler_flags, 'known', lambda *args: '')
+    net = types.SimpleNamespace()
+    fn = {'name': 'f', 'meta': None, 'vram': None}
+    lines = []
+    with native_profile_judge.session(net, 'game', 'f', lines.append) as scorer:
+        assert scorer is not None
+        profile = {'toolchain': 'gcc', 'flags': ['-O2']}
+        assert native_profile_judge.score(net, fn, profile, 'int miss;') == 5
+        assert native_profile_judge.score(net, fn, profile, 'int exact;') is None  # exact: the app's judge decides
+        assert native_profile_judge.score(net, {**fn, 'name': 'g'}, profile, 'int miss;') is None  # another function's
+        assert native_profile_judge.score(net, fn, {'toolchain': 'ido', 'flags': []}, 'int miss;') == 5
+    assert len(stages) == 2 and not any(stage.exists() for stage in stages)  # one plan per profile, removed at the end
+    assert lines == ['Pre-search profile checks: 2 compile(s) scored by the native judge.']
+    assert native_profile_judge.score(net, fn, profile, 'int miss;') is None  # no session: the app's judge
+
+
+@pytest.mark.parametrize('why', ['old gateway', 'off', 'no gateway'])
+def test_without_the_native_profile_judge_the_checks_stay_with_the_apps_judge(monkeypatch, tmp_path, why):
+    from decompnet.app import native_profile_judge
+    exe = _fake_scoring_gateway(tmp_path, flag=why != 'old gateway')
+    monkeypatch.setattr(rust_permuter, 'program', lambda: None if why == 'no gateway' else exe)
+    if why == 'off':
+        monkeypatch.setenv('DECOMP_RUST_PROFILE_JUDGE', 'off')
+    native_profile_judge._PROBED.clear()
+    with native_profile_judge.session(types.SimpleNamespace(), 'game', 'f') as scorer:
+        assert scorer is None
+
+
+def test_the_rust_prepass_runs_inside_a_native_profile_session(net, monkeypatch):
+    from decompnet.app import native_profile_judge
+    seen = []
+
+    @contextlib.contextmanager
+    def session(net_, slug, name, function_log=None):
+        seen.append('open')
+        yield None
+        seen.append('closed')
+    monkeypatch.setattr(native_profile_judge, 'session', session)
+    monkeypatch.setattr(rust_permuter, 'wants', lambda *args, **kwargs: True)
+    monkeypatch.setattr(rust_permuter, 'why_python', lambda *args, **kwargs: '')
+
+    def prepass(*args, **kwargs):
+        seen.append(('prepass', kwargs.get('prepass_only')))
+        return {'matched': True, 'tested': 1}
+    monkeypatch.setattr(deep_permuter, '_run', prepass)
+    deep_permuter._rust_or_python(net, 'game', 'f', 1, 10, lambda *a: None, 1, {})
+    assert seen == ['open', ('prepass', True), 'closed']

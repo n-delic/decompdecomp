@@ -27,9 +27,13 @@ def _declined(why):
     return None
 
 
-def prepare(net, slug, name):
+def prepare(net, slug, name, profile=None):
     """(plan dict, stage folder) for `name` in `slug`, or None when the app's own judge must judge it. The caller removes the
-    stage folder when the search is over."""
+    stage folder when the search is over.
+
+    `profile` ({'toolchain', 'flags'}): the plan compiles with those settings instead of the function's own, the invocation
+    `_judge_with` builds for them (engine/judging.py), so the pre-search profile checks can be scored natively
+    (native_profile_judge.py)."""
     from .. import compiler, scoring
     from ..network import Network
     from ..rom import match
@@ -49,7 +53,12 @@ def prepare(net, slug, name):
     if not scoring.native_mips_comparison(canonical, canonical):
         return _declined('the comparison is not native')
     try:
-        cfg, invocation = Network._invocation(proj, fn)
+        if profile is None:
+            cfg, invocation = Network._invocation(proj, fn)
+        else:  # (what `_judge_with` compiles with: the profile alone, at its timeout)
+            from ..project import compiler_config
+            invocation = compiler_config(Path(proj['root']), {'compiler': {'toolchain': profile['toolchain'],
+                                                                           'flags': list(profile['flags']), 'timeout': 20}})
     except Exception as error:  # noqa: BLE001 - a setup problem is the app's to report when it judges
         return _declined(f'the compiler is not set up ({error})')
     mode = compiler._sandbox_mode(invocation)

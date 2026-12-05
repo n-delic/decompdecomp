@@ -200,6 +200,10 @@ def _judge(search, proj, fn, profile, source, *, require_clean=False):
     from ..toolchains import ToolchainError
     search.tested += 1
     search.report()
+    if not require_clean:  # (a miss scored in Rust when the Rust search takes fn; link problems are the app judge's to report)
+        from . import native_profile_judge
+        if (native := native_profile_judge.score(search.net, fn, profile, source)) is not None:
+            return native
     try:
         exact, diff, problems = search.net._judge_with(proj, fn, profile['toolchain'], profile['flags'], source)
     except (ToolchainError, NetworkError):

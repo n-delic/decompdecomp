@@ -634,44 +634,76 @@ impl mips_rom::Reader for ProjectReader<'_> {
 }
 
 
-/// `decomp-mcp-gateway deep-judge-score --judge-plan <file>`: a diagnostic. Reads `{"source": ...}` lines on stdin and prints what the
-/// native path alone says (`{"result": "scored", "score", "exact"}`, `"rejected"`, `"failed"` or `{"result": "declined", "why"}`),
-/// without any app judge behind it. The differential test (tests/test_deep_judge_plan.py) compares it with the app's own score.
-pub fn score_serve(args: &[String]) -> i32 {
-    use std::io::{BufRead, Write};
-    let path = match args {
-        [flag, path] if flag == "--judge-plan" => path,
-        _ => {
-            eprintln!("usage: decomp-mcp-gateway deep-judge-score --judge-plan <file>");
-            return 2;
-        }
-    };
-    let loaded = Plan::load(Path::new(path)).and_then(|plan| Shared::rom_linker(&plan).map(|link| (plan, link)));
-    let (plan, link) = match loaded {
-        Ok(pair) => pair,
-        Err(message) => {
-            eprintln!("{message}");
-            return 1;
-        }
-    };
+/// The usage `deep-judge-score --help` prints. `--plan-per-line` in it is what the app probes for before it asks this process to
+/// score its pre-search profile checks (app/native_profile_judge.py).
+pub const SCORE_USAGE: &str = "usage: decomp-mcp-gateway deep-judge-score --judge-plan <file>\n       decomp-mcp-gateway deep-judge-score --plan-per-line\n\nReads {\"source\": ...} lines (with --plan-per-line, {\"plan\": <file>, \"source\": ...}) on stdin and prints one native verdict per line.";
+
+fn load_shared(path: &str) -> Result<Arc<Shared>, String> {
     struct None_;
     impl Judge for None_ {
         fn judge(&self, _source: &str) -> Verdict {
             Verdict::default()
         }
     }
-    let shared = Shared::new(plan, link, Arc::new(None_), None);
+    let plan = Plan::load(Path::new(path))?;
+    let link = Shared::rom_linker(&plan)?;
+    Ok(Shared::new(plan, link, Arc::new(None_), None))
+}
+
+fn verdict_json(shared: &Shared, source: &str) -> Value {
+    match shared.native_only(source) {
+        Native::Scored(linked) => json!({"result": "scored", "score": if linked.exact { 0 } else { linked.score.max(1) }, "exact": linked.exact, "output": linked.output}),
+        Native::Rejected => json!({"result": "rejected"}),
+        Native::Failed => json!({"result": "failed"}),
+        Native::Declined(why) => json!({"result": "declined", "why": why}),
+    }
+}
+
+/// `decomp-mcp-gateway deep-judge-score --judge-plan <file>`: reads `{"source": ...}` lines on stdin and prints what the native
+/// path alone says (`{"result": "scored", "score", "exact"}`, `"rejected"`, `"failed"` or `{"result": "declined", "why"}`), without
+/// any app judge behind it. The differential test (tests/test_deep_judge_plan.py) compares it with the app's own score.
+///
+/// `--plan-per-line`: each line names its plan too (`{"plan": <file>, "source": ...}`; plans are loaded once per file). The deep
+/// permuter's pre-search profile checks (the other compiler profiles, the profile probe, the optimisation climb) score their misses
+/// here when the Rust search takes the function, one plan per compiler profile, so the Python lane waits instead of linking and
+/// scoring each compile itself. A plan that cannot be loaded answers `{"result": "declined"}` and the app judges that request.
+pub fn score_serve(args: &[String]) -> i32 {
+    use std::collections::HashMap;
+    use std::io::{BufRead, Write};
+    let fixed = match args {
+        [flag] if flag == "--help" || flag == "-h" => {
+            println!("{SCORE_USAGE}");
+            return 0;
+        }
+        [flag] if flag == "--plan-per-line" => None,
+        [flag, path] if flag == "--judge-plan" => match load_shared(path) {
+            Ok(shared) => Some(shared),
+            Err(message) => {
+                eprintln!("{message}");
+                return 1;
+            }
+        },
+        _ => {
+            eprintln!("{SCORE_USAGE}");
+            return 2;
+        }
+    };
+    let mut plans: HashMap<String, Result<Arc<Shared>, String>> = HashMap::new();
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { return 1 };
         let Ok(request) = serde_json::from_str::<Value>(&line) else { continue };
         let source = request["source"].as_str().unwrap_or("");
-        let reply = match shared.native_only(source) {
-            Native::Scored(linked) => json!({"result": "scored", "score": if linked.exact { 0 } else { linked.score.max(1) }, "exact": linked.exact, "output": linked.output}),
-            Native::Rejected => json!({"result": "rejected"}),
-            Native::Failed => json!({"result": "failed"}),
-            Native::Declined(why) => json!({"result": "declined", "why": why}),
+        let reply = match &fixed {
+            Some(shared) => verdict_json(shared, source),
+            None => {
+                let path = request["plan"].as_str().unwrap_or("").to_string();
+                match plans.entry(path.clone()).or_insert_with(|| load_shared(&path)) {
+                    Ok(shared) => verdict_json(shared, source),
+                    Err(why) => json!({"result": "declined", "why": why.clone()}),
+                }
+            }
         };
         if writeln!(out, "{reply}").and_then(|_| out.flush()).is_err() {
             return 1;
@@ -684,6 +716,13 @@ pub fn score_serve(args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn the_score_usage_names_the_flag_the_app_probes_for() {
+        assert!(SCORE_USAGE.contains("--plan-per-line"));
+        assert_eq!(score_serve(&["--help".to_string()]), 0);
+        assert_eq!(score_serve(&["--nonsense".to_string()]), 2);
+    }
 
     #[test]
     fn the_source_check_refuses_what_the_apps_compiler_front_end_refuses() {

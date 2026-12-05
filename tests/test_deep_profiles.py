@@ -244,3 +244,66 @@ def test_a_miss_queued_in_the_same_batch_keeps_its_score(monkeypatch):
         assert deep_profiles.probe(search, AGENT, proj, fn, 'candidate', profile, scored=True) == 37
     assert deep_profiles.probe(search, AGENT, proj, fn, 'candidate', profile, scored=True) == 37
     assert len(calls) == 1
+
+
+class _NativeScorer:
+    """A native_profile_judge.Scorer stand-in: what the gateway would say for each (profile, source)."""
+
+    def __init__(self, net, name, answers):
+        self.net, self.name, self.answers, self.asked = net, name, answers, []
+
+    def score(self, fn, profile, source):
+        self.asked.append((profile['toolchain'], source))
+        return self.answers.get(profile['toolchain'])
+
+
+def _probe_records(monkeypatch, native):
+    """(the probe's results, its reuse_trials rows, _judge_with calls) for three profiles, judged with `native` scores or not."""
+    from decompnet.app import native_profile_judge
+    net = setup(monkeypatch)
+    calls = []
+
+    def judge(proj, fn, toolchain, flags, source):
+        calls.append(toolchain)
+        return {'miss': (False, SimpleNamespace(score=7), ''), 'broken': (False, None, 'error')}[toolchain]
+    net._judge_with = judge
+    fn = net.function(); proj = net.project_row('game')
+    search = deep_permuter.Search(net, 1, 20, Log(), fn)
+    profiles = [{'toolchain':'miss','flags':['-O2']}, {'toolchain':'broken','flags':['-O2']}]
+    token = native_profile_judge._CURRENT.set(_NativeScorer(net, fn['name'], {'miss': 7}) if native else None)
+    try:
+        scores = [deep_profiles.probe(search, AGENT, proj, fn, 'C', p, scored=True) for p in profiles]
+    finally:
+        native_profile_judge._CURRENT.reset(token)
+    search.flush_recipes()
+    rows = sorted(tuple(r) for r in net.store.all('SELECT signature,outcome,reason,feedback FROM reuse_trials'))
+    return scores, rows, calls, search.tested
+
+
+def test_a_native_miss_score_stands_for_the_apps_judge_and_records_the_same(monkeypatch):
+    """When the Rust search takes the function, the profile checks' misses are scored natively: the same scores, records and
+    compile counts as the app's judge, and only what the native judge cannot call a miss (here, a compile failure) is judged by the app."""
+    python = _probe_records(monkeypatch, native=False)
+    native = _probe_records(monkeypatch, native=True)
+    assert python[2] == ['miss', 'broken'] and native[2] == ['broken']
+    assert python[0] == native[0] == [7, None]
+    assert python[1] == native[1] and python[3] == native[3] == 2
+
+
+def test_a_native_exact_is_judged_and_applied_by_the_apps_judge(monkeypatch):
+    from decompnet.app import native_profile_judge
+    net = setup(monkeypatch)
+    calls = []
+    net._judge_with = lambda *args:(calls.append(1) or (True, SimpleNamespace(score=0), ''))
+    def suggest(*args, **kwargs):
+        with net.store.tx() as db:db.execute("UPDATE functions SET status='matched'")
+    net.suggest = suggest
+    fn = net.function(); proj = net.project_row('game')
+    search = deep_permuter.Search(net, 1, 20, Log(), fn)
+    # the scorer returns None for anything not a miss (exact included): the app's judge decides it, as before
+    token = native_profile_judge._CURRENT.set(_NativeScorer(net, fn['name'], {}))
+    try:
+        assert deep_profiles.probe(search, AGENT, proj, fn, 'exact C', {'toolchain':'one','flags':['-O2']}) == 0
+    finally:
+        native_profile_judge._CURRENT.reset(token)
+    assert calls == [1]

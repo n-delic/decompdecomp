@@ -2714,7 +2714,10 @@ def _rust_or_python(net, slug, name, minutes, variants, log, compiler_profiles, 
     if rust_permuter.wants(net, slug, **order) and os.environ.get('DECOMP_RUST_PREPASS', '').strip().lower() not in rust_permuter.DISABLED:
         # The one-shot first moves the Python search makes (other compilers, the saved baseline, machine drafts, mined rules): a
         # function one of them matches never reaches the child, and what they improved is what the child starts from.
-        first = _run(net, slug, name, minutes, variants, log, compiler_profiles, prepass_only=True, **order)
+        # (their profile checks' misses are scored by the gateway's native judge meanwhile: native_profile_judge)
+        from . import native_profile_judge
+        with native_profile_judge.session(net, slug, name, log):
+            first = _run(net, slug, name, minutes, variants, log, compiler_profiles, prepass_only=True, **order)
         if not first.get('prepass'):
             return first
         spent = types.SimpleNamespace(tested=first['tested'], seconds=first['seconds'])

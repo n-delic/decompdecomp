@@ -115,8 +115,13 @@ def probe(search, agent, proj, fn, source, profile, *, scored=False, review_vari
     header=search.net._context(proj['id'],fn['unit'])['header']
     search.tested += 1
     search.report()
-    exact, diff, _ = search.net._judge_with(proj, fn, profile['toolchain'], profile['flags'], source)
-    score = (0 if exact else max(1, diff.score)) if diff is not None else None
+    from . import native_profile_judge
+    native = native_profile_judge.score(search.net, fn, profile, source)  # (a miss scored in Rust, when the Rust search takes fn)
+    if native is not None:
+        exact, score = False, native
+    else:
+        exact, diff, _ = search.net._judge_with(proj, fn, profile['toolchain'], profile['flags'], source)
+        score = (0 if exact else max(1, diff.score)) if diff is not None else None
     outcome = 'exact' if exact else 'miss' if score is not None else 'compile_failed'
     # A miss is advisory (it only saves compiling the same text again), so a search queues it with its batch, and a
     # repeat inside the batch finds it there; an exact result is written at once. It was a transaction through the

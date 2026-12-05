@@ -529,6 +529,9 @@ def draft_under_own(search, agent, proj, fn, draft, own) -> int | None:
     search.tested += 1
     try:
         draft = ido_compat.adapted(own['toolchain'], draft)
+        from . import native_profile_judge
+        if (native := native_profile_judge.score(net, fn, own, draft)) is not None:
+            return native
         exact, diff, _ = net._judge_with(proj, fn, own['toolchain'], list(own['flags']), draft)
         if exact:  # (the ordinary recheck and save: a draft that matches as it is)
             net.try_quietly(agent, proj, fn, draft, exact_only=True)
