@@ -63,8 +63,8 @@ def _entry_calls(image, spans, entry, order, cpu, check):
 
 
 def extent(image, start, end, vram, order, cpu="", *, table_ranges=(), mapping_choices=(), max_steps=MAX_STEPS,
-           resolved_indirect=None):
-    """Follow direct flow and proven table edges; callers must independently validate supplied indirect edges."""
+           resolved_indirect=None, allow_load_delay=False):
+    """Follow proven edges. Load-delay tables are opt-in for already established mappings and review."""
     import rabbitizer
 
     from .mips_indirect import jump_table
@@ -106,7 +106,8 @@ def extent(image, start, end, vram, order, cpu="", *, table_ranges=(), mapping_c
                                  'targets':[vram+t for t in destinations], 'source':'loader relocation'})
                 pending.extend(start+t for t in destinations)
                 continue
-            table=jump_table(image,start,end,vram,at,order,table_ranges,mapping_choices,cpu=cpu) if len(tables)<8 else None
+            table=jump_table(image,start,end,vram,at,order,table_ranges,mapping_choices,cpu=cpu,
+                             allow_load_delay=allow_load_delay) if len(tables)<8 else None
             if table:
                 tables.append(table)
                 if table['state']=='validated':
@@ -375,7 +376,7 @@ def audit(image, segments, functions, *, big_endian=True, cpu="", progress=lambd
     for index,row in enumerate(source):
         check()
         if not index % 128:progress({'phase':'Checking candidate flow','step':5,'steps':6,'done':index,'total':len(candidates)})
-        info=extent(image,row['rom_offset'],min(row['gap_end'],row['rom_offset']+0x10000),row['vram'],order,cpu,table_ranges=table_ranges,mapping_choices=mapping_choices)
+        info=extent(image,row['rom_offset'],min(row['gap_end'],row['rom_offset']+0x10000),row['vram'],order,cpu,table_ranges=table_ranges,mapping_choices=mapping_choices,allow_load_delay=True)
         if candidate_store is not None:row.update({**info,'review_only':True})
         else:rows.append({**row,**info,'review_only':True})
     from .mips_indirect import consumers

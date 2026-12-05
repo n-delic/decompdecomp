@@ -22,15 +22,16 @@ def locations(address,size,image,ranges,mappings=()):
     return [(address-m,False) for m in mappings if 0<=address-m<=len(image)-size],None
 
 
-def _guard(image,at,order,scheduled):
+def _guard(image,at,order,scheduled,gap):
     """The guard/scale/LUI/add/load/JR words before the JR at `at`, as (guard's address, bound, branch, delay,
     scale, hi, add, load, jump, slot), or None. `scheduled`: the scale sits in the guard branch's delay slot, as
     an N64 racing game's GCC scheduled it (sltiu; beqz; sll in its slot; lui; addu; lw; jr), one word shorter."""
+    jump,slot=[int.from_bytes(image[p:p+4],order) for p in (at,at+4)]
     if scheduled:
-        bound,branch,scale,hi,add,load,jump,slot=[int.from_bytes(image[p:p+4],order) for p in range(at-24,at+8,4)]
-        return at-24,bound,branch,0,scale,hi,add,load,jump,slot
-    bound,branch,delay,scale,hi,add,load,jump,slot=[int.from_bytes(image[p:p+4],order) for p in range(at-28,at+8,4)]
-    return at-28,bound,branch,delay,scale,hi,add,load,jump,slot
+        bound,branch,scale,hi,add,load=[int.from_bytes(image[p:p+4],order) for p in range(at-24-gap,at-gap,4)]
+        return at-24-gap,bound,branch,0,scale,hi,add,load,jump,slot
+    bound,branch,delay,scale,hi,add,load=[int.from_bytes(image[p:p+4],order) for p in range(at-28-gap,at-gap,4)]
+    return at-28-gap,bound,branch,delay,scale,hi,add,load,jump,slot
 
 
 def _saved_base(image,start,guard,order,register):
@@ -300,16 +301,18 @@ def _prechecked_guard(image, start, end, at, order, vram):
     return guard, branch, count, (((hi & 0xffff) << 16)+signed(load)) & 0xffffffff
 
 
-def jump_table(image,start,end,vram,at,order,ranges=(),mappings=(),*,reader=None, allow_saved_base=False, cpu=''):
+def jump_table(image,start,end,vram,at,order,ranges=(),mappings=(),*,reader=None, allow_saved_base=False, cpu='', allow_load_delay=True):
     """Recognize one exact guard/scale/LUI/add/load/JR idiom (its scale in the guard's delay slot or after it),
     with no interior entry. Import data classification may also follow an early saved-register base."""
     if at+8>end:return None
     uses_ido_guard = False
     stack_guard = False
     early_returns = False
+    # Some compilers leave an explicit nop between the load and indirect jump.
+    gap = 4 if allow_load_delay and image[at-4:at] == bytes(4) else 0
     for scheduled in (False,True):
-        if at-start<(24 if scheduled else 28):continue
-        guard,bound,branch,delay,scale,hi,add,load,jump,slot=_guard(image,at,order,scheduled)
+        if at-start<(24 if scheduled else 28)+gap:continue
+        guard,bound,branch,delay,scale,hi,add,load,jump,slot=_guard(image,at,order,scheduled,gap)
         branch_pc = guard+4
         if scheduled and guard-start >= 12:
             fp, candidate, clear_fp, step = struct.unpack_from(

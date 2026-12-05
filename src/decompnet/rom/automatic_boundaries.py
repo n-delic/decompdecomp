@@ -1517,7 +1517,8 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
             # A switch's table is read where the config maps data, so a body with one closes (a shared overlay
             # slot's switch functions stayed cut where outside calls had cut them). An entry after a return that is
             # no leaf can be a frame the compiler scheduled a load or two ahead of (called_extent's lead).
-            framed=dict(big_endian=console.big_endian,cpu=console.cpu_variant,asm_check=console.asm_reason)
+            framed=dict(big_endian=console.big_endian,cpu=console.cpu_variant,asm_check=console.asm_reason,
+                        allow_load_delay=True)
             size=leaf_extent(image,at,hi,at+mapping,table_ranges=tables,**framed) if at in leaves else None
             closed_leaf=bool(size)
             ignored_edge=None
