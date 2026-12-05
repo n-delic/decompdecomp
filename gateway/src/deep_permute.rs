@@ -237,6 +237,15 @@ pub struct Verdict {
 
 pub trait Judge: Send + Sync {
     fn judge(&self, source: &str) -> Verdict;
+    /// `judge`, told which repair family proposed the candidate: what the trial is counted under in the project's records.
+    fn judge_family(&self, source: &str, _family: &str) -> Verdict {
+        self.judge(source)
+    }
+    /// A batch of the records natively judged candidates leave (`app/deep_records.py` writes them as `Search._score` would have):
+    /// `items` and the texts of the `bases` they were measured against. How many were written (0: not written, never an error).
+    fn records(&self, _items: &[Value], _bases: &serde_json::Map<String, Value>) -> usize {
+        0
+    }
     /// End the judge within about `grace`, after the candidate it is judging when that is quick, whatever it is doing otherwise.
     fn stop(&self, _grace: Duration) {}
 }
@@ -269,8 +278,8 @@ impl ProcJudge {
     }
 }
 
-impl Judge for ProcJudge {
-    fn judge(&self, source: &str) -> Verdict {
+impl ProcJudge {
+    fn ask(&self, source: &str, family: Option<&str>) -> Verdict {
         let id = {
             let mut next = self.next.lock().unwrap();
             *next += 1;
@@ -278,7 +287,11 @@ impl Judge for ProcJudge {
         };
         let mut guard = self.io.lock().unwrap();
         let Some((stdin, stdout)) = guard.as_mut() else { return self.ended("the judge was stopped") };
-        let request = json!({"id": id, "source": source}).to_string();
+        let request = match family {
+            Some(family) => json!({"id": id, "source": source, "family": family}),
+            None => json!({"id": id, "source": source}),
+        }
+        .to_string();
         if writeln!(stdin, "{request}").and_then(|_| stdin.flush()).is_err() {
             return self.ended("the judge process ended");
         }
@@ -298,6 +311,44 @@ impl Judge for ProcJudge {
                 matched: reply["matched"].as_bool().unwrap_or(false),
                 fatal: reply["fatal"].as_str().map(str::to_string),
             };
+        }
+    }
+
+}
+
+impl Judge for ProcJudge {
+    fn judge(&self, source: &str) -> Verdict {
+        self.ask(source, None)
+    }
+
+    fn judge_family(&self, source: &str, family: &str) -> Verdict {
+        self.ask(source, Some(family))
+    }
+
+    fn records(&self, items: &[Value], bases: &serde_json::Map<String, Value>) -> usize {
+        if items.is_empty() {
+            return 0;
+        }
+        let mut guard = self.io.lock().unwrap();
+        let Some((stdin, stdout)) = guard.as_mut() else { return 0 };
+        let request = json!({"cmd": "records", "items": items, "bases": bases}).to_string();
+        if writeln!(stdin, "{request}").and_then(|_| stdin.flush()).is_err() {
+            return 0;
+        }
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match stdout.read_line(&mut line) {
+                Ok(0) | Err(_) => return 0,
+                Ok(_) => {}
+            }
+            let Ok(reply) = serde_json::from_str::<Value>(line.trim()) else { continue };
+            if reply["cmd"].as_str() == Some("records") {
+                if let Some(error) = reply["error"].as_str() {
+                    eprintln!("deep judge: the records were not written: {error}");
+                }
+                return reply["written"].as_u64().unwrap_or(0) as usize;
+            }
         }
     }
 
@@ -401,7 +452,7 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
             let task = tasks.lock().unwrap().recv_timeout(TICK);
             match task {
                 Ok(candidate) => {
-                    let verdict = judge.judge(&candidate.source);
+                    let verdict = judge.judge_family(&candidate.source, &candidate.family);
                     if results.send((candidate, verdict)).is_err() {
                         break;
                     }
@@ -676,6 +727,11 @@ fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -
     let link = crate::deep_judge::Shared::rom_linker(&plan)?;
     let recorder: Arc<dyn Judge> = Arc::new(ProcJudge::spawn(argv)?);
     let shared = crate::deep_judge::Shared::new(plan, link, recorder, function.best_score);
+    if std::env::var("DECOMP_DEEP_JUDGE_RECORDS").map_or(true, |value| value != "off") {
+        if let Some(base) = function.best_source.as_deref().filter(|text| !text.trim().is_empty()) {
+            shared.keep_records(base);
+        }
+    }
     Ok((0..args.workers).map(|_| Arc::new(crate::deep_judge::NativeJudge(Arc::clone(&shared))) as Arc<dyn Judge>).collect())
 }
 

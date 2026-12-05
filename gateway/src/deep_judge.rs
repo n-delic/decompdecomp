@@ -13,16 +13,23 @@
 //! kept, so it can never make a function match. A candidate the native path cannot judge the way Python does (a name the
 //! function was renamed from, C++ names in the object, a link the project reader declines) is handed to the same Python judge.
 //!
-//! Not written by this path (the app's judge writes them for the candidates it judges): the miss cache, the recipes and the kept
-//! diffs of ordinary misses. They feed later passes' ranking and are lost for natively judged misses; see docs/RUST_MIGRATION_PLAN.md.
+//! Records: a candidate judged here still leaves what `Search._score` leaves behind it (the trial counted under its repair family in
+//! `repair_input_effects`, its measured output in the function's saved output history). It is kept in memory (`Shared::record`: the
+//! family, the base it was measured against, the best at the time, a fingerprint of what it linked to) and sent in batches to the
+//! app's judge process, which writes them with the app's own functions (`app/deep_records.py`): one request for a full batch or a
+//! second of them, never one per candidate. `DECOMP_DEEP_JUDGE_RECORDS=off` keeps none. The fingerprint is the one difference from
+//! the app's own (it hashes the unlinked object, this the linked code and relocations); see deep_records.py. Not kept: what only
+//! the app's process can hold in memory (the search's evidence pool and the last diff rows an agent's brief reads).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
+use sha2::{Digest, Sha256};
 use serde_json::{json, Value};
 
 use crate::deep_permute::{Judge, Verdict};
@@ -217,10 +224,13 @@ fn compile(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool) -> Resul
 /// What the native link-and-score step says about an object: Err means "decline, Python judges this one".
 pub type Linker = Box<dyn Fn(&[u8]) -> Result<Linked, String> + Send + Sync>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Linked {
     pub exact: bool,
     pub score: i64,
+    /// What the linked function is, for telling whether two candidates came out the same: `rs1:` and the SHA-256 of the linked code
+    /// and its relocations (app/deep_records.py says how this differs from the app's own fingerprint of the unlinked object).
+    pub output: String,
 }
 
 /// The native path's own answer for one candidate.
@@ -255,11 +265,47 @@ pub struct Shared {
     reported: AtomicBool,
     jobs: AtomicU64,
     pub counters: Counters,
+    records: Mutex<Records>,
+}
+
+/// What the app's records of a search need from the candidates judged here (see `record`): kept in memory, sent in batches.
+struct Records {
+    on: bool,
+    /// The source every candidate is measured against (the function's saved best, which moves when the app keeps an improvement).
+    base: String,
+    /// The texts of the bases the pending items refer to, by SHA-256.
+    bases: HashMap<String, String>,
+    /// The fingerprint of what a source linked to, for the sources judged here: a candidate's `prior` is its base's.
+    outputs: HashMap<String, String>,
+    pending: Vec<Value>,
+    since: Instant,
+}
+
+const RECORD_BATCH: usize = 256;
+const RECORD_EVERY: Duration = Duration::from_secs(1);
+const OUTPUTS_KEPT: usize = 20_000;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn sha(text: &str) -> String {
+    hex(&Sha256::digest(text.as_bytes()))
 }
 
 impl Shared {
     pub fn new(plan: Plan, link: Linker, recorder: Arc<dyn Judge>, best: Option<i64>) -> Arc<Shared> {
-        Arc::new(Shared { plan, link, recorder, best: AtomicI64::new(best.unwrap_or(NO_BEST)), stopped: AtomicBool::new(false), reported: AtomicBool::new(false), jobs: AtomicU64::new(0), counters: Counters::default() })
+        Arc::new(Shared {
+            plan,
+            link,
+            recorder,
+            best: AtomicI64::new(best.unwrap_or(NO_BEST)),
+            stopped: AtomicBool::new(false),
+            reported: AtomicBool::new(false),
+            jobs: AtomicU64::new(0),
+            counters: Counters::default(),
+            records: Mutex::new(Records { on: false, base: String::new(), bases: HashMap::new(), outputs: HashMap::new(), pending: vec![], since: Instant::now() }),
+        })
     }
 
     /// The real link-and-score: `mips_rom::link_bytes` against the project's ROM, then the prepared comparison's summary.
@@ -280,7 +326,8 @@ impl Shared {
             let summary = comparison.summary(&linked["code"], &linked["relocs"], align)?;
             let score = summary["score"].as_i64().ok_or("the comparison produced no score")?;
             let exact = linked["exact"].as_bool().ok_or("the link has no verdict")?;
-            Ok(Linked { exact, score })
+            let output = format!("rs1:{}", hex(&Sha256::digest(format!("{}\n{}", linked["code"].as_str().unwrap_or(""), linked["relocs"]).as_bytes())));
+            Ok(Linked { exact, score, output })
         }))
     }
 
@@ -288,11 +335,20 @@ impl Shared {
         Some(self.best.load(Ordering::Relaxed)).filter(|best| *best != NO_BEST)
     }
 
+    #[cfg(test)]
     fn authoritative(&self, source: &str, native: Option<Linked>) -> Verdict {
+        self.authoritative_for(source, native, "")
+    }
+
+    fn authoritative_for(&self, source: &str, native: Option<Linked>, family: &str) -> Verdict {
         self.counters.authoritative.fetch_add(1, Ordering::Relaxed);
-        let verdict = self.recorder.judge(source);
+        let before = self.best.load(Ordering::Relaxed);
+        let verdict = self.recorder.judge_family(source, family);
         if let Some(score) = verdict.score {
             self.best.fetch_min(score, Ordering::Relaxed);
+        }
+        if verdict.score.is_some_and(|score| score < before) {
+            self.new_base(source, native.as_ref().map(|native| native.output.clone()));
         }
         if let Some(native) = native {
             let said = if native.exact { 0 } else { native.score.max(1) };
@@ -304,20 +360,109 @@ impl Shared {
         verdict
     }
 
-    fn delegate(&self, source: &str, why: &str) -> Verdict {
+    fn delegate(&self, source: &str, why: &str, family: &str) -> Verdict {
         self.counters.delegated.fetch_add(1, Ordering::Relaxed);
         if std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some() {
             eprintln!("deep judge: delegated to the app's judge: {why}");
         }
-        self.authoritative_without_count(source)
-    }
-
-    fn authoritative_without_count(&self, source: &str) -> Verdict {
-        let verdict = self.recorder.judge(source);
+        let before = self.best.load(Ordering::Relaxed);
+        let verdict = self.recorder.judge_family(source, family);
         if let Some(score) = verdict.score {
             self.best.fetch_min(score, Ordering::Relaxed);
+            if score < before {
+                self.new_base(source, None);
+            }
         }
         verdict
+    }
+
+    // ---- the records a natively judged candidate leaves (app/deep_records.py writes them) -------------------------------
+
+    /// Keep records: measure every candidate against `base`, the function's saved best source, whose own fingerprint is taken now.
+    pub fn keep_records(&self, base: &str) {
+        let output = match self.native_only(base) {
+            Native::Scored(linked) => Some(linked.output),
+            _ => None,
+        };
+        let mut records = self.records.lock().unwrap();
+        records.on = true;
+        records.base = sha(base);
+        let key = records.base.clone();
+        records.bases.insert(key, base.to_string());
+        if let Some(output) = output {
+            let key = records.base.clone();
+            records.outputs.insert(key, output);
+        }
+    }
+
+    /// The app kept `source` as the function's best: later candidates are measured against it.
+    fn new_base(&self, source: &str, output: Option<String>) {
+        if !self.records.lock().unwrap().on {
+            return;
+        }
+        let output = output.or_else(|| match self.native_only(source) {
+            Native::Scored(linked) => Some(linked.output),
+            _ => None,
+        });
+        let mut records = self.records.lock().unwrap();
+        records.base = sha(source);
+        let key = records.base.clone();
+        records.bases.insert(key, source.to_string());
+        if let Some(output) = output {
+            let key = records.base.clone();
+            records.outputs.insert(key, output);
+        }
+    }
+
+    /// One natively judged candidate's record: the score (None: it did not compile), the best at the time, what it linked to.
+    fn record(&self, source: &str, family: &str, score: Option<i64>, baseline: i64, output: Option<String>, started: Instant) {
+        if family.is_empty() {
+            return;
+        }
+        {
+            let mut records = self.records.lock().unwrap();
+            if !records.on {
+                return;
+            }
+            let digest = sha(source);
+            let prior = records.outputs.get(&records.base).cloned();
+            if let Some(output) = &output {
+                if records.outputs.len() >= OUTPUTS_KEPT {
+                    let base = records.base.clone();
+                    let kept = records.outputs.get(&base).cloned();
+                    records.outputs.clear();
+                    if let Some(kept) = kept {
+                        records.outputs.insert(base, kept);
+                    }
+                }
+                records.outputs.insert(digest, output.clone());
+            }
+            let item = json!({"source": source, "family": family, "base": records.base, "score": score,
+                              "baseline": baseline.min(1_000_000_000), "output": output, "prior": prior,
+                              "elapsed_ms": started.elapsed().as_millis() as u64});
+            records.pending.push(item);
+        }
+        self.flush_records(false);
+    }
+
+    /// Send the pending records to the app's judge process: when a batch has built up or a second has passed, or whenever `force`.
+    pub fn flush_records(&self, force: bool) {
+        let (items, bases) = {
+            let mut records = self.records.lock().unwrap();
+            if records.pending.is_empty() || (!force && records.pending.len() < RECORD_BATCH && records.since.elapsed() < RECORD_EVERY) {
+                return;
+            }
+            records.since = Instant::now();
+            let items = std::mem::take(&mut records.pending);
+            let wanted: Vec<String> = items.iter().filter_map(|item| item["base"].as_str().map(str::to_string)).collect();
+            let bases: serde_json::Map<String, Value> =
+                wanted.iter().filter_map(|key| records.bases.get(key).map(|text| (key.clone(), Value::String(text.clone())))).collect();
+            (items, bases)
+        };
+        let written = self.recorder.records(&items, &bases);
+        if written < items.len() && std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some() {
+            eprintln!("deep judge: {} of {} records written", written, items.len());
+        }
     }
 
     /// What the native path alone says about a candidate, with nothing sent to the app's judge.
@@ -346,22 +491,32 @@ impl Shared {
     }
 
     pub fn judge_one(&self, source: &str) -> Verdict {
+        self.judge_with(source, "")
+    }
+
+    /// Judge a candidate the engine proposed under `family` (empty: no records are kept for it).
+    pub fn judge_with(&self, source: &str, family: &str) -> Verdict {
+        let started = Instant::now();
+        let baseline = self.best.load(Ordering::Relaxed);
         match self.native_only(source) {
             Native::Rejected => {
                 self.counters.rejected.fetch_add(1, Ordering::Relaxed);
+                self.record(source, family, None, baseline, None, started);
                 Verdict::default()
             }
             Native::Failed => {
                 self.counters.failed.fetch_add(1, Ordering::Relaxed);
+                self.record(source, family, None, baseline, None, started);
                 Verdict::default()
             }
-            Native::Declined(why) => self.delegate(source, &why),
+            Native::Declined(why) => self.delegate(source, &why, family),
             Native::Scored(linked) => {
                 self.counters.native.fetch_add(1, Ordering::Relaxed);
                 let score = if linked.exact { 0 } else { linked.score.max(1) };
                 if linked.exact || score < self.best.load(Ordering::Relaxed) {
-                    return self.authoritative(source, Some(linked));
+                    return self.authoritative_for(source, Some(linked), family);
                 }
+                self.record(source, family, Some(score), baseline, Some(linked.output), started);
                 Verdict { score: Some(score), matched: false, fatal: None }
             }
         }
@@ -390,8 +545,13 @@ impl Judge for NativeJudge {
         self.0.judge_one(source)
     }
 
+    fn judge_family(&self, source: &str, family: &str) -> Verdict {
+        self.0.judge_with(source, family)
+    }
+
     fn stop(&self, grace: Duration) {
         self.0.stopped.store(true, Ordering::Relaxed);
+        self.0.flush_records(true); // before the app's judge ends: the records of the last second are written too
         self.0.recorder.stop(grace);
         if !self.0.reported.swap(true, Ordering::Relaxed) {
             eprintln!("deep judge: {}", self.0.summary());
@@ -442,7 +602,7 @@ pub fn score_serve(args: &[String]) -> i32 {
         let Ok(request) = serde_json::from_str::<Value>(&line) else { continue };
         let source = request["source"].as_str().unwrap_or("");
         let reply = match shared.native_only(source) {
-            Native::Scored(linked) => json!({"result": "scored", "score": if linked.exact { 0 } else { linked.score.max(1) }, "exact": linked.exact}),
+            Native::Scored(linked) => json!({"result": "scored", "score": if linked.exact { 0 } else { linked.score.max(1) }, "exact": linked.exact, "output": linked.output}),
             Native::Rejected => json!({"result": "rejected"}),
             Native::Failed => json!({"result": "failed"}),
             Native::Declined(why) => json!({"result": "declined", "why": why}),
@@ -539,12 +699,18 @@ mod tests {
     struct Recorded {
         seen: Mutex<Vec<String>>,
         answer: Mutex<Verdict>,
+        batches: Mutex<Vec<(Vec<Value>, serde_json::Map<String, Value>)>>,
     }
 
     impl Judge for Recorded {
         fn judge(&self, source: &str) -> Verdict {
             self.seen.lock().unwrap().push(source.to_string());
             self.answer.lock().unwrap().clone()
+        }
+
+        fn records(&self, items: &[Value], bases: &serde_json::Map<String, Value>) -> usize {
+            self.batches.lock().unwrap().push((items.to_vec(), bases.clone()));
+            items.len()
         }
     }
 
@@ -554,7 +720,7 @@ mod tests {
         let script = stage.join("cc.sh");
         std::fs::write(&script, "#!/bin/sh\ngrep -q FAIL \"$1\" && exit 1\ncp \"$1\" \"$2\"\n").unwrap();
         let _ = Command::new("chmod").arg("+x").arg(&script).status();
-        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(answer) });
+        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(answer), batches: Mutex::new(vec![]) });
         let judge = plan(stage, &["/bin/sh", script.to_str().unwrap(), "{src}", "{obj}"]);
         (Shared::new(judge, linker, recorder.clone(), best), recorder)
     }
@@ -590,10 +756,10 @@ mod tests {
     fn an_improvement_or_a_match_is_judged_again_by_the_app_and_its_verdict_wins() {
         let stage = scratch("improving");
         let answer = Verdict { score: Some(0), matched: true, fatal: None };
-        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: true, score: 0 })), answer.clone(), Some(50));
+        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: true, score: 0, output: String::new() })), answer.clone(), Some(50));
         // inject the objects the real path would see: bypass the compile by calling the decision directly
         let verdict = {
-            let linked = Linked { exact: true, score: 0 };
+            let linked = Linked { exact: true, score: 0, output: String::new() };
             if linked.exact || 7 < shared.best().unwrap() { shared.authoritative("x", Some(linked)) } else { unreachable!() }
         };
         assert_eq!(verdict, answer);
@@ -602,7 +768,7 @@ mod tests {
         assert_eq!(shared.counters.mismatches.load(Ordering::Relaxed), 0);
         // a native score the app disagrees with is counted, and the app's answer is the one returned
         *recorder.answer.lock().unwrap() = Verdict { score: Some(9), matched: false, fatal: None };
-        let verdict = shared.authoritative("y", Some(Linked { exact: false, score: 4 }));
+        let verdict = shared.authoritative("y", Some(Linked { exact: false, score: 4, output: String::new() }));
         assert_eq!(verdict.score, Some(9));
         assert_eq!(shared.counters.mismatches.load(Ordering::Relaxed), 1);
         let _ = std::fs::remove_dir_all(&stage);
@@ -613,7 +779,7 @@ mod tests {
         let stage = scratch("stop");
         let mut slow = plan(&stage, &["/bin/sleep", "30"]);
         slow.timeout = Duration::from_secs(60);
-        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(Verdict::default()) });
+        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(Verdict::default()), batches: Mutex::new(vec![]) });
         let shared = Shared::new(slow, Box::new(|_| Err("no".into())), recorder, None);
         let worker = {
             let shared = shared.clone();
@@ -624,6 +790,79 @@ mod tests {
         NativeJudge(shared).stop(Duration::from_millis(300));
         assert_eq!(worker.join().unwrap(), Verdict::default());
         assert!(started.elapsed() < Duration::from_secs(2), "a stop does not wait for the compiler");
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn a_natively_judged_miss_leaves_a_record_sent_in_one_batch_with_the_base_it_was_measured_against() {
+        let stage = scratch("records");
+        let (shared, recorder) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        shared.keep_records("int f(void) { return 0; }");
+        let base = sha("int f(void) { return 0; }");
+        // compile failures and source-check refusals are records too: `Search._score` counts them as failed trials
+        shared.judge_with("FAIL", "reorder");
+        shared.judge_with("int f(void) { asm(\"nop\"); }", "swap");
+        // a scored miss (the fake object is not an ELF, so this is what `judge_with` does after the link)
+        shared.record("int f(void) { return 1; }", "reorder", Some(30), 100, Some("rs1:aa".into()), Instant::now());
+        // no family: nothing is counted for it
+        shared.judge_with("FAIL FAIL", "");
+        assert!(recorder.batches.lock().unwrap().is_empty(), "records wait for a batch or a second");
+        shared.flush_records(true);
+        let batches = recorder.batches.lock().unwrap();
+        assert_eq!(batches.len(), 1);
+        let (items, bases) = &batches[0];
+        assert_eq!(items.len(), 3);
+        assert_eq!((items[0]["family"].as_str(), items[0]["score"].clone(), items[0]["output"].clone()), (Some("reorder"), Value::Null, Value::Null));
+        assert_eq!(items[1]["family"], "swap");
+        assert_eq!(items[2]["score"], 30);
+        assert_eq!((items[2]["baseline"].clone(), items[2]["output"].as_str()), (json!(100), Some("rs1:aa")));
+        assert!(items.iter().all(|item| item["base"] == base.as_str()));
+        assert_eq!(bases.get(&base).and_then(Value::as_str), Some("int f(void) { return 0; }"));
+        drop(batches);
+        shared.flush_records(true);
+        assert_eq!(recorder.batches.lock().unwrap().len(), 1, "nothing pending, nothing sent");
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn a_kept_improvement_becomes_the_base_and_its_output_the_prior_of_what_follows() {
+        let stage = scratch("rebase");
+        let answer = Verdict { score: Some(40), matched: false, fatal: None };
+        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: false, score: 40, output: "rs1:new".into() })), answer, Some(100));
+        shared.keep_records("int f(void) { return 0; }");
+        // the app keeps a candidate that beat the best: it is what later candidates are measured against
+        let verdict = shared.authoritative_for("int f(void) { return 5; }", Some(Linked { exact: false, score: 40, output: "rs1:new".into() }), "reorder");
+        assert_eq!(verdict.score, Some(40));
+        shared.record("int f(void) { return 6; }", "swap", Some(60), 40, Some("rs1:other".into()), Instant::now());
+        shared.flush_records(true);
+        let batches = recorder.batches.lock().unwrap();
+        let item = &batches[0].0[0];
+        assert_eq!(item["base"], sha("int f(void) { return 5; }").as_str());
+        assert_eq!((item["prior"].as_str(), item["baseline"].clone()), (Some("rs1:new"), json!(40)));
+        assert_eq!(batches[0].1.get(&sha("int f(void) { return 5; }")).and_then(Value::as_str), Some("int f(void) { return 5; }"));
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn records_flush_on_a_full_batch_and_when_the_search_stops_and_not_when_switched_off() {
+        let stage = scratch("flush");
+        let (shared, recorder) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        shared.keep_records("int f;");
+        for index in 0..RECORD_BATCH {
+            shared.record(&format!("int f{index};"), "swap", Some(50), 100, None, Instant::now());
+        }
+        assert_eq!(recorder.batches.lock().unwrap().len(), 1, "a full batch goes by itself");
+        assert_eq!(recorder.batches.lock().unwrap()[0].0.len(), RECORD_BATCH);
+        shared.record("int g;", "swap", Some(50), 100, None, Instant::now());
+        NativeJudge(shared).stop(Duration::from_millis(50));
+        assert_eq!(recorder.batches.lock().unwrap().len(), 2, "stopping writes the rest");
+        let _ = std::fs::remove_dir_all(&stage);
+
+        let stage = scratch("off");
+        let (shared, recorder) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        shared.judge_with("FAIL", "swap"); // keep_records was never called
+        shared.flush_records(true);
+        assert!(recorder.batches.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&stage);
     }
 

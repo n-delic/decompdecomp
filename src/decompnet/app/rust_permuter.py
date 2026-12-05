@@ -129,25 +129,72 @@ def _reset_slots():
         _SLOTS.clear()
 
 
+def engine_context(net, slug, fn):
+    """What the search engine's repairs read about the function, as `Config` keys of decomp-repair's `search` (the same context the
+    Python search gives `library_registry.draft_context`): `arch`, `header`, `asm`, the compiler `flags`, the float `words`
+    ({symbol: word}), the callees' matched C (`callees`) and the target's jump `tables` ([[low, [targets]]]). Every piece is read on its
+    own and a failing one is left out with a warning, so the engine runs on less rather than not at all. The engine reads this once, for
+    the source the search starts from; Python re-reads the callees' evidence for each new best source, which this does not."""
+    context = {}
+
+    def piece(name, read):
+        try:
+            value = read()
+            if value not in (None, '', [], {}):
+                context[name] = value
+        except Exception as error:  # noqa: BLE001 - optional context: the engine runs without it, and this says why it is thinner
+            log.warning('The Rust search engine gets less context (%s) for %s: %s', name, fn['name'], error)
+
+    try:
+        proj = net.project_row(slug)
+    except Exception as error:  # noqa: BLE001
+        log.warning('The Rust search engine gets less context for %s: %s', fn['name'], error)
+        return context
+    source = dict(fn).get('best_source') or ''
+    piece('arch', lambda: proj['arch'])
+    piece('header', lambda: net._context(proj['id'], fn['unit'])['header'] or '')  # a row, as Search reads it: it has no .get
+
+    def asm():
+        from . import repair_asm
+        return repair_asm.current(net, proj, dict(fn).get('asm') or '', source)
+
+    piece('asm', asm)
+
+    def flags():
+        from ..project import compiler_for
+        return [] if net.fork_slug(slug) else list(compiler_for(net.cfg(proj), fn['vram'], fn).get('flags') or [])
+
+    piece('flags', flags)
+
+    def words():
+        from . import float_literal_words
+        return {} if net.fork_slug(slug) else float_literal_words.read(net, proj, fn)
+
+    piece('words', words)
+
+    def callees():
+        from . import draft_repairs
+        return draft_repairs.capture_followup_repairs.callee_evidence(net, proj, fn, source)
+
+    piece('callees', callees)
+
+    def tables():
+        from . import switch_tables
+        return [[low, list(targets)] for low, targets in switch_tables.read(net, proj, fn)]
+
+    piece('tables', tables)
+    return context
+
+
 def _engine_arguments(net, slug, fn):
     """`--engine-lib` and `--engine-config` for the child: decomp-repair's Rust search engine (the library the app built from its
-    pin, app/native_library.py) and what it needs to know about the function. Without that library the child keeps its stand-in
-    engine, which says so in its `start` event. The context is what the repairs read (`arch`, the header, the target's assembly);
-    what only the Python search computes (the float words, callees' C, jump tables, compiler flags) is not sent yet."""
+    pin, app/native_library.py) and `engine_context`. Without that library the child keeps its stand-in engine, which says so in its
+    `start` event."""
     from . import native_library
     library = native_library.engine_library()
     if library is None:
         return []
-    context = {}
-    try:
-        proj = net.project_row(slug)
-        context['arch'] = proj['arch']
-        context['header'] = (net._context(proj['id'], fn['unit']) or {}).get('header') or ''
-        from . import repair_asm
-        context['asm'] = repair_asm.current(net, proj, dict(fn).get('asm') or '', dict(fn).get('best_source') or '')
-    except Exception as error:  # noqa: BLE001 - optional context: the engine runs on the source alone, and this says why it is thinner
-        log.warning('The Rust search engine gets less context for %s: %s', fn['name'], error)
-    return ['--engine-lib', str(library), '--engine-config', json.dumps(context)]
+    return ['--engine-lib', str(library), '--engine-config', json.dumps(engine_context(net, slug, fn))]
 
 
 def _eligible(net, slug, rank_candidates, all_repairs):

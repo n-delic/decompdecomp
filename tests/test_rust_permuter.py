@@ -150,7 +150,61 @@ def test_the_child_gets_the_search_engine_library_and_what_it_reads_about_the_fu
     arguments = json.loads((child / 'args.json').read_text())
     assert arguments[arguments.index('--engine-lib') + 1] == str(library)
     context = json.loads(arguments[arguments.index('--engine-config') + 1])
-    assert context['arch'] == net.project_row('game')['arch'] and 'header' in context and 'asm' in context
+    assert context['arch'] == net.project_row('game')['arch']
+
+
+def test_the_engine_gets_the_context_the_python_search_gives_its_repairs(net, monkeypatch):
+    """Float words, the callees' matched C, the jump tables and the compiler flags, with the arch, header and assembly."""
+    from decompnet import project
+    from decompnet.app import capture_followup_repairs, draft_repairs, float_literal_words, switch_tables
+    monkeypatch.setattr(float_literal_words, 'read', lambda net_, proj, fn: {'D_80001234': 0x3F800000})
+    monkeypatch.setattr(capture_followup_repairs, 'callee_evidence', lambda net_, proj, fn, source: 'int g(int a);')
+    monkeypatch.setattr(draft_repairs, 'capture_followup_repairs', capture_followup_repairs)
+    monkeypatch.setattr(switch_tables, 'read', lambda net_, proj, fn: [(0x8000, (1, 2, 2))])
+    monkeypatch.setattr(project, 'compiler_for', lambda cfg, vram, fn: {'flags': ['-O2', '-g0']})
+    context = rust_permuter.engine_context(net, 'game', net._function('f0', 'game'))
+    assert context['flags'] == ['-O2', '-g0'] and context['words'] == {'D_80001234': 0x3F800000}
+    assert context['callees'] == 'int g(int a);' and context['tables'] == [[0x8000, [1, 2, 2]]]
+    assert context['arch'] == 'mips'
+    json.dumps(context)  # what goes on the command line
+
+
+def test_the_header_is_read_from_the_row_the_network_returns(net, monkeypatch, caplog):
+    """`net._context` returns a sqlite3.Row, which has no `.get`: reading the header that way failed on a real network and the engine
+    ran with no header or asm (found running the real search; a dict-shaped fake hid it)."""
+    import sqlite3
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    row = db.execute("SELECT 'int helper(int);' AS header").fetchone()
+    monkeypatch.setattr(net, '_context', lambda project_id, unit: row)
+    with caplog.at_level('WARNING'):
+        context = rust_permuter.engine_context(net, 'game', net._function('f0', 'game'))
+    assert context['header'] == 'int helper(int);'
+    assert not [record for record in caplog.records if '(header)' in record.getMessage()]
+
+
+def test_a_piece_of_context_that_cannot_be_read_is_left_out_not_the_rest(net, monkeypatch, caplog):
+    from decompnet import project
+    from decompnet.app import float_literal_words, switch_tables
+
+    def broken(*args):
+        raise RuntimeError('no symbols')
+
+    monkeypatch.setattr(float_literal_words, 'read', broken)
+    monkeypatch.setattr(switch_tables, 'read', lambda net_, proj, fn: [(0x10, (3,))])
+    monkeypatch.setattr(project, 'compiler_for', lambda cfg, vram, fn: {'flags': ['-O1']})
+    with caplog.at_level('WARNING'):
+        context = rust_permuter.engine_context(net, 'game', net._function('f0', 'game'))
+    assert 'words' not in context and context['flags'] == ['-O1'] and context['tables'] == [[0x10, [3]]]
+    assert any('words' in record.getMessage() and 'no symbols' in record.getMessage() for record in caplog.records)
+
+
+def test_an_imported_build_sends_no_words_or_flags(net, monkeypatch):
+    from decompnet.app import float_literal_words
+    monkeypatch.setattr(net, 'fork_slug', lambda slug: True)
+    monkeypatch.setattr(float_literal_words, 'read', lambda *a: pytest.fail('imported builds have no ROM words'))
+    context = rust_permuter.engine_context(net, 'game', net._function('f0', 'game'))
+    assert 'words' not in context and 'flags' not in context
 
 
 def test_without_the_built_library_the_child_is_not_given_an_engine(net, child, monkeypatch):

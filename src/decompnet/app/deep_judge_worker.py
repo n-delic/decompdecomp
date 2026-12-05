@@ -6,7 +6,11 @@ a candidate's attempt, the function's best and a match are written exactly as `d
 record the improvement, remember the miss for the next search). Nothing is judged a second way.
 
 Protocol, JSON lines on stdin/stdout, one request at a time:
-  in   {"id": N, "source": "<C>"}            out  {"id": N, "score": int|null, "matched": bool[, "error": str][, "fatal": str]}
+  in   {"id": N, "source": "<C>"[, "family": "<repair family>"]}
+                                              out  {"id": N, "score": int|null, "matched": bool[, "error": str][, "fatal": str]}
+  in   {"cmd": "records", "items": [...], "bases": {sha256: C}}
+                                              out  {"cmd": "records", "written": N[, "error": str]}   (deep_records.py: the rows a
+                                              natively judged candidate leaves, written in bulk, as `_score` would have)
   in   {"cmd": "shutdown"}                    ends after the request it is on (stdin closing does too)
 `score` null: it did not compile. `fatal`: the function can no longer be searched (it is not open any more); the Rust side ends with it.
 
@@ -18,6 +22,7 @@ import argparse
 import json
 import logging
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 log = logging.getLogger('decompdecomp')
@@ -25,28 +30,51 @@ NO_BEST = 10**9  # a function with no score yet: any compile beats it
 
 
 def serve(judge, source=None, sink=None) -> None:
-    """Answer requests from `source` (lines) on `sink` until a shutdown, the end of input, or a fatal answer."""
+    """Answer requests from `source` (lines) on `sink` until a shutdown, the end of input, or a fatal answer.
+
+    The advisory counts a candidate leaves (`trial_bookkeeping`) are batched for the whole run and written when it ends, as the
+    Deep Permuter's own search does, instead of one transaction per candidate."""
+    import inspect
+
+    from . import trial_bookkeeping
+    try:  # a judge that does not take the candidate's family (a test's, a plain function) is called as before
+        parameters = inspect.signature(judge).parameters
+        families = 'family' in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+    except (TypeError, ValueError):
+        families = False
     source = sys.stdin if source is None else source
     sink = sys.stdout if sink is None else sink
-    for line in source:
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        if message.get('cmd') == 'shutdown':
-            break
-        if 'id' not in message:
-            continue
-        reply = {'id': message['id'], 'score': None, 'matched': False}
-        try:
-            reply.update(judge(message.get('source') or ''))
-        except Exception as error:  # noqa: BLE001 - one candidate's failure is its answer, never the end of the search
-            log.exception('deep judge: candidate %s failed', message['id'])
-            reply['error'] = f'{type(error).__name__}: {error}'
-        sink.write(json.dumps(reply) + '\n')
-        sink.flush()
-        if reply.get('fatal'):
-            break
+    with trial_bookkeeping.scope():
+        for line in source:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if message.get('cmd') == 'shutdown':
+                break
+            if message.get('cmd') == 'records':
+                reply = {'cmd': 'records', 'written': 0}
+                try:
+                    reply['written'] = judge.records(message.get('items') or [], message.get('bases') or {})
+                except Exception as error:  # noqa: BLE001 - lost advisory rows never end a search
+                    log.exception('deep judge: writing %d records failed', len(message.get('items') or []))
+                    reply['error'] = f'{type(error).__name__}: {error}'
+                sink.write(json.dumps(reply) + '\n')
+                sink.flush()
+                continue
+            if 'id' not in message:
+                continue
+            reply = {'id': message['id'], 'score': None, 'matched': False}
+            try:
+                reply.update(judge(message.get('source') or '', family=message['family']) if families and message.get('family')
+                             else judge(message.get('source') or ''))
+            except Exception as error:  # noqa: BLE001 - one candidate's failure is its answer, never the end of the search
+                log.exception('deep judge: candidate %s failed', message['id'])
+                reply['error'] = f'{type(error).__name__}: {error}'
+            sink.write(json.dumps(reply) + '\n')
+            sink.flush()
+            if reply.get('fatal'):
+                break
 
 
 class NetJudge:
@@ -64,7 +92,7 @@ class NetJudge:
         self.proj = self.net.project_row(slug)
         fn = self.net._function(name, slug)
         self.fork = self.net.fork_slug(slug)
-        self.agent, _ = self.net.local_agent(f'permuter-{fn["id"]}')
+        self.agent, _ = self._agent(f'permuter-{fn["id"]}')
 
         class Quiet:
             def __call__(self, text):
@@ -80,17 +108,37 @@ class NetJudge:
         self.search.best = self.search.starting_score = fn['best_score']
         self.search.baseline_measured = True
 
-    def __call__(self, source: str) -> dict:
+    def _agent(self, name):
+        """The permuter's local agent. The Rust process starts one judge per worker at once, and each asks for the same name: the
+        second registration finds it taken, and then the name exists to be found."""
         from ..network import NetworkError
+        try:
+            return self.net.local_agent(name)
+        except NetworkError:
+            return self.net.local_agent(name)
+
+    def __call__(self, source: str, family: str | None = None) -> dict:
+        from ..network import NetworkError
+        from ..repair_feedback import trial
         fn = self.net._function(self.name, self.slug)
         if fn['status'] != 'open':
             return {'fatal': f'{self.name} is {fn["status"]}, not open any more'}
         best = fn['best_score'] if fn['best_score'] is not None else NO_BEST
         try:
-            score = self.search._score(self.agent, self.proj, fn, source, best, self.fork)
+            # The family the engine proposed it under, as the Deep Permuter's own search names a candidate's: what the trial is
+            # counted under (experiment_evidence) and what the saved output history says made it.
+            # The saved best itself (the engine's first candidate, the baseline) is measured, not tried: with a family the app's
+            # `measured` calls a candidate equal to its base "no edit" and never compiles it, and the engine needs its score.
+            with trial({'kind': 'deep local repair', 'family': family}) if family and source != fn['best_source'] else nullcontext():
+                score = self.search._score(self.agent, self.proj, fn, source, best, self.fork)
         except NetworkError as error:
             return {'error': str(error)}
         return {'score': score, 'matched': score == 0}
+
+    def records(self, items: list, bases: dict) -> int:
+        """Write what the native judge measured (deep_records.py)."""
+        from . import deep_records
+        return deep_records.write(self.net, self.proj, self.net._function(self.name, self.slug), items, bases)
 
 
 def main(argv=None) -> int:
