@@ -437,3 +437,36 @@ def test_the_child_is_told_how_many_workers_it_has(net, child, monkeypatch):
     run(net)
     arguments = json.loads((child / 'args.json').read_text())
     assert arguments[arguments.index('--workers') + 1] == '2'
+
+
+def test_the_engine_context_reads_the_project_as_stored_without_syncing_saved_progress(net, monkeypatch):
+    # Syncing first verified other functions' saved C under the search's claim and failed ("you hold another claim"), so the
+    # engine ran without arch, header or asm.
+    calls = []
+    real = net.project_row
+    monkeypatch.setattr(net, 'project_row', lambda slug, sync=True: calls.append(sync) or real(slug, sync=False))
+    context = rust_permuter.engine_context(net, 'game', net._function('f0', 'game'))
+    assert calls == [False] and context['arch']
+
+
+def test_a_search_on_several_threads_tries_the_rust_search_first(net, monkeypatch):
+    # Maximum throughput searches each function on several threads, which always took the Python lanes: no pass used Rust.
+    from decompnet.app import deep_parallel
+    seen, log = [], Log()
+    monkeypatch.setattr(rust_permuter, 'run', lambda *args, **kwargs: seen.append(kwargs) or {'matched': True, 'tested': 3, 'engine': 'rust'})
+    monkeypatch.setattr(deep_parallel, 'run', lambda *args, **kwargs: pytest.fail('the Python lanes ran'))
+    result = deep_permuter._rust_or_parallel(net, 'game', 'f0', 10, 100, log, 1, 8, {}, True)
+    assert result['engine'] == 'rust' and seen == [{'maximum': True}]
+
+
+def test_a_search_on_several_threads_falls_back_to_the_python_lanes(net, monkeypatch):
+    from decompnet.app import deep_parallel
+    calls, log = [], Log()
+
+    def unavailable(*args, **kwargs):
+        raise rust_permuter.Unavailable('ranked and repairs-only passes are searched in Python', quiet=True)
+
+    monkeypatch.setattr(rust_permuter, 'run', unavailable)
+    monkeypatch.setattr(deep_parallel, 'run', lambda *args, **kwargs: calls.append((args[3], args[4], args[7], kwargs)) or {'matched': False, 'tested': 0})
+    deep_permuter._rust_or_parallel(net, 'game', 'f0', 10, 100, log, 1, 8, {'all_repairs': True}, False)
+    assert calls == [(10, 100, 8, {'all_repairs': True})] and log.lines == []

@@ -2673,8 +2673,8 @@ def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, 
             remaining -= 1  # Reserve a destination compile if this draft improves.
         with search_history.function_turn(log, net.project_store(fn['project_id']), fn['id']):
             if threads_per_function > 1:
-                from .deep_parallel import run as parallel
-                result = parallel(net, slug, name, minutes, remaining, log, compiler_profiles, threads_per_function, **order)
+                result = _rust_or_parallel(net, slug, name, minutes, remaining, log, compiler_profiles, threads_per_function, order,
+                                           maximum_throughput)
             else:
                 result = _rust_or_python(net, slug, name, minutes, remaining, log, compiler_profiles, order)
         result['rank_candidates'] = rank_candidates
@@ -2712,6 +2712,21 @@ def _rust_or_python(net, slug, name, minutes, variants, log, compiler_profiles, 
             log(f'The Rust search is not used for this function ({error}); searching in Python.')
         minutes, variants = rust_permuter.remaining(minutes, variants, error)
     return _run(net, slug, name, minutes, variants, log, compiler_profiles, **order)
+
+
+def _rust_or_parallel(net, slug, name, minutes, variants, log, compiler_profiles, threads, order, maximum):
+    """A function searched on several threads: the Rust child, which runs that many compiles itself, when it can search this function;
+    else, or when it cannot finish, the Python lanes (deep_parallel) with what is left. Maximum throughput always took the Python lanes,
+    so a pass with it on never used the Rust search."""
+    from . import rust_permuter
+    from .deep_parallel import run as parallel
+    try:
+        return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, maximum=maximum or None, **order)
+    except rust_permuter.Unavailable as error:
+        if not error.quiet:
+            log(f'The Rust search is not used for this function ({error}); searching in Python.')
+        minutes, variants = rust_permuter.remaining(minutes, variants, error)
+    return parallel(net, slug, name, minutes, variants, log, compiler_profiles, threads, **order)
 
 
 @without_capture()

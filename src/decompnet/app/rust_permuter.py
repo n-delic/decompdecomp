@@ -174,7 +174,9 @@ def engine_context(net, slug, fn):
             log.warning('The Rust search engine gets less context (%s) for %s: %s', name, fn['name'], error)
 
     try:
-        proj = net.project_row(slug)
+        # As stored: syncing saved progress first verified other functions' saved C under this search's claim, and a context read
+        # failed on that ("you hold another claim", a row read with .get), leaving the engine without arch, header or asm.
+        proj = net.project_row(slug, sync=False)
     except Exception as error:  # noqa: BLE001
         log.warning('The Rust search engine gets less context for %s: %s', fn['name'], error)
         return context
@@ -301,7 +303,7 @@ def _acquire(semaphore, function_log):
 
 
 def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=1, *, rank_candidates=False, all_repairs=False,
-        seed=None):
+        seed=None, maximum=None):
     """The search's result dict, or raises `Unavailable` (then the Python search runs). Stop raises what `check_cancel` raises."""
     why = _eligible(net, slug, rank_candidates, all_repairs)
     if why:
@@ -321,7 +323,8 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
                                            '--workspace', str(net.workspace), '--slug', slug, '--function', name])]
     command += _engine_arguments(net, slug, fn)
     environment = {key: value for key, value in os.environ.items() if key != 'DECOMP_GATEWAY_WINDOW_SECRET'}
-    maximum = getattr(getattr(function_log, 'compile_pool', None), 'maximum', False)
+    if maximum is None:  # a maximum-throughput pass that searches one function at a time says so itself (deep_permuter._parallel_or_rust)
+        maximum = getattr(getattr(function_log, 'compile_pool', None), 'maximum', False)
     semaphore = slots(maximum)
     _acquire(semaphore, function_log)
     command += ['--workers', str(workers(maximum, _enter()))]
