@@ -214,8 +214,8 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
     own = deep_profiles._profile(own)
     arch = proj["arch"] if "arch" in proj.keys() else "mips"
     big = bool(proj["big_endian"]) if "big_endian" in proj.keys() else True
-    # (a function far from matching whose neighbours share another level: judged and repaired at it, neighbour_levels)
-    found = neighbour_levels.finding(net, proj, cfg, fn, own) if neighbour_levels.far(fn) else None
+    # (a function far from matching, or already closer at its neighbours' level: judged and repaired at it, neighbour_levels)
+    found = neighbour_levels.wanted(net, proj, cfg, fn, own)
     profiles = plan(arch, own, used, bytes(fn["target"] or b""), big, neighbour_profiles(net, proj, cfg, fn, used), found)
     if not profiles:
         return "skip"
@@ -246,6 +246,10 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
                 if (found and score is not None and key(profile) == key(found["profile"])
                         and (level_best is None or score < level_best["score"])):
                     level_best = {**profile, "score": score, "text": which, "source": text}
+        prior = profile_attempts.kept(net, fn) if found else None  # (the repairs go on from the closest kept there)
+        if (prior and key(prior) == key(found["profile"]) and prior["source"].strip()
+                and (level_best is None or prior["score"] < level_best["score"])):
+            level_best = {**found["profile"], "score": prior["score"], "text": "kept attempt", "source": prior["source"]}
         if level_best is not None:  # (the closest draft at the neighbours' level, repaired under it)
             level = found["profile"]
             score, text = neighbour_levels.repair(
@@ -254,7 +258,7 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
                                                   review_variants=False))
             if text != level_best["source"]:
                 level_best = {**level_best, "score": score, "text": "repaired " + level_best["text"], "source": text}
-                if score is not None and score < best["score"]:
+                if score is not None and (best is None or score < best["score"]):
                     best = level_best
             neighbour_levels.remember(net, proj, fn, found, score, level_best["text"])
             if score == 0:

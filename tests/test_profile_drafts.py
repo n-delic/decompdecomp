@@ -334,3 +334,29 @@ def test_an_exact_draft_under_a_profile_other_matches_use_is_applied_to_that_fun
     assert fresh['status'] == 'matched' and fresh['best_score'] == 0
     cfg = net.cfg(net.project_row(slug))
     assert cfg['compiler'] == default and len(cfg.get('compiler_ranges', [])) == 1
+
+
+def test_a_stop_of_drafts_under_other_profiles_lasts_until_the_project_is_opened_again():
+    """Stopping only that Background work row held until the app restarted, even across reopening the project."""
+    from decompnet.app.project_activity import Activity
+    clock = [0.0]
+    activity = Activity(SimpleNamespace(sessions={}), SimpleNamespace(jobs={}), clock=lambda: clock[0], lease=30)
+    net = SimpleNamespace(project_activity=activity)
+    drafter, st = drafts.Drafter(net), drafts.State()
+    activity.touch('p')
+    drafter._stop_profiles('p', st)
+    for _ in range(5):  # the user still looks at the project they stopped it in: the Stop holds
+        clock[0] += 10
+        activity.touch('p')
+        drafter._resume_profiles('p', st)
+        assert st.profiles_stop.is_set()
+    clock[0] += 120  # away, then the project is opened again
+    activity.touch('p')
+    drafter._resume_profiles('p', st)
+    assert not st.profiles_stop.is_set() and st.profiles_stopped_visit is None
+    other = drafts.State()
+    other.profiles_stop.set()  # (set some other way, with no visit recorded: left alone)
+    clock[0] += 120
+    activity.touch('p')
+    drafter._resume_profiles('p', other)
+    assert other.profiles_stop.is_set()

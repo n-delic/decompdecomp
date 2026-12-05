@@ -55,6 +55,30 @@ def test_only_a_function_far_from_matching_is_looked_at(score, expected):
     assert neighbour_levels.far({'status': 'matched', 'best_score': score}) is False
 
 
+@pytest.mark.parametrize('score,insns,expected', [
+    (1726, 120, True),     # the demo's draft saved at the project's level: under 5,000 but 14 per instruction
+    (4999, 2000, False),   # under FAR_PER_INSN per instruction of a large function
+    (10000, 2000, True),
+    (0, 1, False),         # exact or near-exact, however small: never
+    (neighbour_levels.NEAR_SCORE, 1, False),
+])
+def test_far_scales_with_the_functions_size(score, insns, expected):
+    assert neighbour_levels.far({'status': 'open', 'best_score': score, 'n_insns': insns}) is expected
+
+
+def test_neighbours_matched_under_the_default_without_a_profile_of_their_own_count_for_neither_level(monkeypatch):
+    """In a demo N64 game four neighbours whose code comes out the same at either level matched under the default
+    and pulled 8 of 12 at -O1 down to 7 of 11."""
+    assert neighbour_levels.decide(KMC, [AT_O1] * 7 + [KMC] * 4) is None
+    found = neighbour_levels.decide(KMC, [AT_O1] * 7 + [{**KMC, 'neutral': True}] * 4)
+    assert found and (found['count'], found['of']) == (7, 7)
+    assert neighbour_levels.decide(KMC, [AT_O1] * 5 + [{**KMC, 'neutral': True}] * 7) is None  # still MIN_AGREE
+    cfg = {'compiler': KMC, 'function_compilers': {}, 'compiler_ranges': []}
+    assert neighbour_levels._default(cfg, {'name': 'x', 'vram': 0x80000000, 'rom_offset': 0x1000})
+    ranged = {**cfg, 'compiler_ranges': [{'start': 0x80000000, 'end': 0x80001000, **AT_O1}]}
+    assert not neighbour_levels._default(ranged, {'name': 'x', 'vram': 0x80000000, 'rom_offset': 0x1000})
+
+
 def test_the_nearest_matched_neighbours_are_counted_by_place(monkeypatch):
     rows = sqlite3.connect(':memory:')
     rows.row_factory = sqlite3.Row
@@ -123,12 +147,13 @@ def arrange(monkeypatch, scores, children):
     monkeypatch.setattr(draft_repairs, 'variants', lambda source, *a, **kw: children.get(source, []))
 
     def probe(search, agent, proj, fn, source, profile, **kw):
-        assert kw == {'scored': True, 'review_variants': False} and fn is FN
+        assert kw == {'scored': True, 'review_variants': False} and fn["id"] == FN["id"]
         search.check()
         search.tested += 1
         judged.append((profile['flags'][-1], source))
         return scores.get((profile['flags'][-1], source), 90000)
     monkeypatch.setattr(deep_profiles, 'probe', probe)
+    monkeypatch.setattr(profile_attempts, 'kept', lambda n, fn: None)
     monkeypatch.setattr(profile_attempts, 'keep',
                         lambda n, p, fn, tc, flags, score, source: kept.append((flags[-1], score, source)))
     return net, store, judged, kept
@@ -161,8 +186,29 @@ def test_the_repairs_are_bounded(monkeypatch):
 
 def test_a_function_close_to_matching_is_not_redrafted_at_the_neighbours_level(monkeypatch):
     net, store, judged, kept = arrange(monkeypatch, {}, {})
-    assert profile_drafts.run_one(net, None, PROJ, {**FN, 'best_score': 300}, []) == 'skip'  # nothing else to judge
+    assert profile_drafts.run_one(net, None, PROJ, {**FN, 'best_score': 300, 'n_insns': 400}, []) == 'skip'  # nothing else to judge
     assert not judged
+
+
+def test_a_function_whose_draft_at_the_level_already_beats_its_best_is_repaired_on_from_the_kept_attempt(monkeypatch):
+    """2,000 over 1,000 instructions is not far, but a draft at -O1 scored 370 before: the repairs go on from that
+    kept attempt."""
+    net, store, judged, kept = arrange(monkeypatch, {('-O1', 'K'): 370, ('-O1', 'K1'): 0}, {'K': ['K1']})
+    fn = {**FN, 'best_score': 2000, 'n_insns': 1000}
+    assert profile_drafts.run_one(net, None, PROJ, fn, []) == 'skip'  # not far, nothing judged there yet
+    neighbour_levels.remember(net, PROJ, fn, neighbour_levels.decide(KMC, neighbours(11, 1)), 370, 'fresh draft')
+    monkeypatch.setattr(profile_attempts, 'kept', lambda n, f: {'score': 370, 'toolchain': AT_O1['toolchain'],
+                                                                'flags': AT_O1['flags'], 'source': 'K'})
+    assert profile_drafts.run_one(net, None, PROJ, fn, []) == 'matched'
+    assert ('-O1', 'K1') in judged
+
+
+def test_a_near_exact_function_is_never_redrafted_at_the_level_even_when_a_draft_there_beat_it(monkeypatch):
+    net, store, judged, kept = arrange(monkeypatch, {}, {})
+    fn = {**FN, 'best_score': 0}
+    neighbour_levels.remember(net, PROJ, fn, neighbour_levels.decide(KMC, neighbours(11, 1)), 0, 'fresh draft')
+    assert neighbour_levels.wanted(net, PROJ, {}, fn) is None
+    assert neighbour_levels.wanted(net, PROJ, {}, {**FN, 'best_score': neighbour_levels.NEAR_SCORE}) is None
 
 
 # --- the brief ---------------------------------------------------------------------------------------------------------

@@ -54,6 +54,7 @@ class State:
     current: str = ""  # what Background work shows beside the drafter
     stop: threading.Event = field(default_factory=threading.Event)
     profiles_stop: threading.Event = field(default_factory=threading.Event)  # its own Stop: the drafts go on
+    profiles_stopped_visit: int | None = None  # the visit (project_activity.visit) its Stop was given in
 
 
 class Drafter:
@@ -89,6 +90,7 @@ class Drafter:
                     st.stop.wait(2)
                     continue
                 st.state = "running"
+                self._resume_profiles(slug, st)
                 from .source_runtime import checkpoint, idle_wait
                 checkpoint(self.net, st)
                 if st.stop.is_set():
@@ -124,6 +126,22 @@ class Drafter:
             log.exception("machine drafts for %s stopped", slug)
         finally:
             st.state = "stopped" if st.stop.is_set() else "done"
+
+    def _stop_profiles(self, slug: str, st: State) -> None:
+        """The Stop of "Drafts under other profiles" in Background work: until the project is opened again."""
+        from .project_activity import visit
+        st.profiles_stopped_visit = visit(self.net, slug)
+        st.profiles_stop.set()
+
+    def _resume_profiles(self, slug: str, st: State) -> None:
+        """Its Stop held while the project ran on (agents keep it active) and was only lifted by restarting the app:
+        it now ends when the project is opened again after a lapse, like a stopped drafter restarting on the next open.
+        Never while the user still looks at the project they stopped it in. Finished functions keep their markers, so
+        the pass resumes where it stopped."""
+        from .project_activity import visit
+        if st.profiles_stop.is_set() and st.profiles_stopped_visit is not None and visit(self.net, slug) != st.profiles_stopped_visit:
+            st.profiles_stopped_visit = None
+            st.profiles_stop.clear()
 
     def _other_profiles(self, slug: str, st: State, mark, last):
         """Drafts under other profiles (profile_drafts.py), once the drafts are made, over every open function: again
@@ -168,7 +186,7 @@ class Drafter:
         from .purpose_work import Executor
         try:
             with Executor(min(PROFILE_WIDTH, workers.WORKERS), purpose="Drafts under other profiles", project=slug,
-                          stop=st.profiles_stop.set, initializer=workers.lower_priority) as pool:
+                          stop=lambda: self._stop_profiles(slug, st), initializer=workers.lower_priority) as pool:
                 for start in range(0, len(todo), PROFILE_WIDTH):
                     if cancelled():
                         break

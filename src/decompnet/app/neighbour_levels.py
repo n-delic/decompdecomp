@@ -16,7 +16,9 @@ its low-priority worker group, "Drafts under other profiles" in Background work,
   the compiler family's (opt_levels.levels, from the flag search's table per family), so a compiler without levels
   never gets a finding and no console is named here.
 - the function's own flags with that level put in place of its own (`profile`) are judged first, for the stored
-  draft, a fresh m2c draft and the saved C, when the function is far from matching (`far`);
+  draft, a fresh m2c draft and the saved C, when the function is far from matching for its size (`far`) or a draft
+  judged at that level already beats its best (`wanted`), never when it is near-exact (`near`); a neighbour matched
+  under the project's default with no profile of its own counts for neither level (`_default`);
 - the closest of those is then repaired under that level (draft_repairs.variants, REPAIR_ROUNDS rounds, at most
   REPAIR_BUDGET compiles), each child judged through deep_profiles.probe: an exact one is rechecked and applied for this
   function only through `suggest` and the project's own rule for automatic compiler changes, never a range, never a
@@ -39,7 +41,9 @@ log = logging.getLogger("decompdecomp")
 NEAREST = 12  # matched functions nearest by place whose levels are counted
 MIN_AGREE = 6  # at least this many of them share the level...
 MAJORITY = 2 / 3  # ...and at least this share of those built with the function's toolchain
-FAR_SCORE = 5000  # a function scoring at least this (or with no score) is far from matching: worth a draft elsewhere
+FAR_PER_INSN = 5  # a best score of at least this per instruction (or none) is far from matching: worth a draft elsewhere
+FAR_SCORE = 5000  # the same without an instruction count
+NEAR_SCORE = 100  # a best score at most this (one instruction's worth) is near-exact: never redrafted elsewhere
 REPAIR_ROUNDS = 3  # rounds of draft repairs on the closest text under the neighbours' level
 REPAIR_BUDGET = 32  # compiles those rounds may spend on one function in one pass
 SIGNATURE = "neighbour-level-v1:"
@@ -65,10 +69,34 @@ def with_level(flags, new: str) -> list[str]:
     return [new + suffix if opt_levels.LEVEL.fullmatch(f) else f for f in flags]
 
 
+def near(fn) -> bool:
+    """Exact or nearly so: a function the neighbours' level is never tried for, whatever else says so."""
+    score = dict(fn).get("best_score")
+    return score is not None and score <= NEAR_SCORE
+
+
 def far(fn) -> bool:
+    """Far from matching for its size. A fixed 5,000 stopped counting a function as far once the drafter saved a
+    1,726 draft at the project's level, so it was never drafted at its neighbours' level, where it reached 370:
+    the bar is FAR_PER_INSN per instruction (a register-allocation difference in each), FAR_SCORE without a count."""
     row = dict(fn)
-    score = row.get("best_score")
-    return row.get("status") == "open" and (score is None or score >= FAR_SCORE)
+    score, insns = row.get("best_score"), row.get("n_insns")
+    if row.get("status") != "open" or near(fn):
+        return False
+    return score is None or score >= (FAR_PER_INSN * insns if insns else FAR_SCORE)
+
+
+def wanted(net, proj, cfg, fn, own=None) -> dict | None:
+    """The finding, when the function is worth a draft at the neighbours' level: far from matching, or a draft judged
+    there already beats its best (then the repairs go on at that level). Never for a near-exact function."""
+    if dict(fn).get("status") != "open" or near(fn):
+        return None
+    found = finding(net, proj, cfg, fn, own)
+    if found is None or far(fn):
+        return found
+    seen = recalled(net, proj, fn, found)
+    best = dict(fn).get("best_score")
+    return found if seen and seen.get("score") is not None and best is not None and seen["score"] < best else None
 
 
 def nearest(net, proj, fn, n=NEAREST) -> list:
@@ -86,14 +114,14 @@ def nearest(net, proj, fn, n=NEAREST) -> list:
 
 
 def decide(own: dict, theirs: list[dict]) -> dict | None:
-    """The finding from the function's own profile and its neighbours' ({toolchain, flags} each), or None:
-    {level, count, of, profile}."""
+    """The finding from the function's own profile and its neighbours' ({toolchain, flags, neutral} each), or None:
+    {level, count, of, profile}. A `neutral` neighbour counts for no level (`finding`)."""
     levels = opt_levels.levels(own["toolchain"])
     mine = level(own["flags"])
     counts: dict[str, int] = {}
     of = 0
     for other in theirs:
-        if other.get("cmd") or other.get("toolchain") != own["toolchain"]:
+        if other.get("cmd") or other.get("toolchain") != own["toolchain"] or other.get("neutral"):
             continue
         of += 1
         if (found := level(other.get("flags"))) is not None:
@@ -113,8 +141,19 @@ def finding(net, proj, cfg, fn, own=None) -> dict | None:
     own = own or compiler_for(cfg, fn["vram"], fn)
     if not own.get("toolchain") or own.get("cmd"):
         return None
-    theirs = [compiler_for(cfg, other["vram"], other) for other in nearest(net, proj, fn)]
+    theirs = [{**compiler_for(cfg, other["vram"], other), "neutral": _default(cfg, other)}
+              for other in nearest(net, proj, fn)]
     return decide({"toolchain": own["toolchain"], "flags": _flags(own.get("flags"))}, theirs)
+
+
+def _default(cfg, other) -> bool:
+    """A neighbour matched under the project's default with no profile of its own (nor a range): it was compiled
+    there first, and code that comes out the same at either level matches there too, so it says nothing about which
+    level its part of the game was built at. In a demo N64 game four such functions pulled 8 of 12 at -O1 down to 7
+    of 11, under the bar. A per-function profile or a range is someone's finding, and counts."""
+    from ..project import compiler_for
+    default = cfg.get("compiler")
+    return default is not None and compiler_for(cfg, other["vram"], other) == default == compiler_for(cfg, other["vram"])
 
 
 def _signature(fn, profile) -> str:

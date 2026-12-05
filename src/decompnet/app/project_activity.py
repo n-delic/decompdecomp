@@ -14,18 +14,33 @@ def active(net, slug):
     return policy is None or policy.active(slug)
 
 
+def visit(net, slug):
+    policy = getattr(net, 'project_activity', None)
+    return 0 if policy is None else policy.visit(slug)
+
+
 class Activity:
     def __init__(self, manager, jobs, clock=time.monotonic, lease=30, net=None):
         self.manager, self.jobs, self.clock, self.lease = manager, jobs, clock, lease
         self.net = net
         self.viewed = {}
+        self.visits = {}  # per project: how many times it was opened again after its lease lapsed (`visit`)
         self.lock = threading.Lock()
         self.on_view = lambda slug: None
 
     def touch(self, slug):
         if not slug:return
-        with self.lock:self.viewed[slug] = self.clock()
+        with self.lock:
+            now = self.clock()
+            if now - self.viewed.get(slug, float('-inf')) >= self.lease:
+                self.visits[slug] = self.visits.get(slug, 0) + 1
+            self.viewed[slug] = now
         self.on_view(slug)
+
+    def visit(self, slug):
+        """Which visit of the project this is: it grows when the project is viewed again after nobody viewed it for a
+        lease, so a Stop the user gave during one visit can end with it (drafts.py) and not while they still look."""
+        with self.lock:return self.visits.get(slug, 0)
 
     def active(self, slug):
         with self.lock:seen = self.viewed.get(slug, float('-inf'))
