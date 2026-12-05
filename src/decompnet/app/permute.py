@@ -468,13 +468,13 @@ class Permuter:
                     idle_wait(self.net, st, IDLE_SECONDS)
                     continue
                 try:
-                    proj = self.net.project_row(slug)
+                    proj = self.net.project_row(slug, sync=False)
                 except NetworkError:
                     return  # the project is gone
                 from .source_preparation import run as prepare_sources
                 with self._deferring():
                     prepare_sources(self, proj, st, agent=agent)
-                    proj = self.net.project_row(slug)
+                    proj = self.net.project_row(slug, sync=False)
                     self._repair_round(agent, proj, st)
                 todo = self.candidates(proj)
                 if not todo:
@@ -496,8 +496,8 @@ class Permuter:
         if slug not in self.net.links:
             agent = self.net.attribution_agent("permuter")
             from .source_preparation import run as prepare_sources
-            prepare_sources(self, self.net.project_row(slug), st, agent=agent)
-            self._repair_round(agent, self.net.project_row(slug), st)
+            prepare_sources(self, self.net.project_row(slug, sync=False), st, agent=agent)
+            self._repair_round(agent, self.net.project_row(slug, sync=False), st)
         return st
 
     @buffered
@@ -548,7 +548,7 @@ class Permuter:
                     log.info('permuter: joint profile check deferred: %s',error)
                     continue
                 attempts+=paired['tested'];st.add(variants=paired['tested'],repairs=paired['tested'])
-                proj=self.net.project_row(proj['slug'])
+                proj=self.net.project_row(proj['slug'], sync=False)
                 fn=self.net.project_store(proj['id']).one('SELECT * FROM functions WHERE id=?',fn['id'])
                 if fn['status']=='matched':
                     st.add(improved=int(bool(paired.get('applied'))),matched=int(bool(paired.get('applied'))))
@@ -728,7 +728,7 @@ class Permuter:
         preflight = self._compiler_preflight(proj, fn, st, preflight_deadline)
         seconds = max(0, preflight_deadline-time.monotonic())
         st.add(variants=preflight['tested'])
-        proj = self.net.project_row(proj['slug'])
+        proj = self.net.project_row(proj['slug'], sync=False)
         fn = self.net._function(fn['name'], proj['slug']) if hasattr(self.net, '_function') else fn
         if fn['status'] == 'matched':
             st.add(tried=1, matched=int(bool(preflight.get('applied'))), improved=int(bool(preflight.get('applied'))))
@@ -824,7 +824,7 @@ class Permuter:
                         break
                     if fresh['best_source'] and fresh['best_score'] is not None and fresh['best_score'] < best:
                         fn = fresh
-                        fresh_proj = self.net.project_row(proj['slug'])
+                        fresh_proj = self.net.project_row(proj['slug'], sync=False)
                         fresh_header = seeds.c_only(self.net.forks.permuter_header(fork, fn['name']) if fork else
                                                     self.net._context(proj['id'], fn['unit'])['header'],
                                                     cxx=is_cxx(fn['best_source']))
@@ -1023,14 +1023,14 @@ class Permuter:
                 db.execute('INSERT OR REPLACE INTO reuse_trials(function_id,signature,outcome,reason) VALUES(?,?,?,?)',
                            (fn['id'], key, 'match' if exact else 'miss', 'near-miss compiler flag probe'))
             if exact:
-                if hasattr(self.net, 'auto_adjusts') and not self.net.auto_adjusts(self.net.project_row(proj['slug'])):
+                if hasattr(self.net, 'auto_adjusts') and not self.net.auto_adjusts(self.net.project_row(proj['slug'], sync=False)):
                     self.net.suggest(agent, proj['slug'], 'The permuter found an exact match with these compiler flags.',
                                      compiler=own['toolchain'], flags=' '.join(flags), function=current['name'],
                                      ranges=f"0x{fn['vram']:X}-0x{fn['vram']+fn['size']:X}", source=current['best_source'])
                     break  # leave the proven change for the user, as their project setting requests
                 # Range changes still protect any affected existing match before saving.
                 self.net.set_compiler_ranges(proj['slug'], [[fn['vram'], fn['vram'] + fn['size']]], own['toolchain'], flags)
-                fresh = self.net.project_row(proj['slug'])
+                fresh = self.net.project_row(proj['slug'], sync=False)
                 count += 1
                 st.add(variants=1, repairs=1)
                 if self._score(agent, fresh, current, current['best_source'], current['best_score'], None) == 0:

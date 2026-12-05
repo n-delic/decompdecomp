@@ -164,7 +164,7 @@ def validate(net, slug, name, minutes, max_variants):
 def validate_function(net, slug, name):
     from . import library_skew
     library_skew.ensure(force=True)
-    proj = net.project_row(slug)
+    proj = net.project_row(slug, sync=False)
     fn = net._function(name, slug)
     from .boundary_repairs import blocked
     if fn['id'] in blocked(net,proj):raise NetworkError('Review this function boundary before starting a deep pass.')
@@ -1118,7 +1118,7 @@ class Search(Permuter):
                     raise
                 self.check()
                 self.log('Project changed during baseline compilation. Measuring the current saved source.')
-                proj = self.net.project_row(proj['slug'])
+                proj = self.net.project_row(proj['slug'], sync=False)
                 fn = self.net._function(fn['name'], proj['slug'])
 
     def _baseline_work(self, agent, proj, fn, state, fork):
@@ -1137,7 +1137,7 @@ class Search(Permuter):
                         store = self.net.project_store(proj['id'])
                         with store.tx() as db:
                             current = self.net._function(fn['name'], proj['slug'])
-                            fresh = self.net.project_row(proj['slug'])
+                            fresh = self.net.project_row(proj['slug'], sync=False)
                             if (current['status'] == 'open' and current['best_source'] == fn['best_source']
                                     and current['best_score'] == fn['best_score']
                                     and self.net._comparison_digest(fresh, current, current['best_source'],
@@ -1244,7 +1244,7 @@ class Search(Permuter):
             if problems or diff is None or (not exact and diff.score >= floor):
                 continue
             current = self.net._function(fn['name'], proj['slug'])
-            project = self.net.project_row(proj['slug'])
+            project = self.net.project_row(proj['slug'], sync=False)
             if (current['status'] != 'open' or current['best_score'] != fn['best_score']
                     or source_preparation.inputs(self.net, project, current) != snapshot):
                 break
@@ -1354,7 +1354,7 @@ class Search(Permuter):
                 seen.add(child)
                 self.check()
                 current = self.net._function(fn['name'], proj['slug'])
-                project = self.net.project_row(proj['slug'])
+                project = self.net.project_row(proj['slug'], sync=False)
                 if (current['status'] != 'open' or current['best_score'] != fn['best_score']
                         or source_preparation.inputs(self.net, project, current) != snapshot):
                     return best
@@ -1410,7 +1410,7 @@ class Search(Permuter):
                 seen.add(child)
                 self.check()
                 current = self.net._function(fn['name'], proj['slug'])
-                project = self.net.project_row(proj['slug'])
+                project = self.net.project_row(proj['slug'], sync=False)
                 if current['status'] != 'open' or source_preparation.inputs(self.net, project, current) != snapshot:
                     return best
                 self.tested += 1
@@ -1589,7 +1589,7 @@ class Search(Permuter):
         context = self.net._context(proj['id'],fn['unit'])
         header = self.net.forks.permuter_header(fork,fn['name']) if fork else (context['header'] if context else '')
         best = self._repair_preflight(agent, proj, fn, best, fork)
-        proj = self.net.project_row(proj['slug'])
+        proj = self.net.project_row(proj['slug'], sync=False)
         fn = self.net._function(fn['name'], proj['slug'])
         flags = compiler_for(self.net.cfg(proj), fn['vram'], fn).get('flags', []) if not fork else []
         source = _candidate_source(fn, best)
@@ -2186,7 +2186,7 @@ class Search(Permuter):
                                 return self._saved_result(proj, fn, 0)
                         if score > 0 and fresh['best_source'] == candidate:
                             best = self._repair_preflight(agent, proj, fresh, best, fork)
-                            proj = self.net.project_row(proj['slug'])
+                            proj = self.net.project_row(proj['slug'], sync=False)
                             flags = compiler_for(self.net.cfg(proj), fn['vram'], fn).get('flags', []) if not fork else []
                         fn = self.net._function(fn['name'], proj['slug'])
                         source = _candidate_source(fn, best)
@@ -2617,8 +2617,8 @@ def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, 
         from .sdk_assembly import discover_c, discover_known
         log.check_cancel()
         with looking(net):
-            found = (discover_known(net, net.project_row(slug), function_id=fn['id'], check_cancel=log.check_cancel)
-                     or discover_c(net, net.project_row(slug), function_id=fn['id']))
+            found = (discover_known(net, net.project_row(slug, sync=False), function_id=fn['id'], check_cancel=log.check_cancel)
+                     or discover_c(net, net.project_row(slug, sync=False), function_id=fn['id']))
         if found:
             reason = 'Identified and set aside as SDK library code'
             log(reason)
@@ -2627,7 +2627,7 @@ def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, 
     if fn['status'] == 'open' and twins is not None:
         log.check_cancel()
         with looking(net):
-            why = twins.set_aside_function_asm(net.project_row(slug), fn)
+            why = twins.set_aside_function_asm(net.project_row(slug, sync=False), fn)
         if why:
             reason = f'Set aside as assembly, no compiler makes this code: {why}'
             log(reason)
@@ -2639,7 +2639,7 @@ def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, 
         from . import mined_rules
         try:
             with looking(net):
-                mined_rules.refresh(net, net.project_row(slug), log, log.check_cancel)
+                mined_rules.refresh(net, net.project_row(slug, sync=False), log, log.check_cancel)
         except (OSError, ValueError, sqlite3.Error) as error:  # advice for the search, never a reason not to run it
             log(f'Could not learn rules from earlier matches: {error}')
     previous_pool = getattr(log, 'compile_pool', None)
@@ -2657,7 +2657,7 @@ def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, 
         if twins is not None and fn['status'] == 'open':
             log.check_cancel()
             with looking(net):
-                proj = net.project_row(slug)
+                proj = net.project_row(slug, sync=False)
                 from .boundary_repairs import blocked
                 donor = twins.deep_donor(proj, fn) if fn['id'] not in blocked(net, proj) else None
                 if donor:
@@ -2858,7 +2858,7 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
                                                  seconds=min(20, max(1, search.deadline-time.monotonic())), only={name}, agent=agent)
             search.tested += preparation['tested']
             search.improvements += preparation['improved']
-            proj, fn = net.project_row(slug), net._function(name, slug)
+            proj, fn = net.project_row(slug, sync=False), net._function(name, slug)
             search.best = fn['best_score']
             if preparation['improved']:
                 search._grant()
@@ -2882,7 +2882,7 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
                 reason = PROFILE_LEAD
         if lane is not None:
             lane.prepared()
-        proj, fn = net.project_row(slug), net._function(name, slug)
+        proj, fn = net.project_row(slug, sync=False), net._function(name, slug)
         if fn['status'] == 'matched':
             reason = 'Matched'
         if (reason not in ('Matched', 'Exact diagnostic needs ordinary review', PROFILE_LEAD) and not net.fork_slug(slug)
@@ -2905,11 +2905,11 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
                         search.best = 0
             finally:
                 search._let_go(agent, fn)
-            proj, fn = net.project_row(slug), net._function(name, slug)
+            proj, fn = net.project_row(slug, sync=False), net._function(name, slug)
             if fn['status'] == 'matched':
                 reason = 'Matched'
         while True:  # one round of every pass; again while a round improves the saved best
-            proj, fn = net.project_row(slug), net._function(name, slug)  # the last round may have moved the best
+            proj, fn = net.project_row(slug, sync=False), net._function(name, slug)  # the last round may have moved the best
             round_start = fn['best_score']
             if reason not in ('Matched', 'Exact diagnostic needs ordinary review', PROFILE_LEAD):
                 if not search._hold(agent, fn, count_turn=False):
@@ -3040,7 +3040,7 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
                         try:
                             search.phase = 'local repairs'
                             search.log('Returning the remaining budget to targeted repairs.')
-                            best, _ = search.local_repairs(agent, net.project_row(slug), current, current['best_score'], fork,
+                            best, _ = search.local_repairs(agent, net.project_row(slug, sync=False), current, current['best_score'], fork,
                                                            max_trials=search.limit-search.tested, phase_deadline=search.deadline)
                             if best == 0:
                                 reason = 'Matched'
@@ -3081,7 +3081,7 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
     search.report(force=True)
     if lane is None and reason=='Matched' and hasattr(net,'_candidate_checks') and slug not in net.links:
         from .export_source_recovery import run as repair_export
-        export_report=repair_export(net,net.project_row(slug),{name},state,log,
+        export_report=repair_export(net,net.project_row(slug, sync=False),{name},state,log,
                                     budget=min(4,max(0,search.limit-search.tested)),deadline=search.deadline)
         search.tested+=export_report['tested']
     for phase, row in search.phase_summary().items():

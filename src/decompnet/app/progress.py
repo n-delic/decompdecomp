@@ -2244,6 +2244,7 @@ class Progress:
                                 return False
                             self._activity(slug, phase="Comparing saved files")
                             try:
+                                self.local.forced = force  # (the pause holds only automatic syncs: _sync reads it)
                                 result = self._sync(slug, logger, admit=admit)
                                 break
                             except _RestartSync:
@@ -2803,6 +2804,14 @@ class Progress:
                 judging_change = all_code or bool(affected) or any(name.startswith(("src/", "best/", "include/"))
                                                  for name in changed)
                 needs_judging = bool(pending_matches) or judging_change and (code_files or database_code)
+                if (needs_judging and self.matched_rechecks_paused and not getattr(self.local, 'forced', False) and not pending_matches and not all_code
+                        and _verification_causes(input_changes, False, False, compared_manifest, merged_manifest) == ['candidate-source']):
+                    # The pause ("Pause automatic rechecks") covers the saved C of open functions too: re-judging an open
+                    # function's best attempt on every look (nine of one game's, every few minutes while a deep pass held
+                    # its claims) is the same background cost the user paused. Left unread, it is checked when the pause is
+                    # lifted or on Check again (a forced sync).
+                    report("saved C of open functions changed; automatic rechecks are paused, so it is checked when they resume")
+                    raise _SyncOvertaken
                 if needs_judging and getattr(net, "shutting_down", False):
                     # Leave bulk verification for the next start, when its compiles can finish.
                     # (Overtaken, not a False result: that would acknowledge the folder as read.)

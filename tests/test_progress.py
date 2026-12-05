@@ -4488,3 +4488,18 @@ def test_unlisted_files_are_never_replaced_by_other_c(project):
     net.progress.sync("game", force=True)
     assert (folder / "unlisted/src/old_f.c").read_text() == "an earlier match"
     assert "old_g" in (folder / "unlisted/src/old_f.2.c").read_text()
+
+
+def test_the_pause_also_holds_open_functions_saved_c_until_check_again(project):
+    # A game's nine open functions' saved C was re-judged every few minutes while the pause was on.
+    net, folder, judged = project
+    _identical_saved_match(net, folder)
+    net.progress.sync("game", force=True)
+    judged.clear()
+    net.progress.matched_rechecks_paused = True
+    (folder / "best").mkdir(exist_ok=True)
+    (folder / "best/g.c").write_text("contributed draft\n", encoding="utf-8")
+    net.progress.sync("game")
+    assert judged == []
+    net.progress.sync("game", force=True)  # Check again still judges it
+    assert judged == [("g", "contributed draft\n")]
