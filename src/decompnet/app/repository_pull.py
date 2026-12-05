@@ -81,34 +81,39 @@ def _drop_sync_notes(root, head, output):
         output(f'Restored {name}: an earlier build sync had only noted which matches it left out.')
 
 
-def _checkpoint(net, slug, root, head, target, branch, output):
+def _check_checkout(root):
     for state in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer'):
         path = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-path', state))
         if path.exists():
             raise NetworkError('Finish the Git operation already in progress before pulling from origin.')
     if git(root, 'diff', '--cached', '--name-only'):
         raise NetworkError('Commit or stash tracked changes already staged in the checkout before pulling.')
+
+
+def _changed_paths(root, *revisions):
+    raw = repository_sync.git(root, 'diff', '--name-only', '--no-renames', '-z', *revisions)
+    return set(filter(None, raw.decode(errors='surrogateescape').split('\0')))
+
+
+def _checkpoint(net, slug, root, head, target, branch, output):
     _drop_sync_notes(root, head, output)
     output('Checking local saved progress before merging…')
     files, paths, _ = repository_progress.snapshot(net, slug, root, output, allow_unrelated_edits=True)
     # Unrelated untracked files can stay local. Git still checks for collisions when applying the merge.
     # A tracked deletion already made upstream can also be checkpointed, including old flat save files.
-    changed = set(filter(None, git(root, 'diff', '--name-only', '--no-renames', '-z', head).split('\0')))
+    changed = _changed_paths(root, head)
     paths = files.keys() | {path for path in paths - files.keys() if not repository_sync.inside(root, path).exists()}
     if changed - paths:
         upstream = set(filter(None, git(root, 'ls-tree', '-r', '--name-only', '-z', target).split('\0')))
         deleted = set(filter(None, git(root, 'diff', '--name-only', '--no-renames', '--diff-filter=D', '-z',
                                        head).split('\0')))
         paths |= deleted - upstream
-    if changed - paths:
-        repository_sync.checkout(root, blocking=changed - paths)
-        raise NetworkError('Tracked files changed while checking local progress. Review the pull again.')
     commit = repository_progress.commit_snapshot(
         root, files, paths, output, expected_head=head, expected_branch=branch,
         message='Save local decompilation progress before pulling from origin')
     if commit != head:
         output('Saved local decompilation progress in a local commit.')
-    return commit
+    return commit, changed - paths
 
 
 def _apply(net, slug, root, head, target, ahead, name, commits, destination, selected, output, check):
@@ -132,14 +137,14 @@ def _apply(net, slug, root, head, target, ahead, name, commits, destination, sel
 def _merge(net, slug, root, head, target, ahead, name, commits, destination, selected, output, check, *, linked=False):
     if destination() != selected or git(root, 'rev-parse', 'HEAD') != head:
         raise NetworkError('The branch or origin changed while waiting. Review the pull again.')
+    _check_checkout(root)
     checkpoint = False
-    if _dirty(root):
-        if not linked:
-            raise NetworkError('Commit or stash tracked changes in the checkout before pulling.')
-        local = _checkpoint(net, slug, root, head, target, 'refs/heads/' + selected[0], output)
+    local_edits = _changed_paths(root, head)
+    if linked and local_edits:
+        local, local_edits = _checkpoint(net, slug, root, head, target, 'refs/heads/' + selected[0], output)
         checkpoint = local != head
         head = local
-        if _dirty(root) or destination() != selected:
+        if _changed_paths(root, head) - local_edits or destination() != selected:
             raise NetworkError('The checkout changed while saving progress. Review the pull again.')
     if ahead or checkpoint:
         phase = f'Checking whether {commits} from {name} can merge'
@@ -159,28 +164,44 @@ def _merge(net, slug, root, head, target, ahead, name, commits, destination, sel
                      else 'Your local branch still contains your saved work.')
             raise NetworkError(f'Some changes need manual review before merging {name}. {saved}\n{exc}') from None
         check()
+        if not prepared:
+            # Apply the already previewed tree with the same safe fast-forward used for resolved merges.
+            prepared = repository_pull_progress.commit_merge(
+                root, head, target, preview[1].split(b'\0', 1)[0].decode('ascii'), {}, {}, check,
+                message=f'Merge {name}'), 0
         if (destination() != selected or git(root, 'rev-parse', 'HEAD') != head
-                or git(root, 'status', '--porcelain', '--untracked-files=no')):
+                or _changed_paths(root, head) - local_edits):
             raise NetworkError('The branch, origin or tracked files changed during the merge check. Review the pull again.')
         output.progress({'phase': f'Merging {commits} from {name}', 'queued': False})
         check()
-        merge_error = 'Git could not finish the merge. Check Git status in the checkout before retrying.'
-        if prepared:
-            commit, resolved = prepared
-            git(root, 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', commit, error=merge_error)
-        else:
-            git(root, 'merge', '--no-ff', '--no-edit', '--no-autostash', '--no-overwrite-ignore',
-                '-s', 'ort', '-m', f'Merge {name}', target, error=merge_error)
+        commit, resolved = prepared
+        _apply_tree(root, head, commit, output)
         message = f'Merged {commits} from {name}. Both histories are saved in a local merge commit.'
         if verified:
             message += ' The rebuilt game matched the original byte for byte.'
-        if prepared and resolved:
+        if resolved:
             message += f' Chose the best saved progress for {resolved} function' + ('.' if resolved == 1 else 's.')
     else:
         output.progress({'phase': f'Applying {commits} from {name}', 'queued': False})
         output(f'Applying {commits} from {name}…')
         check()
-        git(root, 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', target,
-            error='Git could not fast-forward the checkout. Check Git status for conflicting files or an in-progress operation, then retry.')
+        _apply_tree(root, head, target, output)
         message = f'Pulled {commits} from {name}.'
     return message
+
+
+def _apply_tree(root, head, target, output):
+    _check_checkout(root)
+    if git(root, 'rev-parse', 'HEAD') != head:
+        raise NetworkError('Local commits changed before the pull could be applied. Review the pull again.')
+    edits = _changed_paths(root, head)
+    incoming = _changed_paths(root, head, target)
+    if overlap := edits & incoming:
+        paths = ', '.join(json.dumps(path) for path in sorted(overlap)[:8])
+        raise NetworkError(f'The pull would replace local edits in {paths}. Your edits are still in the checkout. '
+                           'Save a copy of those files before replacing them with the repository versions.')
+    if edits:
+        output(f'Keeping local edits in {len(edits)} tracked files.')
+    git(root, 'merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', target,
+        error='The pull could not update the checkout. Check for local files in the way and try again. '
+              'Any saved progress commit is still available locally.')

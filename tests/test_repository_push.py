@@ -555,7 +555,8 @@ def test_pull_restores_a_sync_state_that_only_noted_rejections(progress, tmp_pat
         assert not git(root, 'status', '--porcelain', '--untracked-files=no')
 
 
-def test_pull_keeps_unrelated_tracked_edits_out_of_the_checkpoint(progress, tmp_path):
+@pytest.mark.parametrize('overlap', [False, True])
+def test_pull_keeps_unrelated_tracked_edits_out_of_the_checkpoint(progress, tmp_path, overlap):
     from decompnet.app import repository_pull
 
     net, root, remote = progress
@@ -563,19 +564,28 @@ def test_pull_keeps_unrelated_tracked_edits_out_of_the_checkpoint(progress, tmp_
     git(root, 'push', 'origin', 'HEAD')
     (root/'local-notes.txt').write_text('Edited notes')
     other = incoming(remote, tmp_path)
-    commit(other, 'upstream.txt')
+    commit(other, 'local-notes.txt' if overlap else 'upstream.txt', 'Incoming edits')
     git(other, 'push', 'origin', 'HEAD')
 
     review = repository_pull.run(net, 'game', str(root), print)['pull_review']
-    with pytest.raises(NetworkError, match='local-notes.txt'):
-        repository_pull.run(net, 'game', str(root), print, review=review['token'])
-
-    assert git(root, 'rev-parse', 'HEAD') == base
+    if overlap:
+        with pytest.raises(NetworkError, match='would replace local edits in "local-notes.txt"'):
+            repository_pull.run(net, 'game', str(root), print, review=review['token'])
+        assert git(root, 'rev-parse', 'HEAD^') == base
+        assert git(root, 'show', 'HEAD:src/f.c') == 'void f(void) { return; }'
+    else:
+        result = repository_pull.run(net, 'game', str(root), print, review=review['token'])
+        assert result['status']['behind'] == 0
+        assert git(root, 'rev-parse', 'HEAD^1^') == base
+        assert git(root, 'rev-parse', 'HEAD^2') == git(other, 'rev-parse', 'HEAD')
+        assert (root/'upstream.txt').read_text() == 'Incoming edits'
+    assert git(root, 'status', '--porcelain') == 'M local-notes.txt'
+    assert git(root, 'show', 'HEAD:local-notes.txt') == 'Original notes'
     assert (root/'local-notes.txt').read_text() == 'Edited notes'
     assert (root/'src/f.c').is_file()
 
 
-@pytest.mark.parametrize('case', ['identical', 'different_bytes', 'edited_build'])
+@pytest.mark.parametrize('case', ['identical', 'different_bytes', 'edited_build', 'unverified_match'])
 def test_pull_rejudges_independent_upgrades_and_requires_identical_build(progress, tmp_path, monkeypatch, case):
     import hashlib
     import json
@@ -619,6 +629,15 @@ def test_pull_rejudges_independent_upgrades_and_requires_identical_build(progres
 
     local = upgrade(root, '# local layout\n', 'local draft\n', 1)
     upstream = upgrade(other, '# origin layout\n', 'incoming draft\n', 100)
+    if case == 'unverified_match':
+        folder = other/'progress'
+        manifest = json.loads((folder/saves.MANIFEST).read_text())
+        manifest['functions']['f'] = {'vram': 4096, 'matched_by': 'fixture'}
+        (folder/saves.MANIFEST).write_text(json.dumps(manifest))
+        (folder/'src').mkdir(exist_ok=True)
+        (folder/'best/f.c').rename(folder/'src/f.c')
+        git(other, 'add', '-A')
+        git(other, 'commit', '-qm', 'Save incoming match')
     if case == 'edited_build':
         commit(other, 'build.py', '# contributor edited the generated build\n')
     git(other, 'push', 'origin', 'HEAD')
@@ -642,7 +661,8 @@ def test_pull_rejudges_independent_upgrades_and_requires_identical_build(progres
     monkeypatch.setattr(repository_pull_rebuild, '_rejudge', rejudge)
     review = repository_pull.run(net, 'game', str(root), print)['pull_review']
     if case != 'identical':
-        message = 'differs from the original game' if case == 'different_bytes' else 'committed edits outside'
+        message = {'different_bytes': 'differs from the original game', 'edited_build': 'committed edits outside',
+                   'unverified_match': 'incoming match for f could not be verified'}[case]
         with pytest.raises(NetworkError, match=message):
             repository_pull.run(net, 'game', str(root), print, review=review['token'])
         assert git(root, 'rev-parse', 'HEAD') == local
@@ -655,7 +675,10 @@ def test_pull_rejudges_independent_upgrades_and_requires_identical_build(progres
         assert (root/'progress/best/f.c').read_text() == 'incoming draft\n'
         saved = json.loads((root/'progress'/saves.MANIFEST).read_text())
         assert saved['functions']['f']['best_score'] == 5
-    assert judged == ([] if case == 'edited_build' else ['incoming draft\n', 'local draft\n'])
+    expected_judges = [] if case == 'edited_build' else ['incoming draft\n']
+    if case in ('identical', 'different_bytes'):
+        expected_judges.append('local draft\n')
+    assert judged == expected_judges
     assert (root/'build.py').read_text() == '# local layout\n'
     assert not (root/'rebuilt.bin').exists()
 

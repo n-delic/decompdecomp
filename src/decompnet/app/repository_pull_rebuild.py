@@ -84,12 +84,17 @@ def _import_candidates(net, proj, root, trees, manifests, names, report, check):
         right = portable._candidate(incoming, trees[1], PREFIX, old)
         if left is not portable._ABSENT and left[2] == right[2] and name == old:
             continue
+        incoming_match = 'matched_by' in right[0]
         row = store.one('SELECT * FROM functions WHERE project_id=? AND name=?', proj['id'], name)
         if row is None or row['status'] not in ('open', 'matched') or row['vram'] != right[0]['vram']:
+            if incoming_match:
+                raise portable.NeedsReview(f'The incoming match for {name} has no eligible function in the local build.')
             counts['unavailable'] += 1
             continue
         source = repository_sync.source_text(_blob(root, right[2]).decode(), old, name)
         matched, score = _rejudge(net, proj, row, source)
+        if incoming_match and (not matched or score is None):
+            raise portable.NeedsReview(f'The incoming match for {name} could not be verified against the local build.')
         if score is None:
             counts['failed'] += 1
             continue
@@ -206,6 +211,12 @@ def prepare(net, slug, root, head, target, report, check):
     if (not net.is_rom(proj) or net.cfg(proj).get('rom', {}).get('sha1') != game
             or not saves._layout_matches_db(net, proj['id'], mine['layout'])):
         raise portable.NeedsReview('The open project does not match the committed local layout.')
+    # Verification stages the working checkout. A build with unpublished tracked edits
+    # cannot vouch for the commit that will be installed.
+    dirty = git(root, 'diff', '--name-only', '--no-renames', '-z', head)
+    if dirty:
+        raise portable.NeedsReview('Local edits would affect full-build verification.',
+                                   paths=filter(None, dirty.split('\0')))
     report('Both branches upgraded the same save. Keeping the local layout and rejudging incoming code.')
     with compiler.cancellable(check), tempfile.TemporaryDirectory(prefix='decomp-verified-pull-') as directory:
         stage = Path(directory)
