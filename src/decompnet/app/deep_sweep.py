@@ -776,9 +776,17 @@ class Sweeps:
         compile_pool = getattr(log, 'compile_pool', None)
         # A maximum pass with no slot count set sizes each lane itself (deep_lanes.Lanes); a number the user chose is split.
         lane_slots = int(self.config(slug).get('compile_slots', 0) or 0) if maximum else getattr(compile_pool, 'count', 0)
+        use_lanes = count > 1 and slug not in self.net.links and deep_lanes.enabled()
+        lane_cfg = self.config(slug) if use_lanes else {}
+        # Searches that run in Rust leave each lane little Python: one coordinator child serves every lane (deep_lanes.py).
         log.deep_lanes = (deep_lanes.Lanes(self.net, count, lane_slots, maximum=maximum,
-                                         shared_slots=getattr(compile_pool, 'shared_slots', None))
-                          if count > 1 and slug not in self.net.links and deep_lanes.enabled() else None)
+                                         shared_slots=getattr(compile_pool, 'shared_slots', None), slug=slug,
+                                         coordinated=deep_lanes.coordinated(
+                                             self.net, slug, rank_candidates=bool(lane_cfg.get('rank_candidates', False)),
+                                             all_repairs=bool(lane_cfg.get('all_repairs', False))))
+                          if use_lanes else None)
+        if log.deep_lanes is not None and log.deep_lanes.coordinated:
+            log(f'{count} search lanes share one Python coordinator process; their searches run in the Rust lane process.')
         if log.deep_lanes is not None:
             compile_pool.metrics.remote_slots = compile_pool.count
         stats['activity'].publish({'cycle': cycle, 'loop': loop,

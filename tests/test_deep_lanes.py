@@ -248,3 +248,65 @@ thread.join()
         first.close()
     with gate.condition:
         assert group.active == gate.active == 0
+
+
+def test_a_coordinator_serves_every_lane_from_one_child(net):
+    """Rust-searched passes: one Python child runs all lanes' turns side by side instead of a child per lane."""
+    lanes = deep_lanes.Lanes(net, 3, 6, coordinated=True, slug='game')
+    errors = []
+    barrier = threading.Barrier(3)
+
+    def turn():
+        barrier.wait()
+        try:
+            lanes.search('game', 'no_such_function', 1, 10, Log())
+        except NetworkError as error:
+            errors.append(error)
+    threads = [threading.Thread(target=turn) for _ in range(3)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(60)
+        assert len(errors) == 3 and lanes.started == 1
+        child = lanes.coordinator
+        assert child is not None and child.alive() and child.active() == 0
+        lanes.trim()  # (just used: kept)
+        assert lanes.coordinator is child
+        lanes.trim(0)
+        assert lanes.started == 0 and child.process.poll() is not None
+        with pytest.raises(NetworkError):  # started again when a turn needs it
+            lanes.search('game', 'no_such_function', 1, 10, Log())
+        assert lanes.started == 1 and lanes.coordinator is not child
+    finally:
+        lanes.close()
+    assert lanes.started == 0
+
+
+def test_a_coordinator_that_cannot_start_leaves_the_turn_to_the_app(net, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError('no processes left')
+    monkeypatch.setattr(deep_lanes, 'Lane', broken)
+    lanes = deep_lanes.Lanes(net, 2, 4, coordinated=True)
+    with pytest.raises(deep_lanes.Unavailable):
+        lanes.search('game', 'f', 1, 10, Log())
+    with pytest.raises(deep_lanes.Unavailable):
+        lanes.search('game', 'f', 1, 10, Log())
+    assert lanes.started == 0
+
+
+def test_python_searched_passes_keep_a_child_per_lane(net, monkeypatch):
+    monkeypatch.setenv('DECOMP_DEEP_COORDINATOR', '0')
+    assert not deep_lanes.coordinated(net, 'game')
+    monkeypatch.delenv('DECOMP_DEEP_COORDINATOR')
+    from decompnet.app import rust_permuter
+    monkeypatch.setattr(rust_permuter, 'wants', lambda *a, **k: False)
+    assert not deep_lanes.coordinated(net, 'game')
+    monkeypatch.setattr(rust_permuter, 'wants', lambda *a, **k: True)
+    monkeypatch.setattr(rust_permuter, 'program', lambda: 'gateway')
+    monkeypatch.setattr(rust_permuter, '_lanes_supported', lambda exe: True)
+    from decompnet.app import native_library
+    monkeypatch.setattr(native_library, 'engine_library', lambda: Path('lib'))
+    assert deep_lanes.coordinated(net, 'game')
+    monkeypatch.setattr(native_library, 'engine_library', lambda: None)
+    assert not deep_lanes.coordinated(net, 'game')

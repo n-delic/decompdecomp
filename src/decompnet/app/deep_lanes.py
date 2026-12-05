@@ -8,6 +8,14 @@ lane here is a child process that opens the same project database (like the perm
 The pass keeps everything else: which function comes next, its records and progress, Stop. Over a private pipe the
 child sends its log lines, progress, compile counters and the result; the parent sends the turn and, when asked,
 a cancel. A child that can't start or stops makes the pass run that turn in the app as before.
+
+When the pass's searches run in Rust (`rust_permuter`'s shared `deep-lanes` process), the Python left per function is light:
+applying a winning compiler setting, set-asides, claims, the twin trial's exact-pair judge, the fingerprint checks and the
+baseline and draft passes. One child per lane then only multiplied interpreters (each with its own engine, caches and Rust
+lane process) that mostly waited. A coordinated `Lanes` starts ONE child that runs up to `count` turns at once, each on a
+thread of its own with its own compile pool (as a lane had), and its one Rust lane process searches them all. A pass whose
+searches stay in Python (no gateway engine, imported builds, ranked passes) keeps a child per lane: there the interpreter
+is the bottleneck.
 """
 from __future__ import annotations
 
@@ -41,16 +49,37 @@ def enabled():
     return os.environ.get('DECOMP_DEEP_LANES', '1') != '0'
 
 
+def coordinated(net, slug, *, rank_candidates=False, all_repairs=False):
+    """Whether one coordinator child can serve every lane of this pass: its searches run in the Rust lane process (a gateway
+    with `deep-lanes`, the library's engine, nothing in the function's mode that keeps it in Python). Off with
+    DECOMP_DEEP_COORDINATOR=0 (a child per lane, as before)."""
+    if os.environ.get('DECOMP_DEEP_COORDINATOR', '1').strip().lower() in ('0', 'off', 'false', 'no'):
+        return False
+    try:
+        from . import native_library, rust_permuter
+        if not rust_permuter.lanes_enabled() or not rust_permuter.wants(net, slug, rank_candidates=rank_candidates,
+                                                                          all_repairs=all_repairs):
+            return False
+        if not rust_permuter._lanes_supported(rust_permuter.program()):
+            return False
+        return native_library.engine_library() is not None
+    except Exception:  # (whatever cannot be told: a child per lane is always correct)
+        log.debug('Could not tell whether the deep lanes can share one process', exc_info=True)
+        return False
+
+
 class Unavailable(Exception):
     """The lane could not take the turn: the caller runs it in this process."""
 
 
 class Lane:
-    def __init__(self, net, *, background, shared_slots=None):
+    def __init__(self, net, *, background, shared_slots=None, coordinator=False, slug=None):
         home = str(net.workspace)
         log_path = Path(home) / '.decomp' / 'logs' / 'deep-lanes.log'
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        argv = [process_names.python('deep-lanes'), '-m', 'decompnet.app.deep_lanes', '--child', net.store.path, home]
+        argv = [process_names.python('deep-lanes', slug), '-m', 'decompnet.app.deep_lanes', '--child', net.store.path, home]
+        if coordinator:
+            argv.append('--coordinator')
         if background:
             argv.append('--background')
         if shared_slots is not None:
@@ -60,9 +89,11 @@ class Lane:
             # of the app's processor than everything else together on a pass with 288 search threads.
             self.process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                                             creationflags=NO_WINDOW)
-        self.messages = queue.Queue()
+        self.messages = queue.Queue()  # (messages for no subscribed turn)
+        self.turns = {}  # ident -> the queue of that turn's messages (a coordinator runs several turns at once)
         self.lock = threading.Lock()
         self.shared_slots = shared_slots
+        self.retiring = False
         self.reader = threading.Thread(target=self._read, daemon=True, name='deep-lane-output')
         self.reader.start()
 
@@ -82,9 +113,14 @@ class Lane:
                 elif kind == 'compile-release':
                     self.shared_slots.finish(leases.pop(message['lease']))
                 else:
-                    self.messages.put(message)
+                    with self.lock:
+                        target = self.turns.get(message.get('ident'), self.messages)
+                    target.put(message)
         finally:
-            self.messages.put(None)
+            with self.lock:
+                targets = [self.messages, *self.turns.values()]
+            for target in targets:
+                target.put(None)
             if leases:
                 # The child may have disappeared while waiting or owning a permit.
                 self.process.wait()
@@ -100,6 +136,23 @@ class Lane:
 
     def alive(self):
         return self.process.poll() is None
+
+    def subscribe(self, ident):
+        """The queue this turn's messages arrive on (None once the child has gone)."""
+        target = queue.Queue()
+        with self.lock:
+            self.turns[ident] = target
+        if not self.reader.is_alive():
+            target.put(None)
+        return target
+
+    def unsubscribe(self, ident):
+        with self.lock:
+            self.turns.pop(ident, None)
+
+    def active(self):
+        with self.lock:
+            return len(self.turns)
 
     def send(self, message):
         try:
@@ -155,8 +208,14 @@ class RemoteSlots:
 class Lanes:
     """Up to `count` children, started as turns need them; each runs one turn at a time."""
 
-    def __init__(self, net, count, slots, *, maximum=False, shared_slots=None):
+    def __init__(self, net, count, slots, *, maximum=False, shared_slots=None, coordinated=False, slug=None):
         self.net, self.count, self.maximum = net, max(1, count), maximum
+        # One child for every lane (see the module's docstring): `started` then counts that one process, and `turns`
+        # holds a permit per running turn so the coordinator runs at most `count` at once, as the lanes did.
+        self.coordinated, self.slug = coordinated, slug
+        self.coordinator = None
+        self.retired = []
+        self.turns = threading.BoundedSemaphore(self.count)
         # Each lane's share of the machine: compiles mostly wait on the compiler, so about two in flight per core
         # keep every core busy. An equal slice of a large configured slot count (256 over 24 lanes) gave each lane
         # 10 compile threads and as many helper processes, hundreds in all on 18 cores, mostly idle.
@@ -173,6 +232,57 @@ class Lanes:
         self.lock = threading.Lock()
         self.failed = False
         self.ident = 0
+
+    def _start(self):
+        return Lane(self.net, background=not self.maximum, shared_slots=self.shared_slots,
+                    coordinator=self.coordinated, slug=self.slug)
+
+    def _coordinator(self, check):
+        """The shared child, started (or started again after it ended) on demand, once a turn's permit is free."""
+        while not self.turns.acquire(timeout=.1):
+            check()
+        try:
+            with self.lock:
+                lane = self.coordinator
+                if lane is not None and not lane.alive():
+                    self.coordinator, lane = None, None
+                    self.started -= 1
+                if lane is None:
+                    if self.failed:
+                        raise Unavailable()
+                    try:
+                        lane = self.coordinator = self._start()
+                    except OSError as error:
+                        self.failed = True
+                        raise Unavailable() from error
+                    self.started += 1
+                lane.idle_since = None
+                return lane
+        except BaseException:
+            self.turns.release()
+            raise
+
+    def _give_back(self, lane, keep):
+        """A coordinated turn has ended. A turn that would not stop retires its child: new turns start a fresh one, and the
+        old one is closed (ending the stuck turn) once its other turns have finished."""
+        self.turns.release()
+        close = []
+        with self.lock:
+            if not keep and lane is self.coordinator:
+                self.coordinator = None
+                self.started -= 1
+                if lane.alive():
+                    self.retired.append(lane)
+                else:
+                    close.append(lane)
+            elif lane is self.coordinator and lane.active() == 0:
+                lane.idle_since = time.monotonic()
+            for old in list(self.retired):
+                if old.active() == 0 or not old.alive():
+                    self.retired.remove(old)
+                    close.append(old)
+        for old in close:
+            old.close()
 
     def _take(self, check):
         while True:
@@ -192,7 +302,7 @@ class Lanes:
                     self.started += 1
             if start:
                 try:
-                    return Lane(self.net, background=not self.maximum, shared_slots=self.shared_slots)
+                    return self._start()
                 except OSError as error:
                     with self.lock:
                         self.started -= 1
@@ -224,10 +334,11 @@ class Lanes:
         function_log.check_cancel()
         if self.failed:
             raise Unavailable()
-        lane = self._take(function_log.check_cancel)
+        lane = (self._coordinator if self.coordinated else self._take)(function_log.check_cancel)
         with self.lock:
             self.ident += 1
             ident = self.ident
+        messages = lane.subscribe(ident) if hasattr(lane, 'subscribe') else lane.messages
         pool = getattr(function_log, 'compile_pool', None)
         metrics = getattr(pool, 'metrics', None)
         keep = False
@@ -237,7 +348,7 @@ class Lanes:
             deadline = None
             while True:
                 try:
-                    message = lane.messages.get(timeout=.1)
+                    message = messages.get(timeout=.1)
                 except queue.Empty:
                     message = False
                 if message is None:
@@ -290,7 +401,11 @@ class Lanes:
                 metrics.set_remote(ident, None)
                 if refresh := getattr(function_log, 'refresh_metrics', None):
                     refresh()
-            if keep and lane.alive():
+            if hasattr(lane, 'unsubscribe'):
+                lane.unsubscribe(ident)
+            if self.coordinated:
+                self._give_back(lane, keep)
+            elif keep and lane.alive():
                 lane.idle_since = time.monotonic()
                 self.idle.put(lane)
             else:
@@ -305,6 +420,20 @@ class Lanes:
         every idle lane alive, each with its proposal worker processes: about 70 idle processes in one app. A closed
         lane is started again when a turn needs it."""
         now = time.monotonic()
+        if self.coordinated:
+            with self.lock:
+                lane = self.coordinator
+                idle = lane is not None and (not lane.alive() or (lane.active() == 0 and lane.idle_since is not None
+                                                                  and now - lane.idle_since >= idle_seconds))
+                if idle:
+                    self.coordinator = None
+                    self.started -= 1
+                retired = list(self.retired) if idle_seconds == 0 else []
+                for old in retired:
+                    self.retired.remove(old)
+            for old in ([lane] if idle else []) + retired:
+                old.close()
+            return
         kept = []
         while True:
             try:
@@ -328,8 +457,9 @@ class _Cancelled(Exception):
     pass
 
 
-def child(db_path, workspace, background, shared_compiles=False):
-    """Own one engine; run the turns the pass sends, one at a time. stdout carries only JSON lines."""
+def child(db_path, workspace, background, shared_compiles=False, coordinator=False):
+    """Own one engine; run the turns the pass sends, one at a time (a coordinator: each on its own thread, side by side).
+    stdout carries only JSON lines."""
     from . import deep_compilation, deep_permuter
     from .deep_sweep import Sweeps
     from .engine import RomNetwork
@@ -348,6 +478,8 @@ def child(db_path, workspace, background, shared_compiles=False):
     net.progress.passive = True  # the app keeps the saved tree in sync (Progress.sync)
     output = threading.Lock()
     pools = {}
+    free_pools = {}  # (slots, maximum) -> pools no turn is using (a coordinator gives each running turn its own)
+    pools_lock = threading.Lock()
     cancels = {}
 
     def emit(message):
@@ -359,18 +491,34 @@ def child(db_path, workspace, background, shared_compiles=False):
     shared_slots = RemoteSlots(emit) if shared_compiles else None
 
     def pool_for(slots, maximum):
-        if (slots, maximum) not in pools:
+        """A compile pool of the lane's size for one turn: a lane's own, and in a coordinator one per running turn, so each
+        turn's counters (sent as differences) and compile threads are its own as when every lane was a process."""
+        key = (slots, maximum)
+        with pools_lock:
+            if free_pools.get(key):
+                return free_pools[key].pop()
             # In-thread compiles: this process is a lane of its own, so a child per compile thread
             # (compile_worker.py, for the app's one interpreter) would only add a process and a round trip.
-            pool = pools[(slots, maximum)] = deep_compilation.Pool(slots, maximum=maximum, remote=False)
+            pool = deep_compilation.Pool(slots, maximum=maximum, remote=False)
             pool.shared_slots = shared_slots
-        return pools[(slots, maximum)]
+            pools[id(pool)] = pool
+            return pool
+
+    def pool_done(pool, slots, maximum):
+        with pools_lock:
+            free_pools.setdefault((slots, maximum), []).append(pool)
 
     def run(message):
         from .deep_throughput import LIVE_WORKER_COUNTERS, RANK_COUNTERS
         ident = message['ident']
         stop = cancels[ident]
         pool = pool_for(message['slots'], message['maximum'])
+        try:
+            turn(message, ident, stop, pool, LIVE_WORKER_COUNTERS, RANK_COUNTERS)
+        finally:
+            pool_done(pool, message['slots'], message['maximum'])
+
+    def turn(message, ident, stop, pool, LIVE_WORKER_COUNTERS, RANK_COUNTERS):
         sent = pool.metrics.counts()
         finished = threading.Event()
         latest = {'sent': 0.0, 'value': None}
@@ -478,12 +626,27 @@ def child(db_path, workspace, background, shared_compiles=False):
             stop.set()
         requests.put(None)
     threading.Thread(target=read, daemon=True, name='deep-lane-input').start()
+    running = []
+
+    def serve(message):
+        try:
+            (run if message.get('action') == 'search' else run_donors)(message)
+        except BaseException:
+            os._exit(1)  # (a turn's own failure was already answered; anything past that ends the child, as before)
     try:
         while (message := requests.get()) is not None and message.get('action') != 'shutdown':
-            if message.get('action') == 'search':
+            if message.get('action') not in ('search', 'donors'):
+                continue
+            if coordinator:
+                thread = threading.Thread(target=serve, args=(message,), daemon=True, name=f'deep-turn-{message["ident"]}')
+                thread.start()
+                running[:] = [item for item in running if item.is_alive()] + [thread]
+            elif message.get('action') == 'search':
                 run(message)
-            elif message.get('action') == 'donors':
+            else:
                 run_donors(message)
+        for thread in running:
+            thread.join()
     finally:
         for stop in list(cancels.values()):
             stop.set()
@@ -495,4 +658,5 @@ def child(db_path, workspace, background, shared_compiles=False):
 
 
 if __name__ == '__main__' and len(sys.argv) >= 4 and sys.argv[1] == '--child':
-    child(sys.argv[2], sys.argv[3], '--background' in sys.argv[4:], '--shared-compiles' in sys.argv[4:])
+    child(sys.argv[2], sys.argv[3], '--background' in sys.argv[4:], '--shared-compiles' in sys.argv[4:],
+          '--coordinator' in sys.argv[4:])
