@@ -23,7 +23,8 @@ if args[:1] != ["deep-permute"]:
     sys.exit(2)
 if "--help" in args:
     print(("usage: deep-permute --project-db PATH --function ID --minutes F --max-variants N --profile N [--seed N]"
-           + (" [--judge rust --judge-plan FILE]" if os.environ.get("FAKE_NATIVE") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
+           + (" [--judge rust --judge-plan FILE]" if os.environ.get("FAKE_NATIVE") else "")
+           + (" [--search-profile default|all_repairs]" if os.environ.get("FAKE_ALL_REPAIRS") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
     sys.exit(0)
 folder = os.environ["FAKE_DIR"]
 mode = os.environ.get("FAKE_MODE", "budget")
@@ -318,7 +319,7 @@ def test_waiting_for_a_slot_can_be_stopped(net, child, monkeypatch):
     assert not (child / 'args.json').exists()
 
 
-@pytest.mark.parametrize('setup,message', [('room', 'room'), ('fork', 'imported'), ('rank', 'ranked'), ('all', 'ranked')])
+@pytest.mark.parametrize('setup,message', [('room', 'room'), ('fork', 'imported'), ('rank', 'ranked'), ('all', 'search-profile')])
 def test_what_the_child_does_not_search_stays_in_python(net, child, monkeypatch, setup, message):
     options = {}
     if setup == 'room':
@@ -332,6 +333,33 @@ def test_what_the_child_does_not_search_stays_in_python(net, child, monkeypatch,
     with pytest.raises(rust_permuter.Unavailable, match=message):
         run(net, **options)
     assert not (child / 'args.json').exists()
+
+
+def test_an_all_repairs_pass_runs_in_the_child_with_the_librarys_profile(net, child, monkeypatch, tmp_path):
+    from decompnet.app import native_library
+    library = tmp_path / 'libdecomprepair_core.dylib'
+    library.write_bytes(b'lib')
+    monkeypatch.setattr(native_library, 'engine_library', lambda *a: library)
+    monkeypatch.setenv('FAKE_ALL_REPAIRS', '1')
+    result = run(net, Log(), minutes=deep_permuter.ALL_REPAIRS_MINUTES, variants=deep_permuter.ALL_REPAIRS_VARIANTS, all_repairs=True)
+    assert result['engine'] == 'rust'
+    arguments = json.loads((child / 'args.json').read_text())
+    assert arguments[arguments.index('--search-profile') + 1] == 'all_repairs'
+    assert arguments[arguments.index('--engine-lib') + 1] == str(library) and '--engine-config' in arguments
+    assert arguments[arguments.index('--max-variants') + 1] == str(deep_permuter.ALL_REPAIRS_VARIANTS)
+    run(net, Log())  # an ordinary pass keeps the library's default profile
+    assert '--search-profile' not in json.loads((child / 'args.json').read_text())
+
+
+def test_an_all_repairs_pass_without_the_library_engine_stays_in_python(net, child, monkeypatch):
+    """The child's stand-in engine only swaps statements: it is no all-repairs pass, so without the built library Python runs it."""
+    from decompnet.app import native_library
+    monkeypatch.setattr(native_library, 'engine_library', lambda *a: None)
+    monkeypatch.setenv('FAKE_ALL_REPAIRS', '1')
+    calls = []
+    monkeypatch.setattr(deep_permuter, '_run', lambda *args, **kwargs: calls.append(kwargs) or {'matched': False, 'tested': 0})
+    deep_permuter._rust_or_python(net, 'game', 'f0', 10, 100, Log(), 1, {'all_repairs': True})
+    assert calls == [{'all_repairs': True}] and not (child / 'args.json').exists()
 
 
 def test_off_and_a_missing_or_old_gateway_mean_python(net, child, monkeypatch):

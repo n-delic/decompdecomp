@@ -26,6 +26,8 @@ pub struct EngineOptions {
     pub shard: Option<(u64, u64)>,
     /// A JSON object merged into the library's configuration: `arch`, `header`, `asm`, `flags`, `callees`, `words`, `tables`.
     pub context: Option<Value>,
+    /// The library's search profile: `None` (its default) or `all_repairs` (every known repair once per function, no random rewriting).
+    pub profile: Option<String>,
 }
 
 #[cfg(unix)]
@@ -118,12 +120,15 @@ impl RustEngine {
             "max_candidates": options.max_candidates.max(1), "minutes_hint": options.minutes_hint,
             "stalled_passes": options.stalled_passes.max(0),
         });
+        if let Some(profile) = &options.profile {
+            request["profile"] = json!(profile);
+        }
         if let Some((index, count)) = options.shard {
             request["shard"] = json!([index, count]);
         }
         if let Some(Value::Object(context)) = &options.context {
             for (key, value) in context {
-                if !["source", "name", "seed", "max_candidates", "stalled_passes", "shard"].contains(&key.as_str()) {
+                if !["source", "name", "seed", "max_candidates", "stalled_passes", "shard", "profile"].contains(&key.as_str()) {
                     request[key.as_str()] = value.clone();
                 }
             }
@@ -366,6 +371,14 @@ mod tests {
         assert!(done["handoff"].is_array());
         let (code, events) = process(&["--engine-lib", &path, "--shard", "3/2"]);
         assert_eq!((code, events.last().unwrap()["reason"].as_str()), (1, Some("error")));
+        // the "every known repair" pass: the library's own profile, which hands nothing (no random rewriting) back
+        let (code, events) = process(&["--engine-lib", &path, "--search-profile", "all_repairs"]);
+        assert_eq!(code, 0);
+        assert_eq!(events[0]["engine"], "rust-search");
+        let done = events.last().unwrap();
+        if done["reason"] != "match" {
+            assert_eq!(done["handoff"], json!([]), "{done}");
+        }
     }
 
     #[test]

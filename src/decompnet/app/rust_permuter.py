@@ -75,9 +75,15 @@ def _supports(exe):
             text = reply.stdout + reply.stderr
             _PROBED[key] = reply.returncode == 0 and '--project-db' in text
             _PROBED[key + '#native'] = _PROBED[key] and '--judge-plan' in text
+            _PROBED[key + '#all_repairs'] = _PROBED[key] and '--search-profile' in text
         except (OSError, subprocess.SubprocessError):
-            _PROBED[key] = _PROBED[key + '#native'] = False
+            _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = False
     return _PROBED[key]
+
+
+def _all_repairs_supported(exe):
+    """Whether this gateway build takes `--search-profile all_repairs` (older builds do not: their all-repairs passes stay in Python)."""
+    return _supports(exe) and bool(_PROBED.get(str(exe) + '#all_repairs'))
 
 
 def _native_judge(exe, net, slug, name):
@@ -229,13 +235,14 @@ def _engine_arguments(net, slug, fn):
 
 def _eligible(net, slug, rank_candidates, all_repairs):
     """Why this search stays in Python, or ''. The child searches a ROM project's own database; the rest of what the Python search
-    does for a room, an imported build, a ranked order or a repairs-only pass is not in its protocol yet."""
+    does for a room, an imported build or a ranked order is not in its protocol yet. An all-repairs pass is the library's own
+    `all_repairs` profile (`--search-profile`), so it needs a gateway that takes that flag and the library's engine to run it."""
     if slug in getattr(net, 'links', ()):
         return 'a room search needs the host'
     if net.fork_slug(slug):
         return 'imported builds are searched in Python'
-    if rank_candidates or all_repairs:
-        return 'ranked and repairs-only passes are searched in Python'
+    if rank_candidates:
+        return 'ranked passes are searched in Python'
     return ''
 
 
@@ -311,6 +318,13 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
     exe = program()
     if exe is None:
         raise Unavailable('this build has no Rust search', quiet=True)
+    engine = []
+    if all_repairs:
+        if not _all_repairs_supported(exe):
+            raise Unavailable('this gateway has no all-repairs search (--search-profile)', quiet=True)
+        engine = _engine_arguments(net, slug, net._function(name, slug))
+        if not engine:
+            raise Unavailable('the all-repairs search needs the repair library\'s engine, which is not built', quiet=True)
     fn = net._function(name, slug)
     store = net.project_store(fn['project_id'])
     command = [str(exe), SUBCOMMAND, '--project-db', store.path, '--function', str(fn['id']), '--minutes', f'{minutes:g}',
@@ -321,7 +335,10 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
     # and compares, so a match is what the app says is byte-identical and every attempt is written by the code that always did.
     command += ['--judge-argv', json.dumps([sys.executable, '-m', 'decompnet.app.deep_judge_worker', '--db', str(net.store.path),
                                            '--workspace', str(net.workspace), '--slug', slug, '--function', name])]
-    command += _engine_arguments(net, slug, fn)
+    if all_repairs:  # every known repair once per function, no random rewriting: the library's profile, as in the Python pass
+        command += engine + ['--search-profile', 'all_repairs']
+    else:
+        command += _engine_arguments(net, slug, fn)
     environment = {key: value for key, value in os.environ.items() if key != 'DECOMP_GATEWAY_WINDOW_SECRET'}
     if maximum is None:  # a maximum-throughput pass that searches one function at a time says so itself (deep_permuter._parallel_or_rust)
         maximum = getattr(getattr(function_log, 'compile_pool', None), 'maximum', False)

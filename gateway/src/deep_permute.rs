@@ -18,7 +18,7 @@
 //!
 //! ```text
 //! decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n>
-//!     --profile <n> [--seed N] [--workers N] [--engine-lib <libdecomprepair_core> [--engine-config <JSON object>] [--shard I/N]] (--judge-argv '<JSON array>' | --judge-target <file> [--judge-delay-ms N])
+//!     --profile <n> [--seed N] [--workers N] [--engine-lib <libdecomprepair_core> [--engine-config <JSON object>] [--shard I/N] [--search-profile all_repairs]] (--judge-argv '<JSON array>' | --judge-target <file> [--judge-delay-ms N])
 //! ```
 //! Output: `start`, `progress` (at most one a second, and at each improvement), `match`, `done`. Exit code 0 unless `done` says `error`.
 
@@ -588,6 +588,8 @@ struct Args {
     /// `rust`: the native judge (deep_judge.rs), planned by `--judge-plan`, with `--judge-argv` as the app's judge for what could be kept.
     judge: Option<String>,
     judge_plan: Option<String>,
+    /// `--search-profile all_repairs`: the library's every-known-repair pass (the app's "all repairs" mode). Needs `--engine-lib`.
+    search_profile: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -636,6 +638,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
         },
         judge: found.get("judge").map(|text| text.to_string()),
         judge_plan: found.get("judge-plan").map(|text| text.to_string()),
+        search_profile: match found.get("search-profile").copied() {
+            None | Some("default") => None,
+            Some("all_repairs") => Some("all_repairs".to_string()),
+            Some(other) => return Err(format!("unknown --search-profile {other} (default or all_repairs)")),
+        },
     })
 }
 
@@ -736,7 +743,7 @@ fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -
 }
 
 /// What `deep-permute --help` prints. The app's supervisor (app/rust_permuter.py) runs it to learn that this gateway can search.
-const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file>] | --judge-target <file> [--judge-delay-ms N])";
+const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file>] | --judge-target <file> [--judge-delay-ms N])";
 
 pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -785,6 +792,7 @@ pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
                 stalled_passes: stalled,
                 shard: args.shard,
                 context: args.engine_config.clone(),
+                profile: args.search_profile.clone(),
             };
             match crate::deep_engine::RustEngine::open(library, &config, &wanted) {
                 Ok(engine) => (Box::new(engine), "rust-search", None),
@@ -792,6 +800,11 @@ pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
             }
         }
     };
+    // The stand-in only swaps statements: it is no "every known repair" pass, so that pass fails here and the app runs it in Python.
+    if args.search_profile.is_some() && engine_name != "rust-search" {
+        let why = engine_fallback.unwrap_or_else(|| "no --engine-lib was given".to_string());
+        return fail(format!("--search-profile {} needs the library's search engine: {why}", args.search_profile.as_deref().unwrap_or("")));
+    }
     let options = Options {
         function: function.name.clone(),
         function_id: function.id,
@@ -1020,6 +1033,12 @@ for line in sys.stdin:
         let (code, events) = go("missing", &[]);
         assert_eq!(code, 1);
         assert_eq!(events.last().unwrap()["reason"], "error");
+        // "every known repair" is the library's pass: the stand-in engine refuses it rather than swap statements for a day
+        let (code, events) = go("f", &["--search-profile", "all_repairs", "--engine-lib", "/nonexistent/libdecomprepair_core.so"]);
+        assert_eq!(code, 1);
+        assert!(events.last().unwrap()["message"].as_str().unwrap().contains("--search-profile all_repairs"));
+        let (code, events) = go("f", &["--search-profile", "everything"]);
+        assert_eq!((code, events.last().unwrap()["reason"].as_str()), (1, Some("error")));
         let _ = std::fs::remove_dir_all(&folder);
     }
 
