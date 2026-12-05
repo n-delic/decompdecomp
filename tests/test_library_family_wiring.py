@@ -40,8 +40,12 @@ def test_every_declared_repair_is_runnable_and_known_to_agents():
     for repair in declared:
         assert registry.problems(repair) == []
         assert set(repair.families) <= set(draft_repairs.AGENT_FAMILIES)
-    assert {item.module for item in library_registry.runnable('draft', 'mips', unlimited=True)} \
-        == {item.module for item in declared if item.module not in library_registry.EXPLICIT and ({'draft', 'beam'} & set(item.lanes))}
+    assert {item.module for item in library_registry.runnable('draft', 'mips', unlimited=True)} == {
+        item.module for item in declared
+        if item.module not in library_registry.EXPLICIT
+        and (not item.archs or 'mips' in item.archs)
+        and {'draft', 'beam'}.intersection(item.lanes)
+    }
 
 
 def test_a_declared_module_runs_in_the_draft_pass_with_no_wiring(monkeypatch):
