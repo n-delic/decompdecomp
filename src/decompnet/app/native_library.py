@@ -13,6 +13,7 @@ runs it itself, in two parts:
 Nothing here is needed for correct results: without a C compiler, in a copy that can't be written to, or with
 `DECOMP_NATIVE_LIBRARY=0`, the library stays as it is and behaves the same. This module must not import decomprepair.
 """
+import hashlib
 import importlib.util
 import logging
 import os
@@ -20,7 +21,10 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tarfile
 import threading
+import tomllib
+import urllib.request
 from pathlib import Path
 
 from .. import limits
@@ -134,6 +138,178 @@ def ensure_rust_core(package: Path | None = None) -> bool:
         log.warning("the repair library's Rust core was not built")
         return False
     return True
+
+
+# ---- the pure-Rust repair library, installed as the package's Rust engine
+
+REPAIR_LIBRARY_PIN = Path(__file__).resolve().parent.parent / "repair_library.toml"
+REPAIR_LIBRARY_BUILD_SECONDS = 1800
+REPAIR_LIBRARY_MARK = ".repair-library"  # in `<package>/bin/`: the ref of the library installed there
+
+
+def repair_library_pin() -> dict | None:
+    """The pinned source of the Rust library (`repair_library.toml`), or None when it is missing or incomplete."""
+    try:
+        source = tomllib.loads(REPAIR_LIBRARY_PIN.read_text(encoding="utf-8")).get("source", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    return source if all(isinstance(source.get(key), str) and source[key] for key in ("ref", "url", "sha256")) else None
+
+
+def _repair_library_cache(pin: dict) -> Path:
+    from .. import toolchains
+    return toolchains.data_dir() / "repair-library" / pin["ref"]
+
+
+def _fetch(url: str, sha256: str, target: Path) -> bool:
+    """Download `url` to `target` when its SHA-256 is `sha256`; never keeps a file that does not match."""
+    if not url.startswith("https://"):
+        return False
+    digest = hashlib.sha256()
+    try:
+        with urllib.request.urlopen(url, timeout=120) as response, open(target, "wb") as out:
+            for block in iter(lambda: response.read(1 << 20), b""):
+                digest.update(block)
+                out.write(block)
+    except (OSError, ValueError) as error:
+        log.warning("downloading the repair library failed: %s", error)
+        return False
+    if digest.hexdigest() != sha256:
+        log.warning("the repair library download does not match its pinned checksum: not building it")
+        target.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def _unpack(archive: Path, folder: Path) -> Path | None:
+    """The one top-level folder of the tarball, unpacked into `folder` (members that would leave it are refused)."""
+    try:
+        with tarfile.open(archive) as tar:
+            base = folder.resolve()
+            for member in tar.getmembers():
+                if not (folder / member.name).resolve().is_relative_to(base) or member.issym() or member.islnk():
+                    log.warning("the repair library tarball holds %r, which is not a plain file: not building it", member.name)
+                    return None
+            tar.extractall(folder, filter="data")  # every member is also checked above
+    except (OSError, tarfile.TarError) as error:
+        log.warning("unpacking the repair library failed: %s", error)
+        return None
+    tops = [path for path in folder.iterdir() if path.is_dir()]
+    return tops[0] if len(tops) == 1 and (tops[0] / "Cargo.toml").is_file() else None
+
+
+def _build_repair_library(pin: dict, cache: Path) -> Path | None:
+    """Build the pinned source into `cache` and return the library file, or None (the app then keeps what it has)."""
+    import tempfile
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        log.info("no cargo: the repair library's Rust engine stays as the package built it")
+        return None
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="repair-library-", dir=cache) as scratch:
+        scratch = Path(scratch)
+        archive = scratch / "source.tar.gz"
+        if not _fetch(pin["url"], pin["sha256"], archive):
+            return None
+        source = _unpack(archive, scratch / "source")
+        if source is None:
+            return None
+        command = [cargo, "build", "--release", "--lib", "--locked", "--offline", "--manifest-path", str(source / "Cargo.toml"),
+                   "--target-dir", str(scratch / "target")]
+        _run(command, REPAIR_LIBRARY_BUILD_SECONDS, jobs=2)  # its own log line says why when it fails
+        built = scratch / "target" / "release" / _rust_lib_name()
+        if not built.is_file():
+            log.warning("the repair library was built without its library file")
+            return None
+        final = cache / _rust_lib_name()
+        shutil.copy2(built, cache / (_rust_lib_name() + ".new"))
+        os.replace(cache / (_rust_lib_name() + ".new"), final)
+        return final
+
+
+def _install(library: Path, package: Path, ref: str) -> bool:
+    """Put `library` where the package loads its Rust engine from. A process that has the old file mapped keeps it; one that
+    starts later loads this one."""
+    folder = package / "bin"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        arriving = folder / f"{_rust_lib_name()}.{os.getpid()}.tmp"
+        try:
+            shutil.copy2(library, arriving)
+            os.replace(arriving, folder / _rust_lib_name())
+        finally:
+            arriving.unlink(missing_ok=True)
+        (folder / REPAIR_LIBRARY_MARK).write_text(ref + "\n", encoding="ascii")
+    except OSError as error:
+        log.warning("installing the repair library failed: %s", error)
+        return False
+    return True
+
+
+def ensure_repair_library(package: Path | None = None) -> bool:
+    """Make the installed `decomprepair` package run its repairs on the pinned pure-Rust library. True when it does, now or already.
+
+    Nothing here is needed for correct results: without cargo, a network, or a package that can be written to, the package keeps the
+    engine it has and answers the same. It builds once per pinned ref (the file is kept under the app's data folder) and installs the
+    result atomically, so a running process is never handed half of a file."""
+    if (os.environ.get("DECOMP_NATIVE_LIBRARY") == "0" or os.environ.get("DECOMP_RUST_CORE") == "0"
+            or os.environ.get("DECOMP_BUILD_RUST") == "0"):
+        return False
+    package = package or package_folder()
+    pin = repair_library_pin()
+    if package is None or pin is None:
+        return False
+    mark = package / "bin" / REPAIR_LIBRARY_MARK
+    if (package / "bin" / _rust_lib_name()).is_file() and mark.is_file() and mark.read_text(encoding="ascii").strip() == pin["ref"]:
+        return True
+    if any(part.endswith(".app") for part in package.parts) or not os.access(package, os.W_OK):
+        return False
+    cache = _repair_library_cache(pin)
+    library = cache / _rust_lib_name()
+    if not library.is_file():
+        print("    compiling the Rust repair library (once per library update)…", flush=True)
+        library = _build_repair_library(pin, cache)
+        if library is None:
+            return False
+    return _install(library, package, pin["ref"])
+
+
+class RepairLibrary:
+    """`ensure_repair_library` in the background: the app starts at once and the library is built behind it, at low priority. Processes
+    that start after it is installed (the repair proposals, permuter workers) use it; the app itself from its next start."""
+
+    def __init__(self, *, delay: float = START_AFTER_SECONDS):
+        self.delay = delay
+        self.stopping = threading.Event()
+        self.thread = None
+        self.state = ""
+
+    def start(self) -> None:
+        self.thread = threading.Thread(target=self._run, daemon=True, name="repair-library")
+        self.thread.start()
+
+    def _run(self) -> None:
+        if self.stopping.wait(self.delay):
+            return
+        self.state = "building"
+        try:
+            ok = ensure_repair_library()
+            self.state = "installed" if ok else ""
+        except Exception:  # an optional speed-up: its thread says why and ends
+            log.exception("building the Rust repair library stopped")
+            self.state = ""
+
+    def stop(self) -> None:
+        self.stopping.set()
+
+    def snapshot(self) -> dict | None:
+        if self.state != "building":
+            return None
+        return {"state": "stopping" if self.stopping.is_set() else "running",
+                "detail": "Building the Rust repair library. The app uses it from its next start."}
+
+
+repair_library = RepairLibrary()
 
 
 def ensure_kernels(package: Path | None = None) -> bool:
