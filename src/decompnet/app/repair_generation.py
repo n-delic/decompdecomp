@@ -185,6 +185,31 @@ def _call(function,*args,**kwargs):
         _mark(stages)
 
 
+def would_run(function, args=(), kwargs=None):
+    """Whether `call(function, *args, **kwargs)` would run the stage now rather than answer [] or from the cache, so a caller that
+    computes several stages at once (repair_batch) does no work this session would throw away. Mirrors `call` and `_call_stage`."""
+    stage = function.__module__+'.'+function.__qualname__
+    partition = PARTITION.get()
+    if partition and int.from_bytes(hashlib.sha256(stage.encode()).digest()[:4],'big')%partition[1]!=partition[0]:
+        return False
+    if stage in SKIP_STAGES.get():
+        return False
+    state = ACTIVE.get()
+    if state is None:
+        return True
+    families = getattr(sys.modules.get(function.__module__), 'FAMILIES', ())
+    if families and not state.families.intersection(families):
+        return False
+    if (state.goal and len(state.known) >= state.goal) or (state.deadline is not None and time.monotonic() >= state.deadline):
+        return False
+    if not any(hasattr(arg,'store') for arg in args):
+        key = hashlib.sha256(repr((state.scope, function.__module__, function.__qualname__, tuple(args), kwargs or {})).encode()).hexdigest()
+        with CACHE_LOCK:
+            if key in state.cache:
+                return False
+    return True
+
+
 def _call_stage(function,*args,**kwargs):
     state = ACTIVE.get()
     if state is None:

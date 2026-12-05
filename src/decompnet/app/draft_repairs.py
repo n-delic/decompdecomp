@@ -418,6 +418,7 @@ from . import (
     promoted_entry_repairs,
     recent_capture_repairs,
     record_layout_search,
+    repair_batch,
     repair_cleanup,
     return_contract_repairs,
     scan_load_repairs,
@@ -724,9 +725,11 @@ def _spelled(source: str, name: str, arch: str, asm: str = '', flags=(), labels=
         # written, before the masking path, which blanks them and takes minutes on a long function: a draft with a
         # `volatile struct` frame and `#define sp14 stack.filter` never reached the registry, so no chain left its 2760.
         context = library_registry.draft_context(source, name, header, arch, asm, flags, words, callees, tables)
-        directive = [pair for repair in library_registry.runnable('draft', arch, unlimited=limit is None, directives=True)
-                     if library_registry.wanted(repair)
-                     for pair in registry.pairs(repair, _generated(repair.function(), **repair.arguments(context)))]
+        wanted = [repair for repair in library_registry.runnable('draft', arch, unlimited=limit is None, directives=True)
+                  if library_registry.wanted(repair)]
+        served = repair_batch.serve(wanted, context)
+        directive = [pair for repair in wanted
+                     for pair in registry.pairs(repair, _generated(served.get(repair.module) or repair.function(), **repair.arguments(context)))]
         choices = early + directive + _generated(macro_repairs.variants, source,name,generate,header)
         if labels is not None:
             for family, text in choices:
@@ -1017,10 +1020,11 @@ def _spelled(source: str, name: str, arch: str, asm: str = '', flags=(), labels=
     # The library's self-declared modules (decomprepair.registry): each is called with the context it declares it needs, in
     # its declared order, so a new module needs no wiring here. The beam's unlimited pass also runs the `beam` lane.
     context = library_registry.draft_context(source, name, header, arch, asm, flags, words, callees, tables)
-    for repair in library_registry.runnable('draft', arch, unlimited=limit is None):
-        if not library_registry.wanted(repair):
-            continue
-        for family, text in registry.pairs(repair, _generated(repair.function(), **repair.arguments(context))):
+    declared = [repair for repair in library_registry.runnable('draft', arch, unlimited=limit is None)
+                if library_registry.wanted(repair)]
+    served = repair_batch.serve(declared, context)  # the Rust library's answers for the declared repairs, in one call
+    for repair in declared:
+        for family, text in registry.pairs(repair, _generated(served.get(repair.module) or repair.function(), **repair.arguments(context))):
             proposals.append(text)
             labels[text] = family
     # (a rejection loop's skip join as an if with its backward retry goto pinned in a one-shot scope, 475 -> 0 on a
