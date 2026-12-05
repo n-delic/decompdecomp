@@ -374,7 +374,8 @@ def prepare_variants(reader, cfg, mapping, aliases, fallback):
 def inputs(net, proj, fn):
     """The destination state that a private-header compile was judged against, checked again before promotion."""
     ctx = net._context(proj['id'], fn['unit'])
-    symbols = [tuple(r) for r in net.project_store(proj['id']).all('SELECT name,address,size,kind FROM symbols WHERE project_id=? ORDER BY name', proj['id'])]
+    from . import project_reads  # (read once per change of the project's symbols, not on every turn: project_reads.py)
+    symbols = list(project_reads.symbols(net.project_store(proj['id']), proj['id']))
     from .exact_match_inputs import WORKFLOW_SETTINGS
     from .permuter_inputs import build_state
     cfg = json.loads(proj['config'])

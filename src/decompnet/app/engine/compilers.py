@@ -306,11 +306,10 @@ class CompilerMixin:
 
     def _comparison_inputs(self, proj, candidates):
         """Read and encode project-wide inputs once per eligibility pass."""
-        encode = lambda value: json.dumps(value, sort_keys=True).encode()
-        return {'contexts': [list(r) for r in self.project_store(proj['id']).all(
-                    "SELECT unit,version,header FROM context_versions WHERE project_id=? ORDER BY unit", proj['id'])],
-                'symbols': encode([list(r) for r in self.project_store(proj['id']).all(
-                    "SELECT name,address,size,kind FROM symbols WHERE project_id=? ORDER BY name", proj['id'])]),
+        from .. import project_reads  # (read once per change of the project's symbols or headers, not once per turn)
+        store = self.project_store(proj['id'])
+        return {'contexts': project_reads.contexts(store, proj['id']),
+                'symbols': project_reads.symbols_json(store, proj['id']),
                 'tools': {tid: toolchains.installed(tid) for tid in sorted({tc for tc, _ in candidates})},
                 'units': {}, 'options': {}, 'cfg': self.cfg(proj)}
 
