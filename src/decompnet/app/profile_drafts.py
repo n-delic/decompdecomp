@@ -58,7 +58,7 @@ from .deep_profile_sweep import _ready
 
 log = logging.getLogger("decompdecomp")
 
-SIGNATURE = "profile-drafts-v1:"
+SIGNATURE = "profile-drafts-v2:"  # v2: a level that beats the best on a plain draft is repaired too
 MAX_USED = 4  # the project's most used profiles judged per function (their float-register variants come on top)
 NEIGHBOURS = 2  # the matched functions on each side of a function whose profiles are judged too
 HOLD_SECONDS = 600  # one function's hold: every pair below compiles in far less
@@ -216,7 +216,12 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
     big = bool(proj["big_endian"]) if "big_endian" in proj.keys() else True
     # (a function far from matching, or already closer at its neighbours' level: judged and repaired at it, neighbour_levels)
     found = neighbour_levels.wanted(net, proj, cfg, fn, own)
-    profiles = plan(arch, own, used, bytes(fn["target"] or b""), big, neighbour_profiles(net, proj, cfg, fn, used), found)
+    # (not far enough to be `wanted` yet: its plain drafts at the level are still judged, and the repairs begin when one
+    # beats the function's best. Without that a function 2,000 off in 1,000 instructions got its -O1 draft kept as a
+    # closer attempt and then nothing more, however many automatic attempts it had at the project's level.)
+    probe_level = found or (None if neighbour_levels.near(fn) else neighbour_levels.finding(net, proj, cfg, fn, own))
+    profiles = plan(arch, own, used, bytes(fn["target"] or b""), big, neighbour_profiles(net, proj, cfg, fn, used),
+                    probe_level)
     if not profiles:
         return "skip"
     if finished(net, proj, fn, profiles):
@@ -229,7 +234,7 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
         if not candidates:  # (a draft or saved C changes the marker, and then it is looked at again)
             _record(net, proj, fn, profiles, "nothing", None)
             return "skip"
-        repairs = neighbour_levels.REPAIR_BUDGET if found else 0
+        repairs = neighbour_levels.REPAIR_BUDGET if probe_level else 0
         search = deep_permuter.Search(net, SEARCH_MINUTES, len(profiles) * len(candidates) + VERIFY + repairs,
                                       _Log(fn["name"], cancelled), fn)
         search.phase = "drafts under other profiles"
@@ -237,20 +242,23 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
             for which, text in candidates:
                 score = deep_profiles.probe(search, agent, proj, fn, text, profile, scored=True, review_variants=False)
                 if score == 0:
-                    if found and key(profile) == key(found["profile"]):
-                        neighbour_levels.remember(net, proj, fn, found, 0, which)
+                    if probe_level and key(profile) == key(probe_level["profile"]):
+                        neighbour_levels.remember(net, proj, fn, probe_level, 0, which)
                     _record(net, proj, fn, profiles, "matched", {**profile, "score": 0, "text": which})
                     return "matched"
                 if score is not None and (best is None or score < best["score"]):
                     best = {**profile, "score": score, "text": which, "source": text}
-                if (found and score is not None and key(profile) == key(found["profile"])
+                if (probe_level and score is not None and key(profile) == key(probe_level["profile"])
                         and (level_best is None or score < level_best["score"])):
                     level_best = {**profile, "score": score, "text": which, "source": text}
-        prior = profile_attempts.kept(net, fn) if found else None  # (the repairs go on from the closest kept there)
-        if (prior and key(prior) == key(found["profile"]) and prior["source"].strip()
+        prior = profile_attempts.kept(net, fn) if probe_level else None  # (the repairs go on from the closest kept there)
+        if (prior and key(prior) == key(probe_level["profile"]) and prior["source"].strip()
                 and (level_best is None or prior["score"] < level_best["score"])):
-            level_best = {**found["profile"], "score": prior["score"], "text": "kept attempt", "source": prior["source"]}
-        if level_best is not None:  # (the closest draft at the neighbours' level, repaired under it)
+            level_best = {**probe_level["profile"], "score": prior["score"], "text": "kept attempt",
+                          "source": prior["source"]}
+        beats = level_best is not None and (fn["best_score"] is None or level_best["score"] < fn["best_score"])
+        if level_best is not None and (found or beats):  # (the closest draft at the neighbours' level, repaired under it)
+            found = probe_level
             level = found["profile"]
             score, text = neighbour_levels.repair(
                 search, agent, proj, fn, level, level_best["source"], level_best["score"],

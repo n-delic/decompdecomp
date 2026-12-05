@@ -186,8 +186,17 @@ def test_the_repairs_are_bounded(monkeypatch):
 
 def test_a_function_close_to_matching_is_not_redrafted_at_the_neighbours_level(monkeypatch):
     net, store, judged, kept = arrange(monkeypatch, {}, {})
-    assert profile_drafts.run_one(net, None, PROJ, {**FN, 'best_score': 300, 'n_insns': 400}, []) == 'skip'  # nothing else to judge
-    assert not judged
+    assert profile_drafts.run_one(net, None, PROJ, {**FN, 'best_score': 300, 'n_insns': 400}, []) == 'tried'
+    assert judged == [('-O1', 'D'), ('-O1', 'S')]  # the plain drafts only: nothing closer there, so no repairs
+
+
+def test_a_function_not_far_from_matching_is_repaired_at_the_level_once_a_plain_draft_there_beats_its_best(monkeypatch):
+    """The two functions that sat open for 1,000+ attempts at -O2: their -O1 draft was judged as a neighbour's profile
+    and kept as a closer attempt, but `wanted` needs a remembered score, so nothing repaired it or applied the level."""
+    net, store, judged, kept = arrange(monkeypatch, {('-O1', 'D'): 370, ('-O1', 'D1'): 0}, {'D': ['D1']})
+    fn = {**FN, 'best_score': 2000, 'n_insns': 1000}
+    assert profile_drafts.run_one(net, None, PROJ, fn, [{**AT_O1, 'matched': 9}]) == 'matched'
+    assert ('-O1', 'D1') in judged
 
 
 def test_a_function_whose_draft_at_the_level_already_beats_its_best_is_repaired_on_from_the_kept_attempt(monkeypatch):
