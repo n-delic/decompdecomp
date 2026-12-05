@@ -443,12 +443,19 @@ def _linked_relocs(relocs):
                     and r[2] & 0xE0000000 == 0xA0000000 and r[2] & 0x1FFFFFFF >= 0x03F00000)]
 
 
+def known_function_identity(console, cfg, fn):
+    """Return a curated identity only for a complete target with compatible relocations."""
+    code = bytes(fn['target'] or b'')
+    if fn['size'] != len(code):
+        return None
+    return known_identity(console, cfg, code, has_relocs=bool(_linked_relocs(json.loads(fn['relocs'] or '[]'))))
+
+
 def known_proof(console, proj, fn):
     """Bind a curated SDK identity to the current function and its analysis image."""
     cfg = settings(proj['config'])  # (shared parse: called per asm function under the project lock)
-    code = bytes(fn['target'] or b'')
-    found = known_identity(console, cfg, code, has_relocs=bool(_linked_relocs(json.loads(fn['relocs'] or '[]'))))
-    if not found or fn['size'] != len(code):
+    found = known_function_identity(console, cfg, fn)
+    if not found:
         return None
     if found.get('evidence'):
         evidence = found['evidence']
