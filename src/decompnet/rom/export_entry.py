@@ -10,8 +10,11 @@ from io import BytesIO
 
 from elftools.elf.elffile import ELFFile
 
-from decompnet.rom import match, split
-from decompnet.rom.symbols import Symbol, SymbolTable
+try:
+    from decompnet.rom import match, split
+    from decompnet.rom.symbols import Symbol, SymbolTable
+except ImportError:  # without decompdecomp, build.py only uses object_for
+    match = split = Symbol = SymbolTable = None
 
 
 def object_for(obj, name, code):
@@ -128,3 +131,4 @@ def write(root, manifest, fn, path):
     # The next independently emitted entry supplies the common delay word.
     code = linked.linked_code[:-4] if fn.get('shared_delay') else linked.linked_code
     path.write_bytes(object_for(obj,name,code))
+    return linked, target

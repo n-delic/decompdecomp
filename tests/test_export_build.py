@@ -76,7 +76,7 @@ def test_check_accepts_the_c_symbol_and_old_splitter_name(tmp_path, monkeypatch)
     fn = {'name':'old_entry','symbol':'renamed_entry','vram':0x80001000,
           'c':'src/entry.c','asm':'target.s','seg':'game','rom':0}
     module = builder(tmp_path, [fn], monkeypatch)
-    module.B.update(symbols={}, labels={}, big_endian=True, segments=[{'kind':'code','start':0,'end':8,'vram':0x80001000}], image='baserom',
+    module.B.update(platform='n64', symbols={}, labels={}, big_endian=True, segments=[{'kind':'code','start':0,'end':8,'vram':0x80001000}], image='baserom',
                     sha1=hashlib.sha1(b'original').hexdigest())
     (tmp_path/'baserom').write_bytes(b'original')
     (tmp_path/'src').mkdir()
@@ -85,12 +85,13 @@ def test_check_accepts_the_c_symbol_and_old_splitter_name(tmp_path, monkeypatch)
     obj = export_entry.object_for(object_file(), 'renamed_entry', bytes.fromhex('03e0000824020003'))
     monkeypatch.setattr(compiler, 'compile_source', lambda *args, **kwargs:SimpleNamespace(ok=True, obj=obj))
     monkeypatch.setattr(split, 'parse_function', lambda *args:None)
-    monkeypatch.setattr(match, 'target_from_split', lambda *args:SimpleNamespace(code=b'original',vram=0x80001000))
+    monkeypatch.setattr(match, 'target_from_split', lambda *args:SimpleNamespace(code=b'original',vram=0x80001000,relocs=[]))
     inferred = {}
     def link(obj, symbol, target, table, read):
         assert symbol == 'renamed_entry'
         assert table.resolve('old_entry') == table.resolve('renamed_entry') == fn['vram']
-        return SimpleNamespace(exact=True, placements={}, missing_data_reads=[], inferred_library_calls=inferred)
+        return SimpleNamespace(exact=True, placements={}, missing_data_reads=[], inferred_library_calls=inferred,
+                               linked_code=bytes.fromhex('03e0000824020003'))
     monkeypatch.setattr(match, 'link', link)
     assert module.check('old_entry')
     assert module.check('renamed_entry')
@@ -99,9 +100,10 @@ def test_check_accepts_the_c_symbol_and_old_splitter_name(tmp_path, monkeypatch)
     inferred['sqrtf'] = 0x80002000
     assert module.check('old_entry')
     assert module.B['functions'][0]['entry_only'] and module.B['functions'][0]['own'] == {}
+    assert module.B['functions'][0]['links']['calls'] == {'sqrtf': 0x80002000}
     inferred.clear()
     assert module.check('old_entry')
-    assert not module.B['functions'][0].get('entry_only')
+    assert not {'entry_only', 'links'} & module.B['functions'][0].keys()
     module.B['functions'][0]['shared_delay'] = {'size': 12, 'relocs': []}
     monkeypatch.setattr(sys.modules['export_entry'], 'shared_delay_target', lambda _image, _b, _fn, target: target)
     assert module.check('old_entry')

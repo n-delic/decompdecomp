@@ -1039,13 +1039,16 @@ def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -
             "fallback": as_fallback, "log": (proc.stdout + proc.stderr)[-3000:]}
 
 
-_PART_FIELDS = ("url", "sha256", "file", "subdir", "platforms", "build", "rosetta")
+_PART_FIELDS = ("url", "sha256", "file", "subdir", "platforms", "build", "recipe", "rosetta", "binary", "into", "executable")
 
 
 def standalone_tools(build: dict) -> dict:
-    """The pinned tools build.py fetches on a machine without decompdecomp: the binutils and every GCC-style compiler
-    the export names, with their upstream archives and SHA-256 from toolchains.toml. A compiler this can't describe
-    (a full command, a driver, required runtimes) is left out: build.py then asks for decompdecomp."""
+    """The pinned tools build.py fetches on a machine without decompdecomp: the binutils, every compiler the export
+    names and the tools those run through (SN64's wibo and object converter), with their upstream archives and
+    SHA-256 from toolchains.toml. A driver is one of decompdecomp's own standalone scripts: its source is recorded
+    too. A compiler build.py can't run (a Linux-only runtime, a prelude) is left out: build.py then names it."""
+    from . import export_recipes
+
     names = {build["compiler"].get("toolchain")}
     names |= {r.get("toolchain") for r in build.get("compiler_ranges") or ()}
     names |= {p.get("toolchain") for p in (build.get("function_compilers") or {}).values()}
@@ -1056,11 +1059,42 @@ def standalone_tools(build: dict) -> dict:
             tc = toolchains.get(tid)
         except toolchains.ToolchainError:
             continue
-        if tid != "binutils-mips" and (not tc.cc or tc.cmd or tc.driver or tc.requires or tc.prelude or tc.cplusplus):
+        if tid != "binutils-mips" and (tc.prelude or not (_runs_alone(tc) or tc.cc and not tc.cmd and not tc.requires)):
             continue
-        tools[tid] = {"name": tc.name, "cc": list(tc.cc), "flags": list(tc.flags),
-                      "parts": [{k: part[k] for k in _PART_FIELDS if k in part} for part in tc.parts]}
+        tools[tid] = _pinned_tool(tc)
+        for dep in tc.requires:
+            tools[dep] = _pinned_tool(toolchains.get(dep))
+        if tc.driver:
+            driver = Path(toolchains.__file__).parent / tc.driver
+            tools[driver.name] = {"name": f"decompdecomp's {driver.name}", "parts": [],
+                                  "files": {driver.name: driver.read_text(encoding="utf-8")}}
+    if any(part.get("build") in export_recipes._RECIPES for tool in tools.values() for part in tool["parts"]):
+        tools[export_recipes.RECIPES] = {"name": "decompdecomp's compiler recipes (AGPL-3.0)", "parts": [],
+                                       "files": export_recipes.recipe_files()}
     return tools
+
+
+_STANDALONE_DRIVERS = {"consoles/n64/sn64.py"}  # imports only Python's standard library
+_STANDALONE_BUILDS = {"", "psyq-obj-parser"}  # export_build.py's TOOL_BUILDS
+
+
+def _runs_alone(tc) -> bool:
+    """Whether export_build.py can run this compiler's driver and install everything it requires."""
+    return bool(tc.cmd) and tc.driver in _STANDALONE_DRIVERS and all(
+        (need := toolchains.get(dep)).build in _STANDALONE_BUILDS and (not need.requires or _runs_alone(need))
+        and all(inner in tc.requires for inner in need.requires) for dep in tc.requires)
+
+
+def _pinned_tool(tc) -> dict:
+    tool = {"name": tc.name, "cc": list(tc.cc), "flags": list(tc.flags),
+            "parts": [{k: part[k] for k in _PART_FIELDS if k in part} for part in tc.parts]}
+    if tc.cmd and tc.driver:
+        tool |= {"cmd": list(tc.cmd), "driver": Path(tc.driver).name, "requires": list(tc.requires)}
+    if tc.build:
+        tool["build"] = tc.build
+    if tc.proprietary:
+        tool["license"] = tc.license
+    return tool
 
 
 def standalone_requirements() -> str:
@@ -1082,9 +1116,9 @@ BUILD_STEPS = """2. `python3 -m pip install -r requirements.txt` (Python 3.9 or 
 3. `python3 build.py`. With decompdecomp installed it uses decompdecomp's period compiler and assembler; without it,
    the first build downloads the same pinned compiler and binutils (checked against their SHA-256) into
    `~/.cache/decompdecomp-build` (`DECOMP_TOOLS` picks another folder). On macOS the MIPS binutils are built from
-   their pinned source, which needs Xcode's command line tools; on Apple Silicon the Intel compiler runs under Rosetta.
-   A compiler that can't be downloaded (the build names it) still needs decompdecomp, and so does
-   `python3 build.py check NAME`, which uses its matcher."""
+   their pinned source, as some compilers are on Apple Silicon: that needs Xcode's command line tools, and Intel
+   programs run under Rosetta. Before it downloads proprietary software the build asks; `DECOMP_ACCEPT_LICENSES=1`
+   answers yes. Only `python3 build.py check NAME`, which uses its matcher, needs decompdecomp."""
 OLD_BUILD_STEP = ("2. `python3 build.py` (it uses decompdecomp's period compiler and assembler, "
                   "so decompdecomp must be installed).")
 
