@@ -1238,7 +1238,7 @@ def register(app: App) -> None:
                             data.get('threads', 0), data.get('compiler_profiles', 1), data.get('loop', True),
                             data.get('threads_per_function', 1), data.get('maximum_throughput', False), data.get('compile_slots', 0),
                             data.get('rank_candidates', False), data.get('function_order', 'smart'),
-                            all_repairs=all_repairs)
+                            all_repairs=all_repairs, first_look=data.get('first_look', True))
 
     def p_function_notes(slug, request, data):
         from ..function_history import notes_page

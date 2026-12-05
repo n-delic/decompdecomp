@@ -565,7 +565,7 @@ class Sweeps:
                                    'completed': completed, 'errors': errors, 'attention': attention, 'state': job.get('state', 'idle'), **current,
                                    'progress': job.get('progress', {}), 'error': job.get('error')}
 
-    def start(self, slug, minutes=5, max_variants=DEFAULT_VARIANTS, repeat=False, threads=0, compiler_profiles=1, loop=True, threads_per_function=1, maximum_throughput=False, compile_slots=0, rank_candidates=False, function_order='smart', *, all_repairs=True):
+    def start(self, slug, minutes=5, max_variants=DEFAULT_VARIANTS, repeat=False, threads=0, compiler_profiles=1, loop=True, threads_per_function=1, maximum_throughput=False, compile_slots=0, rank_candidates=False, function_order='smart', *, all_repairs=True, first_look=True):
         throughput = deep_throughput.options(maximum_throughput, compile_slots)
         from . import deep_profiles
         if not isinstance(loop, bool):
@@ -574,6 +574,8 @@ class Sweeps:
             raise NetworkError('CPU constant ranking must be true or false.')
         if not isinstance(all_repairs, bool):
             raise NetworkError('Try every known repair must be true or false.')
+        if not isinstance(first_look, bool):
+            raise NetworkError('Quick first look must be true or false.')
         if function_order not in FUNCTION_ORDERS:
             raise NetworkError('Choose which functions to search first: ' + ', '.join(FUNCTION_ORDERS) + '.')
         deep_profiles.validate(compiler_profiles)
@@ -605,7 +607,7 @@ class Sweeps:
                                "(SELECT id FROM functions WHERE project_id=? AND status='open')", (pid,))
                     deep_source_recovery.reset(db, pid)
             self.save(slug, {'runtime_seconds': self.config(slug).get('runtime_seconds', 0),
-                             'enabled': True, 'minutes': minutes, 'max_variants': max_variants, 'threads': threads, 'threads_per_function': threads_per_function, 'compiler_profiles': compiler_profiles, 'metrics_started': True, 'loop': loop, 'rank_candidates': rank_candidates, 'all_repairs': all_repairs, 'function_order': function_order, **throughput})
+                             'enabled': True, 'minutes': minutes, 'max_variants': max_variants, 'threads': threads, 'threads_per_function': threads_per_function, 'compiler_profiles': compiler_profiles, 'metrics_started': True, 'loop': loop, 'rank_candidates': rank_candidates, 'all_repairs': all_repairs, 'first_look': first_look, 'function_order': function_order, **throughput})
             job = self.jobs.start('deep-permutation-pass', lambda log: self.timed_run(slug, minutes, max_variants, log, threads, loop),
                                   project=slug, cancel_message='Deep pass stopped. Verified improvements and completed passes are saved.')
             self.active[slug] = {'job': job}
@@ -742,7 +744,9 @@ class Sweeps:
         maximum = getattr(log.compile_pool, 'maximum', False)
         count = deep_throughput.lanes(True) if maximum and not threads else workers.clamp(threads) if threads != 1 else 1
         stats = {'visited': twin_trials + recovered_matches, 'tested': twin_trials + recovery_trials, 'matched': twin_matches + recovered_matches, 'rotated':0, 'activity': Activity(log)}
-        preview_sweep = getattr(log, 'repair_preview', False) and self.config(slug).get('all_repairs', False)
+        # (the quick first look is optional: without it every function goes straight to its full search)
+        preview_sweep = (getattr(log, 'repair_preview', False) and self.config(slug).get('all_repairs', False)
+                         and self.config(slug).get('first_look', True))
         visited_turns = set()
         caught_up = set()  # (finished functions given the profile probe this run: once each)
         lock = threading.Lock()  # (the counters are shared by every thread's function)

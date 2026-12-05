@@ -1571,3 +1571,19 @@ def test_early_repair_pass_visits_each_function_before_full_search(sweep, monkey
     obj.run('game', 1, 10, log)
     assert calls == [('f0', True), ('f1', True), ('f0', False), ('f1', False)]
     assert obj.history('game', net._function('f0', 'game'))['completed']
+
+
+def test_without_the_first_look_each_function_goes_straight_to_its_full_search(sweep, monkeypatch):
+    obj, net, _, _ = sweep
+    obj.save('game', obj.config('game') | {'all_repairs': True, 'first_look': False})
+    calls = []
+
+    def search(net, slug, name, minutes, variants, log, *, all_repairs, repair_preview=False):
+        calls.append((name, repair_preview))
+        return {'tested': 1, 'matched': False, 'best_score': 50}
+
+    monkeypatch.setattr(deep_permuter, 'run', search)
+    log = Log()
+    log.repair_preview = True
+    obj.run('game', 1, 10, log)
+    assert calls == [('f0', False), ('f1', False)]
