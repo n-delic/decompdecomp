@@ -1,0 +1,980 @@
+//! `decomp-mcp-gateway deep-permute`: one Deep Permuter search of ONE function, in its own process.
+//!
+//! The Python worker runs every function's search as threads of one interpreter (`app/deep_permuter.py`); this process is the
+//! same search loop without the GIL, so a sweep runs as many of them side by side as it has cores. Its parts:
+//!
+//! * a **search engine** (`SearchEngine`) proposes candidates and learns each one's score. It has the shape of decomp-repair's
+//!   `search::Searcher` (`next_batch`, `report`, `done`, `best`, `stats`); until that crate is a dependency the built-in
+//!   `SwapEngine` (adjacent statements swapped, a window rotated) stands in, so the loop, the protocol and the persistence are
+//!   all exercised.
+//! * a **judge** (`Judge`) compiles, links, compares and RECORDS one candidate. The judge is a pool of child processes that speak
+//!   JSON lines (`ProcJudge`); the app's own (`app/deep_judge_worker.py`) calls `Network.attempt`, the call every agent's `compile`
+//!   makes, so attempts, the function's best candidate and a match are written by the same code and under the same locks as in
+//!   the Python permuter. Nothing here writes those rows a second way, and the judge is never weakened: a match is whatever
+//!   `Network.attempt` says is byte-identical after linking.
+//! * the **protocol** on stdout (one JSON object per line) and stdin (`{"cmd":"stop"}`; end of input also stops). Stop answers
+//!   within about a second and leaves the database consistent: the judge children are asked to end after the candidate they are
+//!   judging (their transaction commits or rolls back whole), and only killed when that takes too long.
+//!
+//! ```text
+//! decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n>
+//!     --profile <n> [--seed N] [--workers N] [--engine-lib <libdecomprepair_core> [--engine-config <JSON object>] [--shard I/N]] (--judge-argv '<JSON array>' | --judge-target <file> [--judge-delay-ms N])
+//! ```
+//! Output: `start`, `progress` (at most one a second, and at each improvement), `match`, `done`. Exit code 0 unless `done` says `error`.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rusqlite::{Connection, OpenFlags};
+use serde_json::{json, Value};
+
+const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+const TICK: Duration = Duration::from_millis(100);
+const STOP_GRACE: Duration = Duration::from_millis(700);
+const STALL_STEP: f64 = 0.5; // deep_permuter.STALL_STEP / STALL_MAX
+const STALL_MAX: i64 = 4;
+
+// ---- the search engine ---------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub id: u64,
+    pub family: String,
+    pub source: String,
+    pub parent: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub source: String,
+    pub name: String,
+    pub seed: u64,
+    /// How much wider than usual to search: a function that has stalled in earlier passes gets more (`escalation`).
+    pub width_scale: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub proposed: u64,
+    pub reported: u64,
+}
+
+/// The engine the loop drives: decomp-repair's `search::Searcher` has this shape.
+pub trait SearchEngine: Send {
+    /// Up to `n` candidates not proposed before, best bets first. Empty when it has nothing more for now.
+    fn next_batch(&mut self, n: usize) -> Vec<Candidate>;
+    /// What judging candidate `id` found: its score (None: it did not compile) and whether it matched.
+    fn report(&mut self, id: u64, score: Option<i64>, matched: bool);
+    /// Nothing is left to propose and nothing reported can add more.
+    fn done(&self) -> bool;
+    /// The best candidate so far: (id, score).
+    fn best(&self) -> Option<(u64, i64)>;
+    fn stats(&self) -> Stats;
+    /// Strategies the engine could not run (they need a C parser) and the caller should run on `best_source`, once the search ended.
+    fn handoff(&self) -> Vec<String> {
+        vec![]
+    }
+    /// The best source's text, when the engine keeps it.
+    fn best_source(&self) -> Option<String> {
+        None
+    }
+}
+
+fn fnv(text: &str) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+}
+
+/// A statement line inside a body: indented, ends with `;`, opens or closes no block, is no directive.
+fn is_statement(line: &str) -> bool {
+    let trimmed = line.trim();
+    line.starts_with(char::is_whitespace) && trimmed.ends_with(';') && !trimmed.contains(['{', '}']) && !trimmed.starts_with('#')
+}
+
+/// The stand-in engine: every adjacent pair of statements swapped, every three in a row rotated; a candidate that scores better
+/// than the best so far has its own variants proposed first, the way a beam widens around its leader.
+pub struct SwapEngine {
+    pending: VecDeque<Candidate>,
+    seen: HashSet<u64>,
+    sources: HashMap<u64, String>,
+    next_id: u64,
+    best: Option<(u64, i64)>,
+    stats: Stats,
+    matched: bool,
+    rng: Rng,
+    limit: usize,
+}
+
+impl SwapEngine {
+    pub fn new(config: &Config) -> SwapEngine {
+        let mut engine = SwapEngine {
+            pending: VecDeque::new(),
+            seen: HashSet::new(),
+            sources: HashMap::new(),
+            next_id: 1,
+            best: None,
+            stats: Stats::default(),
+            matched: false,
+            rng: Rng(config.seed.wrapping_mul(0x9E3779B97F4A7C15) | 1),
+            limit: (2000.0 * config.width_scale.max(1.0)) as usize,
+        };
+        engine.seen.insert(fnv(&config.source));
+        engine.sources.insert(0, config.source.clone());
+        let mut children = engine.variants(0, &config.source);
+        // the starting order of the first generation depends on the seed, so two processes with different seeds diverge
+        for i in (1..children.len()).rev() {
+            let j = (engine.rng.next() % (i as u64 + 1)) as usize;
+            children.swap(i, j);
+        }
+        engine.pending.extend(children);
+        engine
+    }
+
+    fn variants(&mut self, parent: u64, source: &str) -> Vec<Candidate> {
+        let lines: Vec<&str> = source.split('\n').collect();
+        let mut out = vec![];
+        let mut push = |this: &mut SwapEngine, family: &str, edited: Vec<&str>| {
+            let text = edited.join("\n");
+            if this.seen.insert(fnv(&text)) {
+                let id = this.next_id;
+                this.next_id += 1;
+                this.stats.proposed += 1;
+                this.sources.insert(id, text.clone());
+                out.push(Candidate { id, family: family.to_string(), source: text, parent: Some(parent) });
+            }
+        };
+        for i in 0..lines.len().saturating_sub(1) {
+            if is_statement(lines[i]) && is_statement(lines[i + 1]) {
+                let mut edited = lines.clone();
+                edited.swap(i, i + 1);
+                push(self, "stub_swap", edited);
+            }
+        }
+        for i in 0..lines.len().saturating_sub(2) {
+            if is_statement(lines[i]) && is_statement(lines[i + 1]) && is_statement(lines[i + 2]) {
+                let mut edited = lines.clone();
+                edited[i..i + 3].rotate_left(1);
+                push(self, "stub_rotate", edited);
+            }
+        }
+        out
+    }
+}
+
+impl SearchEngine for SwapEngine {
+    fn next_batch(&mut self, n: usize) -> Vec<Candidate> {
+        let take = n.min(self.pending.len());
+        self.pending.drain(..take).collect()
+    }
+
+    fn report(&mut self, id: u64, score: Option<i64>, matched: bool) {
+        self.stats.reported += 1;
+        let Some(score) = score else { return };
+        if matched {
+            self.matched = true;
+            self.best = Some((id, 0));
+            self.pending.clear();
+            return;
+        }
+        if self.best.map_or(true, |(_, best)| score < best) {
+            self.best = Some((id, score));
+            if self.sources.len() < self.limit {
+                if let Some(source) = self.sources.get(&id).cloned() {
+                    let children = self.variants(id, &source);
+                    for child in children.into_iter().rev() {
+                        self.pending.push_front(child);
+                    }
+                }
+            }
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.matched || self.pending.is_empty()
+    }
+
+    fn best(&self) -> Option<(u64, i64)> {
+        self.best
+    }
+
+    fn stats(&self) -> Stats {
+        self.stats.clone()
+    }
+}
+
+// ---- the judge -----------------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Verdict {
+    pub score: Option<i64>,
+    pub matched: bool,
+    /// The judge cannot go on (the function is no longer open, its process ended): the search ends with `error`.
+    pub fatal: Option<String>,
+}
+
+pub trait Judge: Send + Sync {
+    fn judge(&self, source: &str) -> Verdict;
+    /// End the judge within about `grace`, after the candidate it is judging when that is quick, whatever it is doing otherwise.
+    fn stop(&self, _grace: Duration) {}
+}
+
+/// A judge that is a child process speaking JSON lines: `{"id","source"}` in, `{"id","score","matched"[,"fatal"]}` out.
+/// `{"cmd":"shutdown"}` asks it to end after the request it is on.
+pub struct ProcJudge {
+    child: Mutex<Option<Child>>,
+    io: Mutex<Option<(ChildStdin, BufReader<ChildStdout>)>>,
+    next: Mutex<u64>,
+}
+
+impl ProcJudge {
+    pub fn spawn(argv: &[String]) -> Result<ProcJudge, String> {
+        let (program, rest) = argv.split_first().ok_or("--judge-argv is empty")?;
+        let mut child = Command::new(program)
+            .args(rest)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|error| format!("could not start the judge {program}: {error}"))?;
+        let stdin = child.stdin.take().ok_or("judge has no stdin")?;
+        let stdout = BufReader::new(child.stdout.take().ok_or("judge has no stdout")?);
+        Ok(ProcJudge { child: Mutex::new(Some(child)), io: Mutex::new(Some((stdin, stdout))), next: Mutex::new(1) })
+    }
+
+    fn ended(&self, why: &str) -> Verdict {
+        Verdict { score: None, matched: false, fatal: Some(why.to_string()) }
+    }
+}
+
+impl Judge for ProcJudge {
+    fn judge(&self, source: &str) -> Verdict {
+        let id = {
+            let mut next = self.next.lock().unwrap();
+            *next += 1;
+            *next - 1
+        };
+        let mut guard = self.io.lock().unwrap();
+        let Some((stdin, stdout)) = guard.as_mut() else { return self.ended("the judge was stopped") };
+        let request = json!({"id": id, "source": source}).to_string();
+        if writeln!(stdin, "{request}").and_then(|_| stdin.flush()).is_err() {
+            return self.ended("the judge process ended");
+        }
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match stdout.read_line(&mut line) {
+                Ok(0) | Err(_) => return self.ended("the judge process ended"),
+                Ok(_) => {}
+            }
+            let Ok(reply) = serde_json::from_str::<Value>(line.trim()) else { continue }; // a stray line is not a reply
+            if reply["id"].as_u64() != Some(id) {
+                continue;
+            }
+            return Verdict {
+                score: reply["score"].as_i64(),
+                matched: reply["matched"].as_bool().unwrap_or(false),
+                fatal: reply["fatal"].as_str().map(str::to_string),
+            };
+        }
+    }
+
+    fn stop(&self, grace: Duration) {
+        let started = Instant::now();
+        // The candidate in flight finishes (its transaction commits whole) when it is quick: take the pipe when it frees.
+        loop {
+            if let Ok(mut guard) = self.io.try_lock() {
+                if let Some((mut stdin, _)) = guard.take() {
+                    let _ = writeln!(stdin, "{}", json!({"cmd": "shutdown"}));
+                    let _ = stdin.flush();
+                }
+                break;
+            }
+            if started.elapsed() >= grace {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let mut child = self.child.lock().unwrap();
+        if let Some(mut running) = child.take() {
+            while started.elapsed() < grace {
+                if matches!(running.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let _ = running.kill();
+            let _ = running.wait();
+        }
+    }
+}
+
+/// A judge with no compiler, for tests and demonstrations: a candidate's score is how many lines differ from a target text, and
+/// it matches when they are equal.
+pub struct TargetJudge {
+    target: Vec<String>,
+    delay: Duration,
+}
+
+impl TargetJudge {
+    pub fn new(target: &str, delay: Duration) -> TargetJudge {
+        TargetJudge { target: target.split('\n').map(str::to_string).collect(), delay }
+    }
+}
+
+impl Judge for TargetJudge {
+    fn judge(&self, source: &str) -> Verdict {
+        thread::sleep(self.delay);
+        let lines: Vec<&str> = source.split('\n').collect();
+        let longest = lines.len().max(self.target.len());
+        let differing = (0..longest).filter(|i| lines.get(*i).copied() != self.target.get(*i).map(String::as_str)).count();
+        Verdict { score: Some(differing as i64 * 10), matched: differing == 0, fatal: None }
+    }
+}
+
+// ---- the loop ------------------------------------------------------------------------------------------------------------
+
+pub struct Options {
+    pub function: String,
+    pub function_id: i64,
+    pub minutes: f64,
+    pub max_variants: u64,
+    pub profile: u32,
+    pub seed: u64,
+    pub starting_best: Option<i64>,
+    pub engine_name: &'static str,
+}
+
+pub type Out = Arc<Mutex<Box<dyn Write + Send>>>;
+
+fn emit(out: &Out, value: Value) {
+    let mut out = out.lock().unwrap();
+    let _ = writeln!(out, "{value}");
+    let _ = out.flush();
+}
+
+pub struct Outcome {
+    pub reason: &'static str,
+    pub tried: u64,
+    pub compiled: u64,
+    pub best: Option<i64>,
+    pub message: String,
+}
+
+/// Run the search: dispatch the engine's candidates to the judges (one in flight per judge, plus one queued), feed the verdicts
+/// back, until a match, the budget, an exhausted engine, a stop or a fatal judge. Always emits `done` last.
+pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, options: &Options, stop: &Arc<AtomicBool>, out: &Out) -> Outcome {
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs_f64(options.minutes.max(0.0) * 60.0);
+    let (task_tx, task_rx) = mpsc::channel::<Candidate>();
+    let task_rx = Arc::new(Mutex::new(task_rx));
+    let (result_tx, result_rx) = mpsc::channel::<(Candidate, Verdict)>();
+    let ending = Arc::new(AtomicBool::new(false));
+    for judge in &judges {
+        let (judge, tasks, results, ending) = (Arc::clone(judge), Arc::clone(&task_rx), result_tx.clone(), Arc::clone(&ending));
+        thread::spawn(move || loop {
+            if ending.load(Ordering::Relaxed) {
+                break;
+            }
+            let task = tasks.lock().unwrap().recv_timeout(TICK);
+            match task {
+                Ok(candidate) => {
+                    let verdict = judge.judge(&candidate.source);
+                    if results.send((candidate, verdict)).is_err() {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        });
+    }
+    drop(result_tx);
+
+    let capacity = judges.len() * 2;
+    let (mut inflight, mut dispatched, mut tried, mut compiled) = (0usize, 0u64, 0u64, 0u64);
+    let mut best = options.starting_best;
+    let mut family = String::new();
+    let mut last_progress = Instant::now();
+    #[allow(unused_assignments)] // every way out of the loop sets the reason; this one only types it
+    let (mut reason, mut message) = ("exhausted", String::new());
+    let mut dead = 0usize;
+
+    let progress = |tried: u64, compiled: u64, best: Option<i64>, family: &str| {
+        emit(out, json!({"type": "progress", "tried": tried, "compiled": compiled, "best": best,
+                         "elapsed": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0, "family": family}));
+    };
+
+    'search: loop {
+        if stop.load(Ordering::Relaxed) {
+            reason = "stopped";
+            break;
+        }
+        if Instant::now() >= deadline {
+            reason = "budget";
+            break;
+        }
+        while inflight < capacity && dispatched < options.max_variants && !engine.done() {
+            let want = (capacity - inflight).min((options.max_variants - dispatched) as usize);
+            let batch = engine.next_batch(want);
+            if batch.is_empty() {
+                break;
+            }
+            for candidate in batch {
+                inflight += 1;
+                dispatched += 1;
+                let _ = task_tx.send(candidate);
+            }
+        }
+        if inflight == 0 {
+            reason = if dispatched >= options.max_variants { "budget" } else { "exhausted" };
+            break;
+        }
+        match result_rx.recv_timeout(TICK) {
+            Ok((candidate, verdict)) => {
+                inflight -= 1;
+                tried += 1;
+                if let Some(why) = verdict.fatal {
+                    dead += 1;
+                    if dead >= judges.len() || !why.contains("ended") {
+                        reason = "error";
+                        message = why;
+                        break 'search;
+                    }
+                    engine.report(candidate.id, None, false); // the engine waits for every candidate it handed out
+                    continue; // one judge process ended: the others go on
+                }
+                if verdict.score.is_some() {
+                    compiled += 1;
+                }
+                engine.report(candidate.id, verdict.score, verdict.matched);
+                family = candidate.family.clone();
+                if verdict.matched {
+                    best = Some(0);
+                    emit(out, json!({"type": "match", "source": candidate.source, "family": candidate.family}));
+                    reason = "match";
+                    break;
+                }
+                if let Some(score) = verdict.score {
+                    if best.map_or(true, |current| score < current) {
+                        best = Some(score);
+                        progress(tried, compiled, best, &family);
+                        last_progress = Instant::now();
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                reason = "error";
+                message = "every judge ended".into();
+                break;
+            }
+        }
+        if last_progress.elapsed() >= PROGRESS_EVERY {
+            progress(tried, compiled, best, &family);
+            last_progress = Instant::now();
+        }
+    }
+    ending.store(true, Ordering::Relaxed);
+    drop(task_tx);
+    // Judges end together, so the stop costs one grace period however many there are.
+    let stoppers: Vec<_> = judges.iter().map(|judge| {
+        let judge = Arc::clone(judge);
+        thread::spawn(move || judge.stop(STOP_GRACE))
+    }).collect();
+    for stopper in stoppers {
+        let _ = stopper.join();
+    }
+    let handoff = if reason == "match" { vec![] } else { engine.handoff() };
+    let mut message = message;
+    if !handoff.is_empty() && message.is_empty() {
+        message = format!("hand-off: {} still to run on the best source (they need a C parser)", handoff.join(", "));
+    }
+    let outcome = Outcome { reason, tried, compiled, best, message };
+    emit(out, json!({"type": "done", "reason": outcome.reason, "tried": outcome.tried, "compiled": outcome.compiled,
+                     "best": outcome.best, "message": outcome.message, "proposed": engine.stats().proposed, "handoff": handoff}));
+    outcome
+}
+
+// ---- the process ---------------------------------------------------------------------------------------------------------
+
+struct Args {
+    project_db: String,
+    function: String,
+    minutes: f64,
+    max_variants: u64,
+    profile: u32,
+    seed: u64,
+    workers: usize,
+    judge_argv: Option<Vec<String>>,
+    judge_target: Option<String>,
+    judge_delay_ms: u64,
+    engine_lib: Option<String>,
+    engine_config: Option<Value>,
+    shard: Option<(u64, u64)>,
+    /// `rust`: the native judge (deep_judge.rs), planned by `--judge-plan`, with `--judge-argv` as the app's judge for what could be kept.
+    judge: Option<String>,
+    judge_plan: Option<String>,
+}
+
+fn parse(args: &[String]) -> Result<Args, String> {
+    let mut found: HashMap<&str, &str> = HashMap::new();
+    let mut i = 0;
+    while i < args.len() {
+        let key = args[i].strip_prefix("--").ok_or_else(|| format!("unexpected argument {}", args[i]))?;
+        let value = args.get(i + 1).ok_or_else(|| format!("--{key} needs a value"))?;
+        found.insert(key, value.as_str());
+        i += 2;
+    }
+    let need = |key: &str| found.get(key).copied().ok_or_else(|| format!("--{key} is required"));
+    let number = |key: &str, default: f64| -> Result<f64, String> {
+        found.get(key).map_or(Ok(default), |text| text.parse::<f64>().map_err(|_| format!("--{key} is not a number: {text}")))
+    };
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    let judge_argv = match found.get("judge-argv") {
+        Some(text) => Some(serde_json::from_str::<Vec<String>>(text).map_err(|error| format!("--judge-argv is not a JSON array of strings: {error}"))?),
+        None => None,
+    };
+    let minutes = number("minutes", 5.0)?;
+    let max_variants = number("max-variants", 1000.0)?;
+    if !(minutes > 0.0) || max_variants < 1.0 {
+        return Err("--minutes and --max-variants must be positive".into());
+    }
+    Ok(Args {
+        project_db: need("project-db")?.to_string(),
+        function: need("function")?.to_string(),
+        minutes,
+        max_variants: max_variants as u64,
+        profile: number("profile", 1.0)? as u32,
+        seed: number("seed", 1.0)? as u64,
+        workers: (number("workers", cores.min(4) as f64)? as usize).max(1),
+        judge_argv,
+        judge_target: found.get("judge-target").map(|text| text.to_string()),
+        judge_delay_ms: number("judge-delay-ms", 0.0)? as u64,
+        engine_lib: found.get("engine-lib").map(|text| text.to_string()).filter(|text| !text.is_empty()),
+        engine_config: match found.get("engine-config") {
+            Some(text) => Some(serde_json::from_str::<Value>(text).ok().filter(Value::is_object).ok_or("--engine-config is not a JSON object")?),
+            None => None,
+        },
+        shard: match found.get("shard") {
+            Some(text) => Some(text.split_once('/').and_then(|(i, n)| Some((i.parse::<u64>().ok()?, n.parse::<u64>().ok()?))).filter(|(i, n)| *n > 0 && i < n)
+                .ok_or("--shard is INDEX/COUNT, with INDEX below COUNT")?),
+            None => None,
+        },
+        judge: found.get("judge").map(|text| text.to_string()),
+        judge_plan: found.get("judge-plan").map(|text| text.to_string()),
+    })
+}
+
+struct FunctionRow {
+    id: i64,
+    name: String,
+    status: String,
+    best_score: Option<i64>,
+    best_source: Option<String>,
+}
+
+/// A stored text column: plain text, or zlib-compressed bytes.
+fn text_of(value: rusqlite::types::ValueRef) -> Option<String> {
+    use rusqlite::types::ValueRef;
+    use std::io::Read;
+    match value {
+        ValueRef::Blob(bytes) => {
+            let mut text = String::new();
+            flate2::read::ZlibDecoder::new(bytes).read_to_string(&mut text).ok()?;
+            Some(text)
+        }
+        ValueRef::Text(text) => String::from_utf8(text.to_vec()).ok(),
+        _ => None,
+    }
+}
+
+fn load_function(path: &str, which: &str) -> Result<FunctionRow, String> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .map_err(|error| format!("cannot open the project database {path}: {error}"))?;
+    let _ = db.busy_timeout(Duration::from_secs(5));
+    let (clause, by_id) = match which.parse::<i64>() {
+        Ok(id) => ("id=?1", Some(id)),
+        Err(_) => ("name=?1", None),
+    };
+    let sql = format!("SELECT id,name,status,best_score,best_source FROM functions WHERE {clause}");
+    let read = |row: &rusqlite::Row| -> rusqlite::Result<FunctionRow> {
+        Ok(FunctionRow {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            status: row.get(2)?,
+            best_score: row.get(3)?,
+            best_source: text_of(row.get_ref(4)?),
+        })
+    };
+    let found = match by_id {
+        Some(id) => db.query_row(&sql, [id], read),
+        None => db.query_row(&sql, [which], read),
+    };
+    found.map_err(|error| format!("function {which} was not found in {path}: {error}"))
+}
+
+/// `deep_permuter.escalation`: a function that came back stalled gets a wider search.
+fn escalation(stalled: i64) -> f64 {
+    1.0 + STALL_STEP * stalled.clamp(0, STALL_MAX) as f64
+}
+
+fn stdin_stop(stop: &Arc<AtomicBool>) {
+    let stop = Arc::clone(stop);
+    thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if serde_json::from_str::<Value>(line.trim()).ok().and_then(|value| value["cmd"].as_str().map(str::to_string)).as_deref() == Some("stop") {
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed); // a stop, or the supervisor went away
+    });
+}
+
+pub fn serve(args: &[String]) -> i32 {
+    let out: Out = Arc::new(Mutex::new(Box::new(std::io::stdout())));
+    let stop = Arc::new(AtomicBool::new(false));
+    stdin_stop(&stop);
+    // DECOMP_REPAIR_ENGINE_LIB is the process's default for --engine-lib (read here, not in `parse`, so a test's arguments decide alone)
+    let mut args = args.to_vec();
+    if !args.iter().any(|a| a == "--engine-lib") {
+        if let Some(path) = std::env::var("DECOMP_REPAIR_ENGINE_LIB").ok().filter(|text| !text.is_empty()) {
+            args.extend(["--engine-lib".to_string(), path]);
+        }
+    }
+    run(&args, &out, &stop)
+}
+
+/// `--judge rust`: one shared native judge (compile, link, score here) with the app's judge behind it for what could be kept.
+fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -> Result<Vec<Arc<dyn Judge>>, String> {
+    let argv = argv.ok_or("--judge rust needs --judge-argv too: the app's judge records what could be kept")?;
+    let path = args.judge_plan.as_deref().ok_or("--judge rust needs --judge-plan <file>")?;
+    let plan = crate::deep_judge::Plan::load(std::path::Path::new(path))?;
+    let link = crate::deep_judge::Shared::rom_linker(&plan)?;
+    let recorder: Arc<dyn Judge> = Arc::new(ProcJudge::spawn(argv)?);
+    let shared = crate::deep_judge::Shared::new(plan, link, recorder, function.best_score);
+    Ok((0..args.workers).map(|_| Arc::new(crate::deep_judge::NativeJudge(Arc::clone(&shared))) as Arc<dyn Judge>).collect())
+}
+
+/// What `deep-permute --help` prints. The app's supervisor (app/rust_permuter.py) runs it to learn that this gateway can search.
+const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file>] | --judge-target <file> [--judge-delay-ms N])";
+
+pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        return 0;
+    }
+    let fail = |message: String| -> i32 {
+        emit(out, json!({"type": "done", "reason": "error", "tried": 0, "compiled": 0, "best": Value::Null, "message": message}));
+        1
+    };
+    let args = match parse(args) {
+        Ok(args) => args,
+        Err(message) => return fail(message),
+    };
+    let function = match load_function(&args.project_db, &args.function) {
+        Ok(function) => function,
+        Err(message) => return fail(message),
+    };
+    if function.status != "open" {
+        return fail(format!("{} is {}, not open: a deep search only runs on an open function", function.name, function.status));
+    }
+    let Some(source) = function.best_source.clone().filter(|text| !text.trim().is_empty()) else {
+        return fail(format!("{} has no draft to search from", function.name));
+    };
+    let judges: Result<Vec<Arc<dyn Judge>>, String> = match (&args.judge_argv, &args.judge_target) {
+        (argv, _) if args.judge.as_deref() == Some("rust") => native_judges(&args, argv.as_deref(), &function),
+        (Some(argv), _) => (0..args.workers).map(|_| ProcJudge::spawn(argv).map(|judge| Arc::new(judge) as Arc<dyn Judge>)).collect(),
+        (None, Some(path)) => std::fs::read_to_string(path)
+            .map(|target| (0..args.workers).map(|_| Arc::new(TargetJudge::new(&target, Duration::from_millis(args.judge_delay_ms))) as Arc<dyn Judge>).collect())
+            .map_err(|error| format!("cannot read --judge-target {path}: {error}")),
+        (None, None) => Err("a judge is required: --judge-argv '<JSON array>' (the app's is app/deep_judge_worker.py)".into()),
+    };
+    let judges = match judges {
+        Ok(judges) => judges,
+        Err(message) => return fail(message),
+    };
+    let stalled = crate::deep_frontier::stalled_passes(&args.project_db, function.id);
+    let config = Config { source, name: function.name.clone(), seed: args.seed, width_scale: escalation(stalled) };
+    // The library's search engine when the app gave one that loads (--engine-lib); otherwise the stand-in, with the reason said.
+    let (mut engine, engine_name, engine_fallback): (Box<dyn SearchEngine>, &'static str, Option<String>) = match &args.engine_lib {
+        None => (Box::new(SwapEngine::new(&config)), "swap-stub", None),
+        Some(library) => {
+            let wanted = crate::deep_engine::EngineOptions {
+                max_candidates: args.max_variants,
+                minutes_hint: args.minutes,
+                stalled_passes: stalled,
+                shard: args.shard,
+                context: args.engine_config.clone(),
+            };
+            match crate::deep_engine::RustEngine::open(library, &config, &wanted) {
+                Ok(engine) => (Box::new(engine), "rust-search", None),
+                Err(why) => (Box::new(SwapEngine::new(&config)), "swap-stub", Some(why)),
+            }
+        }
+    };
+    let options = Options {
+        function: function.name.clone(),
+        function_id: function.id,
+        minutes: args.minutes,
+        max_variants: args.max_variants,
+        profile: args.profile,
+        seed: args.seed,
+        starting_best: function.best_score,
+        engine_name,
+    };
+    emit(out, json!({"type": "start", "function": options.function, "function_id": options.function_id, "name": config.name, "best": options.starting_best,
+                     "workers": judges.len(), "minutes": options.minutes, "max_variants": options.max_variants,
+                     "profile": options.profile, "seed": options.seed, "engine": options.engine_name,
+                     "stalled_passes": stalled, "width_scale": config.width_scale, "engine_fallback": engine_fallback}));
+    let outcome = search(&mut *engine, judges, &options, stop, out);
+    if outcome.reason == "error" { 1 } else { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = "int f(int a) {\n    int x;\n    x = a + 1;\n    g(x);\n    h(a);\n    return x;\n}";
+    const TARGET: &str = "int f(int a) {\n    int x;\n    g(x);\n    x = a + 1;\n    h(a);\n    return x;\n}";
+
+    fn config(seed: u64) -> Config {
+        Config { source: BASE.to_string(), name: "f".into(), seed, width_scale: 1.0 }
+    }
+
+    fn capture() -> (Out, Arc<Mutex<Vec<u8>>>) {
+        struct Sink(Arc<Mutex<Vec<u8>>>);
+        impl Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let bytes = Arc::new(Mutex::new(vec![]));
+        let out: Out = Arc::new(Mutex::new(Box::new(Sink(Arc::clone(&bytes)))));
+        (out, bytes)
+    }
+
+    fn lines(bytes: &Arc<Mutex<Vec<u8>>>) -> Vec<Value> {
+        String::from_utf8(bytes.lock().unwrap().clone()).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    fn options(max: u64, minutes: f64) -> Options {
+        Options { function: "f".into(), function_id: 1, minutes, max_variants: max, profile: 1, seed: 1, starting_best: None, engine_name: "swap-stub" }
+    }
+
+    #[test]
+    fn help_exits_cleanly_and_names_the_project_db_so_the_app_can_probe_for_the_subcommand() {
+        let (out, bytes) = capture();
+        assert_eq!(run(&["--help".to_string()], &out, &Arc::new(AtomicBool::new(false))), 0);
+        assert!(bytes.lock().unwrap().is_empty(), "usage goes to stdout, not the protocol sink");
+        assert!(USAGE.contains("--project-db") && USAGE.contains("--judge-argv"));
+    }
+
+    #[test]
+    fn the_engine_proposes_each_variant_once_and_the_same_ones_for_a_seed() {
+        let mut one = SwapEngine::new(&config(7));
+        let mut two = SwapEngine::new(&config(7));
+        let a = one.next_batch(100);
+        assert_eq!(a, two.next_batch(100));
+        assert!(!a.is_empty() && a.iter().all(|c| c.source != BASE));
+        let texts: HashSet<_> = a.iter().map(|c| c.source.clone()).collect();
+        assert_eq!(texts.len(), a.len());
+        let ids: HashSet<_> = a.iter().map(|c| c.id).collect();
+        assert_eq!(ids.len(), a.len());
+        assert!(one.done());
+        let other: Vec<_> = SwapEngine::new(&config(8)).next_batch(100).iter().map(|c| c.id).collect();
+        assert_ne!(other, a.iter().map(|c| c.id).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn an_improvement_widens_the_search_around_it_first() {
+        let mut engine = SwapEngine::new(&config(1));
+        let first = engine.next_batch(1).remove(0);
+        engine.report(first.id, Some(10), false);
+        assert_eq!(engine.best(), Some((first.id, 10)));
+        let next = engine.next_batch(1).remove(0);
+        assert_eq!(next.parent, Some(first.id), "the improved candidate's own variants come before the rest");
+        engine.report(next.id, Some(30), false); // worse: nothing widens
+        assert_eq!(engine.best(), Some((first.id, 10)));
+    }
+
+    #[test]
+    fn a_match_is_found_reported_and_ends_the_search() {
+        let (out, bytes) = capture();
+        let judges: Vec<Arc<dyn Judge>> = (0..3).map(|_| Arc::new(TargetJudge::new(TARGET, Duration::ZERO)) as Arc<dyn Judge>).collect();
+        let outcome = search(&mut SwapEngine::new(&config(1)), judges, &options(1000, 1.0), &Arc::new(AtomicBool::new(false)), &out);
+        assert_eq!(outcome.reason, "match");
+        assert_eq!(outcome.best, Some(0));
+        let events = lines(&bytes);
+        let matched = events.iter().find(|e| e["type"] == "match").expect("a match event");
+        assert_eq!(matched["source"], TARGET);
+        assert_eq!(events.last().unwrap()["type"], "done");
+        assert_eq!(events.last().unwrap()["reason"], "match");
+    }
+
+    #[test]
+    fn the_variant_budget_and_an_exhausted_engine_end_the_search() {
+        let never = "nothing like the source";
+        let (out, bytes) = capture();
+        let judges: Vec<Arc<dyn Judge>> = vec![Arc::new(TargetJudge::new(never, Duration::ZERO))];
+        let outcome = search(&mut SwapEngine::new(&config(1)), judges, &options(2, 1.0), &Arc::new(AtomicBool::new(false)), &out);
+        assert_eq!((outcome.reason, outcome.tried), ("budget", 2));
+        assert_eq!(lines(&bytes).last().unwrap()["tried"], 2);
+
+        let (out, _) = capture();
+        let judges: Vec<Arc<dyn Judge>> = vec![Arc::new(TargetJudge::new(never, Duration::ZERO))];
+        let outcome = search(&mut SwapEngine::new(&config(1)), judges, &options(10_000, 1.0), &Arc::new(AtomicBool::new(false)), &out);
+        assert_eq!(outcome.reason, "exhausted");
+        assert!(outcome.tried >= 2);
+    }
+
+    #[test]
+    fn the_time_budget_ends_the_search() {
+        let (out, _) = capture();
+        let judges: Vec<Arc<dyn Judge>> = vec![Arc::new(TargetJudge::new("x", Duration::from_millis(50)))];
+        let started = Instant::now();
+        let outcome = search(&mut SwapEngine::new(&config(1)), judges, &options(10_000, 0.01), &Arc::new(AtomicBool::new(false)), &out);
+        assert_eq!(outcome.reason, "budget");
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn stop_answers_within_a_second_even_when_the_judge_is_slow() {
+        let (out, bytes) = capture();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let judges: Vec<Arc<dyn Judge>> = (0..2).map(|_| Arc::new(TargetJudge::new("x", Duration::from_secs(30))) as Arc<dyn Judge>).collect();
+        let started = Instant::now();
+        let outcome = search(&mut SwapEngine::new(&config(1)), judges, &options(1000, 5.0), &stop, &out);
+        assert_eq!(outcome.reason, "stopped");
+        assert!(started.elapsed() < Duration::from_secs(1), "took {:?}", started.elapsed());
+        assert_eq!(lines(&bytes).last().unwrap()["reason"], "stopped");
+    }
+
+    struct Failing(&'static str);
+    impl Judge for Failing {
+        fn judge(&self, _: &str) -> Verdict {
+            Verdict { score: None, matched: false, fatal: Some(self.0.to_string()) }
+        }
+    }
+
+    #[test]
+    fn a_fatal_judge_ends_the_search_with_its_message() {
+        let (out, bytes) = capture();
+        let judges: Vec<Arc<dyn Judge>> = vec![Arc::new(Failing("the function is no longer open"))];
+        let outcome = search(&mut SwapEngine::new(&config(1)), judges, &options(100, 1.0), &Arc::new(AtomicBool::new(false)), &out);
+        assert_eq!((outcome.reason, outcome.message.as_str()), ("error", "the function is no longer open"));
+        assert_eq!(lines(&bytes).last().unwrap()["message"], "the function is no longer open");
+    }
+
+    fn python() -> Option<String> {
+        ["python3", "python"].iter().find(|name| Command::new(name).arg("--version").output().is_ok()).map(|name| name.to_string())
+    }
+
+    const FAKE_JUDGE: &str = r#"
+import json, sys
+target = sys.argv[1]
+for line in sys.stdin:
+    message = json.loads(line)
+    if message.get("cmd") == "shutdown":
+        break
+    differing = sum(1 for a, b in zip(message["source"].split("\n"), target.split("\n")) if a != b)
+    print(json.dumps({"id": message["id"], "score": differing * 10, "matched": differing == 0}), flush=True)
+"#;
+
+    #[test]
+    fn a_judge_process_speaks_json_lines_and_ends_on_shutdown() {
+        let Some(python) = python() else { return };
+        let argv = vec![python, "-c".into(), FAKE_JUDGE.into(), TARGET.into()];
+        let judge = ProcJudge::spawn(&argv).unwrap();
+        assert_eq!(judge.judge(TARGET), Verdict { score: Some(0), matched: true, fatal: None });
+        assert_eq!(judge.judge(BASE).score, Some(20));
+        let started = Instant::now();
+        judge.stop(Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(judge.judge(BASE).fatal.is_some(), "a stopped judge answers nothing");
+    }
+
+    #[test]
+    fn the_process_runs_end_to_end_over_a_project_database() {
+        let Some(python) = python() else { return };
+        let folder = std::env::temp_dir().join(format!("deep-permute-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let db = folder.join("project.sqlite3");
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch("CREATE TABLE functions(id INTEGER PRIMARY KEY, name TEXT, status TEXT, best_score INTEGER, best_source TEXT);").unwrap();
+            conn.execute("INSERT INTO functions VALUES(7,'f','open',40,?1)", [BASE]).unwrap();
+            conn.execute("INSERT INTO functions VALUES(8,'done','matched',0,'x')", []).unwrap();
+        }
+        let argv = serde_json::to_string(&vec![python, "-c".to_string(), FAKE_JUDGE.to_string(), TARGET.to_string()]).unwrap();
+        let go = |function: &str, extra: &[&str]| {
+            let (out, bytes) = capture();
+            let mut args: Vec<String> = ["--project-db", db.to_str().unwrap(), "--function", function, "--minutes", "1", "--max-variants", "500",
+                                         "--profile", "1", "--workers", "2", "--judge-argv", &argv].iter().map(|s| s.to_string()).collect();
+            args.extend(extra.iter().map(|s| s.to_string()));
+            let code = run(&args, &out, &Arc::new(AtomicBool::new(false)));
+            (code, lines(&bytes))
+        };
+        let (code, events) = go("f", &["--seed", "3"]);
+        assert_eq!(code, 0);
+        let kinds: Vec<_> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds.first(), Some(&"start"));
+        assert_eq!(&kinds[kinds.len() - 2..], ["match", "done"]);
+        assert_eq!(events[0]["function_id"], 7);
+        assert_eq!(events[0]["best"], 40);
+        assert_eq!(events.last().unwrap()["reason"], "match");
+
+        let (code, events) = go("7", &[]);
+        assert_eq!((code, events.last().unwrap()["reason"].as_str()), (0, Some("match")));
+        let (code, events) = go("done", &[]);
+        assert_eq!(code, 1);
+        assert!(events.last().unwrap()["message"].as_str().unwrap().contains("not open"));
+        let (code, events) = go("missing", &[]);
+        assert_eq!(code, 1);
+        assert_eq!(events.last().unwrap()["reason"], "error");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn bad_arguments_are_reported_as_an_error_event() {
+        let (out, bytes) = capture();
+        let code = run(&["--function".into(), "f".into()], &out, &Arc::new(AtomicBool::new(false)));
+        assert_eq!(code, 1);
+        assert!(lines(&bytes)[0]["message"].as_str().unwrap().contains("--project-db"));
+        assert_eq!(escalation(0), 1.0);
+        assert_eq!(escalation(2), 2.0);
+        assert_eq!(escalation(99), 3.0);
+    }
+}

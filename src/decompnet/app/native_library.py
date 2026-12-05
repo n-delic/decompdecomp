@@ -274,6 +274,26 @@ def ensure_repair_library(package: Path | None = None) -> bool:
     return _install(library, package, pin["ref"])
 
 
+def engine_library(package: Path | None = None) -> Path | None:
+    """The pure-Rust library file the Rust Deep Permuter loads its search engine from (`deep-permute --engine-lib`), or None.
+
+    It is the file `ensure_repair_library` built from the pinned source and marked with that ref: a library the package
+    shipped, or one built from another ref, has no search engine the gateway can rely on. DECOMP_REPAIR_ENGINE_LIB overrides it
+    (a path of the user's own build); an unset or empty value leaves the pin's."""
+    given = os.environ.get("DECOMP_REPAIR_ENGINE_LIB")
+    if given:
+        return Path(given) if Path(given).is_file() else None
+    package = package or package_folder()
+    pin = repair_library_pin()
+    if package is None or pin is None:
+        return None
+    library, mark = package / "bin" / _rust_lib_name(), package / "bin" / REPAIR_LIBRARY_MARK
+    try:
+        return library if library.is_file() and mark.read_text(encoding="ascii").strip() == pin["ref"] else None
+    except OSError:
+        return None
+
+
 class RepairLibrary:
     """`ensure_repair_library` in the background: the app starts at once and the library is built behind it, at low priority. Processes
     that start after it is installed (the repair proposals, permuter workers) use it; the app itself from its next start."""

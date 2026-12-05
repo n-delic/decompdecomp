@@ -1,0 +1,113 @@
+"""The plan the Rust deep-permute process judges a function's candidates by (`decomp-mcp-gateway deep-permute --judge rust`).
+
+The gateway compiles, links and scores each candidate itself (gateway/src/deep_judge.rs), so Python's interpreter lock no longer
+sits between a search and its compiler. What it needs is what the app's own judge would use, worked out once here: the compile
+command with its headers staged on disk (`compiler._compile_here`'s setup), the target and comparison the ROM link scores
+against (`rom/desktop_judge.py`'s batch request) and the project's ROM inputs. A function this cannot describe exactly gets
+`None`, and the search keeps judging it through the app (`deep_judge_worker.py`), as before.
+
+What makes a function eligible is what the native path reproduces: a ROM-mode MIPS function of a console the gateway links
+(`rust_desktop_judge`), compiled by a plain command with no sandbox wrapper, WSL or VM and no C++ retry, in a project that is not a
+room or an import. The plan's compile is the driver's command; the app may run the same compile as the compiler's own steps
+(`direct_gcc.py`), which a probe proved to give the same object."""
+import importlib
+import json
+import logging
+import shutil
+import tempfile
+from dataclasses import asdict
+from pathlib import Path
+
+log = logging.getLogger('decompdecomp')
+VERSION = 1
+
+
+def _declined(why):
+    log.info('deep judge: the native judge is not used (%s)', why)
+    return None
+
+
+def prepare(net, slug, name):
+    """(plan dict, stage folder) for `name` in `slug`, or None when the app's own judge must judge it. The caller removes the
+    stage folder when the search is over."""
+    from .. import compiler, scoring
+    from ..network import Network
+    from ..rom import match
+    from ..rom.verifier_link import PackReader, comparison_input
+
+    proj = net.project_row(slug)
+    fn = net._function(name, slug)
+    if slug in getattr(net, 'links', ()) or net.fork_slug(slug) or not net.is_rom(proj):
+        return _declined('rooms, imports and project-mode games are judged by the app')
+    console = net.console(proj)
+    if proj['arch'] != 'mips' or not getattr(console, 'rust_desktop_judge', False) or 'rom_offset' not in fn.keys():
+        return _declined(f'{console.name}: the gateway does not link this console natively')
+    target = net._rom_target(fn)
+    if type(target) is not match.RomTarget:
+        return _declined('an overlay or special target')
+    canonical = net._target_obj(fn, proj)
+    if not scoring.native_mips_comparison(canonical, canonical):
+        return _declined('the comparison is not native')
+    try:
+        cfg, invocation = Network._invocation(proj, fn)
+    except Exception as error:  # noqa: BLE001 - a setup problem is the app's to report when it judges
+        return _declined(f'the compiler is not set up ({error})')
+    mode = compiler._sandbox_mode(invocation)
+    if mode != 'none' or invocation.wsl or invocation.linux_vm or (invocation.cplusplus and invocation.source_extension == 'c'):
+        return _declined(f'compiler runs in a {mode} sandbox or retries as C++')
+    header = net._context(proj['id'], fn['unit'])['header']
+    if header.startswith(compiler.DONOR_UNIT_HEADER):
+        return _declined('a donor unit')
+    symbols = net.symbols(proj['id'])
+    read = PackReader(net, proj, fn)
+    try:
+        inputs = read.inputs(symbols)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return _declined(f'the project inputs cannot be read ({error})')
+    stage = Path(tempfile.mkdtemp(prefix='deep-judge-'))
+    try:
+        include = stage / 'include'
+        include.mkdir()
+        for folder in invocation.include_dirs:
+            shutil.copytree(folder, include, dirs_exist_ok=True)
+        for item in include.rglob('*'):
+            if item.is_file() and item.suffix.lower() in ('.h', '.hpp', '.hxx', '.inc', '.inl'):
+                data = item.read_bytes()
+                if b'\r\n' in data:  # old GCCs don't continue a macro before CRLF, even in copied headers
+                    item.write_bytes(data.replace(b'\r\n', b'\n'))
+        (include / 'context.h').write_text(header, encoding='utf-8', newline='\n')
+        intrinsics = importlib.import_module(invocation.intrinsics).header() if invocation.intrinsics else ''
+        marker = '\0argv'
+        wrapped = compiler._wrap(invocation, stage, [marker])
+        meta = json.loads(dict(fn).get('meta') or '{}')
+        naming = meta.get('naming') or {}
+        aliases = {naming.get('original_name'), naming.get('previous_name')}
+        if fn['vram'] is not None:
+            aliases.add(f"func_{fn['vram']:08X}")
+        aliases.discard(None)
+        aliases.discard(fn['name'])
+        plan_target = {**asdict(target), 'code': target.code.hex()}
+        plan = {
+            'version': VERSION,
+            'stage': str(stage),
+            'include': str(include),
+            'argv': list(invocation.cmd),
+            'wrap': wrapped[:wrapped.index(marker)],
+            'prelude': invocation.prelude + intrinsics,
+            'source_name': f'func.{invocation.source_extension}',
+            'timeout_ms': max(1, int(min(invocation.timeout, compiler.limits.compiler_time_limit()) * 1000)),
+            'aliases': sorted(aliases),
+            'target': plan_target,
+            'comparison': comparison_input(canonical),
+            'align_branches': bool(scoring.ALIGN_BRANCH_TARGETS),
+            'rom_offset': fn['rom_offset'],
+            'project_inputs': inputs,
+            'max_bytes': compiler.MAX_SOURCE_BYTES,
+        }
+        path = stage / 'plan.json'
+        path.write_text(json.dumps(plan), encoding='utf-8')
+        return str(path), stage
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+

@@ -2676,7 +2676,7 @@ def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, 
                 from .deep_parallel import run as parallel
                 result = parallel(net, slug, name, minutes, remaining, log, compiler_profiles, threads_per_function, **order)
             else:
-                result = _run(net, slug, name, minutes, remaining, log, compiler_profiles, **order)
+                result = _rust_or_python(net, slug, name, minutes, remaining, log, compiler_profiles, order)
         result['rank_candidates'] = rank_candidates
         result['tested'] += tried_twin
         if proj is not None and not result['matched'] and result['tested'] < max_variants + result.get('extra_variants', 0):
@@ -2699,6 +2699,19 @@ def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, 
             admission.close()
             log.compile_pool = previous_pool
             lock.release()
+
+
+def _rust_or_python(net, slug, name, minutes, variants, log, compiler_profiles, order):
+    """One function's search in a Rust child process when the gateway has one (rust_permuter), else, or when the child cannot
+    finish, the Python search with what is left of the budget. A Stop is not a fallback: it ends the turn as before."""
+    from . import rust_permuter
+    try:
+        return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, **order)
+    except rust_permuter.Unavailable as error:
+        if not error.quiet:
+            log(f'The Rust search is not used for this function ({error}); searching in Python.')
+        minutes, variants = rust_permuter.remaining(minutes, variants, error)
+    return _run(net, slug, name, minutes, variants, log, compiler_profiles, **order)
 
 
 @without_capture()

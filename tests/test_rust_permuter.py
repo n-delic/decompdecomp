@@ -1,0 +1,358 @@
+"""app/rust_permuter.py: a deep search of one function in a Rust child process, with the Python search as the fallback.
+
+The child here is a small script that speaks the protocol (`decomp-mcp-gateway deep-permute`'s side is built separately), so what
+is tested is the supervisor: progress relay, a match judged by the app, Stop, a crash, a hang, bounded parallelism, and every way
+the Rust search is unavailable."""
+import json
+import os
+import stat
+import sys
+import threading
+import time
+
+import pytest
+
+from decompnet.app import deep_permuter, rust_permuter
+from decompnet.app.engine import RomNetwork
+from decompnet.network import NetworkError
+
+CHILD = r'''#!{python}
+import json, os, sys, time
+args = sys.argv[1:]
+if args[:1] != ["deep-permute"]:
+    sys.exit(2)
+if "--help" in args:
+    print(("usage: deep-permute --project-db PATH --function ID --minutes F --max-variants N --profile N [--seed N]"
+           + (" [--judge rust --judge-plan FILE]" if os.environ.get("FAKE_NATIVE") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
+    sys.exit(0)
+folder = os.environ["FAKE_DIR"]
+mode = os.environ.get("FAKE_MODE", "budget")
+def emit(**event):
+    print(json.dumps(event), flush=True)
+with open(os.path.join(folder, "args.json"), "w") as out:
+    json.dump(args, out)
+running = os.path.join(folder, "running")
+os.makedirs(running, exist_ok=True)
+mark = os.path.join(running, str(os.getpid()))
+open(mark, "w").close()
+with open(os.path.join(folder, "peak.log"), "a") as out:
+    out.write(str(len(os.listdir(running))) + "\n")
+try:
+    emit(type="start")
+    if mode == "crash":
+        sys.stderr.write("boom: out of memory\n"); sys.stderr.flush()
+        emit(type="progress", tried=7, compiled=5, best=40, elapsed=0.1, family="x")
+        sys.exit(3)
+    if mode == "garbage":
+        print("not json", flush=True)
+    emit(type="progress", tried=3, compiled=2, best=30, elapsed=0.1, family="reorder")
+    if mode in ("hang", "stoppable"):
+        emit(type="progress", tried=4, compiled=3, best=30, elapsed=0.2, family="reorder")
+        for line in sys.stdin:
+            if json.loads(line).get("cmd") == "stop":
+                open(os.path.join(folder, "stopped.flag"), "w").close()
+                if mode == "stoppable":
+                    emit(type="done", reason="stopped", tried=4, best=30)
+                    sys.exit(0)
+        sys.exit(0)
+    if mode == "silent":
+        time.sleep(30)
+    time.sleep(float(os.environ.get("FAKE_SECONDS", "0")))
+    if mode == "match":
+        emit(type="match", source="int f0(void) {{ return 0; }}", family="reorder")
+        emit(type="done", reason="match", tried=9, best=0)
+    elif mode == "error":
+        emit(type="done", reason="error", tried=2, best=50, message="no compiler")
+    else:
+        emit(type="done", reason="budget", tried=12, best=30)
+finally:
+    try:
+        os.remove(mark)
+    except OSError:
+        pass
+'''
+
+
+class Log:
+    def __init__(self):
+        self.lines, self.updates, self.cancelled = [], [], False
+
+    def __call__(self, line):
+        self.lines.append(line)
+
+    def check_cancel(self):
+        if self.cancelled:
+            raise RuntimeError('cancelled')
+
+    def progress(self, value):
+        self.updates.append(value)
+        if getattr(self, 'cancel_on_progress', False):
+            self.cancelled = True
+
+
+@pytest.fixture
+def child(tmp_path, monkeypatch):
+    script = tmp_path / 'deep-permute-fake'
+    script.write_text(CHILD.format(python=sys.executable))
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    folder = tmp_path / 'fake'
+    folder.mkdir()
+    monkeypatch.setenv('FAKE_DIR', str(folder))
+    monkeypatch.setenv('DECOMP_MCP_GATEWAY', str(script))
+    monkeypatch.setenv('DECOMP_RUST_PERMUTER', 'on')
+    monkeypatch.delenv('DECOMP_RUST_PERMUTER_CHILDREN', raising=False)
+    rust_permuter._reset_slots()
+    rust_permuter._PROBED.clear()
+    yield folder
+    rust_permuter._reset_slots()
+
+
+@pytest.fixture
+def net(tmp_path):
+    network = RomNetwork(tmp_path / 'db.sqlite', tmp_path)
+    with network.store.tx() as db:
+        pid = db.execute('INSERT INTO projects(slug,name,arch,root,config) VALUES(?,?,?,?,?)',
+                         ('game', 'Example', 'mips', str(tmp_path), json.dumps({'platform': 'n64'}))).lastrowid
+        db.execute('INSERT INTO functions(project_id,name,status,size,vram,best_source,best_score) VALUES(?,?,?,?,?,?,?)',
+                   (pid, 'f0', 'open', 16, 0x80001000, 'int f0(void) { return 1; }', 50))
+    return network
+
+
+def run(net, log=None, minutes=0.05, variants=100, **options):
+    return rust_permuter.run(net, 'game', 'f0', minutes, variants, log or Log(), **options)
+
+
+def test_progress_and_the_result_reach_the_same_log_the_python_search_uses(net, child):
+    log = Log()
+    result = run(net, log, compiler_profiles=2)
+    assert result['engine'] == 'rust' and result['tested'] == 12 and result['matched'] is False
+    assert result['reason'] == 'Time or candidate limit reached' and result['starting_score'] == 50
+    assert log.updates[0]['phase'] == 'rust search' and log.updates[0]['tested'] == 3 and log.updates[0]['current_family'] == 'reorder'
+    assert log.updates[0]['variant_limit'] == 100 and 0 <= log.updates[0]['seconds_left'] <= 3
+    assert any('Rust search started' in line for line in log.lines)
+    arguments = json.loads((child / 'args.json').read_text())
+    assert arguments[0] == 'deep-permute' and arguments[arguments.index('--profile') + 1] == '2'
+    assert arguments[arguments.index('--max-variants') + 1] == '100'
+    assert arguments[arguments.index('--project-db') + 1] == net.project_store('game').path
+    assert arguments[arguments.index('--function') + 1] == str(net._function('f0', 'game')['id'])
+    judge = json.loads(arguments[arguments.index('--judge-argv') + 1])  # the app's own judge, one child per worker
+    assert judge[1:3] == ['-m', 'decompnet.app.deep_judge_worker']
+    assert judge[judge.index('--db') + 1] == str(net.store.path) and judge[judge.index('--workspace') + 1] == str(net.workspace)
+    assert judge[judge.index('--slug') + 1] == 'game' and judge[judge.index('--function') + 1] == 'f0'
+
+
+def test_the_child_gets_the_search_engine_library_and_what_it_reads_about_the_function(net, child, monkeypatch, tmp_path):
+    from decompnet.app import native_library
+    library = tmp_path / 'libdecomprepair_core.dylib'
+    library.write_bytes(b'lib')
+    monkeypatch.setattr(native_library, 'engine_library', lambda *a: library)
+    run(net, Log())
+    arguments = json.loads((child / 'args.json').read_text())
+    assert arguments[arguments.index('--engine-lib') + 1] == str(library)
+    context = json.loads(arguments[arguments.index('--engine-config') + 1])
+    assert context['arch'] == net.project_row('game')['arch'] and 'header' in context and 'asm' in context
+
+
+def test_without_the_built_library_the_child_is_not_given_an_engine(net, child, monkeypatch):
+    from decompnet.app import native_library
+    monkeypatch.setattr(native_library, 'engine_library', lambda *a: None)
+    run(net, Log())
+    arguments = json.loads((child / 'args.json').read_text())
+    assert '--engine-lib' not in arguments and '--engine-config' not in arguments
+
+
+def test_a_match_is_judged_by_the_app_and_never_taken_on_the_childs_word(net, child, monkeypatch):
+    monkeypatch.setenv('FAKE_MODE', 'match')
+    judged = []
+
+    def attempt(agent, name, source, project=None):
+        judged.append((name, source))
+        with net.store.tx() as db:
+            db.execute("UPDATE functions SET status='matched', best_score=0 WHERE name=?", (name,))
+        return {'exact': True}
+
+    monkeypatch.setattr(net, 'attempt', attempt)
+    result = run(net)
+    assert judged == [('f0', 'int f0(void) { return 0; }')]
+    assert result['matched'] is True and result['reason'] == 'Matched' and result['best_score'] == 0
+
+
+def test_a_match_the_judge_refuses_is_not_a_match(net, child, monkeypatch):
+    monkeypatch.setenv('FAKE_MODE', 'match')
+    monkeypatch.setattr(net, 'attempt', lambda *a, **k: {'exact': False})
+    assert run(net)['matched'] is False
+
+
+def test_stop_asks_the_child_to_finish_and_waits_for_it(net, child, monkeypatch):
+    monkeypatch.setenv('FAKE_MODE', 'stoppable')
+    log = Log()
+    log.cancel_on_progress = True
+    with pytest.raises(RuntimeError, match='cancelled'):
+        run(net, log)
+    assert (child / 'stopped.flag').exists()  # the child heard `stop` and was given the time to say done
+    assert list((child / 'running').iterdir()) == []  # and left cleanly
+
+
+def test_a_child_that_ignores_stop_is_terminated(net, child, monkeypatch):
+    monkeypatch.setenv('FAKE_MODE', 'silent')
+    monkeypatch.setattr(rust_permuter, 'STOP_SECONDS', 0.3)
+    log = Log()
+    threading.Timer(0.8, lambda: setattr(log, 'cancelled', True)).start()
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match='cancelled'):
+        run(net, log)
+    assert time.monotonic() - started < 10
+
+
+def test_a_crash_is_reported_with_what_it_said_and_what_it_had_spent(net, child, monkeypatch):
+    monkeypatch.setenv('FAKE_MODE', 'crash')
+    with pytest.raises(rust_permuter.Unavailable) as error:
+        run(net, minutes=1, variants=50)
+    assert 'exit 3' in str(error.value) and 'out of memory' in str(error.value)
+    assert error.value.tested == 7 and rust_permuter.remaining(1, 50, error.value)[1] == 43
+
+
+def test_an_error_from_the_child_falls_back(net, child, monkeypatch):
+    monkeypatch.setenv('FAKE_MODE', 'error')
+    with pytest.raises(rust_permuter.Unavailable, match='no compiler'):
+        run(net)
+
+
+def test_lines_that_are_not_the_protocol_are_ignored(net, child, monkeypatch):
+    monkeypatch.setenv('FAKE_MODE', 'garbage')
+    assert run(net)['tested'] == 12
+
+
+def test_a_hung_child_is_ended_and_reported(net, child, monkeypatch):
+    monkeypatch.setenv('FAKE_MODE', 'hang')
+    monkeypatch.setattr(rust_permuter, 'GRACE_SECONDS', 0.2)
+    monkeypatch.setattr(rust_permuter, 'STOP_SECONDS', 0.5)
+    with pytest.raises(NetworkError, match='past its'):
+        run(net, minutes=0.005)
+    for mark in (child / 'running').iterdir():  # (a terminated script leaves its marker: what matters is that it is gone)
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(mark.name), 0)
+
+
+def test_children_are_bounded_and_every_function_finishes(net, child, monkeypatch):
+    monkeypatch.setenv('DECOMP_RUST_PERMUTER_CHILDREN', '2')
+    monkeypatch.setenv('FAKE_SECONDS', '0.4')
+    rust_permuter._reset_slots()
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(run(net, minutes=1))) for _ in range(5)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    assert len(results) == 5
+    peaks = [int(line) for line in (child / 'peak.log').read_text().split()]
+    assert len(peaks) == 5 and max(peaks) == 2
+
+
+def test_waiting_for_a_slot_can_be_stopped(net, child, monkeypatch):
+    monkeypatch.setenv('DECOMP_RUST_PERMUTER_CHILDREN', '1')
+    rust_permuter._reset_slots()
+    held = rust_permuter.slots()
+    held.acquire()
+    log = Log()
+    threading.Timer(0.5, lambda: setattr(log, 'cancelled', True)).start()
+    try:
+        with pytest.raises(RuntimeError, match='cancelled'):
+            run(net, log)
+    finally:
+        held.release()
+    assert not (child / 'args.json').exists()
+
+
+@pytest.mark.parametrize('setup,message', [('room', 'room'), ('fork', 'imported'), ('rank', 'ranked'), ('all', 'ranked')])
+def test_what_the_child_does_not_search_stays_in_python(net, child, monkeypatch, setup, message):
+    options = {}
+    if setup == 'room':
+        net.links['game'] = object()
+    elif setup == 'fork':
+        monkeypatch.setattr(net, 'fork_slug', lambda slug: True)
+    elif setup == 'rank':
+        options['rank_candidates'] = True
+    else:
+        options['all_repairs'] = True
+    with pytest.raises(rust_permuter.Unavailable, match=message):
+        run(net, **options)
+    assert not (child / 'args.json').exists()
+
+
+def test_off_and_a_missing_or_old_gateway_mean_python(net, child, monkeypatch):
+    monkeypatch.setenv('DECOMP_RUST_PERMUTER', 'off')
+    assert rust_permuter.program() is None
+    monkeypatch.setenv('DECOMP_RUST_PERMUTER', '')
+    assert rust_permuter.program() is not None  # automatic: the gateway answers `deep-permute --help`
+    monkeypatch.setenv('FAKE_NO_HELP', '1')
+    rust_permuter._PROBED.clear()
+    assert rust_permuter.program() is None  # an older gateway
+    monkeypatch.setenv('DECOMP_MCP_GATEWAY', '0')
+    assert rust_permuter.program() is None
+    with pytest.raises(rust_permuter.Unavailable):
+        run(net)
+
+
+def test_the_python_search_gets_what_is_left_of_the_budget_after_a_crash(net, child, monkeypatch):
+    monkeypatch.setenv('FAKE_MODE', 'crash')
+    calls, log = [], Log()
+    monkeypatch.setattr(deep_permuter, '_run', lambda *args, **kwargs: calls.append((args[3], args[4], kwargs)) or {'matched': False, 'tested': 1})
+    result = deep_permuter._rust_or_python(net, 'game', 'f0', 10, 100, log, 1, {'rank_candidates': False})
+    assert result == {'matched': False, 'tested': 1}
+    minutes, variants, _ = calls[0]
+    assert 9.9 < minutes <= 10 and variants == 93
+    assert any('searching in Python' in line and 'out of memory' in line for line in log.lines)
+
+
+def test_without_a_gateway_the_python_search_runs_unchanged_and_quietly(net, monkeypatch):
+    monkeypatch.setenv('DECOMP_MCP_GATEWAY', '0')
+    calls, log = [], Log()
+    monkeypatch.setattr(deep_permuter, '_run', lambda *args, **kwargs: calls.append((args[3], args[4], kwargs)) or {'matched': False, 'tested': 0})
+    deep_permuter._rust_or_python(net, 'game', 'f0', 10, 100, log, 3, {'all_repairs': True})
+    assert calls == [(10, 100, {'all_repairs': True})] and log.lines == []
+
+
+def test_stop_during_a_rust_search_is_not_a_fallback(net, child, monkeypatch):
+    monkeypatch.setenv('FAKE_MODE', 'stoppable')
+    monkeypatch.setattr(deep_permuter, '_run', lambda *a, **k: pytest.fail('a Stop must not start the Python search'))
+    log = Log()
+    log.cancel_on_progress = True
+    with pytest.raises(RuntimeError, match='cancelled'):
+        deep_permuter._rust_or_python(net, 'game', 'f0', 1, 10, log, 1, {})
+
+
+def test_the_setting_modes(monkeypatch):
+    for value, expected in (('', 'auto'), ('auto', 'auto'), ('off', 'off'), ('0', 'off'), ('No', 'off'), ('on', 'on'), ('force', 'on')):
+        monkeypatch.setenv('DECOMP_RUST_PERMUTER', value)
+        assert rust_permuter.mode() == expected
+
+
+def test_a_gateway_with_the_native_judge_gets_a_plan_and_the_stage_folder_is_removed(net, child, monkeypatch, tmp_path):
+    from decompnet.app import deep_judge_plan
+    stage = tmp_path / 'stage'
+    stage.mkdir()
+    (stage / 'plan.json').write_text('{}')
+    monkeypatch.setenv('FAKE_NATIVE', '1')
+    monkeypatch.setattr(rust_permuter, '_PROBED', {})
+    monkeypatch.setattr(deep_judge_plan, 'prepare', lambda *a: (str(stage / 'plan.json'), stage))
+    run(net, Log())
+    arguments = json.loads((child / 'args.json').read_text())
+    assert arguments[arguments.index('--judge') + 1] == 'rust' and arguments[arguments.index('--judge-plan') + 1] == str(stage / 'plan.json')
+    assert '--judge-argv' in arguments, 'the app judge stays behind it, for whatever could be kept'
+    assert not stage.exists()
+
+
+def test_the_app_judge_alone_when_the_gateway_lacks_the_native_one_or_the_plan_says_no(net, child, monkeypatch):
+    from decompnet.app import deep_judge_plan
+    monkeypatch.setattr(deep_judge_plan, 'prepare', lambda *a: pytest.fail('a gateway without --judge-plan is not asked for a plan'))
+    run(net, Log())
+    assert '--judge' not in json.loads((child / 'args.json').read_text())
+    monkeypatch.setenv('FAKE_NATIVE', '1')
+    monkeypatch.setattr(rust_permuter, '_PROBED', {})
+    monkeypatch.setattr(deep_judge_plan, 'prepare', lambda *a: None)  # the plan declines this function
+    run(net, Log())
+    assert '--judge' not in json.loads((child / 'args.json').read_text())
+    monkeypatch.setattr(deep_judge_plan, 'prepare', lambda *a: pytest.fail('switched off'))
+    monkeypatch.setenv('DECOMP_RUST_JUDGE', 'off')
+    run(net, Log())

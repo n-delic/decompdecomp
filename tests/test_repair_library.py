@@ -181,3 +181,20 @@ def test_the_background_runner_never_raises_and_reports(pin, package, monkeypatc
     runner = nl.RepairLibrary(delay=0)
     runner._run()  # a failure is logged, not raised into the thread
     assert runner.state == "" and runner.snapshot() is None
+
+
+def test_the_search_engine_library_is_the_one_built_from_the_pin(pin, package, tmp_path, monkeypatch):
+    monkeypatch.delenv("DECOMP_REPAIR_ENGINE_LIB", raising=False)
+    library = package / "bin" / nl._rust_lib_name()
+    assert nl.engine_library(package) is None  # nothing installed
+    library.write_bytes(b"lib")
+    assert nl.engine_library(package) is None  # a library the package shipped, not built from the pin
+    (package / "bin" / nl.REPAIR_LIBRARY_MARK).write_text("b" * 40 + "\n")
+    assert nl.engine_library(package) is None  # built from another ref
+    (package / "bin" / nl.REPAIR_LIBRARY_MARK).write_text(REF + "\n")
+    assert nl.engine_library(package) == library
+    own = tmp_path / "own.dylib"
+    monkeypatch.setenv("DECOMP_REPAIR_ENGINE_LIB", str(own))
+    assert nl.engine_library(package) is None  # the user's path must exist
+    own.write_bytes(b"x")
+    assert nl.engine_library(package) == own

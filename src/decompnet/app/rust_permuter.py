@@ -1,0 +1,375 @@
+"""One deep search of one function, run by a Rust child process (`decomp-mcp-gateway deep-permute`).
+
+The Python search (deep_permuter.Search) stays the reference and the fallback. When the installed gateway has the `deep-permute`
+subcommand, `deep_permuter._full_run` asks `run` first: it starts one child for the function, relays what the child reports
+into the same `log` the Python search writes to (so the sweep's rows, the progress bar and Stop show what they showed before),
+and gives back a result shaped like `_run`'s. Many functions at once are many children: the sweep (or the lanes) already start
+one search per function, and `SLOTS` bounds how many children this process keeps.
+
+The child's side (fixed protocol, one JSON object per line):
+  args    --project-db PATH --function ID --minutes F --max-variants N --profile N [--seed N]
+  stdin   {"cmd":"stop"}
+  stdout  {"type":"start"} {"type":"progress","tried","compiled","best","elapsed","family"}
+          {"type":"match","source","family"} {"type":"done","reason":"match|budget|stopped|exhausted|error","tried","best","message"}
+It saves what it verifies in the project database itself, as the Python search does ("verified improvements are saved
+immediately"); a match is also re-judged here through `net.attempt` when the database does not show it, so a child can never make
+a function match that the app's judge would not.
+
+A child that cannot be used (no binary, an older gateway, a project kind it does not search, a crash, a hang) raises
+`Unavailable`; the caller logs why and runs the Python search with what is left of the budget. Setting `DECOMP_RUST_PERMUTER`
+to `off` keeps the Python search; `on` skips the check that the gateway has the subcommand; anything else (the default) is automatic."""
+import json
+import logging
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+
+from .. import permuter_claims
+from ..hostenv import NO_WINDOW
+from ..network import NetworkError
+
+log = logging.getLogger("decompdecomp")
+
+SUBCOMMAND = 'deep-permute'
+STOP_SECONDS = 5.0     # a child asked to stop has this long to say `done` before it is terminated
+GRACE_SECONDS = 120.0  # a child may run this far past its own budget (compiles in flight, final saves) before it counts as hung
+POLL_SECONDS = 0.25
+PROBE_SECONDS = 3.0
+PROGRESS_LINE_SECONDS = 30.0  # one line in the activity log this often; the progress bar updates on every report
+DISABLED = ('0', 'off', 'false', 'no')
+FORCED = ('on', 'force', 'always')
+# What `done.reason` says, in the words the Python search and the sweep's rows already use.
+REASONS = {'match': 'Matched', 'budget': 'Time or candidate limit reached', 'stopped': 'Stopped by the search',
+           'exhausted': 'Current candidate families finished'}
+
+
+class Unavailable(Exception):
+    """The Rust search could not take or finish this function. `tested` and `seconds` are what it had already spent, which the
+    caller takes off the Python search's budget."""
+
+    def __init__(self, message, *, tested=0, seconds=0.0, quiet=False):
+        super().__init__(message)
+        self.tested, self.seconds, self.quiet = tested, seconds, quiet  # quiet: Python was always going to search this one
+
+
+def mode():
+    value = os.environ.get('DECOMP_RUST_PERMUTER', '').strip().lower()
+    return 'off' if value in DISABLED else 'on' if value in FORCED else 'auto'
+
+
+_PROBED = {}
+
+
+def _supports(exe):
+    """Whether this gateway build has `deep-permute`: asked once per program, without starting a search."""
+    key = str(exe)
+    if key not in _PROBED:
+        try:
+            reply = subprocess.run([key, SUBCOMMAND, '--help'], capture_output=True, text=True, timeout=PROBE_SECONDS, check=False,
+                                   creationflags=NO_WINDOW)
+            text = reply.stdout + reply.stderr
+            _PROBED[key] = reply.returncode == 0 and '--project-db' in text
+            _PROBED[key + '#native'] = _PROBED[key] and '--judge-plan' in text
+        except (OSError, subprocess.SubprocessError):
+            _PROBED[key] = _PROBED[key + '#native'] = False
+    return _PROBED[key]
+
+
+def _native_judge(exe, net, slug, name):
+    """(plan file, its stage folder) when the child can compile, link and score on its own threads for this function, else None
+    (the app's judge, one Python child per worker, judges every candidate). `DECOMP_RUST_JUDGE=off` keeps that."""
+    if os.environ.get('DECOMP_RUST_JUDGE', '').strip().lower() in DISABLED or not _supports(exe) or not _PROBED.get(str(exe) + '#native'):
+        return None
+    from . import deep_judge_plan
+    try:
+        return deep_judge_plan.prepare(net, slug, name)
+    except Exception:  # noqa: BLE001 - the native judge is an optimisation: whatever stops its plan leaves the app's judge
+        log.exception('The native judge could not be planned for %s; the app judges its candidates.', name)
+        return None
+
+
+def program():
+    """The gateway program that can search, or None (the Python search runs)."""
+    chosen = mode()
+    if chosen == 'off':
+        return None
+    from . import mcp_gateway
+    exe = mcp_gateway.program()
+    if exe is None:
+        return None
+    return exe if chosen == 'on' or _supports(exe) else None
+
+
+_SLOTS = {}
+_SLOTS_LOCK = threading.Lock()
+
+
+def slots(maximum=False):
+    """The semaphore that bounds this process's children: one per core and a half in a maximum-throughput pass, else what compiles
+    may use. `DECOMP_RUST_PERMUTER_CHILDREN` sets it."""
+    with _SLOTS_LOCK:
+        if 'semaphore' not in _SLOTS:
+            from . import deep_throughput
+            try:
+                count = int(os.environ.get('DECOMP_RUST_PERMUTER_CHILDREN') or 0)
+            except ValueError:
+                count = 0
+            count = count if count > 0 else max(1, deep_throughput.lanes(maximum))
+            _SLOTS['semaphore'], _SLOTS['count'] = threading.BoundedSemaphore(count), count
+        return _SLOTS['semaphore']
+
+
+def _reset_slots():
+    with _SLOTS_LOCK:
+        _SLOTS.clear()
+
+
+def _engine_arguments(net, slug, fn):
+    """`--engine-lib` and `--engine-config` for the child: decomp-repair's Rust search engine (the library the app built from its
+    pin, app/native_library.py) and what it needs to know about the function. Without that library the child keeps its stand-in
+    engine, which says so in its `start` event. The context is what the repairs read (`arch`, the header, the target's assembly);
+    what only the Python search computes (the float words, callees' C, jump tables, compiler flags) is not sent yet."""
+    from . import native_library
+    library = native_library.engine_library()
+    if library is None:
+        return []
+    context = {}
+    try:
+        proj = net.project_row(slug)
+        context['arch'] = proj['arch']
+        context['header'] = (net._context(proj['id'], fn['unit']) or {}).get('header') or ''
+        from . import repair_asm
+        context['asm'] = repair_asm.current(net, proj, dict(fn).get('asm') or '', dict(fn).get('best_source') or '')
+    except Exception as error:  # noqa: BLE001 - optional context: the engine runs on the source alone, and this says why it is thinner
+        log.warning('The Rust search engine gets less context for %s: %s', fn['name'], error)
+    return ['--engine-lib', str(library), '--engine-config', json.dumps(context)]
+
+
+def _eligible(net, slug, rank_candidates, all_repairs):
+    """Why this search stays in Python, or ''. The child searches a ROM project's own database; the rest of what the Python search
+    does for a room, an imported build, a ranked order or a repairs-only pass is not in its protocol yet."""
+    if slug in getattr(net, 'links', ()):
+        return 'a room search needs the host'
+    if net.fork_slug(slug):
+        return 'imported builds are searched in Python'
+    if rank_candidates or all_repairs:
+        return 'ranked and repairs-only passes are searched in Python'
+    return ''
+
+
+def _readers(process, events, errors):
+    def out():
+        for line in process.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                events.put(json.loads(line))
+            except ValueError:
+                errors.append(line[:300])  # a line that is not the protocol is a diagnostic, kept for the error message
+        events.put(None)
+
+    def err():
+        for line in process.stderr:
+            errors.append(line.strip()[:300])
+
+    for target, name in ((out, 'rust-permuter-out'), (err, 'rust-permuter-err')):
+        threading.Thread(target=target, daemon=True, name=name).start()
+
+
+def _send(process, command):
+    try:
+        process.stdin.write(json.dumps({'cmd': command}) + '\n')
+        process.stdin.flush()
+    except (OSError, ValueError):
+        pass  # (it already exited)
+
+
+def _end(process):
+    """Stop a child that is still running: ask, wait, then terminate, then kill."""
+    if process.poll() is None:
+        _send(process, 'stop')
+        try:
+            process.wait(STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            try:
+                process.wait(STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+    for pipe in (process.stdin, process.stdout, process.stderr):
+        try:
+            pipe.close()
+        except (OSError, ValueError):
+            pass
+
+
+def _progress(function_log, event, minutes, variants):
+    report = getattr(function_log, 'progress', None)
+    if report is None:
+        return
+    report({'phase': 'rust search', 'tested': int(event.get('tried') or 0), 'compiled': int(event.get('compiled') or 0),
+            'best_score': event.get('best'), 'current_family': event.get('family') or '', 'variant_limit': variants,
+            'seconds_left': max(0, round(minutes * 60 - float(event.get('elapsed') or 0))), 'engine': 'rust'})
+
+
+def _acquire(semaphore, function_log):
+    """Wait for a child slot, still stoppable: a Stop while queued ends the wait."""
+    while not semaphore.acquire(timeout=POLL_SECONDS):
+        function_log.check_cancel()
+
+
+def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=1, *, rank_candidates=False, all_repairs=False,
+        seed=None):
+    """The search's result dict, or raises `Unavailable` (then the Python search runs). Stop raises what `check_cancel` raises."""
+    why = _eligible(net, slug, rank_candidates, all_repairs)
+    if why:
+        raise Unavailable(why, quiet=True)
+    exe = program()
+    if exe is None:
+        raise Unavailable('this build has no Rust search', quiet=True)
+    fn = net._function(name, slug)
+    store = net.project_store(fn['project_id'])
+    command = [str(exe), SUBCOMMAND, '--project-db', store.path, '--function', str(fn['id']), '--minutes', f'{minutes:g}',
+               '--max-variants', str(int(max_variants)), '--profile', str(int(compiler_profiles))]
+    if seed is not None:
+        command += ['--seed', str(int(seed))]
+    # The child owns the loop, the budgets and Stop; the app's own judge (deep_judge_worker, one child per worker) compiles, links
+    # and compares, so a match is what the app says is byte-identical and every attempt is written by the code that always did.
+    command += ['--judge-argv', json.dumps([sys.executable, '-m', 'decompnet.app.deep_judge_worker', '--db', str(net.store.path),
+                                           '--workspace', str(net.workspace), '--slug', slug, '--function', name])]
+    command += _engine_arguments(net, slug, fn)
+    environment = {key: value for key, value in os.environ.items() if key != 'DECOMP_GATEWAY_WINDOW_SECRET'}
+    semaphore = slots(getattr(getattr(function_log, 'compile_pool', None), 'maximum', False))
+    _acquire(semaphore, function_log)
+    started = time.monotonic()
+    process = native = None
+    state = {'tried': 0, 'best': fn['best_score'], 'match': None, 'done': None, 'started': False}
+    try:
+        function_log.check_cancel()
+        native = _native_judge(exe, net, slug, name)
+        if native is not None:  # the child judges on its own threads; the app's judge above still records whatever could be kept
+            command += ['--judge', 'rust', '--judge-plan', native[0]]
+        try:
+            process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                       encoding='utf-8', bufsize=1, env=environment, creationflags=NO_WINDOW)
+        except OSError as error:
+            raise Unavailable(f'the Rust search could not start ({error})') from error
+        events, errors = queue.Queue(), deque(maxlen=12)
+        _readers(process, events, errors)
+        _loop(process, events, errors, state, function_log, minutes, max_variants, started)
+        return _result(net, slug, name, fn, state, function_log, started)
+    except Unavailable as error:
+        error.tested = max(error.tested, state['tried'])
+        error.seconds = max(error.seconds, time.monotonic() - started)
+        raise
+    finally:
+        try:
+            if process is not None:
+                _end(process)
+        finally:
+            if native is not None:
+                shutil.rmtree(native[1], ignore_errors=True)
+            _clear_claims(net, fn)
+            semaphore.release()
+
+
+def _loop(process, events, errors, state, function_log, minutes, max_variants, started):
+    """Read the child's reports until it says `done`, the budget plus grace runs out, or Stop."""
+    deadline = started + minutes * 60 + GRACE_SECONDS
+    last_line = 0.0
+    while True:
+        try:
+            function_log.check_cancel()
+        except BaseException:
+            _send(process, 'stop')  # (Stop: the child saves what it verified, then says done; `_end` waits for that)
+            raise
+        if time.monotonic() > deadline:
+            raise NetworkError(f'The Rust search ran {GRACE_SECONDS:.0f} seconds past its {minutes:g}-minute budget and was stopped. '
+                               'Its verified improvements are saved; start the search again to continue.')
+        try:
+            event = events.get(timeout=POLL_SECONDS)
+        except queue.Empty:
+            continue
+        if event is None:  # stdout closed: the child is gone
+            if state['done'] is None:
+                code = process.wait()
+                tail = '; '.join(errors) or 'no output'
+                raise Unavailable(f'the Rust search stopped unexpectedly (exit {code}: {tail})')
+            return
+        kind = event.get('type')
+        if kind == 'start':
+            state['started'] = True
+            function_log('Rust search started.')
+        elif kind == 'progress':
+            state['tried'] = int(event.get('tried') or state['tried'])
+            if event.get('best') is not None:
+                state['best'] = event['best']
+            _progress(function_log, event, minutes, max_variants)
+            now = time.monotonic()
+            if now - last_line >= PROGRESS_LINE_SECONDS:
+                last_line = now
+                function_log(f"Rust search: {state['tried']:,} tried, best {event.get('best')}, {event.get('family') or 'starting'}.")
+        elif kind == 'match':
+            state['match'] = event
+        elif kind == 'done':
+            state['done'] = event
+            state['tried'] = int(event.get('tried') or state['tried'])
+            if event.get('best') is not None:
+                state['best'] = event['best']
+            return
+
+
+def _result(net, slug, name, before, state, function_log, started):
+    done = state['done']
+    if done.get('reason') == 'error' or done.get('reason') not in REASONS:
+        raise Unavailable(f"the Rust search failed: {done.get('message') or done.get('reason') or 'no reason given'}", tested=state['tried'])
+    matched = net._function(name, slug)['status'] == 'matched'
+    if done['reason'] == 'match' and not matched and state['match']:
+        matched = _rejudge(net, slug, name, before, state['match'])
+    current = net._function(name, slug)
+    reason = REASONS[done['reason']]
+    function_log(f"{reason}: {state['tried']:,} candidates tested by the Rust search. Verified improvements are saved immediately.")
+    return {'function': name, 'reason': reason if not matched else 'Matched', 'tested': state['tried'], 'skipped': 0, 'rejected': 0,
+            'refinement_rounds': 0, 'matched': matched or current['status'] == 'matched', 'engine': 'rust',
+            'starting_score': before['best_score'], 'best_score': current['best_score'],
+            'improvements': int(current['best_score'] is not None and (before['best_score'] is None or current['best_score'] < before['best_score'])),
+            'elapsed': round(time.monotonic() - started, 1)}
+
+
+def _rejudge(net, slug, name, fn, match):
+    """A match the child reported but the database does not show yet: the app's own judge decides, never the child's word."""
+    source = match.get('source')
+    if not isinstance(source, str) or not source.strip():
+        return False
+    agent, _ = net.local_agent(f"permuter-{fn['id']}")
+    try:
+        verdict = net.attempt(agent, name, source, slug)
+    except NetworkError as error:
+        log.warning('The judge could not take the Rust search\'s match for %s: %s', name, error)
+        return False
+    return bool(verdict.get('exact') or verdict.get('new_match') or net._function(name, slug)['status'] == 'matched')
+
+
+def _clear_claims(net, fn):
+    """The Python search holds nothing exclusive either (permuter agents are nonexclusive), but an older lease left by a child that
+    was killed must not keep agents off the function."""
+    try:
+        agent, _ = net.local_agent(f"permuter-{fn['id']}")
+        with net.project_store(fn['project_id']).tx() as db:
+            permuter_claims.clear(db, agent_ids={agent.id})
+    except Exception:  # noqa: BLE001 - cleaning up must never replace the search's own outcome
+        log.debug('could not clear the Rust search\'s claims for function %s', fn['id'], exc_info=True)
+
+
+def remaining(minutes, max_variants, error):
+    """What the Python search gets after a Rust attempt that spent some of the budget (never less than one minute and one candidate)."""
+    if not error.tested and error.seconds < 1:
+        return minutes, max_variants  # nothing spent: the very values the caller was given (the pass's records key on them)
+    return max(1.0, round(minutes - error.seconds / 60, 2)), max(1, max_variants - error.tested)

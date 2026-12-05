@@ -375,6 +375,11 @@ fn query_stalled_passes(req: &StalledPassesRequest) -> i64 {
         .max(0)
 }
 
+/// Passes in a row that finished a function with no improvement (what `deep_permuter.stalled_passes` asks), for `deep-permute`.
+pub fn stalled_passes(db_path: &str, function_id: i64) -> i64 {
+    query_stalled_passes(&StalledPassesRequest { db_path: db_path.to_string(), function_id })
+}
+
 fn record_pass(req: &RecordPassRequest) -> Result<(), String> {
     let conn = Connection::open(&req.db_path).map_err(|e| format!("open db: {e}"))?;
     let _ = conn.busy_timeout(Duration::from_millis(5000));
