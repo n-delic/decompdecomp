@@ -30,6 +30,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import process_names
+
 log = logging.getLogger("decompnet.gateway")
 
 NAME = "decomp-mcp-gateway" + (".exe" if os.name == "nt" else "")
@@ -118,7 +120,7 @@ def startup_program(warn=log.warning) -> Path | None:
 def _supports_judge(exe: Path) -> bool:
     """Check the newest judge operation the app needs, without starting a listener."""
     try:
-        reply = subprocess.run([str(exe.resolve()), "desktop-judge"],
+        reply = subprocess.run([process_names.rust(exe.resolve(), "desktop-judge"), "desktop-judge"],
                                input='{"action":"rom_data_mips","request":{"object":""}}\n',
                                capture_output=True, text=True, timeout=2, check=True,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -293,7 +295,7 @@ class Gateway:
 
     def _command(self, port: int, window_port: int = 0) -> list[str]:
         window = self.window
-        return [str(self.exe), "--listen", f"127.0.0.1:{port}", "--upstream", self.upstream,
+        return [process_names.rust(self.exe, "mcp-gateway"), "--listen", f"127.0.0.1:{port}", "--upstream", self.upstream,
                 "--call-deadline", str(self.call_deadline), "--meta-deadline", str(self.meta_deadline),
                 "--max-body", str(MAX_BODY)] + (
                     ["--reader", self.reader, "--read-tools", ",".join(self.read_tools)] if self.reader else []) + (

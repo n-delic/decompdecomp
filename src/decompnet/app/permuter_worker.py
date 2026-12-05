@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from .. import permuter_claims
 from ..hostenv import NO_WINDOW
 from ..network import NetworkError
-from . import edition, workers
+from . import edition, process_names, workers
 
 log = logging.getLogger("decompdecomp")
 # Shared modules can be imported lazily after an update. Replace the child when
@@ -244,7 +244,7 @@ class PermuterWorker:
         log_path = Path(home) / ".decomp" / "logs" / "permuter-worker.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("ab") as errors:
-            process = subprocess.Popen([sys.executable, "-m", "decompnet.app.permuter_worker", "--child", db, home],
+            process = subprocess.Popen([process_names.python("permuter-worker"), "-m", "decompnet.app.permuter_worker", "--child", db, home],
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                                        bufsize=0, creationflags=NO_WINDOW)
         self._process = process

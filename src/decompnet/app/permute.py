@@ -150,9 +150,11 @@ def is_cxx(source: str) -> bool:
     return bool(_CXX.search(_COMMENT_OR_STRING.sub(" ", source)))
 
 
-def generator_argv() -> list[str]:
+def generator_argv(slug: str | None = None) -> list[str]:
+    from . import process_names
+
     tool = toolchains.path(TOOL)
-    return [str(toolchains.venv_bin(tool / "venv", "python")), "-I", str(GENERATOR), str(tool)]
+    return [process_names.python("permuter-gen", slug, toolchains.venv_bin(tool / "venv", "python")), "-I", str(GENERATOR), str(tool)]
 
 
 class TracedVariant(str):
@@ -194,8 +196,8 @@ class Generator:
     it parses the header once per C it starts from: that takes a second for a header of 300 KB (debug symbols give a
     game thousands of types), where writing a batch of 64 variants takes 0.1 s."""
 
-    def __init__(self, argv: list[str] | None = None):
-        self.proc = subprocess.Popen(argv or generator_argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    def __init__(self, argv: list[str] | None = None, slug: str | None = None):
+        self.proc = subprocess.Popen(argv or generator_argv(slug), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.DEVNULL,
                                      creationflags=NO_WINDOW | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
         # Windows select() accepts sockets only. A reader thread also gives pipe reads a deadline there.
@@ -778,7 +780,7 @@ class Permuter:
                 named = getattr(self.net.forks, 'permuter_name', None) if fork else None
                 name = named(fork, fn["name"], fn["best_source"]) if named else fn["name"]
                 try:
-                    gen = Generator()
+                    gen = Generator(slug=proj["slug"])
                 except OSError as e:  # its environment is broken: the simple rewrites still work
                     log.info("permuter: decomp-permuter didn't start: %s", e)
             # (a draft still in m2c's macros isn't C decomp-permuter's parser reads: written out, it is the same code)
@@ -864,7 +866,7 @@ class Permuter:
                         job['focus_lines'] = lines
                         job['count'] = BATCH * LINE_FOCUS_OVERGENERATION
                     if hasattr(gen, 'chunks'):
-                        if gen._closed.is_set():gen = Generator()
+                        if gen._closed.is_set():gen = Generator(slug=proj["slug"])
                         def check_generation(fn=fn, deadline=deadline):
                             random_safety.checkpoint(self.net, fn)
                             if st.stop.is_set() or time.monotonic() >= deadline or not self._random_budget_available():

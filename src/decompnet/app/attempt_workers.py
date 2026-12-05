@@ -6,7 +6,6 @@ import os
 import pickle
 import queue
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -17,6 +16,7 @@ from pathlib import Path
 from .. import compile_timing, limits
 from ..compile_worker import _read, _write
 from ..hostenv import NO_WINDOW
+from . import process_names
 
 WORKER_SOURCE = Path(__file__).with_name("attempt_worker_child.py")
 REPLY_SECONDS = 30 * 60
@@ -37,7 +37,7 @@ class _Worker:
             script.write_bytes(source)
             with errors.open("ab") as diagnostics:
                 self.process = subprocess.Popen(
-                    limits.capped([sys.executable, str(script)]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                    limits.capped([process_names.python("judge"), str(script)]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=diagnostics, creationflags=NO_WINDOW, start_new_session=os.name != "nt",
                 )
             self.messages = queue.Queue()

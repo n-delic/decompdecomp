@@ -30,7 +30,6 @@ import logging
 import os
 import socket
 import subprocess
-import sys
 import threading
 import time
 from contextlib import nullcontext
@@ -38,7 +37,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..hostenv import NO_WINDOW
-from . import frontend_reload
+from . import frontend_reload, process_names
 
 log = logging.getLogger("decompdecomp")
 
@@ -117,7 +116,7 @@ class Reader:
             env[WINDOW_ENV] = json.dumps(self.window)
         with log_path.open("ab") as errors:
             process = subprocess.Popen(
-                [sys.executable, str(WORKER_SOURCE), str(self.net.store.path),
+                [process_names.python("tool-reader"), str(WORKER_SOURCE), str(self.net.store.path),
                  str(self.net.workspace), str(port)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, bufsize=0, creationflags=NO_WINDOW,
                 env=env)

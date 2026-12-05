@@ -99,7 +99,7 @@ def batches(monkeypatch, *outputs):
     jobs, answers = [], list(outputs)
 
     class ScriptedGenerator:
-        def __init__(self, argv=None):
+        def __init__(self, argv=None, slug=None):
             pass
 
         def batch(self, job):

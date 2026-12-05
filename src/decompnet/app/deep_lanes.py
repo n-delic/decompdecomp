@@ -25,7 +25,7 @@ from pathlib import Path
 
 from ..hostenv import NO_WINDOW
 from ..network import NetworkError
-from . import deep_throughput
+from . import deep_throughput, process_names
 
 log = logging.getLogger('decompdecomp')
 METRIC_SECONDS = .5  # how often a child reports its compile counters (the pass's live rates)
@@ -50,7 +50,7 @@ class Lane:
         home = str(net.workspace)
         log_path = Path(home) / '.decomp' / 'logs' / 'deep-lanes.log'
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        argv = [sys.executable, '-m', 'decompnet.app.deep_lanes', '--child', net.store.path, home]
+        argv = [process_names.python('deep-lanes'), '-m', 'decompnet.app.deep_lanes', '--child', net.store.path, home]
         if background:
             argv.append('--background')
         if shared_slots is not None:

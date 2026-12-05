@@ -14,11 +14,10 @@ import json
 import os
 import queue
 import subprocess
-import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from . import edition, remote_judge
+from . import edition, process_names, remote_judge
 
 WORKERS = 4  # beside the app's own compile pool: enough to be fast, few enough to leave the machine usable
 LAUNCH = ('import sys\nfrom decompnet.app.cli import main\nsys.exit(main(sys.argv[1:]))')
@@ -33,7 +32,7 @@ class Worker:
         self.lock = threading.Lock()
 
     def _start(self):
-        self.proc = subprocess.Popen([sys.executable, '-c', LAUNCH, 'judge-worker'], stdin=subprocess.PIPE,
+        self.proc = subprocess.Popen([process_names.python('judge-pool'), '-c', LAUNCH, 'judge-worker'], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=self.env)
 
     def ask(self, request):

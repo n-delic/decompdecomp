@@ -24,7 +24,6 @@ import os
 import queue
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from collections import deque
@@ -32,6 +31,7 @@ from collections import deque
 from .. import permuter_claims
 from ..hostenv import NO_WINDOW
 from ..network import NetworkError
+from . import process_names
 
 log = logging.getLogger("decompdecomp")
 
@@ -402,13 +402,13 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
             raise Unavailable('the all-repairs search needs the repair library\'s engine, which is not built', quiet=True)
     fn = net._function(name, slug)
     store = net.project_store(fn['project_id'])
-    command = [str(exe), SUBCOMMAND, '--project-db', store.path, '--function', str(fn['id']), '--minutes', f'{minutes:g}',
+    command = [process_names.rust(exe, 'deep-permute', slug), SUBCOMMAND, '--project-db', store.path, '--function', str(fn['id']), '--minutes', f'{minutes:g}',
                '--max-variants', str(int(max_variants)), '--profile', str(int(compiler_profiles))]
     if seed is not None:
         command += ['--seed', str(int(seed))]
     # The child owns the loop, the budgets and Stop; the app's own judge (deep_judge_worker, one child per worker) compiles, links
     # and compares, so a match is what the app says is byte-identical and every attempt is written by the code that always did.
-    judge_argv = [sys.executable, '-m', 'decompnet.app.deep_judge_worker', '--db', str(net.store.path),
+    judge_argv = [process_names.python('deep-judge', slug), '-m', 'decompnet.app.deep_judge_worker', '--db', str(net.store.path),
                   '--workspace', str(net.workspace), '--slug', slug, '--function', name]
     if all_repairs:  # every known repair once per function, no random rewriting: the library's profile, as in the Python pass
         command += engine + ['--search-profile', 'all_repairs']

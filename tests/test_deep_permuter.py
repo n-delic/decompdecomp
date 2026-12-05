@@ -185,6 +185,7 @@ def test_cancelling_random_search_closes_generator_and_releases_function(monkeyp
     monkeypatch.setattr(Permuter, '_score', judge)
     from decompnet.app import permute
     class Generator:
+        def __init__(self, argv=None, slug=None): pass
         def batch(self, job): return ['one']
         def close(self): closed.append(True)
     monkeypatch.setattr(permute, 'available', lambda: True)

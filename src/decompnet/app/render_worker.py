@@ -23,13 +23,12 @@ import json
 import logging
 import os
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
 
 from ..hostenv import NO_WINDOW
-from . import frontend_reload
+from . import frontend_reload, process_names
 
 log = logging.getLogger("decompdecomp")
 WORKERS = 2
@@ -66,7 +65,7 @@ class _Worker:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("ab") as errors:
             process = subprocess.Popen(
-                [sys.executable, str(WORKER_SOURCE), str(self.net.store.path), str(self.net.workspace)],
+                [process_names.python("render-worker"), str(WORKER_SOURCE), str(self.net.store.path), str(self.net.workspace)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors, bufsize=1 << 20,
                 creationflags=NO_WINDOW)
         ready: list[bytes] = []

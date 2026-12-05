@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -13,6 +12,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 import httpx
+
+from . import process_names
 
 log = logging.getLogger(__name__)
 
@@ -47,9 +48,9 @@ class LocalVerifiers:
                 logs.mkdir(parents=True, exist_ok=True)
                 with (logs / "local-verifier.log").open("ab") as output:
                     child = subprocess.Popen(
-                        [str(gateway), "verifier", "--server", server, "--name", self.name,
+                        [process_names.rust(gateway, "verifier"), "verifier", "--server", server, "--name", self.name,
                          "--slots", "2", "--packs", str(cache), "--poll", "0.25", "--idle-exit", "20",
-                         "--trials-only", "--parent-pipe", "--judge", sys.executable,
+                         "--trials-only", "--parent-pipe", "--judge", process_names.python("verifier-judge"),
                          "--judge-arg", "-m", "--judge-arg", "decompnet.app.cli", "--judge-arg", "judge-worker"],
                         env=dict(os.environ, DECOMP_VERIFIER_TOKEN=token, DECOMP_WINDOW="0", DECOMP_TRAY="0"),
                         stdin=subprocess.PIPE, stdout=output, stderr=output,

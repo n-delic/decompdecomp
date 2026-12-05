@@ -6,7 +6,6 @@ import os
 import queue
 import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -18,6 +17,7 @@ from pathlib import Path
 from .. import limits
 from ..hostenv import NO_WINDOW, stop_process_tree
 from ..network import NetworkError
+from . import process_names
 from .proposal_crashes import Crashes
 from .purpose_work import Executor
 
@@ -38,7 +38,7 @@ class Worker:
         # where the child writes the repair stage it is running, so a crash can be blamed on one (proposal_crashes.py)
         handle,self.stage_file=tempfile.mkstemp(prefix='decomp-stage-')
         os.close(handle)
-        self.process = subprocess.Popen(limits.capped([sys.executable,str(Path(__file__).with_name('deep_proposal_worker.py'))],memory=2<<30),
+        self.process = subprocess.Popen(limits.capped([process_names.python('deep-proposals'),str(Path(__file__).with_name('deep_proposal_worker.py'))],memory=2<<30),
             stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=NO_WINDOW,
             env={**os.environ,'DECOMP_PROPOSAL_WORKER':'1','DECOMP_PROPOSAL_STAGE_FILE':self.stage_file},
             start_new_session=os.name!='nt')
