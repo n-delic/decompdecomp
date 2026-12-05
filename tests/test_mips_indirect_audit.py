@@ -34,6 +34,25 @@ def fixture(order='big'):
     return image,[dict(rom_start=0x1100,rom_end=0x1108,vram=0x80001100)]
 
 
+def test_switch_mapping_uses_own_slot_and_keeps_shared_ranges():
+    from decompnet.rom.automatic_boundaries import _tables_for_bank
+    from decompnet.rom.split import Segment
+
+    image, _ = fixture()
+    bank = Segment('one', 0x1000, 0x1108, 0x80001000, 'slot')
+    other = Segment('two', 0, 0x108, 0x80001000, 'slot')
+    shared = Segment('shared', 0x1180, 0x1200, 0x80002000)
+    segments = [bank, other, shared]
+    tables = [dict(rom_start=s.rom_start, rom_end=s.rom_end, vram=s.vram) for s in segments]
+    assert not extent(image, 0x1000, 0x103c, 0x80001000, 'big', table_ranges=tables)['flow_closed']
+    selected = _tables_for_bank(tables, segments, bank)
+    assert selected == [tables[0], tables[2]]
+    assert extent(image, 0x1000, 0x103c, 0x80001000, 'big', table_ranges=selected)['flow_closed']
+    # Unscoped mappings remain ambiguous, not silently attributed to the current bank.
+    unscoped = Segment('unknown', 0, 0x108, 0x80001000)
+    assert _tables_for_bank(tables, [bank, unscoped, shared], bank) == tables
+
+
 @pytest.mark.parametrize('order', ['big', 'little'])
 def test_switch_table_accepts_only_a_nop_between_load_and_jump(order):
     image = bytearray(0x1200)
