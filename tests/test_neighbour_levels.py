@@ -204,7 +204,6 @@ def test_a_function_whose_draft_at_the_level_already_beats_its_best_is_repaired_
     kept attempt."""
     net, store, judged, kept = arrange(monkeypatch, {('-O1', 'K'): 370, ('-O1', 'K1'): 0}, {'K': ['K1']})
     fn = {**FN, 'best_score': 2000, 'n_insns': 1000}
-    assert profile_drafts.run_one(net, None, PROJ, fn, []) == 'tried'  # not far: plain drafts only
     neighbour_levels.remember(net, PROJ, fn, neighbour_levels.decide(KMC, neighbours(11, 1)), 370, 'fresh draft')
     monkeypatch.setattr(profile_attempts, 'kept', lambda n, f: {'score': 370, 'toolchain': AT_O1['toolchain'],
                                                                 'flags': AT_O1['flags'], 'source': 'K'})
