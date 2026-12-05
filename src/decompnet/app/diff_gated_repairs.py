@@ -387,17 +387,11 @@ def _division_pairs(code):
                               for second,b in divisors[i+1:i+17] if a or b))
 
 
-def proposals(source, name, header, arch, toolchain, rows, asm, jump_tables=(), *, flags=(), resolve=None, big_endian=False, read_data=None, symbols=None):
-    if arch != 'mips':
-        return []
-    result = targeted_switch_labels.variants(source,name,jump_tables) if jump_tables else []
-    if not toolchain.startswith(('gcc-2.7.2-kmc','gcc-egcs','ido-5.3','ido-7.1')) or not rows:
-        return result
-    rows = [row for row in permuter_focus.normalized(rows)
-            if isinstance(row,(tuple,list)) and len(row)==3 and all(isinstance(field,str) for field in row)]
-    if not any(marker != ' ' for marker,_,_ in rows):
-        return result
-    result += measured_adjacent_field_stores.variants(source, name, header, rows)
+def _measured_prefix(source, name, header, arch, toolchain, rows, asm, flags, resolve):
+    """The families `proposals` runs before it reads the target's and the candidate's instructions, in its order: the
+    three measured families every gated toolchain runs and the KMC block. The repair library's Rust router
+    (`diff_gated_repairs.measured_prefix`) answers the same for the passes that give no resolver."""
+    result = measured_adjacent_field_stores.variants(source, name, header, rows)
     result += measured_lifetime_shapes.variants(source, name, header, toolchain, rows)
     result += measured_scalar_updates.variants(source, name, header, toolchain, rows, asm)
     if toolchain == 'gcc-2.7.2-kmc':
@@ -547,6 +541,20 @@ def proposals(source, name, header, arch, toolchain, rows, asm, jump_tables=(), 
         result += measured_kmc_vector_square.variants(source, name, header, rows)
         result += measured_kmc_wrappers.variants(source, name, header, rows)
         result += measured_stack_records.variants(source, name, header, rows)
+    return result
+
+
+def proposals(source, name, header, arch, toolchain, rows, asm, jump_tables=(), *, flags=(), resolve=None, big_endian=False, read_data=None, symbols=None):
+    if arch != 'mips':
+        return []
+    result = targeted_switch_labels.variants(source,name,jump_tables) if jump_tables else []
+    if not toolchain.startswith(('gcc-2.7.2-kmc','gcc-egcs','ido-5.3','ido-7.1')) or not rows:
+        return result
+    rows = [row for row in permuter_focus.normalized(rows)
+            if isinstance(row,(tuple,list)) and len(row)==3 and all(isinstance(field,str) for field in row)]
+    if not any(marker != ' ' for marker,_,_ in rows):
+        return result
+    result += _measured_prefix(source, name, header, arch, toolchain, rows, asm, flags, resolve)
     if toolchain.startswith('ido-7.1'):
         result += measured_ido_byte_cursor.variants(source, name, header, rows)
         result += measured_ido_index_update.variants(source, name, header, rows)

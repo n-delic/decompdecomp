@@ -84,12 +84,13 @@ def _supports(exe):
             _PROBED[key + '#seeds'] = _PROBED[key] and '--seed-candidates' in text
             _PROBED[key + '#trials'] = _PROBED[key + '#native'] and '--trial-scope' in text
             _PROBED[key + '#expand'] = _PROBED[key + '#seeds'] and 'expand?' in text
+            _PROBED[key + '#climb'] = _PROBED[key + '#expand'] and 'climb?' in text
             _PROBED[key + '#arm'] = _PROBED[key + '#native'] and 'judge plans: mips, arm' in text
             _PROBED[key + '#rank'] = _PROBED[key] and '--rank-immediates' in text
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = _PROBED[key + '#records'] = False
             _PROBED[key + '#seeds'] = _PROBED[key + '#arm'] = _PROBED[key + '#expand'] = _PROBED[key + '#rank'] = False
-            _PROBED[key + '#trials'] = False
+            _PROBED[key + '#trials'] = _PROBED[key + '#climb'] = False
     return _PROBED[key]
 
 
@@ -119,6 +120,74 @@ def relocated_first(net, slug, *, rank_candidates=False, all_repairs=False):
         return False
     from . import native_library
     return native_library.engine_library() is not None
+
+
+def diff_gated_first(net, slug, *, rank_candidates=False, all_repairs=False):
+    """Whether this function's search may run the saved-draft and draft-restart passes (`Search.repair_saved_drafts`,
+    `Search.draft_restart_pass`) as its first phase: the child judges each saved draft and the machine draft natively and makes their
+    repairs from its rows with the repair library's Rust router (`diff_gated_repairs.proposals`, the port of app/diff_gated_repairs.py),
+    the draft's as a climb (`expand.climb`). Only with the native judge, a gateway that climbs and an engine library that has the
+    router; whether a function's compiler is one the router covers yet is `diff_gated_covers`. `DECOMP_RUST_DIFF_GATED=off` keeps both
+    passes in Python."""
+    if (all_repairs or os.environ.get('DECOMP_RUST_DIFF_GATED', '').strip().lower() in DISABLED
+            or os.environ.get('DECOMP_RUST_JUDGE', '').strip().lower() in DISABLED or _eligible(net, slug, rank_candidates, all_repairs)):
+        return False
+    exe = program()
+    if exe is None or not _supports(exe) or not _PROBED.get(str(exe) + '#climb') or not _PROBED.get(str(exe) + '#native'):
+        return False
+    return library_call('diff_gated_repairs.covers', 'mips', 'ido-7.1') is not None
+
+
+_LIBRARIES = {}
+
+
+def library_call(name, *args):
+    """`name(*args)` in the engine library the gateway loads (native_library.engine_library), decoded from JSON; None when there is
+    no library or it has no answer (`ni`, or a library from before the function)."""
+    import ctypes
+
+    from decomprepair._rust_core import _enc
+
+    from . import native_library
+    path = native_library.engine_library()
+    if path is None:
+        return None
+    key = str(path)
+    if key not in _LIBRARIES:
+        try:
+            library = ctypes.CDLL(key)
+            call, free = library.decomprepair_dispatch_json, library.decomprepair_free
+        except (OSError, AttributeError):
+            call = free = None
+        else:
+            call.restype = ctypes.c_void_p
+            call.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+            free.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        _LIBRARIES[key] = (call, free)
+    call, free = _LIBRARIES[key]
+    if call is None:
+        return None
+    payload, function = '\t'.join(_enc(arg) for arg in args).encode(), name.encode()
+    length = ctypes.c_size_t(0)
+    pointer = call(function, len(function), payload, len(payload), ctypes.byref(length))
+    if not pointer:
+        return None
+    try:
+        return json.loads(ctypes.string_at(pointer, length.value))
+    finally:
+        free(pointer, length.value)
+
+
+def diff_gated_covers(arch, toolchain):
+    """Whether the library's Rust router answers for every function this compiler builds (its other paths are still the app's)."""
+    return library_call('diff_gated_repairs.covers', arch, toolchain) is True
+
+
+def _diff_gated_seeds(net, slug, fn):
+    """The saved drafts and the machine draft as expanding seeds (deep_permuter.diff_gated_seeds), or [] when neither pass would run
+    or the router does not cover this function's compiler (the Python passes then run in the prepass)."""
+    from .deep_permuter import diff_gated_seeds
+    return diff_gated_seeds(net, net.project_row(slug, sync=False), fn)
 
 
 def _relocated_seed(net, slug, fn):
@@ -852,7 +921,7 @@ def _acquire(semaphore, function_log):
 
 
 def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=1, *, rank_candidates=False, all_repairs=False,
-        seed=None, maximum=None, learnt=False, relocated=False):
+        seed=None, maximum=None, learnt=False, relocated=False, diff_gated=False):
     """The search's result dict, or raises `Unavailable` (then the Python search runs). Stop raises what `check_cancel` raises."""
     why = _eligible(net, slug, rank_candidates, all_repairs)
     if why:
@@ -919,6 +988,13 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
             elif first := _relocated_seed(net, slug, fn):
                 seeds.append(first)
                 function_log('Checking relocated source repairs (first, in the Rust search).')
+        if diff_gated and _PROBED.get(str(exe) + '#climb'):
+            if native is None:
+                function_log('The saved-draft and draft-restart repairs were left out: they need the native judge\'s rows.')
+            elif drafts := _diff_gated_seeds(net, slug, fn):
+                seeds += drafts
+                function_log(f'Checking {len(drafts)} saved or machine draft{"s" if len(drafts) != 1 else ""} and their repairs '
+                             '(first, in the Rust search).')
         if learnt and _PROBED.get(str(exe) + '#seeds'):
             seeds_folder = tempfile.mkdtemp(prefix='decomp-learnt-')
             learnt_seeds = _learnt_seeds(net, slug, fn, seeds_folder)

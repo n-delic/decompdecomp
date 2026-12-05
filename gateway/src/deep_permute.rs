@@ -102,6 +102,23 @@ pub struct Seed {
     /// The repair pass to run on this seed once it is judged (`Search.repair_relocated_source` moved here from the Python prepass).
     #[serde(default)]
     pub expand: Option<Expand>,
+    /// Set on the children of a climbing seed (`Expand::climb`): where they climb from.
+    #[serde(skip)]
+    pub climb: Option<Climb>,
+}
+
+/// A child of a climbing seed: the call that makes its own children, its parent's score, and its siblings' group.
+#[derive(Clone, Debug)]
+pub struct Climb {
+    expand: Expand,
+    parent: i64,
+    group: u64,
+}
+
+/// Lowercase hex SHA-256 of a C (how the app names a source: `Expand::skip`).
+fn source_digest(source: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(source.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// A library call made on a judged seed: `call` is a `module.function` of decomp-repair answering `[(family, source)]`, `args` its
@@ -115,6 +132,17 @@ pub struct Expand {
     pub args: Vec<Value>,
     #[serde(default = "Expand::no_limit")]
     pub limit: usize,
+    /// Climb as `Search.draft_restart_pass` did: a child that scores below its parent (and not below the saved best, which ends the
+    /// phase as always) drops its remaining siblings and is expanded in turn, and `limit` counts the whole chain's children; a child
+    /// already made in the chain is not judged again.
+    #[serde(default)]
+    pub climb: bool,
+    /// SHA-256 (hex) of sources never to judge as a child: the C a reviewer still has reported (candidate_quality.reported_source).
+    #[serde(default)]
+    pub skip: Vec<String>,
+    /// Put before each child's family (`draft_restart:` as the Python pass counted its trials).
+    #[serde(default)]
+    pub prefix: String,
 }
 
 impl Expand {
@@ -142,18 +170,52 @@ pub struct SeededEngine {
     open: Box<dyn FnMut(&str) -> Box<dyn SearchEngine> + Send>,
     matched: bool,
     expander: Option<Expander>,
+    /// children a climbing chain may still put in the queue, and the sources it has made
+    climb_left: usize,
+    climbed: HashSet<u64>,
+    groups: u64,
 }
 
 impl SeededEngine {
     /// `ready`: the engine already opened on the saved C, used when no seed improves it; `open` makes one on an improved C.
     pub fn new(seeds: Vec<Seed>, best: Option<i64>, ready: Box<dyn SearchEngine>, open: Box<dyn FnMut(&str) -> Box<dyn SearchEngine> + Send>) -> Self {
-        SeededEngine { seeds: seeds.into(), asked: 0, waiting: None, best, source: None, best_seed: None, inner: None, ready: Some(ready), open, matched: false, expander: None }
+        SeededEngine { seeds: seeds.into(), asked: 0, waiting: None, best, source: None, best_seed: None, inner: None, ready: Some(ready), open, matched: false, expander: None,
+                       climb_left: 0, climbed: HashSet::new(), groups: 0 }
     }
 
     /// The library call that makes an expanding seed's children; without one an `expand` is ignored (the seed is judged alone).
     pub fn with_expander(mut self, expander: Expander) -> Self {
         self.expander = Some(expander);
         self
+    }
+
+    /// Put `source`'s children (the library's answer to `expand` on its rows) at the front of the queue, in the library's order.
+    fn expand(&mut self, expand: &Expand, source: &str, score: i64, rows: &[[String; 3]]) {
+        let Some(expander) = self.expander.as_mut() else { return };
+        let mut children = vec![];
+        for (index, (family, child)) in expander(expand, source, rows).into_iter().enumerate() {
+            if !expand.climb && index >= expand.limit {
+                break; // as `choices[:2]`: a skipped child does not make room for the next
+            }
+            if !expand.skip.is_empty() && expand.skip.contains(&source_digest(&child)) {
+                continue;
+            }
+            if expand.climb {
+                if self.climb_left == 0 {
+                    break;
+                }
+                if !self.climbed.insert(fnv(&child)) {
+                    continue;
+                }
+                self.climb_left -= 1;
+            }
+            children.push((format!("{}{family}", expand.prefix), child));
+        }
+        self.groups += 1;
+        let climb = expand.climb.then(|| Climb { expand: expand.clone(), parent: score, group: self.groups });
+        for (family, child) in children.into_iter().rev() {
+            self.seeds.push_front(Seed { family, source: child, expand: None, climb: climb.clone() });
+        }
     }
 
     fn engine(&mut self) -> &mut Box<dyn SearchEngine> {
@@ -208,10 +270,20 @@ impl SearchEngine for SeededEngine {
                 return;
             }
             // as the Python pass: the repairs of a saved C that compiled, made from its rows, judged before the next seeds
-            if let (Some(expand), Some(rows), Some(expander)) = (&seed.expand, &rows, self.expander.as_mut()) {
-                let children = expander(expand, &seed.source, rows);
-                for (family, source) in children.into_iter().take(expand.limit).rev() {
-                    self.seeds.push_front(Seed { family, source, expand: None });
+            if let (Some(expand), Some(rows)) = (seed.expand.clone(), &rows) {
+                if expand.climb {
+                    self.climb_left = expand.limit;
+                    self.climbed.insert(fnv(&seed.source));
+                }
+                self.expand(&expand, &seed.source, score, rows);
+            } else if let (Some(climb), Some(rows)) = (seed.climb, &rows) {
+                // a step up the chain: its siblings were made from the C it beat, so the climb goes on from it alone
+                if score < climb.parent {
+                    while self.seeds.front().is_some_and(|next| next.climb.as_ref().is_some_and(|c| c.group == climb.group)) {
+                        self.seeds.pop_front();
+                        self.climb_left += 1;
+                    }
+                    self.expand(&climb.expand, &seed.source, score, rows);
                 }
             }
         }
@@ -1018,7 +1090,7 @@ fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -
 }
 
 /// What `deep-permute --help` prints. The app's supervisor (app/rust_permuter.py) runs it to learn that this gateway can search.
-const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--seed-candidates <JSON file of {family, source, expand?}>] [--rank-immediates <0x..,0x..>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>] [--trial-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm";
+const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--seed-candidates <JSON file of {family, source, expand?}> (expand: {call, args, limit, climb?, skip?, prefix?})] [--rank-immediates <0x..,0x..>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>] [--trial-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm";
 
 pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -1200,7 +1272,7 @@ mod tests {
         let opened = Arc::new(Mutex::new(vec![]));
         let judges: Vec<Arc<dyn Judge>> =
             (0..workers).map(|_| Arc::new(Ordered(TargetJudge::new(TARGET, Duration::ZERO), Arc::clone(&asked))) as Arc<dyn Judge>).collect();
-        let seeds = seeds.iter().map(|(family, source)| Seed { family: family.to_string(), source: source.to_string(), expand: None }).collect();
+        let seeds = seeds.iter().map(|(family, source)| Seed { family: family.to_string(), source: source.to_string(), expand: None, climb: None }).collect();
         let record = Arc::clone(&opened);
         let open = move |source: &str| -> Box<dyn SearchEngine> {
             record.lock().unwrap().push(source.to_string());
@@ -1238,9 +1310,9 @@ mod tests {
             record.lock().unwrap().push((expand.call.clone(), source.to_string(), rows.len()));
             vec![("fix:a".to_string(), WORSE.to_string()), ("fix:b".to_string(), CLOSER.to_string()), ("fix:c".to_string(), WORSE.to_string())]
         });
-        let expand = Expand { call: "m.variants".into(), args: vec![], limit: 2 };
-        let seeds = vec![Seed { family: "saved".into(), source: BASE.into(), expand: Some(expand) },
-                         Seed { family: "learnt:z".into(), source: WORSE.into(), expand: None }];
+        let expand = Expand { call: "m.variants".into(), args: vec![], limit: 2, climb: false, skip: vec![], prefix: String::new() };
+        let seeds = vec![Seed { family: "saved".into(), source: BASE.into(), expand: Some(expand), climb: None },
+                         Seed { family: "learnt:z".into(), source: WORSE.into(), expand: None, climb: None }];
         let opened = Arc::new(Mutex::new(vec![]));
         let record = Arc::clone(&opened);
         let open = move |source: &str| -> Box<dyn SearchEngine> {
@@ -1268,9 +1340,9 @@ mod tests {
 
     #[test]
     fn an_expanding_seed_with_no_rows_or_no_score_makes_no_repairs() {
-        let expand = Expand { call: "m.variants".into(), args: vec![], limit: 9 };
+        let expand = Expand { call: "m.variants".into(), args: vec![], limit: 9, climb: false, skip: vec![], prefix: String::new() };
         for (score, rows) in [(Some(20), None), (None, Some(vec![["r".to_string(), "a".to_string(), "b".to_string()]]))] {
-            let seeds = vec![Seed { family: "saved".into(), source: BASE.into(), expand: Some(expand.clone()) }];
+            let seeds = vec![Seed { family: "saved".into(), source: BASE.into(), expand: Some(expand.clone()), climb: None }];
             let open = |source: &str| -> Box<dyn SearchEngine> { Box::new(SwapEngine::new(&Config { source: source.to_string(), ..config(1) })) };
             let mut engine = SeededEngine::new(seeds, Some(20), Box::new(SwapEngine::new(&config(1))), Box::new(open));
             engine = engine.with_expander(Box::new(|e: &Expand, s: &str, r: &[[String; 3]]| { let _ = (e, s, r); vec![("fix:a".to_string(), WORSE.to_string())] }));
@@ -1280,6 +1352,58 @@ mod tests {
         }
     }
 
+    fn climbing(expand: Expand, answers: Vec<Vec<(&'static str, &'static str)>>) -> (SeededEngine, Arc<Mutex<Vec<String>>>) {
+        let asked = Arc::new(Mutex::new(vec![]));
+        let record = Arc::clone(&asked);
+        let answers = Arc::new(Mutex::new(answers.into_iter().collect::<VecDeque<_>>()));
+        let expander: Expander = Box::new(move |_: &Expand, source: &str, _: &[[String; 3]]| {
+            record.lock().unwrap().push(source.to_string());
+            answers.lock().unwrap().pop_front().unwrap_or_default().into_iter().map(|(f, s)| (f.to_string(), s.to_string())).collect()
+        });
+        let seeds = vec![Seed { family: "draft".into(), source: "d".into(), expand: Some(expand), climb: None },
+                         Seed { family: "learnt:z".into(), source: "z".into(), expand: None, climb: None }];
+        let open = |source: &str| -> Box<dyn SearchEngine> { Box::new(SwapEngine::new(&Config { source: source.to_string(), ..config(1) })) };
+        (SeededEngine::new(seeds, Some(20), Box::new(SwapEngine::new(&config(1))), Box::new(open)).with_expander(expander), asked)
+    }
+
+    fn judge_next(engine: &mut SeededEngine, score: i64) -> String {
+        let next = engine.next_batch(4);
+        assert_eq!(next.len(), 1, "one seed at a time");
+        engine.report_rows(next[0].id, Some(score), false, Some(vec![["r".to_string(), "a".to_string(), "b".to_string()]]));
+        next[0].source.clone()
+    }
+
+    #[test]
+    fn a_climbing_seed_steps_to_the_first_child_below_its_parent_and_drops_that_childs_siblings() {
+        // Search.draft_restart_pass: from the machine draft (40), `a` is worse, `b` (35) is a step, so `c` is dropped and `b` expanded;
+        // `b`'s children: the repeated `a` is not judged again, `e` (36) is no step, and the chain ends before the next seed
+        let expand = Expand { call: "diff_gated_repairs.proposals".into(), args: vec![], limit: 10, climb: true, skip: vec![], prefix: "draft_restart:".into() };
+        let (mut engine, asked) = climbing(expand, vec![vec![("x", "a"), ("y", "b"), ("z", "c")], vec![("x", "a"), ("w", "e")]]);
+        let mut judged = vec![judge_next(&mut engine, 40)];
+        let child = engine.next_batch(1);
+        assert_eq!(child[0].family, "draft_restart:x", "each child counted under the pass's own name");
+        engine.report_rows(child[0].id, Some(45), false, Some(vec![["r".to_string(), "a".to_string(), "b".to_string()]]));
+        judged.push(child[0].source.clone());
+        judged.extend([35, 36, 30].iter().map(|score| judge_next(&mut engine, *score)));
+        assert_eq!(judged, ["d", "a", "b", "e", "z"]);
+        assert_eq!(asked.lock().unwrap().clone(), ["d", "b"]);
+    }
+
+    #[test]
+    fn a_climb_counts_its_children_against_its_limit_and_skips_reported_sources() {
+        let expand = Expand { call: "m".into(), args: vec![], limit: 2, climb: true, skip: vec![source_digest("a")], prefix: String::new() };
+        let (mut engine, _) = climbing(expand, vec![vec![("x", "a"), ("y", "b"), ("z", "c"), ("w", "e")]]);
+        let judged: Vec<String> = [40, 45, 45, 30].iter().map(|score| judge_next(&mut engine, *score)).collect();
+        assert_eq!(judged, ["d", "b", "c", "z"], "`a` is reported; `e` is past the limit");
+        // without climbing, `limit` is the first children (a skipped one does not make room) and none is expanded
+        let expand = Expand { call: "m".into(), args: vec![], limit: 2, climb: false, skip: vec![source_digest("a")], prefix: String::new() };
+        let (mut engine, asked) = climbing(expand, vec![vec![("x", "a"), ("y", "b"), ("z", "c")], vec![("q", "q")]]);
+        let judged: Vec<String> = [40, 10].iter().map(|score| judge_next(&mut engine, *score)).collect();
+        assert_eq!(judged, ["d", "b"]);
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        assert_eq!(engine.best().map(|(_, score)| score), Some(10), "a child below the saved best ends the phase");
+    }
+
     #[test]
     fn a_seed_file_without_expand_still_reads_and_one_with_it_names_the_call() {
         let seeds: Vec<Seed> = serde_json::from_str(r#"[{"family":"learnt:a","source":"x"},
@@ -1287,6 +1411,7 @@ mod tests {
         assert!(seeds[0].expand.is_none());
         let expand = seeds[1].expand.as_ref().unwrap();
         assert_eq!((expand.call.as_str(), expand.args.len(), expand.limit), ("direct_relocated_call_base.variants", 4, 4));
+        assert!(!expand.climb && expand.skip.is_empty());
     }
 
     #[test]

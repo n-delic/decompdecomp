@@ -395,6 +395,23 @@ mod tests {
     }
 
     #[test]
+    fn the_diff_gated_router_answers_through_the_abi_where_it_covers_the_toolchain() {
+        // the saved-draft and draft-restart passes' router (decomp-repair 0.6.740's diff_gated_repairs), as `Expand` calls it; a
+        // library from before it answers null, and the app then keeps those passes in Python
+        let Some(library) = library() else { return };
+        if dispatch(&library, "diff_gated_repairs.covers", &[json!("mips"), json!("ido-7.1")]).unwrap() != json!(true) {
+            return;
+        }
+        let source = "int f(int a) {\n    int b;\n    int c;\n    b = a + 1;\n    c = g(b);\n    return c;\n}\n";
+        let rows = json!([[" ", "addiu $sp, $sp, -32", "addiu $sp, $sp, -32"], ["i", "addiu $sp, $sp, -40", "addiu $sp, $sp, -32"]]);
+        let call = |toolchain: &str| dispatch(&library, "diff_gated_repairs.proposals",
+                                              &[json!(source), json!("f"), json!(""), json!("mips"), json!(toolchain), rows.clone(), json!(""), json!([])]).unwrap();
+        let grown = pairs(&call("ido-7.1"));
+        assert!(!grown.is_empty() && grown.iter().all(|(_, child)| child != source), "{grown:?}");
+        assert_eq!(call("gcc-2.7.2-kmc"), Value::Null, "the KMC path is not in the library yet: handed back");
+    }
+
+    #[test]
     fn a_missing_or_wrong_library_is_a_sentence_not_a_crash() {
         let options = EngineOptions { max_candidates: 50, ..Default::default() };
         let Err(message) = RustEngine::open("/nonexistent/libdecomprepair_core.dylib", &config(), &options) else { panic!("opened a missing file") };

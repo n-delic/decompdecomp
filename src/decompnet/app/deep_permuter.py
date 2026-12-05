@@ -181,6 +181,10 @@ def validate_function(net, slug, name):
 _LEARNT_IN_RUST = ContextVar('deep_permuter_learnt_in_rust', default=False)
 # the relocated-call-base repair of the saved C is the Rust search's first phase (rust_permuter.relocated_first)
 _RELOCATED_IN_RUST = ContextVar('deep_permuter_relocated_in_rust', default=False)
+# the saved-draft and draft-restart passes are the Rust search's first phase where the library's router covers the compiler
+# (rust_permuter.diff_gated_first, diff_gated_seeds)
+_DIFF_GATED_IN_RUST = ContextVar('deep_permuter_diff_gated_in_rust', default=False)
+SAVED_DRAFT_TRIALS = 12  # a saved-draft pass's candidates: each draft and its first two repairs
 
 
 def _relocated_argument(source):
@@ -201,6 +205,62 @@ def relocated_call_base_eligible(net, proj, fn):
     if proj['arch'] != 'mips' or not source or net.fork_slug(proj['slug']) or not _relocated_argument(source):
         return False
     return compiler_for(net.cfg(proj), fn['vram'], fn)['toolchain'].startswith('gcc-2.7.2-kmc')
+
+
+def _diff_gated_in_rust(proj, profile):
+    """Whether the Rust search's first phase runs this function's saved-draft and draft-restart passes (so the prepass skips them)."""
+    if not _DIFF_GATED_IN_RUST.get():
+        return False
+    from . import rust_permuter
+    return rust_permuter.diff_gated_covers(proj['arch'], profile['toolchain'])
+
+
+def _reported_digests(net, fn):
+    """SHA-256 of the sources a reviewer still has reported (candidate_quality.reported_source), never judged as a repair."""
+    from .. import candidate_quality
+    return sorted({r['source_hash'] for r in candidate_quality.records(net, fn) if r.get('review', 'pending') == 'pending'})
+
+
+def diff_gated_seeds(net, proj, fn):
+    """`Search.repair_saved_drafts` and `Search.draft_restart_pass` as seeds for the Rust search's first phase (`--seed-candidates`):
+    each saved draft the pass would screen, its first two repairs from the library's router on its rows; then, for a stalled function,
+    the machine draft, climbing as the pass did (`expand.climb`, DRAFT_RESTART_TRIALS children). The C, header, assembly and compiler
+    are read here, up front; the router itself (`diff_gated_repairs.proposals`) is the library's Rust port of this app's
+    diff_gated_repairs.proposals. Empty when the router does not cover the function's compiler (the Python passes then run)."""
+    from .. import candidate_quality
+    from . import best_warnings, deep_source_recovery, repair_asm, rust_permuter
+    from .function_names import canonical_source
+
+    if proj['arch'] != 'mips' or net.fork_slug(proj['slug']) or not hasattr(net, '_judge_with') or not fn['best_source']:
+        return []
+    profile = compiler_for(net.cfg(proj), fn['vram'], fn)
+    if not rust_permuter.diff_gated_covers(proj['arch'], profile['toolchain']):
+        return []
+    header = net._context(proj['id'], fn['unit'])['header']
+    skip = _reported_digests(net, fn)
+
+    def expand(source, limit, **more):
+        return {'call': 'diff_gated_repairs.proposals', 'limit': limit, 'skip': skip,
+                'args': ['$source', fn['name'], header, proj['arch'], profile['toolchain'], '$rows',
+                         repair_asm.current(net, proj, fn['asm'] or '', source), list(profile['flags'])], **more}
+
+    seeds, seen = [], {canonical_source(fn, fn['best_source'])}
+    store = net.project_store(proj['id'])
+    attempts = deep_source_recovery.saved_attempts(store, fn['id'])
+    for historical in deep_source_recovery.saved_sources(store, attempts) if attempts else ():
+        if len(seeds) * 3 >= SAVED_DRAFT_TRIALS:
+            break
+        source = canonical_source(fn, historical)
+        if source in seen or candidate_quality.reported_source(net, fn, source):
+            continue
+        seen.add(source)
+        seeds.append({'family': 'rechecked_saved_attempt', 'source': source, 'expand': expand(source, 2)})
+    if fn['seed'] and best_warnings.stalled(fn):
+        draft = canonical_source(fn, fn['seed'])
+        if draft not in seen:
+            seeds.append({'family': 'machine_draft_restart', 'source': draft,
+                          'expand': expand(draft, DRAFT_RESTART_TRIALS, climb=True, prefix='draft_restart:')})
+    return seeds
 
 
 def _candidate_source(fn, best):
@@ -1341,9 +1401,11 @@ class Search(Permuter):
         from . import deep_source_recovery, generation_calls, source_preparation
         from .function_names import canonical_source
 
-        allowance = min(12, max(0, (self.limit - self.tested) // 3))
+        allowance = min(SAVED_DRAFT_TRIALS, max(0, (self.limit - self.tested) // 3))
         if proj['arch'] != 'mips' or allowance < 2 or not hasattr(self.net, '_judge_with'):
             return best
+        if _diff_gated_in_rust(proj, compiler_for(self.net.cfg(proj), fn['vram'], fn)):
+            return best  # the Rust search's first phase (diff_gated_seeds)
         store = self.net.project_store(proj['id'])
         attempts = deep_source_recovery.saved_attempts(store, fn['id'])
         if not attempts:
@@ -1411,6 +1473,8 @@ class Search(Permuter):
         if (not draft or not stalled or proj['arch'] != 'mips' or allowance < 2
                 or not hasattr(self.net, '_judge_with')):
             return best
+        if _diff_gated_in_rust(proj, compiler_for(self.net.cfg(proj), fn['vram'], fn)):
+            return best  # the Rust search's first phase (diff_gated_seeds)
         header = self.net._context(proj['id'], fn['unit'])['header']
         profile = compiler_for(self.net.cfg(proj), fn['vram'], fn)
         snapshot = source_preparation.inputs(self.net, proj, fn)
@@ -2770,28 +2834,33 @@ def _rust_or_python(net, slug, name, minutes, variants, log, compiler_profiles, 
         # The learnt rewrites (mined_rule_pass) are the Rust search's first phase when the gateway takes them (`learnt_first`). The rest
         # stays here, each needing more than a score from the native judge: compiler preflight's probe misses (with their difference
         # rows and link problems) are judged by the gateway (matching_preflight._judge), but it applies settings through the app; the profile sweep and probe apply an exact pair through the app; the
-        # baseline, saved-draft and draft-restart passes and the relocated-source pass's float-bias branch make their C with the Python repair
-        # library; its relocated-call-base branch is the Rust search's first phase (rust_permuter.relocated_first). (ROADMAP.md)
+        # baseline pass and the relocated-source pass's float-bias branch make their C with the Python repair library; its
+        # relocated-call-base branch is the Rust search's first phase (rust_permuter.relocated_first), and so are the saved-draft and
+        # draft-restart passes where the library's Rust router covers the compiler (rust_permuter.diff_gated_first). (ROADMAP.md)
         from . import native_profile_judge
         learnt = rust_permuter.learnt_first(net, slug, **order)
         relocated = rust_permuter.relocated_first(net, slug, **order)
+        diff_gated = rust_permuter.diff_gated_first(net, slug, **order)
         token, moved = _LEARNT_IN_RUST.set(learnt), _RELOCATED_IN_RUST.set(relocated)
+        gated = _DIFF_GATED_IN_RUST.set(diff_gated)
         try:
             with native_profile_judge.session(net, slug, name, log):
                 first = _run(net, slug, name, minutes, variants, log, compiler_profiles, prepass_only=True, **order)
         finally:
             _LEARNT_IN_RUST.reset(token)
             _RELOCATED_IN_RUST.reset(moved)
+            _DIFF_GATED_IN_RUST.reset(gated)
         if not first.get('prepass'):
             return first
         spent = types.SimpleNamespace(tested=first['tested'], seconds=first['seconds'])
         minutes, variants = rust_permuter.remaining(minutes, variants, spent)
     else:
-        learnt = relocated = False
+        learnt = relocated = diff_gated = False
     try:
         # the learnt rewrites and the relocated-call-base repair the prepass left out are the Rust search's first phase; a fallback
         # below runs them in Python again
-        return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, learnt=learnt, relocated=relocated, **order)
+        return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, learnt=learnt, relocated=relocated,
+                                 diff_gated=diff_gated, **order)
     except rust_permuter.Unavailable as error:
         if not error.quiet:
             log(f'The Rust search is not used for this function ({error}); searching in Python.')

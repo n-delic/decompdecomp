@@ -31,7 +31,8 @@ if "--help" in args:
            + (" [--search-profile default|all_repairs]" if os.environ.get("FAKE_ALL_REPAIRS") else "")
            + (" [--seed-candidates FILE]" if os.environ.get("FAKE_SEEDS") else "")
            + (" [--rank-immediates 0x..]" if os.environ.get("FAKE_RANK") else "")
-           + (" (of {{family, source, expand?}})" if os.environ.get("FAKE_EXPAND") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
+           + (" (of {{family, source, expand?}})" if os.environ.get("FAKE_EXPAND") else "")
+           + (" (expand: {{call, args, limit, climb?}})" if os.environ.get("FAKE_CLIMB") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
     sys.exit(0)
 folder = os.environ["FAKE_DIR"]
 mode = os.environ.get("FAKE_MODE", "budget")
@@ -952,3 +953,110 @@ def test_a_ranked_pass_searches_in_rust_with_the_targets_constants_as_data(net, 
         db.execute("UPDATE functions SET target=? WHERE name='f0'", (bytes.fromhex('03e0000800821021'),))
     run(net, rank_candidates=True)
     assert '--rank-immediates' not in json.loads((child / 'args.json').read_text())
+
+
+def _diff_gated_child(net, monkeypatch, tmp_path, covers=True):
+    _relocated_child(net, monkeypatch, tmp_path, eligible=False)
+    monkeypatch.setenv('FAKE_CLIMB', '1')
+    monkeypatch.setattr(rust_permuter, 'library_call', lambda name, *args: covers if name == 'diff_gated_repairs.covers' else None)
+
+
+def test_the_saved_draft_and_draft_restart_passes_are_the_rust_searchs_first_phase_where_the_router_covers_the_compiler(
+        net, child, monkeypatch, tmp_path):
+    """Search.repair_saved_drafts and Search.draft_restart_pass: their drafts go to the child as expanding seeds (the library's Rust
+    router, diff_gated_repairs.proposals, makes the repairs from the native judge's rows; the draft's chain climbs: SeededEngine's
+    tests), and the prepass leaves both passes out."""
+    _diff_gated_child(net, monkeypatch, tmp_path)
+    drafts = [{'family': 'rechecked_saved_attempt', 'source': 'int f0(void) { return 2; }',
+               'expand': {'call': 'diff_gated_repairs.proposals', 'limit': 2, 'skip': [], 'args': ['$source']}}]
+    monkeypatch.setattr(deep_permuter, 'diff_gated_seeds', lambda net_, proj, fn: drafts)
+    seen = []
+    monkeypatch.setattr(deep_permuter, '_run', lambda *a, **k: seen.append(deep_permuter._DIFF_GATED_IN_RUST.get())
+                        or {'prepass': True, 'tested': 0, 'seconds': 0.0, 'best_score': 50})
+    log = Log()
+    result = deep_permuter._rust_or_python(net, 'game', 'f0', 1, 50, log, 1, {})
+    assert result['engine'] == 'rust' and seen == [True] and not deep_permuter._DIFF_GATED_IN_RUST.get()
+    assert json.loads((child / 'seeds.json').read_text()) == drafts
+    assert any('saved or machine draft' in line for line in log.lines)
+
+
+@pytest.mark.parametrize('why', ['off', 'no climb', 'old library', 'no native judge'])
+def test_the_draft_passes_stay_in_python_or_are_left_out_when_the_child_cannot_run_them(net, child, monkeypatch, tmp_path, why):
+    _diff_gated_child(net, monkeypatch, tmp_path, covers=None if why == 'old library' else True)
+    if why == 'off':
+        monkeypatch.setenv('DECOMP_RUST_DIFF_GATED', 'off')
+    if why == 'no climb':
+        monkeypatch.delenv('FAKE_CLIMB')
+    if why == 'no native judge':
+        monkeypatch.setattr(rust_permuter, '_native_judge', lambda *a: None)
+    monkeypatch.setattr(deep_permuter, 'diff_gated_seeds', lambda net_, proj, fn: [{'family': 'x', 'source': 'y'}])
+    seen = []
+    monkeypatch.setattr(deep_permuter, '_run', lambda *a, **k: seen.append(deep_permuter._DIFF_GATED_IN_RUST.get())
+                        or {'prepass': True, 'tested': 0, 'seconds': 0.0, 'best_score': 50})
+    log = Log()
+    deep_permuter._rust_or_python(net, 'game', 'f0', 1, 50, log, 1, {})
+    assert seen == [why == 'no native judge']
+    assert not (child / 'seeds.json').exists()
+    if why == 'no native judge':
+        assert any('left out' in line for line in log.lines)
+
+
+def _returned(source):
+    return source.split('return ')[1][0]
+
+
+def test_the_draft_seeds_are_the_drafts_the_python_passes_would_screen_with_their_repairs_read_up_front(net, monkeypatch):
+    from decompnet import candidate_quality
+    from decompnet.app import best_warnings, deep_source_recovery, repair_asm
+    monkeypatch.setattr(rust_permuter, 'diff_gated_covers', lambda arch, toolchain: toolchain == 'ido-7.1')
+    monkeypatch.setattr(deep_permuter, 'compiler_for', lambda cfg, vram, fn: {'toolchain': 'ido-7.1', 'flags': ['-O2']})
+    monkeypatch.setattr(net, '_context', lambda project_id, unit: {'header': 'int g;'})
+    monkeypatch.setattr(net, '_judge_with', lambda *a: None, raising=False)
+    saved = ['int f0(void) { return 1; }', 'int f0(void) { return 2; }', 'int f0(void) { return 3; }', 'int f0(void) { return 2; }']
+    saved += [f'int f0(void) {{ return {n}; }}' for n in range(4, 9)]
+    monkeypatch.setattr(deep_source_recovery, 'saved_attempts', lambda store, fid: [{'id': 1}])
+    monkeypatch.setattr(deep_source_recovery, 'saved_sources', lambda store, attempts: iter(saved))
+    monkeypatch.setattr(candidate_quality, 'records', lambda net_, fn: [{'source_hash': 'ab', 'review': 'pending'},
+                                                                        {'source_hash': 'cd', 'review': 'accepted'}])
+    monkeypatch.setattr(candidate_quality, 'reported_source', lambda net_, fn, source: source.endswith('return 3; }'))
+    monkeypatch.setattr(repair_asm, 'current', lambda net_, proj, asm, source: 'asm of ' + _returned(source))
+    monkeypatch.setattr(best_warnings, 'stalled', lambda fn: True)
+    with net.project_store('game').tx() as db:
+        db.execute("UPDATE functions SET seed='int f0(void) { return 9; }' WHERE name='f0'")
+    proj, fn = net.project_row('game'), net._function('f0', 'game')
+    seeds = deep_permuter.diff_gated_seeds(net, proj, fn)
+    # the saved best, a repeat and a reported draft are not screened; four drafts (each with up to two repairs) fill the twelve trials
+    assert [_returned(seed['source']) for seed in seeds] == ['2', '4', '5', '6', '9']
+    assert [seed['family'] for seed in seeds] == ['rechecked_saved_attempt'] * 4 + ['machine_draft_restart']
+    assert seeds[0]['expand'] == {'call': 'diff_gated_repairs.proposals', 'limit': 2, 'skip': ['ab'],
+                                  'args': ['$source', 'f0', 'int g;', 'mips', 'ido-7.1', '$rows', 'asm of 2', ['-O2']]}
+    assert seeds[-1]['expand']['climb'] and seeds[-1]['expand']['limit'] == deep_permuter.DRAFT_RESTART_TRIALS
+    assert seeds[-1]['expand']['prefix'] == 'draft_restart:'
+    monkeypatch.setattr(deep_permuter, 'compiler_for', lambda cfg, vram, fn: {'toolchain': 'gcc-2.7.2-kmc', 'flags': []})
+    assert deep_permuter.diff_gated_seeds(net, proj, fn) == [], 'a compiler the router does not cover yet keeps the Python passes'
+
+
+@pytest.mark.parametrize('covered', [True, False])
+def test_the_python_draft_passes_skip_only_what_the_rust_search_runs(monkeypatch, covered):
+    from decompnet.app import deep_permuter as dp
+    monkeypatch.setattr(rust_permuter, 'diff_gated_covers', lambda arch, toolchain: covered)
+    monkeypatch.setattr(dp, 'compiler_for', lambda cfg, vram, fn: {'toolchain': 'ido-7.1', 'flags': []})
+    stores = []
+    net = types.SimpleNamespace(cfg=lambda proj: {}, _judge_with=None,
+                                project_store=lambda pid: stores.append(pid) or types.SimpleNamespace(),
+                                _context=lambda *a: (_ for _ in ()).throw(AssertionError('the draft pass ran')))
+    search = types.SimpleNamespace(limit=100, tested=0, net=net, log=lambda *a: None)
+    fn = {'id': 1, 'best_source': 'int f(void) { return 1; }', 'vram': 0, 'name': 'f', 'seed': 'x', 'unit': 'u',
+          'status': 'open', 'abandons': 99}
+    token = dp._DIFF_GATED_IN_RUST.set(True)
+    try:
+        if covered:
+            assert dp.Search.repair_saved_drafts(search, None, {'arch': 'mips', 'id': 1}, fn, None, 40) == 40
+            assert dp.Search.draft_restart_pass(search, None, {'arch': 'mips', 'id': 1}, fn, None, 40) == 40
+            assert stores == []
+        else:
+            with pytest.raises(Exception):
+                dp.Search.repair_saved_drafts(search, None, {'arch': 'mips', 'id': 1}, fn, None, 40)
+            assert stores == [1], 'an uncovered compiler runs the Python pass'
+    finally:
+        dp._DIFF_GATED_IN_RUST.reset(token)
