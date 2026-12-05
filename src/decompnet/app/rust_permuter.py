@@ -40,6 +40,7 @@ STOP_SECONDS = 5.0     # a child asked to stop has this long to say `done` befor
 GRACE_SECONDS = 120.0  # a child may run this far past its own budget (compiles in flight, final saves) before it counts as hung
 POLL_SECONDS = 0.25
 PROBE_SECONDS = 3.0
+QUIET_SECONDS = 20.0  # a child silent this long is shown as waiting, so its card does not look frozen
 PROGRESS_LINE_SECONDS = 30.0  # one line in the activity log this often; the progress bar updates on every report
 DISABLED = ('0', 'off', 'false', 'no')
 FORCED = ('on', 'force', 'always')
@@ -461,23 +462,54 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
             semaphore.release()
 
 
+def _waiting(function_log, state, quiet, minutes, variants, started):
+    """The card while the child is silent: it kept the phase before the search (often the Python checks' "checking baseline"),
+    and three searches that hung for three minutes looked frozen there."""
+    report = getattr(function_log, 'progress', None)
+    if report is not None:
+        report({'phase': 'rust search · waiting', 'current_family': f'no report for {quiet:.0f} s', 'tested': state['tried'],
+                'variant_limit': variants, 'seconds_left': max(0, round(started + minutes * 60 - time.monotonic())), 'engine': 'rust'})
+
+
+def _hung(function_log, errors, state, quiet):
+    """What a child that ran past its grace said last, in the function's log and the app's: the stop alone said nothing about
+    whether it waited on a compile, the database or a lock."""
+    tail = '; '.join(errors) or 'no output on stderr'
+    function_log(f"Rust search stopped after {quiet:.0f} s without a report ({state['tried']:,} tried). Its last output: {tail}")
+    log.warning('A Rust deep search hung (%.0f s without a report, %s tried) and was stopped. Its last output: %s', quiet, state['tried'], tail)
+    report = getattr(function_log, 'progress', None)
+    if report is not None:
+        report({'phase': 'rust search stopped', 'current_family': f'hung: no report for {quiet:.0f} s', 'engine': 'rust'})
+
+
 def _loop(process, events, errors, state, function_log, minutes, max_variants, started):
     """Read the child's reports until it says `done`, the budget plus grace runs out, or Stop."""
     deadline = started + minutes * 60 + GRACE_SECONDS
     last_line = 0.0
+    last_event = time.monotonic()
     while True:
         try:
             function_log.check_cancel()
         except BaseException:
             _send(process, 'stop')  # (Stop: the child saves what it verified, then says done; `_end` waits for that)
             raise
-        if time.monotonic() > deadline:
+        now = time.monotonic()
+        if now > deadline:
+            _hung(function_log, errors, state, now - last_event)
             raise NetworkError(f'The Rust search ran {GRACE_SECONDS:.0f} seconds past its {minutes:g}-minute budget and was stopped. '
                                'Its verified improvements are saved; start the search again to continue.')
         try:
             event = events.get(timeout=POLL_SECONDS)
         except queue.Empty:
+            quiet = time.monotonic() - last_event
+            if quiet >= QUIET_SECONDS:
+                _waiting(function_log, state, quiet, minutes, max_variants, started)
+                if time.monotonic() - last_line >= PROGRESS_LINE_SECONDS:
+                    last_line = time.monotonic()
+                    function_log(f"Rust search: no report for {quiet:.0f} s ({state['tried']:,} tried so far); its compiles or "
+                                 'database writes are slow, or it is stuck.')
             continue
+        last_event = time.monotonic()
         if event is None:  # stdout closed: the child is gone
             if state['done'] is None:
                 code = process.wait()

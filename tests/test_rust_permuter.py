@@ -636,3 +636,20 @@ def test_rust_progress_gives_the_card_its_scores_percentages_and_rates():
     assert value['candidates_per_second'] == 5 and value['compiles_per_second'] == 4
     rust_permuter._progress(Reporter(), {'tried': 0, 'best': None}, 10, 750, 810, 62)
     assert seen[1]['best_score'] == 810 and seen[1]['compiles_per_second'] == 0
+
+
+def test_a_silent_child_shows_as_waiting_and_a_hung_one_says_what_it_last_printed(net, child, monkeypatch, caplog):
+    # Three searches that hung for three minutes left their cards on the Python checks' last phase, and the stop logged nothing.
+    monkeypatch.setenv('FAKE_MODE', 'hang')
+    monkeypatch.setattr(rust_permuter, 'GRACE_SECONDS', 0.6)
+    monkeypatch.setattr(rust_permuter, 'QUIET_SECONDS', 0.2)
+    monkeypatch.setattr(rust_permuter, 'PROGRESS_LINE_SECONDS', 0.1)
+    monkeypatch.setattr(rust_permuter, 'STOP_SECONDS', 0.5)
+    log = Log()
+    with caplog.at_level('WARNING'), pytest.raises(NetworkError, match='past its'):
+        run(net, log, minutes=0.005)
+    phases = [update.get('phase') for update in log.updates]
+    assert 'rust search · waiting' in phases and phases[-1] == 'rust search stopped'
+    assert any(line.startswith('Rust search: no report for') for line in log.lines)
+    assert any('Rust search stopped after' in line and 'Its last output' in line for line in log.lines)
+    assert any('hung' in record.getMessage() for record in caplog.records)
