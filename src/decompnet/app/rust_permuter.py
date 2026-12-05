@@ -1066,7 +1066,11 @@ def _rejudge(net, slug, name, fn, match):
     except NetworkError as error:
         log.warning('The judge could not take the Rust search\'s match for %s: %s', name, error)
         return False
-    return bool(verdict.get('exact') or verdict.get('new_match') or net._function(name, slug)['status'] == 'matched')
+    matched = bool(verdict.get('exact') or verdict.get('new_match') or net._function(name, slug)['status'] == 'matched')
+    from . import judge_parity
+    judge_parity.record(net, slug=slug, function=name, native=0, app=0 if matched else verdict.get('score'), source=source,
+                        origin='match')
+    return matched
 
 
 def _clear_claims(net, fn):

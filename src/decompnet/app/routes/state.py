@@ -165,6 +165,12 @@ def register(app: App) -> None:
         snapshot, = await app.imports('decompnet.ui_diagnostics', ('snapshot',))
         return JSONResponse({'slow_operations':await app.control(snapshot)})
 
+    @mcp.custom_route('/api/judge-parity', methods=['GET'])
+    async def api_judge_parity(request):
+        if bad := guard(request):return bad
+        report, = await app.imports('decompnet.app.judge_parity', ('report',))
+        return JSONResponse(await call(report,net))
+
     @mcp.custom_route('/api/header-storage', methods=['GET','POST'])
     async def api_header_storage(request):
         header_cleanup, = await app.imports('decompnet.app', ('header_cleanup',))

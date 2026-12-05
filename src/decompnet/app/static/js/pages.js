@@ -360,6 +360,7 @@ async function showSettingsPage() {
   const st = await loadState();
   loadDatabaseStorage().catch(error=>{$('databaseStorageEstimate').textContent=error.message;});
   loadHeaderStorage().catch(error=>{$('headerStorageEstimate').textContent=error.message;});
+  loadJudgeParity().catch(error=>{$('judgeParityContext').textContent=`— ${error.message}`;});
   loadDatabaseCleanup().catch(error=>{$('databaseCleanupEstimate').textContent=error.message;});
   loadMatchLibrary().catch(error=>{$("matchLibraryCount").textContent=error.message;});
   loadCompilerService().catch(error=>{$("compilerService").innerHTML=`<p class="small">${esc(error.message)}</p>`;});

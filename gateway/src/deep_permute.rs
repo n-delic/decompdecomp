@@ -399,6 +399,8 @@ pub trait Judge: Send + Sync {
     fn judge_family(&self, source: &str, _family: &str) -> Verdict {
         self.judge(source)
     }
+    /// The native judge's score for a candidate this judge also scored (`app/judge_parity.py` keeps both). No answer is read.
+    fn parity(&self, _source: &str, _native: i64, _app: Option<i64>) {}
     /// A batch of the records natively judged candidates leave (`app/deep_records.py` writes them as `Search._score` would have):
     /// `items` and the texts of the `bases` they were measured against. How many were written (0: not written, never an error).
     fn records(&self, _items: &[Value], _bases: &serde_json::Map<String, Value>) -> usize {
@@ -477,6 +479,14 @@ impl ProcJudge {
 impl Judge for ProcJudge {
     fn judge(&self, source: &str) -> Verdict {
         self.ask(source, None)
+    }
+
+    fn parity(&self, source: &str, native: i64, app: Option<i64>) {
+        let mut guard = self.io.lock().unwrap();
+        if let Some((stdin, _)) = guard.as_mut() {
+            let note = json!({"cmd": "parity", "source": source, "native": native, "app": app});
+            let _ = writeln!(stdin, "{note}").and_then(|_| stdin.flush()); // advisory: a lost note never ends a search
+        }
     }
 
     fn judge_family(&self, source: &str, family: &str) -> Verdict {

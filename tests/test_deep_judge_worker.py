@@ -136,3 +136,19 @@ def test_forgetting_the_held_history_makes_the_next_write_read_the_saved_one(mon
     assert (id(store), 5) not in search_evidence._HISTORY and (id(store), 6) in search_evidence._HISTORY
     search_evidence.forget_history(store, 99)  # nothing held: nothing to do
     search_evidence._HISTORY.pop((id(store), 6), None)
+
+
+def test_a_parity_note_is_kept_and_never_answered():
+    class Judge:
+        notes = []
+
+        def __call__(self, source):
+            return {'score': 4, 'matched': False}
+
+        def parity(self, source, native, app):
+            self.notes.append((source, native, app))
+    judge = Judge()
+    answers = run(judge, json.dumps({'cmd': 'parity', 'source': 'int f;', 'native': 3, 'app': 4}),
+                  json.dumps({'id': 1, 'source': 'x'}))
+    assert answers == [{'id': 1, 'score': 4, 'matched': False}]  # the Rust side reads replies by id: a reply here would desync it
+    assert judge.notes == [('int f;', 3, 4)]

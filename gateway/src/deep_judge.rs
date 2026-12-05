@@ -489,6 +489,9 @@ impl Shared {
         }
         if let Some(native) = native {
             let said = if native.exact { 0 } else { native.score.max(1) };
+            if verdict.fatal.is_none() {
+                self.recorder.parity(source, said, verdict.score);
+            }
             if verdict.score != Some(said) {
                 self.counters.mismatches.fetch_add(1, Ordering::Relaxed);
                 eprintln!("deep judge: native score {said} but the app's judge says {:?} (the app's is kept)", verdict.score);

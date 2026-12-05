@@ -11,6 +11,8 @@ Protocol, JSON lines on stdin/stdout, one request at a time:
   in   {"cmd": "records", "items": [...], "bases": {sha256: C}}
                                               out  {"cmd": "records", "written": N[, "error": str]}   (deep_records.py: the rows a
                                               natively judged candidate leaves, written in bulk, as `_score` would have)
+  in   {"cmd": "parity", "source": C, "native": int, "app": int|null}
+                                              no reply: the Rust judge's score beside this one's, kept by judge_parity.py
   in   {"cmd": "shutdown"}                    ends after the request it is on (stdin closing does too)
 `score` null: it did not compile. `fatal`: the function can no longer be searched (it is not open any more); the Rust side ends with it.
 
@@ -62,6 +64,10 @@ def serve(judge, source=None, sink=None) -> None:
                 sink.write(json.dumps(reply) + '\n')
                 sink.flush()
                 continue
+            if message.get('cmd') == 'parity':  # no reply: the Rust side never waits for one (judge_parity.py)
+                if hasattr(judge, 'parity'):
+                    judge.parity(message.get('source') or '', message.get('native'), message.get('app'))
+                continue
             if 'id' not in message:
                 continue
             reply = {'id': message['id'], 'score': None, 'matched': False}
@@ -108,6 +114,11 @@ class NetJudge:
         self.search = deep_permuter.Search(self.net, 24 * 60, NO_BEST, Quiet(), fn)
         self.search.best = self.search.starting_score = fn['best_score']
         self.search.baseline_measured = True
+
+    def parity(self, source, native, app):
+        from . import judge_parity
+        judge_parity.record(self.net, slug=self.slug, function=self.name, native=native, app=app, source=source,
+                            platform=self.proj['platform'] if self.proj else None)
 
     def _agent(self, name):
         """The permuter's local agent. The Rust process starts one judge per worker at once, and each asks for the same name: the
