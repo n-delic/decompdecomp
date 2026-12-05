@@ -583,13 +583,15 @@ def register(app: App) -> None:
         if not 0 <= tolerance <= 8:
             raise NetworkError("The tolerance is 0 to 8 pixels")
         text = str(data.get("input") or "")[:20000]
+        bisect = bool(data.get("bisect"))
         with jobs._lock:
             if (running := jobs.active(("shiftability-check",), project=slug)):
                 return {"job": running["id"]}
             return {"job": jobs.start(
                 "shiftability-check",
                 lambda log: shiftability_check.check(
-                    net, slug, delta=delta, sections=sections, tasks=tasks, inputs=text, tolerance=tolerance, log=log
+                    net, slug, delta=delta, sections=sections, tasks=tasks, inputs=text, tolerance=tolerance,
+                    bisect=bisect, log=log,
                 ),
                 project=slug,
             )}

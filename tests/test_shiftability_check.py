@@ -49,7 +49,7 @@ def test_n64_crc_recomputes_header_checksums():
 
 def test_parse_shift_spec(tmp_path):
     mod = _load_export_build(tmp_path, {"image": "baserom.z64", "segments": [], "functions": [], "symbols": {}})
-    assert mod.parse_shift_spec("text=0x1000,bss=20") == {"text": 0x1000, "bss": 32}
+    assert mod.parse_shift_spec("text=0x1000,bss=20,rom=0x2000") == {"text": 0x1000, "bss": 32, "rom": 0x2000}
     assert mod.parse_shift_spec("data=0,rodata=16") == {"rodata": 16}
     assert mod.parse_shift_spec("") == {}
     with pytest.raises(ValueError):
@@ -132,10 +132,32 @@ def test_linker_script_shifts_sections_and_tracks_pinned(tmp_path, monkeypatch):
     assert ".tail 0x5000 : AT(0x5000)" in ld_bss
     assert info_bss["rom_growth"] == 0
 
+    # ROM-offset shift leaves main code VRAM/AT untouched and shifts downstream ROM segments
+    info_rom: dict = {}
+    ld_rom = mod.linker_script(provides, placed, [], shift={"rom": 0x2000}, shift_info=info_rom)
+    assert ".main 0x80000400 : AT(0x1000)" in ld_rom
+    assert ". = 0x0; build/src/fn1.o(.text)" in ld_rom
+    assert ".tail 0x7000 : AT(0x7000)" in ld_rom
+    assert "tail_ROM_START = 0x7000;" in ld_rom
+    assert info_rom["rom_growth"] == 0x2000
+    assert info_rom["rom_segments_shifted"] == 1
+
+    # Bisection shift_after only shifts items at or after the boundary VRAM
+    fn2 = tmp_path / "build/src/fn2.o"
+    fn2.write_bytes(b"")
+    placed2 = [(0x80000400, 0x1000, "build/src/fn1.o"), (0x80000800, 0x1400, "build/src/fn2.o")]
+    info_after: dict = {}
+    ld_after = mod.linker_script(
+        provides, placed2, [], shift={"text": 0x1000}, shift_info=info_after, shift_after=0x80000800
+    )
+    assert ". = 0x0; build/src/fn1.o(.text)" in ld_after
+    assert ". = 0x1400; build/src/fn2.o(.text)" in ld_after
+    assert info_after["candidates"] == [0x80000400, 0x80000800]
+
 
 def test_normalize_sections_and_delta():
-    assert shiftability_check.normalize_sections("bss, text, bss") == ["text", "bss"]
-    assert shiftability_check.normalize_sections(None) == ["text", "data", "rodata", "bss"]
+    assert shiftability_check.normalize_sections("bss, text, bss, rom") == ["text", "bss", "rom"]
+    assert shiftability_check.normalize_sections(None) == ["text", "data", "rodata", "bss", "rom"]
     assert shiftability_check.normalize_delta("0x1004") == 0x1010
     with pytest.raises(NetworkError):
         shiftability_check.normalize_sections("nope")
@@ -184,3 +206,34 @@ def test_summary_and_image_path(tmp_path: Path):
     assert shiftability_check.image_path(tmp_path, "text_frame000600.png") == img
     assert shiftability_check.image_path(tmp_path, "../escape.png") is None
     assert shiftability_check.image_path(tmp_path, "bad.txt") is None
+
+
+def test_fault_resolution_and_bisection():
+    errors = ["Core Error: invalid instruction at PC=80002410", "TLB miss at 0x80001420"]
+    addrs = shiftability_check.extract_fault_addresses(errors)
+    assert addrs == [0x80002410, 0x80001420]
+
+    functions = [(0x80000400, 0x100, "boot_main"), (0x80001400, 0x80, "dma_load")]
+    resolved = shiftability_check.resolve_symbol(0x80002410, functions, delta=0x1000)
+    assert resolved == {"name": "dma_load", "vram": "0x80001400", "offset": "+0x10", "raw": "0x80002410"}
+
+    stalled = shiftability_check.classify_probe(
+        "text", 0x1000, [{"task": 600, "missing": "shifted"}],
+        info={"pinned_count": 1, "pinned": [{"name": "dma_load", "address": "0x80001400", "kind": "symbol"}]},
+        emulator_info={"vis": 12, "timed_out": False, "errors": errors},
+        functions=functions,
+    )
+    assert stalled["status"] == "stalled"
+    assert "dma_load" in stalled["detail"]
+    assert stalled["pinned"][0]["is_function"] is True
+    assert stalled["emulator"]["faults"][0]["name"] == "dma_load"
+
+    # Binary search finds the exact culprit boundary where shifting at/after it stops failing
+    candidates = [0x80000400 + i * 0x100 for i in range(16)]
+    culprit = candidates[11]
+    found = shiftability_check.bisect_boundary(candidates, lambda v: v > culprit, max_steps=8)
+    assert found is not None
+    assert found["vram"] == culprit
+    assert found["first_safe_vram"] == candidates[12]
+    assert found["exact"] is True
+    assert found["steps"] <= 5

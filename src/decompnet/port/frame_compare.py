@@ -446,7 +446,8 @@ def run_port(game: Path, rom: Path, points: list[int], inputs: str, folder: Path
 
 
 def run_console(rom: Path, points: list[int], inputs: str, folder: Path, clock: str = "vi", *, stop=lambda: False,
-                extra_env: dict[str, str] | None = None, seeds_at: int | None = None) -> dict[int, Path]:
+                extra_env: dict[str, str] | None = None, seeds_at: int | None = None,
+                run_info: dict | None = None) -> dict[int, Path]:
     """The ROM in the reversing emulator, its RAM written at each point (retraces, or the game's frames). With `seeds_at` (the
     address of the game's seeding function) the first argument of each call is written to `folder/seeds.txt`, one a line in call
     order, for the port's PORT_SEED_REPLAY (tools/n64_record_seeds.py)."""
@@ -463,7 +464,9 @@ def run_console(rom: Path, points: list[int], inputs: str, folder: Path, clock: 
             (folder / "seeds.txt").write_text("".join(f"{int(h.args[0]) & 0xFFFFFFFF}\n" for h in run.hits))
             (folder / "seed_vis.txt").write_text("".join(f"{h.vi}\n" for h in run.hits))
     else:
-        emulator.run(rom, max(points) + 1, inputs=inputs, dumps=dumps, stop=stop, extra_env=extra_env)
+        run = emulator.run(rom, max(points) + 1, inputs=inputs, dumps=dumps, stop=stop, extra_env=extra_env)
+    if run_info is not None:
+        run_info.update(vis=run.vis, timed_out=bool(run.timed_out), errors=list(run.errors)[:20])
     return {n: p for n, p in dumps.items() if p.exists()}
 
 

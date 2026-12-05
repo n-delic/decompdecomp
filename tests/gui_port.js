@@ -218,10 +218,10 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    const step=t.c.$('portSteps').children.map(c=>c.children[1]).find(c=>c&&c.children[0].children[0].textContent==='Survives size changes');
    assert.ok(step,'the shiftability step is listed');assert.equal(step.children[0].children[1].textContent,'75%','3 of 4 shifted builds pass');
    assert.ok(step.children.some(c=>c.children&&c.children.includes(t.c.$('portShiftability'))),'Check shiftability sits in its step');
-   t.c.$('portShiftabilityDelta').value='8192';t.c.$('portShiftabilitySections').value='text,bss';t.c.$('portShiftabilityTasks').value='1500';
-   t.c.$('portShiftabilityInput').value='300:START';t.c.$('portShiftabilityTolerance').value='1';
+   t.c.$('portShiftabilityDelta').value='8192';t.c.$('portShiftabilitySections').value='text,bss,rom';t.c.$('portShiftabilityTasks').value='1500';
+   t.c.$('portShiftabilityInput').value='300:START';t.c.$('portShiftabilityTolerance').value='1';t.c.$('portShiftabilityBisect').checked=true;
    const checking=t.run('checkShiftability()');for(let i=0;i<6;i++)await Promise.resolve();
-   assert.equal(JSON.stringify(t.bodies[t.calls.indexOf('/api/shiftability-check')]),'{"slug":"a","delta":8192,"sections":"text,bss","tasks":1500,"input":"300:START","tolerance":1}');
+   assert.equal(JSON.stringify(t.bodies[t.calls.indexOf('/api/shiftability-check')]),'{"slug":"a","delta":8192,"sections":"text,bss,rom","tasks":1500,"input":"300:START","tolerance":1,"bisect":true}');
    assert.equal(t.c.$('portShiftability').disabled,true,'one shiftability check at a time');assert.equal(t.c.$('portShiftabilityStop').hidden,false);
    await t.run('stopShiftability()');assert.deepEqual(cancels,['sh1'],'Stop cancels the shiftability check');
    follow.resolve({});await checking;

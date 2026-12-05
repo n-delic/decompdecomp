@@ -967,10 +967,11 @@ async function checkShiftability(existing = null) {
     const body = {
       slug,
       delta: Number($("portShiftabilityDelta").value) || 4096,
-      sections: $("portShiftabilitySections").value || "text,data,rodata,bss",
+      sections: $("portShiftabilitySections").value || "text,data,rodata,bss,rom",
       tasks: Number($("portShiftabilityTasks").value) || 2000,
       input: $("portShiftabilityInput").value || "",
       tolerance: Number($("portShiftabilityTolerance").value),
+      bisect: !!$("portShiftabilityBisect")?.checked,
     };
     const result = existing ? { job: existing.id } : await api("/api/shiftability-check", { method: "POST", body });
     if (result.job) { shiftabilityJob = result.job; await followJob(result.job, log, null, () => S.slug === slug); }
@@ -992,21 +993,41 @@ async function stopShiftability() {
 }
 
 function openPortShiftability(shift) {
+  const fnLink = (name) => `<button class="ghost small-btn mono" type="button" data-shift-fn="${esc(name)}">${esc(name)}</button>`;
   const rows = (shift.probes || []).map((p) => {
     const firstDiff = (p.differing || []).find((d) => d.file);
     const diffBtn = firstDiff
       ? `<button class="ghost small-btn" type="button" data-shift-picture="${esc(firstDiff.file)}">Show diff</button>`
       : "";
-    const pinned = p.pinned_count ? `${p.pinned_count} pinned` : "0";
+    let pinnedCell = "0";
+    if (p.pinned_count) {
+      const items = (p.pinned || []).map((s) => {
+        const label = s.is_function ? fnLink(s.name) : `<span class="mono">${esc(s.name)}</span>`;
+        return `<li>${label} <span class="muted mono">${esc(s.address)}</span> <span class="muted">(${esc(s.kind)})</span></li>`;
+      }).join("");
+      pinnedCell = `<details><summary>${p.pinned_count} pinned</summary><ul class="small">${items}</ul></details>`;
+    }
+    const notes = [esc(p.detail || "")];
+    const faults = (p.emulator?.faults || []).filter((f) => f.name);
+    if (faults.length) {
+      notes.push(`Fault: ${faults.slice(0, 3).map((f) => `${fnLink(f.name)} <span class="muted mono">${esc(f.offset || "")}</span>`).join(", ")}`);
+    }
+    if (p.bisect) {
+      const who = p.bisect.symbol ? `${fnLink(p.bisect.symbol)} <span class="muted mono">(${esc(p.bisect.vram_hex)})</span>` : `<span class="mono">${esc(p.bisect.vram_hex)}</span>`;
+      notes.push(`Bisect boundary: ${who} (${p.bisect.steps} steps)`);
+    }
     return `<tr><td class="mono">.${esc(p.section)}</td><td class="mono">+0x${(p.delta || 0).toString(16).toUpperCase()}</td>`
-      + `<td>${esc((p.status || "").replace("_", " "))}</td><td>${esc(pinned)}</td>`
-      + `<td class="small">${esc(p.detail || "")}</td><td>${diffBtn}</td></tr>`;
+      + `<td>${esc((p.status || "").replace("_", " "))}</td><td>${pinnedCell}</td>`
+      + `<td class="small">${notes.join("<br>")}</td><td>${diffBtn}</td></tr>`;
   }).join("");
   const drawer = dialog("Shiftability check",
-    `<p class="small muted">Each probe inserts padding into one section, relinks the ROM, updates its boot checksum, and compares emulator frames against the original ROM.</p>`
+    `<p class="small muted">Each probe inserts padding into one section (or between ROM segments for .rom), relinks the ROM, updates its boot checksum, and compares emulator frames against the original ROM.</p>`
     + `<table class="data-table"><thead><tr><th scope="col">Section</th><th scope="col">Shift</th>`
     + `<th scope="col">Result</th><th scope="col">Pinned</th><th scope="col">Details</th><th></th></tr></thead>`
     + `<tbody>${rows}</tbody></table><div id="portShiftPictureView"></div>`);
+  drawer.querySelectorAll("[data-shift-fn]").forEach((button) => { button.onclick = () => {
+    closeDialog(); openFn(button.dataset.shiftFn);
+  }; });
   drawer.querySelectorAll("[data-shift-picture]").forEach((button) => { button.onclick = async () => {
     button.disabled = true;
     try {
