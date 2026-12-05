@@ -349,13 +349,33 @@ def _end(process):
             pass
 
 
-def _progress(function_log, event, minutes, variants):
+def _percent(score, n_insns):
+    """deep_permuter.Search.metrics' percent: the ordinary score scale, a near miss never rounded up to 100%."""
+    if score is None or not n_insns:
+        return None
+    from .. import scoring
+    top = max(1, n_insns) * scoring.PENALTY_INSERTION
+    return 100.0 if score == 0 else min(99.9, int(max(0, 100 * (1 - score / top)) * 10) / 10)
+
+
+def _progress(function_log, event, minutes, variants, start=None, n_insns=None, improvements=0):
+    """The card's fields, as the Python search reports them: without the starting score and the percentages the card showed
+    "— → —" for every Rust search. The rates are the child's own (it compiles on its own threads, which the app's compile
+    pool, and so the pass's "compiles/s", never sees)."""
     report = getattr(function_log, 'progress', None)
     if report is None:
         return
-    report({'phase': 'rust search', 'tested': int(event.get('tried') or 0), 'compiled': int(event.get('compiled') or 0),
-            'best_score': event.get('best'), 'current_family': event.get('family') or '', 'variant_limit': variants,
-            'seconds_left': max(0, round(minutes * 60 - float(event.get('elapsed') or 0))), 'engine': 'rust'})
+    best = event.get('best')
+    best = start if best is None else best
+    elapsed = float(event.get('elapsed') or 0)
+    tested, compiled = int(event.get('tried') or 0), int(event.get('compiled') or 0)
+    report({'phase': 'rust search', 'tested': tested, 'compiled': compiled,
+            'starting_score': start, 'starting_percent': _percent(start, n_insns),
+            'best_score': best, 'best_percent': _percent(best, n_insns), 'improvements': improvements,
+            'candidates_per_second': tested / elapsed if elapsed > 0 else 0.0,
+            'compiles_per_second': compiled / elapsed if elapsed > 0 else 0.0,
+            'current_family': event.get('family') or '', 'variant_limit': variants,
+            'seconds_left': max(0, round(minutes * 60 - elapsed)), 'engine': 'rust'})
 
 
 def _acquire(semaphore, function_log):
@@ -402,7 +422,8 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
     command += ['--workers', str(workers(maximum, _enter()))]
     started = time.monotonic()
     process = native = None
-    state = {'tried': 0, 'best': fn['best_score'], 'match': None, 'done': None, 'started': False}
+    state = {'tried': 0, 'best': fn['best_score'], 'match': None, 'done': None, 'started': False,
+             'start': fn['best_score'], 'n_insns': dict(fn).get('n_insns')}
     try:
         function_log.check_cancel()
         native = _native_judge(exe, net, slug, name)
@@ -476,8 +497,10 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
         elif kind == 'progress':
             state['tried'] = int(event.get('tried') or state['tried'])
             if event.get('best') is not None:
+                if state['best'] is not None and event['best'] < state['best']:
+                    state['improvements'] = state.get('improvements', 0) + 1
                 state['best'] = event['best']
-            _progress(function_log, event, minutes, max_variants)
+            _progress(function_log, event, minutes, max_variants, state.get('start'), state.get('n_insns'), state.get('improvements', 0))
             now = time.monotonic()
             if now - last_line >= PROGRESS_LINE_SECONDS:
                 last_line = now

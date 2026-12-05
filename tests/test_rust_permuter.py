@@ -618,3 +618,21 @@ def test_a_python_search_announces_itself_in_the_log(net, monkeypatch):
     monkeypatch.setattr(deep_permuter, '_run', lambda *a, **k: {'tested': 0, 'matched': False})
     deep_permuter._rust_or_python(net, 'game', 'f0', 1, 10, log, 1, {})
     assert log.lines[0] == 'Search engine: Python (DECOMP_RUST_PERMUTER=off).'
+
+
+def test_rust_progress_gives_the_card_its_scores_percentages_and_rates():
+    # Without them every Rust search's card read "— → —" and the pass said 0 compiles/s while the children compiled.
+    seen = []
+
+    class Reporter:
+        def progress(self, value):
+            seen.append(value)
+
+    event = {'tried': 300, 'compiled': 240, 'best': 500, 'elapsed': 60, 'family': 'local_weight_ladder'}
+    rust_permuter._progress(Reporter(), event, 10, 750, 810, 62, 1)
+    value = seen[0]
+    assert (value['starting_score'], value['best_score'], value['improvements']) == (810, 500, 1)
+    assert value['starting_percent'] == 86.9 and value['best_percent'] == 91.9
+    assert value['candidates_per_second'] == 5 and value['compiles_per_second'] == 4
+    rust_permuter._progress(Reporter(), {'tried': 0, 'best': None}, 10, 750, 810, 62)
+    assert seen[1]['best_score'] == 810 and seen[1]['compiles_per_second'] == 0

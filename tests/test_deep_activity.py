@@ -135,3 +135,20 @@ def test_pass_throughput_supersedes_the_last_workers_snapshot():
     activity.publish({})
     assert snapshots[-1]['throughput']['active_compiles'] == 1
     assert snapshots[-1]['throughput']['rank_batches'] == 2
+
+
+def test_rust_searches_add_their_own_rates_to_the_pass_throughput():
+    # Their compiles run outside the app's compile pool, so the pass read 0 compiles/s while they worked.
+    snapshots = []
+
+    class Log:
+        def progress(self, value):
+            snapshots.append(value)
+
+    activity = Activity(Log())
+    activity.update('a', {'engine': 'rust', 'candidates_per_second': 30.0, 'compiles_per_second': 25.0})
+    activity.update('b', {'engine': 'rust', 'candidates_per_second': 10.0, 'compiles_per_second': 5.0})
+    activity.update('c', {'phase': 'random rewrites'})
+    activity.publish({})
+    throughput = snapshots[-1]['throughput']
+    assert (throughput['rust_searches'], throughput['rust_candidates_per_second'], throughput['rust_compiles_per_second']) == (2, 40.0, 30.0)

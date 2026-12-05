@@ -94,6 +94,12 @@ class Activity:
         summary = dict(self.summary)
         if pool := getattr(self.log, 'compile_pool', None):
             summary['throughput'] = pool.metrics.snapshot()
+        rust = [w for w in self.active.values() if w.get('engine') == 'rust']
+        if rust:
+            # Rust searches compile on their own threads, outside the pool above: their rates, beside the pool's.
+            summary['throughput'] = {**summary.get('throughput', {}), 'rust_searches': len(rust),
+                                     'rust_candidates_per_second': sum(float(w.get('candidates_per_second') or 0) for w in rust),
+                                     'rust_compiles_per_second': sum(float(w.get('compiles_per_second') or 0) for w in rust)}
         if prep := summary.get('preparation'):
             # The scanner only appends. Copy the published prefix so counts and names agree.
             summary['preparation'] = {**prep, 'candidates': self.candidates[:prep['eligible']]}

@@ -35,3 +35,6 @@ line=text({compile_groups:10,compile_group_tickets:35,batch_alone:6,batch_alone_
 assert.match(line,/3\.5 candidates per compile group, 6 compiled alone after a batch \(5 use file-local data\), 2 not batchable/);
 assert.match(line,/lookahead: 30 used, 6 compiled and dropped, 4 cancelled queued/);
 assert.doesNotMatch(text({active_compiles:1}),/per compile group/);
+// Rust searches compile outside the pool: their own rates lead the line, and a pass without them reads as before.
+assert.match(text({rust_searches:3,rust_candidates_per_second:42,rust_compiles_per_second:35}),/^3 Rust searches: 42\.0 candidates\/s, 35\.0 compiles\/s/);
+assert.doesNotMatch(text({active_proposal_workers:1}),/Rust/);
