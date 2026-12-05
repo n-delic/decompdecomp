@@ -162,6 +162,13 @@ function renderPortReadiness(report) {
     if (recomp.found_examples.length) facts.append(portRow("  not in the split", recomp.found_examples.join(", ")
       + (recomp.found > recomp.found_examples.length ? ", ..." : "")));
   }
+  const shift = report.shiftability;
+  if (shift && shift.total) {
+    facts.append(portRow("Survives size changes", `${shift.passed} of ${shift.total} shifted builds pass`
+      + (shift.failed ? `, ${shift.failed} failed` : "")
+      + ` (+0x${(shift.settings?.delta || 0).toString(16).toUpperCase()} bytes; `
+      + `${new Date(shift.at * 1000).toLocaleString()})`));
+  }
   const assets = report.assets;
   if (assets) facts.append(portRow("Asset map", `${assets.resources} resources, `
     + Object.entries(assets.groups).map(([g, b]) => `${g} ${b.toLocaleString()} bytes`).join(", ")
@@ -220,7 +227,7 @@ function needsRenamedCalls(link) {
 function portSteps(report) {
   const code = report.code, pc = report.pc, link = report.link, assets = report.assets, calls = report.calls;
   const behaviour = report.behaviour, compared = behaviour ? behaviour.same + behaviour.differs : 0, pictures = report.pictures;
-  const scan = report.render_scan;
+  const scan = report.render_scan, shift = report.shiftability;
   const library = code.replaced + code.native + (code.glue || 0);
   const steps = [
     { title: "The game's code in C", pct: pct(code.c, code.total),
@@ -273,6 +280,18 @@ function portSteps(report) {
         title: "Show the pictures that differ: the console's, the port's and their difference", open: () => openPortPictures(pictures)} : null,
       buttons: report.pictures_available ? ["portPictures", "portPicturesStop", "portPicturesSettings"] : [],
       logs: ["portPicturesLog"] },
+    ...(report.mode === "project" ? [] : [{ title: "Survives size changes",
+      pct: shift && shift.total ? pct(shift.passed, shift.total) : null,
+      detail: !report.shiftability_available ? "needs a rebuildable ROM export and a reversing emulator for this console"
+        : !shift || !shift.total ? "not checked yet: Check shiftability pads .text, .data, .rodata and .bss one at a time and checks whether the ROM still runs and draws the same frames"
+        : `${shift.passed} of ${shift.total} shifted builds pass`
+          + (shift.failed ? ` (${shift.probes.filter((p) => !p.passed).map((p) => `.${p.section}: ${p.status.replace("_", " ")}`).join(", ")})` : "")
+          + ` (+0x${(shift.settings?.delta || 0).toString(16).toUpperCase()} bytes)`,
+      drawer: shift?.probes?.length ? {label: `${shift.passed}/${shift.total} probes`,
+        title: "Show each shifted section's result, pinned symbols, and any differing frames",
+        open: () => openPortShiftability(shift)} : null,
+      buttons: report.shiftability_available ? ["portShiftability", "portShiftabilityStop", "portShiftabilitySettings"] : [],
+      logs: ["portShiftabilityLog"] }]),
     { title: "Assets extracted", pct: assets ? (assets.extracted && assets.extracted.current ? pct(assets.extracted.mapped, assets.extracted.total)
         : assets.written ? 50 : 0) : 0,
       detail: assets ? `${assets.resources} resources mapped` + (assets.extracted && assets.extracted.current
@@ -400,11 +419,11 @@ function renderPortSteps(report, steps = portSteps(report)) {
   if (!list) return;
   const parked = $("portParked");
   for (const id of ["portDrafts", "portCompile", "portRenameCalls", "portFixCalls", "portAssets", "portExtract", "portPlay", "portBeside", "portStop",
-    "portBehaviour", "portBehaviourStop", "portBehaviourSettings", "portScan", "portScanStop", "portScanSettings", "portPictures", "portPicturesStop", "portPicturesSettings", "portRecompile", "portRecompileStop"]) {
+    "portBehaviour", "portBehaviourStop", "portBehaviourSettings", "portScan", "portScanStop", "portScanSettings", "portPictures", "portPicturesStop", "portPicturesSettings", "portShiftability", "portShiftabilityStop", "portShiftabilitySettings", "portRecompile", "portRecompileStop"]) {
     if (parked && $(id)) parked.append($(id));  // back where they wait, then into their step
   }
   for (const id of ["portDraftLog", "portCompileLog", "portRenameLog", "portFixCallsLog", "portAssetsLog", "portExtractLog", "portPlayLog",
-    "portBehaviourLog", "portScanLog", "portPicturesLog", "portRecompileLog", "portDiscoveries"]) {
+    "portBehaviourLog", "portScanLog", "portPicturesLog", "portShiftabilityLog", "portRecompileLog", "portDiscoveries"]) {
     if (parked && $(id)) parked.append(...withWork($(id)));
   }
   const shown = steps.filter((s) => !s.diagnostic && s.pct != null);
@@ -932,6 +951,72 @@ function openPortPictures(pictures) {
   }; });
 }
 
+/* Check shiftability (app/shiftability_check.py): rebuild with padded sections and compare emulator frames. */
+let shiftabilityJob = null;
+
+async function checkShiftability(existing = null) {
+  if (shiftabilityJob) return;
+  const slug = S.slug, log = $("portShiftabilityLog"), stop = $("portShiftabilityStop");
+  shiftabilityJob = existing ? existing.id : "starting";
+  log.hidden = false; log._showJobProgress = true;
+  showJobError(log, "");
+  stop.hidden = false; stop.disabled = false; stop.textContent = "Stop checking";
+  const finish = beginWork(log, "Testing shifted ROM builds in the emulator", [$("portShiftability")], "Checked.");
+  if (existing?.progress) updateWorkProgress(log, existing.progress);
+  try {
+    const body = {
+      slug,
+      delta: Number($("portShiftabilityDelta").value) || 4096,
+      sections: $("portShiftabilitySections").value || "text,data,rodata,bss",
+      tasks: Number($("portShiftabilityTasks").value) || 2000,
+      input: $("portShiftabilityInput").value || "",
+      tolerance: Number($("portShiftabilityTolerance").value),
+    };
+    const result = existing ? { job: existing.id } : await api("/api/shiftability-check", { method: "POST", body });
+    if (result.job) { shiftabilityJob = result.job; await followJob(result.job, log, null, () => S.slug === slug); }
+  } catch (error) {
+    showJobError(log, error.message);
+  } finally {
+    shiftabilityJob = null; finish();
+    stop.hidden = true;
+  }
+  if (S.slug === slug) loadPortReadiness();
+}
+
+async function stopShiftability() {
+  const stop = $("portShiftabilityStop");
+  if (!shiftabilityJob || shiftabilityJob === "starting") return;
+  stop.disabled = true; stop.textContent = "Stopping…";
+  try { await api("/api/job/cancel", { method: "POST", body: { id: shiftabilityJob } }); }
+  catch (error) { showJobError($("portShiftabilityLog"), error.message); stop.disabled = false; stop.textContent = "Stop checking"; }
+}
+
+function openPortShiftability(shift) {
+  const rows = (shift.probes || []).map((p) => {
+    const firstDiff = (p.differing || []).find((d) => d.file);
+    const diffBtn = firstDiff
+      ? `<button class="ghost small-btn" type="button" data-shift-picture="${esc(firstDiff.file)}">Show diff</button>`
+      : "";
+    const pinned = p.pinned_count ? `${p.pinned_count} pinned` : "0";
+    return `<tr><td class="mono">.${esc(p.section)}</td><td class="mono">+0x${(p.delta || 0).toString(16).toUpperCase()}</td>`
+      + `<td>${esc((p.status || "").replace("_", " "))}</td><td>${esc(pinned)}</td>`
+      + `<td class="small">${esc(p.detail || "")}</td><td>${diffBtn}</td></tr>`;
+  }).join("");
+  const drawer = dialog("Shiftability check",
+    `<p class="small muted">Each probe inserts padding into one section, relinks the ROM, updates its boot checksum, and compares emulator frames against the original ROM.</p>`
+    + `<table class="data-table"><thead><tr><th scope="col">Section</th><th scope="col">Shift</th>`
+    + `<th scope="col">Result</th><th scope="col">Pinned</th><th scope="col">Details</th><th></th></tr></thead>`
+    + `<tbody>${rows}</tbody></table><div id="portShiftPictureView"></div>`);
+  drawer.querySelectorAll("[data-shift-picture]").forEach((button) => { button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const got = await api(`/api/shiftability-check/image?slug=${encodeURIComponent(S.slug)}&file=${encodeURIComponent(button.dataset.shiftPicture)}`);
+      const view = drawer.querySelector("#portShiftPictureView");
+      view.innerHTML = `<img alt="original ROM, shifted ROM, and their difference" style="max-width:100%;image-rendering:pixelated" src="${got.url}">`;
+    } catch (error) { toast(error.message); } finally { button.disabled = false; }
+  }; });
+}
+
 async function fixRenamedCalls() {
   const slug = S.slug, log = $("portRenameLog");
   log.hidden = false; log._showJobProgress = true;
@@ -1215,6 +1300,7 @@ function attachPlay(play) {
   if (play.behaviour_job && !behaviourJob) checkBehaviour(play.behaviour_job);
   if (play.render_scan_job && !scanJob) scanRenderFaults(play.render_scan_job);
   if (play.pictures_job && !picturesJob) checkPictures(play.pictures_job);
+  if (play.shiftability_job && !shiftabilityJob) checkShiftability(play.shiftability_job);
   if (playJob) return;
   if (play.job) { playGame(play.job); return; }
   $("portStop").hidden = !play.url; playStopLabel();
@@ -1252,6 +1338,8 @@ if ($("portPanel")) {
   if ($("portScanStop")) $("portScanStop").onclick = stopScan;
   if ($("portPictures")) $("portPictures").onclick = () => checkPictures();
   if ($("portPicturesStop")) $("portPicturesStop").onclick = stopPictures;
+  if ($("portShiftability")) $("portShiftability").onclick = () => checkShiftability();
+  if ($("portShiftabilityStop")) $("portShiftabilityStop").onclick = stopShiftability;
   $("portAssets").onclick = writeAssetMap;
   $("portDrafts").onclick = draftPortData;
   $("portCompile").onclick = compileForPc;

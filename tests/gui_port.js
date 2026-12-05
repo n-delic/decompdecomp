@@ -206,6 +206,32 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    await t.run('loadPortReadiness()');await Promise.resolve();await Promise.resolve();
    assert.deepEqual(followed,['b9'],'a check running elsewhere is followed, not started again');
    assert.ok(!t.calls.includes('/api/behaviour-check'));}
+  {const t=setup();t.c.S.tab='porting';const follow=deferred(),cancels=[];t.c.followJob=()=>follow.promise;t.c.updateWorkProgress=()=>{};
+   const checked={...report,shiftability_available:true,shiftability:{total:4,passed:3,failed:1,at:1,
+     settings:{delta:4096,sections:['text','data','rodata','bss'],tasks:2000,input:'',tolerance:3},
+     probes:[{section:'text',delta:4096,status:'passed',passed:true,detail:'All 12 pictures match',pinned_count:0,differing:[]},
+             {section:'data',delta:4096,status:'passed',passed:true,detail:'All 12 pictures match',pinned_count:0,differing:[]},
+             {section:'rodata',delta:4096,status:'passed',passed:true,detail:'All 12 pictures match',pinned_count:0,differing:[]},
+             {section:'bss',delta:4096,status:'stalled',passed:false,detail:'Stalled',pinned_count:2,differing:[]}]}};
+   t.c.reply=async(url,opts)=>{if(url==='/api/shiftability-check')return {job:'sh1'};if(url==='/api/job/cancel'){cancels.push(opts.body.id);return {};}return checked;};
+   await t.run('loadPortReadiness()');
+   const step=t.c.$('portSteps').children.map(c=>c.children[1]).find(c=>c&&c.children[0].children[0].textContent==='Survives size changes');
+   assert.ok(step,'the shiftability step is listed');assert.equal(step.children[0].children[1].textContent,'75%','3 of 4 shifted builds pass');
+   assert.ok(step.children.some(c=>c.children&&c.children.includes(t.c.$('portShiftability'))),'Check shiftability sits in its step');
+   t.c.$('portShiftabilityDelta').value='8192';t.c.$('portShiftabilitySections').value='text,bss';t.c.$('portShiftabilityTasks').value='1500';
+   t.c.$('portShiftabilityInput').value='300:START';t.c.$('portShiftabilityTolerance').value='1';
+   const checking=t.run('checkShiftability()');for(let i=0;i<6;i++)await Promise.resolve();
+   assert.equal(JSON.stringify(t.bodies[t.calls.indexOf('/api/shiftability-check')]),'{"slug":"a","delta":8192,"sections":"text,bss","tasks":1500,"input":"300:START","tolerance":1}');
+   assert.equal(t.c.$('portShiftability').disabled,true,'one shiftability check at a time');assert.equal(t.c.$('portShiftabilityStop').hidden,false);
+   await t.run('stopShiftability()');assert.deepEqual(cancels,['sh1'],'Stop cancels the shiftability check');
+   follow.resolve({});await checking;
+   assert.equal(t.c.$('portShiftabilityStop').hidden,true);assert.equal(t.c.$('portShiftability').disabled,false);}
+  {const t=setup();t.c.S.tab='porting';const followed=[];t.c.followJob=async(job)=>{followed.push(job);};t.c.updateWorkProgress=()=>{};
+   let running=true;
+   t.c.reply=async()=>{const play=running?{shiftability_job:{id:'sh9',progress:{done:1,total:4}}}:{};running=false;return {...report,shiftability_available:true,play};};
+   await t.run('loadPortReadiness()');await Promise.resolve();await Promise.resolve();
+   assert.deepEqual(followed,['sh9'],'a shiftability check running elsewhere is followed, not started again');
+   assert.ok(!t.calls.includes('/api/shiftability-check'));}
   {const t=setup();t.c.S.tab='porting';
    t.c.reply=async()=>({...report,recomp_available:true,recomp:{functions:2125,found:12,
      succeeded:2100,total:2137,stubs:14,runtime:4,errors:1,error_examples:['generated.c: invalid operand'],files:42,at:1,folder:'/p/build/recomp',stub_examples:['func_8008AE70 (cop0)'],

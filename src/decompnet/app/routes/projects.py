@@ -566,6 +566,46 @@ def register(app: App) -> None:
             raise NetworkError("That picture isn't kept any more: run Check pictures again")
         return {"url": "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()}
 
+    def p_shiftability_check(slug, request, data):
+        """Check shiftability: rebuild with padded sections and compare emulator frames against the original ROM."""
+        from .. import shiftability_check
+        delta = shiftability_check.normalize_delta(
+            data.get("delta") if data.get("delta") not in (None, "") else shiftability_check.DEFAULT_DELTA
+        )
+        sections = shiftability_check.normalize_sections(data.get("sections"))
+        try:
+            tasks = int(data.get("tasks") or shiftability_check.DEFAULT_TASKS)
+            tolerance = int(data.get("tolerance") if data.get("tolerance") not in (None, "") else shiftability_check.TOLERANCE)
+        except (TypeError, ValueError):
+            raise NetworkError("How far to run and the tolerance are numbers") from None
+        if not 700 <= tasks <= 60000:
+            raise NetworkError("Run the game for 700 to 60,000 of its frames (graphics tasks)")
+        if not 0 <= tolerance <= 8:
+            raise NetworkError("The tolerance is 0 to 8 pixels")
+        text = str(data.get("input") or "")[:20000]
+        with jobs._lock:
+            if (running := jobs.active(("shiftability-check",), project=slug)):
+                return {"job": running["id"]}
+            return {"job": jobs.start(
+                "shiftability-check",
+                lambda log: shiftability_check.check(
+                    net, slug, delta=delta, sections=sections, tasks=tasks, inputs=text, tolerance=tolerance, log=log
+                ),
+                project=slug,
+            )}
+
+    def g_shiftability_image(slug, request, data):
+        """One side-by-side picture of the last Check shiftability, as a data URL."""
+        import base64
+
+        from .. import shiftability_check
+        with net.progress.view():
+            root = Path(net.project_row(slug)["root"])
+        path = shiftability_check.image_path(root, request.query_params.get("file", ""))
+        if path is None:
+            raise NetworkError("That picture isn't kept any more: run Check shiftability again")
+        return {"url": "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()}
+
     def g_port_readiness(slug, request, data):
         """What stands between the game and a port, and its Play build: still building (the job, for the panel to
         follow again after navigating away) or running (its address)."""
@@ -583,7 +623,8 @@ def register(app: App) -> None:
                           "export_job": jobs.active(("play-export",), project=slug),
                           "behaviour_job": jobs.active(("behaviour-check",), project=slug),
                           "render_scan_job": jobs.active(("render-scan",), project=slug),
-                          "pictures_job": jobs.active(("picture-check",), project=slug)}
+                          "pictures_job": jobs.active(("picture-check",), project=slug),
+                          "shiftability_job": jobs.active(("shiftability-check",), project=slug)}
         return report
 
     def p_rom_explorer(slug, request, data):
@@ -1701,6 +1742,8 @@ def register(app: App) -> None:
         "/api/render-scan": (p_render_scan, ["GET", "POST"]),
         "/api/picture-check": (p_picture_check, ["POST"]),
         "/api/picture-check/image": (g_picture_image, ["GET"]),
+        "/api/shiftability-check": (p_shiftability_check, ["POST"]),
+        "/api/shiftability-check/image": (g_shiftability_image, ["GET"]),
         "/api/compilermap": (p_compilermap, ["GET", "POST"]),
         "/api/verification": (p_verification, ["POST"]),
     }

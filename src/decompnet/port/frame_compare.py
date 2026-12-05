@@ -720,3 +720,74 @@ def compare_run(game: Path, rom: Path, points: list[int], inputs: str, work: Pat
                                     "beyond_pct": c["beyond_pct"], "file": name.name, "seeded": seeded,
                                     "near_pct": unmatched(a[2], b[2], a[0], a[1], tolerance) if tolerance else None})
     return results
+
+
+def compare_rom_dumps(program: Path, baseline: dict[int, Path], shifted: dict[int, Path], points: list[int],
+                      work: Path, out: Path, *, prefix: str = "", tolerance: int = 3,
+                      stop=lambda: False) -> list[dict]:
+    """Compare two emulator runs' RAM dumps (e.g. original ROM vs shifted ROM) at `points` using one renderer.
+
+    Both sides come from the reversing emulator, so they share identical pacing and hardware state; if a shift moved
+    framebuffers to new addresses, `only_a`/`only_b` pairs them in drawing order. Side-by-side PNGs (original, shifted,
+    difference x4) are written to `out` with optional `prefix`.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
+    results: list[dict] = []
+    runs: list[list[int]] = []
+    for n in points:
+        if runs and n == runs[-1][-1] + 1:
+            runs[-1].append(n)
+        else:
+            runs.append([n])
+    for run in runs:
+        if stop():
+            break
+        gone = [n for n in run if n not in baseline or n not in shifted]
+        if gone:
+            results += [{"task": n, "missing": "baseline" if n not in baseline else "shifted"} for n in gone]
+            continue
+        carried: tuple[dict, dict] = ({}, {})
+        drawn = []
+        pair = (Renderer(program, work, "baseline"), Renderer(program, work, "shifted"))
+        try:
+            for n in run:
+                if stop():
+                    break
+                theirs = frames(program, baseline[n], work, carried[0], pair[0])
+                ours = frames(program, shifted[n], work, carried[1], pair[1])
+                only_a, only_b = [k for k in theirs if k not in ours], [k for k in ours if k not in theirs]
+                if only_a and len(only_a) == len(only_b):
+                    moved = {k: ours.pop(k) for k in only_b}
+                    ours.update({a: moved[b] for a, b in zip(only_a, only_b)})
+                drawn.append((n, theirs, ours))
+        finally:
+            for r in pair:
+                r.close()
+        warm = set(run[:len(run) // 2])
+        for n, theirs, ours in drawn:
+            if n in warm:
+                continue
+            if not theirs and not ours:
+                results.append({"task": n, "missing": "neither"})
+                continue
+            for key in sorted(set(theirs) | set(ours)):
+                a, b = theirs.get(key), ours.get(key)
+                name = out / f"{prefix}frame{n:06d}_image{key[1]:06X}.png"
+                if not (a and b):
+                    side_by_side(name, [a, b])
+                    results.append({"task": n, "image": key[1], "missing": "shifted" if a else "baseline",
+                                    "file": name.name})
+                elif a[:2] != b[:2]:
+                    results.append({"task": n, "image": key[1], "missing": "size"})
+                else:
+                    c = compare(b[2], a[2])
+                    near = unmatched(a[2], b[2], a[0], a[1], tolerance) if tolerance and c["differ_pct"] > 0 else 0.0
+                    entry = {"task": n, "image": key[1], "width": a[0], "lines": a[1],
+                             "differ_pct": c["differ_pct"], "beyond_pct": c["beyond_pct"],
+                             "near_pct": near if tolerance else None}
+                    if c["differ_pct"] > 0:
+                        side_by_side(name, [a, b, (a[0], a[1], difference(a[2], b[2]))])
+                        entry["file"] = name.name
+                    results.append(entry)
+    return results

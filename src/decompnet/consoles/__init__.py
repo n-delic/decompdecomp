@@ -244,6 +244,10 @@ class Console:
     def asset_decode(self, data):
         return None  # None delegates to the common preview codecs
 
+    def fix_rom_checksum(self, image: bytes) -> bytes:
+        """Recompute any cartridge/image boot checksum after a shifted rebuild (N64 CIC CRC, etc.)."""
+        return image
+
     def sniff(self, head: bytes, file: bytes | Path) -> bool:
         """Whether the file the user picked is a game of this console (`head`: its first HEAD_BYTES)."""
         return False

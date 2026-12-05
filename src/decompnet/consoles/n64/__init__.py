@@ -34,6 +34,7 @@
 - sdk_assembly.py: exact self-contained libultra body fingerprints, classified before C claims.
 - profile_probes.py: the per-function compiler profiles its open functions are judged under automatically (SN 2.7.2 builds, KMC for libultra).
 - port.py: its port kit, libultraship and Torch: what they replace and which graphics microcode they render.
+- crc.py: N64 ROM header CIC checksum recomputation for shifted rebuilds.
 - emulator/: the reversing emulator (mupenRE, built from source), its `Console.emulator` part: the user's ROM run
   headless with memory dumps and breakpoints (watch_in_emulator).
 - recomp.py: N64Recomp, its `Console.recompiler` part: the game's own instructions as C, from the split.
@@ -109,6 +110,10 @@ class Nintendo64(Console):
     own_features = frozenset({EXPORT})
     port_kit = PORT_KIT
     emulator = emulator
+
+    def fix_rom_checksum(self, image: bytes) -> bytes:
+        from . import crc
+        return crc.fix_checksum(image)
     runtime_asset_script = True
     runtime_controller_pak = True
     recompiler = recomp

@@ -123,6 +123,12 @@ def _pictures(net, proj) -> dict | None:
     return summary(Path(proj["root"]))
 
 
+def _shiftability(net, proj) -> dict | None:
+    """The last Check shiftability (app/shiftability_check.py): shifted ROM probes, counted. Never run here."""
+    from ..app.shiftability_check import summary
+    return summary(Path(proj["root"]))
+
+
 def _assets(net, slug: str) -> dict | None:
     """The asset map as it would be written now (port/asset_map.py), and whether the project's folder has it."""
     from .asset_map import current
@@ -273,6 +279,8 @@ def _readiness(net, slug: str) -> dict:
         "behaviour_available": rom_mode and console.recompiler is not None and console.emulator is not None,
         "pictures": _pictures(net, proj) if rom_mode else None,
         "pictures_available": rom_mode and console.emulator is not None,
+        "shiftability": _shiftability(net, proj) if rom_mode else None,
+        "shiftability_available": rom_mode and console.emulator is not None and "export" in console.features,
     }
     report["blockers"] = blockers(report)
     report["ready"] = not report["blockers"]
