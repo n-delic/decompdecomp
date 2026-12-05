@@ -1666,11 +1666,10 @@ class Network:
     def selection_wait_reason(self, project: str, agent: Agent, *, counts: dict | None = None) -> tuple[str, str]:
         """Explain the automatic-selection gate without implying its timer resets exhaustion."""
         total = self.project_store(project).one("SELECT COUNT(*) n FROM functions f JOIN projects p ON p.id=f.project_id "
-                               "WHERE p.slug=? AND f.status='open'", project)["n"]
+                               "WHERE p.slug=? AND f.status='open' AND f.gone_mark IS NULL", project)["n"]
         counts = counts if counts is not None else self.selection_counts(project, agent)
         selected, eligible = counts['selected'], counts['eligible']
         paused = max(0, selected - eligible)
-        filtered = max(0, total - selected)
         facts = [f"{paused} unchanged candidates paused in this worker's selection"] if paused else []
         policy = self.selection(project, agent.name)
         if policy.get('strategy') == 'finishing':
@@ -1681,13 +1680,14 @@ class Network:
         review_ids=boundary_blocked(self,self._project(project))
         review_count=self.project_store(project).one("SELECT COUNT(*) n FROM functions WHERE status='open' AND gone_mark IS NULL AND id IN (SELECT value FROM json_each(?))",json.dumps(list(review_ids)))['n']
         if review_count:facts.append(f"{review_count} incomplete entries waiting for boundary review")
+        filtered = max(0, total - selected - review_count)
         if filtered:
             facts.append(f"{filtered} open functions excluded by this worker's Work selection")
         if not facts:
             facts.append(f"{total} open functions; none currently available for automatic selection")
         held = self.project_store(project).one("SELECT COUNT(*) n FROM claims c JOIN functions f ON f.id=c.function_id "
                               "JOIN projects p ON p.id=f.project_id WHERE p.slug=? AND f.status='open' "
-                              "AND c.expires_at>?", project, time.time())["n"]
+                              "AND f.gone_mark IS NULL AND c.expires_at>?", project, time.time())["n"]
         why = "; ".join(facts) + f". Project: {total} open functions, {held} currently claimed (counts can overlap)."
         todo = ("No AI request is running. Checks again every 30 seconds; this does not reset paused candidates. "
                 "Candidate pauses are shared across agents using the same recorded model after repeated releases or reported exhaustion; other models can still try. "
