@@ -786,3 +786,30 @@ def test_stored_pointer_filter_can_cancel_building():
         stored._build_filter()
     assert stored.filter is None
 
+
+
+def test_join_takes_a_piece_cut_into_its_own_unit_beside_an_overlay_at_the_same_addresses(tmp_path,monkeypatch):
+    """An N64 game's import cut one function's body after a call into units of their own, while another overlay
+    loads at the same addresses: neither may stop a reviewed join."""
+    net=RomNetwork(tmp_path/'db',tmp_path)
+    body=raw(0x27bdffe8,0xafbf0010,jal(0x80000400),0,0x8fbf0010,0x03e00008,0x27bd0018,0)
+    other=raw(0x03e00008,0,0x03e00008,0)
+    image=body+other
+    (tmp_path/'rom.z64').write_bytes(image)
+    cfg={'kind':'rom','platform':'n64','big_endian':True,'gp':0,'rom':{'file':'rom.z64'},
+         'compiler':{'toolchain':'gcc-2.7.2-kmc','flags':['-O2']},
+         'segments':[{'name':'bank_a','rom_start':0,'rom_end':32,'vram':BASE},
+                     {'name':'bank_b','rom_start':32,'rom_end':48,'vram':BASE}]}
+    with net.store.tx() as db:
+        db.execute("INSERT INTO projects(id,slug,name,root,arch,big_endian,config) VALUES(1,'game','Game',?,'mips',1,?)",(str(tmp_path),json.dumps(cfg)))
+        db.execute("INSERT INTO context_versions(project_id,version,header,created_at) VALUES(1,1,'',0)")
+        for name,offset,size,unit,vram in [('head',0,16,'bank_a',BASE),('tail',16,16,'bank_a_000010_1',BASE+16),
+                                           ('overlay',32,8,'bank_b',BASE+8),('overlay2',40,8,'bank_b',BASE+16)]:
+            db.execute("INSERT INTO functions(project_id,name,vram,rom_offset,size,n_insns,target,relocs,asm,unit,status) VALUES(1,?,?,?,?,?,?,'[]','',?,'open')",
+                       (name,vram,offset,size,size//4,image[offset:offset+size],unit))
+            db.execute("INSERT INTO symbols(project_id,name,address,size,kind) VALUES(1,?,?,?,'func')",(name,vram,size))
+    monkeypatch.setattr(net,'regression_test',lambda *args,**kwargs:[])
+    decide(net,'tail','join_previous')
+    assert net._function('head','game')['size']==32
+    assert net._function('tail','game')['gone_mark'] is not None
+    assert net._function('overlay2','game')['gone_mark'] is None

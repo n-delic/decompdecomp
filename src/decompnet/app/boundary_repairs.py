@@ -194,9 +194,12 @@ def _preview(net, proj, fn, action, end=None, *, entry=None, investigation=False
     if len(owners)!=1:raise NetworkError('This entry needs one unambiguous original image mapping.')
     owner=owners[0];pieces=[fn];newend=address+fn['size']
     if action=='join_previous':
-        previous=[r for r in rows if r['id']!=fn['id'] and not json.loads(r['meta'] or '{}').get('gone') and r['unit']==fn['unit']
-                  and r['rom_offset'] is not None and r['rom_offset']+r['size']==start and r['vram']+r['size']==address]
-        if len(previous)!=1:raise NetworkError('No unique adjacent preceding piece in this source unit. Inspect mappings before joining.')
+        # The piece before may sit in another source unit of the same segment: an import that cut a function's
+        # body into units of its own (an N64 game's overlay bank, cut right after a call) left no way to join it.
+        previous=[r for r in rows if r['id']!=fn['id'] and not json.loads(r['meta'] or '{}').get('gone')
+                  and r['rom_offset'] is not None and owner.rom_start<=r['rom_offset']
+                  and r['rom_offset']+r['size']==start and r['vram']+r['size']==address]
+        if len(previous)!=1:raise NetworkError('No unique adjacent preceding piece in this segment. Inspect mappings before joining.')
         pieces=[previous[0],fn];fn=previous[0];start=fn['rom_offset'];address=fn['vram']
     elif action=='delay_slot':
         last=int.from_bytes(fn['target'][-4:],'big' if proj['big_endian'] else 'little')
@@ -228,7 +231,9 @@ def _preview(net, proj, fn, action, end=None, *, entry=None, investigation=False
             physical=lo is not None and lo<finish and start<hi
             virtual=row['vram'] is not None and row['vram']<newend and address<row['vram']+row['size']
             if not (physical or virtual):continue
-            if (not physical or row['unit']!=fn['unit'] or row['vram']-address!=lo-start or not start<=lo<hi<=finish):
+            # Another overlay loaded at the same addresses (its bytes outside this segment) is not in the way.
+            if not physical and (lo is None or not owner.rom_start<=lo<owner.rom_end):continue
+            if (not physical or row['vram']-address!=lo-start or not start<=lo<hi<=finish):
                 raise NetworkError('The preview overlaps another entry or overlay. Choose an extent that fully contains compatible pieces only.')
             if all(p['id']!=row['id'] for p in pieces):pieces.append(row)
         if newend<address+fn['size']:
