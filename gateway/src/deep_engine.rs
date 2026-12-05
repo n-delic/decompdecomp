@@ -24,6 +24,9 @@ pub struct EngineOptions {
     pub stalled_passes: i64,
     /// `[index, count]`: of several searches on one function, this one tries only the candidates whose id is `index` modulo `count`.
     pub shard: Option<(u64, u64)>,
+    /// How many candidates are out at once (the dispatcher's capacity): the library applies reports in hand-out order and proposes from
+    /// the state after the reports this many places back, so the candidates do not depend on which judge answers first. 0: the library's own.
+    pub window: usize,
     /// A JSON object merged into the library's configuration: `arch`, `header`, `asm`, `flags`, `callees`, `words`, `tables`.
     pub context: Option<Value>,
     /// The library's search profile: `None` (its default) or `all_repairs` (every known repair once per function, no random rewriting).
@@ -126,9 +129,12 @@ impl RustEngine {
         if let Some((index, count)) = options.shard {
             request["shard"] = json!([index, count]);
         }
+        if options.window > 0 {
+            request["window"] = json!(options.window);
+        }
         if let Some(Value::Object(context)) = &options.context {
             for (key, value) in context {
-                if !["source", "name", "seed", "max_candidates", "stalled_passes", "shard", "profile"].contains(&key.as_str()) {
+                if !["source", "name", "seed", "max_candidates", "stalled_passes", "shard", "profile", "window"].contains(&key.as_str()) {
                     request[key.as_str()] = value.clone();
                 }
             }
@@ -219,7 +225,15 @@ impl SearchEngine for RustEngine {
     }
 
     fn report(&mut self, id: u64, score: Option<i64>, matched: bool) {
-        let body = json!({"id": hex(id), "score": score, "matched": matched}).to_string();
+        self.report_rows(id, score, matched, None);
+    }
+
+    fn report_rows(&mut self, id: u64, score: Option<i64>, matched: bool, rows: Option<Vec<[String; 3]>>) {
+        let mut report = json!({"id": hex(id), "score": score, "matched": matched});
+        if let Some(rows) = rows.filter(|rows| !rows.is_empty()) {
+            report["rows"] = json!(rows);
+        }
+        let body = report.to_string();
         let entry = self.entry;
         let handle = self.handle;
         self.reported += 1;

@@ -487,6 +487,21 @@ impl PreparedComparison {
     }
 }
 
+impl PreparedComparison {
+    /// `summary` with the detailed rows (`[marker, target, candidate]` per instruction: the judge's difference rows), for what ranks a
+    /// search by the difference (`rows` of the result, `score` as in `summary`).
+    pub fn detailed(&self, code: &Value, relocs: &Value, align_branches: bool) -> Result<Value, String> {
+        let candidate = Function {
+            name: self.function.name.clone(),
+            big_endian: self.function.big_endian,
+            code: code.as_str().ok_or("missing linked candidate code")?.to_owned(),
+            relocs: serde_json::from_value(relocs.clone()).map_err(|e| e.to_string())?,
+        };
+        let Some(candidate) = Self::new(candidate)? else { return Ok(Value::Null) };
+        Ok(self.compare(&candidate, &Options { align_branches, details: true, summary: true }))
+    }
+}
+
 pub fn evidence(value: &Value) -> Result<Value, String> {
     let request: Request =
         serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;

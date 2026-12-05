@@ -241,6 +241,8 @@ pub struct Linked {
     /// What the linked function is, for telling whether two candidates came out the same: `rs1:` and the SHA-256 of the linked code
     /// and its relocations (app/deep_records.py says how this differs from the app's own fingerprint of the unlinked object).
     pub output: String,
+    /// The judge's difference rows of the candidate (`[marker, target, candidate]`), for the search to rank by; empty when not computed.
+    pub rows: Vec<[String; 3]>,
 }
 
 /// The native path's own answer for one candidate.
@@ -278,6 +280,8 @@ pub struct Shared {
     records: Mutex<Records>,
     /// Where the records are written when this process writes them (`write_records_natively`): none, and the app's judge does.
     native_records: Mutex<Option<NativeRecords>>,
+    /// The difference rows of the candidates judged natively, by the candidate's id (the search takes them with the verdict).
+    rows: Mutex<HashMap<u64, Vec<[String; 3]>>>,
 }
 
 struct NativeRecords {
@@ -323,6 +327,7 @@ impl Shared {
             jobs: AtomicU64::new(0),
             counters: Counters::default(),
             native_records: Mutex::new(None),
+            rows: Mutex::new(HashMap::new()),
             records: Mutex::new(Records { on: false, base: String::new(), bases: HashMap::new(), outputs: HashMap::new(), pending: vec![], since: Instant::now() }),
         })
     }
@@ -342,11 +347,15 @@ impl Shared {
             if !linked["code"].is_string() {
                 return Err("the link produced no code".into());
             }
-            let summary = comparison.summary(&linked["code"], &linked["relocs"], align)?;
+            let summary = comparison.detailed(&linked["code"], &linked["relocs"], align)?;
             let score = summary["score"].as_i64().ok_or("the comparison produced no score")?;
+            let rows = summary["rows"]
+                .as_array()
+                .map(|rows| rows.iter().filter_map(|row| Some([row[0].as_str()?.to_string(), row[1].as_str()?.to_string(), row[2].as_str()?.to_string()])).collect())
+                .unwrap_or_default();
             let exact = linked["exact"].as_bool().ok_or("the link has no verdict")?;
             let output = format!("rs1:{}", hex(&Sha256::digest(format!("{}\n{}", linked["code"].as_str().unwrap_or(""), linked["relocs"]).as_bytes())));
-            Ok(Linked { exact, score, output })
+            Ok(Linked { exact, score, output, rows })
         }))
     }
 
@@ -547,6 +556,7 @@ impl Shared {
             Native::Declined(why) => self.delegate(source, &why, family),
             Native::Scored(linked) => {
                 self.counters.native.fetch_add(1, Ordering::Relaxed);
+                self.keep_rows(source, &linked.rows);
                 let score = if linked.exact { 0 } else { linked.score.max(1) };
                 if linked.exact || score < self.best.load(Ordering::Relaxed) {
                     return self.authoritative_for(source, Some(linked), family);
@@ -555,6 +565,23 @@ impl Shared {
                 Verdict { score: Some(score), matched: false, fatal: None }
             }
         }
+    }
+
+    /// Keep a candidate's difference rows until the search takes them (at most a few hundred are waiting at any time).
+    fn keep_rows(&self, source: &str, rows: &[[String; 3]]) {
+        if rows.is_empty() {
+            return;
+        }
+        let mut kept = self.rows.lock().unwrap();
+        if kept.len() >= 1024 {
+            kept.clear();
+        }
+        kept.insert(crate::deep_permute::fnv(source), rows.to_vec());
+    }
+
+    /// Take the difference rows kept for the candidate with this id.
+    pub fn take_rows(&self, id: u64) -> Option<Vec<[String; 3]>> {
+        self.rows.lock().unwrap().remove(&id)
     }
 
     pub fn summary(&self) -> String {
@@ -582,6 +609,10 @@ impl Judge for NativeJudge {
 
     fn judge_family(&self, source: &str, family: &str) -> Verdict {
         self.0.judge_with(source, family)
+    }
+
+    fn rows_of(&self, id: u64) -> Option<Vec<[String; 3]>> {
+        self.0.take_rows(id)
     }
 
     fn stop(&self, grace: Duration) {
@@ -763,6 +794,21 @@ mod tests {
     // The fake "object" is the candidate's text, which is not an ELF file: `needs_unmangle` declines it, so these tests drive the
     // pieces they can without a real object (the real objects are judged by tests/test_deep_judge_plan.py against the app).
     #[test]
+    fn the_rows_of_a_natively_judged_candidate_are_kept_until_the_search_takes_them() {
+        let stage = scratch("rows");
+        let (shared, _) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        let rows = vec![["r".to_string(), "addu $s0, $a0, $a1".to_string(), "addu $s1, $a0, $a1".to_string()]];
+        shared.keep_rows("int f(void) { return 1; }", &rows);
+        shared.keep_rows("int g(void) { return 2; }", &[]); // no rows, nothing kept
+        let judge = NativeJudge(shared);
+        let id = crate::deep_permute::fnv("int f(void) { return 1; }");
+        assert_eq!(judge.rows_of(id), Some(rows));
+        assert_eq!(judge.rows_of(id), None, "taken once");
+        assert_eq!(judge.rows_of(crate::deep_permute::fnv("int g(void) { return 2; }")), None);
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
     fn refused_and_failing_candidates_have_no_score_and_never_reach_the_app() {
         let stage = scratch("refused");
         let (shared, recorder) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
@@ -791,10 +837,10 @@ mod tests {
     fn an_improvement_or_a_match_is_judged_again_by_the_app_and_its_verdict_wins() {
         let stage = scratch("improving");
         let answer = Verdict { score: Some(0), matched: true, fatal: None };
-        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: true, score: 0, output: String::new() })), answer.clone(), Some(50));
+        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: true, score: 0, output: String::new(), rows: vec![] })), answer.clone(), Some(50));
         // inject the objects the real path would see: bypass the compile by calling the decision directly
         let verdict = {
-            let linked = Linked { exact: true, score: 0, output: String::new() };
+            let linked = Linked { exact: true, score: 0, output: String::new(), rows: vec![] };
             if linked.exact || 7 < shared.best().unwrap() { shared.authoritative("x", Some(linked)) } else { unreachable!() }
         };
         assert_eq!(verdict, answer);
@@ -803,7 +849,7 @@ mod tests {
         assert_eq!(shared.counters.mismatches.load(Ordering::Relaxed), 0);
         // a native score the app disagrees with is counted, and the app's answer is the one returned
         *recorder.answer.lock().unwrap() = Verdict { score: Some(9), matched: false, fatal: None };
-        let verdict = shared.authoritative("y", Some(Linked { exact: false, score: 4, output: String::new() }));
+        let verdict = shared.authoritative("y", Some(Linked { exact: false, score: 4, output: String::new(), rows: vec![] }));
         assert_eq!(verdict.score, Some(9));
         assert_eq!(shared.counters.mismatches.load(Ordering::Relaxed), 1);
         let _ = std::fs::remove_dir_all(&stage);
@@ -891,10 +937,10 @@ mod tests {
     fn a_kept_improvement_becomes_the_base_and_its_output_the_prior_of_what_follows() {
         let stage = scratch("rebase");
         let answer = Verdict { score: Some(40), matched: false, fatal: None };
-        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: false, score: 40, output: "rs1:new".into() })), answer, Some(100));
+        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: false, score: 40, output: "rs1:new".into(), rows: vec![] })), answer, Some(100));
         shared.keep_records("int f(void) { return 0; }");
         // the app keeps a candidate that beat the best: it is what later candidates are measured against
-        let verdict = shared.authoritative_for("int f(void) { return 5; }", Some(Linked { exact: false, score: 40, output: "rs1:new".into() }), "reorder");
+        let verdict = shared.authoritative_for("int f(void) { return 5; }", Some(Linked { exact: false, score: 40, output: "rs1:new".into(), rows: vec![] }), "reorder");
         assert_eq!(verdict.score, Some(40));
         shared.record("int f(void) { return 6; }", "swap", Some(60), 40, Some("rs1:other".into()), Instant::now());
         shared.flush_records(true);

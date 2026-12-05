@@ -71,6 +71,10 @@ pub trait SearchEngine: Send {
     fn next_batch(&mut self, n: usize) -> Vec<Candidate>;
     /// What judging candidate `id` found: its score (None: it did not compile) and whether it matched.
     fn report(&mut self, id: u64, score: Option<i64>, matched: bool);
+    /// `report` with the judge's difference rows of the candidate, for an engine that ranks by them.
+    fn report_rows(&mut self, id: u64, score: Option<i64>, matched: bool, _rows: Option<Vec<[String; 3]>>) {
+        self.report(id, score, matched);
+    }
     /// Nothing is left to propose and nothing reported can add more.
     fn done(&self) -> bool;
     /// The best candidate so far: (id, score).
@@ -86,7 +90,7 @@ pub trait SearchEngine: Send {
     }
 }
 
-fn fnv(text: &str) -> u64 {
+pub(crate) fn fnv(text: &str) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for byte in text.bytes() {
         hash ^= u64::from(byte);
@@ -237,6 +241,11 @@ pub struct Verdict {
 
 pub trait Judge: Send + Sync {
     fn judge(&self, source: &str) -> Verdict;
+    /// The difference rows (`[marker, target, candidate]` per instruction) of the candidate with this id, taken once, when the judge
+    /// computed them: the search engine ranks by what the difference says.
+    fn rows_of(&self, _id: u64) -> Option<Vec<[String; 3]>> {
+        None
+    }
     /// `judge`, told which repair family proposed the candidate: what the trial is counted under in the project's records.
     fn judge_family(&self, source: &str, _family: &str) -> Verdict {
         self.judge(source)
@@ -576,7 +585,8 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
                 if verdict.score.is_some() {
                     compiled += 1;
                 }
-                engine.report(candidate.id, verdict.score, verdict.matched);
+                let rows = judges.iter().find_map(|judge| judge.rows_of(candidate.id));
+                engine.report_rows(candidate.id, verdict.score, verdict.matched, rows);
                 family = candidate.family.clone();
                 if verdict.matched {
                     best = Some(0);
@@ -861,6 +871,7 @@ pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
                 minutes_hint: args.minutes,
                 stalled_passes: stalled,
                 shard: args.shard,
+                window: judges.len() * 2, // the dispatcher's capacity (see `search`)
                 context: args.engine_config.clone(),
                 profile: args.search_profile.clone(),
             };
