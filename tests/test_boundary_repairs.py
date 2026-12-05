@@ -155,7 +155,7 @@ def test_stale_preview_claims_and_match_regression_reject_without_changes(game,m
     net,_=game
     plan=repair.preview(net,'game','head','delay_slot')
     before=net._function('head','game')['target']
-    with net.store.tx() as db:db.execute("UPDATE functions SET best_score=99 WHERE name='head'")
+    with net.store.tx() as db:db.execute("UPDATE functions SET status='asm' WHERE name='head'")
     with pytest.raises(NetworkError,match='changed'):
         repair.apply(net,'game','head','delay_slot',plan['revision'],plan['image'],note='evidence')
     assert net._function('head','game')['target']==before
@@ -510,8 +510,9 @@ def test_revision_keeps_the_complete_previous_safety_fingerprint(game,affected):
         db.execute("UPDATE functions SET target=NULL WHERE name='padding'")
     rows=[]
     for row in repair._rows(net,proj):
-        rows.append(row if row['id'] in affected else {k:row[k] for k in
-                    ('id','name','vram','rom_offset','size','target','relocs','unit','status','matched_source','meta')})
+        rows.append({k:v for k,v in row.items() if k not in repair.WORK_COLUMNS} if row['id'] in affected else
+                    {**{k:row[k] for k in ('id','name','vram','rom_offset','size','target','relocs','unit','status','matched_source')},
+                     'meta':repair._layout_meta(row['meta'])})
     previous=repair._digest([{**dict(proj),'config':json.loads(proj['config'])},rows,
         [list(r) for r in net.store.all('SELECT * FROM symbols WHERE project_id=? ORDER BY name',proj['id'])],
         [list(r) for r in net.store.all('SELECT unit,version,header FROM context_versions WHERE project_id=? ORDER BY version',proj['id'])]])
@@ -813,3 +814,25 @@ def test_join_takes_a_piece_cut_into_its_own_unit_beside_an_overlay_at_the_same_
     assert net._function('head','game')['size']==32
     assert net._function('tail','game')['gone_mark'] is not None
     assert net._function('overlay2','game')['gone_mark'] is None
+
+
+def test_apply_goes_through_while_workers_write_attempts_and_notes(game):
+    """Drafts and agents keep scoring the pieces and noting other functions; only layout moves force a new preview."""
+    net,_=game
+    plan=repair.preview(net,'game','tail','join_previous')
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_score=7,best_source='draft',attempts=attempts+3,last_checked=1 WHERE name IN ('head','tail')")
+        db.execute("UPDATE functions SET meta=? WHERE name='normal'",(json.dumps({'note':'agent learned something'}),))
+    repair.apply(net,'game','tail','join_previous',plan['revision'],plan['image'],note='Reviewed original flow')
+    assert net._function('head','game')['size']==8
+
+
+@pytest.mark.parametrize('change',["UPDATE functions SET size=12 WHERE name='normal'",
+                                   "UPDATE functions SET meta='{\"gone\": true}' WHERE name='normal'",
+                                   "UPDATE functions SET meta='{\"boundary_override\": true}' WHERE name='tail'"])
+def test_apply_still_refuses_layout_and_decision_changes(game,change):
+    net,_=game
+    plan=repair.preview(net,'game','tail','join_previous')
+    with net.store.tx() as db:db.execute(change)
+    with pytest.raises(NetworkError,match='Preview again'):
+        repair.apply(net,'game','tail','join_previous',plan['revision'],plan['image'],note='Reviewed original flow')

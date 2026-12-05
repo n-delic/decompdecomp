@@ -81,6 +81,22 @@ def _config_inputs(config):
     return cfg
 
 
+# What candidate work writes on a function: drafts, permuter passes and agents' attempts change these every few
+# seconds on a busy project, so guarding them made a reviewed repair fail with "Preview again" until the project
+# went quiet (an N64 game's join failed six times in a row). A repair resets them anyway (_commit).
+WORK_COLUMNS = frozenset(('seed','seed_key','best_score','best_source','best_agent_id','attempts','abandons','boost',
+                          'readable','unpolished_source','permuted','last_checked','last_improved','fingerprint'))
+
+
+def _layout_meta(meta):
+    """Of another function's metadata, only what says where functions are: agents' notes and passes elsewhere
+    rewrite the rest all the time, and none of it changes this repair."""
+    try:value=json.loads(meta or '{}')
+    except (TypeError,ValueError):return meta
+    if not isinstance(value,dict):return meta
+    return {k:v for k,v in value.items() if k in ('gone','shared_entry') or k.startswith('boundary')}
+
+
 def _revision(net, proj, affected=()):
     # Unrelated workers may keep submitting candidates. Guard layout, matched C,
     # shared inputs and the complete edited rows, not incidental counters elsewhere.
@@ -91,11 +107,12 @@ def _revision(net, proj, affected=()):
     # hex(NULL) is empty text: preserve NULL separately from an empty target.
     query='SELECT '+','.join('CASE WHEN target IS NULL THEN NULL ELSE hex(target) END AS target' if k=='target' else k for k in fields)
     rows=metadata(store,fields,query+' FROM functions WHERE project_id=? ORDER BY id',proj['id'])
-    edited={r['id']:dict(r) for r in store.all(
+    edited={r['id']:{k:r[k] for k in r.keys() if k not in WORK_COLUMNS} for r in store.all(
         'SELECT * FROM functions WHERE project_id=? AND id IN (SELECT value FROM json_each(?))',proj['id'],json.dumps(sorted(ids)))} if ids else {}
     for index,row in enumerate(rows):
         row['target']=bytes.fromhex(row['target']) if row['target'] is not None else None
         if row['id'] in edited:rows[index]=edited[row['id']]
+        else:row['meta']=_layout_meta(row['meta'])
     project=dict(net.project_row(proj['slug']));project['config']=_config_inputs(project['config'])
     return _digest([project,rows,
                     [list(r) for r in store.all('SELECT * FROM symbols WHERE project_id=? ORDER BY name',proj['id'])],
