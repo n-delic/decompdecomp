@@ -87,7 +87,7 @@ def _repair_rules():
     paths += [app/'deep_switch_loop.py',app/'repair_cleanup.py',app/'targeted_switch_labels.py',Path(__file__).parent/'inline_helpers.py',Path(__file__).parent/'object_emission.py',app/'record_lifetime_recovery.py',app/'record_store_bundles.py',app/'parameter_carriers.py',app/'narrow_load_subtraction.py',
               Path(__file__).parent/'permuter_gen.py',Path(__file__).parent/'permuter_dependencies.py',
               Path(__file__).parent/'permuter_capture.py']
-    paths += [app/'branch_tail_distribution.py',app/'branch_frame_recovery.py',app/'dispatch_specialization.py',app/'layout_frontiers.py',app/'targeted_debug_layout.py',app/'compiler_phase_routing.py',Path(__file__).parent/'arch/mips_stack.py']
+    paths += [app/'branch_tail_distribution.py',app/'branch_frame_recovery.py',app/'dispatch_specialization.py',app/'layout_frontiers.py',app/'targeted_debug_layout.py',app/'compiler_phase_routing.py',app/'indexed_record_support.py',Path(__file__).parent/'arch/mips_stack.py']
     paths += [Path(__file__).parent/'arch/mips_local_storage.py',Path(__file__).parent/'arch/mips_hazards.py',Path(__file__).parent/'arch/mips_source_recovery.py',Path(__file__).parent/'arch/mips_materializations.py',Path(__file__).parent/'arch/mips_regions.py',Path(__file__).parent/'arch/mips_search.py',Path(__file__).parent/'arch/mips_live_return_address.py',Path(__file__).parent/'arch/mips_addresses.py']
     # The pure repair families moved to the decomprepair library: a name no longer under app/ or arch/ is read
     # there, and the library's own families count like app/'s (same names, so fingerprints keep their keys).
