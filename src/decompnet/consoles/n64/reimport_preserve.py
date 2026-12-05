@@ -522,6 +522,9 @@ def _adjacent_bank_entry(cfg, old_cfg, result, image, rows, console, check, *, e
 
 def preserve(net, project, result, image, rows, log=print):
     """Stage non-overlapping old entries the new split missed, then keep their original identities."""
+    if result.config_path is None:
+        return False  # There is no Splat layout into which to stage earlier entries.
+
     from ...rom.export import _export_segments, _fallthrough_entries, _segments, _symbol_lines
     from . import code, runtime_staging
 
