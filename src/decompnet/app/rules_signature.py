@@ -7,7 +7,10 @@ not changed. Python's registry is pinned at the last Python tag of decomp-repair
 
 The answer is kept while the folders' own modification times stay the same (adding, removing or replacing a file, as
 add_repair_rule does with `os.replace`, changes them at once) and the environment variable names the same folders, and
-for at most `REFRESH` seconds, so a rule file edited in place is still seen within that time."""
+for at most `REFRESH` seconds, so a rule file edited in place is still seen within that time. The folders themselves are
+looked at no more than once every `CHECK` seconds: about 30 proposal workers asking all the time still spent ~200 s of
+CPU in 20 minutes statting the folders on every call, and ~150 s in full rescans when REFRESH was 2 s.
+"""
 import os
 import time
 
@@ -16,9 +19,11 @@ try:
 except ImportError:   # a library without rules: nothing to speed up
     rules = None
 
-REFRESH = 2.0
+CHECK = 1.0     # seconds between looks at the folders' modification times
+REFRESH = 30.0  # seconds before a full rescan even when no folder changed (a rule file edited in place)
 _original = None
-_cache = (None, 0.0, ())   # (key, when, signature)
+_cache = (None, 0.0, ())   # (key, when the signature was read, signature)
+_checked = 0.0             # when the key was last compared
 
 
 def _key():
@@ -32,8 +37,13 @@ def _key():
 
 
 def signature():
-    global _cache
-    key, now = _key(), time.monotonic()
+    global _cache, _checked
+    now = time.monotonic()
+    if (_cache[0] is not None and now - _checked < CHECK and now - _cache[1] < REFRESH
+            and _cache[0][0] == os.environ.get(rules.ENVIRONMENT, '')):
+        return _cache[2]  # (looked at less than CHECK seconds ago, the same folders named: no disk access at all)
+    key = _key()
+    _checked = now
     if _cache[0] == key and now - _cache[1] < REFRESH:
         return _cache[2]
     value = _original()
@@ -42,8 +52,8 @@ def signature():
 
 
 def clear():
-    global _cache
-    _cache = (None, 0.0, ())
+    global _cache, _checked
+    _cache, _checked = (None, 0.0, ()), 0.0
 
 
 def install():
