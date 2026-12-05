@@ -2547,6 +2547,24 @@ def test_called_scheduled_prefix_joins_unentered_frame_but_preserves_an_entry(bi
 
 
 @pytest.mark.parametrize('independent', [False, True])
+def test_long_scheduled_prefix_requires_unentered_frame(independent):
+    caller = [0x27bdffe8, 0xafbf0014, 0x0c000000 | ((BASE+32) >> 2 & 0x3ffffff), 0,
+              0x8fbf0014, 0x03e00008, 0x27bd0018, 0]
+    lead = [0x24840001] * 14
+    body = [0x27bdffe8, 0xafbf0010, 0x8fbf0010, 0x03e00008, 0x27bd0018]
+    if independent:
+        caller[3] = 0x0c000000 | ((BASE+88) >> 2 & 0x3ffffff)
+    image, functions, segments = fixture(caller+lead+body, cuts=(0, 32, 88, 108))
+    result = repair(functions, [], image, consoles.get('n64'), segments, log=lambda *_: None)
+    by_start = {fn.vram: fn for fn in result}
+    if independent:
+        assert BASE+88 in by_start
+    else:
+        assert by_start[BASE+32].size == (len(lead)+len(body))*4
+        assert BASE+88 not in by_start
+
+
+@pytest.mark.parametrize('independent', [False, True])
 def test_called_single_word_prefix_before_a_delayed_frame(independent):
     caller = [0x27bdffe8, 0xafbf0014, 0x0c000000 | ((BASE+32) >> 2 & 0x3ffffff), 0,
               0x8fbf0014, 0x03e00008, 0x27bd0018, 0]

@@ -1929,7 +1929,7 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
             continue
         if (same_owner and not previous.piece and not fn.piece
                 and not previous.entry_aliases and not fn.entry_aliases
-                and 4 <= previous.size <= 32 and previous.rom+previous.size == fn.rom
+                and 4 <= previous.size <= 64 and previous.rom+previous.size == fn.rom
                 and previous.vram+previous.size == fn.vram and fn.lines
                 and (is_frame(fn.lines[0].word) or len(fn.lines) > 1 and is_frame(fn.lines[1].word))
                 and not data_index.overlaps(previous.rom, fn.rom+fn.size)
