@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 
 from ..network import NetworkError
-from . import agent_tokens, repair_asm
+from . import agent_tokens, repair_asm, rules_signature
 
 try:
     from decomprepair import rules
@@ -113,6 +113,7 @@ def run(net, agent, slug, function, rule):
     temporary = path.with_suffix('.json.tmp')
     temporary.write_text(json.dumps(parsed, indent=2) + '\n', encoding='utf-8')
     os.replace(temporary, path)
+    rules_signature.clear()
     configure(net.workspace)
     reason = rules.skipped().get(str(path))
     if reason:   # the library refused the file after all (an id another folder's rule already has)

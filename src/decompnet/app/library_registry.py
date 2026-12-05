@@ -9,6 +9,8 @@ in `draft_repairs` and `deep_permuter`; `EXPLICIT` lists any declared module tha
 skips it (a module is never run twice)."""
 from decomprepair import registry
 
+from . import rules_signature  # noqa: F401  (installs the cheaper rules.signature)
+
 EXPLICIT = frozenset()   # declared modules that stay wired by hand because the order of their call matters
 
 
