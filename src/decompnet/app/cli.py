@@ -336,6 +336,7 @@ def _start(args,home,internal,state_file,log,restarted,headless):
     ready()
     from . import native_library
     native_library.compiler.start()  # the rest of the repair library, in the background
+    native_library.repair_library.start()  # and its Rust engine, built from the pinned source
     from . import rt64_autobuild
     rt64_autobuild.build.start()  # macOS: the RT64 adapter for N64ModernRuntime's Play, once per change
     try:
