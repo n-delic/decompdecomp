@@ -513,6 +513,25 @@ def test_shutdown_flush_discovers_dirty_state_in_each_project_store(scoped, tmp_
     assert seen == ['first']
 
 
+def test_shutdown_flush_saves_projects_side_by_side_and_reports_failures(scoped, tmp_path, monkeypatch):
+    import threading
+
+    from decompnet.network import NetworkError
+
+    net, stores = scoped
+    progress = _saved_projects(net, stores, tmp_path)
+    progress.failed.update(first=((), 0), second=((), 0))
+    both = threading.Barrier(2, timeout=5)  # each sync waits for the other: only a parallel flush gets past
+
+    def sync(slug, **kw):
+        both.wait()
+        if slug == 'second':raise NetworkError('folder is read-only')
+    monkeypatch.setattr(progress, 'sync', sync)
+    notified = []
+    assert progress.flush(notify=notified.append) == {'second': 'folder is read-only'}
+    assert sorted(notified) == ['first', 'second']
+
+
 def test_match_commit_attribution_reads_project_attempts_and_shared_identities(scoped, tmp_path):
     import json
 

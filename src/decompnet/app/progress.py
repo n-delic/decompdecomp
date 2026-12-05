@@ -51,6 +51,7 @@ LOCAL_PIECE = re.compile(r"\.L[0-9A-F]+(?:_code_[0-9A-F]+)?")
 from . import folder_owner, saves
 from .project_lock import ProjectLock
 
+FLUSH_WORKERS = 8  # projects saved at once at quit (progress.flush)
 CHECK_SECONDS = 0.25  # a non-forced check of an unchanged folder is this rare per project
 # A sync that failed (its game file gone) is tried again by reads and the autosave only when what it reads changed, or
 # after this long. Retried on every one, two such projects cost 2.9 s each second in the autosave alone, and each try
@@ -1786,15 +1787,24 @@ class Progress:
                 "WHERE p.slug IN (SELECT value FROM json_each(?)) AND "
                 "(d.functions OR d.headers OR d.metadata OR d.token IS NOT s.dirty_token)", json.dumps(slugs))
             pending.update(row['slug'] for row in rows)
-        for slug in sorted(pending):
-            if self._folder_gone(slug, ids.get(slug)):
-                continue  # nothing to write (#265): its folder is gone, and only its records can be removed
+        slugs = [slug for slug in sorted(pending) if not self._folder_gone(slug, ids.get(slug))]
+        # (#265: a project whose folder is gone has nothing to write; only its records can be removed.)
+        # Each forced sync stats every saved file of its own project under that project's lock, so projects are saved
+        # side by side: forty projects one after another took 49 s at quit, most of it waiting on the disk.
+        def save(slug):
             if notify:notify(slug)
             try:
                 self.sync(slug, force=True)
             except NetworkError as error:
                 failures[slug] = str(error)
-        return failures
+        if len(slugs) < 2:
+            for slug in slugs:save(slug)
+            return failures
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(FLUSH_WORKERS, len(slugs)), thread_name_prefix='progress-flush') as pool:
+            for future in [pool.submit(copy_context().run, save, slug) for slug in slugs]:
+                future.result()
+        return dict(sorted(failures.items()))
 
     @property
     def applying(self) -> bool:
