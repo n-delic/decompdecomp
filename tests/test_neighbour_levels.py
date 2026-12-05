@@ -74,9 +74,9 @@ def test_neighbours_matched_under_the_default_without_a_profile_of_their_own_cou
     assert found and (found['count'], found['of']) == (7, 7)
     assert neighbour_levels.decide(KMC, [AT_O1] * 5 + [{**KMC, 'neutral': True}] * 7) is None  # still MIN_AGREE
     cfg = {'compiler': KMC, 'function_compilers': {}, 'compiler_ranges': []}
-    assert neighbour_levels._default(cfg, {'name': 'x', 'vram': 0x80000000, 'rom_offset': 0x1000})
+    assert neighbour_levels.neutral(cfg, {'name': 'x', 'vram': 0x80000000, 'rom_offset': 0x1000})
     ranged = {**cfg, 'compiler_ranges': [{'start': 0x80000000, 'end': 0x80001000, **AT_O1}]}
-    assert not neighbour_levels._default(ranged, {'name': 'x', 'vram': 0x80000000, 'rom_offset': 0x1000})
+    assert not neighbour_levels.neutral(ranged, {'name': 'x', 'vram': 0x80000000, 'rom_offset': 0x1000})
 
 
 def test_the_nearest_matched_neighbours_are_counted_by_place(monkeypatch):

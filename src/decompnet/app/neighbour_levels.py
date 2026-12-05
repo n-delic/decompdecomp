@@ -18,7 +18,7 @@ its low-priority worker group, "Drafts under other profiles" in Background work,
 - the function's own flags with that level put in place of its own (`profile`) are judged first, for the stored
   draft, a fresh m2c draft and the saved C, when the function is far from matching for its size (`far`) or a draft
   judged at that level already beats its best (`wanted`), never when it is near-exact (`near`); a neighbour matched
-  under the project's default with no profile of its own counts for neither level (`_default`);
+  under the project's default with no profile of its own counts for neither level (`neutral`);
 - the closest of those is then repaired under that level (draft_repairs.variants, REPAIR_ROUNDS rounds, at most
   REPAIR_BUDGET compiles), each child judged through deep_profiles.probe: an exact one is rechecked and applied for this
   function only through `suggest` and the project's own rule for automatic compiler changes, never a range, never a
@@ -141,12 +141,12 @@ def finding(net, proj, cfg, fn, own=None) -> dict | None:
     own = own or compiler_for(cfg, fn["vram"], fn)
     if not own.get("toolchain") or own.get("cmd"):
         return None
-    theirs = [{**compiler_for(cfg, other["vram"], other), "neutral": _default(cfg, other)}
+    theirs = [{**compiler_for(cfg, other["vram"], other), "neutral": neutral(cfg, other)}
               for other in nearest(net, proj, fn)]
     return decide({"toolchain": own["toolchain"], "flags": _flags(own.get("flags"))}, theirs)
 
 
-def _default(cfg, other) -> bool:
+def neutral(cfg, other) -> bool:
     """A neighbour matched under the project's default with no profile of its own (nor a range): it was compiled
     there first, and code that comes out the same at either level matches there too, so it says nothing about which
     level its part of the game was built at. In a demo N64 game four such functions pulled 8 of 12 at -O1 down to 7

@@ -525,13 +525,38 @@ def test_the_brief_says_which_profile_the_neighbours_were_built_with(monkeypatch
     own = {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-G0', '-mips3', '-O2']}
     o1 = ('gcc-2.7.2-kmc', ('-G0', '-mips3', '-O1'))
     votes = {'near': Counter({o1: 6, profile_probe.key(own): 2})}
-    monkeypatch.setattr(profile_detection, 'neighbours', lambda net, proj, cfg, fn: (votes['near'], 8))
+    monkeypatch.setattr(profile_detection, 'deciding_neighbours', lambda net, proj, cfg, fn: (votes['near'], 8, 0))
     hint = profile_probe.neighbour_profile_hint(None, {}, {}, {}, own)
-    assert '6 of its 8' in hint and '-O1' in hint and 'compiler_experiments' in hint
+    assert '6 of its 8' in hint and 'more match at the project default' not in hint and '-O1' in hint and 'compiler_experiments' in hint
     assert profile_probe.neighbour_profile_hint(None, {}, {}, {}, {**own, 'flags': list(o1[1])}) == ''  # already so
     votes['near'] = Counter({o1: 4, profile_probe.key(own): 4})
     assert profile_probe.neighbour_profile_hint(None, {}, {}, {}, own) == ''  # no clear majority
     assert profile_probe.neighbour_profile_hint(None, {}, {}, {}, {**own, 'cmd': 'cc'}) == ''
+
+
+def test_the_compiler_check_leaves_out_neighbours_matched_only_under_the_default(monkeypatch):
+    """The brief said "8 of its 8 nearest matched neighbours use -O1" (neighbour_levels) beside a Compiler check of
+    "8 of its 12": four neighbours matched under the project default with no profile of their own were still counted."""
+    import sqlite3
+    from types import SimpleNamespace
+
+    kmc = {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-G0', '-mips3', '-O2']}
+    o1 = {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-G0', '-mips3', '-O1']}
+    rows = sqlite3.connect(':memory:')
+    rows.row_factory = sqlite3.Row
+    rows.execute('CREATE TABLE functions(id, project_id, name, vram, rom_offset, status, meta)')
+    rows.executemany('INSERT INTO functions VALUES(?,1,?,?,?,?,NULL)', [
+        (100, 'open', 0x80010000, 0x10000, 'open'),
+        *((200 + n, f'p{n}', 0x80010004 + n * 4, 0x10004 + n * 4, 'matched') for n in range(8)),
+        *((300 + n, f'd{n}', 0x8000FFF0 + n * 4, 0xFFF0 + n * 4, 'matched') for n in range(4))])
+    store = SimpleNamespace(all=lambda sql, *args: rows.execute(sql, args).fetchall())
+    net = SimpleNamespace(project_store=lambda pid: store)
+    monkeypatch.setattr('decompnet.project.compiler_for',
+                        lambda cfg, vram, fn=None: o1 if fn is not None and fn['name'][0] == 'p' else kmc)
+    cfg = {'compiler': kmc}
+    fn = {'id': 100, 'name': 'open', 'vram': 0x80010000, 'rom_offset': 0x10000}
+    hint = profile_probe.neighbour_profile_hint(net, {'id': 1}, cfg, fn, kmc)
+    assert '8 of its 8 nearest' in hint and '4 more match at the project default' in hint, hint
 
 
 # --- every -O level ---------------------------------------------------------------------------------------------------

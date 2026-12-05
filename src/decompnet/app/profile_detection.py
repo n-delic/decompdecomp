@@ -97,6 +97,32 @@ def neighbours(net, proj, cfg, fn) -> tuple[Counter, int]:
     return votes, len(rows)
 
 
+def deciding_neighbours(net, proj, cfg, fn) -> tuple[Counter, int, int]:
+    """(votes, neighbours that decide, neighbours left out): `neighbours`, without those matched only under the
+    project's default (no profile of their own, nor a range), which count for neither profile by the brief's
+    "Neighbours use -O" rule (`neighbour_levels.neutral`). The brief's Compiler check line said 8 of 12 beside its
+    "8 of its 8" because it still counted them."""
+    from ..project import compiler_for
+    from .neighbour_levels import neutral
+    row = _row(fn)
+    if row.get('vram') is None or 'id' not in proj.keys():
+        return Counter(), 0, 0
+    rows = net.project_store(proj['id']).all(
+        "SELECT name,vram,rom_offset,meta FROM functions WHERE project_id=? AND status='matched' AND id<>? "
+        "AND vram BETWEEN ? AND ? ORDER BY ABS(vram-?), id LIMIT ?",
+        proj['id'], row.get('id', -1), row['vram'] - NEIGHBOUR_REACH, row['vram'] + NEIGHBOUR_REACH, row['vram'],
+        NEIGHBOURS)
+    votes, left_out = Counter(), 0
+    for near in rows:
+        if neutral(cfg, near):
+            left_out += 1
+            continue
+        profile = compiler_for(cfg, near['vram'], near)
+        if not profile.get('cmd') and profile.get('toolchain'):
+            votes[_key(profile)] += 1
+    return votes, len(rows) - left_out, left_out
+
+
 def _mapped(net, proj, fn, own) -> dict | None:
     """The compiler map's compiler for this address, when it isn't the kind the function builds with today."""
     from .. import compilermap

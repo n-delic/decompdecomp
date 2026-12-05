@@ -224,12 +224,14 @@ def neighbour_profile_hint(net, proj, cfg, fn, own) -> str:
     mine = key(own)
     if own.get('cmd') or not own.get('toolchain'):
         return ''
-    votes, read = profile_detection.neighbours(net, proj, cfg, fn)
+    votes, read, left_out = profile_detection.deciding_neighbours(net, proj, cfg, fn)
     for other, count in votes.most_common(1):
         if other != mine and count >= NEIGHBOUR_MIN and count >= read * NEIGHBOUR_SHARE:
             flags = ' '.join(other[1])
+            more = f"; {left_out} more match at the project default and decide nothing" if left_out else ""
             return (f"Compiler check (do this before rewriting source): {count} of its {read} nearest matched neighbours "
-                    f"were built with {other[0]} {flags}, not this function's flags. C tuned for the current flags "
+                    f"that decide were built with {other[0]} {flags}{more}, not this function's flags. "
+                    "C tuned for the current flags "
                     "(do-while fences, padding arrays, goto tails) usually does not carry over: write plain C and judge "
                     "it with compiler_experiments under those flags; an exact result there is applied for this function "
                     "only.")
