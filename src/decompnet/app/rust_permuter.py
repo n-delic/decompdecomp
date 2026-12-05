@@ -465,6 +465,36 @@ def _lanes_supported(exe):
     return _PROBED[key]
 
 
+def _adaptive_supported(exe):
+    """Whether this gateway's `deep-lanes` answers adaptive repair weights (gateway/src/adaptive.rs): an older one does not."""
+    key = str(exe) + '#adaptive'
+    if key not in _PROBED:
+        try:
+            reply = subprocess.run([str(exe), LANES_SUBCOMMAND, '--help'], capture_output=True, text=True, timeout=PROBE_SECONDS,
+                                   check=False, creationflags=NO_WINDOW)
+            _PROBED[key] = reply.returncode == 0 and '"weights"' in reply.stdout and '"adaptive_record"' in reply.stdout
+        except (OSError, subprocess.SubprocessError):
+            _PROBED[key] = False
+    return _PROBED[key]
+
+
+def adaptive_enabled():
+    """`DECOMP_RUST_ADAPTIVE=off` keeps the adaptive repair weights in Python (app/adaptive_repairs.py)."""
+    return os.environ.get('DECOMP_RUST_ADAPTIVE', '').strip().lower() not in DISABLED
+
+
+def adaptive_server():
+    """The running lane process when it holds the adaptive repair weights, else None. Never starts one: the weights are asked for
+    outside deep passes too (the permuter, iterative repairs), and only a pass that already runs the lane process should use it."""
+    if not adaptive_enabled():
+        return None
+    with _SERVER_LOCK:
+        server, exe = _SERVER.get('server'), _SERVER.get('exe')
+    if server is None or not server.alive() or not _adaptive_supported(exe):
+        return None
+    return server
+
+
 class LaneServer:
     """One long-lived `decomp-mcp-gateway deep-lanes` per app or lane process (gateway/src/deep_lanes.rs). Each Rust search is a
     turn on its own thread there and each frontier pick of the Python search a request answered in-process, instead of a new
@@ -480,6 +510,7 @@ class LaneServer:
         self.ident = 0
         self.turns = {}
         self.frontiers = {}
+        self.weight_requests = {}
         self.errors = deque(maxlen=12)
         self.closed = False
         threading.Thread(target=self._out, daemon=True, name='rust-lanes-out').start()
@@ -493,9 +524,9 @@ class LaneServer:
                 self.errors.append(line.strip()[:300])
                 continue
             ident = event.get('ident')
-            if event.get('type') == 'frontier':
+            if event.get('type') in ('frontier', 'weights'):
                 with self.lock:
-                    waiting = self.frontiers.pop(ident, None)
+                    waiting = (self.frontiers if event['type'] == 'frontier' else self.weight_requests).pop(ident, None)
                 if waiting is not None:
                     waiting[1] = event
                     waiting[0].set()
@@ -517,6 +548,8 @@ class LaneServer:
         with self.lock:
             turns, self.turns = list(self.turns.values()), {}
             frontiers, self.frontiers = list(self.frontiers.values()), {}
+            frontiers += list(self.weight_requests.values())
+            self.weight_requests = {}
         for turn in turns:
             turn.code = self.process.poll() if self.process.poll() is not None else -1
             turn.ended.set()
@@ -576,6 +609,33 @@ class LaneServer:
         reply = waiting[1] or {}
         indices = reply.get('selected_indices')
         return indices if isinstance(indices, list) else None
+
+    def weights(self, db, profile, focus, timeout=5.0):
+        """{family: factor} of `adaptive_repairs.factors` before the promotion cap, or None (the caller weighs in Python)."""
+        ident = self._next()
+        waiting = [threading.Event(), None]
+        with self.lock:
+            self.weight_requests[ident] = waiting
+        try:
+            self.send({'cmd': 'weights', 'ident': ident, 'db': db, 'profile': profile, 'focus': focus})
+        except Unavailable:
+            with self.lock:
+                self.weight_requests.pop(ident, None)
+            return None
+        if not waiting[0].wait(timeout):
+            with self.lock:
+                self.weight_requests.pop(ident, None)
+            return None
+        factors = (waiting[1] or {}).get('factors')
+        return factors if isinstance(factors, dict) else None
+
+    def adaptive_record(self, db, profile, focus, family, counts):
+        """A trial's counts (`POLICY_COLUMNS`), added to the lane process's tables; nothing is answered."""
+        try:
+            self.send({'cmd': 'adaptive_record', 'db': db, 'profile': profile, 'focus': focus, 'family': family,
+                       'counts': [int(count) for count in counts]})
+        except Unavailable:
+            pass
 
     def close(self):
         try:

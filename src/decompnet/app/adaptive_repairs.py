@@ -124,6 +124,9 @@ def record(net, key, focus, family, baseline, score, elapsed_ms=0, origin="local
     improved = isinstance(score, (int, float)) and 0 <= score < baseline
     matched = improved and score == 0 and (exact is None or exact is True)
     now = time.time()
+    counts = (1, int(improved), int(matched), int(score is None), max(0, int(elapsed_ms)))
+    if (lane := _lane(net)) is not None:
+        lane[0].adaptive_record(lane[1], key, focus, family, counts)
     trial_bookkeeping.count(net.store, POLICY_COUNT,
         (key, focus, family, 1, int(improved), int(matched), int(score is None), max(0, int(elapsed_ms))),
         3, lambda old, new: trial_bookkeeping.sums(old, new, 3))
@@ -266,8 +269,32 @@ def borrowed_weights(net, key, focus):
     return result
 
 
+def _lane(net):
+    """(the running Rust lane process, this store's file) when the lane process holds the weights (gateway/src/adaptive.rs), else
+    None. Re-reading the tables and weighing every family in Python before each batch of candidates cost a deep pass's lanes about
+    285 CPU seconds; the lane process reads them once and adds each trial as it is recorded. An in-memory store has no file to read."""
+    path = getattr(net.store, 'path', None)
+    if not path or path == ':memory:' or path.startswith('file::memory:'):
+        return None
+    from . import rust_permuter
+    server = rust_permuter.adaptive_server()
+    return (server, path) if server is not None else None
+
+
 def factors(net, key, focus):
     prepare(net)
+    measured = None
+    if (lane := _lane(net)) is not None:
+        measured = lane[0].weights(lane[1], key, focus)
+    if measured is None:
+        measured = python_factors(net, key, focus)
+    from . import repair_promotion
+    return repair_promotion.cap(net, key, measured)
+
+
+def python_factors(net, key, focus):
+    """`factors` before the reviewed-promotion cap, weighed here: the fallback without the Rust lane process (the lane process
+    answers the same, gateway/src/adaptive.rs), and what its answers are tested against."""
     result = _weights(policy_rows(net, key, focus), MAX_FACTOR)
     if '@' not in focus:
         # A family this mismatch kind hasn't measured borrows what it earned on the profile's other kinds, upward only:
@@ -280,8 +307,7 @@ def factors(net, key, focus):
         for family, factor in borrowed_weights(net, key, focus).items():
             if family not in result and family not in pooled and factor > 1:
                 result[family] = min(factor, BORROWED_MAX_FACTOR)
-    from . import repair_promotion
-    return repair_promotion.cap(net,key,result)
+    return result
 
 
 def boosts(net, proj, fn, rows, defaults):

@@ -10,10 +10,13 @@
 //!   stdin   {"cmd":"turn","ident":N,"args":[the deep-permute arguments]}   start a search on its own thread
 //!           {"cmd":"stop","ident":N}                                       stop that search (it saves what it verified, says done)
 //!           {"cmd":"frontier","ident":N,"request":{select_frontier JSON}}  pick the beam (deep_frontier.rs), answered at once
+//!           {"cmd":"weights","ident":N,"db":..,"profile":..,"focus":..}   the adaptive repair weights (adaptive.rs), answered at once
+//!           {"cmd":"adaptive_record","db":..,"profile":..,"focus":..,"family":..,"counts":[5]}   a trial's outcome, no answer
 //!           {"cmd":"shutdown"}  (or end of input)                          stop every search, wait for them, exit
 //!   stdout  every line a turn's search writes (deep-permute's protocol), with "ident" added
 //!           {"type":"ended","ident":N,"code":C}                           the turn's thread finished (always after its `done`)
 //!           {"type":"frontier","ident":N,"selected_indices":[..]} or {"type":"frontier","ident":N,"error":"..."}
+//!           {"type":"weights","ident":N,"factors":{family: factor}} or {"type":"weights","ident":N,"error":"..."}
 //! A turn is exactly `deep-permute` with those arguments (same engine, judges, records and saves): only the process is shared.
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -26,7 +29,7 @@ use std::time::{Duration, Instant};
 use crate::deep_permute::Out;
 
 const USAGE: &str = "usage: decomp-mcp-gateway deep-lanes   (stdin: {\"cmd\":\"turn\",\"ident\":N,\"args\":[deep-permute arguments]} | \
-{\"cmd\":\"stop\",\"ident\":N} | {\"cmd\":\"frontier\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"shutdown\"}; stdout: deep-permute's events with \"ident\", \
+{\"cmd\":\"stop\",\"ident\":N} | {\"cmd\":\"frontier\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"weights\",..} | {\"cmd\":\"adaptive_record\",..} | {\"cmd\":\"shutdown\"}; stdout: deep-permute's events with \"ident\", \
 {\"type\":\"ended\"}, {\"type\":\"frontier\"})";
 /// How long a shutdown waits for searches to save and say `done` before the process exits anyway.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
@@ -127,6 +130,7 @@ fn frontier(out: &Out, ident: u64, request: &Value) {
 /// Read commands from `input` until shutdown or its end, then stop every turn and wait (up to the grace) for them.
 pub fn serve_on(input: impl BufRead, out: &Out) -> i32 {
     let turns = Arc::new(Mutex::new(Turns::default()));
+    let adaptive = crate::adaptive::Store::default();
     for line in input.lines() {
         let Ok(line) = line else { break };
         let Ok(command) = serde_json::from_str::<Value>(line.trim()) else { continue };
@@ -142,6 +146,8 @@ pub fn serve_on(input: impl BufRead, out: &Out) -> i32 {
                 }
             }
             Some("frontier") => frontier(out, ident, &command["request"]),
+            Some("weights") => write_line(out, &adaptive.answer(&command)),
+            Some("adaptive_record") => adaptive.record(&command),
             Some("shutdown") => break,
             _ => {}
         }
@@ -252,7 +258,7 @@ mod tests {
 
     #[test]
     fn help_names_the_turn_command_so_the_app_can_probe_for_it() {
-        assert!(USAGE.contains("\"turn\"") && USAGE.contains("\"frontier\""));
+        assert!(USAGE.contains("\"turn\"") && USAGE.contains("\"frontier\"") && USAGE.contains("\"weights\""));
     }
 
     #[test]
