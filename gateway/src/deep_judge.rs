@@ -780,6 +780,73 @@ pub fn score_serve(args: &[String]) -> i32 {
     0
 }
 
+/// `decomp-mcp-gateway deep-judge-batch [--workers N]`: judges `{"id", "plan": <file>, "source"}` lines on stdin natively, many at once on
+/// its own worker threads, and prints `{"id", "result", ...}` for each as it finishes (not in order). A plan is loaded once and shared by
+/// every job that names it. `deep-judge-score --plan-per-line` answers the same requests one at a time: the first moves of a deep search
+/// (one C under every compiler profile, a climb's children) ask for dozens at once, and waiting on one compile after another was most of
+/// their time. Like it, the native path alone answers (no app judge behind it).
+pub fn batch_serve(args: &[String]) -> i32 {
+    use std::io::{BufRead, Write};
+    use std::sync::mpsc;
+    let mut workers = std::thread::available_parallelism().map(|n| n.get().min(4)).unwrap_or(2);
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        match (flag.as_str(), rest.next().map(|text| text.parse::<usize>())) {
+            ("--workers", Some(Ok(count))) if count >= 1 => workers = count.min(64),
+            ("--help", _) | ("-h", _) => {
+                println!("usage: decomp-mcp-gateway deep-judge-batch [--workers N]  (stdin: {{\"id\", \"plan\", \"source\"}} lines; stdout: {{\"id\", \"result\"}} lines)");
+                return 0;
+            }
+            _ => {
+                eprintln!("usage: decomp-mcp-gateway deep-judge-batch [--workers N]");
+                return 2;
+            }
+        }
+    }
+    type Plans = Mutex<HashMap<String, Result<Arc<Shared>, String>>>;
+    fn shared_for(plans: &Plans, path: &str) -> Result<Arc<Shared>, String> {
+        plans.lock().unwrap().entry(path.to_string()).or_insert_with(|| load_shared(path)).clone()
+    }
+    let plans: Arc<Plans> = Arc::new(Mutex::new(HashMap::new()));
+    let (send, receive) = mpsc::channel::<Value>();
+    let receive = Arc::new(Mutex::new(receive));
+    let out = Arc::new(Mutex::new(std::io::stdout()));
+    let handles: Vec<_> = (0..workers)
+        .map(|_| {
+            let (plans, receive, out) = (Arc::clone(&plans), Arc::clone(&receive), Arc::clone(&out));
+            std::thread::spawn(move || loop {
+                let job = match receive.lock().unwrap().recv() {
+                    Ok(job) => job,
+                    Err(_) => break,
+                };
+                let mut reply = match job["plan"].as_str().map(|path| shared_for(&plans, path)) {
+                    Some(Ok(shared)) => verdict_json(&shared, job["source"].as_str().unwrap_or("")),
+                    Some(Err(message)) => json!({"result": "declined", "why": message}),
+                    None => json!({"result": "declined", "why": "the job names no plan"}),
+                };
+                reply["id"] = job["id"].clone();
+                let mut out = out.lock().unwrap();
+                if writeln!(out, "{reply}").and_then(|_| out.flush()).is_err() {
+                    break;
+                }
+            })
+        })
+        .collect();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        if let Ok(job) = serde_json::from_str::<Value>(&line) {
+            if send.send(job).is_err() {
+                break;
+            }
+        }
+    }
+    drop(send);
+    for handle in handles {
+        let _ = handle.join();
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -91,6 +91,8 @@ def run(search, agent, proj, fn, source):
             scores.append((profile, score))
         return False
     try:
+        from . import ido_compat, native_profile_judge
+        native_profile_judge.prefetch(search.net, fn, [(p, ido_compat.adapted(p['toolchain'], source)) for p in chosen])
         if sweep(chosen):
             return True
         if detecting and spare(search) > 0:

@@ -321,6 +321,9 @@ def repair_chain(search, agent, proj, fn, source, score, profile, budget, check,
 
     def judge(sources):
         scores, done = [], False
+        from . import native_profile_judge
+        # the children the budget allows, judged at once; the loop below walks them in order and stops at the first exact, as before
+        native_profile_judge.prefetch(search.net, fn, [(profile, text) for text in sources[:max(0, budget - spent[0])] if text not in known])
         for text in sources:
             if text in known:
                 scores.append(known[text])

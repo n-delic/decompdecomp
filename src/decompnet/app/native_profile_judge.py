@@ -11,6 +11,10 @@ Only a miss is taken from it. Anything else (an exact result, a compile failure,
 plan cannot describe, a broken child) returns None and the caller judges with the app's judge exactly as before, so an exact
 pair is still found, rechecked and applied by the app's judge path, and every record the checks write is the same.
 
+`prefetch` is the same scoring for a whole list of pairs at once: the sweep, the probe and the climb know the (profile, source) pairs a loop
+is about to ask for one at a time, and `deep-judge-batch` (gateway/src/deep_judge.rs) judges them on its own worker threads instead of
+one compile after another; `score` then answers from what was judged ahead, with the same rule (only a miss is taken).
+
 `DECOMP_RUST_PROFILE_JUDGE=off` keeps the app's judge for them."""
 import contextlib
 import json
@@ -27,6 +31,7 @@ from ..hostenv import NO_WINDOW
 log = logging.getLogger('decompdecomp')
 
 FLAG = '--plan-per-line'
+BATCH = 'deep-judge-batch'
 REPLY_SECONDS = 120.0  # the plan's own compile timeout ends a compile far sooner; this only ends a child that stopped answering
 _CURRENT = ContextVar('native_profile_judge', default=None)
 _PROBED = {}
@@ -40,6 +45,19 @@ def supported(exe):
             reply = subprocess.run([key, 'deep-judge-score', '--help'], capture_output=True, text=True, timeout=3.0,
                                    check=False, creationflags=NO_WINDOW)
             _PROBED[key] = reply.returncode == 0 and FLAG in (reply.stdout + reply.stderr)
+        except (OSError, subprocess.SubprocessError):
+            _PROBED[key] = False
+    return _PROBED[key]
+
+
+def batch_supported(exe):
+    """Whether this gateway has `deep-judge-batch` (older builds do not: the checks are scored one by one, or by the app)."""
+    key = str(exe) + '#batch'
+    if key not in _PROBED:
+        try:
+            reply = subprocess.run([str(exe), BATCH, '--help'], capture_output=True, text=True, timeout=3.0, check=False,
+                                   creationflags=NO_WINDOW)
+            _PROBED[key] = reply.returncode == 0 and BATCH in reply.stdout
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = False
     return _PROBED[key]
@@ -61,6 +79,7 @@ class Scorer:
         self.lock = threading.Lock()
         self.broken = False
         self.scored = 0
+        self.ahead = {}  # (profile key, source) -> the miss score the gateway judged ahead (`prefetch`)
 
     def _plan(self, profile):
         key = _key(profile)
@@ -97,6 +116,9 @@ class Scorer:
         from .function_names import canonical_source
         if compiler_flags.known(self.net, profile['toolchain'], list(profile['flags'])):
             return None  # (a flag set this compiler refused before: the app's judge says so as it did)
+        if (ahead := self.ahead.get((_key(profile), source))) is not None:
+            self.scored += 1
+            return ahead
         with self.lock:
             plan = self._plan(profile)
             if plan is None:
@@ -117,6 +139,59 @@ class Scorer:
             return None  # an exact pair, a compile failure, a declined source: the app's judge, as before
         self.scored += 1
         return max(1, reply['score'])
+
+    def prefetch(self, fn, pairs):
+        """Judge [(profile, source)] at once on the gateway's worker threads, keeping the misses for `score`. A pair that is exact,
+        does not compile, is declined or has no plan is left out: the app's judge decides it when it is asked, exactly as before."""
+        if self.broken or fn['name'] != self.name or not batch_supported(self.exe):
+            return
+        from . import compiler_flags
+        from .function_names import canonical_source
+        jobs = {}
+        with self.lock:
+            for profile, source in pairs:
+                key = (_key(profile), source)
+                if key in self.ahead or any(job[0] == key for job in jobs.values()):
+                    continue
+                if compiler_flags.known(self.net, profile['toolchain'], list(profile['flags'])):
+                    continue
+                if (plan := self._plan(profile)) is not None:
+                    jobs[len(jobs)] = (key, plan, canonical_source(fn, source))
+        if not jobs:
+            return
+        from . import deep_throughput
+        command = [str(self.exe), BATCH, '--workers', str(max(1, min(8, deep_throughput.width(False, 0))))]
+        try:
+            process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                       encoding='utf-8', bufsize=1, creationflags=NO_WINDOW)
+        except OSError as error:
+            log.warning('The native profile judge could not start its batch (%s); %s is judged one by one', error, self.name)
+            return
+
+        def feed():
+            with contextlib.suppress(OSError, ValueError):
+                for number, (_key_, plan, text) in jobs.items():
+                    process.stdin.write(json.dumps({'id': number, 'plan': plan, 'source': text}) + '\n')
+                process.stdin.close()
+
+        threading.Thread(target=feed, daemon=True, name='native-profile-prefetch').start()
+        try:
+            for line in process.stdout:
+                try:
+                    reply = json.loads(line)
+                except ValueError:
+                    continue
+                job = jobs.get(reply.get('id'))
+                if job is not None and reply.get('result') == 'scored' and not reply.get('exact') and isinstance(reply.get('score'), int):
+                    self.ahead[job[0]] = max(1, reply['score'])
+        finally:
+            with contextlib.suppress(OSError):
+                process.stdout.close()
+            try:
+                process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
     def close(self):
         if self.process is not None:
@@ -170,3 +245,15 @@ def score(net, fn, profile, source):
     except Exception:  # noqa: BLE001 - the native score is an optimisation: anything unexpected leaves the app's judge
         log.exception('Native profile score failed for %s', fn['name'])
         return None
+
+
+def prefetch(net, fn, pairs):
+    """Judge `pairs` ([(profile, source)], the sources as `score` will be given them) ahead, at once, for the open session's function. Nothing
+    happens without a session, an older gateway or another function."""
+    scorer = _CURRENT.get()
+    if scorer is None or scorer.net is not net or not pairs:
+        return
+    try:
+        scorer.prefetch(fn, pairs)
+    except Exception:  # noqa: BLE001 - an optimisation: anything unexpected leaves the one-by-one path
+        log.exception('Native profile prefetch failed for %s', fn['name'])

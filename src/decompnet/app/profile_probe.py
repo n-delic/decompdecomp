@@ -580,6 +580,15 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
     scores, complete, matched = [], False, False  # (finished only when the loop below ends: a Stop or a spent allowance raises past it)
     draft_own = None
     try:
+        from . import ido_compat, native_profile_judge
+        # the saved C (and the machine draft, and the attempt kept under a profile) under every planned profile, judged at once by the gateway
+        wanted = []
+        for item in planned:
+            profile = {'toolchain': item['toolchain'], 'flags': item['flags']}
+            for text in (source, draft, kept_attempt['source'] if kept_attempt and key(kept_attempt) == key(item) else None):
+                if text:
+                    wanted.append((profile, ido_compat.adapted(profile['toolchain'], text)))
+        native_profile_judge.prefetch(net, fn, wanted)
         for item in planned:
             search.check()
             if search.limit - search.tested < RESERVE:
