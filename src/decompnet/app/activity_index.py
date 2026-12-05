@@ -59,12 +59,31 @@ def sync(net, *, drain=False):
         sources = []
         cursors = {row['key']:row['value'] for row in net.store.all(
             "SELECT key,value FROM settings WHERE key GLOB ?", PREFIX+'*')}
+        # A project database with no commit since this process last caught up with it has nothing new: the window polls
+        # this all the time, and a MAX(id) query per project per poll was ~100 s of the app's CPU in 20 minutes with
+        # many projects. The stamp is SQLite's WAL index header (shared memory: any process's commit changes it),
+        # taken before the reads, so a commit during them is seen next time. No stamp (Windows): always read.
+        caught = net.__dict__.setdefault('_activity_caught_up', {})
+        stamps = {}
         for store,pids in net.project_stores():
+            stamp = _stamp(store)
+            mark = (stamp, tuple(pids), tuple(cursors.get(PREFIX+str(pid)) for pid in pids)) if stamp is not None else None
+            if mark is not None and caught.get(id(store)) == mark:
+                continue
+            stamps[id(store)] = (store, pids, stamp)
             for pid in pids:
                 key = PREFIX+str(pid)
                 after = int(cursors.get(key,'0'))
                 maximum = store.one('SELECT COALESCE(MAX(id),0) n FROM events WHERE project_id=?',pid)['n']
                 sources.append([store,pid,key,after,maximum])
+        def remember():
+            """The stores whose every project is read up to its maximum: skipped until their next commit."""
+            for ident,(store,pids,stamp) in stamps.items():
+                mine = [source for source in sources if source[0] is store]
+                if stamp is not None and all(source[3] >= source[4] for source in mine):
+                    caught[ident] = (stamp, tuple(pids), tuple(cursors.get(PREFIX+str(pid)) for pid in pids))
+                else:
+                    caught.pop(ident, None)
         while True:
             pending,advances = [],[]
             for source in sources:
@@ -75,14 +94,27 @@ def sync(net, *, drain=False):
                 pending.extend(row for row in rows if row['kind'] in NOTIFY_KINDS)
                 source[3] = rows[-1]['id']
                 advances.append((key,str(source[3])))
-            if not advances:return
+            if not advances:
+                remember()
+                return
             pending.sort(key=lambda row:(row['created_at'] or 0,row['project_id'],row['id']))
             with net.store.tx() as db:
                 db.executemany('INSERT OR IGNORE INTO activity_events(project_id,source_id,agent_id,kind,detail,created_at) VALUES(?,?,?,?,?,?)',
                                [(row['project_id'],row['id'],row['agent_id'],row['kind'],row['detail'],row['created_at']) for row in pending])
                 db.executemany('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET '
                                'value=CAST(MAX(CAST(value AS INTEGER),CAST(excluded.value AS INTEGER)) AS TEXT)',advances)
-            if not drain:return
+            for key,value in advances:  # (what the catalog holds now, as the next poll reads it)
+                cursors[key] = str(max(int(value), int(cursors.get(key) or 0)))
+            if not drain:
+                remember()
+                return
+
+
+def _stamp(store):
+    """(WAL index header, this process's commit count) of `store`, or None when it has none to read."""
+    read = getattr(store, '_wal_stamp', None)
+    stamp = read() if read is not None else None
+    return None if stamp is None else (stamp, getattr(store, '_commit_seq', 0))
 
 
 def selected(net):

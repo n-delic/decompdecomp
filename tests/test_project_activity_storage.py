@@ -141,3 +141,30 @@ def test_existing_event_database_gets_cursor_index_on_reopen(tmp_path):
         assert [row['name'] for row in columns] == ['project_id','id']
     finally:
         reopened.conn.close()
+
+
+def test_a_poll_skips_project_databases_with_no_commit_since_it_caught_up(scoped, monkeypatch):
+    """The window polls the feed all the time: a project database nothing was committed to is not asked again."""
+    net, stores = scoped
+    bind(net)
+    activity_index.bootstrap(net)
+    event(stores[1], 1, 10, 'first')
+    event(stores[2], 2, 20, 'second')
+    activity_index.sync(net, drain=True)
+    if activity_index._stamp(stores[1]) is None:
+        pytest.skip('no WAL index to read on this platform: every poll reads, as before')
+    asked = []
+    for pid, store in stores.items():
+        original = store.one
+        def one(sql, *args, original=original, pid=pid):
+            if 'MAX(id)' in sql:
+                asked.append(pid)
+            return original(sql, *args)
+        monkeypatch.setattr(store, 'one', one)
+    activity_index.sync(net)
+    activity_index.sync(net)
+    assert asked == []
+    event(stores[2], 2, 21, 'later')  # a commit to one database: only it is read again, and its event delivered
+    activity_index.sync(net)
+    assert 2 in asked and (stores[1] is stores[2] or 1 not in asked)
+    assert [row['detail'] for row in net.events_after(0)['events']][-1] == 'later'
