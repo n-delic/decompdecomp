@@ -62,7 +62,7 @@ class FakeNet:
     def fork_slug(self, slug):
         return None
 
-    def project_row(self, slug):
+    def project_row(self, slug, sync=True):
         return self.store.one("SELECT * FROM projects WHERE slug=?", slug)
 
     def function(self):
@@ -1098,3 +1098,23 @@ def test_focus_lines_keep_the_generator_rewriting_the_marked_statement():
     plain, first = edited()
     focused, _ = edited(focus_lines=[8])
     assert focused > plain * 1.5 and edited()[1] == first
+
+
+def test_a_finished_project_is_not_synced_prepared_or_repaired_while_the_permuter_waits(monkeypatch):
+    """A complete game kept active by its agents: each idle look synced saved progress (re-judging every saved function), prepared
+    sources and ran the repair round, though nothing was open."""
+    from decompnet.app import permute, source_preparation, source_runtime
+    net = FakeNet()
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched'")
+    reads, waits = [], []
+    real = net.project_row
+    net.project_row = lambda slug, sync=True: reads.append(sync) or real(slug)
+    p = Permuter(net)
+    monkeypatch.setattr(source_preparation, 'run', lambda *args, **kwargs: pytest.fail('sources were prepared'))
+    p._repair_round = lambda *args, **kwargs: pytest.fail('the repair round ran')
+    p.candidates = lambda proj: pytest.fail('candidates were looked up')
+    monkeypatch.setattr(source_runtime, 'idle_wait', lambda net_, st, seconds: waits.append(seconds))
+    monkeypatch.setattr(permute, 'IDLE_LOOKS', 2)
+    p._loop("game", p.jobs.setdefault("game", State()))
+    assert reads == [False, False, False] and len(waits) == 2

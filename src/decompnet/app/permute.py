@@ -436,6 +436,12 @@ class Permuter:
             proj["id"], NEAR, self.max_insns, self.max_turns, json.dumps(list(held)), limit)
         return [r for r in candidates if r["id"] not in held]
 
+    def _has_open_functions(self, proj) -> bool:
+        """Whether any function is still open: without one (all matched or set aside), source preparation, repairs and
+        permutation have nothing to work on."""
+        return self.net.project_store(proj['id']).one(
+            "SELECT 1 FROM functions WHERE project_id=? AND status='open' LIMIT 1", proj['id']) is not None
+
     def _loop(self, slug: str, st: State) -> None:
         # Concurrent background and explicit passes only need credit, not rotating bearer tokens.
         agent = self.net.attribution_agent("permuter")
@@ -446,6 +452,19 @@ class Permuter:
                 checkpoint(self.net, st)
                 if st.stop.is_set():
                     return
+                try:
+                    stored = self.net.project_row(slug, sync=False)
+                except NetworkError:
+                    return  # the project is gone
+                if not self._has_open_functions(stored):
+                    # A finished project (every function matched or set aside) has nothing to permute. Reading it with a sync,
+                    # preparing sources and running the repair round on each look re-judged a complete N64 game's saved
+                    # functions a dozen times in ten minutes while agents kept it active.
+                    idle += 1
+                    if idle > IDLE_LOOKS:
+                        return
+                    idle_wait(self.net, st, IDLE_SECONDS)
+                    continue
                 try:
                     proj = self.net.project_row(slug)
                 except NetworkError:
