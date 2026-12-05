@@ -274,6 +274,16 @@ def engine_context(net, slug, fn):
         return [[low, list(targets)] for low, targets in switch_tables.read(net, proj, fn)]
 
     piece('tables', tables)
+
+    def layouts():
+        # The function's earlier attempts whose layout the search may borrow for a structural change that helped
+        # (`layout_frontiers.saved`: at most 32 private attempts, never a verdict): the engine's `layouts` key.
+        from . import layout_frontiers
+        context = net._context(proj['id'], fn['unit'])  # a row (no .get), or None for a unit with no context
+        header = (context['header'] if context else '') or ''
+        return [] if net.fork_slug(slug) else list(layout_frontiers.saved(net, proj, fn, source, header))
+
+    piece('layouts', layouts)
     return context
 
 

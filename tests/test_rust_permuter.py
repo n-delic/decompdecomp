@@ -180,6 +180,20 @@ def test_the_engine_gets_the_context_the_python_search_gives_its_repairs(net, mo
     json.dumps(context)  # what goes on the command line
 
 
+def test_the_engine_gets_the_functions_saved_layouts_to_borrow(net, monkeypatch):
+    """`layout_frontiers.saved` (the function's earlier attempts) is the engine's `layouts`: a structural change that helped is tried
+    again in those layouts. A function with none sends no key; an imported build sends none."""
+    from decompnet.app import layout_frontiers
+    monkeypatch.setattr(layout_frontiers, 'saved', lambda net_, proj, fn, source, header='': ['int f0(void) {\n    return 1;\n}', 'int f0(void) { return 1; }'])
+    fn = net._function('f0', 'game')
+    assert rust_permuter.engine_context(net, 'game', fn)['layouts'] == ['int f0(void) {\n    return 1;\n}', 'int f0(void) { return 1; }']
+    monkeypatch.setattr(layout_frontiers, 'saved', lambda *a, **k: [])
+    assert 'layouts' not in rust_permuter.engine_context(net, 'game', fn)
+    monkeypatch.setattr(net, 'fork_slug', lambda slug: True)
+    monkeypatch.setattr(layout_frontiers, 'saved', lambda *a, **k: pytest.fail('imported builds keep no layouts'))
+    assert 'layouts' not in rust_permuter.engine_context(net, 'game', fn)
+
+
 def test_the_header_is_read_from_the_row_the_network_returns(net, monkeypatch, caplog):
     """`net._context` returns a sqlite3.Row, which has no `.get`: reading the header that way failed on a real network and the engine
     ran with no header or asm (found running the real search; a dict-shaped fake hid it)."""
