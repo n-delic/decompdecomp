@@ -794,7 +794,7 @@ def test_the_native_judge_decline_names_the_real_cause():
     assert _unnative_invocation('bwrap', N(**base)) == 'the compiler runs in a bwrap sandbox'
     assert 'WSL' in _unnative_invocation('none', N(**{**base, 'wsl': True}))
     assert 'Linux VM' in _unnative_invocation('none', N(**{**base, 'linux_vm': True}))
-    # a C++ retry is not a decline any more: the plan says `cplusplus_retry` and the gateway hands every failed C compile to the app
+    # a C++ retry is not a decline any more: the plan says `cplusplus_retry` and the gateway retries a failed C compile as C++ itself
     assert _unnative_invocation('none', N(**{**base, 'cplusplus': True})) == ''
 
 

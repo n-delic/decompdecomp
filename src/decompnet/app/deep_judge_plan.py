@@ -12,8 +12,8 @@ The plan's compile is the driver's command; the app may run the same compile as 
 probe proved to give the same object.
 
 A toolchain that compiles C++ too retries a C source that does not compile as C++ (`compiler.build`). The plan says so
-(`cplusplus_retry`): what compiles as C is judged natively, exactly as the app does, and every C compile that fails is the app's to
-retry and judge. (On 27 of 3,788 open functions of one N64 game this was the only reason the native judge was not used.)"""
+(`cplusplus_retry`), and the gateway retries a failed C compile as `func.cpp` with the same command itself, exactly as the app does:
+before, every such failure went to the app's judge, which kept a Python judge process busy in nearly every search of such a game. (On 27 of 3,788 open functions of one N64 game this was the only reason the native judge was not used.)"""
 import importlib
 import json
 import logging

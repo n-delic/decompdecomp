@@ -223,8 +223,13 @@ impl Plan {
 
     /// The compile command for one job folder, `{src}`/`{obj}`/`{include}` filled in as `compiler._compile_as` does.
     pub fn command(&self, job: &Path) -> Vec<String> {
+        self.command_for(job, &self.source_name)
+    }
+
+    /// The compile command for the candidate saved as `name` (the plan's own, or `func.cpp` for the C++ retry).
+    pub fn command_for(&self, job: &Path, name: &str) -> Vec<String> {
         let root = job.to_string_lossy();
-        let source = format!("{root}/{}", self.source_name);
+        let source = format!("{root}/{name}");
         let object = format!("{root}/func.o");
         let mut argv: Vec<String> = self.wrap.clone();
         for word in &self.argv {
@@ -241,7 +246,11 @@ impl Plan {
 
     /// The file the compiler reads: the prelude, the staged header and the candidate's lines numbered from 1.
     pub fn file(&self, source: &str) -> String {
-        format!("{}#include \"context.h\"\n#line 1 \"{}\"\n{source}\n", self.prelude, self.source_name)
+        self.file_as(source, &self.source_name)
+    }
+
+    fn file_as(&self, source: &str, name: &str) -> String {
+        format!("{}#include \"context.h\"\n#line 1 \"{name}\"\n{source}\n", self.prelude)
     }
 }
 
@@ -261,10 +270,32 @@ fn why_failed(job: &Path, how: &str) {
     }
 }
 
+/// Compile a candidate as the app's `compiler.build` does: as the plan says, and, for a toolchain that compiles C++ too, a C source
+/// that fails (not a timeout or a stop) once more as `func.cpp` with the same command. Either failure is "did not compile", as in
+/// the app (which keeps the C++ log only for its message), so the retry needs no Python: before, every such failure went to the
+/// app's judge, which started a Python judge process for nearly every search of a C++-capable N64 game.
 fn compile(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool) -> Result<Compiled, String> {
     std::fs::create_dir_all(job).map_err(|error| format!("cannot make {}: {error}", job.display()))?;
-    std::fs::write(job.join(&plan.source_name), plan.file(source)).map_err(|error| format!("cannot write the candidate: {error}"))?;
-    let argv = plan.command(job);
+    match compile_as(plan, source, job, stopped, &plan.source_name)? {
+        Attempt::Failed { retry: true } if plan.cplusplus_retry => match compile_as(plan, source, job, stopped, "func.cpp")? {
+            Attempt::Object(object) => Ok(Compiled::Object(object)),
+            Attempt::Failed { .. } => Ok(Compiled::Failed),
+        },
+        Attempt::Object(object) => Ok(Compiled::Object(object)),
+        Attempt::Failed { .. } => Ok(Compiled::Failed),
+    }
+}
+
+enum Attempt {
+    Object(Vec<u8>),
+    /// `retry`: the compiler said no (a timeout or a stop is not retried, as in the app).
+    Failed { retry: bool },
+}
+
+fn compile_as(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name: &str) -> Result<Attempt, String> {
+    std::fs::write(job.join(name), plan.file_as(source, name)).map_err(|error| format!("cannot write the candidate: {error}"))?;
+    let argv = plan.command_for(job, name);
+    let _ = std::fs::remove_file(job.join("func.o"));
     let (program, rest) = argv.split_first().ok_or("the judge plan has an empty compile command")?;
     let log = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
     let mut child = Command::new(program)
@@ -286,20 +317,16 @@ fn compile(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool) -> Resul
             let _ = child.kill();
             let _ = child.wait();
             why_failed(job, &format!("{} after {} ms", if stopped.load(Ordering::Relaxed) { "stopped" } else { "timed out" }, started.elapsed().as_millis()));
-            return Ok(Compiled::Failed);
+            return Ok(Attempt::Failed { retry: false });
         }
         std::thread::sleep(Duration::from_millis(2));
     };
     let object = job.join("func.o");
     if !status.success() || !object.exists() {
-        why_failed(job, &format!("{status}"));
-        if plan.cplusplus_retry {
-            // (a timeout or a stop returned above: the app does not retry those either)
-            return Err("the compile failed as C: the app retries it as C++".into());
-        }
-        return Ok(Compiled::Failed);
+        why_failed(job, &format!("{status} as {name}"));
+        return Ok(Attempt::Failed { retry: true });
     }
-    std::fs::read(&object).map(Compiled::Object).map_err(|error| format!("cannot read the object: {error}"))
+    std::fs::read(&object).map(Attempt::Object).map_err(|error| format!("cannot read the object: {error}"))
 }
 
 // ---- the judge ---------------------------------------------------------------------------------------------------------------
@@ -985,7 +1012,8 @@ mod tests {
 
     fn fake_with(stage: &Path, linker: Linker, answer: Verdict, best: Option<i64>, cplusplus_retry: bool) -> (Arc<Shared>, Arc<Recorded>) {
         let script = stage.join("cc.sh");
-        std::fs::write(&script, "#!/bin/sh\ngrep -q FAIL \"$1\" && exit 1\ncp \"$1\" \"$2\"\n").unwrap();
+        // CPPONLY compiles only from a .cpp file (a class's method, `new`): the C++ retry's case
+        std::fs::write(&script, "#!/bin/sh\ngrep -q FAIL \"$1\" && exit 1\ncase \"$1\" in *.c) grep -q CPPONLY \"$1\" && exit 1;; esac\ncp \"$1\" \"$2\"\n").unwrap();
         let _ = Command::new("chmod").arg("+x").arg(&script).status();
         let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(answer), batches: Mutex::new(vec![]) });
         let mut judge = plan(stage, &["/bin/sh", script.to_str().unwrap(), "{src}", "{obj}"]);
@@ -1035,18 +1063,21 @@ mod tests {
     }
 
     #[test]
-    fn a_c_source_that_does_not_compile_is_the_apps_to_retry_as_cplusplus_and_one_that_does_is_judged_here() {
+    fn a_c_source_that_does_not_compile_is_retried_as_cplusplus_here_as_the_app_does() {
         let stage = scratch("cplusplus");
         let answer = Verdict { score: Some(7), matched: false, fatal: None };
         let (shared, recorder) = fake_with(&stage, Box::new(|_| Err("no".into())), answer.clone(), Some(100), true);
-        // a failed C compile is the app's to retry as C++ (a class's method, `new`, templates): its verdict is the one that counts
-        assert_eq!(shared.judge_one("FAIL"), answer);
-        assert_eq!(recorder.seen.lock().unwrap().as_slice(), ["FAIL"]);
-        assert_eq!((shared.counters.failed.load(Ordering::Relaxed), shared.counters.delegated.load(Ordering::Relaxed)), (0, 1));
-        // a toolchain that does not compile C++ keeps the old answer: no score, nothing sent to the app
+        // fails as C and as C++: no score, and the app's judge is never asked (before, every such failure started it)
+        assert_eq!(shared.judge_one("FAIL"), Verdict::default());
+        assert!(recorder.seen.lock().unwrap().is_empty());
+        assert_eq!((shared.counters.failed.load(Ordering::Relaxed), shared.counters.delegated.load(Ordering::Relaxed)), (1, 0));
+        // compiles only as C++: the retry's object goes on (here, a fake object the link declines, so the app judges it)
+        assert_eq!(shared.judge_one("int f(void) { CPPONLY; }"), answer);
+        assert_eq!(shared.counters.failed.load(Ordering::Relaxed), 1, "the C++ compile succeeded");
+        // a toolchain that does not compile C++ never retries
         let other = scratch("cplusplus-off");
         let (shared, recorder) = fake_with(&other, Box::new(|_| Err("no".into())), answer, Some(100), false);
-        assert_eq!(shared.judge_one("FAIL"), Verdict::default());
+        assert_eq!(shared.judge_one("int f(void) { CPPONLY; }"), Verdict::default());
         assert!(recorder.seen.lock().unwrap().is_empty());
         assert_eq!(shared.counters.failed.load(Ordering::Relaxed), 1);
         let _ = std::fs::remove_dir_all(&stage);
