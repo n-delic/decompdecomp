@@ -1880,3 +1880,12 @@ def test_measured_sibling_order_preserves_candidates():
     assert queue == [second, 'other', first]
     Feedback.prioritize_siblings(queue, sibling_family, 'same', parent, {3}, False, True)
     assert queue == ['other', second, first]
+
+
+def test_a_rust_searched_preview_gets_a_bigger_budget(monkeypatch):
+    """A repair preview searched in Rust: its compiles are cheap next to the Python setup, so 48 candidates was mostly setup."""
+    from decompnet.app import deep_permuter, rust_permuter
+    monkeypatch.setattr(rust_permuter, 'wants', lambda *a, **k: True)
+    assert deep_permuter.preview_budget(None, 's') == deep_permuter.RUST_PREVIEW_BUDGET
+    monkeypatch.setattr(rust_permuter, 'wants', lambda *a, **k: False)
+    assert deep_permuter.preview_budget(None, 's') == deep_permuter.PREVIEW_BUDGET == (1, 48)

@@ -8,6 +8,7 @@ when the targeted repairs run out.
 import copy
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -2619,14 +2620,32 @@ def run(net, slug, name, minutes, max_variants, log, *args, **kwargs):
     return result
 
 
+PREVIEW_BUDGET = (1, 48)
+# A Rust search gets more: its compiles are cheap next to the Python setup every function goes through first (the baseline,
+# 13-30 profile probes), so 48 candidates left a pass of short searches mostly setup, at a few compiles a second.
+RUST_PREVIEW_BUDGET = (3, 400)
+
+
+def preview_budget(net, slug, *, rank_candidates=False):
+    """(minutes, candidates) of an all-repairs pass's first look at a function."""
+    try:
+        from . import rust_permuter
+        if rust_permuter.wants(net, slug, rank_candidates=rank_candidates, all_repairs=True):
+            return RUST_PREVIEW_BUDGET
+    except Exception:
+        logging.getLogger("decompdecomp").debug("Could not tell whether the Rust search takes this preview", exc_info=True)
+    return PREVIEW_BUDGET
+
+
 def _full_run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, threads_per_function=1, maximum_throughput=False, compile_slots=0, *, expanded_budget=False, rank_candidates=False, all_repairs=False, repair_preview=False):
     from .deep_profiles import validate as validate_profiles
     from .deep_sweep import looking
 
     validate_profiles(compiler_profiles)
     if repair_preview:
-        all_repairs, minutes, max_variants, expanded_budget = True, 1, 48, True
-        log.maximum_seconds = 60
+        minutes, max_variants = preview_budget(net, slug, rank_candidates=rank_candidates)
+        all_repairs, expanded_budget = True, True
+        log.maximum_seconds = minutes * 60
         threads_per_function = 1
         maximum_throughput = False
     elif all_repairs:
