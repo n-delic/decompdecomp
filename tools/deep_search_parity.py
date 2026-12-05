@@ -124,6 +124,17 @@ def judge_share(log_text):
     return {'native': native, 'app': app, 'did_not_compile': failed, 'rejected': rejected}
 
 
+DELEGATED = re.compile(r"deep judge: delegated to the app's judge: (.+)")
+
+
+def delegated_reasons(log_text):
+    """{reason: count} of the gateway's `delegated to the app's judge: <why>` lines (which candidates its native judge declined, and why)."""
+    counts = {}
+    for reason in DELEGATED.findall(log_text or ''):
+        counts[reason.strip()] = counts.get(reason.strip(), 0) + 1
+    return counts
+
+
 def families_that_won(run):
     """The repair families a run's own records credit with an improvement or a match."""
     return sorted({row['family'] for row in (run or {}).get('families', []) if row.get('improved') or row.get('matched')})
@@ -409,6 +420,16 @@ def run_one(args):
             except Exception:  # noqa: BLE001 - a table this build lacks is just no evidence
                 pass
         result['families'] = families
+        totals = {}
+        for table, mapping in (('deep_permutation_measurements', 'attempted,compile_failed,unscored,unchanged,worse,improved,matched'),
+                               ('repair_input_effects', 'attempted,no_edit,same_output,worse,failed,improved')):
+            try:
+                row = store.one(f'SELECT {",".join(f"SUM({c}) AS {c}" for c in mapping.split(","))} FROM {table} WHERE function_id=?', before['id'])
+                if row and row['attempted']:
+                    totals[table] = {c: int(row[c] or 0) for c in mapping.split(',')}
+            except Exception:  # noqa: BLE001 - a table this build lacks is just no evidence
+                pass
+        result['measure'] = totals
     except BaseException as error:  # noqa: BLE001 - one function's failure is a result, not the end of the benchmark
         try:
             result['state_after_error'] = final_state(store, args.function)
@@ -420,7 +441,9 @@ def run_one(args):
     result['wall'] = time.monotonic() - started
     gateway_log = os.environ.get('PARITY_GW_LOG')
     if gateway_log and Path(gateway_log).is_file():
-        result['judge'] = judge_share(Path(gateway_log).read_text(errors='replace'))
+        text = Path(gateway_log).read_text(errors='replace')
+        result['judge'] = judge_share(text)
+        result['delegated'] = delegated_reasons(text)
         Path(gateway_log).unlink(missing_ok=True)
     result['log'] = log.lines[-40:]
     Path(args.out).write_text(json.dumps(result))
@@ -440,10 +463,13 @@ def bench(args):
     wrapper.write_text('#!/bin/sh\nexec "$PARITY_GATEWAY" "$@" 2>>"$PARITY_GW_LOG"\n')
     wrapper.chmod(0o755)
     jobs = []
+    arms = set(args.arms.split(','))
     for entry in sample['functions']:
-        jobs.append((entry['name'], 'python', 0))
-        for index in range(args.rust_runs):
-            jobs.append((entry['name'], 'rust', index))
+        if 'python' in arms:
+            jobs.append((entry['name'], 'python', 0))
+        if 'rust' in arms:
+            for index in range(args.rust_runs):
+                jobs.append((entry['name'], 'rust', index))
 
     def go(job):
         name, mode, index = job
@@ -456,7 +482,7 @@ def bench(args):
         else:
             env.update(DECOMP_RUST_PERMUTER='on', DECOMP_MCP_GATEWAY=str(wrapper), PARITY_GATEWAY=str(Path(args.gateway).resolve()),
                        PARITY_GW_LOG=str(out / 'scratch' / f'gw-{abs(hash(name)) % 10**8}-{index}.log'), DECOMP_REPAIR_ENGINE_LIB=args.engine_lib,
-                       DECOMP_RUST_PERMUTER_WORKERS=str(args.slots))
+                       DECOMP_RUST_PERMUTER_WORKERS=str(args.slots), DECOMP_DEEP_JUDGE_TRACE='1')  # (the trace names why a candidate went to the app's judge)
             (out / 'scratch').mkdir(parents=True, exist_ok=True)
         command = ['nice', '-n', '10', sys.executable, str(Path(__file__).resolve()), 'run-one', '--base', args.base, '--slug', sample['slug'],
                    '--function', name, '--mode', mode, '--minutes', str(args.minutes), '--variants', str(args.variants),
@@ -513,6 +539,7 @@ def main(argv=None):
             p.add_argument('--toolchains', default=str(Path.home() / 'Library' / 'Application Support' / 'decompnet' / 'toolchains'))
             p.add_argument('--parallel', type=int, default=4)
             p.add_argument('--rust-runs', type=int, default=2)
+            p.add_argument('--arms', default='python,rust', help='which searches to run: python, rust or both')
         else:
             p.add_argument('--slug', required=True)
             p.add_argument('--function', required=True)

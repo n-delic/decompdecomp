@@ -128,3 +128,11 @@ def test_the_summary_counts_which_judge_scored_the_rust_runs_candidates():
     assert summary['candidates_judged_natively'] == 190 and summary['candidates_judged_by_the_app'] == 209
     assert summary['functions_judged_mostly_by_the_app'] == ['worse']
     assert 'were judged natively' in parity.markdown(summary, data)
+
+
+def test_the_reasons_the_native_judge_declined_candidates_are_counted():
+    text = ("deep judge: delegated to the app's judge: a name the function had before\n" * 3
+            + "deep judge: delegated to the app's judge: C++ names in the object\n"
+            + "deep judge: native 0 judged here, 0 rejected by the source check, 0 did not compile, 4 judged by the app\n")
+    assert parity.delegated_reasons(text) == {'a name the function had before': 3, 'C++ names in the object': 1}
+    assert parity.delegated_reasons('') == {}
