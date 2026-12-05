@@ -241,6 +241,9 @@ def test_finder_can_find_homebrew_uv_without_a_shell_profile(monkeypatch):
 def test_demo_prerequisites_distinguish_path_tools_from_unavailable_compilers(monkeypatch, tmp_path):
     from . import test_consoles
 
+    # gcc-2.7.2-kmc has no build for such a computer, so _missing would count it as unavailable
+    if why := toolchains.unsupported_cpu():
+        pytest.skip(why)
     monkeypatch.setattr(test_consoles, "ZLIB", tmp_path)
     monkeypatch.setattr(toolchains, "installed", lambda tid: {} if tid == "gcc-2.7.2-kmc" else None)
     monkeypatch.setattr(shutil, "which",
