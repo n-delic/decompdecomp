@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 import re
 import threading
 from collections import OrderedDict
@@ -11,12 +12,40 @@ from .candidate_work import current, remember
 from .forks.project import ForkError
 from .project import compiler_for, settings
 
+_DIGEST_CACHE: OrderedDict[tuple[int, int, int, int, int], str] = OrderedDict()
+_DIGEST_LOCK = threading.Lock()
+_DIGEST_CACHE_MAX = 4096
+
+
+def _file_stamp(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
 
 def digest(path):
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        # On Windows st_ctime is creation time and cannot detect an in-place edit
+        # that restores mtime. Keep byte hashing there.
+        if os.name != 'posix':
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        stamp = _file_stamp(path.stat())
+        with _DIGEST_LOCK:
+            hit = _DIGEST_CACHE.get(stamp)
+            if hit is not None:
+                _DIGEST_CACHE.move_to_end(stamp)
+                return hit
+        with path.open('rb') as data:
+            opened = _file_stamp(os.fstat(data.fileno()))
+            value = hashlib.file_digest(data, 'sha256').hexdigest()
+            if opened != _file_stamp(os.fstat(data.fileno())):
+                return value  # a file edited during the read cannot populate the cache
     except OSError:
         return 'unavailable'
+    with _DIGEST_LOCK:
+        _DIGEST_CACHE[opened] = value
+        _DIGEST_CACHE.move_to_end(opened)
+        while len(_DIGEST_CACHE) > _DIGEST_CACHE_MAX:
+            _DIGEST_CACHE.popitem(last=False)
+    return value
 
 
 def dependencies(root, source):
@@ -225,8 +254,8 @@ def state(net,proj,fn,shared=None):
             target=Path(target) if target else None
             if target is not None and not target.is_absolute():
                 target=fp.root/target
-            result += [digest(target) if target else None,repr(unit), dependencies(fp.root,unit.source),
-                       [(name,digest(fp.root/name)) for name in ('Makefile','build.ninja','objdiff.json','configure.py')]]
+            result += [digest(target) if target else None, repr(unit), dependencies(fp.root, unit.source),
+                       [(name, digest(fp.root / name)) for name in ('Makefile', 'build.ninja', 'objdiff.json', 'configure.py')]]
         except (ForkError,OSError):
             result.append(('unavailable-project',digest(Path(proj['root'])/'objdiff.json')))
     return result
