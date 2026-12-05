@@ -1,7 +1,8 @@
 # Moves the decomprepair pin to the library's newest release, so no agent tags the library or bumps the pin by hand
 # (they raced each other for tag numbers). The library's own release workflow tags each batch of merged changes; this runs
 # every 20 minutes (and by hand: `gh workflow run library-pin`), and when a newer tag exists it rewrites the pin
-# (tools/bump_library.py), runs `uv lock`, checks the app still imports and runs the library's tests here, then
+# (tools/bump_library.py: src/decompnet/repair_library.toml, the Rust source the app builds), checks the pin and the app
+# still import and runs the library's tests here, then
 # pushes the tested pin directly to main. A family the app doesn't call yet (tests/test_library_family_wiring.py) doesn't block the
 # pin, since wiring it needs the new tag installed: the run goes red, its summary names the unreached modules, and an
 # issue is opened too when the repository has issues turned on (this one does not, so the red run is the alarm).
@@ -37,10 +38,10 @@ jobs:
       - if: steps.bump.outputs.version != ''
         uses: astral-sh/setup-uv@v10.3.0
       - if: steps.bump.outputs.version != ''
-        run: uv lock && uv sync --locked
+        run: uv sync --locked
       - if: steps.bump.outputs.version != ''
         name: Smoke tests (a failure stops the pin)
-        run: uv run python -c "import decompnet.app.draft_repairs" && uv run pytest -q -o addopts= tests/test_decomprepair.py
+        run: uv run python -c "import decompnet.app.draft_repairs" && uv run pytest -q -o addopts= tests/test_decomprepair.py tests/test_repair_library.py tests/test_library_pin_bump.py
       - id: wiring
         if: steps.bump.outputs.version != ''
         continue-on-error: true
@@ -57,7 +58,7 @@ jobs:
           set -euo pipefail
           git config user.name "decomprepair pin"
           git config user.email "actions@users.noreply.github.com"
-          git add pyproject.toml uv.lock
+          git add src/decompnet/repair_library.toml
           git commit -q -m "Use decomprepair $VERSION: ${SUMMARY:-a new release}" -m "Moved by the library-pin workflow (tools/bump_library.py) after the library's release workflow tagged v$VERSION."
           git push origin HEAD:refs/heads/main
       - if: steps.bump.outputs.version != '' && steps.wiring.outcome == 'failure'

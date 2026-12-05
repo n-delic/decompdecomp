@@ -18,12 +18,50 @@ LS_REMOTE = "\n".join(f"abc{i}\trefs/tags/{t}" for i, t in enumerate(
 
 
 def test_the_pin_in_this_repository_is_found_and_a_newer_tag_rewrites_only_it():
-    text = (ROOT / "pyproject.toml").read_text()
+    text = bump.PIN_FILE.read_text()
     current = bump.pinned(text)
     assert re.fullmatch(r"\d+\.\d+\.\d+", current)
-    new = bump.rewrite(text, "9.9.9")
+    new = bump.rewrite(text, "9.9.9", "f" * 40, "e" * 64)
     assert bump.pinned(new) == "9.9.9"
-    assert new.replace("9.9.9", current) == text  # nothing else changed (the assets pin and all other lines stay)
+    assert bump.fields(new) == {"version": "9.9.9", "ref": "f" * 40, "sha256": "e" * 64,
+                                "url": f"https://github.com/RetroReversing/decomp-repair/archive/{'f' * 40}.tar.gz"}
+    old = bump.fields(text)
+    assert [line for line in new.splitlines() if not bump.FIELD.match(line)] == \
+        [line for line in text.splitlines() if not bump.FIELD.match(line)]  # comments and other keys stay
+    assert old["ref"] in old["url"]
+
+
+def test_the_python_package_pin_is_left_alone():
+    """Releases after 0.6.716 have no Python package: moving pyproject.toml's pin to one fails `uv lock`, which is how
+    the pin stalled at 0.6.716 while the library kept releasing."""
+    assert "bump_library" not in (ROOT / "pyproject.toml").read_text()
+    assert "pyproject" not in bump.PIN_FILE.name and bump.PIN_FILE.is_file()
+
+
+def test_a_pin_set_by_hand_without_a_version_gets_one():
+    text = '[source]\nrepository = "RetroReversing/decomp-repair"\nref = "a"\nurl = "u"\nsha256 = "s"\n'
+    assert bump.pinned(text) == "0.0.0"  # older than every tag, so the next run moves it
+    new = bump.rewrite(text, "1.2.3", "b" * 40, "c" * 64)
+    assert bump.pinned(new) == "1.2.3" and new.index("version") < new.index("ref =")
+
+
+def test_a_tag_resolves_to_its_commit_and_an_annotated_tag_to_the_peeled_one():
+    tags = "t1\trefs/tags/v0.6.1\nt2\trefs/tags/v0.6.2\nc2\trefs/tags/v0.6.2^{}\nx\trefs/tags/latest"
+    assert bump.commits(tags) == {"0.6.1": "t1", "0.6.2": "c2"}
+
+
+def test_the_checksum_is_pinned_only_when_two_downloads_agree():
+    answers = iter(["a", "b", "b"])
+    assert bump.checksum("u", read=lambda url: next(answers)) == "b"
+    answers = iter(["a", "b", "c"])
+    assert bump.checksum("u", read=lambda url: next(answers)) is None
+    calls = []
+    def flaky(url):
+        calls.append(url)
+        if len(calls) == 1:
+            raise OSError("reset")
+        return "d"
+    assert bump.checksum("u", read=flaky) == "d"
 
 
 def test_tags_compare_as_numbers_and_other_tags_are_ignored():
@@ -44,7 +82,7 @@ def test_summary_strips_the_release_prefix(monkeypatch):
 def test_main_reports_a_current_pin_and_rewrites_a_stale_one(monkeypatch, tmp_path, capsys):
     out = tmp_path / "out"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
-    current = bump.pinned((ROOT / "pyproject.toml").read_text())
+    current = bump.pinned(bump.PIN_FILE.read_text())
     major, minor, patch = bump.key(current)
     fake = lambda tags: type("Done", (), {"stdout": tags, "returncode": 0})  # noqa: E731
     monkeypatch.setattr(bump.subprocess, "run", lambda *a, **k: fake(f"x\trefs/tags/v{current}") if a[0][0] == "git" else fake(""))
@@ -53,7 +91,7 @@ def test_main_reports_a_current_pin_and_rewrites_a_stale_one(monkeypatch, tmp_pa
     monkeypatch.setattr(bump.subprocess, "run",
                         lambda *a, **k: fake(f"x\trefs/tags/v{major}.{minor}.{patch + 3}") if a[0][0] == "git" else fake(""))
     assert bump.main(["--check"]) == 0 and "is newer than the pin" in capsys.readouterr().out
-    assert (ROOT / "pyproject.toml").read_text().count(f"v{major}.{minor}.{patch + 3}.tar.gz") == 0  # --check writes nothing
+    assert f"{major}.{minor}.{patch + 3}" not in bump.PIN_FILE.read_text()  # --check writes nothing
 
 
 @pytest.fixture
@@ -71,7 +109,8 @@ def test_the_workflow_runs_on_a_schedule_by_hand_and_pushes_directly_with_its_ow
     push = next(s for s in steps if s.get("name") == "Push the pin to main")
     assert push["if"] == "steps.bump.outputs.version != ''"
     assert "git push origin HEAD:refs/heads/main" in push["run"].splitlines()
-    assert "git add pyproject.toml uv.lock" in push["run"]
+    assert "git add src/decompnet/repair_library.toml" in push["run"]
+    assert "uv lock" not in text  # the Python package pin stays at 0.6.716
     assert "gh pr " not in text and "git tag" not in text
 
 
