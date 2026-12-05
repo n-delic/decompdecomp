@@ -438,6 +438,7 @@ def test_deep_permuter_job_can_be_found_and_stopped_from_the_function(app, monke
     monkeypatch.setattr(net, "function_detail", lambda slug, name, **kwargs: {"name": name})
 
     def run(net, slug, name, minutes, variants, log, compiler_profiles=1, threads_per_function=1, **throughput):
+        log("Technical search output")
         log.progress({"tested": 2, "starting_score": 40, "best_score": 20})
         started.set()
         release.wait(2)
@@ -453,6 +454,10 @@ def test_deep_permuter_job_can_be_found_and_stopped_from_the_function(app, monke
         assert started.wait(1)
         assert client.get("/api/function", params={"slug": "stop-game", "name": "f"}).json()["deep_job"] == jid
         assert client.get("/api/job", params={"id": jid}).json()["progress"]["tested"] == 2
+        progress_only = client.get("/api/job", params={"id": jid, "log": "0"}).json()
+        assert progress_only["log"] == []
+        assert progress_only["progress"]["tested"] == 2
+        assert "Technical search output" in client.get("/api/job", params={"id": jid}).json()["log"]
         assert client.post("/api/permuter/function", headers={"X-Decomp": "1"}, json=payload).json()["job"] == jid
         assert client.post("/api/job/cancel", headers={"X-Decomp": "1"}, json={"id": jid}).json() == {"cancelled": True}
     finally:

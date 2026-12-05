@@ -10,7 +10,8 @@ function element(id) {
       },
       querySelector:()=>null, querySelectorAll(selector) { return selector === "[data-deep-result]" ? resultFunctions : selector === "[data-deep-metric-function]" ? metricFunctions : selector === "[data-deep-attention]" ? attention : selector === ".compiler-table" ? tables : selector === "[data-deep-sort]" ? sorts : []; },
       replaceChildren() { this.innerHTML = ""; this.textContent = ""; },
-      append() {},
+      append(child) { this.child=child; },
+      contains(child) { return this.child===child; },
     });
   }
   return elements.get(id);
@@ -20,7 +21,7 @@ const opened = [];
 const ctx = {AbortController,setTimeout,clearTimeout,renderDeepActivity:()=>{}, $:element, S:{slug:"game-a",tab:"matching"}, esc:String, openFn:name=>opened.push(name),
   document:{createElement:()=>({})},
   beginWork:()=>()=>finished++, showJobError:()=>{},
-  followJob:(job, log, callback, active)=>new Promise((resolve,reject)=>{follower={job,callback,active,resolve,reject};}),
+  followJob:(job, log, callback, active, includeLog)=>new Promise((resolve,reject)=>{follower={job,log,callback,active,includeLog,resolve,reject};}),
   api:async url=>({state:url.includes("game-a")?"running":"idle",job:7,minutes:5,max_variants:100,
     errors:0,completed:0,improvements:[{function:"one",starting_score:10,starting_percent_text:"90%",new_score:5,new_percent_text:"95%"}]}),
 };
@@ -31,6 +32,23 @@ vm.runInContext(fs.readFileSync("src/decompnet/app/static/js/rewrite-performance
 const source = fs.readFileSync("src/decompnet/app/static/js/steering.js", "utf8");
 vm.runInContext(source.slice(source.indexOf("let deepSweepFollowing"), source.indexOf('$("deepSweepStart").onclick')), ctx);
 (async()=>{
+  const originalApi=ctx.api;
+  ctx.followDeepSweep('game-a', 7);
+  assert.equal(follower.log.className, 'joblog');
+  assert.equal(!!follower.includeLog(), false);
+  element('deepSweepLogSection').open=true;
+  assert.equal(follower.includeLog(), true);
+  ctx.api=async()=>({log:['latest technical output']});
+  await element('deepSweepLogSection').ontoggle();
+  assert.equal(follower.log.textContent,'latest technical output');
+  element('deepSweepLogSection').open=false;
+  ctx.api=async()=>{throw Error('closed logs must not fetch');};
+  await element('deepSweepLogSection').ontoggle();
+  ctx.api=originalApi;
+  follower.resolve({});
+  await new Promise(resolve=>setImmediate(resolve));
+  finished=0;
+
   ctx.renderDeepSweepResults({has_activity:false, completed:12, queue_done:12, improvements:[]});
   for (const id of ["deepSweepBar", "deepActivitySection", "deepSweepLogSection"]) assert.equal(element(id).hidden,true);
   assert.equal(element("deepSweepAttention").hidden,true);

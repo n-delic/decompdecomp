@@ -3274,7 +3274,18 @@ async function followDeepSweep(slug, job) {
   if (deepSweepFollowing) deepSweepFollowing.finish();
   for (const id of ["deepSweepBar", "deepActivitySection", "deepSweepLogSection"]) $(id).hidden = false;
   const host = $("deepSweepLog"), log = document.createElement("pre");
+  log.className = "joblog";
   host.textContent = ""; host.append(log);
+  const section = $("deepSweepLogSection");
+  section.ontoggle = async () => {
+    if (!section.open || S.slug !== slug) return;
+    try {
+      const state = await api(`/api/job?id=${job}`);
+      if (section.open && S.slug === slug && host.contains(log)) log.textContent = state.log.join("\n");
+    } catch (error) {
+      if (section.open && S.slug === slug && host.contains(log)) showJobError(log, error.message);
+    }
+  };
   $("deepSweepStart").hidden = true;
   $("deepSweepStop").hidden = false;
   $("deepSweepReset").disabled = true;
@@ -3292,7 +3303,7 @@ async function followDeepSweep(slug, job) {
       if (deepSweepSnapshot?.state === "running") {
         renderDeepQueueState({...deepSweepSnapshot, state:state.state || "running", progress, error:state.error || ""});
       }
-    }, () => S.slug === slug && deepSweepFollowing === following);
+    }, () => S.slug === slug && deepSweepFollowing === following, () => section.open);
   } catch (error) {
     if (S.slug === slug && deepSweepFollowing === following) {
       if (error.job) showJobError(log, error.message);

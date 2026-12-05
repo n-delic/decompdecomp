@@ -311,7 +311,7 @@ function updateWorkProgress(log, progress) {
   }
 }
 
-async function followJob(id, logEl, onUpdate, active = () => true) {
+async function followJob(id, logEl, onUpdate, active = () => true, includeLog = () => true) {
   let failures = 0;
   for (;;) {
     if (!active()) return null;
@@ -326,7 +326,8 @@ async function followJob(id, logEl, onUpdate, active = () => true) {
       }, 10000);
     });
     let job;
-    try { job = await Promise.race([api(`/api/job?id=${id}`, {signal:controller?.signal}), expired]); }
+    const fetchLog = includeLog();
+    try { job = await Promise.race([api(`/api/job?id=${id}${fetchLog ? "" : "&log=0"}`, {signal:controller?.signal}), expired]); }
     catch (error) {
       // One poll lost between the window's proxy and the app (a 502 "isn't answering", a dropped connection)
       // ended the follow while the job ran on: the panel showed the error beside a live Stop. Asking again is
@@ -339,7 +340,7 @@ async function followJob(id, logEl, onUpdate, active = () => true) {
     finally { clearTimeout(timeout); }
     failures = 0;
     if (!active()) return null;
-    if (logEl) {
+    if (logEl && fetchLog && includeLog()) {
       const text = job.log.join("\n");
       if (logEl.textContent !== text) {
         const top = logEl.scrollTop;

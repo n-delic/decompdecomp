@@ -650,6 +650,9 @@ def register(app: App) -> None:
         job = jobs.jobs.get(request.query_params.get("id", ""))
         if job and job["kind"] == APP_REPAIR_KIND and not desktop(request, app):
             return fail(NetworkError("Open the desktop window to review app repairs."), 403)
+        # Progress-only followers must not serialize a growing technical log.
+        if job and request.query_params.get("log") == "0":
+            job = {**job, "log": []}
         return await app.control(lambda: JSONResponse(job)) if job else fail(ValueError("no such job"), 404)
 
     @mcp.custom_route("/api/job/cancel", methods=["POST"])

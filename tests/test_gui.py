@@ -963,3 +963,24 @@ console.log(JSON.stringify({first, rateDesc, listed, opened}));
     out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == {"first": True, "rateDesc": True, "listed": True, "opened": ["g", "func_80001000"]}
+
+
+def test_job_follower_fetches_log_only_while_disclosure_is_open():
+    if NODE is None:
+        pytest.skip('needs node')
+    js = Path(__file__).parents[1] / 'src/decompnet/app/static/js'
+    base = (js / 'base.js').read_text()
+    follow = base[base.index('async function followJob('):base.index('// Polls in a row')]
+    script = """const assert=require('node:assert/strict');
+const JOB_POLL_MS=500, JOB_POLL_RETRIES=5, document={hidden:false};
+let open=false, polls=0, writes=0; const urls=[];
+const log={get textContent(){return '';},set textContent(v){writes++;},scrollTop:0,scrollHeight:0,clientHeight:0};
+const sleep=async()=>{open=true;};
+const api=async url=>{urls.push(url);polls++;if(polls===3)open=false;
+return {state:polls===3?'done':'running',log:['text'],progress:{}};};
+""" + follow + """
+(async()=>{await followJob('j',log,()=>{},()=>true,()=>open);
+assert.deepEqual(urls,['/api/job?id=j&log=0','/api/job?id=j','/api/job?id=j']);
+assert.equal(writes,1);})();
+"""
+    subprocess.run([NODE, '-e', script], check=True, capture_output=True, text=True, timeout=GUI_TIMEOUT_SECONDS)
