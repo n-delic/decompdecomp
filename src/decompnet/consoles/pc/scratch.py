@@ -2829,17 +2829,38 @@ def _header_compiles(root: Path, version: str, unit: str, log, platform: str = "
 _PROGRAMS: dict[tuple, list[PE]] = {}  # (paths, mtimes) -> the parsed programs, for data_bytes
 
 
+def _stamp(path: Path) -> tuple[str, int | None]:
+    """A file's path and modification time, for the key of the parsed programs: None where there's no file (the copy
+    isn't in the project yet, a DLL's is missing), so the key is made all the same and reading the file says so."""
+    try:
+        return str(path), path.stat().st_mtime_ns
+    except OSError:
+        return str(path), None
+
+
 def _programs_of(root: Path, manifest: dict) -> list[PE]:
-    """The user's copies (the .exe, then the game's DLLs: functions.json's "modules"), parsed once per change of
-    them (a diff reads several constants)."""
+    """The user's copies (the .exe, then the game's DLLs: functions.json's "modules"), parsed once per change of any
+    of them (a diff reads several constants): the key is every file's path and modification time, a DLL's too. It was
+    the .exe's and functions.json' alone, so a DLL changed in orig/ while those stayed went on being read as before,
+    in the app until one of them changed or it restarted. functions.json says which DLLs there are: it's read when it
+    changed, and until then they're the ones the key names."""
     config = root / "config" / manifest["version"] / "functions.json"
-    paths = [root / manifest["game"]["path"], *([config] if config.is_file() else [])]
-    key = tuple((str(path), path.stat().st_mtime_ns) for path in paths)
-    if key not in _PROGRAMS:
+    head = tuple(_stamp(path) for path in (root / manifest["game"]["path"], config))
+    known = next(iter(_PROGRAMS), ())  # (one entry: the files its programs were parsed from)
+    info = None
+    if known[:len(head)] == head:
+        dlls = [Path(path) for path, _ in known[len(head):]]
+    else:
         info = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+        dlls = [root / exe for name, (exe, _, _) in _delink_tool().programs(info).items() if name] if info.get("modules") else []
+    key = (*head, *(_stamp(path) for path in dlls))
+    if key not in _PROGRAMS:
+        if info is None:  # (a DLL changed under a functions.json that didn't)
+            info = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
         modules = programs(root, info) if info.get("modules") else {}
         _PROGRAMS.clear()
-        _PROGRAMS[key] = [read_pe(paths[0].read_bytes()), *(pe for name, pe in modules.items() if name)]
+        _PROGRAMS[key] = [read_pe((root / manifest["game"]["path"]).read_bytes()),
+                          *(pe for name, pe in modules.items() if name)]
     return _PROGRAMS[key]
 
 
