@@ -28,7 +28,8 @@ if "--help" in args:
            + (" [--judge rust --judge-plan FILE" + (" [--records-scope HASH]" if os.environ.get("FAKE_RECORDS") else "") + "]"
               if os.environ.get("FAKE_NATIVE") else "")
            + (" [--search-profile default|all_repairs]" if os.environ.get("FAKE_ALL_REPAIRS") else "")
-           + (" [--seed-candidates FILE]" if os.environ.get("FAKE_SEEDS") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
+           + (" [--seed-candidates FILE]" if os.environ.get("FAKE_SEEDS") else "")
+           + (" (of {{family, source, expand?}})" if os.environ.get("FAKE_EXPAND") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
     sys.exit(0)
 folder = os.environ["FAKE_DIR"]
 mode = os.environ.get("FAKE_MODE", "budget")
@@ -841,3 +842,75 @@ def test_the_learnt_rewrites_stay_in_the_python_prepass_when_the_child_cannot_ta
         monkeypatch.setattr(rust_permuter, 'run', lambda *a, **k: {'engine': 'rust', 'learnt': k.get('learnt')})
     result = deep_permuter._rust_or_python(net, 'game', 'f0', 1, 50, Log(), 1, order)
     assert seen == [False] and not (child / 'seeds.json').exists() and result.get('learnt') in (None, False)
+
+
+def _relocated_child(net, monkeypatch, tmp_path, eligible=True):
+    from decompnet.app import native_library
+    monkeypatch.setenv('FAKE_SEEDS', '1')
+    monkeypatch.setenv('FAKE_EXPAND', '1')
+    monkeypatch.setenv('FAKE_NATIVE', '1')
+    monkeypatch.delenv('DECOMP_RUST_PREPASS')
+    library = tmp_path / 'libdecomprepair_core.dylib'
+    library.write_bytes(b'')
+    monkeypatch.setattr(native_library, 'engine_library', lambda package=None: library)
+    plan = tmp_path / 'plan'
+    plan.mkdir()
+    monkeypatch.setattr(rust_permuter, '_native_judge', lambda *a: (str(plan / 'plan.json'), str(plan)))
+    monkeypatch.setattr(deep_permuter, 'relocated_call_base_eligible', lambda net_, proj, fn: eligible)
+    monkeypatch.setattr(net, '_context', lambda project_id, unit: {'header': 'extern char gBase[];'})
+
+
+def test_the_relocated_call_base_repair_is_the_rust_searchs_first_phase_and_the_python_prepass_leaves_it_out(net, child, monkeypatch,
+                                                                                                           tmp_path):
+    """Search.repair_relocated_source's direct_relocated_call_base branch: the saved C goes to the child as an expanding seed (its
+    repairs made by the library's Rust module from the native judge's rows, gateway: SeededEngine's tests), and the prepass skips it."""
+    _relocated_child(net, monkeypatch, tmp_path)
+    seen = []
+
+    def first_moves(*args, **options):
+        seen.append(deep_permuter._RELOCATED_IN_RUST.get())
+        return {'prepass': True, 'tested': 0, 'seconds': 0.0, 'best_score': 50}
+
+    monkeypatch.setattr(deep_permuter, '_run', first_moves)
+    log = Log()
+    result = deep_permuter._rust_or_python(net, 'game', 'f0', 1, 50, log, 1, {})
+    assert result['engine'] == 'rust' and seen == [True] and not deep_permuter._RELOCATED_IN_RUST.get()
+    seeds = json.loads((child / 'seeds.json').read_text())
+    assert seeds[0] == {'family': 'relocated_source_baseline', 'source': 'int f0(void) { return 1; }',
+                        'expand': {'call': 'direct_relocated_call_base.variants',
+                                   'args': ['$source', 'f0', 'extern char gBase[];', '$rows']}}
+    assert any('relocated source repairs' in line for line in log.lines)
+
+
+@pytest.mark.parametrize('why', ['ineligible', 'off', 'no native judge'])
+def test_the_relocated_call_base_repair_stays_in_python_or_is_left_out_when_the_child_cannot_make_it(net, child, monkeypatch,
+                                                                                                     tmp_path, why):
+    _relocated_child(net, monkeypatch, tmp_path, eligible=why != 'ineligible')
+    if why == 'off':
+        monkeypatch.setenv('DECOMP_RUST_RELOCATED', 'off')
+    if why == 'no native judge':
+        monkeypatch.setattr(rust_permuter, '_native_judge', lambda *a: None)
+    seen = []
+    monkeypatch.setattr(deep_permuter, '_run', lambda *a, **k: seen.append(deep_permuter._RELOCATED_IN_RUST.get())
+                        or {'prepass': True, 'tested': 0, 'seconds': 0.0, 'best_score': 50})
+    log = Log()
+    deep_permuter._rust_or_python(net, 'game', 'f0', 1, 50, log, 1, {})
+    assert seen == [why != 'off']
+    assert not (child / 'seeds.json').exists()
+    if why == 'no native judge':
+        assert any('left out' in line for line in log.lines)
+
+
+def test_the_python_relocated_pass_skips_only_the_call_base_branch_while_the_rust_search_runs_it(monkeypatch):
+    from decompnet.app import deep_permuter as dp
+    source = 'void f(void) {\n    char *base = gBase;\n    g((s32)(base + 1));\n}\n'
+    search = types.SimpleNamespace(limit=10, tested=0)
+    net = types.SimpleNamespace(cfg=lambda proj: (_ for _ in ()).throw(AssertionError('no compile expected')))
+    search.net = net
+    fn = {'best_source': source, 'vram': 0, 'name': 'f'}
+    token = dp._RELOCATED_IN_RUST.set(True)
+    try:
+        assert dp.Search.repair_relocated_source(search, None, {'arch': 'mips'}, fn, None, 40) == 40
+    finally:
+        dp._RELOCATED_IN_RUST.reset(token)
+    assert dp._relocated_argument(source) and not dp._relocated_argument('void f(void) {}')

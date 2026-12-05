@@ -178,6 +178,21 @@ def validate_function(net, slug, name):
 
 # Set while a Rust search will try the learnt rewrites itself (rust_permuter.learnt_first): the Python prepass leaves them out.
 _LEARNT_IN_RUST = ContextVar('deep_permuter_learnt_in_rust', default=False)
+# the relocated-call-base repair of the saved C is the Rust search's first phase (rust_permuter.relocated_first)
+_RELOCATED_IN_RUST = ContextVar('deep_permuter_relocated_in_rust', default=False)
+
+
+def _relocated_argument(source):
+    """The saved C copies a byte pointer from a symbol and passes it cast to s32: what direct_relocated_call_base repairs."""
+    return bool('(s32)' in source and re.search(r'\bchar\s*\*\s*[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*\s*;', source))
+
+
+def relocated_call_base_eligible(net, proj, fn):
+    """Whether `Search.repair_relocated_source` would try direct_relocated_call_base on this function's saved C (before judging it)."""
+    source = fn['best_source']
+    if proj['arch'] != 'mips' or not source or net.fork_slug(proj['slug']) or not _relocated_argument(source):
+        return False
+    return compiler_for(net.cfg(proj), fn['vram'], fn)['toolchain'].startswith('gcc-2.7.2-kmc')
 
 
 def _candidate_source(fn, best):
@@ -1260,14 +1275,18 @@ class Search(Permuter):
         return measured
 
     def repair_relocated_source(self, agent, proj, fn, state, best):
-        """Check relocated source repairs before spending the budget on broad mutations."""
+        """Check relocated source repairs before spending the budget on broad mutations.
+
+        In a prepass for the Rust search that takes it (`_RELOCATED_IN_RUST`, rust_permuter.relocated_first), the
+        direct_relocated_call_base branch runs there, on the child's native judge and the library's Rust module; only the
+        unsigned-float-bias branch, which reads the game's data, is left here."""
         from decomprepair import direct_relocated_call_base, unsigned_float_bias
 
         source = fn['best_source']
         if proj['arch'] != 'mips' or not source or self.limit - self.tested < 2:
             return best
         bias = source.count('(f64)') >= 3
-        argument = '(s32)' in source and re.search(r'\bchar\s*\*\s*[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*\s*;', source)
+        argument = _relocated_argument(source) and not _RELOCATED_IN_RUST.get()
         if not (bias or argument):
             return best
         profile = compiler_for(self.net.cfg(proj), fn['vram'], fn)
@@ -2725,24 +2744,28 @@ def _rust_or_python(net, slug, name, minutes, variants, log, compiler_profiles, 
         # The learnt rewrites (mined_rule_pass) are the Rust search's first phase when the gateway takes them (`learnt_first`). The rest
         # stays here, each needing more than a score from the native judge: compiler preflight's probe misses (with their difference
         # rows and link problems) are judged by the gateway (matching_preflight._judge), but it applies settings through the app; the profile sweep and probe apply an exact pair through the app; the
-        # baseline, relocated-source, saved-draft and draft-restart passes make their C with the Python repair library. (ROADMAP.md)
+        # baseline, saved-draft and draft-restart passes and the relocated-source pass's float-bias branch make their C with the Python repair
+        # library; its relocated-call-base branch is the Rust search's first phase (rust_permuter.relocated_first). (ROADMAP.md)
         from . import native_profile_judge
         learnt = rust_permuter.learnt_first(net, slug, **order)
-        token = _LEARNT_IN_RUST.set(learnt)
+        relocated = rust_permuter.relocated_first(net, slug, **order)
+        token, moved = _LEARNT_IN_RUST.set(learnt), _RELOCATED_IN_RUST.set(relocated)
         try:
             with native_profile_judge.session(net, slug, name, log):
                 first = _run(net, slug, name, minutes, variants, log, compiler_profiles, prepass_only=True, **order)
         finally:
             _LEARNT_IN_RUST.reset(token)
+            _RELOCATED_IN_RUST.reset(moved)
         if not first.get('prepass'):
             return first
         spent = types.SimpleNamespace(tested=first['tested'], seconds=first['seconds'])
         minutes, variants = rust_permuter.remaining(minutes, variants, spent)
     else:
-        learnt = False
+        learnt = relocated = False
     try:
-        # the learnt rewrites the prepass left out are the Rust search's first phase; a fallback below runs them in Python again
-        return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, learnt=learnt, **order)
+        # the learnt rewrites and the relocated-call-base repair the prepass left out are the Rust search's first phase; a fallback
+        # below runs them in Python again
+        return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, learnt=learnt, relocated=relocated, **order)
     except rust_permuter.Unavailable as error:
         if not error.quiet:
             log(f'The Rust search is not used for this function ({error}); searching in Python.')

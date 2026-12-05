@@ -93,6 +93,92 @@ fn load(path: &str) -> Result<Entry, String> {
     Err(format!("loading the engine library {path} is not supported on this platform yet"))
 }
 
+type DispatchFn = unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut usize) -> *mut u8;
+
+#[cfg(unix)]
+fn load_dispatch(path: &str) -> Result<(DispatchFn, FreeFn), String> {
+    use std::ffi::{CStr, CString};
+    let c_path = CString::new(path).map_err(|_| "the engine library path has a NUL byte".to_string())?;
+    // SAFETY: as `load`; the library is never closed.
+    unsafe {
+        let handle = dl::dlopen(c_path.as_ptr(), dl::RTLD_NOW);
+        if handle.is_null() {
+            let why = dl::dlerror();
+            let why = if why.is_null() { String::new() } else { CStr::from_ptr(why).to_string_lossy().into_owned() };
+            return Err(format!("cannot load the engine library {path}: {why}"));
+        }
+        let symbol = |name: &str| -> Result<*mut std::ffi::c_void, String> {
+            let c_name = CString::new(name).unwrap();
+            let found = dl::dlsym(handle, c_name.as_ptr());
+            if found.is_null() { Err(format!("{path} has no {name}")) } else { Ok(found) }
+        };
+        Ok((
+            std::mem::transmute::<*mut std::ffi::c_void, DispatchFn>(symbol("decomprepair_dispatch_json")?),
+            std::mem::transmute::<*mut std::ffi::c_void, FreeFn>(symbol("decomprepair_free")?),
+        ))
+    }
+}
+
+#[cfg(not(unix))]
+fn load_dispatch(path: &str) -> Result<(DispatchFn, FreeFn), String> {
+    Err(format!("loading the engine library {path} is not supported on this platform yet"))
+}
+
+/// One argument in the library's wire format (its docs/INTERFACE.md): text `u:` with its escapes, numbers, `1`/`0`, `none`, `[a,b]`.
+pub fn encode(value: &Value) -> String {
+    match value {
+        Value::Null => "none".into(),
+        Value::Bool(flag) => if *flag { "1".into() } else { "0".into() },
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => {
+            let mut out = String::with_capacity(text.len() + 2);
+            out.push_str("u:");
+            for c in text.chars() {
+                match c {
+                    '\\' => out.push_str("\\\\"),
+                    '\t' => out.push_str("\\T"),
+                    '\n' => out.push_str("\\N"),
+                    ',' => out.push_str("\\C"),
+                    '[' => out.push_str("\\L"),
+                    ']' => out.push_str("\\R"),
+                    '(' => out.push_str("\\P"),
+                    ')' => out.push_str("\\Q"),
+                    '=' => out.push_str("\\E"),
+                    '{' => out.push_str("\\B"),
+                    '}' => out.push_str("\\D"),
+                    c => out.push(c),
+                }
+            }
+            out
+        }
+        Value::Array(items) => format!("[{}]", items.iter().map(encode).collect::<Vec<_>>().join(",")),
+        Value::Object(map) => format!("[{}]", map.iter().map(|(k, v)| format!("[{},{}]", encode(&Value::String(k.clone())), encode(v))).collect::<Vec<_>>().join(",")),
+    }
+}
+
+/// `module.function(args)` in the library (`decomprepair_dispatch_json`), answered as JSON; `Ok(Value::Null)` when it has no answer.
+pub fn dispatch(library: &str, name: &str, args: &[Value]) -> Result<Value, String> {
+    let (call, free) = load_dispatch(library)?;
+    let wire = args.iter().map(encode).collect::<Vec<_>>().join("\t");
+    let mut length = 0usize;
+    // SAFETY: both buffers are valid for their lengths; the answer is freed with the library's own `decomprepair_free`.
+    let pointer = unsafe { call(name.as_ptr(), name.len(), wire.as_ptr(), wire.len(), &mut length) };
+    if pointer.is_null() {
+        return Ok(Value::Null);
+    }
+    let text = unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec();
+    unsafe { free(pointer, length) };
+    serde_json::from_slice(&text).map_err(|error| format!("the library's answer to {name} is not JSON: {error}"))
+}
+
+/// `[(family, source)]` from a repair call's answer (`[{"t": [family, source]}, ...]`); anything else gives none.
+pub fn pairs(answer: &Value) -> Vec<(String, String)> {
+    answer.as_array().map(|items| items.iter().filter_map(|item| {
+        let pair = item.get("t").unwrap_or(item).as_array()?;
+        Some((pair.first()?.as_str()?.to_string(), pair.get(1)?.as_str()?.to_string()))
+    }).collect()).unwrap_or_default()
+}
+
 fn hex(id: u64) -> String {
     format!("{id:016x}")
 }
@@ -285,6 +371,27 @@ mod tests {
         let target: Vec<&str> = TARGET.lines().collect();
         let lines: Vec<&str> = source.lines().collect();
         (0..target.len().max(lines.len())).filter(|i| target.get(*i) != lines.get(*i)).count() as i64
+    }
+
+    #[test]
+    fn arguments_are_written_in_the_libraries_wire_format() {
+        assert_eq!(encode(&json!("a,b\n(c)=[d]{e}\t\\")), "u:a\\Cb\\N\\Pc\\Q\\E\\Ld\\R\\Be\\D\\T\\\\");
+        assert_eq!(encode(&json!([1, true, null, ["x"]])), "[1,1,none,[u:x]]");
+        assert_eq!(pairs(&json!([{"t": ["fam", "int f;"]}, "junk"])), vec![("fam".to_string(), "int f;".to_string())]);
+        assert!(pairs(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn the_relocated_call_base_repair_answers_as_the_python_one_did() {
+        // the first case of the library's recorded corpus (tests/golden/modules/direct_relocated_call_base.tsv), made through the ABI
+        // the seed phase uses (`Expand` in deep_permute)
+        let Some(library) = library() else { return };
+        let source = "void copy(s32 destination, s32 length) {\n    char *base = gBase;\n    s32 i;\n    i = length * 12;\n    \n    transfer(x, (s32)(base + i), z);\n}\n";
+        let rows = json!([["r", "lui $a1, %hi(gBase)", "lui $t0, %hi(gBase)"], ["r", "addiu $a1, $a1, %lo(gBase)", "addiu $t0, $t0, %lo(gBase)"],
+                          [" ", "sll $a2, $s0, 2", "sll $a2, $s0, 2"], [" ", "jal transfer", "jal transfer"],
+                          ["r", "addu $a1, $v1, $a1", "addu $a1, $t0, $v1"]]);
+        let answer = dispatch(&library, "direct_relocated_call_base.variants", &[json!(source), json!("copy"), json!("extern char gBase[];"), rows]).unwrap();
+        assert_eq!(pairs(&answer), vec![("direct_relocated_call_base".to_string(), source.replace("(base + i)", "(i + gBase)"))]);
     }
 
     #[test]

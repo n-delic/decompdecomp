@@ -93,12 +93,38 @@ pub trait SearchEngine: Send {
 /// Ids of the first phase's candidates: far above any id an engine hands out, so a report finds its way back.
 const SEED_IDS: u64 = 1 << 62;
 
-/// One candidate the app made before the search (`--seed-candidates`): the rewrites learnt from earlier matches (app/mined_rules.py).
+/// One candidate the app made before the search (`--seed-candidates`): the rewrites learnt from earlier matches (app/mined_rules.py),
+/// or a saved C whose repairs the library makes from its judged rows (`expand`).
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct Seed {
     pub family: String,
     pub source: String,
+    /// The repair pass to run on this seed once it is judged (`Search.repair_relocated_source` moved here from the Python prepass).
+    #[serde(default)]
+    pub expand: Option<Expand>,
 }
+
+/// A library call made on a judged seed: `call` is a `module.function` of decomp-repair answering `[(family, source)]`, `args` its
+/// arguments as JSON values, where the text `$source` is the seed's C and `$rows` its difference rows. Its first `limit` children are
+/// judged next, one at a time, before the seeds after it; one that compiles without a score, or has no rows, makes none (the native
+/// judge keeps no rows for a C it hands to the app for a link problem, as the Python pass made no repair of a C with problems).
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct Expand {
+    pub call: String,
+    #[serde(default)]
+    pub args: Vec<Value>,
+    #[serde(default = "Expand::no_limit")]
+    pub limit: usize,
+}
+
+impl Expand {
+    fn no_limit() -> usize {
+        usize::MAX
+    }
+}
+
+/// What makes an expanding seed's children: the library's answer to `Expand::call` on the seed's C and rows.
+pub type Expander = Box<dyn FnMut(&Expand, &str, &[[String; 3]]) -> Vec<(String, String)> + Send>;
 
 /// The learnt rewrites as the search's first phase, judged one at a time in the app's order, exactly as `Search.mined_rule_pass` did
 /// in the Python prepass: the first that scores below the saved best ends the phase (the rest were made from the old C), and the
@@ -115,12 +141,19 @@ pub struct SeededEngine {
     ready: Option<Box<dyn SearchEngine>>,
     open: Box<dyn FnMut(&str) -> Box<dyn SearchEngine> + Send>,
     matched: bool,
+    expander: Option<Expander>,
 }
 
 impl SeededEngine {
     /// `ready`: the engine already opened on the saved C, used when no seed improves it; `open` makes one on an improved C.
     pub fn new(seeds: Vec<Seed>, best: Option<i64>, ready: Box<dyn SearchEngine>, open: Box<dyn FnMut(&str) -> Box<dyn SearchEngine> + Send>) -> Self {
-        SeededEngine { seeds: seeds.into(), asked: 0, waiting: None, best, source: None, best_seed: None, inner: None, ready: Some(ready), open, matched: false }
+        SeededEngine { seeds: seeds.into(), asked: 0, waiting: None, best, source: None, best_seed: None, inner: None, ready: Some(ready), open, matched: false, expander: None }
+    }
+
+    /// The library call that makes an expanding seed's children; without one an `expand` is ignored (the seed is judged alone).
+    pub fn with_expander(mut self, expander: Expander) -> Self {
+        self.expander = Some(expander);
+        self
     }
 
     fn engine(&mut self) -> &mut Box<dyn SearchEngine> {
@@ -172,6 +205,14 @@ impl SearchEngine for SeededEngine {
                 self.best_seed = Some((id, score));
                 self.source = Some(seed.source);
                 self.seeds.clear();
+                return;
+            }
+            // as the Python pass: the repairs of a saved C that compiled, made from its rows, judged before the next seeds
+            if let (Some(expand), Some(rows), Some(expander)) = (&seed.expand, &rows, self.expander.as_mut()) {
+                let children = expander(expand, &seed.source, rows);
+                for (family, source) in children.into_iter().take(expand.limit).rev() {
+                    self.seeds.push_front(Seed { family, source, expand: None });
+                }
             }
         }
     }
@@ -693,7 +734,9 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
                 if verdict.score.is_some() {
                     compiled += 1;
                 }
-                let rows = judges.iter().find_map(|judge| judge.rows_of(candidate.id));
+                // the native judge keeps rows under the source's hash, which is an engine candidate's id; a seed's id is its own
+                let key = if candidate.id >= SEED_IDS { fnv(&candidate.source) } else { candidate.id };
+                let rows = judges.iter().find_map(|judge| judge.rows_of(key));
                 engine.report_rows(candidate.id, verdict.score, verdict.matched, rows);
                 family = candidate.family.clone();
                 if verdict.matched {
@@ -934,7 +977,7 @@ fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -
 }
 
 /// What `deep-permute --help` prints. The app's supervisor (app/rust_permuter.py) runs it to learn that this gateway can search.
-const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--seed-candidates <JSON file>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm";
+const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--seed-candidates <JSON file of {family, source, expand?}>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm";
 
 pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -1012,7 +1055,20 @@ pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
                 _ => Box::new(SwapEngine::new(&config)),
             }
         };
-        Box::new(SeededEngine::new(seeds, function.best_score, engine, Box::new(open)))
+        let seeded = SeededEngine::new(seeds, function.best_score, engine, Box::new(open));
+        match args.engine_lib.clone() {
+            // an expanding seed's repairs come from the library the engine loads, whether or not its search engine opened
+            Some(library) => Box::new(seeded.with_expander(Box::new(move |expand: &Expand, source: &str, rows: &[[String; 3]]| {
+                let rows = Value::Array(rows.iter().map(|row| json!([row[0], row[1], row[2]])).collect());
+                let args: Vec<Value> = expand.args.iter().map(|arg| match arg.as_str() {
+                    Some("$source") => Value::String(source.to_string()),
+                    Some("$rows") => rows.clone(),
+                    _ => arg.clone(),
+                }).collect();
+                crate::deep_engine::dispatch(&library, &expand.call, &args).map(|answer| crate::deep_engine::pairs(&answer)).unwrap_or_default()
+            }))),
+            None => Box::new(seeded),
+        }
     };
     // The stand-in only swaps statements: it is no "every known repair" pass, so that pass fails here and the app runs it in Python.
     if args.search_profile.is_some() && engine_name != "rust-search" {
@@ -1089,7 +1145,7 @@ mod tests {
         let opened = Arc::new(Mutex::new(vec![]));
         let judges: Vec<Arc<dyn Judge>> =
             (0..workers).map(|_| Arc::new(Ordered(TargetJudge::new(TARGET, Duration::ZERO), Arc::clone(&asked))) as Arc<dyn Judge>).collect();
-        let seeds = seeds.iter().map(|(family, source)| Seed { family: family.to_string(), source: source.to_string() }).collect();
+        let seeds = seeds.iter().map(|(family, source)| Seed { family: family.to_string(), source: source.to_string(), expand: None }).collect();
         let record = Arc::clone(&opened);
         let open = move |source: &str| -> Box<dyn SearchEngine> {
             record.lock().unwrap().push(source.to_string());
@@ -1115,6 +1171,67 @@ mod tests {
         assert!(!asked.contains(&"learnt:c".to_string()), "{asked:?}");
         assert_eq!(opened, vec![CLOSER.to_string()], "the engine starts from the improved C");
         assert!(outcome.best.unwrap() <= 10);
+    }
+
+    #[test]
+    fn an_expanding_seed_judges_its_repairs_next_from_its_rows_and_a_better_one_seeds_the_engine() {
+        // Search.repair_relocated_source in the seed phase: the saved C is judged, the library's repairs of it (from its rows) are judged
+        // next, one at a time, before the learnt rewrites after it; the first that beats the saved best ends the phase
+        let calls = Arc::new(Mutex::new(vec![]));
+        let record = Arc::clone(&calls);
+        let expander: Expander = Box::new(move |expand: &Expand, source: &str, rows: &[[String; 3]]| {
+            record.lock().unwrap().push((expand.call.clone(), source.to_string(), rows.len()));
+            vec![("fix:a".to_string(), WORSE.to_string()), ("fix:b".to_string(), CLOSER.to_string()), ("fix:c".to_string(), WORSE.to_string())]
+        });
+        let expand = Expand { call: "m.variants".into(), args: vec![], limit: 2 };
+        let seeds = vec![Seed { family: "saved".into(), source: BASE.into(), expand: Some(expand) },
+                         Seed { family: "learnt:z".into(), source: WORSE.into(), expand: None }];
+        let opened = Arc::new(Mutex::new(vec![]));
+        let record = Arc::clone(&opened);
+        let open = move |source: &str| -> Box<dyn SearchEngine> {
+            record.lock().unwrap().push(source.to_string());
+            Box::new(SwapEngine::new(&Config { source: source.to_string(), ..config(1) }))
+        };
+        let mut engine = SeededEngine::new(seeds, Some(20), Box::new(SwapEngine::new(&config(1))), Box::new(open)).with_expander(expander);
+        let row = || Some(vec![["r".to_string(), "a".to_string(), "b".to_string()]]);
+        let first = engine.next_batch(4);
+        assert_eq!((first.len(), first[0].family.as_str()), (1, "saved"));
+        assert!(engine.next_batch(4).is_empty(), "one seed at a time");
+        engine.report_rows(first[0].id, Some(20), false, row());
+        assert_eq!(calls.lock().unwrap().clone(), vec![("m.variants".to_string(), BASE.to_string(), 1)]);
+        let a = engine.next_batch(4);
+        assert_eq!(a[0].family, "fix:a");
+        engine.report_rows(a[0].id, Some(30), false, row());
+        let b = engine.next_batch(4);
+        assert_eq!(b[0].family, "fix:b");
+        engine.report_rows(b[0].id, Some(10), false, row());
+        assert_eq!(engine.best().map(|(_, score)| score), Some(10));
+        engine.next_batch(4); // the engine now opens on the improved C; fix:c (past the limit) and learnt:z are dropped
+        assert_eq!(opened.lock().unwrap().clone(), vec![CLOSER.to_string()]);
+        assert_eq!(calls.lock().unwrap().len(), 1, "a child is never expanded");
+    }
+
+    #[test]
+    fn an_expanding_seed_with_no_rows_or_no_score_makes_no_repairs() {
+        let expand = Expand { call: "m.variants".into(), args: vec![], limit: 9 };
+        for (score, rows) in [(Some(20), None), (None, Some(vec![["r".to_string(), "a".to_string(), "b".to_string()]]))] {
+            let seeds = vec![Seed { family: "saved".into(), source: BASE.into(), expand: Some(expand.clone()) }];
+            let open = |source: &str| -> Box<dyn SearchEngine> { Box::new(SwapEngine::new(&Config { source: source.to_string(), ..config(1) })) };
+            let mut engine = SeededEngine::new(seeds, Some(20), Box::new(SwapEngine::new(&config(1))), Box::new(open));
+            engine = engine.with_expander(Box::new(|e: &Expand, s: &str, r: &[[String; 3]]| { let _ = (e, s, r); vec![("fix:a".to_string(), WORSE.to_string())] }));
+            let first = engine.next_batch(1);
+            engine.report_rows(first[0].id, score, false, rows);
+            assert!(engine.next_batch(4).iter().all(|c| c.family != "fix:a"));
+        }
+    }
+
+    #[test]
+    fn a_seed_file_without_expand_still_reads_and_one_with_it_names_the_call() {
+        let seeds: Vec<Seed> = serde_json::from_str(r#"[{"family":"learnt:a","source":"x"},
+            {"family":"saved","source":"y","expand":{"call":"direct_relocated_call_base.variants","args":["$source","f","","$rows"],"limit":4}}]"#).unwrap();
+        assert!(seeds[0].expand.is_none());
+        let expand = seeds[1].expand.as_ref().unwrap();
+        assert_eq!((expand.call.as_str(), expand.args.len(), expand.limit), ("direct_relocated_call_base.variants", 4, 4));
     }
 
     #[test]

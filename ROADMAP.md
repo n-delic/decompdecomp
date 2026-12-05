@@ -18,11 +18,16 @@
   whole pass; (c) the rest of the first moves in Rust where equivalence can be shown. Done for (c): the learnt
   rewrites (`mined_rule_pass`) are the Rust search's first phase (`--seed-candidates`, `SeededEngine`: the same
   candidates in the same order, one at a time, ending at the first improvement, each under its family), so the
-  prepass no longer judges them in Python. Still in Python, each needing more than the native judge's score
+  prepass no longer judges them in Python. Done for (c) too: the relocated-source pass's direct_relocated_call_base
+  branch is an expanding seed (`expand` in `--seed-candidates`): the child judges the saved C natively and makes the
+  repairs from its rows with the library's Rust module (ABI `decomprepair_dispatch_json`), judged next, one at a time
+  (`rust_permuter.relocated_first`; `DECOMP_RUST_RELOCATED=off` keeps it in Python). Still in Python, each needing more than the native judge's score
   (reasons in `deep_permuter._rust_or_python`): compiler preflight (needs the judge's difference rows and link
   problems back, and applies settings through the app's settings path), the other-compiler sweep and profile
-  probe (misses already scored natively since #5588; an exact pair is applied by the app), the saved-baseline,
-  relocated-source, saved-draft and draft-restart passes (C rewrites from the Python repair library), the twin
+  probe (misses already scored natively since #5588; an exact pair is applied by the app), the saved-baseline
+  recovery (it applies a relinked C through the app's store), the relocated-source pass's unsigned-float-bias branch
+  (it reads the game's data for a symbol the repair picks), and the saved-draft and draft-restart passes (their C comes
+  from the app's `diff_gated_repairs.proposals`, which mixes dozens of library modules with app-side readers), the twin
   trial (`twins.try_pair`'s donor renaming and bookkeeping) and the SDK and assembly set-asides (the app's
   classifiers). Until those move, (a2) cannot drop the Python lane for a Rust-eligible turn.
   Rooms, imported builds and ranked passes stay in Python (`rust_permuter._eligible`), as does a turn whose

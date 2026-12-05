@@ -82,10 +82,11 @@ def _supports(exe):
             _PROBED[key + '#all_repairs'] = _PROBED[key] and '--search-profile' in text
             _PROBED[key + '#records'] = _PROBED[key + '#native'] and '--records-scope' in text
             _PROBED[key + '#seeds'] = _PROBED[key] and '--seed-candidates' in text
+            _PROBED[key + '#expand'] = _PROBED[key + '#seeds'] and 'expand?' in text
             _PROBED[key + '#arm'] = _PROBED[key + '#native'] and 'judge plans: mips, arm' in text
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = _PROBED[key + '#records'] = False
-            _PROBED[key + '#seeds'] = _PROBED[key + '#arm'] = False
+            _PROBED[key + '#seeds'] = _PROBED[key + '#arm'] = _PROBED[key + '#expand'] = False
     return _PROBED[key]
 
 
@@ -99,6 +100,33 @@ def learnt_first(net, slug, *, rank_candidates=False, all_repairs=False):
         return False
     exe = program()
     return exe is not None and _supports(exe) and bool(_PROBED.get(str(exe) + '#seeds'))
+
+
+def relocated_first(net, slug, *, rank_candidates=False, all_repairs=False):
+    """Whether this function's search runs the relocated-call-base repair (`Search.repair_relocated_source`, its
+    direct_relocated_call_base branch) as its first phase: the child judges the saved C natively and makes the repairs from its rows
+    with the repair library's Rust module (`expand` of `--seed-candidates`), so the Python prepass leaves that branch out. Only with the
+    native judge (the app's judge gives the child no rows) and the engine library (where the module is); `DECOMP_RUST_RELOCATED=off`
+    keeps it in Python. The unsigned-float-bias branch stays in Python: it reads the game's data for a symbol the repair picks."""
+    if (all_repairs or os.environ.get('DECOMP_RUST_RELOCATED', '').strip().lower() in DISABLED
+            or os.environ.get('DECOMP_RUST_JUDGE', '').strip().lower() in DISABLED or _eligible(net, slug, rank_candidates, all_repairs)):
+        return False
+    exe = program()
+    if exe is None or not _supports(exe) or not _PROBED.get(str(exe) + '#expand') or not _PROBED.get(str(exe) + '#native'):
+        return False
+    from . import native_library
+    return native_library.engine_library() is not None
+
+
+def _relocated_seed(net, slug, fn):
+    """The saved C as an expanding seed (`direct_relocated_call_base.variants` on its rows), or None when the pass would not run."""
+    from .deep_permuter import relocated_call_base_eligible
+    proj = net.project_row(slug, sync=False)
+    if not relocated_call_base_eligible(net, proj, fn):
+        return None
+    header = net._context(proj['id'], fn['unit'])['header']
+    return {'family': 'relocated_source_baseline', 'source': fn['best_source'],
+            'expand': {'call': 'direct_relocated_call_base.variants', 'args': ['$source', fn['name'], header, '$rows']}}
 
 
 def _learnt_seeds(net, slug, fn, folder):
@@ -791,7 +819,7 @@ def _acquire(semaphore, function_log):
 
 
 def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=1, *, rank_candidates=False, all_repairs=False,
-        seed=None, maximum=None, learnt=False):
+        seed=None, maximum=None, learnt=False, relocated=False):
     """The search's result dict, or raises `Unavailable` (then the Python search runs). Stop raises what `check_cancel` raises."""
     why = _eligible(net, slug, rank_candidates, all_repairs)
     if why:
@@ -847,12 +875,24 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
                 judge_argv.append('--shared-history')  # the child writes records too: this judge keeps no stale copy of the history
         state['judge'] = 'native' if native is not None else 'app'
         command += ['--judge-argv', json.dumps(judge_argv)]
+        seeds = []
+        if relocated and _PROBED.get(str(exe) + '#expand'):
+            if native is None:
+                function_log('The relocated-call-base repair was left out: it needs the native judge\'s rows.')
+            elif first := _relocated_seed(net, slug, fn):
+                seeds.append(first)
+                function_log('Checking relocated source repairs (first, in the Rust search).')
         if learnt and _PROBED.get(str(exe) + '#seeds'):
             seeds_folder = tempfile.mkdtemp(prefix='decomp-learnt-')
             learnt_seeds = _learnt_seeds(net, slug, fn, seeds_folder)
             if learnt_seeds:
-                command += ['--seed-candidates', str(learnt_seeds[0])]
+                seeds += json.loads(learnt_seeds[0].read_text())
                 function_log(f'Trying rewrites learnt from earlier matches: {learnt_seeds[1]} (first, in the Rust search).')
+        if seeds:
+            seeds_folder = seeds_folder or tempfile.mkdtemp(prefix='decomp-learnt-')
+            path = Path(seeds_folder) / 'seed-candidates.json'
+            path.write_text(json.dumps(seeds))
+            command += ['--seed-candidates', str(path)]
         process = _start(exe, command, environment)
         _loop(process, process.events, process.errors, state, function_log, minutes, max_variants, started)
         result = _result(net, slug, name, fn, state, function_log, started)
