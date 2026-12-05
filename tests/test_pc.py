@@ -3825,6 +3825,14 @@ def test_a_dlls_data_functions_and_files_are_its_own(tmp_path):
     assert "a1 10 10 01 10 c3" in scratch_pe.read_data(root, manifest, "D_10011000", 8)
     with pytest.raises(ForkError, match="or its DLLs"):
         scratch_pe.read_data(root, manifest, "D_20000000", 8)
+    # a pointer from a DLL into the .exe, or from the .exe into a DLL, is shown as one
+    for program, at, target in (("data/logic.dll", 0x10011008, 0x401000), ("game.exe", 0x401008, 0x10011000)):
+        copy = root / "orig" / program
+        data = bytearray(copy.read_bytes())
+        struct.pack_into("<I", data, 0x200 + 8, target)  # (in .text's padding: its file offset is 0x200)
+        copy.write_bytes(bytes(data))
+        said = scratch_pe.read_data(root, manifest, f"D_{at:08X}", 4)
+        assert f"pointers in it: +0x0 -> 0x{target:08X}" in said, said
     with pytest.raises(ForkError, match="two programs"):
         scratch_pe.join_functions(root, "game", "_func_10001010", "_func_10011000")
     with pytest.raises(ForkError, match="src/auto/logic/"):
@@ -3837,6 +3845,43 @@ def test_a_dlls_data_functions_and_files_are_its_own(tmp_path):
     assert rtti.for_project(root, manifest).by_vtable == {}
     (root / "orig" / "engine.dll").unlink()  # a DLL not in the project (yet): what reads every program waits
     assert scratch_pe.missing(root, "game") == ["orig/engine.dll"] and scratch_pe.mark_exception_stubs(root, "game") is None
+
+
+def test_a_dll_changed_in_the_project_is_read_again_without_the_program_changing(tmp_path, monkeypatch):
+    """The parsed programs were cached by the .exe's and functions.json's modification times alone, so a DLL rewritten
+    in orig/ (the user put another copy of it in the project) went on being read as the old one, in the app until the
+    .exe or functions.json changed or it restarted. Every program's file is in the key now, its DLLs' too: a changed
+    one is parsed again, and nothing is while none did; a DLL gone is read for, and missed, as it was with nothing
+    kept; and the DLLs read are the ones functions.json names now."""
+    root = _project_with_dlls(tmp_path)
+    manifest = {"version": "game", "game": {"path": "orig/game.exe"}}
+    parsed, read_pe = [], scratch_pe.read_pe
+    monkeypatch.setattr(scratch_pe, "read_pe", lambda data: parsed.append(1) or read_pe(data))
+    exe, config = root / "orig" / "game.exe", root / "config" / "game" / "functions.json"
+    engine, logic = root / "orig" / "engine.dll", root / "orig" / "data" / "logic.dll"
+    old = time.time() - 60  # (a time nothing this test writes can land on, whatever its file system's clock reads)
+    for path in (config, engine, logic):
+        os.utime(path, (old, old))
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("a110100110c3")
+    assert scratch_pe.data_bytes(root, manifest, 0x401000, 3) == bytes.fromhex("33c0c3")
+    assert len(parsed) == 4  # the .exe and its two DLLs, once (the .exe twice: programs reads it too, as before)
+    assert [Path(path) for path, _ in next(iter(scratch_pe._PROGRAMS))] == [exe, config, engine, logic]
+    data = bytearray(logic.read_bytes())
+    data[0x200] = 0x33  # the first byte of logic.dll's code at 0x10011000 (its file offset is 0x200)
+    logic.write_bytes(bytes(data))
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("3310100110c3")
+    assert "33 10 10 01 10 c3" in scratch_pe.read_data(root, manifest, "D_10011000", 8)
+    assert len(parsed) == 8 and len(scratch_pe._PROGRAMS) == 1  # (parsed again, once)
+    engine.unlink()
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) is None
+    with pytest.raises(OSError):
+        scratch_pe.read_data(root, manifest, "D_10011000", 8)
+    assert len(parsed) == 10  # (each read the .exe, then looked for engine.dll and stopped: nothing is kept)
+    info = json.loads(config.read_text())
+    info["modules"] = [m for m in info["modules"] if m["name"] != "engine"]
+    config.write_text(json.dumps(info))
+    assert scratch_pe.data_bytes(root, manifest, 0x10011000, 6) == bytes.fromhex("3310100110c3")
+    assert len(parsed) == 13  # (the .exe twice and logic.dll: what functions.json names now)
 
 
 @needs_tools

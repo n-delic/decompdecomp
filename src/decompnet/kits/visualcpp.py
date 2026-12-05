@@ -12,17 +12,17 @@ the compiler is in, as the products lay it out:
 - 2017 and newer: VC/Tools/MSVC/<version> (bin/Hostx86/x86/cl.exe, ...), which the user may also give as the Visual
   Studio folder, Tools/MSVC or the version's folder.
 Both x86 and x64 targets are read, including copies with only an x64 compiler.
-Its build is its code generator's, c2.dll's file version ("9.0.30729.1"), the number a game's Rich header gives for the
-compiler (consoles/pc/scratch.py). 2015 and newer run through wine on Linux and macOS (wine.py, as the msvc2015
-pack's), older ones through wibo (unverified for 2.x to 5.0: no copy has been tried). Their Windows SDK headers are found beside the copy (Windows Kits) when they are
-there; verify says when not.
+Its build is its code generator's, c2.dll's file version ("15.0.30729.1" for 2008), the number a game's Rich header
+gives for the compiler (consoles/pc/scratch.py). 2015 and newer run through wine on Linux and macOS (wine.py, as the
+msvc2015 pack's), older ones through wibo (unverified for 2.x to 5.0: no copy has been tried). Their Windows SDK headers
+are found beside the copy (Windows Kits) when they are there; verify says when not.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from . import Kit, OwnCompiler, file_version, find
+from . import Kit, OwnCompiler, file_version, find, folders
 
 WINE_FROM = 19  # the first compiler (c2.dll's file version, cl.exe's: 2015's is 19.0) wibo can't run
 SDKS = {  # compilers (c2.dll's major: cl.exe's) -> (Windows Kits folder, the include folders it gives)
@@ -34,6 +34,7 @@ FIRST = 9  # the first 32-bit cl (Visual C++ 2.0); 8.x is Visual C++ 1.x, 16-bit
 BIN = ("bin", "bin/Hostx86/x86", "bin/Hostx64/x86")  # (a 2017 copy's compiler for 32-bit programs, by host)
 
 X64_BIN = ("bin/amd64", "bin/x86_amd64", "bin/Hostx64/x64", "bin/Hostx86/x64")
+X64_CROSS = "bin/x86_amd64"  # 2005 to 2015's x64 compiler hosted on 32-bit Windows
 X64_FIRST = 14  # the first Visual C++ with a 64-bit compiler (2005, c2.dll 14.x); older copies have none to look for
 
 
@@ -51,6 +52,22 @@ def _bin(base: Path, folders: tuple[str, ...] = BIN) -> Path | None:
         if at is not None and find(at, "cl.exe") and (find(at, "c2.dll") or find(at, "c2.exe")):
             return at
     return None
+
+
+def _build(bin_: Path | None) -> str | None:
+    """The version of the compiler in a bin folder (c2.dll's, else c2.exe's or cl.exe's), or None."""
+    return next((v for n in C2 if bin_ and (f := find(bin_, n)) and (v := file_version(f))), None)
+
+
+def _x64_bin(base: Path) -> Path | None:
+    """The folder of a copy's x64 compiler. A 2005-2013 copy with both bin/amd64 and bin/x86_amd64 takes the cross
+    compiler: a 32-bit cl.exe, which wibo runs, where bin/amd64's is 64-bit and needs wine. 2015 and newer run
+    through wine either way, so they keep the first of X64_BIN."""
+    bin_ = _bin(base, X64_BIN)
+    if bin_ is not None and _host_is_64bit(bin_) and (cross := _bin(base, (X64_CROSS,))) is not None and \
+            (build := _build(cross)) and int(build.split(".")[0]) < WINE_FROM:
+        return cross
+    return bin_
 
 
 def _host_is_64bit(bin_: Path) -> bool:
@@ -82,9 +99,8 @@ class VisualCpp(Kit):
         return x64_only.resolve() if x64_only is not None else None
 
     def build(self, folder: Path) -> str | None:
-        """c2.dll's file version, "9.0.30729.1": Visual Studio's version, then the build number."""
-        b = _bin(folder) or _bin(folder, X64_BIN)
-        return next((v for n in C2 if b and (f := find(b, n)) and (v := file_version(f))), None)
+        """c2.dll's file version, "15.0.30729.1" (2008's): cl's version, then the build number."""
+        return _build(_bin(folder) or _x64_bin(folder))  # (the x64 folder compilers() reads, for an x64-only copy)
 
     def sdk(self, folder: Path, build: str) -> list[Path]:
         """The Windows SDK header folders beside the copy that its Visual C++ needs (none to look for: 2010 and
@@ -106,9 +122,8 @@ class VisualCpp(Kit):
         """Read each target separately: a host's width is not the width of the code it generates.
         Keep the existing x86 ids; x64 copies get the same -x64 suffix as the downloadable compilers."""
         out = []
-        for target, folders in (("x86", BIN), ("x64", X64_BIN)):
-            bin_ = _bin(folder, folders)
-            build = next((v for n in C2 if bin_ and (f := find(bin_, n)) and (v := file_version(f))), None)
+        for target, bin_ in (("x86", _bin(folder)), ("x64", _x64_bin(folder))):
+            build = _build(bin_)
             if build is None or int(build.split(".")[0]) < FIRST:
                 continue
             include = find(folder, "include", dirs=True)
@@ -124,6 +139,21 @@ class VisualCpp(Kit):
                                    tuple(p for p in (include, old_sdk, *self.sdk(folder, build)) if p is not None),
                                    runner=runner, build=build))
         return out
+
+    def other_toolsets(self, folder: Path) -> list[str]:
+        """The other compiler toolsets of a 2017 or newer copy's Visual Studio (Tools/MSVC/<version> beside the copy's
+        own) that aren't copies of their own yet, newest first. locate takes the newest, so a Visual Studio with 14.16
+        (v141) beside 14.29 gives 14.29 alone, and Setup names the rest."""
+        if folder.parent.name.lower() != "msvc":
+            return []
+        added = set()
+        for picked in folders(self.id):
+            try:
+                added.add(self.locate(picked))
+            except OSError:
+                continue
+        return [c.name for c in _children(folder.parent) if c.resolve() != folder.resolve() and
+                c.resolve() not in added and (_bin(c) is not None or _bin(c, X64_BIN) is not None)]
 
     def verify(self, folder: Path) -> str:
         build = self.build(folder)
@@ -147,6 +177,10 @@ class VisualCpp(Kit):
                 say.append(f"its 64-bit compiler ({x64.relative_to(folder).as_posix()}) has a c2.dll with no "
                            "version resource, so 64-bit games can't use it: install this Visual C++ again with its "
                            "x64 compilers to get a whole one")
+        if others := self.other_toolsets(folder):
+            say.append(f"its Visual Studio also has the {', '.join(others)} toolset{'s' if len(others) > 1 else ''}: a "
+                       "copy is one toolset, so add each one you want as a copy of its own, by its version's folder "
+                       "(VC/Tools/MSVC/<version>)")
         if any(major in r for r in SDKS) and not self.sdk(folder, build):
             say.append("no Windows SDK was found beside it (Windows Kits), so a game's #include <windows.h> won't find "
                        "its headers")
