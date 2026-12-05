@@ -69,9 +69,13 @@ def stratified_sample(rows, count, seed=0):
 
 
 def outcome(run):
-    """(matched, best score, candidates tried) of one run record; an errored run counts as 'nothing found'."""
-    if not run or run.get('error'):
+    """(matched, best score, candidates tried) of one run record; an errored run counts what the database held after it (nothing
+    when that could not be read)."""
+    if not run:
         return False, None, 0
+    if run.get('error'):  # an error after the search ended (a late sync) still left the database's answer
+        after = run.get('state_after_error') or {}
+        return after.get('status') == 'matched', after.get('best_score'), 0
     return bool(run.get('matched')), run.get('best_score'), int(run.get('tested') or 0)
 
 
@@ -370,6 +374,13 @@ class Log:
         pass
 
 
+def final_state(store, name):
+    """The function's status and best score read straight from the project database: `net._function` syncs the progress folder first, and a
+    project whose manifest the app's own validator rejects raises there after the search has finished."""
+    row = store.one('SELECT status,best_score FROM functions WHERE name=?', name)
+    return {'status': row['status'], 'best_score': row['best_score']} if row else {'status': None, 'best_score': None}
+
+
 def run_one(args):
     """One search of one function on a fresh clone of the base, in this process (the orchestrator starts one process per run)."""
     base, run_dir = Path(args.base), Path(args.scratch)
@@ -387,7 +398,7 @@ def run_one(args):
         result['start'] = before['best_score']
         from decompnet.app import deep_permuter
         found = deep_permuter.run(net, args.slug, args.function, args.minutes, args.variants, log, 1, 1, False, args.slots)
-        after = net._function(args.function, args.slug)
+        after = final_state(store, args.function)
         result.update(matched=after['status'] == 'matched' or bool(found.get('matched')), best_score=after['best_score'],
                       tested=found.get('tested'), engine=found.get('engine'), reason=found.get('reason'))
         families = []
@@ -399,7 +410,13 @@ def run_one(args):
                 pass
         result['families'] = families
     except BaseException as error:  # noqa: BLE001 - one function's failure is a result, not the end of the benchmark
+        try:
+            result['state_after_error'] = final_state(store, args.function)
+        except Exception:  # noqa: BLE001
+            pass
+        import traceback
         result['error'] = f'{type(error).__name__}: {str(error)[:300]}'
+        result['trace'] = traceback.format_exc()[-2500:]
     result['wall'] = time.monotonic() - started
     gateway_log = os.environ.get('PARITY_GW_LOG')
     if gateway_log and Path(gateway_log).is_file():
@@ -407,7 +424,8 @@ def run_one(args):
         Path(gateway_log).unlink(missing_ok=True)
     result['log'] = log.lines[-40:]
     Path(args.out).write_text(json.dumps(result))
-    shutil.rmtree(run_dir, ignore_errors=True)
+    if not (os.environ.get('PARITY_KEEP') and result.get('error')):  # (PARITY_KEEP=1 keeps a failed run's clone for a look)
+        shutil.rmtree(run_dir, ignore_errors=True)
 
 
 def bench(args):

@@ -42,6 +42,9 @@ def test_a_sample_larger_than_the_rows_is_all_of_them():
 def test_a_match_beats_any_score_and_a_lower_score_beats_a_higher_one():
     assert parity.rank(run(matched=True, best=0)) < parity.rank(run(best=1)) < parity.rank(run(best=2)) < parity.rank(run(best=None))
     assert parity.rank(run(error='boom')) == parity.rank(run(best=None))  # an errored run found nothing
+    late = run(error='late sync')
+    late['state_after_error'] = {'status': 'open', 'best_score': 77}  # the search ended and left its answer in the database
+    assert parity.outcome(late) == (False, 77, 0) and parity.rank(late) == (1, 77)
     assert parity.rank(None) == parity.rank(run(best=None))
 
 
