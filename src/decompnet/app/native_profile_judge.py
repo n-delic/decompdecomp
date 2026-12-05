@@ -308,3 +308,16 @@ def detailed(net, fn, profile, source):
     except Exception:  # noqa: BLE001 - an optimisation: anything unexpected leaves the app's judge
         log.exception('Native detailed score failed for %s', fn['name'])
         return None
+
+
+def judge_with(net, proj, fn, toolchain, flags, source):
+    """`net._judge_with`'s (exact, diff, problems), a miss taken from the native judge with its rows and link problems while a session
+    is open: the prepass's screening compiles (the compiler preflight, the saved-baseline, relocated-source, saved-draft and
+    draft-restart passes) linked and scored in Rust instead of in the lane's Python. An exact result, a compile failure, anything the
+    native judge declines, or no session is judged by the app exactly as before: a match is always the app's."""
+    from types import SimpleNamespace
+    native = detailed(net, fn, {'toolchain': toolchain, 'flags': list(flags)}, source)
+    if native is None:
+        return net._judge_with(proj, fn, toolchain, list(flags), source)
+    diff = SimpleNamespace(score=native['score'], rows=native['rows'], bytes_match=False)
+    return False, diff, '\n'.join(native['problems'])

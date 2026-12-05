@@ -2,7 +2,6 @@
 import hashlib
 import json
 import threading
-from types import SimpleNamespace
 
 from .. import compiler, toolchains
 from ..network import NetworkError
@@ -342,11 +341,7 @@ def _judge(net, proj, fn, toolchain, flags, source):
     comes from the gateway with its rows and link problems, so the lane process no longer compiles, links and scores every probe in
     Python; an exact result, a compile failure or anything the native judge declines is judged by the app exactly as before."""
     from . import native_profile_judge
-    native = native_profile_judge.detailed(net, fn, {'toolchain': toolchain, 'flags': list(flags)}, source)
-    if native is None:
-        return net._judge_with(proj, fn, toolchain, list(flags), source)
-    diff = SimpleNamespace(score=native['score'], rows=native['rows'], bytes_match=False)
-    return False, diff, '\n'.join(native['problems'])
+    return native_profile_judge.judge_with(net, proj, fn, toolchain, flags, source)
 
 
 def named_since(net, proj, item):

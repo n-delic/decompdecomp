@@ -187,6 +187,13 @@ def _relocated_argument(source):
     return bool('(s32)' in source and re.search(r'\bchar\s*\*\s*[A-Za-z_]\w*\s*=\s*[A-Za-z_]\w*\s*;', source))
 
 
+def _screen(net, proj, fn, toolchain, flags, source):
+    """A prepass pass's screening judge: a miss from the gateway's native judge while the Rust search's session is open, else (and
+    for an exact result, which the caller confirms through `_score_current`) the app's judge (native_profile_judge.judge_with)."""
+    from . import native_profile_judge
+    return native_profile_judge.judge_with(net, proj, fn, toolchain, flags, source)
+
+
 def relocated_call_base_eligible(net, proj, fn):
     """Whether `Search.repair_relocated_source` would try direct_relocated_call_base on this function's saved C (before judging it)."""
     source = fn['best_source']
@@ -1255,7 +1262,7 @@ class Search(Permuter):
             allowance -= 1
             self.tested += 1
             self.report()
-            exact, diff, problems = self.net._judge_with(proj, fn, profile['toolchain'], profile['flags'], source)
+            exact, diff, problems = _screen(self.net, proj, fn, profile['toolchain'], profile['flags'], source)
             if problems or diff is None or (not exact and diff.score >= floor):
                 continue
             current = self.net._function(fn['name'], proj['slug'])
@@ -1306,7 +1313,7 @@ class Search(Permuter):
         self.check()
         self.tested += 1
         self.report()
-        _, diff, problems = self.net._judge_with(proj, fn, profile['toolchain'], profile['flags'], source)
+        _, diff, problems = _screen(self.net, proj, fn, profile['toolchain'], profile['flags'], source)
         if diff is None:
             return best
         header = self.net._context(proj['id'], fn['unit'])['header']
@@ -1357,7 +1364,7 @@ class Search(Permuter):
             seen.add(source)
             self.tested += 1
             self.report()
-            exact, diff, problems = self.net._judge_with(proj, fn, profile['toolchain'], profile['flags'], source)
+            exact, diff, problems = _screen(self.net, proj, fn, profile['toolchain'], profile['flags'], source)
             if problems or diff is None:
                 continue
             choices = ([('rechecked_saved_attempt', source)] if exact else generation_calls.generate(
@@ -1411,7 +1418,7 @@ class Search(Permuter):
         stop = self.tested + allowance
         self.log('The saved best has stalled; climbing again from the machine draft.')
         self.tested += 1
-        exact, diff, problems = self.net._judge_with(proj, fn, profile['toolchain'], profile['flags'], source)
+        exact, diff, problems = _screen(self.net, proj, fn, profile['toolchain'], profile['flags'], source)
         if problems or diff is None:
             return best
         current_score = diff.score
@@ -1434,7 +1441,7 @@ class Search(Permuter):
                     return best
                 self.tested += 1
                 state.add(variants=1, repairs=1)
-                ok, child_diff, child_problems = self.net._judge_with(proj, fn, profile['toolchain'], profile['flags'], child)
+                ok, child_diff, child_problems = _screen(self.net, proj, fn, profile['toolchain'], profile['flags'], child)
                 if child_problems or child_diff is None:
                     continue
                 if child_diff.score < best:  # the saved best's own judge records it
