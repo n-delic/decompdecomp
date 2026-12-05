@@ -24,9 +24,11 @@ import os
 import queue
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from collections import deque
+from pathlib import Path
 
 from .. import permuter_claims
 from ..hostenv import NO_WINDOW
@@ -79,9 +81,43 @@ def _supports(exe):
             _PROBED[key + '#native'] = _PROBED[key] and '--judge-plan' in text
             _PROBED[key + '#all_repairs'] = _PROBED[key] and '--search-profile' in text
             _PROBED[key + '#records'] = _PROBED[key + '#native'] and '--records-scope' in text
+            _PROBED[key + '#seeds'] = _PROBED[key] and '--seed-candidates' in text
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = _PROBED[key + '#records'] = False
+            _PROBED[key + '#seeds'] = False
     return _PROBED[key]
+
+
+def learnt_first(net, slug, *, rank_candidates=False, all_repairs=False):
+    """Whether this function's search takes the learnt rewrites (mined_rules) as its first phase (`--seed-candidates`), so the Python
+    prepass leaves them out (deep_permuter.mined_rule_pass). The Rust phase judges them as that pass did: in its order, one at a time,
+    each under its own family, ending at the first that beats the saved best, which the engine then starts from; an improvement or a
+    match goes through the app's judge as every other. Not for an all-repairs pass (the Python pass keeps its own order there), and
+    `DECOMP_RUST_LEARNT=off` keeps them in the Python prepass."""
+    if all_repairs or os.environ.get('DECOMP_RUST_LEARNT', '').strip().lower() in DISABLED or _eligible(net, slug, rank_candidates, all_repairs):
+        return False
+    exe = program()
+    return exe is not None and _supports(exe) and bool(_PROBED.get(str(exe) + '#seeds'))
+
+
+def _learnt_seeds(net, slug, fn, folder):
+    """The learnt rewrites of the function's saved C, written for `--seed-candidates`, or None when there are none: the candidates
+    `Search.mined_rule_pass` would have tried, made by the same code from the same C."""
+    from . import mined_rules
+    from .deep_permuter import _candidate_source
+    from .progress import ProgressMoved
+    if not fn['best_score']:
+        return None
+    try:
+        source = _candidate_source(fn, fn['best_score'])
+    except ProgressMoved:
+        return None
+    seeds = [{'family': family, 'source': text} for family, text in mined_rules.variants(net, net.project_row(slug)['arch'], source, fn['name'])]
+    if not seeds:
+        return None
+    path = Path(folder) / 'learnt-rewrites.json'
+    path.write_text(json.dumps(seeds))
+    return path, len(seeds)
 
 
 def _all_repairs_supported(exe):
@@ -681,7 +717,7 @@ def _acquire(semaphore, function_log):
 
 
 def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=1, *, rank_candidates=False, all_repairs=False,
-        seed=None, maximum=None):
+        seed=None, maximum=None, learnt=False):
     """The search's result dict, or raises `Unavailable` (then the Python search runs). Stop raises what `check_cancel` raises."""
     why = _eligible(net, slug, rank_candidates, all_repairs)
     if why:
@@ -723,7 +759,7 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
     _acquire(semaphore, function_log)
     command += ['--workers', str(workers(maximum, _enter()))]
     started = time.monotonic()
-    process = native = None
+    process = native = seeds_folder = None
     state = {'tried': 0, 'best': fn['best_score'], 'match': None, 'done': None, 'started': False,
              'start': fn['best_score'], 'n_insns': dict(fn).get('n_insns')}
     try:
@@ -737,6 +773,12 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
                 judge_argv.append('--shared-history')  # the child writes records too: this judge keeps no stale copy of the history
         state['judge'] = 'native' if native is not None else 'app'
         command += ['--judge-argv', json.dumps(judge_argv)]
+        if learnt and _PROBED.get(str(exe) + '#seeds'):
+            seeds_folder = tempfile.mkdtemp(prefix='decomp-learnt-')
+            learnt_seeds = _learnt_seeds(net, slug, fn, seeds_folder)
+            if learnt_seeds:
+                command += ['--seed-candidates', str(learnt_seeds[0])]
+                function_log(f'Trying rewrites learnt from earlier matches: {learnt_seeds[1]} (first, in the Rust search).')
         process = _start(exe, command, environment)
         _loop(process, process.events, process.errors, state, function_log, minutes, max_variants, started)
         result = _result(net, slug, name, fn, state, function_log, started)
@@ -752,6 +794,8 @@ def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=
         finally:
             if native is not None:
                 shutil.rmtree(native[1], ignore_errors=True)
+            if seeds_folder is not None:
+                shutil.rmtree(seeds_folder, ignore_errors=True)
             _clear_claims(net, fn)
             _leave()
             semaphore.release()

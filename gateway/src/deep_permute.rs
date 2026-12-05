@@ -90,6 +90,114 @@ pub trait SearchEngine: Send {
     }
 }
 
+/// Ids of the first phase's candidates: far above any id an engine hands out, so a report finds its way back.
+const SEED_IDS: u64 = 1 << 62;
+
+/// One candidate the app made before the search (`--seed-candidates`): the rewrites learnt from earlier matches (app/mined_rules.py).
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct Seed {
+    pub family: String,
+    pub source: String,
+}
+
+/// The learnt rewrites as the search's first phase, judged one at a time in the app's order, exactly as `Search.mined_rule_pass` did
+/// in the Python prepass: the first that scores below the saved best ends the phase (the rest were made from the old C), and the
+/// engine then starts from it, as the Python search's next passes did from the new saved best. Each is judged under its own family,
+/// so its trial is counted where the Python pass counted it; a match is the judge's, confirmed by the app's judge as always.
+pub struct SeededEngine {
+    seeds: VecDeque<Seed>,
+    asked: u64,
+    waiting: Option<(u64, Seed)>,
+    best: Option<i64>,
+    source: Option<String>,
+    best_seed: Option<(u64, i64)>,
+    inner: Option<Box<dyn SearchEngine>>,
+    ready: Option<Box<dyn SearchEngine>>,
+    open: Box<dyn FnMut(&str) -> Box<dyn SearchEngine> + Send>,
+    matched: bool,
+}
+
+impl SeededEngine {
+    /// `ready`: the engine already opened on the saved C, used when no seed improves it; `open` makes one on an improved C.
+    pub fn new(seeds: Vec<Seed>, best: Option<i64>, ready: Box<dyn SearchEngine>, open: Box<dyn FnMut(&str) -> Box<dyn SearchEngine> + Send>) -> Self {
+        SeededEngine { seeds: seeds.into(), asked: 0, waiting: None, best, source: None, best_seed: None, inner: None, ready: Some(ready), open, matched: false }
+    }
+
+    fn engine(&mut self) -> &mut Box<dyn SearchEngine> {
+        if self.inner.is_none() {
+            self.inner = Some(match self.source.take() {
+                Some(source) => (self.open)(&source),
+                None => self.ready.take().expect("the engine on the saved C"),
+            });
+        }
+        self.inner.as_mut().unwrap()
+    }
+}
+
+impl SearchEngine for SeededEngine {
+    fn next_batch(&mut self, n: usize) -> Vec<Candidate> {
+        if self.matched || n == 0 {
+            return vec![];
+        }
+        if self.inner.is_none() {
+            if self.waiting.is_some() {
+                return vec![]; // one at a time: the next is judged only if this one did not improve
+            }
+            if let Some(seed) = self.seeds.pop_front() {
+                let id = SEED_IDS + self.asked;
+                self.asked += 1;
+                self.waiting = Some((id, seed.clone()));
+                return vec![Candidate { id, family: seed.family, source: seed.source, parent: None }];
+            }
+        }
+        self.engine().next_batch(n)
+    }
+
+    fn report(&mut self, id: u64, score: Option<i64>, matched: bool) {
+        self.report_rows(id, score, matched, None);
+    }
+
+    fn report_rows(&mut self, id: u64, score: Option<i64>, matched: bool, rows: Option<Vec<[String; 3]>>) {
+        if id < SEED_IDS {
+            if let Some(inner) = self.inner.as_mut() {
+                inner.report_rows(id, score, matched, rows);
+            }
+            return;
+        }
+        let Some((_, seed)) = self.waiting.take().filter(|(asked, _)| *asked == id) else { return };
+        self.matched |= matched;
+        if let Some(score) = score {
+            if self.best.map_or(true, |best| score < best) {
+                self.best = Some(score);
+                self.best_seed = Some((id, score));
+                self.source = Some(seed.source);
+                self.seeds.clear();
+            }
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.matched || self.inner.as_ref().is_some_and(|inner| inner.done())
+    }
+
+    fn best(&self) -> Option<(u64, i64)> {
+        self.inner.as_ref().and_then(|inner| inner.best()).or(self.best_seed)
+    }
+
+    fn stats(&self) -> Stats {
+        let inner = self.inner.as_ref().or(self.ready.as_ref()).map(|inner| inner.stats()).unwrap_or_default();
+        Stats { proposed: inner.proposed + self.asked, reported: inner.reported + self.asked - u64::from(self.waiting.is_some()) }
+    }
+
+    fn handoff(&self) -> Vec<String> {
+        self.inner.as_ref().or(self.ready.as_ref()).map(|inner| inner.handoff()).unwrap_or_default()
+    }
+
+    fn best_source(&self) -> Option<String> {
+        self.inner.as_ref().and_then(|inner| inner.best_source())
+    }
+}
+
 pub(crate) fn fnv(text: &str) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
     for byte in text.bytes() {
@@ -658,6 +766,8 @@ struct Args {
     search_profile: Option<String>,
     /// `experiment_evidence.build_scope`, computed by the app once: with it the records are written here instead of by the app's judge.
     records_scope: Option<String>,
+    /// A JSON file of `[{"family","source"}]` the app made before the search (the learnt rewrites): judged first (`SeededEngine`).
+    seed_candidates: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -712,6 +822,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             Some(other) => return Err(format!("unknown --search-profile {other} (default or all_repairs)")),
         },
         records_scope: found.get("records-scope").map(|text| text.to_string()).filter(|text| !text.is_empty()),
+        seed_candidates: found.get("seed-candidates").map(|text| text.to_string()).filter(|text| !text.is_empty()),
     })
 }
 
@@ -823,7 +934,7 @@ fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -
 }
 
 /// What `deep-permute --help` prints. The app's supervisor (app/rust_permuter.py) runs it to learn that this gateway can search.
-const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])";
+const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--seed-candidates <JSON file>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])";
 
 pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -863,23 +974,45 @@ pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     let stalled = crate::deep_frontier::stalled_passes(&args.project_db, function.id);
     let config = Config { source, name: function.name.clone(), seed: args.seed, width_scale: escalation(stalled) };
     // The library's search engine when the app gave one that loads (--engine-lib); otherwise the stand-in, with the reason said.
-    let (mut engine, engine_name, engine_fallback): (Box<dyn SearchEngine>, &'static str, Option<String>) = match &args.engine_lib {
-        None => (Box::new(SwapEngine::new(&config)), "swap-stub", None),
-        Some(library) => {
-            let wanted = crate::deep_engine::EngineOptions {
-                max_candidates: args.max_variants,
-                minutes_hint: args.minutes,
-                stalled_passes: stalled,
-                shard: args.shard,
-                window: judges.len() * 2, // the dispatcher's capacity (see `search`)
-                context: args.engine_config.clone(),
-                profile: args.search_profile.clone(),
-            };
-            match crate::deep_engine::RustEngine::open(library, &config, &wanted) {
-                Ok(engine) => (Box::new(engine), "rust-search", None),
-                Err(why) => (Box::new(SwapEngine::new(&config)), "swap-stub", Some(why)),
+    let seeds: Vec<Seed> = match &args.seed_candidates {
+        None => vec![],
+        Some(path) => match std::fs::read_to_string(path).map_err(|error| error.to_string()).and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string())) {
+            Ok(seeds) => seeds,
+            Err(why) => return fail(format!("cannot read --seed-candidates {path}: {why}")),
+        },
+    };
+    let wanted = args.engine_lib.as_ref().map(|_| crate::deep_engine::EngineOptions {
+        max_candidates: args.max_variants,
+        minutes_hint: args.minutes,
+        stalled_passes: stalled,
+        shard: args.shard,
+        window: judges.len() * 2, // the dispatcher's capacity (see `search`)
+        context: args.engine_config.clone(),
+        profile: args.search_profile.clone(),
+    });
+    let (engine, engine_name, engine_fallback): (Box<dyn SearchEngine>, &'static str, Option<String>) = match (&args.engine_lib, &wanted) {
+        (Some(library), Some(wanted)) => match crate::deep_engine::RustEngine::open(library, &config, wanted) {
+            Ok(engine) => (Box::new(engine), "rust-search", None),
+            Err(why) => (Box::new(SwapEngine::new(&config)), "swap-stub", Some(why)),
+        },
+        _ => (Box::new(SwapEngine::new(&config)), "swap-stub", None),
+    };
+    let mut engine: Box<dyn SearchEngine> = if seeds.is_empty() {
+        engine
+    } else {
+        // the engine on a C a learnt rewrite improved: the same engine as on the saved C, opened on the new one
+        let (library, base) = (args.engine_lib.clone().filter(|_| engine_name == "rust-search"), config.clone());
+        let open = move |source: &str| -> Box<dyn SearchEngine> {
+            let config = Config { source: source.to_string(), ..base.clone() };
+            match (&library, &wanted) {
+                (Some(library), Some(wanted)) => match crate::deep_engine::RustEngine::open(library, &config, wanted) {
+                    Ok(engine) => Box::new(engine),
+                    Err(_) => Box::new(SwapEngine::new(&config)),
+                },
+                _ => Box::new(SwapEngine::new(&config)),
             }
-        }
+        };
+        Box::new(SeededEngine::new(seeds, function.best_score, engine, Box::new(open)))
     };
     // The stand-in only swaps statements: it is no "every known repair" pass, so that pass fails here and the app runs it in Python.
     if args.search_profile.is_some() && engine_name != "rust-search" {
@@ -937,6 +1070,66 @@ mod tests {
 
     fn options(max: u64, minutes: f64) -> Options {
         Options { function: "f".into(), function_id: 1, minutes, max_variants: max, profile: 1, seed: 1, starting_best: None, engine_name: "swap-stub" }
+    }
+
+    /// The target judge, keeping the order of the families it was asked to judge.
+    struct Ordered(TargetJudge, Arc<Mutex<Vec<String>>>);
+    impl Judge for Ordered {
+        fn judge(&self, source: &str) -> Verdict {
+            self.0.judge(source)
+        }
+        fn judge_family(&self, source: &str, family: &str) -> Verdict {
+            self.1.lock().unwrap().push(family.to_string());
+            self.0.judge(source)
+        }
+    }
+
+    fn seeded(seeds: &[(&str, &str)], workers: usize, max: u64) -> (Outcome, Vec<String>, Vec<String>, Vec<Value>) {
+        let asked = Arc::new(Mutex::new(vec![]));
+        let opened = Arc::new(Mutex::new(vec![]));
+        let judges: Vec<Arc<dyn Judge>> =
+            (0..workers).map(|_| Arc::new(Ordered(TargetJudge::new(TARGET, Duration::ZERO), Arc::clone(&asked))) as Arc<dyn Judge>).collect();
+        let seeds = seeds.iter().map(|(family, source)| Seed { family: family.to_string(), source: source.to_string() }).collect();
+        let record = Arc::clone(&opened);
+        let open = move |source: &str| -> Box<dyn SearchEngine> {
+            record.lock().unwrap().push(source.to_string());
+            Box::new(SwapEngine::new(&Config { source: source.to_string(), ..config(1) }))
+        };
+        let mut engine = SeededEngine::new(seeds, Some(20), Box::new(SwapEngine::new(&config(1))), Box::new(open));
+        let (out, bytes) = capture();
+        let outcome = search(&mut engine, judges, &Options { starting_best: Some(20), ..options(max, 1.0) }, &Arc::new(AtomicBool::new(false)), &out);
+        let asked = asked.lock().unwrap().clone();
+        let opened = opened.lock().unwrap().clone();
+        (outcome, asked, opened, lines(&bytes))
+    }
+
+    // BASE differs from TARGET on two lines (20); these differ on three, and on one (with a comment the swaps keep)
+    const WORSE: &str = "int f(int a) {\n    int y;\n    x = a + 1;\n    g(x);\n    h(a);\n    return x;\n}";
+    const CLOSER: &str = "int f(int a) {\n    int x;\n    g(x);\n    x = a + 1;\n    h(a);\n    return x; /* */\n}";
+
+    #[test]
+    fn learnt_rewrites_are_judged_first_in_order_and_the_first_improvement_ends_them_and_seeds_the_engine() {
+        // as Search.mined_rule_pass: one at a time, the rest dropped after the first that beats the saved best (even with 4 judges)
+        let (outcome, asked, opened, _) = seeded(&[("learnt:a", WORSE), ("learnt:b", CLOSER), ("learnt:c", WORSE)], 4, 50);
+        assert_eq!(&asked[..2], &["learnt:a".to_string(), "learnt:b".to_string()]);
+        assert!(!asked.contains(&"learnt:c".to_string()), "{asked:?}");
+        assert_eq!(opened, vec![CLOSER.to_string()], "the engine starts from the improved C");
+        assert!(outcome.best.unwrap() <= 10);
+    }
+
+    #[test]
+    fn a_learnt_rewrite_that_matches_ends_the_search_without_an_engine_and_none_that_improve_leave_the_saved_cs() {
+        let (outcome, asked, opened, events) = seeded(&[("learnt:a", WORSE), ("learnt:m", TARGET), ("learnt:c", WORSE)], 2, 50);
+        assert_eq!((outcome.reason, outcome.tried, asked.len()), ("match", 2, 2));
+        assert!(opened.is_empty());
+        assert!(events.iter().any(|e| e["type"] == "match" && e["family"] == "learnt:m"));
+        let (outcome, asked, opened, _) = seeded(&[("learnt:a", WORSE), ("learnt:b", WORSE)], 2, 50);
+        assert_eq!(&asked[..2], &["learnt:a".to_string(), "learnt:b".to_string()]);
+        assert!(opened.is_empty(), "no improvement: the engine already opened on the saved C searches");
+        assert_eq!(outcome.reason, "match"); // (the swap engine then finds TARGET from BASE)
+        // the learnt rewrites count against the candidate limit like any other
+        let (outcome, asked, _, _) = seeded(&[("learnt:a", WORSE), ("learnt:b", WORSE)], 2, 1);
+        assert_eq!((outcome.tried, asked.len(), outcome.reason), (1, 1, "budget"));
     }
 
     #[test]

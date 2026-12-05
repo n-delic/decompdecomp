@@ -27,7 +27,8 @@ if "--help" in args:
     print(("usage: deep-permute --project-db PATH --function ID --minutes F --max-variants N --profile N [--seed N]"
            + (" [--judge rust --judge-plan FILE" + (" [--records-scope HASH]" if os.environ.get("FAKE_RECORDS") else "") + "]"
               if os.environ.get("FAKE_NATIVE") else "")
-           + (" [--search-profile default|all_repairs]" if os.environ.get("FAKE_ALL_REPAIRS") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
+           + (" [--search-profile default|all_repairs]" if os.environ.get("FAKE_ALL_REPAIRS") else "")
+           + (" [--seed-candidates FILE]" if os.environ.get("FAKE_SEEDS") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
     sys.exit(0)
 folder = os.environ["FAKE_DIR"]
 mode = os.environ.get("FAKE_MODE", "budget")
@@ -35,6 +36,9 @@ def emit(**event):
     print(json.dumps(event), flush=True)
 with open(os.path.join(folder, "args.json"), "w") as out:
     json.dump(args, out)
+if "--seed-candidates" in args:
+    with open(args[args.index("--seed-candidates") + 1]) as given, open(os.path.join(folder, "seeds.json"), "w") as out:
+        out.write(given.read())
 running = os.path.join(folder, "running")
 os.makedirs(running, exist_ok=True)
 mark = os.path.join(running, str(os.getpid()))
@@ -778,3 +782,48 @@ def test_the_native_judge_decline_names_the_real_cause():
     assert 'Linux VM' in _unnative_invocation('none', N(**{**base, 'linux_vm': True}))
     # a C++ retry is not a decline any more: the plan says `cplusplus_retry` and the gateway hands every failed C compile to the app
     assert _unnative_invocation('none', N(**{**base, 'cplusplus': True})) == ''
+
+
+def test_the_learnt_rewrites_are_the_rust_searchs_first_phase_and_the_python_prepass_leaves_them_out(net, child, monkeypatch):
+    """Search.mined_rule_pass's candidates (mined_rules.variants of the saved C) go to the child as `--seed-candidates`, made by the
+    same call from the same C, and the prepass skips that pass while the child will try them (gateway: SeededEngine's tests)."""
+    from decompnet.app import mined_rules
+    monkeypatch.setenv('FAKE_SEEDS', '1')
+    monkeypatch.delenv('DECOMP_RUST_PREPASS')
+    made = [('learnt:1', 'int f0(void) { return 0; }'), ('learnt:2', 'int f0(void) { return 2; }')]
+    asked = []
+    monkeypatch.setattr(mined_rules, 'variants', lambda net_, arch, source, name: asked.append((arch, source, name)) or made)
+    seen = []
+
+    def first_moves(*args, **options):
+        seen.append(deep_permuter._LEARNT_IN_RUST.get())
+        # the prepass's own pass returns at once, with nothing tried
+        assert deep_permuter.Search.mined_rule_pass(None, None, None, None, 50, False) == 50
+        return {'prepass': True, 'tested': 0, 'seconds': 0.0, 'best_score': 50}
+
+    monkeypatch.setattr(deep_permuter, '_run', first_moves)
+    log = Log()
+    result = deep_permuter._rust_or_python(net, 'game', 'f0', 1, 50, log, 1, {})
+    assert result['engine'] == 'rust' and seen == [True] and not deep_permuter._LEARNT_IN_RUST.get()
+    assert json.loads((child / 'seeds.json').read_text()) == [{'family': f, 'source': c} for f, c in made]
+    assert asked == [('mips', 'int f0(void) { return 1; }', 'f0')]
+    arguments = json.loads((child / 'args.json').read_text())
+    assert not os.path.exists(arguments[arguments.index('--seed-candidates') + 1])  # removed after the search
+    assert any('learnt from earlier matches: 2' in line for line in log.lines)
+
+
+@pytest.mark.parametrize('why', ['old gateway', 'off', 'all repairs'])
+def test_the_learnt_rewrites_stay_in_the_python_prepass_when_the_child_cannot_take_them(net, child, monkeypatch, why):
+    monkeypatch.delenv('DECOMP_RUST_PREPASS')
+    if why != 'old gateway':
+        monkeypatch.setenv('FAKE_SEEDS', '1')
+    if why == 'off':
+        monkeypatch.setenv('DECOMP_RUST_LEARNT', 'off')
+    seen = []
+    monkeypatch.setattr(deep_permuter, '_run', lambda *a, **k: seen.append(deep_permuter._LEARNT_IN_RUST.get())
+                        or {'prepass': True, 'tested': 0, 'seconds': 0.0, 'best_score': 50})
+    order = {'all_repairs': True} if why == 'all repairs' else {}
+    if why == 'all repairs':
+        monkeypatch.setattr(rust_permuter, 'run', lambda *a, **k: {'engine': 'rust', 'learnt': k.get('learnt')})
+    result = deep_permuter._rust_or_python(net, 'game', 'f0', 1, 50, Log(), 1, order)
+    assert seen == [False] and not (child / 'seeds.json').exists() and result.get('learnt') in (None, False)

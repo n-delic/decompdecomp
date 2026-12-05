@@ -17,6 +17,7 @@ import time
 import types
 from collections import OrderedDict
 from contextlib import ExitStack, nullcontext
+from contextvars import ContextVar
 from itertools import islice
 
 from .. import claim_stalls, compile_timing, compiler, scoring, stamped
@@ -173,6 +174,10 @@ def validate_function(net, slug, name):
     if fn['status'] != 'open' or not fn['best_source'] or fn['best_score'] is None:
         raise NetworkError('Choose an unmatched function with saved, scored C first.')
     return proj, fn
+
+
+# Set while a Rust search will try the learnt rewrites itself (rust_permuter.learnt_first): the Python prepass leaves them out.
+_LEARNT_IN_RUST = ContextVar('deep_permuter_learnt_in_rust', default=False)
 
 
 def _candidate_source(fn, best):
@@ -1045,6 +1050,8 @@ class Search(Permuter):
     def mined_rule_pass(self, agent, proj, fn, best, fork):
         """The changes that matched other functions, first (mined_rules.py). The score reached, or `best`."""
         from . import mined_rules
+        if _LEARNT_IN_RUST.get():
+            return best  # the Rust search tries them first, as this pass would have (rust_permuter.learnt_first)
         source = _candidate_source(fn, best)
         if not best or not source:
             return best
@@ -2715,15 +2722,27 @@ def _rust_or_python(net, slug, name, minutes, variants, log, compiler_profiles, 
         # The one-shot first moves the Python search makes (other compilers, the saved baseline, machine drafts, mined rules): a
         # function one of them matches never reaches the child, and what they improved is what the child starts from.
         # (their profile checks' misses are scored by the gateway's native judge meanwhile: native_profile_judge)
+        # The learnt rewrites (mined_rule_pass) are the Rust search's first phase when the gateway takes them (`learnt_first`). The rest
+        # stays here, each needing more than a score from the native judge: compiler preflight reads the judge's difference rows and
+        # link problems and applies settings through the app; the profile sweep and probe apply an exact pair through the app; the
+        # baseline, relocated-source, saved-draft and draft-restart passes make their C with the Python repair library. (ROADMAP.md)
         from . import native_profile_judge
-        with native_profile_judge.session(net, slug, name, log):
-            first = _run(net, slug, name, minutes, variants, log, compiler_profiles, prepass_only=True, **order)
+        learnt = rust_permuter.learnt_first(net, slug, **order)
+        token = _LEARNT_IN_RUST.set(learnt)
+        try:
+            with native_profile_judge.session(net, slug, name, log):
+                first = _run(net, slug, name, minutes, variants, log, compiler_profiles, prepass_only=True, **order)
+        finally:
+            _LEARNT_IN_RUST.reset(token)
         if not first.get('prepass'):
             return first
         spent = types.SimpleNamespace(tested=first['tested'], seconds=first['seconds'])
         minutes, variants = rust_permuter.remaining(minutes, variants, spent)
+    else:
+        learnt = False
     try:
-        return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, **order)
+        # the learnt rewrites the prepass left out are the Rust search's first phase; a fallback below runs them in Python again
+        return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, learnt=learnt, **order)
     except rust_permuter.Unavailable as error:
         if not error.quiet:
             log(f'The Rust search is not used for this function ({error}); searching in Python.')

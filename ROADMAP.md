@@ -15,7 +15,16 @@
   Python lane process, once the first moves (`_run(prepass_only=True)`: other compilers, saved baseline, machine
   drafts, mined rules), SDK and twin set-asides and the twin trial no longer need the lane's Python; (b) adaptive
   repair weighting (`adaptive_repairs`: pooled outcomes read from SQLite every turn) kept in the lane process for a
-  whole pass; (c) compiler preflight, learnt rewrites and the twin trial in Rust where equivalence can be shown.
+  whole pass; (c) the rest of the first moves in Rust where equivalence can be shown. Done for (c): the learnt
+  rewrites (`mined_rule_pass`) are the Rust search's first phase (`--seed-candidates`, `SeededEngine`: the same
+  candidates in the same order, one at a time, ending at the first improvement, each under its family), so the
+  prepass no longer judges them in Python. Still in Python, each needing more than the native judge's score
+  (reasons in `deep_permuter._rust_or_python`): compiler preflight (needs the judge's difference rows and link
+  problems back, and applies settings through the app's settings path), the other-compiler sweep and profile
+  probe (misses already scored natively since #5588; an exact pair is applied by the app), the saved-baseline,
+  relocated-source, saved-draft and draft-restart passes (C rewrites from the Python repair library), the twin
+  trial (`twins.try_pair`'s donor renaming and bookkeeping) and the SDK and assembly set-asides (the app's
+  classifiers). Until those move, (a2) cannot drop the Python lane for a Rust-eligible turn.
   Rooms, imported builds and ranked passes stay in Python (`rust_permuter._eligible`), as does a turn whose
   repair library is not built. A hung turn's thread cannot be killed: after four, the next search starts a
   fresh lane process.
