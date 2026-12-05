@@ -121,7 +121,7 @@ def test_macos_docker_only_project_routes_make_through_container(tmp_path, monke
     from contextlib import nullcontext
     from types import SimpleNamespace
 
-    from decompnet import compiler_processes
+    from decompnet import compiler_processes, consoles
     from decompnet.forks import project as project_module
 
     (tmp_path / "Dockerfile").write_text("FROM example\n")
@@ -130,7 +130,18 @@ def test_macos_docker_only_project_routes_make_through_container(tmp_path, monke
     monkeypatch.setattr(project_module.sys, "platform", "darwin")
     fp = ForkProject(tmp_path)
     assert fp._docker_only_macos()
-    monkeypatch.setattr(ForkProject, "_prepare_docker", lambda *_: None)
+    fp.platform = "n64"
+    monkeypatch.setattr(ForkProject, "_prepare_docker", lambda self, log: self.run(["docker", "info"], log=log))
+    host_commands = []
+    host_paths = []
+
+    def prepare_host(self, project, cmd):
+        host_commands.append(cmd)
+        return cmd
+
+    monkeypatch.setattr(type(consoles.get("n64")), "project_build_command", prepare_host)
+    monkeypatch.setattr(type(consoles.get("n64")), "project_tool_paths",
+                        lambda self, project: host_paths.append(project) or [])
     seen = []
 
     # Dispatch only: process ownership and watchdogs have dedicated real-process tests.
@@ -148,10 +159,18 @@ def test_macos_docker_only_project_routes_make_through_container(tmp_path, monke
 
     monkeypatch.setattr(project_module.subprocess, "Popen", lambda cmd, **kwargs: seen.append(cmd) or Process())
     assert fp.run(["make", "VERSION=pal", "-j4"])[0]
-    docker = seen[0][next(i for i, part in enumerate(seen[0]) if Path(part).stem == "docker"):]
+    assert seen[0][-1] == "info"
+    docker = seen[1][next(i for i, part in enumerate(seen[1]) if Path(part).stem == "docker"):]
     assert docker[1:3] == ["run", "--rm"]
     assert docker[-2:] == ["-c", "make VERSION=pal -j4"]
     assert docker[docker.index("--entrypoint") + 1] == "/bin/sh"
+    assert fp.run(["git", "status"])[0]
+    assert not host_commands and not host_paths
+
+    (tmp_path / "Dockerfile").unlink()
+    assert fp.run(["git", "status"])[0]
+    assert host_commands == [["git", "status"]]
+    assert host_paths == [fp]
 
 
 def test_macos_source_built_linux_toolchain_uses_isolated_docker_context(tmp_path, monkeypatch):

@@ -1373,9 +1373,13 @@ class ForkProject:
         the project's build lock, for hours (#114, whose fix this is)."""
         console = consoles.get((self.manifest or {}).get("platform") or platform or getattr(self, "platform", None)
                                or self.detect_platform())
-        if self._docker_only_macos() and Path(cmd[0]).name in ("make", "gmake"):
-            self._prepare_docker(log)
-            cmd = self._docker_command(["make", *cmd[1:]])
+        docker_project = self._docker_only_macos()
+        if docker_project:
+            # Docker and Git commands during setup also pass through here. Running
+            # host tool preparation for them can replace the container's compilers.
+            if Path(cmd[0]).name in ("make", "gmake"):
+                self._prepare_docker(log)
+                cmd = self._docker_command(["make", *cmd[1:]])
         else:
             cmd = console.project_build_command(self, cmd)
         if Path(cmd[0]).name == "make" and sys.platform == "darwin" and (gnu := shutil.which("gmake")):
@@ -1389,7 +1393,7 @@ class ForkProject:
         project_python = [python.parent] if python else []
         if python:
             env['VIRTUAL_ENV'] = str(python.parent.parent)
-        project_tools = console.project_tool_paths(self)
+        project_tools = [] if docker_project else console.project_tool_paths(self)
         env.update(console.build_env())  # what its console's builds need (Console.build_env)
         cargo = Path.home() / ".cargo" / "bin"  # (what `cargo install` put there: pigment64, crunch64's CLI, ...)
         env["PATH"] = os.pathsep.join([*(str(d) for d in [*project_python, *_tool_dirs(), *project_tools]),
@@ -1400,9 +1404,9 @@ class ForkProject:
                     env["LIBRARY_PATH"] = os.pathsep.join(filter(None, [env.get("LIBRARY_PATH"), f"{prefix}/lib"]))
                     env["CPATH"] = os.pathsep.join(filter(None, [env.get("CPATH"), f"{prefix}/include"]))
                     break
-        if sys.platform == "darwin" and (self.root / "tools").is_dir():
+        if not docker_project and sys.platform == "darwin" and (self.root / "tools").is_dir():
             env.update({k: v for k, v in _mac_cxx_env(self.root).items() if k not in env})
-        if sys.platform == "darwin" and (self.root / "tools").is_dir() and (stand_in := _mac_host_headers(self.root)):
+        if not docker_project and sys.platform == "darwin" and (self.root / "tools").is_dir() and (stand_in := _mac_host_headers(self.root)):
             env["CPATH"] = os.pathsep.join(filter(None, [env.get("CPATH"), str(stand_in)]))
         if sys.platform == "darwin" and Path(cmd[0]).name in ("make", "gmake") and not any(a.startswith("ICONV=") for a in cmd):
             iconv = _iconv_override(self.root, project_tools, env["PATH"])
