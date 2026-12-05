@@ -6,7 +6,7 @@ function renderDeepActivity(progress = {}) {
   const throughput = $("deepSweepThroughput");
   if (throughput && typeof deepThroughputText === "function") {
     throughput.hidden = !progress.throughput;
-    throughput.textContent = deepThroughputText(progress.throughput);
+    renderDeepThroughput(throughput, progress.throughput);
   }
   const sort = $("deepActivitySort");
   sort.onchange = () => renderDeepActivity(deepActivitySnapshot);

@@ -2352,6 +2352,12 @@ img.rom-preview-media { image-rendering:pixelated; background:var(--bg-alt); bor
 .local-search-card .deep-sweep-tools .deep-sweep-help[open] { flex-basis:100%; order:1; }
 #deepSweepRecipes:empty { display:none; }
 #deepSweepThroughput { margin:0; }
+.deep-metrics { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px 20px; }
+.deep-metric-group h4 { margin:0 0 4px; font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+.deep-metric-group dl { margin:0; display:grid; grid-template-columns:1fr; }
+.deep-metric-group dl > div { display:flex; justify-content:space-between; gap:12px; padding:2px 0; border-bottom:1px solid var(--line-soft); font-size:13px; }
+.deep-metric-group dt { color:var(--muted); }
+.deep-metric-group dd { margin:0; font-variant-numeric:tabular-nums; font-weight:600; text-align:right; }
 .local-search-card .transfer-technical { margin:0; }
 .local-search-options { border:0; padding:0; margin:0; display:grid; gap:18px; min-width:0; }
 .local-search-options legend { font-size:13px; font-weight:600; padding:0 0 16px; }

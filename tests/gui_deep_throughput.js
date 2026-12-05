@@ -38,3 +38,11 @@ assert.doesNotMatch(text({active_compiles:1}),/per compile group/);
 // Rust searches compile outside the pool: their own rates lead the line, and a pass without them reads as before.
 assert.match(text({rust_searches:3,rust_candidates_per_second:42,rust_compiles_per_second:35}),/^3 Rust searches: 42\.0 candidates\/s, 35\.0 compiles\/s/);
 assert.doesNotMatch(text({active_proposal_workers:1}),/Rust/);
+
+// The tiles keep a fixed set of labels whatever the values, so a figure never moves between refreshes.
+const labels=v=>ctx.deepThroughputGroups(v).flatMap(g=>g.items.map(i=>i[0])).join('|');
+assert.equal(labels({candidates_per_second:1}),labels({candidates_per_second:999,compiler_waiting_shared:3,shared_compile_slots:16}));
+assert.equal(ctx.deepThroughputGroups(undefined).length,0);
+const rust=ctx.deepThroughputGroups({rust_searches:11,rust_candidates_per_second:692.1});
+assert.match(rust[0].title,/^Rust searches \(11/);
+assert.equal(rust[0].items[0][1],'692.1');
