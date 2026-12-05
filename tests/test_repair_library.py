@@ -198,3 +198,20 @@ def test_the_search_engine_library_is_the_one_built_from_the_pin(pin, package, t
     assert nl.engine_library(package) is None  # the user's path must exist
     own.write_bytes(b"x")
     assert nl.engine_library(package) == own
+
+
+def test_build_pinned_reuses_the_cached_build_and_shares_one_target_folder(tmp_path, monkeypatch):
+    """uv sync builds the pinned library into the cache (build_backend.py); every ref builds in one Cargo folder."""
+    from decompnet.app import native_library as n
+    pin = {"ref": "abc", "url": "https://example.invalid/x.tar.gz", "sha256": "0" * 64}
+    monkeypatch.setattr(n, "repair_library_pin", lambda: pin)
+    monkeypatch.setattr(n, "_repair_library_cache", lambda p: tmp_path / "repair-library" / p["ref"])
+    built = []
+    monkeypatch.setattr(n, "_build_repair_library", lambda p, cache: built.append(cache) or None)
+    assert n.build_pinned() is None and built == [tmp_path / "repair-library" / "abc"]
+    library = tmp_path / "repair-library" / "abc" / n._rust_lib_name()
+    library.parent.mkdir(parents=True, exist_ok=True)
+    library.write_bytes(b"lib")
+    assert n.build_pinned() == library and len(built) == 1
+    monkeypatch.setenv("DECOMP_BUILD_RUST", "0")
+    assert n.build_pinned() is None

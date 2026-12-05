@@ -29,4 +29,12 @@ def build_editable(wheel_directory, config_settings=None, metadata_directory=Non
             except (OSError, subprocess.SubprocessError) as error:
                 print(f"MCP gateway: checkout build failed. The app will check for a release build ({error}).",
                       file=sys.stderr)
+    if (ROOT / ".git").exists() and os.environ.get("DECOMP_BUILD_RUST", "").lower() not in ("0", "off", "false", "no"):
+        # The pinned decomp-repair Rust library, built into the app's cache so the app only has to copy it in (it otherwise
+        # built it at startup, with the Deep Permuter on Python meanwhile). The module uses only the standard library.
+        try:
+            subprocess.run([sys.executable, "-c", "from decompnet.app import native_library as n; n.build_pinned()"],
+                           cwd=ROOT, env=dict(os.environ, PYTHONPATH=str(ROOT / "src")), timeout=1800)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f"decomp-repair library: not built now; the app builds it ({error}).", file=sys.stderr)
     return _build_editable(wheel_directory, config_settings, metadata_directory)

@@ -51,6 +51,7 @@ backend-path = ["."]
 cache-keys = [
     {file = "pyproject.toml"}, {file = "build_backend.py"}, {file = "gateway/Cargo.*"},
     {file = "gateway/THIRD_PARTY_LICENSES.txt"}, {file = "gateway/src/**/*.rs"}, {env = "DECOMP_BUILD_GATEWAY"},
+    {file = "src/decompnet/repair_library.toml"}, {env = "DECOMP_BUILD_RUST"},
 ]
 
 [tool.uv.build-backend]

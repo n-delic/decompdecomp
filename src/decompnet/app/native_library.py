@@ -206,6 +206,10 @@ def _build_repair_library(pin: dict, cache: Path) -> Path | None:
         log.info("no cargo: the repair library's Rust engine stays as the package built it")
         return None
     cache.mkdir(parents=True, exist_ok=True)
+    # One build folder for every pinned ref: a new pin then recompiles only what changed (its dependencies and unchanged
+    # crates are reused), seconds instead of the minutes a fresh folder took for each library update. Cargo locks it, so two
+    # builds at once (uv sync and the app) wait for each other instead of clashing.
+    target = cache.parent / "target"
     with tempfile.TemporaryDirectory(prefix="repair-library-", dir=cache) as scratch:
         scratch = Path(scratch)
         archive = scratch / "source.tar.gz"
@@ -215,9 +219,9 @@ def _build_repair_library(pin: dict, cache: Path) -> Path | None:
         if source is None:
             return None
         command = [cargo, "build", "--release", "--lib", "--locked", "--offline", "--manifest-path", str(source / "Cargo.toml"),
-                   "--target-dir", str(scratch / "target")]
+                   "--target-dir", str(target)]
         _run(command, REPAIR_LIBRARY_BUILD_SECONDS, jobs=2)  # its own log line says why when it fails
-        built = scratch / "target" / "release" / _rust_lib_name()
+        built = target / "release" / _rust_lib_name()
         if not built.is_file():
             log.warning("the repair library was built without its library file")
             return None
@@ -286,6 +290,19 @@ def ensure_repair_library(package: Path | None = None) -> bool:
         if library is None:
             return False
     return _install(library, package, pin["ref"])
+
+
+def build_pinned() -> Path | None:
+    """Build the pinned library into its cache folder, without installing it: what `uv sync` runs (build_backend.py), so the
+    app finds it ready and only copies it in. None when it couldn't (no cargo, no network); the app then builds it itself."""
+    if os.environ.get("DECOMP_BUILD_RUST") == "0":
+        return None
+    pin = repair_library_pin()
+    if pin is None:
+        return None
+    cache = _repair_library_cache(pin)
+    library = cache / _rust_lib_name()
+    return library if library.is_file() else _build_repair_library(pin, cache)
 
 
 def engine_library(package: Path | None = None) -> Path | None:
