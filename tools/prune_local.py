@@ -18,8 +18,13 @@ make `git branch --merged` useless, hence the pull request check.
   no local branch holding unmerged commits.
 The primary checkout itself is never removed.
 """
-import argparse, json, os, shutil, subprocess, sys
+import argparse
+import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
+
 
 def git(d, *a, check=True):
     r = subprocess.run(["git", "-C", str(d), *a], capture_output=True, text=True)

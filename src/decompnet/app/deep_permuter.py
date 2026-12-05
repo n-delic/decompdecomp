@@ -3223,3 +3223,8 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
     if owns_completion:
         sweeps.completed(slug, fn, minutes, max_variants, result, build_scope)
     return result
+
+
+from . import rust_twins as _rust_twins  # noqa: E402  (the checked Rust twins of the modules imported above)
+
+_rust_twins.install()

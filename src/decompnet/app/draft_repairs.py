@@ -1310,3 +1310,8 @@ def _finish(source,name,proposals,labels,allocation_candidates,limit):
     if limit < 0:
         return list(ordered)[:limit]
     return list(islice(ordered, limit))
+
+
+from . import rust_twins as _rust_twins  # noqa: E402  (the checked Rust twins of the modules imported above)
+
+_rust_twins.install()

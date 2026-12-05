@@ -778,3 +778,8 @@ def proposals(source, name, header, arch, toolchain, rows, asm, jump_tables=(), 
     if diagnosis['register_only'] and any(changed and re.match(r'(?:subu?|sltu?)\s', text) for changed,text in target):
         result += arithmetic.in_place_minmax(source,name,header)
     return result
+
+
+from . import rust_twins as _rust_twins  # noqa: E402  (the checked Rust twins of the modules imported above)
+
+_rust_twins.install()

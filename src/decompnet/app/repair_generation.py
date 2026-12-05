@@ -86,6 +86,8 @@ def _bounded(function, args, kwargs):
             stage = function.__module__.rsplit('.', 1)[-1]+'.'+function.__qualname__
             name = args[1] if len(args) > 1 and isinstance(args[1], str) else '?'
             CUT_OFF.append((stage, name))
+            from . import rust_twins
+            rust_twins.rescue(function.__module__)  # the next request for this family runs on its checked Rust twin
             report_cut_off(((stage, name),))
         # (a generator's proposals so far are complete sources and stay; a list-returning family gives none)
     finally:
