@@ -23,7 +23,9 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import subprocess
 import sys
+import threading
 import uuid
 from pathlib import Path
 
@@ -64,6 +66,51 @@ def _inside_bundle(path: Path) -> bool:
     return any(part.endswith(".app") for part in path.parts)
 
 
+_CHECKED: dict[str, bool] = {}  # link -> whether it starts, checked once per process
+_CHECK_LOCK = threading.Lock()
+
+
+def _starts(path: Path) -> bool:
+    try:
+        return subprocess.run([str(path), "-c", "pass"], capture_output=True, timeout=30, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _repair_library(place: Path, target: Path) -> bool:
+    """A standalone (uv-managed) interpreter finds its libpython beside itself (`@executable_path/../lib` on macOS, `$ORIGIN/../lib`
+    on Linux). The name made in the venv's `bin/` looks in the venv's `lib/`, where there is none, and the process dies with a
+    dyld/ld.so error before it runs a line. Links to the real library, put there, make it found. True when one was added."""
+    source, destination = target.parent.parent / "lib", place.parent.parent / "lib"
+    added = False
+    try:
+        for library in source.glob("libpython*"):
+            if library.is_file() and not (destination / library.name).exists():
+                destination.mkdir(exist_ok=True)
+                os.symlink(library, destination / library.name)
+                added = True
+    except OSError:
+        pass
+    return added
+
+
+def _usable(link: Path, place: Path, target: Path) -> bool:
+    """Whether a Python child started through `link` runs. It is tried once per process; a link that dies is repaired (its library made
+    findable) or removed, and the child then starts as the original interpreter, unnamed."""
+    with _CHECK_LOCK:
+        known = _CHECKED.get(str(link))
+        if known is not None:
+            return known
+        ok = _starts(link) or (_repair_library(place, target) and _starts(link))
+        if not ok:
+            try:
+                link.unlink()
+            except OSError:
+                pass
+        _CHECKED[str(link)] = ok
+        return ok
+
+
 def named(executable, language: str, kind: str, slug: str | None = None) -> str:
     """The path to run instead of `executable` so the process is named `name(language, kind, slug)`, made on demand
     beside it and reused; `executable` itself when naming is off or impossible."""
@@ -78,7 +125,7 @@ def named(executable, language: str, kind: str, slug: str | None = None) -> str:
             return original
         link = place.parent / wanted
         if link == target or _current(link, target):
-            return str(link)
+            return str(link) if language != "py" or link == target or _usable(link, place, target) else original
         temporary = place.parent / f".{wanted}.{uuid.uuid4().hex[:8]}"
         try:
             try:
@@ -91,7 +138,8 @@ def named(executable, language: str, kind: str, slug: str | None = None) -> str:
                 temporary.unlink()
             except OSError:
                 pass
-        return str(link)
+        _CHECKED.pop(str(link), None)  # a new file: its first start is checked
+        return str(link) if language != "py" or _usable(link, place, target) else original
     except Exception:  # noqa: BLE001 - a name is cosmetic; the child must still start
         return original
 

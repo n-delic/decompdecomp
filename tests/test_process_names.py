@@ -17,13 +17,21 @@ def on(monkeypatch):
     monkeypatch.setenv("DECOMP_PROCESS_NAMES", "1")
 
 
+@pytest.fixture(autouse=True)
+def fresh_checks():
+    process_names._CHECKED.clear()
+    yield
+    process_names._CHECKED.clear()
+
+
 @pytest.fixture
-def binary(tmp_path):
+def binary(tmp_path, monkeypatch):
     folder = tmp_path / "bin"
     folder.mkdir()
     real = tmp_path / "real-python"
     real.write_bytes(b"one")
     (folder / "python").symlink_to(real)
+    monkeypatch.setattr(process_names, "_starts", lambda path: True)  # the stand-in file is not a program: only the naming is tested here
     return folder / "python", real
 
 
@@ -108,3 +116,42 @@ def test_a_named_venv_python_keeps_the_venv(on):
         assert out.returncode == 0 and out.stdout.strip() == sys.prefix
     finally:
         os.unlink(path)
+
+
+def test_a_name_that_dies_at_start_is_removed_and_the_child_runs_as_the_original(on, binary, monkeypatch):
+    """The link of a uv-managed (standalone) interpreter dies with a dyld/ld.so error: it looks for libpython beside itself, in the
+    venv's lib/. A name that cannot start must never be handed to a spawn site."""
+    python, real = binary
+    monkeypatch.setattr(process_names, "_starts", lambda path: False)
+    assert process_names.python("deep-judge", "game", python) == str(python)
+    assert not (python.parent / "py-deep-judge-game").exists()
+
+
+def test_the_library_beside_the_real_interpreter_is_linked_into_the_venv_and_the_name_is_kept(on, tmp_path, monkeypatch):
+    base = tmp_path / "base"
+    (base / "bin").mkdir(parents=True)
+    (base / "lib").mkdir()
+    real = base / "bin" / "python3.12"
+    real.write_bytes(b"interpreter")
+    (base / "lib" / "libpython3.12.dylib").write_bytes(b"library")
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    python = venv / "bin" / "python"
+    python.symlink_to(real)
+    # a name starts only once the library can be found where the link looks for it
+    monkeypatch.setattr(process_names, "_starts", lambda path: (venv / "lib" / "libpython3.12.dylib").exists())
+    path = process_names.python("deep-judge", "game", python)
+    assert path == str(venv / "bin" / "py-deep-judge-game")
+    assert (venv / "lib" / "libpython3.12.dylib").is_symlink()
+    assert (venv / "lib" / "libpython3.12.dylib").resolve() == (base / "lib" / "libpython3.12.dylib")
+
+
+def test_every_python_name_made_for_this_interpreter_starts(on):
+    """The real thing, in whatever Python the tests run on (a uv-managed one dies without the library link)."""
+    path = process_names.python("process-names-start")
+    try:
+        out = subprocess.run([path, "-c", "print(1)"], capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0 and out.stdout.strip() == "1"
+    finally:
+        if path != sys.executable:
+            os.unlink(path)
