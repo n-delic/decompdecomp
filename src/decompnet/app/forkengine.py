@@ -2267,6 +2267,7 @@ class ForkEngine:
                 "SELECT name, meta FROM functions WHERE project_id=? AND status='matched'", proj["id"])}
             before = (fp.manifest or {}).get("rebuild") or {}
             saved: dict[Path, str] = {}
+            setup_started = False
             try:
                 saved.update(console.rename_symbol(fp, version, old, new))
                 for p, t in texts.items():
@@ -2274,6 +2275,7 @@ class ForkEngine:
                         saved[p] = t
                         p.write_text(word.sub(new, t), encoding="utf-8")
                 for cmd in fp.setup_commands(version):
+                    setup_started = True
                     ok, out = fp.run(cmd, log=lambda *_: None)
                     if not ok:
                         raise ForkError(f"the project didn't build with the new name:\n{_tail(out)}")
@@ -2286,10 +2288,11 @@ class ForkEngine:
                 if lost := sorted(n for n in matched if (renamed if n == old else n) not in now):
                     raise ForkError(f"these functions would stop matching: {', '.join(lost[:8])}")
             except (ForkError, RomError, ObjdiffError, OSError, ValueError) as e:
-                for p, t in saved.items():
-                    p.write_text(t, encoding="utf-8")
-                for cmd in fp.setup_commands(version):
-                    fp.run(cmd, log=lambda *_: None)
+                if saved or setup_started:
+                    for p, t in saved.items():
+                        p.write_text(t, encoding="utf-8")
+                    for cmd in fp.setup_commands(version):
+                        fp.run(cmd, log=lambda *_: None)
                 raise NetworkError(f"not renamed, nothing changed: {e}") from None
             with self.net.project_store(slug).tx() as db:  # the function keeps its row, its matches and notes, under its new name
                 if console.renames_in_report:  # (else sync gives it its real name, from the console's config)
