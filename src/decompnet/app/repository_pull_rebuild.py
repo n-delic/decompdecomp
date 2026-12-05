@@ -141,7 +141,7 @@ def _verify(root, stage, proj, net, rows, report):
     from . import repository_sync_build
     repository_sync.copy_checkout(root, stage)
     manifest, owned, files, accepted, skipped, _ = repository_sync.integrate(net, proj, root, stage, report, rows=rows)
-    if set(accepted) != {row['name'] for row in rows}:
+    if rows is not None and set(accepted) != {row['name'] for row in rows}:
         reasons = '\n'.join(item['function'] + ': ' + item['reason'] for item in skipped)
         raise NetworkError('An incoming match could not be installed in the local build. The merge was not applied.\n'
                            + reasons[-3000:])

@@ -360,8 +360,10 @@ def _merged_metadata(root, prefix, entries, conflicts, manifests, functions, win
     return blobs
 
 
-def prepare(net, slug, root, head, target, preview, check, report=None):
-    """Prepare a two-parent commit with a private index. The caller applies it only after rechecking HEAD."""
+def prepare(net, slug, root, head, target, preview, check, report=None, taken=None):
+    """Prepare a two-parent commit with a private index. The caller applies it only after rechecking HEAD. `taken`:
+    conflicting generated build files to take from origin (repository_pull_generated), resolved here like the rest."""
+    taken = taken or {}
     clean, payload = preview
     parts = payload.split(b'\0')
     tree = parts[0].decode('ascii')
@@ -373,6 +375,7 @@ def prepare(net, slug, root, head, target, preview, check, report=None):
             conflicts.add(part.decode('utf-8', errors='surrogateescape'))
         if not conflicts:
             raise NeedsReview
+    conflicts -= taken.keys()
     if not repository_progress.linked_checkout(net, slug, root):
         if conflicts:
             raise NeedsReview('This checkout has no linked portable save to resolve conflicts from.', paths=conflicts)
@@ -400,13 +403,14 @@ def prepare(net, slug, root, head, target, preview, check, report=None):
     except NeedsReview:
         if conflicts:
             raise
-        return None
+        updates, blobs, count = {}, {}, 0
     except (ValueError, KeyError, TypeError, AttributeError):
         if conflicts:
             raise NeedsReview(paths=conflicts) from None
+        updates, blobs, count = {}, {}, 0
+    if not conflicts and not updates and not taken:
         return None
-    if not conflicts and not updates:
-        return None
+    updates = {**updates, **taken}
     commit = commit_merge(root, head, target, tree, updates, blobs, check,
                           message='Merge origin and keep the best saved decompilation progress')
     return commit, count

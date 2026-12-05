@@ -704,3 +704,80 @@ def test_source_and_bytematch_report_push_together(progress):
     assert result['bytematch_report']
     assert git(remote, 'rev-parse', 'HEAD') == head
     assert git(remote, 'rev-parse', 'refs/heads/bytematch-report') == report
+
+
+@pytest.mark.parametrize('case', ['identical', 'different_bytes', 'hand_edit'])
+def test_pull_regenerates_build_files_both_syncs_rewrote(progress, tmp_path, monkeypatch, case):
+    """Both computers synced matches into an already rebuildable repository, so build.json, the sync state and an
+    installed C file conflict. They are generated: the pull takes origin's, reinstalls and verifies the rebuild."""
+    import hashlib
+    import json
+
+    from decompnet.app import rebuildable_repository, repository_pull, repository_sync, saves
+
+    net, root, remote = progress
+    fingerprint = hashlib.sha1(b'original demo image').hexdigest()
+    folder = root/'progress'
+    folder.mkdir()
+    for path in list(root.iterdir()):
+        if path not in (folder, root/'.git'):
+            path.rename(folder/path.name)
+    data = json.loads((folder/saves.MANIFEST).read_text())
+    data['game']['sha1'] = fingerprint
+    (folder/saves.MANIFEST).write_text(json.dumps(data))
+    (root/'build.py').write_text('# build\n')
+    (root/'src/seg').mkdir(parents=True)
+
+    def sync(checkout, text, functions):
+        (checkout/'src/seg/g.c').write_text(text)
+        (checkout/'build.json').write_text(json.dumps({
+            'image': 'original.bin', 'output': 'rebuilt.bin', 'sha1': fingerprint, 'functions': functions}))
+        (checkout/repository_sync.STATE).write_text(json.dumps({
+            'format': 1, 'owned': {'src/seg/g.c': repository_sync.digest(checkout/'src/seg/g.c')}}))
+
+    sync(root, 'base\n', [])
+    (root/rebuildable_repository.MARKER).write_text(json.dumps({'format': 1, 'hashes': {}}))
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'Rebuildable repository')
+    git(root, 'push', 'origin', 'HEAD')
+    other = incoming(remote, tmp_path)
+    sync(other, 'origin match\n', [{'name': 'g', 'seg': 'seg', 'vram': 1}])
+    if case == 'hand_edit':
+        (other/'src/seg/g.c').write_text('hand edit\n')  # (no longer what its sync recorded)
+    git(other, 'add', '-A')
+    git(other, 'commit', '-qm', 'Origin sync')
+    git(other, 'push', 'origin', 'HEAD')
+    sync(root, 'local match\n', [{'name': 'g', 'seg': 'seg', 'vram': 2}])
+    git(root, 'add', '-A')
+    git(root, 'commit', '-qm', 'Local sync')
+    local = git(root, 'rev-parse', 'HEAD')
+    net._update_cfg('game', lambda cfg: cfg.update(progress_folder=str(folder), rom={'sha1': fingerprint}),
+                    synchronize=False)
+    (root/'original.bin').write_bytes(b'original demo image')
+
+    def build(stage, argv, log):
+        assert json.loads((stage/'build.json').read_text())['functions'][0]['vram'] == 1
+        (stage/'rebuilt.bin').write_bytes(b'original demo image' if case == 'identical' else b'different')
+        return 0, ''
+
+    monkeypatch.setattr(repository_sync, 'command', build)
+    def integrate(net, proj, root, stage, log, rows=None):
+        (stage/'original.bin').write_bytes((root/'original.bin').read_bytes())
+        return (json.loads((stage/'build.json').read_text()),
+                json.loads((stage/repository_sync.STATE).read_text())['owned'], set(), [], [], {})
+
+    monkeypatch.setattr(repository_sync, 'integrate', integrate)
+    review = repository_pull.run(net, 'game', str(root), print)['pull_review']
+    if case == 'identical':
+        result = repository_pull.run(net, 'game', str(root), print, review=review['token'])
+        assert 'matched the original byte for byte' in result['message']
+        assert git(root, 'rev-parse', 'HEAD^1') == local
+        assert (root/'src/seg/g.c').read_text() == 'origin match\n'
+        assert json.loads((root/'build.json').read_text())['functions'][0]['vram'] == 1
+    else:
+        message = 'differs from the original game' if case == 'different_bytes' else 'manual review'
+        with pytest.raises(NetworkError, match=message):
+            repository_pull.run(net, 'game', str(root), print, review=review['token'])
+        assert git(root, 'rev-parse', 'HEAD') == local
+        assert (root/'src/seg/g.c').read_text() == 'local match\n'
+    assert not git(root, 'worktree', 'list').count('\n')

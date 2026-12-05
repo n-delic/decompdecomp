@@ -7,10 +7,12 @@ from ..network import NetworkError
 from . import (
     repository_operations,
     repository_progress,
+    repository_pull_generated,
     repository_pull_progress,
     repository_pull_rebuild,
     repository_push,
     repository_sync,
+    saves,
 )
 from .repository_git import git
 
@@ -157,8 +159,13 @@ def _merge(net, slug, root, head, target, ahead, name, commits, destination, sel
                 preview = git(
                     root, 'merge-tree', '--write-tree', '--name-only', '-z', head, target, merge_preview=True,
                     error='Git could not check the merge. Use Git 2.38 or newer and check that both branches share a history.')
+                taken = linked and _generated(net, slug, root, head, target, preview)
                 output.progress({'phase': 'Comparing saved matches and best attempts', 'queued': False})
-                prepared = repository_pull_progress.prepare(net, slug, root, head, target, preview, check, output)
+                prepared = repository_pull_progress.prepare(net, slug, root, head, target, preview, check, output,
+                                                            taken=taken or None)
+                if taken and prepared:
+                    commit = repository_pull_generated.rebuild(net, slug, root, head, target, prepared[0], output, check)
+                    prepared, verified = (commit, prepared[1]), True
         except repository_pull_progress.NeedsReview as exc:
             saved = ('Your progress is saved in a local commit.' if checkpoint
                      else 'Your local branch still contains your saved work.')
@@ -188,6 +195,22 @@ def _merge(net, slug, root, head, target, ahead, name, commits, destination, sel
         _apply_tree(root, head, target, output)
         message = f'Pulled {commits} from {name}.'
     return message
+
+
+def _generated(net, slug, root, head, target, preview):
+    """Conflicting build files the sync regenerates, when they are the only conflicts outside the save."""
+    clean, payload = preview
+    if clean:
+        return None
+    parts = payload.split(b'\0')[1:]
+    conflicts = set()
+    for part in parts:
+        if not part:
+            break
+        conflicts.add(part.decode('utf-8', errors='surrogateescape'))
+    relative = saves.default_folder(net, slug).resolve().relative_to(root).as_posix()
+    prefix = '' if relative == '.' else relative + '/'
+    return repository_pull_generated.generated(root, head, target, conflicts, prefix)
 
 
 def _apply_tree(root, head, target, output):
