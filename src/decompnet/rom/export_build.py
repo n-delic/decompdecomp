@@ -94,6 +94,26 @@ def host_platform() -> str:
     return f"{system}-{arch}"
 
 
+def can_build(part: dict) -> bool:
+    return part["build"] in SOURCE_BUILDS or (part["build"] in ("gcc-2.7.2-kmc", "binutils-2.6-kmc", "gcc-papermario")
+                                              and "recipes" in B.get("tools", {}))
+
+
+def build_recipe(part: dict, archive: Path, folder: Path) -> None:
+    """decompdecomp's own recipe for a compiler built from its pinned source, as build.json records it."""
+    import importlib.util
+
+    path = standalone_files("recipes") / "decompdecomp_recipes.py"
+    module_spec = importlib.util.spec_from_file_location("decompdecomp_recipes", path)
+    recipes = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(recipes)
+    recipes._extract = lambda source, dest, subdir=None: _unpack(source, dest, subdir)
+    try:
+        recipes.BUILDS[part["build"]](archive, folder, part.get("subdir"), print)
+    except recipes.ToolchainError as error:
+        fail(str(error))
+
+
 def tool_parts(tid: str, spec: dict) -> list[dict]:
     """The pinned parts of one tool for this machine: its own archives, else (Apple Silicon) the Intel Mac ones under
     Rosetta, else a source build this script knows how to make."""
@@ -103,10 +123,12 @@ def tool_parts(tid: str, spec: dict) -> list[dict]:
         return [p for p in spec["parts"] if platform in p.get("platforms", (platform,)) and bool(p.get("build")) == built]
 
     parts = on(host, False)
-    if not parts and host == "macos-arm64":
-        parts = on("macos-x86_64", False)
+    if host == "macos-arm64" and on(host, True) and all(can_build(p) for p in on(host, True)):
+        return [p for p in spec["parts"] if host in p.get("platforms", (host,))]  # its compiler, and any ready part
+    if host == "macos-arm64" and (not parts or on(host, True)):
+        parts = on("macos-x86_64", False)  # all of it: an assembler for this host is no use without its compiler
     if not parts:
-        parts = [p for p in on(host, True) if p["build"] in SOURCE_BUILDS]
+        parts = [p for p in on(host, True) if can_build(p)]
     if not parts:
         fail(f"{tid} has no pinned build for {host}. Install decompdecomp (https://github.com/RetroReversing/decompdecomp), "
              "which runs it there (WSL on Windows).")
@@ -220,7 +242,50 @@ def _build_mips_binutils(source: Path, dest: Path) -> None:
         (dest / f"mips-ps2-decompals-{name}").chmod(0o755)
 
 
+def _build_psyq_parser(dest: Path) -> None:
+    """decompdecomp's recipe (toolchains._build_psyq_parser): the pinned converter, keeping C++'s constructor tables."""
+    parser = dest / "source/pcsx/src/supportpsx/psyq-obj.cc"
+    anchor = '        {".data", ELFIO::SHF_ALLOC | ELFIO::SHF_WRITE},'
+    code = parser.read_text(encoding="utf-8")
+    if code.count(anchor) != 1:
+        fail("the pinned PsyQ converter's section table changed")
+    parser.write_text(code.replace(anchor, anchor + '\n'
+                      '        {".ctors", ELFIO::SHF_ALLOC | ELFIO::SHF_WRITE},\n'
+                      '        {".dtors", ELFIO::SHF_ALLOC | ELFIO::SHF_WRITE},'), encoding="utf-8")
+    argv = ["c++", "-std=c++20", "-O2", "-DNDEBUG", "-DFMT_HEADER_ONLY",
+            *["-Isource/" + p for p in ("", "pcsx/src", "fmt/include", "elfio", "args", "magic_enum/include")],
+            *["source/pcsx/" + p for p in ("tools/psyq-obj-parser/psyq-obj-parser.cc",
+                                           "src/supportpsx/psyq-obj.cc", "src/support/file.cc")],
+            "-lz", "-o", "psyq-obj-parser"]
+    print("  building the pinned PsyQ-to-ELF converter (first build only)")
+    try:
+        res = subprocess.run(argv, cwd=dest, capture_output=True, text=True, errors="replace")
+        problem = (res.stdout + res.stderr)[-3000:]
+    except OSError as error:
+        problem = str(error)
+    if not (dest / "psyq-obj-parser").is_file():
+        fail("building the PsyQ converter needs a C++20 compiler and zlib headers (macOS: `xcode-select --install`; "
+             "Linux: g++ and zlib1g-dev)\n" + problem)
+
+
 SOURCE_BUILDS = {"mips-binutils": _build_mips_binutils}
+TOOL_BUILDS = {"psyq-obj-parser": _build_psyq_parser}
+
+
+def accept_license(tid: str, spec: dict) -> None:
+    """Downloading proprietary software is the user's own decision, as in decompdecomp."""
+    if spec.get("license") != "proprietary" or os.environ.get("DECOMP_ACCEPT_LICENSES") == "1":
+        return
+    print(f"{spec.get('name', tid)} is proprietary software. Using it is your own licensing decision.")
+    if sys.stdin is not None and sys.stdin.isatty():
+        try:
+            if input("Download it? [y/N] ").strip().lower() in ("y", "yes"):
+                return
+        except EOFError:
+            pass
+    fail(f"{tid} wasn't downloaded. To accept, set DECOMP_ACCEPT_LICENSES=1 and run this again.")
+
+
 _TOOLS: dict[str, Path] = {}
 _TOOLS_LOCK = __import__("threading").Lock()
 
@@ -237,9 +302,11 @@ def standalone_tool(tid: str) -> Path:
         if spec is None:
             fail(f"build.json pins no {tid}: this compiler needs decompdecomp (https://github.com/RetroReversing/decompdecomp)")
         parts = tool_parts(tid, spec)
-        key = hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:12]
+        made_from = [parts, spec["build"]] if spec.get("build") else parts
+        key = hashlib.sha256(json.dumps(made_from, sort_keys=True).encode()).hexdigest()[:12]
         dest = tools_home() / f"{tid}-{key}"
         if not (dest / ".complete").exists():
+            accept_license(tid, spec)
             print(f"installing {spec.get('name', tid)} (first build only) into {dest}")
             dest.parent.mkdir(parents=True, exist_ok=True)
             downloads = tools_home() / "downloads"
@@ -249,15 +316,25 @@ def standalone_tool(tid: str) -> Path:
                 folder = work / "tool"
                 folder.mkdir()
                 for part in parts:
-                    archive = downloads / (part.get("file") or part["url"].rsplit("/", 1)[-1])
+                    name = part.get("file") or part["url"].rsplit("/", 1)[-1]
+                    archive = downloads / (f"{part['sha256'][:12]}-{name}" if part.get("binary") else name)
                     _download(part["url"], part["sha256"], archive)
-                    if part.get("build"):
+                    if part.get("build") and part["build"] not in SOURCE_BUILDS:
+                        build_recipe(part, archive, folder)
+                    elif part.get("build"):
                         source = work / "source"
                         source.mkdir()
                         _unpack(archive, source, part.get("subdir"))
                         SOURCE_BUILDS[part["build"]](source, folder)
+                    elif part.get("binary"):  # a plain program, not an archive
+                        shutil.copyfile(archive, folder / part["binary"])
+                        (folder / part["binary"]).chmod(0o755)
                     else:
-                        _unpack(archive, folder, part.get("subdir"))
+                        into = folder / part.get("into", "")
+                        into.mkdir(parents=True, exist_ok=True)
+                        _unpack(archive, into, part.get("subdir"))
+                if spec.get("build"):
+                    TOOL_BUILDS[spec["build"]](folder)
                 (folder / ".complete").write_text(json.dumps(parts, indent=1), encoding="utf-8")
                 if dest.exists():
                     shutil.rmtree(dest)
@@ -272,19 +349,48 @@ def standalone_tool(tid: str) -> Path:
         return dest
 
 
+def standalone_files(name: str) -> Path:
+    """The folder of one of decompdecomp's own scripts (a compiler's driver or recipes), as build.json records it."""
+    import tempfile
+
+    files = B["tools"][name]["files"]
+    digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()[:12]
+    folder = tools_home() / f"{Path(name).stem}-{digest}"
+    for relative, text in files.items():
+        path, source = folder / relative, text.encode("utf-8")
+        if folder.resolve() not in path.resolve().parents:
+            fail(f"build.json's {name}: refusing to write {relative} outside its folder")
+        if not path.is_file() or path.read_bytes() != source:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+                out.write(source)
+            os.replace(out.name, path)
+    return folder
+
+
 class StandaloneCompiler:
     def __init__(self, cmd: list[str], timeout: float):
         self.cmd, self.timeout = cmd, timeout
 
 
 def standalone_compiler_config(root: Path, cfg: dict) -> StandaloneCompiler:
-    """project.compiler_config's command for a pinned compiler that takes GCC's arguments ({tc}/gcc ... -c)."""
+    """project.compiler_config's command for a pinned compiler: GCC's arguments ({tc}/gcc ... -c), or its driver's."""
     c = cfg["compiler"]
     tid = c.get("toolchain")
     spec = B.get("tools", {}).get(tid or "")
-    if c.get("cmd") or not spec or not spec.get("cc"):
+    if c.get("cmd") or not spec or not (spec.get("cc") or spec.get("cmd")):
         need_decompnet(f"this function's compiler ({tid or 'a custom command'})")
     tc = str(standalone_tool(tid))
+    if spec.get("cmd"):
+        names = {"{tc}": tc, "{python}": sys.executable, "{driver}": str(standalone_files(spec["driver"]) / spec["driver"])}
+        names.update({"{tc:%s}" % dep: str(standalone_tool(dep)) for dep in spec["requires"]})
+        flags = c.get("flags", spec.get("flags", []))
+        cmd = [x for a in spec["cmd"] for x in (flags if a == "{flags}" else [a])]
+        # `{tc?:id}` is a tool the command only uses when it's there (SN64's faster preprocessor): here it never is
+        cmd = ["" if "{tc?:" in a else a for a in cmd]
+        for mark, value in names.items():
+            cmd = [a.replace(mark, value) for a in cmd]
+        return StandaloneCompiler(cmd, float(c.get("timeout", 15)))
     cmd = [*spec["cc"], *c.get("flags", spec.get("flags", [])), "-I{include}", "{src}", "-o", "{obj}"]
     return StandaloneCompiler([a.replace("{tc}", tc) for a in cmd], float(c.get("timeout", 15)))
 
@@ -319,8 +425,58 @@ def standalone_compiler_for(cfg: dict, vram: int | None, function=None) -> dict:
     return cfg["compiler"]
 
 
-def standalone_unmangle(*_):
-    need_decompnet("C++ (unmangling its names back to the game's)")
+GCC2_MANGLED = re.compile(r"([A-Za-z_]\w*?)__(?:[FQCtH]|\d)")
+SNC_LENGTHS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def standalone_unmangle(data: bytes, known) -> bytes:
+    """elfobj.unmangle: C++ names back to the game's own, written over the longer ones."""
+    from io import BytesIO
+
+    from elftools.elf.elffile import ELFFile
+
+    if b"__" not in data and b"_Z" not in data and b"$" not in data:
+        return data
+    elf = ELFFile(BytesIO(data))
+    symtab = elf.get_section_by_name(".symtab")
+    if symtab is None:
+        return data
+    base = elf.get_section(symtab["sh_link"])["sh_offset"]
+    out = None
+    for sym in symtab.iter_symbols():
+        name = sym.name
+        if not name or known(name):
+            continue
+        new = None
+        m = GCC2_MANGLED.match(name)
+        if "$" in name and known(name.replace("$", "_")):
+            new = name.replace("$", "_")
+        elif m and known(m.group(1)):
+            new = m.group(1)
+        elif name.startswith("_Z"):  # <length><identifier>... (the Itanium C++ ABI)
+            i = 2
+            while i < len(name) and new is None:
+                d = re.match(r"\d+", name[i:])
+                if d is None:
+                    i += 1
+                    continue
+                n, i = int(d.group()), i + len(d.group())
+                if known(name[i:i + n]):
+                    new = name[i:i + n]
+                i += n
+        elif name.startswith("__0"):
+            i = 4
+            while i < len(name) and new is None:
+                n = SNC_LENGTHS.find(name[i])
+                if n > 0 and known(name[i + 1:i + 1 + n]):
+                    new = name[i + 1:i + 1 + n]
+                i += 1 + max(n, 0)
+        if new:
+            if out is None:
+                out = bytearray(data)
+            at = base + sym["st_name"]
+            out[at:at + len(new) + 1] = new.encode() + b"\0"
+    return bytes(out) if out is not None else data
 
 
 if not HAVE_DECOMPNET:
@@ -394,8 +550,6 @@ def function_symbols(elf) -> dict[str, tuple[int, int, int]]:
     symtab = elf.get_section_by_name(".symtab")
     if symtab is None:
         return {}
-    if elf.get_section_by_name(".mdebug") is not None:
-        need_decompnet("an object with ECOFF debug information (.mdebug)")
     out: dict[str, tuple[int, int, int]] = {}
     loose: dict[int, list[tuple[int, str]]] = {}
     for s in symtab.iter_symbols():
@@ -960,13 +1114,152 @@ def build_objects(todo: list[tuple[str, str, str]], overlays=()) -> None:
             done += 1
 
 
-def normalize_entry(fn, path):
-    """Matching-only extraction, recompiled and rejudged every build; never copies target instructions."""
-    need_decompnet(f"{fn['name']}'s matching-only entry")
-    from export_entry import write
+def entry_references(elf, span):
+    """(offset, type, symbol, addend) of each relocation in a function. A HI16's low half is in the next LO16 against
+    its symbol, in relocation-table order."""
+    section, start, size = span
+    data, order = elf.get_section(section).data(), "little" if elf.little_endian else "big"
 
-    try:write(ROOT,B,fn,path)
-    except ValueError as error:fail(str(error))
+    def stored(row):
+        at = row["r_offset"]
+        return int.from_bytes(data[at:at + 4], order)
+
+    def half(rows, index, kind):
+        found = next((r for r in rows if (r["r_info_sym"], r["r_info_type"]) == (index, kind)), None)
+        return stored(found) & 0xFFFF if found else 0
+
+    for table in elf.iter_sections():
+        if table["sh_type"] not in ("SHT_REL", "SHT_RELA") or table["sh_info"] != section:
+            continue
+        symbols = elf.get_section(table["sh_link"])
+        rows = [r for r in table.iter_relocations() if start <= r["r_offset"] < start + size]
+        for k, row in enumerate(rows):
+            kind, index = row["r_info_type"], row["r_info_sym"]
+            if kind not in (2, 4, 5, 6):  # R_MIPS_32, _26, _HI16, _LO16
+                raise ValueError(f"relocation type {kind} isn't supported")
+            if row.is_RELA():
+                addend = row["r_addend"]
+            elif kind == 2:
+                addend = stored(row)
+            elif kind == 4:
+                addend = (stored(row) & 0x3FFFFFF) << 2
+            else:
+                high = stored(row) & 0xFFFF if kind == 5 else half(reversed(rows[:k]), index, 5)
+                low = stored(row) & 0xFFFF if kind == 6 else half(rows[k + 1:], index, 6)
+                addend = (high << 16) + low - (0x10000 if low & 0x8000 else 0)
+            yield row["r_offset"] - start, kind, symbols.get_symbol(index), addend
+
+
+def own_reference(symbol, addend):
+    """(section, offset) of a reference to something the object itself defines, else None."""
+    section = symbol["st_shndx"]
+    if not isinstance(section, int):
+        return None
+    return section, addend + (0 if symbol["st_info"]["type"] == "STT_SECTION" else symbol["st_value"])
+
+
+_NAMES: dict = {}
+
+
+def entry_names() -> dict:
+    if not _NAMES:
+        names = {**B.get("labels", {}), **{d["name"]: d["vram"] for d in B.get("data", [])}, **B["symbols"]}
+        for f in B["functions"]:
+            names[f["name"]] = names[f.get("symbol") or f["name"]] = f["vram"]
+        _NAMES.update(names)
+    return _NAMES
+
+
+def link_entry(fn, obj: bytes, links: dict) -> bytes:
+    """One function's compiled instructions, linked at its address. Names resolve as in the whole link; `links` has
+    only what they can't say: where the game keeps the object's own unnamed data, and which routine a compiler's
+    library call reaches from here. The whole-image comparison decides whether the result is right."""
+    import struct
+    from io import BytesIO
+
+    from elftools.elf.elffile import ELFFile
+
+    elf = ELFFile(BytesIO(obj))
+    section, start, size = span = links["span"]
+    placed = {(sec, off): address for sec, off, address in links["own"]}
+    code = bytearray(elf.get_section(section).data()[start:start + size])
+    order = "<I" if elf.little_endian else ">I"
+    for at, kind, symbol, addend in entry_references(elf, span):
+        own = own_reference(symbol, addend)
+        if own and own[0] == section and start <= own[1] < start + size:
+            address = fn["vram"] + own[1] - start
+        elif own:
+            if own not in placed:
+                raise ValueError(f"its own data at {own[0]}+0x{own[1]:X} has no address")
+            address = placed[own]
+        else:
+            base = links["calls"].get(symbol.name, entry_names().get(symbol.name))
+            automatic = AUTO_NAME.match(symbol.name)
+            if base is None and not automatic:
+                raise ValueError(f"{symbol.name} has no address")
+            address = (int(automatic.group(1), 16) if base is None else base) + addend
+        word, = struct.unpack_from(order, code, at)
+        mask, value = {2: (0xFFFFFFFF, address), 4: (0x3FFFFFF, address >> 2), 5: (0xFFFF, (address + 0x8000) >> 16),
+                       6: (0xFFFF, address)}[kind]
+        struct.pack_into(order, code, at, word & ~mask & 0xFFFFFFFF | value & mask)
+    return bytes(code)
+
+
+def entry_links(fn, obj: bytes, linked, target):
+    """What link_entry needs to link this judged function without the judge; None unless it gives the same code."""
+    if B.get("platform") != "n64":  # (the only standalone builds; other consoles' objects may not be MIPS ELF)
+        return None
+    from io import BytesIO
+
+    from elftools.elf.elffile import ELFFile
+
+    elf = ELFFile(BytesIO(obj))
+    try:
+        span = list(function_symbols(elf)[fn.get("symbol") or fn["name"]])
+        section, start, size = span
+        at_target = {offset: address for offset, _, address in target.relocs}
+        own = {}
+        for at, _, symbol, addend in entry_references(elf, span):
+            place = own_reference(symbol, addend)
+            if place and not (place[0] == section and start <= place[1] < start + size):
+                known = linked.placements.get(elf.get_section(place[0]).name, {})
+                own[place] = known.get(place[1], at_target.get(at))
+        links = {"span": span, "own": [[*place, address] for place, address in sorted(own.items())],
+                 "calls": dict(sorted(linked.inferred_library_calls.items()))}
+        return links if link_entry(fn, obj, links) == linked.linked_code else None
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def record_links(fn, links) -> None:
+    if links:
+        fn["links"] = links
+    else:
+        fn.pop("links", None)
+
+
+def normalize_entry(fn, path):
+    """Only this function of its compiled object, linked at its address; never copies target instructions.
+    decompdecomp judges it again and records its links; without decompdecomp, those links are enough."""
+    import export_entry
+
+    obj = path.read_bytes()
+    if HAVE_DECOMPNET:
+        try:
+            linked, target = export_entry.write(ROOT, B, fn, path)
+        except ValueError as error:
+            fail(str(error))
+        record_links(fn, entry_links(fn, obj, linked, target))
+        return
+    if not fn.get("links"):
+        need_decompnet(f"{fn['name']} (build.json has no links for it)")
+    try:
+        code = link_entry(fn, obj, fn["links"])
+        # The next independently emitted entry supplies a shared delay word.
+        path.write_bytes(export_entry.object_for(obj, fn.get("symbol") or fn["name"],
+                                                 code[:-4] if fn.get("shared_delay") else code))
+    except ValueError as error:
+        fail(f"{fn['name']}: {error}. Its C may have changed since its links were recorded.")
 
 
 def weaken_data(obj: str) -> None:
@@ -1226,6 +1519,7 @@ def link(compiled: list[str]) -> None:
 
 def build() -> bool:
     setup()
+    recorded = json.dumps(B["functions"])
     todo, provides, placed = objects()
     build_objects(todo)
     report_build(5, 'Linking and comparing the exported image')
@@ -1307,6 +1601,8 @@ def build() -> bool:
                 print("differs: rebuilt overlay text changes the original cartridge")
                 return False
             print(f"Rebuilt {len(overlays)} overlay functions from C.")
+        if json.dumps(B["functions"]) != recorded:  # normalize_entry's links, now that the image is identical
+            (ROOT / "build.json").write_text(json.dumps(B, indent=1) + "\n", encoding="utf-8")
         print(f"identical: {B['output']} matches {B.get('cartridge', {}).get('image', B['image'])} byte for byte "
               f"({c_count} of {len(B['functions']) + B.get('overlay_total', len(overlays))} exported functions in C, {len(B.get('data', []))} data units in C)")
         return True
@@ -1358,7 +1654,6 @@ def check_function(name: str, inputs: dict, include_dirs=None) -> tuple[bool, st
 
     from export_entry import shared_delay_target, verify_target
 
-    from decompnet.compiler import compile_source
     from decompnet.rom import match, split
 
     fn = next((f for f in B["functions"] if name in (f["name"], f.get('symbol'))), None)
@@ -1384,16 +1679,19 @@ def check_function(name: str, inputs: dict, include_dirs=None) -> tuple[bool, st
     header = (ROOT / "include" / m.group(1)).read_text(encoding="utf-8") if m else ""
     if include_dirs:
         cfg = replace(cfg, include_dirs=include_dirs(text + header))
+    from decompnet.compiler import compile_source
+
     res = compile_source(cfg, header, text[m.end():] if m else text, trusted=True)
     if not res.ok:
         return False, res.log, {}
+    compiled = res.obj
     symbol = fn.get('symbol') or fn['name']
     from decompnet.consoles import get
 
     console = get(B.get("platform"))
     linker = console.link_function if console.rust_desktop_judge else match.link
     try:
-        linked = linker(res.obj, symbol, target, table, read)
+        linked = linker(compiled, symbol, target, table, read)
     except ValueError as error:
         return False, f"{name}: {error}", {}
     if not linked.exact or linked.missing_data_reads:
@@ -1405,12 +1703,14 @@ def check_function(name: str, inputs: dict, include_dirs=None) -> tuple[bool, st
     from decompnet.rom.export import _needs_entry_only, _section_bases, _single_definition
     _,problem=_section_bases(linked.placements)
     # As the export decides: a library call only this function's own target names (sqrtf) has no address to link to.
-    if _needs_entry_only(linked, problem, _single_definition(res.obj,symbol), False) or fn.get('shared_delay'):
+    if _needs_entry_only(linked, problem, _single_definition(compiled,symbol), False) or fn.get('shared_delay'):
         # A full-image rebuild still has to pass before this becomes accepted C.
         fn['entry_only']=True
         fn['own']={}
+        record_links(fn, entry_links(fn, compiled, linked, target))
     else:
         fn.pop('entry_only',None)
+        fn.pop('links',None)
         fn["own"] = {sec: min(a - o for o, a in offs.items()) for sec, offs in linked.placements.items()}
     return True, f"{name}: identical to the original; recorded in build.json", fn
 

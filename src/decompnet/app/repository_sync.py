@@ -446,6 +446,7 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
             stage=Path(temp);log('Copying checkout into a private verification folder…');copy_checkout(root,stage,live=lambda name:automatic and not _build_path(name))
             from . import build_tools
             upgraded=build_tools.upgrade(root,stage,command,log)
+            upgraded_manifest=(stage/'build.json').read_bytes() if upgraded else None
             manifest,owned,files,accepted,skipped,rollbacks=integrate(net,proj,root,stage,log,stop_if_broken=automatic,parallel=True)
             if accepted:
                 manifest=repository_sync_build.verify(stage,root,manifest,files,accepted,skipped,rollbacks,command,inside,log)
@@ -461,8 +462,7 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                     )
             if upgraded:
                 if not accepted:  # (a rejected match may have left symbols behind)
-                    shutil.copyfile(inside(root,'build.json'),inside(stage,'build.json'))
-                    build_tools.refresh(stage)
+                    inside(stage,'build.json').write_bytes(upgraded_manifest)
                 files.update(upgraded)
             workflow = stage / bytematch.WORKFLOW_PATH
             if (not accepted and (stage/'objdiff.json').is_file() and workflow.is_file()
