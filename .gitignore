@@ -62,6 +62,9 @@ launch-dev.ps1
 # the skills' own helper scripts are source, not generated output
 !.claude/skills/*/scripts/
 !.claude/skills/*/scripts/**
+# ...but not what Python generates beside them (the re-include above would otherwise let `git add -A` stage it)
+.claude/skills/*/scripts/**/__pycache__/
+.claude/skills/*/scripts/**/*.py[oc]
 
 /src/decompnet/bin/decomp-alignment.*
 /src/decompnet/bin/decomp_fastelf.*
