@@ -1756,3 +1756,13 @@ An SDK routine that repeats a step with the same early returns (a page-chain wal
 static function. Written out at both places a controller-pak routine scored 14865; as one `static __inline__` helper it
 was exact at `-O2` and `-O3`. The order its address arguments are passed in decides those locals' stack slots.
 decomp-repair `repeated_run_helper` writes it (docs/learnings/finding/repeated-run-static-inline-helper.md).
+
+## Repeated indexed record copies
+
+When a record-copy loop differs around a reload, byte store or unsigned conversion,
+try the shared indexed-record recipe before broad permutation. It preserves the
+existing layout and tests typed captures, conversion placement, independent byte
+store order and target-supported subarray anchors together. A nearby volatile word
+does not make ordinary sibling fields volatile. Preserve actual volatile access
+order and the saved physical source lines. A 99.8% result remains unmatched until
+the ordinary linked-byte/data judge reports exact.

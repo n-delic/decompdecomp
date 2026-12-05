@@ -1713,6 +1713,12 @@ class Search(Permuter):
                                     if child not in self.local_seen] + observed_choices
             observed_order = {child:index for index,(_,child) in enumerate(observed_choices)}
             focused_choices = observed_choices + buffer_choices + store_choices + frame_choices
+            if not focused_choices:
+                focused_choices = [(family, child) for family, child in generation_calls.generate(
+                    'decomprepair.indexed_record_repairs.sequences',
+                    (source, fn['name'], header, proj['arch'],
+                     repair_asm.current(self.net, proj, fn['asm'] or '', source)), {})
+                    if child not in self.local_seen]
             focused_pass = bool(focused_choices)
             entry_scope = None
             bit_choices = []
