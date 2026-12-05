@@ -9,7 +9,6 @@ description: Match one or a batch of open functions by hand against the running 
 
 - Never print `connection.json` (it holds a bearer token).
 - Never delete `/tmp/dd-skill`; if it is missing, re-extract it with `git archive` (see "Start").
-- Never leave copies of this skill's text anywhere, including `~/.claude` tool-result files: delete them after reading.
 - Never touch, restart or update the user's running app or the primary checkout.
 - No Deep Permuter and no `scratch_run.py` (see below).
 - **Haiku: never change the repo and never open a PR.** Write the repair report instead (the symptom, the exact C
@@ -196,7 +195,8 @@ checkout: `git fetch -q origin && git archive origin/main .claude/skills/match-f
 `connection.json`, mode 0600, never printed), claims once (when none is given: the nearest open function, lowest saved score first, of at most 800 instructions;
 `--max-size N` changes the cap, 0 for any size; `--random` takes a random one instead) and renews the claim
 every 5 minutes until it matches. It prints the environment; use that worktree's own `scripts/` and venv python from then
-on. Add the connection to your client as `connection.json` says. Finish with `setup.py stop <holder>`: it stops the renewal,
+on. In Codex, use `mcp.py` and `setup.py try` with your holder; they already use the session's MCP connection.
+If configuring a client directly, read its connection details privately. Finish with `setup.py stop <holder>`: it stops the renewal,
 revokes the connection (that frees the claim even with no compile yet) and removes the whole folder. Release with notes
 through MCP first when you learned something.
 
