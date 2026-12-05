@@ -17,12 +17,13 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import struct
 import subprocess
 import threading
 import time
 from collections import defaultdict
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -62,6 +63,7 @@ from ..request_timing import build as timed_build
 from ..rom import RomError
 from ..scoring import percent_text
 from ..textedit import replace_once
+from ..writer_gate import WriterGate
 from . import profile_attempts
 
 _REPO = re.compile(r"^(https://(github\.com|gitlab\.com|codeberg\.org|git\.[\w.-]+)/[\w.-]+/[\w.-]+?)(\.git)?/?$")
@@ -152,16 +154,93 @@ def scaled(fuzzy: float | None, n_insns: int) -> int:
     return 0 if fuzzy >= 100 else max(1, round((1 - fuzzy / 100) * n_insns * 100))
 
 
+class _KeyedLocks(dict):
+    """Thread-safe lazy mapping from lock key to a cross-process lock instance."""
+
+    def __init__(self, factory):
+        super().__init__()
+        self._factory = factory
+        self._guard = threading.Lock()
+
+    def __missing__(self, key):
+        with self._guard:
+            if key in self:
+                return self[key]
+            lock = self._factory(key)
+            self[key] = lock
+            return lock
+
+
+class _CrossProcessLock:
+    """Reentrant in-process and cross-process advisory lock backed by WriterGate."""
+
+    def __init__(self, path: Path | None):
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._gate = WriterGate(path)
+        else:
+            self._gate = WriterGate(":memory:")
+        self._local = threading.local()
+
+    def hold(self, wait=None):
+        return self._gate.hold(wait=wait)
+
+    def __enter__(self):
+        ctx = self.hold()
+        ctx.__enter__()
+        stack = getattr(self._local, "stack", None)
+        if stack is None:
+            stack = self._local.stack = []
+        stack.append(ctx)
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        ctx = self._local.stack.pop()
+        return ctx.__exit__(exc_type, exc_val, exc_tb)
+
+
 class _TreeLock:
     """Work on different source files runs side by side; a change any file may depend on (a header) runs alone.
     A thread that holds it exclusively may take it again either way."""
 
-    def __init__(self):
+    def __init__(self, path=None):
+        self._path = path
         self._cond = threading.Condition()
         self._readers = 0
         self._writer: int | None = None
         self._waiting = 0
         self._mine = threading.local()
+
+    @contextmanager
+    def _process_lock(self, *, exclusive=False, check_cancel=None, waiting=None):
+        if self._path is None:
+            yield
+            return
+        # An empty SQLite sidecar provides shared readers and an exclusive writer on every host.
+        # It holds no application data and uses the default rollback journal locking protocol.
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self._path, timeout=.05)) as db:
+            statement = 'BEGIN EXCLUSIVE' if exclusive else 'BEGIN'
+            announced = False
+            while True:
+                if check_cancel:
+                    check_cancel()
+                try:
+                    db.execute(statement)
+                    if not exclusive:
+                        # BEGIN is deferred. Reading the schema actually acquires the shared lock.
+                        db.execute('SELECT count(*) FROM sqlite_master').fetchone()
+                    break
+                except sqlite3.OperationalError as error:
+                    db.rollback()
+                    if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                        raise
+                    if waiting and not announced:
+                        waiting()
+                        announced = True
+            if check_cancel:
+                check_cancel()
+            yield
 
     @contextmanager
     def shared(self):
@@ -180,7 +259,8 @@ class _TreeLock:
             self._readers += 1
         self._mine.depth = 1
         try:
-            yield
+            with self._process_lock():
+                yield
         finally:
             self._mine.depth = 0
             with self._cond:
@@ -213,7 +293,8 @@ class _TreeLock:
                 self._waiting -= 1
                 self._cond.notify_all()
         try:
-            yield
+            with self._process_lock(exclusive=True, check_cancel=check_cancel, waiting=None if announced else waiting):
+                yield
         finally:
             with self._cond:
                 self._writer = None
@@ -226,12 +307,21 @@ def _queued_lock(lock, log):
     check_cancel = getattr(log, 'check_cancel', lambda:None)
     progress = getattr(log, 'progress', lambda _:None)
     announced = False
-    while not lock.acquire(timeout=.2):
+    def wait():
+        nonlocal announced
         check_cancel()
         if not announced:
             progress({'phase':'Waiting for the project build'})
             log('Waiting for the project build to finish')
             announced = True
+
+    if isinstance(lock, _CrossProcessLock):
+        with lock.hold(wait=wait):
+            check_cancel()
+            yield
+        return
+    while not lock.acquire(timeout=.2):
+        wait()
     try:
         check_cancel()
         yield
@@ -592,11 +682,20 @@ def _renamed_note(d) -> str:
 class ForkEngine:
     def __init__(self, net):
         self.net = net
-        self._trees: dict[int, _TreeLock] = defaultdict(_TreeLock)  # project id -> its source tree's lock
-        self._unit_locks: dict[tuple[int, str], threading.RLock] = defaultdict(threading.RLock)
-        self._build_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)  # one build at a time per tree
+        self._trees: dict[int, _TreeLock] = _KeyedLocks(
+            lambda pid: _TreeLock(self._lock_path(pid, "tree.sqlite3")))
+        self._unit_locks: dict[tuple[int, str], _CrossProcessLock] = _KeyedLocks(
+            lambda key: _CrossProcessLock(
+                self._lock_path(key[0], f"unit-{hashlib.sha256(key[1].encode('utf-8')).hexdigest()}")
+            )
+        )
+        self._build_locks: dict[int, _CrossProcessLock] = _KeyedLocks(
+            lambda pid: _CrossProcessLock(self._lock_path(pid, "build"))
+        )  # one build at a time per tree
         self._unit_builds: dict[int, _UnitBuilds] = defaultdict(_UnitBuilds)  # project id -> its units' builds
-        self._git_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
+        self._git_locks: dict[int, _CrossProcessLock] = _KeyedLocks(
+            lambda pid: _CrossProcessLock(self._lock_path(pid, "git"))
+        )
         self._mlock = threading.Lock()
         # (project id, unit) -> (sha1 of its source, base object mtime, {function: match %}): what objdiff said
         # the last time it measured the unit, so a compile doesn't need a second objdiff run to know the baseline
@@ -657,13 +756,18 @@ class ForkEngine:
 
     # ------------------------------------------------------------------ locks, builds, baselines
 
-    def _tree(self, proj) -> _TreeLock:
-        with self._mlock:
-            return self._trees[proj["id"]]
+    def _lock_path(self, proj_id: int, name: str) -> Path | None:
+        store = getattr(self.net, "store", None)
+        db_path = getattr(store, "path", None)
+        if not db_path or str(db_path) == ":memory:":
+            return None
+        return Path(db_path).resolve().parent / "locks" / f"project-{proj_id}" / name
 
-    def _unit_lock(self, proj, unit: str) -> threading.RLock:
-        with self._mlock:
-            return self._unit_locks[(proj["id"], unit)]
+    def _tree(self, proj) -> _TreeLock:
+        return self._trees[proj["id"]]
+
+    def _unit_lock(self, proj, unit: str) -> _CrossProcessLock:
+        return self._unit_locks[(proj["id"], unit)]
 
     @contextmanager
     def _units_locked(self, proj, names: list[str]):
