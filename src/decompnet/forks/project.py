@@ -27,6 +27,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from contextlib import ExitStack
@@ -52,6 +53,15 @@ SCOPES = (GAME, PROGRAM)
 _CONFIG_CACHE: dict[str, tuple] = {}  # objdiff.json path -> (stat key, parsed, units by name)
 _CONFIG_LOCK = threading.Lock()
 _DOCKER_SETUP_LOCK = threading.Lock()
+# Use the amd64 manifest so Docker also selects x86 packages when its daemon runs on ARM.
+_MULTILIB_DOCKERFILE = r"""FROM debian:bookworm-slim@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    binutils-mips-linux-gnu bison ca-certificates gcc-multilib git gperf make python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt /tmp/decomp-requirements.txt
+RUN python3 -m venv /opt/decomp-venv && /opt/decomp-venv/bin/pip install -r /tmp/decomp-requirements.txt
+ENV PATH="/opt/decomp-venv/bin:${PATH}"
+"""
 # Agents may only edit source and header files, never the project's build setup, targets or verification.
 EDITABLE = re.compile(r"\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inc|inl)$", re.I)
 FORBIDDEN_PARTS = {".git", STATE, "orig", "build", "asm", "expected", "tools", "config", ".github", "assets", "bin"}
@@ -950,15 +960,35 @@ class ForkProject:
         match = re.search(r"^VERSION\s*[:?]?=\s*([A-Za-z0-9._-]+)", make, re.M)
         return match.group(1) if match and match.group(1) in versions else next(iter(versions))
 
-    def _docker_only_macos(self) -> bool:
-        """Some public decomps explicitly support macOS only through their Dockerfile."""
-        if sys.platform != "darwin" or not (self.root / "Dockerfile").is_file():
+    def _needs_linux_multilib(self) -> bool:
+        """Recognize Makefile builds that compile their MIPS compiler as a 32-bit Linux executable."""
+        if not (self.root / "requirements.txt").is_file():
             return False
+        try:
+            make = (self.root / "Makefile").read_text(errors="replace", encoding="utf-8")
+            script = (self.root / "tools/setup_toolchain.sh").read_text(errors="replace", encoding="utf-8")
+        except OSError:
+            return False
+        return ("tools/setup_toolchain.sh" in make and "mips-linux-gnu-" in make
+                and bool(re.search(r"--host=i[3-6]86-[\w.-]*linux", script))
+                and bool(re.search(r'\bCFLAGS=["\'](?:[^"\']*\s)?-m32\b', script)))
+
+    def _docker_only_macos(self) -> bool:
+        """Use the project's documented Docker build or supply Linux for a 32-bit compiler build."""
+        if sys.platform != "darwin":
+            return False
+        if self._needs_linux_multilib():
+            return True
         readme = self.root / "README.md"
-        return readme.is_file() and bool(re.search(r"macOS.*Docker only|Docker only.*macOS", readme.read_text(
-            errors="replace", encoding="utf-8"), re.I | re.S))
+        return (self.root / "Dockerfile").is_file() and readme.is_file() and bool(re.search(
+            r"macOS.*Docker only|Docker only.*macOS", readme.read_text(errors="replace", encoding="utf-8"),
+            re.I | re.S))
 
     def _docker_image(self) -> str:
+        if self._needs_linux_multilib():
+            digest = hashlib.sha256(_MULTILIB_DOCKERFILE.encode())
+            digest.update((self.root / "requirements.txt").read_bytes())
+            return f"decompdecomp-multilib-{digest.hexdigest()[:16]}"
         paths = (self.root / "Dockerfile", self.root / "packages.txt")
         digest = hashlib.sha1(str(self.root.resolve()).encode())
         for path in paths:
@@ -987,7 +1017,15 @@ class ForkProject:
             if not ok:
                 arch = ["--platform", "linux/amd64"] if platform.machine() == "arm64" else []
                 log("building the project's Docker image with its MIPS toolchain")
-                ok, tail = self.run(["docker", "build", *arch, "--tag", image, "."], log=log, timeout=3600)
+                cmd = ["docker", "build", *arch, "--tag", image]
+                if self._needs_linux_multilib():
+                    # The image needs dependency metadata only. The ROM and sources are mounted at build time.
+                    with tempfile.TemporaryDirectory(prefix="decomp-multilib-") as context:
+                        (Path(context) / "Dockerfile").write_text(_MULTILIB_DOCKERFILE, encoding="utf-8")
+                        shutil.copyfile(self.root / "requirements.txt", Path(context) / "requirements.txt")
+                        ok, tail = self.run([*cmd, context], log=log, timeout=3600)
+                else:
+                    ok, tail = self.run([*cmd, "."], log=log, timeout=3600)
                 if not ok:
                     raise ForkError("the project's Docker image could not be built:\n" + tail)
             if (self.root / ".gitmodules").is_file():
@@ -1768,6 +1806,16 @@ class ForkProject:
                 log(*parts)
 
             ok, tail = self.run(cmd, log=tee)
+            if (not ok and sys.platform == "darwin" and platform.machine() == "arm64"
+                    and Path(cmd[0]).name in ("make", "gmake") and "toolchain" in cmd[1:]
+                    and self._needs_linux_multilib()):
+                for _ in range(4):
+                    if ok or "Segmentation fault" not in tail:
+                        break
+                    # A host compiler can crash transiently under x86 emulation. Make keeps
+                    # the objects already built and continues at the failed target.
+                    log("the compiler toolchain build crashed under x86 emulation; resuming make toolchain")
+                    ok, tail = self.run(cmd, log=tee)
             if not ok and (missing := re.search(r"No rule to make target [`'‘](baserom[\w.-]*\.z64)['’]", tail)) \
                     and getattr(self, "_rom_placed", None) and not (self.root / missing.group(1)).exists():
                 # the Makefile reads the ROM under a name nothing else said: that name, then, for this game

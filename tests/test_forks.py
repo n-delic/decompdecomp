@@ -154,6 +154,74 @@ def test_macos_docker_only_project_routes_make_through_container(tmp_path, monke
     assert docker[docker.index("--entrypoint") + 1] == "/bin/sh"
 
 
+def test_macos_source_built_linux_toolchain_uses_isolated_docker_context(tmp_path, monkeypatch):
+    from decompnet.forks import project as project_module
+
+    (tmp_path / "Makefile").write_text("CROSS := mips-linux-gnu-\ntoolchain:\n\ttools/setup_toolchain.sh\n")
+    (tmp_path / "tools").mkdir()
+    script = tmp_path / "tools/setup_toolchain.sh"
+    script.write_text('./configure --host=i386-pc-linux\nmake CFLAGS="-static -std=gnu89 -m32"\n')
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("splat64==0.50.0\n")
+    (tmp_path / "baserom.us.z64").write_bytes(b"private game")
+    fp = ForkProject(tmp_path)
+    monkeypatch.setattr(project_module.sys, "platform", "darwin")
+    monkeypatch.setattr(project_module.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(project_module.shutil, "which", lambda name: name)
+    assert fp._docker_only_macos()
+    image = fp._docker_image()
+    built = []
+
+    def run(cmd, **kwargs):
+        if cmd[1] == "image":
+            return False, ""
+        if cmd[1] == "build":
+            context = Path(cmd[-1])
+            assert cmd[:-1] == ["docker", "build", "--platform", "linux/amd64", "--tag", image]
+            assert {p.name for p in context.iterdir()} == {"Dockerfile", "requirements.txt"}
+            assert "gcc-multilib" in (context / "Dockerfile").read_text()
+            assert (context / "requirements.txt").read_bytes() == requirements.read_bytes()
+            built.append(context)
+        return True, ""
+
+    monkeypatch.setattr(fp, "run", run)
+    fp._prepare_docker(lambda *_: None)
+    fp._prepare_docker(lambda *_: None)
+    assert len(built) == 1 and not built[0].exists()
+    assert fp._docker_command(["make", "build/src/main.o"])[-3:] == [image, "-c", "make build/src/main.o"]
+    requirements.write_text("splat64==0.50.1\n")
+    assert fp._docker_image() != image
+    monkeypatch.setattr(project_module.sys, "platform", "linux")
+    assert not fp._docker_only_macos()
+    monkeypatch.setattr(project_module.sys, "platform", "darwin")
+    script.write_text('make CFLAGS="-O2"\n')
+    assert not fp._docker_only_macos()
+
+
+def test_macos_emulated_toolchain_setup_retries_a_compiler_crash(tmp_path, monkeypatch):
+    from decompnet.forks import project as project_module
+
+    fp = ForkProject(tmp_path)
+    (tmp_path / "objdiff.json").write_text("{}")
+    monkeypatch.setattr(project_module.sys, "platform", "darwin")
+    monkeypatch.setattr(project_module.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(fp, "_needs_linux_multilib", lambda: True)
+    monkeypatch.setattr(fp, "setup_commands", lambda _: [["make", "toolchain"], ["make", "setup"]])
+    commands = []
+    messages = []
+
+    def run(cmd, **kwargs):
+        commands.append(cmd)
+        if len(commands) == 1:
+            return False, "cc: internal compiler error: Segmentation fault signal terminated program cc1"
+        return True, ""
+
+    monkeypatch.setattr(fp, "run", run)
+    fp.setup(log=messages.append)
+    assert commands == [["make", "toolchain"], ["make", "toolchain"], ["make", "setup"]]
+    assert any("resuming make toolchain" in message for message in messages)
+
+
 @pytest.fixture(scope="module")
 def fork(tmp_path_factory):
     base = tmp_path_factory.mktemp("fork")

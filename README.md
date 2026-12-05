@@ -1046,6 +1046,10 @@ as verified matches.
 
 You can also continue a community decomp: paste the address of its repository and pick your own copy of its game.
 
+On macOS, Makefile projects that build a 32-bit Linux MIPS compiler from source use a local Docker container
+for toolchain setup, extraction and recompilation. Start a Docker-compatible runtime that can run 32-bit x86
+Linux executables inside a Linux x86-64 container before importing one of these projects.
+
 Some community projects do not provide `objdiff.json`. After you supply the matching game and the project's build
 succeeds, decompdecomp can generate it for simple N64, PS1 and PS2 splat projects. It requires a SHA-1 in the splat
 config, built C objects and one unstripped ELF beside a rebuilt image with the same SHA-1. The build tools still
