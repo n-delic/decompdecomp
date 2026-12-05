@@ -4,7 +4,8 @@ The Rust search's first phase runs the saved-draft and draft-restart passes with
 (rust_permuter.diff_gated_first), so the two must make the same candidates in the same order: the pass judges the first two of
 a saved draft's repairs and climbs from the first that improves. The cases are the library's recorded corpus inputs (made-up C,
 tests/golden/diff_gated_router_cases.json.gz: source, name, header, rows, asm) for every family the Rust router runs; each is
-routed as IDO 7.1 (the whole path, ported) and as KMC GCC (the measured prefix both share, ported; the rest still the app's).
+routed as IDO 7.1 and EGCS (whole paths, ported) and as KMC GCC (the measured prefix both share, ported; the rest still the
+app's).
 The Python side runs with DECOMP_RUST_CORE=0, its own Python families. Skips without the engine library or with one from before
 the router."""
 import gzip
@@ -45,13 +46,17 @@ def test_the_rust_router_makes_the_python_routers_candidates_in_its_order(librar
         given = (case['source'], case['name'], case['header'], 'mips')
         python = diff_gated_repairs.proposals(*given, 'ido-7.1', rows, case['asm'], flags=('-O2',))
         rust = _pairs(rust_permuter.library_call('diff_gated_repairs.proposals', *given, 'ido-7.1', rows, case['asm'], ['-O2']))
+        egcs = diff_gated_repairs.proposals(*given, 'gcc-egcs-1.1.2', rows, case['asm'], flags=('-O2',))
+        rust_egcs = _pairs(rust_permuter.library_call('diff_gated_repairs.proposals', *given, 'gcc-egcs-1.1.2', rows, case['asm'],
+                                                      ['-O2']))
         kept = [row for row in permuter_focus.normalized(rows) if len(row) == 3]
         prefix = (diff_gated_repairs._measured_prefix(*given, 'gcc-2.7.2-kmc', kept, case['asm'], ('-O2',), None)
                   if any(marker != ' ' for marker, _, _ in kept) else [])
         rust_prefix = _pairs(rust_permuter.library_call('diff_gated_repairs.measured_prefix', *given, 'gcc-2.7.2-kmc', rows,
                                                         case['asm'], ['-O2']))
         fired += bool(python) + bool(prefix)
-        if [tuple(p) for p in python] != rust or [tuple(p) for p in prefix] != rust_prefix:
+        if ([tuple(p) for p in python] != rust or [tuple(p) for p in prefix] != rust_prefix
+                or [tuple(p) for p in egcs] != rust_egcs):
             differ.append(case['from'])
     assert not differ, f'{len(differ)} cases differ, first from {differ[:5]}'
     assert fired > 200, 'the corpus makes candidates on both paths'
@@ -59,8 +64,22 @@ def test_the_rust_router_makes_the_python_routers_candidates_in_its_order(librar
 
 def test_the_paths_the_library_does_not_have_yet_are_handed_back(library):
     rows = [('i', 'addiu $sp, $sp, -40', 'addiu $sp, $sp, -32')]
-    for toolchain in ('gcc-2.7.2-kmc', 'gcc-egcs-1.1.2', 'ido-5.3'):
+    for toolchain in ('gcc-2.7.2-kmc', 'ido-5.3'):
         assert rust_permuter.library_call('diff_gated_repairs.proposals', 'int f(void) {}', 'f', '', 'mips', toolchain, rows, '',
                                           []) is None
         assert not rust_permuter.diff_gated_covers('mips', toolchain)
     assert rust_permuter.diff_gated_covers('mips', 'ido-7.1') and rust_permuter.diff_gated_covers('mips', 'gcc-2.8.1')
+    assert rust_permuter.diff_gated_covers('mips', 'gcc-egcs-1.1.2')
+
+
+def test_egcs_stages_squared_terms_when_only_float_registers_differ(library, monkeypatch):
+    monkeypatch.setenv('DECOMP_RUST_CORE', '0')
+    source = 'float f(float *p) {\n    float x;\n    float y;\n    x = p[0];\n    y = p[1];\n    return x * x + y * y;\n}\n'
+    for rows in ([('r', 'mul.s $f0, $f12, $f12', 'mul.s $f2, $f12, $f12')], [('r', 'mul.s $f0, $f12, $f12', 'add.s $f0, $f12, $f12')]):
+        python = diff_gated_repairs.proposals(source, 'f', '', 'mips', 'gcc-egcs-1.1.2', rows, '', flags=('-O2',))
+        rust = _pairs(rust_permuter.library_call('diff_gated_repairs.proposals', source, 'f', '', 'mips', 'gcc-egcs-1.1.2', rows, '',
+                                                 ['-O2']))
+        assert [tuple(p) for p in python] == rust
+    staged = _pairs(rust_permuter.library_call('diff_gated_repairs.proposals', source, 'f', '', 'mips', 'gcc-egcs-1.1.2',
+                                               [('r', 'mul.s $f0, $f12, $f12', 'mul.s $f2, $f12, $f12')], '', []))
+    assert any(family == 'staged_squared_terms' for family, _ in staged)

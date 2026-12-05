@@ -24,7 +24,9 @@
   (`rust_permuter.relocated_first`; `DECOMP_RUST_RELOCATED=off` keeps it in Python). Done for (c) in part: the
   saved-draft and draft-restart passes are expanding seeds where the library's Rust port of `diff_gated_repairs.proposals`
   (decomp-repair's `diff_gated_repairs`, compared with the Python router by `tests/test_diff_gated_rust.py`) covers the
-  function's compiler: IDO 7.1, and MIPS compilers the router does not gate; the draft's chain climbs in the child
+  function's compiler: IDO 7.1, EGCS, and MIPS compilers the router does not gate (KMC GCC and IDO 5.3 still run the Python router:
+  its target/candidate sub-routers, `target_*_diff_repairs`, `measured_mips_repairs`, `operand_and_edge_search`, `allocation_evidence`
+  and `stack_padding_repairs.layout_candidates`, move to the library one at a time, KMC GCC next); the draft's chain climbs in the child
   (`expand.climb`). `rust_permuter.diff_gated_first`; `DECOMP_RUST_DIFF_GATED=off` keeps them in Python. Still in Python, each needing more than the native judge's score
   (reasons in `deep_permuter._rust_or_python`): compiler preflight (needs the judge's difference rows and link
   problems back, and applies settings through the app's settings path), the other-compiler sweep and profile
