@@ -8,7 +8,6 @@ from decompnet import payload_links
 from decompnet.app import agent_tokens, database_storage, deep_cache, search_history, trial_bookkeeping
 from decompnet.network import Network
 
-
 needs_cache = pytest.mark.skipif(not deep_cache.available(), reason='the deep search cache needs the built gateway')
 
 

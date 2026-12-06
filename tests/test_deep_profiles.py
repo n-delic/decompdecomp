@@ -122,8 +122,9 @@ def test_insufficient_budget_retains_exact_evidence_without_applying(monkeypatch
     # (the rest of the allowance can't reverify it either: the pass ends, saying what it found)
     with pytest.raises(deep_permuter.SearchLimit, match='Exact match found with one -O2; run the pass again'):
         deep_profiles.probe(search, AGENT, proj, fn, 'exact C', {'toolchain':'one','flags':['-O2']})
-    from decompnet.app import agent_tokens
     import hashlib
+
+    from decompnet.app import agent_tokens
     scope = agent_tokens.target_scope(net, {**dict(fn), 'best_source': 'exact C'}, '')
     key = 'deep-profile-v1:'+hashlib.sha256(repr((scope, 'exact C', {'toolchain':'one','flags':['-O2']})).encode()).hexdigest()
     cache = deep_cache.for_store(net.project_store(fn['project_id']))
