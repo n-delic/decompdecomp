@@ -975,3 +975,70 @@ def test_a_neighbour_vote_that_forms_after_a_pass_makes_a_new_marker(monkeypatch
 
 def key_of(profile):
     return profile['toolchain'], tuple(profile['flags'])
+
+
+# --- adopting the neighbours' profile ---------------------------------------------------------------------------------
+
+NEIGHBOURS = [{'toolchain': 'kmc', 'flags': ['-g'], 'family': 'neighbours', 'why': '9 of its 10 nearest matched neighbours were built with it'},
+              {'toolchain': 't', 'flags': ['-b'], 'family': 'sn272', 'why': 'w'}]
+
+
+def adopting(monkeypatch, scores, *, rom_offset=0x1000, auto=True, refuse=None, plan=NEIGHBOURS, limit=20):
+    search, seen = arrange(monkeypatch, scores, plan=plan, limit=limit)
+    applied = []
+    current = {**FN, 'rom_offset': rom_offset}
+
+    def apply(slug, name, toolchain, flags, **kw):
+        if refuse:
+            from decompnet.network import NetworkError
+            raise NetworkError(refuse)
+        applied.append((name, toolchain, flags, kw))
+        return {'score': scores[flags[0]], 'matched': False}
+    search.net._function = lambda name, slug: current
+    search.net.project_row = lambda slug: PROJ
+    search.net.auto_adjusts = lambda proj: auto
+    search.net.apply_function_compiler = apply
+    return search, applied
+
+
+def test_a_closer_neighbour_profile_is_applied_to_that_function_only(monkeypatch):
+    search, applied = adopting(monkeypatch, {'-g': 200, '-b': None})
+    assert profile_probe.run(search, None, PROJ, FN, 'C') is False
+    assert applied == [('f', 'kmc', ['-g'], {})]  # apply_function_compiler: one function's profile, never a range
+    record = json.loads(search.stored[-1][4])
+    assert record['adopted'] == {'toolchain': 'kmc', 'flags': ['-g'], 'from': 380, 'score': 200, 'matched': False}
+    assert len(search.notes) == 1 and 'now builds with it' in search.notes[0][0] and 'undo' in search.notes[0][0]
+
+
+@pytest.mark.parametrize('score', [380, 500])
+def test_a_neighbour_profile_that_is_not_strictly_better_is_not_applied(monkeypatch, score):
+    search, applied = adopting(monkeypatch, {'-g': score, '-b': None})
+    profile_probe.run(search, None, PROJ, FN, 'C')
+    assert not applied
+
+
+def test_only_the_neighbours_vote_is_adopted_not_another_rules_profile(monkeypatch):
+    plan = [{**NEIGHBOURS[1], 'flags': ['-g']}]
+    search, applied = adopting(monkeypatch, {'-g': 20}, plan=plan)
+    profile_probe.run(search, None, PROJ, FN, 'C')
+    assert not applied and search.notes and 'Nothing was changed' in search.notes[0][0]
+
+
+def test_a_draft_that_is_closer_under_the_neighbours_profile_is_not_adopted_for_the_saved_c():
+    scores = [{**NEIGHBOURS[0], 'score': 100, 'draft': True}, {**NEIGHBOURS[0], 'score': 400}]
+    assert profile_probe.adoption(scores, 380) is None
+    assert profile_probe.adoption([{**NEIGHBOURS[0], 'score': 300}], None) is None
+
+
+@pytest.mark.parametrize('kw', [{'rom_offset': None}, {'auto': False}, {'limit': 3}])
+def test_no_rom_position_no_automatic_changes_or_no_allowance_applies_nothing(monkeypatch, kw):
+    search, applied = adopting(monkeypatch, {'-g': 200, '-b': None}, **kw)
+    profile_probe.run(search, None, PROJ, FN, 'C')
+    assert not applied
+
+
+def test_a_refused_apply_leaves_the_note_and_the_settings(monkeypatch):
+    search, applied = adopting(monkeypatch, {'-g': 200, '-b': None}, refuse='This function is being worked on.')
+    profile_probe.run(search, None, PROJ, FN, 'C')
+    assert not applied and any('being worked on' in line for line in search.log)
+    assert search.notes and 'Nothing was changed' in search.notes[0][0]

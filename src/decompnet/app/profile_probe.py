@@ -602,7 +602,7 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
     search.log(f'Profile probe: {len(planned)} per-function profile(s): '
                + '; '.join(f"{p['toolchain']} {' '.join(p['flags'])} ({p['family']})" for p in planned) + '.')
     scores, complete, matched = [], False, False  # (finished only when the loop below ends: a Stop or a spent allowance raises past it)
-    draft_own = None
+    draft_own, record = None, {}
     try:
         from . import ido_compat, native_profile_judge
         # the saved C (and the machine draft, and the attempt kept under a profile) under every planned profile, judged at once by the gateway
@@ -677,6 +677,8 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
             lead = closer_level(scores, level_keys, fn['best_score'], draft_own)
             record = diagnose(search, agent, proj, fn, source, facts.own, scores, complete, lead=lead,
                               draft_own=draft_own, said=before is not None)
+    if record.get('adopted'):  # (a closer level of the old settings no longer applies: the next pass probes the new ones)
+        return bool(record['adopted'].get('matched'))
     if not (climb and complete and lead):
         return False
     from . import ido_compat, profile_climb
@@ -761,6 +763,69 @@ def keep(net, proj, fn, source, own, record) -> None:
                    (fn['id'], marker_key(net, fn, source, own, neighbour_lead(net, proj, fn, own)), 'probed', 'profile probe', json.dumps(record)))
 
 
+ADOPT_COMPILES = 2  # apply_function_compiler's rejudge of the saved C and the recheck that records it
+
+
+def adoption(scores, best_score) -> dict | None:
+    """The neighbours' profile to adopt for this function: the one most of its nearest matched neighbours were built
+    with, when the saved C itself (not the draft, not a kept attempt) scores strictly better under it than under the
+    function's own settings. None otherwise. Decided from scores only: no compile."""
+    if best_score is None:
+        return None
+    mine = [s for s in scores if s.get('family') == 'neighbours' and s.get('score') is not None
+            and not s.get('draft') and not s.get('source')]
+    best = min(mine, key=lambda s: s['score'], default=None)
+    return best if best is not None and 0 < best['score'] < best_score else None
+
+
+def adopt_neighbours(search, agent, proj, fn, scores) -> dict | None:
+    """Switch this one function to the profile its matched neighbours use when its saved C scores strictly better
+    under it. An N64 KMC game's matched functions were built `-g` (its nop and delay-slot scheduling), and five hand
+    matches in a row began with an agent switching one function to it: the same C went 4945 -> 2425 and 3695 -> 2485,
+    and one function had 61 attempts at 4381 that scored 3516 under `-g`. The probe found each and only left a note,
+    so the drafts and the Deep Permuter kept scoring under the wrong profile.
+
+    Through `apply_function_compiler`, the same guarded path the compiler comparison's Apply takes: the real judge
+    again on the current saved C, strictly better or nothing, refused while an agent holds the function, and only as
+    the function's own profile (`function_compilers`), never a compiler range (a function with no ROM position, whose
+    profile could only be an address range, is left to the note). The project's automatic-compiler-changes rule
+    decides, as for an exact pair. Recorded as a note on the function and in the probe's record; the project page's
+    compiler panel lists it with the other function-only profiles, where Apply on the old profile undoes it."""
+    from ..network import NetworkError
+    net = search.net
+    best = adoption(scores, fn['best_score'])
+    if best is None:
+        return None
+    flags = list(best['flags'])
+    settings = f"{best['toolchain']} {' '.join(flags)}"
+    try:
+        current = net._function(fn['name'], proj['slug'])
+        fresh = net.project_row(proj['slug'])
+        if (current['status'] != 'open' or current['rom_offset'] is None or current['best_score'] != fn['best_score']
+                or not net.auto_adjusts(fresh)):
+            return None
+        if search.limit - search.tested < ADOPT_COMPILES:
+            search.log(f'Profile probe: {settings} is closer for {fn["name"]}; no allowance left to apply it.')
+            return None
+        search.check()
+        search.tested += ADOPT_COMPILES
+        result = net.apply_function_compiler(proj['slug'], fn['name'], best['toolchain'], flags)
+    except NetworkError as error:
+        search.log(f'Profile probe left {fn["name"]} on its own settings: {error}')
+        return None
+    line = (f"Profile probe: {best['why']}, and this saved C scores {best['score']} under {settings} against "
+            f"{fn['best_score']} under its own settings, so {fn['name']} now builds with it (this function only; "
+            f"score {result.get('score')}). The project page's compiler panel lists it; apply its old profile there "
+            "to undo.")
+    search.log(f"{fn['name']}: {line}")
+    try:
+        net.add_note(agent, proj['slug'], line, fn['name'], score_before=fn['best_score'], score_after=result.get('score'))
+    except NetworkError as error:
+        search.log(f'Profile probe not noted on the function: {error}')
+    return {'toolchain': best['toolchain'], 'flags': flags, 'from': fn['best_score'], 'score': result.get('score'),
+            'matched': bool(result.get('matched'))}
+
+
 def diagnose(search, agent, proj, fn, source, own, scores, complete, *, lead=(), draft_own=None, said=False) -> dict:
     """Keep what the probes scored and tell the next agent the best of it, once (`said`: an earlier pass over this C
     already did). Exact pairs were handled by the judge call; this is only the non-exact ones. A pass the allowance cut
@@ -774,6 +839,12 @@ def diagnose(search, agent, proj, fn, source, own, scores, complete, *, lead=(),
               'lead': bool(lead), 'searched': False,
               'best': best and {**{k: best[k] for k in ('toolchain', 'flags', 'family', 'score')},
                                 **({'draft': True} if best.get('draft') else {})}}
+    if complete and not any(s['score'] == 0 for s in scores):
+        adopted = adopt_neighbours(search, agent, proj, fn, scores)
+        if adopted:
+            record['adopted'] = adopted
+            keep(net, proj, fn, source, own, record)
+            return record
     if complete:
         keep(net, proj, fn, source, own, record)
     if said or fn['best_score'] is None:
