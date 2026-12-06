@@ -90,8 +90,11 @@ counters are the existing ones):
 * **Candidate scaffold units** (`autopilot_scaffold`: a C file the app made for a source-less unit, `forks/scaffold.py`). The app
   builds one with the project's own C rule in a temporary manifest (`ninja_candidates.manifest`: `include build.ninja` plus one
   edge); the plan reads that manifest's command, and falls back to the project's own graph exactly when the app's build does (two
-  rules for the object, or no C rule but a real edge). A nested scaffold built by make in a sub-project (`autopilot_build_dir`)
-  keeps the app's judge.
+  rules for the object, or no C rule but a real edge). A nested scaffold built by make in a sub-project (`autopilot_build_dir`:
+  `make -C game <args> <object>`, `ForkProject.build_unit`) is planned from that make's dry run (`make -C game --no-print-directory
+  <args> -n -W <source> <object>`, the paths from the sub-project), after the same checks `build_unit` makes; its commands run in
+  the sub-project (the plan's `compile_cwd`), the candidate's `#line` names the source as the sub-project's compile does, and
+  objdiff still runs from the project root.
 * **Compare.** The pinned `objdiff-cli` is run exactly as `ForkProject.diff` runs it (same options), against the plan's target
   (the verified object view, made once), and its JSON is read the way `objdiff._diff` reads it: the symbol's function (an undefined
   reference is not it), `match_percent`, every function of the unit with its percent (`None` when the object does not define it).
@@ -116,7 +119,7 @@ installed, and a unit with assembly placeholders builds through asm-processor on
 
 * Recording: `deep_records.rs` writes the ROM-mode scope; for a fork project only the app's judge records what it judges (every
   candidate that matches or beats the best), so a native miss leaves no record in a fork project. (A gap; a ROADMAP item.)
-* Units with symbol mappings, linked units, make recipes a dry run cannot reproduce exactly (above), docker-only projects, nested (make) scaffold units, C++ structors renamed in the
+* Units with symbol mappings, linked units, make recipes a dry run cannot reproduce exactly (above), docker-only projects, C++ structors renamed in the
   config, and every console whose compiler is not installed on a machine this was written on (see `ROADMAP.md`): they keep the app's
   judge, and the search runs in Rust with it (the child's loop, workers, budgets and Stop) when `DECOMP_RUST_OBJDIFF=on`.
 

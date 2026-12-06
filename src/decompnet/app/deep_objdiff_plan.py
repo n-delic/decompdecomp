@@ -160,7 +160,7 @@ MAKE_SAYS = re.compile(r'^g?make(?:\[\d+\])?: ', re.M)
 MAKE_PROGRAMS = re.compile(r'^g?make(?:\.exe)?$')
 
 
-def _make_steps(fp, relative_base, relative_source):
+def _make_steps(fp, relative_base, relative_source, folder=None):
     """(steps, why): the object's own recipe as the project's make would run it, read without building anything. The dry run
     (`make -n -W <source> <object>`, the build's own invocation and environment: `ForkProject.build_invocation`) prints the
     commands that remake the object were its source changed; the unit was just built (the plan's baseline), so nothing else is
@@ -172,7 +172,12 @@ def _make_steps(fp, relative_base, relative_source):
     from ..limits import capped
     make = _make_tool(fp)
     cfg = fp.objdiff_config()
-    cmd, env = fp.build_invocation([_tool(make) or make, *cfg.get('custom_args', []), '-n', '-W', relative_source, relative_base])
+    # a nested candidate unit is built by make in its sub-project (`make -C game <args> <object>`, `ForkProject.build_unit`):
+    # its paths are from there, and make says nothing of the folder it enters
+    nested = ['-C', folder, '--no-print-directory'] if folder else []
+    cmd, env = fp.build_invocation([_tool(make) or make, *nested, *cfg.get('custom_args', []), '-n', '-W', relative_source,
+                                    relative_base])
+    here = fp.root / folder if folder else fp.root
     env = {**env, 'LC_ALL': 'C'}
     try:
         done = subprocess.run(capped(cmd), cwd=fp.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -202,8 +207,8 @@ def _make_steps(fp, relative_base, relative_source):
             return None, why
         if len(line_steps) == 1 and line_steps[0][0] == 'mkdir':
             folders = [word for word in line_steps[0][1:] if word != '-p']
-            if '-p' in line_steps[0] and folders and all(not word.startswith('-') and (fp.root / word).is_dir()
-                                                       and fp.root.resolve() in [*(fp.root / word).resolve().parents, fp.root.resolve()]
+            if '-p' in line_steps[0] and folders and all(not word.startswith('-') and (here / word).is_dir()
+                                                       and fp.root.resolve() in [*(here / word).resolve().parents, fp.root.resolve()]
                                                        for word in folders):
                 continue
             return None, 'the unit\'s recipe makes a folder that is not there yet'
@@ -235,13 +240,13 @@ def _in_build_env(steps, env):
     return resolved
 
 
-def _command(fp, unit, relative_base, relative_source, ninja_file=None):
+def _command(fp, unit, relative_base, relative_source, ninja_file=None, folder=None):
     """(steps: argvs with {src} and {obj} in them, why not): the unit's compile as the project's own ninja runs it. The first
     step is the compiler; later ones (`&&`) are FOLLOW_PROGRAMS working on the object's own files, which become private too."""
     if (why := _unplannable_build(fp)):
         return None, why
     if _make_tool(fp):
-        steps, why = _make_steps(fp, relative_base, relative_source)
+        steps, why = _make_steps(fp, relative_base, relative_source, folder)
     else:
         from ..forks.project import _tool
         tool = _tool('ninja') or 'ninja'
@@ -257,19 +262,20 @@ def _command(fp, unit, relative_base, relative_source, ninja_file=None):
             steps = _in_build_env(steps, fp.build_invocation([tool])[1])
     if steps is None:
         return None, why
-    return _convert(fp, steps, relative_base, relative_source)
+    return _convert(fp, steps, relative_base, relative_source, folder)
 
 
 CHECK_FLAGS = ('-fsyntax-only',)
 OBJECT_TOOLS = re.compile(r'^(?:[\w.+-]*-)?(?:strip|objcopy)(?:\.exe)?$')
 
 
-def _convert(fp, steps, relative_base, relative_source):
+def _convert(fp, steps, relative_base, relative_source, folder=None):
     """The compile's steps with `{src}` and `{obj}` in them, or (None, why). A syntax check (`gcc -fsyntax-only`, a Makefile's
     usual first line) writes nothing once its dependency flags are gone and runs on the private source; strip and objcopy keep
     a source path they are given as a word (`strip x.o -N src/x.c` names a symbol, not the file)."""
     out, sources, objects, compiles = [], 0, 0, 0
     root = getattr(fp, 'root', None)
+    root = root / folder if root is not None and folder else root  # (scripts are named from the compile's folder)
     made = {}  # asm-processor's first pass writes the compiler's input (`> build/src/x.c`): the candidate's private file
     for words in steps:
         argv, skip, private = [], False, False
@@ -344,7 +350,7 @@ def _convert(fp, steps, relative_base, relative_source):
                 return None, 'a syntax check of the unit\'s compile does not check the unit\'s source alone'
             out.append(argv)
             continue
-        if compiles and not (private and _follow_allowed(words, getattr(fp, 'root', None))):
+        if compiles and not (private and _follow_allowed(words, root)):
             return None, 'the unit\'s compile is more than one plain command (a later step is not a known object tool)'
         if len(steps) > 1 and not private:
             return None, 'a step of the unit\'s compile does not work on the unit\'s object'
@@ -364,6 +370,28 @@ def _missing_program(steps, root):
     return None
 
 
+def _relative(path, folder):
+    return Path(os.path.relpath(Path(path).resolve(), Path(folder).resolve())).as_posix()
+
+
+def _nested(fp, unit):
+    """(the sub-project folder, relative to the root, that builds a nested candidate unit, '') or (None, why): the checks
+    `ForkProject.build_unit` makes before it runs `make -C <folder> <args> <object>`."""
+    child = unit.scaffold_dir
+    if not isinstance(child, str):
+        return None, 'the nested candidate build directory is invalid'
+    root = fp.root.resolve()
+    folder = (fp.root / child).resolve()
+    args = fp.objdiff_config().get('custom_args', [])
+    if (Path(child).is_absolute() or '..' in Path(child).parts or root not in folder.parents
+            or folder not in Path(unit.base).resolve().parents or not unit.source
+            or folder not in (fp.root / unit.source).resolve().parents or not _make_tool(fp)
+            or not (folder / 'Makefile').is_file()
+            or any(a.startswith(('-C', '--directory', '-f', '--file', '--makefile')) for a in args)):
+        return None, 'the nested candidate build is not inside its project or has no supported Makefile'
+    return Path(child).as_posix(), ''
+
+
 def _scaffold_command(fp, unit, relative_base):
     """The compile of an app-made candidate unit (`autopilot_scaffold`), as `ForkProject.build_unit` builds it with ninja: the
     project's own C rule in a temporary manifest (forks/ninja_candidates.py); when that manifest has two rules for the object, or
@@ -371,7 +399,11 @@ def _scaffold_command(fp, unit, relative_base):
     from ..forks import ninja_candidates
     from ..forks.project import _tool
     if unit.scaffold_dir:
-        return None, 'a nested candidate build (make in a sub-project) is judged by the app'
+        folder, why = _nested(fp, unit)
+        if folder is None:
+            return None, why
+        return _command(fp, unit, _relative(unit.base, fp.root / folder), _relative(fp.root / unit.source, fp.root / folder),
+                        folder=folder)
     if _make_tool(fp):  # (make builds a candidate unit with the project's own rules, as any other unit)
         return _command(fp, unit, relative_base, unit.source)
     tool = _tool('ninja') or 'ninja'
@@ -447,8 +479,11 @@ def prepare(net, slug, name):
         return _declined(why)  # (before the baseline below builds the unit)
     if unit.base is None or not unit.source or unit.target is None:
         return _declined('the unit has no source, object or target')
+    folder = None
     if unit.scaffold_dir:
-        return _declined('a nested candidate build (make in a sub-project) is judged by the app')
+        folder, why = _nested(fp, unit)
+        if folder is None:
+            return _declined(why)
     if unit.mappings:
         return _declined('the unit has objdiff symbol mappings')
     if Path(unit.source).suffix.lower() in ('.s', '.asm'):
@@ -514,14 +549,15 @@ def prepare(net, slug, name):
         return _declined(why)
     stdout = [step[-1] if len(step) > 2 and step[-2] == '>' else None for step in steps]
     steps = [step[:-2] if out is not None else step for step, out in zip(steps, stdout)]
-    asm_processor = any(_asm_processor(step, fp.root) for step in steps)
+    here = fp.root / folder if folder else fp.root  # (the compile's working directory)
+    asm_processor = any(_asm_processor(step, here) for step in steps)
     if not asm_processor and any(macro in before for macro in STUB_MACROS) and any(
             'asm-processor' in word or 'asm_processor' in word for step in steps for word in step):
         # asm-processor other than its two passes around the compiler (above) reads the C file itself (its GLOBAL_ASM blocks
         # and line numbers), which a candidate's private copy with its `#line` changes; other placeholders (INCLUDE_ASM's `.include "asm/..."`) name files from the project
         # root, which the private compile's working directory is too, so they build as in the tree
         return _declined('the unit\'s assembly placeholders go through asm-processor')
-    if (program := _missing_program(steps, fp.root)) is not None:
+    if (program := _missing_program(steps, here)) is not None:
         # the project's own build cannot run either: every candidate would fail in both judges
         return _declined(f'the compile\'s program {program} is not installed here')
     argv, post = steps[0], steps[1:]
@@ -554,8 +590,9 @@ def prepare(net, slug, name):
             'source': current,
             'objdiff': {
                 'cwd': str(fp.root),
+                'compile_cwd': str(here) if folder else None,
                 'source_dir': str(source_path.parent),
-                'source_token': unit.source,
+                'source_token': _relative(fp.root / unit.source, here) if folder else unit.source,
                 'extension': Path(unit.source).suffix,
                 'before': text,
                 'start': _utf8_offset(text, span[0]),

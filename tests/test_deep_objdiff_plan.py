@@ -534,3 +534,30 @@ def test_an_asm_processor_compile_the_judge_cannot_reproduce_is_left_to_the_app(
     (tmp_path / 'tools/asm-processor/asm_processor.py').write_text('')
     steps, why = deep_objdiff_plan._command(fp, None, 'build/src/game.o', 'src/game.c')
     assert steps is None and why, steps
+
+
+@needs_make
+def test_a_nested_candidate_unit_is_planned_from_its_sub_projects_make(tmp_path):
+    # a candidate unit built by make in a sub-project (`make -C game <object>`, ForkProject.build_unit): the dry run runs
+    # there, and the compile's paths are named from there
+    fp = MakeProject(tmp_path, 'all:\n\ttrue\n')
+    game = tmp_path / 'game'
+    (game / 'src/cand').mkdir(parents=True)
+    (game / 'build/src/cand').mkdir(parents=True)
+    (game / 'tools').mkdir()
+    (game / 'Makefile').write_text('build/%.c.o: %.c\n\tmkdir -p build/src/cand\n\t../tools/cc -c -O1 -o $@ $<\n')
+    (game / 'tools/x').write_text('')
+    (game / 'src/cand/a.c').write_text('int f(void) { return 0; }\n')
+    (game / 'build/src/cand/a.c.o').write_text('')
+    os.utime(game / 'src/cand/a.c', (1_000_000, 1_000_000))
+    os.utime(game / 'Makefile', (1_000_000, 1_000_000))
+    unit = FakeUnit(tmp_path, scaffold_dir='game')
+    unit.source, unit.base = 'game/src/cand/a.c', game / 'build/src/cand/a.c.o'
+    before = _tree(tmp_path)
+    steps, why = deep_objdiff_plan._scaffold_command(fp, unit, 'game/build/src/cand/a.c.o')
+    assert _tree(tmp_path) == before and why == '', why
+    assert [_plain(step) for step in steps] == [['../tools/cc', '-c', '-O1', '-o', '{obj}', '{src}']], steps
+    # outside the project, or with no Makefile there: the app's judge
+    for folder in ('../elsewhere', 'init'):
+        unit.scaffold_dir = folder
+        assert deep_objdiff_plan._scaffold_command(fp, unit, 'game/build/src/cand/a.c.o')[0] is None
