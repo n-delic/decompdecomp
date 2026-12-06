@@ -364,16 +364,32 @@ def make_venv(root, log):
     # worktree (minutes of every core each; four sessions starting together took the machine to load 95). A session
     # reaches the app over its HTTP connection and never needs a gateway of its own.
     env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(venv), DECOMP_BUILD_GATEWAY="0")
+    step = "uv sync"
     with open(log, "w") as out:
         try:
             subprocess.run(["uv", "sync"], cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=True)
-        except subprocess.CalledProcessError:
-            pass
+            # The editable build only caches the Rust library. These session scripts never start the app,
+            # so install its pin into the private package before any script imports decomprepair.
+            step = "installing the pinned Rust repair library"
+            subprocess.run(
+                [str(venv / "bin" / "python"), "-I", "-c",
+                 "import sys\n"
+                 "from pathlib import Path\n"
+                 "from decompnet.app import native_library as native\n"
+                 "package = native.package_folder()\n"
+                 "if package is None or not package.resolve().is_relative_to(Path(sys.prefix).resolve()):\n"
+                 "    sys.exit('The decomprepair package is outside the private matching environment.')\n"
+                 "if not native.ensure_repair_library(package):\n"
+                 "    print('Pinned Rust repair library unavailable; using the bundled library.')"],
+                cwd=repo, env=env, stdout=out, stderr=subprocess.STDOUT, check=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            detail = str(error)
         else:
             return
     # the failure itself, not just where it was logged: a bare "see sync.log" hid why the venv was missing
     tail = "\n".join(Path(log).read_text(errors="replace").strip().splitlines()[-15:])
-    sys.exit(f"uv sync failed (full output in {log}):\n{tail}")
+    sys.exit(f"{step} failed (full output in {log}): {detail}\n{tail}")
 
 
 def sync_session(holder):

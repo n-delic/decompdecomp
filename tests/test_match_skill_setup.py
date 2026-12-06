@@ -305,6 +305,10 @@ def test_the_venv_is_synced_inside_the_worktree_into_the_private_environment_onl
     real_run = subprocess.run
 
     def fake_run(cmd, **kwargs):
+        if cmd[1:3] == ["-I", "-c"]:
+            assert "native.ensure_repair_library(package)" in cmd[3]
+            calls.append((cmd[:3], kwargs["cwd"], kwargs["env"]["UV_PROJECT_ENVIRONMENT"]))
+            return subprocess.CompletedProcess(cmd, 0)
         if cmd[:2] != ["uv", "sync"]:
             return real_run(cmd, **kwargs)  # git and ps run for real
         calls.append((cmd, kwargs["cwd"], kwargs["env"]["UV_PROJECT_ENVIRONMENT"]))
@@ -314,12 +318,16 @@ def test_the_venv_is_synced_inside_the_worktree_into_the_private_environment_onl
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert setup.main(["demo", "--home", str(home), "--repo", str(primary), "--interval", "1", "--holder", "claude-t2"]) == 0
     root = setup.session_dir("claude-t2")
-    uv = [c for c in calls if c[0][:2] == ["uv", "sync"]]
-    assert uv == [(["uv", "sync"], (root / "repo").resolve(), str((root / "venv").resolve()))]
-    assert uv[0][1] != primary and not str(uv[0][2]).startswith(str(primary))
+    repo, venv = (root / "repo").resolve(), (root / "venv").resolve()
+    expected = [
+        (["uv", "sync"], repo, str(venv)),
+        ([str(venv / "bin" / "python"), "-I", "-c"], repo, str(venv)),
+    ]
+    assert calls == expected
+    assert repo != primary and not venv.is_relative_to(primary)
     calls.clear()
     assert setup.main(["sync", "claude-t2"]) == 0
-    assert [c[:2] for c in calls] == [(["uv", "sync"], (root / "repo").resolve())]
+    assert calls == expected
     assert "synced" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         setup.main(["sync", "no-such-holder"])
