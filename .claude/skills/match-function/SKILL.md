@@ -65,6 +65,10 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
 - **An unfilled delay slot before the epilogue means `$v0` is live:** declare `s32` and return nothing.
 - **Scaffolding in a saved best** (`if (0)` goto ladders, loop-weight wrappers, phantom locals, `do { } while (0)` fences):
   strip it (`plain_best.py`). An unused `buf[N]` sometimes really sizes the frame: test before deleting.
+- **A branch slot filled from the target where the target fills it from the fallthrough** (GCC 2.7.2 reorg): a slot copy
+  (`do { v = i + 1; } while (0);`) above a later guard leaves a USE that marks its register live at the earlier
+  branch's target; write the copy once after the label it feeds (`label_copy_sink`,
+  docs/learnings/finding/reorg-use-of-slot-copy-makes-target-live.md).
 - **Two calls where the target has one:** one call per branch (cross-jumping merges the tail).
 - **Jump table one entry larger than the cases:** an empty `case`. A switch on a call's result inside a switch: an inner switch.
 - **A few stores or loads in the wrong order:** a store-order grid (`grid.py`). More than 8 statements: a move-one-line hill
