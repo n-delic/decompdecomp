@@ -80,6 +80,26 @@ def _items(net, proj):
             store.all('SELECT key,value FROM settings WHERE key LIKE ?', f'{PREFIX}{proj["id"]}:%')]
 
 
+def pending_boundary(net, proj) -> dict[int, str]:
+    """{function id: proposal label} for every function a pending boundary proposal is about (the owner and each piece
+    it changes). The automatic claim skips them: an agent can't apply the change, so it drew one, released it and
+    claimed again, twice in a row in one session. Approving, dismissing or undoing ends the pending status, and the
+    function is claimable again. Set-aside proposals don't block: the agent may still match the code meanwhile.
+    One indexed prefix scan of the project's settings; only pending boundary rows are parsed."""
+    if proj is None:
+        return {}
+    rows = net.project_store(proj['id']).all(
+        "SELECT value FROM settings WHERE key LIKE ? AND json_extract(value,'$.status')='pending'",
+        f'{PREFIX}{proj["id"]}:%')
+    out = {}
+    for row in rows:
+        item = json.loads(row['value'])
+        if item.get('action') in BOUNDARY:
+            for saved in item.get('prints') or ():
+                out.setdefault(saved['id'], LABELS[item['action']])
+    return out
+
+
 def _save(net, proj, key, item):
     with net.project_store(proj['id']).tx() as db:
         db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (key, json.dumps(item)))

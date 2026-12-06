@@ -1395,7 +1395,14 @@ class Network:
         fn = self.claim_row(agent, project, function, strategy)
         if fn is None:
             return self.nothing_to_claim(agent, self._project(project))
-        return still + self._brief(fn, agent, header="CLAIMED")
+        waiting = ""
+        if function:
+            from .app.agent_proposals import pending_boundary
+            label = pending_boundary(self, {"id": fn["project_id"]}).get(fn["id"])
+            if label:
+                waiting = (f"A boundary change for {fn['name']} is waiting for the user ({label}); its extent may "
+                           "change once they decide. Automatic claims skip it until then.\n\n")
+        return still + waiting + self._brief(fn, agent, header="CLAIMED")
 
     def still_holding(self, agent: Agent, function: str | None, *, project=None) -> str:
         """What to say first when claim_function (no function named) gives an agent the one it already holds: after
@@ -1467,6 +1474,11 @@ class Network:
         data_paused = data_blocked(self,proj)
         if data_paused:
             lines.append(f'{len(data_paused)} entries are paused for data-region review in Settings. Existing work is retained.')
+        from .app.agent_proposals import pending_boundary
+        proposed = pending_boundary(self, proj)
+        if proposed:
+            lines.append(f'{len(proposed)} wait for the user to decide a proposed boundary change ("Waiting for you"); '
+                         'automatic claims skip them until it is approved or dismissed.')
         if paused:
             lines.append(f'{len(paused)} unchanged candidates are paused after repeated releases. Quality warnings do not block work. Exhausted candidates retry when '
                          'source, build context, symbols or repair rules change. Explicit claim_function(function=name) '
@@ -1808,7 +1820,9 @@ class Network:
         blocked = claim_stalls.blocked(self,proj,agent) if proj is not None and not function else []
         from .app.data_regions import blocked as data_blocked
         region_blocked = data_blocked(self,proj) if proj is not None else []
-        blocked = list(set(blocked) | set(region_blocked))
+        from .app.agent_proposals import pending_boundary
+        # a pending boundary proposal waits for the user; only a claim by name takes its functions
+        blocked = list(set(blocked) | set(region_blocked) | (set(pending_boundary(self,proj)) if proj is not None and not function else set()))
         retry_grants = claim_stalls.grants(self,proj,agent) if proj is not None else []
         scope = proj["id"] if proj is not None else self._function(function, None)["project_id"]
         store = self.project_store(scope)

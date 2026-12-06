@@ -240,3 +240,27 @@ def test_the_app_lists_previews_and_approves_a_proposal_through_its_routes(game,
     assert state['state'] == 'done', state
     assert net._function('merged', 'game')['size'] == 16
     assert client.get('/api/agent-proposals?slug=game').json()['pending'] == 0
+
+
+def test_automatic_claims_skip_a_function_with_a_pending_boundary_proposal_until_you_decide(game):
+    """An agent drew two functions in a row whose boundary change waited for the user, and could only release them.
+    The automatic claim skips them; a claim by name still works and says why; dismissing makes it claimable again."""
+    net, agent = game
+    proposals.propose(net, agent, 'game', 'merged', 'split_gap', 'Two words that are no instruction between the return '
+                      'and the next prologue', f'0x{END:08X}', f'0x{ENTRY:08X}')
+    other, _ = net.local_agent('codex-gpt-1')
+    assert net.claim_row(other, 'game') is None
+    assert 'proposed boundary change' in net.claim(other, 'game')
+    said = net.claim(other, 'game', 'merged')
+    assert 'A boundary change for merged is waiting for the user' in said and 'CLAIMED' in said
+    net.release(other, 'merged', '', 'game')
+    proposals.dismiss(net, 'game', _only(net)['id'])
+    third, _ = net.local_agent('kimi-k2-1')
+    assert net.claim_row(third, 'game')['name'] == 'merged'
+
+
+def test_a_set_aside_proposal_does_not_hold_back_the_automatic_claim(game):
+    net, agent = game
+    proposals.propose(net, agent, 'game', 'merged', 'set_aside', 'Writes COP0 Status directly with mtc0, no C makes it')
+    other, _ = net.local_agent('codex-gpt-1')
+    assert net.claim_row(other, 'game')['name'] == 'merged'
