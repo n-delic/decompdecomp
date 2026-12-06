@@ -28,6 +28,16 @@ def world(setup):  # noqa: F811
             db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,vram,unit,rom_offset,asm) "
                        "VALUES(?,?,?,?,?,?,?,?,'')", (pid, name, size, size // 4, "open", vram, unit, offset))
         db.execute("UPDATE functions SET size=16, rom_offset=0x1000 WHERE name='f'")
+        db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,vram,unit,asm) "
+                   "VALUES(?,'k',8,2,'open',0x80008000,'src/café.c','')", (pid,))
+        kid = db.execute("SELECT id FROM functions WHERE name='k'").fetchone()[0]
+        faid = db.execute("SELECT id FROM functions WHERE name='far'").fetchone()[0]
+        hid2 = db.execute("SELECT id FROM functions WHERE name='h'").fetchone()[0]
+        db.executemany("INSERT INTO settings VALUES(?,?)", [(f"permuter-checkpoint:{kid}", "[]"),
+                                                            (f"candidate-quality:{faid}", "[]"),
+                                                            (f"agent-experiment:{faid}", "{}")])
+        db.execute("INSERT INTO notes(project_id,function_id,agent_id,text,created_at) VALUES(?,?,NULL,?,0)",
+                   (pid, hid2, "Wrong code in the loop"))
         db.execute("INSERT INTO functions(project_id,name,size,n_insns,status,vram,unit,best_score,asm) "
                    "VALUES(?,'m',8,2,'matched',0x80007000,'src/café.c',0,'')", (pid,))
         db.execute("UPDATE functions SET meta=? WHERE name='h'",
@@ -78,6 +88,9 @@ FUNCTIONS = [{"function": "f", "section": "draft"}, {"function": "g", "section":
              {"function": "g", "section": "matched", "start": 0, "limit": 100},
              {"function": "g", "section": "draft", "start": 5},
              {"function": "f", "section": "history"}, {"function": "g", "section": "history"},
+             {"function": "g", "section": "quality"}, {"function": "m", "section": "quality"},
+             {"function": "g", "section": "experiment"}, {"function": "k", "section": "experiment"},
+             {"function": "g", "section": "quality", "limit": 12000},
              {"function": "m", "section": "summary"}, {"function": "m"}, {"function": "m", "section": "summary", "start": 4},
              {"function": "h", "section": "history"}, {"function": "far", "section": "history"},
              {"function": "f", "section": "history", "limit": 5000},
@@ -97,7 +110,10 @@ LEFT = [("get_function", {"function": "h", "section": "matched"}),
         ("resolve_addresses", {"queries": ["   "]}), ("resolve_addresses", {"queries": ["a" * 201]}),
                 ("resolve_addresses", {"queries": ["f\n"]}),
         ("get_function", {"function": "f"}), ("get_function", {"function": "f", "section": "summary"}),
-        ("get_function", {"function": "f", "section": "quality"}),
+        ("get_function", {"function": "f", "section": "quality"}), ("get_function", {"function": "h", "section": "quality"}),
+        ("get_function", {"function": "k", "section": "quality"}), ("get_function", {"function": "far", "section": "quality"}),
+        ("get_function", {"function": "far", "section": "experiment"}),
+        ("get_function", {"function": "g", "section": "quality", "start": 1}),
         ("get_function", {"function": "g", "section": "matched", "start": 3}),
         ("get_function", {"function": "far", "section": "matched"}),
         ("get_function", {"function": "0x80001000", "section": "draft"}),

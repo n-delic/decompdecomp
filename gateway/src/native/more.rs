@@ -398,8 +398,8 @@ static GENERATED: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock:
 
 // ------------------------------------------------------------------------------------------------ get_function
 
-/// agent_tokens.function_view for the sections that read the function's own rows alone: `summary` of a function that isn't open, `draft`, `matched` and
-/// `history`. The paged reading of a long text or one asked from an offset, and every other section, are the app's.
+/// agent_tokens.function_view for the sections that read the function's own rows alone: `summary` of a function that
+/// isn't open, `draft`, `matched`, `history`, and `quality` and `experiment` of one nothing was saved for. The paged reading of a long text or one asked from an offset, and every other section, are the app's.
 pub(super) fn get_function(db: &Connection, slug: &str, arguments: &Value) -> Option<String> {
     if !only(arguments, &["function", "section", "start", "limit"]) {
         return None;
@@ -444,6 +444,9 @@ pub(super) fn get_function(db: &Connection, slug: &str, arguments: &Value) -> Op
         // (a longer text, or one read from an offset, is paged by the app)
         return if start <= 0 && text.chars().count() as i64 <= limit.clamp(200, 12000) { Some(text) } else { None };
     }
+    if section == "experiment" || section == "quality" {
+        return saved_nothing(db, *id, section, start, integer(arguments, "limit", 6000)?);
+    }
     let column = match section {
         "draft" => "seed",
         "matched" => "matched_source",
@@ -469,6 +472,47 @@ pub(super) fn get_function(db: &Connection, slug: &str, arguments: &Value) -> Op
     // (a matched function's C is paged only when asked to or over what a tool can return: the app's)
     if start <= 0 && shown.chars().count() <= 40000 {
         Some(shown)
+    } else {
+        None
+    }
+}
+
+static CONCERN: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
+
+/// The `quality` and `experiment` sections of a function nothing was saved for: no report, no checkpoint (quality), no
+/// planned experiment (experiment), and no note of the last 20 that could read as a concern. Anything saved is the
+/// app's to show (it rebuilds alternatives from attempts, and an experiment checks the helper's candidate).
+fn saved_nothing(db: &Connection, function: i64, section: &str, start: i64, limit: i64) -> Option<String> {
+    let absent = |key: String| -> Option<bool> {
+        Some(rows(db, "SELECT 1 AS found FROM settings WHERE key=?", &[&key])?.is_empty())
+    };
+    let text = if section == "experiment" {
+        if !absent(format!("agent-experiment:{function}"))? {
+            return None;
+        }
+        "No structured next experiment is saved."
+    } else {
+        if !absent(format!("candidate-quality:{function}"))? || !absent(format!("permuter-checkpoint:{function}"))? {
+            return None;
+        }
+        let concern = pattern(
+            &CONCERN,
+            r"(?i)\bwrong (?:C|logic|code)\b|\b(?:missing|omits?|never resets?) (?:the )?(?:counter|reset|store|initialization)\b|uninitialized|undefined behavio[u]?r|semantically (?:incorrect|invalid)|invalid historical|historical[^.\n]{0,100}(?:invalid|incorrect)",
+        );
+        for note in rows(db, "SELECT text FROM notes WHERE function_id=? ORDER BY id DESC LIMIT 20", &[&function])? {
+            match field(&note, "text")? {
+                Py::None => {}
+                // (the pattern's word boundaries and case folding are reproduced for ASCII only)
+                Py::Str(text) if text.is_ascii() && !concern.is_match(text).ok()? => {}
+                _ => return None,
+            }
+        }
+        "Agent concerns are hypotheses, not semantic proofs. Alternatives retain their recorded scores; compile and judge \
+         them again in the current context. Best C and exact-match status are unchanged."
+    };
+    // (a longer text or one read from an offset is paged by the app)
+    if start <= 0 && text.chars().count() as i64 <= limit.clamp(200, 12000) {
+        Some(text.to_string())
     } else {
         None
     }
