@@ -246,12 +246,12 @@ impl<'a, R: Reader> Linker<'a, R> {
         if length <= 0 {
             return Ok(());
         }
-        let start = usize::try_from(off).map_err(|_| "negative MIPS data offset")?;
         let data = self.section_data(section)?;
-        let mut mine = data
-            .get(start..data.len().min(start + length as usize))
-            .unwrap_or_default()
-            .to_vec();
+        // `sec.data()[off:off + length]` in the app's `verify_data`, Python's slice included: a datum before its section's start
+        // (a pointer `array - 4` for 1-based indexing) counts from the section's end there, so this does the same rather than step
+        // aside for the app's judge.
+        let (from, to) = python_slice(data.len(), off, off + length);
+        let mut mine = data[from..to].to_vec();
         let address = self.data[&key].address;
         let width = self.data[&key].width;
         let mut code_pointers = BTreeSet::new();
@@ -259,7 +259,7 @@ impl<'a, R: Reader> Linker<'a, R> {
             if kind != 2 || !(off..=off + length - 4).contains(&(at as i64)) {
                 continue;
             }
-            let index = at - start;
+            let index = usize::try_from(at as i64 - off).map_err(|_| "invalid MIPS data pointer")?;
             let word = mine
                 .get_mut(index..index + 4)
                 .ok_or("invalid MIPS data pointer")?;
@@ -588,4 +588,29 @@ pub async fn link_data<R: Reader>(request: &Value, reader: &mut R) -> Result<Val
     }
     problems.extend(linker.problems);
     result!()
+}
+
+/// The bounds of `sequence[start:stop]` in Python for a sequence of `len` items (negative bounds count from the end, both clamped).
+fn python_slice(len: usize, start: i64, stop: i64) -> (usize, usize) {
+    let bound = |at: i64| -> usize {
+        let at = if at < 0 { at + len as i64 } else { at };
+        at.clamp(0, len as i64) as usize
+    };
+    let (from, to) = (bound(start), bound(stop));
+    (from, to.max(from))
+}
+
+#[cfg(test)]
+mod python_slice_tests {
+    use super::python_slice;
+
+    #[test]
+    fn follows_python_slices_before_the_start() {
+        // data = bytes(16): data[-4:4] == b'', data[-4:20] == data[12:16], data[2:6] == data[2:6], data[-20:-10] == data[0:6]
+        assert_eq!(python_slice(16, -4, 4), (12, 12));
+        assert_eq!(python_slice(16, -4, 20), (12, 16));
+        assert_eq!(python_slice(16, 2, 6), (2, 6));
+        assert_eq!(python_slice(16, -20, -10), (0, 6));
+        assert_eq!(python_slice(16, 10, 40), (10, 16));
+    }
 }

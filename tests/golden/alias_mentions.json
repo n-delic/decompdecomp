@@ -1,21 +1,85 @@
 {
-  "note": "Whether a candidate mentions a name the function had before, as an identifier token outside comments and strings: what function_names.rename_identifiers would rename. The gateway's deep_judge.rs and function_names.canonical_source must agree on every case.",
-  "aliases": ["func_80028380", "old_name"],
-  "cases": [
-    {"source": "int func_80028380_overlay_001(void) { return 1; }", "mentions": false},
-    {"source": "int f(void) { return func_80028380(); }", "mentions": true},
-    {"source": "int f(void) { return old_name(1) + 2; }", "mentions": true},
-    {"source": "int f(void) { return x_old_name(1) + old_name_2(); }", "mentions": false},
-    {"source": "/* old_name was here */ int f(void) { return 1; }", "mentions": false},
-    {"source": "int f(void) { // calls func_80028380\n return 1; }", "mentions": false},
-    {"source": "int f(void) { return puts(\"old_name\"); }", "mentions": false},
-    {"source": "int f(void) { return puts(\"a \\\" old_name\"); }", "mentions": false},
-    {"source": "int f(void) { char c = 'x'; return old_name(c); }", "mentions": true},
-    {"source": "int f(void) { return 3old_name; }", "mentions": true},
-    {"source": "int f(void) { return *old_name; }", "mentions": true},
-    {"source": "int f(void) { /* unterminated old_name", "mentions": true},
-    {"source": "int f(void) { puts(\"unterminated old_name); }", "mentions": true},
-    {"source": "int f(void) { return 1; }", "mentions": false},
-    {"source": "", "mentions": false}
-  ]
+ "note": "Whether a candidate mentions a name the function had before, as an identifier token outside comments and strings: what function_names.rename_identifiers would rename. The gateway's deep_judge.rs and function_names.canonical_source must agree on every case.",
+ "aliases": [
+  "func_80028380",
+  "old_name"
+ ],
+ "cases": [
+  {
+   "source": "int func_80028380_overlay_001(void) { return 1; }",
+   "mentions": false,
+   "renamed": "int func_80028380_overlay_001(void) { return 1; }"
+  },
+  {
+   "source": "int f(void) { return func_80028380(); }",
+   "mentions": true,
+   "renamed": "int f(void) { return func_80028380_overlay_001(); }"
+  },
+  {
+   "source": "int f(void) { return old_name(1) + 2; }",
+   "mentions": true,
+   "renamed": "int f(void) { return func_80028380_overlay_001(1) + 2; }"
+  },
+  {
+   "source": "int f(void) { return x_old_name(1) + old_name_2(); }",
+   "mentions": false,
+   "renamed": "int f(void) { return x_old_name(1) + old_name_2(); }"
+  },
+  {
+   "source": "/* old_name was here */ int f(void) { return 1; }",
+   "mentions": false,
+   "renamed": "/* old_name was here */ int f(void) { return 1; }"
+  },
+  {
+   "source": "int f(void) { // calls func_80028380\n return 1; }",
+   "mentions": false,
+   "renamed": "int f(void) { // calls func_80028380\n return 1; }"
+  },
+  {
+   "source": "int f(void) { return puts(\"old_name\"); }",
+   "mentions": false,
+   "renamed": "int f(void) { return puts(\"old_name\"); }"
+  },
+  {
+   "source": "int f(void) { return puts(\"a \\\" old_name\"); }",
+   "mentions": false,
+   "renamed": "int f(void) { return puts(\"a \\\" old_name\"); }"
+  },
+  {
+   "source": "int f(void) { char c = 'x'; return old_name(c); }",
+   "mentions": true,
+   "renamed": "int f(void) { char c = 'x'; return func_80028380_overlay_001(c); }"
+  },
+  {
+   "source": "int f(void) { return 3old_name; }",
+   "mentions": true,
+   "renamed": "int f(void) { return 3func_80028380_overlay_001; }"
+  },
+  {
+   "source": "int f(void) { return *old_name; }",
+   "mentions": true,
+   "renamed": "int f(void) { return *func_80028380_overlay_001; }"
+  },
+  {
+   "source": "int f(void) { /* unterminated old_name",
+   "mentions": true,
+   "renamed": "int f(void) { /* unterminated func_80028380_overlay_001"
+  },
+  {
+   "source": "int f(void) { puts(\"unterminated old_name); }",
+   "mentions": true,
+   "renamed": "int f(void) { puts(\"unterminated func_80028380_overlay_001); }"
+  },
+  {
+   "source": "int f(void) { return 1; }",
+   "mentions": false,
+   "renamed": "int f(void) { return 1; }"
+  },
+  {
+   "source": "",
+   "mentions": false,
+   "renamed": ""
+  }
+ ],
+ "name": "func_80028380_overlay_001"
 }

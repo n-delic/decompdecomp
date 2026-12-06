@@ -18,3 +18,10 @@ def test_the_app_renames_exactly_the_candidates_the_native_judge_hands_over():
     for case in GOLDEN['cases']:
         renamed = function_names.canonical_source(fn, case['source']) != case['source']
         assert renamed == case['mentions'], case['source']
+
+
+def test_the_golden_renamed_source_is_the_apps():
+    # gateway/src/deep_judge.rs `rename_aliases` writes the same text, so the native judge judges these candidates itself
+    fn = {'name': GOLDEN['name'], 'vram': 0x80028380, 'meta': json.dumps({'naming': {'original_name': 'old_name'}})}
+    for case in GOLDEN['cases']:
+        assert function_names.canonical_source(fn, case['source']) == case['renamed'], case['source']

@@ -69,8 +69,28 @@ static MANGLED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_]\w*?__
 /// (`//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_]\w*`) at each position; whatever it cannot tell (an unterminated
 /// comment or string) is read as the pattern would, a character that starts no token.
 pub fn mentions_alias(source: &str, aliases: &[String]) -> bool {
+    !alias_spans(source, aliases, true).is_empty()
+}
+
+/// `source` with every alias token (as `mentions_alias` finds them) written as `name`: `function_names.canonical_source`, so a
+/// candidate saved before a rename is judged here as the app judges it instead of being handed to the app.
+pub fn rename_aliases(source: &str, aliases: &[String], name: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut last = 0;
+    for (start, end) in alias_spans(source, aliases, false) {
+        out.push_str(&source[last..start]);
+        out.push_str(name);
+        last = end;
+    }
+    out.push_str(&source[last..]);
+    out
+}
+
+/// Where `source` names one of `aliases` as an identifier token (the scan `mentions_alias` describes); `first`: stop at one.
+fn alias_spans(source: &str, aliases: &[String], first: bool) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
     if !aliases.iter().any(|alias| source.contains(alias.as_str())) {
-        return false;
+        return spans;
     }
     let bytes = source.as_bytes();
     let (mut at, end) = (0, bytes.len());
@@ -113,13 +133,16 @@ pub fn mentions_alias(source: &str, aliases: &[String]) -> bool {
             }
             let token = &source[start..at];
             if aliases.iter().any(|alias| alias == token) {
-                return true;
+                spans.push((start, at));
+                if first {
+                    return spans;
+                }
             }
             continue;
         }
         at += 1;
     }
-    false
+    spans
 }
 
 pub fn check_source(source: &str, max_bytes: usize) -> Result<(), &'static str> {
@@ -139,6 +162,99 @@ pub fn check_source(source: &str, max_bytes: usize) -> Result<(), &'static str> 
         }
     }
     Ok(())
+}
+
+// `elfobj._GCC2_MANGLED`, `_SNC_LENGTHS` and `rom.symbols.AUTO_NAME`: what `unmangle` reads and which names are the game's own.
+static GCC2_MANGLED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z_]\w*?)__(?:[FQCtH]|\d)").unwrap());
+const SNC_LENGTHS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+static AUTO_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:func|D|B|jtbl|L|RO|STR|FLT|DBL|bss|data|sub|gUnknown|unk|off|dword|word|byte|loc)_([0-9A-Fa-f]{1,8})(?:_(?:overlay_[0-9]{3}|ovl_[0-9]{2,3}))?$").unwrap()
+});
+
+/// `elfobj.unmangle` with the app's ROM link's `known` (`rom.match`: a name of the game's symbols, or an automatic one): the object
+/// with each C++ name that stands for one of the game's written as that name. `None`: the object cannot be read here, so the app
+/// judges it. Until this, any `$` or `__` name (a GCC local label, a libgcc helper) sent the candidate to the app.
+pub fn unmangle(object: &[u8], names: &serde_json::Map<String, Value>) -> Option<Vec<u8>> {
+    let has = |needle: &[u8]| object.windows(needle.len()).any(|window| window == needle);
+    if !has(b"__") && !has(b"_Z") && !has(b"$") {
+        return Some(object.to_vec());
+    }
+    let known = |name: &str| names.contains_key(name) || AUTO_NAME.is_match(name);
+    let elf = mips_elf::Elf::read(object)?;
+    let symtab = elf.section(".symtab")?;
+    let section = elf.sections.get(symtab)?;
+    if section.stride != 16 || section.size % 16 != 0 {
+        return None;
+    }
+    let strings = elf.sections.get(section.link)?.offset;
+    let entries = object.get(section.offset..section.offset.checked_add(section.size)?)?;
+    let mut out: Option<Vec<u8>> = None;
+    for entry in entries.chunks_exact(16) {
+        let at = strings.checked_add(elf.word(&entry[..4]) as usize)?;
+        let tail = object.get(at..)?;
+        let name = std::str::from_utf8(&tail[..tail.iter().position(|&b| b == 0)?]).ok()?;
+        if name.is_empty() || known(name) {
+            continue;
+        }
+        let dollar = name.replace('$', "_");
+        let new: Option<&str> = if name.contains('$') && known(&dollar) {
+            Some(&dollar)
+        } else if let Some(found) = GCC2_MANGLED.captures(name).filter(|found| known(&found[1])) {
+            Some(found.get(1).unwrap().as_str())
+        } else if let Some(rest) = name.strip_prefix("_Z") {
+            itanium_name(rest, &known)
+        } else if name.starts_with("__0") {
+            snc_name(name, &known)
+        } else {
+            None
+        };
+        if let Some(new) = new {
+            let out = out.get_or_insert_with(|| object.to_vec());
+            out[at..at + new.len()].copy_from_slice(new.as_bytes());
+            out[at + new.len()] = 0;
+        }
+    }
+    Some(out.unwrap_or_else(|| object.to_vec()))
+}
+
+/// The first `<length><identifier>` in an Itanium name (after `_Z`) that is one of the game's names (`elfobj.unmangle`).
+fn itanium_name<'a>(rest: &'a str, known: &impl Fn(&str) -> bool) -> Option<&'a str> {
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let digits = bytes[i..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 {
+            i += 1;
+            continue;
+        }
+        let n: usize = rest[i..i + digits].parse().ok()?;
+        i += digits;
+        let candidate = rest.get(i..(i + n).min(rest.len()))?;
+        if known(candidate) {
+            return Some(candidate);
+        }
+        i += n;
+    }
+    None
+}
+
+/// SNC's `__0` names: a length letter, then the identifier (`elfobj.unmangle`).
+fn snc_name<'a>(name: &'a str, known: &impl Fn(&str) -> bool) -> Option<&'a str> {
+    let bytes = name.as_bytes();
+    let mut i = 4;
+    while i < bytes.len() {
+        let n = SNC_LENGTHS.find(bytes[i] as char).map(|n| n as i64).unwrap_or(-1);
+        if n > 0 {
+            let n = n as usize;
+            if let Some(candidate) = name.get(i + 1..(i + 1 + n).min(name.len())) {
+                if known(candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        i += 1 + n.max(0) as usize;
+    }
+    None
 }
 
 /// Whether the object holds a name `elfobj.unmangle` might change, or cannot be read here: Python judges it.
@@ -660,9 +776,16 @@ impl Shared {
 
     /// What the native path alone says about a candidate, with nothing sent to the app's judge.
     pub fn native_only(&self, source: &str) -> Native {
-        if mentions_alias(source, &self.plan.aliases) {
-            return Native::Declined("a name the function had before".into());
-        }
+        let renamed;
+        let source = if mentions_alias(source, &self.plan.aliases) {
+            let Some(name) = self.plan.target["name"].as_str() else {
+                return Native::Declined("a name the function had before".into());
+            };
+            renamed = rename_aliases(source, &self.plan.aliases, name);
+            renamed.as_str()
+        } else {
+            source
+        };
         if check_source(source, self.plan.max_bytes).is_err() {
             return Native::Rejected;
         }
@@ -675,9 +798,14 @@ impl Shared {
             Err(message) => return Native::Declined(message),
         };
         // (the app's ARM link reads the object's names as they are)
-        if self.plan.processor == "mips" && needs_unmangle(&object) {
-            return Native::Declined("names the app's unmangler may rewrite".into());
-        }
+        let object = if self.plan.processor == "mips" && needs_unmangle(&object) {
+            match self.plan.project_inputs["names"].as_object().and_then(|names| unmangle(&object, names)) {
+                Some(object) => object,
+                None => return Native::Declined("names the app's unmangler may rewrite".into()),
+            }
+        } else {
+            object
+        };
         match (self.link)(&object) {
             Ok(linked) => Native::Scored(linked),
             Err(message) => Native::Declined(message),
@@ -1136,6 +1264,8 @@ mod tests {
         for case in cases {
             let source = case["source"].as_str().unwrap();
             assert_eq!(mentions_alias(source, &aliases), case["mentions"].as_bool().unwrap(), "{source:?}");
+            let name = golden["name"].as_str().unwrap();
+            assert_eq!(rename_aliases(source, &aliases, name), case["renamed"].as_str().unwrap(), "{source:?}");
         }
     }
 
@@ -1319,6 +1449,15 @@ mod tests {
     #[test]
     fn names_the_unmangler_rewrites_are_recognised_and_unreadable_objects_are_declined() {
         assert!(needs_unmangle(b"not an elf"));
+        // nothing a mangled name could be in: the object as it is (elfobj.unmangle's first test)
+        let names: serde_json::Map<String, Value> = serde_json::from_value(json!({"func_00123456": 1})).unwrap();
+        assert_eq!(unmangle(b"plain", &names).as_deref(), Some(&b"plain"[..]));
+        assert_eq!(unmangle(b"x__4CPedi", &names), None, "an object that may hold one and cannot be read is the app's");
+        let known = |name: &str| names.contains_key(name) || AUTO_NAME.is_match(name);
+        assert_eq!(itanium_name("N4CPed13func_00123456Ei", &known), Some("func_00123456"));
+        assert_eq!(snc_name("__0fECPedNfunc_00123456i", &known), Some("func_00123456"));
+        assert_eq!(GCC2_MANGLED.captures("func_00123456__4CPedi").map(|m| m[1].to_string()).as_deref(), Some("func_00123456"));
+        assert!(known("D_80012340") && known("func_80028380_overlay_001") && !known("$LC0") && !known("_LC0"));
         assert!(MANGLED.is_match("func_00123456__4CPedi") && !MANGLED.is_match("__gnu_compiled_c") && !MANGLED.is_match("func_00123456"));
     }
 }
