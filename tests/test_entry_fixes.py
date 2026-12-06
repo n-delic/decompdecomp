@@ -376,3 +376,40 @@ def test_decide_rust_parity(monkeypatch):
     # Fallback when gateway binary is unavailable
     monkeypatch.setattr(mcp_gateway, 'program', lambda: None)
     assert ef.decide_rust(entries) is None
+
+
+LBU = 0x90000000
+
+
+def late_frame_body(frame=0x18):
+    """A compiled entry whose scheduler hoisted two global loads above the frame's `addiu $sp,-N` (SN GCC 2.8.1,
+    an N64 timer routine that an update loop points at)."""
+    return [lui(V0, 0x8007), lw(V0, V0, 0x1FB8), lui(V1, 0x8007), lw(V1, V1, 0x1FBC), addiu(SP, SP, -frame),
+            sw(RA, SP, 0x10), sw(V1, SP, 0x14), jal(0x80023D58), sw(V0, SP, 0x18), lw(RA, SP, 0x10), JR_RA, addiu(SP, SP, frame)]
+
+
+def test_a_pointed_entry_whose_loads_sit_above_its_frame():
+    # The previous function's leftovers read $s0 and compute values lost before anything reads them; the real
+    # entry, which other code points at, loads two globals before opening its frame.
+    stray = [addiu(A0, 0, 4), LBU | S0 << 21 | V1 << 16 | 0x6E, addiu(V0, 0, 1)]
+    f = ef.decide(game(stray, pointer=0x8000101C, after=late_frame_body()))['f']
+    assert (f.kind, f.at, f.confidence) == ('trim_start', 0x8000101C, 'auto')
+    assert not ef.decide(game(stray, after=late_frame_body())), 'without the pointer a late frame is no entry shape'
+    # A store or a saved register written before the frame is no hoisted load: left alone.
+    stored = [sw(V0, V1, 0)] + late_frame_body()
+    assert 'f' not in ef.decide(game(stray, pointer=0x8000101C, after=stored))
+    saved = [lui(S0, 0x8007)] + late_frame_body()
+    assert 'f' not in ef.decide(game(stray, pointer=0x8000101C, after=saved))
+
+
+def test_decide_rust_parity_late_frame():
+    from decompnet.app import mcp_gateway
+    if mcp_gateway.program() is None:
+        return
+    stray = [addiu(A0, 0, 4), LBU | S0 << 21 | V1 << 16 | 0x6E, addiu(V0, 0, 1)]
+    entries = game(stray, pointer=0x8000101C, after=late_frame_body())
+    rust = ef.decide_rust(entries)
+    if rust is None:
+        return
+    assert {n: (f.kind, f.at, f.confidence) for n, f in rust.items()} == {
+        n: (f.kind, f.at, f.confidence) for n, f in ef.decide(entries).items()}

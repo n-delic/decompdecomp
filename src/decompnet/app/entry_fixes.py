@@ -22,7 +22,8 @@ The start rule. The stray words [S, E) and the real entry E = S + 4k (k <= 3) mu
   - nothing enters [S, E): no relocation from any function, no branch or jump from outside the stray words;
   - E has an entry's shape: it opens a frame (`addiu $sp,-N`) that the function's epilogue gives back and never
     opens another, or the function is a frameless leaf from E to its `jr $ra`; the straight line from E reads no
-    register a caller leaves undefined;
+    register a caller leaves undefined; when other code points at E, the frame may open after up to four words
+    that only load into temporaries (the scheduler hoisted a global's load above the prologue);
   - and either other code enters E (a callback `lui`/`addiu` pair, a `jal`, a stored word), or the stray words
     contradict being an entry outright (`contradiction`: they read a temporary nobody set, use a callee-saved
     register's value, give back a frame never taken, open a second frame, trap with `break`, load `$ra`, call out
@@ -294,6 +295,24 @@ def _frame_shape(words, start, stop=None):
     return pops == {-step} if returns else not pops
 
 
+LEAD = 4  # loads the scheduler put above the frame's `addiu $sp,-N` (a global read before `jal`)
+
+
+def _late_frame_shape(words, start, stop=None):
+    """Whether words[start:stop] is a framed function whose `addiu $sp,-N` comes after up to LEAD words that only
+    load or build values into temporaries (`lui`, `lw`, `addiu` off a register other than $sp: GCC's scheduler
+    hoists a global's load above the prologue). Asked only when other code points at `start`."""
+    for j in range(start, min(start + LEAD + 1, len(words) if stop is None else stop)):
+        if _sp_step(words[j]) is not None:
+            return j > start and _frame_shape(words, j, stop)
+        ins = rabbitizer.Instruction(words[j])
+        reads, written = _regs(ins)[:2]
+        if (ins.hasDelaySlot() or _try(ins.doesStore) or written in (None, 0, SP, RA) or SP in reads
+                or written in SAVED or not (_try(ins.doesLoad) or ins.getOpcodeName() in ('lui', 'addiu', 'ori'))):
+            return False
+    return False
+
+
 def _leaf_shape(words, start, stop=None):
     """Whether words[start:stop] is a frameless leaf: no stack moves, not a nop first, ending on `jr $ra` and its slot."""
     body = words[start:stop]
@@ -520,7 +539,7 @@ def _start(e, words, pointed, entered, returned_before, starts, owner_words):
         if any({name for name, _ in pointed.get(S + 4 * j, ())} - {e.name} for j in range(k + 1, MAX_WORDS + 1)):
             continue  # other code enters further in: that is the entry, not this one
         stop = _closed(words, S, k)
-        framed = _frame_shape(words, k, stop)
+        framed = _frame_shape(words, k, stop) or bool(callers) and _late_frame_shape(words, k, stop)
         leaf = not framed and _leaf_shape(words, k, stop)
         if not (framed or leaf):
             continue

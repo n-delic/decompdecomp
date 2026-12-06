@@ -738,6 +738,37 @@ fn frame_shape(words: &[u32], start: usize, stop: Option<usize>) -> bool {
     }
 }
 
+/// Loads the scheduler put above the frame's `addiu $sp,-N` (a global read before `jal`).
+const LEAD: usize = 4;
+
+/// Whether words[start..stop] is a framed function whose `addiu $sp,-N` comes after up to LEAD words that only
+/// load or build values into temporaries (`lui`, `lw`, `addiu`/`ori` off a register other than $sp: GCC's
+/// scheduler hoists a global's load above the prologue). Asked only when other code points at `start`
+/// (entry_fixes.py `_late_frame_shape`).
+fn late_frame_shape(words: &[u32], start: usize, stop: Option<usize>) -> bool {
+    let end = stop.unwrap_or(words.len()).min(start + LEAD + 1);
+    for j in start..end {
+        if sp_step(words[j]).is_some() {
+            return j > start && frame_shape(words, j, stop);
+        }
+        let ins = decode_insn(words[j]);
+        let op = words[j] >> 26;
+        let ok = match ins.written_gpr {
+            None | Some(0) | Some(SP) | Some(RA) => false,
+            Some(r) => !is_saved(r),
+        };
+        if !ok
+            || ins.has_delay_slot
+            || ins.does_store
+            || ins.reads_gpr.contains(&SP)
+            || !(ins.does_load || matches!(op, 9 | 13 | 15))
+        {
+            return false;
+        }
+    }
+    false
+}
+
 fn leaf_shape(words: &[u32], start: usize, stop: Option<usize>) -> bool {
     let end = stop.unwrap_or(words.len());
     if start >= end {
@@ -1096,7 +1127,8 @@ fn start_fix(
             continue;
         }
         let stop = closed(words, s, k);
-        let framed = frame_shape(words, k, Some(stop));
+        let framed = frame_shape(words, k, Some(stop))
+            || (!callers.is_empty() && late_frame_shape(words, k, Some(stop)));
         let leaf = !framed && leaf_shape(words, k, Some(stop));
         if !(framed || leaf) {
             continue;
@@ -1708,6 +1740,50 @@ mod tests {
         assert_eq!(fix.kind, "trim_start");
         assert_eq!(fix.at, 0x8000000C);
         assert_eq!(fix.confidence, "auto");
+    }
+
+    #[test]
+    fn test_trim_start_pointed_entry_with_loads_above_frame() {
+        // prev returns; func's three stray words read $s0 and lose values; the entry at func + 0xC, which a
+        // caller points at, loads two globals before `addiu $sp,-0x18` (entry_fixes.py late frame).
+        let lui = |rt: u32, imm: u32| 0x3C000000 | rt << 16 | imm;
+        let lw = |rt: u32, base: u32, off: u32| 0x8C000000 | base << 21 | rt << 16 | off;
+        let sw = |rt: u32, base: u32, off: u32| 0xAC000000 | base << 21 | rt << 16 | off;
+        let body = [
+            0x24040004, 0x9203006E, 0x24020001, // addiu a0,4; lbu v1,0x6e(s0); addiu v0,1
+            lui(2, 0x8007), lw(2, 2, 0x1FB8), lui(3, 0x8007), lw(3, 3, 0x1FBC),
+            0x27bdffe8, sw(31, 29, 0x10), sw(3, 29, 0x14), 0x0C008F56, sw(2, 29, 0x18),
+            lw(31, 29, 0x10), JR_RA, 0x27bd0018,
+        ];
+        let entry = |name: &str, vram: u32, words: &[u32], relocs: Vec<(u32, u32, u32)>| EntryInput {
+            name: name.to_string(),
+            vram,
+            code_hex: words_to_hex(words, true),
+            relocs,
+            status: "open".to_string(),
+        };
+        let input = |pointed: bool| DecideInput {
+            entries: vec![
+                entry("prev", 0x80001000, &[0x24020001, 0x24020001, JR_RA, 0], vec![]),
+                entry("f", 0x80001010, &body, vec![]),
+                entry(
+                    "caller",
+                    0x80002000,
+                    &[JR_RA, 0, 0, 0],
+                    if pointed { vec![(0, 5, 0x8000101C), (4, 6, 0x8000101C)] } else { vec![] },
+                ),
+            ],
+            big_endian: true,
+            rom_path: None,
+            image_hex: None,
+            segments: vec![],
+            reviewed: vec![],
+            stored_addrs: None,
+        };
+        let fixes = decide(input(true)).unwrap();
+        let fix = fixes.get("f").expect("expected trim_start fix");
+        assert_eq!((fix.kind.as_str(), fix.at, fix.confidence.as_str()), ("trim_start", 0x8000101C, "auto"));
+        assert!(decide(input(false)).unwrap().get("f").is_none());
     }
 
     #[test]
