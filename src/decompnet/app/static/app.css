@@ -1535,12 +1535,12 @@ th[aria-sort="ascending"] .table-sort, th[aria-sort="descending"] .table-sort { 
 #editor pre, #editor textarea { padding-left:64px; }
 .source-line { display:inline-block; min-width:100%; }
 .source-different { background:color-mix(in srgb, var(--bad, #bc3333) 16%, transparent); }
-.source-operand { background:color-mix(in srgb, var(--accent, #ffd925) 18%, transparent); }
+.source-operand { background:color-mix(in srgb, var(--accent, var(--color-brand-5)) 18%, transparent); }
 .source-gutter { position:absolute; z-index:2; top:14px; left:0; width:54px; font:12.5px/20px var(--mono); text-align:right; }
 .source-gutter > span, .source-gutter > button { display:block; width:100%; height:20px; padding:0 7px 0 0; border:0; border-radius:0; box-sizing:border-box; color:var(--muted); font:inherit; line-height:20px; text-align:right; }
 .source-gutter > button { color:var(--ink); cursor:pointer; }
 .source-instruction { border-left:3px solid var(--bad, #bc3333); padding:10px 14px; margin:12px 0; }
-.source-instruction.source-operand { border-left-color:var(--accent, #d6ad00); }
+.source-instruction.source-operand { border-left-color:var(--accent, var(--color-brand-8)); }
 .copy-text { display: grid; gap: 3px; min-width: 0; }
 .copy-path { overflow-wrap: anywhere; }
 .local-form { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
@@ -2430,7 +2430,7 @@ tr[data-gname]:hover, tr[data-gname]:focus-visible { background: var(--bg-alt); 
   padding:8px 10px; font:inherit; color:var(--text, inherit); text-align:left;
   background:var(--surface, var(--bg, #111)); border:1px solid var(--line, #444); border-radius:6px; cursor:pointer;
 }
-.project-picker-trigger:focus-visible { outline:2px solid var(--accent, #f2c94c); outline-offset:1px; }
+.project-picker-trigger:focus-visible { outline:2px solid var(--accent, var(--color-brand-6)); outline-offset:1px; }
 .project-picker-trigger:disabled { opacity:.55; cursor:not-allowed; }
 .project-picker-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .project-picker-caret { flex:none; opacity:.7; }
