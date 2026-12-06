@@ -1843,6 +1843,14 @@ static void f3dex2(uint8_t op, uint32_t w0, uint32_t w1) {
         if (index == 8)
             for (int i = 0; i < 3; i++) { vp_scale[i] = (int16_t)rd16(a + i * 2); vp_trans[i] = (int16_t)rd16(a + 8 + i * 2); }
         else if (index == 10) set_light(offset / 24 - 2, a); /* the look-at X and Y at 0 and 24, LIGHT_1 at 48 */
+        else if (index == 14) { /* G_MV_MATRIX (gSPForceMatrix): the combined matrix as a ready-made Mtx. It stays
+               until the next G_MTX or G_POPMTX rebuilds it from the stacks, as on the RSP; lighting and texture
+               generation keep using the model view. (LibUltraShip's patch 0003 by soulsdweeb212, MIT, fixes the same
+               omission in Fast3D: a game that places every 3D object this way never sends G_MTX.) */
+            float m[16];
+            matrix_read(a, m);
+            memcpy(mvp, m, sizeof m);
+        }
         break; }
     case 0xDB: moveword((w0 >> 16) & 0xFF, w0 & 0xFFFF, w1, 24); break;
     case 0x04: branch_z((int)(w0 & 0xFFF) / 2, w1); break;   /* G_BRANCH_Z: the far model only when it's far */

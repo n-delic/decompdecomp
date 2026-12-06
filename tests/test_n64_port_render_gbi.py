@@ -277,6 +277,65 @@ def test_g_mw_matrix_rewrites_one_element_of_the_combined_matrix(renderer, tmp_p
     assert out.pixel(20, H // 2) == (0, 0, 0)
 
 
+def test_f3dex2_force_matrix_replaces_the_combined_matrix(renderer, tmp_path):
+    """gSPForceMatrix in F3DEX2 is a G_MOVEMEM of a 64-byte Mtx to G_MV_MATRIX (14): vertices after it use that
+    matrix, with no G_MTX. A half-size matrix makes the screen-wide quad cover only the middle half. The renderer
+    ignored the command (Fast3D in LibUltraShip did too: its patch 0003), so the quad filled the screen."""
+    mem = Memory()
+    g = Gfx(mem)
+    _f3dex2_start(mem, g)
+    g.othermode(6 << 9, 0)
+    g(*SHADE)
+    g(0xD9000000, 0x200000)
+    half = mem.put(matrix([0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]))
+    g(0xDC380000 | 14, 0x80000000 | half)
+    g(0x01000000 | 4 << 12 | 4 << 1, 0x80000000 | _screen_quad(mem, [0xFF0000FF] * 4))
+    g(0x06000204, 0x00000406)
+    g(0xDF000000)
+    out, _ = run(renderer, mem, tmp_path, g.end())
+    assert out.pixel(W // 2, H // 2) == (31, 0, 0)
+    assert out.pixel(20, H // 2) == (0, 0, 0)
+    assert out.pixel(W // 2, 20) == (0, 0, 0)
+
+
+def test_shade_alpha_is_a_colour_combiner_input(renderer, tmp_path):
+    """G_CCMUX_SHADE_ALPHA (11) as the multiplier: (1 - 0) * shade alpha is grey at the vertices' alpha. (A game that
+    lights its models on the CPU writes the brightness into the vertex alpha; LibUltraShip's Fast3D read 0 there,
+    its patch 0008, and drew them black.)"""
+    mem = Memory()
+    g = Gfx(mem)
+    _f3dex2_start(mem, g)
+    g.othermode(6 << 9, 0)
+    g(*combine(6, 15, 11, 7, 7, 7, 7, 4))
+    g(0xD9000000, 0x200000)
+    g(0x01000000 | 4 << 12 | 4 << 1, 0x80000000 | _screen_quad(mem, [0xFF000080] * 4))
+    g(0x06000204, 0x00000406)
+    g(0xDF000000)
+    out, _ = run(renderer, mem, tmp_path, g.end())
+    r, gr, b = out.pixel(W // 2, H // 2)
+    assert r == gr == b and 15 <= r <= 17
+
+
+def test_modify_vertex_changes_colour_and_screen_place(renderer, tmp_path):
+    """G_MODIFYVTX (0x02) after G_VTX: the colour (0x10), then the screen x and y (0x18, 2 fraction bits). The quad's
+    vertex 0 moved to the screen's middle makes the top left corner empty (LibUltraShip's patch 0004 covers the
+    fields Fast3D ignored)."""
+    mem = Memory()
+    g = Gfx(mem)
+    _f3dex2_start(mem, g)
+    g.othermode(6 << 9, 0)
+    g(*SHADE)
+    g(0xD9000000, 0x200000)
+    g(0x01000000 | 4 << 12 | 4 << 1, 0x80000000 | _screen_quad(mem, [0xFF0000FF] * 4))
+    g(0x02100000 | 0, 0x00FF00FF)                              # vertex 0's colour: green
+    g(0x02180000 | 0, (W // 2 * 4) << 16 | (H // 2 * 4))       # vertex 0 at the screen's middle
+    g(0x06000204, 0x00000406)
+    g(0xDF000000)
+    out, _ = run(renderer, mem, tmp_path, g.end())
+    assert out.pixel(8, 8) == (0, 0, 0)
+    assert out.pixel(W - 20, H - 20)[0] > 0
+
+
 # ---------------------------------------------------------------- the RDP
 
 NO_DITHER = 3 << 6 | 6 << 9  # other mode H: G_CD_DISABLE, and G_TC_FILT as games set it (0 is YUV convert)

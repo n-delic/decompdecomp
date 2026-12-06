@@ -992,6 +992,25 @@ each differing picture as console, port and difference. What it can't do: the em
 the browser build still have no pixel reference; a game that needs its own seeds replayed (a port-only override, `PORT_SEED_REPLAY`)
 still shows those pictures as differences until it has one.
 
+### Renderer fixes borrowed from a LibUltraShip project
+
+The MIT-licensed turnbuckle-dive (soulsdweeb212) patches LibUltraShip's Fast3D for an N64 game with
+`hello --check`, a test picture of each fix: gSPForceMatrix's matrix (0003), every field gSPModifyVertex changes (0004),
+the palette type from gDPSetTextureLUT (0005), a palette lookup for 4 and 8-bit texels of every format (0006), a bound
+texture cache (0007), shade alpha as a combiner input (0008), a cached texture decoded again when its bytes change
+(0009), and masked textures wrapped as the RDP does (0012). We don't build LibUltraShip: the `libultraship` runtime is
+only listed in `port.py` (pinned at a3f1e102 for the function list), and the exports render with `port_wasm/render.c`
+or RT64. So nothing pins those patches, and they don't apply to a3f1e102 anyway (0003, 0006, 0009 and 0012 need a
+newer interpreter; 0001, 0002, 0004, 0005, 0007 and 0008 apply). If we ever build LibUltraShip, take them from that
+repository (MIT) at the commit it patches.
+
+Our renderer is a software RDP with TMEM, so most of those bugs can't exist in it: it reads palettes for any 4 and 8-bit
+tile while TLUT is on, reads the palette type from other mode H, has shade alpha as a combiner input, takes all four
+G_MODIFYVTX fields, wraps by mask in the RDP's order, and has no texture cache. One was missing: F3DEX2's
+gSPForceMatrix (G_MOVEMEM index 14), which now replaces the combined matrix until the next G_MTX (GBI 1's form was
+already handled). The renderer tests (`tests/test_n64_port_render_gbi.py`) cover it, shade alpha and G_MODIFYVTX's
+colour and screen place.
+
 ### What a per-task picture can't tell (a second route's car-selection screen)
 
 Frame 1204 of a menu route differed by 63% between the console and the port, and the cause was not a rendering fault.
