@@ -173,3 +173,40 @@ def test_a_run_whose_port_never_reached_the_frames_is_an_error_not_a_clean_resul
     assert "never reached 5 of the 6 frames" in picture_check.stalled(most)
     assert picture_check.stalled([{"task": 1, "missing": "port"}]) is not None
     assert picture_check.stalled([]) is None
+
+
+def test_check_passes_lockstep_to_the_comparison_and_keeps_it_in_the_settings(tmp_path, monkeypatch):
+    """Lockstep from the Porting tab reaches frame_compare.compare_run and is saved with the run."""
+    import decompnet.app.analysis_image as analysis_image
+    from decompnet.port import frame_compare as fc
+    from decompnet.port.wasm import build, play
+
+    class Emu:
+        installed = staticmethod(lambda: tmp_path)
+
+    class Console:
+        name = "N64"
+        emulator = Emu
+
+    class Progress:
+        def view(self):
+            import contextlib
+            return contextlib.nullcontext()
+
+    class Net:
+        progress = Progress()
+        project_row = staticmethod(lambda slug: {"root": str(tmp_path), "id": 1})
+        console = staticmethod(lambda proj: Console)
+        is_rom = staticmethod(lambda proj: True)
+
+    seen = {}
+    monkeypatch.setattr(play, "game", lambda net, slug: (tmp_path / "repo", {}, tmp_path / "rom.z64"))
+    monkeypatch.setattr(play, "inputs", lambda net, slug, log: {})
+    monkeypatch.setattr(analysis_image, "original_path", lambda proj, cfg: tmp_path / "orig.z64")
+    monkeypatch.setattr(build, "build", lambda *a, **kw: tmp_path / "prog")
+    monkeypatch.setattr(fc, "compare_run", lambda *a, **kw: seen.update(kw) or [{"task": 1, "image": 0, "differ_pct": 0.0, "file": "a.png"}])
+    picture_check.check(Net(), "x", 6000, "", 3, True, True, log=lambda *a: None)
+    assert seen["lockstep"] is True
+    assert json.loads(picture_check.results_file(tmp_path).read_text())["settings"]["lockstep"] is True
+    picture_check.check(Net(), "x", 6000, "", 3, True, log=lambda *a: None)
+    assert seen["lockstep"] is False

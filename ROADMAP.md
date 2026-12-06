@@ -1922,7 +1922,7 @@ looks it up by name only). Neither has been run on a real game here.
 Lockstep with the reference emulator (`--lockstep` in `tools/n64_frame_compare.py`, `--idle-random` in the side-by-side
 viewer): the emulator's idle thread's `guRandom` call is found in a short run's RAM and patched to a nop (`EMU_PATCH`, pure
 interpreter), the port runs with `PORT_IDLE_RANDOM=0`, and frames pair by count. Left: not run against a built emulator or
-a real game yet, the Check pictures panel (`app/picture_check.py`) doesn't offer it, and a game whose idle thread doesn't
+a real game yet (Check pictures offers it as a checkbox, `app/picture_check.py`), and a game whose idle thread doesn't
 loop on a bare `guRandom` call isn't recognised (it says so and compares as before).
 
 ### Library functions a person confirms, for the port

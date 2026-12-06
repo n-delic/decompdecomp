@@ -75,7 +75,7 @@ def stalled(results: list[dict]) -> str | None:
 
 
 def check(net, slug: str, tasks: int = 6000, inputs: str = "", tolerance: int = TOLERANCE, pace: bool = True,
-          log=print) -> dict:
+          lockstep: bool = False, log=print) -> dict:
     """Run the comparison (a background job): the summary, saved in results_file."""
     from ..port import frame_compare
     from ..port.wasm import build, play
@@ -116,7 +116,7 @@ def check(net, slug: str, tasks: int = 6000, inputs: str = "", tolerance: int = 
     try:
         results = frame_compare.compare_run(program, rom, chosen, inputs.strip(), work, out, tolerance=int(tolerance),
                                             pace=pace, seeds_at=seeds_at, stop=stop.is_set, progress=progress,
-                                            console_rom=console_rom)
+                                            console_rom=console_rom, lockstep=bool(lockstep))
     finally:
         shutil.rmtree(work, ignore_errors=True)  # the RAM dumps: 8 MB each
     if stop.is_set():
@@ -125,7 +125,7 @@ def check(net, slug: str, tasks: int = 6000, inputs: str = "", tolerance: int = 
     if unreached:
         raise NetworkError(unreached)
     saved = {"at": time.time(), "settings": {"tasks": int(tasks), "input": inputs.strip(), "tolerance": int(tolerance),
-                                             "pace": bool(pace)}, "pictures": results}
+                                             "pace": bool(pace), "lockstep": bool(lockstep)}, "pictures": results}
     tmp = results_file(root).with_suffix(".tmp")
     tmp.write_text(json.dumps(saved, indent=1), encoding="utf-8")
     os.replace(tmp, results_file(root))

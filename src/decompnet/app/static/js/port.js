@@ -945,7 +945,7 @@ async function checkPictures(existing = null) {
   if (existing?.progress) updateWorkProgress(log, existing.progress);
   try {
     const body = { slug, tasks: Number($("portPicturesTasks").value) || 6000, input: $("portPicturesInput").value || "",
-                   tolerance: Number($("portPicturesTolerance").value) };
+                   tolerance: Number($("portPicturesTolerance").value), lockstep: !!$("portPicturesLockstep")?.checked };
     const result = existing ? { job: existing.id } : await api("/api/picture-check", { method: "POST", body });
     if (result.job) { picturesJob = result.job; await followJob(result.job, log, null, () => S.slug === slug); }
   } catch (error) {

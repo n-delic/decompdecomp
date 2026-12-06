@@ -615,10 +615,11 @@ def register(app: App) -> None:
             raise NetworkError("The tolerance is 0 to 8 pixels")
         text = str(data.get("input") or "")[:20000]
         pace = data.get("pace") is not False
+        lockstep = bool(data.get("lockstep"))
         with jobs._lock:
             if (running := jobs.active(("picture-check",), project=slug)):  # a second click follows the run: two would clear each other's folder
                 return {"job": running["id"]}
-            return {"job": jobs.start("picture-check", lambda log: picture_check.check(net, slug, tasks, text, tolerance, pace, log=log),
+            return {"job": jobs.start("picture-check", lambda log: picture_check.check(net, slug, tasks, text, tolerance, pace, lockstep, log=log),
                                       project=slug)}
 
     def p_state_check(slug, request, data):
