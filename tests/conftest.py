@@ -206,3 +206,11 @@ if os.environ.get("DECOMP_TEST_OFFLOAD") == "1":  # a whole run with the repair 
 # The match-function skill has a scripts/mcp.py, and tests put that folder first on sys.path; import the real MCP
 # package now so a later `import mcp` in the app never finds the script instead.
 import mcp  # noqa: E402,F401
+
+
+@pytest.fixture(autouse=True)
+def _unbuffered_tool_counts(monkeypatch):
+    """Tool-call counts are buffered for FLUSH_SECONDS in the app; tests read them straight after a call, so they
+    write at once here. A test of the buffer itself sets FLUSH_SECONDS back up."""
+    from decompnet.app import tool_policy
+    monkeypatch.setattr(tool_policy, 'FLUSH_SECONDS', 0.0)

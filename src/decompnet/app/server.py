@@ -27,6 +27,7 @@ from .. import agents as kinds
 from .. import hostenv, wine
 from ..network import NetworkError
 from . import (
+    agent_shutdown,  # noqa: F401  # imported now, not at quit: an AppImage's files can be gone by then
     agents,
     collab,
     library_skew,  # noqa: F401  (noting the library versions at startup is its import's job)
@@ -34,6 +35,7 @@ from . import (
     progress,
     routes,
     saves,
+    tool_policy,
     tools,
     updates,
     window,
@@ -122,6 +124,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         stopped=bounded('Saving agent recovery and releasing claims',lambda notify:manager.shutdown(notify=notify),30)
         if net.attempt_workers is not None:
             bounded('Stopping compile and judge workers',lambda _:net.attempt_workers.close(),5)
+        # Tool-call counts are buffered for FLUSH_SECONDS: a quit soon after the agents' last calls lost them.
+        bounded('Saving tool usage counts',lambda _:tool_policy.flush(net),3)
         if stopped:
             bounded('Saving remaining project progress',lambda notify:flush_progress(status,notify),max(0,deadline-time.monotonic()))
         else:
