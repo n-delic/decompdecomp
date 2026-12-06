@@ -4,9 +4,6 @@ import re
 import sys
 from pathlib import Path
 
-import pytest
-import yaml
-
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("bump_library", ROOT / "tools" / "bump_library.py")
 bump = importlib.util.module_from_spec(spec)
@@ -94,37 +91,17 @@ def test_main_reports_a_current_pin_and_rewrites_a_stale_one(monkeypatch, tmp_pa
     assert f"{major}.{minor}.{patch + 3}" not in bump.PIN_FILE.read_text()  # --check writes nothing
 
 
-@pytest.fixture
-def workflow():
-    return yaml.safe_load((ROOT / ".github" / "workflows" / "library-pin.yml").read_text())
-
-
-def test_the_workflow_runs_on_a_schedule_by_hand_and_pushes_directly_with_its_own_token(workflow):
-    triggers = workflow.get(True) or workflow["on"]  # YAML reads a bare `on` as true
-    assert "schedule" in triggers and "workflow_dispatch" in triggers
-    assert workflow["permissions"] == {"contents": "write", "issues": "write"}
-    text = (ROOT / ".github" / "workflows" / "library-pin.yml").read_text()
-    assert "secrets." not in text  # needs no secret
-    steps = workflow["jobs"]["pin"]["steps"]
-    push = next(s for s in steps if s.get("name") == "Push the pin to main")
-    assert push["if"] == "steps.bump.outputs.version != ''"
-    assert "git push origin HEAD:refs/heads/main" in push["run"].splitlines()
-    assert "git add src/decompnet/repair_library.toml" in push["run"]
-    assert "uv lock" not in text  # the Python package pin stays at 0.6.716
-    assert "gh pr " not in text and "git tag" not in text
-
-
-def test_the_workflow_fails_loudly_when_a_family_is_not_wired_but_not_when_smoke_tests_pass(workflow):
-    steps = workflow["jobs"]["pin"]["steps"]
-    wiring = next(s for s in steps if s.get("id") == "wiring")
-    assert wiring["continue-on-error"] is True  # the pin still lands: wiring needs the new tag installed
-    loud = next(s for s in steps if "Fail loudly" in s.get("name", ""))
-    assert "steps.wiring.outcome == 'failure'" in loud["if"] and "exit 1" in loud["run"]
-    assert "GITHUB_STEP_SUMMARY" in loud["run"] and "|| echo" in loud["run"]  # issues are off in this repository
-    smoke = next(s for s in steps if "Smoke" in s.get("name", ""))
-    assert "continue-on-error" not in smoke  # a smoke failure stops the pin
-    order = [s.get("name") or s.get("id") or s.get("run", "")[:20] for s in steps]
-    assert order.index(smoke["name"]) < order.index("Push the pin to main")
+def test_the_pin_moves_by_a_local_script_not_a_workflow_or_uv_sync():
+    """The scheduled library-pin workflow stalled for days, so the pin moves by tools/pin_library.sh, run by hand: smoke
+    tests stop it, the wiring test only warns, and it lands through a pull request like any change."""
+    assert not (ROOT / ".github" / "workflows" / "library-pin.yml").exists()
+    script = (ROOT / "tools" / "pin_library.sh").read_text()
+    assert "worktree add" in script and "origin/main" in script
+    assert "tests/test_decomprepair.py" in script and "set -euo pipefail" in script
+    assert "test_library_family_wiring.py; then" in script  # a warning, not a stop
+    assert "git add src/decompnet/repair_library.toml" in script and "gh pr merge --squash" in script
+    assert "uv lock" not in script and "git tag" not in script  # the Python package pin stays at 0.6.716
+    assert "pin_library" not in (ROOT / "build_backend.py").read_text()  # never from uv sync
 
 
 TAGS = "\n".join(f"{'a' * 40}\trefs/tags/v0.5.{n}" for n in (640, 641, 642))

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Move decompdecomp's pin of the decomp-repair library to its newest release tag (the library-pin workflow's step).
+"""Move decompdecomp's pin of the decomp-repair library to its newest release tag (tools/pin_library.sh's step).
 
 Agents used to tag the library and bump the pin by hand, racing each other for tag numbers (AGENTS.md, "Agents"). The
-library now releases itself (its release workflow tags each batch of merged changes), and .github/workflows/library-pin.yml
-calls this to find the newest tag and rewrite the pin; the workflow then runs the tests and pushes it to main.
+library now releases itself (its release workflow tags each batch of merged changes), and tools/pin_library.sh (run by hand;
+the scheduled workflow stalled) calls this to rewrite the pin, then runs the tests and lands it through a pull request.
 
 The pin is src/decompnet/repair_library.toml: the library is pure Rust since v0.6.717, and the app builds that source
 (app/native_library.py). Its `version`, `ref` (the tag's commit), `url` and `sha256` move together. The Python package

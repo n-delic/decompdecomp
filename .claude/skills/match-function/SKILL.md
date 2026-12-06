@@ -14,8 +14,8 @@ description: Match one or a batch of open functions by hand against the running 
 - **Haiku: never change the repo and never open a PR.** Write the repair report instead (the symptom, the exact C
   before/after, the profile, which function it fixed) in `report_repair` and in your final report; a Sonnet builder
   implements it. **Every other model (Sonnet, Opus, ...): land the repair as a merged PR** (a decomp-repair family or
-  an app change; follow the flow in AGENTS.md: decomp-repair PR, release tag, then the pin PR the library-pin workflow
-  opens), so the Deep Permuter finds the match by itself next time. Step 5 below is that flow.
+  an app change; follow the flow in AGENTS.md: decomp-repair PR, release tag, then the pin PR from
+  `bash tools/pin_library.sh`), so the Deep Permuter finds the match by itself next time. Step 5 below is that flow.
 - No `try_compiler` and no compiler ranges. The app's `compiler_experiments` trials plus `suggest` (First moves) are the
   way to change a function's profile. The brief's "Closer attempt under another compiler profile" is where to start
   when it is there; before giving up on C that is closer under another profile (`fast_judge.py` records nothing), run it
@@ -964,8 +964,8 @@ When the user asks to match a batch of open functions that survived the Deep Per
 - A change here needs its PR (AGENTS.md): branch `<type>/<name>`, test, `uv run ruff check`, merged after creation.
   Say in the PR which features you ran and how. **Never tag the library or bump its pin yourself.** Merge the library PR
   with no version bump and no tag; its release workflow tags the merge (it runs on every merge, and `gh workflow run
-  release -R RetroReversing/decomp-repair` starts it at once), and the library-pin workflow here opens and merges the pin
-  PR (`gh workflow run library-pin`); once the pin is on origin/main the app runs the module by itself
+  release -R RetroReversing/decomp-repair` starts it at once), and `bash tools/pin_library.sh` here opens and merges the pin
+  PR; once the pin is on origin/main the app runs the module by itself
   (`git fetch -q origin && git show origin/main:pyproject.toml | grep decomprepair`). Run the module in the app's own
   paths from your worktree after `setup.py sync`. While CI runs, keep the next independent local experiment ready
   without changing a worktree used by an active judge. A run's "No module named decomprepair.<x>" means the pinned

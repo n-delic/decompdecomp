@@ -483,7 +483,7 @@ compiler = Compiler()
 
 def _newer_release(pin: dict, timeout: float = 5) -> str | None:
     """The newest vX.Y.Z tag of the library when it is newer than the pin's `version`, else None (also offline, no git,
-    DECOMP_CHECK_LIBRARY=0). Only a notice: the pin moves on main (.github/workflows/library-pin.yml, tools/bump_library.py),
+    DECOMP_CHECK_LIBRARY=0). Only a notice: the pin moves on main (tools/pin_library.sh, run by hand),
     never in a checkout during `uv sync`, so a sync never leaves the user's checkout with a changed tracked file."""
     if os.environ.get("DECOMP_CHECK_LIBRARY", "").lower() in ("0", "off", "false", "no"):
         return None
@@ -527,6 +527,6 @@ def sync_report() -> list[str]:
     else:
         lines = [f"decomp-repair {label}: not built now (no cargo or no network); the app builds it when it starts"]
     if newer := _newer_release(pin):
-        lines.append(f"decomp-repair v{newer} is released (pinned: {label}); main's pin follows it "
-                     "(library-pin workflow), or run `uv run python tools/bump_library.py` to try it here")
+        lines.append(f"decomp-repair v{newer} is released (pinned: {label}); run `bash tools/pin_library.sh` "
+                     "to test it and move main's pin")
     return lines
