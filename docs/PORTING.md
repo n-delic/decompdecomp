@@ -1127,6 +1127,12 @@ gSPForceMatrix (G_MOVEMEM index 14), which now replaces the combined matrix unti
 already handled). The renderer tests (`tests/test_n64_port_render_gbi.py`) cover it, shade alpha and G_MODIFYVTX's
 colour and screen place.
 
+Our own `hello --check`: `tests/n64_render_selftest.py` builds one homemade display list (no game data) that draws a grid
+of 40x40 cells through `render.c`: gSPForceMatrix, G_MODIFYVTX's colour and screen place, CI4 and CI8 through RGBA16 and IA16
+palettes, and IA4 and IA8 with the palette on and off, each with its expected colours beside it
+(`tests/test_n64_port_render_selftest.py` runs it). `uv run python tools/n64_render_selftest.py --out picture.png` draws it,
+writes the picture and names the cells that are wrong, for a change to the renderer that the unit tests don't reach.
+
 ### What a per-task picture can't tell (a second route's car-selection screen)
 
 Frame 1204 of a menu route differed by 63% between the console and the port, and the cause was not a rendering fault.
