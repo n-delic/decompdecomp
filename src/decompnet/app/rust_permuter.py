@@ -88,10 +88,11 @@ def _supports(exe):
             _PROBED[key + '#arm'] = _PROBED[key + '#native'] and 'judge plans: mips, arm' in text
             _PROBED[key + '#rank'] = _PROBED[key] and '--rank-immediates' in text
             _PROBED[key + '#objdiff'] = _PROBED[key + '#native'] and '--draft-source' in text and 'objdiff' in text
+            _PROBED[key + '#extend'] = _PROBED[key] and '--extend-minutes' in text
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = _PROBED[key + '#records'] = False
             _PROBED[key + '#seeds'] = _PROBED[key + '#arm'] = _PROBED[key + '#expand'] = _PROBED[key + '#rank'] = False
-            _PROBED[key + '#trials'] = _PROBED[key + '#climb'] = _PROBED[key + '#objdiff'] = False
+            _PROBED[key + '#trials'] = _PROBED[key + '#climb'] = _PROBED[key + '#objdiff'] = _PROBED[key + '#extend'] = False
     return _PROBED[key]
 
 
@@ -962,6 +963,20 @@ def _acquire(semaphore, function_log):
         function_log.check_cancel()
 
 
+def extend_arguments(exe, function_log, base):
+    """The flags that let a verified improvement earn the whole budget again, as the Python search's `_grant` does: the candidates and
+    minutes spent reaching it are added back, so a search that keeps improving keeps going and one that stalls ends a full budget after
+    its last improvement. `base`: what the caller was given before its first moves. None when there is no base, a caller caps the run
+    (`maximum_seconds`: release repairs and maintenance own their budget and get no more, as in the Python search), the gateway is
+    older, or `DECOMP_RUST_EXTEND=off`."""
+    if not base or getattr(function_log, 'maximum_seconds', None) is not None:
+        return []
+    if os.environ.get('DECOMP_RUST_EXTEND', '').strip().lower() in DISABLED or not _supports(exe) or not _PROBED.get(str(exe) + '#extend'):
+        return []
+    minutes, variants = base
+    return ['--extend-minutes', f'{float(minutes):g}', '--extend-variants', str(max(1, int(variants)))]
+
+
 def run(net, slug, name, *arguments, **options):
     """The search's result dict, or raises `Unavailable` (then the Python search runs). Stop raises what `check_cancel` raises.
 
@@ -981,8 +996,9 @@ def _stored(net, slug, name):
 
 
 def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_profiles=1, *, rank_candidates=False, all_repairs=False,
-               seed=None, maximum=None, learnt=False, relocated=False, diff_gated=False):
-    """`run` itself."""
+               seed=None, maximum=None, learnt=False, relocated=False, diff_gated=False, base=None):
+    """`run` itself. `base`: (minutes, candidates) the caller was given before its first moves; with it, and a gateway that can, a
+    verified improvement earns that budget again (`extend_arguments`)."""
     why = _eligible(net, slug, rank_candidates, all_repairs)
     if why:
         raise Unavailable(why, quiet=True)
@@ -1005,6 +1021,7 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
                '--max-variants', str(int(max_variants)), '--profile', str(int(compiler_profiles))]
     if seed is not None:
         command += ['--seed', str(int(seed))]
+    command += extend_arguments(exe, function_log, base)
     # The child owns the loop, the budgets and Stop; the app's own judge (deep_judge_worker, one child per worker) compiles, links
     # and compares, so a match is what the app says is byte-identical and every attempt is written by the code that always did.
     judge_argv = [process_names.python('deep-judge', slug), '-m', 'decompnet.app.deep_judge_worker', '--db', str(net.store.path),
@@ -1032,7 +1049,8 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
     started = time.monotonic()
     process = native = seeds_folder = None
     state = {'tried': 0, 'best': fn['best_score'], 'match': None, 'done': None, 'started': False,
-             'start': fn['best_score'], 'n_insns': dict(fn).get('n_insns')}
+             'start': fn['best_score'], 'n_insns': dict(fn).get('n_insns'), 'limit': int(max_variants), 'budget_s': minutes * 60.0,
+             'extensions': 0}
     try:
         function_log.check_cancel()
         native = _native_judge(exe, net, slug, name)
@@ -1123,8 +1141,11 @@ def _hung(function_log, errors, state, quiet):
 
 
 def _loop(process, events, errors, state, function_log, minutes, max_variants, started):
-    """Read the child's reports until it says `done`, the budget plus grace runs out, or Stop."""
-    deadline = started + minutes * 60 + GRACE_SECONDS
+    """Read the child's reports until it says `done`, the budget plus grace runs out, or Stop. The budget is what the child says it has now
+    (`state['budget_s']`, `state['limit']`): a verified improvement earns the whole budget again (extend_arguments), and neither the card
+    nor the deadline here may keep showing the budget the search started with."""
+    state.setdefault('budget_s', minutes * 60.0)
+    state.setdefault('limit', int(max_variants))
     last_line = 0.0
     last_event = time.monotonic()
     while True:
@@ -1134,16 +1155,16 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
             process.stop()  # (Stop: the child saves what it verified, then says done; `end` waits for that)
             raise
         now = time.monotonic()
-        if now > deadline:
+        if now > started + state['budget_s'] + GRACE_SECONDS:
             _hung(function_log, errors, state, now - last_event)
-            raise NetworkError(f'The Rust search ran {GRACE_SECONDS:.0f} seconds past its {minutes:g}-minute budget and was stopped. '
+            raise NetworkError(f"The Rust search ran {GRACE_SECONDS:.0f} seconds past its {state['budget_s'] / 60:g}-minute budget and was stopped. "
                                'Its verified improvements are saved; start the search again to continue.')
         try:
             event = events.get(timeout=POLL_SECONDS)
         except queue.Empty:
             quiet = time.monotonic() - last_event
             if quiet >= QUIET_SECONDS:
-                _waiting(function_log, state, quiet, minutes, max_variants, started)
+                _waiting(function_log, state, quiet, state['budget_s'] / 60, state['limit'], started)
                 if time.monotonic() - last_line >= PROGRESS_LINE_SECONDS:
                     last_line = time.monotonic()
                     function_log(f"Rust search: no report for {quiet:.0f} s ({state['tried']:,} tried so far); its compiles or "
@@ -1167,22 +1188,34 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
                     _WARNED.add(warning)
                     log.warning(warning)
         elif kind == 'progress':
+            if event.get('limit') is not None:  # the budget as it stands now (it grows with each verified improvement)
+                state['limit'] = int(event['limit'])
+            if event.get('budget_s') is not None:
+                state['budget_s'] = float(event['budget_s'])
             state['tried'] = int(event.get('tried') or state['tried'])
             if event.get('best') is not None:
                 if state['best'] is not None and event['best'] < state['best']:
                     state['improvements'] = state.get('improvements', 0) + 1
                 state['best'] = event['best']
-            _progress(function_log, event, minutes, max_variants, state.get('start'), state.get('n_insns'), state.get('improvements', 0))
+            _progress(function_log, event, state['budget_s'] / 60, state['limit'], state.get('start'), state.get('n_insns'), state.get('improvements', 0))
             now = time.monotonic()
             if now - last_line >= PROGRESS_LINE_SECONDS:
                 last_line = now
                 function_log(f"Rust search: {state['tried']:,} tried, best {event.get('best')}, {event.get('family') or 'starting'}.")
+        elif kind == 'extended':
+            state['extensions'] = int(event.get('extensions') or state['extensions'])
+            state['limit'] = int(event.get('limit') or state['limit'])
+            state['budget_s'] = float(event.get('budget_s') or state['budget_s'])
+            function_log(f"Budget extended after an improvement (best {event.get('best')}): up to {state['limit']:,} candidates, "
+                         f"{float(event.get('added_s') or 0):.0f} more seconds (extension {state['extensions']}).")
         elif kind == 'match':
             state['match'] = event
         elif kind == 'done':
             state['done'] = event
             state['tried'] = int(event.get('tried') or state['tried'])
             state['reused'] = int(event.get('reused') or 0)
+            state['extensions'] = int(event.get('extensions') or state['extensions'])
+            state['extra_variants'] = int(event.get('extra_variants') or 0)
             if event.get('best') is not None:
                 state['best'] = event['best']
             return
@@ -1215,7 +1248,9 @@ def _result(net, slug, name, before, state, function_log, started):
             'refinement_rounds': 0, 'matched': matched or current['status'] == 'matched', 'engine': 'rust',
             'starting_score': before['best_score'], 'best_score': current['best_score'],
             'improvements': int(current['best_score'] is not None and (before['best_score'] is None or current['best_score'] < before['best_score'])),
-            'elapsed': round(time.monotonic() - started, 1)}
+            'elapsed': round(time.monotonic() - started, 1),
+            # what the budget grew by (the Python search's own result carries the same two keys)
+            'extensions': int(state.get('extensions') or 0), 'extra_variants': int(state.get('extra_variants') or 0)}
 
 
 def _room_note(net, slug, name, fn, result, function_log):

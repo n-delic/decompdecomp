@@ -746,6 +746,24 @@ pub struct Options {
     pub trials: Option<Arc<crate::deep_trials::TrialCache>>,
     /// How long after the budget the watchdog ends a search whose loop is stuck in an engine call (after Stop: at most `FORCE_AFTER_STOP`).
     pub force_after: Duration,
+    /// `--extend-minutes` and `--extend-variants`: the whole budget the caller was given before its first moves. A verified improvement
+    /// earns that budget again from there, as `Search._grant` does in the Python search (deep_permuter.py): the candidates spent reaching
+    /// it are added back and the clock restarts, so a search that keeps improving keeps going and one that stalls ends a full budget after
+    /// its last improvement. None: no extension (a caller that caps the run owns its budget).
+    pub extend: Option<(f64, u64)>,
+}
+
+/// `Search._grant`: what a verified improvement does to the budget. `limit` is the candidates this search may dispatch, `deadline_ms`
+/// the time it may run (milliseconds since it began); `dispatched` and `elapsed_ms` are what it has used. The candidates and time spent
+/// reaching the improvement are added back: the limit becomes `dispatched + base_variants` and the deadline `elapsed + base_minutes`,
+/// each never lower than it was. None when that changes nothing (the Python search ignores a gain of under a second).
+pub fn grant(limit: u64, deadline_ms: u64, dispatched: u64, elapsed_ms: u64, base_minutes: f64, base_variants: u64) -> Option<(u64, u64)> {
+    let new_limit = limit.max(dispatched + base_variants);
+    let new_deadline = deadline_ms.max(elapsed_ms + (base_minutes.max(0.0) * 60_000.0) as u64);
+    if new_limit == limit && new_deadline <= deadline_ms + 1000 {
+        return None;
+    }
+    Some((new_limit, new_deadline))
 }
 
 pub type Out = Arc<Mutex<Box<dyn Write + Send>>>;
@@ -784,7 +802,9 @@ impl Counters {
 }
 
 struct Watch {
-    deadline: Instant,
+    started: Instant,
+    /// The budget's end in milliseconds since `started`: the loop moves it when an improvement earns the budget again.
+    deadline_ms: Arc<AtomicU64>,
     force_after: Duration,
     stop: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
@@ -811,7 +831,7 @@ fn watchdog(watch: Watch) {
                 stop_seen.get_or_insert(now);
             }
             let over_stop = stop_seen.map_or(false, |at| now >= at + watch.force_after.min(FORCE_AFTER_STOP));
-            let over_budget = now >= watch.deadline + watch.force_after;
+            let over_budget = now >= watch.started + Duration::from_millis(watch.deadline_ms.load(Ordering::Relaxed)) + watch.force_after;
             if !(over_stop || over_budget) {
                 continue;
             }
@@ -856,7 +876,9 @@ pub struct Outcome {
 /// back, until a match, the budget, an exhausted engine, a stop or a fatal judge. Always emits `done` last.
 pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, options: &Options, stop: &Arc<AtomicBool>, out: &Out) -> Outcome {
     let started = Instant::now();
-    let deadline = started + Duration::from_secs_f64(options.minutes.max(0.0) * 60.0);
+    let deadline_ms = Arc::new(AtomicU64::new((options.minutes.max(0.0) * 60_000.0) as u64));
+    let limit = std::cell::Cell::new(options.max_variants); // the candidates this search may dispatch: an improvement can raise it
+    let extensions = std::cell::Cell::new(0u64);
     let (task_tx, task_rx) = mpsc::channel::<Candidate>();
     let task_rx = Arc::new(Mutex::new(task_rx));
     let (result_tx, result_rx) = mpsc::channel::<(Candidate, Verdict)>();
@@ -883,7 +905,7 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
     drop(result_tx);
     let finished = Arc::new(AtomicBool::new(false)); // whoever sets it writes `done`: the loop's end below, or the watchdog
     let counters = Arc::new(Counters::new(options.starting_best));
-    watchdog(Watch { deadline, force_after: options.force_after, stop: Arc::clone(stop), finished: Arc::clone(&finished), ending: Arc::clone(&ending),
+    watchdog(Watch { started, deadline_ms: Arc::clone(&deadline_ms), force_after: options.force_after, stop: Arc::clone(stop), finished: Arc::clone(&finished), ending: Arc::clone(&ending),
                      counters: Arc::clone(&counters), judges: judges.clone(), trials: options.trials.clone(), out: Arc::clone(out) });
 
     let capacity = judges.len() * 2;
@@ -895,9 +917,13 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
     let (mut reason, mut message) = ("exhausted", String::new());
     let mut dead = 0usize;
 
+    // `limit` and `budget_s` are what the search may use now (an improvement raises them: see `grant`), so the app's card and its own
+    // deadline follow the extension instead of showing the budget it started with.
     let progress = |tried: u64, compiled: u64, reused: u64, best: Option<i64>, family: &str| {
         emit(out, json!({"type": "progress", "tried": tried, "compiled": compiled, "reused": reused, "best": best,
-                         "elapsed": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0, "family": family}));
+                         "elapsed": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0, "family": family,
+                         "limit": limit.get(), "budget_s": deadline_ms.load(Ordering::Relaxed) as f64 / 1000.0,
+                         "extensions": extensions.get()}));
     };
 
     'search: loop {
@@ -906,12 +932,12 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
             reason = "stopped";
             break;
         }
-        if Instant::now() >= deadline {
+        if started.elapsed() >= Duration::from_millis(deadline_ms.load(Ordering::Relaxed)) {
             reason = "budget";
             break;
         }
-        while inflight < capacity && dispatched < options.max_variants && !engine.done() {
-            let want = (capacity - inflight).min((options.max_variants - dispatched) as usize);
+        while inflight < capacity && dispatched < limit.get() && !engine.done() {
+            let want = (capacity - inflight).min((limit.get() - dispatched) as usize);
             let batch = engine.next_batch(want);
             if batch.is_empty() {
                 break;
@@ -934,7 +960,7 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
             }
         }
         if inflight == 0 {
-            reason = if dispatched >= options.max_variants { "budget" } else { "exhausted" };
+            reason = if dispatched >= limit.get() { "budget" } else { "exhausted" };
             break;
         }
         match result_rx.recv_timeout(TICK) {
@@ -971,7 +997,21 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
                 }
                 if let Some(score) = verdict.score {
                     if best.map_or(true, |current| score < current) {
+                        let before = best;
                         best = Some(score);
+                        // A verified improvement earns the budget again (`Search._grant`). Not the first score of a function that had none
+                        // (that is the baseline being measured), and not a 0 (that is a match, which ends the search).
+                        if let (Some((minutes, variants)), Some(_), true) = (options.extend, before, score != 0) {
+                            let elapsed = started.elapsed().as_millis() as u64;
+                            if let Some((new_limit, new_deadline)) = grant(limit.get(), deadline_ms.load(Ordering::Relaxed), dispatched, elapsed, minutes, variants) {
+                                limit.set(new_limit);
+                                deadline_ms.store(new_deadline, Ordering::Relaxed);
+                                extensions.set(extensions.get() + 1);
+                                emit(out, json!({"type": "extended", "extensions": extensions.get(), "best": score, "limit": new_limit,
+                                                 "extra_variants": new_limit.saturating_sub(options.max_variants),
+                                                 "budget_s": new_deadline as f64 / 1000.0, "added_s": (new_deadline.saturating_sub(elapsed)) as f64 / 1000.0}));
+                            }
+                        }
                         progress(tried, compiled, reused, best, &family);
                         last_progress = Instant::now();
                     }
@@ -1010,7 +1050,9 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
     let outcome = Outcome { reason, tried, compiled, reused, best, message };
     if finished.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
         emit(out, json!({"type": "done", "reason": outcome.reason, "tried": outcome.tried, "compiled": outcome.compiled, "reused": outcome.reused,
-                         "best": outcome.best, "message": outcome.message, "proposed": engine.stats().proposed, "handoff": handoff}));
+                         "best": outcome.best, "message": outcome.message, "proposed": engine.stats().proposed, "handoff": handoff,
+                         "extensions": extensions.get(), "extra_variants": limit.get().saturating_sub(options.max_variants),
+                         "budget_s": deadline_ms.load(Ordering::Relaxed) as f64 / 1000.0}));
     }
     outcome
 }
@@ -1048,6 +1090,9 @@ struct Args {
     /// `--rank-immediates`: the target's LUI/ORI constants; with them each batch is ranked as the Python search's
     /// `rank_candidates` order ranked it (deep_rank.rs).
     rank_immediates: Option<Vec<u32>>,
+    /// `--extend-minutes` / `--extend-variants`: the whole budget the caller was given before its first moves; with both, a verified
+    /// improvement earns it again (`grant`). Absent: the budget never grows.
+    extend: Option<(f64, u64)>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -1108,6 +1153,15 @@ fn parse(args: &[String]) -> Result<Args, String> {
         rank_immediates: match found.get("rank-immediates") {
             Some(text) => Some(crate::deep_rank::parse(text)?),
             None => None,
+        },
+        extend: match (found.get("extend-minutes"), found.get("extend-variants")) {
+            (Some(minutes), Some(variants)) => {
+                let minutes = minutes.parse::<f64>().ok().filter(|m| *m > 0.0).ok_or("--extend-minutes is not a positive number")?;
+                let variants = variants.parse::<u64>().ok().filter(|v| *v > 0).ok_or("--extend-variants is not a positive whole number")?;
+                Some((minutes, variants))
+            }
+            (None, None) => None,
+            _ => return Err("--extend-minutes and --extend-variants go together".into()),
         },
     })
 }
@@ -1221,7 +1275,7 @@ fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -
 }
 
 /// What `deep-permute --help` prints. The app's supervisor (app/rust_permuter.py) runs it to learn that this gateway can search.
-const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--seed-candidates <JSON file of {family, source, expand?}> (expand: {call, args, limit, climb?, skip?, prefix?})] [--rank-immediates <0x..,0x..>] [--draft-source <file: the function's current definition, for a project-mode function>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>] [--trial-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm, objdiff";
+const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--extend-minutes F --extend-variants N] [--seed-candidates <JSON file of {family, source, expand?}> (expand: {call, args, limit, climb?, skip?, prefix?})] [--rank-immediates <0x..,0x..>] [--draft-source <file: the function's current definition, for a project-mode function>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>] [--trial-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm, objdiff";
 
 pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -1349,9 +1403,10 @@ pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
         trials: args.trial_scope.as_ref().filter(|_| args.judge.as_deref() == Some("rust"))
             .map(|scope| Arc::new(crate::deep_trials::TrialCache::new(std::path::Path::new(&args.project_db), function.id, scope))),
         force_after: FORCE_AFTER_BUDGET,
+        extend: args.extend,
     };
     emit(out, json!({"type": "start", "function": options.function, "function_id": options.function_id, "name": config.name, "best": options.starting_best,
-                     "workers": judges.len(), "minutes": options.minutes, "max_variants": options.max_variants,
+                     "workers": judges.len(), "minutes": options.minutes, "max_variants": options.max_variants, "extends": options.extend.is_some(),
                      "profile": options.profile, "seed": options.seed, "engine": options.engine_name,
                      "stalled_passes": stalled, "width_scale": config.width_scale, "engine_fallback": engine_fallback,
                      "ranked_immediates": args.rank_immediates.as_ref().map(Vec::len)}));
@@ -1391,7 +1446,7 @@ mod tests {
     }
 
     fn options(max: u64, minutes: f64) -> Options {
-        Options { function: "f".into(), function_id: 1, minutes, max_variants: max, profile: 1, seed: 1, starting_best: None, engine_name: "swap-stub", trials: None, force_after: FORCE_AFTER_BUDGET }
+        Options { function: "f".into(), function_id: 1, minutes, max_variants: max, profile: 1, seed: 1, starting_best: None, engine_name: "swap-stub", trials: None, force_after: FORCE_AFTER_BUDGET, extend: None }
     }
 
     /// The target judge, keeping the order of the families it was asked to judge.
@@ -1667,6 +1722,84 @@ mod tests {
         assert_eq!(run(&["--help".to_string()], &out, &Arc::new(AtomicBool::new(false))), 0);
         assert!(bytes.lock().unwrap().is_empty(), "usage goes to stdout, not the protocol sink");
         assert!(USAGE.contains("--project-db") && USAGE.contains("--judge-argv"));
+    }
+
+    /// A judge that scores every candidate a point better than the one before: a search that keeps improving.
+    struct Descending(AtomicI64);
+    impl Judge for Descending {
+        fn judge(&self, _source: &str) -> Verdict {
+            Verdict { score: Some(5000 - self.0.fetch_add(1, Ordering::SeqCst)), matched: false, fatal: None }
+        }
+    }
+
+    fn descending_run(max: u64, extend: Option<(f64, u64)>) -> (Outcome, Vec<Value>) {
+        let (out, bytes) = capture();
+        let judges: Vec<Arc<dyn Judge>> = vec![Arc::new(Descending(AtomicI64::new(0)))];
+        let options = Options { starting_best: Some(9000), extend, ..options(max, 1.0) };
+        let outcome = search(&mut SwapEngine::new(&config(1)), judges, &options, &Arc::new(AtomicBool::new(false)), &out);
+        (outcome, lines(&bytes))
+    }
+
+    #[test]
+    fn grant_adds_back_what_was_spent_reaching_an_improvement_and_never_less_than_the_search_had() {
+        // 3 candidates dispatched of a limit of 3, 10 s into a 60 s budget: the whole budget again from here (3 more, 60 s more)
+        assert_eq!(grant(3, 60_000, 3, 10_000, 1.0, 3), Some((6, 70_000)));
+        // the limit and the clock never go down: an improvement early in a budget that has plenty left changes nothing
+        assert_eq!(grant(400, 60_000, 2, 1_000, 1.0, 100), None);
+        // either one growing is a grant
+        assert_eq!(grant(400, 60_000, 350, 1_000, 1.0, 100), Some((450, 61_000)));
+        assert_eq!(grant(400, 60_000, 2, 30_000, 1.0, 100), Some((400, 90_000)));
+        // a gain of a second or less of clock and no new candidates is ignored, as Search._grant does
+        assert_eq!(grant(400, 60_000, 2, 800, 1.0, 100), None);
+    }
+
+    #[test]
+    fn a_search_that_keeps_improving_earns_its_budget_again_and_says_so() {
+        let (outcome, events) = descending_run(3, Some((1.0, 3)));
+        assert!(outcome.tried > 3, "an improving search goes past its three candidates: {}", outcome.tried);
+        let extended: Vec<&Value> = events.iter().filter(|event| event["type"] == "extended").collect();
+        assert!(!extended.is_empty());
+        assert_eq!(extended[0]["extensions"], 1);
+        assert!(extended[0]["limit"].as_u64().unwrap() > 3 && extended[0]["extra_variants"].as_u64().unwrap() > 0);
+        assert!(extended[0]["budget_s"].as_f64().unwrap() >= 60.0);
+        let done = events.last().unwrap();
+        assert_eq!(done["type"], "done");
+        assert_eq!(done["extensions"].as_u64().unwrap(), extended.len() as u64);
+        assert!(done["extra_variants"].as_u64().unwrap() > 0 && done["budget_s"].as_f64().unwrap() >= 60.0);
+        // the progress events carry the budget as it grew, so the app's card and its own deadline follow it
+        let last_progress = events.iter().rev().find(|event| event["type"] == "progress").unwrap();
+        assert!(last_progress["limit"].as_u64().unwrap() > 3 && last_progress["extensions"].as_u64().unwrap() >= 1);
+    }
+
+    #[test]
+    fn without_the_extension_the_same_search_ends_at_its_budget() {
+        let (outcome, events) = descending_run(3, None);
+        assert_eq!((outcome.tried, outcome.reason), (3, "budget"));
+        assert!(events.iter().all(|event| event["type"] != "extended"));
+        let done = events.last().unwrap();
+        assert_eq!((done["extensions"].as_u64(), done["extra_variants"].as_u64()), (Some(0), Some(0)));
+    }
+
+    #[test]
+    fn the_first_score_of_a_function_that_had_none_is_the_baseline_and_earns_nothing() {
+        let (out, bytes) = capture();
+        let judges: Vec<Arc<dyn Judge>> = vec![Arc::new(Descending(AtomicI64::new(0)))];
+        let options = Options { starting_best: None, extend: Some((1.0, 1)), ..options(1, 1.0) };
+        let outcome = search(&mut SwapEngine::new(&config(1)), judges, &options, &Arc::new(AtomicBool::new(false)), &out);
+        assert_eq!((outcome.tried, outcome.reason), (1, "budget"));
+        assert!(lines(&bytes).iter().all(|event| event["type"] != "extended"));
+    }
+
+    #[test]
+    fn the_extension_flags_go_together_and_must_be_positive() {
+        let base: Vec<String> = ["--project-db", "p", "--function", "f", "--minutes", "1", "--max-variants", "5", "--profile", "1", "--judge-target", "t"]
+            .iter().map(|text| text.to_string()).collect();
+        let with = |extra: &[&str]| parse(&[base.clone(), extra.iter().map(|text| text.to_string()).collect()].concat());
+        assert_eq!(with(&["--extend-minutes", "2", "--extend-variants", "50"]).unwrap().extend, Some((2.0, 50)));
+        assert_eq!(with(&[]).unwrap().extend, None);
+        assert!(with(&["--extend-minutes", "2"]).is_err());
+        assert!(with(&["--extend-minutes", "0", "--extend-variants", "50"]).is_err());
+        assert!(with(&["--extend-minutes", "2", "--extend-variants", "0"]).is_err());
     }
 
     #[test]

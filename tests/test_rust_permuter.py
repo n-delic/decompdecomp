@@ -31,6 +31,7 @@ if "--help" in args:
            + (" [--search-profile default|all_repairs]" if os.environ.get("FAKE_ALL_REPAIRS") else "")
            + (" [--seed-candidates FILE]" if os.environ.get("FAKE_SEEDS") else "")
            + (" [--rank-immediates 0x..]" if os.environ.get("FAKE_RANK") else "")
+           + (" [--extend-minutes F --extend-variants N]" if os.environ.get("FAKE_EXTEND") else "")
            + (" [--draft-source FILE]\njudge plans: mips, arm, objdiff" if os.environ.get("FAKE_OBJDIFF") else "")
            + (" (of {{family, source, expand?}})" if os.environ.get("FAKE_EXPAND") else "")
            + (" (expand: {{call, args, limit, climb?}})" if os.environ.get("FAKE_CLIMB") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
@@ -72,6 +73,14 @@ try:
     if mode == "silent":
         time.sleep(30)
     time.sleep(float(os.environ.get("FAKE_SECONDS", "0")))
+    if mode == "extend":
+        # an improvement earns the budget again: 3 more candidates and 60 more seconds, as the Python search's _grant does
+        base = int(args[args.index("--max-variants") + 1])
+        emit(type="progress", tried=3, compiled=3, best=30, elapsed=1.0, family="reorder", limit=base, budget_s=60.0, extensions=0)
+        emit(type="extended", extensions=1, best=20, limit=base + 3, extra_variants=3, budget_s=121.0, added_s=60.0)
+        emit(type="progress", tried=5, compiled=5, best=20, elapsed=2.0, family="reorder", limit=base + 3, budget_s=121.0, extensions=1)
+        emit(type="done", reason="budget", tried=15, best=20, extensions=1, extra_variants=3, budget_s=121.0)
+        sys.exit(0)
     if mode == "match":
         emit(type="match", source="int f0(void) {{ return 0; }}", family="reorder")
         emit(type="done", reason="match", tried=9, best=0)
@@ -530,7 +539,7 @@ def test_a_search_on_several_threads_tries_the_rust_search_first(net, monkeypatc
     monkeypatch.setattr(rust_permuter, 'run', lambda *args, **kwargs: seen.append(kwargs) or {'matched': True, 'tested': 3, 'engine': 'rust'})
     monkeypatch.setattr(deep_parallel, 'run', lambda *args, **kwargs: pytest.fail('the Python lanes ran'))
     result = deep_permuter._rust_or_parallel(net, 'game', 'f0', 10, 100, log, 1, 8, {}, True)
-    assert result['engine'] == 'rust' and seen == [{'maximum': True}]
+    assert result['engine'] == 'rust' and seen == [{'maximum': True, 'base': (10, 100)}]
 
 
 def test_a_search_on_several_threads_falls_back_to_the_python_lanes(net, monkeypatch):
@@ -1169,3 +1178,68 @@ def test_a_project_modes_engine_context_is_its_header_and_arch_only(net, monkeyp
     monkeypatch.setattr(net, 'forks', type('Forks', (), {'permuter_header': staticmethod(lambda slug, name: f'/* header of {name} */')})(), raising=False)
     context = rust_permuter.engine_context(net, 'game', net._function('f0', 'game'))
     assert context == {'arch': 'mips', 'header': '/* header of f0 */'}
+
+
+def test_an_improvement_earns_the_budget_again_and_the_log_and_the_card_follow_it(net, child, monkeypatch):
+    monkeypatch.setenv('FAKE_MODE', 'extend')
+    monkeypatch.setenv('FAKE_EXTEND', '1')
+    rust_permuter._PROBED.clear()
+    log = Log()
+    result = run(net, log, minutes=1, variants=100, base=(1, 100))
+    arguments = json.loads((child / 'args.json').read_text())
+    assert arguments[arguments.index('--extend-minutes') + 1] == '1' and arguments[arguments.index('--extend-variants') + 1] == '100'
+    assert any(line.startswith('Budget extended after an improvement (best 20): up to 103 candidates, 60 more seconds (extension 1)')
+               for line in log.lines)
+    assert result['extensions'] == 1 and result['extra_variants'] == 3
+    # the card shows the budget as it grew, not the one the search started with
+    limits = [(update.get('variant_limit'), update.get('seconds_left')) for update in log.updates if update.get('phase') == 'rust search']
+    assert limits[0][0] == 100 and limits[-1][0] == 103 and limits[-1][1] > 100  # 121 s of budget, 2 s in
+
+
+def test_the_extension_is_asked_for_only_when_it_can_be_given(net, child, monkeypatch):
+    exe = rust_permuter.program()
+    base = (2, 100)
+    monkeypatch.setenv('FAKE_EXTEND', '1')
+    rust_permuter._PROBED.clear()
+    assert rust_permuter.extend_arguments(exe, Log(), base) == ['--extend-minutes', '2', '--extend-variants', '100']
+    assert rust_permuter.extend_arguments(exe, Log(), None) == []
+    capped = Log()
+    capped.maximum_seconds = 120  # a caller that caps the run (release repairs, maintenance) owns its budget and gets no more
+    assert rust_permuter.extend_arguments(exe, capped, base) == []
+    monkeypatch.setenv('DECOMP_RUST_EXTEND', 'off')
+    assert rust_permuter.extend_arguments(exe, Log(), base) == []
+    monkeypatch.delenv('DECOMP_RUST_EXTEND')
+    monkeypatch.delenv('FAKE_EXTEND')  # a gateway that does not list the flag
+    rust_permuter._PROBED.clear()
+    assert rust_permuter.extend_arguments(exe, Log(), base) == []
+
+
+def test_the_first_moves_are_part_of_the_budget_not_before_it(net, child, monkeypatch):
+    """A search asked for 2 minutes gets what the Python search's own clock has left after its first moves (not a fresh minute at least),
+    and an improvement later earns the WHOLE original budget again."""
+    monkeypatch.delenv('DECOMP_RUST_PREPASS')
+    monkeypatch.setenv('FAKE_EXTEND', '1')
+    rust_permuter._PROBED.clear()
+    monkeypatch.setattr(deep_permuter, '_run', lambda *a, **k: {'prepass': True, 'tested': 7, 'seconds': 45.0, 'best_score': 40,
+                                                                   'seconds_left': 75.0, 'variants_left': 80})
+    deep_permuter._rust_or_python(net, 'game', 'f0', 2, 100, Log(), 1, {})
+    arguments = json.loads((child / 'args.json').read_text())
+    assert float(arguments[arguments.index('--minutes') + 1]) == 1.25 and arguments[arguments.index('--max-variants') + 1] == '80'
+    assert arguments[arguments.index('--extend-minutes') + 1] == '2' and arguments[arguments.index('--extend-variants') + 1] == '100'
+
+
+def test_a_budget_the_first_moves_used_up_is_not_given_a_fresh_minute(net, child, monkeypatch):
+    """The old floor ('never less than one minute') gave a 1-minute search a full minute of Rust search after first moves that had taken
+    20 s of it: 80 s for a 60 s request. With nothing worth starting a child for left, the search ends as the Python search does."""
+    monkeypatch.delenv('DECOMP_RUST_PREPASS')
+    ran = []
+    monkeypatch.setattr(deep_permuter, '_run', lambda *a, **k: ran.append(k) or {'function': 'f0', 'matched': False, 'tested': 40,
+                                                                                    'reason': 'Time or candidate limit reached'})
+    result = deep_permuter._rust_or_python(net, 'game', 'f0', 1, 100, Log(), 1, {})
+    assert result['tested'] == 40 and not (child / 'args.json').exists() and ran == [{'prepass_only': True}]
+
+
+def test_what_is_left_after_the_first_moves_must_be_worth_a_child():
+    assert deep_permuter.prepass_budget_left(48.0, 300) and deep_permuter.prepass_budget_left(10.0, 1)
+    assert not deep_permuter.prepass_budget_left(9.9, 300) and not deep_permuter.prepass_budget_left(-3.0, 300)
+    assert not deep_permuter.prepass_budget_left(60.0, 0) and not deep_permuter.prepass_budget_left(60.0, -5)

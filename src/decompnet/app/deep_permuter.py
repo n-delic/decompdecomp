@@ -68,6 +68,13 @@ LOCAL_PAUSES = {'phase_budget', 'burst_budget'}
 ALL_REPAIRS_MINUTES = 24 * 60
 ALL_REPAIRS_VARIANTS = 100_000_000
 BOUNDED_RUN = 40  # an allowance below this many compiles is a handoff's: Search.local_reserve
+PREPASS_MIN_SECONDS = 10  # a Rust search needs this much of the budget left after the first moves to be worth starting
+
+
+def prepass_budget_left(seconds_left, variants_left):
+    """Whether what is left of a search's budget after its first moves is worth starting the Rust search for: at least `PREPASS_MIN_SECONDS`
+    and one candidate. Below that the search ends here, as the Python search does when its first moves have used its allowance."""
+    return seconds_left >= PREPASS_MIN_SECONDS and variants_left >= 1
 # A function that comes back to the deep search again and again with no improvement (deep_sweep records its
 # `stalled_passes`) gets a wider pair search: each such pass adds STALL_STEP of the base width, at most STALL_MAX
 # passes' worth (x3). Pair search found the most matches per compile-second on a 1,200-match PS1 project (18 matches
@@ -2852,15 +2859,20 @@ def _rust_or_python(net, slug, name, minutes, variants, log, compiler_profiles, 
             _DIFF_GATED_IN_RUST.reset(gated)
         if not first.get('prepass'):
             return first
-        spent = types.SimpleNamespace(tested=first['tested'], seconds=first['seconds'])
-        minutes, variants = rust_permuter.remaining(minutes, variants, spent)
+        # the whole budget the caller gave (a verified improvement earns it again), and what is left of it after the first moves
+        base = (minutes, variants)
+        if first.get('seconds_left') is not None:
+            minutes, variants = first['seconds_left'] / 60.0, int(first['variants_left'])
+        else:  # a first-moves result without the Python search's own clock: what was spent, off the budget
+            minutes, variants = rust_permuter.remaining(minutes, variants, types.SimpleNamespace(tested=first['tested'], seconds=first['seconds']))
     else:
         learnt = relocated = diff_gated = False
+        base = (minutes, variants)
     try:
         # the learnt rewrites and the relocated-call-base repair the prepass left out are the Rust search's first phase; a fallback
         # below runs them in Python again
         return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, learnt=learnt, relocated=relocated,
-                                 diff_gated=diff_gated, **order)
+                                 diff_gated=diff_gated, base=base, **order)
     except rust_permuter.Unavailable as error:
         if not error.quiet:
             log(f'The Rust search is not used for this function ({error}); searching in Python.')
@@ -2878,7 +2890,7 @@ def _rust_or_parallel(net, slug, name, minutes, variants, log, compiler_profiles
     if python_because:
         log(f'Search engine: Python ({python_because}).')
     try:
-        return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, maximum=maximum or None, **order)
+        return rust_permuter.run(net, slug, name, minutes, variants, log, compiler_profiles, maximum=maximum or None, base=(minutes, variants), **order)
     except rust_permuter.Unavailable as error:
         if not error.quiet:
             log(f'The Rust search is not used for this function ({error}); searching in Python.')
@@ -3055,9 +3067,14 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
                     if baseline and (lane is None or lane.index == 0):
                         baseline = search.mined_rule_pass(agent, proj, fn, baseline, fork)
                         fn = net._function(name, slug)
-                    if prepass_only and baseline != 0:
+                    # What is left of the budget (the Python search's own clock and cap, as an improvement during the first moves has already
+                    # extended them) is what the Rust search gets: the first moves are part of the N minutes asked for, not before them. When
+                    # they used (nearly) all of it, the search ends here as the Python search does, with its usual result.
+                    seconds_left, variants_left = search.deadline - time.monotonic(), search.limit - search.tested
+                    if prepass_only and baseline != 0 and prepass_budget_left(seconds_left, variants_left):
                         return {'prepass': True, 'tested': search.tested, 'seconds': time.monotonic() - search.started_at,
-                                'best_score': net._function(name, slug)['best_score']}
+                                'best_score': net._function(name, slug)['best_score'], 'seconds_left': seconds_left,
+                                'variants_left': variants_left, 'extensions': search.extensions}
                     measured_baseline = baseline
                     relabel = baseline and not fork and search.can_relabel_switch(fn)
                     if baseline and not relabel and (lane is None or lane.index == 0):
