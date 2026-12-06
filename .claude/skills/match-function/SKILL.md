@@ -14,8 +14,9 @@ description: Match one or a batch of open functions by hand against the running 
 - **Haiku: never change the repo and never open a PR.** Write the repair report instead (the symptom, the exact C
   before/after, the profile, which function it fixed) in `report_repair` and in your final report; a Sonnet builder
   implements it. **Every other model (Sonnet, Opus, ...): land the repair as a merged PR** (a decomp-repair family or
-  an app change; follow the flow in AGENTS.md: decomp-repair PR, release tag, then the pin PR from
-  `bash tools/pin_library.sh`), so the Deep Permuter finds the match by itself next time. Step 5 below is that flow.
+  an app change), so the Deep Permuter finds the match by itself next time. Step 5 below is that flow. **Stop at the
+  merged decomp-repair PR:** don't wait for its release and don't run `tools/pin_library.sh`; the user moves the pin
+  later. Name the family that still needs pinning in your report.
 - No `try_compiler` and no compiler ranges. The app's `compiler_experiments` trials plus `suggest` (First moves) are the
   way to change a function's profile. The brief's "Closer attempt under another compiler profile" is where to start
   when it is there; before giving up on C that is closer under another profile (`fast_judge.py` records nothing), run it
@@ -956,9 +957,8 @@ When the user asks to match a batch of open functions that survived the Deep Per
 2. **Present the batch + proposed Rust-only families:** Show a concise table of all N verified matches (before -> after
    score and key insight) plus the 3-5 reusable Rust-only `decomp-repair` families they teach, and wait for user approval
    if requested.
-3. **Land repairs in one PR + one pin bump:** Add all new Rust-only families in a single `decomp-repair` PR, merge,
-   release/tag, and bump `decomprepair` in `decompdecomp` (`pyproject.toml` + `uv lock`, `DECOMP_BUILD_GATEWAY=0 uv sync`,
-   `uv run ruff check src tests projects`, `uv run pytest tests/test_decomprepair.py -q`).
+3. **Land repairs in one PR:** Add all new Rust-only families in a single `decomp-repair` PR and merge it. Don't wait
+   for the release or bump the pin: the user moves the pin later; name the families that need it in your report.
 4. **Batch-submit to the running app:** Start one lightweight holder (`setup.py <slug> <first_func> --no-sync --holder batch-sub`),
    loop `mcp.py <holder> claim_function` + `mcp.py <holder> suggest` (with the exact `compiler`, `flags`, and `source`)
    for all N functions, then `setup.py stop <holder>` and remove any temporary worktrees.
@@ -973,9 +973,10 @@ When the user asks to match a batch of open functions that survived the Deep Per
   results and which are one function.
 - A change here needs its PR (AGENTS.md): branch `<type>/<name>`, test, `uv run ruff check`, merged after creation.
   Say in the PR which features you ran and how. **Never tag the library or bump its pin yourself.** Merge the library PR
-  with no version bump and no tag; its release workflow tags the merge (it runs on every merge, and `gh workflow run
-  release -R RetroReversing/decomp-repair` starts it at once), and `bash tools/pin_library.sh` here opens and merges the pin
-  PR; once the pin is on origin/main the app runs the module by itself
+  with no version bump and no tag; its release workflow tags the merge. **Then you are done with it: don't wait for the
+  release and don't run `tools/pin_library.sh`** (release runs cancel each other when several agents merge, and agents
+  sat idle waiting); the user moves the pin later, so name the family that still needs pinning in your report. Once
+  the pin is on origin/main the app runs the module by itself
   (`git fetch -q origin && git show origin/main:pyproject.toml | grep decomprepair`). Run the module in the app's own
   paths from your worktree after `setup.py sync`. While CI runs, keep the next independent local experiment ready
   without changing a worktree used by an active judge. A run's "No module named decomprepair.<x>" means the pinned

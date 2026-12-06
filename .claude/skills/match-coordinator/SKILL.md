@@ -47,7 +47,8 @@ Brief template notes (for a Haiku or any list-based agent):
 - Paste the profile findings: which address stretches use which compiler.
 - Only Haiku agents are barred from repo changes and PRs (tell them: "report repairs, don't change the repo"). Sonnet
   and Opus matchers land the repair PR themselves (tell them so, and to check decomp-repair main first, sync before
-  release, add tests and a learnings file; the pin PR comes from `bash tools/pin_library.sh`). Don't attribute rules to the
+  release, add tests and a learnings file, and to stop at the merged library PR: no waiting for the release and no
+  `tools/pin_library.sh`, the user moves the pin later). Don't attribute rules to the
   user that the user did not state (no "as you asked" for a rule you invented); the user's preferences are: merge PRs
   right after creating them, and never restart or update their running app.
 
