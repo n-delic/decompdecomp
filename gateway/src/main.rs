@@ -668,6 +668,7 @@ impl Gateway {
                         drop(calls);
                         // What this helper left behind before this call; a call left behind itself joins them.
                         let earlier = self.behind_of(&auth);
+                        let blocked = !earlier.is_empty();
                         let left = self.config.ack_tools.contains(&tool).then(|| {
                             let id = self.ids.fetch_add(1, Ordering::Relaxed);
                             self.behind.lock().unwrap().entry(auth.clone()).or_default().push((id, receiver.clone()));
@@ -687,7 +688,7 @@ impl Gateway {
                             let mut read = if tool == "claim_function" {
                                 gateway.claim_from_here(&message, &headers).await
                             } else if writes::TOOLS.contains(&tool.as_str()) {
-                                gateway.write_from_here(&message, &headers, &tool).await
+                                gateway.write_from_here(&message, &headers, &tool, blocked).await
                             } else {
                                 gateway.from_here(&message, &headers, &tool).await
                             };

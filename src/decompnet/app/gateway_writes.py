@@ -12,8 +12,12 @@ compares them). Both tools change only rows in that database and nothing the app
 - `report_candidate_issue`: one `candidate-quality:<id>` setting and the `investigation` event the dispatcher
   (`session_followups.investigation_completed`) adds afterwards; both are written in the gateway's transaction.
   Nothing is kept in memory (`candidate_quality.records` reads the setting each time).
-Not here, and why: the tools that change what the app keeps or does more than a row (release_function and its claim
-bookkeeping, share_knowledge's agreement and room sharing,
+- `release_function`, only when the helper holds no claim on the function (a retry of a release that went through,
+  or a claim that lapsed): the answer the app's receipts repeat, or "already released", with the findings noted, and
+  the receipts the app writes for it. Releasing a held function is the app's (below).
+Not here, and why: the tools that change what the app keeps or does more than a row (release_function of a held
+function: its claim row, the session's budget, push-back rules, stall and quality records, and the repair job it
+queues, whose id is in the reply; share_knowledge's agreement and room sharing,
 suggest, edit_context and rename_symbol, which publish files and drop caches, report_repair, report_data_region) stay with the app.
 """
 from __future__ import annotations
@@ -24,7 +28,7 @@ import threading
 log = logging.getLogger("decompdecomp")
 
 # (gateway/src/writes.rs TOOLS)
-WRITE_TOOLS = ("add_note", "upvote_repair_example", "report_candidate_issue")
+WRITE_TOOLS = ("add_note", "upvote_repair_example", "report_candidate_issue", "release_function")
 
 
 def writers(net, helpers: dict) -> list[int]:
@@ -63,9 +67,9 @@ def applied(net, slug: str, name: str, write) -> None:
     transcript, session budget and usage every reported call gets."""
     if not isinstance(write, dict):
         return
-    if name == "add_note" and write.get("kind") == "note":
+    if (name == "add_note" and write.get("kind") == "note") or (name == "release_function" and write.get("kind") == "release"):
         progress = getattr(net, "progress", None)
-        # tools._tool_foreground: a note is a foreground change a running recheck must read again. Reading the
+        # tools._tool_foreground: a note (and a release, which notes) is a foreground change a running recheck must read again. Reading the
         # recheck needs no lock; setting it takes the project's, which a long save may hold: that waits off the
         # thread that reads the gateway's reports.
         if progress is not None and slug in getattr(progress, "rechecking", {}):

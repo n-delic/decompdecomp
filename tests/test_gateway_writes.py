@@ -27,13 +27,13 @@ def snapshot(net):
     return {"notes": [dict(r) for r in net.store.all("SELECT * FROM notes ORDER BY id")],
             "events": [dict(r) for r in net.store.all("SELECT * FROM events ORDER BY id")],
             "repair_example_votes": [dict(r) for r in net.store.all("SELECT * FROM repair_example_votes ORDER BY example_id,agent_id")],
-            "settings": [dict(r) for r in net.store.all("SELECT * FROM settings WHERE key LIKE 'candidate-quality:%' ORDER BY key")]}
+            "settings": [dict(r) for r in net.store.all("SELECT * FROM settings WHERE key LIKE 'candidate-quality:%' OR key LIKE 'release-receipts:%' ORDER BY key")]}
 
 
 def restore(net, saved):
     with net.store.tx() as db:
         for table in TABLES:
-            db.execute("DELETE FROM settings WHERE key LIKE 'candidate-quality:%'" if table == "settings" else f"DELETE FROM {table}")
+            db.execute("DELETE FROM settings WHERE key LIKE 'candidate-quality:%' OR key LIKE 'release-receipts:%'" if table == "settings" else f"DELETE FROM {table}")
             for row in saved[table]:
                 db.execute(f"INSERT INTO {table}({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
 
@@ -468,3 +468,129 @@ def test_records_it_cannot_copy_byte_for_byte_are_left_to_the_app(attempts):
     s.reached.clear()
     from_gateway = call(s.gateway.url, s.token, "report_candidate_issue", issue(s))
     assert s.reached == ["report_candidate_issue"] and "recorded as a hypothesis" in text_of(from_gateway)
+
+
+# ----------------------------------------------------------------------------------------------- release_function
+
+
+def receipt_digest(**fields):
+    payload = {"move_on": False, "needs": "", "next_experiment": None, "not_c": False, "notes": ""}
+    payload.update(fields)
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+@pytest.fixture
+def released(writing):
+    """f no longer held by the helper: its claim lapsed, or it released it in some other way."""
+    s = writing
+    with s.net.store.tx() as db:
+        db.execute("DELETE FROM claims")
+    return s
+
+
+def kept(saved):
+    return {r["key"]: json.loads(r["value"]) for r in saved["settings"] if r["key"].startswith("release-receipts:")}
+
+
+RELEASES = [
+    {"function": "f"},
+    {"function": "f", "notes": "Findings: the loop still differs."},
+    {"function": "f", "notes": "  padded \u00e9 \u2713 and a \u001f", "move_on": True},
+    {"function": "f", "notes": "multi\nline 'q' \"d\" \\b\\", "claim_token": ""},
+    {"function": "f", "notes": "   "},
+    {"function": "f", "notes": "x" * 5000, "needs": "  "},
+]
+
+
+@pytest.mark.parametrize("arguments", RELEASES)
+def test_a_release_of_a_function_no_longer_held_is_answered_as_the_app_answers_it(released, arguments):
+    s = released
+    reply, saved, start = both(s, "release_function", arguments)
+    wrote = bool(arguments.get("notes", "").strip())
+    assert text_of(reply) == "f is already released from your claims. " + ("Findings saved. " if wrote else "") + "Claim another eligible function."
+    assert len(saved["notes"]) == len(start["notes"]) + wrote
+    receipts = kept(saved)
+    assert len(receipts) == 2 and all(r[-1]["claim"] == "" and r[-1]["reply"] == text_of(reply) for r in receipts.values())
+    wait_report(s, 1)
+    report = s.reports[-1]["call"]
+    assert report["name"] == "release_function" and report["write"]["kind"] == "release" and report["write"]["saved"] is True
+
+
+def test_the_same_release_again_repeats_the_receipt_and_changes_nothing(released):
+    s = released
+    arguments = {"function": "f", "notes": "One finding."}
+    call(s.gateway.url, s.token, "release_function", arguments)
+    first = snapshot(s.net)
+    s.reached.clear()
+    again = call(s.gateway.url, s.token, "release_function", arguments)
+    assert s.reached == [] and snapshot(s.net) == first
+    assert again == call(s.app, s.token, "release_function", arguments)
+    assert snapshot(s.net) == first
+    # (a different request is its own: the receipts keep the last two of each kind)
+    both(s, "release_function", {"function": "f", "notes": "Another."})
+    both(s, "release_function", {"function": "f", "notes": "A third."})
+    assert all(len(r) == 2 for r in kept(snapshot(s.net)).values())
+
+
+def test_a_retry_with_the_claim_token_of_a_release_that_went_through_gets_its_answer(released):
+    s = released
+    fn = s.net._function("f", "game")
+    key = f"release-receipts:{s.agent.id}:{fn['id']}:tool"
+    earlier = [{"claim": "tok1", "request": receipt_digest(), "reply": "Released f. Your best attempt is kept. Call claim_function for a new one.\nCPU handoff queued: job 4."}]
+    with s.net.store.tx() as db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps(earlier)))
+    arguments = {"function": "f", "claim_token": "tok1"}
+    reply, saved, start = both(s, "release_function", arguments)
+    assert text_of(reply).startswith("Released f.") and snapshot(s.net)["settings"] == start["settings"]
+    # (without a token the same request is the same release; another token is the app's refusal)
+    both(s, "release_function", {"function": "f"})
+    s.reached.clear()
+    stale = call(s.gateway.url, s.token, "release_function", {"function": "f", "claim_token": "other"})
+    assert s.reached == ["release_function"] and "stale" in text_of(stale)
+    assert stale == call(s.app, s.token, "release_function", {"function": "f", "claim_token": "other"})
+
+
+RELEASE_DECLINES = [
+    ("not_c", {"function": "f", "notes": "no C makes it", "not_c": True}),
+    ("needs", {"function": "f", "needs": "g"}),
+    ("start_from", {"function": "f", "start_from": "int f(){return 1;}"}),
+    ("next_experiment", {"function": "f", "next_experiment": {"revision": "a" * 20, "tried": "x", "changed": "y", "title": "z"}}),
+    ("move_on_without_notes", {"function": "f", "move_on": True}),
+    ("deep_permuter", {"function": "f", "notes": "Deep permuter: 3 tries"}),
+    ("bookkeeping", {"function": "f", "notes": "User's max tries reached (3/3); best attempt retained."}),
+    ("unknown_function", {"function": "nowhere"}),
+    ("spaced_function", {"function": " f "}),
+    ("another_token", {"function": "f", "claim_token": "never-issued"}),
+    ("extra", {"function": "f", "project": "game"}),
+]
+
+
+@pytest.mark.parametrize("label,arguments", RELEASE_DECLINES)
+def test_a_release_the_gateway_cannot_answer_exactly_is_the_apps(released, label, arguments):
+    s = released
+    start = snapshot(s.net)
+    from_app = call(s.app, s.token, "release_function", arguments)
+    by_app = snapshot(s.net)
+    restore(s.net, start)
+    s.reached.clear()
+    from_gateway = call(s.gateway.url, s.token, "release_function", arguments)
+    assert s.reached == ["release_function"], label
+    assert from_gateway == from_app
+    assert comparable(snapshot(s.net)) == comparable(by_app)
+
+
+def test_a_function_the_helper_holds_is_released_by_the_app(writing):
+    s = writing
+    arguments = {"function": "f", "notes": "Findings.", "move_on": True}
+    s.reached.clear()
+    from_gateway = call(s.gateway.url, s.token, "release_function", arguments)
+    assert s.reached == ["release_function"] and text_of(from_gateway).startswith("Released f.")
+    assert s.net.store.one("SELECT 1 FROM claims WHERE agent_id=?", s.agent.id) is None
+
+
+def test_a_release_is_the_apps_when_it_has_not_said_the_gateway_may(released):
+    s = released
+    route(s, writers=[])
+    s.reached.clear()
+    call(s.gateway.url, s.token, "release_function", {"function": "f"})
+    assert s.reached == ["release_function"]
