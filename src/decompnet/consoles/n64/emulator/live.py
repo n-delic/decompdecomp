@@ -120,19 +120,22 @@ class Shared:
 
 
 
-def start(rom: Path, shared: Shared, *, expansion_pak: bool = False, saves: Path | None = None) -> subprocess.Popen:
+def start(rom: Path, shared: Shared, *, expansion_pak: bool = False, saves: Path | None = None,
+          patches: dict[int, int] | None = None) -> subprocess.Popen:
     """The emulator running `rom` live, writing to and reading from `shared`; its configuration folder goes when it
-    ends. `saves`: the folder the game's saves are kept in (else the emulator's usual one in the user's home).
+    ends. `patches`: {address: word} held in RDRAM (the run's `patches`). `saves`: the folder the game's saves are kept in (else the emulator's usual one in the user's home).
     Raises EmulatorError when it isn't installed."""
     folder = installed()
     if folder is None:
         raise EmulatorError("The reversing emulator isn't installed: install mupenRE under Compilers & tools → Tools (it builds from its source).")
     folder = current(folder)
     env = {**os.environ, "EMU_LIVE": str(shared.path.resolve())}
-    for key in ("EMU_INPUT", "EMU_DUMP", "EMU_WATCH", "EMU_BREAK", "EMU_FRAME_DUMP", "EMU_INPUT_CLOCK", "EMU_VIS", "EMU_8MB", "EMU_SAVES", "EMU_UNPACED", "EMU_MEMPAK"):
+    for key in ("EMU_INPUT", "EMU_DUMP", "EMU_WATCH", "EMU_BREAK", "EMU_FRAME_DUMP", "EMU_INPUT_CLOCK", "EMU_VIS", "EMU_8MB", "EMU_SAVES", "EMU_UNPACED", "EMU_MEMPAK", "EMU_PATCH"):
         env.pop(key, None)
     if expansion_pak:
         env["EMU_8MB"] = "1"
+    if patches:
+        env["EMU_PATCH"] = ",".join(f"{a & 0xFFFFFFFF:X}:{w & 0xFFFFFFFF:X}" for a, w in sorted(patches.items()))
     if shared.lockstep:  # the viewer's gate paces it
         env["EMU_UNPACED"] = "1"
     if saves is not None:

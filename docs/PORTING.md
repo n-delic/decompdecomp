@@ -821,6 +821,15 @@ call is patched to a no-op (the generator then moves only when the game calls it
 The game is found by the project's name `guRandom` (the function table's `port_idle_random_address`); the browser build
 doesn't draw yet. And the game's C is compiled with `-ftrivial-auto-var-init=zero`, so a local read before it is set
 starts at zero in every run instead of holding what the stack had.
+Lockstep with the emulator: `tools/n64_frame_compare.py --lockstep [GURANDOM]` (and `side_by_side --program ... --idle-random [GURANDOM]`)
+makes the reference emulator draw only where the game asks too. A short unpatched run of the emulator is dumped (retrace 300)
+and every `jal guRandom` in it is tested for being the idle thread's (`emulator.find_idle_random_calls`: the call sits in a
+loop that never exits, with no other call and no return in its body; the game's own uses of the generator end or do other
+things, so they stay). Each is held as a nop in RDRAM (`EMU_PATCH`, `emulator.run(patches=...)`, re-written each retrace in
+case an overlay is loaded over it; a run with patches uses the pure interpreter, so a patch is never run from a stale
+cache), and the port runs with `PORT_IDLE_RANDOM=0`. The address is the port's `port_idle_random_address` (funcs.c beside
+the program) unless given. Both sides then spend the generator only on the game's own calls, so frame n of one is frame n
+of the other whatever the retrace counts. Not yet run on a real game or against a built emulator here.
 `PORT_VTIME_TRACE=file` replays the console's own pacing: the emulator's `EMU_TASK_LOG=file` writes the retrace the console was at when
 it started each graphics task, and the port, as each of those tasks starts, moves its virtual clock to that retrace and fires the
 retraces it is short of when the game next goes idle (they queue for it as they did while the console was busy). On a racing

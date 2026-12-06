@@ -205,3 +205,35 @@ def test_shift_inputs_moves_each_button_and_its_release():
     assert shift_inputs(text, {"START": -1, "A": 4}, 2800) == "150:A,200:-,2869:START,2919:-,3034:A,3084:-"
     assert shift_inputs(text, {}, 0) == text
     assert shift_inputs("1:START+A,5:-", {"START": -3}) == "0:START+A,2:-"
+
+
+def test_the_guRandom_address_is_read_from_the_ports_build(tmp_path):
+    tool = _tool()
+    (tmp_path / "funcs.c").write_text("const unsigned port_func_count = 3;\n"
+                                      "const unsigned port_idle_random_address = 0x80123450u; /* guRandom, or 0 */\n")
+    assert tool.idle_random_address(tmp_path / "game") == 0x80123450
+    (tmp_path / "funcs.c").write_text("const unsigned port_idle_random_address = 0x00000000u; /* guRandom, or 0 */\n")
+    assert tool.idle_random_address(tmp_path / "game") is None
+    assert tool.idle_random_address(tmp_path / "nowhere" / "game") is None
+
+
+def test_lockstep_patches_the_console_and_turns_the_ports_idle_draw_off(tmp_path, monkeypatch):
+    from decompnet.consoles.n64 import emulator
+    from decompnet.port import frame_compare
+
+    ram = bytearray(0x2000)
+    code = [0x0C000000 | (0x80001800 >> 2 & 0x03FFFFFF), 0, 0x1000FFFD, 0]  # jal guRandom; nop; b -3; nop
+    ram[0x400:0x410] = b"".join(w.to_bytes(4, "big") for w in [0x27BDFFE8, *code[:3]]) + code[3].to_bytes(4, "big")
+    runs = []
+
+    def fake_run(rom, vis, **kw):
+        runs.append(kw)
+        for path in (kw.get("dumps") or {}).values():
+            path.write_bytes(bytes(ram))
+        return emulator.Run() if hasattr(emulator, "Run") else None
+
+    monkeypatch.setattr(emulator, "run", fake_run)
+    assert frame_compare.lockstep_patches(tmp_path / "rom.z64", 0x80001800, tmp_path) == {0x80000404: 0}
+    assert frame_compare.lockstep_patches(tmp_path / "rom.z64", 0x80002000, tmp_path) == {}
+    frame_compare.run_console(tmp_path / "rom.z64", [1], "", tmp_path, "frames", patches={0x80000404: 0})
+    assert runs[-1]["patches"] == {0x80000404: 0}

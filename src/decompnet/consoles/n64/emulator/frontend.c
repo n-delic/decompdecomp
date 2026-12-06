@@ -25,6 +25,10 @@
    EMU_INPUT           the input plugin's script (input.c); EMU_INPUT_CLOCK=frames times it in the game's frames
    EMU_FRAME_DUMP=n:path,…  RDRAM dumps, each as the game hands over its nth graphics task (the video plugin, video.c;
                        reported as "framedump <n> <path>")
+   EMU_PATCH=addr:word,…  code words (virtual address, word, both hex) held in RDRAM from the first retrace on: each retrace the
+                       word is written again if the game's own writes (an overlay loaded over it) have changed it. Takes
+                       the pure interpreter, which reads RDRAM at every step, so a patch is never run from a stale cache.
+                       Lockstep: the idle thread's guRandom call patched to a nop (tools/n64_frame_compare.py --lockstep)
    EMU_RECORD=dir:n    at the first n hits of each execution breakpoint (from EMU_FROM), the machine's state:
                        dir/<address>_<i>.state (one line: pc, the 32 GPRs, hi and lo as 64-bit hex, then the 32 FPRs'
                        single-precision words) and dir/<address>_<i>.rdram (RDRAM, big-endian). A breakpoint goes once
@@ -109,7 +113,24 @@ static void live_gate(unsigned int vi) {
     while (vi > __atomic_load_n(&live[LIVE_GATE / 4], __ATOMIC_ACQUIRE)) usleep(200);
 }
 
+/* EMU_PATCH: keep each word in RDRAM (the host's words are the console's, so no swap) */
+static void apply_patches(void) {
+    const char *p = getenv("EMU_PATCH");
+    uint32_t *rdram = p ? mem_pointer(M64P_DBG_PTR_RDRAM) : NULL;
+    size_t words = (expansion ? 8u << 20 : 4u << 20) / 4;
+    while (rdram && *p) {
+        char *end;
+        unsigned long addr = strtoul(p, &end, 16);
+        if (end == p || *end != ':') break;
+        unsigned long value = strtoul(end + 1, &end, 16);
+        size_t at = (addr & 0x1FFFFFFFu) / 4;
+        if (at < words && rdram[at] != (uint32_t)value) rdram[at] = (uint32_t)value;
+        p = *end == ',' ? end + 1 : end;
+    }
+}
+
 static void on_vi(unsigned int vi) {
+    apply_patches();
     live_gate(vi);
     if (getenv("EMU_CALL_SOCKET") && vi % 120 == 0) fprintf(stderr, "call-progress %u\n", vi);
     const char *p = getenv("EMU_DUMP");
@@ -337,7 +358,8 @@ int main(int argc, char **argv) {
     ptr_ConfigSetParameter set_param = (ptr_ConfigSetParameter)dlsym(core, "ConfigSetParameter");
     m64p_handle section;
     if (open_section && set_param && open_section("Core", &section) == M64ERR_SUCCESS) {
-        int emulator = debugger ? 0 : 1; /* breakpoints need the pure interpreter; otherwise the cached one */
+        /* breakpoints and patched code need the pure interpreter (it reads RDRAM at every step); otherwise the cached one */
+        int emulator = debugger || getenv("EMU_PATCH") ? 0 : 1;
         set_param(section, "R4300Emulator", M64TYPE_INT, &emulator);
         set_param(section, "EnableDebugger", M64TYPE_BOOL, &debugger);
         int no_extra = !expansion;

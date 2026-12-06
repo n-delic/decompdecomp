@@ -407,3 +407,72 @@ def test_the_suite_never_runs_the_installed_emulator_and_the_switch_can_be_lifte
     assert emulator.installed() is None
     monkeypatch.delenv("DECOMP_EMULATOR")
     assert emulator.installed() == Path("/emulator")
+
+
+def _code(base: int, words: list[int], size: int = 0x2000) -> bytes:
+    """RDRAM with `words` at `base` (a kseg0 address) and nops elsewhere."""
+    ram = bytearray(size)
+    for i, w in enumerate(words):
+        ram[(base & 0x1FFFFFFF) + i * 4:(base & 0x1FFFFFFF) + i * 4 + 4] = w.to_bytes(4, "big")
+    return bytes(ram)
+
+
+def _jal(target: int) -> int:
+    return 0x0C000000 | (target >> 2 & 0x03FFFFFF)
+
+
+JR_RA, NOP = 0x03E00008, 0
+ADDIU_SP = 0x27BDFFE8
+
+
+def test_the_idle_threads_guRandom_call_is_found_and_the_games_own_calls_are_not():
+    random_at = 0x80001800
+    idle = 0x80000400
+    code = [
+        ADDIU_SP,                # idle thread: prologue
+        _jal(random_at), NOP,    # loop: guRandom(); (the call is at idle + 4)
+        0x1000FFFD, NOP,         # b loop (-3 words: back to the jal's address - 4... target idle+4), nop
+    ]
+    # beq $0,$0,-3 from idle + 12 goes to idle + 12 + 4 - 12 = idle + 4: the jal
+    game = 0x80000800
+    elsewhere = [ADDIU_SP, _jal(random_at), NOP, 0x3C020001, JR_RA, NOP]  # a function that calls it and returns
+    ram = bytearray(_code(idle, code))
+    ram[0x800:0x800 + len(elsewhere) * 4] = b"".join(w.to_bytes(4, "big") for w in elsewhere)
+    assert emulator.find_idle_random_calls(bytes(ram), random_at) == [idle + 4]
+    assert emulator.idle_random_patches(bytes(ram), random_at) == {idle + 4: 0}
+    assert game not in emulator.find_idle_random_calls(bytes(ram), random_at)
+
+
+def test_a_loop_that_makes_other_calls_or_can_exit_is_not_the_idle_loop():
+    random_at, other = 0x80001800, 0x80001900
+    busy = [ADDIU_SP, _jal(random_at), NOP, _jal(other), NOP, 0x1000FFFB, NOP]  # beq $0,$0 back to the jal, two calls
+    assert emulator.find_idle_random_calls(_code(0x80000400, busy), random_at) == []
+    exits = [ADDIU_SP, _jal(random_at), NOP, 0x14400004, NOP]  # bne: the loop can leave
+    assert emulator.find_idle_random_calls(_code(0x80000400, exits), random_at) == []
+    assert emulator.find_idle_random_calls(_code(0x80000400, [ADDIU_SP, NOP]), random_at) == []
+    spin_j = [_jal(random_at), NOP, 0x08000000 | (0x80000400 >> 2 & 0x03FFFFFF), NOP]  # j back to the call
+    assert emulator.find_idle_random_calls(_code(0x80000400, spin_j), random_at) == [0x80000400]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in frontend is a shell script")
+def test_patches_reach_the_frontend_and_are_cleared_when_not_asked(tmp_path, monkeypatch):
+    script = tmp_path / "mupenre-frontend"
+    script.write_text('#!/bin/sh\necho "patch $EMU_PATCH" >&2\necho "stopped $EMU_VIS" >&2\n')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(emulator, "installed", lambda: tmp_path)
+    monkeypatch.setattr(emulator, "current", lambda folder, log=print: folder)
+    monkeypatch.setenv("EMU_PATCH", "ambient")
+    rom = tmp_path / "game.z64"
+    rom.write_bytes(bytes(64))
+    seen = []
+    real = emulator.parse
+    monkeypatch.setattr(emulator, "parse", lambda log: (seen.append(log), real(log))[1])
+    emulator.run(rom, 3, patches={0x80000404: 0, 0x80000200: 0x1000FFFF}, timeout=20)
+    assert "patch 80000200:1000FFFF,80000404:0" in seen[-1]
+    emulator.run(rom, 3, timeout=20)
+    assert "patch \n" in seen[-1] + "\n" and "ambient" not in seen[-1]
+
+
+def test_the_frontend_patches_code_with_the_pure_interpreter():
+    source = (Path(emulator.__file__).parent / "frontend.c").read_text()
+    assert "EMU_PATCH" in source and 'debugger || getenv("EMU_PATCH") ? 0 : 1' in source

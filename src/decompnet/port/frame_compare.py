@@ -9,6 +9,7 @@ port's code, host or input), never the renderer."""
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -445,9 +446,38 @@ def run_port(game: Path, rom: Path, points: list[int], inputs: str, folder: Path
     return {n: p for n, p in dumps.items() if p.exists() and p.stat().st_size >= RAM}
 
 
+def idle_random_address(game: Path) -> int | None:
+    """The address of the game's guRandom, as the port's build recorded it (funcs.c beside the native program,
+    `port_idle_random_address`); None when the build isn't there or the game has no guRandom."""
+    try:
+        text = (game.resolve().parent / "funcs.c").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = re.search(r"port_idle_random_address = 0x([0-9A-Fa-f]+)u", text)
+    return int(m.group(1), 16) or None if m else None
+
+
+def lockstep_patches(rom: Path, random_at: int, folder: Path, *, vi: int = 300, stop=lambda: False) -> dict[int, int]:
+    """The code words that make the console's runs repeat like the port's (PORT_IDLE_RANDOM=0): the idle thread's call to
+    guRandom (`random_at`) as a nop, so the generator moves only where the game asks for a number. The call is found in the
+    RAM of a short run of the emulator (the idle thread's code is in place by then, wherever the game loaded it from:
+    emulator.find_idle_random_calls). {} when no idle call is found, which is said by the caller."""
+    from decompnet.consoles.n64 import emulator
+
+    dump = folder / f"console_idle_{vi}.bin"
+    dump.unlink(missing_ok=True)
+    emulator.run(rom, vi + 1, dumps={vi: dump}, stop=stop)
+    if not dump.exists():
+        return {}
+    try:
+        return emulator.idle_random_patches(dump.read_bytes(), random_at)
+    finally:
+        dump.unlink(missing_ok=True)
+
+
 def run_console(rom: Path, points: list[int], inputs: str, folder: Path, clock: str = "vi", *, stop=lambda: False,
                 extra_env: dict[str, str] | None = None, seeds_at: int | None = None,
-                run_info: dict | None = None) -> dict[int, Path]:
+                run_info: dict | None = None, patches: dict[int, int] | None = None) -> dict[int, Path]:
     """The ROM in the reversing emulator, its RAM written at each point (retraces, or the game's frames). With `seeds_at` (the
     address of the game's seeding function) the first argument of each call is written to `folder/seeds.txt`, one a line in call
     order, for the port's PORT_SEED_REPLAY (tools/n64_record_seeds.py)."""
@@ -459,12 +489,12 @@ def run_console(rom: Path, points: list[int], inputs: str, folder: Path, clock: 
     if clock == "frames":
         seeding = {"breaks": [seeds_at], "max_hits": 1_000_000} if seeds_at else {}
         run = emulator.run(rom, max(points) * 6 + 1200, inputs=inputs, frame_dumps=dumps, input_clock="frames", stop=stop,
-                           extra_env=extra_env, **seeding)
+                           extra_env=extra_env, patches=patches, **seeding)
         if seeds_at:
             (folder / "seeds.txt").write_text("".join(f"{int(h.args[0]) & 0xFFFFFFFF}\n" for h in run.hits))
             (folder / "seed_vis.txt").write_text("".join(f"{h.vi}\n" for h in run.hits))
     else:
-        run = emulator.run(rom, max(points) + 1, inputs=inputs, dumps=dumps, stop=stop, extra_env=extra_env)
+        run = emulator.run(rom, max(points) + 1, inputs=inputs, dumps=dumps, stop=stop, extra_env=extra_env, patches=patches)
     if run_info is not None:
         run_info.update(vis=run.vis, timed_out=bool(run.timed_out), errors=list(run.errors)[:20])
     return {n: p for n, p in dumps.items() if p.exists()}
@@ -602,14 +632,18 @@ def align_seeds(game: Path, rom: Path, inputs: str, work: Path, pace_log: Path, 
 
 def compare_run(game: Path, rom: Path, points: list[int], inputs: str, work: Path, out: Path, *, tolerance: int = 3,
                 pace: bool = True, seeds_at: int | None = None, port_shifts: dict[str, int] | None = None, after: int = 0, stop=lambda: False,
-                progress=lambda text, done, total: None, console_rom: Path | None = None) -> list[dict]:
+                progress=lambda text, done, total: None, console_rom: Path | None = None,
+                lockstep: int | bool = False) -> list[dict]:
     """The port's pictures against the console's at the game's graphics tasks `points` (counted from 1), both run with
     `inputs` (timed in graphics tasks) and drawn by the port's renderer. `console_rom` selects the original cartridge
     when the port uses a different analysis image. One entry for each task and picture:
     {"task", "image", "width", "lines", "differ_pct", "beyond_pct", "near_pct", "file"} (the side-by-side PNG in `out`:
     console, port, their difference x4), or {"task", "missing": "console"|"port"|"size"} when a side drew nothing or another size.
     What makes the two runs one (found on a racing game, docs/PORTING.md): the port starts from the console's own save
-    (console_save), `port_shifts` (button: tasks, from task `after`) moves the port's presses of a button, and with `pace` its clock replays the retrace the console was at for each task (PORT_VTIME_TRACE)."""
+    (console_save), `port_shifts` (button: tasks, from task `after`) moves the port's presses of a button, and with `pace` its clock replays the retrace the console was at for each task (PORT_VTIME_TRACE).
+    `lockstep` (the address of the game's guRandom, or True to read it from the port's build) makes both sides draw random
+    numbers only where the game asks: the emulator runs with the idle thread's guRandom call patched to a nop
+    (lockstep_patches) and the port with PORT_IDLE_RANDOM=0, so the nth frame of one is the nth of the other."""
     out.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
     early = min(600, max(points))
@@ -617,13 +651,27 @@ def compare_run(game: Path, rom: Path, points: list[int], inputs: str, work: Pat
     pace_log.unlink(missing_ok=True)
     progress("Building the renderer", 0, 4)
     program = build(work)
+    patches: dict[int, int] = {}
+    lock_env: dict[str, str] = {}
+    if lockstep:
+        random_at = idle_random_address(game) if lockstep is True else int(lockstep)
+        if not random_at:
+            raise NetworkError("Lockstep needs the address of the game's guRandom: the port's build has none (funcs.c "
+                               "beside the program), so give it with --idle-random.")
+        progress("Finding the idle thread's guRandom call", 0, 4)
+        patches = lockstep_patches(console_rom or rom, random_at, work, stop=stop)
+        if not patches:
+            raise NetworkError(f"No idle thread calls guRandom (0x{random_at:08X}) in the console's RAM, so there is "
+                               "nothing to patch: run without lockstep, or check the address.")
+        lock_env = {"PORT_IDLE_RANDOM": "0"}
     progress("Running the original game in the emulator", 1, 4)
     console = run_console(console_rom or rom, sorted(set(points) | {early}), inputs, work, "frames", stop=stop,
-                          extra_env={"EMU_TASK_LOG": str(pace_log)} if pace else None, seeds_at=seeds_at)
+                          extra_env={"EMU_TASK_LOG": str(pace_log)} if pace else None, seeds_at=seeds_at,
+                          patches=patches or None)
     if stop():
         return []
     progress("Giving the port the console's save", 2, 4)
-    prime_save(game, rom, inputs, work, "frames", extra_env={"PORT_VTIME": "0"})
+    prime_save(game, rom, inputs, work, "frames", extra_env={"PORT_VTIME": "0", **lock_env})
     save = work / "game.eep"
     if early in console and save.exists():
         taken = console_save(console[early], save.read_bytes())
@@ -631,6 +679,7 @@ def compare_run(game: Path, rom: Path, points: list[int], inputs: str, work: Pat
             save.write_bytes(taken)
     progress("Running the port", 3, 4)
     pacing = {"PORT_VTIME": "1", "PORT_VTIME_TRACE": str(pace_log)} if pace and pace_log.exists() else {}
+    pacing.update(lock_env)
     if seeds_at and (work / "seeds.txt").exists():  # a game that seeds from the clock draws the console's numbers
         align_seeds(game, rom, inputs, work, pace_log, pacing, stop)
         pacing["PORT_SEED_REPLAY"] = str(work / "seeds.txt")

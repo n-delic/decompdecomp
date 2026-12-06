@@ -20,6 +20,12 @@ per frame on the console (a racing game: 5,023 retraces by its 2,300th frame on 
 a press lands on another screen. Compare where the game waits for the player, choose points from a first run's
 images, or give the port its own script (--port-input).
 
+--lockstep makes the two runs one for what a game draws at random. A game's idle thread calls libultra's guRandom
+whenever the CPU idles, so on the console the generator's state moves with timing, which no port repeats; the port
+draws one number per retrace instead (PORT_IDLE_RANDOM). With --lockstep the emulator's idle call is found (a jal to
+guRandom in a loop that never exits, in the RAM of a short run) and patched to a nop, and the port runs with
+PORT_IDLE_RANDOM=0: both then draw only where the game asks, and frame n of one is frame n of the other.
+
 --vis compares at retraces instead (PORT_RAM_DUMPS and PORT_INPUT_CLOCK=vi on the port's side), with --port-vis to
 pair each of the console's with the port's at the same moment and --port-input to give the port its own script.
 Without --port only the console's frames are drawn. For each point and each graphics task found in RAM, it writes
@@ -42,6 +48,8 @@ sys.path.insert(0, str(HERE.parent / "src"))
 from decompnet.port.frame_compare import (  # noqa: E402,F401
     HARNESS,
     HEADER,
+    idle_random_address,
+    lockstep_patches,
     RAM,
     RENDER,
     TASK_AT,
@@ -90,6 +98,11 @@ def main(argv=None) -> int:
                         "port's game.eep; a port that starts from nothing boots differently from the emulator")
     p.add_argument("--save-at", type=int, default=600, help="with --console-save, the frame (or retrace) of the console RAM to "
                    "take the save from, after the game has read it (default 600)")
+    p.add_argument("--lockstep", nargs="?", const="auto", metavar="GURANDOM",
+                   help="make both runs draw random numbers only where the game asks, so the nth frame is the same on both "
+                        "sides without pairing by image: the emulator's idle thread has its guRandom call patched to a nop "
+                        "and the port runs with PORT_IDLE_RANDOM=0. GURANDOM is the game's guRandom address (hex); "
+                        "default: read from the port's build (funcs.c beside --port)")
     p.add_argument("--tolerance", type=int, default=0, metavar="PIXELS",
                    help="also report the share of pixels with no equal pixel within PIXELS of the other side's picture "
                         "(a moving scene the two runs reach at slightly different moments)")
@@ -119,8 +132,23 @@ def main(argv=None) -> int:
         work.mkdir(parents=True, exist_ok=True)
         program = build(work)
         early = args.save_at if args.console_save and args.port else None
-        console = run_console(args.rom, sorted(set(points) | ({early} if early else set())), inputs, work, clock)
-        if args.port and (args.prime_save or args.console_save) and prime_save(args.port, args.rom, port_inputs, work, clock):
+        patches, port_env = {}, {}
+        if args.lockstep:
+            random_at = idle_random_address(args.port) if args.lockstep == "auto" and args.port else (
+                None if args.lockstep == "auto" else int(args.lockstep, 16))
+            if not random_at:
+                raise SystemExit("--lockstep needs the game's guRandom address: give it (hex) or point --port at a build "
+                                 "whose funcs.c has one")
+            patches = lockstep_patches(args.rom, random_at, work)
+            if not patches:
+                raise SystemExit(f"--lockstep: no idle thread calls guRandom (0x{random_at:08X}) in the console's RAM")
+            print(f"lockstep: the idle thread's guRandom call patched out at "
+                  + ", ".join(f"0x{a:08X}" for a in sorted(patches)) + "; the port runs with PORT_IDLE_RANDOM=0")
+            port_env = {"PORT_IDLE_RANDOM": "0"}
+        console = run_console(args.rom, sorted(set(points) | ({early} if early else set())), inputs, work, clock,
+                              patches=patches or None)
+        if args.port and (args.prime_save or args.console_save) and prime_save(args.port, args.rom, port_inputs, work, clock,
+                                                                              extra_env=port_env):
             print("primed the port's save (game.eep) by a run of the input script: see prime_save")
         if early and early in console and (work / "game.eep").exists():
             from_console = console_save(console[early], (work / "game.eep").read_bytes())
@@ -129,7 +157,7 @@ def main(argv=None) -> int:
                 print(f"the port's save is the console's own, from its RAM at {unit.lower()} {early} (see console_save)")
             else:
                 print(f"couldn't find the game's save in the console's RAM at {unit.lower()} {early}: the port keeps its own")
-        port = run_port(args.port, args.rom, sorted(set(port_points)), port_inputs, work, clock) if args.port else {}
+        port = run_port(args.port, args.rom, sorted(set(port_points)), port_inputs, work, clock, extra_env=port_env) if args.port else {}
         for n in points:
             pn = pairs[n]
             label = f"{unit} {n}" + (f" (port {pn})" if pn != n else "")

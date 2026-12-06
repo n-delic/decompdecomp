@@ -412,18 +412,20 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
         watches: list[tuple[int, int]] | tuple = (), breaks: list[int] | tuple = (), report_from: int = 0,
         max_hits: int = 200, expansion_pak: bool = False, controller_pak: bool = False, timeout: float = 1800,
         record: tuple[Path, int] | None = None, stop=lambda: False, on_record=None, pending: int = 0, on_call=None, on_call_progress=None,
-        frame_dumps: dict[int, Path] | None = None, vi_frame_dumps: dict[int, Path] | None = None, input_clock: str = "vi", extra_env: dict[str, str] | None = None, saves: Path | None = None) -> Run:
+        frame_dumps: dict[int, Path] | None = None, vi_frame_dumps: dict[int, Path] | None = None, input_clock: str = "vi", extra_env: dict[str, str] | None = None, saves: Path | None = None,
+        patches: dict[int, int] | None = None) -> Run:
     """Run the user's ROM in the reversing emulator for `vis` vertical interrupts. `inputs`: the input script
     (input.c), timed in retraces or, with `input_clock` "frames", in the game's frames (its graphics tasks); `dumps`:
     {vi: file}; `frame_dumps`: {frame: file}; `vi_frame_dumps`: {vi: file}, the first task at or after the VI. Both task dumps capture RDRAM when the game submits it; `watches`: (physical address, length) write breakpoints; `breaks`: virtual
     addresses to stop at (breakpoints need the slower pure interpreter). `saves`: a folder the game's saves are read
-    from and written to; without one the run has an empty folder of its own, removed after it."""
+    from and written to; without one the run has an empty folder of its own, removed after it. `patches`: {virtual address:
+    word} held in RDRAM from the first retrace (the pure interpreter runs it: slower, and never a stale cache)"""
     folder = installed()
     if folder is None:
         raise EmulatorError("The reversing emulator isn't installed: install mupenRE under Compilers & tools → Tools (it builds from its source).")
     env = {**os.environ, "EMU_VIS": str(vis), "EMU_MAX": str(max_hits), "EMU_FROM": str(report_from)}
     for key in ("EMU_INPUT", "EMU_DUMP", "EMU_WATCH", "EMU_BREAK", "EMU_8MB", "EMU_FRAME_DUMP", "EMU_INPUT_CLOCK",
-                "EMU_VI_FRAME_DUMP", "EMU_CALL_SOCKET", "EMU_RECORD", "EMU_RECORD_PENDING", "EMU_MEMPAK"):
+                "EMU_VI_FRAME_DUMP", "EMU_CALL_SOCKET", "EMU_RECORD", "EMU_RECORD_PENDING", "EMU_MEMPAK", "EMU_PATCH"):
         env.pop(key, None)
     if input_clock == "frames":
         env["EMU_INPUT_CLOCK"] = "frames"
@@ -440,6 +442,8 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
         env["EMU_WATCH"] = ",".join(f"{a & 0x1FFFFFFF:X}:{n:X}" for a, n in watches)
     if breaks:
         env["EMU_BREAK"] = ",".join(f"{a & 0xFFFFFFFF:X}" for a in breaks)
+    if patches:
+        env["EMU_PATCH"] = ",".join(f"{a & 0xFFFFFFFF:X}:{w & 0xFFFFFFFF:X}" for a, w in sorted(patches.items()))
     if expansion_pak:
         env["EMU_8MB"] = "1"
     if controller_pak:
@@ -608,6 +612,51 @@ def run_for_observation(rom: Path, vis: int, *, log=print, stop=lambda: False, *
     for path in (kwargs.get('dumps') or {}).values():
         Path(path).unlink(missing_ok=True)
     return run_observation(rom, vis, log=log, stop=stop, expansion_pak=True, **kwargs), True
+
+
+NOP = 0
+
+
+def _branch_back(w: int, at: int) -> int | None:
+    """Where the instruction `w` at `at` goes if it always jumps (j, or a branch comparing a register with itself, or
+    `bgez $zero`), else None: the end of a loop with no exit."""
+    op = w >> 26
+    if op == 2:
+        return (at & 0xF0000000) | (w & 0x03FFFFFF) << 2
+    offset = ((w & 0xFFFF) ^ 0x8000) - 0x8000
+    if (op == 4 and (w >> 21 & 31) == (w >> 16 & 31)) or (op == 1 and w >> 21 & 31 == 0 and w >> 16 & 31 == 1):
+        return (at + 4 + offset * 4) & 0xFFFFFFFF
+    return None
+
+
+def find_idle_random_calls(ram: bytes, random_at: int, base: int = 0x80000000, *, reach: int = 64) -> list[int]:
+    """The calls to libultra's `guRandom` (at `random_at`) that an idle thread makes: a `jal` inside a loop that never
+    exits (a `j` or an always-taken branch back to a point at or before the call, at most `reach` instructions away) whose
+    body makes no other call and returns nowhere. The game's own uses of the generator sit in code that does other
+    things or ends, so they stay. `ram` is RDRAM as the console holds it (a dump), read from `base`. Patch each address
+    with NOP (the delay slot still runs) so the generator only moves where the game asks for a number."""
+    needle = struct.pack(">I", 0x0C000000 | (random_at >> 2 & 0x03FFFFFF))
+    found, start = [], ram.find(needle)
+    while start != -1:
+        if start % 4 == 0:
+            at = base + start
+            for k in range(2, reach):  # (k = 1 is the call's delay slot)
+                if start + (k + 1) * 4 > len(ram):
+                    break
+                goes = _branch_back(struct.unpack_from(">I", ram, start + k * 4)[0], at + k * 4)
+                if goes is not None and base <= goes <= at and at - goes <= reach * 4:
+                    span = [struct.unpack_from(">I", ram, (goes - base) + i * 4)[0] for i in range((at - goes) // 4 + k + 2)]
+                    calls = sum(1 for w in span if w >> 26 == 3 or (w >> 26 == 0 and w & 0x3F in (8, 9)))
+                    if calls == 1:  # (only this jal: no other call, no jr, no jalr)
+                        found.append(at)
+                    break
+        start = ram.find(needle, start + 1)
+    return found
+
+
+def idle_random_patches(ram: bytes, random_at: int, base: int = 0x80000000) -> dict[int, int]:
+    """{address: NOP} for each idle-thread call to guRandom found in the RAM dump (see find_idle_random_calls)."""
+    return {a: NOP for a in find_idle_random_calls(ram, random_at, base)}
 
 
 def word(dump: bytes, address: int) -> int:

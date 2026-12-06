@@ -715,11 +715,12 @@ class Session:
     def __init__(self, rom: Path, port_url: str, work: Path | None = None, *, expansion_pak: bool = False,
                  lockstep: bool = False, rate: float = 60.0, offset: int = 0, ranges: list | None = None,
                  symbols: Symbols | None = None, title: str = "", screenshots: Path | None = None,
-                 port: Port | None = None, keep: Path | None = None):
-        """`port`: the port's process, when the viewer may start it again (bookmarks need that and lockstep). `keep`: the
+                 port: Port | None = None, keep: Path | None = None, patches: dict[int, int] | None = None):
+        """`patches`: code words the emulator holds (live.start). `port`: the port's process, when the viewer may start it again (bookmarks need that and lockstep). `keep`: the
         game's folder for the console's saves and the bookmarks (none: in `work`, gone with it)."""
         from ...consoles.n64.emulator import live
         self.rom, self.port, self.expansion_pak, self.offset = Path(rom), port, expansion_pak, offset
+        self.patches = patches
         self.title, self.screenshots = title, Path(screenshots or Path.home() / "Downloads")
         self.port_url = port_url.rstrip("/")
         self._tmp = tempfile.TemporaryDirectory(prefix="decomp-side-by-side-") if work is None else None
@@ -732,7 +733,7 @@ class Session:
         self.console_saves = read_saves({p.name: p for p in self.console_folder.iterdir() if not p.name.startswith(".")})
         self.bookmarks = Bookmarks(keep / "bookmarks") if port and lockstep else None
         self.rom_id = hashlib.sha1(self.rom.read_bytes()).hexdigest() if self.bookmarks is not None else ""
-        self.emulator = live.start(rom, self.shared, expansion_pak=expansion_pak, saves=self.console_folder)
+        self.emulator = live.start(rom, self.shared, expansion_pak=expansion_pak, saves=self.console_folder, patches=patches)
         self.console = ConsoleView(self.shared, self.work)
         self.lockstep = Lockstep(self, rate, offset, ranges, symbols) if lockstep else None
         session = self
@@ -876,7 +877,7 @@ class Session:
         folder = self.work / "replay" / "console"
         write_saves(mark["console_saves"], folder)
         self.console_saves = mark["console_saves"]
-        self.emulator = live.start(self.rom, self.shared, expansion_pak=self.expansion_pak, saves=folder)
+        self.emulator = live.start(self.rom, self.shared, expansion_pak=self.expansion_pak, saves=folder, patches=self.patches)
 
     def close(self) -> None:
         if self.lockstep:
@@ -894,14 +895,17 @@ class Session:
 
 
 def start_port(program: Path, rom: Path, work: Path, lockstep: bool = False,
-               expansion_pak: bool = False) -> tuple[Port, str]:
-    """A built port running with its live view on a free port, as Play starts it; (process, its address)."""
+               expansion_pak: bool = False, idle_random: bool = True) -> tuple[Port, str]:
+    """A built port running with its live view on a free port, as Play starts it; (process, its address). `idle_random`
+    False: no stand-in draw per retrace (PORT_IDLE_RANDOM=0), for an emulator whose idle guRandom call is patched out."""
     port = _free_port()
     # the same console on both sides: the port defaults to 8 MB, the emulator to 4 unless it has the Expansion Pak
     env = {**os.environ, "PORT_LIVE": str(port), "PORT_SAVE": str(work / "game.eep"),
            "PORT_MEMSIZE": "8" if expansion_pak else "4"}
     for key in ("PORT_RT64", "PORT_WINDOW", "PORT_RECOMP_UI"):
         env.pop(key, None)
+    if not idle_random:
+        env["PORT_IDLE_RANDOM"] = "0"
     if lockstep:  # parked before each retrace until the viewer says go; virtual time, so the game is idle there
         env.update(PORT_LOCKSTEP="1", PORT_VTIME="1")
     argv = [str(program), str(rom), "0"]
@@ -941,6 +945,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--symbols", type=Path, help="a symbol list (name = 0xADDRESS; // size:0xN) to name the differing addresses")
     ap.add_argument("--keep", type=Path, help="a folder to keep the console's saves and the bookmarks in between runs "
                                               "(bookmarks need --program)")
+    ap.add_argument("--idle-random", nargs="?", const="auto", metavar="GURANDOM",
+                    help="the two draw random numbers only where the game asks (needs --program): the emulator's idle thread has "
+                         "its guRandom call patched to a nop and the port runs with PORT_IDLE_RANDOM=0. GURANDOM: the "
+                         "game's guRandom address (hex); default: read from the port's build")
     ap.add_argument("--no-open", action="store_true", help="don't open the page in the browser")
     args = ap.parse_args(argv)
     with tempfile.TemporaryDirectory(prefix="decomp-side-by-side-") as tmp:
@@ -948,12 +956,26 @@ def main(argv: list[str] | None = None) -> int:
         url = args.port_url
         lockstep = bool(args.program) if args.lockstep is None else args.lockstep
         ranges = [tuple(int(x, 16) & 0x1FFFFFFF for x in r.split("-")) for r in args.range]
+        patches = None
+        if args.idle_random:
+            from .. import frame_compare
+            if not args.program:
+                ap.error("--idle-random needs --program: a port already running can't be started without its idle draw")
+            random_at = (frame_compare.idle_random_address(args.program) if args.idle_random == "auto"
+                         else int(args.idle_random, 16))
+            if not random_at:
+                ap.error("--idle-random needs the game's guRandom address: give it (hex) or build the port with one")
+            patches = frame_compare.lockstep_patches(args.rom.resolve(), random_at, Path(tmp))
+            if not patches:
+                ap.error(f"no idle thread calls guRandom (0x{random_at:08X}) in the console's RAM")
+            print("idle guRandom call patched out at " + ", ".join(f"0x{a:08X}" for a in sorted(patches)), flush=True)
         if args.program:
-            port_proc, url = start_port(args.program.resolve(), args.rom.resolve(), Path(tmp), lockstep, args.expansion_pak)
+            port_proc, url = start_port(args.program.resolve(), args.rom.resolve(), Path(tmp), lockstep, args.expansion_pak,
+                                        idle_random=not args.idle_random)
         session = Session(args.rom.resolve(), url, Path(tmp), expansion_pak=args.expansion_pak, lockstep=lockstep,
                           rate=args.rate, offset=args.emulator_offset, ranges=ranges,
                           symbols=Symbols.from_file(args.symbols) if args.symbols else None, title=args.rom.stem,
-                          port=port_proc, keep=args.keep)
+                          port=port_proc, keep=args.keep, patches=patches)
         print(f"side by side at {session.url}  (Ctrl-C to stop)", flush=True)
         if not args.no_open:
             webbrowser.open(session.url)
