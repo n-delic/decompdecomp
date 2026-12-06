@@ -33,6 +33,7 @@ def test_install_info_round_trip():
 
 
 def test_release_update(monkeypatch):
+    monkeypatch.setattr(updates, "_dated_release", lambda cur: None)
     newer = ".".join(str(x + (1 if i == 2 else 0)) for i, x in enumerate(updates.version_key(__version__)[:3]))
     def get(url, timeout=15):
         assert url == "https://raw.githubusercontent.com/RetroReversing/decompdecomp/main/site/public/install.sh"
@@ -408,3 +409,26 @@ def test_a_restart_goes_on_when_the_repair_library_is_current_or_cannot_be_built
     updater._relaunch(False)
     assert order == ['stop workers', 'restart', 'stop workers', 'restart']
     assert any('could not be built now (no cargo)' in line for line in updater.job['log'])
+
+
+def test_dated_release_update(monkeypatch):
+    """A dated release (v2026-Dec-6th) keeps the code's version number, so it is offered by its commit."""
+    head = "3" * 40
+    answers = {"releases/latest": {"tag_name": "v2026-Dec-6th"},
+               "commits/v2026-Dec-6th": {"sha": head, "commit": {"message": "Snapshot\n\nbody",
+                                                                 "committer": {"date": "2026-12-06"}}},
+               f"compare/v{__version__}...{head}": {"status": "ahead"}}
+    monkeypatch.setattr(updates, "_json", lambda url: next(v for k, v in answers.items() if url.endswith(k)))
+    found = updates.check()
+    assert found["available"] and found["latest"]["version"] == "v2026-Dec-6th" and found["notes"] == ["Snapshot"]
+    assert found["spec"] == "decompnet @ https://github.com/RetroReversing/decompdecomp/archive/refs/tags/v2026-Dec-6th.tar.gz"
+
+    # once installed, install() records its commit: the same release is not offered again
+    updates.info_file().parent.mkdir(parents=True, exist_ok=True)
+    updates.info_file().write_text(json.dumps({"channel": "release", "commit": head}), encoding="utf-8")
+    assert not updates.check()["available"]
+
+    # a version release as the newest falls back to install.sh's version
+    answers["releases/latest"] = {"tag_name": f"v{__version__}"}
+    monkeypatch.setattr(updates, "_get", lambda url, timeout=15: f'VERSION="{__version__}"\n'.encode())
+    assert not updates.check()["available"]

@@ -124,7 +124,36 @@ def _first_line(message: str) -> str:
     return (message or "").strip().splitlines()[0][:140] if (message or "").strip() else ""
 
 
+DATED_TAG = re.compile(r"v\d{4}-[A-Za-z]{3}-\d{1,2}(?:st|nd|rd|th)?")
+
+
+def _dated_release(cur: dict) -> dict | None:
+    """The newest release when it is a dated snapshot of main (v2026-Dec-6th), which carries no new version number:
+    it is an update when its commit is ahead of what is installed (the commit an earlier update recorded, else this
+    version's tag). None when the newest release is a version release, or GitHub can't say."""
+    repo = cur["repo"]
+    try:
+        tag = _json(f"https://api.github.com/repos/{repo}/releases/latest").get("tag_name") or ""
+        if not DATED_TAG.fullmatch(tag):
+            return None
+        head = _json(f"https://api.github.com/repos/{repo}/commits/{tag}")
+        sha = head["sha"]
+        base = cur.get("commit") or f"v{cur['version']}"
+        newer = sha != cur.get("commit") and _json(
+            f"https://api.github.com/repos/{repo}/compare/{base}...{sha}").get("status") == "ahead"
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None
+    return {"available": newer, "latest": {"version": tag, "commit": sha,
+                                           "date": head.get("commit", {}).get("committer", {}).get("date")},
+            "notes": [_first_line(head.get("commit", {}).get("message", ""))] if newer else [],
+            "link": f"https://github.com/{repo}/releases/tag/{tag}",
+            "spec": f"decompnet @ https://github.com/{repo}/archive/refs/tags/{tag}.tar.gz"}
+
+
 def _check_release(cur: dict) -> dict:
+    dated = _dated_release(cur)
+    if dated is not None:
+        return dated
     text = _get(f"https://raw.githubusercontent.com/{cur['repo']}/main/site/public/install.sh").decode("utf-8", "replace")
     m = re.search(r'^VERSION="([^"]+)"', text, re.M)
     if not m:
