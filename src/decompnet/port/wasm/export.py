@@ -220,7 +220,7 @@ def _sign(app: Path) -> None:
 
 
 def package_app(program: Path, dest: Path, title: str, platform: str = sys.platform, sdl: Path | None = None,
-                options: dict | None = None) -> Path:
+                options: dict | None = None, splash: bytes | None = None) -> Path:
     """The native program as an app for `platform` in `dest` (replaced): what the player opens. With `sdl` (the
     `sdl3` toolchain's folder, macOS only) the app is the game itself, in a window of its own, SDL3 inside it, with the
     project's port options (options.py) as Resources/options.ini."""
@@ -241,6 +241,8 @@ def package_app(program: Path, dest: Path, title: str, platform: str = sys.platf
                    MAC_WINDOW_SETTINGS.format(title=" ".join(title.split()), ident=ident))
             if options is not None:
                 _write(app / "Contents" / "Resources" / "options.ini", opts.for_window(options))
+            if splash:  # the port option "splash screen" (splash.py): window/splash.h reads it
+                (app / "Contents" / "Resources" / "splash.bin").write_bytes(splash)
         else:
             shutil.copy2(program, app / "Contents" / "Resources" / "game")
             _write(app / "Contents" / "Resources" / "play.sh",
@@ -311,6 +313,7 @@ def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: di
     from ... import toolchains
     from . import android, build, ios, miyoo, retroid, steamdeck, web
 
+    splash = opts.splash_files(options, title)  # the port option "splash screen": {} unless the project chose one
     if kind == "window" and sys.platform != "darwin":
         raise NetworkError("An app with its own window is made on a Mac for now; on Linux and Windows, export the "
                            "standalone app (it plays in the browser)")
@@ -322,7 +325,7 @@ def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: di
         build.Progress(log, steps).start(PACKING)
         log(f"packing {title} as an app for " + ("Apple Silicon and Intel Macs" if sys.platform == "darwin"
                                                   else "this computer") + (", in a window of its own" if sdl else ""))
-        return dest, package_app(program, dest, title, sdl=sdl, options=options)
+        return dest, package_app(program, dest, title, sdl=sdl, options=options, splash=splash.get("window"))
     if kind == "miyoo":
         steps = (*miyoo.STEPS, PACKING)
         program = miyoo.build(repo, console=console, log=log, steps=steps, runtime_image=rom_file, **inputs)
@@ -344,7 +347,7 @@ def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: di
         build.Progress(log, steps).start(PACKING)
         log("packing the Retroid Pocket's port")
         version = " ".join(x for x in (rom.get("title"), rom.get("region"), rom.get("sha1") and f"SHA-1 {rom['sha1']}") if x)
-        folder = retroid.package(program, dest, title, version, rom_file, options=options)
+        folder = retroid.package(program, dest, title, version, rom_file, options=options, splash=splash.get("window"))
         return folder, folder / "README.txt"
     if kind == "steamdeck":
         steps = (*steamdeck.STEPS, PACKING)
@@ -352,17 +355,17 @@ def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: di
         build.Progress(log, steps).start(PACKING)
         log("packing the Steam Deck's folder")
         version = " ".join(x for x in (rom.get("title"), rom.get("region"), rom.get("sha1") and f"SHA-1 {rom['sha1']}") if x)
-        folder = steamdeck.package(program, dest, title, version, rom_file, options=options)
+        folder = steamdeck.package(program, dest, title, version, rom_file, options=options, splash=splash.get("window"))
         return folder, folder / "README.txt"
     steps = (*web.STEPS, PACKING)
     folder = web.build(repo, console=console, log=log, steps=steps, simd=simd, runtime_image=rom_file, **_game_c_only(inputs))
     build.Progress(log, steps).start(PACKING)
     if kind == "ios":
         log("packing the offline iPhone/iPad Xcode project")
-        return dest, ios.package(folder, dest, title, touch_layout=touch_layout, options=options)
+        return dest, ios.package(folder, dest, title, touch_layout=touch_layout, options=options, splash=splash.get("png"))
     log("copying the browser build")
     folder = web.export(folder, dest, touch_layout=touch_layout, debug_tools=debug_tools,
-                        inspector_config=inspector_config, options=options)
+                        inspector_config=inspector_config, options=options, splash=splash.get("png"))
     _write(folder / "README.txt", README_WEB.format(title=title) + (README_WEB_SIMD if simd else ""))
     return folder, folder / "index.html"
 

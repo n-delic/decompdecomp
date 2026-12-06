@@ -5,6 +5,7 @@ import { GpuRenderer, gpuSupported } from "./gl.js";
 import { touchController } from "./touch.js";
 import { menuModel, mountMenu } from "./settings.js";
 import { blender } from "./pacing.js";
+import { splashPlan, showSplash } from "./splash.js";
 
 const $ = (id) => document.getElementById(id);
 const status = (text) => { $("status").textContent = text; };
@@ -292,11 +293,16 @@ async function play(bytes) {
     const params = new URLSearchParams(location.search);
     const env = { PORT_VERBOSE: params.get("verbose") || "0" };
     for (const [k, v] of params) if (/^PORT_[A-Z_]+$/.test(k)) env[k] = v;
+    // the port option "splash screen": a card before the game starts (it isn't started until the card has gone), or laid over
+    // its boot logos while it runs underneath
+    const splash = splashPlan(options);
+    if (splash && splash.mode === "BEFORE") { status(""); await showSplash(document, window, splash).done; status("Starting the game…"); }
     const running = await start({ rom, env,
       io: { frame, audio: sound, input, eepromLoad, eepromSave, sramLoad, sramSave, gpu: () => gpu, log: (line) => console.log(line),
         error: fail } });
     $("start").hidden = true;
     $("play").hidden = false;
+    if (splash && splash.mode === "INSTEAD") showSplash(document, window, splash);
     await mountDebugTools(running);
   } catch (error) {
     status("");

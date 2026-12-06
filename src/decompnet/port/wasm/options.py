@@ -19,7 +19,8 @@ import json
 from ...network import NetworkError
 
 KEY = "port-options:{}"
-# (key, label, choices, default, hint). The choices are the settings menu's own words, uppercase, so the same text goes
+# Each row: key, label, section, choices (`values`) or a `kind` of "text" / "image", default, hint, `applies` (the exports
+# that carry it), `menu` False for a project-only row, `when` (another row the card needs on first). The choices are the settings menu's own words, uppercase, so the same text goes
 # into options.ini and options.json and the menu rows (settings.h, web/settings.js) can read either unchanged.
 SPEC = [
     {"key": "fps60", "label": "60 fps", "section": "Video", "values": ["OFF", "ON"], "default": "OFF",
@@ -28,6 +29,25 @@ SPEC = [
              "browser's WebGL renderer the in-between pictures move each vertex between two consecutive frames; "
              "elsewhere two frames are blended, which can ghost fast motion a little.",
      "applies": ["web", "ios", "window", "steamdeck", "retroid"]},
+    {"key": "splash", "label": "Splash screen", "section": "Start", "values": ["ORIGINAL", "BEFORE", "INSTEAD"],
+     "default": "ORIGINAL", "menu": False,
+     "names": {"ORIGINAL": "Original (the game's own boot logos only)", "BEFORE": "Port splash, then the game's logos",
+               "INSTEAD": "Port splash over the game's logos while it boots"},
+     "hint": "A card of your own at the start: before the game begins, or over its boot logos while it boots (the game still "
+             "runs underneath, so its logo sounds still play). Any key or button skips it. Nothing third-party is added: use "
+             "plain text or your own image.",
+     "applies": ["web", "ios", "window", "steamdeck", "retroid"]},
+    {"key": "splash_seconds", "label": "Splash length", "section": "Start", "values": ["2", "3", "5", "8"], "default": "3",
+     "menu": False, "names": {"2": "2 seconds", "3": "3 seconds", "5": "5 seconds", "8": "8 seconds"},
+     "hint": "How long the splash stays unless a player skips it.", "applies": ["web", "ios", "window", "steamdeck", "retroid"],
+     "when": "splash"},
+    {"key": "splash_text", "label": "Splash text", "section": "Start", "kind": "text", "max": 60, "default": "", "menu": False,
+     "hint": "The words on a plain card. Empty: the game's title. Used when no image is chosen.",
+     "applies": ["web", "ios", "window", "steamdeck", "retroid"], "when": "splash"},
+    {"key": "splash_image", "label": "Splash image", "section": "Start", "kind": "image", "default": "", "menu": False,
+     "hint": "Your own picture, shown whole on a black 4:3 card. It is kept in this project's settings, so a release workflow "
+             "makes the same export (and a project settings file in a public repository shows it).",
+     "applies": ["web", "ios", "window", "steamdeck", "retroid"], "when": "splash"},
     {"key": "scale", "label": "Internal resolution", "section": "Video", "values": ["1X", "2X", "3X", "4X"], "default": "2X",
      "hint": "How many times the console's resolution the WebGL renderer draws at (the picture is then scaled to the window). "
              "Higher is sharper and slower; 2X is the browser build's long-standing default. The software renderer draws "
@@ -61,6 +81,11 @@ def defaults() -> dict:
     return {row["key"]: row["default"] for row in SPEC}
 
 
+def menu_rows() -> list[dict]:
+    """The rows a player's settings menu also has (a project-only row, like the splash, says `"menu": False`)."""
+    return [row for row in SPEC if row.get("menu", True)]
+
+
 def normalize(value) -> dict:
     """The record checked: a choice that is not one of its row's values is an error (the card only sends valid ones);
     keys it doesn't know are dropped, and what's missing takes its default."""
@@ -73,9 +98,17 @@ def normalize(value) -> dict:
         row = BY_KEY.get(key)
         if row is None:
             continue
-        if choice not in row["values"]:
+        if row.get("kind") == "text":
+            if not isinstance(choice, str):
+                raise NetworkError(f"{row['label']}: write some words.")
+            out[key] = " ".join(choice.split())[:row["max"]]
+        elif row.get("kind") == "image":
+            from . import splash
+            out[key] = splash.check_image(choice)
+        elif choice not in row["values"]:
             raise NetworkError(f"{row['label']}: choose one of {', '.join(row['values'])}.")
-        out[key] = choice
+        else:
+            out[key] = choice
     return out
 
 
@@ -104,13 +137,23 @@ def save(net, slug: str, value) -> dict:
 
 
 def for_web(options: dict | None) -> dict:
-    """The page's `options.json`: every choice by key (uppercase words), so the page needn't know the defaults."""
-    return {"version": 1, **normalize(options)}
+    """The page's `options.json`: every choice by key (uppercase words), so the page needn't know the defaults. The
+    splash's words and picture travel as the picture itself (`splash.png`), not here."""
+    record = normalize(options)
+    return {"version": 1, **{k: v for k, v in record.items() if BY_KEY[k].get("kind", "choice") == "choice"}}
 
 
 def for_window(options: dict | None) -> str:
-    """The window builds' `options.ini`: the settings menu's file format, one `key=VALUE` line for every choice."""
-    return "".join(f"{key}={choice}\n" for key, choice in normalize(options).items())
+    """The window builds' `options.ini`: the settings menu's file format, one `key=VALUE` line for every choice a menu row
+    has (the splash travels in `splash.bin`, window/splash.h)."""
+    record = normalize(options)
+    return "".join(f"{row['key']}={record[row['key']]}\n" for row in menu_rows())
+
+
+def splash_files(options: dict | None, title: str) -> dict:
+    """What an export carries for the splash screen (splash.py): {} for "Original", else the picture for each build."""
+    from . import splash
+    return splash.export_files(normalize(options), title)
 
 
 def card() -> list[dict]:

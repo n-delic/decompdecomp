@@ -5,10 +5,10 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
 const source=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/port-options.js'),'utf8');
 function element(tag){
-  const e={tag,hidden:false,disabled:false,textContent:'',value:'',children:[],attrs:{},listeners:{},className:'',
+  const e={tag,style:{},hidden:false,disabled:false,textContent:'',value:'',children:[],attrs:{},listeners:{},className:'',
     append(...c){this.children.push(...c);},replaceChildren(...c){this.children=c;},setAttribute(k,v){this.attrs[k]=v;},
     addEventListener(k,f){this.listeners[k]=f;},
-    querySelectorAll(sel){const out=[];const walk=n=>{for(const c of n.children||[]){if(c.tag==='select')out.push(c);walk(c);}};walk(this);return out;}};
+    querySelectorAll(sel){const out=[];const walk=n=>{for(const c of n.children||[]){if(['select','input','button'].includes(c.tag))out.push(c);walk(c);}};walk(this);return out;}};
   return e;
 }
 function setup(){
@@ -17,7 +17,7 @@ function setup(){
     $:id=>{if(!nodes.has(id))nodes.set(id,element('div'));return nodes.get(id);},
     document:{createElement:element},
     api(url,opts){calls.push([url,opts&&opts.body]);return c.reply(url,opts);},reply:async()=>({})});
-  vm.runInContext(source+';this.loadPortOptions=loadPortOptions;this.state=()=>portOptionsState;',c);
+  vm.runInContext(source+';this.loadPortOptions=loadPortOptions;this.state=()=>portOptionsState;this.portOptionsSave=portOptionsSave;',c);
   return {c,calls,nodes};
 }
 const rows=[{key:'fps60',label:'60 fps',values:['OFF','ON'],default:'OFF',hint:'Hint.',applies:['web','window']}];
@@ -56,6 +56,32 @@ const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve
   await again.listeners.change();
   assert.equal(t.nodes.get('portOptionsRows').querySelectorAll('select')[0].value,'OFF');
   assert.match(t.nodes.get('portOptionsStatus').textContent,/Could not save 60 fps\. The disk is full\./);
+  // the splash's words and picture appear once a splash is chosen; a text row saves its words, an image row can be removed
+  t=setup();
+  const splashRows=[{key:'splash',label:'Splash screen',values:['ORIGINAL','BEFORE'],default:'ORIGINAL',hint:'h',applies:[]},
+    {key:'splash_text',label:'Splash text',kind:'text',max:60,default:'',hint:'h',applies:[],when:'splash'},
+    {key:'splash_image',label:'Splash image',kind:'image',default:'',hint:'h',applies:[],when:'splash'}];
+  t.c.reply=async()=>({options:{splash:'ORIGINAL',splash_text:'',splash_image:''},rows:splashRows});
+  await t.c.loadPortOptions('a',true);
+  let fields=t.nodes.get('portOptionsRows').children;
+  assert.deepEqual([...fields.map(f=>f.hidden)],[false,true,true]);
+  t.c.reply=async(u,o)=>({options:o.body.options,rows:splashRows});
+  t.nodes.get('portOptionsRows').querySelectorAll('select')[0].value='BEFORE';
+  await t.nodes.get('portOptionsRows').querySelectorAll('select')[0].listeners.change();
+  fields=t.nodes.get('portOptionsRows').children;
+  assert.deepEqual([...fields.map(f=>f.hidden)],[false,false,false]);
+  const words=fields[1].children[1];
+  assert.equal(words.type,'text');
+  words.value='My port';
+  await words.listeners.change();
+  assert.equal(t.calls[t.calls.length-1][1].options.splash_text,'My port');
+  t.c.reply=async(u,o)=>({options:o.body.options,rows:splashRows});
+  await t.c.portOptionsSave(t.c.state(),splashRows[2],'data:image/png;base64,AAAA');
+  const withImage=t.nodes.get('portOptionsRows').children[2];
+  const remove=withImage.children.find(c=>c.tag==='button');
+  assert.ok(remove,'a chosen image can be removed');
+  await remove.listeners.click();
+  assert.equal(t.calls[t.calls.length-1][1].options.splash_image,'');
   // a reply for a project the user has left is never drawn
   t=setup();
   const slow=deferred();

@@ -51,14 +51,16 @@ def test_the_choice_is_kept_per_project():
 
 def test_the_two_files_a_player_build_reads():
     on = {**options.defaults(), "fps60": "ON"}
-    assert options.for_web({"fps60": "ON"}) == {"version": 1, **on}
-    assert options.for_window({"fps60": "ON"}) == "".join(f"{k}={v}\n" for k, v in on.items())
+    choices = {k: v for k, v in on.items() if not k.startswith("splash_t") and k != "splash_image"}  # (the splash travels as its picture)
+    assert options.for_web({"fps60": "ON"}) == {"version": 1, **choices}
+    assert options.for_window({"fps60": "ON"}) == "".join(f"{row['key']}={on[row['key']]}\n" for row in options.menu_rows())
     assert "fps60=OFF\n" in options.for_window(None)
 
 
 def test_each_option_is_a_row_the_card_can_draw_and_every_player_menu_has():
     for row in options.card():
-        assert set(row) >= {"key", "label", "values", "default", "hint", "applies"} and row["default"] in row["values"]
+        assert set(row) >= {"key", "label", "default", "hint", "applies"}
+        assert row.get("kind") in ("text", "image") or row["default"] in row["values"]
     # the window build's menu (settings.h) and the browser's (settings.js) each have a row for it, starting off
     header = (KIT / "window" / "settings.h").read_text()
     script = (KIT / "web" / "settings.js").read_text()
@@ -71,7 +73,7 @@ def test_web_and_ios_exports_carry_options_json_and_none_without_them(tmp_path):
     for name in ("index.html", "play.js", "pacing.js", "settings.js", "build.json"):
         (browser / name).write_text("{}" if name.endswith(".json") else name)
     out = web.export(browser, tmp_path / "web", options={"fps60": "ON"})
-    assert json.loads((out / "options.json").read_text()) == {"version": 1, **options.defaults(), "fps60": "ON"}
+    assert json.loads((out / "options.json").read_text()) == options.for_web({"fps60": "ON"})
     assert (out / "pacing.js").is_file()  # the page imports it
     assert not (web.export(browser, tmp_path / "plain") / "options.json").exists()
     ios.package(browser, tmp_path / "ios", "Rally 64", options={"fps60": "ON"})

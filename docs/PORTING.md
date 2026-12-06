@@ -720,6 +720,24 @@ Chosen in the same card (Video), carried as `options.json` / `options.ini` like 
 The scaling row (`smooth`: sharp or smooth pixels when the picture is scaled to the window) is the older, separate choice
 of how the finished picture is stretched.
 
+#### Splash screen
+
+A card of the project's own, shown when the port starts, in the card's "Start" rows. **Original** (the default) shows only
+the game's own boot logos. **Before the game's logos** holds the game until the card has gone (any key, button, click or tap
+skips it; the window answers its events meanwhile). **Over the game's logos** starts the game at once and lays the card
+over its first seconds: the game runs underneath, so its logo sounds still play and what the card hides is its picture only.
+Knowing when a game's own logos end needs the game's own help (a dev boot recipe could do it), so the length is fixed:
+2, 3, 5 or 8 seconds.
+
+What the card shows is the user's: a **plain text card** (the words written, else the game's title) drawn by
+`port/wasm/splash.py` in the settings menu's own 5x7 font in three colours, or **an image** the user chooses (the card
+converts any picture to a PNG of at most 640 x 480; it is shown whole on black, never cropped or stretched; it is kept in
+the project's settings, so the release workflow's `export.json` carries it too: do not choose art you may not publish when
+the save repository is public). No third-party logo is ever added or shipped. The picture is made once for each export, 4:3:
+`splash.png` in the browser build and iPhone/iPad project (`web/splash.js`, the plan from `options.json`), and `splash.bin`
+(header, then 640 x 480 RGBA: `window/splash.h`) in the Mac window app, the Steam Deck folder and the Retroid port
+(`PORT_SPLASH`, set by their launchers and, for the Mac app, `port_live_app`). Not in the browser-view app, Miyoo or Android.
+
 ### The settings menu (window ports)
 
 The game in its own window (`PORT_WINDOW=1`, `window/sdl.c`) has a standard settings menu: Tab or F1 (a gamepad's Back

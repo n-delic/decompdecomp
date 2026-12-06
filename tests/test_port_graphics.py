@@ -39,7 +39,7 @@ def test_a_graphics_choice_that_is_not_a_choice_is_refused_and_the_files_carry_e
 def test_every_option_row_the_menus_have_is_a_row_the_card_has_and_the_other_way_round():
     header = (KIT / "window" / "settings.h").read_text()
     script = (KIT / "web" / "settings.js").read_text()
-    for row in options.card():
+    for row in options.menu_rows():  # (the splash is the project's alone: no row in a player's menu)
         key = row["key"]
         in_window = f'"{key}"' in header
         in_web = f'key: "{key}"' in script

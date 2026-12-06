@@ -238,6 +238,8 @@ void port_live_app(const char *argv0) {
     const char *app = getenv("PORT_APP"), *home = getenv("HOME");
     snprintf(path, sizeof path, "%s/../Resources/options.ini", exe); /* the project's port options (options.py) */
     setenv("PORT_OPTIONS", path, 0);
+    snprintf(path, sizeof path, "%s/../Resources/splash.bin", exe); /* the port splash screen (window/splash.h), if the app has one */
+    setenv("PORT_SPLASH", path, 0);
     if (!app || !*app || strchr(app, '/') || !home) return;
 #ifdef __APPLE__
     snprintf(path, sizeof path, "%s/Library/Application Support/%s", home, app);

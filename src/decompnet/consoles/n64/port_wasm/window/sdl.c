@@ -34,6 +34,7 @@
 #include "settings.h"
 #include "present.h"
 #include "view.h"
+#include "splash.h"
 
 /* RT64 is loaded only for explicit macOS desktop Play. Keep the ordinary native host free of RT64 links. */
 #if defined(__APPLE__)
@@ -262,6 +263,54 @@ static const char *title(void) {
     return t && *t ? t : "Game";
 }
 
+/* ---------------------------------------------------------------- the port's splash screen (splash.h) */
+
+static PortSplash splash;
+static void *splash_texture;
+static uint64_t splash_until;  /* a splash laid over the game's boot logos: shown until then (0: not now) */
+static void quit(void);
+
+static void splash_show(void) {
+    float rect[4];
+    vw_menu(ps_value("aspect"), &rect[0], &rect[1], &rect[2], &rect[3]); /* the card is 4:3, as the menu is */
+    sdl.RenderClear(renderer);
+    sdl.RenderTexture(renderer, splash_texture, NULL, rect);
+}
+
+/* The splash before the game starts: shown for its length, or until any key or button; the window answers its events
+   meanwhile (closing it quits). The game has not been started, so nothing it does is hidden or heard. */
+static void splash_wait(void) {
+    uint64_t end = sdl.GetTicksNS() + splash.tenths * 100000000ULL;
+    SdlEvent e;
+    while (sdl.GetTicksNS() < end) {
+        splash_show();
+        sdl.RenderPresent(renderer);
+        if (!sdl.WaitEventTimeout(&e, 16)) continue;
+        do {
+            uint32_t which;
+            memcpy(&which, e.bytes + EV_PAD_WHICH, 4);
+            if (e.type == SDL_EVENT_QUIT) quit();
+            if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) return;
+            if (e.type == SDL_EVENT_GAMEPAD_ADDED && !pad) pad = sdl.OpenGamepad(which); /* announced once: the game would miss it */
+        } while (sdl.PollEvent(&e));
+    }
+}
+
+/* PORT_SPLASH names the file (the exports' launchers set it; nothing is shown without one, or with a file that isn't one). */
+static void splash_begin(void) {
+    const char *path = getenv("PORT_SPLASH");
+    if (!path || !*path || !sp_load(path, &splash)) return;
+    splash_texture = sdl.CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, SP_W, SP_H);
+    if (!splash_texture || !sdl.UpdateTexture(splash_texture, NULL, splash.rgba, SP_W * 4)) {
+        fprintf(stderr, "the splash screen couldn't be drawn: %s\n", sdl.GetError());
+        return;
+    }
+    free(splash.rgba);
+    splash.rgba = NULL;
+    if (splash.mode == SP_BEFORE) splash_wait();
+    else splash_until = sdl.GetTicksNS() + splash.tenths * 100000000ULL;
+}
+
 int port_sdl_start(void) {
     if (!load_sdl()) {
         fprintf(stderr, "PORT_WINDOW: SDL3 isn't here (PORT_SDL names it)\n");
@@ -306,6 +355,7 @@ int port_sdl_start(void) {
     load_settings();
     apply_view(); /* the console's 4:3 unless the options or the menu say otherwise */
     if ((full && *full && *full != '0') || ps_value("fullscreen")) sdl.SetWindowFullscreen(window, true);
+    splash_begin(); /* the port option "splash screen": before the game starts, or laid over its first moments */
     fps_since = sdl.GetTicksNS();
     fps_frames = 0;
     fprintf(stderr, "playing in a window of its own (SDL3)\n");
@@ -479,6 +529,10 @@ static void scale_textures(void) {
    `now` is from the newest (present.h), so a screen faster than the console's retrace shows motion between frames.
    Then the menu over it. */
 static void draw_picture(uint64_t now, int blend) {
+    if (splash_until) { /* the port's splash over the game's boot logos: the game runs underneath */
+        if (now < splash_until) { splash_show(); return; }
+        splash_until = 0;
+    }
     sdl.RenderClear(renderer);
     if (texture) {
         int weight = blend && prev_texture && prev_at ? pr_weight(now, prev_at, cur_at) : 255;
@@ -524,6 +578,7 @@ void port_sdl_pump(void) {
     while (sdl.PollEvent(&e)) {
         uint32_t which;
         memcpy(&which, e.bytes + EV_PAD_WHICH, 4);
+        if (splash_until && (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)) splash_until = 0; /* any key skips it */
         if (e.type == SDL_EVENT_QUIT) quit();
         else if (e.type == SDL_EVENT_KEY_DOWN && !e.bytes[EV_KEY_REPEAT]) {
             int32_t code;
