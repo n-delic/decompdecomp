@@ -1164,6 +1164,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Static recompile (N64Recomp, docs/N64RECOMP.md phase 0) | ✓ N64Recomp (Linux, macOS; bounded native-crash isolation, explicit stubs) | — no recompiler pinned | — no recompiler pinned | — | — | — no recompiler pinned | — | — no recompiler pinned | — no recompiler pinned | — | — | — no recompiler pinned | — no ROM to recompile |
 | Behaviour checked against the original (`compare_behaviour`, docs/N64RECOMP.md phase 1) | ✓ (recorded in mupenRE, run through N64Recomp's C and the WebAssembly port's) | — no emulator or recompiler yet | — no emulator or recompiler yet | — | — | — no emulator or recompiler yet | — | — no emulator or recompiler yet | — no emulator or recompiler yet | — | — | — no emulator or recompiler yet | — no ROM to run |
 | Pictures checked against the console (Check pictures, Porting tab: both sides drawn from RAM by the port's renderer) | ✓ (mupenRE writes the console's RAM at each graphics task; the port starts from the console's save and replays its pacing) | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet |
+| Dev boot: the port starts in gameplay, skipping menus (Porting tab, Dev boot: an agent records a recipe judged by a run)  | ✓ (recipe in port/dev-boot.json, read by the host; accepted only when a run reaches gameplay and one without it does not) | — no port host yet | — no port host yet | — no port host yet | — no port host yet | — no port host yet | — no port host yet | — no port host yet | — no port host yet | — no port host yet | — no port host yet | — no port host yet | — no port host yet |
 | State checked against the console (Check state, Porting tab: the first frame, struct and field that differ, `port/state_log.py`) | ✓ (the structs you name read from the console's and the port's RAM at the same frames, fields from the recovered layouts) | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet |
 | Open-candidate behavior checks (`compare_candidate_behaviour`) | ✓ (sampled emulator calls against a disposable candidate port) | — no recorded-call harness | — no recorded-call harness | — | — | — no recorded-call harness | — | — no recorded-call harness | — no recorded-call harness | — no recorded-call harness | — no recorded-call harness | — no ROM to run |
 |Scan for rendering faults (Porting tab, `port/render_scan.py`: the port's frames searched for static, flat colour, streaked textures and half-drawn frames)| ✓ (the native port run headless with a scripted controller; its findings name the graphics task for `n64_frame_compare.py`)| — no native port yet| — no native port yet| — no native port yet| — no native port yet| — no native port yet| — no native port yet| — no native port yet| — no native port yet| — no native port yet| — | — no ROM to run |
@@ -3342,6 +3343,17 @@ done: Port readiness report). Project-mode readiness is available for public and
 console. The project-build port adapters remain planned: preserve each project's headers, defines and translation
 units when compiling/linking for a PC, map its own asset rules, then build Play/Export against the console's runtime.
 The report exposes these gaps and never marks unavailable steps complete.
+
+### A dev boot for the console side of a lockstep comparison
+
+The Porting tab's Dev boot (docs/PORTING.md) starts the port in gameplay from a recipe an agent finds and a run
+proves. Play beside the console and Check pictures don't take it yet, because the console would still be at its
+title: give the emulator the same start (the recipe's writes at the same retraces and the redirect as a breakpoint
+patch in mupenRE) so both sides leave the menus together, then compare gameplay from its first frame. Also open: the
+recipe's redirect reaches only calls through function pointers and thread entries (a direct call in the game's C is
+not intercepted); a game whose menu overlay is entered by a direct call needs the build to route that call through
+the table, or the recipe to write the state alone. Verified so far: the host's script reader and the judge on a
+stand-in port; not on a real game.
 
 ### The Miyoo Mini export at full speed
 

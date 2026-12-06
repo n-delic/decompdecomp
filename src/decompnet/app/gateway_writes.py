@@ -49,6 +49,7 @@ def writers(net, helpers: dict) -> list[int]:
         automatic_assignment,
         boundary_investigations,
         data_agents,
+        dev_boot_agents,
         focused_agents,
         port_agents,
         session_budget,
@@ -58,7 +59,8 @@ def writers(net, helpers: dict) -> list[int]:
         try:
             agent = Agent(int(agent_id), "", "", False)
             if (asset_agents.scope(net, agent) or boundary_investigations.scope(net, agent) or data_agents.scope(net, agent)
-                    or port_agents.scope(net, agent) or focused_agents.scope(net, agent)
+                    or port_agents.scope(net, agent) or dev_boot_agents.scope(net, agent)
+                    or focused_agents.scope(net, agent)
                     or automatic_assignment.enabled(net, agent)):
                 continue
             budget = session_budget.current(net, agent, slug)

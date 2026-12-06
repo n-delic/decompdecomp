@@ -104,7 +104,7 @@ _SIGNIN = re.compile(r"auth|log ?in|sign(ed)? ?in|credential|api.?key|unauthori[
 # with 2 per session that was most of what small functions cost.
 PER_SESSION = 8
 # Tasks that are not matching functions: polishing, boundary reviews, asset discovery, the game's data as C
-NOT_MATCHING = frozenset({"readable", "boundary", "assets", "data", "port"})
+NOT_MATCHING = frozenset({"readable", "boundary", "assets", "data", "port", "boot"})
 STARTUP_FACTS_CHARS = 1800
 STARTUP_BRIEF_CHARS = 6000
 MAX_AT_ONCE = 8  # helpers started with one click
@@ -831,6 +831,8 @@ class Manager:
         options = data_agents.configure(self.net,slug,options,count)
         from . import port_agents
         options = port_agents.configure(self.net,slug,options,count)
+        from . import dev_boot_agents
+        options = dev_boot_agents.configure(self.net,slug,options,count)
         if type(options.get('focus_near_matches', False)) is not bool:
             raise ValueError('Focusing on stuck near-matches must be true or false.')
         if not options.get('focus_near_matches') or options.get('task') or options.get('focus_function'):
@@ -1434,6 +1436,9 @@ class Manager:
         if task == "port":
             from .port_agents import left
             return left(self.net, slug)
+        if task == "boot":
+            from .dev_boot_agents import left
+            return left(self.net, slug)
         row = self.net.project_store(proj["id"]).one("SELECT COUNT(*) AS n FROM functions WHERE project_id=? AND status='open' AND (size IS NULL OR size > 0)", proj["id"])
         return row["n"]
 
@@ -1573,8 +1578,10 @@ class Manager:
         data_agents.bind(self.net,s,agent)
         from . import port_agents
         port_agents.bind(self.net,s,agent)
+        from . import dev_boot_agents
+        dev_boot_agents.bind(self.net,s,agent)
         if not hasattr(self.net, '_agent_tool_tasks'): self.net._agent_tool_tasks = {}
-        self.net._agent_tool_tasks[agent.id] = 'polishing' if s.options.get('task') == 'readable' else 'boundary' if s.options.get('task') == 'boundary' else 'assets' if s.options.get('task')=='assets' else 'data' if s.options.get('task')=='data' else 'port' if s.options.get('task')=='port' else 'matching'
+        self.net._agent_tool_tasks[agent.id] = 'polishing' if s.options.get('task') == 'readable' else 'boundary' if s.options.get('task') == 'boundary' else 'assets' if s.options.get('task')=='assets' else 'data' if s.options.get('task')=='data' else 'port' if s.options.get('task')=='port' else 'boot' if s.options.get('task')=='boot' else 'matching'
 
         workdir = self.home / "agents" / s.agent_name
         workdir.mkdir(parents=True, exist_ok=True)
@@ -1621,7 +1628,7 @@ class Manager:
                 self._finish(s,'Boundary recommendation saved; review it in Review function boundaries.')
                 break
             if task != 'boundary' and self._left(s.slug, task) == 0:
-                self._finish(s, f"nothing left to {'polish' if task == 'readable' else 'write as C' if task == 'data' else 'fix for the PC' if task == 'port' else 'decompile'} here 🎉")
+                self._finish(s, f"nothing left to {'polish' if task == 'readable' else 'write as C' if task == 'data' else 'fix for the PC' if task == 'port' else 'find a dev boot for' if task == 'boot' else 'decompile'} here 🎉")
                 break
             if task not in NOT_MATCHING and not s.options.get("focus_id") and (ruled := self._ruled_out(s.slug, agent.name)):
                 self._finish(s, f"nothing left it can do: the {ruled} open function{'s' * (ruled != 1)} "
@@ -2049,6 +2056,9 @@ class Manager:
             return prompt(self.net, s) + ('\n\n' + s.startup_context if s.startup_context else '')
         if s.options.get('task') == 'port':
             from .port_agents import prompt
+            return prompt(self.net, s) + ('\n\n' + s.startup_context if s.startup_context else '')
+        if s.options.get('task') == 'boot':
+            from .dev_boot_agents import prompt
             return prompt(self.net, s) + ('\n\n' + s.startup_context if s.startup_context else '')
         # What stays the same from one session of the project to the next comes first, and what changes (the last
         # session's handoff, held work, the claimed function's brief) after it: providers cache a prompt's longest

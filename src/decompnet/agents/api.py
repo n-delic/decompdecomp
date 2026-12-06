@@ -800,6 +800,10 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                            s(function=st("function, or empty for the next"))),
         "release_port_fix": ("Port-fix agents: give a function back with what you learned.",
                              s(function=st("function", True), note=st("what you learned"))),
+        "get_dev_boot": ("Dev boot agents: the recorded recipe for starting the port in a state, and your last tries.", s()),
+        "record_dev_boot": ("Dev boot agents: record a recipe {state, redirect, writes, inputs, reach}; kept only when a "
+                            "run of the port with it reaches the state and one without it doesn't.",
+                            s(recipe={"type": "object", "description": "the recipe", "req": True})),
         "check_for_pc": ("What a 64-bit PC compiler says of C for a matched function. Nothing is judged or saved. "
                          "Give its whole C, or edits (each old once in its C) for a long function.",
                          s(function=st("function", True), source=st("its whole C"), edits={"type": "array", "minItems": 1, "maxItems": 12,

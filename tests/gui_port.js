@@ -16,8 +16,9 @@ function setup(){
     api(url,opts){
       if(url.startsWith('/api/recompile?'))return c.recompileStatus(url);
       if(url.startsWith('/api/port-export-options?'))return c.exportOptions(url);
+      if(url.startsWith('/api/dev-boot?'))return c.devBoot(url);
       calls.push(url);bodies.push(opts&&opts.body);return c.reply(url,opts);
-    },recompileStatus:async()=>({recomp_available:false}),exportOptions:async()=>({available:true,mac:true,targets:[]}),reply:async()=>({})});
+    },recompileStatus:async()=>({recomp_available:false}),exportOptions:async()=>({available:true,mac:true,targets:[]}),devBoot:async()=>({available:false,recipe:null,tries:[]}),reply:async()=>({})});
   vm.runInContext(base.slice(base.indexOf('function beginWork('),base.indexOf('function updateWorkProgress(')),c);
   vm.runInContext(base.slice(base.indexOf('function showJobError('),base.indexOf('/*',base.indexOf('function showJobError('))),c);
   vm.runInContext(source,c);
@@ -30,6 +31,25 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
   graphics:[{name:'F3DEX',variant:'Rej',version:'2.05',support:'rendered'}],audio:{library:'synth',need:'A mixer.'},
   blockers:['Match draw_hud.','Write C for boot_stub.']};
 (async()=>{
+  {const t=setup();t.c.S.tab='porting';  // the dev boot panel: a recorded recipe is shown, its actions follow what exists
+   const recipe={state:'gameplay',redirect:{from:'0x80123450',to:'0x80145670'},writes:[{address:'0x800F1230',size:4,value:'0x00000003',at:120}],
+     reach:{vi:600,checks:[{address:'0x800F1234',size:4,equals:'0x00000002'}]},note:'Level 3.'};
+   t.c.devBoot=async()=>({available:true,recipe,verdict:{status:'accepted'},tries:[{recipe,verdict:{status:'rejected',reason:'the state was never reached'}}]});
+   await t.run('loadDevBoot()');
+   assert.equal(t.c.$('devBootPanel').hidden,false);
+   assert.match(t.c.$('devBootState').textContent,/calls to 0x80123450 go to 0x80145670; 1 setting written; 1 word of RAM show gameplay\. Level 3\./);
+   assert.match(t.c.$('devBootContext').textContent,/gameplay by retrace 600/);
+   assert.equal(t.c.$('devBootFind').disabled,true,'a game with a dev boot has nothing to find');
+   assert.equal(t.c.$('devBootPlay').disabled,false);assert.equal(t.c.$('devBootTest').disabled,false);
+   assert.equal(t.c.$('devBootDetails').hidden,false);
+   assert.match(t.c.$('devBootRecipe').textContent,/Try 1 \(newest first\): rejected, the state was never reached/);
+   t.c.devBoot=async()=>({available:true,recipe:null,tries:[]});await t.run('loadDevBoot()');
+   assert.equal(t.c.$('devBootFind').disabled,false,'no recipe: the agent can look for one');
+   assert.equal(t.c.$('devBootPlay').disabled,true);assert.equal(t.c.$('devBootForget').disabled,true);
+   assert.match(t.c.$('devBootState').textContent,/No dev boot is recorded/);
+   t.c.devBoot=async()=>({available:false,recipe:null,tries:[]});await t.run('loadDevBoot()');
+   assert.equal(t.c.$('devBootPanel').hidden,true,'a console with no port kit shows no panel');
+   t.c.S.tab='rom';t.c.devBoot=async()=>{throw new Error('asked on another tab');};await t.run('loadDevBoot()');}
   {const t=setup();t.c.S.tab='porting';t.c.reply=async()=>({...report,mode:'project',
     code:{...report.code,unread:3},data:{symbols:0,checked:false},rom_data:{available:false,bytes:0},
     source:{files:4,inferred:2},limitations:{data:'Read project data in its own source files.',

@@ -93,6 +93,7 @@ GUIDES = {
     "aarch64": "AArch64 and Clang (Switch): registers, matching Clang output",
     "similarity": "finding similar functions and reusing matched code",
     "port": "fixing matched C so it also builds for a PC, without losing the console match",
+    "dev-boot": "finding how a port can start straight into gameplay: the entry, the settings, the evidence",
 }
 
 
@@ -438,6 +439,11 @@ def _data_agents():
 def _port_agents():
     from . import port_agents
     return port_agents
+
+
+def _boot_agents():
+    from . import dev_boot_agents
+    return dev_boot_agents
 
 
 def _fix_for_pc(net: RomNetwork, agent, slug: str, function: str, source: str = "", edits=None) -> str:
@@ -791,6 +797,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
         net, slug, function, source, edits),
     "fix_for_pc": lambda net, agent, slug, function, source="", edits=None: _fix_for_pc(
         net, agent, slug, function, source, edits),
+    "get_dev_boot": lambda net, agent, slug: _boot_agents().get(net, slug),
+    "record_dev_boot": lambda net, agent, slug, recipe: _boot_agents().record(net, agent, slug, recipe),
     "claim_data": lambda net, agent, slug, name="": _data_agents().claim(net, agent, slug, name),
     "release_data": lambda net, agent, slug, name, note="": _data_agents().release(net, agent, slug, name, note),
     "guess_struct": lambda net, agent, slug, function, argument="arg0": net.guess_struct(slug, function, argument),
@@ -865,7 +873,7 @@ REPAIR_CAPTURE_TOOLS = frozenset({'compile_and_diff', 'compile_patch', 'compile_
                                  'edit_file', 'edit_context', 'redraft'})
 
 
-ROM_ONLY = {"set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
+ROM_ONLY = {"get_dev_boot","record_dev_boot","set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
             # GCC pass dumps and the standalone judge worker are ROM-mode (compiler_passes.py, score_permutations.py)
             "compiler_passes", "score_permutations", "prove_chain"}
 FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done", "tidy_file",
@@ -1060,7 +1068,7 @@ def _judge_preflight(name, args):
 
 def _invoke_once(net: RomNetwork, agent: Agent, slug: str, name: str, args: dict) -> str:
     """Work tools see pulled changes; the pending compact connection handshake reads saved metadata."""
-    if (asset_agents.scope(net,agent) or _data_agents().scope(net,agent)
+    if (asset_agents.scope(net,agent) or _data_agents().scope(net,agent) or _boot_agents().scope(net,agent)
             or (_port_agents().scope(net,agent) and name != "fix_for_pc")):
         # their work isn't in the saved progress files: no sync before each call (app/data_agents.py). A kept port
         # fix is a function's C, which is: fix_for_pc syncs before and after, as any work tool
@@ -1122,6 +1130,7 @@ def _dispatch(net,agent,slug,name,args, *, count_usage=True):
     asset_agents.guard(net,agent,slug,name,args)
     _data_agents().guard(net,agent,slug,name,args)
     _port_agents().guard(net,agent,slug,name,args)
+    _boot_agents().guard(net,agent,slug,name,args)
     boundary_investigations.guard(net,agent,slug,name,args)
     if name not in project_tools(net, slug, include_disabled=True):
         raise NetworkError(_unoffered(net, slug, name))  # #256: an old prompt or a cached tool list
@@ -1248,7 +1257,7 @@ QUICK_TOOLS = frozenset({
     'search_repair_examples', 'get_repair_examples', 'upvote_repair_example', 'add_repair_rule',
     'add_note', 'report_repair', 'share_knowledge', 'suggest', 'tidy_done', 'claim_asset_region', 'defer_asset_region',
     'inspect_asset_region', 'report_data_region', 'report_boundary', 'suggest_boundary', 'propose_change', 'port_readiness', 'get_data_unit', 'claim_data', 'release_data',
-    'claim_port_fix', 'release_port_fix',
+    'claim_port_fix', 'release_port_fix', 'get_dev_boot',
 })
 # Keep handshake reads responsive when Python handles them (for example after
 # a native gateway read falls back). Bulk reads still use the ordinary quick lane.
@@ -1744,6 +1753,20 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
     async def release_port_fix(ctx: Context, function: str, note: str = "") -> str:
         """Port-fix agents: give a function back with what you learned, for the next try."""
         return await run(ctx, "release_port_fix", function=function, note=note)
+
+    @tool
+    async def get_dev_boot(ctx: Context) -> str:
+        """Dev boot agents: the recorded dev boot recipe (how the port starts straight into a state), and your last
+        tries with why each was refused."""
+        return await run(ctx, "get_dev_boot")
+
+    @tool
+    async def record_dev_boot(ctx: Context, recipe: dict) -> str:
+        """Dev boot agents: record a recipe {state, redirect {from, to}, writes [{address, size, value, at}], inputs,
+        reach {vi, checks [{address, size, equals, mask}]}, note}. It is kept as the project's dev boot only when a
+        run of the port with it has the checks' words at their values at retrace reach.vi (and 120 retraces later)
+        and a run without it doesn't. Takes a minute: it builds and runs the port twice."""
+        return await run(ctx, "record_dev_boot", recipe=recipe)
 
     @tool
     async def check_for_pc(ctx: Context, function: str, source: str = "", edits: list[dict] | None = None) -> str:

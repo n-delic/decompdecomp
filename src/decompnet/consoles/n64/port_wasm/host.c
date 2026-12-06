@@ -71,6 +71,53 @@ extern const unsigned port_idle_random_address;
 static void idle_random_draw(void);
 #endif
 
+/* A dev boot (port/dev_boot.py, docs/PORTING.md): PORT_DEV_BOOT=FILE starts the game in a chosen state without its
+   menus. The file is a script, one directive a line, numbers in hex except the retrace (decimal) and size:
+     W vi address size value   write `value` (big-endian, 1, 2 or 4 bytes) at `address` once the game reaches retrace `vi`
+     R from to                 a call through a function pointer to `from` goes to `to` (the boot loop's menu overlay
+                               entry, made to jump to the function that builds the gameplay state)
+   A direct call in the game's own C never goes through port_func, so only an entry called through a pointer (or a
+   thread's entry) can be redirected. */
+#define DEV_BOOT_MAX 64
+static struct { unsigned long vi; uint32_t address; unsigned size; uint32_t value; int done; } dev_boot_writes[DEV_BOOT_MAX];
+static unsigned dev_boot_write_count;
+static uint32_t dev_boot_from, dev_boot_to;
+static void dev_boot_load(void) {
+    static int tried;
+    if (tried) return;
+    tried = 1;
+    const char *path = getenv("PORT_DEV_BOOT");
+    FILE *f = path ? fopen(path, "r") : NULL;
+    if (path && !f) { fprintf(stderr, "PORT_DEV_BOOT: can't read %s\n", path); return; }
+    char line[256];
+    while (f && fgets(line, sizeof line, f)) {
+        unsigned long vi; unsigned address, size, value, from, to;
+        if (sscanf(line, "W %lu %x %u %x", &vi, &address, &size, &value) == 4 && (size == 1 || size == 2 || size == 4)
+            && dev_boot_write_count < DEV_BOOT_MAX) {
+            dev_boot_writes[dev_boot_write_count].vi = vi; dev_boot_writes[dev_boot_write_count].address = address;
+            dev_boot_writes[dev_boot_write_count].size = size; dev_boot_writes[dev_boot_write_count].value = value;
+            dev_boot_write_count++;
+        } else if (sscanf(line, "R %x %x", &from, &to) == 2) { dev_boot_from = from; dev_boot_to = to; }
+    }
+    if (f) fclose(f);
+}
+static void dev_boot_retrace(unsigned long now) {
+    dev_boot_load();
+    for (unsigned i = 0; i < dev_boot_write_count; i++) {
+        if (dev_boot_writes[i].done || dev_boot_writes[i].vi > now) continue;
+        dev_boot_writes[i].done = 1;
+        uint32_t a = dev_boot_writes[i].address, v = dev_boot_writes[i].value;
+        if (dev_boot_writes[i].size == 4) wbe32(a, v);
+        else if (dev_boot_writes[i].size == 2) wbe16(a, (uint16_t)v);
+        else M[gv(a)] = (uint8_t)v;
+        fprintf(stderr, "dev boot: wrote %08X (%u bytes) at retrace %lu\n", a, dev_boot_writes[i].size, now);
+    }
+}
+static uint32_t dev_boot_redirect(uint32_t address) {
+    dev_boot_load();
+    return dev_boot_from && address == dev_boot_from ? dev_boot_to : address;
+}
+
 /* The function at a console address: a function pointer in the game is that address. */
 static void port_preempt(void);
 /* recompiled C for functions with no C yet (port/wasm/recomp.py's bridges.c, when the build has it): a function
@@ -92,6 +139,7 @@ void *port_func_as(uint32_t address, const char *type) {
     /* LLVM calls some functions through the table when the call's types differ from the function's only as
        pointer and integer: an index, never a console address (those are 0x80000000 and up) */
     port_preempt();
+    address = dev_boot_redirect(address);
 #ifdef PORT_WEB
     return (void *)(uintptr_t)address; /* not used: the game's own port_icall finds its functions (web/be.c) */
 #endif
@@ -861,6 +909,7 @@ static void retrace(void) {
     idle_random_owe();
     if (getenv("PORT_RT64")) port_rt64_retrace(vi_count & 1);
 #endif
+    dev_boot_retrace(vi_count);
     ram_dumps("PORT_RAM_DUMPS", vi_count, 0);
     port_timers();
     port_audio_interrupts();

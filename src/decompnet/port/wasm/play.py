@@ -383,14 +383,19 @@ def project_symbols(net, slug: str):
     return Symbols(rows)
 
 
-def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: bool = False) -> dict:
+def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: bool = False, dev_boot: bool = False) -> dict:
     """Build the project's game for the PC if anything changed, start it with its live view, and return its address
     once it answers: {"url": ...}. `compare`: play it beside the console (side_by_side.py): the game and the reversing
-    emulator run in lockstep in one page, one pad for both, and the RAM that differs is listed; the address is that page's."""
+    emulator run in lockstep in one page, one pad for both, and the RAM that differs is listed; the address is that page's.
+    `dev_boot`: start the game with the project's dev boot recipe (port/dev_boot.py), straight into its state. The
+    console starts the usual way, so it isn't offered beside the console."""
     from . import build
 
     if view := running_result(slug):
         return view
+    if dev_boot and compare:
+        raise NetworkError("The dev boot starts only the port: the console beside it would still be at its title. "
+                           "Play with the dev boot on its own, or beside the console without it.")
     if compare:
         from ...consoles.n64 import emulator
         with net.progress.view():
@@ -416,6 +421,11 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
         env.update(PORT_LOCKSTEP="1", PORT_VTIME="1")
     env.pop("PORT_RT64", None)
     env.pop("PORT_RECOMP_UI", None)
+    env.pop("PORT_DEV_BOOT", None)
+    if dev_boot:
+        from .. import dev_boot as recipe
+        env.update(recipe.environment(net, slug, out))
+        log("Starting with the dev boot: " + recipe.summary(recipe.read(net, slug)))
     if adapter:
         from ... import toolchains
 

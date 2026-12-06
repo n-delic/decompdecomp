@@ -536,6 +536,7 @@ function renderPortSteps(report, steps = portSteps(report)) {
 async function loadPortReadiness() {
   if (!$("portPanel") || S.tab !== "porting" || !S.slug) return;
   const slug = S.slug, epoch = ++portEpoch, log = $("portWork");
+  loadDevBoot();
   if (portBuild.slug !== slug) {
     portBuild = {slug, mode: "compatibility", runtime: "wasm", exportable: true};
     $("portBuildChoices").hidden = true;
@@ -1421,6 +1422,103 @@ function attachPlay(play) {
   $("portStop").hidden = !play.url; playStopLabel();
 }
 
+/* Dev boot (docs/PORTING.md): start the port in a recorded state. The panel shows what is recorded, starts the agent
+   that finds it (the header's launcher, task "boot"), tests it again as a background job and plays with it. */
+let devBootJob = null;
+function devBootBusy(busy) {
+  for (const id of ["devBootFind", "devBootTest", "devBootPlay", "devBootForget"]) if ($(id)) $(id).disabled = busy || $(id).dataset.off === "1";
+  $("devBootStop").hidden = !busy; $("devBootStop").disabled = false;
+}
+
+async function loadDevBoot(existing = null) {
+  if (!$("devBootPanel") || S.tab !== "porting" || !S.slug) return;
+  const slug = S.slug;
+  let saved;
+  try { saved = await api("/api/dev-boot?slug=" + encodeURIComponent(slug)); } catch (error) { saved = null; }
+  if (S.slug !== slug || !saved) return;
+  $("devBootPanel").hidden = !saved.available;
+  const recipe = saved.recipe;
+  $("devBootContext").textContent = recipe ? `Reaches ${recipe.state} by retrace ${recipe.reach.vi}` : "Not found yet";
+  $("devBootState").textContent = recipe
+    ? `Recorded: ${recipe.redirect ? `calls to ${recipe.redirect.from} go to ${recipe.redirect.to}; ` : ""}${recipe.writes.length} setting${recipe.writes.length === 1 ? "" : "s"} written; ${recipe.reach.checks.length} word${recipe.reach.checks.length === 1 ? "" : "s"} of RAM show ${recipe.state}.${recipe.note ? " " + recipe.note : ""}`
+    : "No dev boot is recorded for this game. Find the dev boot starts an agent that looks for one.";
+  for (const [id, off] of [["devBootTest", !recipe], ["devBootPlay", !recipe], ["devBootForget", !recipe], ["devBootFind", !!recipe]]) {
+    $(id).dataset.off = off ? "1" : "0"; $(id).disabled = off || !!devBootJob;
+  }
+  const tries = saved.tries || [];
+  $("devBootDetails").hidden = !recipe && !tries.length;
+  $("devBootRecipe").textContent = [recipe ? "Recorded recipe:\n" + JSON.stringify(recipe, null, 1) : "",
+    ...tries.map((t, i) => `Try ${i + 1} (newest first): ${t.verdict.status}${t.verdict.reason ? ", " + t.verdict.reason : ""}\n` + JSON.stringify(t.recipe, null, 1))].filter(Boolean).join("\n\n");
+  if (saved.job && !devBootJob && !existing) testDevBoot(saved.job);
+}
+
+async function testDevBoot(existing = null) {
+  if (devBootJob) return;
+  const slug = S.slug, log = $("devBootLog");
+  devBootJob = existing ? existing.id : "starting";
+  log.hidden = false; log._showJobProgress = true;
+  showJobError(log, "");
+  const finish = beginWork(log, "Running the port with the dev boot, then without it", [], "Tested.");
+  devBootBusy(true);
+  try {
+    const result = existing ? { job: existing.id } : await api("/api/dev-boot", { method: "POST", body: { slug, action: "test" } });
+    devBootJob = result.job;
+    await followJob(result.job, log, null, () => S.slug === slug);
+  } catch (error) {
+    showJobError(log, error.message);
+  } finally {
+    devBootJob = null; finish(); devBootBusy(false);
+    loadDevBoot();
+  }
+}
+
+async function stopDevBoot() {
+  const stop = $("devBootStop");
+  stop.disabled = true;
+  try { if (devBootJob && devBootJob !== "starting") await api("/api/job/cancel", { method: "POST", body: { id: devBootJob } }); }
+  catch (error) { showJobError($("devBootLog"), error.message); stop.disabled = false; }
+}
+
+async function forgetDevBoot() {
+  const slug = S.slug, button = $("devBootForget");
+  button.disabled = true;
+  try {
+    await api("/api/dev-boot", { method: "POST", body: { slug, action: "forget" } });
+    showJobError($("devBootLog"), "");
+  } catch (error) { $("devBootLog").hidden = false; showJobError($("devBootLog"), error.message); }
+  finally { loadDevBoot(); }
+}
+
+function findDevBoot() {
+  LZ.task = "boot";
+  showLaunch();
+}
+
+async function playWithDevBoot() {
+  if (playJob || !portBuildAvailable()) return;
+  const slug = S.slug, log = $("portPlayLog"), button = $("devBootPlay");
+  playJob = "starting";
+  log.hidden = false; log._showJobProgress = true;
+  showJobError(log, "");
+  const finish = beginWork(log, "Building the game for the PC", [button, $("portPlay")].filter(Boolean), "Playing.");
+  $("portStop").hidden = false; $("portStop").disabled = false; playStopLabel();
+  let playing = false;
+  try {
+    let result = await api("/api/play", { method: "POST", body: { slug, ...portBuildRequest(), dev_boot: true } });
+    if (result.job) { playJob = result.job; result = await followJob(result.job, log, null, () => S.slug === slug); }
+    if (result?.url) {
+      if (result.window) log.append("\nThe game opened in its own window, in the dev boot's state; closing it stops the game.");
+      else { log.append("\nThe game runs at " + result.url + " (opened in your browser)."); window.open(result.url, "_blank", "noopener"); }
+      playing = true;
+    }
+  } catch (error) {
+    showJobError(log, error.message);
+  } finally {
+    playJob = null; finish(); updatePortBuildActions();
+    $("portStop").hidden = !playing; $("portStop").disabled = false; playStopLabel();
+  }
+}
+
 if ($("portPanel")) {
   $("portRecompile").onclick = () => runRecompile();
   $("portRecompileStop").onclick = stopRecompile;
@@ -1461,4 +1559,9 @@ if ($("portPanel")) {
   $("portDrafts").onclick = draftPortData;
   $("portCompile").onclick = compileForPc;
   $("portReload").onclick = loadPortReadiness;
+  $("devBootFind").onclick = findDevBoot;
+  $("devBootTest").onclick = () => testDevBoot();
+  $("devBootStop").onclick = stopDevBoot;
+  $("devBootForget").onclick = forgetDevBoot;
+  $("devBootPlay").onclick = playWithDevBoot;
 }

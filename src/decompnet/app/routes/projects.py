@@ -369,6 +369,21 @@ def register(app: App) -> None:
         from ...port import renamed_calls
         return {"job": jobs.start("rename-calls", lambda log: renamed_calls.fix(net, slug, log), project=slug)}
 
+    def p_dev_boot(slug, request, data):
+        """The game's dev boot (port/dev_boot.py): GET what is recorded; POST {"action": "test"} runs the port with
+        it again in the background and keeps the verdict, {"action": "forget"} drops it."""
+        from ...port import dev_boot
+        if request.method == "GET":
+            return {**dev_boot.read(net, slug), "available": net.console(net.project_row(slug, sync=False)).port_kit is not None,
+                    "job": jobs.active(("dev-boot",), project=slug)}
+        action = data.get("action")
+        if action == "forget":
+            dev_boot.forget(net, slug)
+            return dev_boot.read(net, slug)
+        if action != "test":
+            raise NetworkError("Say what to do with the dev boot: test or forget.")
+        return {"job": jobs.start("dev-boot", lambda log: dev_boot.retest(net, slug, log), project=slug)}
+
     def p_fix_calls(slug, request, data):
         """Rewrite each function its callers disagree with (the last WebAssembly build's calls.json) the way they
         call it, each judged by the game's own compiler (port/call_fixes.py), in the background."""
@@ -396,10 +411,14 @@ def register(app: App) -> None:
             raise NetworkError("Stop the running game before switching runtimes or playing beside the console.")
         if (building := jobs.active(("play",), project=slug)):  # a second click, or another window: the same build
             return {"job": building["id"]}
+        boot = bool(data.get("dev_boot"))  # start in the recorded dev boot's state (port/dev_boot.py)
+
         def launch(log):
             if adapter:
-                return play.play(net, slug, log, adapter=adapter)
-            return play.play(net, slug, log, compare=True) if compare else play.play(net, slug, log)
+                return play.play(net, slug, log, adapter=adapter, dev_boot=boot)
+            if compare:
+                return play.play(net, slug, log, compare=True, dev_boot=boot)
+            return play.play(net, slug, log, dev_boot=boot)
 
         return {"job": jobs.start("play", launch, project=slug)}
 
@@ -1808,6 +1827,7 @@ def register(app: App) -> None:
         "/api/port-inspector": (port_inspector, ["GET", "POST"]),
         "/api/rename-calls": (p_rename_calls, ["POST"]),
         "/api/fix-calls": (p_fix_calls, ["POST"]),
+        "/api/dev-boot": (p_dev_boot, ["GET", "POST"]),
         "/api/port-identity": (p_port_identity, ["POST"]),
         "/api/asset-extract": (p_asset_extract, ["POST"]),
         "/api/recompile": (port_recompile, ["GET", "POST"]),

@@ -672,6 +672,39 @@ second press from it, while the panel stays settings.h's own, drawing recomp-ui'
 renderer and over RT64. Without the library, or if it can't open, the built-in menu runs and says so in the log. Not yet:
 recomp-ui's own ImGui look (its `render_imgui` needs a GL or RT64 ImGui frame) and bundling the library in an exported app.
 
+### A dev boot: the port starts straight into gameplay
+
+Reaching gameplay from the title takes a controller script and tens of seconds of menus, and a lockstep comparison
+or a picture check wants the same state every run. A community N64 port solved it by making the boot loop's
+menu-overlay entry jump to the function that builds the gameplay state, after writing the settings the menus would
+have written. Which entry, and which settings, is per-game knowledge, so finding it is an agent task (**Find the dev
+boot**, task `boot`, `app/dev_boot_agents.py`; its guide topic is `dev-boot`) and the result is data kept in the
+project:
+
+- `port/dev-boot.json` (the project's folder, addresses and values only, no game bytes, no edit of the game's C or of
+  the build setup, which `forks/project.py`'s `EDITABLE` rules keep from agents anyway: dev boot agents get no edit
+  tools). The recipe has an optional `redirect` (`from` and `to` addresses), `writes` (`address`, `size`, `value`,
+  `at`: the retrace it is written), an optional `inputs` script and `reach`: the retrace to look at and the
+  RAM words (`checks`) that show the state. `port/dev_boot.py` parses, judges and stores it.
+- The port host reads it as a script: `PORT_DEV_BOOT=FILE` (`port_wasm/host.c`, `dev_boot_*`; `W vi address size
+  value` and `R from to` lines). A redirect applies to calls through a function pointer and to thread entries
+  (`port_func`); a direct call in the game's own C isn't reached, so there the recipe writes the settings and lets
+  the game's flow reach the state.
+- **Judged.** A recipe is accepted only on run evidence (`dev_boot.judge`): the headless port started with it has
+  every check at its value in the game's RAM at `reach.vi` and still `HOLD` (120) retraces later, and the port
+  started without it does not have them all (so the recipe, not an idle loop, got there). A refusal names the word that was
+  wrong, and the agent tries again; a recipe the app tests again later (**Test it again**) that no longer reaches
+  its state is dropped. The agent finds its evidence in the real game with `watch_in_emulator`.
+- **Where it is used.** The Porting tab's **Dev boot** card shows the recipe, starts the agent (the header's
+  launcher, "Find the dev boot"), tests it again as a background job, and plays with it (`/api/play` with
+  `dev_boot`: `play.play(..., dev_boot=True)` sets `PORT_DEV_BOOT`). `dev_boot.environment()` gives any other run
+  (`frame_compare.run_port(..., extra_env=...)`) the same start. Playing beside the console doesn't take it: the
+  console would still be at its title, and giving the emulator the same start (writing the same words at the same
+  retrace) is not done yet (ROADMAP.md, Ports).
+
+Not yet run on a real game: the host's script reader is compiled and run against a RAM image by
+`tests/test_dev_boot.py`, and the judge against a stand-in port, but no agent has found a recipe for a real game
+and no recipe has been through a rebuilt port in this change.
 ### The inspector (debug tools in the browser build)
 
 A community port found that a live table of the game's key objects and a viewer of its graphics commands, inside the port
