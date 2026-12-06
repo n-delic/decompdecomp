@@ -45,7 +45,17 @@ from ..forks import (
     unresolved,
 )
 from ..forks.objdiff import MappingConflict, ObjdiffError
-from ..forks.project import EDITABLE, GAME, PROGRAM, SCOPES, STATE, ForkError, ForkProject, project_macro, write_manifest
+from ..forks.project import (
+    EDITABLE,
+    GAME,
+    PROGRAM,
+    SCOPES,
+    STATE,
+    ForkError,
+    ForkProject,
+    project_macro,
+    write_manifest,
+)
 from ..forks.reference_cache import Cache
 from ..hostenv import NO_WINDOW
 from ..network import (
