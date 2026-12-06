@@ -13,6 +13,13 @@ from decompnet.app import repository_sync as sync
 from decompnet.network import NetworkError
 
 
+@pytest.fixture(autouse=True)
+def _no_builtin_sdk_tables(monkeypatch):
+    """The fake store can't classify SDK code (no settings, sdk_signatures or read_version)."""
+    from decompnet.app import bytematch
+    monkeypatch.setattr(bytematch, 'verified_sdk_entries', lambda *args, **kwargs: [])
+
+
 def commit(root):
     sync.git(root,'add','.')
     sync.git(root,'-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','checkpoint')
@@ -127,22 +134,33 @@ def test_wrong_image_is_rejected(project):
 
 
 def test_dirty_checkout_is_not_touched(project):
-    root,net,_=project;(root/'README.md').write_text('my edit')
+    root,net,_=project;(root/'build.py').write_text('my edit')
     with pytest.raises(NetworkError,match='existing changes') as error:run(project)
-    assert 'modified (unstaged): \"README.md\"' in str(error.value)
+    assert 'modified (unstaged): \"build.py\"' in str(error.value)
     assert str(root) in str(error.value)
-    assert (root/'README.md').read_text()=='my edit'
+    assert (root/'build.py').read_text()=='my edit'
+
+
+def test_app_progress_save_does_not_block_a_sync_by_hand(project):
+    """The app keeps writing progress/ and the root README's summary; "Update build files" failed on every click."""
+    root,net,_=project
+    (root/'README.md').write_text('summary the save rewrote')
+    (root/'progress/best').mkdir(parents=True);(root/'progress/best/f.c').write_text('saved draft')
+    run(project)
+    assert (root/'src/game/f.c').exists()
+    assert (root/'progress/best/f.c').read_text()=='saved draft'
+    assert (root/'README.md').read_text()=='summary the save rewrote'
 
 
 def test_edit_during_build_preserves_both_checkpoints(project,monkeypatch):
     root,net,_=project;original=sync.command
     def command(stage,argv,log,**kwargs):
         result=original(stage,argv,log,**kwargs)
-        if len(argv)==2:(root/'README.md').write_text('concurrent edit')
+        if len(argv)==2:(root/'notes.txt').write_text('concurrent edit')
         return result
     monkeypatch.setattr(sync,'command',command)
     with pytest.raises(NetworkError,match='existing changes'):run(project)
-    assert (root/'README.md').read_text()=='concurrent edit'
+    assert (root/'notes.txt').read_text()=='concurrent edit'
     assert not (root/'src/game/f.c').exists()
 
 

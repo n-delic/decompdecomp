@@ -418,7 +418,11 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
     report branch for the next push. An existing report can also be refreshed without new matches."""
     store = net.project_store(slug)
     root=checkout(folder, clean=False)
-    blocking = (lambda paths: any(_build_path(p) for p in paths)) if automatic else None
+    # progress/ and the root README.md are the app's live save, which it keeps writing: they never block a sync,
+    # automatic or by hand, or "Update build files" failed on every click while helpers worked (the panel says
+    # app-saved progress can be committed). Other edits in the checkout still block it.
+    blocking = lambda paths: any(_build_path(p) for p in paths)
+    saving = commit_push and not automatic  # this run rewrites progress/ itself and commits it
     # User-started: queue for the repository like a push instead of failing while an automatic commit holds it.
     check = getattr(log, 'check_cancel', None) or (lambda: None)
     label = 'Syncing verified matches into the build' if automatic else 'Syncing saved progress'
@@ -439,10 +443,10 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
         if not (root/'build.json').is_file() or not (root/'build.py').is_file():
             raise NetworkError('Choose an existing decompdecomp build.json/build.py export checkout. No files were changed.')
         baseline={p: digest(inside(root,p)) for p in filter(None,git(root,'ls-files','-z').decode().split('\0'))
-                  if not automatic or _build_path(p)}
+                  if saving or _build_path(p)}
         bytematch_report=None
         with tempfile.TemporaryDirectory(prefix='decomp-repository-sync-') as temp:
-            stage=Path(temp);log('Copying checkout into a private verification folder…');copy_checkout(root,stage,live=lambda name:automatic and not _build_path(name))
+            stage=Path(temp);log('Copying checkout into a private verification folder…');copy_checkout(root,stage,live=lambda name:not _build_path(name))
             from . import build_tools
             upgraded=build_tools.upgrade(root,stage,command,log)
             upgraded_manifest=(stage/'build.json').read_bytes() if upgraded else None
@@ -512,6 +516,10 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                 files.update('progress/' + name for name in snapshot.keys() | previous_save.keys())
             # Recheck before writing: never overwrite work made while the long build ran.
             checkout(root, blocking=blocking)
+            if saving:
+                # The fresh save replaces the app's own progress files, untracked ones included.
+                for name in files:
+                    if not _build_path(name):baseline.setdefault(name,digest(inside(root,name)))
             if git(root,'rev-parse','HEAD')!=head or any(digest(inside(root,p))!=v for p,v in baseline.items()):
                 raise NetworkError('The checkout changed during verification. Retry after its edits finish.')
             progress=getattr(log,'progress',None)
