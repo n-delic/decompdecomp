@@ -21,6 +21,7 @@ from ..arch import mips_immediates
 from ..metadata_rows import rows as metadata_rows
 from ..network import NetworkError
 from ..project import compiler_for
+from . import donor_shape
 
 MIN_BYTES, MAX_BYTES = 32, 3200
 MIN_SIMILARITY = .9
@@ -883,6 +884,8 @@ def run(twins, slug: str, job, *, function_ids=None) -> int:
             pa = prints.get(a['id'])
             if pa is None:
                 continue
+            if a['id'] not in lead_ids and donor_shape.conflict(proj['arch'], ops_cache[a['id']], relocations(a), ops, relocations(b)):
+                continue  # it stores or names data where the target does not: no rewrite of its C is this function
             learned = maps[other['id']]
             # In its own game an address is the same thing on both sides: only another game's names are looked up
             theirs = syms_b if other['id'] != proj['id'] else None

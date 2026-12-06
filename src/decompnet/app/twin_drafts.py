@@ -60,6 +60,8 @@ def candidates(net, proj, fn, header):
     if proj['arch'] != 'mips' or not fn['target'] or net.fork_slug(proj['slug']):
         return []
     from .. import similarity
+    from . import donor_shape
+    from .similar_matches import relocations
     from .twins import rom_print
 
     out = []
@@ -79,6 +81,8 @@ def candidates(net, proj, fn, header):
             pa, pb = rom_print(donor, proj['arch'], big, syms.label), rom_print(fn, proj['arch'], big, syms.label)
             ops_a = similarity.mips_mnemonics(donor['target'], big, donor['vram'] or 0)
             ops_b = similarity.mips_mnemonics(fn['target'], big, fn['vram'] or 0)
+            if donor_shape.conflict(proj['arch'], ops_a, relocations(donor), ops_b, relocations(fn)):
+                continue  # a different shape of memory access: its C was never this function's
             header_a = net._context(proj['id'], donor['unit'])['header']
             sources = transplant(donor, fn, syms, pa, pb, ops_a, ops_b, header_a, header, big)
         except Exception:  # noqa: BLE001 - a donor the alignment can't read costs only its candidate
