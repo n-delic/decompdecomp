@@ -439,6 +439,22 @@ def case_clash(store, pid: int, folder: Path) -> str | None:
 
 # #158: preserve assembly-local names in progress manifests.
 NAME = re.compile(r"[A-Za-z_]\w*|\.L[0-9A-F]+")
+# GCC 2.95 (agbcp) names a class's secondary vtables and plain destructors with dots: linker symbols, never a source
+# file's name, so only the symbols list takes them (`__vt_11ScriptScene.15HardwareContext`, `_._14TilePoolRef756`)
+GNU_SECONDARY_VTABLE = re.compile(r"__vt_[0-9]+[A-Za-z_]\w*(?:\.[0-9]+[A-Za-z_]\w*)+")
+GNU_SIMPLE_DESTRUCTOR = re.compile(r"_\._([1-9][0-9]*)([A-Za-z_]\w*)")
+
+
+def _valid_symbol_name(symbol: dict) -> bool:
+    name = symbol.get("name", "")
+    if not isinstance(name, str):
+        return False
+    if NAME.fullmatch(name):
+        return True
+    if symbol.get("kind", "data") == "data" and GNU_SECONDARY_VTABLE.fullmatch(name):
+        return True
+    destructor = GNU_SIMPLE_DESTRUCTOR.fullmatch(name) if symbol.get("kind") == "func" else None
+    return bool(destructor and destructor.group(1) == str(len(destructor.group(2))))  # the length is the class name's
 
 
 @phase('progress_manifest')
@@ -477,7 +493,7 @@ def _manifest(files: dict[str, str], cfg: dict, known_names=()) -> dict:
                 or not isinstance(manifest.get("set_aside", []), list):
             raise ValueError("symbols, notes, knowledge and set_aside must be lists")
         for symbol in manifest.get("symbols", []):
-            if (not isinstance(symbol, dict) or not (IDENT.fullmatch(symbol.get("name", "")) or ASM_LOCAL.fullmatch(symbol.get("name", "")))
+            if (not isinstance(symbol, dict) or not (IDENT.fullmatch(symbol.get("name", "")) or ASM_LOCAL.fullmatch(symbol.get("name", "")) or _valid_symbol_name(symbol))
                     or not isinstance(symbol.get("address"), int) or not isinstance(symbol.get("size", 0), int)
                     or symbol.get("kind", "data") not in SYMBOL_KINDS):
                 raise ValueError(f"symbol {symbol.get('name')!r} has an invalid name, address, size or kind")

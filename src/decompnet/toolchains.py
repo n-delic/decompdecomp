@@ -90,6 +90,8 @@ class Toolchain:
         self.requires = [*self.requires, *(h for h in self.headers if h not in self.requires)]
     native_only: bool = False  # this pack cannot run through WSL or a Linux VM
     linux_vm: bool = False  # this Linux pack may use the optional macOS VM runner
+    # folders (relative to the toolchain's own) its WSL copy leaves out: what compiling never reads (wsl.prepare_tools)
+    wsl_skip: list[str] = field(default_factory=list)
     space_free_runtime: bool = False  # an old driver embeds unquoted paths derived from its own executable
     case_sensitive: bool = False  # proxy hosts must preserve archives until extraction on Linux
     assembly_preprocess: list[str] = field(default_factory=list)

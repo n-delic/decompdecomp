@@ -102,7 +102,8 @@ def compiler_config(root: Path, cfg: dict) -> CompilerConfig:
             if vm:
                 where_tools = linuxvm.prepare_tools(dirs)
             elif linux:
-                where_tools = wsl.prepare_tools(dirs)
+                skip = {d.name: toolchains.get(d.name).wsl_skip for d in dirs if d.name in toolchains.registry()}
+                where_tools = wsl.prepare_tools(dirs, skip)
             else:
                 where_tools = tuple(str(directory) for directory in dirs)
         except (OSError, subprocess.SubprocessError, linuxvm.VMError) as error:
@@ -135,6 +136,7 @@ def compiler_config(root: Path, cfg: dict) -> CompilerConfig:
                 result=[(a.replace(mark,optional[dep]) if dep in optional else "") if mark in a else a for a in result]
             return result
         cmd=resolve(base)
+        prelude = prelude.replace("{tc}", tc_dir)  # agbcp's prelude names its STLport headers' folders
         assembly_preprocess=tuple(resolve(tc.assembly_preprocess))
         assembly_compile=tuple(resolve(tc.assembly_compile))
     else:

@@ -867,7 +867,7 @@ def test_old_agbcc_is_agbccs_older_build_from_the_same_install():
     assert old.runtime_from == "agbcc" and old.parts == new.parts and old.supported == new.supported
     assert toolchains.path("old_agbcc") == toolchains.path("agbcc")
     assert "{tc}/bin/old_agbcc" in old.cmd[2] and "{tc}/bin/agbcc" not in old.cmd[2]
-    assert [c.id for c in GBA.compilers] == ["agbcc", "old_agbcc", "agbcc_arm"]
+    assert [c.id for c in GBA.compilers] == ["agbcc", "old_agbcc", "agbcc_arm", "agbcp"]
 
 
 def test_agbcc_arm_is_agbccs_arm_compiler_from_the_same_install():

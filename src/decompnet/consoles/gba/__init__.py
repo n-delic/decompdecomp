@@ -51,7 +51,9 @@ class GameBoyAdvance(Console):
     compilers = (
         Compiler("agbcc", "agbcc", "most Game Boy Advance games (pret's rebuild of GCC 2.95)", guess="AGBCC"),
         Compiler("old_agbcc", "old_agbcc", "some early games, and Nintendo's SDK sound and flash code"),
-        Compiler("agbcc_arm", "agbcc_arm", "functions built as ARM code; the other two only make Thumb"),
+        Compiler("agbcc_arm", "agbcc_arm", "functions built as ARM code; the others only make Thumb"),
+        # a game written partly in C++ gives that code a compiler profile of its own
+        Compiler("agbcp", "agbcp (C++)", "GBA games written in C++ (agbcc's C++ frontend with STLport)"),
     )
     kits = ("own-gba",)  # another build of one of its compilers, the user's (kits/owncompiler.py)
     guides = ("arm", "gba")

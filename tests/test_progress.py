@@ -4503,3 +4503,12 @@ def test_the_pause_also_holds_open_functions_saved_c_until_check_again(project):
     assert judged == []
     net.progress.sync("game", force=True)  # Check again still judges it
     assert judged == [("g", "contributed draft\n")]
+
+
+def test_gcc_295_dotted_symbol_names_are_accepted():
+    """agbcp names secondary vtables and plain destructors with dots; a progress folder lists them as symbols."""
+    from decompnet.app.progress import _valid_symbol_name
+    assert _valid_symbol_name({"name": "__vt_11ScriptScene.15HardwareContext", "kind": "data"})
+    assert _valid_symbol_name({"name": "_._14TilePoolRef756", "kind": "func"})
+    assert not _valid_symbol_name({"name": "_._15TilePoolRef756", "kind": "func"})  # the length must be the name's
+    assert not _valid_symbol_name({"name": "__vt_11ScriptScene.15HardwareContext", "kind": "func"})

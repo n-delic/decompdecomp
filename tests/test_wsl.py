@@ -65,6 +65,28 @@ def test_a_failed_linux_copy_is_not_cached(tool_cache, monkeypatch):
     assert len(calls) == 2 and not wsl._prepared_tools
 
 
+def test_a_toolchains_skipped_folders_stay_out_of_its_linux_copy(tool_cache):
+    """agbcc needs the Arm toolchain's preprocessor and assembler in WSL, not its 600 MB of C libraries: copying all
+    of it through the Windows drive took longer than the copy may (the first compile failed)."""
+    directories, calls = tool_cache
+    whole = wsl.prepare_tools(directories)
+    skipped = wsl.prepare_tools(directories, {directories[0].name: ["arm-none-eabi/lib", "share/"]})
+    assert skipped != whole and len(calls) == 2  # a copy without them is another cache
+    script = calls[1][-1]
+    assert f"cp -R {shlex.quote(str(directories[0]))}" not in script
+    assert "--exclude=./arm-none-eabi/lib" in script and "--exclude=./share " in script
+    assert f"cp -R {shlex.quote(str(directories[1]))}" in script  # the others are copied whole, as before
+
+
+def test_a_toolchains_prelude_names_its_own_folder(monkeypatch, tmp_path):
+    """agbcp's prelude points STLport at its headers in the toolchain's folder ({tc}), wherever that is installed."""
+    monkeypatch.setattr(toolchains.sys, "platform", "linux")
+    monkeypatch.delenv("DECOMP_WSL", raising=False)
+    monkeypatch.setattr(toolchains, "runtime_dirs", lambda tid: (tmp_path / tid, tmp_path / "arm-gnu"))
+    cfg = compiler_config(tmp_path, {"compiler": {"toolchain": "agbcp"}})
+    assert "{tc}" not in cfg.prelude and f"{tmp_path / 'agbcp'}/cpp-include" in cfg.prelude
+
+
 def test_linux_keeps_using_the_original_pinned_compiler(monkeypatch, tmp_path):
     monkeypatch.setattr(toolchains.sys, "platform", "linux")
     monkeypatch.delenv("DECOMP_WSL", raising=False)
