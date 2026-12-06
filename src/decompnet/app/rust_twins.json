@@ -543,6 +543,11 @@
    "route": true,
    "sha256": "cded09c4c4bb8df183e01a600c5624f4383ed052a7ab6fdb8b6e3f3e1d317559"
   },
+  "draft_call_recovery": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b9de891ca9e66d038590fda1470cf92c48d217898d8965b22c3f96436e0eeba4"
+  },
   "duplicate_return_node_repairs": {
    "route": true,
    "sha256": "d212a9e5811ff918b56c4fc5e08ae2a791a7f444d51fcef4d2ad08318ee3d5aa"
@@ -1328,6 +1333,11 @@
    "route": true,
    "sha256": "6ddba8a4e4e6cc66d14ed22a9b789e38966d5e2741c1eb6b228814b47868502f"
   },
+  "measured_global_rebase": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "9e1d8c79344de7bd7ebc9a52a44fb8395e4ff676cc1bc617e2accba40d3a4943"
+  },
   "measured_guarded_byte": {
    "evidence": "corpus",
    "route": true,
@@ -1717,6 +1727,11 @@
    "evidence": "corpus",
    "route": true,
    "sha256": "e0e16abbb45510b6b605f787e38fb54090c8ee1f96a51ef63a9f586f80c9d6ad"
+  },
+  "measured_loop_count_pointer": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "29d291dacb174ee8ef6a0fb0e8918771f81540f1b34db030e9cc38851c013070"
   },
   "measured_loop_delta_snapshot": {
    "evidence": "corpus",
@@ -2501,6 +2516,7 @@
    "sha256": "e7697443da8971550899ff905004c609e034c4f9610615be40aee598daebbd52"
   },
   "storage_scope_repairs": {
+   "evidence": "corpus",
    "route": true,
    "sha256": "5ff89a54e7d74f684faa3010bdb4e35f5cabca499f8a08687695d8441ce28b2b"
   },
