@@ -215,3 +215,36 @@ def test_build_pinned_reuses_the_cached_build_and_shares_one_target_folder(tmp_p
     assert n.build_pinned() == library and len(built) == 1
     monkeypatch.setenv("DECOMP_BUILD_RUST", "0")
     assert n.build_pinned() is None
+
+
+def test_every_pin_builds_from_one_source_folder_incrementally(tmp_path, monkeypatch):
+    """Cargo knows a path crate by its folder: a fresh temporary folder per pin recompiled the whole library each time
+    (about ten minutes). Every pin must build from the same folder, with incremental release builds, into one target."""
+    import io
+    import tarfile
+    monkeypatch.setattr(nl.shutil, "which", lambda name: "/bin/cargo")
+
+    def fetch(url, sha256, archive):
+        with tarfile.open(archive, "w:gz") as tar:
+            data = b"[package]\nname = 'x'\n"
+            info = tarfile.TarInfo("decomp-repair-abc/Cargo.toml")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        return True
+
+    runs = []
+
+    def run(command, seconds, jobs=1, env=None):
+        runs.append((command[command.index("--manifest-path") + 1], command[command.index("--target-dir") + 1], env))
+        return ""
+
+    monkeypatch.setattr(nl, "_fetch", fetch)
+    monkeypatch.setattr(nl, "_run", run)
+    root = tmp_path / "repair-library"
+    for ref in ("a" * 40, "b" * 40):
+        nl._build_repair_library({"ref": ref, "url": "https://x", "sha256": "0"}, root / ref)
+    (first, target_a, env), (second, target_b, _) = runs
+    assert first == second == str(root / "source" / "Cargo.toml")
+    assert target_a == target_b == str(root / "target")
+    assert env == {"CARGO_PROFILE_RELEASE_INCREMENTAL": "true"}
+    assert (root / "source" / "Cargo.toml").is_file()

@@ -25,6 +25,7 @@ import tarfile
 import threading
 import tomllib
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 
 from .. import limits
@@ -82,7 +83,7 @@ def _command(package: Path, *arguments: str) -> list[str]:
     return [sys.executable, "-P", str(package / "native_build.py"), "--package", str(package), *arguments]
 
 
-def _run(command: list[str], seconds: float, jobs: int = 1) -> str:
+def _run(command: list[str], seconds: float, jobs: int = 1, env: dict | None = None) -> str:
     """The build's output; '' with a log line when it couldn't run. It never stops the app."""
     priority = {"creationflags": NO_WINDOW}
     if sys.platform == "win32":
@@ -91,7 +92,7 @@ def _run(command: list[str], seconds: float, jobs: int = 1) -> str:
         command = ["nice", "-n", "10", *command]
     try:
         done = subprocess.run(limits.capped(command), capture_output=True, text=True, timeout=seconds,
-                              env=dict(os.environ, DECOMPREPAIR_NATIVE_JOBS=str(jobs)), **priority)
+                              env=dict(os.environ, DECOMPREPAIR_NATIVE_JOBS=str(jobs), **(env or {})), **priority)
     except (OSError, subprocess.SubprocessError) as error:
         log.warning("compiling the repair library failed: %s", error)
         return ""
@@ -198,6 +199,41 @@ def _unpack(archive: Path, folder: Path) -> Path | None:
     return tops[0] if len(tops) == 1 and (tops[0] / "Cargo.toml").is_file() else None
 
 
+# Cargo's release profile is not incremental by default: with it, a pin that changed a few modules recompiles those, not the crate.
+INCREMENTAL_RELEASE = {"CARGO_PROFILE_RELEASE_INCREMENTAL": "true"}
+
+
+@contextmanager
+def _build_lock(folder: Path):
+    """Hold `folder`/build.lock while building: `uv sync` and the app may build at once, and both use the one source folder."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "build.lock", "a+b") as handle:
+        try:
+            import fcntl
+        except ImportError:  # Windows: msvcrt locks a byte range
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            return
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _replace_folder(source: Path, fixed: Path) -> Path:
+    """Move `source` to `fixed`, replacing what was there (the previous pin's source)."""
+    shutil.rmtree(fixed, ignore_errors=True)
+    shutil.move(str(source), str(fixed))
+    return fixed
+
+
 def _build_repair_library(pin: dict, cache: Path) -> Path | None:
     """Build the pinned source into `cache` and return the library file, or None (the app then keeps what it has)."""
     import tempfile
@@ -210,17 +246,22 @@ def _build_repair_library(pin: dict, cache: Path) -> Path | None:
     # crates are reused), seconds instead of the minutes a fresh folder took for each library update. Cargo locks it, so two
     # builds at once (uv sync and the app) wait for each other instead of clashing.
     target = cache.parent / "target"
-    with tempfile.TemporaryDirectory(prefix="repair-library-", dir=cache) as scratch:
+    with tempfile.TemporaryDirectory(prefix="repair-library-", dir=cache) as scratch, _build_lock(cache.parent):
         scratch = Path(scratch)
         archive = scratch / "source.tar.gz"
         if not _fetch(pin["url"], pin["sha256"], archive):
             return None
-        source = _unpack(archive, scratch / "source")
-        if source is None:
+        unpacked = _unpack(archive, scratch / "source")
+        if unpacked is None:
             return None
+        # The library's own crate is the slow part (about ten minutes). Cargo knows a path crate by its folder, so a source
+        # unpacked into a new temporary folder each time was a new crate, compiled from nothing with no incremental state.
+        # One fixed source folder plus incremental release builds recompile only what the new pin changed.
+        source = _replace_folder(unpacked, cache.parent / "source")
         command = [cargo, "build", "--release", "--lib", "--locked", "--offline", "--manifest-path", str(source / "Cargo.toml"),
                    "--target-dir", str(target)]
-        _run(command, REPAIR_LIBRARY_BUILD_SECONDS, jobs=2)  # its own log line says why when it fails
+        _run(command, REPAIR_LIBRARY_BUILD_SECONDS, jobs=2,
+             env=INCREMENTAL_RELEASE)  # its own log line says why when it fails
         built = target / "release" / _rust_lib_name()
         if not built.is_file():
             log.warning("the repair library was built without its library file")
