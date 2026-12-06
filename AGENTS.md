@@ -9,8 +9,20 @@ the exact same bytes. Python 3.12+, managed with uv. A fork of n-delic/decompdec
 continuation of decomp.wtf (Sam Wolfs, i12bp8/decomp.wtf, archived at 0.10.6) and is now independent of it.
 Remotes: `origin` is RetroReversing/decompdecomp, `upstream` is n-delic/decompdecomp (fetch it with
 `--no-tags`: its release tags would clash with ours). The archived decomp.wtf gets no new commits and needs no
-remote. To see what upstream has that we don't: `git fetch upstream && git log --oneline main..upstream/main`;
-bring those changes over in a worktree, one commit or group at a time (a rebase of our history is never the way).
+remote.
+
+Syncing with upstream (a rebase of our history is never the way):
+1. `git fetch --no-tags upstream && git log --oneline main..upstream/main` lists what we haven't taken; GitHub's
+   "behind" count is the same list.
+2. Port them by hand in a worktree, one commit or group at a time, adapted to our code (per-project stores, the
+   Rust gateway and judge, our sign-in, the Rust-only repair library), each a squashed PR. Skip one only for a
+   reason (superseded here, conflicts with our policy, Python permuter code) and write the reason in the PR.
+3. Once every commit in that list is ported or deliberately skipped, record it: in a fresh worktree from
+   `origin/main`, `git merge -s ours --no-edit upstream/main` (no file changes: check `git diff origin/main` is
+   empty), with a message naming the PRs that ported them and each skip's reason. Open a PR and merge it with
+   `gh pr merge --merge`, **never `--squash`**: a squash drops the link to upstream and the "behind" count stays.
+   Only record commits that are dealt with: recorded ones are never offered again (#5669 did this for upstream
+   up to 906cf90af).
 
 The long-term goal is to replace most of the Python logic with standalone Rust processes (starting with `gateway/`
 and CPU/GIL-heavy workers) so UI responsiveness, concurrency, and memory usage are not bottlenecked by a single
