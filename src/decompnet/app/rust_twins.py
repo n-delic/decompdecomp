@@ -16,6 +16,14 @@ runs in Rust only for the rest of the process once its Python family has been cu
 cut-off, not one per request. Whatever the Rust hands back (`ni`, a panic) runs in Python, as before.
 DECOMP_RUST_TWINS=0 turns it off.
 
+Most hand-wired modules were never called by a sample of real functions (a gate lets only some functions through, and the `measured_*`
+and other diff-gated ones need the rows of a compile the draft pass never makes), so a sample alone could not check them. The verifier
+now also calls each module directly on every sampled function and replays the library's recorded corpus (inputs where a repair
+fires) with seeded edits of it, each answered by the installed Python and by the Rust; a twin checked that way carries
+`"evidence": "corpus"` in the table. A module whose last argument is a callback is routed only for the calls that send data: `resolve`
+as `None` (a symbol table in the library's own shape is read by the Rust, a Python callable is not carried, so those calls run in
+Python), and `generate` (macro_repairs) and `read_data` are callbacks the Rust cannot take, so those stay Python.
+
 `prefetch`, at the start of each spelling of the draft pass, asks all the Rust-run twins at once (decomp-repair's
 `decomprepair_dispatch_many`, 0.6.743 and later) on the library's threads; the calls the pass then makes with the same
 arguments (98% of them on that sample) take the answer from there. It cut the 90-function sample from 33.6 s to 32.1 s.

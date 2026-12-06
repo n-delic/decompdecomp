@@ -83,7 +83,8 @@ def test_a_changed_python_file_is_not_routed(module, monkeypatch, tmp_path):
 
 def test_the_shipped_table_names_installed_modules():
     table = json.loads(rust_twins.TABLE.read_text())['twins']
-    assert len(table) > 100 and all(set(v) == {'sha256', 'route'} for v in table.values())
+    assert len(table) > 100 and all({'sha256', 'route'} <= set(v) <= {'sha256', 'route', 'evidence'} for v in table.values())
+    assert {v.get('evidence', 'sample') for v in table.values()} <= {'sample', 'corpus'}
 
 
 def test_the_shipped_table_routes_every_twin_whatever_its_speed():
@@ -130,3 +131,46 @@ def test_keyword_only_parameters_travel_in_signature_order(module, monkeypatch, 
     assert use(monkeypatch, tmp_path, path, True, core) == 1
     assert mod.variants('c', 'f', int_bits=32) == [('rust', 'c')]
     assert core.calls == [('twin_probe.variants', ('c', 'f', '', None, 32))]
+
+
+def verifier():
+    import importlib.util
+    import pathlib
+    path = pathlib.Path(__file__).resolve().parent.parent / 'tools' / 'verify_rust_twins.py'
+    spec = importlib.util.spec_from_file_location('verify_rust_twins_tool', path)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    return tool
+
+
+def test_the_verifier_decodes_the_corpus_into_the_pythons_argument_shapes():
+    tool = verifier()
+    hexed = lambda text: '.'.join(f'{ord(c):x}' for c in text)   # noqa: E731
+    rows = tool._rows(f'[[20,{hexed("nop")},{hexed("nop")}],[6f,{hexed("a")},-]]')
+    assert rows == [(' ', 'nop', 'nop'), ('o', 'a', '')] and all(isinstance(row, tuple) for row in rows)   # tuples: `('o', ...) in rows`
+    assert tool._table(f'[[{hexed("owner")},4096]]') == [['owner', 4096]] and tool._table('none') is None
+    assert tool._atom('none', 'x', None) is None and tool._atom('1', 'big_endian', False) is True
+    assert tool._atom('-', 'header', '') == '' and tool._atom('12', 'limit', None) == 12
+
+
+def test_the_verifier_calls_the_python_with_keyword_only_parameters_and_a_resolver_over_the_table():
+    import inspect
+    tool = verifier()
+
+    def variants(source, name, rows, *, header='', resolve=None):
+        return [(header, resolve('owner') if resolve else None, source)]
+    signature = inspect.signature(variants)
+    assert tool.python_call(variants, signature, ['c', 'f', [], 'h', [['owner', 7]]]) == [('h', 7, 'c')]
+    assert tool.python_call(variants, signature, ['c', 'f', [], 'h', None]) == [('h', None, 'c')]
+
+
+def test_the_verifier_mutants_are_seeded_and_edit_one_argument():
+    import inspect
+    import random
+    tool = verifier()
+    signature = inspect.signature(lambda source, name, rows: None)
+    args = ['int f(void)\n{\n    s32 a = 4;\n    return a + 1;\n}\n', 'f', [('r', 'nop', 'nop'), ('r', 'sll', 'sll')]]
+    first = list(tool.mutants(args, signature, 12, random.Random('x')))
+    assert first == list(tool.mutants(args, signature, 12, random.Random('x')))
+    assert first and all(m[1] == 'f' and (m[0] != args[0] or len(m[2]) == 1) for m in first)
+    assert args[2] == [('r', 'nop', 'nop'), ('r', 'sll', 'sll')]   # the recorded call is never edited in place

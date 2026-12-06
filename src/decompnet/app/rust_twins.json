@@ -1,5 +1,5 @@
 {
- "note": "decomp-repair twins whose Rust answer equalled the Python one on every recorded call (300 open functions); every one is routed to Rust. tools/verify_rust_twins.py makes this file.",
+ "note": "decomp-repair twins whose Rust answer equalled the Python one on every recorded call: a sample of open functions (the draft pass and a direct sweep of each module) or, where `evidence` says corpus, the library's recorded inputs and seeded edits of them; every one is routed to Rust. tools/verify_rust_twins.py makes this file.",
  "twins": {
   "accumulation_run_scope": {
    "route": true,
@@ -65,9 +65,17 @@
    "route": true,
    "sha256": "821b022dcbfee249f1df12d5b2ba9d4584a7a44654cce69eeb12f5dc7b860334"
   },
+  "arm_local_return_fold": {
+   "route": true,
+   "sha256": "e36e43e499a8e75e90d3593156206ace31f9c2c6e891d913a49aa1317ed0d85f"
+  },
   "arm_pointer_split_repairs": {
    "route": true,
    "sha256": "38ece611a3a466fc22b0ca199be0da2cd592d0ea6fc47be3754942e3b6fef578"
+  },
+  "arm_store_sink": {
+   "route": true,
+   "sha256": "d28b290ecd0d4c1be0b04f3514597abc5b3a584d99a7071ab96268ff2f35c418"
   },
   "arm_switch_volatile_chain": {
    "route": true,
@@ -89,6 +97,56 @@
    "route": true,
    "sha256": "b6c9f5c8d421ed2e337f204d7d64fceacbdc48f03507ea759ef0b7f49067514c"
   },
+  "balanced_clamp_argument_stage": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "92a3817e5b07868da0c9adda242b4f4b84a56a761b0938156dd37828b6b37f89"
+  },
+  "balanced_clamp_predicates": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "c2424270e7ae4c116625a5ed74d01154d91f08a7189fe4740f02c0e8fa128a29"
+  },
+  "balanced_float_predicate_return": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "d9c6bd55e4a3d29f465e45af8d226d2c8f1207968115c234c2793c1a30690812"
+  },
+  "balanced_inline_writeback": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "6006b6f81bddac67b2729d3fb832253afdb4dcf974237c4e7dfde72b190c6b1e"
+  },
+  "balanced_predicate_projection": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "1f0a1ebc8113961b8c3b06868271d4d432e0104d1265d928277e589e2dfeb819"
+  },
+  "balanced_projection_scale": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "2da52c4bd58abe81efa1ea3180b3832dd456276dc1bb5535e32f3fa4ba254bec"
+  },
+  "balanced_reset_copy": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "09ab5f2612c06bc7f541358481088407dcd6e3b54ed2f09307cdc63fb3b8c8c0"
+  },
+  "balanced_selector_zero": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "e19bb13464be09dc17bedc481704024359836eb66461d64c9bc07803ffa2b2e7"
+  },
+  "balanced_sign_field_clamp": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "7b7b525d1d97d5998701765313b3601fcfbc5fe86d8c8bb6cf1b82910b71832b"
+  },
+  "balanced_signed_selector_increment": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b6ece64366b35bbede393d6756404794450526d804b741d16a8aec63a089f187"
+  },
   "bit_predicate_repairs": {
    "route": true,
    "sha256": "7e83f84ffbcb3743a8d876096d54212539caca039abc3d62ddc43033dd8fe94b"
@@ -100,6 +158,15 @@
   "block_accumulator_repairs": {
    "route": true,
    "sha256": "dd947302fce699c262dffb0959ae0817b0997ec472f1cbd920142aef6344681b"
+  },
+  "block_register_repairs": {
+   "route": true,
+   "sha256": "444c22b050a6220caa971a1ed17385c55c918465ce2c5137305f5073499213f6"
+  },
+  "boolean_guard_operands": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "2eaa179f51faef22239b280fa92905281ab5e04886977901d61e6b1a96865427"
   },
   "branch_layout_repairs": {
    "route": true,
@@ -116,6 +183,10 @@
   "branch_scalar_repairs": {
    "route": true,
    "sha256": "b5461ae892ead4ca60c1113280e6f442d1179851671e7bbf6094d487b703e4fb"
+  },
+  "branch_slot_scope": {
+   "route": true,
+   "sha256": "9cd3da92f26c80efbbec94a1d8cdd9933ffbca53f5a574c566138ec303303e3b"
   },
   "branch_tail_distribution": {
    "route": true,
@@ -205,6 +276,10 @@
    "route": true,
    "sha256": "4825fd21c3ddc3b962d07d39346ffa61f6d98a4878f9fb8f84b2d1d82c515b88"
   },
+  "case_split_combinations": {
+   "route": true,
+   "sha256": "81ab2b6381a9fea01a274f959c2d949a82e84489b9183d2f5be8776f1ef6c7d7"
+  },
   "case_split_repairs": {
    "route": true,
    "sha256": "0c89e3dd1e9f4b971d7f79afb44272b4cb5c17e6056eb4c449b6bef7aa479a25"
@@ -212,6 +287,10 @@
   "case_temporary_repairs": {
    "route": true,
    "sha256": "0a103afe035fa333cd86010733c990831828409565c2e5efdef38ce677a5cf6c"
+  },
+  "chain_load_scope": {
+   "route": true,
+   "sha256": "752584f79033ebeb867edbf82fb62810e42244e1afd739f199a8c4739e6e6a89"
   },
   "clamp_arm_stores": {
    "route": true,
@@ -224,6 +303,25 @@
   "clamp_default_scope_repairs": {
    "route": true,
    "sha256": "049fc5601ce6943bfbfa6e09bc786e886ea7f93dfba6260eefe178473e2bd1da"
+  },
+  "clamp_return_local": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "72c901066170cf4a81f92352f53b6877af4e32671d6a43aa915082da15f011b1"
+  },
+  "clamp_saved_argument_lifetime": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "41670f0566f7ee046df7096c0d2bfba9515fa98551f8bce708263f38642cbe61"
+  },
+  "clamped_field_reload": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "20cbf7f4139cccaaa50e9fc9e2225dc4ab9acbae2627437b2924b32d7fbdfc71"
+  },
+  "combined_store_repairs": {
+   "route": true,
+   "sha256": "a3f4e29cbed91d97318d561c03cdb5f452f51d7a680f6afa3698007ba8c161d6"
   },
   "comma_flag_condition_repairs": {
    "route": true,
@@ -276,6 +374,16 @@
   "condition_table_anchor": {
    "route": true,
    "sha256": "7bbcb6259fb26e73133c3b008c17a6fc7f923371534a47633c47a821aa7359a0"
+  },
+  "conditional_field_subtract": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "3dbdc25d6806b083165472f756ee36f525a9654166cd35a88d7cd68482e66cd4"
+  },
+  "conditional_smoothing_gain": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "bab875c6613356f0fdb29181b7ebdf66d3ce5974df495ebd8c8b2e5a09bfd222"
   },
   "conditional_ternary_repairs": {
    "route": true,
@@ -337,6 +445,11 @@
    "route": true,
    "sha256": "043f1e7cdb64ae7c995dda2ed279e0fa5834bd4c400ed896864a2fee4903f0bf"
   },
+  "counted_switch_advance": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "4fcb163fd136604b58be1d71c08c197aa8ec1d7896d7b58dbf374ce422c90bb7"
+  },
   "counter_append_scope_repairs": {
    "route": true,
    "sha256": "076fdbb0cc96380a73634be433c5299cab43698166660b1368d9dd15c3709017"
@@ -344,6 +457,10 @@
   "counter_companion_repairs": {
    "route": true,
    "sha256": "da5a51e5699927bc256d5060aab1471ba44ced2dd736c575c2e8a62a4dd7decb"
+  },
+  "counter_derived_loop_offset": {
+   "route": true,
+   "sha256": "e97f40948db313d150034037211560f9f03ff5dd47133c7589dd7f96143bb8ee"
   },
   "counter_derived_offset": {
    "route": true,
@@ -409,6 +526,11 @@
    "route": true,
    "sha256": "f49328dd1029fa4bb9e6f08c5c0312b34eb053078b1f1e585b039550ca584448"
   },
+  "direct_relocated_call_base": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "3f9bb2d94093e8299f425adf06829e39539e04f9ae07879ea05ccfeb4d54d32e"
+  },
   "disjoint_local_merge_repairs": {
    "route": true,
    "sha256": "398ea4122e9c6a428dd20fac94d1b37b8fdf540b8425920c886aa0f28d509dca"
@@ -473,6 +595,11 @@
    "route": true,
    "sha256": "255069cfa4bd898f68f2600f3c9ee195c69f02af301486d3a00af2b1c041d913"
   },
+  "field_copy_before_clear": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "4914ef72c391cc238cf32b1d3645b08957b4ec8d64c54c519b5d2669db7e7450"
+  },
   "field_load_hoist_repairs": {
    "route": true,
    "sha256": "0bad161cbe1d84f5260ae13b577e9b1f70a585a1543bd1fd1ff399b20f2610c2"
@@ -493,6 +620,11 @@
    "route": true,
    "sha256": "cf6d592fea41de4c37dab19fe9a5df05586d5d118662e58113daf5737e58b2df"
   },
+  "fixed_blend_staging": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "e13a51038470a2bd31b3f0585befdabbb3573299de154d74e107a2c5cc91435c"
+  },
   "flag_returns_repairs": {
    "route": true,
    "sha256": "02b2c4a15ddaa3a38c86d77f61547906652eaf6cb4a45a6875d6b29d16262df5"
@@ -505,9 +637,19 @@
    "route": true,
    "sha256": "a89c093bbc7f7a5435fc6582d92064af43b0ca1c806a2c1ab670ada61c53b445"
   },
+  "float_clamp_scale_stage": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "e9b31f9d501fabe06ecabd3cde161048d647d46767dc49565f7951b38d614664"
+  },
   "float_constant_loop_pin": {
    "route": true,
    "sha256": "5874a3804e6f507851519ec8b1a151daf98a1098465d8058d05a7586a0e369ff"
+  },
+  "float_delta_load_order": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "d4bc629627c57b5cabbe7fc43a9a32c7ea25d4192f104b86568c3d01a3d6be04"
   },
   "float_forwarded_argument": {
    "route": true,
@@ -537,6 +679,14 @@
    "route": true,
    "sha256": "1e4b02649d6a849dfc52bd2b8e81a0e4be8b13dd2a8a39ecbb397ad5902c9003"
   },
+  "float_stack_call_reuse": {
+   "route": true,
+   "sha256": "f0fe7deb53eaf0bfb2beaa824ab187fdd6614ec5c82f5521bab20d36cadb1c08"
+  },
+  "float_sum_split": {
+   "route": true,
+   "sha256": "2e3ccef4b495afcf3e299d667628662b90dfa616a6abd8f60fc00b7fe9a1ea1e"
+  },
   "float_zero_local_repairs": {
    "route": true,
    "sha256": "28d2b29e57f07ab3616cf50b9d963cd22b67b396aead51f38c7c4841b0320d3e"
@@ -561,6 +711,10 @@
    "route": true,
    "sha256": "8d421fec06a4aa0e29422919433579a84e45577266dc1aa6e8df57dfe3a1efb9"
   },
+  "global_copy_forward": {
+   "route": true,
+   "sha256": "1bf3f5cfb85be106fe7b887becc57fd5204919d4cbea0cb38394f316620c819a"
+  },
   "global_field_load_stage": {
    "route": true,
    "sha256": "0bdf941155cd1bffa3ecf5e1ecd829a957bfb2b6c78eee11ad7b8d76bdd73008"
@@ -580,6 +734,10 @@
   "global_record_copy_repairs": {
    "route": true,
    "sha256": "d5b44c0871cb29757e64c65f72710a36e12c2dca6052afa73f00dde14a936c1e"
+  },
+  "global_store_forward": {
+   "route": true,
+   "sha256": "a319f54dbf09d1a9569bbc6273f4b13d1b0d4ee7794eae26ef108f8cf2dec395"
   },
   "global_store_repairs": {
    "route": true,
@@ -609,6 +767,16 @@
    "route": true,
    "sha256": "cae7608b85850067f9889f5132d8ae13d75a93250df60f408c9aeb512ae509c9"
   },
+  "guard_load_order": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "159931d6221f9934a3d7b579bb20e3d5885e9966da332aa131ac3d4046f8c5f6"
+  },
+  "guard_reset_scheduling": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "4299a89f1e32e7dd1883ae206269949077e7c404511d1b1477582b600fffa894"
+  },
   "guard_shape_repairs": {
    "route": true,
    "sha256": "6045e868bba1d59a7d727a540c0d9ea5dce35de078f99021bfa977421ee85159"
@@ -616,6 +784,10 @@
   "guard_temp_sink_repairs": {
    "route": true,
    "sha256": "aa2dd35757139e1f8b11bb5ed7c00e5210d7cd06d6ede407ab39568a44499b9b"
+  },
+  "guard_xor_reuse": {
+   "route": true,
+   "sha256": "1316ff5bfb74c425d52eaf708b095893b1ab51773718bef962c1df119e072739"
   },
   "guarded_call_repairs": {
    "route": true,
@@ -629,9 +801,22 @@
    "route": true,
    "sha256": "fcc537619a8088fa949c037652ce8467d784a695d2ccbf3d1d538744f1132abe"
   },
+  "guarded_offset_index": {
+   "route": true,
+   "sha256": "7f7985e07a23e324269d141054314bdd54a2bdc79059226c8e6f21941e72b89a"
+  },
   "guarded_pointer_copy": {
    "route": true,
    "sha256": "c0a51c84fc1cabaabee2cc5059b9e12225103141c3bb9bccd7bca0fc8f5d3706"
+  },
+  "halfword_before_float_store": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "ccfdedc53115efe3eb2a0bc6691d7f0b12e4ff0435b93de4edb4b615b5cb8a09"
+  },
+  "halfword_countdown_shapes": {
+   "route": true,
+   "sha256": "35e4a42aad1e271fd90192d504afe4c2c262b1d430f78332b8771bb14ee4ff34"
   },
   "halfword_sign_repairs": {
    "route": true,
@@ -648,6 +833,10 @@
   "identical_arm_collapse_repairs": {
    "route": true,
    "sha256": "014d39a7cd4612db56a1d5228c287c490d908fe18b967409152d6453fcd50dd7"
+  },
+  "identical_float_guard": {
+   "route": true,
+   "sha256": "bd6fdbcd65c7eff86187f3e74a84e467e0a52c8d1bc4f3e22cad6349888ef388"
   },
   "identity_lifetime_repairs": {
    "route": true,
@@ -681,6 +870,10 @@
    "route": true,
    "sha256": "d65495f320e446c5b84dad8253e637f4b7306e205f0d8f90c940942771469956"
   },
+  "inline_float_vector_scale": {
+   "route": true,
+   "sha256": "3fd97e1aba93fcedd3ce13fad82d7a5949860398b9a8dc2b07a804f009a971bf"
+  },
   "inline_scheduling_repairs": {
    "route": true,
    "sha256": "0830986ff309f902401d5a016801d20abcfbd92e5bbdeb0e9b5c7f82c4949602"
@@ -709,6 +902,10 @@
    "route": true,
    "sha256": "f2f71465585938e7d8ddc5add0c9a16bb067dedf70c064d0bcf429a10722da5e"
   },
+  "join_initializer_sink_repairs": {
+   "route": true,
+   "sha256": "31a84d37e7e6784cb200f777433b304d930375afc751e32451c22a74a813a81c"
+  },
   "join_store_split_repairs": {
    "route": true,
    "sha256": "2808bce7da1a502e1ca1f04b91f40b76e5fde3d8560deaf539e266b557de5ae9"
@@ -716,6 +913,21 @@
   "join_tail_arm_split_repairs": {
    "route": true,
    "sha256": "ee7958d0d61e0a2e3b046fa8625a6efeca4dd5547ec7e94eef6062d0033df7ea"
+  },
+  "kmc_cast_repairs": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "34b522ab5cc305b463ee3a1871878ca7247f7319e83855925cb37fc8c5dfef83"
+  },
+  "kmc_operand_repairs": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "ccb2d533967a96468e08b818f4daabb6cf752f74005dc18360e4137f195b90a2"
+  },
+  "kmc_type_repairs": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "7963aeaccb149065c69a3cb973ac3fe1720f56ceda3dda8b07d6824329cb3e55"
   },
   "known_bit_repairs": {
    "route": true,
@@ -789,6 +1001,10 @@
    "route": true,
    "sha256": "818303e89fad8559760aae766725a8c8e1bbee5558d9d9ee83d0c3fb595bd5e6"
   },
+  "loop_counter_roles_repairs": {
+   "route": true,
+   "sha256": "f183164307110ec96df8f5642082483e50749fbd67299107ad1b9ed2a065c6ec"
+  },
   "loop_counter_value_split": {
    "route": true,
    "sha256": "5ab0dcd5939f98f928d2fe72f85a440002d814936f4653f02f24f8d40ebfe7ad"
@@ -845,6 +1061,10 @@
    "route": true,
    "sha256": "1bed2d811577eca1d742074a6d0f3e3d5513b8bb4f7e4c777401ac8f82bef9ce"
   },
+  "loop_symbol_base_block": {
+   "route": true,
+   "sha256": "d06e8ceb08979b8ff01c5ec712bb343531bf8cf412a6e91f8c09e4496c72523e"
+  },
   "loop_tail_update_order_repairs": {
    "route": true,
    "sha256": "0ea3e0a7d76ee7f043e47fd590faa41ce51a83337ee43f4a78c2c948afa1517a"
@@ -852,6 +1072,10 @@
   "loop_top_label_repairs": {
    "route": true,
    "sha256": "288890b66f01601794c91f340d3dba6f250f0632e0383757ebe788481c1e9c73"
+  },
+  "loop_vector_shapes": {
+   "route": true,
+   "sha256": "bf711c579f7ffd19cbb463c6a68fe389eb60f29c6ab0ef669e8cf5db20728fb8"
   },
   "loop_weight_repairs": {
    "route": true,
@@ -904,6 +1128,790 @@
   "matched_prototype_repairs": {
    "route": true,
    "sha256": "44cf46e23c5aeae3fb44c4609afa74ca3bb64e9cf2f3bcdcc448a48c4a24f06b"
+  },
+  "measured_address_repairs": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "88364718e98f1038ad9ca16e56f71db968544c068891cfb60f1810e70b9442ee"
+  },
+  "measured_adjacent_field_stores": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "8c79fd8aa684f8d006c08cb40cea0904ff4f3a01453ba1ea8e14e48c71693fa6"
+  },
+  "measured_after_call_reload": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "c90b8446dc6cb248712eb896e4325946303f8dfe1adedc701ff2012bf8308526"
+  },
+  "measured_be16_cursor": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "94058695fff26049574783e862e8f0c105e7fe20f6db42043c0c5da5b8516511"
+  },
+  "measured_branch_byte_stores": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "5e51140245e070a8479de6c9ee4bf17faf1779026ccf6b3716564a98201e5d37"
+  },
+  "measured_branch_byte_tail": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "4826a6958438544f48b28e36cab9483acb9d0a8d043f25ec14770ce83fe2fbd9"
+  },
+  "measured_branch_halfword_store": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "8b9643da58fada46fc6da88c578aaaa040d3c976aa6e4a42afcf239a98c4ef1b"
+  },
+  "measured_byte_clamp": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "053b44e58aafe99aeb98daeb236dcdca8f342cee096dfed9f907c31faa3b491e"
+  },
+  "measured_byte_clear_base": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "1b2578afd2f80fcb96eefcde0377f4d8b42e0b645fffc257f1ba23b64d06cdd8"
+  },
+  "measured_byte_fallback_return": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "fe48eb74c064326f3cbb749b0721568934ad2e9797ee3358ed373e8abdc9f76e"
+  },
+  "measured_byte_global_branch": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "5193dd246979605f888fa589730bd69cee9d7d4a551c2da2988a14ff6700b5f8"
+  },
+  "measured_byte_loop_key": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "946433b157f832d7e7c8c421851f2048489de09daace60f38e2f28e6699582fe"
+  },
+  "measured_byte_search_loop": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "210253a51267f6640b224a44a34cfb243ddb9edb52e3f69f4182a289d00dd645"
+  },
+  "measured_byte_signature": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "14e0c54d7726bbc17f0454ea7a077df4f09574386b711c1581c4d2ad07a5144e"
+  },
+  "measured_call_slot_setup": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "7530c6b02daed70f08dbe1f080ac82bafe586f058a0535be72f8530fca342b58"
+  },
+  "measured_callback_repairs": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "027deabb83af807ce3f850775d76e7221f7a4d2c514aef3e308a94468dbbeaef"
+  },
+  "measured_carried_loop_test": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "6f656e543071a024dbd6bfc635863814791ce34da70ca4e4683c2b193ba58822"
+  },
+  "measured_case_float_sign": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b649365a6b25d5c19a7241098d1e8f89b4fa85cc00b42570713c8e509baec634"
+  },
+  "measured_child_slot_update": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "5ac091ed8284127af7604a4ea716ef692210912050143d103e0a31eaf28067e7"
+  },
+  "measured_command_record_cursor": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "dd69b57306189193a144f863e8734ef25e678f72d4e56dad452733a02bb87d17"
+  },
+  "measured_command_word_schedule": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "3cc4adad1e9a1b1b1d8e8a3428e5f03a8bb3a892a7628915bdbd6f5e8e168834"
+  },
+  "measured_conditional_call_stage": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "022c0e73b09a865a17e136d8109e1bbf28bb338dc85b2a12ec20f854baeffd87"
+  },
+  "measured_conditional_flag_owner": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "965b971079ffab69065a6ab4889f31213347b5cfefde1727ef41305e05eb8139"
+  },
+  "measured_control_flow": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "5f0476483ef070c8e9b1366154640d44316e2bc904078ca2b12a3351e23e965d"
+  },
+  "measured_coordinate_staging": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "116f83f5402d2692e1b1adca005aa2880533bfd04cca694972f44d640d5e3daf"
+  },
+  "measured_cursor_loop_tail": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "04eb4e5c744b8c9bc6be78a8b7926f712fa452de86586c487fdcf585b5f5bdc2"
+  },
+  "measured_cursor_publish": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "1e1240325c5cb6458b55c8e935fa319e7f82794ef21b92f8e531fd7ce8766b94"
+  },
+  "measured_cursor_schedule": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "340228e54d216cab13d9a76facbaa47b7320fcdbf8bdf5d32a0ede9226990a3c"
+  },
+  "measured_event_frame_capture": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "9393fe5bb99ced19d8b6d74f896f8fcc05c38b699830a05c2f066d5d58c3376b"
+  },
+  "measured_expression_repairs": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "e1e8b978aa73f68b6ad3f6cb01d8d732680e93ef634f5352055c6b472ec7113e"
+  },
+  "measured_field_base_lifetimes": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "dada8c4c2387c0c8400892d393c11814e5fd3b4442a1ccd5d23e956e616db7e8"
+  },
+  "measured_flag_count_loop": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "e8cbe8c593787e7b50389a68bb4f2059b9c7bc20ca93614ae5135fc33ecde2be"
+  },
+  "measured_flag_reload": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "fbfa4cb000bd91c6b965fe9cb6ac4b747275a03a1b77dfea5e5373f2265b89f7"
+  },
+  "measured_float_argument_pair": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "7360f8174d2e4c613778c2f518d27bebe3e6e79e0cb582c7362d6bc3dd2ffd80"
+  },
+  "measured_float_grid_stores": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "07726a61860195e085700fdf3c93b960b15fe42f11e90d345ac8a88f5f7f9279"
+  },
+  "measured_forward_entry_pointer": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "06e40df21625985f95f610437b07c3f4e3c59b765affe957f5e5ad660bdebb2b"
+  },
+  "measured_forwarded_counter": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "c721c350ee7be12a9178a977a0da5fb8ef26969861dd504668ac2539ee2659d9"
+  },
+  "measured_forwarded_pointer": {
+   "route": true,
+   "sha256": "28cfa126808095e1290ae9a33d3fac704c09da1767bd3a55ccdb043daf00dfd2"
+  },
+  "measured_frameless_padding": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "d61b4cef1ffded830efa041679b887d18f733ea16add3e4b833ee1605488b816"
+  },
+  "measured_global_offset_reuse": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "6ddba8a4e4e6cc66d14ed22a9b789e38966d5e2741c1eb6b228814b47868502f"
+  },
+  "measured_guarded_byte": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "99f6cd5a1ca1b9e5006a6bf23544bf59409101430a161711ee066b0a879a3cc5"
+  },
+  "measured_guarded_flag_value": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b9831910891ff7f0f5a0d2d4de5ced7ac0d89d731ca7e50416f2466fbb5f36b9"
+  },
+  "measured_guarded_index": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "5580da6ff35d1ecd0dda72acad17d2a4d0514563b1b6bbb13caa086f7d4f0693"
+  },
+  "measured_guarded_zero": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "628c59eb37e7c2cf0b3fb0123203ef0f0ade65b663f54228c6fa9845ae6fa156"
+  },
+  "measured_halfword_index": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "c880794bbcd1b17cd7ca5821e29231c49109d4a58599f5d370f47f2e979b52b2"
+  },
+  "measured_halfword_stores": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "39bef9e3ffa188ee4d4f0e064cc309dc658696c79c83705b8f5d225c4b1c51ba"
+  },
+  "measured_halfword_switch": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "d0c72b8bbe90b92b25486e191d0fd6e2863d791c2927e63595feec9b73801578"
+  },
+  "measured_ido_byte_cursor": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "7bdb48ffb9cffb2ba3cb24551aa16ca26e3ec6dd53670c5c4ae856d20336fce6"
+  },
+  "measured_ido_callback_offset": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "df4e67e7a18ce567fbd84b0e566111ba37270614b46358b10d1398a3746cde91"
+  },
+  "measured_ido_index_update": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "922eee6d7bba0789e5ed4824f9fa1417bf5d15b374b21923dca41493956eca44"
+  },
+  "measured_immediate_repairs": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "625b6d745c43c5ebf7233d7935413f27c45e84d808ee7294ef587519f6e8e8ac"
+  },
+  "measured_indexed_allocations": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "99afcf2be6973079248a756a521a786a4cabc5138b7d1a16b4641332afdb464a"
+  },
+  "measured_indexed_clear": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "7252acdf2617e6fb2f478105d25296eef1742bb1469fadbc2e34c5bdb355c011"
+  },
+  "measured_indexed_mode_tail": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b38962f663db98637ef969473720485f63042fff273828270e9d4b57a34c7aa6"
+  },
+  "measured_indexed_record_layout": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "098bf6fd662cb0f60ec492ca1947837f2f4fc38f57885354330f9ced4ef269e3"
+  },
+  "measured_indexed_setup": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "a3ec8fe746b1b916b118cfbf8370e8e808a4d1b3d51755807c5eb21537999673"
+  },
+  "measured_indirect_command_records": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "28e3c0c3d741320bb92c5910094cf23214a5a066d609c81cb123e436a74c32b0"
+  },
+  "measured_indirect_self_call": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "1e28209d31527111fd7379a113725c0edb70785194a18b80bb1305d39112e4ad"
+  },
+  "measured_interpolation_calls": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "401a16b6109f0aa4f84997a4dc1e8cbcd88fcdf343151ddc1df1bb1d3b7fa1a1"
+  },
+  "measured_kmc_addresses": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "86fd0beb97bd69506a26bbcaec06ab69afab6ef210d0dd1d801958c50fa475eb"
+  },
+  "measured_kmc_boolean_loop_flag": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "4c37118e8ffc5fe4953f57028bc49db45eab05b6f06014dbace7c1fd447d62ca"
+  },
+  "measured_kmc_branch_pointer": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "908000bb750ad22715ea73afc40d8aa21e8b6132b3a2c72f4a598f7e0f5494ed"
+  },
+  "measured_kmc_byte_and_message": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "2f2203d8692382558e08ebeb4f698bcf269fe931e207bfb8a96c5f231b377edc"
+  },
+  "measured_kmc_byte_cursor_return": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "bc33f6438c4bc38fc13673e79d430aa883ec96f9e527adeb7a0ef5874f51a59e"
+  },
+  "measured_kmc_byte_global_pointer": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "8b6adf5bd3f455a821288be4fe94b479b313b2a85b2b872e62cf006a8576c855"
+  },
+  "measured_kmc_byte_index_local": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "862ab0ab886d24c6fbad81a34cdb263e2ae4097eeb50c473515a745a45244014"
+  },
+  "measured_kmc_byte_operations": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "fe8e360aa5126cf3cdb6283db1c86276027f743d56ac11030557b27aef782368"
+  },
+  "measured_kmc_byte_or": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "9d564b6df962087d2a0d73e9e6724d6973134e7040ae4350a54044ca4cdd45d7"
+  },
+  "measured_kmc_byte_stride": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b46c1a2b28d8e095337646df08efe9320c9ce1bff3411676823554669463371b"
+  },
+  "measured_kmc_call_counter": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "d5adce805e876208994dfcfc54a4cbb592576ba52d0ed7574290233eb4f93b24"
+  },
+  "measured_kmc_call_setup": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "0e3572c928ed4c7eab98471dfa2d368273c1262a6c2035623a4ef0d9197cda05"
+  },
+  "measured_kmc_call_stores": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "9f9d774fbc16056c0e2950a3113808b6dd19e9fd11d6b1b0b60ba38571746d39"
+  },
+  "measured_kmc_carriers": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "bf865ad12a1f2d16dc8e2619a1771cc011e5a88d1f68efbbe090e4036f109738"
+  },
+  "measured_kmc_command": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "0c854b1a073c21202108aa25a7ed437f9733e2181fec738daf46608dfb6fed32"
+  },
+  "measured_kmc_cursor_switch": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "bfa0076e942a5f61c1e56294c7bd7efb4972ed3ba8717dfd83ca9a622612d82f"
+  },
+  "measured_kmc_event_field_order": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b0c5d84afec7284b31656396ce6056aa3ac150198fe2b143b1ca91e2d82d05a6"
+  },
+  "measured_kmc_event_record": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "0967b8037d11b67ead30931aed6f62baff0bd6bf8585e93b948d2725a98693c5"
+  },
+  "measured_kmc_event_timestamp": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "10227f4b4023675755d9dc0e5b04190f233642d183fbd041ff37262715679122"
+  },
+  "measured_kmc_field_pointer": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "44e2fe58468fff2cb95c04b8030db7caf743c94dfc4e93c87bafadaa0ae07e7d"
+  },
+  "measured_kmc_flag_update": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b48eb15d0518a21f810d957bcaf2cc92ef2539e100bc990d642845cf1a42cb5e"
+  },
+  "measured_kmc_flow": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b154d1a64340b5adfdbf107d2df09596e0d56be3aca0064036602ec29f095915"
+  },
+  "measured_kmc_global_stores": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "f202843ae9d0570db6017633754ff8be08b21a7cabf41efc4532e3a18fb2c1c8"
+  },
+  "measured_kmc_halfword_count_loop": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "cafd83cc947355d038cf9d6c88b9eb3f73aeab70cae5d7401af512bdcedd1ec6"
+  },
+  "measured_kmc_halfword_flag_table": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "7d93fa7da78b86694fadde83b24a5e0c364840e5b97a7fe4d74c3e9cde1de31c"
+  },
+  "measured_kmc_indexed_byte_table": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "4824e47d1ad4d86c51648f8b7fb616cdbea578e96faeb12a590f9f818eb64bb6"
+  },
+  "measured_kmc_indirect_byte_table": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "c2219ea2ef9f4020b28fbd313fdf18b1b1fb1b5d2eb1a75387a5e831e321173b"
+  },
+  "measured_kmc_inferred_table_widths": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "3f584e1ab1f59ebdfdbb6191131f5f7e2a2a33926efa07893b509ebac7e3bebd"
+  },
+  "measured_kmc_input": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "3927bec6590c2ade3b3e71b5d94232d7fdd1cf2b2e302c947efe442b69e3eb1f"
+  },
+  "measured_kmc_invariant_row": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "43a74d3f49f5878493dcdb47f3acaeec20e5ef4ac81322be257e5ae95fc26b8e"
+  },
+  "measured_kmc_lifetimes": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "a04d4ad5a29031d19989393bbaf6e554a5b9e087c16f4d71217392bf8cdb2ef3"
+  },
+  "measured_kmc_list_append": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "90d8da347c6be198dd1583c58a593ef5336f292e949669d405a5218f4e483a3b"
+  },
+  "measured_kmc_list_count": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "4fa6de6ea4eb48564ade6bcbfdce7016dbbe443b59d41ca9a6508cb9032d657e"
+  },
+  "measured_kmc_masked_rank_counter": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "0b6ac002570999d2823fd55373fdaa0b0a68b843aa6b355dfdd5f9ee6566f65d"
+  },
+  "measured_kmc_message_thread": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "d2491fb66391127f7ff4f1a507a8a0476f57bccb5a90d5ac19d28bf49b75f42a"
+  },
+  "measured_kmc_null_table_loop": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "2ffd030f8354be60536d218a5b2e0671900cec6c29106ad994654e90b1606385"
+  },
+  "measured_kmc_packed_bits": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "5858bb8771bd919e0a2d3b348027980abe99eafe2eaf808fa62afc8c9bc8a600"
+  },
+  "measured_kmc_pointer_table_guard": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "7a48e428a9ae12e28ee4ba991117cf81d4bb12fb3bbec321314a9de30377634f"
+  },
+  "measured_kmc_record_reads": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "edcd7e6386b255388bbed90248355c3e8791a723fee0dbcde4ec63636d696f91"
+  },
+  "measured_kmc_relocated_fields": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "85b1c69fa69abf462b3e86d52d381ca19025a65fd7d49980fd768e3cf8f81b3b"
+  },
+  "measured_kmc_relocated_pool": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "73137075d4fbe549c2efb7a6a138b37dfbf98815f9cd3f9f34ccb8d3ed8fa257"
+  },
+  "measured_kmc_repeated_reads": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "34ee194ac62b4d69e401dd718b3149dae9caa22606d8c034a518a0ace6166bdb"
+  },
+  "measured_kmc_scalar_shapes": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "7641cc51a000ce9b14dc8274b3545c3c187d9ca20ae096cda9a17bae93f7004d"
+  },
+  "measured_kmc_second_call_argument": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "3e048defc4275b671030dbfd2e74c3a0797c8374e0fa156e1c487898e6d234bc"
+  },
+  "measured_kmc_split_table_index": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "ab7b9b20733c0076b27f7bd9d8d6dc1989e09ed4c15ab2b9f42891b10f91e9ef"
+  },
+  "measured_kmc_stack_and_call": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "64dddd63a5dbf4b323e0e595d9ec345bc6b7be52266f36286720c69c6e27a440"
+  },
+  "measured_kmc_stack_pointer": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "07e92d8d7aa50cc70b522c3b869f444404692930f35d920c9191a06bcf642198"
+  },
+  "measured_kmc_two_byte_reader": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "3b4d6fdd0037c2fab58942d05620058be32db6ef51b3f9472293190d283e53b3"
+  },
+  "measured_kmc_unsigned_indexed_byte": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "bf2ebbfb0a0268099aa288d9b0021ba6b789c165af907b00466dce2d7afbecdb"
+  },
+  "measured_kmc_varbyte_accumulator": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "691bb49e837877f788459bc64a9feed19ad09ee55dfb06c0d56fb6ccc412947c"
+  },
+  "measured_kmc_varbyte_initialization": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "9fee6af06490dca79b60442d87bbad30b66905d3d3e70276cab8ad7c6f0ee62f"
+  },
+  "measured_kmc_variable_byte_cursor": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b99d000aa88c349fc7ad1a4d23a137ae91bf43bdf7d1ac12326efcccf678eb92"
+  },
+  "measured_kmc_vector_square": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "94dd6d060b92dbcd97a1875baec66cc7f5dcce0ac7ec2c5b3e39dc27ba9cf6fe"
+  },
+  "measured_kmc_wrappers": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "6d183ddecf34e69556aa7f7f4f7edd393f4aa0540061953b96d421f88e51d3ef"
+  },
+  "measured_lifetime_shapes": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "d7bd01984eeccf588e2605dcf915d93441e889933532f83ec32a0852c2939035"
+  },
+  "measured_list_head_insert": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "176aba16552688c08338e0ab7f8c008837ca7d3865e27ccc36c7d4c74f1d4c02"
+  },
+  "measured_list_key_search": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "26dbf8616bd2b97c0cb69c94f5e534a6f1374da7b6d41b19ed11071177259fd5"
+  },
+  "measured_list_selection": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "e73c3622d643bff409e6297c2e51303e27649492255a479178012f7d4de2fa94"
+  },
+  "measured_lookup_owner": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "e0e16abbb45510b6b605f787e38fb54090c8ee1f96a51ef63a9f586f80c9d6ad"
+  },
+  "measured_loop_delta_snapshot": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "bd1a5b1b31c5eeff64847fa9d8221e92094883ad35749aff6901a6a088c4655b"
+  },
+  "measured_loop_key_copy": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "cb7dadd461ea2f2804a32d88a5d72c5e2e17f2bc140201f56886bffaa68ac2c5"
+  },
+  "measured_loop_search_target": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "a77f61349a635e386a3e8053a8a561d1a9b9aee50d22bc1d6e8d14fbdfdb72d2"
+  },
+  "measured_magnitude_conversion": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "9c474eb4584539e4c1e7985bed9efc58ec408aadad9b9cac0daa334922177710"
+  },
+  "measured_masked_halfword_read": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "2992958b9a202aea7fbc845bba4b96af92e9d3d2510beb0bdf788a606d6978a4"
+  },
+  "measured_matrix_products": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "d7b3c5cafa129ba5138f3d2069e87717c3fbb63ae69d246ff0cc27ca1d5943e1"
+  },
+  "measured_memory_order": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "5b58383234e34333e581394ba19552d627374b36d98d844a0afbc945965b1530"
+  },
+  "measured_narrow_use": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "4a85cd699485eeb1d221ea603cebc482e801223beb5e211ef7c080e2b5ac0e9a"
+  },
+  "measured_nibble_tables": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "7faefae397b42d75cf1fd04086fdf8118f0fb053a491a83c5dcd8e2b383781fe"
+  },
+  "measured_null_iteration_store": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "4009f3933083f8690761c6a63295e25b9ab2d5c5af57d3360348153c2cd40842"
+  },
+  "measured_packed_quad": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "4e63db0f303d466033c09a494caa5b7b4fd374bb9c990670041e52ed7abd72d8"
+  },
+  "measured_packing_stage": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "6cfe9ca46320c2a5f7fa2c408800974c32c5d6a19101bf5ba46caa8030d0dac0"
+  },
+  "measured_parameter_clock_load": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "c1e38f33e3b2a440620a09318e5255bc0f286567903b2b835bd5ffc00dc4ef82"
+  },
+  "measured_pointer_displacement": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "173e7dbb19106d6e294057e6910d574e80f83100da2133a7672f60006fed1ad2"
+  },
+  "measured_pointer_scale": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "2f7fdb78497e982831849f1b8813ee712897c6484f8f23c9209f3d623b744050"
+  },
+  "measured_record_byte_offset": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "a27622828bc4c5bfe04de405b773e221a655fa660c0b72c4ea57f5ddb8329c04"
+  },
+  "measured_record_pointer_update": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "30414cda24afe050acc233b722e80772939b57c531ea65cafce130c6763b6f90"
+  },
+  "measured_record_ramp": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "fc612eff092302d451a6fd0c60ced82194b37ade8676b41ffc7a5ae16ef35848"
+  },
+  "measured_region_search": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "6f71564518738480336c6c7e909e51f89290b6b77912ed5d6679f003f7a301e5"
+  },
+  "measured_reset_loops": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "efd8e29ecb751d2d5c07f8d0c0ba4a4ff60a2cbdb57421c96fca22228e5b6af8"
+  },
+  "measured_ring_global_capture": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "6038f8ba576436d717f909f9a763af2def6f69736d88988504f711f8b4272c28"
+  },
+  "measured_saved_global": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "909000c2995ca8c66f95416a116f94606d427b135cc1b5a62a062182f390858b"
+  },
+  "measured_saved_pointer_copy": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "80454e093a961c75ff7321a25689e593165b562d2f8e3d954a9803d24691c487"
+  },
+  "measured_scalar_updates": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "c0255b56b6e6833b5035e2ad34f1228836f8120a8b13a01f960ed04c1fc1a26d"
+  },
+  "measured_signed_offset_helper": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "0ad2342a9f074f061b13b5ef5843739e1459a01ea00959fdb9c387eeaf10bf29"
+  },
+  "measured_slot_flip_copy": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "759c65706b7eb94f15a71d6d93a537462d218be00042e540147333dabe01335f"
+  },
+  "measured_square_loads": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "db84f66592711ee01484d3b83f0405d85ac41876cd8addb04e97fff697a0c469"
+  },
+  "measured_stack_records": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "5a3b67c7bb01a0216a98b8999ebf016d09ae9003cc40a909806e43248f440093"
+  },
+  "measured_staged_float_order": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b816a6b4a3141b2027f2a00d97627c5a29d6357a62a2d0df6574b9584a5f1bb1"
+  },
+  "measured_storage_shapes": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "6df5c8e4a5b739b4a67cb7c60a78d1395b74d2168f2a412702c8b6f0e0c42d10"
+  },
+  "measured_strided_halfword_copy": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "fff10f08f10422afc6cf9cfb92aa767cbb3be2ac945a3cee351a17536abb6e47"
+  },
+  "measured_teardown_pointer_order": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "40c09459411130d55e60e011509135e2300d7a5d35a3b3ce0805da400c3e890c"
+  },
+  "measured_temporary_repairs": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "6c27b9b62804f278a0edf53f43db6ec6a0b6ef00413705af198a91ef94a08d41"
+  },
+  "measured_thread_addresses": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "3279ef8987c4294a9ce5050d4ddbe01d11783fa48b7a7951607958f4861d4adb"
+  },
+  "measured_two_list_allocation": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b2e6d307d26aab196ce5a11f0fa2862aae901ea53b9ed339e504c49eea6a0e46"
+  },
+  "measured_varbyte_lookup": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "b52dee83cff9650227f18c136d68c6931af928f1bd21ecf5f42f47afa03f7ee0"
+  },
+  "measured_wide_division_stride": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "ec4f9c9ad11eb5177d285f7e03575bae471343c254263150122f3215beb9abf0"
+  },
+  "measured_word_byte_packing": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "575367b067159ea756b76a0e434af88a52582624d546ac8aeeaae821a8821f88"
+  },
+  "measured_zero_record_pairs": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "1ff488308e5fdced6f891a61827215d05c69a0e8aff12f19c389bb242954a523"
   },
   "member_alias_pair": {
    "route": true,
@@ -961,6 +1969,21 @@
    "route": true,
    "sha256": "f60f7ac8c9890aed7395bb53fd1fa220b306a4628729623bc7cca5301c174930"
   },
+  "native_float_spill": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "3bc464dd9bafdce21fcbe3ed24a702d1a5bd304666290391e370fcfe4ed6d2cb"
+  },
+  "native_setup_call_zeros": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "ba5f2132f7e61a1e5be40f68d7ca074ed21f519037681b3a108e4d3be075a174"
+  },
+  "natural_pointer_spill": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "cb04ea45c22676afbe25ef4481ba90a6829ea6dc320d41befc66668a593cbf7e"
+  },
   "near_match_repairs": {
    "route": true,
    "sha256": "b4e5b3f787d9a6962ca8485e7f393362694163d8ae76f961db3bbdd3d0987486"
@@ -1005,6 +2028,11 @@
    "route": true,
    "sha256": "9ccdfd89a875ea643738f29dfb1e98ed03b034ff8c39ee6856e0667dd4731ee4"
   },
+  "oscillator_phase_hold": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "974d9e525020b93af7e874a7324da5644c80da1dfaf8e701e4bf162f16c8b2e3"
+  },
   "out_of_line_guard_repairs": {
    "route": true,
    "sha256": "bbafd50c3cd6a8c3ad81a5de65fdf85461ab2b555d4e800ad94beb1c1b4a060e"
@@ -1013,9 +2041,17 @@
    "route": true,
    "sha256": "144f2dedb8def4555cd200586f16de6699591f106d7f0d2ad1762d9bc023676c"
   },
+  "packed_word_scheduling": {
+   "route": true,
+   "sha256": "d55e403bf107c9a4f8a51d818630ef38c35f55c971a1f3e08ed572f15248cc3b"
+  },
   "paired_call_argument_inline_repairs": {
    "route": true,
    "sha256": "f5cc02eb31f9542b55cd2d790d90ad9f27a0be99ccbd70256b07c41cbb67ab85"
+  },
+  "parallel_byte_cursors": {
+   "route": true,
+   "sha256": "d7701bb9f479aeaf09651df7b897508f36ecaa9a4f7b4cee422a6bc8608ea529"
   },
   "param_address_local_repairs": {
    "route": true,
@@ -1049,9 +2085,22 @@
    "route": true,
    "sha256": "65ce58b3f4c271d3a7b2ee109977c38739df9f746f57e946a3bd221ef21418f6"
   },
+  "permuter_local": {
+   "route": true,
+   "sha256": "fc46ad95d9edd309b3fe83ece22bc5caa491abf8d422813b280d7bd3f5a15148"
+  },
+  "phantom_local_repairs": {
+   "route": true,
+   "sha256": "af71bdc68c15d464ad3dbbbf4df8ebf50fbc7feef581b22ee222861d39461a70"
+  },
   "phase_lifetime_repairs": {
    "route": true,
    "sha256": "a9bd01fdcc0b73d1fb524c4d06419b6532d5e6f2ecb408d8c7b3fd7bdf45cc66"
+  },
+  "phase_projection_holders": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "e92ae48086c46221326d7d3fec7f51189897af14978b66fa3c5e32d8bb9d91c3"
   },
   "phase_storage_split_repairs": {
    "route": true,
@@ -1109,6 +2158,11 @@
    "route": true,
    "sha256": "aaeec81c2809f56fe102d33726c0e169c3a993c5308ed1bd950e101b1be50f90"
   },
+  "private_record_padding": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "635161ea9792a36d798b42e4abe9f360c34f04db1c78aab79d5a4a8f44781792"
+  },
   "product_operand_reuse_repairs": {
    "route": true,
    "sha256": "8a4859a5383703cb3d45fa6e7561a37f245c3769c301bb35f1e391db952f3d71"
@@ -1120,6 +2174,21 @@
   "product_temporary_repairs": {
    "route": true,
    "sha256": "d736d26c5ee300b1a792bdc57533c274485ec6add6b06ca0d56d7c0ceae6d359"
+  },
+  "projection_argument_before_store": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "5ef415c27f951bcb42e851438829618b9aee9e95911d2393c63bb25038d74cd6"
+  },
+  "projection_gain": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "70200ac40ccefc52fe516f94cf92b603cd639c8b19aa475c00bb0247119cedb6"
+  },
+  "quadratic_sign_holder": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "cd17b74a4cdd441c1ae643c9abe84fc68de4e668e45ed81c2098f6e4819ae48a"
   },
   "queue_cursor_index_repairs": {
    "route": true,
@@ -1144,6 +2213,10 @@
   "reassociation_repairs": {
    "route": true,
    "sha256": "4863e182fa4ab0165da961965cdb02d8e711399edc43bf554f8051142eb2a4dc"
+  },
+  "record_init_shapes": {
+   "route": true,
+   "sha256": "927ea6ad1fdef55c1aa73b448c62346ea4404b7075704617f4c10c4c00e9619e"
   },
   "record_lifetime_recovery": {
    "route": true,
@@ -1173,9 +2246,19 @@
    "route": true,
    "sha256": "593ac11396ca7fc291f6d276c87ad5eb8dc4c7aadb18abc7c9bb5fd575dd08fc"
   },
+  "rejected_branch_default": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "90394fd2b6ef8668de3837ea756ea3b33063132cc8561e8d12f763759eb01abe"
+  },
   "reloaded_global_repairs": {
    "route": true,
    "sha256": "d045d1573476c20285c08795b2e750b2769db0a48c6bd65a66d054a9eae82e35"
+  },
+  "relocated_pointer_reloads": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "ee4afeb4220d5c2d83530b55796e678a494c68150bfdd213bee137d24977be9b"
   },
   "result_debris_repairs": {
    "route": true,
@@ -1201,6 +2284,16 @@
    "route": true,
    "sha256": "bb9900e14c3c4ad9c9403e397bba2b0e46fdb8fe525fee3c1e832be8b26b115f"
   },
+  "sampled_phase_axis_stage": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "f6efea7e07eb431d6b8cd4360fc27f36c7ca6289f4e6c5c8c6fddb0a1a37777b"
+  },
+  "saved_range_probe": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "3b732813619cf8d09439ac3808b53944db6e47d7aff27f094cccfcf6da28cd72"
+  },
   "saved_register_argument_repairs": {
    "route": true,
    "sha256": "43b6ef39fbe4942ed01823158da941131796b048aa022274c3ebba72d055e4da"
@@ -1217,6 +2310,11 @@
    "route": true,
    "sha256": "b5fdd8dd30f71cfddc7795a5d76e47d6fbe340ad89ec4862e3ef8c55b52c52c4"
   },
+  "scaled_blend_input": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "8296c951e9bbf82648f991683f6f3d096dd573f66a49443b4f32e6d712eebdb5"
+  },
   "scaled_size_inline_repairs": {
    "route": true,
    "sha256": "e31ab47d345ddcd896ea84b4b1e6a95a7d05dc7e76d27c374b863c64d6768598"
@@ -1225,9 +2323,30 @@
    "route": true,
    "sha256": "d7f905ce85b93a8b677a094c3eb5e03a32d5d8f75873298fddf5150080599a4c"
   },
+  "scheduling_scope": {
+   "route": true,
+   "sha256": "4eb3b0b1a86a01d397c7cb4d5c1e55afe926e8c98e39e0828217d32b3d8a2d7d"
+  },
   "scope_topology_repairs": {
    "route": true,
    "sha256": "e6e881602e0dce9184d92b1fbbc0fb266cfdb5d5529263eb2939367f5e06bc31"
+  },
+  "scoped_byte_read_call": {
+   "route": true,
+   "sha256": "1a431ff46cafb613be1eeb552ad7f99ec54d68adfdda7131dd32e9edb391b029"
+  },
+  "scoped_cursor_entry": {
+   "route": true,
+   "sha256": "50243a970d41184f0766ceb44217cd694c49ff034d4d0e2511d1a5de265bea0a"
+  },
+  "scoped_global_reset": {
+   "route": true,
+   "sha256": "3f8cab89f206e8892d767c1fdc4127d0e3bde8d6344173fca843ec55e2bda54a"
+  },
+  "scoped_phase_initializer": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "f07e7bc10a65da1398635385e029f52f17b7b549f3b18e306413f53b6b318da7"
   },
   "sdk_io_repairs": {
    "route": true,
@@ -1273,6 +2392,16 @@
    "route": true,
    "sha256": "44bd427c462db4ecb79a21114d53729c4a5a6240482f113d450b5a7cc5d811ce"
   },
+  "shared_projection_lifetime": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "f85983df717586cfc9d8976639035af106e3734aef2e7f75b7ee81bf79eacf8f"
+  },
+  "shared_reset_rebalance": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "97b44882f3d2ce6b66bd51b733adfd53e7d4473020f3efe8478c5e6d8da8b2aa"
+  },
   "shared_return_repairs": {
    "route": true,
    "sha256": "e7f1272f22767ee561d61caa977aeb40f132a8c8645d7affec89b3c65e7ad094"
@@ -1289,6 +2418,10 @@
    "route": true,
    "sha256": "e3c8cf64c5ccb4ca497e7769da459e9e3d7e76c27df307da212c32ed70208abc"
   },
+  "short_leaf_drafts": {
+   "route": true,
+   "sha256": "6a3865e640b112320b68c62ee3d6af106d1b648c9cd1ff44e03818ae3381ad4e"
+  },
   "signed_division_repairs": {
    "route": true,
    "sha256": "12ff9d0b8f6efa488c1ac3d2c90c6396c7f5f28a50ff1713f0b9cfa1e63b40ad"
@@ -1296,6 +2429,11 @@
   "slot_helper_repairs": {
    "route": true,
    "sha256": "9ee7283001ec3404a56619d0e78fa9bdc1b4bb8c94e452c63d2bbfab4b86f0f1"
+  },
+  "smoothing_call_before_read": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "3f54c4f7134ffac9e7570f6604c01e1cf98071917d0ff20aabca2f75f2e460c6"
   },
   "source_variable_reuse_repairs": {
    "route": true,
@@ -1308,6 +2446,15 @@
   "spilled_invariant_repairs": {
    "route": true,
    "sha256": "3b9c780871e6682831e30467afa85221845fb44980f95c351cb4fe5d2cbb1aeb"
+  },
+  "stack_byte_init_repairs": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "22f15e5b26ca8707cf57d98a10a0ac5cd12f286d2bc399d65863424636411f9b"
+  },
+  "stack_byte_loop_base": {
+   "route": true,
+   "sha256": "30bfabbd001f0faaf5ac85a28e88ed2947accb93735994ebf0230c325aa0c536"
   },
   "stack_extent_repairs": {
    "route": true,
@@ -1333,6 +2480,10 @@
    "route": true,
    "sha256": "7e3db064f9cad12308f86caae88d0522bb5a2dab2e346ab0b8785a6e89b51056"
   },
+  "stack_vector_call_reload": {
+   "route": true,
+   "sha256": "4b7b6e7554319e23e0b6a9396d4a6acc9ecdac02e9a51abb6114ac3e2ea5d339"
+  },
   "staged_narrow_store_repairs": {
    "route": true,
    "sha256": "4f13b3e9991e466a9a6f6643f2a34d9107a2d45fc1afd5e3cfe36ddc6f59edcb"
@@ -1344,6 +2495,10 @@
   "statement_group_orders": {
    "route": true,
    "sha256": "23be8949c0a1616792d8b64e496fe4202dd3784a5aae75978358034bb72db32f"
+  },
+  "statement_interleave": {
+   "route": true,
+   "sha256": "e7697443da8971550899ff905004c609e034c4f9610615be40aee598daebbd52"
   },
   "storage_scope_repairs": {
    "route": true,
@@ -1380,6 +2535,10 @@
   "stored_return_value_repairs": {
    "route": true,
    "sha256": "21f98677d5a82659f290a8ab10e4f7857d4083a72e304203eaa7de508e0faca7"
+  },
+  "struct_store_raw_offsets": {
+   "route": true,
+   "sha256": "5ad05a7e1abafb50bdb397ffae013202bffa109aacbd3786da8103f1479c9bde"
   },
   "structure_return_repairs": {
    "route": true,
@@ -1473,6 +2632,11 @@
    "route": true,
    "sha256": "6c19fff51c340dd34c665e76bc4a3b48bfb653b34983288329cd162fd364ef5f"
   },
+  "trig_axis_reuse": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "27d19816a83aca12479fe0afbf5b6127379d3ce7f09feea51952eb869d344ce3"
+  },
   "unknown32_float_repairs": {
    "route": true,
    "sha256": "fb372f292a97bf8d9890968a3ec9de274567ef0ac1930ad4a847bf7c74956d7f"
@@ -1488,6 +2652,10 @@
   "unsigned_conversion_repairs": {
    "route": true,
    "sha256": "4f873743e3fd2aec85b7904a73dd9aca8d54c4052a49b85a8669825a989956a6"
+  },
+  "unsigned_rate_division_scope": {
+   "route": true,
+   "sha256": "17ce456c48d1eccf9ce7d59cbde439af18c23d9140061d42d26d9fd71cfb1ea1"
   },
   "unsigned_shift_repairs": {
    "route": true,
@@ -1545,6 +2713,15 @@
    "route": true,
    "sha256": "02e63551aa9702095d8cc0ca07cc308a6c94562284307e8f1dc8292f781dbc47"
   },
+  "wide_update_before_flags": {
+   "evidence": "corpus",
+   "route": true,
+   "sha256": "a7da9b0082837e1defdafc2631586338bc6bc549a25bcf72f24b1eb39a37455a"
+  },
+  "widen_scaled_local": {
+   "route": true,
+   "sha256": "c9343689ced5d288f74a4278f3abd587d72ac9b4f9018863f606d83976fd23ca"
+  },
   "widened_field_read_repairs": {
    "route": true,
    "sha256": "a68f27903bf7c5490c7d89a34c20ea58b76de20e09ccd522348260219f30b76f"
@@ -1557,6 +2734,10 @@
    "route": true,
    "sha256": "df2697fc91e9a31263438a90600ec40b6aff7fe57f9a9863d07d202b04312bdc"
   },
+  "word_byte_loop_carrier": {
+   "route": true,
+   "sha256": "b3b46a4acbb3d71a5b153ec2aed3bcd00df5083f9c9ae1326750bd5ebc68f208"
+  },
   "wrapped_counter_repairs": {
    "route": true,
    "sha256": "7a7157e0841d650e8ea1dfa34f2bff4259c1f83658cbdfc9b458db02d3a69c44"
@@ -1568,6 +2749,10 @@
   "zero_chain_repairs": {
    "route": true,
    "sha256": "c1add6323eca04c15904b892e75fad9e69199644c6eb9bbd50c1f05cde826a1f"
+  },
+  "zero_conversion_scope": {
+   "route": true,
+   "sha256": "e421e13d97238ed1f0b717f54f3587e466a2104caf1d083cf89416adaf459ce1"
   },
   "zero_exit_label_repairs": {
    "route": true,
