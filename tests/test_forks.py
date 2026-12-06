@@ -1250,7 +1250,7 @@ def test_bundled_progress_detection_rejects_invalid_or_linked_manifests(tmp_path
 
 
 @needs_tools
-def test_background_trial_preserves_another_agents_claim_and_unfinished_file(tmp_path_factory):
+def test_background_trial_preserves_another_agents_claim_and_unfinished_file(tmp_path_factory, monkeypatch):
     net, slug, owner = fork.__wrapped__(tmp_path_factory)
     search_agent, _ = net.local_agent('deep-side-search')
     name = 'checksum_save'
@@ -1261,8 +1261,11 @@ def test_background_trial_preserves_another_agents_claim_and_unfinished_file(tmp
     path = fp.root / fp.unit(fn['unit']).source
     before = path.read_bytes()
     candidate = _ref(name).replace('return', 'return 1 +', 1)
-    with pytest.raises(NetworkError, match='claimed by'):
-        net.forks.attempt(search_agent, slug, name, candidate, keep=False)
+    with monkeypatch.context() as guarded:
+        guarded.setattr(type(fp), 'source_is_linked', lambda *_: False)
+        guarded.setattr(net.forks, '_direct_trial_attempt', lambda *_: pytest.fail('compiled before checking the claim'))
+        with pytest.raises(NetworkError, match='claimed by'):
+            net.forks.attempt(search_agent, slug, name, candidate, keep=False)
     result = net.forks.attempt(search_agent, slug, name, candidate, keep=False, background=True)
     assert not result['matched']
     assert path.read_bytes() == before

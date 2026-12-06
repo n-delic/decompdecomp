@@ -16,10 +16,12 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import struct
 import subprocess
+import tempfile
 import threading
 import time
 from collections import defaultdict
@@ -711,6 +713,7 @@ class ForkEngine:
         self._preflight_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
         self._preflighted: set[int] = set()  # projects checked since the app started (overview's check)
         self._parts: dict[Path, tuple] = {}  # project root -> (its config files' stat, _file_parts' answer)
+        self._direct_cmds: dict[tuple[str, str], tuple[int, list[str] | None]] = {}
 
     # ------------------------------------------------------------------ pre-flight
 
@@ -3691,6 +3694,111 @@ class ForkEngine:
         after = _with_includes(after, includes, prelude)
         return code, after, path, before
 
+    def _direct_compile_cmd(self, fp: ForkProject, unit) -> list[str] | None:
+        """Cached direct MWCC compiler command for lock-free temp-file trials (ninja -t commands)."""
+        if unit.base is None or not unit.source:
+            return None
+        build_ninja = fp.root / "build.ninja"
+        if not build_ninja.exists():
+            return None
+        try:
+            mtime = build_ninja.stat().st_mtime_ns
+        except OSError:
+            return None
+        rel_base = os.path.normpath(os.path.relpath(unit.base, fp.root))
+        cache_key = (str(fp.root), rel_base)
+        with self._mlock:
+            hit = self._direct_cmds.get(cache_key)
+        if hit is not None and hit[0] == mtime:
+            return hit[1]
+        argv: list[str] | None = None
+        try:
+            code, lines, _ = fp._execute(["ninja", "-t", "commands", rel_base], lambda *_: None, 15, None)
+            if code == 0:
+                mwcc_lines = [ln.strip() for ln in lines if "mwcceppc.exe" in ln]
+                if mwcc_lines:
+                    compile_part = mwcc_lines[-1].split("&&")[0].strip()
+                    parsed = shlex.split(compile_part)
+                    if ("-c" in parsed and "-o" in parsed
+                            and parsed[parsed.index("-c") + 1:parsed.index("-c") + 2] == [unit.source]):
+                        argv = parsed
+        except (OSError, subprocess.SubprocessError, ValueError):
+            argv = None
+        with self._mlock:
+            self._direct_cmds[cache_key] = (mtime, argv)
+        return argv
+
+    def _direct_trial_attempt(self, agent, fp, console, unit, fn, symbol, source, names, code, after, path,
+                              protected, quiet, diagnostic):
+        """Try a private object under the ordinary source and unit locks, without changing the project files."""
+        from ..compiler import _slot
+
+        template = self._direct_compile_cmd(fp, unit)
+        if template is None or unit.target is None:
+            return None
+        with tempfile.TemporaryDirectory(prefix="decomp-trial-") as td:
+            td_path = Path(td)
+            tmp_src = td_path / path.name
+            tmp_src.write_text(after, encoding="utf-8")
+            argv: list[str] = []
+            i = 0
+            while i < len(template):
+                tok = template[i]
+                if tok == "-MMD":
+                    i += 1
+                elif tok == "-c" and i + 1 < len(template):
+                    argv += ["-i", str((fp.root / template[i + 1]).parent), "-c", str(tmp_src)]
+                    i += 2
+                elif tok == "-o" and i + 1 < len(template):
+                    argv += ["-o", str(td_path)]
+                    i += 2
+                else:
+                    argv.append(tok)
+                    i += 1
+            tmp_obj = td_path / f"{path.stem}.o"
+            with _slot():
+                ok, _ = fp.run(argv, log=lambda *_: None, timeout=120)
+            if not ok or not tmp_obj.is_file():
+                return None  # Only the normal project build can report a definitive failure.
+            try:
+                d = objdiff.diff(unit.target, tmp_obj, symbol, cwd=fp.root, options=fp.diff_options(unit))
+            except (ObjdiffError, ForkError):
+                return None
+            if (d.matched and not diagnostic) or any((d.unit_scores.get(n) or 0) < 100 for n in protected if n):
+                return None  # Repeat through the normal judge for commits or protected-function failures.
+            if quiet is None:
+                d.rows = with_constant_values(d.rows, console, fp)
+                self.net.keep_diff(agent.id, fn["id"], d.rows, objdiff.LEGEND)
+            from decomprepair import repair_localisation
+
+            from ..source_lines import annotate, mismatches, render_candidate
+            from . import imported_output
+
+            _, span = self._find(after, names)
+            mapped_source = after[span[0]:span[1]] if span else ''
+            mapped = (mismatches(tmp_obj.read_bytes(), symbol, d.rows, mapped_source, filename=tmp_src.name,
+                                 first_line=after[:span[0]].count('\n') + 1)
+                      if span else annotate(d.rows, [], [], mapped_source))
+            line_note = render_candidate(mapped, mapped_source, source)
+            compiled_output = imported_output.read(tmp_obj, symbol)
+            evidence = {"compiled_output": compiled_output, "exact": bool(d.matched), "new_match": False,
+                        "adopted": False}
+            locations = repair_localisation.rebase(source, mapped_source, mapped)
+            if locations:
+                evidence["repair_locations"] = locations
+            pct = d.match_percent if d.match_percent is not None else 0.0
+            score = max(1, len(d.literals)) if d.literals else scaled(pct, fn["n_insns"])
+            if diagnostic:
+                return {**evidence,
+                        "text": ("MATCH! diagnostic only" if d.matched else f"score {score} ({pct:.1f}%)")
+                                + "; source restored.",
+                        "score": score, "matched": d.matched, "percent": pct, "rows": d.rows, "line_note": line_note}
+            if quiet is None or score < quiet:
+                handoff = agent_notes.project_inputs(fp, unit, fn) if quiet is None else None
+                self.net._record(fn, agent, score, code, 0, compiled=True, mismatch_rows=d.rows, handoff_inputs=handoff)
+            return {**evidence, "text": f"{percent_text(pct)} match (score {score}); not kept in {unit.source}",
+                    "score": score, "matched": False, "percent": pct}
+
     def _attempt(self, agent: Agent, slug: str, function: str, source: str, keep: bool = True, prelude: str = "",
                  quiet: int | None = None, comment: bool = False, diagnostic: bool = False, *,
                  background: bool = False, exact_only: bool = False) -> dict:
@@ -3760,6 +3868,11 @@ class ForkEngine:
                 was_matched = fn["status"] == "matched"
             if was_matched and not keep and not diagnostic:
                 return {"text": f"{fn['name']} is already matched.", "matched": False, "score": None}
+            if not keep and not linked and not structor and not exact_only:
+                direct = self._direct_trial_attempt(agent, fp, console, unit, fn, symbol, source, names, code, after, path,
+                                                    protected, quiet, diagnostic)
+                if direct is not None:
+                    return direct
             # the same file as an earlier compile of this function made, nothing it depends on changed since: that
             # compile's result, not another build
             agents_try = keep and quiet is None and not was_matched and not structor
