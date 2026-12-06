@@ -11,6 +11,7 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "textual>=8.0,<9",  # decomp serve's terminal front end; a new major version is checked first (tests/test_tui.py)
     "capstone>=5.0.9",
     "mcp>=2.3.0",
     "pyelftools>=0.33",

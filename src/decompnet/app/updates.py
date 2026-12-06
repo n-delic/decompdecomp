@@ -276,6 +276,11 @@ def _stream(cmd: list[str], log, failure: str) -> None:
         raise RuntimeError(f"{failure} (exit code {proc.returncode}): {' / '.join(tail[-3:])}")
 
 
+# Set by `decomp serve` (cli._serve): run just before the process is replaced, to give the terminal back from the
+# TUI (tui.release). (The restarted process is `decomp serve` again: cli.run put DECOMP_SERVE in the environment.)
+BEFORE_EXEC = None
+
+
 def restart(port: int, secret: str, window: bool, *, home=None) -> None:
     """Become the newly installed version: same process, same port and secret, and the window again when it was
     open (the old one closes as this process is replaced). Never returns."""
@@ -289,6 +294,8 @@ def restart(port: int, secret: str, window: bool, *, home=None) -> None:
             stream.flush()
         except (OSError, ValueError, AttributeError):
             pass
+    if BEFORE_EXEC is not None:
+        BEFORE_EXEC()
     argv = [sys.executable, "-m", "decompnet.app.cli", "--port", str(port)]
     if not Path(sys.executable).exists():  # the environment moved: its decomp command starts the same way
         bindir = subprocess.run([uv() or "uv", "tool", "dir", "--bin"], capture_output=True, text=True, creationflags=NO_WINDOW).stdout.strip()
@@ -299,8 +306,9 @@ def restart(port: int, secret: str, window: bool, *, home=None) -> None:
 class Updater:
     """The app's update state: the last check (cached) and an update being installed."""
 
-    def __init__(self, before_restart, port: int, secret: str):
+    def __init__(self, before_restart, port: int, secret: str, restart_failed=None):
         self.before_restart, self.port, self.secret = before_restart, port, secret
+        self.restart_failed = restart_failed  # `decomp serve`: the TUI was closed for a restart that didn't come
         self.last: dict | None = None
         self.job = {"state": "idle", "log": [], "error": None}
         self._lock = threading.Lock()
@@ -359,6 +367,8 @@ class Updater:
             self.before_restart()
             restart(self.port, self.secret, window.is_open())
         except (OSError, NetworkError) as e:  # still the old version: say so (`decomp` starts the new one)
+            if self.restart_failed is not None:
+                self.restart_failed()
             self.job.update(state="error", error=f"{'the update is installed, but ' if installed else ''}restarting failed ({e}): "
                                                    "quit decompdecomp and start it again")
 

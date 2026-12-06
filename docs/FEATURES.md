@@ -716,9 +716,16 @@ Changing or clearing the trusted remote address revokes browser sessions. Disabl
 browser access even if the Tailscale proxy remains configured. Use `tailscale serve --https=443 off` to stop that
 proxy. Remote addresses must be set from the native app; remote browsers cannot authorize a new destination.
 
+In a terminal, `serve` also shows a text front end ([the TUI](TUI.md)): projects, the function map, the agents at
+work and the log. It opens on a one-time sign-in link, `b` shows a fresh one, and `q` stops the app. Run it inside
+`screen` or `tmux` to keep it after you log out. On a server without a desktop, reach the GUI through an SSH tunnel
+(`ssh -L 6464:127.0.0.1:6464 server`) and open the link on your own machine. A one-time link works once, within 15
+minutes, and only on the machine's own address or a tunnel to it; the code printed at start keeps working for the
+whole run.
+
 `serve` uses the usual home (`~/Decomp-RetroReversing` for an installed copy; `~/Decomp-RetroReversing-dev` from a checkout). If an app is already
-running for that home, it refuses to replace it. Stop that app deliberately with `decomp stop`, or choose another
-home and port, for example `DECOMP_HOME=/path/to/server-projects decomp serve --port 6484`. A checkout can use
+running for that home, `serve` doesn't start a second one: it prints a fresh one-time link to the running app (when
+its web interface is on). Stop that app deliberately with `decomp stop`, or choose another home and port, for example `DECOMP_HOME=/path/to/server-projects decomp serve --port 6484`. A checkout can use
 `uv run decomp serve --port 6474`. Stop the server with Ctrl-C or `decomp stop` using the same home. Updates preserve
 server mode; they do not open a native window.
 

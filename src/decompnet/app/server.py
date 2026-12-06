@@ -62,7 +62,9 @@ QUIT_DEADLINE_SECONDS = SHUTDOWN_SECONDS + RUNTIME_STOP_SECONDS + 5
 
 
 def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool = False, mcp_url: str | None = None,
-          reader=None, gateway=None):
+          reader=None, gateway=None, on_exit=None, on_stay=None):
+    """`on_exit`: run first when the process is about to end or restart (`decomp serve` gives its terminal back from
+    its TUI, tui.release); `on_stay`: run when an update's restart failed after that, and the process goes on."""
     from .startup_steps import begin, end
     begin("Preparing the helpers, jobs and queues")
     from .permuter_worker import PermuterWorker
@@ -137,6 +139,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
             stop_workers(status,close_window=True)
             status.bounded_step('Stopping the Wine compiler runtime',lambda _:wine.stop(),RUNTIME_STOP_SECONDS)
             status.note('Shutdown complete. Exiting.')
+        if on_exit is not None:
+            on_exit()
         os._exit(0)
 
     def flush_progress(status, notify=None) -> None:
@@ -430,7 +434,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     # the app's parts add their routes (routes/__init__.py says which is where); forks come after state and projects,
     # whose autopilot and with_project they use
     app = routes.App(net, mcp, home, port, secret, mcp_url, build_id, manager, jobs, settings, allowed_hosts,
-                     guard, body, call, fail, ui_call=ui_call, fast_call=fast_call, live_call=live_call, stream_call=stream_call, control_call=control_call, updater=updates.Updater(before_restart, port, secret),
+                     guard, body, call, fail, ui_call=ui_call, fast_call=fast_call, live_call=live_call, stream_call=stream_call, control_call=control_call, updater=updates.Updater(before_restart, port, secret, restart_failed=on_stay),
                      busy=busy, quit_app=quit_app, web_login=net.web_login, headless=headless, reader=reader)
     from . import web_login
     web_login.register(app)

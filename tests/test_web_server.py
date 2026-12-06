@@ -110,6 +110,53 @@ def test_serve_refuses_to_replace_an_existing_home_or_open_its_window(tmp_path,m
     assert not (tmp_path/'.decomp/server.json').exists()
 
 
+def test_one_time_links_sign_in_once_and_only_on_local_hosts(web):
+    client,_,login=web
+    code=login.new_code()
+    assert client.get(f'/pair?code={code}',headers={'Host':'evil.example'},follow_redirects=False).status_code==403
+    first=client.get(f'/pair?code={code}',follow_redirects=False)
+    assert first.status_code==303 and login.cookie in first.cookies
+    assert client.get('/api/projects').status_code==200
+    client.cookies.clear()
+    again=client.get(f'/pair?code={code}',follow_redirects=False)  # spent: a link works once
+    assert again.status_code==401 and 'already used' in again.text
+    assert client.get('/pair?code=made-up',follow_redirects=False).status_code==401
+
+
+def test_one_time_links_expire_and_are_bounded(web,monkeypatch):
+    import time
+
+    from decompnet.app import web_login
+    _,_,login=web
+    codes=[login.new_code() for _ in range(web_login.MAX_LINKS+1)]
+    assert login.use_link(codes[0]) is None and login.use_link(codes[-1])  # the oldest gave way to the newest
+    late=login.new_code()
+    now=time.monotonic()
+    monkeypatch.setattr(web_login.time,'monotonic',lambda:now+web_login.LINK_SECONDS+1)
+    assert login.use_link(late) is None
+
+
+def test_only_decomp_itself_gets_a_fresh_link(web):
+    client,_,_=web
+    assert client.post('/api/web-link').status_code==403
+    answer=client.post('/api/web-link',headers={'User-Agent':f'{window.TOKEN_AGENT}native-secret'})
+    link=answer.json()['link']
+    assert link.startswith(f'{ORIGIN}/pair?code=')
+    assert client.get(link.removeprefix(ORIGIN),follow_redirects=False).status_code==303
+
+
+def test_serve_again_prints_a_fresh_link_to_the_running_app(tmp_path,monkeypatch,capsys):
+    monkeypatch.setattr(cli,'home_dir',lambda:tmp_path)
+    monkeypatch.setattr(cli,'use_own_wine_prefix',lambda:None)
+    monkeypatch.setattr(cli,'_restart_state',lambda:None)
+    monkeypatch.setattr(cli,'_state',lambda path:{'port':6464,'secret':'s'})
+    monkeypatch.setattr(cli,'replace_older',lambda *a:pytest.fail('serve replaced running app'))
+    asked=[]
+    monkeypatch.setattr(cli,'_call',lambda info,path,body=None:asked.append(path) or {'link':'http://127.0.0.1:6464/pair?code=fresh'})
+    assert cli.run(SimpleNamespace(cmd='serve',port=PORT))==0
+    assert asked==['/api/web-link'] and '/pair?code=fresh' in capsys.readouterr().out
+
+
 def test_desktop_mode_does_not_accept_browser_cookie_or_offer_login(tmp_path):
     internal=tmp_path/'.decomp';internal.mkdir()
     net=RomNetwork(internal/'decomp.db',tmp_path)
@@ -135,14 +182,17 @@ def test_serve_startup_never_calls_native_window_or_tray(tmp_path,monkeypatch,ca
     monkeypatch.setattr(cli,'_open_when_ready',lambda *a:pytest.fail('opened window'))
     socket=SimpleNamespace(getsockname=lambda:('127.0.0.1',PORT))
     monkeypatch.setattr(cli,'_listen',lambda port,exact:calls.append(('listen',port,exact)) or socket)
-    net=SimpleNamespace(web_login=SimpleNamespace(code='test-code'))
+    net=SimpleNamespace(web_login=SimpleNamespace(code='test-code',new_code=lambda:'fresh'))
+    monkeypatch.setattr('signal.signal',lambda *how:None)  # (not pytest's own Ctrl-C)
+    monkeypatch.setattr(cli,'_wait_for_a_signal',lambda:[__import__('time').sleep(.01) for _ in range(500) if 'quit' not in calls])
     def network(*args,**kwargs):
         assert kwargs=={'project_databases':True}
         return net
     monkeypatch.setattr(engine,'RomNetwork',network)
     mcp=SimpleNamespace(streamable_http_app=lambda **kwargs:object())
     def build_server(*args,**kwargs):
-        assert kwargs=={'headless':True,'mcp_url':None,'gateway':None,'reader':None}
+        from decompnet.app import tui
+        assert kwargs=={'headless':True,'mcp_url':None,'gateway':None,'reader':None,'on_exit':tui.release,'on_stay':tui.stay}
         return mcp,object(),object(),lambda:calls.append('quit')
     monkeypatch.setattr(server,'build',build_server)
     from decompnet.app import runtime_server

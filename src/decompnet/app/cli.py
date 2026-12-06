@@ -22,7 +22,7 @@ import urllib.request
 from pathlib import Path
 
 from .. import hostenv
-from . import edition, tray, window
+from . import edition, tray, web_login, window
 from .shutdown_progress import RUNTIME_STOP_SECONDS, SHUTDOWN_SECONDS
 
 PORTS_TO_TRY = 50
@@ -200,9 +200,7 @@ def run(args) -> int:
     state_file = internal / "server.json"
     restarted = _restart_state()
     if headless and not restarted and (existing := _state(state_file)):
-        print(f"This home already has a running app at http://127.0.0.1:{existing['port']}/. "
-              "Stop it with `decomp stop` first, or set DECOMP_HOME to a different folder.", file=sys.stderr)
-        return 1
+        return _fresh_link(existing)
     prev = None if restarted else replace_older(state_file)
     if prev:
         if prev.get('mode') == 'serve':
@@ -311,8 +309,10 @@ def _start(args,home,internal,state_file,log,restarted,headless):
     if os.environ.get('DECOMP_OFFLOAD', '1') != '0':
         from . import offload
         offload.install()  # the repair families run in the proposal subprocess, not in this interpreter
+    from . import tui  # (no Textual yet: tui/__init__.py imports it only when there's a terminal to show it in)
+    serving = {"headless": True, "on_exit": tui.release, "on_stay": tui.stay} if headless else {}
     mcp, manager, security, quit_app = build(net, internal, port, secret, mcp_url=gateway.url if gateway else None,
-                                             reader=reader, gateway=gateway, **({"headless":True} if headless else {}))
+                                             reader=reader, gateway=gateway, **serving)
     if restarted and restarted.get('switch_home'):
         from .data_directories import remember
         remember(home,selected=True)
@@ -330,7 +330,7 @@ def _start(args,home,internal,state_file,log,restarted,headless):
           + ("\nproject directory switched" if restarted and restarted.get("switch_home") else "\nupdated and restarted" if restarted else "" if headless else "\nstop with Ctrl-C, or quit it in its window"), flush=True)
     # (1.0.2 and older restart into a new version without saying: they had a browser tab, which can't follow)
     if headless:
-        print(f"Server: http://127.0.0.1:{port}/\nWeb sign-in code: {net.web_login.code}\nStop with Ctrl-C or `decomp stop`.", flush=True)
+        print(f"Server: http://127.0.0.1:{port}/\nWeb sign-in code: {net.web_login.code}", flush=True)
     elif not restarted or restarted.get("window", True):
         _open_when_ready(port)
     ready()
@@ -339,6 +339,12 @@ def _start(args,home,internal,state_file,log,restarted,headless):
     native_library.repair_library.start()  # and its Rust engine, built from the pinned source
     from . import rt64_autobuild
     rt64_autobuild.build.start()  # macOS: the RT64 adapter for N64ModernRuntime's Play, once per change
+    if headless:
+        try:
+            return _serve(app, sock, port, secret, home, net.web_login, restarted, quit_app)
+        finally:
+            if gateway is not None:
+                gateway.stop()
     try:
         Server(server_config(app), quit_app).run(sockets=[sock])
     except Exception:  # quit_app ends the process at once: say why first, or the app just vanishes
@@ -349,6 +355,102 @@ def _start(args,home,internal,state_file,log,restarted,headless):
             gateway.stop()
         quit_app()
     return 0
+
+
+def _fresh_link(existing: dict) -> int:
+    """`decomp serve` while this home's app already serves: a fresh one-time sign-in link to it (web_login.new_code),
+    for a browser on another machine or through another tunnel, instead of a second app."""
+    try:
+        link = _call(existing, "/api/web-link", {}).get("link")
+    except (OSError, ValueError, KeyError):  # (an app with its own window and the web sign-in off: 404)
+        link = None
+    if not link:
+        print(f"This home already has a running app at http://127.0.0.1:{existing['port']}/, with its web sign-in off. "
+              "Turn it on in its Settings, stop it with `decomp stop`, or set DECOMP_HOME to a different folder.", file=sys.stderr)
+        return 1
+    print(f"{edition.NAME} is already serving this home at http://127.0.0.1:{existing['port']}/.\n"
+          f"Open this link once, within {web_login.LINK_SECONDS // 60} minutes, to sign a browser in:\n  {link}", flush=True)
+    return 0
+
+
+def _wait_for_a_signal() -> None:
+    """For ever, a second at a time. Python runs a signal's handler on the main thread between waits; on Windows, a
+    wait with no end (threading.Event().wait()) runs none, so Ctrl-C and Ctrl-Break would never stop the app."""
+    while True:
+        time.sleep(1)
+
+
+def _serve(app, sock, port: int, secret: str, home: Path, login, restarted, quit_app, wait=None) -> int:
+    """`decomp serve` from here: the server in a background thread, the TUI in this terminal (tui/__init__.py).
+
+    In the TUI, `q` (or Ctrl-C) and its "stop everything?" stop the app. When the TUI ends any other way (a bug in
+    it), or this isn't a terminal at all (a service, a pipe), the app keeps serving: it prints the address and a
+    one-time sign-in link and waits for Ctrl-C. A signal from outside (SIGTERM, SIGHUP, an interrupt, Windows'
+    Ctrl-Break) stops it gracefully, as Quit does: helpers stopped, progress saved, the terminal given back."""
+    import logging
+    import signal
+
+    from . import tui, updates
+
+    log = logging.getLogger("decompdecomp")  # (support.file_log set it up in run)
+    stopping = threading.Lock()
+    updates.BEFORE_EXEC = tui.release  # an update's restart replaces the process: the terminal back first
+
+    def stop_on(signum, frame) -> None:
+        if stopping.acquire(blocking=False):  # (once: a second signal while it stops changes nothing)
+            log.info("%s: stopping", signal.Signals(signum).name)
+            threading.Thread(target=quit_app, name="stop", daemon=True).start()  # not here: the TUI's loop is
+
+    for name in ("SIGTERM", "SIGHUP", "SIGINT", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), stop_on)
+    from .runtime_server import Server
+    server = Server(server_config(app), quit_app)
+
+    def serving() -> None:
+        """The server's thread. If it ends (a failed start, a crash), the app ends, as it did when the server ran on
+        the main thread: otherwise the TUI would poll a dead server, or the printed link lead nowhere."""
+        try:
+            server.run(sockets=[sock])
+        except BaseException:
+            log.exception("the server stopped")
+        else:
+            log.error("the server stopped")
+        if stopping.acquire(blocking=False):
+            print("the server stopped (see the log): decompdecomp stops", file=sys.stderr, flush=True)
+            quit_app()
+
+    threading.Thread(target=serving, daemon=True, name="server").start()
+    try:
+        try:
+            ended = tui.run(port, secret, login.new_code, name=edition.NAME, home=hostenv.shown_path(home))
+        except Exception:  # the TUI couldn't start: the browser can still reach the app, so it keeps serving
+            log.exception("the TUI couldn't start")
+            ended = "it couldn't start"
+        if ended == "stop":
+            return 0  # (the finally below: decompdecomp and its agents stop, as the TUI asked first)
+        if ended is not None:
+            log.error("the TUI ended (%s); decompdecomp keeps serving the browser", ended)
+            print(f"the TUI ended ({ended}: see the log); decompdecomp keeps running", flush=True)
+        print(f"serving the GUI to a browser; through an SSH tunnel: ssh -L {port}:127.0.0.1:{port}"
+              f"\nopen this link there, once, within {web_login.LINK_SECONDS // 60} minutes:\n  {link(port, login.new_code())}"
+              "\n(`decomp serve` again, in another shell, shows a fresh one)"
+              + ("\nupdated and restarted" if restarted else "\nstop with Ctrl-C or `decomp stop`"), flush=True)
+        (wait or _wait_for_a_signal)()  # the server's thread serves; a signal ends the process (stop_on)
+    except Exception:
+        log.exception("the server stopped")
+        traceback.print_exc()
+    finally:
+        if stopping.acquire(blocking=False):
+            quit_app()
+        else:  # a signal's stop, or the server's end, is ending the process already: wait for it, not a second stop
+            (wait or _wait_for_a_signal)()
+    return 0
+
+
+def link(port: int, code: str) -> str:
+    """`decomp serve`'s one-time sign-in link (web_login.new_code), as it's opened here or through a tunnel."""
+    return f"http://127.0.0.1:{port}/pair?code={code}"
 
 
 KEEP_ALIVE = 75  # seconds; longer than every client pool that reuses connections to the app (gateway: 30 s)
