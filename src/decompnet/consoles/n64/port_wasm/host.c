@@ -1021,10 +1021,11 @@ static void *order_watch(void *arg) {
 }
 #endif
 static unsigned long seed_calls; /* (counted in port_seed_replay below) */
+static uint32_t last_gfx_task; /* the newest graphics task's address, for the browser inspector's display-list viewer */
 void w2c_env_osSpTaskStartGo(struct w2c_env *e, u32 task) {
     (void)e;
     uint32_t type = be32(task);
-    if (type == 1) gfx_tasks++; else audio_tasks++;
+    if (type == 1) { gfx_tasks++; last_gfx_task = task; } else audio_tasks++;
 #ifndef PORT_WEB
     if (type == 1 && vtime && vtrace && gfx_tasks < vtrace_n) { /* the console started this task at this retrace */
         uint64_t want = (uint64_t)vtrace[gfx_tasks] * (uint64_t)retrace_us();
@@ -2214,6 +2215,9 @@ __attribute__((export_name("port_web_boot"))) int port_web_boot(uint8_t *image, 
 __attribute__((export_name("port_web_retrace"))) void port_web_retrace(void) { retrace(); }
 /* the retrace's period in ms for the page (web/runtime.js), once booted: 20 for PAL, 16.67 for NTSC */
 __attribute__((export_name("port_web_retrace_ms"))) double port_web_retrace_ms(void) { return retrace_us() / 1000.0; }
+/* the page's inspector (web/inspector.js): the newest graphics task (0: none yet) and how many there have been */
+__attribute__((export_name("port_web_last_task"))) uint32_t port_web_last_task(void) { return last_gfx_task; }
+__attribute__((export_name("port_web_task_count"))) uint32_t port_web_task_count(void) { return (uint32_t)gfx_tasks; }
 __attribute__((import_module("port_web"), import_name("trace"))) void port_web_trace(void);
 void port_trace(void) { port_web_trace(); }
 #else

@@ -344,9 +344,12 @@ def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out
     return web
 
 
-def export(web: Path, dest: Path, touch_layout: dict | None = None) -> Path:
+def export(web: Path, dest: Path, touch_layout: dict | None = None, *, debug_tools: bool = False,
+           inspector_config: dict | None = None) -> Path:
     """The browser build's files (no ROM, no saves) copied to `dest` (replaced), ready to serve.
-    `touch_layout`: when given, written as `touch.json` (touch.py) for phones and tablets (and iOS)."""
+    `touch_layout`: when given, written as `touch.json` (touch.py) for phones and tablets (and iOS).
+    `debug_tools`: carry the page's inspector (`inspector.js`, with `inspector.json`: `inspector_config`, the project's
+    watch list as inspector.for_web makes it): F3 opens it over the game. A release export leaves it out."""
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
@@ -363,4 +366,8 @@ def export(web: Path, dest: Path, touch_layout: dict | None = None) -> Path:
     if touch_layout is not None:
         from . import touch
         native._write(dest / "touch.json", json.dumps(touch.for_web(touch_layout)) + "\n")
+    if debug_tools and (web / "inspector.js").is_file():
+        shutil.copyfile(web / "inspector.js", dest / "inspector.js")
+        from . import inspector
+        native._write(dest / "inspector.json", json.dumps(inspector_config or inspector.for_web(None)) + "\n")
     return dest

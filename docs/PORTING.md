@@ -672,6 +672,32 @@ second press from it, while the panel stays settings.h's own, drawing recomp-ui'
 renderer and over RT64. Without the library, or if it can't open, the built-in menu runs and says so in the log. Not yet:
 recomp-ui's own ImGui look (its `render_imgui` needs a GL or RT64 ImGui frame) and bundling the library in an exported app.
 
+### The inspector (debug tools in the browser build)
+
+A community port found that a live table of the game's key objects and a viewer of its graphics commands, inside the port
+itself, made fixing its bugs far quicker than guessing from the picture. Every browser export therefore carries both
+(`web/inspector.js`, `port/wasm/inspector.py`), closed until **F3 or the backquote** opens a panel over the game (the game gets no
+input while it is open, Escape or Close shuts it):
+- **Watch**: a live table read from the game's RAM (big-endian, at the game's own addresses, ten times a second). The project
+  keeps the list (`/api/port-inspector`, one saved setting per project): each entry is a symbol's name or an address, a type
+  (`u8 s8 u16 s16 u32 s32 f32 ptr`), a `count` and `stride` for an array, and, for a struct, its `fields` (offset, type). A
+  `guess_struct` layout (structs.py) turns into fields with `inspector.fields_from_layout`. A name or address typed into the
+  panel's box adds one (kept in the browser; the project's symbols complete it), and **Copy list** gives the list as JSON for
+  the project's settings. Export writes it, with the project's symbols, as `inspector.json`; the release workflow's manifest
+  (`export.json`, `inspector`) carries it too.
+- **Display list**: the newest graphics task's commands decoded by name (F3DEX2 and the GBI 1 microcodes, picked from the task's
+  microcode data as render.c does; S2DEX and F3DDKR commands show as raw opcodes), the display lists they call indented under
+  the call, segment registers followed, and the counts a frame is read by (commands, triangles, vertices, calls, texture
+  loads, rectangles). **Freeze** keeps what is shown. The host exports the task's address (`port_web_last_task`,
+  `port_web_task_count` in host.c); the page reads the list from RAM when it draws the panel, so a game that reuses its list
+  buffer within the frame shows what is there now, not what the renderer drew.
+
+A release leaves the tools out: `release` in the export call (`/api/play-export`, `export.export(..., release=True)`) copies no
+`inspector.js` or `inspector.json`, and `play.js` loads the file only if it is there. iOS and Android packages never carry it
+(no keyboard). Not done: a Porting tab editor for the list (the API takes it), the same overlay in the window and handheld
+builds, and a command-by-command view of what the renderer did with each command (`render.c`, `render_gpu.h`) rather than
+the list's own commands.
+
 ### 5. Play, and check that it runs
 
 A **Play port** button builds and starts it. A headless check runs N frames: it starts, doesn't crash, and the

@@ -106,7 +106,7 @@ def register(app: App) -> None:
                         return response(perform, started, JSONResponse, request.url.path)
                     finally:current_project.reset(token)
                 execute=(reader or call) if request.method=="GET" else call
-                if request.url.path in ('/api/cross-game/run', '/api/port-export-options', '/api/port-touch') or (
+                if request.url.path in ('/api/cross-game/run', '/api/port-export-options', '/api/port-touch', '/api/port-inspector') or (
                     request.url.path == '/api/recompile' and 'preview' not in request.query_params
                 ) or (request.url.path == '/api/play-export' and not data.get('show')):
                     execute=app.control
@@ -430,6 +430,14 @@ def register(app: App) -> None:
             return {"layout": touch.save(net, slug, data.get("layout")), "buttons": touch.BUTTONS}
         return {"layout": touch.read(net, slug), "buttons": touch.BUTTONS, "shapes": touch.SHAPES}
 
+    def port_inspector(slug, request, data):
+        """The browser port's inspector watch list (port/wasm/inspector.py): read, or saved (a symbol's name or an address, a type)."""
+        from ...port.wasm import inspector
+
+        if request.method == "POST":
+            return {"config": inspector.save(net, slug, data.get("config") or inspector.default_config()), "types": list(inspector.TYPES)}
+        return {"config": inspector.read(net, slug), "types": list(inspector.TYPES)}
+
     def p_play_export(slug, request, data):
         """Build the selected targets in one cancellable job, or open an existing export's folder."""
         from ...port.wasm import export, play
@@ -453,12 +461,13 @@ def register(app: App) -> None:
             if not any(target in export.KINDS for target in targets):
                 raise ValueError("Select at least one export target.")
             def run(log):
-                return export.export_selected(net, slug, targets, log)
+                return export.export_selected(net, slug, targets, log, release=bool(data.get("release")))
         else:
             if kind not in export.KINDS:
                 raise ValueError("Choose what to export.")
             def run(log):
-                return export.export(net, slug, kind, log, simd=bool(data.get("simd")) and kind == "web")
+                return export.export(net, slug, kind, log, simd=bool(data.get("simd")) and kind == "web",
+                                     release=bool(data.get("release")))
 
         with jobs._lock:
             if running := jobs.active(("play-export",), project=slug):
@@ -1749,6 +1758,7 @@ def register(app: App) -> None:
         "/api/play-export": (p_play_export, ["POST"]),
         "/api/port-export-options": (port_export_options, ["GET", "POST"]),
         "/api/port-touch": (port_touch, ["GET", "POST"]),
+        "/api/port-inspector": (port_inspector, ["GET", "POST"]),
         "/api/rename-calls": (p_rename_calls, ["POST"]),
         "/api/fix-calls": (p_fix_calls, ["POST"]),
         "/api/port-identity": (p_port_identity, ["POST"]),

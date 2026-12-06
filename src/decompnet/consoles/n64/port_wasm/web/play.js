@@ -51,17 +51,20 @@ const PAD = { 0: 0x8000, 2: 0x4000, 1: 0x4000, 3: 0x4000, 9: 0x1000, 4: 0x0020, 
   12: 0x0800, 13: 0x0400, 14: 0x0200, 15: 0x0100 };
 const down = new Set();
 let menu = null; // the settings menu, made below (it needs the page's controls)
+let inspector = null; // the debug inspector (inspector.js), when this build carries it and the game runs
 const touch = touchController($("touch"));
 // Keep controls available after rotation and when a touch device also has a mouse or trackpad.
 if (navigator.maxTouchPoints > 0) document.documentElement.classList.add("touch-device");
 fetch("touch.json").then((r) => (r.ok ? r.json() : null)).then((l) => { if (l) touch.apply(l); }).catch(() => {});
-addEventListener("keydown", (e) => { if (e.code in KEYS && !$("play").hidden && !(menu && menu.model.open)) { e.preventDefault(); down.add(e.code); } });
+const typing = (e) => /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName); // the inspector's boxes take the keys they're given
+addEventListener("keydown", (e) => { if (e.code in KEYS && !$("play").hidden && !(menu && menu.model.open) && !(inspector && inspector.open) && !typing(e)) { e.preventDefault(); down.add(e.code); } });
 addEventListener("keyup", (e) => { if (e.code in KEYS) { e.preventDefault(); down.delete(e.code); } });
 addEventListener("blur", () => down.clear());
 function input() {
   const pads = navigator.getGamepads ? [...navigator.getGamepads()] : [];
   if (menu) menu.ui.pads(pads);
   if (menu && menu.model.open) return 0; // the menu has the keys: the game gets none
+  if (inspector && inspector.open) return 0; // so does the inspector
   const fingers = touch.read();
   let b = fingers.buttons;
   for (const k of down) b |= KEYS[k];
@@ -230,6 +233,24 @@ const sramLoad = () => {
 };
 const sramSave = (bytes) => { try { localStorage.setItem(saveKey + "-sram", btoa(String.fromCharCode(...bytes))); } catch {} };
 
+/* ---------------------------------------------------------------- the debug inspector (F3 or the backquote) */
+/* An export made for release has no inspector.js: the import fails and the page is as it was. */
+async function mountDebugTools(running) {
+  try {
+    const { mountInspector } = await import("./inspector.js");
+    const config = await fetch("inspector.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+    if (config.enabled === false || !running || !running.memory) return;
+    const ex = running.host || {};
+    inspector = mountInspector($("play"), {
+      memory: running.memory,
+      task: () => (ex.port_web_last_task ? ex.port_web_last_task() >>> 0 : 0),
+      tasks: () => (ex.port_web_task_count ? ex.port_web_task_count() >>> 0 : 0),
+    }, config, localStorage);
+    inspector.onToggle = (open) => { if (open) down.clear(); };
+    $("keys").textContent += " · F3: inspector";
+  } catch { inspector = null; }
+}
+
 /* ---------------------------------------------------------------- start */
 async function play(bytes) {
   $("error").textContent = "";
@@ -242,11 +263,12 @@ async function play(bytes) {
     const params = new URLSearchParams(location.search);
     const env = { PORT_VERBOSE: params.get("verbose") || "0" };
     for (const [k, v] of params) if (/^PORT_[A-Z_]+$/.test(k)) env[k] = v;
-    await start({ rom, env,
+    const running = await start({ rom, env,
       io: { frame, audio: sound, input, eepromLoad, eepromSave, sramLoad, sramSave, gpu: () => gpu, log: (line) => console.log(line),
         error: fail } });
     $("start").hidden = true;
     $("play").hidden = false;
+    await mountDebugTools(running);
   } catch (error) {
     status("");
     fail(error);

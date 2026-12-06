@@ -276,12 +276,23 @@ def _touch_layout(net, slug: str) -> dict | None:
         return None
 
 
+def _inspector_config(net, slug: str) -> dict | None:
+    """The project's watch list for the browser inspector (inspector.py), with its symbols; None where it can't be read."""
+    from . import inspector
+    try:
+        return inspector.for_web(inspector.read(net, slug), inspector.project_symbols(net, slug))
+    except Exception:  # noqa: BLE001  a project without a database row (a test, the command line): the page's defaults
+        return None
+
+
 def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: dict, rom_file: Path | None,
-         inputs: dict, simd: bool = False, log=print, touch_layout: dict | None = None) -> tuple[Path, Path]:
+         inputs: dict, simd: bool = False, log=print, touch_layout: dict | None = None,
+         debug_tools: bool = True, inspector_config: dict | None = None) -> tuple[Path, Path]:
     """Build the game in the save `repo` (only what changed) and pack it as `kind` into `dest` (replaced): (the
     folder, what to open in it). `inputs`: what the build takes besides the save (play.inputs); `rom`: the game's
     title, region and SHA-1, for the handhelds' READMEs; `rom_file`: the ROM the Miyoo Mini's and the Steam Deck's
-    packs carry, or None (the player adds theirs)."""
+    packs carry, or None (the player adds theirs). `debug_tools`: the browser build carries its inspector (web/inspector.js,
+    docs/PORTING.md); `inspector_config`: the project's watch list for it (inspector.for_web); a release leaves both out."""
     from ... import toolchains
     from . import android, build, ios, miyoo, retroid, steamdeck, web
 
@@ -335,16 +346,18 @@ def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: di
         log("packing the offline iPhone/iPad Xcode project")
         return dest, ios.package(folder, dest, title, touch_layout=touch_layout)
     log("copying the browser build")
-    folder = web.export(folder, dest, touch_layout=touch_layout)
+    folder = web.export(folder, dest, touch_layout=touch_layout, debug_tools=debug_tools,
+                        inspector_config=inspector_config)
     _write(folder / "README.txt", README_WEB.format(title=title) + (README_WEB_SIMD if simd else ""))
     return folder, folder / "index.html"
 
 
-def export(net, slug: str, kind: str, log=print, simd: bool = False) -> dict:
+def export(net, slug: str, kind: str, log=print, simd: bool = False, release: bool = False) -> dict:
     """Build the project's game (only what changed) and export it as `kind` ("app", "window", "web", "ios", "miyoo", "steamdeck", "retroid" or "android"): {"kind",
     "folder", "path" (what to open), "files"}. `simd`: a browser build also carries the faster build for browsers
     with WebAssembly SIMD (web.SIMD), which the page plays where it can. The project's repository also gets the
-    workflow that makes the same export on GitHub for each release (workflows.py)."""
+    workflow that makes the same export on GitHub for each release (workflows.py). `release`: a browser build for players
+    leaves the inspector out (web/inspector.js, inspector.py); otherwise it carries it, F3 opening it over the game."""
     from . import android, build, ios, miyoo, play, retroid, steamdeck, touch, workflows
 
     if kind not in KINDS:
@@ -358,7 +371,8 @@ def export(net, slug: str, kind: str, log=print, simd: bool = False) -> dict:
     build._write(out / ".gitignore", "*\n")  # built from the game: never committed
     folder, path = make(repo, kind, out / kind, console=console, title=title, rom=cfg.get("rom", {}),
                         rom_file=rom_file, inputs=inputs, simd=simd, log=log,
-                        touch_layout=_touch_layout(net, slug) if kind in touch.EXPORT_KINDS else None)
+                        touch_layout=_touch_layout(net, slug) if kind in touch.EXPORT_KINDS else None,
+                        debug_tools=not release, inspector_config=None if release or kind != "web" else _inspector_config(net, slug))
     files = sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
     size = sum((folder / f).stat().st_size for f in files)
     log(f"exported {KINDS[kind]} to {path} ({len(files)} files, {size / 1e6:.1f} MB)"
@@ -417,7 +431,7 @@ def target_selection(value) -> list[str]:
     return list(dict.fromkeys(item for item in value if item != "simd" or "web" in value))
 
 
-def export_selected(net, slug: str, selected: list[str], log) -> dict:
+def export_selected(net, slug: str, selected: list[str], log, release: bool = False) -> dict:
     """Run targets in order so their build files and release workflows can be updated safely."""
     from ...app.support import job_error
 
@@ -440,7 +454,8 @@ def export_selected(net, slug: str, selected: list[str], log) -> dict:
 
         target_log.progress = progress
         progress({"phase": "Preparing export"})
-        return export(net, slug, kind, target_log, simd=kind == "web" and "simd" in selected)
+        return export(net, slug, kind, target_log, simd=kind == "web" and "simd" in selected,
+                      release=release)
 
     for index, kind in enumerate(kinds):
         log.check_cancel()
@@ -486,6 +501,7 @@ def export_from_save(repo: Path, kind: str, out: Path, ultralib: bool = False, l
     title = data.get("title") or repo.name
     folder, path = make(repo, kind, Path(out).resolve(), console=data.get("console") or "n64", title=title,
                         rom=data.get("rom") or {}, rom_file=None, inputs=inputs, simd=bool(data.get("simd")), log=log,
-                        touch_layout=data.get("touch"))
+                        touch_layout=data.get("touch"), debug_tools=bool(data.get("debug_tools", True)),
+                        inspector_config=data.get("inspector"))
     log(f"exported {KINDS[kind]} to {path}")
     return folder

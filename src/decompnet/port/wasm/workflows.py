@@ -40,7 +40,7 @@ def pin() -> str:
 def manifest(net, slug: str, cfg: dict, inputs: dict, simd: bool) -> dict:
     """What a runner's build takes besides the save, from the project as the user's export took it."""
     from ...app.sdk_assembly import ultralib_set_aside
-    from . import touch
+    from . import export, touch
     with net.progress.view():
         proj = net._project(slug)
     rom = cfg.get("rom", {})
@@ -56,6 +56,9 @@ def manifest(net, slug: str, cfg: dict, inputs: dict, simd: bool) -> dict:
         saved_touch = None
     if saved_touch is not None:
         out["touch"] = touch.for_web(saved_touch)
+    config = export._inspector_config(net, slug)  # the browser build's watch list, so a release's runner makes the same one
+    if config is not None:
+        out["inspector"] = config
     return out
 
 
