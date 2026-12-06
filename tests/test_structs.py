@@ -258,6 +258,34 @@ def test_the_inspector_editors_struct_picker_reads_the_same_layout(demo_game):
         net.struct_fields(slug, "arg0", _name(net, slug, symbols, "abs_s32"))
 
 
+def _picker_engine(found):
+    """The engine's struct_fields on hand-assembled code: the real method and key parser, with the project, symbols and
+    recovered types stubbed, so it needs neither the demo game nor a compiler (CI has neither)."""
+    from types import SimpleNamespace
+
+    from decompnet.app.engine.layouts import LayoutMixin
+
+    syms = SimpleNamespace(resolve=lambda name: None, name_at=lambda a: ("", 0), label=lambda a: f"g_{a:X}")
+    net = SimpleNamespace(_project=lambda slug: {"id": 1, "slug": "p"}, symbols=lambda pid: syms,
+                          _function=lambda name, slug: {"vram": READ, "name": name},
+                          structs=lambda proj, fn=None: found)
+    net._struct_key = lambda fn, argument, s: LayoutMixin._struct_key(net, fn, argument, s)
+    return net, lambda *args: LayoutMixin.struct_fields(net, *args)
+
+
+def test_the_inspector_pickers_fields_come_from_the_layout_without_a_compiler():
+    """The same path as the demo-based test above (engine.struct_fields), on the hand-assembled READ and CALLER: its
+    word, float and pointer fields are watchable, a followed pointer gives the struct behind it, and a pointer nothing
+    is loaded through is refused."""
+    net, picker = _picker_engine(recover(FUNCTIONS[:1]))
+    got = picker("p", "arg0", "READ")
+    assert [(f["offset"], f["type"]) for f in got["fields"]] == [(4, "s32"), (0x10, "f32"), (0x14, "ptr")]
+    assert got["size"] >= 0x14 and all(f["type"] in inspector.TYPES for f in got["fields"])
+    assert [(f["offset"], f["type"]) for f in picker("p", "arg0+0x14", "READ")["fields"]] == [(8, "s16")]
+    with pytest.raises(NetworkError, match="no loads or stores"):
+        picker("p", "arg1", "READ")
+
+
 @pytest.mark.skipif(toolchains.installed("ee-gcc-2.96") is None or toolchains.installed("binutils-mips") is None,
                     reason="needs ee-gcc-2.96 and binutils-mips to build the PS2 demo")
 def test_a_game_with_debug_information_gets_its_real_type(tmp_path):
