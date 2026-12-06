@@ -835,7 +835,7 @@ async function loadManualMcp() {
     + projects.map(p => `<option value="${esc(p.slug)}">${esc(p.title || p.name || p.slug)}</option>`).join("");
   select.disabled=!projects.length;
   if(!projects.length)select.innerHTML='<option value="">No open projects</option>';
-  select.value=previous==='*'||projects.some(p=>p.slug===previous) ? previous : projects[0]?.slug || "";
+  select.value=previous==='*'||projects.some(p=>p.slug===previous) ? previous : projects.length ? "*" : "";
   projectPicker(select);
   $("mcpCreate").disabled = !select.value;
   select.onchange = () => { $("mcpCreate").disabled=!select.value; $("mcpConfig").replaceChildren(); refreshManualMcp(); };
