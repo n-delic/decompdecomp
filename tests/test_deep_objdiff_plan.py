@@ -425,3 +425,23 @@ def test_a_candidate_that_is_not_one_function_definition_is_left_to_the_app(fork
         assert all('score' not in verdict for verdict in verdicts)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+
+
+def test_a_ninja_compiles_programs_are_found_on_the_builds_path_and_carried_to_the_gateway(tmp_path):
+    # the MIPS shims (mips-linux-gnu-cpp) are only on the build's PATH, never the host's: found there, the plan names them by
+    # path and gives the build's variables, and the "not installed" check passes
+    shims = tmp_path / 'shims'
+    shims.mkdir()
+    cpp = shims / 'mips-linux-gnu-cpp-shim-only'
+    cpp.write_text('#!/bin/sh\n')
+    cpp.chmod(0o755)
+
+    class BuildProject(FakeProject):
+        def build_invocation(self, cmd, log=None, platform=None):
+            return cmd, {**os.environ, 'PATH': f'{shims}{os.pathsep}{os.environ.get("PATH", "")}', 'BUILD_ONLY': '1'}
+
+    fp = BuildProject('mips-linux-gnu-cpp-shim-only -o build/src/game.o src/game.c\n')
+    steps, why = deep_objdiff_plan._command(fp, None, 'build/src/game.o', 'src/game.c')
+    assert why == '' and steps[0][0] == 'env' and 'BUILD_ONLY=1' in steps[0] and str(cpp) in steps[0]
+    assert steps[0][steps[0].index(str(cpp)):] == [str(cpp), '-o', '{obj}', '{src}']
+    assert deep_objdiff_plan._missing_program(steps, tmp_path) is None

@@ -194,10 +194,15 @@ def _make_steps(fp, relative_base, relative_source):
         steps.extend(line_steps)
     if not steps:
         return None, 'make lists no recipe for the unit\'s object'
-    # the programs the recipe's shell would find on the build's PATH, and the variables the build sets
+    return _in_build_env(steps, {key: value for key, value in env.items() if key != 'LC_ALL'}), ''
+
+
+def _in_build_env(steps, env):
+    """The steps as the build runs them: each program found on the build's PATH (the console's tool folders first,
+    `Console.project_tool_paths`: the MIPS shims' mips-linux-gnu-cpp and the pinned binutils) and the variables the build sets
+    given with `env`, so the gateway runs the same programs without the app's environment."""
     path = env.get('PATH', '')
-    added = [f'{key}={value}' for key, value in sorted(env.items())
-             if key != 'LC_ALL' and os.environ.get(key) != value and key not in ('NINJA_STATUS',)]
+    added = [f'{key}={value}' for key, value in sorted(env.items()) if os.environ.get(key) != value and key != 'NINJA_STATUS']
     resolved = []
     for step in steps:
         own = step[1:] if step[0] == 'env' else step
@@ -207,7 +212,7 @@ def _make_steps(fp, relative_base, relative_source):
             program = shutil.which(program, path=path) or program
         own = [*own[:at], program, *own[at + 1:]]
         resolved.append(['env', *added, *own] if added or step[0] == 'env' else own)
-    return resolved, ''
+    return resolved
 
 
 def _command(fp, unit, relative_base, relative_source, ninja_file=None):
@@ -227,6 +232,9 @@ def _command(fp, unit, relative_base, relative_source, ninja_file=None):
         if not lines:
             return None, 'ninja lists no command for the unit'
         steps, why = _steps(lines[-1])
+        if steps is not None and hasattr(fp, 'build_invocation'):
+            # ninja runs the command with the build's environment (`ForkProject._execute`)
+            steps = _in_build_env(steps, fp.build_invocation([tool])[1])
     if steps is None:
         return None, why
     return _convert(fp, steps, relative_base, relative_source)

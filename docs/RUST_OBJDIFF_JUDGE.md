@@ -58,7 +58,9 @@ counters are the existing ones):
   `git status` and mtimes; only the app's own `.decomp-wtf/build-tools` wrappers, which every build refreshes, are touched by
   `build_invocation`). What a dry run cannot show: make variables that read `MAKEFLAGS` (a Makefile that behaves differently
   under `-n`), and `+` lines, which make runs even then; neither is in the N64 Makefiles seen. Pipes, redirections, `||`, `;` outside an
-  `(export ...;)` and any other program keep the app's judge. The candidate is the unit's file text with the
+  `(export ...;)` and any other program keep the app's judge. Every program is found on the build's own PATH
+  (`ForkProject.build_invocation`: the console's tool folders first, the MIPS shims' `mips-linux-gnu-cpp` and the pinned binutils)
+  and the build's variables go with it (`env K=V`), for ninja and make alike. The candidate is the unit's file text with the
   current definition's span replaced (the plan carries the file text and the byte span; Python's `_place` does the same for a
   definition with nothing around it), written next to the real source under a private name (so relative `#include "x.h"` and `-I`
   paths resolve as they do for the real file; a `#line 1 "<source>"` first line keeps `__FILE__` and debug names identical),
