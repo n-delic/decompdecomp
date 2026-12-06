@@ -31,6 +31,7 @@ mod deep_frontier;
 mod deep_arm;
 mod deep_engine;
 mod deep_judge;
+mod deep_objdiff;
 mod deep_records;
 mod deep_trials;
 mod sql_functions;

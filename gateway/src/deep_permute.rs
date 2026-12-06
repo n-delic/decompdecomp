@@ -1042,6 +1042,9 @@ struct Args {
     trial_scope: Option<String>,
     /// A JSON file of `[{"family","source"}]` the app made before the search (the learnt rewrites): judged first (`SeededEngine`).
     seed_candidates: Option<String>,
+    /// A file holding the function's current definition: a project-mode function keeps its saved C in the project's source file, not
+    /// in the database's `best_source` (`app/rust_permuter.py` writes it).
+    draft_source: Option<String>,
     /// `--rank-immediates`: the target's LUI/ORI constants; with them each batch is ranked as the Python search's
     /// `rank_candidates` order ranked it (deep_rank.rs).
     rank_immediates: Option<Vec<u32>>,
@@ -1101,6 +1104,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         records_scope: found.get("records-scope").map(|text| text.to_string()).filter(|text| !text.is_empty()),
         trial_scope: found.get("trial-scope").map(|text| text.to_string()).filter(|text| !text.is_empty()),
         seed_candidates: found.get("seed-candidates").map(|text| text.to_string()).filter(|text| !text.is_empty()),
+        draft_source: found.get("draft-source").map(|text| text.to_string()).filter(|text| !text.is_empty()),
         rank_immediates: match found.get("rank-immediates") {
             Some(text) => Some(crate::deep_rank::parse(text)?),
             None => None,
@@ -1217,7 +1221,7 @@ fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -
 }
 
 /// What `deep-permute --help` prints. The app's supervisor (app/rust_permuter.py) runs it to learn that this gateway can search.
-const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--seed-candidates <JSON file of {family, source, expand?}> (expand: {call, args, limit, climb?, skip?, prefix?})] [--rank-immediates <0x..,0x..>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>] [--trial-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm";
+const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--seed-candidates <JSON file of {family, source, expand?}> (expand: {call, args, limit, climb?, skip?, prefix?})] [--rank-immediates <0x..,0x..>] [--draft-source <file: the function's current definition, for a project-mode function>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>] [--trial-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm, objdiff";
 
 pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -1239,7 +1243,14 @@ pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     if function.status != "open" {
         return fail(format!("{} is {}, not open: a deep search only runs on an open function", function.name, function.status));
     }
-    let Some(source) = function.best_source.clone().filter(|text| !text.trim().is_empty()) else {
+    let given = match &args.draft_source {
+        None => None,
+        Some(path) => match std::fs::read_to_string(path) {
+            Ok(text) => Some(text),
+            Err(error) => return fail(format!("cannot read --draft-source {path}: {error}")),
+        },
+    };
+    let Some(source) = given.or_else(|| function.best_source.clone()).filter(|text| !text.trim().is_empty()) else {
         return fail(format!("{} has no draft to search from", function.name));
     };
     let judges: Result<Vec<Arc<dyn Judge>>, String> = match (&args.judge_argv, &args.judge_target) {

@@ -31,6 +31,7 @@ if "--help" in args:
            + (" [--search-profile default|all_repairs]" if os.environ.get("FAKE_ALL_REPAIRS") else "")
            + (" [--seed-candidates FILE]" if os.environ.get("FAKE_SEEDS") else "")
            + (" [--rank-immediates 0x..]" if os.environ.get("FAKE_RANK") else "")
+           + (" [--draft-source FILE]\njudge plans: mips, arm, objdiff" if os.environ.get("FAKE_OBJDIFF") else "")
            + (" (of {{family, source, expand?}})" if os.environ.get("FAKE_EXPAND") else "")
            + (" (expand: {{call, args, limit, climb?}})" if os.environ.get("FAKE_CLIMB") else "")) if not os.environ.get("FAKE_NO_HELP") else "usage: nothing")
     sys.exit(0)
@@ -1107,3 +1108,63 @@ def test_a_result_is_returned_even_when_the_function_cannot_be_read_back(net, ch
     result = run(net, log)
     assert result['engine'] == 'rust' and result['tested'] == 12 and result['best_score'] == 30  # the child's own best, not the stale 50
     assert any(line.startswith('Warning: the function') and 'could not be read' in line for line in log.lines)
+
+
+def test_a_project_mode_function_is_searched_by_the_rust_child_only_when_objdiff_is_switched_on(net, child, monkeypatch):
+    monkeypatch.setattr(net, 'fork_slug', lambda slug: True)
+    monkeypatch.delenv('DECOMP_RUST_OBJDIFF', raising=False)
+    assert 'DECOMP_RUST_OBJDIFF=on' in rust_permuter.why_python(net, 'game')
+    monkeypatch.setenv('DECOMP_RUST_OBJDIFF', 'on')
+    rust_permuter._PROBED.clear()
+    assert 'objdiff' in rust_permuter.why_python(net, 'game'), 'an older gateway cannot judge a project'
+    monkeypatch.setenv('FAKE_OBJDIFF', '1')
+    monkeypatch.setenv('FAKE_NATIVE', '1')
+    rust_permuter._PROBED.clear()
+    assert rust_permuter.why_python(net, 'game') == ''
+    assert 'ranked' in rust_permuter.why_python(net, 'game', rank_candidates=True)
+    # the ROM-mode first phases stay in the Python prepass for a project's function
+    assert not rust_permuter.learnt_first(net, 'game') and not rust_permuter.relocated_first(net, 'game')
+
+
+def test_a_project_mode_function_without_its_native_plan_goes_back_to_python_with_the_reason(net, child, monkeypatch):
+    from decompnet.app import deep_judge_plan
+    monkeypatch.setattr(net, 'fork_slug', lambda slug: True)
+    monkeypatch.setenv('DECOMP_RUST_OBJDIFF', 'on')
+    monkeypatch.setenv('FAKE_OBJDIFF', '1')
+    monkeypatch.setenv('FAKE_NATIVE', '1')
+    rust_permuter._PROBED.clear()
+    monkeypatch.setattr(deep_judge_plan, 'prepare_explained', lambda *a: (None, 'a project-mode function: the unit has objdiff symbol mappings'))
+    with pytest.raises(rust_permuter.Unavailable, match='symbol mappings'):
+        run(net, Log())
+    assert not (child / 'args.json').exists(), 'the child never started'
+
+
+def test_a_project_mode_function_is_given_its_objdiff_plan_and_its_draft_and_no_rom_scopes(net, child, monkeypatch, tmp_path):
+    from decompnet.app import deep_judge_plan
+    monkeypatch.setattr(net, 'fork_slug', lambda slug: True)
+    monkeypatch.setenv('DECOMP_RUST_OBJDIFF', 'on')
+    monkeypatch.setenv('FAKE_OBJDIFF', '1')
+    monkeypatch.setenv('FAKE_NATIVE', '1')
+    monkeypatch.setenv('FAKE_RECORDS', '1')
+    monkeypatch.setenv('FAKE_TRIALS', '1')
+    rust_permuter._PROBED.clear()
+    stage = tmp_path / 'objdiff-stage'
+    stage.mkdir()
+    (stage / 'plan.json').write_text('{}')
+    (stage / 'draft.c').write_text('int f0(void) { return 1; }\n')
+    monkeypatch.setattr(deep_judge_plan, 'prepare_explained', lambda *a: ((str(stage / 'plan.json'), stage), ''))
+    monkeypatch.setattr(rust_permuter, '_engine_arguments', lambda *a, **k: ['--engine-lib', '/x'])
+    run(net, Log())
+    arguments = json.loads((child / 'args.json').read_text())
+    assert arguments[arguments.index('--judge') + 1] == 'rust'
+    assert arguments[arguments.index('--judge-plan') + 1] == str(stage / 'plan.json')
+    assert arguments[arguments.index('--draft-source') + 1] == str(stage / 'draft.c')
+    assert '--records-scope' not in arguments and '--trial-scope' not in arguments, 'those scopes are ROM mode\'s'
+    assert not stage.exists(), 'the stage folder is removed when the search ends'
+
+
+def test_a_project_modes_engine_context_is_its_header_and_arch_only(net, monkeypatch):
+    monkeypatch.setattr(net, 'fork_slug', lambda slug: True)
+    monkeypatch.setattr(net, 'forks', type('Forks', (), {'permuter_header': staticmethod(lambda slug, name: f'/* header of {name} */')})(), raising=False)
+    context = rust_permuter.engine_context(net, 'game', net._function('f0', 'game'))
+    assert context == {'arch': 'mips', 'header': '/* header of f0 */'}

@@ -177,8 +177,11 @@ pub struct Plan {
     /// A C source the compiler cannot compile is retried by the app as C++ (a toolchain that compiles C++ too, `compiler.build`): the
     /// native path keeps what compiles as C (the app's result, unchanged) and hands every failure of the C compile to the app.
     pub cplusplus_retry: bool,
-    /// The processor this plan's target is linked for: `mips` (the default) or `arm` (deep_arm.rs).
+    /// The processor this plan's target is linked for: `mips` (the default), `arm` (deep_arm.rs) or `objdiff` (deep_objdiff.rs: a
+    /// project-mode function, compared with objdiff instead of linked at a ROM address).
     pub processor: String,
+    /// The project-mode plan's own block (`processor: "objdiff"`).
+    pub objdiff: Option<crate::deep_objdiff::ObjdiffPlan>,
 }
 
 impl Plan {
@@ -218,7 +221,28 @@ impl Plan {
             max_bytes: value["max_bytes"].as_u64().map(|n| n as usize).unwrap_or(MAX_SOURCE_BYTES),
             cplusplus_retry: value["cplusplus_retry"].as_bool().unwrap_or(false),
             processor: value["processor"].as_str().unwrap_or("mips").to_string(),
+            objdiff: match value.get("objdiff") {
+                Some(block) if block.is_object() => Some(crate::deep_objdiff::ObjdiffPlan::from_value(block)?),
+                _ => None,
+            },
         })
+    }
+
+    /// The file the compiler reads for `source`: the ROM plans' prelude, header and `#line`, or a project's unit file with the
+    /// candidate spliced in. `Err`: the candidate is not one this plan can place, and the app's judge judges it.
+    fn candidate_file(&self, source: &str, name: &str) -> Result<String, String> {
+        match &self.objdiff {
+            Some(objdiff) => objdiff.splice(source),
+            None => Ok(self.file_as(source, name)),
+        }
+    }
+
+    /// Where the compiler finds the candidate for the job folder `job`.
+    fn candidate_path(&self, job: &Path, name: &str) -> PathBuf {
+        match &self.objdiff {
+            Some(objdiff) => objdiff.temp_source(job),
+            None => job.join(name),
+        }
     }
 
     /// The compile command for one job folder, `{src}`/`{obj}`/`{include}` filled in as `compiler._compile_as` does.
@@ -229,7 +253,7 @@ impl Plan {
     /// The compile command for the candidate saved as `name` (the plan's own, or `func.cpp` for the C++ retry).
     pub fn command_for(&self, job: &Path, name: &str) -> Vec<String> {
         let root = job.to_string_lossy();
-        let source = format!("{root}/{name}");
+        let source = self.candidate_path(job, name).to_string_lossy().into_owned();
         let object = format!("{root}/func.o");
         let mut argv: Vec<String> = self.wrap.clone();
         for word in &self.argv {
@@ -293,14 +317,23 @@ enum Attempt {
 }
 
 fn compile_as(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name: &str) -> Result<Attempt, String> {
-    std::fs::write(job.join(name), plan.file_as(source, name)).map_err(|error| format!("cannot write the candidate: {error}"))?;
+    let written = plan.candidate_path(job, name);
+    let result = compile_written(plan, source, job, stopped, name, &written);
+    if plan.objdiff.is_some() {
+        let _ = std::fs::remove_file(&written); // (it sat beside the project's real source: nothing of it stays)
+    }
+    result
+}
+
+fn compile_written(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name: &str, written: &Path) -> Result<Attempt, String> {
+    std::fs::write(written, plan.candidate_file(source, name)?).map_err(|error| format!("cannot write the candidate: {error}"))?;
     let argv = plan.command_for(job, name);
     let _ = std::fs::remove_file(job.join("func.o"));
     let (program, rest) = argv.split_first().ok_or("the judge plan has an empty compile command")?;
     let log = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
     let mut child = Command::new(program)
         .args(rest)
-        .current_dir(job)
+        .current_dir(plan.objdiff.as_ref().map(|objdiff| objdiff.cwd.as_path()).unwrap_or(job))
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|error| error.to_string())?)
         .stderr(log)
@@ -443,6 +476,7 @@ impl Shared {
         match plan.processor.as_str() {
             "mips" => {}
             "arm" => return crate::deep_arm::linker(plan),
+            "objdiff" => return crate::deep_objdiff::linker(plan),
             other => return Err(format!("the native judge cannot link for `{other}`")),
         }
         let project = rom_project::Project::load(plan.project_inputs.clone())?;
@@ -976,6 +1010,7 @@ mod tests {
             max_bytes: 1000,
             cplusplus_retry: false,
             processor: "mips".into(),
+            objdiff: None,
         }
     }
 

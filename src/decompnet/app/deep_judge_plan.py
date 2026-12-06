@@ -75,6 +75,11 @@ def prepare(net, slug, name, profile=None):
 
     proj = net.project_row(slug)
     fn = net._function(name, slug)
+    if net.fork_slug(slug) and slug not in getattr(net, 'links', ()):
+        if profile is not None:
+            return _declined('a project-mode game has no profile checks here')
+        from . import deep_objdiff_plan
+        return deep_objdiff_plan.prepare(net, slug, name)  # (a project is judged by objdiff, not linked: gateway/src/deep_objdiff.rs)
     if slug in getattr(net, 'links', ()) or net.fork_slug(slug) or not net.is_rom(proj):
         return _declined('rooms, imports and project-mode games are judged by the app')
     console = net.console(proj)

@@ -87,10 +87,11 @@ def _supports(exe):
             _PROBED[key + '#climb'] = _PROBED[key + '#expand'] and 'climb?' in text
             _PROBED[key + '#arm'] = _PROBED[key + '#native'] and 'judge plans: mips, arm' in text
             _PROBED[key + '#rank'] = _PROBED[key] and '--rank-immediates' in text
+            _PROBED[key + '#objdiff'] = _PROBED[key + '#native'] and '--draft-source' in text and 'objdiff' in text
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = _PROBED[key + '#records'] = False
             _PROBED[key + '#seeds'] = _PROBED[key + '#arm'] = _PROBED[key + '#expand'] = _PROBED[key + '#rank'] = False
-            _PROBED[key + '#trials'] = _PROBED[key + '#climb'] = False
+            _PROBED[key + '#trials'] = _PROBED[key + '#climb'] = _PROBED[key + '#objdiff'] = False
     return _PROBED[key]
 
 
@@ -100,7 +101,7 @@ def learnt_first(net, slug, *, rank_candidates=False, all_repairs=False):
     each under its own family, ending at the first that beats the saved best, which the engine then starts from; an improvement or a
     match goes through the app's judge as every other. Not for an all-repairs pass (the Python pass keeps its own order there), and
     `DECOMP_RUST_LEARNT=off` keeps them in the Python prepass."""
-    if all_repairs or os.environ.get('DECOMP_RUST_LEARNT', '').strip().lower() in DISABLED or _eligible(net, slug, rank_candidates, all_repairs):
+    if all_repairs or os.environ.get('DECOMP_RUST_LEARNT', '').strip().lower() in DISABLED or _eligible(net, slug, rank_candidates, all_repairs) or net.fork_slug(slug):
         return False
     exe = program()
     return exe is not None and _supports(exe) and bool(_PROBED.get(str(exe) + '#seeds'))
@@ -113,7 +114,7 @@ def relocated_first(net, slug, *, rank_candidates=False, all_repairs=False):
     native judge (the app's judge gives the child no rows) and the engine library (where the module is); `DECOMP_RUST_RELOCATED=off`
     keeps it in Python. The unsigned-float-bias branch stays in Python: it reads the game's data for a symbol the repair picks."""
     if (all_repairs or os.environ.get('DECOMP_RUST_RELOCATED', '').strip().lower() in DISABLED
-            or os.environ.get('DECOMP_RUST_JUDGE', '').strip().lower() in DISABLED or _eligible(net, slug, rank_candidates, all_repairs)):
+            or os.environ.get('DECOMP_RUST_JUDGE', '').strip().lower() in DISABLED or _eligible(net, slug, rank_candidates, all_repairs) or net.fork_slug(slug)):
         return False
     exe = program()
     if exe is None or not _supports(exe) or not _PROBED.get(str(exe) + '#expand') or not _PROBED.get(str(exe) + '#native'):
@@ -130,7 +131,7 @@ def diff_gated_first(net, slug, *, rank_candidates=False, all_repairs=False):
     router; whether a function's compiler is one the router covers yet is `diff_gated_covers`. `DECOMP_RUST_DIFF_GATED=off` keeps both
     passes in Python."""
     if (all_repairs or os.environ.get('DECOMP_RUST_DIFF_GATED', '').strip().lower() in DISABLED
-            or os.environ.get('DECOMP_RUST_JUDGE', '').strip().lower() in DISABLED or _eligible(net, slug, rank_candidates, all_repairs)):
+            or os.environ.get('DECOMP_RUST_JUDGE', '').strip().lower() in DISABLED or _eligible(net, slug, rank_candidates, all_repairs) or net.fork_slug(slug)):
         return False
     exe = program()
     if exe is None or not _supports(exe) or not _PROBED.get(str(exe) + '#climb') or not _PROBED.get(str(exe) + '#native'):
@@ -233,6 +234,9 @@ def _native_judge(exe, net, slug, name):
         return None
     from . import deep_judge_plan
     try:
+        if net.fork_slug(slug):
+            plan, _native_judge.why = deep_judge_plan.prepare_explained(net, slug, name)
+            return plan
         proj = net.project_row(slug)
         if deep_judge_plan.processor_of(net.console(proj), proj) == 'arm' and not _PROBED.get(str(exe) + '#arm'):
             return None  # an older gateway cannot read an ARM plan: the app's judge
@@ -256,6 +260,9 @@ def _records_scope(exe, net, slug, fn):
     except Exception:  # noqa: BLE001 - records are advisory: without a scope the app's judge writes them
         log.exception('The records scope could not be computed for %s; the app writes the records.', fn['name'])
         return ''
+
+
+_native_judge.why = ''
 
 
 def _trial_scope(exe, net, fn):
@@ -344,6 +351,16 @@ def engine_context(net, slug, fn):
     own and a failing one is left out with a warning, so the engine runs on less rather than not at all. The engine reads this once, for
     the source the search starts from; Python re-reads the callees' evidence for each new best source, which this does not."""
     context = {}
+    if net.fork_slug(slug):  # (the ROM-mode pieces below read the ROM's headers, floats and jump tables)
+        try:
+            proj = net.project_row(slug)
+            context['arch'] = proj['arch']
+            header = net.forks.permuter_header(slug, fn['name'])
+            if header:
+                context['header'] = header
+        except Exception as error:  # noqa: BLE001 - optional context: the engine runs without it
+            log.warning('The Rust search engine gets less context for %s: %s', fn['name'], error)
+        return context
 
     def piece(name, read):
         try:
@@ -515,7 +532,16 @@ def _eligible(net, slug, rank_candidates, all_repairs):
     if slug in getattr(net, 'links', ()) and not rooms_enabled():
         return 'a room search needs the host (DECOMP_RUST_ROOMS=on lets the Rust search take it)'
     if net.fork_slug(slug):
-        return 'imported builds are searched in Python'
+        # A project-mode function (a fork of a public decomp, a GameCube, Wii, DS or PC project) is searched by the Rust child only with
+        # its native objdiff judge (deep_objdiff_plan.py), and only when DECOMP_RUST_OBJDIFF=on: it is judged by objdiff, not linked.
+        from . import deep_objdiff_plan
+        if not deep_objdiff_plan.enabled():
+            return 'imported builds are searched in Python (DECOMP_RUST_OBJDIFF=on lets the Rust search take them)'
+        if rank_candidates:
+            return 'ranked passes are searched in Python in a project-mode game'
+        exe = program()
+        if exe is not None and _supports(exe) and not _PROBED.get(str(exe) + '#objdiff'):
+            return 'this gateway cannot judge project-mode functions (objdiff)'
     if rank_candidates and not _rank_supported():
         return 'ranked passes need a gateway that ranks candidates (--rank-immediates), so they are searched in Python'
     return ''
@@ -971,6 +997,9 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
         if not engine:
             raise Unavailable('the all-repairs search needs the repair library\'s engine, which is not built', quiet=True)
     fn = net._function(name, slug)
+    fork = bool(net.fork_slug(slug))
+    if fork:
+        learnt = relocated = diff_gated = False  # (ROM-mode first phases: they read the ROM's rows and recipes)
     store = net.project_store(fn['project_id'])
     command = [process_names.rust(exe, 'deep-permute', slug), SUBCOMMAND, '--project-db', store.path, '--function', str(fn['id']), '--minutes', f'{minutes:g}',
                '--max-variants', str(int(max_variants)), '--profile', str(int(compiler_profiles))]
@@ -1007,14 +1036,22 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
     try:
         function_log.check_cancel()
         native = _native_judge(exe, net, slug, name)
+        if fork and native is None:
+            # a project-mode function is searched here only with its native objdiff judge: with the app's judge alone the Rust loop would
+            # only queue its candidates for the one build of the project's tree, one at a time
+            raise Unavailable(getattr(_native_judge, 'why', '') or 'its objdiff judge cannot be planned')
         if native is not None:  # the child judges on its own threads; the app's judge above still records whatever could be kept
             command += ['--judge', 'rust', '--judge-plan', native[0]]
-            scope = _records_scope(exe, net, slug, fn)
-            if scope:
-                command += ['--records-scope', scope]
-                judge_argv.append('--shared-history')  # the child writes records too: this judge keeps no stale copy of the history
-            if trial_scope := _trial_scope(exe, net, fn):
-                command += ['--trial-scope', trial_scope]
+            if fork:
+                draft = Path(native[1]) / 'draft.c'  # the saved C lives in the project's file, not in the database
+                command += ['--draft-source', str(draft)]
+            else:
+                scope = _records_scope(exe, net, slug, fn)
+                if scope:
+                    command += ['--records-scope', scope]
+                    judge_argv.append('--shared-history')  # the child writes records too: this judge keeps no stale copy of the history
+                if trial_scope := _trial_scope(exe, net, fn):
+                    command += ['--trial-scope', trial_scope]
         state['judge'] = 'native' if native is not None else 'app'
         command += ['--judge-argv', json.dumps(judge_argv)]
         seeds = []
