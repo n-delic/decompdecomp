@@ -36,6 +36,9 @@ and so carry their own libultra in code the build never saw: when the interprete
 no C for, the routine is told by these tests and, when the host defines it, the host's runs instead.
 """
 
+import functools
+import threading
+
 CORPUS = "N64 library routines by structure"
 _MIN, _MAX = 100, 700
 _MIN_ANY = 12  # (the smallest routine here: osGetCount, 12 bytes; osGetThreadId is 24; each test asks for its own size)
@@ -251,7 +254,21 @@ def queue_creation(words: list[int], size: int) -> bool:
 
 def _hardware_features(words: list[int]) -> dict:
     """What a routine does through registers that are not the stack: the stores' and loads' offsets by width, the
-    constants it builds (`addiu r, $zero, k`, `ori`, `andi`, `lui`) and the cache operations it uses."""
+    constants it builds (`addiu r, $zero, k`, `ori`, `andi`, `lui`) and the cache operations it uses.
+
+    Thirteen of `identify`'s checks read these, so one call worked them out thirteen times over (a machine draft refresh
+    spent most of its processor here): kept per thread for the words last asked about. Callers only read it."""
+    key = tuple(words)
+    last = getattr(_last, 'features', None)
+    if last is None or last[0] != key:
+        last = _last.features = (key, _features(words))
+    return last[1]
+
+
+_last = threading.local()  # the draft refresh asks from several threads at once
+
+
+def _features(words: list[int]) -> dict:
     def through(op):  # the offsets of one kind of access through a register that is not $sp
         return {w & 0xFFFF for w in words if w >> 26 == op and w >> 21 & 31 != 29}
     return {
@@ -405,7 +422,16 @@ def set_timer(words: list[int], size: int) -> bool:
 
 
 def identify(code: bytes, big_endian: bool = True) -> dict | None:
-    """{"name", "corpus", "evidence"} for a function whose structure is a libultra routine's, else None."""
+    """{"name", "corpus", "evidence"} for a function whose structure is a libultra routine's, else None.
+
+    Remembered per code: the SDK identity pass asks again about every function of a game whenever the project's names
+    change (each saved draft, during a machine draft refresh), and the answer depends on the bytes alone."""
+    found = _identify_cached(bytes(code), big_endian)
+    return dict(found) if found else None
+
+
+@functools.lru_cache(maxsize=16384)
+def _identify_cached(code: bytes, big_endian: bool) -> dict | None:
     if len(code) % 4 or not _MIN_ANY <= len(code) <= _MAX:
         return None
     words = _words(code, big_endian)

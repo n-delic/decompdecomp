@@ -491,6 +491,46 @@ def _ar_members(data: bytes) -> list[bytes]:
     return out
 
 
+_PRINTS_CACHE: dict[str, tuple[tuple, dict]] = {}
+_PRINTS_CACHE_LOCK = threading.Lock()
+
+
+def _prints_cache_key(path: Path):
+    st = path.stat()
+    return st.st_mtime_ns, st.st_size
+
+
+def _read_prints_cache(path: Path) -> dict:
+    """An imported project's `twins.json`, parsed once per change of the file: it runs to megabytes in a big game, and
+    the automatic reuse pass read it whole on every call, a busy thread's main cost while a Deep Permuter pass ran."""
+    try:
+        key = _prints_cache_key(path)
+    except OSError:
+        return {}
+    with _PRINTS_CACHE_LOCK:
+        hit = _PRINTS_CACHE.get(str(path))
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    with _PRINTS_CACHE_LOCK:
+        _PRINTS_CACHE[str(path)] = (key, parsed)
+    return parsed
+
+
+def _remember_prints_cache(path: Path, cache: dict) -> None:
+    try:
+        key = _prints_cache_key(path)
+    except OSError:
+        return
+    with _PRINTS_CACHE_LOCK:
+        _PRINTS_CACHE[str(path)] = (key, cache)
+
+
 class Twins:
     """Per project: fingerprints (cached), and the work of trying matched code on its twins."""
 
@@ -564,12 +604,13 @@ class Twins:
 
         fp = ForkProject(Path(proj["root"]))
         cache_path = fp.root / STATE / "twins.json"
-        try:
-            cache = json.loads(cache_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            cache = {}
+        cache = dict(_read_prints_cache(cache_path))  # (a copy: this call adds units, others may be reading the same one)
         if cache.get("_v") != _CACHE_VERSION:
             cache = {"_v": _CACHE_VERSION}
+        try:
+            units = fp._config_entry()[2]  # once, not a stat of objdiff.json per unit
+        except ForkError:
+            units = {}
         from .metadata_rows import rows as metadata_rows
         rows = metadata_rows(self.net.project_store(proj['id']), ('id','name','unit','meta'), "SELECT id, name, unit, meta FROM functions WHERE project_id=?"
                                   + (" AND status='matched'" if matched_only else "")
@@ -589,13 +630,13 @@ class Twins:
                    done=index, total=len(by_unit))
             from .maintenance import checkpoint
             checkpoint()
+            unit = units.get(uname)
+            if unit is None or unit.target is None:
+                continue
             try:
-                unit = fp.unit(uname)
-            except (ForkError, ValueError):
+                mtime = unit.target.stat().st_mtime
+            except OSError:
                 continue
-            if unit.target is None or not unit.target.exists():
-                continue
-            mtime = unit.target.stat().st_mtime
             entry = cache.get(uname)
             if not entry or entry.get("mtime") != mtime:
                 try:
@@ -614,6 +655,7 @@ class Twins:
             try:
                 cache_path.parent.mkdir(parents=True, exist_ok=True)
                 cache_path.write_text(json.dumps(cache), encoding="utf-8")
+                _remember_prints_cache(cache_path, cache)
             except OSError:
                 pass
         return out
