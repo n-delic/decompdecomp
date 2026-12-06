@@ -1063,7 +1063,7 @@ def test_the_python_draft_passes_skip_only_what_the_rust_search_runs(monkeypatch
 
 
 REJECTED_MANIFEST = ("Fix progress/decompdecomp.json: it must describe this game and reference existing headers (layout entry "
-                     "'.L800D640C_overlay_001' needs a name, an integer vram and a size above 0).")
+                     "'.L80001000_overlay_007' needs a name, an integer vram and a size above 0).")
 
 
 def test_a_saved_progress_folder_that_fails_its_sync_never_hides_a_search_result(net, child, monkeypatch):

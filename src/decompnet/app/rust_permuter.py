@@ -926,7 +926,7 @@ def run(net, slug, name, *arguments, **options):
     The whole turn is a look at the database as it stands (deep_sweep.looking), as the Python search's is: a read of the function in
     the app's engine (`net._function`) first syncs the project's saved-progress folder, and after the child saved an improvement
     that sync validates the project's own manifest, which a game's own labels can fail ("Fix progress/decompdecomp.json ... layout
-    entry '.L800D640C_overlay_001' needs a name ..."): that error replaced the result of every one of 36 improving runs of a
+    entry '.L80001000_overlay_007' needs a name ..."): that error replaced the result of every one of 36 improving runs of a
     benchmark. What a turn changes is marked for the folder's own sync by the progress_dirty triggers."""
     from .deep_sweep import looking
     with looking(net):
