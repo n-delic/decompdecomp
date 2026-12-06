@@ -28,6 +28,11 @@ import reads it and picks a compiler:
    2012 or 2013 game, more of a 2015 one. Its own version, once decompdecomp has it, matches the rest. A 64-bit game
    builds with 2017's 64-bit compiler (14.16-x64), the only one decompdecomp has, unless step 2 finds your own copy.
 
+On Linux and macOS, a copy of your own runs through wine when its `cl.exe` is Visual C++ 2015 or newer, or is itself
+a 64-bit program (`bin/amd64`, `bin/Hostx64/...`); older 32-bit ones run under wibo. When a game, or one of its DLLs,
+builds with a copy wine runs, the import says how to get wine before Ghidra runs, and makes wine's prefix before the
+first build.
+
 A 32-bit game is never given 2017's 64-bit compiler (14.16-x64): the import, a project's Settings and `try_compiler`
 offer a game only the compilers for its processor. In a project's Settings you can choose another compiler for a
 file, and agents can try one with `try_compiler`.
