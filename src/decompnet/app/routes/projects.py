@@ -287,8 +287,21 @@ def register(app: App) -> None:
 
     def p_compiler(slug, request, data):
         if data.get("function"):
-            return net.apply_function_compiler(slug, str(data["function"]), str(data.get("toolchain", "")),
-                                               data.get("flags") or [], allow_non_improving=data.get("allow_non_improving") is True)
+            # A user's Apply waits out the app's own saves and rechecks and runs again (as agents' tool calls do,
+            # tools._undisturbed): a match found by a comparison was refused with "Progress changed while this
+            # attempt compiled" whenever a background save landed during its compile.
+            from ..progress import ProgressMoved
+            deadline = time.monotonic() + 90
+            while True:
+                try:
+                    return net.apply_function_compiler(slug, str(data["function"]), str(data.get("toolchain", "")),
+                                                       data.get("flags") or [], allow_non_improving=data.get("allow_non_improving") is True)
+                except ProgressMoved:
+                    if time.monotonic() >= deadline:
+                        raise
+                    while slug in net.progress.rechecking and time.monotonic() < deadline:
+                        time.sleep(0.1)
+                    time.sleep(0.05)
         if net.fork_slug(slug) and "auto" not in data and "released" not in data:  # its source files each have a compiler (DS)
             tc = str(data.get("toolchain", ""))
             if not str(data.get("ranges") or "").strip():  # the whole game: every file, one at a time
