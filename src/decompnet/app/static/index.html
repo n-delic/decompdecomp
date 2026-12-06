@@ -415,6 +415,7 @@
     <div class="list-tools">
       <input id="fnSearch" class="search" type="search" placeholder="Find a function, address or file  ( / )" aria-label="Find a function" autocomplete="off" spellcheck="false">
       <div class="seg" id="fnFilter" role="radiogroup" aria-label="Show"></div>
+      <select id="fnScene" aria-label="Runs in scene" title="Show the functions that run in one scene of the game (Porting, Function trace)" hidden></select>
     </div>
     <p class="muted small list-hint" id="starHint">Click a function's ☆ to star it: agents take starred functions before the others.</p>
     <div class="fn-table-wrap">
@@ -422,7 +423,7 @@
         <thead><tr>
           <th class="star-col" id="thStar" title="Agents take starred functions first"><span class="sr">Do first</span>★</th>
           <th data-sort="vram" id="thAddr">Address</th><th data-sort="name">Function</th><th data-sort="insns" class="r">Instructions</th>
-          <th data-sort="best" class="r">Best</th><th data-sort="attempts" class="r">Tries</th><th data-sort="last_improved" title="Time since the last recorded candidate beat the previous best">Last improved</th><th data-sort="last_checked" title="Time since the last recorded candidate check, including compile errors">Last checked</th><th data-sort="status">Status</th>
+          <th data-sort="best" class="r">Best</th><th data-sort="attempts" class="r">Tries</th><th data-sort="last_improved" title="Time since the last recorded candidate beat the previous best">Last improved</th><th data-sort="last_checked" title="Time since the last recorded candidate check, including compile errors">Last checked</th><th data-sort="status">Status</th><th data-sort="runs" id="thRuns" title="The first scene of the game that runs this function (Porting, Function trace)" hidden>Runs at</th>
         </tr></thead>
         <tbody id="fnRows"></tbody>
       </table>
@@ -665,6 +666,18 @@
       <div class="pad port-body" id="portBuildPickers"></div>
     </section>
     <ol class="port-steps" id="portSteps"></ol>
+    <details class="panel settings-disclosure" id="traceCard" hidden>
+      <summary class="panel-head"><h2>Function trace</h2><span class="disclosure-context muted small" id="traceContext"></span></summary>
+      <div class="pad port-body">
+        <p class="small muted">Which functions run in each scene of the game (boot, title, menu, gameplay): the code behind what is on screen, and what to match or port first because it runs in the first minute. It runs your own ROM in the reversing emulator with a break on every function; local CPU, no AI tokens. The function list gets a Runs at column and a scene filter, and agents can read it.</p>
+        <div id="traceSummary"></div>
+        <label class="field"><span>Run the game for (VIs, 60 a second)</span><input id="traceVis" type="number" min="60" max="18000" value="3600"><small>Only what runs in this time is seen.</small></label>
+        <label class="field"><span>Scenes</span><input id="traceScenes" type="text" placeholder="boot:0,title:300,menu:900,race:2400" autocomplete="off" spellcheck="false"><small>Each scene as name:VI where it starts. Empty: the boot, the title or intro, then a scene at each press of the controller script at least five seconds on.</small></label>
+        <label class="field"><span>Controller script</span><textarea id="traceInput" rows="2" placeholder="900:START,960:,1100:A,1110:"></textarea><small>"vi:BUTTON+BUTTON,vi:..." (A B Z START L R UP DOWN LEFT RIGHT CU CD CL CR, SX=n SY=n). Without it the game sits at its title: press through to the scenes you want.</small></label>
+        <div class="row"><button class="primary small-btn" id="traceRun" type="button">Trace functions</button><button class="ghost small-btn" id="traceStop" type="button" hidden>Stop tracing</button><button class="ghost small-btn" id="traceClear" type="button" hidden>Forget the trace</button></div>
+        <pre id="traceLog" class="joblog" hidden></pre>
+      </div>
+    </details>
     <section class="panel" id="portExportPanel" hidden>
       <div class="pad port-body">
         <h3>Export</h3>
@@ -1578,6 +1591,7 @@
 <script defer src="/assets/js/rom-explorer.js"></script>
 <script defer src="/assets/js/asset-agents.js"></script>
 <script defer src="/assets/js/port.js"></script>
+<script defer src="/assets/js/function-trace.js"></script>
 <script defer src="/assets/js/touch.js"></script>
 <script defer src="/assets/js/boundary-repairs.js"></script>
 <script defer src="/assets/js/repository-setup.js"></script>

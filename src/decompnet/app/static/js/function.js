@@ -936,7 +936,7 @@ $("fnNext").onclick = () => stepFn(1);
 
 /* ------------------------------------------------------------------ function list */
 const FUNCTION_ROWS = 200, MORE_ROWS = 500;  // rows the list shows at first, and "Show more" adds: a big game has tens of thousands
-const L = { q: "", filter: "all", sort: "i", dir: 1, limit: FUNCTION_ROWS, rows: [] };
+const L = { q: "", filter: "all", scene: "all", sort: "i", dir: 1, limit: FUNCTION_ROWS, rows: [] };
 const FILTERS = [["all", "All"], ["boundary", "Boundary review"], ["open", "To do"], ["working", "Working"], ["tried", "Tried"], ["matched", "Matched"], ["polished", "Polished"], ["sdk", "SDK"], ["first", "★ First"], ["cross_project", "Cross project"]];
 // polished: matched, and made readable (real names, types, a comment) by polishing helpers; still counted as matched
 const polished = (f) => f.status === "matched" && !!f.polished;
@@ -975,18 +975,26 @@ function renderList() {
   const counts = { all: S.map.length, open: 0, working: 0, tried: 0, matched: 0, sdk: 0, asm: 0, boundary: 0, polished: 0, first: 0, cross_project: 0 };
   for (const f of S.map) { counts[fnState(f)]++; if (starred(f)) counts.first++; if (polished(f)) counts.polished++; if (f.cross_project) counts.cross_project++; }
   const star = canStar();
+  const trace = traceForList();  // the function trace (function-trace.js): a "Runs at" column and a scene filter
+  renderSceneFilter(trace);
   if (!star && L.filter === "first") L.filter = "all";
   setHtmlIfChanged($("fnFilter"), FILTERS.filter(([k]) => star || k !== "first").map(([k, label]) => `<button type="button" role="radio" aria-checked="${L.filter === k}" class="${L.filter === k ? "on" : ""}" data-filter="${k}"${k === "first" ? ` title="Agents take starred functions before the others"` : k === "cross_project" ? ` title="Identical target bytes in another open project, whether or not either function has matching C"` : ""}>${label}<span>${counts[k].toLocaleString()}</span></button>`).join(""));
   $("starHint").hidden = $("thStar").hidden = !star;
   const q = L.q.trim().toLowerCase();
   let rows = searchFunctions(S.map.filter((f) => L.filter === "all" || (L.filter === "first" ? starred(f) : L.filter === "polished" ? polished(f) : L.filter === "cross_project" ? !!f.cross_project : fnState(f) === L.filter)),
     q, S.ov && S.ov.kind === "fork");
+  if (trace && L.scene !== "all") rows = rows.filter((f) => inScene(trace, f, L.scene));
   const key = {
     i: (f) => f.i, name: (f) => (f.display_name || f.name).toLowerCase(), insns: (f) => f.insns, attempts: (f) => f.attempts || 0,
     last_checked: (f) => f.last_checked || 0, last_improved: (f) => f.last_improved || 0,
     best: (f) => (f.status === "matched" ? 2 : f.best == null ? -1 : pctOf(f.best, f.insns)), status: (f) => STATE_RANK[fnState(f)],
-  }[L.sort === "vram" ? "i" : L.sort];
-  rows = rows.slice().sort((a, b) => { const x = key(a), y = key(b); return (x < y ? -1 : x > y ? 1 : a.i - b.i) * L.dir; });
+    runs: (f) => (trace?.functions[f.vram] ? trace.functions[f.vram][1] : null),
+  }[L.sort === "vram" ? "i" : L.sort] || ((f) => f.i);
+  rows = rows.slice().sort((a, b) => {
+    const x = key(a), y = key(b);
+    if (x == null || y == null) return x == null && y == null ? a.i - b.i : x == null ? 1 : -1;  // never reached: last, whichever way it sorts
+    return (x < y ? -1 : x > y ? 1 : a.i - b.i) * L.dir;
+  });
   L.rows = rows;
   const fork = S.ov && S.ov.kind === "fork";
   setHtmlIfChanged($("fnRows"), rows.slice(0, L.limit).map((f) => {
@@ -998,10 +1006,11 @@ function renderList() {
     const starCell = !star ? "" : `<td class="star-col">${open || on ? `<button type="button" class="star-btn${on ? " on" : ""}" data-star="${esc(f.name)}" aria-pressed="${on}" aria-label="${on ? "Agents take it first: click to stop" : "Agents take it first"}" title="${on ? "Agents take it first (click to stop)" : "Agents take it first"}">${on ? "★" : "☆"}</button>` : ""}</td>`;
     return `<tr data-fn="${esc(f.name)}" class="${S.fn === f.name ? "sel" : ""}" tabindex="0">${starCell}<td class="mono dim">${fork ? esc(f.unit || "") : hex8(f.vram)}</td>
       <td class="mono name">${esc(f.display_name || f.name)}${f.display_name && f.display_name !== f.name ? ` <small class="dim">${esc(f.name)}</small>` : ""}${sdkBadge(f)}${f.boundary_review ? `<span class="badge" title="${esc(f.boundary_review)}">boundary review</span>` : ""}</td><td class="r mono">${f.insns.toLocaleString()}</td><td class="r mono">${best}</td>
-      <td class="r mono">${f.attempts || `<span class="dim">0</span>`}</td><td class="fn-age-improved">${functionAge(f.last_improved)}</td><td class="fn-age-checked">${functionAge(f.last_checked)}</td><td>${status}</td></tr>`;
-  }).join("") || `<tr class="none"><td colspan="9">${L.filter === "first" && !q ? "No function is starred. ☆ one and agents take it before the others." : `No function matches${q ? ` “${esc(L.q)}”` : ""}.`}</td></tr>`);
+      <td class="r mono">${f.attempts || `<span class="dim">0</span>`}</td><td class="fn-age-improved">${functionAge(f.last_improved)}</td><td class="fn-age-checked">${functionAge(f.last_checked)}</td><td>${status}</td>${trace ? `<td class="small">${runsAt(trace, f)}</td>` : ""}</tr>`;
+  }).join("") || `<tr class="none"><td colspan="${trace ? 10 : 9}">${L.filter === "first" && !q ? "No function is starred. ☆ one and agents take it before the others." : `No function matches${q ? ` “${esc(L.q)}”` : ""}.`}</td></tr>`);
   $("fnShown").textContent = rows.length > L.limit ? `${L.limit.toLocaleString()} of ${rows.length.toLocaleString()} shown` : plural(rows.length, "function");
   $("fnMore").hidden = rows.length <= L.limit;
+  $("thRuns").hidden = !trace;
   document.querySelectorAll(".fn-table th").forEach((th) => {
     th.classList.toggle("sorted", th.dataset.sort === L.sort || (th.dataset.sort === "vram" && L.sort === "i"));
     th.classList.toggle("desc", (th.dataset.sort === L.sort || (th.dataset.sort === "vram" && L.sort === "i")) && L.dir < 0);
@@ -1025,6 +1034,7 @@ function renderListSoon() {
 }
 
 $("fnFilter").addEventListener("click", (e) => { const b = e.target.closest("[data-filter]"); if (b) { L.filter = b.dataset.filter; L.limit = FUNCTION_ROWS; renderList(); } });
+$("fnScene").addEventListener("change", () => { L.scene = $("fnScene").value; L.limit = FUNCTION_ROWS; renderList(); });
 $("fnSearch").addEventListener("input", () => { L.q = $("fnSearch").value; L.limit = FUNCTION_ROWS; renderList(); });
 $("fnMore").onclick = () => { L.limit += MORE_ROWS; renderList(); };
 setInterval(() => {

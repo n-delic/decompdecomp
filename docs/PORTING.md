@@ -978,6 +978,29 @@ them by kind, worst first, under **Calls agree with what they call**. On a racin
 the 19 worst take a result from a void function, and the backwards start was one of them. Putting their declarations
 right while the function still matches makes the C say what the console does.
 
+## Which functions run in each scene (Function trace)
+
+Porting a game, or choosing what to match next, starts with the code that shows: what runs at boot, in the title
+screen, in a menu, in the first minute of play. **Function trace** (Porting tab; N64 games with the reversing
+emulator) runs the user's ROM in mupenRE with an execution break on every function of the project
+(`app/function_trace.py`, `consoles/n64/emulator`). Each break reports once and switches itself off, so thousands of
+them cost little (15,000 breaks over 700 VIs of a retail game: 8 seconds), and at the VI where a scene starts they
+all switch on again, so a function is reported at its first call in each scene.
+
+- Scenes are named by the user, `boot:0,title:300,menu:900` (VIs, 60 a second), with the same controller script as the
+  other emulator checks to reach them; without names the boot, the title or intro and a scene at each press at least
+  five seconds on.
+- The trace is kept per project (`function_trace`, `function_trace_runs` in the project's database): the first VI of each
+  function in each scene. A new run replaces it; Stop keeps nothing, since half a run would say the rest never ran.
+- The function list gets a **Runs at** column (the first scene a function runs in, all of them on hover) and a scene
+  filter (any scene, one scene, never reached). The card in Porting counts each scene's functions, how many are still
+  to do and how many ran there first; each count opens the list in the side drawer.
+- Agents: a function's brief says which scenes it runs in, and `get_function_trace` lists the scenes, or a scene's
+  functions earliest first (open ones by default), to pick what to match or port next.
+- A function the run never reaches is not dead: only this input did not get there. Functions that share an address
+  (overlays) share a trace. Over 15,000 functions the first by address are watched (the core holds 16,384
+  breakpoints).
+
 ## Where it lives in the code
 
 - `src/decompnet/port/`: what every console shares (readiness report, data claims, the port-fix task and its

@@ -413,19 +413,25 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
         max_hits: int = 200, expansion_pak: bool = False, controller_pak: bool = False, timeout: float = 1800,
         record: tuple[Path, int] | None = None, stop=lambda: False, on_record=None, pending: int = 0, on_call=None, on_call_progress=None,
         frame_dumps: dict[int, Path] | None = None, vi_frame_dumps: dict[int, Path] | None = None, input_clock: str = "vi", extra_env: dict[str, str] | None = None, saves: Path | None = None,
-        patches: dict[int, int] | None = None) -> Run:
+        patches: dict[int, int] | None = None, first_only: bool = False,
+        scenes: tuple[int, ...] | list[int] = ()) -> Run:
     """Run the user's ROM in the reversing emulator for `vis` vertical interrupts. `inputs`: the input script
     (input.c), timed in retraces or, with `input_clock` "frames", in the game's frames (its graphics tasks); `dumps`:
     {vi: file}; `frame_dumps`: {frame: file}; `vi_frame_dumps`: {vi: file}, the first task at or after the VI. Both task dumps capture RDRAM when the game submits it; `watches`: (physical address, length) write breakpoints; `breaks`: virtual
     addresses to stop at (breakpoints need the slower pure interpreter). `saves`: a folder the game's saves are read
     from and written to; without one the run has an empty folder of its own, removed after it. `patches`: {virtual address:
-    word} held in RDRAM from the first retrace (the pure interpreter runs it: slower, and never a stale cache)"""
+    word} held in RDRAM from the first retrace (the pure interpreter runs it: slower, and never a stale cache).
+    `first_only`: each break
+    is reported once and then switched off, so thousands of them (every function of a game: app/function_trace.py) cost
+    the run almost nothing; `scenes`: VIs at which every break is switched on again, to be reported once more in the
+    scene that starts there. Breaks given this way reach the frontend in a file, not the environment."""
     folder = installed()
     if folder is None:
         raise EmulatorError("The reversing emulator isn't installed: install mupenRE under Compilers & tools → Tools (it builds from its source).")
     env = {**os.environ, "EMU_VIS": str(vis), "EMU_MAX": str(max_hits), "EMU_FROM": str(report_from)}
-    for key in ("EMU_INPUT", "EMU_DUMP", "EMU_WATCH", "EMU_BREAK", "EMU_8MB", "EMU_FRAME_DUMP", "EMU_INPUT_CLOCK",
-                "EMU_VI_FRAME_DUMP", "EMU_CALL_SOCKET", "EMU_RECORD", "EMU_RECORD_PENDING", "EMU_MEMPAK", "EMU_PATCH"):
+    for key in ("EMU_INPUT", "EMU_DUMP", "EMU_WATCH", "EMU_BREAK", "EMU_BREAK_FILE", "EMU_FIRST", "EMU_SCENES", "EMU_8MB",
+                "EMU_FRAME_DUMP", "EMU_INPUT_CLOCK", "EMU_VI_FRAME_DUMP", "EMU_CALL_SOCKET", "EMU_RECORD",
+                "EMU_RECORD_PENDING", "EMU_MEMPAK", "EMU_PATCH"):
         env.pop(key, None)
     if input_clock == "frames":
         env["EMU_INPUT_CLOCK"] = "frames"
@@ -440,10 +446,14 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
         env["EMU_DUMP"] = ",".join(f"{vi}:{Path(p).resolve()}" for vi, p in sorted(dumps.items()))
     if watches:
         env["EMU_WATCH"] = ",".join(f"{a & 0x1FFFFFFF:X}:{n:X}" for a, n in watches)
-    if breaks:
+    if breaks and not first_only:
         env["EMU_BREAK"] = ",".join(f"{a & 0xFFFFFFFF:X}" for a in breaks)
     if patches:
         env["EMU_PATCH"] = ",".join(f"{a & 0xFFFFFFFF:X}:{w & 0xFFFFFFFF:X}" for a, w in sorted(patches.items()))
+    if first_only:
+        env["EMU_FIRST"] = "1"
+        if scenes:
+            env["EMU_SCENES"] = ",".join(str(int(v)) for v in scenes)
     if expansion_pak:
         env["EMU_8MB"] = "1"
     if controller_pak:
@@ -459,6 +469,10 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
     env['EMU_DATA'] = str(folder.resolve())
     with tempfile.TemporaryDirectory(prefix="decomp-emulator-") as tmp:  # its configuration and anything it writes
         env["EMU_CONFIG"] = tmp
+        if breaks and first_only:  # (a game's thousands of functions are more than one environment string holds)
+            listing = Path(tmp) / "breaks.txt"
+            listing.write_text(",".join(f"{a & 0xFFFFFFFF:X}" for a in breaks))
+            env["EMU_BREAK_FILE"] = str(listing)
         stream_stop, stream_errors, stream_thread, server = threading.Event(), [], None, None
         if on_call is not None:
             path = str(Path(tmp) / 'calls.sock')

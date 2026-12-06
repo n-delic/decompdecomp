@@ -181,6 +181,7 @@ function renderPortReadiness(report) {
   renderRecompileDiscoveries(report.recomp);
   portRenderedSlug = S.slug;
   attachPlay(report.play);
+  renderTraceCard(report);
   const todo = $("portBlockers");
   todo.replaceChildren(...report.blockers.map((b) => { const li = document.createElement("li"); li.textContent = b; return li; }));
   $("portReady").textContent = report.ready ? "Nothing found in the way of a port." : "Next, in order";

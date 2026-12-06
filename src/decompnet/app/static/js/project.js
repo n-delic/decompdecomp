@@ -108,7 +108,7 @@ async function openProject(slug, tab = "overview") {
   $("mapHint").textContent = fork ? "Every square is a function, grouped by source file. Click one to see it." : "Every square is a function, in ROM order. Click one to see it.";
   $("thAddr").textContent = fork ? "File" : "Address";
   groups.clear(); S.claimSig = "";
-  L.q = ""; L.filter = "all"; L.limit = FUNCTION_ROWS; $("fnSearch").value = "";
+  L.q = ""; L.filter = "all"; L.scene = "all"; S.trace = null; L.limit = FUNCTION_ROWS; $("fnSearch").value = "";
   $("instrEdit").value = S.ov.instructions || "";
   renderClaimOrder(S.ov);
   renderRoutingExperiment(S.ov);

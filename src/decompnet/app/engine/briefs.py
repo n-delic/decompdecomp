@@ -737,6 +737,15 @@ class BriefMixin:
             logging.getLogger("decompdecomp").exception("reading call hints failed")
             return []
 
+    def _trace_brief(self, fn, proj) -> list[str]:
+        """Which scenes of the game this function runs in, when the game was traced (app/function_trace.py)."""
+        from .. import function_trace
+        try:
+            return function_trace.brief_lines(self, proj, fn)
+        except Exception:  # a hint is never worth failing the brief
+            logging.getLogger("decompdecomp").exception("reading the function trace failed")
+            return []
+
     def _neighbour_level_brief(self, fn, proj) -> list[str]:
         """The level most of its nearest matched neighbours share, when it isn't its own (app/neighbour_levels.py)."""
         from .. import neighbour_levels
@@ -882,7 +891,7 @@ class BriefMixin:
         # the brief's sections after those: one method each, (fn, proj) -> its lines (none when it has nothing to say);
         # _struct_brief (layouts.py): its pointer arguments' likely structs
         for section in (self._debug_brief, self._class_brief, self._types_brief, self._compiler_brief, self._struct_brief,
-                        self._call_hints_brief, self._neighbour_level_brief):
+                        self._call_hints_brief, self._neighbour_level_brief, self._trace_brief):
             lines += section(fn, proj)
         twin = self._twin_lines(proj, fn) if fn["status"] != "matched" else []
         lines += twin

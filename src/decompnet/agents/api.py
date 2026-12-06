@@ -842,6 +842,12 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                                 input=st("controller script vi:A+START,vi:...; none: the game sits at its title"),
                                 length=it("bytes to watch from target (write)"), max_hits=it("1-200 (40)"),
                                 expansion_pak=bo("8 MB instead of 4"))),
+        "get_function_trace": ("Which of the game's functions run in each scene (boot, title, menu, gameplay), from a "
+                               "recorded run in the reversing emulator (N64). No scene: each scene's count. A scene "
+                               "(name or number): its functions, earliest first, with those no earlier scene runs. "
+                               "Find the code behind what is on screen, and what to match or port first.",
+                               s(scene=st("scene name or number; empty lists the scenes"),
+                                 status=st("open (default), matched or all"), limit=it("1-500 (40)"))),
         "get_class": ("C++ class layout found in the game's code: fields by offset and virtual functions by slot. "
                       "Give a vtable address or one of its functions; empty lists the classes.",
                       s(what=st("vtable address, or a virtual function / constructor"))),

@@ -1159,6 +1159,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Rebuildable export (ROM modes also create a verified local Git repository on new import) | ✓ | ✓ | ✓ | — | — | ✓ | ✓ | the project | the project (`ninja rebuild`) | the project (`ninja rebuild` writes your default.xbe back, byte for byte) | — not checked | the project | the project |
 | Set up as a project folder (import checkbox or Export panel; guessed `units.json`; edits to `src/<segment>/<function>.c` judged by the ROM judge on Refresh) | ✓ demo: 14 of 16 files found | ✓ demo: 1 of 18 files found (no padding between objects) | ✓ demo: 1 of 18 files found (functions padded like files) | — | — | — offered; demo not run (no PSP compiler build for Apple Silicon) | — | the project | the project | — | — | the project | the project |
 | The reversing emulator for agents (`watch_in_emulator`: which code writes an address, what a function is called with, on the user's ROM) | ✓ mupenRE (Linux, macOS) | — no emulator pinned yet | — no emulator pinned yet | — | — | — no emulator pinned yet | — | — no emulator pinned yet | — no emulator pinned yet | — | — | — no emulator pinned yet | — no ROM to run |
+| Function trace: which functions run in each scene (Porting, Function trace: a "Runs at" column and scene filter in the function list, a line in each brief, `get_function_trace`) | ✓ mupenRE (Linux, macOS) | — needs a PS1 emulator with breakpoints | — needs a PS2 emulator with breakpoints | — | — | — needs a PSP emulator with breakpoints | — | — needs a GameCube/Wii emulator with breakpoints | — needs a way to run the program with a break on each function | — | — | — | — no ROM to run |
 | Code the game loads, found by running it (import and Reimport, consoles/n64/loaded_code.py) | ✓ when mupenRE is installed | — no emulator pinned yet | — no emulator pinned yet | — | — | — no emulator pinned yet | — | — no emulator pinned yet | — no emulator pinned yet | — | — | — no emulator pinned yet | — no ROM to run |
 | Static recompile (N64Recomp, docs/N64RECOMP.md phase 0) | ✓ N64Recomp (Linux, macOS; bounded native-crash isolation, explicit stubs) | — no recompiler pinned | — no recompiler pinned | — | — | — no recompiler pinned | — | — no recompiler pinned | — no recompiler pinned | — | — | — no recompiler pinned | — no ROM to recompile |
 | Behaviour checked against the original (`compare_behaviour`, docs/N64RECOMP.md phase 1) | ✓ (recorded in mupenRE, run through N64Recomp's C and the WebAssembly port's) | — no emulator or recompiler yet | — no emulator or recompiler yet | — | — | — no emulator or recompiler yet | — | — no emulator or recompiler yet | — no emulator or recompiler yet | — | — | — no emulator or recompiler yet | — no ROM to run |
@@ -2887,6 +2888,14 @@ Phases:
 - the WebAssembly port with recomp where there's no matched C, with bridges generated from `sigs.txt`;
 - N64ModernRuntime native ports;
 - functions swapped to decompiled C as they match and pass their tests.
+
+### The function trace on other consoles
+
+The function trace (`app/function_trace.py`) needs `Console.emulator` with `run(..., breaks=, first_only=, scenes=)`: a
+break on every function that reports once per scene. N64 has it (mupenRE). Another console gets it when its emulator
+can break on execution: the frontend's `EMU_FIRST`, `EMU_SCENES` and `EMU_BREAK_FILE` (consoles/n64/emulator/frontend.c)
+are the model. Left on N64: scenes found by themselves (from the game's own state, not VIs the user names), and a
+trace that follows overlays loaded at the same address as separate functions.
 
 ### The reversing emulator for agents, ports and other platforms
 

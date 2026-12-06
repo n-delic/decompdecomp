@@ -41,6 +41,9 @@ c.applyClaims(false);assert.equal(vm.runInContext('fnState(S.map[0])',c),'matche
 const els=new Map();c.$=id=>{if(!els.has(id))els.set(id,{hidden:false,innerHTML:'',textContent:''});return els.get(id);};
 c.document={querySelectorAll:()=>[]};c.hex8=n=>'0x'+Number(n).toString(16);c.plural=(n,word)=>`${n} ${word}${n===1?'':'s'}`;
 c.pctOf=(score,n)=>100*(1-score/(n*100));c.pctText=n=>`${n.toFixed(1)}%`;
+c.api=async()=>({ran:false});c.S.slug=null;  // no project open: the trace stays out of the list until one has a trace
+source=fs.readFileSync(path.join(root,'function-trace.js'),'utf8');
+vm.runInContext(source.slice(source.indexOf('let traceLoading'),source.indexOf('/* ----------------------------------------------------------------- the Porting card')),c);
 source=fs.readFileSync(path.join(root,'function.js'),'utf8');
 vm.runInContext(source.slice(source.indexOf('const FUNCTION_ROWS'),source.indexOf('const fnState =')),c);
 vm.runInContext(source.slice(source.indexOf('const STATE_RANK'),source.indexOf('$("fnFilter").addEventListener')),c);
@@ -61,3 +64,23 @@ assert(c.selectionFields({strategy:'finishing',max_insns:350}).includes('value="
 assert(c.selectionFields({strategy:'finishing',max_insns:350}).includes('value="350"'));
 fields['[data-selection-size]'].value = '3.5';
 assert.throws(()=>c.readSelection({querySelector:s=>fields[s]}), /maximum instructions/);
+
+c.esc=(t)=>String(t).replace(/[&<>"']/g,(ch)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[ch]);  // (the page's own)
+// The function trace: a "Runs at" column and a scene filter, once the project has a trace.
+c.S.slug='g';c.S.trace={slug:'g',data:{ran:true,reached:1,scenes:[{index:0,name:'boot',functions:0},{index:1,name:'menu <b>',functions:1}],
+  functions:{[0x80001000]:[0b10,950]}}};
+c.S.map[0].vram=0x80001000;c.S.map.push({name:'other',insns:10,best:null,i:1,vram:0x80002000,status:'open'});
+els.get('fnScene').hidden=true;vm.runInContext("L.filter='all'",c);c.renderList();
+assert.equal(els.get('fnScene').hidden,false);assert.equal(els.get('thRuns').hidden,false);
+assert(els.get('fnScene').innerHTML.includes('Runs in menu &lt;b&gt; (1)'),els.get('fnScene').innerHTML);
+assert(els.get('fnScene').innerHTML.includes('Never reached (1)'));
+assert(els.get('fnRows').innerHTML.includes('menu &lt;b&gt;'),'the first scene a function runs in is named, escaped');
+assert(!els.get('fnRows').innerHTML.includes('<b>'));
+vm.runInContext("L.scene='never'",c);c.renderList();
+assert(els.get('fnRows').innerHTML.includes('data-fn="other"')&&!els.get('fnRows').innerHTML.includes('data-fn="fn"'));
+els.get('fnScene').value='1';vm.runInContext("L.scene='1'",c);c.renderList();
+assert(els.get('fnRows').innerHTML.includes('data-fn="fn"')&&!els.get('fnRows').innerHTML.includes('data-fn="other"'));
+vm.runInContext("L.scene='all';L.sort='runs';L.dir=-1",c);c.renderList();  // never reached sorts last whichever way
+assert(els.get('fnRows').innerHTML.indexOf('data-fn="fn"')<els.get('fnRows').innerHTML.indexOf('data-fn="other"'));
+c.S.trace={slug:'g',data:{ran:false}};c.renderList();
+assert.equal(els.get('fnScene').hidden,true);assert.equal(els.get('thRuns').hidden,true);

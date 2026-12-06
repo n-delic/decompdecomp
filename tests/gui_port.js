@@ -11,7 +11,7 @@ function element(){return {open:false,disabled:false,hidden:false,textContent:''
 function setup(){
   const nodes=new Map(),calls=[],bodies=[];
   const values={App:'app',Window:'window',Web:'web',WebSimd:'simd',Ios:'ios',Miyoo:'miyoo',SteamDeck:'steamdeck',Retroid:'retroid',Android:'android'};
-  const c=vm.createContext({console,Map,Promise,Error,Number,encodeURIComponent,S:{slug:'a'},
+  const c=vm.createContext({console,Map,Promise,Error,Number,encodeURIComponent,S:{slug:"a"},renderTraceCard(){},
     $:id=>{if(!nodes.has(id))nodes.set(id,{...element(),value:values[id.slice(10)]});return nodes.get(id);},document:{createElement:element,createDocumentFragment:element,addEventListener(k,f){c.docListeners[k]=f;}},docListeners:{},
     api(url,opts){
       if(url.startsWith('/api/recompile?'))return c.recompileStatus(url);

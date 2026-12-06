@@ -555,6 +555,32 @@ def register(app: App) -> None:
             return {"job": jobs.start("render-scan", lambda log: render_scan.scan(
                 net, slug, seconds=seconds, every=every, input=text, log=log), project=slug)}
 
+    def p_function_trace(slug, request, data):
+        """The function trace (app/function_trace.py): GET the saved one (each scene's counts, and each traced
+        function's scenes) with the running job; POST runs the game with a break on every function in the
+        background (Stop keeps nothing of the run); `clear` forgets the saved one."""
+        from .. import function_trace
+        if request.method == "GET":
+            with net.progress.view():
+                saved = function_trace.view(net, slug)
+            return {**saved, "job": jobs.active(("function-trace",), project=slug)}
+        if data.get("clear"):
+            with net.progress.view():
+                function_trace.clear(net, slug)
+            return {"ok": True}
+        try:
+            vis = int(data.get("vis") or 3600)
+        except (TypeError, ValueError):
+            raise NetworkError("How far to run is a number of VIs (60 a second)") from None
+        text, scenes = str(data.get("input") or "")[:20000], str(data.get("scenes") or "")[:2000]
+        function_trace.parse_scenes(scenes, vis, text)  # (a mistake in them is said now, not by the job)
+        with jobs._lock:
+            if (running := jobs.active(("function-trace",), project=slug)):  # a second click follows the run
+                return {"job": running["id"]}
+            return {"job": jobs.start("function-trace", lambda log: function_trace.run_trace(
+                net, slug, vis, text, scenes, bool(data.get("expansion_pak")), log), project=slug,
+                cancel_message="Tracing stopped; nothing was kept.")}
+
     def p_picture_check(slug, request, data):
         """Check pictures: the port's pictures against the console's at chosen graphics tasks (app/picture_check.py),
         in the background; Stop keeps nothing of the run."""
@@ -665,6 +691,7 @@ def register(app: App) -> None:
         report["play"] = {"job": jobs.active(("play",), project=slug), "url": play.running(slug),
                           "export_job": jobs.active(("play-export",), project=slug),
                           "behaviour_job": jobs.active(("behaviour-check",), project=slug),
+                          "trace_job": jobs.active(("function-trace",), project=slug),
                           "render_scan_job": jobs.active(("render-scan",), project=slug),
                           "pictures_job": jobs.active(("picture-check",), project=slug),
                           "state_job": jobs.active(("state-check",), project=slug),
@@ -1785,6 +1812,7 @@ def register(app: App) -> None:
         "/api/asset-extract": (p_asset_extract, ["POST"]),
         "/api/recompile": (port_recompile, ["GET", "POST"]),
         "/api/behaviour-check": (p_behaviour_check, ["POST"]),
+        "/api/function-trace": (p_function_trace, ["GET", "POST"]),
         "/api/render-scan": (p_render_scan, ["GET", "POST"]),
         "/api/picture-check": (p_picture_check, ["POST"]),
         "/api/picture-check/image": (g_picture_image, ["GET"]),

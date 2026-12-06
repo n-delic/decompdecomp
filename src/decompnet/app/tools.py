@@ -476,6 +476,11 @@ def _watch_in_emulator(net: RomNetwork, slug: str, *args) -> str:
     return watch(net, slug, *args)
 
 
+def _get_function_trace(net: RomNetwork, slug: str, scene: str = "", status: str = "open", limit: int = 40) -> str:
+    from .function_trace import describe
+    return describe(net, slug, scene, status, limit)
+
+
 def _port_readiness(net: RomNetwork, slug: str) -> str:
     """The port readiness report as text (port/readiness.py)."""
     from ..port.readiness import describe, readiness
@@ -794,6 +799,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
         net.compiler_map_text(slug, bool(survey), bool(check_ranges)),
     "list_functions": lambda net, agent, slug, status="open", limit=40: net.list_functions(slug, status, limit),
     "port_readiness": lambda net, agent, slug: _port_readiness(net, slug),
+    "get_function_trace": lambda net, agent, slug, scene="", status="open", limit=40:
+        _get_function_trace(net, slug, scene, status, limit),
     "compare_candidate_behaviour": _candidate_behaviour,
     "get_call_hints": lambda net, agent, slug, function, calls=4, vis=3600, from_vi=0, input="",
         expansion_pak=False: _get_call_hints(net, slug, function, calls, vis, from_vi, input, expansion_pak),
@@ -836,7 +843,7 @@ HANDLERS: dict[str, Callable[..., str]] = {
 READ_ONLY = frozenset({"search_repair_examples", "get_repair_examples", "get_search_brief","get_boundary_evidence", "get_claims", "resolve_addresses", "project_info", "get_function", "last_diff", "get_context", "read_data", "get_class",
                        "guess_struct", "compiler_map", "list_functions", "search_flags", "search_notes",
                        "find_similar", "get_callers", "search_learnings", "compiler_source", "guide", "read_file", "search_code", "file_status", "standins_for",
-                       "port_readiness", "get_data_unit", "check_for_pc", "watch_in_emulator"})
+                       "port_readiness", "get_data_unit", "check_for_pc", "watch_in_emulator", "get_function_trace"})
 
 # Read-only tools that read a function's saved C or the headers: they read the saved folder first (an edit made there
 # is imported and judged before it's shown) and wait during a recheck for its evidence. Other reads don't.
@@ -858,7 +865,7 @@ REPAIR_CAPTURE_TOOLS = frozenset({'compile_and_diff', 'compile_patch', 'compile_
                                  'edit_file', 'edit_context', 'redraft'})
 
 
-ROM_ONLY = {"set_global_type","watch_in_emulator","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
+ROM_ONLY = {"set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
             # GCC pass dumps and the standalone judge worker are ROM-mode (compiler_passes.py, score_permutations.py)
             "compiler_passes", "score_permutations", "prove_chain"}
 FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done", "tidy_file",
@@ -1861,6 +1868,17 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
         answers "still running": call again with the same arguments. Changes nothing."""
         return await run(ctx, "watch_in_emulator", target=target, kind=kind, vis=vis, from_vi=from_vi, input=input,
                          length=length, max_hits=max_hits, expansion_pak=expansion_pak)
+
+    @tool
+    async def get_function_trace(ctx: Context, scene: str = "", status: str = "open", limit: int = 40) -> str:
+        """Which of the game's functions run in each scene (boot, title, menu, gameplay), from a recorded run of the
+        user's ROM in the reversing emulator (N64 for now; the user records it in Porting, Function trace). Without
+        scene: each scene and how many functions ran in it. With scene (its name or number): its functions, the ones
+        that run earliest first, with "first seen here" for those no earlier scene runs; status open (to do), matched
+        or all. Use it to find the code behind what is on screen and to pick what to match or port next: the functions
+        that run in the first minute. A function in no scene is not reached by the run's input, which doesn't make
+        it dead. Reads the saved trace; changes nothing."""
+        return await run(ctx, "get_function_trace", scene=scene, status=status, limit=limit)
 
     @tool
     async def add_note(ctx: Context, text: str, function: str) -> str:

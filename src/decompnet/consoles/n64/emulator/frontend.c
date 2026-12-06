@@ -17,6 +17,11 @@
    EMU_BREAK=addr,…    execution breakpoints (virtual addresses, hex)
    EMU_FROM=vi         report breakpoint hits only from this VI on
    EMU_MAX=n           report at most n hits (200)
+   EMU_BREAK_FILE=path execution breakpoints from a file (hex addresses, commas or white space between), for a game's
+                       thousands of functions that one environment string can't hold
+   EMU_FIRST=1         each execution breakpoint is reported once, then switched off, so the run goes on at full speed
+                       (the function trace: app/function_trace.py); EMU_SCENES=vi,vi,... switches every one back on at
+                       those VIs, so each is reported once more in each scene
    EMU_8MB=1           the Expansion Pak's 8 MB (default 4 MB, what the WebAssembly port's host gives a game)
    EMU_CONFIG=folder   the core's configuration folder (a scratch one: no setting is kept between runs)
    EMU_DATA=folder     the pinned core's read-only ROM database
@@ -65,6 +70,9 @@ static unsigned long hits, max_hits = 200;
 static int expansion;
 static unsigned int breaks[16384], nbreaks;
 static unsigned long recorded_at[16384], recording_left;
+static int first_only, break_slot[16384];
+static char break_off[16384];
+static unsigned int scenes[256], nscenes;
 
 static void debug_cb(void *context, int level, const char *message) {
     (void)context;
@@ -132,6 +140,13 @@ static void apply_patches(void) {
 static void on_vi(unsigned int vi) {
     apply_patches();
     live_gate(vi);
+    for (unsigned int s = 0; s < nscenes; s++)
+        if (scenes[s] == vi)  /* a new scene: every function is reported again at its first call in it */
+            for (unsigned int i = 0; i < nbreaks; i++)
+                if (break_off[i]) {
+                    bkp_command(M64P_BKP_CMD_ENABLE, (unsigned int)break_slot[i], NULL);
+                    break_off[i] = 0;
+                }
     if (getenv("EMU_CALL_SOCKET") && vi % 120 == 0) fprintf(stderr, "call-progress %u\n", vi);
     const char *p = getenv("EMU_DUMP");
     while (p && *p) {
@@ -164,16 +179,30 @@ static void add_breakpoints(void) {
         p = *end == ',' ? end + 1 : end;
     }
     p = getenv("EMU_BREAK");
+    char *file_text = NULL;
+    if (getenv("EMU_BREAK_FILE")) {
+        FILE *bf = fopen(getenv("EMU_BREAK_FILE"), "rb");
+        if (!bf) fprintf(stderr, "error can't read the breakpoints file\n");
+        else {
+            fseek(bf, 0, SEEK_END);
+            long n = ftell(bf);
+            fseek(bf, 0, SEEK_SET);
+            file_text = malloc((size_t)n + 1);
+            if (file_text && fread(file_text, 1, (size_t)n, bf) == (size_t)n) { file_text[n] = 0; p = file_text; }
+            fclose(bf);
+        }
+    }
     while (p && *p && nbreaks < sizeof breaks / sizeof *breaks) {
         char *end;
         unsigned long addr = strtoul(p, &end, 16);
         if (end == p) break;
+        m64p_breakpoint b = {(unsigned int)addr, (unsigned int)addr, M64P_BKP_FLAG_ENABLED | M64P_BKP_FLAG_EXEC};
+        break_slot[nbreaks] = bkp_command(M64P_BKP_CMD_ADD_STRUCT, 0, &b);
         breaks[nbreaks++] = (unsigned int)addr;
         recording_left++;
-        m64p_breakpoint b = {(unsigned int)addr, (unsigned int)addr, M64P_BKP_FLAG_ENABLED | M64P_BKP_FLAG_EXEC};
-        bkp_command(M64P_BKP_CMD_ADD_STRUCT, 0, &b);
         p = *end == ',' ? end + 1 : end;
     }
+    free(file_text);
 }
 
 static void go_on(void) { set_run_state(M64P_DBG_RUNSTATE_RUNNING); step(); }
@@ -317,6 +346,12 @@ static void dbg_update(unsigned int pc) {
             for (int i = 0; i < 4; i++) fprintf(stderr, " %08X", rdram_word((uint32_t)r[4] + 4 * i));
         fputc('\n', stderr);
     }
+    if (r && first_only && vi >= report_from)
+        for (unsigned int i = 0; i < nbreaks; i++)
+            if (breaks[i] == pc && !break_off[i] && break_slot[i] >= 0) {
+                bkp_command(M64P_BKP_CMD_DISABLE, (unsigned int)break_slot[i], NULL);
+                break_off[i] = 1;
+            }
     go_on();
 }
 
@@ -347,13 +382,21 @@ int main(int argc, char **argv) {
     report_from = getenv("EMU_FROM") ? (unsigned)atoi(getenv("EMU_FROM")) : 0;
     if (getenv("EMU_MAX")) max_hits = strtoul(getenv("EMU_MAX"), NULL, 10);
     expansion = getenv("EMU_8MB") != NULL;
+    first_only = getenv("EMU_FIRST") != NULL;
+    for (const char *sp = getenv("EMU_SCENES"); sp && *sp && nscenes < 256;) {
+        char *end;
+        unsigned int at = (unsigned int)strtoul(sp, &end, 10);
+        if (end == sp) break;
+        scenes[nscenes++] = at;
+        sp = *end == ',' ? end + 1 : end;
+    }
     const char *config = getenv("EMU_CONFIG");
     const char *data = getenv("EMU_DATA");
     if (startup(0x020001, config, data ? data : config, NULL, debug_cb, NULL, NULL) != M64ERR_SUCCESS) {
         fprintf(stderr, "error the core didn't start\n");
         return 1;
     }
-    int debugger = getenv("EMU_WATCH") != NULL || getenv("EMU_BREAK") != NULL;
+    int debugger = getenv("EMU_WATCH") != NULL || getenv("EMU_BREAK") != NULL || getenv("EMU_BREAK_FILE") != NULL;
     ptr_ConfigOpenSection open_section = (ptr_ConfigOpenSection)dlsym(core, "ConfigOpenSection");
     ptr_ConfigSetParameter set_param = (ptr_ConfigSetParameter)dlsym(core, "ConfigSetParameter");
     m64p_handle section;
