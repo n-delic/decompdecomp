@@ -87,7 +87,7 @@ def test_the_menu_keeps_its_choices_moves_between_rows_and_paints_over_the_game(
 def test_the_window_opens_the_menu_with_tab_or_f1_and_the_game_gets_no_input_while_it_is_open():
     text = (KIT / "window" / "sdl.c").read_text()
     assert '#include "settings.h"' in text and "S_TAB" in text and "S_F1" in text
-    assert "if (port_menu.open) { b = 0;" in text  # the menu has the keys
+    assert "if (port_menu.open) memset(pb, 0" in text  # the menu has the keys
     assert "(renderer || rt64_menu) && (code == S_TAB" in text  # offered only where something draws it
 
 

@@ -1194,10 +1194,31 @@ u32 w2c_env_0x5F_builtin_mips_debug_break(struct w2c_env *e) { (void)e; return 0
 /* ---------------------------------------------------------------- controllers, saves */
 
 static uint16_t buttons;
+/* The controllers (docs/PORTING.md, "Controllers and rumble"). The first is always plugged in (keyboard, touch, scripts);
+   one more for each gamepad the window (live.c) says is plugged into that port. The hosts with only one controller
+   (the browser view, the Check tools, lockstep runs, Android, Miyoo) have no hooks, so the game sees what it always
+   saw: one controller and no pak. A Rumble Pak is plugged into a controller whose gamepad can shake, when the player
+   chose it, and answers the game's own detection (osMotorInit). */
+__attribute__((weak)) int port_live_pad(int i, uint16_t *buttons, int8_t *x, int8_t *y) { (void)i; (void)buttons; (void)x; (void)y; return 0; }
+__attribute__((weak)) int port_live_rumble_ok(int ch) { (void)ch; return 0; }
+__attribute__((weak)) void port_live_rumble(int ch, int on) { (void)ch; (void)on; }
+static int pad_plugged(int i) {
+    uint16_t b; int8_t x, y;
+    return i == 0 || (i > 0 && i < 4 && port_live_pad(i, &b, &x, &y));
+}
+static int pad_pak(int i) { return i >= 0 && i < 4 && pad_plugged(i) && port_live_rumble_ok(i); }
+static void controller_status(u32 status) { /* OSContStatus[4]: type, status (the pak), errno */
+    for (int i = 0; i < 4; i++) {
+        wbe16(status + 4 * i, pad_plugged(i) ? 5 : 0);
+        M[status + 4 * i + 2] = pad_pak(i) ? 1 : 0;
+        M[status + 4 * i + 3] = pad_plugged(i) ? 0 : 8;
+    }
+}
 u32 w2c_env_osContInit(struct w2c_env *e, u32 mq, u32 bits, u32 status) {
     (void)e; (void)mq;
-    M[bits] = 1;
-    for (int i = 0; i < 4; i++) { wbe16(status + 4 * i, i == 0 ? 5 : 0); M[status + 4 * i + 2] = 0; M[status + 4 * i + 3] = i == 0 ? 0 : 8; }
+    M[bits] = 0;
+    for (int i = 0; i < 4; i++) if (pad_plugged(i)) M[bits] |= (uint8_t)(1u << i);
+    controller_status(status);
     return 0;
 }
 static void si_done(uint32_t mq) { if (!post_event(EV_SI) && mq) put(mq, 0, 0, 0); }
@@ -1269,9 +1290,13 @@ void w2c_env_osContGetReadData(struct w2c_env *e, u32 pad) {
         if (log) { fprintf(log, "PAD %lu %04X\n", (unsigned long)gfx_tasks, buttons); fclose(log); }
     }
     for (int i = 0; i < 4; i++) {
-        wbe16(pad + 6 * i, i == 0 ? buttons : 0);
-        M[pad + 6 * i + 2] = i == 0 ? (uint8_t)stick_x : 0; M[pad + 6 * i + 3] = i == 0 ? (uint8_t)stick_y : 0;
-        M[pad + 6 * i + 4] = i == 0 ? 0 : 8;
+        uint16_t b = 0; int8_t sx = 0, sy = 0;
+        int plugged = i == 0;
+        if (i == 0) { b = buttons; sx = stick_x; sy = stick_y; }
+        else plugged = pad_plugged(i) && port_live_pad(i, &b, &sx, &sy);
+        wbe16(pad + 6 * i, plugged ? b : 0);
+        M[pad + 6 * i + 2] = plugged ? (uint8_t)sx : 0; M[pad + 6 * i + 3] = plugged ? (uint8_t)sy : 0;
+        M[pad + 6 * i + 4] = plugged ? 0 : 8;
     }
 }
 /* The cartridge's save EEPROM: 4 Kbit, 64 blocks of 8 bytes, kept in a file (PORT_SAVE=path, else game.eep in the
@@ -1368,7 +1393,7 @@ static int si_register(uint32_t addr, int write, uint32_t value, uint32_t *read)
 u32 w2c_env_osContStartQuery(struct w2c_env *e, u32 mq) { (void)e; si_done(mq); return 0; }
 void w2c_env_osContGetQuery(struct w2c_env *e, u32 status) {
     (void)e;
-    for (int i = 0; i < 4; i++) { wbe16(status + 4 * i, i == 0 ? 5 : 0); M[status + 4 * i + 2] = 0; M[status + 4 * i + 3] = i == 0 ? 0 : 8; }
+    controller_status(status);
     return;
 }
 u32 w2c_env_osEepromProbe(struct w2c_env *e, u32 mq) { (void)e; (void)mq; return 1; } /* EEPROM_TYPE_4K */
@@ -1403,10 +1428,32 @@ u32 w2c_env_osEepromLongRead(struct w2c_env *e, u32 mq, u32 address, u32 buffer,
 u32 w2c_env_osEepromLongWrite(struct w2c_env *e, u32 mq, u32 address, u32 buffer, u32 bytes) {
     (void)e; (void)mq; return eeprom_write_bytes(address & 0xFF, buffer, bytes);
 }
-u32 w2c_env_osMotorInit(struct w2c_env *e, u32 mq, u32 pfs, u32 ch) { (void)e; (void)mq; (void)pfs; (void)ch; return 1; }
-u32 w2c_env_0x5F_osMotorAccess(struct w2c_env *e, u32 pfs, u32 on) { (void)e; (void)pfs; (void)on; return 1; }
-u32 w2c_env_osPfsIsPlug(struct w2c_env *e, u32 mq, u32 pattern) { (void)e; (void)mq; M[pattern] = 0; return 0; }
-u32 w2c_env_osPfsInitPak(struct w2c_env *e, u32 mq, u32 pfs, u32 ch) { (void)e; (void)mq; (void)pfs; (void)ch; return 1; }
+/* The Rumble Pak, through the game's own detection: osMotorInit fills the game's OSPfs (status at 0, queue at 4, channel at 8,
+   libultra's layout) as libultra does, and the game's later osMotorAccess calls shake that port's gamepad. With no pak in
+   the port it answers PFS_ERR_NOPACK (1), as before. */
+#define PFS_MOTOR_INITIALIZED 8u
+u32 w2c_env_osMotorInit(struct w2c_env *e, u32 mq, u32 pfs, u32 ch) {
+    (void)e;
+    if (!pad_pak((int)ch)) return 1;
+    wbe32(pfs, PFS_MOTOR_INITIALIZED); wbe32(pfs + 4, mq); wbe32(pfs + 8, ch);
+    port_live_rumble((int)ch, 0);
+    return 0;
+}
+u32 w2c_env_0x5F_osMotorAccess(struct w2c_env *e, u32 pfs, u32 on) {
+    (void)e;
+    uint32_t status = be32(pfs), ch = be32(pfs + 8);
+    if (!(status & PFS_MOTOR_INITIALIZED) || ch > 3) return 5; /* PFS_ERR_INVALID: not initialised */
+    port_live_rumble((int)ch, (int)(on & 1));
+    return 0;
+}
+u32 w2c_env_osPfsIsPlug(struct w2c_env *e, u32 mq, u32 pattern) {
+    (void)e; (void)mq;
+    M[pattern] = 0;
+    for (int i = 0; i < 4; i++) if (pad_pak(i)) M[pattern] |= (uint8_t)(1u << i);
+    return 0;
+}
+/* a Rumble Pak is not a Controller Pak: PFS_ERR_DEVICE (11) there, PFS_ERR_NOPACK (1) with nothing plugged in */
+u32 w2c_env_osPfsInitPak(struct w2c_env *e, u32 mq, u32 pfs, u32 ch) { (void)e; (void)mq; (void)pfs; return pad_pak((int)ch) ? 11 : 1; }
 /* no Controller Pak (osPfsInitPak said so): PFS_ERR_NOPACK, as a console with none answers */
 u32 w2c_env_osPfsNumFiles(struct w2c_env *e, u32 pfs, u32 max, u32 used) { (void)e; (void)pfs; (void)max; (void)used; return 1; }
 u32 w2c_env_osPfsFreeBlocks(struct w2c_env *e, u32 pfs, u32 left) { (void)e; (void)pfs; (void)left; return 1; }
@@ -1416,7 +1463,11 @@ u32 w2c_env_osPfsFreeBlocks(struct w2c_env *e, u32 pfs, u32 left) { (void)e; (vo
    (osContSetCh, osPfsInit and others were reported "not implemented, skipped"). */
 u32 w2c_env_osContSetCh(struct w2c_env *e, u32 max) { (void)e; (void)max; return 0; } /* how many controllers to scan */
 u32 w2c_env_osContReset(struct w2c_env *e, u32 mq, u32 status) { (void)e; (void)mq; (void)status; return 0; }
-u32 w2c_env_osPfsInit(struct w2c_env *e, u32 mq, u32 pfs, u32 ch) { (void)e; (void)mq; (void)pfs; (void)ch; return 1; }
+u32 w2c_env_osPfsInit(struct w2c_env *e, u32 mq, u32 pfs, u32 ch) {
+    (void)e; (void)mq; (void)pfs;
+    if (pad_pak((int)ch)) return 11; /* a Rumble Pak is no Controller Pak: PFS_ERR_DEVICE */
+    return 1;
+}
 u32 w2c_env_osPfsReFormat(struct w2c_env *e, u32 pfs, u32 mq, u32 ch) { (void)e; (void)pfs; (void)mq; (void)ch; return 1; }
 u32 w2c_env_osPfsChecker(struct w2c_env *e, u32 pfs) { (void)e; (void)pfs; return 1; }
 u32 w2c_env_osPfsRepairId(struct w2c_env *e, u32 pfs) { (void)e; (void)pfs; return 1; }

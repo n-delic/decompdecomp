@@ -53,6 +53,9 @@ void port_sdl_pump(void);
 void port_sdl_tick(void);
 void port_sdl_frame(const uint8_t *rgb, int w, int h);
 int port_sdl_input(uint16_t *buttons, int8_t *x, int8_t *y);
+int port_sdl_pad(int i, uint16_t *buttons, int8_t *x, int8_t *y);
+int port_sdl_rumble_ok(int ch);
+void port_sdl_rumble(int ch, int on);
 void port_sdl_audio(const int16_t *lr, int frames, int hz);
 static unsigned long frame_number;
 static uint16_t live_buttons;
@@ -331,6 +334,15 @@ int port_live_input(uint16_t *buttons, int8_t *x, int8_t *y) {
     pthread_mutex_unlock(&live_lock);
     return 1;
 }
+
+/* The other controllers (host.c's osContInit asks): 1 if a gamepad is plugged into port `i` (1 to 3), with what it holds.
+   The browser view has only the first controller. */
+int port_live_pad(int i, uint16_t *buttons, int8_t *x, int8_t *y) {
+    return window ? port_sdl_pad(i, buttons, x, y) : 0;
+}
+/* Rumble Pak: does port `ch` have one (a gamepad that can shake, the choice on), and the game's motor on or off. */
+int port_live_rumble_ok(int ch) { return window ? port_sdl_rumble_ok(ch) : 0; }
+void port_live_rumble(int ch, int on) { if (window) port_sdl_rumble(ch, on); }
 
 void port_live_audio(const int16_t *lr, int frames, int hz) {
     if (window) { port_sdl_audio(lr, frames, hz); return; }

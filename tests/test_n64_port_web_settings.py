@@ -55,7 +55,7 @@ log.resume = m.input(s.NAV.ACCEPT);                        // Resume closes
 m.open = true; m.row = 1;
 log.right = [m.input(s.NAV.RIGHT).changed, m.get("smooth")];
 log.left = [m.input(s.NAV.LEFT).changed, m.get("smooth")];
-m.row = 7; for (let i = 0; i < 11; i++) m.input(s.NAV.RIGHT);   // eleven choices: back where it began
+m.row = 15; for (let i = 0; i < 11; i++) m.input(s.NAV.RIGHT);   // eleven choices: back where it began
 log.wrap = m.get("volume");
 log.kept = m.kept();
 log.set = [m.set("fullscreen", "ON"), m.set("fullscreen", "ON"), m.set("fullscreen", "MAYBE")];
@@ -63,10 +63,11 @@ log.back = (m.open = true, m.input(s.NAV.BACK).action, m.open);
 console.log(JSON.stringify(log));
 """)
     assert out["start"] == ["30", "SHARP", "OFF", "ON"]
-    assert out["up"] == 8 and out["resume"] == {"changed": None, "action": "resume"}
+    assert out["up"] == 16 and out["resume"] == {"changed": None, "action": "resume"}
     assert out["right"] == ["smooth", "SMOOTH"] and out["left"] == ["smooth", "SHARP"]
     assert out["wrap"] == "30"
-    assert out["kept"] == {"smooth": "SHARP", "aspect": "4:3", "texfilter": "GAME", "fps": "ON", "volume": "30"}  # full screen, resolution and 60 FPS are not kept
+    assert out["kept"] == {"smooth": "SHARP", "aspect": "4:3", "texfilter": "GAME", "fps": "ON", "players": "4", "rumble": "ON",
+                           **{k: "DEFAULT" for k in ("pad_a", "pad_b", "pad_z", "pad_l", "pad_r", "pad_start")}, "volume": "30"}  # full screen, resolution and 60 FPS are not kept
     assert out["set"] == [True, False, False] and out["back"] is False
 
 

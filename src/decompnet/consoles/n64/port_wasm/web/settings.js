@@ -14,6 +14,12 @@ export const ROWS = [
   { section: "Video", key: "texfilter", label: "Texture filter (WebGL)", values: ["GAME", "SHARP", "SMOOTH"], fallback: 0, web: true },
   { section: "Video", key: "fps60", label: "60 FPS", values: ["OFF", "ON"], fallback: 0, keep: false },
   { section: "Video", key: "fps", label: "Show FPS", values: ["OFF", "ON"], fallback: 1 },
+  /* the controllers (pads.js; the options card's "Controls" rows): how many ports, the Rumble Pak, and the console buttons' gamepad buttons */
+  { section: "Controls", key: "players", label: "Controllers", values: ["1", "2", "3", "4"], fallback: 3 },
+  { section: "Controls", key: "rumble", label: "Rumble Pak", values: ["OFF", "ON"], fallback: 1 },
+  ...[["pad_a", "Button A"], ["pad_b", "Button B"], ["pad_z", "Button Z"], ["pad_l", "Button L"], ["pad_r", "Button R"],
+    ["pad_start", "Start"]].map(([key, label]) => ({ section: "Controls", key, label, values: ["DEFAULT", "SOUTH", "EAST", "WEST",
+      "NORTH", "LSHOULDER", "RSHOULDER", "LTRIGGER", "RTRIGGER", "START", "LSTICK", "RSTICK"], fallback: 0 })),
   { section: "Audio", key: "volume", label: "Volume", values: ["0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"],
     fallback: 10 },
 ];

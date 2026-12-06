@@ -35,6 +35,7 @@
 #include "present.h"
 #include "view.h"
 #include "splash.h"
+#include "pads.h"
 
 /* RT64 is loaded only for explicit macOS desktop Play. Keep the ordinary native host free of RT64 links. */
 #if defined(__APPLE__)
@@ -114,6 +115,9 @@ void port_sdl_pump(void) {}
 void port_sdl_tick(void) {}
 void port_sdl_frame(const uint8_t *rgb, int w, int h) { (void)rgb; (void)w; (void)h; }
 int port_sdl_input(uint16_t *buttons, int8_t *x, int8_t *y) { (void)buttons; (void)x; (void)y; return 0; }
+int port_sdl_pad(int i, uint16_t *buttons, int8_t *x, int8_t *y) { (void)i; (void)buttons; (void)x; (void)y; return 0; }
+int port_sdl_rumble_ok(int ch) { (void)ch; return 0; }
+void port_sdl_rumble(int ch, int on) { (void)ch; (void)on; }
 void port_sdl_audio(const int16_t *lr, int frames, int hz) { (void)lr; (void)frames; (void)hz; }
 #else
 #include <dlfcn.h>
@@ -170,6 +174,8 @@ static struct {
     uint64_t (*GetWindowFlags)(void *);
     bool (*SetWindowFullscreen)(void *, bool);
     void *(*OpenGamepad)(uint32_t);
+    bool (*RumbleGamepad)(void *, uint16_t, uint16_t, uint32_t); /* optional: older SDL3 builds may lack it */
+    int (*AddGamepadMappingsFromFile)(const char *);
     void (*CloseGamepad)(void *);
     uint32_t (*GetGamepadID)(void *);
     bool (*GetGamepadButton)(void *, int);
@@ -211,6 +217,8 @@ static int load_sdl(void) {
     SYM(GetGamepadID); SYM(GetGamepadButton); SYM(GetGamepadAxis); SYM(OpenAudioDeviceStream);
     SYM(ResumeAudioStreamDevice); SYM(PutAudioStreamData); SYM(GetAudioStreamQueued); SYM(ClearAudioStream);
     SYM(DestroyAudioStream);
+    *(void **)&sdl.RumbleGamepad = dlsym(lib, "SDL_RumbleGamepad");
+    *(void **)&sdl.AddGamepadMappingsFromFile = dlsym(lib, "SDL_AddGamepadMappingsFromFile");
     SYM(ShowOpenFileDialog); SYM(ShowSimpleMessageBox); SYM(Quit); SYM(GetError);
 #undef SYM
 #ifdef __APPLE__
@@ -221,7 +229,8 @@ static int load_sdl(void) {
 
 /* ---------------------------------------------------------------- the window (the main thread) */
 
-static void *window, *renderer, *texture, *prev_texture, *overlay, *pad;
+static void *window, *renderer, *texture, *prev_texture, *overlay;
+static void *pads[4]; /* the gamepads, one per console port in the order they were plugged in (pads.h) */
 static uint64_t cur_at, prev_at, last_present; /* when the newest and the one before it were made, and the last picture shown */
 static char settings_path[4096];
 static pthread_mutex_t menu_lock = PTHREAD_MUTEX_INITIALIZER; /* the menu's state: the main thread changes it, RT64's render thread paints it */
@@ -234,12 +243,36 @@ static void apply_view(void) {
     sdl.SetRenderLogicalPresentation(renderer, w, h, mode);
     sdl.SetRenderVSync(renderer, ps_value("vsync") ? 1 : 0);
 }
+/* A gamepad plugged in takes the first free port below the "players" choice; one unplugged frees its port. */
+static void pad_added(uint32_t which) {
+    int taken[4];
+    for (int i = 0; i < 4; i++) taken[i] = pads[i] != NULL;
+    int slot = pd_slot(taken, ps_value("players") + 1); /* the row's values are "1" to "4" */
+    if (slot >= 0) pads[slot] = sdl.OpenGamepad(which);
+}
+static void pad_removed(uint32_t which);
+/* extra SDL_GameControllerDB-style mapping lines for pads SDL doesn't know: PORT_GAMEPADDB, else gamecontrollerdb.txt next to the settings */
+static void load_gamepad_db(void) {
+    const char *named = getenv("PORT_GAMEPADDB");
+    char path[4200];
+    if (named && *named) snprintf(path, sizeof path, "%s", named);
+    else {
+        snprintf(path, sizeof path, "%s", settings_path);
+        char *slash = strrchr(path, '/');
+        snprintf(slash ? slash + 1 : path, sizeof path - (size_t)(slash ? slash + 1 - path : 0), "gamecontrollerdb.txt");
+    }
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    fclose(f);
+    if (sdl.AddGamepadMappingsFromFile && sdl.AddGamepadMappingsFromFile(path) < 0) fprintf(stderr, "the gamepad mappings in %s weren't read: %s\n", path, sdl.GetError());
+}
 static void load_settings(void) {
     const char *options = getenv("PORT_OPTIONS"); /* the project's port options: what the rows start as (settings.h) */
     if (options && *options) ps_options(options);
     const char *kept = getenv("PORT_SETTINGS");
     snprintf(settings_path, sizeof settings_path, "%s", kept && *kept ? kept : "settings.ini");
     ps_load(settings_path);
+    load_gamepad_db();
     const char *library = getenv("PORT_RECOMP_UI"); /* recomp-ui's menu model in place of settings.h's own (recomp_ui.h) */
     if (library && *library && !rui_start(library)) fprintf(stderr, "settings menu: the built-in one\n");
 }
@@ -255,8 +288,9 @@ static unsigned fps_frames;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t *frame; /* the newest frame, RGB, from a game thread */
 static int frame_w, frame_h, frame_new;
-static uint16_t held_buttons;
-static int8_t held_x, held_y;
+static uint16_t held_buttons[4];
+static int8_t held_x[4], held_y[4];
+static int held_plugged[4], held_pak[4]; /* a gamepad is on this port; and it can shake (the Rumble Pak the game finds) */
 
 static const char *title(void) {
     const char *t = getenv("PORT_TITLE");
@@ -291,7 +325,7 @@ static void splash_wait(void) {
             memcpy(&which, e.bytes + EV_PAD_WHICH, 4);
             if (e.type == SDL_EVENT_QUIT) quit();
             if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) return;
-            if (e.type == SDL_EVENT_GAMEPAD_ADDED && !pad) pad = sdl.OpenGamepad(which); /* announced once: the game would miss it */
+            if (e.type == SDL_EVENT_GAMEPAD_ADDED) pad_added(which); /* announced once: the game would miss it */
         } while (sdl.PollEvent(&e));
     }
 }
@@ -455,28 +489,47 @@ static void read_controls(void) {
     if (k[S_K]) b |= 0x0004;
     if (k[S_J]) b |= 0x0002;
     if (k[S_L]) b |= 0x0001;
-    if (pad) {
-        static const struct { int button; uint16_t bit; } map[] = {
-            {G_SOUTH, 0x8000}, {G_EAST, 0x4000}, {G_WEST, 0x4000}, {G_NORTH, 0x4000}, {G_START, 0x1000},
-            {G_LSHOULDER, 0x0020}, {G_RSHOULDER, 0x0010}, {G_UP, 0x0800}, {G_DOWN, 0x0400}, {G_LEFT, 0x0200},
-            {G_RIGHT, 0x0100}};
-        for (unsigned i = 0; i < sizeof map / sizeof *map; i++)
-            if (sdl.GetGamepadButton(pad, map[i].button)) b |= map[i].bit;
-        if (sdl.GetGamepadAxis(pad, A_LTRIGGER) > 8000 || sdl.GetGamepadAxis(pad, A_RTRIGGER) > 8000) b |= 0x2000;
-        int sx = axis(sdl.GetGamepadAxis(pad, A_LX)), sy = -axis(sdl.GetGamepadAxis(pad, A_LY));
-        if (sx) x = sx;
-        if (sy) y = sy;
-        int cx = sdl.GetGamepadAxis(pad, A_RX), cy = sdl.GetGamepadAxis(pad, A_RY);
-        if (cx > 16384) b |= 0x0001;
-        if (cx < -16384) b |= 0x0002;
-        if (cy > 16384) b |= 0x0004;
-        if (cy < -16384) b |= 0x0008;
+    uint16_t pb[4] = {b, 0, 0, 0};
+    int px[4] = {x, 0, 0, 0}, py[4] = {y, 0, 0, 0}, plugged[4] = {1, 0, 0, 0}, pak[4] = {0, 0, 0, 0};
+    int choice[PT_TARGETS] = {ps_value("pad_a"), ps_value("pad_b"), ps_value("pad_z"), ps_value("pad_l"), ps_value("pad_r"),
+                              ps_value("pad_start")};
+    static const int source_button[PD_SOURCES] = {G_SOUTH, G_EAST, G_WEST, G_NORTH, G_LSHOULDER, G_RSHOULDER, -1, -1, G_START,
+                                                  G_LSTICK, G_RSTICK};
+    int rumble = ps_value("rumble");
+    for (int i = 0; i < 4; i++) {
+        void *g = pads[i];
+        if (!g) continue;
+        plugged[i] = 1;
+        pak[i] = rumble && sdl.RumbleGamepad != NULL;
+        uint16_t held = 0;
+        for (int k = 0; k < PD_SOURCES; k++)
+            if (source_button[k] >= 0 && sdl.GetGamepadButton(g, source_button[k])) held |= (uint16_t)(1u << k);
+        if (sdl.GetGamepadAxis(g, A_LTRIGGER) > 8000) held |= 1u << PD_LTRIGGER;
+        if (sdl.GetGamepadAxis(g, A_RTRIGGER) > 8000) held |= 1u << PD_RTRIGGER;
+        pb[i] |= pd_map(held, choice);
+        if (sdl.GetGamepadButton(g, G_UP)) pb[i] |= 0x0800;
+        if (sdl.GetGamepadButton(g, G_DOWN)) pb[i] |= 0x0400;
+        if (sdl.GetGamepadButton(g, G_LEFT)) pb[i] |= 0x0200;
+        if (sdl.GetGamepadButton(g, G_RIGHT)) pb[i] |= 0x0100;
+        int sx = axis(sdl.GetGamepadAxis(g, A_LX)), sy = -axis(sdl.GetGamepadAxis(g, A_LY));
+        if (sx) px[i] = sx;
+        if (sy) py[i] = sy;
+        int cx = sdl.GetGamepadAxis(g, A_RX), cy = sdl.GetGamepadAxis(g, A_RY);
+        if (cx > 16384) pb[i] |= 0x0001;
+        if (cx < -16384) pb[i] |= 0x0002;
+        if (cy > 16384) pb[i] |= 0x0004;
+        if (cy < -16384) pb[i] |= 0x0008;
     }
-    if (port_menu.open) { b = 0; x = y = 0; } /* the menu has the keys: the game gets none */
+    b = pb[0]; x = px[0]; y = py[0];
+    if (port_menu.open) memset(pb, 0, sizeof pb), memset(px, 0, sizeof px), memset(py, 0, sizeof py); /* the menu has the keys: the game gets none */
     pthread_mutex_lock(&lock);
-    held_buttons = b;
-    held_x = (int8_t)(x > 80 ? 80 : x < -80 ? -80 : x);
-    held_y = (int8_t)(y > 80 ? 80 : y < -80 ? -80 : y);
+    for (int i = 0; i < 4; i++) {
+        held_buttons[i] = pb[i];
+        held_x[i] = (int8_t)(px[i] > 80 ? 80 : px[i] < -80 ? -80 : px[i]);
+        held_y[i] = (int8_t)(py[i] > 80 ? 80 : py[i] < -80 ? -80 : py[i]);
+        held_plugged[i] = plugged[i];
+        held_pak[i] = pak[i];
+    }
     pthread_mutex_unlock(&lock);
 }
 
@@ -573,6 +626,14 @@ void port_sdl_tick(void) {
     if (sdl.RenderPresent(renderer)) last_present = now;
 }
 
+static void pad_removed(uint32_t which) {
+    for (int i = 0; i < 4; i++)
+        if (pads[i] && sdl.GetGamepadID(pads[i]) == which) {
+            sdl.CloseGamepad(pads[i]);
+            pads[i] = NULL;
+        }
+}
+
 void port_sdl_pump(void) {
     SdlEvent e;
     while (sdl.PollEvent(&e)) {
@@ -601,11 +662,14 @@ void port_sdl_pump(void) {
                           button == G_RIGHT ? PS_RIGHT : button == G_SOUTH ? PS_ACCEPT : button == G_EAST ? PS_BACK : -1;
                 if (nav >= 0) menu_input(nav);
             }
-        } else if (e.type == SDL_EVENT_GAMEPAD_ADDED && !pad) { /* SDL3 announces the ones already plugged in too */
-            pad = sdl.OpenGamepad(which);
-        } else if (e.type == SDL_EVENT_GAMEPAD_REMOVED && pad && sdl.GetGamepadID(pad) == which) {
-            sdl.CloseGamepad(pad);
-            pad = NULL;
+        } else if (e.type == SDL_EVENT_GAMEPAD_ADDED) { /* SDL3 announces the ones already plugged in too */
+            pthread_mutex_lock(&lock);
+            pad_added(which);
+            pthread_mutex_unlock(&lock);
+        } else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) {
+            pthread_mutex_lock(&lock);
+            pad_removed(which);
+            pthread_mutex_unlock(&lock);
         }
     }
     read_controls();
@@ -664,9 +728,36 @@ void port_sdl_frame(const uint8_t *rgb, int w, int h) {
 
 int port_sdl_input(uint16_t *buttons, int8_t *x, int8_t *y) {
     pthread_mutex_lock(&lock);
-    *buttons = held_buttons; *x = held_x; *y = held_y;
+    *buttons = held_buttons[0]; *x = held_x[0]; *y = held_y[0];
     pthread_mutex_unlock(&lock);
     return 1;
+}
+
+/* Controller `i` (1 to 3; 0 is port_sdl_input's): 1 if a gamepad is plugged into that port. */
+int port_sdl_pad(int i, uint16_t *buttons, int8_t *x, int8_t *y) {
+    if (i < 0 || i > 3) return 0;
+    pthread_mutex_lock(&lock);
+    int plugged = held_plugged[i];
+    *buttons = held_buttons[i]; *x = held_x[i]; *y = held_y[i];
+    pthread_mutex_unlock(&lock);
+    return plugged;
+}
+
+/* Whether the game finds a Rumble Pak in this port (the "Rumble Pak" choice, and a gamepad that can shake), and what its
+   motor does: on shakes the gamepad until told off (SDL stops it by itself after its duration, so a game that dies
+   leaves it quiet). */
+int port_sdl_rumble_ok(int ch) {
+    if (ch < 0 || ch > 3) return 0;
+    pthread_mutex_lock(&lock);
+    int ok = held_pak[ch];
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+void port_sdl_rumble(int ch, int on) {
+    if (ch < 0 || ch > 3) return;
+    pthread_mutex_lock(&lock);
+    if (pads[ch] && sdl.RumbleGamepad) sdl.RumbleGamepad(pads[ch], on ? 0xA000 : 0, on ? 0xA000 : 0, on ? 60000 : 0);
+    pthread_mutex_unlock(&lock);
 }
 
 /* The sound, pushed into an SDL3 audio stream as the game makes it (SDL3 converts to the device's rate). More than a

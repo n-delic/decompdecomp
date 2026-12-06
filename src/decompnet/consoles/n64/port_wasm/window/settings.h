@@ -42,6 +42,14 @@ static PortSetting port_settings[] = {
     {"VIDEO", "fps60", "60 FPS", PS_CHOICE, 2, {"OFF", "ON"}, 0, 0, 0},
     {"VIDEO", "vsync", "VSYNC", PS_CHOICE, 2, {"OFF", "ON"}, 0, 0, 0},
     {"VIDEO", "fps", "SHOW FPS", PS_CHOICE, 2, {"OFF", "ON"}, 1, 1, 0},
+    {"CONTROLS", "players", "CONTROLLERS", PS_CHOICE, 4, {"1", "2", "3", "4"}, 3, 3, 0},
+    {"CONTROLS", "rumble", "RUMBLE PAK", PS_CHOICE, 2, {"OFF", "ON"}, 1, 1, 0},
+    {"CONTROLS", "pad_a", "BUTTON A", PS_CHOICE, 12, {"DEFAULT", "SOUTH", "EAST", "WEST", "NORTH", "LSHOULDER", "RSHOULDER", "LTRIGGER", "RTRIGGER", "START", "LSTICK", "RSTICK"}, 0, 0, 0},
+    {"CONTROLS", "pad_b", "BUTTON B", PS_CHOICE, 12, {"DEFAULT", "SOUTH", "EAST", "WEST", "NORTH", "LSHOULDER", "RSHOULDER", "LTRIGGER", "RTRIGGER", "START", "LSTICK", "RSTICK"}, 0, 0, 0},
+    {"CONTROLS", "pad_z", "BUTTON Z", PS_CHOICE, 12, {"DEFAULT", "SOUTH", "EAST", "WEST", "NORTH", "LSHOULDER", "RSHOULDER", "LTRIGGER", "RTRIGGER", "START", "LSTICK", "RSTICK"}, 0, 0, 0},
+    {"CONTROLS", "pad_l", "BUTTON L", PS_CHOICE, 12, {"DEFAULT", "SOUTH", "EAST", "WEST", "NORTH", "LSHOULDER", "RSHOULDER", "LTRIGGER", "RTRIGGER", "START", "LSTICK", "RSTICK"}, 0, 0, 0},
+    {"CONTROLS", "pad_r", "BUTTON R", PS_CHOICE, 12, {"DEFAULT", "SOUTH", "EAST", "WEST", "NORTH", "LSHOULDER", "RSHOULDER", "LTRIGGER", "RTRIGGER", "START", "LSTICK", "RSTICK"}, 0, 0, 0},
+    {"CONTROLS", "pad_start", "START", PS_CHOICE, 12, {"DEFAULT", "SOUTH", "EAST", "WEST", "NORTH", "LSHOULDER", "RSHOULDER", "LTRIGGER", "RTRIGGER", "START", "LSTICK", "RSTICK"}, 0, 0, 0},
     {"AUDIO", "volume", "VOLUME", PS_CHOICE, 11, {"0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"},
      10, 10, 0},
     {"GAME", NULL, "RESUME", PS_ACTION, 0, {0}, 0, 0, PS_RESUME},
@@ -196,12 +204,35 @@ static void ps_draw(uint8_t *rgba, int w, int h) {
     int count = ps_rows(rows, PS_MAX_ROWS, title, sizeof title);
     memset(rgba, 0, (size_t)w * h * 4);
     int s = h / 240 < w / 340 ? h / 240 : w / 340, line, pw; /* 640x480: 2 */
+    /* with many rows (the controllers' rows, say) the panel takes the biggest scale that still fits the picture, and where
+       even the smallest text can't show every row it lists the ones around the current row (heading rows count too) */
+    int heads = 0;
+    for (int i = 0; i < count; i++) heads += rows[i].heading[0] != 0;
+    while (s > 1 && ((count + 3) * 12 + heads * 18) * s > h * 19 / 20) s--;
     if (s < 1) s = 1;
     line = 12 * s;
     pw = 200 * s;
-    int heads = 0;
-    for (int i = 0; i < count; i++) heads += rows[i].heading[0] != 0;
-    int ph = (count + 3) * line + heads * (line * 3 / 2), x0 = (w - pw) / 2, y0 = (h - ph) / 2;
+    int first = 0, last = count - 1; /* the rows listed */
+    if ((count + 3) * line + heads * (line * 3 / 2) > h * 19 / 20) {
+        int budget = h * 19 / 20 - 3 * line, used = line, cur = 0;
+        for (int i = 0; i < count; i++) if (rows[i].current) cur = i;
+        first = last = cur;
+        used += rows[cur].heading[0] ? line * 3 / 2 : 0;
+        for (int grow = 1; grow;) {
+            grow = 0;
+            if (last + 1 < count) {
+                int need = line + (rows[last + 1].heading[0] ? line * 3 / 2 : 0);
+                if (used + need <= budget) { used += need; last++; grow = 1; }
+            }
+            if (first > 0) {
+                int need = line + (rows[first - 1].heading[0] ? line * 3 / 2 : 0);
+                if (used + need <= budget) { used += need; first--; grow = 1; }
+            }
+        }
+    }
+    heads = 0;
+    for (int i = first; i <= last; i++) heads += rows[i].heading[0] != 0;
+    int ph = (last - first + 1 + 3) * line + heads * (line * 3 / 2), x0 = (w - pw) / 2, y0 = (h - ph) / 2;
     ps_panel.x = x0; ps_panel.y = y0; ps_panel.w = pw; ps_panel.h = ph;
     ps_rect(rgba, w, h, x0, y0, pw, ph, 0x000000d8);
     ps_rect(rgba, w, h, x0, y0, pw, s, 0xffffffff);
@@ -209,7 +240,7 @@ static void ps_draw(uint8_t *rgba, int w, int h) {
     int y = y0 + line;
     ps_text(rgba, w, h, x0 + 8 * s, y, s, title, 0xffffffff);
     y += line;
-    for (int i = 0; i < count; i++) {
+    for (int i = first; i <= last; i++) {
         if (rows[i].heading[0]) {
             y += line / 2;
             ps_text(rgba, w, h, x0 + 8 * s, y, s, rows[i].heading, 0x8899aaff);

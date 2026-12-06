@@ -366,7 +366,7 @@ def export(web: Path, dest: Path, touch_layout: dict | None = None, *, debug_too
         simd = json.loads((web / "build.json").read_text(encoding="utf-8")).get("simd")
     except (OSError, ValueError, AttributeError):  # no build.json, or not one this writes: no SIMD modules
         simd = False
-    for name in ("index.html", "play.js", "gl.js", "touch.js", "touch.json", "settings.js", "pacing.js", "splash.js", "runtime.js", "build.json",
+    for name in ("index.html", "play.js", "gl.js", "touch.js", "touch.json", "settings.js", "pacing.js", "splash.js", "pads.js", "runtime.js", "build.json",
                  "game-web.wasm", "host-web.wasm", ASYNCIFY, *(SIMD.values() if simd else ())):
         if (web / name).is_file():
             shutil.copyfile(web / name, dest / name)

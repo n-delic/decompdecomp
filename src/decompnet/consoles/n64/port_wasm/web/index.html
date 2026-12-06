@@ -23,7 +23,7 @@
   #play[data-aspect="FILL"]:fullscreen canvas { width: 100%; height: calc(100vh - 8px); }
   #play[data-aspect]:fullscreen canvas { object-fit: fill; }
   #menu { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); min-width: min(320px, 90%); padding: 12px 18px 16px;
-          background: rgba(0, 0, 0, .88); border: 2px solid #fff; border-radius: 4px; z-index: 5; }
+          background: rgba(0, 0, 0, .88); border: 2px solid #fff; border-radius: 4px; z-index: 5; max-height: 86%; overflow-y: auto; }
   #menu[hidden] { display: none; }
   #menu h2 { margin: 0 0 8px; font-size: 15px; letter-spacing: .08em; text-transform: uppercase; color: #fff; }
   #menu h3 { margin: 10px 0 2px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: #8899aa; }

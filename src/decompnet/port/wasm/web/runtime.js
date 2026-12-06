@@ -173,6 +173,18 @@ export function retracePeriod(exports) {
   return ms > 0 ? ms : 20;
 }
 
+/* The controllers after the first (web/live.c; play.js has the Gamepad API behind them): each is optional on `io`, so a page
+   with none answers as the console with one controller always did. `io.padPlugged(port)`, `io.padInput(port)` (buttons<<16 |
+   x<<8 | y, as `input`), `io.padPak(port)` (it can vibrate, and the Rumble Pak is chosen), `io.padRumble(port, on)`. */
+function padImports(io) {
+  return {
+    pad_plugged: (port) => (io.padPlugged?.(port) ? 1 : 0),
+    pad_input: (port) => (io.padInput?.(port) ?? 0) >>> 0,
+    pad_pak: (port) => (io.padPak?.(port) ? 1 : 0),
+    pad_rumble: (port, on) => { io.padRumble?.(port, on !== 0); },
+  };
+}
+
 /* The GPU renderer's imports (the N64 host's render_gpu.h): `io.gpu`, when the page draws on the GPU, takes the
    renderer's commands and shows its frames; without it the host draws every frame in software. */
 function gpuImports(io, memory) {
@@ -238,6 +250,7 @@ export async function start({ base = "", rom, io, env = {} }) {
     frame: (ptr, w, h) => io.frame(bytes().subarray(ptr >>> 0, (ptr >>> 0) + w * h * 3), w, h),
     audio: (ptr, frames, hz) => io.audio(new Int16Array(memory.buffer, ptr >>> 0, frames * 2), frames, hz),
     input: () => io.input(),
+    ...padImports(io),
     ...gpuImports(io, memory),
   };
   const hostCodePlaced = placeDataOurselves(hostCode), gameCodePlaced = placeDataOurselves(gameCode);
@@ -365,6 +378,7 @@ async function startAsyncify({ base = "", rom, io, env = {} }) {
       frame: (ptr, w, h) => io.frame(bytes().subarray(ptr >>> 0, (ptr >>> 0) + w * h * 3), w, h),
       audio: (ptr, frames, hz) => io.audio(new Int16Array(memory.buffer, ptr >>> 0, frames * 2), frames, hz),
       input: () => io.input(),
+      ...padImports(io),
       ...gpuImports(io, memory),
     },
   })).instance;

@@ -411,7 +411,7 @@ def test_port_export_selections_and_batch_are_scoped_to_the_project(app, tmp_pat
     entered, proceed = threading.Event(), threading.Event()
     calls = []
 
-    def build_target(net, project, kind, log, simd=False):
+    def build_target(net, project, kind, log, simd=False, release=False):
         calls.append((project, kind, simd))
         log.progress({"phase": "Building", "step": 1, "steps": 2, "done": 1, "total": 2})
         if kind == "ios":

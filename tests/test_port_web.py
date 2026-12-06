@@ -379,7 +379,7 @@ def test_the_window_kind_is_offered_and_made_on_a_mac_only(tmp_path, monkeypatch
     monkeypatch.setattr(play, "idle_random", lambda net, slug: None)  # (the project names its guRandom)
     monkeypatch.setattr(build, "build", lambda *a, **k: asked.update(k) or program)
     monkeypatch.setattr(toolchains, "ensure", lambda tid, log=print: asked.setdefault("tool", tid) and tmp_path)
-    monkeypatch.setattr(export, "package_app", lambda program, dest, title, sdl=None: asked.update(sdl=sdl, dest=dest)
+    monkeypatch.setattr(export, "package_app", lambda program, dest, title, sdl=None, **_: asked.update(sdl=sdl, dest=dest)
                         or (dest.mkdir(parents=True), dest)[1])
     monkeypatch.setattr(export.sys, "platform", "linux")
     with pytest.raises(NetworkError, match="on a Mac"):

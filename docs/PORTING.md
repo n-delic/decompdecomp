@@ -676,7 +676,8 @@ reaches), so the card, the saved record, the files an export writes and the play
   launchers and by `port_live_app` for the Mac app), so it is what each row starts as and a player's own `settings.ini`
   still wins;
 - the release workflow's `export.json` keeps them (`options`), so a GitHub runner makes the same export.
-Every option is off until chosen, and a player changes it in the game's settings menu. None of them changes what the
+Every option is off until chosen (the Controls rows start as the port's own layout, four players and the Rumble Pak on, which
+changes nothing until a second gamepad or a game's rumble call), and a player changes it in the game's settings menu. None of them changes what the
 game computes: Check pictures, Check state and the lockstep runs drive the host through `PORT_` variables and never
 read the export's files (`tests/test_port_options.py` checks that the host and those tools name none of them).
 Not reached yet: the native app that plays in the browser through `live.c` (`app`), the Miyoo Mini and the Android APK
@@ -738,6 +739,43 @@ the save repository is public). No third-party logo is ever added or shipped. Th
 (header, then 640 x 480 RGBA: `window/splash.h`) in the Mac window app, the Steam Deck folder and the Retroid port
 (`PORT_SPLASH`, set by their launchers and, for the Mac app, `port_live_app`). Not in the browser-view app, Miyoo or Android.
 
+#### Controllers and rumble
+
+One controller per console port, remappable buttons and the Rumble Pak, for the browser build, the iPhone/iPad project and
+the window builds. The rows are in the card's and the menu's **Controls** section (`players`, `rumble`, `pad_a` to
+`pad_start`).
+- **Ports.** Before, every gamepad was the first controller and the game saw one player. Now the first gamepad plugged in
+  is port 1, the next port 2 and so on up to the **Controllers** choice (1 to 4, default 4); a port stays with its gamepad
+  when another is unplugged, and a gamepad that arrives takes the first free port. The first controller also answers to
+  the keyboard and the touch controls. The game's `osContInit`, `osContGetQuery` and `osContGetReadData` report a
+  controller only where one is plugged in (the others answer "no response", as with nothing in the port); a game that
+  scans again after a gamepad is plugged in sees it. The window (`window/sdl.c`, `pad_added`/`pad_removed`, through
+  `port_live_pad` in `live.c`) and the page (`web/pads.js`, `portAssigner`, through the `pad_*` imports of
+  `web/live.c` and `runtime.js`) follow the same rule, and a host with no hook (the browser-view app, Miyoo, Android, the
+  Check tools and lockstep runs) keeps the weak defaults in `host.c`: one controller, no pak.
+- **Remapping.** Each console button (A, B, Z, L, R, Start) has a row naming the gamepad button that presses it, from the
+  standard layout SDL's gamepads and the browser's Gamepad API share (SOUTH, EAST, WEST, NORTH, the shoulders, the triggers,
+  Start, the stick presses), or DEFAULT: the port's own layout (A on the bottom button, B on the other three face buttons, Z
+  on either trigger, L and R the shoulders). The d-pad, the left stick and the right stick (the C buttons) are fixed. One
+  rule, tested in both languages: `window/pads.h` `pd_map` and `web/pads.js` `mapButtons`. A gamepad SDL does not know
+  needs a line in a SDL_GameControllerDB-style `gamecontrollerdb.txt` in the settings file's folder (or the file named by
+  `PORT_GAMEPADDB`), loaded with `SDL_AddGamepadMappingsFromFile` at start; the browser maps pads itself ("standard"
+  layout), so there it is the browser's database that matters.
+- **Rumble Pak.** A pak is plugged into a controller whose gamepad can vibrate (SDL's `SDL_RumbleGamepad`, the browser's
+  `vibrationActuator`) while **Rumble Pak** is ON. It is reported the way a console reports one: the `status` byte of
+  `osContInit`/`osContGetQuery` has the pak bit, `osPfsIsPlug` lists the port, `osMotorInit` fills the game's own `OSPfs`
+  (status, queue and channel, libultra's layout) and succeeds, and `osMotorAccess` then turns that port's motor on or off,
+  which the window renews and the page keeps going until the game says off (a browser stops an effect after its duration).
+  `osPfsInit` on a Rumble Pak answers PFS_ERR_DEVICE (11), as a console's does; with no pak, or the choice OFF, the game
+  hears PFS_ERR_NOPACK (1) as before. The motor's strength is fixed (about 60 percent on both motors): the console's
+  motor is on or off.
+Rumble only exists where the game checks for a pak (a game that never calls `osMotorInit` never rumbles); the Controller
+Pak (saves to a memory card) is still not emulated: the same detection says "no Controller Pak" everywhere.
+Not done: a rebinding screen that listens for the next press (the rows are a menu choice), per-player mappings (the
+mapping is shared by every port), keyboard remapping, the touch controls' vibration, SDL's joystick (non-gamepad) devices
+without a mapping line, the browser-view app, Miyoo and Android. Built and tested with stubs and node; not yet run with a
+real gamepad against a real game.
+
 ### The settings menu (window ports)
 
 The game in its own window (`PORT_WINDOW=1`, `window/sdl.c`) has a standard settings menu: Tab or F1 (a gamepad's Back
@@ -746,7 +784,7 @@ while it is open. Its rows are declared once in `window/settings.h`, header-only
 CHOICE and ACTION rows, the shape recomp-ui's runtime overlay takes (`RecompRuntimeUiItem`: sectioned rows with read,
 apply and persist steps), so that overlay can show the same rows. Choices are kept as `KEY=VALUE` lines in
 `PORT_SETTINGS` (`settings.ini` in the app's own folder, beside the saves); a value that isn't one of a row's choices is
-ignored. Today: full screen, scaling (sharp or smooth), aspect, 60 fps and vsync (port options, above), the FPS in the title, and volume;
+ignored. Today: full screen, scaling (sharp or smooth), aspect, 60 fps and vsync (port options, above), the controllers' rows (players, Rumble Pak, the six remappable buttons), the FPS in the title, and volume. With this many rows the panel takes the largest text size that still fits the picture, and where even the smallest does not fit it lists the rows around the current one;
 the browser build adds resolution and texture filter (WebGL only: `tests/test_n64_port_web_settings.py` lists the rows only one has).
 
 recomp-ui (MIT, Dear ImGui, github.com/RetroPortingToolKit/recomp-ui) is the community's launcher and in-game overlay for

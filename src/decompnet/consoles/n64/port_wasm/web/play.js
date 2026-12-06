@@ -4,6 +4,7 @@ import { start, supported } from "./runtime.js";
 import { GpuRenderer, gpuSupported } from "./gl.js";
 import { touchController } from "./touch.js";
 import { menuModel, mountMenu } from "./settings.js";
+import { pack, portAssigner, readPad, rumbler } from "./pads.js";
 import { blender } from "./pacing.js";
 import { splashPlan, showSplash } from "./splash.js";
 
@@ -47,10 +48,6 @@ function asZ64(bytes) {
 const KEYS = { ArrowUp: 0x0800, ArrowDown: 0x0400, ArrowLeft: 0x0200, ArrowRight: 0x0100, KeyX: 0x8000, KeyZ: 0x4000,
   KeyC: 0x4000, Enter: 0x1000, Space: 0x2000, KeyQ: 0x0020, KeyW: 0x0010, KeyI: 0x0008, KeyK: 0x0004, KeyJ: 0x0002,
   KeyL: 0x0001 };
-/* a gamepad in the browser's standard layout: A and X are A, B and Y are B, Start, the shoulders L and R, the
-   triggers Z, the d-pad, the left stick, the right stick as the C buttons */
-const PAD = { 0: 0x8000, 2: 0x4000, 1: 0x4000, 3: 0x4000, 9: 0x1000, 4: 0x0020, 5: 0x0010, 6: 0x2000, 7: 0x2000,
-  12: 0x0800, 13: 0x0400, 14: 0x0200, 15: 0x0100 };
 const down = new Set();
 let menu = null; // the settings menu, made below (it needs the page's controls)
 let inspector = null; // the debug inspector (inspector.js), when this build carries it and the game runs
@@ -62,8 +59,21 @@ const typing = (e) => /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName); // the
 addEventListener("keydown", (e) => { if (e.code in KEYS && !$("play").hidden && !(menu && menu.model.open) && !(inspector && inspector.open) && !typing(e)) { e.preventDefault(); down.add(e.code); } });
 addEventListener("keyup", (e) => { if (e.code in KEYS) { e.preventDefault(); down.delete(e.code); } });
 addEventListener("blur", () => down.clear());
+/* Gamepads are the console's controllers, one to a port in the order they were plugged in (pads.js); the first also answers
+   to the keyboard and touch controls. The Controls rows of the settings menu choose how many ports, the Rumble Pak and
+   which gamepad button presses which console button. */
+const assignPorts = portAssigner(), shaker = rumbler();
+let portPads = [null, null, null, null]; // the gamepad on each port, as navigator.getGamepads() lists them
+const menuChoice = (key, fallback) => (menu ? menu.model.get(key) : fallback);
+const padChoices = () => Object.fromEntries(["pad_a", "pad_b", "pad_z", "pad_l", "pad_r", "pad_start"].map((k) => [k, menuChoice(k, "DEFAULT")]));
+function refreshPads() {
+  const list = navigator.getGamepads ? [...navigator.getGamepads()] : [];
+  portPads = assignPorts(list, Number(menuChoice("players", "4")));
+  return list;
+}
+const portPad = (port) => { const i = portPads[port]; return i === null || i === undefined ? null : navigator.getGamepads()[i] || null; };
 function input() {
-  const pads = navigator.getGamepads ? [...navigator.getGamepads()] : [];
+  const pads = refreshPads();
   if (menu) menu.ui.pads(pads);
   if (menu && menu.model.open) return 0; // the menu has the keys: the game gets none
   if (inspector && inspector.open) return 0; // so does the inspector
@@ -72,19 +82,25 @@ function input() {
   for (const k of down) b |= KEYS[k];
   let x = fingers.x || (down.has("ArrowRight") ? 80 : 0) - (down.has("ArrowLeft") ? 80 : 0);
   let y = fingers.y || (down.has("ArrowUp") ? 80 : 0) - (down.has("ArrowDown") ? 80 : 0);
-  for (const gp of pads) {
-    if (!gp) continue;
-    let used = false;
-    gp.buttons.forEach((v, i) => { if ((v.pressed || v.value > 0.5) && PAD[i]) { b |= PAD[i]; used = true; } });
-    const [ax = 0, ay = 0, cx = 0, cy = 0] = gp.axes;
-    if (Math.abs(ax) > 0.15) { x = Math.round(ax * 80); used = true; }
-    if (Math.abs(ay) > 0.15) { y = Math.round(-ay * 80); used = true; }
-    if (cx > 0.5) { b |= 0x0001; used = true; } if (cx < -0.5) { b |= 0x0002; used = true; }
-    if (cy > 0.5) { b |= 0x0004; used = true; } if (cy < -0.5) { b |= 0x0008; used = true; }
-    if (used) touch.setGamepadActive(true);
+  const gp = portPad(0);
+  if (gp) {
+    const p = readPad(gp, padChoices());
+    b |= p.buttons;
+    if (p.x) x = p.x;
+    if (p.y) y = p.y;
+    if (p.used) touch.setGamepadActive(true);
   }
   return ((b & 0xffff) << 16 | (x & 0xff) << 8 | (y & 0xff)) >>> 0;
 }
+/* the controllers after the first, for the host (web/live.c, runtime.js): plugged in with a gamepad, held buttons, and the
+   Rumble Pak (a gamepad that can vibrate, when the player chose it) */
+const padPlugged = (port) => { refreshPads(); return port > 0 && portPads[port] !== null; };
+const padInput = (port) => {
+  const gp = portPad(port);
+  return !gp || (menu && menu.model.open) ? 0 : pack(readPad(gp, padChoices()));
+};
+const padPak = (port) => menuChoice("rumble", "ON") === "ON" && shaker.can(portPad(port));
+const padRumble = (port, on) => shaker.set(port, portPad(port), on);
 
 /* ---------------------------------------------------------------- frames and sound */
 /* The renderer: software (render.c draws every pixel, as the console does) or WebGL (gl.js draws them on the GPU,
@@ -227,6 +243,7 @@ menu = (() => {
       else if (key === "scale") { if (!initial && Number(text[0]) !== video.scale) useRenderer(video.renderer, Number(text[0]), video.smooth); }
       else if (key === "fps60") { if (!initial && (text === "ON") !== video.smooth) useRenderer(video.renderer, video.scale, text === "ON"); }
       else if (key === "fps") $("rate").hidden = text !== "ON";
+      else if (key === "rumble" && text === "OFF") shaker.stopAll(); // (the game finds no pak next time it asks)
       else if (key === "volume" && gain) gain.gain.value = Number(text) / 100;
       else if (key === "fullscreen" && !initial) {
         const full = document.fullscreenElement === $("play");
@@ -298,7 +315,7 @@ async function play(bytes) {
     const splash = splashPlan(options);
     if (splash && splash.mode === "BEFORE") { status(""); await showSplash(document, window, splash).done; status("Starting the game…"); }
     const running = await start({ rom, env,
-      io: { frame, audio: sound, input, eepromLoad, eepromSave, sramLoad, sramSave, gpu: () => gpu, log: (line) => console.log(line),
+      io: { frame, audio: sound, input, padPlugged, padInput, padPak, padRumble, eepromLoad, eepromSave, sramLoad, sramSave, gpu: () => gpu, log: (line) => console.log(line),
         error: fail } });
     $("start").hidden = true;
     $("play").hidden = false;

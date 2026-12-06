@@ -19,6 +19,17 @@ import json
 from ...network import NetworkError
 
 KEY = "port-options:{}"
+# The gamepad buttons a console button can be moved to (the standard layout SDL's gamepads and the browser's Gamepad API share:
+# window/pads.h, web/pads.js); "DEFAULT" keeps the port's own layout.
+PAD_SOURCES = ["SOUTH", "EAST", "WEST", "NORTH", "LSHOULDER", "RSHOULDER", "LTRIGGER", "RTRIGGER", "START", "LSTICK", "RSTICK"]
+_EVERY = ["web", "ios", "window", "steamdeck", "retroid"]
+PAD_NAMES = {"DEFAULT": "The port's own layout", "SOUTH": "Bottom face button (A on an Xbox pad)", "EAST": "Right face button (B)",
+             "WEST": "Left face button (X)", "NORTH": "Top face button (Y)", "LSHOULDER": "Left shoulder", "RSHOULDER": "Right shoulder",
+             "LTRIGGER": "Left trigger", "RTRIGGER": "Right trigger", "START": "Start", "LSTICK": "Left stick press",
+             "RSTICK": "Right stick press"}
+PAD_HINT = ("Which gamepad button presses this console button. The default layout is A on the bottom button, B on the other "
+            "three face buttons, Z on either trigger, L and R on the shoulders. Pick one button to use it alone. A pad the "
+            "system does not know needs a mapping line in a gamecontrollerdb.txt beside the settings file (native builds).")
 # Each row: key, label, section, choices (`values`) or a `kind` of "text" / "image", default, hint, `applies` (the exports
 # that carry it), `menu` False for a project-only row, `when` (another row the card needs on first). The choices are the settings menu's own words, uppercase, so the same text goes
 # into options.ini and options.json and the menu rows (settings.h, web/settings.js) can read either unchanged.
@@ -73,6 +84,28 @@ SPEC = [
      "hint": "Open the window full screen. A browser only goes full screen on a player's click, so the browser build can't "
              "start that way; its Full screen button is there.",
      "applies": ["window", "steamdeck", "retroid"]},
+    {"key": "players", "label": "Controllers", "section": "Controls", "values": ["1", "2", "3", "4"], "default": "4",
+     "names": {"1": "1 player", "2": "Up to 2 players", "3": "Up to 3 players", "4": "Up to 4 players"},
+     "hint": "How many console controller ports are used. Each connected gamepad is one port, in the order they were plugged "
+             "in (the first also answers to the keyboard and touch controls), instead of every pad being the first controller. "
+             "A game that asks which controllers exist sees only as many as there are gamepads, up to this number.",
+     "applies": _EVERY},
+    {"key": "rumble", "label": "Rumble Pak", "section": "Controls", "values": ["OFF", "ON"], "default": "ON",
+     "hint": "Plug a Rumble Pak into each connected controller, as far as the game checks for one (osMotorInit): the game's "
+             "rumble then shakes that player's gamepad. With OFF the game finds none, as a console with no pak does.",
+     "applies": _EVERY},
+    {"key": "pad_a", "label": "Button A", "section": "Controls", "values": ["DEFAULT"] + PAD_SOURCES, "default": "DEFAULT",
+     "names": PAD_NAMES, "hint": PAD_HINT, "applies": _EVERY},
+    {"key": "pad_b", "label": "Button B", "section": "Controls", "values": ["DEFAULT"] + PAD_SOURCES, "default": "DEFAULT",
+     "names": PAD_NAMES, "hint": PAD_HINT, "applies": _EVERY},
+    {"key": "pad_z", "label": "Button Z", "section": "Controls", "values": ["DEFAULT"] + PAD_SOURCES, "default": "DEFAULT",
+     "names": PAD_NAMES, "hint": PAD_HINT, "applies": _EVERY},
+    {"key": "pad_l", "label": "Button L", "section": "Controls", "values": ["DEFAULT"] + PAD_SOURCES, "default": "DEFAULT",
+     "names": PAD_NAMES, "hint": PAD_HINT, "applies": _EVERY},
+    {"key": "pad_r", "label": "Button R", "section": "Controls", "values": ["DEFAULT"] + PAD_SOURCES, "default": "DEFAULT",
+     "names": PAD_NAMES, "hint": PAD_HINT, "applies": _EVERY},
+    {"key": "pad_start", "label": "Start", "section": "Controls", "values": ["DEFAULT"] + PAD_SOURCES, "default": "DEFAULT",
+     "names": PAD_NAMES, "hint": PAD_HINT, "applies": _EVERY},
 ]
 BY_KEY = {row["key"]: row for row in SPEC}
 
