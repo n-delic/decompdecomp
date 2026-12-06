@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..network import NetworkError
-from . import auto_push, build_tools, rebuildable_repository, repository_sync
+from . import auto_push, build_tools, rebuildable_repository, repository_operations, repository_sync
 
 INTERVAL = 3600
 SETTING = 'auto_repository_sync'
@@ -172,6 +172,9 @@ def _sync(net, slug, root, output, check_cancel, echo=None):
         log = _Echo(log, echo)
     try:
         result = repository_sync.run(net, slug, str(root), log, commit_push=True, automatic=True)
+    except repository_operations.Yielded:
+        _update(net, slug, phase='', error='')  # still due (synced_matches unchanged): the next run picks it up
+        raise
     except (NetworkError, OSError, ValueError, KeyError) as error:
         message = (str(error) if isinstance(error, NetworkError) else
                    'The repository sync could not read this checkout. Check its files and Git setup.')

@@ -261,16 +261,13 @@ def test_pull_reviews_fresh_count_and_applies_only_reviewed_commits(progress, tm
     assert git(root, 'rev-parse', 'HEAD') == before
     latest = commit(other, 'third.txt')
     git(other, 'push', 'origin', 'HEAD')
-    with pytest.raises(NetworkError, match='changed since your review'):
-        repository_pull.run(net, 'game', str(root), log.append, review=review['token'])
-    assert git(root, 'rev-parse', 'HEAD') == before
-    review = repository_pull.run(net, 'game', str(root), log.append)['pull_review']
-    assert review['count'] == 3
     (root/'untracked-notes.txt').write_text('local notes')
+    # A commit that lands after the review is pulled too, not refused (the review was stale, not wrong).
     state = repository_pull.run(net, 'game', str(root), log.append, review=review['token'])['status']
     assert state['head'] == latest and state['behind'] == 0
     assert (root/'untracked-notes.txt').read_text() == 'local notes'
     assert 'Pulled 3 commits from ' in log[-1]
+    assert any('changed since your review; pulling the current state' in line for line in log)
     assert repository_pull.run(net, 'game', str(root), log.append)['pull_review'] is None
 
 

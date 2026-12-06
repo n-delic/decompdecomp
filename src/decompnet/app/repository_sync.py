@@ -422,7 +422,7 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
     # User-started: queue for the repository like a push instead of failing while an automatic commit holds it.
     check = getattr(log, 'check_cancel', None) or (lambda: None)
     label = 'Syncing verified matches into the build' if automatic else 'Syncing saved progress'
-    with repository_operations.push(root, slug, log, check, label=label) as output:
+    with repository_operations.push(root, slug, log, check, label=label, background=automatic) as output:
         log = output
         proj=net.project_row(slug)
         if not net.is_rom(proj):

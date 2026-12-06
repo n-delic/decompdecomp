@@ -5,6 +5,7 @@ from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 
+from ..network import NetworkError
 from . import repository_git
 
 _CONDITION = threading.Condition()
@@ -19,11 +20,29 @@ def key(root):
     return root/'.git'  # Also stable while setup initializes a new repository.
 
 
+class Yielded(NetworkError):
+    """A background holder gave the repository to a user's request; its work stays pending and retries."""
+
+
 class Operation:
-    def __init__(self, project, label, log):
+    def __init__(self, project, label, log, *, identity=None, background=False):
         self.project, self.label, self.output = project, label, log
         self.started = time.monotonic()
         self.phase = label
+        self.identity, self.background = identity, background
+
+    def check_cancel(self):
+        """The holder's cancel check. A background sync also stops here when a user's request is queued behind it:
+        a click must not wait minutes for an automatic sync (or fail after it)."""
+        original = getattr(self.output, 'check_cancel', None)
+        if original:
+            original()
+        if self.background and self.identity is not None:
+            with _CONDITION:
+                state = _STATES.get(self.identity)
+                waiting = state and any(not ticket.background for ticket in state['waiters'])
+            if waiting:
+                raise Yielded('Paused the automatic sync so a queued request can go first; it resumes on its own.')
 
     def __call__(self, message):
         with _CONDITION:
@@ -41,8 +60,9 @@ class Operation:
 
 class _Ticket:
     """A queued request: who asked and for what, so Background work can show the queue."""
-    def __init__(self, project, label):
+    def __init__(self, project, label, background=False):
         self.project, self.label, self.started = project, label, time.monotonic()
+        self.background = background
 
 
 def snapshot():
@@ -100,23 +120,29 @@ def _duration(seconds):
 
 
 @contextmanager
-def push(root, project, log, check, *, label='Pushing commits'):
+def push(root, project, log, check, *, label='Pushing commits', background=False):
+    """Queue for the repository. A user's request goes ahead of every queued background request, and a background
+    holder yields at its next check (Operation.check_cancel)."""
     identity = key(root)
-    ticket = _Ticket(project, label)
+    ticket = _Ticket(project, label, background)
     started = ticket.started
     acquired = None
     previous = None
     refreshed = float('-inf')
     with _CONDITION:
         state = _state(identity)
-        state['waiters'].append(ticket)
+        waiters = state['waiters']
+        if background:
+            waiters.append(ticket)
+        else:
+            waiters.insert(next((i for i, other in enumerate(waiters) if other.background), len(waiters)), ticket)
     try:
         while True:
             check()
             with _CONDITION:
                 position = state['waiters'].index(ticket)+1
                 if position == 1 and state['holder'] is None:
-                    acquired = state['holder'] = Operation(project, label, log)
+                    acquired = state['holder'] = Operation(project, label, log, identity=identity, background=background)
                     state['waiters'].popleft()
                     break
                 now = time.monotonic()

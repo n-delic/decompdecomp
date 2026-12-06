@@ -42,7 +42,9 @@ def run(net, slug, folder, log, *, review=''):
         name = 'origin/' + ref.removeprefix('refs/heads/')
         token = hashlib.sha256(json.dumps([str(root), branch, ref, url, head, target]).encode()).hexdigest()
         if review and review != token:
-            raise NetworkError('Local or remote commits changed since your review. Check origin again to see the new count.')
+            # The same checkout, branch and origin: only commits moved (an automatic sync committed, or origin got a
+            # push) while this waited. Pull what is there now; the merge below resolves both sides as it would have.
+            output('Local or remote commits changed since your review; pulling the current state instead.')
         commits = f'{behind} commit' + ('s' if behind != 1 else '')
         if review and behind:
             message = _apply(net, slug, root, head, target, ahead, name, commits, destination, selected, output, check)

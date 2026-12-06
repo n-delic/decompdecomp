@@ -72,3 +72,39 @@ def test_failed_operation_releases_its_repository(tmp_path):
     with operations.push(tmp_path, 'game', QueueLog(), lambda: None) as acquired:
         assert acquired is not None
     assert not operations._STATES
+
+
+def test_user_request_jumps_background_waiters_and_preempts_background_holder(tmp_path):
+    import threading
+
+    from decompnet.app import repository_operations as ops
+    root = tmp_path/'repo'
+    root.mkdir()
+    order, holding, release = [], threading.Event(), threading.Event()
+    quiet = lambda *_: None
+
+    def background(name, wait=False):
+        try:
+            with ops.push(root, 'p', quiet, lambda: None, label=name, background=True) as output:
+                order.append(name)
+                if wait:
+                    holding.set()
+                    while not release.is_set():
+                        output.check_cancel()
+                        release.wait(.02)
+        except ops.Yielded:
+            order.append(name+' yielded')
+
+    first = threading.Thread(target=background, args=('auto-1', True))
+    first.start()
+    holding.wait(5)
+    second = threading.Thread(target=background, args=('auto-2',))
+    second.start()
+    import time
+    time.sleep(.3)
+    with ops.push(root, 'p', quiet, lambda: None, label='Pulling from origin'):
+        order.append('user')
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert order == ['auto-1', 'auto-1 yielded', 'user', 'auto-2']
