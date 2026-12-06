@@ -1396,7 +1396,7 @@ class ForkEngine:
         return lost, rep, broken
 
     def reanalyse(self, slug: str, step, paths=("config",), fix=False, log=print, matches=False,
-                  again: list[str] | None = None) -> str | None:
+                  again: list[str] | None = None, after=None) -> str | None:
         """A console's improved analysis of its games, applied to a project made before it (Console.on_start): `step`
         changes the project's `paths` (its config, its build tools; its source files keep their ranges, so the work in
         them stays) and may add files (source files for code it found), and says what it found, as a sentence, or None
@@ -1407,6 +1407,9 @@ class ForkEngine:
         no longer matches takes the change back too. The rebuild check never looks at matches, and the sync after it
         would reopen them, so agents would start rewriting C that was right. A unit that didn't build before the
         change either doesn't count against it (_lost_matches).
+        `after(fp, restored)`: what the console does once the project is set up again (an Xbox 360 project renames
+        the callees its C named by offset); it notes each file's text in `restored` before it writes it, so taking
+        the change back puts those files back too. It returns a note for the sentence, or None.
         `again`: a change taken back for a reason that isn't its own is said there (the project didn't build without
         it either, or objdiff couldn't measure it with it), so the caller can try it again later rather than count it
         as tried; it stays empty when the change was kept or the change itself was the reason.
@@ -1434,7 +1437,11 @@ class ForkEngine:
 
         snapshot = {} if versioned else {f: f.read_bytes() for d in paths for f in (fp.root / d).rglob("*") if f.is_file()}
 
+        restored: dict = {}  # source files `after` changed: {path: their text before}
+
         def undo() -> None:  # the files the step added go too (agents can't add any: the tree is the step's)
+            for path, text in restored.items():
+                path.write_text(text, encoding="utf-8")
             if versioned:
                 fp.git("checkout", "HEAD", "--", *paths)
             else:
@@ -1464,10 +1471,20 @@ class ForkEngine:
                 if said is None:
                     return None
                 setup = [fp.run(cmd, log=log)[0] for cmd in fp.setup_commands(version)]
-                after = console.check_rebuild(fp, version, log=log) if checks and all(setup) else {"identical": None}
+                if after is not None and all(setup):
+                    # what the console does once the project is set up again (an Xbox 360 project renames the
+                    # callees its C named by offset); the files it changes come back if the change is taken back
+                    try:  # (it notes each file's text in `restored` before it writes it: an error midway is put back)
+                        note = after(fp, restored)
+                    except (ForkError, NetworkError, OSError) as e:
+                        note, setup = None, [False]
+                        log(f"after the new analysis: {e}")
+                    if note:
+                        said += f"; {note}"
+                rebuilt = console.check_rebuild(fp, version, log=log) if checks and all(setup) else {"identical": None}
                 # the config says more about the same bytes: a rebuild that differs where it didn't is its doing
-                kept = all(setup) and (not checks or after.get("identical") or not before.get("identical") and (
-                    fix or after.get("detail") == before.get("detail")))
+                kept = all(setup) and (not checks or rebuilt.get("identical") or not before.get("identical") and (
+                    fix or rebuilt.get("detail") == before.get("detail")))
                 lost, unmeasured = [], None
                 if kept and matched:
                     try:
@@ -1477,7 +1494,7 @@ class ForkEngine:
                     kept = not lost and unmeasured is None
                 if not kept:
                     undo()
-                    restored = [fp.run(cmd, log=log)[0] for cmd in fp.setup_commands(version)]
+                    set_up_again = [fp.run(cmd, log=log)[0] for cmd in fp.setup_commands(version)]
                     if lost or unmeasured is not None:  # (the objects go back to what the old ones made)
                         fp.build_all(log=log)
                     if unmeasured is not None:
@@ -1490,7 +1507,7 @@ class ForkEngine:
                                                                if len(lost) > LOST_SHOWN else "")
                         said = (f"a new analysis of the game ({said}) was taken back: {len(lost)} matched "
                                 f"function{'s' * (len(lost) != 1)} no longer matched with it ({shown})")
-                    elif not all(setup) and not all(restored):  # (a source that doesn't compile stops the build)
+                    elif not all(setup) and not all(set_up_again):  # (a source that doesn't compile stops the build)
                         said = (f"a new analysis of the game ({said}) was taken back{later}: the game doesn't build "
                                 "with it, and doesn't without it either, so that isn't its doing")
                         if again is not None:
@@ -1501,7 +1518,7 @@ class ForkEngine:
                 else:
                     if checks:  # what the project shows (check_rom)
                         manifest = json.loads((fp.root / ".decomp.wtf.json").read_text(encoding="utf-8"))
-                        manifest["rebuild"] = after | {"t": time.time()}
+                        manifest["rebuild"] = rebuilt | {"t": time.time()}
                         (fp.root / ".decomp.wtf.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
                     if added := paths + sorted(untracked() - there):  # (none: `git commit --` takes what's staged)
                         self._commit_paths(proj, fp, added, f"Analyse the game again: {said}\n\nBy decompdecomp.")
@@ -4418,7 +4435,8 @@ class ForkEngine:
             if (rel := console.prepare_drafts(fp)):
                 self._commit(proj, fp, rel, "Add the types machine drafts use\n\nWritten by decompdecomp's autopilot.")
         elif not drafts.supported(cfg.get("platform") or ""):
-            raise NetworkError("autopilot needs m2c, the draft decompiler: install it in Setup")
+            raise NetworkError("autopilot needs machine drafts, and m2c cannot read this console's code "
+                               "(it has no 64-bit PowerPC target): helpers still work on it without drafts")
         no_m2c = not console.own_drafts and toolchains.installed("m2c") is None
         if cfg.get("origin") != "scratch" and not cfg.get('rom_reference'):
             if no_m2c:

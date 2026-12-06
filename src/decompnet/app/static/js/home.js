@@ -118,6 +118,20 @@ drop.addEventListener("drop", (e) => {
   pickFiles(e.dataTransfer.files);
 });
 $("file").addEventListener("change", () => pickFiles($("file").files));
+/* A file dropped anywhere on the page goes to the same place: the panel is a small target, and a browser's default is
+   to navigate away from the app and lose the view. Only while the add-game panel is the one showing. */
+document.addEventListener("dragover", (e) => {
+  if (e.dataTransfer?.types?.includes("Files") && !$("dropIdle").hidden) e.preventDefault();
+});
+document.addEventListener("drop", (e) => {
+  if (!e.dataTransfer?.files?.length || $("dropIdle").hidden || drop.contains(e.target)) return;
+  e.preventDefault();
+  pickFiles(e.dataTransfer.files);
+});
+/* A disc image is read where it is when it can be: copying it through the browser sends every byte, and only the
+   game's boot executable is wanted. */
+const DISC_PLATFORMS = new Set(["xbox360", "xbox", "playstation", "ps2", "psp", "ps3"]);
+const NO_COPY_ABOVE = 1024 ** 3;
 /* A game with its PC debug symbols or PS4 function map. */
 const DEBUG_FILE = /\.(pdb|map)$|(?:^|\.)functions\.jsonl$/i;
 function pickFiles(list) {
@@ -279,13 +293,52 @@ function isXbe(head, dv) {
   return head.length >= 0x178 && dv.getUint32(0, true) === 0x48454258 && dv.getUint32(0x104, true) % 0x1000 === 0;
 }
 
-/* An Xbox disc image (XDVDFS): its descriptor is at 64 KiB in an XISO, past the video partition in a full dump. A
-   full dump starts like a DVD video disc, so this is asked before the other disc checks. */
+/* An Xbox disc image (XDVDFS): its descriptor is at 64 KiB in an XISO or a game-partition rip, and past the video
+   partition in a full dump. A full dump starts like a DVD video disc, so this is asked before the other disc checks.
+   An Xbox 360 dump keeps its game partition at a fixed offset per generation: 0xFD90000 (XGD2) or 0x2080000 (XGD3).
+   Where the filesystem sits at the XISO offset, the boot executable's name says which console it is (default.xex is
+   Xbox 360, default.xbe the original Xbox) — a 360 disc's video partition is ISO 9660, which the checks below would
+   otherwise read as a PlayStation disc. */
 async function identifyXboxDisc(file) {
+  const MAGIC = "MICROSOFT*XBOX*MEDIA";
+  const stem = file.name.replace(/\.[^.]*$/, "");
+  const readAt = async (at, length) => new Uint8Array(await file.slice(at, at + length).arrayBuffer());
+  const magicAt = async (at) => {
+    if (file.size < at + MAGIC.length) return false;
+    return String.fromCharCode(...await readAt(at, MAGIC.length)) === MAGIC;
+  };
+  const bootName = async (descriptor) => {  // the boot executable in the root directory: default.xex or default.xbe
+    // The root directory is a binary tree (each entry: left/right child offsets in 4-byte units from the table's
+    // start), as iso.py walks it. Its first entry is the tree's root, which is not the boot executable when it sorts
+    // elsewhere ("Media"): reading only that one tagged such a 360 rip as an original Xbox disc.
+    const head = await readAt(descriptor, 0x20);
+    const view = new DataView(head.buffer);
+    const sector = view.getUint32(0x14, true);
+    const size = Math.min(Math.max(view.getUint32(0x18, true), 2048), 1 << 20);
+    if (!sector || file.size < sector * 2048 + 14) return "";
+    const table = await readAt(sector * 2048, size);
+    const names = [], seen = new Set(), pending = [0];
+    while (pending.length && names.length < 4096) {
+      const at = pending.pop();
+      if (seen.has(at) || at + 14 > table.length) continue;
+      seen.add(at);
+      const entry = new DataView(table.buffer, table.byteOffset + at, 14);
+      const nameLength = table[at + 13];  // left/right (4), sector (4), size (4), attributes (1), name length (1)
+      if (nameLength) names.push(String.fromCharCode(...table.slice(at + 14, at + 14 + nameLength)).toLowerCase());
+      for (const child of [entry.getUint16(0, true), entry.getUint16(2, true)]) if (child && child !== 0xffff) pending.push(child * 4);
+    }
+    return names.find((name) => name === "default.xex") || names.find((name) => name === "default.xbe")
+      || names.find((name) => name.endsWith(".xex") || name.endsWith(".xbe")) || "";
+  };
+  for (const at of [0xFD90000 + 0x10000, 0x2080000 + 0x10000]) {
+    if (await magicAt(at)) return { title: stem, size: file.size, platform: "xbox360", order: "Xbox 360 disc image" };
+  }
   for (const at of [0x10000, 0x18310000]) {
-    if (file.size < at + 20) continue;
-    if (String.fromCharCode(...new Uint8Array(await file.slice(at, at + 20).arrayBuffer())) === "MICROSOFT*XBOX*MEDIA")
-      return { title: file.name.replace(/\.[^.]*$/, ""), size: file.size, platform: "xbox", order: "Xbox disc image" };
+    if (!await magicAt(at)) continue;
+    const boot = at === 0x10000 ? await bootName(at).catch(() => "") : "";
+    return boot.endsWith(".xex")
+      ? { title: stem, size: file.size, platform: "xbox360", order: "Xbox 360 disc image" }
+      : { title: stem, size: file.size, platform: "xbox", order: "Xbox disc image" };
   }
   return null;
 }
@@ -312,6 +365,13 @@ function identifyHead(head, file) {
       pack: pe64 ? consoleOf("pc")?.pack_x64 || "msvc2015" : pcPack(head, pe), target: pe64 ? "x64" : "x86" };
   }
   if (isXbe(head, dv)) return { ...base, platform: "xbox", order: "Xbox program (XBE)" };
+  // an XEX2's header directory, security header and payload must fit in that order (big-endian offsets, as the
+  // server's is_xex2 checks); an entry lives in a header directory, not the first bytes, so say "from the disc"
+  if (head.length >= 24 && text(0, 4) === "XEX2") {
+    const payload = dv.getUint32(8), security = dv.getUint32(16), count = dv.getUint32(20);
+    if (count <= 4096 && 24 + count * 8 <= security && security + 8 <= payload)
+      return { ...base, platform: "xbox360", order: "Xbox 360 program (XEX2)" };
+  }
   if (head.length >= 64 && text(0, 4) === "\x7fELF" && head[4] === 2 && head[5] === 1
       && [0xfe10, 0xfe04].includes(dv.getUint16(16, true)) && dv.getUint16(18, true) === 62)
     return { ...base, platform: "ps4", order: "decrypted Orbis ELF", entry: Number(dv.getBigUint64(24, true)) };
@@ -368,7 +428,7 @@ function notSupported(head, file) {
   }
   if (ext === "nds") return "That doesn't look like a DS ROM: its header's checksum is wrong. Try a clean dump of your cartridge.";
   if (ext === "gba") return "That doesn't look like a Game Boy Advance ROM: its header's branch, fixed 0x96 byte or checksum is wrong. Try a clean dump of your cartridge.";
-  if (text(0, 4) === "XEX2" || ext === "xex") return "That's an Xbox 360 program. Xbox 360 games aren't supported yet.";
+  if (ext === "xex") return "That doesn't look like an XEX2 program: try a clean copy.";
   if (["nsp", "xci", "nso", "nro", "nca"].includes(ext) || text(0, 4) === "NSO0" || text(0, 4) === "PFS0") return "That's a Nintendo Switch file. Switch games aren't supported yet.";
   if (["sfc", "smc"].includes(ext)) return "That's a Super Nintendo ROM. SNES games were written in assembly, not compiled from C, so there's no C source to match.";
   if (["nes", "gb", "gbc", "md", "gen", "sms", "gg", "pce"].includes(ext)) return "Games for that console were written in assembly, not compiled from C, so there's no C source to match.";
@@ -401,7 +461,7 @@ async function pickFile(file, extras = []) {
   }
   // Send only the sidecars this console reads beside its uploaded program.
   picked = { buf, info, name: file.name, extras: extras.filter((f) => info.platform === "win32" ? /\.(pdb|map)$/i.test(f.name)
-    : info.platform === "ps4" && /(?:^|\.)functions\.jsonl$/i.test(f.name)) };
+    : (info.platform === "ps4" || info.platform === "xbox360") && /(?:^|\.)functions\.jsonl$/i.test(f.name)) };
   $("romFile").textContent = file.name;
   $("romTitle").textContent = info.title;
   const p = info.platform;
@@ -421,6 +481,16 @@ async function pickFile(file, extras = []) {
   if (consoleOf(p)?.games_in_folders) {  // a dropped .exe comes alone: its path brings the game's own DLLs along
     $("romStatus").insertAdjacentHTML("beforeend", ` A dropped file comes alone: for the game's own DLLs too, <button class="link-btn" type="button" id="romByPath">use its path</button> (its folder, or the .exe) instead.`);
     $("romByPath").onclick = (e) => { e.stopPropagation(); resetDrop(); askPath(); };
+  }
+  // A disc image would be copied through the browser byte for byte, and only its boot executable is wanted: read it
+  // where it is instead. Also offered for any large file, whichever console it turns out to be.
+  if (typeof Blob !== "undefined" && file instanceof Blob && (DISC_PLATFORMS.has(p) || info.size >= NO_COPY_ABOVE)) {
+    $("romStatus").insertAdjacentHTML("beforeend",
+      ` Copying ${MB(info.size)} through the browser is slow: <button class="link-btn" type="button" id="romNoCopy">read it where it is</button> instead.`);
+    $("romNoCopy").onclick = (e) => {
+      e.stopPropagation(); resetDrop();
+      askPath("That image stays where it is: decompdecomp reads the game out of it in place, without copying it.");
+    };
   }
   setupCompilers(info);
   $("dropIdle").hidden = true;

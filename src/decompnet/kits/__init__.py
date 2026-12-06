@@ -46,6 +46,7 @@ class OwnCompiler:
     args: tuple[str, ...] = ()
     flags: tuple[str, ...] = ()
     like: str = ""  # a pinned compiler it runs as (its command, with this copy's folder, `root`, in the pack's place)
+    aliases: tuple[str, ...] = ()  # ids it was known by before (a project may have recorded one): see resolve
 
 
 class Kit:
@@ -155,7 +156,14 @@ def folder(kid: str) -> Path | None:
 
 def compilers(kids) -> list[OwnCompiler]:
     """The compilers of every copy of the kits `kids` (a console's Console.kits) the user set up. Two copies of one
-    build give one compiler (the first copy's)."""
+    build give one compiler (the first copy's).
+
+    Kept between calls (see `find` and `forget`): a project asks this for every one of its files."""
+    return list(_compilers(tuple(kids)))
+
+
+@functools.lru_cache(maxsize=32)
+def _compilers(kids: tuple[str, ...]) -> tuple[OwnCompiler, ...]:
     out: dict[str, OwnCompiler] = {}
     for k in kids:
         for at in folders(k):
@@ -166,14 +174,31 @@ def compilers(kids) -> list[OwnCompiler]:
                 continue
             for c in found:
                 out.setdefault(c.version, c)
-    return list(out.values())
+    return tuple(out.values())
+
+
+def forget() -> None:
+    """Forget the kit lookups kept between calls: Setup recorded a copy or dropped one, so the compilers it gives
+    are not the same any more."""
+    _compilers.cache_clear()
+    _file_version.cache_clear()
+
+
+def resolve(cid: str | None, kids) -> OwnCompiler | None:
+    """The copy among the kits `kids` that the compiler id `cid` names: its own id (OwnCompiler.version) first, then
+    an id it was known by before (OwnCompiler.aliases), so a project that recorded an older id keeps its compiler."""
+    if not cid:
+        return None
+    found = compilers(kids)
+    return (next((c for c in found if c.version == cid), None)
+            or next((c for c in found if cid in c.aliases), None))
 
 
 def own_compiler(cid: str) -> OwnCompiler | None:
     """The compiler of the user's copies that a ROM project's compiler id names (OwnCompiler.version), or None: the
     id is a pinned toolchain's, or a copy that isn't set up here. This is how project.compiler_config, and the
     toolchains registry's get/known/installed, find a kit's compiler beside the pinned ones."""
-    return next((c for c in compilers(k.id for k in KITS) if c.version == cid), None)
+    return resolve(cid, [k.id for k in KITS])
 
 
 def _registry() -> list[Kit]:
@@ -181,8 +206,11 @@ def _registry() -> list[Kit]:
     from .ps3sdk import PS3SDK
     from .visualcpp import VISUALCPP
     from .xdk import XDK
+    from .xdk360 import XDK360
+    from .xextool import XEXTOOL
+    from .xsdk import XSDK
 
-    return [XDK, VISUALCPP, PS3SDK, *OWN_COMPILERS]
+    return [XDK, XDK360, XEXTOOL, VISUALCPP, PS3SDK, XSDK, *OWN_COMPILERS]
 
 
 KITS: list[Kit] = _registry()
