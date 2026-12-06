@@ -378,6 +378,19 @@ class Agent:
     trusted: bool = False
 
 
+# A manual MCP connection (app/manual_mcp.py) is one identity that clients often share between several workers (a
+# coordinator and its subagents). With one claim per identity, each worker's claim_function handed back whatever a
+# sibling held, and they released one another's functions every few seconds ("Stale auto-cycled claim blocking
+# matcher-delta's queue"). Such a connection holds up to this many claims, one per claim_function, like a hosted
+# user (gateway/src/hosted.rs's MAX_CLAIMS).
+PARALLEL_CLAIMS = 6
+
+
+def parallel_claims(agent: "Agent") -> bool:
+    """Whether this identity may hold several claims at once (a manual MCP connection, shared by its workers)."""
+    return agent.owner == "you" and agent.name.startswith("manual-")
+
+
 def model_of(name: str) -> str:
     """An agent's model: its name less its number (claude-sonnet-5-5-1: claude-sonnet-5-5)."""
     return re.sub(r"-+\d+$", "", name)  # (some names have two dashes: opencode-minimax-m3.1-flash-free--1)
@@ -1810,7 +1823,8 @@ class Network:
         with store.tx() as db:  # its own transaction: a claim by name of the set-aside function still drops it
             self._drop_dead_claims(db, agent.id)  # #283: a function set aside while it held it isn't a hold
         plan = candidate = None
-        if not function and (batch_from is not None or
+        parallel = batch_from is None and parallel_claims(agent)
+        if not function and (batch_from is not None or parallel or
                              store.one("SELECT 1 FROM claims WHERE agent_id=?", agent.id) is None):
             plan = self._claim_plan(store, proj, agent, strategy, now, blocked=blocked,
                                     retry_grants=retry_grants, sdk=sdk, batch_from=batch_from)
@@ -1831,6 +1845,21 @@ class Network:
                 held = None
             if batch_from is not None:
                 held = None
+            elif parallel:
+                # each claim_function is its own worker's: renew a function it names that this connection holds,
+                # otherwise take another one (never a sibling's)
+                held = None
+                if function:
+                    requested = self._function(function, proj['slug'] if proj else None)
+                    if db.execute('SELECT 1 FROM claims WHERE function_id=? AND agent_id=?',
+                                  (requested['id'], agent.id)).fetchone():
+                        held = requested
+                if held is None:
+                    holds = [r[0] for r in db.execute("SELECT f.name FROM claims c JOIN functions f ON "
+                                                      "f.id=c.function_id WHERE c.agent_id=?", (agent.id,))]
+                    if len(holds) >= PARALLEL_CLAIMS:
+                        raise NetworkError(f"this connection holds {len(holds)} claims ({', '.join(holds)}), the "
+                                           f"most it may: release_function one first (get_claims lists them)")
             elif held is not None and function:
                 requested = self._function(function, proj['slug'] if proj else None)
                 if db.execute('SELECT 1 FROM claims WHERE function_id=? AND agent_id=?',

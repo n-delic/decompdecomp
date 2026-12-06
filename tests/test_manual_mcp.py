@@ -192,3 +192,26 @@ def test_all_projects_connection_waits_for_the_agent_to_choose(tmp_path):
     assert manual_mcp.project_for(net, Settings(settings.path), every['id']) == 'two'
     manual_mcp.choose(net, settings, every['id'], 'one')
     assert manual_mcp.project_for(net, settings, every['id']) == 'one'
+
+
+def test_a_manual_connection_gives_each_workers_claim_its_own_function(tmp_path):
+    """A client ran four matching subagents through one connection: with one claim per identity each claim_function
+    handed back a sibling's function, and they released one another's work every few seconds."""
+    import decompnet.network as network
+    net, _ = _game(tmp_path, [(f'f{i}', 4 + i, 'open') for i in range(network.PARALLEL_CLAIMS + 1)])
+    settings = Settings(tmp_path / 'settings.json')
+    agent = net.authenticate(manual_mcp.create(net, settings, 'game')['token'])
+    names = [net.claim_row(agent, 'game')['name'] for _ in range(network.PARALLEL_CLAIMS)]
+    assert len(set(names)) == network.PARALLEL_CLAIMS
+    # a worker naming its own function renews it, never another worker's
+    assert net.claim_row(agent, 'game', names[2])['name'] == names[2]
+    with pytest.raises(NetworkError, match='release_function one first'):
+        net.claim_row(agent, 'game')
+    net.release(agent, names[0], 'done with it', 'game')
+    assert net.claim_row(agent, 'game')['name'] not in names[1:]
+    # an app helper still holds one claim at a time
+    helper, _ = net.local_agent('claude-haiku-1')
+    with net.store.tx() as db:
+        db.execute('DELETE FROM claims WHERE agent_id=?', (agent.id,))
+    first = net.claim_row(helper, 'game')['name']
+    assert net.claim_row(helper, 'game')['name'] == first
