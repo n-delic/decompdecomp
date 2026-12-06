@@ -763,6 +763,7 @@ uint64_t port_io_store(uint64_t addr, uint64_t value) {
 static struct { uint32_t queue, msg, every; } vi;
 static uint32_t frame_buffer;
 static unsigned long vi_count, swaps;
+unsigned long port_vi_now(void) { return vi_count; } /* audio.c's sound log stamps each buffer with it */
 
 void port_vi_black(int on); /* render.c */
 void w2c_env_osCreateViManager(struct w2c_env *e, u32 pri) { (void)e; (void)pri; port_vi_black(1); /* osViInit: blanked */ }

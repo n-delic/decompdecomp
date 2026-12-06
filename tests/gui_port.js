@@ -109,10 +109,14 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    t.run('renderPortReadiness(projectReport)');
    assert.notEqual(t.c.$('portOverall').textContent,'100%','unavailable build steps cannot show a finished port');
    t.c.reply=async()=>report;await t.run('loadPortReadiness()');
-   assert.ok(t.run('portSteps(projectReport).length')===13);
+   assert.ok(t.run('portSteps(projectReport).length')===14);
    {const s=t.run('portSteps(Object.assign({}, projectReport, {pictures_available: true, state: {frames: 4, differing_frames: 1, differences: 2, first: {frame: 9}, sentence: "Frame 9: p.+0x4 differs", list: [{frame: 9}]}}))').find(x=>x.title==='Game state matches the console');
     assert.ok(s && s.pct===75 && s.detail.startsWith('Frame 9') && s.drawer && s.buttons.includes('portState'));}
-   assert.ok(t.c.$('portSteps').children[14].children[1].children.some(c=>c.children&&c.children.includes(t.c.$('portPlay'))),
+   {const s=t.run('portSteps(Object.assign({}, projectReport, {pictures_available: true, sound: {sounding: 8, same: 6, differences: 2, seconds: 12, first: {at: 3.5}, sentence: "At 3.50 s: the port is silent", list: [{at: 3.5, kind: "missing", detail: "x", clip: "14"}]}}))').find(x=>x.title==='Sound matches the console');
+    assert.ok(s && s.pct===75 && s.detail.startsWith('At 3.50 s') && s.drawer && s.buttons.includes('portSound'));
+    const none=t.run('portSteps(Object.assign({}, projectReport, {pictures_available: true}))').find(x=>x.title==='Sound matches the console');
+    assert.ok(none && none.pct===null && none.detail.startsWith('not checked yet'));}
+   assert.ok(t.c.$('portSteps').children[15].children[1].children.some(c=>c.children&&c.children.includes(t.c.$('portPlay'))),
      'returning to a ROM report restores its supported controls');
   }
   {const t=setup();await t.run('loadPortReadiness()');assert.equal(t.calls.length,0,'another tab asks for nothing');}
@@ -122,9 +126,9 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.deepEqual(t.calls,['/api/port-readiness?cached=1&slug=a','/api/port-readiness?slug=a']);
    assert.equal(t.c.$('portBlockers').children.length,2);
    const steps=t.c.$('portSteps').children;
-   assert.equal(steps.length,15,'fifteen steps');
+   assert.equal(steps.length,16,'sixteen steps');
    assert.match(steps[1].className,/part/);assert.equal(steps[1].children[1].children[0].children[1].textContent,'57%');
-   assert.ok(steps[14].children[1].children.some(c=>c.children&&c.children.includes(t.c.$('portPlay'))),'Play sits in its step');
+   assert.ok(steps[15].children[1].children.some(c=>c.children&&c.children.includes(t.c.$('portPlay'))),'Play sits in its step');
    assert.equal(steps[7].children[1].children[0].children[1].textContent,'to do','calls: not built yet');
    assert.match(t.c.$('portOverall').textContent,/^\d+%$/);
    assert.match(t.c.$('portKit').textContent,/libultraship and Torch/);
@@ -300,7 +304,7 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.ok(rows.some(r=>r.startsWith('Recompiled (N64Recomp): 2,125 of the split\'s functions and 12 it doesn\'t list, as C in 42 files: 14 set aside as stubs, 4 for the runtime to provide, 1 compile error')),rows.join('\n'));
    assert.ok(rows.some(r=>r.includes('set aside')&&r.includes('func_8008AE70 (cop0), ...')));
    assert.ok(rows.some(r=>r.includes('generated.c: invalid operand')));
-   const play=t.c.$('portSteps').children[14].children[1];
+   const play=t.c.$('portSteps').children[15].children[1];
    const buttons=play.children.flatMap(c=>c.children||[]);
    assert.ok(buttons.includes(t.c.$('portPlay')),'Play stays in the Play step');
    assert.ok(!buttons.includes(t.c.$('portRecompile')),'the diagnostic has its own step');
@@ -405,7 +409,7 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.equal(t.c.$('portStop').hidden,false);assert.equal(t.c.$('portStop').textContent,'Stop the build');
    await t.run('playGame()');assert.deepEqual(t.calls.filter(u=>u==='/api/play'),['/api/play'],'a second click starts nothing');
    await t.run('loadPortReadiness()');
-   const body=t.c.$('portSteps').children[14].children[1].children;
+   const body=t.c.$('portSteps').children[15].children[1].children;
    assert.ok(body.includes(log._workStatus)&&body.includes(log._workBar)&&body.includes(log),'status, bar and log move together');
    assert.ok(body.indexOf(log._workBar)<body.indexOf(log));
    await t.run('stopGame()');assert.deepEqual(cancels,['p3'],'Stop cancels the build');

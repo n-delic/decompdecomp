@@ -5,7 +5,8 @@
  * (AI) the game hands each finished buffer of 16-bit stereo samples to. The resampler's 4-tap table is linear
  * interpolation here, not the microcode's own.
  *
- * The finished samples go to the live view (live.c, PORT_LIVE) and, with PORT_AUDIO=file.wav, to a WAV file.
+ * The finished samples go to the live view (live.c, PORT_LIVE) and, with PORT_AUDIO=file.wav, to a WAV file
+ * and with PORT_AUDIO_LOG=file, to a log of each buffer with the retrace it was queued at (Check sound).
  * The AI's registers are answered as the hardware would at that moment: the length of the buffer still playing, and
  * whether the AI's two-buffer queue is full, in real time at the game's sample rate, so the game paces its sound.
  */
@@ -388,6 +389,9 @@ static void wav_header(void) {
     fseek(wav, 0, SEEK_END);
 }
 
+/* the retrace the game is at (host.c); a host without one logs 0 */
+__attribute__((weak)) unsigned long port_vi_now(void) { return 0; }
+
 static void play(uint32_t phys, uint32_t len) {
     A = port_memory();
     int frames = (int)(len / 4);
@@ -398,6 +402,15 @@ static void play(uint32_t phys, uint32_t len) {
     port_live_audio(lr, frames, (int)hz);
     static int opened;
     if (!opened) { opened = 1; const char *p = getenv("PORT_AUDIO"); if (p && (wav = fopen(p, "wb+"))) wav_header(); }
+    static FILE *record; /* PORT_AUDIO_LOG=file: the sound log Check sound reads (docs/PORTING.md); emulator/audio.c writes the same */
+    static int recording;
+    if (!recording) { recording = 1; const char *p = getenv("PORT_AUDIO_LOG"); if (p) record = fopen(p, "wb"); }
+    if (record) {
+        uint32_t head[3] = {(uint32_t)port_vi_now(), hz, (uint32_t)frames * 4};
+        fwrite(head, 4, 3, record);
+        fwrite(lr, 4, (size_t)frames, record);
+        fflush(record);
+    }
     if (wav) {
         fwrite(lr, 4, (size_t)frames, wav); /* WAV is little-endian, as the host is */
         wav_bytes += (uint32_t)frames * 4;

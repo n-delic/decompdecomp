@@ -163,6 +163,25 @@ def test_a_run_hands_the_frontend_its_requests_and_keeps_a_cut_short_report(tmp_
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in frontend is a shell script")
+def test_a_run_can_log_its_sound(tmp_path, monkeypatch):
+    """Check sound: `audio_log` attaches the audio plugin (a sixth argument after the program's name) and names its log file."""
+    script = tmp_path / "mupenre-frontend"
+    script.write_text('#!/bin/sh\necho "args $# ${6##*/} $EMU_AUDIO_LOG" >&2\necho "stopped 1" >&2\n')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setattr(emulator, "installed", lambda: tmp_path)
+    monkeypatch.setattr(emulator, "current", lambda folder, log=print: folder)
+    rom = tmp_path / "game.z64"
+    rom.write_bytes(bytes(64))
+    seen = []
+    real = emulator.parse
+    monkeypatch.setattr(emulator, "parse", lambda log: (seen.append(log), real(log))[1])
+    emulator.run(rom, 1, audio_log=tmp_path / "sound.snd", timeout=20)
+    assert f"args 6 audio.{emulator.SO} {tmp_path / 'sound.snd'}" in seen[-1]
+    emulator.run(rom, 1, timeout=20)
+    assert "args 5" in seen[-1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in frontend is a shell script")
 @pytest.mark.parametrize('signal_name,crashed', [('SEGV', True), ('TERM', False)])
 def test_a_signalled_frontend_distinguishes_a_crash_from_termination(tmp_path, monkeypatch, signal_name, crashed):
     script = tmp_path / 'mupenre-frontend'

@@ -228,7 +228,7 @@ function needsRenamedCalls(link) {
 function portSteps(report) {
   const code = report.code, pc = report.pc, link = report.link, assets = report.assets, calls = report.calls;
   const behaviour = report.behaviour, compared = behaviour ? behaviour.same + behaviour.differs : 0, pictures = report.pictures;
-  const state = report.state, scan = report.render_scan, shift = report.shiftability, order = report.byte_order;
+  const state = report.state, sound = report.sound, scan = report.render_scan, shift = report.shiftability, order = report.byte_order;
   const library = code.replaced + code.native + (code.glue || 0);
   const steps = [
     { title: "The game's code in C", pct: pct(code.c, code.total),
@@ -295,6 +295,15 @@ function portSteps(report) {
         title: "Show every field that differs, first frame first", open: () => openPortState(state)} : null,
       buttons: report.pictures_available ? ["portState", "portStateStop", "portStateSettings"] : [],
       logs: ["portStateLog"] },
+    { title: "Sound matches the console", pct: sound?.sounding ? pct(sound.same, sound.sounding) : sound ? 100 : null,
+      detail: !report.pictures_available ? "needs a reversing emulator for this console"
+        : !sound ? "not checked yet: Check sound logs the sound both sides play through the same controller script and compares them quarter second by quarter second"
+        : sound.first ? sound.sentence + ` (${sound.differences.toLocaleString()} differences in ${sound.sounding.toLocaleString()} quarter seconds that sound)`
+        : `the ${sound.sounding.toLocaleString()} quarter seconds that sound agree (${Math.round(sound.seconds)} seconds compared)`,
+      drawer: sound?.list?.length ? {label: `${sound.differences.toLocaleString()} differ`,
+        title: "Show every moment the sound differs, and listen to the console and the port side by side", open: () => openPortSound(sound)} : null,
+      buttons: report.pictures_available ? ["portSound", "portSoundStop", "portSoundSettings"] : [],
+      logs: ["portSoundLog"] },
     ...(report.mode === "project" ? [] : [{ title: "Survives size changes",
       pct: shift && shift.total ? pct(shift.passed, shift.total) : null,
       detail: !report.shiftability_available ? "needs a rebuildable ROM export and a reversing emulator for this console"
@@ -453,11 +462,11 @@ function renderPortSteps(report, steps = portSteps(report)) {
   if (!list) return;
   const parked = $("portParked");
   for (const id of ["portDrafts", "portCompile", "portRenameCalls", "portFixCalls", "portAssets", "portExtract", "portPlay", "portBeside", "portStop",
-    "portBehaviour", "portBehaviourStop", "portBehaviourSettings", "portScan", "portScanStop", "portScanSettings", "portPictures", "portPicturesStop", "portPicturesSettings", "portState", "portStateStop", "portStateSettings", "portShiftability", "portShiftabilityStop", "portShiftabilitySettings", "portRecompile", "portRecompileStop"]) {
+    "portBehaviour", "portBehaviourStop", "portBehaviourSettings", "portScan", "portScanStop", "portScanSettings", "portPictures", "portPicturesStop", "portPicturesSettings", "portState", "portStateStop", "portStateSettings", "portSound", "portSoundStop", "portSoundSettings", "portShiftability", "portShiftabilityStop", "portShiftabilitySettings", "portRecompile", "portRecompileStop"]) {
     if (parked && $(id)) parked.append($(id));  // back where they wait, then into their step
   }
   for (const id of ["portDraftLog", "portCompileLog", "portRenameLog", "portFixCallsLog", "portAssetsLog", "portExtractLog", "portPlayLog",
-    "portBehaviourLog", "portScanLog", "portPicturesLog", "portStateLog", "portShiftabilityLog", "portRecompileLog", "portDiscoveries"]) {
+    "portBehaviourLog", "portScanLog", "portPicturesLog", "portStateLog", "portSoundLog", "portShiftabilityLog", "portRecompileLog", "portDiscoveries"]) {
     if (parked && $(id)) parked.append(...withWork($(id)));
   }
   const shown = steps.filter((s) => !s.diagnostic && s.pct != null);
@@ -1046,6 +1055,85 @@ function openPortState(state) {
   draw();
 }
 
+/* Check sound (app/sound_check.py): the first moment where the port's sound differs from the console's, and a clip of each to hear. */
+let soundJob = null;
+
+async function checkSound(existing = null) {
+  if (soundJob) return;
+  const slug = S.slug, log = $("portSoundLog"), stop = $("portSoundStop");
+  soundJob = existing ? existing.id : "starting";
+  log.hidden = false; log._showJobProgress = true;
+  showJobError(log, "");
+  stop.hidden = false; stop.disabled = false; stop.textContent = "Stop checking";
+  const finish = beginWork(log, "Comparing the port's sound with the console's", [$("portSound")], "Compared.");
+  if (existing?.progress) updateWorkProgress(log, existing.progress);
+  try {
+    const body = { slug, tasks: Number($("portSoundTasks").value) || 6000, input: $("portSoundInput").value || "",
+                   align: $("portSoundAlign").checked };
+    const result = existing ? { job: existing.id } : await api("/api/sound-check", { method: "POST", body });
+    if (result.job) { soundJob = result.job; await followJob(result.job, log, null, () => S.slug === slug); }
+  } catch (error) {
+    showJobError(log, error.message);
+  } finally {
+    soundJob = null; finish();
+    stop.hidden = true;
+  }
+  if (S.slug === slug) loadPortReadiness();
+}
+
+async function stopSound() {
+  const stop = $("portSoundStop");
+  if (!soundJob || soundJob === "starting") return;
+  stop.disabled = true; stop.textContent = "Stopping…";
+  try { await api("/api/job/cancel", { method: "POST", body: { id: soundJob } }); }
+  catch (error) { showJobError($("portSoundLog"), error.message); stop.disabled = false; stop.textContent = "Stop checking"; }
+}
+
+const SOUND_KINDS = { missing: "Port silent", extra: "Port plays, console silent", loudness: "Loudness", spectrum: "Spectrum",
+  clipping: "Clipping", late: "Starts late", early: "Starts early", rate: "Sample rate" };
+
+/* The moments the sound differs in the side drawer, sortable: the first leads. Listen loads the console's clip and the port's. */
+function openPortSound(sound) {
+  const cols = [["at", "At (s)"], ["kind", "Kind"], ["console_db", "Console (dBFS)"], ["port_db", "Port (dBFS)"], ["detail", "What differs"]];
+  let sort = ["at", 1];
+  const slug = S.slug;
+  const kinds = Object.entries(sound.by_kind).map(([k, v]) => `<li>${esc(SOUND_KINDS[k] || k)}: ${v.count.toLocaleString()}, first at ${v.first_at.toFixed(2)} s</li>`).join("");
+  const drawer = dialog("Sound that differs",
+    `<p class="small muted">${esc(sound.sentence || "")} ${sound.list.length < sound.differences ? `The first ${sound.list.length} of ${sound.differences.toLocaleString()} are listed. ` : ""}`
+    + `Listen plays the console's clip and the port's of the same moment, a second either side.</p>`
+    + `<table class="data-table"><thead><tr>${cols.map(([k, t]) => `<th scope="col" aria-sort="none"><button class="ghost small-btn" type="button" data-sort="${k}">${t}</button></th>`).join("")}<th scope="col">Listen</th></tr></thead><tbody></tbody></table>`
+    + `<h3>By kind</h3><ul>${kinds}</ul>`);
+  const draw = () => {
+    const rows = [...sound.list].sort((a, b) => {
+      const x = a[sort[0]], y = b[sort[0]];
+      if (x == null) return 1; if (y == null) return -1;
+      return (typeof x === "number" ? x - y : String(x).localeCompare(String(y), undefined, {numeric: true})) * sort[1];
+    });
+    drawer.querySelector("tbody").innerHTML = rows.map((d, i) => `<tr><td>${d.at.toFixed(2)}</td><td>${esc(SOUND_KINDS[d.kind] || d.kind)}</td>`
+      + `<td>${d.console_db ?? ""}</td><td>${d.port_db ?? ""}</td><td>${esc(d.detail)}</td>`
+      + `<td>${d.clip ? `<button class="ghost small-btn" type="button" data-listen="${d.clip}">Listen</button><span class="sound-clips"></span>` : ""}</td></tr>`).join("");
+    drawer.querySelectorAll("th").forEach((th) => { const b = th.querySelector("[data-sort]"); if (b) th.setAttribute("aria-sort", b.dataset.sort === sort[0] ? (sort[1] > 0 ? "ascending" : "descending") : "none"); });
+    drawer.querySelectorAll("[data-listen]").forEach((b) => { b.onclick = () => listenSound(slug, b); });
+  };
+  drawer.querySelectorAll("[data-sort]").forEach((b) => { b.onclick = () => { sort = [b.dataset.sort, sort[0] === b.dataset.sort ? -sort[1] : 1]; draw(); }; });
+  draw();
+}
+
+async function listenSound(slug, button) {
+  button.disabled = true; button.textContent = "Loading…";
+  const holder = button.nextElementSibling;
+  try {
+    const urls = await Promise.all(["console", "port"].map((side) =>
+      api(`/api/sound-check/clip?slug=${encodeURIComponent(slug)}&clip=${encodeURIComponent(button.dataset.listen)}&side=${side}`)));
+    holder.replaceChildren(...urls.flatMap((u, i) => {
+      const label = document.createElement("span"); label.textContent = i ? "Port " : "Console ";
+      const audio = document.createElement("audio"); audio.controls = true; audio.src = u.url;
+      return [label, audio];
+    }));
+    button.remove();
+  } catch (error) { button.disabled = false; button.textContent = "Listen"; toast(error.message); }
+}
+
 /* Check shiftability (app/shiftability_check.py): rebuild with padded sections and compare emulator frames. */
 let shiftabilityJob = null;
 
@@ -1417,6 +1505,7 @@ function attachPlay(play) {
   if (play.render_scan_job && !scanJob) scanRenderFaults(play.render_scan_job);
   if (play.pictures_job && !picturesJob) checkPictures(play.pictures_job);
   if (play.state_job && !stateJob) checkState(play.state_job);
+  if (play.sound_job && !soundJob) checkSound(play.sound_job);
   if (play.shiftability_job && !shiftabilityJob) checkShiftability(play.shiftability_job);
   if (playJob) return;
   if (play.job) { playGame(play.job); return; }
@@ -1699,6 +1788,8 @@ if ($("portPanel")) {
   if ($("portPicturesStop")) $("portPicturesStop").onclick = stopPictures;
   if ($("portState")) $("portState").onclick = () => checkState();
   if ($("portStateStop")) $("portStateStop").onclick = stopState;
+  if ($("portSound")) $("portSound").onclick = () => checkSound();
+  if ($("portSoundStop")) $("portSoundStop").onclick = stopSound;
   if ($("portShiftability")) $("portShiftability").onclick = () => checkShiftability();
   if ($("portShiftabilityStop")) $("portShiftabilityStop").onclick = stopShiftability;
   $("portAssets").onclick = writeAssetMap;

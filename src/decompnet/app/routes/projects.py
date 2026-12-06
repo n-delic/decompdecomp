@@ -652,6 +652,36 @@ def register(app: App) -> None:
             return {"job": jobs.start("state-check", lambda log: state_check.check(net, slug, tasks, text, regions, pointers, log=log),
                                       project=slug)}
 
+    def p_sound_check(slug, request, data):
+        """Check sound: the first moment and kind of difference between the port's sound and the console's
+        (app/sound_check.py), in the background; Stop keeps nothing of the run."""
+        from .. import sound_check
+        try:
+            tasks = int(data.get("tasks") or 6000)
+        except (TypeError, ValueError):
+            raise NetworkError("How far to run is a number of frames") from None
+        if not 700 <= tasks <= 60000:
+            raise NetworkError("Run the game for 700 to 60,000 of its frames (graphics tasks)")
+        text = str(data.get("input") or "")[:20000]
+        align = data.get("align") is not False
+        with jobs._lock:
+            if (running := jobs.active(("sound-check",), project=slug)):
+                return {"job": running["id"]}
+            return {"job": jobs.start("sound-check", lambda log: sound_check.check(net, slug, tasks, text, align, log=log),
+                                      project=slug)}
+
+    def g_sound_clip(slug, request, data):
+        """One listening clip of the last Check sound (the console's or the port's, a second or two around a difference), as a data URL."""
+        import base64
+
+        from .. import sound_check
+        with net.progress.view():
+            root = Path(net.project_row(slug)["root"])
+        path = sound_check.clip_path(root, request.query_params.get("clip", ""), request.query_params.get("side", ""))
+        if path is None:
+            raise NetworkError("That clip isn't kept any more: run Check sound again")
+        return {"url": "data:audio/wav;base64," + base64.b64encode(path.read_bytes()).decode()}
+
     def g_picture_image(slug, request, data):
         """One side-by-side picture of the last Check pictures (the console's, the port's, their difference x4), as a data URL."""
         import base64
@@ -726,6 +756,7 @@ def register(app: App) -> None:
                           "render_scan_job": jobs.active(("render-scan",), project=slug),
                           "pictures_job": jobs.active(("picture-check",), project=slug),
                           "state_job": jobs.active(("state-check",), project=slug),
+                          "sound_job": jobs.active(("sound-check",), project=slug),
                           "shiftability_job": jobs.active(("shiftability-check",), project=slug)}
         return report
 
@@ -1850,6 +1881,8 @@ def register(app: App) -> None:
         "/api/picture-check": (p_picture_check, ["POST"]),
         "/api/picture-check/image": (g_picture_image, ["GET"]),
         "/api/state-check": (p_state_check, ["POST"]),
+        "/api/sound-check": (p_sound_check, ["POST"]),
+        "/api/sound-check/clip": (g_sound_clip, ["GET"]),
         "/api/shiftability-check": (p_shiftability_check, ["POST"]),
         "/api/shiftability-check/image": (g_shiftability_image, ["GET"]),
         "/api/compilermap": (p_compilermap, ["GET", "POST"]),

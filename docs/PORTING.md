@@ -809,6 +809,34 @@ in the project's `build/state/`; `tools/n64_state_diff.py CONSOLE PORT` diffs tw
 Not yet: logging every frame (a dump is taken at the chosen frames, not at each one), a port that lays out RAM at other
 addresses than the console (the regions are read at the same address on both sides), and other consoles (ROADMAP.md).
 
+### Comparing sound (Check sound)
+
+**Check sound** (Porting tab, next to Check state; N64 games with the reversing emulator) compares what the port plays with
+what the console plays. It runs the same controller script through the same runner as Check pictures and Check state
+(`frame_compare.run_both`, with its `sound` option: the port starts from the console's save and replays its pacing), and
+each side logs every buffer the game hands its audio interface, with the retrace it was queued at: mupenRE's audio plugin
+(`emulator/audio.c`, `EMU_AUDIO_LOG`, attached to a headless run) and the port host (`port_wasm/audio.c`, `PORT_AUDIO_LOG`).
+A log is records of three little-endian words (retrace, sample rate, byte count) and that many bytes of 16-bit stereo.
+
+`port/sound_compare.py` lays each log on a timeline (a buffer sounds at its retrace, or after the one before it if that is
+still playing, so audio the game starved leaves silence), moves the port's to start where the console's first sounds when they
+are within two seconds of each other (a start more than 0.1 s apart is still reported, as `late` or `early`; the setting
+"Line the two up where the sound starts" turns the shift off), and compares quarter-second windows over the shorter run.
+Nothing compares samples: mixing differs by a rounding and timing by a retrace, so it measures each window: loudness (RMS in
+dBFS, 3 dB apart is a difference), silence against sound (`missing`: the console plays and the port is silent; `extra`: the
+other way), spectrum (the energy in ten log-spaced bands from 60 Hz to 3.6 kHz, Welch-averaged; the cosine of the two must be
+0.85, so two noises with other samples still agree), clipping (one side clips in 1% of its samples and the other in a tenth of
+that) and the sample rate (reported once, for the run). The Porting tab shows the first difference as a sentence ("At 12.50 s:
+the console plays sound where the port is silent (the console plays at -22 dBFS, the port is silent)."), the count as a button
+opening the side drawer with every window that differs (sortable) and, for the first thirty, **Listen**: the console's clip
+and the port's of the same moment, a second either side, as two audio players. Both sides' whole run as WAV files, the clips
+and `results.json` stay in the project's `build/sound/` (git ignores it; nothing of a game's sound is committed).
+The port's sample rate comes from a fixed video clock (the NTSC rate for every game), so a PAL game, or one whose console
+rate differs from it, shows `rate` and a small pitch difference: that is a real difference, not noise in the check.
+Not yet: other consoles, which sound the game started (its player's own state rather than the audio found by its silence), the
+browser build's sound and a spectrogram (ROADMAP.md). Unit tests use synthetic PCM (`tests/test_sound_compare.py`); the
+emulator plugin and the port's log compile, but a run on a real game was not part of the change that added them.
+
 `tools/n64_vi_compare.py ROM --port BUILD --input @script` checks the VI's blanking against the console's: the
 emulator's video plugin logs the VI's registers (`EMU_VI_LOG`; osViBlack blanks by writing 0 to the horizontal video
 register, the status stays), the port's `PORT_SWAP_LOG` says when it blanked, and the two lists of blanks must agree in

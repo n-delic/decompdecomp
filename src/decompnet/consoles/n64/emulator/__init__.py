@@ -420,7 +420,7 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
         record: tuple[Path, int] | None = None, stop=lambda: False, on_record=None, pending: int = 0, on_call=None, on_call_progress=None,
         frame_dumps: dict[int, Path] | None = None, vi_frame_dumps: dict[int, Path] | None = None, input_clock: str = "vi", extra_env: dict[str, str] | None = None, saves: Path | None = None,
         patches: dict[int, int] | None = None, first_only: bool = False, writes: tuple = (),
-        scenes: tuple[int, ...] | list[int] = ()) -> Run:
+        scenes: tuple[int, ...] | list[int] = (), audio_log: Path | None = None) -> Run:
     """Run the user's ROM in the reversing emulator for `vis` vertical interrupts. `inputs`: the input script
     (input.c), timed in retraces or, with `input_clock` "frames", in the game's frames (its graphics tasks); `dumps`:
     {vi: file}; `frame_dumps`: {frame: file}; `vi_frame_dumps`: {vi: file}, the first task at or after the VI. Both task dumps capture RDRAM when the game submits it; `watches`: (physical address, length) write breakpoints; `breaks`: virtual
@@ -430,7 +430,8 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
     `first_only`: each break
     is reported once and then switched off, so thousands of them (every function of a game: app/function_trace.py) cost
     the run almost nothing; `scenes`: VIs at which every break is switched on again, to be reported once more in the
-    scene that starts there. Breaks given this way reach the frontend in a file, not the environment."""
+    scene that starts there. `audio_log`: the file the audio plugin writes each buffer the game plays to, with its retrace
+    (audio.c; port/sound_log.py reads it). Breaks given this way reach the frontend in a file, not the environment."""
     folder = installed()
     if folder is None:
         raise EmulatorError("The reversing emulator isn't installed: install mupenRE under Compilers & tools → Tools (it builds from its source).")
@@ -500,6 +501,9 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
         env["EMU_SAVES"] = str(kept_saves)
         argv = [folder / "mupenre-frontend", folder / f"libmupen64plus.{SO}", folder / f"rsp-hle.{SO}",
                 folder / f"input.{SO}", folder / f"video.{SO}", Path(rom).resolve()]
+        if audio_log is not None:
+            env["EMU_AUDIO_LOG"] = str(Path(audio_log).resolve())
+            argv.append(folder / f"audio.{SO}")
         proc = subprocess.Popen(limits.capped([str(a) for a in argv]), cwd=tmp, env=env, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
         started, cut, last_stream_vi = time.monotonic(), False, 0

@@ -477,8 +477,10 @@ def lockstep_patches(rom: Path, random_at: int, folder: Path, *, vi: int = 300, 
 
 def run_console(rom: Path, points: list[int], inputs: str, folder: Path, clock: str = "vi", *, stop=lambda: False,
                 extra_env: dict[str, str] | None = None, seeds_at: int | None = None,
-                run_info: dict | None = None, patches: dict[int, int] | None = None) -> dict[int, Path]:
-    """The ROM in the reversing emulator, its RAM written at each point (retraces, or the game's frames). With `seeds_at` (the
+                run_info: dict | None = None, patches: dict[int, int] | None = None,
+                audio_log: Path | None = None) -> dict[int, Path]:
+    """The ROM in the reversing emulator, its RAM written at each point (retraces, or the game's frames); `audio_log` is where
+    its audio plugin writes the sound (Check sound). With `seeds_at` (the
     address of the game's seeding function) the first argument of each call is written to `folder/seeds.txt`, one a line in call
     order, for the port's PORT_SEED_REPLAY (tools/n64_record_seeds.py)."""
     from decompnet.consoles.n64 import emulator
@@ -489,12 +491,13 @@ def run_console(rom: Path, points: list[int], inputs: str, folder: Path, clock: 
     if clock == "frames":
         seeding = {"breaks": [seeds_at], "max_hits": 1_000_000} if seeds_at else {}
         run = emulator.run(rom, max(points) * 6 + 1200, inputs=inputs, frame_dumps=dumps, input_clock="frames", stop=stop,
-                           extra_env=extra_env, patches=patches, **seeding)
+                           extra_env=extra_env, patches=patches, audio_log=audio_log, **seeding)
         if seeds_at:
             (folder / "seeds.txt").write_text("".join(f"{int(h.args[0]) & 0xFFFFFFFF}\n" for h in run.hits))
             (folder / "seed_vis.txt").write_text("".join(f"{h.vi}\n" for h in run.hits))
     else:
-        run = emulator.run(rom, max(points) + 1, inputs=inputs, dumps=dumps, stop=stop, extra_env=extra_env, patches=patches)
+        run = emulator.run(rom, max(points) + 1, inputs=inputs, dumps=dumps, stop=stop, extra_env=extra_env, patches=patches,
+                           audio_log=audio_log)
     if run_info is not None:
         run_info.update(vis=run.vis, timed_out=bool(run.timed_out), errors=list(run.errors)[:20])
     return {n: p for n, p in dumps.items() if p.exists()}
@@ -633,11 +636,12 @@ def align_seeds(game: Path, rom: Path, inputs: str, work: Path, pace_log: Path, 
 def run_both(game: Path, rom: Path, points: list[int], inputs: str, work: Path, *, pace: bool = True, seeds_at: int | None = None,
              port_shifts: dict[str, int] | None = None, after: int = 0, stop=lambda: False,
              progress=lambda text, done, total: None, console_rom: Path | None = None,
-             build_renderer: bool = True, lockstep: int | bool = False) -> tuple[Path | None, dict[int, Path], dict[int, Path]]:
+             build_renderer: bool = True, lockstep: int | bool = False,
+             sound: tuple[Path, Path] | None = None) -> tuple[Path | None, dict[int, Path], dict[int, Path]]:
     """The console's RAM and the port's at the game's graphics tasks `points`, run the same way (the setup both Check
     pictures and Check state need): (the renderer or None, the console's dumps, the port's dumps) by task. The port starts
     from the console's own save, with its presses shifted by `port_shifts` and its clock paced by the console's.
-    `lockstep` is described at compare_run."""
+    `lockstep` is described at compare_run. `sound`: where each side writes its sound log, (the console's, the port's) (Check sound)."""
     work.mkdir(parents=True, exist_ok=True)
     early = min(600, max(points))
     pace_log = work / "tasks.log"
@@ -660,7 +664,7 @@ def run_both(game: Path, rom: Path, points: list[int], inputs: str, work: Path, 
     progress("Running the original game in the emulator", 1, 4)
     console = run_console(console_rom or rom, sorted(set(points) | {early}), inputs, work, "frames", stop=stop,
                           extra_env={"EMU_TASK_LOG": str(pace_log)} if pace else None, seeds_at=seeds_at,
-                          patches=patches or None)
+                          patches=patches or None, audio_log=sound[0] if sound else None)
     if stop():
         return program, {}, {}
     progress("Giving the port the console's save", 2, 4)
@@ -673,6 +677,8 @@ def run_both(game: Path, rom: Path, points: list[int], inputs: str, work: Path, 
     progress("Running the port", 3, 4)
     pacing = {"PORT_VTIME": "1", "PORT_VTIME_TRACE": str(pace_log)} if pace and pace_log.exists() else {}
     pacing.update(lock_env)
+    if sound:
+        pacing["PORT_AUDIO_LOG"] = str(sound[1].resolve())
     if seeds_at and (work / "seeds.txt").exists():  # a game that seeds from the clock draws the console's numbers
         align_seeds(game, rom, inputs, work, pace_log, pacing, stop)
         pacing["PORT_SEED_REPLAY"] = str(work / "seeds.txt")
