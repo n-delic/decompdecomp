@@ -28,6 +28,12 @@ class FakeProject:
     def objdiff_config(self):
         return {'custom_make': self.make, **({'custom_args': self.args} if self.args else {})}
 
+    def _build_dir(self):
+        return '.'
+
+    def _docker_only_macos(self):
+        return False
+
     def run(self, command, log=None, timeout=None):
         self.ran.append(command)
         return self.ok, self.output
@@ -148,12 +154,12 @@ def test_a_candidate_scaffold_unit_is_compiled_by_the_projects_c_rule_as_the_app
 
 
 def test_only_ninja_builds_without_arguments_are_taken():
-    assert command('cc src/game.c build/src/game.o', make='make')[0][0] is None
+    assert command('cc src/game.c build/src/game.o', make='build.sh')[0][0] is None
     assert command('cc src/game.c build/src/game.o', args=['-C', 'sub'])[0][0] is None
     assert command('', ok=False)[0][0] is None
 
 
-def test_a_make_project_is_refused_before_its_unit_is_built(monkeypatch):
+def test_a_project_built_by_neither_ninja_nor_make_is_refused_before_its_unit_is_built(monkeypatch):
     monkeypatch.setenv('DECOMP_RUST_OBJDIFF', '1')
 
     class Unit:
@@ -161,7 +167,7 @@ def test_a_make_project_is_refused_before_its_unit_is_built(monkeypatch):
 
     class Engine:
         def get(self, slug):
-            return {}, FakeProject('', make='make'), {}
+            return {}, FakeProject('', make='build.sh'), {}
 
         def _meta(self, fn):
             return {}
@@ -179,7 +185,100 @@ def test_a_make_project_is_refused_before_its_unit_is_built(monkeypatch):
     monkeypatch.setattr(FakeProject, 'unit', lambda self, name: Unit(), raising=False)
     from decompnet.app import deep_judge_plan
     assert deep_objdiff_plan.prepare(Net(), 'slug', 'f') is None
-    assert 'does not build with ninja' in deep_judge_plan._LAST.why
+    assert 'neither ninja nor make' in deep_judge_plan._LAST.why
+
+
+MAKEFILE = """\
+all: build/src/game.o
+
+build/include/gen.h: tools/gen.txt
+\tmkdir -p build/include
+\tcp tools/gen.txt build/include/gen.h
+
+build/src/%.o: src/%.c build/include/gen.h
+\t@mkdir -p $(dir $@)
+\t@printf "[CC] $<\\n"
+\tgcc -fsyntax-only -MMD -MF $@.d -MT $@ $<
+\texport COMPILER_PATH=tools && tools/cc -c -O2 \\
+\t\t-o $@ $<
+\tstrip $@ -N $<
+"""
+
+
+class MakeProject(FakeProject):
+    """A make-built project on disk (already built): the dry run is make's own, in the project's folder."""
+
+    def __init__(self, root, makefile=MAKEFILE):
+        super().__init__('', make='make')
+        self.root = root
+        for folder in ('src', 'tools', 'build/src', 'build/include'):
+            (root / folder).mkdir(parents=True, exist_ok=True)
+        (root / 'Makefile').write_text(makefile)
+        (root / 'tools/gen.txt').write_text('#define X 1\n')
+        (root / 'tools/cc').write_text('')
+        (root / 'src/game.c').write_text('int f(void) { return 0; }\n')
+        (root / 'build/include/gen.h').write_text('#define X 1\n')
+        (root / 'build/src/game.o').write_text('')
+        for name in ('tools/gen.txt', 'tools/cc', 'src/game.c', 'Makefile'):
+            os.utime(root / name, (1_000_000, 1_000_000))  # older than what is built from them
+
+    def build_invocation(self, cmd, log=None, platform=None):
+        return cmd, dict(os.environ)
+
+
+needs_make = pytest.mark.skipif(shutil.which('make') is None, reason='make is not installed')
+
+
+def _tree(root):
+    return {str(p): (p.stat().st_mtime_ns, p.read_bytes() if p.is_file() else None) for p in sorted(root.rglob('*'))}
+
+
+def _plain(step):
+    """A step without its `env` and variables, the programs by name."""
+    words = [word for word in step if word != 'env' and not deep_objdiff_plan.ASSIGNMENT.match(word)]
+    return [Path(words[0]).name if os.path.isabs(words[0]) else words[0], *words[1:]]
+
+
+@needs_make
+def test_a_make_projects_recipe_is_read_from_a_dry_run_that_writes_nothing(tmp_path):
+    fp = MakeProject(tmp_path)
+    before = _tree(tmp_path)
+    steps, why = deep_objdiff_plan._command(fp, None, 'build/src/game.o', 'src/game.c')
+    assert _tree(tmp_path) == before, 'the dry run wrote into the tree'
+    assert why == ''
+    # the messages and the existing folder are left out, the header (up to date) is not rebuilt, the check runs on the
+    # private source, the export is the compile's, and strip keeps the symbol name it is given
+    assert [_plain(step) for step in steps] == [['gcc', '-fsyntax-only', '{src}'], ['tools/cc', '-c', '-O2', '-o', '{obj}', '{src}'],
+                                                ['strip', '{obj}', '-N', 'src/game.c']], steps
+    assert steps[1][0] == 'env' and 'COMPILER_PATH=tools' in steps[1]
+
+
+@needs_make
+@pytest.mark.parametrize('recipe, reason', [
+    ('\t$(MAKE) -C sub\n', 'recursive make'),
+    ('\tmkdir -p build/other\n\ttools/cc -c -o $@ $<\n', 'folder that is not there'),
+    ('\ttools/cc -c -o $@ $< > log\n', 'more than plain commands'),
+    ('\ttools/cc -c -o $@ $$(cat flags) $<\n', 'shell expansions'),
+    ('\ttools/cc -c -o $@ $< && sha1sum game.sha1\n', 'not a known object tool'),
+])
+def test_a_make_recipe_that_cannot_be_reproduced_exactly_is_left_to_the_app(tmp_path, recipe, reason):
+    makefile = MAKEFILE[:MAKEFILE.index('build/src/%.o')] + 'build/src/%.o: src/%.c\n' + recipe
+    fp = MakeProject(tmp_path, makefile)
+    (tmp_path / 'sub').mkdir()
+    (tmp_path / 'sub/Makefile').write_text('all:\n\ttrue\n')
+    before = _tree(tmp_path)
+    steps, why = deep_objdiff_plan._command(fp, None, 'build/src/game.o', 'src/game.c')
+    assert steps is None and reason in why, why
+    assert _tree(tmp_path) == before
+
+
+@needs_make
+def test_a_make_object_with_no_rule_or_built_in_another_folder_is_left_to_the_app(tmp_path):
+    fp = MakeProject(tmp_path)
+    assert 'no recipe' in deep_objdiff_plan._command(fp, None, 'tools/gen.txt', 'src/game.c')[1]  # (not made from it)
+    assert 'cannot list' in deep_objdiff_plan._command(fp, None, 'build/other.o', 'src/game.c')[1]  # (no rule at all)
+    fp._build_dir = lambda: 'sub'
+    assert 'another folder' in deep_objdiff_plan._command(fp, None, 'build/src/game.o', 'src/game.c')[1]
 
 
 def test_the_switch(monkeypatch):

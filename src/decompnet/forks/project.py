@@ -1446,14 +1446,10 @@ class ForkProject:
             tail = hints + "\n\nBuild output:\n" + tail
         return code == 0, tail
 
-    def _execute(self, cmd: list[str], log, timeout: float, failed: list[str] | None,
-                 platform: str | None = None) -> tuple[int | None, list[str], str]:
-        """Run a build step: (its exit code, None when it couldn't start or ran out of time; every line it printed,
-        or why it didn't run; what buildhelp.explain makes of a failure, or ""). `platform`: as in run. The time
-        limit holds while the step still prints, or hangs with its output open, and stops it with everything it
-        started: its output used to be read to the end before the limit was looked at, so a compiler that never
-        finished on an agent's code (stuck under wibo, or CodeWarrior looping on one #pragma) kept the build, and
-        the project's build lock, for hours (#114, whose fix this is)."""
+    def build_invocation(self, cmd: list[str], log=lambda *_: None, platform: str | None = None) -> tuple[list[str], dict]:
+        """(the command, its environment) as a build step really runs (_execute): the console's wrapping, GNU make for
+        macOS's 3.81, the project's Python and tools first on PATH, the console's and Homebrew's variables. The objdiff
+        plan reads a make project's dry run the same way (app/deep_objdiff_plan.py), so it sees the build's own recipe."""
         console = consoles.get((self.manifest or {}).get("platform") or platform or getattr(self, "platform", None)
                                or self.detect_platform())
         docker_project = self._docker_only_macos()
@@ -1500,6 +1496,17 @@ class ForkProject:
         # process's PATH, where decompdecomp's environment isn't when it's installed
         executable = str(python or sys.executable) if cmd[0] in ("python", "python3") else shutil.which(cmd[0], path=env["PATH"]) or cmd[0]
         cmd = [console_python(executable), *cmd[1:]]  # not pythonw.exe: its tools' compilers would flash consoles
+        return cmd, env
+
+    def _execute(self, cmd: list[str], log, timeout: float, failed: list[str] | None,
+                 platform: str | None = None) -> tuple[int | None, list[str], str]:
+        """Run a build step: (its exit code, None when it couldn't start or ran out of time; every line it printed,
+        or why it didn't run; what buildhelp.explain makes of a failure, or ""). `platform`: as in run. The time
+        limit holds while the step still prints, or hangs with its output open, and stops it with everything it
+        started: its output used to be read to the end before the limit was looked at, so a compiler that never
+        finished on an agent's code (stuck under wibo, or CodeWarrior looping on one #pragma) kept the build, and
+        the project's build lock, for hours (#114, whose fix this is)."""
+        cmd, env = self.build_invocation(cmd, log, platform)
         log("$ " + " ".join(Path(c).name if i == 0 else c for i, c in enumerate(cmd)))
         try:
             # (in a process group of its own off Windows, so a step stopped at its limit takes its compilers with it)
@@ -1614,7 +1621,7 @@ class ForkProject:
         if code:
             from .buildhelp import explain
 
-            if hints := explain(self.root, executable, "\n".join(lines)):
+            if hints := explain(self.root, cmd[0], "\n".join(lines)):
                 log(hints)
         return code, lines, hints
 

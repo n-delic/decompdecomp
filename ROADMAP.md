@@ -54,14 +54,14 @@
 
 - Done in part (the native objdiff judge, docs/RUST_OBJDIFF_JUDGE.md): the Rust `deep-permute` child can search a PROJECT-mode
   (fork) function with `DECOMP_RUST_OBJDIFF=on` (default off): `app/deep_objdiff_plan.py` plans the unit once (its own compile
-  command from `ninja -t commands`, the file text and the definition's span, the objdiff target and options, the neighbours that
+  command from `ninja -t commands`, or for a make project from a dry run `make -n -W <source> <object>`, the file text and the definition's span, the objdiff target and options, the neighbours that
   must keep matching) and `gateway/src/deep_objdiff.rs` compiles each candidate in a private copy beside the real source and scores
   it with the pinned objdiff exactly as `ForkEngine._attempt` does (`scaled(match %, n_insns)`); a match, an improvement, a broken
   neighbour or any shape it cannot place is judged by the app. Verified against the app's fork judge on the N64 demo (KMC GCC +
   ninja): 109 of 110 candidates equal, the one other an exact match whose loaded constants differ (the app's literal check says
   score 1). NOT verified, no compiler or tool installed where this was written, so each is a gap (—): GameCube and Wii (dtk +
-  mwcc), DS (ds-decomp + CodeWarrior, one compiler version per source file), PC (Ghidra + MSVC/COFF objects), forks that build
-  with make, units with objdiff symbol mappings, units linked into the game (`source_is_linked`) and a function whose definition
+  mwcc), DS (ds-decomp + CodeWarrior, one compiler version per source file), PC (Ghidra + MSVC/COFF objects), make recipes with recursive makes, shell
+  expansions or a `-C` folder, units with objdiff symbol mappings, units linked into the game (`source_is_linked`) and a function whose definition
   is not yet in its unit's file. Native misses are not recorded in a project (the app's judge records what it judges); the first
   phases of the Rust search that read the ROM (learnt rewrites, relocated source, saved-draft restarts) stay in the Python prepass
   there.

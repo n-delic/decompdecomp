@@ -14,6 +14,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -50,7 +51,7 @@ def _steps(line):
         tokens = list(lexer)
     except ValueError:
         return None, 'the unit\'s compile command cannot be read'
-    steps, index = [], 0
+    steps, index, carried = [], 0, []
     while index < len(tokens):
         grouped = tokens[index] == '('
         if grouped:
@@ -80,7 +81,14 @@ def _steps(line):
             index += 1
         if not words:
             return None, 'the unit\'s compile has an empty command'
-        steps.append((['env', *env] if env else []) + words)
+        if words[0] == 'export' and len(words) > 1 and all(ASSIGNMENT.match(word) for word in words[1:]) and not env:
+            # `export A=b && cc ...` (a Makefile's recipe line): the variables are the later commands' of the line
+            if index >= len(tokens):
+                return None, 'the unit\'s compile ends with an export'
+            carried.extend(words[1:])
+        else:
+            env = [*carried, *env]
+            steps.append((['env', *env] if env else []) + words)
         if index < len(tokens):
             if tokens[index] != '&&' or index + 1 >= len(tokens):
                 return None, 'the unit\'s compile is more than plain commands'
@@ -104,14 +112,102 @@ def _follow_allowed(step, root):
     return bool(FOLLOW_PROGRAMS.match(name))
 
 
+def _make_tool(fp):
+    """The project's make program when it builds with make (objdiff.json `custom_make` unset, `make` or `gmake`), else None."""
+    name = fp.objdiff_config().get('custom_make') or 'make'
+    return name if Path(name).stem.lower() in ('make', 'gmake') else None
+
+
 def _unplannable_build(fp):
-    """Why the project's build gives no command to plan with ('' when it does): only ninja, without its own arguments."""
+    """Why the project's build gives no command to plan with ('' when it does): ninja without its own arguments, or make run
+    in the project's own folder (its recipe read from a dry run, `_make_steps`)."""
     cfg = fp.objdiff_config()
+    if _make_tool(fp):
+        if fp._build_dir() != '.':
+            return 'the project\'s make runs in another folder (-C)'
+        if fp._docker_only_macos():
+            return 'the project builds in Docker'
+        return ''
     if (cfg.get('custom_make') or 'make') != 'ninja':
-        return 'the project does not build with ninja (make projects are judged by the app)'
+        return 'the project builds with neither ninja nor make'
     if cfg.get('custom_args'):
         return 'the project passes its own arguments to ninja'
     return ''
+
+
+NOISE_PROGRAMS = ('echo', 'printf', 'true', ':')
+MAKE_SAYS = re.compile(r'^g?make(?:\[\d+\])?: ', re.M)
+MAKE_PROGRAMS = re.compile(r'^g?make(?:\.exe)?$')
+
+
+def _make_steps(fp, relative_base, relative_source):
+    """(steps, why): the object's own recipe as the project's make would run it, read without building anything. The dry run
+    (`make -n -W <source> <object>`, the build's own invocation and environment: `ForkProject.build_invocation`) prints the
+    commands that remake the object were its source changed; the unit was just built (the plan's baseline), so nothing else is
+    out of date and the lines are the object's own. Each line runs in its own shell and make stops at the first that fails,
+    which is `&&` between them. Messages (`echo`, `printf`) and `mkdir -p` of folders that already exist are left out (the
+    private object needs no folder in the tree); a recursive make, a shell expansion, a line that works on neither the source
+    nor the object, and anything `_steps` cannot read keep the app's judge."""
+    from ..forks.project import _tool
+    from ..limits import capped
+    make = _make_tool(fp)
+    cfg = fp.objdiff_config()
+    cmd, env = fp.build_invocation([_tool(make) or make, *cfg.get('custom_args', []), '-n', '-W', relative_source, relative_base])
+    env = {**env, 'LC_ALL': 'C'}
+    try:
+        done = subprocess.run(capped(cmd), cwd=fp.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              stdin=subprocess.DEVNULL, text=True, errors='replace', timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, 'make cannot list the unit\'s recipe'
+    if done.returncode != 0:
+        return None, 'make cannot list the unit\'s recipe'
+    text = re.sub(r'\\\n[ \t]*', ' ', done.stdout)
+    if (said := MAKE_SAYS.search(text)) is not None:
+        line = text[said.start():].splitlines()[0]
+        if 'Nothing to be done' in line or 'is up to date' in line:
+            return None, 'make lists no recipe for the unit\'s object'
+        return None, 'the unit\'s recipe runs make again (a recursive make)'
+    steps = []
+    for line in (line.strip() for line in text.splitlines()):
+        if not line:
+            continue
+        line_steps, why = _steps(line)
+        if line_steps is not None and len(line_steps) == 1 and line_steps[0][0] in NOISE_PROGRAMS:
+            continue
+        if line_steps is None and ('asm-processor' in line or 'asm_processor' in line):
+            return None, 'the unit\'s recipe runs asm-processor in steps of its own (a shell redirection)'
+        if any(mark in line for mark in ('$', '`', '~', '*', '?', '[')):
+            return None, 'the unit\'s recipe has shell expansions'
+        if line_steps is None:
+            return None, why
+        if len(line_steps) == 1 and line_steps[0][0] == 'mkdir':
+            folders = [word for word in line_steps[0][1:] if word != '-p']
+            if '-p' in line_steps[0] and folders and all(not word.startswith('-') and (fp.root / word).is_dir()
+                                                       and fp.root.resolve() in [*(fp.root / word).resolve().parents, fp.root.resolve()]
+                                                       for word in folders):
+                continue
+            return None, 'the unit\'s recipe makes a folder that is not there yet'
+        for step in line_steps:
+            words = [word for word in (step[1:] if step[0] == 'env' else step) if not ASSIGNMENT.match(word)]
+            if words and MAKE_PROGRAMS.match(Path(words[0]).name):
+                return None, 'the unit\'s recipe runs make again (a recursive make)'
+        steps.extend(line_steps)
+    if not steps:
+        return None, 'make lists no recipe for the unit\'s object'
+    # the programs the recipe's shell would find on the build's PATH, and the variables the build sets
+    path = env.get('PATH', '')
+    added = [f'{key}={value}' for key, value in sorted(env.items())
+             if key != 'LC_ALL' and os.environ.get(key) != value and key not in ('NINJA_STATUS',)]
+    resolved = []
+    for step in steps:
+        own = step[1:] if step[0] == 'env' else step
+        at = next(i for i, word in enumerate(own) if not ASSIGNMENT.match(word))
+        program = own[at]
+        if '/' not in program:
+            program = shutil.which(program, path=path) or program
+        own = [*own[:at], program, *own[at + 1:]]
+        resolved.append(['env', *added, *own] if added or step[0] == 'env' else own)
+    return resolved, ''
 
 
 def _command(fp, unit, relative_base, relative_source, ninja_file=None):
@@ -119,20 +215,37 @@ def _command(fp, unit, relative_base, relative_source, ninja_file=None):
     step is the compiler; later ones (`&&`) are FOLLOW_PROGRAMS working on the object's own files, which become private too."""
     if (why := _unplannable_build(fp)):
         return None, why
-    from ..forks.project import _tool
-    tool = _tool('ninja') or 'ninja'
-    ok, text = fp.run([tool, *(['-f', str(ninja_file)] if ninja_file else []), '-t', 'commands', relative_base], timeout=120)
-    if not ok:
-        return None, 'ninja cannot list the unit\'s commands'
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if not lines:
-        return None, 'ninja lists no command for the unit'
-    steps, why = _steps(lines[-1])
+    if _make_tool(fp):
+        steps, why = _make_steps(fp, relative_base, relative_source)
+    else:
+        from ..forks.project import _tool
+        tool = _tool('ninja') or 'ninja'
+        ok, text = fp.run([tool, *(['-f', str(ninja_file)] if ninja_file else []), '-t', 'commands', relative_base], timeout=120)
+        if not ok:
+            return None, 'ninja cannot list the unit\'s commands'
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        if not lines:
+            return None, 'ninja lists no command for the unit'
+        steps, why = _steps(lines[-1])
     if steps is None:
         return None, why
-    out, sources, objects = [], 0, 0
-    for number, words in enumerate(steps):
+    return _convert(fp, steps, relative_base, relative_source)
+
+
+CHECK_FLAGS = ('-fsyntax-only',)
+OBJECT_TOOLS = re.compile(r'^(?:[\w.+-]*-)?(?:strip|objcopy)(?:\.exe)?$')
+
+
+def _convert(fp, steps, relative_base, relative_source):
+    """The compile's steps with `{src}` and `{obj}` in them, or (None, why). A syntax check (`gcc -fsyntax-only`, a Makefile's
+    usual first line) writes nothing once its dependency flags are gone and runs on the private source; strip and objcopy keep
+    a source path they are given as a word (`strip x.o -N src/x.c` names a symbol, not the file)."""
+    out, sources, objects, compiles = [], 0, 0, 0
+    for words in steps:
         argv, skip, private = [], False, False
+        program = next((word for word in (words[1:] if words[0] == 'env' else words) if not ASSIGNMENT.match(word)), '')
+        check = any(flag in words for flag in CHECK_FLAGS)
+        literal_source = bool(OBJECT_TOOLS.match(Path(program).name))
         for word in words:
             if skip:
                 skip = False
@@ -142,9 +255,9 @@ def _command(fp, unit, relative_base, relative_source, ninja_file=None):
             if word in DEPENDENCY_FLAGS_WITH_VALUE:
                 skip = True
                 continue
-            if word == relative_source:
+            if word == relative_source and not literal_source:
                 argv.append('{src}')
-                sources += 1
+                sources += 0 if check else 1
                 continue
             matched = next((prefix for prefix in OBJECT_PREFIXES if word == prefix + relative_base), None)
             if matched is not None:
@@ -160,12 +273,18 @@ def _command(fp, unit, relative_base, relative_source, ninja_file=None):
                 private = True
                 continue
             argv.append(word)
-        if number and not (private and _follow_allowed(words, getattr(fp, 'root', None))):
+        if check:
+            if private or '{src}' not in argv:
+                return None, 'a syntax check of the unit\'s compile does not check the unit\'s source alone'
+            out.append(argv)
+            continue
+        if compiles and not (private and _follow_allowed(words, getattr(fp, 'root', None))):
             return None, 'the unit\'s compile is more than one plain command (a later step is not a known object tool)'
         if len(steps) > 1 and not private:
             return None, 'a step of the unit\'s compile does not work on the unit\'s object'
+        compiles += 1
         out.append(argv)
-    if sources != 1 or objects < 1 or (len(steps) == 1 and objects != 1):
+    if sources != 1 or objects < 1 or (compiles == 1 and objects != 1):
         return None, 'the unit\'s compile command does not name its source and object once each'
     return out, ''
 
@@ -187,7 +306,7 @@ def _scaffold_command(fp, unit, relative_base):
     from ..forks.project import _tool
     if unit.scaffold_dir:
         return None, 'a nested candidate build (make in a sub-project) is judged by the app'
-    if (fp.objdiff_config().get('custom_make') or 'make') != 'ninja':
+    if _make_tool(fp):  # (make builds a candidate unit with the project's own rules, as any other unit)
         return _command(fp, unit, relative_base, unit.source)
     tool = _tool('ninja') or 'ninja'
     with ninja_candidates.manifest(fp, unit) as manifest_path:
@@ -243,7 +362,7 @@ def prepare(net, slug, name):
     if fp.objdiff_config().get('rom_reference_manifest'):
         return _declined('a ROM-backed reference project is judged by the app')
     if (why := _unplannable_build(fp)):
-        return _declined(why)  # (before the baseline below builds the unit: a make project's plan would only be refused after it)
+        return _declined(why)  # (before the baseline below builds the unit)
     if unit.base is None or not unit.source or unit.target is None:
         return _declined('the unit has no source, object or target')
     if unit.scaffold_dir:

@@ -40,7 +40,24 @@ counters are the existing ones):
   `env A=b cmd` (no shell runs). The first command is the compiler; every later one must be an object tool (`FOLLOW_PROGRAMS`:
   strip, objcopy, as, gcc, cpp, cc1, wibo, or Python running `set_o32abi_bit.py` / `modern-asn64.py` from inside the project) and
   must work on the object's own files: the object and the files named after it (`x.o.i`, `x.o.s`, `x.o_`) all become the
-  candidate's private files (`{obj}.i`, ...), so no step writes into the shared tree. Pipes, redirections, `||`, `;` outside an
+  candidate's private files (`{obj}.i`, ...), so no step writes into the shared tree. A syntax check (`gcc -fsyntax-only`) may
+  come anywhere: it writes nothing once its dependency flags are gone and runs on the private source. strip and objcopy keep a
+  source path they are given literally (`strip x.o -N src/x.c` names a symbol, not the file).
+* **Make projects.** There is no `ninja -t commands`; the recipe comes from a dry run of the project's own make with the app's
+  invocation and environment (`ForkProject.build_invocation`, the one `_execute` uses: GNU make on macOS, the project's tools and
+  Python first on PATH, the console's variables, `custom_args`): `make <args> -n -W <source> <object>`. The plan's baseline has
+  just built the unit, so nothing but the object is out of date, and `-W` (what if the source were new) prints exactly the
+  object's own lines. Each line is its own shell and make stops at the first that fails, so the lines are `&&` steps. Left out:
+  `echo`/`printf`/`true` messages and `mkdir -p` of folders that already exist in the tree (the object is private). An
+  `export A=b && cc ...` line becomes `env A=b cc ...`. Programs are resolved on the build's PATH and the variables the build
+  sets are given to every step (`env K=V ...`), so the candidate runs the same compiler the build does. Declined, with the
+  reason: a make that runs in another folder (`-C`), a Docker-only project, a recursive make (`$(MAKE)`, `make[1]:` lines), any
+  shell expansion left in a line (`$`, backquotes, `~`, globs), a `mkdir` of a folder that does not exist, a recipe make cannot
+  list or that is empty ("Nothing to be done": the object is not made from the source), and everything the ninja rules above
+  refuse. The dry run never writes into the tree (checked by test and on clones of every make project in a dev home, by
+  `git status` and mtimes; only the app's own `.decomp-wtf/build-tools` wrappers, which every build refreshes, are touched by
+  `build_invocation`). What a dry run cannot show: make variables that read `MAKEFLAGS` (a Makefile that behaves differently
+  under `-n`), and `+` lines, which make runs even then; neither is in the N64 Makefiles seen. Pipes, redirections, `||`, `;` outside an
   `(export ...;)` and any other program keep the app's judge. The candidate is the unit's file text with the
   current definition's span replaced (the plan carries the file text and the byte span; Python's `_place` does the same for a
   definition with nothing around it), written next to the real source under a private name (so relative `#include "x.h"` and `-I`
@@ -68,7 +85,7 @@ counters are the existing ones):
   not describe.
 
 The plan is `None` (and the search keeps the app's judge) unless ALL of these hold; each reason is named in the search log:
-the unit builds with ninja (no `custom_args`, no docker-only macOS project), the object and the source are inside the project, the
+the unit builds with ninja (no `custom_args`) or with make in the project's own folder (no docker-only macOS project), the object and the source are inside the project, the
 source is C/C++ (not `.s`), the unit has no symbol mappings (project-mode objdiff config), the unit is not linked into the game
 (`source_is_linked`) and has no `rom_reference_manifest`, the saved object is not stale, the current definition is found in the
 file (not parked in an `#if` or a pragma wrapper, not an assembly placeholder itself) and equals the draft, the unit's compile is
@@ -79,7 +96,7 @@ placeholders does not build through asm-processor.
 
 * Recording: `deep_records.rs` writes the ROM-mode scope; for a fork project only the app's judge records what it judges (every
   candidate that matches or beats the best), so a native miss leaves no record in a fork project. (A gap; a ROADMAP item.)
-* Units with symbol mappings, linked units, `make` projects, docker-only projects, nested (make) scaffold units, make projects (most N64 decomps: their compile has no `ninja -t commands`), C++ structors renamed in the
+* Units with symbol mappings, linked units, make recipes a dry run cannot reproduce exactly (above), docker-only projects, nested (make) scaffold units, C++ structors renamed in the
   config, and every console whose compiler is not installed on a machine this was written on (see `ROADMAP.md`): they keep the app's
   judge, and the search runs in Rust with it (the child's loop, workers, budgets and Stop) when `DECOMP_RUST_OBJDIFF=on`.
 
