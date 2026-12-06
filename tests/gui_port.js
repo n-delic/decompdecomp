@@ -5,7 +5,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('nod
 const source=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/port.js'),'utf8');
 const base=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/js/base.js'),'utf8');
 function element(){return {open:false,disabled:false,hidden:false,textContent:'',dataset:{},children:[],style:{},className:'',
-  focused:0,focus(){this.focused++;},querySelector(){return this._summary||(this._summary=element());},contains(t){return t===this||t===this._summary;},
+  focused:0,focus(){this.focused++;},classList:{toggle(){},add(){},remove(){},contains(){return false;}},parentElement:null,querySelector(){return this._summary||(this._summary=element());},contains(t){return t===this||t===this._summary;},
   listeners:{},addEventListener(k,f){this.listeners[k]=f;},append(...c){this.children.push(...c);},before(){},remove(){},
   setAttribute(){},replaceChildren(...c){this.children=c;}};}
 function setup(){
@@ -17,8 +17,9 @@ function setup(){
       if(url.startsWith('/api/recompile?'))return c.recompileStatus(url);
       if(url.startsWith('/api/port-export-options?'))return c.exportOptions(url);
       if(url.startsWith('/api/dev-boot?'))return c.devBoot(url);
+      if(url.startsWith('/api/port-inspector?'))return c.inspectorGet(url);
       calls.push(url);bodies.push(opts&&opts.body);return c.reply(url,opts);
-    },recompileStatus:async()=>({recomp_available:false}),exportOptions:async()=>({available:true,mac:true,targets:[]}),devBoot:async()=>({available:false,recipe:null,tries:[]}),reply:async()=>({})});
+    },recompileStatus:async()=>({recomp_available:false}),exportOptions:async()=>({available:true,mac:true,targets:[]}),devBoot:async()=>({available:false,recipe:null,tries:[]}),inspectorGet:async()=>({}),reply:async()=>({})});
   vm.runInContext(base.slice(base.indexOf('function beginWork('),base.indexOf('function updateWorkProgress(')),c);
   vm.runInContext(base.slice(base.indexOf('function showJobError('),base.indexOf('/*',base.indexOf('function showJobError('))),c);
   vm.runInContext(source,c);
@@ -50,6 +51,42 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    t.c.devBoot=async()=>({available:false,recipe:null,tries:[]});await t.run('loadDevBoot()');
    assert.equal(t.c.$('devBootPanel').hidden,true,'a console with no port kit shows no panel');
    t.c.S.tab='rom';t.c.devBoot=async()=>{throw new Error('asked on another tab');};await t.run('loadDevBoot()');}
+  {const t=setup();t.c.S.tab='porting';  // the inspector watch list: drawn sorted, saved on every change, a struct's fields read from the code
+   const watch=[{name:'gScore',address:0x80123450,type:'s16'},{name:'actors',address:'gActors',type:'ptr',count:4,fields:[{name:'f0',offset:0,type:'u32'}]},{name:'angle',address:0x80100000,type:'f32'}];
+   t.c.inspectorGet=async()=>({config:{version:1,enabled:true,watch},types:['u8','s16','u32','f32','ptr']});
+   t.c.reply=async(url,opts)=>{
+     if(url==='/api/port-inspector'&&opts&&opts.method==='POST')return {config:{...opts.body.config,watch:opts.body.config.watch.map(w=>({...w}))}};
+     if(url==='/api/port-inspector-layout')return {layout:{what:'arg0',size:8,fields:[{name:'f0',offset:0,type:'u32'},{name:'f4',offset:4,type:'f32'}]}};
+     return {};};
+   await t.run('loadInspectorEditor()');
+   assert.equal(t.c.$('inspectorPanel').hidden,false);
+   assert.equal(t.c.$('inspectorRows').children.length,3);
+   assert.deepEqual(t.run("inspectorSorted(inspectorEdit.config.watch).map(x=>x.w.name).join()").split(','),['actors','angle','gScore']);
+   t.run("inspectorEdit.sort='address'");  // a symbol not yet resolved goes last
+   assert.deepEqual(t.run("inspectorSorted(inspectorEdit.config.watch).map(x=>x.w.name).join()").split(','),['angle','gScore','actors']);
+   t.run("inspectorEdit.descending=true");
+   assert.deepEqual(t.run("inspectorSorted(inspectorEdit.config.watch).map(x=>x.w.name).join()").split(','),['gScore','angle','actors']);
+   assert.match(t.c.$('inspectorContext').textContent,/3 watched/);
+   // an empty box is refused before any request
+   t.c.$('inspectorAddress').value='';t.run('addWatched()');
+   assert.match(t.c.$('inspectorStatus').textContent,/Type a symbol/);assert.equal(t.calls.filter(u=>u==='/api/port-inspector').length,0);
+   // fields from the code ride along with the next entry
+   t.c.$('inspectorAddress').value='gPlayer';t.c.$('inspectorFunction').value='';t.c.$('inspectorArgument').value='';
+   await t.run('guessInspectorFields()');
+   assert.match(t.c.$('inspectorFields').textContent,/2 fields of arg0 \(8 bytes seen\): \+0x0 u32, \+0x4 f32/);
+   t.c.$('inspectorType').value='ptr';t.c.$('inspectorCount').value='2';t.c.$('inspectorStride').value='';
+   await t.run('addWatched()');
+   const saved=t.bodies[t.bodies.length-1].config.watch;
+   assert.equal(saved.length,4);assert.equal(JSON.stringify(saved[3]),JSON.stringify({name:'gPlayer',address:'gPlayer',type:'ptr',count:2,fields:[{name:'f0',offset:0,type:'u32'},{name:'f4',offset:4,type:'f32'}]}));
+   assert.equal(t.c.$('inspectorAddress').value,'');assert.equal(t.c.$('inspectorAdd').disabled,false);
+   // a refusal is shown and the box keeps what was typed, the controls come back
+   t.c.reply=async()=>{throw new Error("'nope' isn't a symbol of this project or an address like 0x80123456");};
+   t.c.$('inspectorAddress').value='nope';await t.run('addWatched()');
+   assert.match(t.c.$('inspectorStatus').textContent,/isn't a symbol/);assert.equal(t.c.$('inspectorAddress').value,'nope');assert.equal(t.c.$('inspectorAdd').disabled,false);
+   // a reply for a project the user has left is never drawn
+   const slow=deferred();t.c.inspectorGet=()=>slow.promise;
+   const pending=t.run('loadInspectorEditor()');t.c.S.slug='b';slow.resolve({config:{version:1,enabled:true,watch:[]}});await pending;
+   assert.equal(t.run('inspectorEdit.config.watch.length'),4,'the other project\'s list was not drawn');}
   {const t=setup();t.c.S.tab='porting';t.c.reply=async()=>({...report,mode:'project',
     code:{...report.code,unread:3},data:{symbols:0,checked:false},rom_data:{available:false,bytes:0},
     source:{files:4,inferred:2},limitations:{data:'Read project data in its own source files.',

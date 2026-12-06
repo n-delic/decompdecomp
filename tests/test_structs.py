@@ -14,6 +14,8 @@ import pytest
 from decompnet import arch, consoles, structs, toolchains
 from decompnet.app.engine import RomNetwork
 from decompnet.arch import mips_fields
+from decompnet.network import NetworkError
+from decompnet.port.wasm import inspector
 
 ZERO, V0, V1, A0, A1, S0, GP, SP, RA = 0, 2, 3, 4, 5, 16, 28, 29, 31
 LW, LH, LHU, LB, SB, SW, SH, LWC1, ADDIU, LUI, BNE = 0x23, 0x21, 0x25, 0x20, 0x28, 0x2B, 0x29, 0x31, 0x09, 0x0F, 0x05
@@ -242,6 +244,18 @@ def test_the_guess_for_a_demos_struct_is_the_struct_its_source_has(demo_game):
     assert net.attempt(agent, name, DEMO_DEFINES + entity + "\n" + body, slug)["matched"]
     text = net.guess_struct(slug, _name(net, slug, symbols, "entity_collides"), "arg0")
     assert f"Matched code already calls it Entity ({name} arg0), defined in its own source" in text, text
+
+
+def test_the_inspector_editors_struct_picker_reads_the_same_layout(demo_game):
+    """The Porting tab's watch-list editor takes a struct's fields from guess_struct's layout (engine.struct_fields):
+    a function's pointer, and the global the same type is found at."""
+    net, slug, symbols = demo_game
+    name = _name(net, slug, symbols, "entity_update_physics")
+    got = net.struct_fields(slug, "arg0", name)
+    assert {f["offset"] for f in got["fields"]} == set(ENTITY) and got["size"] >= max(ENTITY)
+    assert all(f["type"] in inspector.TYPES for f in got["fields"])
+    with pytest.raises(NetworkError, match="no loads or stores"):
+        net.struct_fields(slug, "arg0", _name(net, slug, symbols, "abs_s32"))
 
 
 @pytest.mark.skipif(toolchains.installed("ee-gcc-2.96") is None or toolchains.installed("binutils-mips") is None,

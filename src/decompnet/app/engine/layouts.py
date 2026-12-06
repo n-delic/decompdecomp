@@ -187,6 +187,25 @@ class LayoutMixin:
             lines += self._matched_types(proj, found, lay)
         return "\n".join(lines)
 
+    def struct_fields(self, project: str | None, argument: str, function: str | None = None) -> dict:
+        """The watched fields (port/wasm/inspector.py) of the struct behind a global (`argument` its name or address, no
+        function) or behind a function's pointer (`function` and `argument` arg0..arg3, return, with "+0x14" to follow a
+        pointer): the Porting tab's inspector editor takes its struct picker from this."""
+        from ...port.wasm import inspector
+        proj = self._project(project)
+        syms = self.symbols(proj["id"])
+        fn = self._function(function, proj["slug"]) if function else {"vram": 0, "name": ""}
+        key, path, what = self._struct_key(fn, argument, syms)
+        found = self.structs(proj, fn if function else None)
+        if found is None:
+            raise NetworkError(f"{where_read()}, not this game's")
+        t = found.type_of(key, path)
+        lay = found.layout(t) if t is not None else None
+        fields = inspector.fields_from_layout(lay) if lay else []
+        if not fields:
+            raise NetworkError(f"no loads or stores through {what} say what is in it, so there are no fields to watch")
+        return {"what": what, "size": lay.size_seen(), "fields": fields}
+
     def _matched_types(self, proj, found, lay) -> list[str]:
         """The names matched code already gives this type (an argument declared `CPed *`), with the header's
         definition: agents should use that, not a new struct."""

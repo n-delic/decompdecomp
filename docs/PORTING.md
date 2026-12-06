@@ -716,7 +716,11 @@ input while it is open, Escape or Close shuts it):
   (`u8 s8 u16 s16 u32 s32 f32 ptr`), a `count` and `stride` for an array, and, for a struct, its `fields` (offset, type). A
   `guess_struct` layout (structs.py) turns into fields with `inspector.fields_from_layout`. A name or address typed into the
   panel's box adds one (kept in the browser; the project's symbols complete it), and **Copy list** gives the list as JSON for
-  the project's settings. Export writes it, with the project's symbols, as `inspector.json`; the release workflow's manifest
+  the project's settings. The Porting tab's **Inspector watch list** card edits the same list (every change is saved at
+  once): add a symbol (the box completes the project's names) or an address, a type, an array's items and stride, and take a
+  struct's fields from the code with **Read the fields** (a global, or a function's `arg0`..`arg3`/`return` with `+0x14` to
+  follow a pointer: `engine.struct_fields` over `guess_struct`'s layout, `/api/port-inspector-layout`); remove entries and sort
+  the table by any column. Export writes it, with the project's symbols, as `inspector.json`; the release workflow's manifest
   (`export.json`, `inspector`) carries it too.
 - **Display list**: the newest graphics task's commands decoded by name (F3DEX2 and the GBI 1 microcodes, picked from the task's
   microcode data as render.c does; S2DEX and F3DDKR commands show as raw opcodes), the display lists they call indented under

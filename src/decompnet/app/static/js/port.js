@@ -537,6 +537,7 @@ async function loadPortReadiness() {
   if (!$("portPanel") || S.tab !== "porting" || !S.slug) return;
   const slug = S.slug, epoch = ++portEpoch, log = $("portWork");
   loadDevBoot();
+  loadInspectorEditor();
   if (portBuild.slug !== slug) {
     portBuild = {slug, mode: "compatibility", runtime: "wasm", exportable: true};
     $("portBuildChoices").hidden = true;
@@ -1422,6 +1423,151 @@ function attachPlay(play) {
   $("portStop").hidden = !play.url; playStopLabel();
 }
 
+/* Inspector watch list (docs/PORTING.md, "The inspector"): what the browser build's F3 overlay watches, edited here and
+   kept per project (/api/port-inspector). Every change is saved at once; a struct's fields can be read from the code. */
+const inspectorEdit = {slug: null, config: null, sort: "name", descending: false, busy: false, fields: null, types: []};
+function inspectorHex(n) { return "0x" + (n >>> 0).toString(16).toUpperCase().padStart(8, "0"); }
+function inspectorAddress(a) { return typeof a === "number" ? inspectorHex(a) : String(a); }
+function inspectorStatus(text, bad = false) {
+  const box = $("inspectorStatus"); if (!box) return;
+  box.textContent = text; box.classList.toggle("error", !!bad);
+}
+function inspectorBusy(busy) {
+  inspectorEdit.busy = busy;
+  for (const id of ["inspectorAdd", "inspectorGuess"]) if ($(id)) $(id).disabled = busy;
+  for (const b of document.querySelectorAll ? document.querySelectorAll("#inspectorRows button") : []) b.disabled = busy;
+}
+function inspectorSorted(watch) {
+  const key = inspectorEdit.sort, dir = inspectorEdit.descending ? -1 : 1;
+  const value = (w) => key === "name" ? w.name.toLowerCase() : key === "type" ? w.type
+    : key === "address" ? (typeof w.address === "number" ? w.address : null)
+    : key === "count" ? (w.count || 1) : (w.fields || []).length;
+  return watch.map((w, index) => ({w, index})).sort((a, b) => {
+    const x = value(a.w), y = value(b.w);
+    if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;  // a symbol not yet resolved goes last
+    return (x < y ? -1 : x > y ? 1 : 0) * dir;
+  });
+}
+function drawInspectorEditor() {
+  const config = inspectorEdit.config; if (!config || !$("inspectorRows")) return;
+  const watch = config.watch || [];
+  $("inspectorContext").textContent = watch.length ? `${watch.length} watched` : "Variables and structs the browser build shows live";
+  $("inspectorTable").hidden = !watch.length; $("inspectorEmpty").hidden = !!watch.length;
+  $("inspectorEnabled").checked = config.enabled !== false;
+  const th = (key) => document.querySelector ? document.querySelector(`#inspectorTable [data-sort="${key}"]`) : null;
+  for (const key of ["name", "address", "type", "count", "fields"]) {
+    const button = th(key); if (!button) continue;
+    const head = button.parentElement || button;
+    head.setAttribute("aria-sort", inspectorEdit.sort === key ? (inspectorEdit.descending ? "descending" : "ascending") : "none");
+    button.textContent = {name: "Name", address: "Address", type: "Type", count: "Items", fields: "Fields"}[key]
+      + (inspectorEdit.sort === key ? (inspectorEdit.descending ? " ↓" : " ↑") : "");
+  }
+  const rows = inspectorSorted(watch).map(({w, index}) => {
+    const row = document.createElement("tr");
+    const cell = (text) => { const td = document.createElement("td"); td.textContent = text; return td; };
+    row.append(cell(w.name), cell(inspectorAddress(w.address)), cell(w.type), cell(String(w.count || 1)),
+      cell((w.fields || []).length ? String(w.fields.length) : ""));
+    const act = document.createElement("td"), remove = document.createElement("button");
+    remove.type = "button"; remove.className = "ghost small-btn"; remove.textContent = "Remove";
+    remove.setAttribute("aria-label", `Remove ${w.name} from the watch list`);
+    remove.onclick = () => removeWatched(index);
+    act.append(remove); row.append(act);
+    return row;
+  });
+  $("inspectorRows").replaceChildren(...rows);
+}
+async function loadInspectorEditor() {
+  if (!$("inspectorPanel") || S.tab !== "porting" || !S.slug) return;
+  const slug = S.slug;
+  let reply;
+  try { reply = await api("/api/port-inspector?slug=" + encodeURIComponent(slug)); } catch (error) { reply = null; }
+  if (S.slug !== slug || !reply || !reply.config) { if (S.slug === slug) $("inspectorPanel").hidden = !reply || !reply.config; return; }
+  if (inspectorEdit.busy && inspectorEdit.slug === slug) return;  // a save is in flight: its answer is the newer list
+  if (inspectorEdit.slug !== slug) inspectorEdit.fields = null;
+  inspectorEdit.slug = slug; inspectorEdit.config = reply.config;
+  $("inspectorPanel").hidden = false;
+  if (reply.types && $("inspectorType") && !$("inspectorType").children.length) {
+    inspectorEdit.types = reply.types;
+    $("inspectorType").replaceChildren(...reply.types.map((t) => { const o = document.createElement("option"); o.value = o.textContent = t; return o; }));
+    $("inspectorType").value = "u32";
+  }
+  drawInspectorEditor();
+}
+async function saveInspector(config, done) {
+  const slug = S.slug;
+  inspectorBusy(true); inspectorStatus("Saving the watch list…");
+  let saved = false;
+  try {
+    const reply = await api("/api/port-inspector", {method: "POST", body: {slug, config}});
+    if (S.slug !== slug) return;
+    inspectorEdit.config = reply.config; inspectorStatus(done || "Saved. The next browser build carries it."); saved = true;
+  } catch (error) { if (S.slug === slug) inspectorStatus(error.message, true); }
+  finally { inspectorBusy(false); drawInspectorEditor(); }
+  return saved;
+}
+function removeWatched(index) {
+  const config = inspectorEdit.config; if (!config || inspectorEdit.busy) return;
+  const gone = config.watch[index];
+  saveInspector({...config, watch: config.watch.filter((_, i) => i !== index)}, `Removed ${gone.name}.`);
+}
+function addWatched() {
+  const config = inspectorEdit.config; if (!config || inspectorEdit.busy) return;
+  const text = $("inspectorAddress").value.trim();
+  if (!text) { inspectorStatus("Type a symbol's name or an address like 0x80123450.", true); $("inspectorAddress").focus(); return; }
+  const entry = {name: text, address: text, type: $("inspectorType").value || "u32"};
+  const count = parseInt($("inspectorCount").value, 10), stride = parseInt($("inspectorStride").value, 10);
+  if (count > 1) entry.count = count;
+  if (stride > 0) entry.stride = stride;
+  if (inspectorEdit.fields && inspectorEdit.fields.length) entry.fields = inspectorEdit.fields;
+  return saveInspector({...config, watch: [...config.watch, entry]}, `Added ${text}.`).then((saved) => {
+    if (saved) {  // an error keeps the box so it can be corrected
+      $("inspectorAddress").value = ""; inspectorEdit.fields = null; $("inspectorFields").textContent = "";
+    }
+  });
+}
+async function guessInspectorFields() {
+  const slug = S.slug, button = $("inspectorGuess");
+  const argument = $("inspectorArgument").value.trim() || ($("inspectorFunction").value.trim() ? "arg0" : $("inspectorAddress").value.trim());
+  if (!argument) { $("inspectorFields").textContent = "Name a global in the box above, or a function and which pointer."; return; }
+  button.disabled = true; $("inspectorFields").textContent = "Reading the game's code…";
+  try {
+    const reply = await api("/api/port-inspector-layout", {method: "POST", body: {slug, function: $("inspectorFunction").value.trim(), argument}});
+    if (S.slug !== slug) return;
+    inspectorEdit.fields = reply.layout.fields; $("inspectorFields").classList.remove("error");
+    $("inspectorFields").textContent = `${reply.layout.fields.length} fields of ${reply.layout.what} (${reply.layout.size} bytes seen): `
+      + reply.layout.fields.map((f) => `+0x${f.offset.toString(16).toUpperCase()} ${f.type}`).join(", ") + ". They go with the next entry added.";
+  } catch (error) { inspectorEdit.fields = null; if (S.slug === slug) { $("inspectorFields").textContent = error.message; $("inspectorFields").classList.add("error"); } }
+  finally { button.disabled = inspectorEdit.busy; }
+}
+let inspectorSearchTimer = null;
+function searchInspectorSymbols() {
+  clearTimeout(inspectorSearchTimer);
+  inspectorSearchTimer = setTimeout(async () => {
+    const slug = S.slug, text = $("inspectorAddress").value.trim();
+    if (text.length < 2 || /^0x/i.test(text)) return;
+    try {
+      const reply = await api(`/api/port-inspector?slug=${encodeURIComponent(slug)}&symbols=${encodeURIComponent(text)}`);
+      if (S.slug !== slug || !reply.symbols) return;
+      $("inspectorSymbols").replaceChildren(...reply.symbols.map(([name, address]) => {
+        const o = document.createElement("option"); o.value = name; o.label = inspectorHex(address); return o;
+      }));
+    } catch (error) { /* the box still takes a typed name or address */ }
+  }, 200);
+}
+function wireInspectorEditor() {
+  $("inspectorAdd").onclick = addWatched;
+  $("inspectorGuess").onclick = guessInspectorFields;
+  $("inspectorAddress").oninput = searchInspectorSymbols;
+  $("inspectorEnabled").onchange = () => { if (inspectorEdit.config && !inspectorEdit.busy) saveInspector({...inspectorEdit.config, enabled: $("inspectorEnabled").checked}); };
+  for (const button of document.querySelectorAll ? document.querySelectorAll("#inspectorTable [data-sort]") : []) {
+    button.onclick = () => {
+      const key = button.dataset.sort;
+      inspectorEdit.descending = inspectorEdit.sort === key ? !inspectorEdit.descending : false; inspectorEdit.sort = key;
+      drawInspectorEditor();
+    };
+  }
+}
+
 /* Dev boot (docs/PORTING.md): start the port in a recorded state. The panel shows what is recorded, starts the agent
    that finds it (the header's launcher, task "boot"), tests it again as a background job and plays with it. */
 let devBootJob = null;
@@ -1564,4 +1710,5 @@ if ($("portPanel")) {
   $("devBootStop").onclick = stopDevBoot;
   $("devBootForget").onclick = forgetDevBoot;
   $("devBootPlay").onclick = playWithDevBoot;
+  if ($("inspectorAdd")) wireInspectorEditor();
 }
