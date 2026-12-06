@@ -1092,6 +1092,7 @@ static uint8_t memory[128], cartridge[] = {0x10, 0x20, 0x30, 0x40};
 static uint8_t *M = memory, *rom = cartridge;
 static size_t rom_size = sizeof cartridge;
 #define LOG(...) ((void)0)
+#define BO_FORGET(a, n) ((void)0)  /* host.c's byte-order hook, off in a normal build */
 static unsigned long dmas;
 static int traces;
 static void port_trace(void) { traces++; }
@@ -1146,6 +1147,7 @@ static int cart_io_busy;
 static int interrupts;
 static unsigned long dmas, vi_count;
 #define LOG(...) ((void)0)
+#define BO_FORGET(a, n) ((void)0)  /* host.c's byte-order hook, off in a normal build */
 enum { EV_PI = 8 };
 static void post_event(int event) { assert(event == EV_PI); interrupts++; }
 #define SHADOW_STACKS 0x10000000u
@@ -1682,6 +1684,7 @@ def test_the_hosts_string_functions_do_what_the_c_library_does(tmp_path):
 #include <string.h>
 typedef uint32_t u32;
 struct w2c_env { int unused; };
+#define BO_FORGET(a, n) ((void)0)
 static uint8_t ram[0x1000], *M;
 """ + "\n".join(_function(HOST.read_text(), f"w2c_env_{n}") for n in names) + """
 int main(void) {
