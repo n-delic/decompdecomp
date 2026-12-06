@@ -215,3 +215,13 @@ def test_a_manual_connection_gives_each_workers_claim_its_own_function(tmp_path)
         db.execute('DELETE FROM claims WHERE agent_id=?', (agent.id,))
     first = net.claim_row(helper, 'game')['name']
     assert net.claim_row(helper, 'game')['name'] == first
+
+
+def test_all_projects_connection_lists_every_project_tool_before_choosing(tmp_path):
+    """Clients read the tool list once: listing only choose_project until a project was chosen left an agent with
+    nothing else to call, and it called the HTTP endpoint by hand to reach the rest."""
+    from decompnet.app import tools
+    net, _ = _game(tmp_path, [('f', 4, 'open')])
+    names = set(tools.any_project_tools(net))
+    assert {'claim_function', 'compile_and_diff', 'release_function', 'get_function'} <= names
+    assert set(tools.project_tools(net, 'game')) <= names

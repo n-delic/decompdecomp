@@ -369,7 +369,7 @@ def register(app: App) -> None:
             slug = request.query_params.get('slug')
             def project_tool_names():
                 if slug == manual_mcp.ALL:
-                    return {'choose_project'}
+                    return set(tools.any_project_tools(net)) | {'choose_project'}
                 if slug:
                     net.project_row(slug)
                 return set(tools.project_tools(net, slug)) if slug else set()

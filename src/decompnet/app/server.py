@@ -359,9 +359,12 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
                 return ListToolsResult(tools=[])
             slug=project_for(agent.id)
             every=manual_mcp.is_all(settings,agent.id)
-            if not slug:
-                return ListToolsResult(tools=[t for t in everything if every and t.name=='choose_project'])
-            keep=set(tools.project_tools(net,slug,agent))|({'choose_project'} if every else set())
+            if every:
+                keep=set(tools.any_project_tools(net,agent))|{'choose_project'}
+            elif not slug:
+                return ListToolsResult(tools=[])
+            else:
+                keep=set(tools.project_tools(net,slug,agent))
             selected=[t for t in everything if t.name in keep]
             # The authenticated wiring probe validates names, not schemas. Saving
             # every full definition here compresses a repeated large payload on
@@ -369,7 +372,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
             # agent discovery still records and receives every complete schema.
             recorded = ([{'name':t.name} for t in selected] if checking else
                         [t.model_dump(mode='json') for t in selected])
-            manager.record_agent(agent,slug,'connection_check_tools' if checking else 'tool_definitions',recorded)
+            if slug:  # an all-projects connection that hasn't chosen has no project to record it in
+                manager.record_agent(agent,slug,'connection_check_tools' if checking else 'tool_definitions',recorded)
             return ListToolsResult(tools=selected)
         return await anyio.to_thread.run_sync(select,limiter=mcp_metadata_limiter)
 

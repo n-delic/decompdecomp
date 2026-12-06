@@ -933,6 +933,15 @@ def project_tools(net: RomNetwork, slug: str | None, agent=None, include_disable
     return visible(net, slug, names, agent)
 
 
+def any_project_tools(net: RomNetwork, agent=None) -> list[str]:
+    """Every tool some project offers, for an all-projects manual connection (app/manual_mcp.py). Clients read the
+    tool list once when they connect and never again (the app sends no tools/list_changed), so a connection that
+    listed only choose_project kept only that after choosing: an agent called the HTTP endpoint by hand with the
+    token from its config to reach the rest. A tool the chosen project can't do answers with an error."""
+    from .tool_policy import visible
+    return visible(net, None, list(HANDLERS), agent)
+
+
 def _named(net: RomNetwork, agent: Agent, slug: str, args: dict, tool="") -> dict:
     """Function names as agents write them (a plain symbol that repeats across files, symbol@unit, Class::method)
     turned into the stored name, preferring the function the agent holds."""
