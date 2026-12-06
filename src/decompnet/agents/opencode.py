@@ -234,15 +234,25 @@ class Opencode(Agent):
         source = self.user_database()
         if target.exists() or not source.is_file():
             return
-        partial = target.with_name(target.name + ".seed")
+        # A fresh name each time, and connections closed before the rename: `with sqlite3.connect()` only commits,
+        # so on Windows the still-open copy could be neither renamed nor deleted, and every restart of the helper
+        # failed on the fixed name's leftover with WinError 32.
+        partial = None
         try:
-            partial.unlink(missing_ok=True)
-            with sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=30) as src, \
-                    sqlite3.connect(partial, timeout=30) as dst:
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".opencode-seed-", delete=False) as temp:
+                partial = Path(temp.name)
+            with closing(sqlite3.connect(f"file:{source}?mode=ro", uri=True, timeout=30)) as src, \
+                    closing(sqlite3.connect(partial, timeout=30)) as dst:
                 src.backup(dst)
             partial.replace(target)
         except (sqlite3.Error, OSError):
-            partial.unlink(missing_ok=True)  # the session then starts empty, as before
+            pass  # the session then starts empty, as before
+        finally:
+            if partial is not None:
+                try:
+                    partial.unlink(missing_ok=True)
+                except OSError:
+                    pass  # still held by another process: a leftover file, never a failed start
 
     def parse(self, event: dict, state: dict) -> list[tuple[str, str] | None]:
         t = event.get("type")
