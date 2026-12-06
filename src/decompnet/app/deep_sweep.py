@@ -755,6 +755,7 @@ class Sweeps:
         futures = {}
         inflight = set()
         retry_pending = False
+        no_c = {}  # function id -> the inputs version under which a lane found no scored C for it
 
         def collect(timeout):
             nonlocal retry_pending
@@ -876,6 +877,33 @@ class Sweeps:
                         failed.set()
                         raise
 
+                def recover(fid, blocked, pid=proj['id'], search=search, failed=failed, inputs=scan_inputs):
+                    if failed.is_set():
+                        return
+                    try:
+                        log.check_cancel()
+                        store = self._store(slug)
+                        with looking(self.net):
+                            current = store.one('SELECT * FROM projects WHERE id=?', pid)
+                            fn = store.one('SELECT * FROM functions WHERE id=? AND project_id=?', fid, pid)
+                            if not current or not fn:
+                                return
+                            fn = deep_source_recovery.prepare(self.net, current, fn, log)
+                        if fn['status'] == 'matched':
+                            with lock:
+                                stats['matched'] += 1
+                            return
+                        if fn['status'] != 'open' or fn['gone_mark'] is not None:
+                            return
+                        if not fn['best_source'] or fn['best_score'] is None:
+                            with lock:
+                                no_c[fid] = inputs  # (waits for saved C until the inputs change, not sent back each scan)
+                            return
+                    except BaseException:
+                        failed.set()
+                        raise
+                    return search(fid, blocked)
+
                 chunk = min(128, max(8, count * 2))
                 for offset in range(0, total, chunk):
                     log.check_cancel()
@@ -901,15 +929,22 @@ class Sweeps:
                         probe_only = False
                         with looking(self.net):
                             fn = deep_permuter.prepare_source(self.net, proj, fn)
-                            if not fn['best_source'] or fn['best_score'] is None:
-                                fn = {**dict(fn), **dict(deep_source_recovery.prepare(self.net, proj, fn, log))}
-                                if fn['status'] == 'matched':
-                                    with lock:
-                                        stats['matched'] += 1
                             if fn['status'] != 'open' or dict(fn).get('gone_mark') is not None:
                                 continue
                             if not fn['best_source'] or fn['best_score'] is None:
-                                waiting += 1
+                                if slug in self.net.links or no_c.get(fid) == scan_inputs:
+                                    waiting += 1  # (only a room's host recovers its C; a lane found none for these inputs)
+                                    continue
+                                # Recovering scored C takes seconds a function (machine drafts, compiles): done here, one
+                                # at a time, it starved a 42-lane pass that kept 1-2 lanes busy. A lane recovers it and
+                                # then searches it, so as many recover at once as there are lanes.
+                                candidates.append(fn['name'])
+                                activity.prepare(scanned, total, candidates, waiting)
+                                enqueue(fid, recover, fid, waiting)
+                                caught_up.add(fid)
+                                order.pop(fid, None)
+                                order[fid] = None
+                                submitted += 1
                                 continue
                             if preview_sweep and (fn['pass_preview'] or fn['pass_state'] == 'completed') and fn['pass_scope'] == signature(
                                     self.net, proj, fn, minutes, variants, profiles, shared, fn['pass_residual'], rank_candidates=cfg['rank_candidates']):

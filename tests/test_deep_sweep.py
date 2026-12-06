@@ -826,6 +826,30 @@ def test_saturated_queue_does_not_reload_waiting_rows_on_worker_timeouts(sweep, 
     assert len(batches) == 1
 
 
+def test_functions_without_scored_c_recover_in_parallel_lanes(sweep, monkeypatch):
+    """Recovering scored C took seconds per function on the scanning thread, so a 42-lane pass kept 1-2 lanes busy."""
+    from threading import Barrier, BrokenBarrierError
+
+    obj, net, _, _ = sweep
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source=NULL,best_score=NULL WHERE name IN ('f1','f2')")
+    together = Barrier(2, timeout=3)
+    entered = []
+
+    def prepare(net, proj, fn, log, **_):
+        entered.append(fn['name'])
+        try:
+            together.wait()  # (only returns when both recoveries run at the same time)
+        except BrokenBarrierError:
+            entered.append('serial')
+        return fn
+
+    monkeypatch.setattr(deep_sweep.deep_source_recovery, 'prepare', prepare)
+    monkeypatch.setattr(deep_permuter, 'run', lambda *a, **k: {'tested': 0, 'matched': False, 'best_score': 50})
+    obj.run('game', 1, 10, Log(), threads=2)
+    assert sorted(entered) == ['f1', 'f2']
+
+
 def test_loop_flag_validation(sweep):
     obj, *_ = sweep
     with pytest.raises(NetworkError, match='true or false'):
