@@ -136,3 +136,16 @@ def test_the_reasons_the_native_judge_declined_candidates_are_counted():
             + "deep judge: native 0 judged here, 0 rejected by the source check, 0 did not compile, 4 judged by the app\n")
     assert parity.delegated_reasons(text) == {'a name the function had before': 3, 'C++ names in the object': 1}
     assert parity.delegated_reasons('') == {}
+
+
+def test_a_runs_wall_time_is_split_into_setup_first_moves_the_child_and_what_follows():
+    timed = [(20.0, 'Searching f: 1 minutes, up to 300 compiled candidates.'), (41.0, 'Profile probe: 6 per-function profile(s)'),
+             (32.0, 'Pre-search profile checks: 31 compile(s) scored by the native judge.'),
+             (35.2, 'Search engine: Rust (decomp-repair\'s search engine; native judge, 2 workers).'), (40.0, 'Rust search: 1 tried'),
+             (83.4, 'Current candidate families finished: 204 candidates tested by the Rust search. Verified improvements are saved immediately.')]
+    assert parity.time_breakdown(timed, 88.0) == {'setup': 20.0, 'search': 68.0, 'wall': 88.0, 'first_moves': 15.2, 'child': 48.2, 'after': 4.6}
+    # a run that never reached the child (the Python search, or a refusal) has no split of the search
+    assert parity.time_breakdown([(15.0, 'Searching f: 1 minutes'), (16.0, 'Search engine: Python (DECOMP_RUST_PERMUTER=off).')], 72.0) == {
+        'setup': 15.0, 'search': 57.0, 'wall': 72.0, 'first_moves': None, 'child': None, 'after': None}
+    # a child that never closed (a crash) still shows where it started
+    assert parity.time_breakdown(timed[:5], 70.0)['child'] is None

@@ -373,17 +373,45 @@ def screen_and_select(base: Path, slug: str, count: int, seed: int, out: Path):
 
 
 class Log:
+    """The search's log: its lines (and when each came, seconds since the run began) and a thin record of the progress updates, so a run's
+    wall time can be split into the first moves before the child, the child's own search and what comes after (`time_breakdown`)."""
+
     def __init__(self):
-        self.lines = []
+        self.lines, self.timed, self.updates = [], [], []
+        self.began = time.monotonic()
+        self._last_update = None
 
     def __call__(self, line):
         self.lines.append(str(line))
+        self.timed.append((round(time.monotonic() - self.began, 2), str(line)[:160]))
 
     def check_cancel(self):
         pass
 
     def progress(self, value):
-        pass
+        now = round(time.monotonic() - self.began, 2)
+        kept = {key: value.get(key) for key in ('phase', 'tested', 'best_score', 'seconds_left', 'variant_limit', 'engine') if key in value}
+        if kept and kept != self._last_update and (not self.updates or now - self.updates[-1][0] >= 2 or kept.get('phase') != self.updates[-1][1].get('phase')):
+            self.updates.append((now, kept))
+            self._last_update = kept
+
+
+def time_breakdown(timed, wall):
+    """Where a run's wall time went, from its timestamped log. `setup` is everything before the search's first line ('Searching ...'): the
+    benchmark's own work (cloning the project and opening it), which no search budget covers. Then, for a Rust run, `first_moves` (the
+    compiler sweeps, profile probe, baseline and draft passes before the child), `child` (the child's own search: its 'Search engine:
+    Rust' line to its closing 'candidates tested by the Rust search' line) and `after` (the rest: recording, the result). `search` is
+    wall minus setup: what a user who asked for N minutes actually waited for."""
+    setup = next((t for t, line in timed if line.startswith('Searching ')), None)
+    base = setup or 0.0
+    out = {'setup': None if setup is None else round(setup, 1), 'search': round(wall - base, 1), 'wall': round(wall, 1)}
+    started = next((t for t, line in timed if line.startswith('Search engine: Rust')), None)
+    ended = next((t for t, line in reversed(timed) if 'candidates tested by the Rust search' in line), None)
+    if started is None:
+        return {**out, 'first_moves': None, 'child': None, 'after': None}
+    ended = ended if ended is not None and ended >= started else None
+    return {**out, 'first_moves': round(started - base, 1), 'child': None if ended is None else round(ended - started, 1),
+            'after': None if ended is None else round(wall - ended, 1)}
 
 
 def final_state(store, name):
@@ -450,6 +478,9 @@ def run_one(args):
         result['not_remembered_why'] = sorted({line.split('remembered:')[-1].strip()[:100] for line in text.splitlines() if 'not remembered' in line})[:3]
         Path(gateway_log).unlink(missing_ok=True)
     result['log'] = log.lines[-40:]
+    result['timeline'] = log.timed[-120:]
+    result['updates'] = log.updates[-120:]
+    result['breakdown'] = time_breakdown(log.timed, result['wall'])
     Path(args.out).write_text(json.dumps(result))
     if not (os.environ.get('PARITY_KEEP') and result.get('error')):  # (PARITY_KEEP=1 keeps a failed run's clone for a look)
         shutil.rmtree(run_dir, ignore_errors=True)
