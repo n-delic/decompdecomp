@@ -847,10 +847,15 @@ project:
   the pure interpreter runs). The patch also catches direct calls to the entry, which the port's pointer redirect does not;
   a game that calls it directly leaves the menus in the emulator and not in the port. The two sides' retrace counts can
   differ by the lockstep offset, which moves the settings by as much.
+  Check pictures, Check state and Check sound take it too (**Start from the dev boot** in their Settings; the choice is kept
+  per project for Check pictures): `dev_boot.for_checks` writes the script beside the run and returns the emulator's patch
+  and writes with the port's `PORT_DEV_BOOT`, and `frame_compare.run_both(dev_boot=...)` starts both sides with them (the
+  redirect is merged with the lockstep patch). The port's save is still primed from a run without it.
 
 Not yet run on a real game: the host's script reader is compiled and run against a RAM image by
 `tests/test_dev_boot.py`, and the judge against a stand-in port, but no agent has found a recipe for a real game
-and no recipe has been through a rebuilt port in this change.
+and no recipe has been through a rebuilt port in this change. A homemade ROM in a scratch copy of mupenRE did not reach its
+first retrace within 100 s (the emulator never ended), so `EMU_WRITES` and the redirect have not been seen working in a built emulator.
 ### The inspector (debug tools in the browser build)
 
 A community port found that a live table of the game's key objects and a viewer of its graphics commands, inside the port

@@ -52,8 +52,9 @@ def resolver(net, proj):
     return syms.resolve, layout_for
 
 
-def check(net, slug: str, tasks: int, inputs: str, regions_text: str, pointers: bool = False, log=print) -> dict:
+def check(net, slug: str, tasks: int, inputs: str, regions_text: str, pointers: bool = False, dev_boot: bool = False, log=print) -> dict:
     """Run the comparison (a background job): the summary, saved in results_file."""
+    from ..port import dev_boot as recipe
     from ..port import frame_compare
     from ..port.wasm import build, play
     with net.progress.view():
@@ -80,6 +81,7 @@ def check(net, slug: str, tasks: int, inputs: str, regions_text: str, pointers: 
     console_rom = original_path(proj, cfg)
     program = build.build(repo, console=cfg.get("platform", "n64"), log=log, **play.inputs(net, slug, log))
     chosen = points(tasks)
+    started = recipe.for_checks(net, slug, work) if dev_boot else None  # both sides start in the dev boot's state
 
     def progress(text: str, done: int, total: int) -> None:
         log(text)
@@ -87,7 +89,7 @@ def check(net, slug: str, tasks: int, inputs: str, regions_text: str, pointers: 
 
     try:
         _, theirs, ours = frame_compare.run_both(program, rom, chosen, inputs.strip(), work, stop=stop.is_set, progress=progress,
-                                                 console_rom=console_rom, build_renderer=False)
+                                                 console_rom=console_rom, build_renderer=False, dev_boot=started)
         frames_console = {n: state_log.capture(p.read_bytes(), regions) for n, p in theirs.items() if n in chosen}
         frames_port = {n: state_log.capture(p.read_bytes(), regions) for n, p in ours.items()}
     finally:

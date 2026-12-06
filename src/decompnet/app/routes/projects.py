@@ -666,7 +666,7 @@ def register(app: App) -> None:
         with jobs._lock:
             if (running := jobs.active(("picture-check",), project=slug)):  # a second click follows the run: two would clear each other's folder
                 return {"job": running["id"]}
-            return {"job": jobs.start("picture-check", lambda log: picture_check.check(net, slug, tasks, text, tolerance, pace, lockstep, log=log),
+            return {"job": jobs.start("picture-check", lambda log: picture_check.check(net, slug, tasks, text, tolerance, pace, lockstep, bool(data.get("dev_boot")), log=log),
                                       project=slug)}
 
     def p_picture_options(slug, request, data):
@@ -711,7 +711,7 @@ def register(app: App) -> None:
         with jobs._lock:
             if (running := jobs.active(("state-check",), project=slug)):
                 return {"job": running["id"]}
-            return {"job": jobs.start("state-check", lambda log: state_check.check(net, slug, tasks, text, regions, pointers, log=log),
+            return {"job": jobs.start("state-check", lambda log: state_check.check(net, slug, tasks, text, regions, pointers, bool(data.get("dev_boot")), log=log),
                                       project=slug)}
 
     def p_sound_check(slug, request, data):
@@ -729,7 +729,7 @@ def register(app: App) -> None:
         with jobs._lock:
             if (running := jobs.active(("sound-check",), project=slug)):
                 return {"job": running["id"]}
-            return {"job": jobs.start("sound-check", lambda log: sound_check.check(net, slug, tasks, text, align, log=log),
+            return {"job": jobs.start("sound-check", lambda log: sound_check.check(net, slug, tasks, text, align, bool(data.get("dev_boot")), log=log),
                                       project=slug)}
 
     def g_sound_clip(slug, request, data):

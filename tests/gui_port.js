@@ -270,7 +270,7 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.ok(t.calls.includes('/api/picture-check/options?slug=a'),'the saved options are read with the panel');
    t.c.$('portPicturesTasks').value='3000';t.c.$('portPicturesInput').value='300:START';t.c.$('portPicturesTolerance').value='2';t.c.$('portPicturesLockstep').checked=true;
    const checking=t.run('checkPictures()');for(let i=0;i<6;i++)await Promise.resolve();
-   assert.equal(JSON.stringify(t.bodies[t.calls.indexOf('/api/picture-check')]),'{"slug":"a","tasks":3000,"input":"300:START","tolerance":2,"lockstep":true}');
+   assert.equal(JSON.stringify(t.bodies[t.calls.indexOf('/api/picture-check')]),'{"slug":"a","tasks":3000,"input":"300:START","tolerance":2,"lockstep":true,"dev_boot":false}');
    assert.equal(t.c.$('portPictures').disabled,true,'one check at a time');assert.equal(t.c.$('portPicturesStop').hidden,false);
    await t.run('stopPictures()');assert.deepEqual(cancels,['p1'],'Stop cancels the check');
    follow.resolve({});await checking;

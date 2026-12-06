@@ -89,7 +89,8 @@ def options(net, slug: str, save: dict | None = None) -> dict:
         except (TypeError, ValueError):
             raise NetworkError("How far to run and the tolerance are numbers") from None
         saved = {"tasks": min(max(tasks, 700), 60000), "tolerance": min(max(tolerance, 0), 8),
-                 "input": str(save.get("input") or "")[:20000], "lockstep": bool(save.get("lockstep"))}
+                 "input": str(save.get("input") or "")[:20000], "lockstep": bool(save.get("lockstep")),
+                 "dev_boot": bool(save.get("dev_boot"))}
         with store.tx() as db:
             db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps(saved)))
         return saved
@@ -101,8 +102,9 @@ def options(net, slug: str, save: dict | None = None) -> dict:
 
 
 def check(net, slug: str, tasks: int = 6000, inputs: str = "", tolerance: int = TOLERANCE, pace: bool = True,
-          lockstep: bool = False, log=print) -> dict:
+          lockstep: bool = False, dev_boot: bool = False, log=print) -> dict:
     """Run the comparison (a background job): the summary, saved in results_file."""
+    from ..port import dev_boot as recipe
     from ..port import frame_compare
     from ..port.wasm import build, play
     with net.progress.view():
@@ -126,6 +128,7 @@ def check(net, slug: str, tasks: int = 6000, inputs: str = "", tolerance: int = 
     console_rom = original_path(proj, cfg)
     program = build.build(repo, console=cfg.get("platform", "n64"), log=log, **play.inputs(net, slug, log))
     chosen = points(tasks)
+    started = recipe.for_checks(net, slug, out / "work") if dev_boot else None  # (the dev boot: both sides start in its state)
     seeds_at = None
     if (name := seeding_function(repo)) is not None:
         with net.progress.view():
@@ -142,7 +145,7 @@ def check(net, slug: str, tasks: int = 6000, inputs: str = "", tolerance: int = 
     try:
         results = frame_compare.compare_run(program, rom, chosen, inputs.strip(), work, out, tolerance=int(tolerance),
                                             pace=pace, seeds_at=seeds_at, stop=stop.is_set, progress=progress,
-                                            console_rom=console_rom, lockstep=bool(lockstep))
+                                            console_rom=console_rom, lockstep=bool(lockstep), dev_boot=started)
     finally:
         shutil.rmtree(work, ignore_errors=True)  # the RAM dumps: 8 MB each
     if stop.is_set():
@@ -151,7 +154,7 @@ def check(net, slug: str, tasks: int = 6000, inputs: str = "", tolerance: int = 
     if unreached:
         raise NetworkError(unreached)
     saved = {"at": time.time(), "settings": {"tasks": int(tasks), "input": inputs.strip(), "tolerance": int(tolerance),
-                                             "pace": bool(pace), "lockstep": bool(lockstep)}, "pictures": results}
+                                             "pace": bool(pace), "lockstep": bool(lockstep), "dev_boot": bool(dev_boot)}, "pictures": results}
     tmp = results_file(root).with_suffix(".tmp")
     tmp.write_text(json.dumps(saved, indent=1), encoding="utf-8")
     os.replace(tmp, results_file(root))

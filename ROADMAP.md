@@ -3366,8 +3366,9 @@ The report exposes these gaps and never marks unavailable steps complete.
 ### A dev boot for the console side: Check pictures, a real game
 
 Play beside the console now gives the emulator the dev boot's start (settings written at their retraces, the redirect as
-a `j` patch; docs/PORTING.md). Still open: Check pictures (`app/picture_check.py`) doesn't pass the recipe to its emulator
-run yet; the redirect catches direct calls on the console but only pointer calls in the port (a game that enters the
+a `j` patch; docs/PORTING.md). Check pictures, Check state and Check sound start from it too (a checkbox in each Settings,
+`frame_compare.run_both(dev_boot=...)`). Still open: a built mupenRE running `EMU_WRITES` and the redirect (a homemade ROM did not
+reach a retrace in a scratch copy, so it is untested there); the redirect catches direct calls on the console but only pointer calls in the port (a game that enters the
 overlay by a direct call needs the build to route it through the table, or the recipe to write the state alone); and nothing has run on a
 real game: the emulator's writer is tested compiled alone against a RAM array, not inside a built mupenRE.
 

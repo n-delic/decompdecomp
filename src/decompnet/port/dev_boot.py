@@ -265,6 +265,15 @@ def environment(net, slug: str, folder: Path) -> dict[str, str]:
     return {"PORT_DEV_BOOT": str(path)}
 
 
+def for_checks(net, slug: str, folder: Path) -> dict:
+    """The accepted recipe made ready for the emulator comparisons (Check pictures, state and sound; frame_compare.run_both
+    `dev_boot`): {"patches", "writes"} for the emulator and {"env"} for the port, whose script is written into `folder`."""
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    env = environment(net, slug, folder)
+    patches, writes = emulator_start(read(net, slug)["recipe"])
+    return {"patches": patches, "writes": writes, "env": env}
+
+
 def program_run(net, slug: str, log=print):
     """A `run` for `judge`: builds the port as Play does, then starts it headless in a scratch folder beside the
     program, with the given script (None: the port as it always starts), and returns the dumps it wrote."""

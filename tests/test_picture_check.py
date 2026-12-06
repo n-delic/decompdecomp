@@ -209,7 +209,15 @@ def test_check_passes_lockstep_to_the_comparison_and_keeps_it_in_the_settings(tm
     assert seen["lockstep"] is True
     assert json.loads(picture_check.results_file(tmp_path).read_text())["settings"]["lockstep"] is True
     picture_check.check(Net(), "x", 6000, "", 3, True, log=lambda *a: None)
-    assert seen["lockstep"] is False
+    assert seen["lockstep"] is False and seen["dev_boot"] is None
+    # the dev boot: the recipe made for the runs (written beside them) is handed to the comparison and kept in the settings
+    from decompnet.port import dev_boot
+
+    made = {"patches": {0x80000400: 0x08000100}, "writes": [(1, 0x80001000, 4, 7)], "env": {"PORT_DEV_BOOT": "x"}}
+    monkeypatch.setattr(dev_boot, "for_checks", lambda net, slug, folder: made)
+    picture_check.check(Net(), "x", 6000, "", 3, True, False, True, log=lambda *a: None)
+    assert seen["dev_boot"] is made
+    assert json.loads(picture_check.results_file(tmp_path).read_text())["settings"]["dev_boot"] is True
 
 
 def test_the_panels_options_are_kept_per_project_and_checked():
@@ -234,8 +242,45 @@ def test_the_panels_options_are_kept_per_project_and_checked():
     net = type("Net", (), {"project_row": lambda self, slug, sync=True: {"id": slug}, "project_store": lambda self, pid: Store()})()
     assert picture_check.options(net, "a") == {}
     saved = picture_check.options(net, "a", {"tasks": "3000", "input": "300:START", "tolerance": 2, "lockstep": True})
-    assert saved == {"tasks": 3000, "input": "300:START", "tolerance": 2, "lockstep": True}
+    assert saved == {"tasks": 3000, "input": "300:START", "tolerance": 2, "lockstep": True, "dev_boot": False}
     assert picture_check.options(net, "a") == saved and picture_check.options(net, "b") == {}
     assert picture_check.options(net, "a", {"tasks": 5, "tolerance": 99})["tasks"] == 700  # clamped as a run's limits are
     with pytest.raises(NetworkError):
         picture_check.options(net, "a", {"tasks": "many"})
+
+
+def test_run_both_starts_both_sides_in_the_dev_boots_state(tmp_path, monkeypatch):
+    """Check pictures, state and sound share run_both: the emulator gets the redirect (a held code patch) and the settings'
+    writes, the port its script through PORT_DEV_BOOT, and without a dev boot neither does."""
+    from decompnet.port import frame_compare as fc
+
+    seen = {}
+
+    def console(rom, points, inputs, folder, clock, **kw):
+        seen["console"] = kw
+        return {}
+
+    monkeypatch.setattr(fc, "run_console", console)
+    monkeypatch.setattr(fc, "prime_save", lambda *a, **kw: None)
+    monkeypatch.setattr(fc, "run_port", lambda game, rom, points, inputs, work, clock, **kw: seen.update(port=kw) or {})
+    boot = {"patches": {0x80000400: 0x08000100, 0x80000404: 0}, "writes": [(300, 0x80001000, 4, 7)], "env": {"PORT_DEV_BOOT": "boot.txt"}}
+    fc.run_both(tmp_path / "game", tmp_path / "rom", [10], "", tmp_path / "work", build_renderer=False, dev_boot=boot)
+    assert seen["console"]["patches"] == boot["patches"] and seen["console"]["writes"] == tuple(boot["writes"])
+    assert seen["port"]["extra_env"]["PORT_DEV_BOOT"] == "boot.txt"
+    fc.run_both(tmp_path / "game", tmp_path / "rom", [10], "", tmp_path / "work", build_renderer=False)
+    assert seen["console"]["patches"] is None and seen["console"]["writes"] == () and "PORT_DEV_BOOT" not in seen["port"]["extra_env"]
+
+
+def test_for_checks_writes_the_script_and_makes_the_emulators_start(tmp_path, monkeypatch):
+    from decompnet.network import NetworkError
+    from decompnet.port import dev_boot
+
+    recipe = {"state": "race", "redirect": {"from": "0x80001000", "to": "0x80002000"},
+              "writes": [{"at": 5, "address": "0x80003000", "size": 4, "value": "0x00000001"}]}
+    monkeypatch.setattr(dev_boot, "read", lambda net, slug: {"recipe": recipe})
+    got = dev_boot.for_checks(None, "x", tmp_path / "work")
+    assert got["patches"] == {0x80001000: 0x08000800, 0x80001004: 0} and got["writes"] == [(5, 0x80003000, 4, 1)]
+    assert Path(got["env"]["PORT_DEV_BOOT"]).read_text().splitlines()[1:] == ["R 80001000 80002000", "W 5 80003000 4 00000001"]
+    monkeypatch.setattr(dev_boot, "read", lambda net, slug: {"recipe": None})
+    with pytest.raises(NetworkError, match="no dev boot"):
+        dev_boot.for_checks(None, "x", tmp_path / "work")

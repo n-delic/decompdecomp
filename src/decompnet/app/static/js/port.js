@@ -953,11 +953,12 @@ let picturesJob = null;
 /* The settings are kept per project (/api/picture-check/options): read when the panel is drawn, saved when one changes.
    A reply for a project the user has left is dropped. */
 let picturesOptionsSlug = null;  // the project whose saved settings the fields show: read once, then the fields are the truth
-const picturesFields = { tasks: "portPicturesTasks", input: "portPicturesInput", tolerance: "portPicturesTolerance", lockstep: "portPicturesLockstep" };
+const picturesFields = { tasks: "portPicturesTasks", input: "portPicturesInput", tolerance: "portPicturesTolerance", lockstep: "portPicturesLockstep", dev_boot: "portPicturesDevBoot" };
 
 function picturesBody() {
   return { tasks: Number($("portPicturesTasks").value) || 6000, input: $("portPicturesInput").value || "",
-           tolerance: Number($("portPicturesTolerance").value), lockstep: !!$("portPicturesLockstep")?.checked };
+           tolerance: Number($("portPicturesTolerance").value), lockstep: !!$("portPicturesLockstep")?.checked,
+           dev_boot: !!$("portPicturesDevBoot")?.checked };
 }
 
 async function loadPictureOptions(slug) {
@@ -1162,7 +1163,8 @@ async function checkState(existing = null) {
   if (existing?.progress) updateWorkProgress(log, existing.progress);
   try {
     const body = { slug, tasks: Number($("portStateTasks").value) || 6000, input: $("portStateInput").value || "",
-                   regions: $("portStateRegions").value || "", pointers: $("portStatePointers").checked };
+                   regions: $("portStateRegions").value || "", pointers: $("portStatePointers").checked,
+                   dev_boot: !!$("portStateDevBoot")?.checked };
     const result = existing ? { job: existing.id } : await api("/api/state-check", { method: "POST", body });
     if (result.job) { stateJob = result.job; await followJob(result.job, log, null, () => S.slug === slug); }
   } catch (error) {
@@ -1221,7 +1223,7 @@ async function checkSound(existing = null) {
   if (existing?.progress) updateWorkProgress(log, existing.progress);
   try {
     const body = { slug, tasks: Number($("portSoundTasks").value) || 6000, input: $("portSoundInput").value || "",
-                   align: $("portSoundAlign").checked };
+                   align: $("portSoundAlign").checked, dev_boot: !!$("portSoundDevBoot")?.checked };
     const result = existing ? { job: existing.id } : await api("/api/sound-check", { method: "POST", body });
     if (result.job) { soundJob = result.job; await followJob(result.job, log, null, () => S.slug === slug); }
   } catch (error) {

@@ -34,8 +34,9 @@ def points(tasks: int) -> list[int]:
     return [max(int(tasks), 2)]
 
 
-def check(net, slug: str, tasks: int, inputs: str, align: bool = True, log=print) -> dict:
+def check(net, slug: str, tasks: int, inputs: str, align: bool = True, dev_boot: bool = False, log=print) -> dict:
     """Run the comparison (a background job): the summary, saved in results_file."""
+    from ..port import dev_boot as recipe
     from ..port import frame_compare
     from ..port.wasm import build, play
     with net.progress.view():
@@ -59,6 +60,7 @@ def check(net, slug: str, tasks: int, inputs: str, align: bool = True, log=print
     program = build.build(repo, console=cfg.get("platform", "n64"), log=log, **play.inputs(net, slug, log))
     work.mkdir(parents=True, exist_ok=True)
     logs = (work / "console.snd", work / "port.snd")
+    started = recipe.for_checks(net, slug, work) if dev_boot else None  # both sides start in the dev boot's state
 
     def progress(text: str, done: int, total: int) -> None:
         log(text)
@@ -66,7 +68,7 @@ def check(net, slug: str, tasks: int, inputs: str, align: bool = True, log=print
 
     try:
         frame_compare.run_both(program, rom, points(tasks), inputs.strip(), work, stop=stop.is_set, progress=progress,
-                               console_rom=console_rom, build_renderer=False, sound=logs)
+                               console_rom=console_rom, build_renderer=False, sound=logs, dev_boot=started)
         if stop.is_set():
             raise NetworkError("Stopped: no sound was kept for this run.")
         report({"phase": "Comparing the sound", "step": 3, "steps": 3})
