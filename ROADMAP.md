@@ -1163,6 +1163,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Static recompile (N64Recomp, docs/N64RECOMP.md phase 0) | ✓ N64Recomp (Linux, macOS; bounded native-crash isolation, explicit stubs) | — no recompiler pinned | — no recompiler pinned | — | — | — no recompiler pinned | — | — no recompiler pinned | — no recompiler pinned | — | — | — no recompiler pinned | — no ROM to recompile |
 | Behaviour checked against the original (`compare_behaviour`, docs/N64RECOMP.md phase 1) | ✓ (recorded in mupenRE, run through N64Recomp's C and the WebAssembly port's) | — no emulator or recompiler yet | — no emulator or recompiler yet | — | — | — no emulator or recompiler yet | — | — no emulator or recompiler yet | — no emulator or recompiler yet | — | — | — no emulator or recompiler yet | — no ROM to run |
 | Pictures checked against the console (Check pictures, Porting tab: both sides drawn from RAM by the port's renderer) | ✓ (mupenRE writes the console's RAM at each graphics task; the port starts from the console's save and replays its pacing) | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet |
+| State checked against the console (Check state, Porting tab: the first frame, struct and field that differ, `port/state_log.py`) | ✓ (the structs you name read from the console's and the port's RAM at the same frames, fields from the recovered layouts) | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet | — no emulator yet |
 | Open-candidate behavior checks (`compare_candidate_behaviour`) | ✓ (sampled emulator calls against a disposable candidate port) | — no recorded-call harness | — no recorded-call harness | — | — | — no recorded-call harness | — | — no recorded-call harness | — no recorded-call harness | — no recorded-call harness | — no recorded-call harness | — no ROM to run |
 |Scan for rendering faults (Porting tab, `port/render_scan.py`: the port's frames searched for static, flat colour, streaked textures and half-drawn frames)| ✓ (the native port run headless with a scripted controller; its findings name the graphics task for `n64_frame_compare.py`)| — no native port yet| — no native port yet| — no native port yet| — no native port yet| — no native port yet| — no native port yet| — no native port yet| — no native port yet| — no native port yet| — | — no ROM to run |
 | Port readiness report (docs/PORTING.md, phase 0) | ✓ shared ROM/project report; kit where available | ✓ shared ROM/project report; kit where available | ✓ shared ROM/project report; kit where available | ✓ shared ROM/project report; kit where available | ✓ shared ROM/project report; kit where available | ✓ shared ROM/project report; kit where available | ✓ shared ROM/project report; kit where available | ✓ shared ROM/project report; kit where available | ✓ shared ROM/project report; kit where available | ✓ shared ROM/project report; kit where available | ✓ shared, not run on a game | ✓ shared ROM/project report; kit where available | ✓ shared ROM/project report; kit where available |
@@ -2732,6 +2733,13 @@ reuse the saved map. See [ROM Explorer](docs/ROM_EXPLORER.md) for support and li
   the time against 62% for the rest, because agents guessed the layouts.
 
 ## Next
+
+### Check state reaches every frame and other consoles
+
+Check state (`port/state_log.py`, docs/PORTING.md "Comparing state") reads the named structs from RAM dumps at forty graphics
+tasks, at the same addresses on both sides. Still to do: a log at every frame (a port-side hook writing the regions as the
+game hands over each task, not a dump at chosen ones), regions the port places at other addresses than the console's
+(matched by symbol), and the other consoles once they have an emulator (the table's "—" cells).
 
 - Autopilot's case-copy draft candidates (`case_label_copies`, then `symbol_run_pointer`) are gated by a target jump
   table with a shared destination, which `switch_tables.read` reads only for MIPS ROM games: read PowerPC, ARM, x86

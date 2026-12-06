@@ -227,7 +227,7 @@ function needsRenamedCalls(link) {
 function portSteps(report) {
   const code = report.code, pc = report.pc, link = report.link, assets = report.assets, calls = report.calls;
   const behaviour = report.behaviour, compared = behaviour ? behaviour.same + behaviour.differs : 0, pictures = report.pictures;
-  const scan = report.render_scan, shift = report.shiftability, order = report.byte_order;
+  const state = report.state, scan = report.render_scan, shift = report.shiftability, order = report.byte_order;
   const library = code.replaced + code.native + (code.glue || 0);
   const steps = [
     { title: "The game's code in C", pct: pct(code.c, code.total),
@@ -285,6 +285,15 @@ function portSteps(report) {
         title: "Show the pictures that differ: the console's, the port's and their difference", open: () => openPortPictures(pictures)} : null,
       buttons: report.pictures_available ? ["portPictures", "portPicturesStop", "portPicturesSettings"] : [],
       logs: ["portPicturesLog"] },
+    { title: "Game state matches the console", pct: state ? pct(state.frames - state.differing_frames, state.frames) : null,
+      detail: !report.pictures_available ? "needs a reversing emulator for this console"
+        : !state ? "not checked yet: Check state reads the structs you name from the console's memory and the port's at the same frames and names the first that differs"
+        : state.first ? state.sentence + ` (${state.differences.toLocaleString()} differences in ${state.differing_frames} of ${state.frames} frames)`
+        : `the ${state.frames} frames read hold the same state`,
+      drawer: state?.list?.length ? {label: `${state.differences.toLocaleString()} differ`,
+        title: "Show every field that differs, first frame first", open: () => openPortState(state)} : null,
+      buttons: report.pictures_available ? ["portState", "portStateStop", "portStateSettings"] : [],
+      logs: ["portStateLog"] },
     ...(report.mode === "project" ? [] : [{ title: "Survives size changes",
       pct: shift && shift.total ? pct(shift.passed, shift.total) : null,
       detail: !report.shiftability_available ? "needs a rebuildable ROM export and a reversing emulator for this console"
@@ -311,12 +320,16 @@ function portSteps(report) {
     const limits = report.limitations;
     if (limits.library) steps[1].detail += ` ${limits.library}`;
     steps[0].detail += code.unread ? `; ${code.unread} matched without readable C/C++` : "";
-    for (const [index, key] of [[2, "data"], [4, "compiles"], [5, "links"], [8, "assets"], [9, "play"]]) {
-      steps[index].pct = null;
-      steps[index].detail = limits[key];
-      steps[index].buttons = [];
-      steps[index].logs = [];
-      steps[index].unavailable = true;
+    // by title: steps come and go (the order step, the ones a project port lacks), so a position says nothing
+    for (const [title, key] of [["The game's data as C", "data"], ["Compiles for a PC", "compiles"], ["Links for a PC", "links"],
+        ["Assets extracted", "assets"], ["Play it", "play"]]) {
+      const step = steps.find((x) => x.title === title);
+      if (!step) continue;
+      step.pct = null;
+      step.detail = limits[key];
+      step.buttons = [];
+      step.logs = [];
+      step.unavailable = true;
     }
     if (!code.total) steps[0].detail = "Finish setup and choose Check again to measure the project's functions.";
     steps[3].detail = `${report.addresses.literals} in ${report.addresses.functions} inspected functions. ${limits.addresses}`;
@@ -439,11 +452,11 @@ function renderPortSteps(report, steps = portSteps(report)) {
   if (!list) return;
   const parked = $("portParked");
   for (const id of ["portDrafts", "portCompile", "portRenameCalls", "portFixCalls", "portAssets", "portExtract", "portPlay", "portBeside", "portStop",
-    "portBehaviour", "portBehaviourStop", "portBehaviourSettings", "portScan", "portScanStop", "portScanSettings", "portPictures", "portPicturesStop", "portPicturesSettings", "portShiftability", "portShiftabilityStop", "portShiftabilitySettings", "portRecompile", "portRecompileStop"]) {
+    "portBehaviour", "portBehaviourStop", "portBehaviourSettings", "portScan", "portScanStop", "portScanSettings", "portPictures", "portPicturesStop", "portPicturesSettings", "portState", "portStateStop", "portStateSettings", "portShiftability", "portShiftabilityStop", "portShiftabilitySettings", "portRecompile", "portRecompileStop"]) {
     if (parked && $(id)) parked.append($(id));  // back where they wait, then into their step
   }
   for (const id of ["portDraftLog", "portCompileLog", "portRenameLog", "portFixCallsLog", "portAssetsLog", "portExtractLog", "portPlayLog",
-    "portBehaviourLog", "portScanLog", "portPicturesLog", "portShiftabilityLog", "portRecompileLog", "portDiscoveries"]) {
+    "portBehaviourLog", "portScanLog", "portPicturesLog", "portStateLog", "portShiftabilityLog", "portRecompileLog", "portDiscoveries"]) {
     if (parked && $(id)) parked.append(...withWork($(id)));
   }
   const shown = steps.filter((s) => !s.diagnostic && s.pct != null);
@@ -971,6 +984,65 @@ function openPortPictures(pictures) {
   }; });
 }
 
+/* Check state (app/state_check.py): the first frame, object and field where the port's structs differ from the console's. */
+let stateJob = null;
+
+async function checkState(existing = null) {
+  if (stateJob) return;
+  const slug = S.slug, log = $("portStateLog"), stop = $("portStateStop");
+  stateJob = existing ? existing.id : "starting";
+  log.hidden = false; log._showJobProgress = true;
+  showJobError(log, "");
+  stop.hidden = false; stop.disabled = false; stop.textContent = "Stop checking";
+  const finish = beginWork(log, "Comparing the port's game state with the console's", [$("portState")], "Compared.");
+  if (existing?.progress) updateWorkProgress(log, existing.progress);
+  try {
+    const body = { slug, tasks: Number($("portStateTasks").value) || 6000, input: $("portStateInput").value || "",
+                   regions: $("portStateRegions").value || "", pointers: $("portStatePointers").checked };
+    const result = existing ? { job: existing.id } : await api("/api/state-check", { method: "POST", body });
+    if (result.job) { stateJob = result.job; await followJob(result.job, log, null, () => S.slug === slug); }
+  } catch (error) {
+    showJobError(log, error.message);
+  } finally {
+    stateJob = null; finish();
+    stop.hidden = true;
+  }
+  if (S.slug === slug) loadPortReadiness();
+}
+
+async function stopState() {
+  const stop = $("portStateStop");
+  if (!stateJob || stateJob === "starting") return;
+  stop.disabled = true; stop.textContent = "Stopping…";
+  try { await api("/api/job/cancel", { method: "POST", body: { id: stateJob } }); }
+  catch (error) { showJobError($("portStateLog"), error.message); stop.disabled = false; stop.textContent = "Stop checking"; }
+}
+
+/* The fields that differ in the side drawer, sortable: the first difference leads. */
+function openPortState(state) {
+  const cols = [["frame", "Frame"], ["key", "Struct and field"], ["address", "Address"], ["console", "Console"], ["port", "Port"]];
+  const value = (d, k) => k === "address" ? d.address : d[k];
+  let sort = ["frame", 1];
+  const drawer = dialog("Game state that differs",
+    `<p class="small muted">${esc(state.sentence || "")} Pointer fields are skipped unless the check was asked to compare them. `
+    + `${state.list.length < state.differences ? `The first ${state.list.length} of ${state.differences.toLocaleString()} are listed. ` : ""}</p>`
+    + `<table class="data-table"><thead><tr>${cols.map(([k, t]) => `<th scope="col" aria-sort="none"><button class="ghost small-btn" type="button" data-sort="${k}">${t}</button></th>`).join("")}</tr></thead><tbody></tbody></table>`
+    + `<h3>Where each struct first goes wrong</h3><ul>${Object.entries(state.by_region).map(([name, r]) =>
+      `<li>${esc(name)}: frame ${r.first_frame}, ${r.differences.toLocaleString()} differences</li>`).join("")}</ul>`);
+  const draw = () => {
+    const rows = [...state.list].sort((a, b) => {
+      const x = value(a, sort[0]), y = value(b, sort[0]);
+      if (x == null) return 1; if (y == null) return -1;
+      return (typeof x === "number" ? x - y : String(x).localeCompare(String(y), undefined, {numeric: true})) * sort[1];
+    });
+    drawer.querySelector("tbody").innerHTML = rows.map((d) => `<tr><td>${d.frame}</td><td>${esc(d.key)}</td>`
+      + `<td>0x${d.address.toString(16).toUpperCase().padStart(8, "0")}</td><td>${esc(d.console)}</td><td>${esc(d.port)}</td></tr>`).join("");
+    drawer.querySelectorAll("th").forEach((th) => th.setAttribute("aria-sort", th.querySelector("[data-sort]").dataset.sort === sort[0] ? (sort[1] > 0 ? "ascending" : "descending") : "none"));
+  };
+  drawer.querySelectorAll("[data-sort]").forEach((b) => { b.onclick = () => { sort = [b.dataset.sort, sort[0] === b.dataset.sort ? -sort[1] : 1]; draw(); }; });
+  draw();
+}
+
 /* Check shiftability (app/shiftability_check.py): rebuild with padded sections and compare emulator frames. */
 let shiftabilityJob = null;
 
@@ -1341,6 +1413,7 @@ function attachPlay(play) {
   if (play.behaviour_job && !behaviourJob) checkBehaviour(play.behaviour_job);
   if (play.render_scan_job && !scanJob) scanRenderFaults(play.render_scan_job);
   if (play.pictures_job && !picturesJob) checkPictures(play.pictures_job);
+  if (play.state_job && !stateJob) checkState(play.state_job);
   if (play.shiftability_job && !shiftabilityJob) checkShiftability(play.shiftability_job);
   if (playJob) return;
   if (play.job) { playGame(play.job); return; }
@@ -1379,6 +1452,8 @@ if ($("portPanel")) {
   if ($("portScanStop")) $("portScanStop").onclick = stopScan;
   if ($("portPictures")) $("portPictures").onclick = () => checkPictures();
   if ($("portPicturesStop")) $("portPicturesStop").onclick = stopPictures;
+  if ($("portState")) $("portState").onclick = () => checkState();
+  if ($("portStateStop")) $("portStateStop").onclick = stopState;
   if ($("portShiftability")) $("portShiftability").onclick = () => checkShiftability();
   if ($("portShiftabilityStop")) $("portShiftabilityStop").onclick = stopShiftability;
   $("portAssets").onclick = writeAssetMap;

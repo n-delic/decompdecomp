@@ -751,6 +751,24 @@ viewer serves it in the format the port's own live view uses). The console's fra
 (`Renderer.draw_picture`, planes instead of pixels): about 23 a second where it was 16, the rest being the software renderer
 itself. Not yet checked: that both sides number retraces alike on more than one game (`--emulator-offset` corrects it)
 (ROADMAP.md).
+### Comparing state (Check state)
+
+A picture that differs says a frame is wrong, not why. **Check state** (Porting tab, next to Check pictures; N64 games with
+the reversing emulator) names the first frame, object and field where the port's game state goes another way than the
+console's, the way a community port was debugged: log the game's key structs each frame and diff the two logs. It runs the
+ROM in mupenRE and the port through the same controller script as Check pictures (`frame_compare.run_both`: the port starts
+from the console's save and replays its pacing), takes both sides' RAM at forty graphics tasks spread over the run and reads
+the regions you name from each (`port/state_log.py`). A region is a line `name symbol-or-address size [count]` (`player
+gPlayer 0x80 4`: four structs in a row); size `-` takes the recovered layout's. A global the code reads as a struct is read
+field by field with the project's own layout (`guess_struct`, `structs.py`: sign, float or pointer per field, named by
+offset), anything else as words. Values are compared as raw bits. Pointer fields are skipped unless asked for, because
+where the port allocates is not where the console does. The Porting tab shows the first difference as a sentence ("Frame
+601: enemy[1].+0x4 (0x8010000C) is 4 on the console and 9 in the port") and the count as a button opening the side drawer
+with every field that differs (sortable) and where each region first goes wrong. The logs (`console.json`, `port.json`) stay
+in the project's `build/state/`; `tools/n64_state_diff.py CONSOLE PORT` diffs two of them from the command line.
+Not yet: logging every frame (a dump is taken at the chosen frames, not at each one), a port that lays out RAM at other
+addresses than the console (the regions are read at the same address on both sides), and other consoles (ROADMAP.md).
+
 `tools/n64_vi_compare.py ROM --port BUILD --input @script` checks the VI's blanking against the console's: the
 emulator's video plugin logs the VI's registers (`EMU_VI_LOG`; osViBlack blanks by writing 0 to the horizontal video
 register, the status stays), the port's `PORT_SWAP_LOG` says when it blanked, and the two lists of blanks must agree in

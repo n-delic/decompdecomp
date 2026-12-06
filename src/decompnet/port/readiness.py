@@ -129,6 +129,12 @@ def _pictures(net, proj) -> dict | None:
     return summary(Path(proj["root"]))
 
 
+def _state(net, proj) -> dict | None:
+    """The last Check state (app/state_check.py): the first difference in the game's structs against the console's. Never run here."""
+    from ..app.state_check import summary
+    return summary(Path(proj["root"]))
+
+
 def _shiftability(net, proj) -> dict | None:
     """The last Check shiftability (app/shiftability_check.py): shifted ROM probes, counted. Never run here."""
     from ..app.shiftability_check import summary
@@ -286,6 +292,7 @@ def _readiness(net, slug: str) -> dict:
         "behaviour_available": rom_mode and console.recompiler is not None and console.emulator is not None,
         "pictures": _pictures(net, proj) if rom_mode else None,
         "pictures_available": rom_mode and console.emulator is not None,
+        "state": _state(net, proj) if rom_mode else None,
         "shiftability": _shiftability(net, proj) if rom_mode else None,
         "shiftability_available": rom_mode and console.emulator is not None and "export" in console.features,
     }
@@ -391,6 +398,10 @@ def blockers(report: dict) -> list[str]:
     if pictures and pictures["differ"]:
         out.append(f"{pictures['differ']} of {pictures['compared']} pictures the port draws differ from the console's "
                    "(Check pictures): the game runs differently there, in its code, its host or its input.")
+    state = report.get("state")
+    if state and state["first"]:
+        out.append(f"The game's state differs from the console's: {state['sentence']} (Check state, {state['differences']} "
+                   f"differences in {state['differing_frames']} of {state['frames']} frames).")
     behaviour = report.get("behaviour")
     if behaviour and behaviour["differs"]:
         out.append(f"{behaviour['differs']} matched functions behave differently from the original once built for "
@@ -516,6 +527,10 @@ def describe(report: dict) -> str:
                      f"frames): {pictures['exact']} identical, {pictures['shifted']} the same within "
                      f"{pictures['settings']['tolerance']} px, {pictures['differ']} differ, {pictures['missing']} not drawn by one side.")
         lines += [f"- {e}" for e in pictures["examples"]]
+    state = report.get("state")
+    if state:
+        lines.append(f"Game state against the console (Check state, {state['frames']} frames): "
+                     + (f"{state['differences']} differences, the first: {state['sentence']}." if state["first"] else "no difference."))
     recomp = report.get("recomp")
     if recomp:
         lines.append(f"Recompiled (static recompiler, last run): {recomp['functions']} of the split's functions and "

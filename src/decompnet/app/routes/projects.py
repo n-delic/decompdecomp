@@ -576,6 +576,25 @@ def register(app: App) -> None:
             return {"job": jobs.start("picture-check", lambda log: picture_check.check(net, slug, tasks, text, tolerance, pace, log=log),
                                       project=slug)}
 
+    def p_state_check(slug, request, data):
+        """Check state: the first frame, object and field where the port's game state differs from the console's
+        (app/state_check.py), in the background; Stop keeps nothing of the run."""
+        from .. import state_check
+        try:
+            tasks = int(data.get("tasks") or 6000)
+        except (TypeError, ValueError):
+            raise NetworkError("How far to run is a number of frames") from None
+        if not 700 <= tasks <= 60000:
+            raise NetworkError("Run the game for 700 to 60,000 of its frames (graphics tasks)")
+        text = str(data.get("input") or "")[:20000]
+        regions = str(data.get("regions") or "")[:20000]
+        pointers = bool(data.get("pointers"))
+        with jobs._lock:
+            if (running := jobs.active(("state-check",), project=slug)):
+                return {"job": running["id"]}
+            return {"job": jobs.start("state-check", lambda log: state_check.check(net, slug, tasks, text, regions, pointers, log=log),
+                                      project=slug)}
+
     def g_picture_image(slug, request, data):
         """One side-by-side picture of the last Check pictures (the console's, the port's, their difference x4), as a data URL."""
         import base64
@@ -648,6 +667,7 @@ def register(app: App) -> None:
                           "behaviour_job": jobs.active(("behaviour-check",), project=slug),
                           "render_scan_job": jobs.active(("render-scan",), project=slug),
                           "pictures_job": jobs.active(("picture-check",), project=slug),
+                          "state_job": jobs.active(("state-check",), project=slug),
                           "shiftability_job": jobs.active(("shiftability-check",), project=slug)}
         return report
 
@@ -1768,6 +1788,7 @@ def register(app: App) -> None:
         "/api/render-scan": (p_render_scan, ["GET", "POST"]),
         "/api/picture-check": (p_picture_check, ["POST"]),
         "/api/picture-check/image": (g_picture_image, ["GET"]),
+        "/api/state-check": (p_state_check, ["POST"]),
         "/api/shiftability-check": (p_shiftability_check, ["POST"]),
         "/api/shiftability-check/image": (g_shiftability_image, ["GET"]),
         "/api/compilermap": (p_compilermap, ["GET", "POST"]),
