@@ -280,3 +280,12 @@ def test_pc_capture_followed_by_halfword_indexing_is_table_evidence():
     words[-1] = 0x8d8c0000  # a different memory access is outside this recognizer
     code = b''.join(word.to_bytes(4, 'big') for word in words)
     assert boundary_evidence._halfword_table_base(code, 0, 0x80001000, True) is None
+
+
+def test_lone_return_after_a_complete_return_is_named_as_an_empty_function(tmp_path, monkeypatch):
+    from tests.test_boundary_repairs import BASE, layout
+    body = [0x3C028000, 0x03E00008, 0xAC620004, 0x03E00008, 0]  # lui; jr ra; sw (slot); jr ra; nop
+    net, _ = layout(tmp_path, monkeypatch, [('merged', body, 'open'), ('next', [0x03E00008, 0], 'open')])
+    packet = boundary_evidence.read(net, 'game', 'merged')
+    assert f'split_function(at="{BASE + 12:#x}")' in packet['diagnosis']
+    assert 'split_function' not in boundary_evidence.read(net, 'game', 'next')['diagnosis']

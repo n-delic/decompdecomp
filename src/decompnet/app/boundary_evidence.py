@@ -71,6 +71,24 @@ def _halfword_table_base(image, at, address, big_endian):
     return (address + 8 + displacement - (0x10000 if displacement & 0x8000 else 0)) & 0xffffffff
 
 
+def _trailing_empty_function(lines, start, end):
+    """The start of a lone `jr $ra; nop` that follows this entry's own return and its delay slot, or None.
+
+    Nothing in a body branches past its own return to a second, bare return: a compiler emits one epilogue per
+    function. An empty function (`void f(void) {}`, often a stub reached through a pointer table) is exactly
+    `jr $ra; nop`, so one the disassembler merged onto the end of the previous function looks like this. An
+    N64 display-list helper sat at 200 for a day with only that pair different while agents re-read the
+    evidence; the split matched it at once."""
+    at = {line['address']: line for line in lines}
+    tail = [at.get(end - k) for k in (16, 12, 8, 4)]
+    if end - 16 < start or None in tail:
+        return None
+    first, slot, second, nop = tail
+    if not (first['return'] and second['return'] and nop['delay_slot_of'] == end - 8 and slot['delay_slot_of'] == end - 16):
+        return None
+    return None if nop['instruction'].split() != ['nop'] else end - 8
+
+
 def read(net, slug, name):
     """Explain suspicious entries without claiming them or changing the detected layout."""
     proj = repairs._supported(net, slug)
@@ -104,6 +122,11 @@ def read(net, slug, name):
                  'This entry contains a single nop; it may be padding or an intentional instruction.' if fn['target'] == bytes(4) else
                  'The current end has no recognised terminal transfer and completed delay slot.' if repairs.reason(net.console(proj), fn) else
                  'No incomplete-end warning was detected. Review other evidence before changing this entry.')
+    stub = _trailing_empty_function(lines, start, end)
+    if stub is not None and not (last and last['delay_slot']):
+        diagnosis = (f'A complete return and its delay slot end at {stub:#x}; the `jr $ra; nop` after it is unreachable '
+                     f'from this body and is most likely an empty function of its own (`void f(void) {{}}`). '
+                     f'Split it off: split_function(at="{stub:#x}").')
     evidence = [{'address': end - 4, 'text': diagnosis}]
     if before and before['terminal'] and not (last and last['delay_slot']):
         evidence.append({'address': end - 8, 'text': 'A terminal transfer precedes the last instruction; review its delay slot and other paths.'})
