@@ -100,7 +100,7 @@ def test_raw_bytes_the_switches_dont_prove_stay_unread():
     read would fail a right candidate where no bytes only skip the check."""
     rom, cfg = _game([0x12345678, 0x9ABCDEF0])  # a table that isn't one: packed bytes
     assert split.trailing_data(cfg, rom) == []
-    rom, cfg = _game([0x80200014, 0x80200018], tail=False)  # the raw bytes run to the ROM's end
+    rom, cfg = _game([0x12345678, 0x9ABCDEF0], tail=False)  # the ROM's end, and no table proves it
     assert split.trailing_data(cfg, rom) == []
     rom, cfg = _game([0x80200014, 0x80200018], next_vram=0x80200800)  # another segment's addresses
     assert split.trailing_data(cfg, rom) == []
@@ -125,3 +125,11 @@ def test_data_between_code_at_one_offset_is_read_when_any_switch_proves_it():
     assert split.trailing_data(cfg, rom) == [(0x1100, 0x80200100, 0x80201000)]
     rom, cfg = game(0x80300000)  # another offset: another load, which proves nothing about the first's data
     assert split.trailing_data(cfg, rom) == []
+
+
+def test_the_roms_tail_is_read_only_as_far_as_its_code_reaches():
+    """An N64 shooter's last code had its .rodata in the raw bytes that run to the ROM's end (its assets
+    follow): the judge read nothing for a switch's table there, so an exact switch scored 1 forever. The switches
+    prove the tail is the code's; it is mapped up to the end of what the code references, never the assets."""
+    rom, cfg = _game([0x80200014, 0x80200018, 0x80200014], tail=False)
+    assert split.trailing_data(cfg, rom) == [(0x1100, 0x80200100, 0x8020014C)]

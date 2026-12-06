@@ -234,6 +234,11 @@ def trailing_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tup
                 if any(other.get("type") == "code" and begin == end and other.get("vram") == begin + run[0]
                        for other, begin, _, _ in entries):
                     between.add(start)
+            elif (last := _referenced_end(rom, start, end, run[0], run[2], big_endian)) is not None:
+                # The ROM's tail: the code's .rodata, then its assets. Only as far as the code's own references
+                # reach (a shooter's last code had its jump tables and floats in the tail, so the judge
+                # could never check a switch there and every exact switch scored 1).
+                found.append((start, start + run[0], last + run[0], run[2]))
             run = (run[0], end, run[2])
         else:
             run = None
@@ -255,6 +260,41 @@ def trailing_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tup
                 for table, v, e, _ in inside):
             out.append((start, lo, hi))
     return out
+
+
+_LO_OPS = {9, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 49, 53, 57, 61}  # addiu, loads and stores (FPU too)
+
+
+def _referenced_end(rom: bytes, start: int, end: int, delta: int, code: list[tuple[int, int]],
+                    big_endian: bool) -> int | None:
+    """The ROM end of the raw bytes rom[start:end] that the code before them reaches with a `lui` and `%lo` pair
+    (a datum's widest access, 8 bytes; a jump table, every entry that jumps into that code), or None when nothing
+    there is referenced. The ROM's tail holds the code's .rodata and then its assets: only the first is the code's."""
+    order = ">" if big_endian else "<"
+    lo, hi = start + delta, end + delta
+    reached = []
+    for begin, finish in code:
+        uppers = {}
+        for i, w in enumerate(struct.unpack_from(f"{order}{(finish - begin) // 4}I", rom, begin)):
+            op, rs, rt = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+            if op == 15 and rt:
+                uppers[rt] = ((w & 0xffff) << 16, i)
+            elif op in _LO_OPS and (upper := uppers.get(rs)) and i - upper[1] <= 12:
+                address = (upper[0] + (((w & 0xffff) ^ 0x8000) - 0x8000)) & 0xffffffff
+                if lo <= address < hi:
+                    reached.append(address)
+    if not reached:
+        return None
+    last = max(reached) - delta + 8
+    words = "big" if big_endian else "little"
+    for begin, finish in code:
+        for table in _jump_tables(rom, begin, finish, big_endian):
+            at = table - delta
+            while start <= at and at + 4 <= end and any(
+                    b + delta <= int.from_bytes(rom[at:at + 4], words) < f + delta for b, f in code):
+                at += 4
+            last = max(last, at)
+    return min(end, last + -last % 4)
 
 
 def _jump_tables(rom: bytes, start: int, end: int, big_endian: bool):
