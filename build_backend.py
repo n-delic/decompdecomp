@@ -12,6 +12,19 @@ from uv_build import build_sdist, build_wheel  # noqa: F401 (PEP 517 hooks)
 ROOT = Path(__file__).resolve().parent
 
 
+def _tell(text):
+    """Show lines on the user's terminal: uv keeps a successful build's output to itself (shown only with -v), so a note such
+    as "using the cached library" or "a newer release is out" goes to the terminal directly, and to stderr without one."""
+    text = text.strip()
+    if not text:
+        return
+    try:
+        with open("/dev/tty" if os.name != "nt" else "CONOUT$", "w", encoding="utf-8") as terminal:
+            terminal.write(text + "\n")
+    except OSError:
+        print(text, file=sys.stderr)
+
+
 def build_editable(wheel_directory, config_settings=None, metadata_directory=None):
     if (ROOT / ".git").exists() and os.environ.get("DECOMP_BUILD_GATEWAY", "").lower() not in ("0", "off", "false", "no"):
         cargo = shutil.which("cargo")
@@ -33,8 +46,10 @@ def build_editable(wheel_directory, config_settings=None, metadata_directory=Non
         # The pinned decomp-repair Rust library, built into the app's cache so the app only has to copy it in (it otherwise
         # built it at startup, with the Deep Permuter on Python meanwhile). The module uses only the standard library.
         try:
-            subprocess.run([sys.executable, "-c", "from decompnet.app import native_library as n; n.build_pinned()"],
-                           cwd=ROOT, env=dict(os.environ, PYTHONPATH=str(ROOT / "src")), timeout=1800)
+            report = subprocess.run([sys.executable, "-c", "from decompnet.app import native_library as n; print('\\n'.join(n.sync_report()))"],
+                           cwd=ROOT, env=dict(os.environ, PYTHONPATH=str(ROOT / "src")), timeout=1800,
+                           stdout=subprocess.PIPE, text=True)
+            _tell(report.stdout)
         except (OSError, subprocess.SubprocessError) as error:
             print(f"decomp-repair library: not built now; the app builds it ({error}).", file=sys.stderr)
     return _build_editable(wheel_directory, config_settings, metadata_directory)

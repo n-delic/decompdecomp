@@ -17,6 +17,7 @@ import hashlib
 import importlib.util
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -478,3 +479,54 @@ class Compiler:
 
 
 compiler = Compiler()
+
+
+def _newer_release(pin: dict, timeout: float = 5) -> str | None:
+    """The newest vX.Y.Z tag of the library when it is newer than the pin's `version`, else None (also offline, no git,
+    DECOMP_CHECK_LIBRARY=0). Only a notice: the pin moves on main (.github/workflows/library-pin.yml, tools/bump_library.py),
+    never in a checkout during `uv sync`, so a sync never leaves the user's checkout with a changed tracked file."""
+    if os.environ.get("DECOMP_CHECK_LIBRARY", "").lower() in ("0", "off", "false", "no"):
+        return None
+    repository = pin.get("repository") or "RetroReversing/decomp-repair"
+    try:
+        listed = subprocess.run(["git", "ls-remote", "--tags", f"https://github.com/{repository}.git"],
+                                capture_output=True, text=True, timeout=timeout,
+                                env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if listed.returncode != 0:
+        return None
+    key = lambda version: tuple(int(part) for part in version.split("."))  # noqa: E731
+    tags = {m[1] for line in listed.stdout.splitlines()
+            if (m := re.search(r"refs/tags/v(\d+\.\d+\.\d+)$", line.strip()))}
+    if not tags:
+        return None
+    best = max(tags, key=key)
+    try:
+        return best if key(best) > key(pin.get("version") or "0.0.0") else None
+    except ValueError:
+        return best
+
+
+def sync_report() -> list[str]:
+    """What `uv sync` says about the pinned library (build_backend.py): built now, reused from the cache, or not built, and
+    whether a newer release than the pin exists. uv hides a build's output, so the backend writes these to the terminal."""
+    if os.environ.get("DECOMP_BUILD_RUST") == "0":
+        return []
+    pin = repair_library_pin()
+    if pin is None:
+        return []
+    label = f"v{pin['version']}" if pin.get("version") else pin["ref"][:12]
+    library = _repair_library_cache(pin) / _rust_lib_name()
+    cached = library.is_file()
+    built = build_pinned()
+    if cached:
+        lines = [f"decomp-repair {label}: using the cached library ({library})"]
+    elif built:
+        lines = [f"decomp-repair {label}: built ({built})"]
+    else:
+        lines = [f"decomp-repair {label}: not built now (no cargo or no network); the app builds it when it starts"]
+    if newer := _newer_release(pin):
+        lines.append(f"decomp-repair v{newer} is released (pinned: {label}); main's pin follows it "
+                     "(library-pin workflow), or run `uv run python tools/bump_library.py` to try it here")
+    return lines
