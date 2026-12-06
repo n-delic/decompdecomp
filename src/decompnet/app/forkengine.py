@@ -4058,10 +4058,50 @@ class ForkEngine:
         except NetworkError:
             pass
 
+    _SYM_RENAME_CACHE: dict[str, tuple[int, int, dict[str, str]]] = {}
+    _SYM_RENAME_RE = re.compile(r"\b(?:fn|lbl)_[0-9A-Fa-f]{8}\b")
+    _SYM_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\S+:0x([0-9A-Fa-f]{8});")
+
+    @classmethod
+    def _rewrite_stale_renamed_symbols(cls, fp: ForkProject, source: str) -> str:
+        """Rewrite stale pre-rename fn_/lbl_XXXXXXXX placeholders using config/*/symbols.txt (mtime-cached)."""
+        if not source or ("fn_" not in source and "lbl_" not in source):
+            return source
+        try:
+            cfg_dir = fp.root / "config"
+            if not cfg_dir.is_dir():
+                return source
+            sym_file = next(cfg_dir.glob("*/symbols.txt"), None)
+            if not sym_file or not sym_file.is_file():
+                return source
+            st = sym_file.stat()
+            key = str(sym_file)
+            cached = cls._SYM_RENAME_CACHE.get(key)
+            if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                rmap = cached[2]
+            else:
+                rmap = {}
+                for line in sym_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    m = cls._SYM_LINE_RE.match(line)
+                    if not m:
+                        continue
+                    name, addr = m.group(1), m.group(2).upper()
+                    if name.startswith(("fn_", "lbl_")):
+                        continue
+                    rmap[f"fn_{addr}"] = name
+                    rmap[f"lbl_{addr}"] = name
+                cls._SYM_RENAME_CACHE[key] = (st.st_mtime_ns, st.st_size, rmap)
+            if not rmap:
+                return source
+            return cls._SYM_RENAME_RE.sub(lambda m: rmap.get(m.group(0), m.group(0)), source)
+        except OSError:
+            return source
+
     def _place(self, proj, fp: ForkProject, unit, fn, source: str, names: list[str], comment: bool = False,
                prelude: str = "") -> tuple[str, str, Path, str]:
         """`source`'s definition written into its unit's source file as it is now: (the code, the file after,
         the file, the file before)."""
+        source = self._rewrite_stale_renamed_symbols(fp, source)
         _, span = self._find(source, names)
         if span is None:
             raise NetworkError(f"send the complete definition of {names[0]} (with its body)")
