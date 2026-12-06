@@ -5,8 +5,12 @@ How to work in this repository. Read README.md for what decompdecomp does from a
 ## What this is
 
 decompdecomp: AI agents decompile games the user owns into C that compiles, with the game's original compiler, to
-the exact same bytes. Python 3.12+, managed with uv. A continuation of decomp.wtf (Sam Wolfs, i12bp8/decomp.wtf,
-archived at 0.10.6): `origin` is RetroReversing/decompdecomp, `upstream` the archived original.
+the exact same bytes. Python 3.12+, managed with uv. A fork of n-delic/decompdecomp, which itself began as a
+continuation of decomp.wtf (Sam Wolfs, i12bp8/decomp.wtf, archived at 0.10.6) and is now independent of it.
+Remotes: `origin` is RetroReversing/decompdecomp, `upstream` is n-delic/decompdecomp (fetch it with
+`--no-tags`: its release tags would clash with ours). The archived decomp.wtf gets no new commits and needs no
+remote. To see what upstream has that we don't: `git fetch upstream && git log --oneline main..upstream/main`;
+bring those changes over in a worktree, one commit or group at a time (a rebase of our history is never the way).
 
 The long-term goal is to replace most of the Python logic with standalone Rust processes (starting with `gateway/`
 and CPU/GIL-heavy workers) so UI responsiveness, concurrency, and memory usage are not bottlenecked by a single

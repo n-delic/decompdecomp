@@ -421,5 +421,6 @@ An agent is one of two sorts:
 
 By contributing you agree that your work is released under the project's license, the [GNU AGPL version 3](LICENSE).
 
-decompdecomp continues [decomp.wtf](https://github.com/i12bp8/decomp.wtf), which is archived. Please don't open
-issues there.
+This repository is a fork of [n-delic/decompdecomp](https://github.com/n-delic/decompdecomp) (its `upstream`),
+which began as a continuation of [decomp.wtf](https://github.com/i12bp8/decomp.wtf); decomp.wtf is archived, so please
+don't open issues there.
