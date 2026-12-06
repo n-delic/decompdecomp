@@ -491,6 +491,7 @@ def apply(net, slug, name, action, revision, image_hash, end=None, note='', log=
             if 'while checking matches' not in str(error) or attempt==COMMIT_TRIES-1:raise
             log('Project inputs changed while checking matches; checking again…');continue
         log('Boundary decision saved. Original records and attempt history retained.')
+        judge_carried(net,slug,result,log)
         return result
 
 
@@ -500,6 +501,10 @@ def _commit(net, proj, plan, name, action, revision, image_hash, note, automatic
     rows=plan['pieces'];head=rows[0];old={str(p['id']):_pack(p) for p in rows}
     symbols=[dict(r) for r in net.project_store(proj['id']).all('SELECT name,size FROM symbols WHERE project_id=? AND name=?',proj['id'],head['name'])]
     key=PREFIX+str(proj['id'])+':'+str(time.time_ns());created=[];created_symbols=[]
+    # trim_start moves the function's start: its body now belongs to the entry it creates, so the C written for it
+    # goes there too (read before the row is changed: a kept profile attempt is tied to the old target).
+    handed=_body_sources(net,proj,head) if action=='trim_start' else []
+    carried_to=None
     with net.project_store(proj['id']).tx() as db:
         if _revision(net,proj,[p['id'] for p in rows])!=revision:raise NetworkError('Project inputs changed while checking matches. Preview again.')
         if _digest(_image(net,proj)[0])!=image_hash:raise NetworkError('The original image changed. Preview again.')
@@ -562,6 +567,9 @@ def _commit(net, proj, plan, name, action, revision, image_hash, note, automatic
                     fid=db.execute("INSERT INTO functions(project_id,name,vram,rom_offset,size,n_insns,target,relocs,asm,unit,meta) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         (proj['id'],tailname,at,head['rom_offset']+piece_offset,len(tailraw),tailcount,tailtarget.code,json.dumps(tailtarget.to_json()),tailasm,head['unit'],tailmeta)).lastrowid
                     created.append(fid)
+                    if kind=='entry' and handed and carried_to is None:
+                        carried_to=tailname
+                        db.execute('UPDATE functions SET best_source=? WHERE id=?',(_renamed(handed[0]['source'],head['name'],tailname),fid))
                     if kind=='entry':
                         # A real entry is a function symbol, so references to it read by name like any other.
                         if not existing_symbol:
@@ -578,7 +586,70 @@ def _commit(net, proj, plan, name, action, revision, image_hash, note, automatic
         _invalidate_shared_entries(db, proj['id'])
         net._event(db,proj['id'],None,'boundary',f"{action}: {name}. {note[:600]}")
     _invalidate(net,proj)
-    return {'key':key,'function':plan['owner'],'action':action}
+    out={'key':key,'function':plan['owner'],'action':action}
+    if carried_to:out['carried']={'function':carried_to,'sources':[{**c,'source':_renamed(c['source'],head['name'],carried_to)} for c in handed]}
+    return out
+
+
+def _renamed(source, old, new):
+    return re.sub(r'\b'+re.escape(old)+r'\b',new,source)
+
+
+def _body_sources(net, proj, fn):
+    """The C an open function's body has: its best source (judged with its own compiler) and, when closer, its kept
+    attempt under another profile or compiler trial (app/profile_attempts.py). A trim_start hands the body to a new
+    entry, and an N64 game's trial scored 300 only from the 3 stray words before it: the same C under the new name
+    matched on its first submit, which nobody had tried. split_end and split_gap keep the function's start (its C
+    still describes it), and project mode has no boundary changes (ROM-only, _supported), so only trim_start carries."""
+    if fn['status']!='open':return []
+    out=[]
+    if (fn['best_source'] or '').strip():out.append({'source':fn['best_source'],'score':fn['best_score']})
+    try:
+        from .profile_attempts import closer
+        other=closer(net,proj,fn)
+    except Exception:  # noqa: BLE001 - a hint; the boundary decision stands without it
+        other=None
+    if other and (other.get('source') or '').strip():
+        item={'source':other['source'],'score':other['score'],'toolchain':other['toolchain'],'flags':list(other.get('flags') or [])}
+        out=[item,*out] if not out or out[0]['score'] is None or other['score']<out[0]['score'] else [*out,item]
+    return out
+
+
+def judge_carried(net, slug, result, log=print):
+    """Judge the C a boundary change carried to the entry that now holds the body, the normal way: an attempt with
+    its own compiler, or try_compiler under the profile it was closest with (an exact one keeps that profile, as for
+    any trial). It matches by itself when it is exact; nothing is marked matched without the judge. Its claim is
+    released afterwards, and its attempts are noted in the repair's history: they only repeat the old row's C, so
+    they don't keep a person from undoing the decision (undo), unlike an agent's newer work."""
+    carried=(result or {}).pop('carried',None)
+    if not carried:return None
+    agent,_=net.local_agent('autopilot')
+    name=carried['function'];outcome='tried'
+    try:
+        for item in carried['sources']:
+            try:
+                if item.get('toolchain'):
+                    exact=net.try_compiler(agent,slug,name,item['toolchain'],' '.join(item['flags']),item['source'],structured=True).get('exact')
+                else:
+                    exact=bool(net.attempt(agent,name,item['source'],slug).get('matched'))
+            except Exception as error:  # noqa: BLE001 - the decision is saved; the new entry stays open for agents
+                log(f'{name}: the carried C could not be judged ({error})');continue
+            if exact:
+                log(f'{name}: the C carried from the old start matches.');outcome='match';break
+    finally:
+        proj=net.project_row(slug);store=net.project_store(proj['id'])
+        with store.tx() as db:
+            row=db.execute('SELECT id FROM functions WHERE project_id=? AND name=?',(proj['id'],name)).fetchone()
+            saved=db.execute('SELECT value FROM settings WHERE key=?',(result['key'],)).fetchone()
+            if row and saved:
+                db.execute('DELETE FROM claims WHERE function_id=? AND agent_id=?',(row['id'],agent.id))
+                history=json.loads(saved['value'])
+                history['carried_attempts']=[r['id'] for r in db.execute('SELECT id FROM attempts WHERE function_id=? AND agent_id=? AND id>?',
+                                                                          (row['id'],agent.id,history['attempt_id'])).fetchall()]
+                history['carried_after']=_pack(dict(db.execute('SELECT * FROM functions WHERE id=?',(row['id'],)).fetchone()))
+                history['carried_id']=row['id']
+                db.execute('UPDATE settings SET value=? WHERE key=?',(json.dumps(history),result['key']))
+    return outcome
 
 
 # Repairs the bytes alone decide. A missing delay slot is required by the instruction set; a piece whose code runs
@@ -838,6 +909,7 @@ def _apply_safe(net, slug, log=print):
             except NetworkError as error:
                 # A worker claimed a piece or the layout moved under it: leave it for review rather than retry.
                 failed.add(flagged);log(f'{flagged}: left for review ({error})');continue
+            judge_carried(net,slug,result,log)
             fixed.append({**result,'flagged':flagged})
             log(f"{flagged}: {action.replace('_',' ')} → {result['function']}")
             progress({'phase':'Applying safe fixes','done':len(fixed),'total':total})
@@ -878,9 +950,12 @@ def undo(net,slug,key,log=print):
             current=db.execute('SELECT * FROM functions WHERE id=? AND project_id=?',(fid,proj['id'])).fetchone()
             if not current or current['status']=='matched' or db.execute('SELECT 1 FROM claims WHERE function_id=?',(fid,)).fetchone():
                 raise NetworkError('An affected function is matched, changed or claimed. Review its newer work before undoing.')
-            if db.execute('SELECT 1 FROM attempts WHERE function_id=? AND id>?',(fid,history['attempt_id'])).fetchone():
+            ours=history.get('carried_attempts') or []
+            if db.execute('SELECT 1 FROM attempts WHERE function_id=? AND id>? AND id NOT IN (%s)'%','.join('?'*len(ours)),(fid,history['attempt_id'],*ours)).fetchone():
                 raise NetworkError('New attempts exist on the repaired entries. Review their work before undoing.')
-            if str(fid) in history['after'] and _pack(current)!=history['after'][str(fid)]:raise NetworkError('The repaired entries changed. Undo would overwrite newer work.')
+            # the carried C's judging (judge_carried) changed the entry after the decision was saved; that state counts
+            expected=history['carried_after'] if fid==history.get('carried_id') else history['after'].get(str(fid))
+            if expected is not None and _pack(current)!=expected:raise NetworkError('The repaired entries changed. Undo would overwrite newer work.')
         for fid,saved in history['before'].items():_restore(db,int(fid),saved)
         for fid in history['created']:
             meta=json.loads(db.execute('SELECT meta FROM functions WHERE id=?',(fid,)).fetchone()[0] or '{}');meta['gone']=True
@@ -1064,6 +1139,7 @@ def _apply_entry_fixes(net, slug, proj, log, *, preferred_entries=None):
             except NetworkError as error:
                 # Claimed meanwhile or the layout moved: it stays a suggestion, tried again next time.
                 failed.add(fix.name);log(f'{fix.name}: left for review ({error})');continue
+            judge_carried(net,slug,result,log)
             fixed.append({**result,'kind':fix.kind,'entry':fix.at})
             log(f'{fix.name}: {fix.summary()}')
     if fixed:

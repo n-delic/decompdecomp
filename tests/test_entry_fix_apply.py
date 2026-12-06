@@ -294,3 +294,43 @@ def test_the_rest_of_a_function_is_joined_and_an_undone_join_stays_undone(tmp_pa
     repair.undo(net, 'game', repair.audit(net, 'game')['history'][0]['key'])
     assert net._function('a', 'game')['size'] == 32
     assert repair.apply_entry_fixes(net, 'game')['fixed'] == []
+
+
+def test_a_trimmed_start_hands_its_best_source_to_the_new_entry_and_judges_it(tmp_path, monkeypatch):
+    """An N64 game's trial scored 300 only from 3 stray words; after trim_start the same C under the new name matched
+    on its first submit. The body's C goes to the entry and is judged the normal way (attempt), never marked matched."""
+    net, _ = stray_start(tmp_path, monkeypatch)
+    with net.project_store(1).tx() as db:
+        db.execute("UPDATE functions SET best_source=? WHERE name='f'", ('void f(void) { g(); } /* f */',))
+    judged = []
+    monkeypatch.setattr(net, 'attempt', lambda agent, name, source, slug: judged.append((name, source, slug)) or {'matched': True})
+    result = repair.apply_entry_fixes(net, 'game')
+    assert [(f['kind'], f['entry']) for f in result['fixed']] == [('trim_start', BASE + 0x14)]
+    assert all('carried' not in f for f in result['fixed'])
+    renamed = 'void func_80001014(void) { g(); } /* func_80001014 */'
+    assert judged == [('func_80001014', renamed, 'game')]
+    new = net._function('func_80001014', 'game')
+    assert new['best_source'] == renamed and new['status'] == 'open', 'only the judge marks it matched'
+    assert net._function('f', 'game')['best_source'].startswith('void f('), 'the old row keeps its work for undo'
+
+
+def test_a_closer_trial_under_another_profile_is_judged_with_that_profile(tmp_path, monkeypatch):
+    net, _ = stray_start(tmp_path, monkeypatch)
+    from decompnet.app import profile_attempts
+    monkeypatch.setattr(profile_attempts, 'closer', lambda net, proj, fn: {
+        'score': 30, 'toolchain': 'gcc-2.7.2-sn', 'flags': ['-O1'], 'source': 'int f(void) { return 1; }'} if fn['name'] == 'f' else None)
+    calls = []
+    monkeypatch.setattr(net, 'try_compiler', lambda agent, slug, name, tc, flags, source, structured=False:
+                        calls.append(('try', name, tc, flags, source)) or {'exact': True})
+    monkeypatch.setattr(net, 'attempt', lambda *a, **k: calls.append(('attempt',)) or {'matched': False})
+    repair.apply_entry_fixes(net, 'game')
+    assert calls[:1] == [('try', 'func_80001014', 'gcc-2.7.2-sn', '-O1', 'int func_80001014(void) { return 1; }')]
+
+
+def test_a_split_end_keeps_the_source_on_the_function_that_keeps_its_start(tmp_path, monkeypatch):
+    net, _ = stray_start(tmp_path, monkeypatch)
+    proj = net.project_row('game')
+    head = dict(net._function('f', 'game'))
+    assert repair._body_sources(net, proj, head)[0]['source'] == 'saved C'
+    head['status'] = 'matched'
+    assert repair._body_sources(net, proj, head) == []
