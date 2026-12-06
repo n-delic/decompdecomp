@@ -535,6 +535,33 @@ def normalized_source(source: str) -> str:
     return "\n".join(out).rstrip("\n")
 
 
+def no_best_text(compiles: int) -> str:
+    """An open function with no best score, as agents read it (find_similar, the brief): "not started" only when
+    nobody compiled it. The GUI's noBest (static/js/base.js) says the same. A compile that doesn't build gives no
+    score, so a function with 12 failed compiles read "not started" (upstream #286/#314). Not "none built": a fork's
+    compile that built and scored but broke a matched neighbour is undone without becoming the best."""
+    return f"{compiles} compile{'' if compiles == 1 else 's'}, no best yet" if compiles else "not started"
+
+
+def state_text(r) -> str:
+    """A function's state in a word or so, for find_similar's list: matched, best score, set aside, or
+    no_best_text."""
+    if r["status"] == "matched":
+        return "matched"
+    if r["status"] == "asm":
+        return "set aside"
+    return f"best {r['best_score']}" if r["best_score"] is not None else no_best_text(r["attempts"] or 0)
+
+
+def tried_brief(fn) -> list[str]:
+    """The brief's line for an open function compiled before with no best score: the best-attempt section says how
+    many compiles it had only when there is a best, so a function whose 12 compiles all failed to build said nothing
+    of them."""
+    if fn["status"] != "open" or fn["best_score"] is not None or not fn["attempts"]:
+        return []
+    return ["", f"Tried before: {no_best_text(fn['attempts'])} (the notes below say what was tried, if any)."]
+
+
 def stall_line(since: int, after: int) -> str:
     """Where an agent stands against a function's move-on number, as every compile result and the release push-back
     word it (one wording, so the two can't seem to disagree)."""
@@ -2252,6 +2279,7 @@ class Network:
         lines += ["", "### Target assembly", "```asm", scoring.compact_asm(assembly), "```"]
         if not compact:
             lines += self._extra_brief(fn, proj)
+        lines += tried_brief(fn)
         if fn["status"] != "matched":
             if fn["best_source"]:
                 lines += ["", f"### Best attempt so far: score {fn['best_score']} by "
