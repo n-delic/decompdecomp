@@ -16,38 +16,38 @@
   --raise: var(--color-surface-raised); --nav: var(--color-surface-sunken);
   --ink: var(--color-text-primary); --ink-2: var(--color-text-secondary); --muted: var(--color-text-tertiary);
   --faint: var(--color-border-strong);
-  --line: var(--color-border-subtle); --line-soft: color-mix(in oklch, var(--color-border-subtle) 55%, var(--color-surface-base));
+  --line: var(--color-border-subtle); --line-soft: color-mix(in oklab, var(--color-border-subtle) 55%, var(--color-surface-base));
   --match: var(--color-status-success-fill); --match-ink: var(--color-status-success-text);
-  --match-bg: var(--color-status-success-surface); --match-hi: color-mix(in oklch, var(--color-status-success-fill) 45%, var(--color-surface-base));
-  --hl: var(--color-mark-fill); --hl-ink: var(--color-mark-text); --hl-soft: color-mix(in oklch, var(--color-mark-fill) 45%, var(--color-surface-base));
+  --match-bg: var(--color-status-success-surface); --match-hi: color-mix(in oklab, var(--color-status-success-fill) 45%, var(--color-surface-base));
+  --hl: var(--color-mark-fill); --hl-ink: var(--color-mark-text); --hl-soft: color-mix(in oklab, var(--color-mark-fill) 45%, var(--color-surface-base));
   --work: var(--color-status-warning-text); --work-bg: var(--color-status-warning-surface);
   --miss: var(--color-status-danger-text); --miss-bg: var(--color-status-danger-surface);
   --not-c: var(--color-status-danger-fill);
   /* SDK library code set aside: good like a match, a shade darker so it reads apart from the game's own matches */
-  --sdk: color-mix(in oklch, var(--color-status-success-fill) 82%, black);
-  --boundary-review: color-mix(in oklch, var(--color-status-warning-fill) 65%, var(--color-status-danger-fill));
+  --sdk: color-mix(in oklab, var(--color-status-success-fill) 82%, black);
+  --boundary-review: color-mix(in oklab, var(--color-status-warning-fill) 65%, var(--color-status-danger-fill));
   /* polished, on the map: matched green toward the text colour, away from close's (toward the page): lighter in dark */
-  --polished: color-mix(in oklch, var(--color-status-success-fill) 50%, var(--color-text-primary));
+  --polished: color-mix(in oklab, var(--color-status-success-fill) 50%, var(--color-text-primary));
   --todo: var(--ink);  /* a function nobody tried, on the map: the strongest contrast, not a grey like tried */  /* a function agents agreed no C makes: a red square */
-  --open: color-mix(in oklch, var(--color-border-subtle) 70%, var(--color-surface-base));
-  --tried: color-mix(in oklch, var(--color-border-strong) 55%, var(--color-surface-base));
+  --open: color-mix(in oklab, var(--color-border-subtle) 70%, var(--color-surface-base));
+  --tried: color-mix(in oklab, var(--color-border-strong) 55%, var(--color-surface-base));
   /* the compiler map: one colour per compiler, the game's main one grey (GTA San Andreas uses seven) */
   --cc-0: var(--tried); --cc-1: var(--color-status-info-fill); --cc-2: var(--hl); --cc-3: var(--color-status-danger-fill);
   --cc-4: var(--color-status-success-fill); --cc-5: var(--color-status-warning-fill);
-  --cc-6: color-mix(in oklch, var(--color-status-info-fill) 50%, var(--color-status-danger-fill));
-  --cc-7: color-mix(in oklch, var(--color-status-success-fill) 50%, var(--color-status-info-fill));
+  --cc-6: color-mix(in oklab, var(--color-status-info-fill) 50%, var(--color-status-danger-fill));
+  --cc-7: color-mix(in oklab, var(--color-status-success-fill) 50%, var(--color-status-info-fill));
   /* Extra ROM region colours for maps with several types that share a preferred colour. */
-  --rom-color-coral: color-mix(in oklch, var(--cc-3) 65%, var(--cc-5));
-  --rom-color-pink: color-mix(in oklch, var(--cc-3) 65%, var(--cc-6));
-  --rom-color-lavender: color-mix(in oklch, var(--cc-6) 66%, white);
-  --rom-color-sky: color-mix(in oklch, var(--cc-1) 63%, white);
-  --rom-color-mint: color-mix(in oklch, var(--cc-4) 62%, white);
-  --rom-color-olive: color-mix(in oklch, var(--cc-4) 55%, var(--cc-2));
+  --rom-color-coral: color-mix(in oklab, var(--cc-3) 65%, var(--cc-5));
+  --rom-color-pink: color-mix(in oklab, var(--cc-3) 65%, var(--cc-6));
+  --rom-color-lavender: color-mix(in oklab, var(--cc-6) 66%, white);
+  --rom-color-sky: color-mix(in oklab, var(--cc-1) 63%, white);
+  --rom-color-mint: color-mix(in oklab, var(--cc-4) 62%, white);
+  --rom-color-olive: color-mix(in oklab, var(--cc-4) 55%, var(--cc-2));
   --move: var(--color-status-info-text); --move-bg: var(--color-status-info-surface);
   --code-bg: var(--color-surface-sunken);
   --btn: var(--button-primary-bg); --btn-hover: var(--button-primary-bg-hover); --btn-ink: var(--button-primary-fg);
   --shadow: none;
-  --pop: 0 0 0 var(--border-width-hairline) var(--color-border-strong), 0 18px 40px -18px color-mix(in oklch, var(--color-text-primary) 35%, transparent);
+  --pop: 0 0 0 var(--border-width-hairline) var(--color-border-strong), 0 18px 40px -18px color-mix(in oklab, var(--color-text-primary) 35%, transparent);
   --sans: var(--font-family-text);
   --mono: var(--font-family-mono);
   --r: var(--radius-3);
@@ -658,10 +658,10 @@ a.ghost, a.primary { text-decoration: none; }
 .room-cover .meter { width: 100%; max-width: 340px; }
 .project.covered .ptabs, .project.covered .ptab { display: none; }
 /* each computer's colour on its agents' names, in a room (agents.js: computerOf) */
-.tint { background: color-mix(in oklch, var(--pc) 18%, transparent); border-radius: var(--r-sm); padding: 0 5px; }
+.tint { background: color-mix(in oklab, var(--pc) 18%, transparent); border-radius: var(--r-sm); padding: 0 5px; }
 /* a feed line or a helper's card in its computer's colour: a tinted row and a coloured edge, the name in the colour */
-.tint-row { background: color-mix(in oklch, var(--pc) 10%, var(--panel)); box-shadow: inset 3px 0 0 var(--pc); }
-.session.tint-row { background: color-mix(in oklch, var(--pc) 10%, var(--raise)); }
+.tint-row { background: color-mix(in oklab, var(--pc) 10%, var(--panel)); box-shadow: inset 3px 0 0 var(--pc); }
+.session.tint-row { background: color-mix(in oklab, var(--pc) 10%, var(--raise)); }
 .tint-row .who { color: var(--pc); }
 .tint-row .who.tint { background: none; padding: 0; }
 #roomAgents { display: grid; gap: 8px; }
@@ -782,7 +782,7 @@ body:has(.drawer:not([hidden])) .toasts { right: auto; left: 18px; justify-items
   border: var(--border-width-hairline) solid var(--faint); font-size: 13.5px; box-shadow: var(--shadow-overlay); animation: toast .3s cubic-bezier(.2, .9, .3, 1.2); max-width: 440px;
 }
 .toast.match::before { content: ""; width: 9px; height: 9px; border-radius: 2px; background: var(--match); flex: none; }
-.toast.err { background: var(--miss-bg); color: var(--miss); border-color: color-mix(in oklch, var(--miss) 55%, transparent); }
+.toast.err { background: var(--miss-bg); color: var(--miss); border-color: color-mix(in oklab, var(--miss) 55%, transparent); }
 .toast code { font-size: 12.5px; }
 @keyframes toast { from { transform: translateY(-12px) scale(.98); opacity: 0; } }
 
