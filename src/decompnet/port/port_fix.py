@@ -11,13 +11,20 @@ define it, so the matching C stays as it was there.
 The PC side judges the one function with the header as it is now: a declaration an agent adds to the header for
 it is judged with it, and the next full check sees what that does to the rest. When the header alone fixed it (the
 C submitted is the C it has), only the PC result is recorded: the header's edit was judged by edit_context.
+
+A function with a byte-order finding (Check byte order, port/byte_order.py) has nothing to improve on the PC compiler's
+two counts, so a changed C that is no worse on them and still matches the console is kept for it: only a new Check byte
+order run can say the read now sees what the console's did, and the function leaves the queue until one does
+(byte_order.mark_fixed).
 """
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from .. import scoring
 from ..network import NetworkError
-from . import pc_compile
+from . import byte_order, pc_compile
 
 POINTER = "pointer size"
 
@@ -100,7 +107,8 @@ def fix(net, agent, slug: str, name: str, source: str = "", *, edits=None, cc: l
         linked: dict = {}
         found = pc_compile.compile_one(header, source, cc=cc, linked=linked)
         (errors, sizes), (had_errors, had_sizes) = _tally(found), _tally(before)
-        if errors > had_errors or sizes > had_sizes or (errors, sizes) == (had_errors, had_sizes):
+        ordered = fn["name"] in byte_order.pending(Path(proj["root"]))
+        if errors > had_errors or sizes > had_sizes or ((errors, sizes) == (had_errors, had_sizes) and not (ordered and not same)):
             why = ("it has more PC errors than before" if errors > had_errors else
                    "it casts more pointers to 32-bit integers than before" if sizes > had_sizes else
                    "the PC compiler says the same of it as before")
@@ -134,6 +142,8 @@ def fix(net, agent, slug: str, name: str, source: str = "", *, edits=None, cc: l
                             "console's C as it was outside #ifdef PORT, or change only types the compiler treats "
                             f"the same.\n{diff.render()}{note}"}
         _keep(net, proj, fn, agent, source, found, linked.get("symbols"))
+        if ordered:
+            byte_order.mark_fixed(Path(proj["root"]), fn["name"])
     return {"kept": True, "found": found, "text": _kept(fn["name"], errors, sizes, had_errors, had_sizes,
                                                         "it still matches byte for byte on the console")}
 

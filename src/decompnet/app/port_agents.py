@@ -16,9 +16,10 @@ takes seconds on a big project (app/data_agents.py says how that made starting a
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from ..network import NetworkError
-from ..port import pc_compile, port_fix
+from ..port import byte_order, pc_compile, port_fix
 
 TASK = "port"
 TOOLS = frozenset({"project_info", "claim_port_fix", "release_port_fix", "check_for_pc", "fix_for_pc", "get_function",
@@ -47,6 +48,11 @@ PROMPT = (
     "fix_for_pc(function, source) judges both and keeps it; for a long function give `edits` ([{{old, new}}]) in "
     "place of `source`, as its brief says. When nothing is left of it, claim the next. If after a few tries "
     "it won't pass, release_port_fix(function, note) with what you learned and claim another.\n"
+    "A brief may also list reads that saw other bytes on a PC than on the console (Check byte order: bytes written "
+    "at one size and read at another, as a one-byte store read back as a word). Make the PC read what the console "
+    "read, at the size it was written or by reordering the bytes, inside `#ifdef PORT` with the original under `#else`; "
+    "such a function has nothing to improve on the PC compiler's counts, so a fix that is no worse there and still "
+    "matches the console is kept, and a new Check byte order proves it.\n"
     "Read guide(\"port\") once. Work up to {count} functions this session, then end; the app continues the queue. "
     "If claim_port_fix says nothing is left, end the session."
 )
@@ -64,13 +70,15 @@ def configure(net, slug, options, count):
     if options.get("task") != TASK:
         return options
     with net.progress.view():
-        summary = pc_compile.summary(net, _project(net, slug))
+        proj = _project(net, slug)
+        summary = pc_compile.summary(net, proj)
+        ordered = byte_order.pending(Path(proj["root"]))
     if summary is None:
         raise ValueError("Compile the game's C for a PC first (Port readiness → Compile for PC): port-fix agents "
                          "work through what that check lists.")
-    if not summary["failed"] and not summary["warned"]:
+    if not summary["failed"] and not summary["warned"] and not ordered:
         raise ValueError("The last PC check found nothing to fix: every function compiles for a PC without "
-                         "pointer-size warnings.")
+                         "pointer-size warnings, and Check byte order has no read left to fix.")
     return options
 
 
@@ -104,14 +112,15 @@ def guard(net, agent, slug, name, args):
 
 def queue(net, proj) -> list[str]:
     """The functions left, in the order agents take them (claimed ones included): those that don't compile, then
-    those that cast pointers, fewest tries first."""
+    those that cast pointers, then those with a byte-order finding (Check byte order), fewest tries first."""
     matched = {r["name"] for r in net.project_store(proj["id"]).all(
         "SELECT name FROM functions WHERE project_id=? AND status='matched' AND gone_mark IS NULL", proj["id"])}
-    rows = pc_compile._store(net, proj).all(
-        "SELECT name, status, attempts FROM port_compile WHERE project_id=? AND status IN ('failed', 'warned')",
-        proj["id"])
-    return [r["name"] for r in sorted((r for r in rows if r["name"] in matched),
-                                      key=lambda r: (r["attempts"] or 0, r["status"] != "failed", r["name"]))]
+    rows = pc_compile._store(net, proj).all("SELECT name, status, attempts FROM port_compile WHERE project_id=?",
+                                            proj["id"])
+    ordered = byte_order.pending(Path(proj["root"]))
+    rank = {"failed": 0, "warned": 1}
+    return [r["name"] for r in sorted((r for r in rows if r["name"] in matched and (r["status"] in rank or r["name"] in ordered)),
+                                      key=lambda r: (r["attempts"] or 0, rank.get(r["status"], 2), r["name"]))]
 
 
 def left(net, slug) -> int:
@@ -158,6 +167,8 @@ def brief(net, proj, name: str) -> str:
             + _source(fn["matched_source"], found))
     if fn["unit"]:
         text += f"\nIt compiles with the header of unit {fn['unit']} (get_context)."
+    if order := byte_order.function_brief(Path(proj["root"]), name):
+        text += "\n" + order
     if row is not None and row["note"]:
         text += f"\nA previous try left this note:\n{row['note']}"
     return text

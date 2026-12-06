@@ -116,7 +116,7 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
     assert.ok(s && s.pct===75 && s.detail.startsWith('At 3.50 s') && s.drawer && s.buttons.includes('portSound'));
     const none=t.run('portSteps(Object.assign({}, projectReport, {pictures_available: true}))').find(x=>x.title==='Sound matches the console');
     assert.ok(none && none.pct===null && none.detail.startsWith('not checked yet'));}
-   assert.ok(t.c.$('portSteps').children[15].children[1].children.some(c=>c.children&&c.children.includes(t.c.$('portPlay'))),
+   assert.ok(t.c.$('portSteps').children[16].children[1].children.some(c=>c.children&&c.children.includes(t.c.$('portPlay'))),
      'returning to a ROM report restores its supported controls');
   }
   {const t=setup();await t.run('loadPortReadiness()');assert.equal(t.calls.length,0,'another tab asks for nothing');}
@@ -126,9 +126,9 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.deepEqual(t.calls,['/api/port-readiness?cached=1&slug=a','/api/port-readiness?slug=a']);
    assert.equal(t.c.$('portBlockers').children.length,2);
    const steps=t.c.$('portSteps').children;
-   assert.equal(steps.length,16,'sixteen steps');
+   assert.equal(steps.length,17,'seventeen steps');
    assert.match(steps[1].className,/part/);assert.equal(steps[1].children[1].children[0].children[1].textContent,'57%');
-   assert.ok(steps[15].children[1].children.some(c=>c.children&&c.children.includes(t.c.$('portPlay'))),'Play sits in its step');
+   assert.ok(steps[16].children[1].children.some(c=>c.children&&c.children.includes(t.c.$('portPlay'))),'Play sits in its step');
    assert.equal(steps[7].children[1].children[0].children[1].textContent,'to do','calls: not built yet');
    assert.match(t.c.$('portOverall').textContent,/^\d+%$/);
    assert.match(t.c.$('portKit').textContent,/libultraship and Torch/);
@@ -251,6 +251,25 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    await t.run('stopPictures()');assert.deepEqual(cancels,['p1'],'Stop cancels the check');
    follow.resolve({});await checking;
    assert.equal(t.c.$('portPicturesStop').hidden,true);assert.equal(t.c.$('portPictures').disabled,false);}
+  {const t=setup();t.c.S.tab='porting';const follow=deferred(),cancels=[];t.c.followJob=()=>follow.promise;t.c.updateWorkProgress=()=>{};
+   t.c.reply=async(url,opts)=>{if(url==='/api/byte-order-check')return {job:'o1'};if(url==='/api/job/cancel'){cancels.push(opts.body.id);return {};}return report;};
+   await t.run('loadPortReadiness()');
+   const step=t.c.$('portSteps').children.map(c=>c.children[1]).find(c=>c&&c.children[0].children[0].textContent==="Reads agree with the console's byte order");
+   assert.ok(step,'the byte-order step is listed before any run');
+   assert.ok(step.children.some(c=>c.children&&c.children.includes(t.c.$('portByteOrder'))),'Check byte order sits in its step');
+   t.c.$('portByteOrderSeconds').value='30';t.c.$('portByteOrderInput').value='20:START';
+   const checking=t.run('checkByteOrder()');for(let i=0;i<6;i++)await Promise.resolve();
+   assert.equal(JSON.stringify(t.bodies[t.calls.indexOf('/api/byte-order-check')]),'{"slug":"a","seconds":30,"input":"20:START"}');
+   assert.equal(t.c.$('portByteOrder').disabled,true,'one check at a time');assert.equal(t.c.$('portByteOrderStop').hidden,false);
+   await t.run('stopByteOrder()');assert.deepEqual(cancels,['o1'],'Stop cancels the check');
+   follow.resolve({});await checking;
+   assert.equal(t.c.$('portByteOrderStop').hidden,true);assert.equal(t.c.$('portByteOrder').disabled,false);}
+  {const t=setup();t.c.S.tab='porting';const followed=[];t.c.followJob=async(job)=>{followed.push(job);};t.c.updateWorkProgress=()=>{};
+   let running=true;
+   t.c.reply=async()=>{const play=running?{byte_order_job:{id:'o9',progress:{done:1,total:4}}}:{};running=false;return {...report,play};};
+   await t.run('loadPortReadiness()');await Promise.resolve();await Promise.resolve();
+   assert.deepEqual(followed,['o9'],'a byte-order check running elsewhere is followed, not started again');
+   assert.ok(!t.calls.includes('/api/byte-order-check'));}
   {const t=setup();t.c.S.tab='porting';const followed=[];t.c.followJob=async(job)=>{followed.push(job);};t.c.updateWorkProgress=()=>{};
    let running=true;
    t.c.reply=async()=>{const play=running?{pictures_job:{id:'p9',progress:{done:1,total:4}}}:{};running=false;return {...report,pictures_available:true,play};};
@@ -304,7 +323,7 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.ok(rows.some(r=>r.startsWith('Recompiled (N64Recomp): 2,125 of the split\'s functions and 12 it doesn\'t list, as C in 42 files: 14 set aside as stubs, 4 for the runtime to provide, 1 compile error')),rows.join('\n'));
    assert.ok(rows.some(r=>r.includes('set aside')&&r.includes('func_8008AE70 (cop0), ...')));
    assert.ok(rows.some(r=>r.includes('generated.c: invalid operand')));
-   const play=t.c.$('portSteps').children[15].children[1];
+   const play=t.c.$('portSteps').children[16].children[1];
    const buttons=play.children.flatMap(c=>c.children||[]);
    assert.ok(buttons.includes(t.c.$('portPlay')),'Play stays in the Play step');
    assert.ok(!buttons.includes(t.c.$('portRecompile')),'the diagnostic has its own step');
@@ -409,7 +428,7 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.equal(t.c.$('portStop').hidden,false);assert.equal(t.c.$('portStop').textContent,'Stop the build');
    await t.run('playGame()');assert.deepEqual(t.calls.filter(u=>u==='/api/play'),['/api/play'],'a second click starts nothing');
    await t.run('loadPortReadiness()');
-   const body=t.c.$('portSteps').children[15].children[1].children;
+   const body=t.c.$('portSteps').children[16].children[1].children;
    assert.ok(body.includes(log._workStatus)&&body.includes(log._workBar)&&body.includes(log),'status, bar and log move together');
    assert.ok(body.indexOf(log._workBar)<body.indexOf(log));
    await t.run('stopGame()');assert.deepEqual(cancels,['p3'],'Stop cancels the build');

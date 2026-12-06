@@ -1332,3 +1332,20 @@ def test_functions_that_compile_but_cannot_be_placed_run_as_original_code(tmp_pa
     import pytest
     with pytest.raises(Exception, match="couldn't be placed"):
         build.build(tmp_path, log=logged.append)
+
+
+def test_the_byte_order_build_gets_a_folder_of_its_own(tmp_path, monkeypatch):
+    """Check byte order builds the instrumented port apart from Play's, so neither undoes the other's objects."""
+    from contextlib import nullcontext
+
+    from decompnet.app import recompile
+    from decompnet.port.wasm import build
+
+    monkeypatch.setattr(recompile, "build_turn", lambda *a, **k: nullcontext())
+    turns, seen = [], []
+    monkeypatch.setattr(recompile, "build_turn", lambda folder, *a, **k: turns.append(folder) or nullcontext())
+    monkeypatch.setattr(build, "_build", lambda repo, **k: seen.append(k["byte_order"]) or tmp_path / "game")
+    build.build(tmp_path, log=lambda *_: None)
+    build.build(tmp_path, log=lambda *_: None, byte_order=True)
+    assert seen == [False, True]
+    assert [t.name for t in turns] == ["build", build.BYTE_ORDER_FOLDER]

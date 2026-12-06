@@ -253,3 +253,43 @@ def test_a_library_function_the_user_confirms_is_left_to_the_kit(project):
         hint = identities.confirmed(net, proj)[fn["id"]]
     assert hint["names"] == ["osCreatePiManager"] and "confirmed by" in hint["evidence"]
     assert fn["id"] not in net.sdk_functions(net.project_row("game"))  # never taken for a signature match
+
+
+def test_a_function_with_a_byte_order_finding_is_queued_and_kept_for_a_changed_c(project):
+    """Check byte order's findings (port/byte_order.py) make port-fix tasks: nothing is left to improve on the PC
+    compiler's counts, so a changed C that still matches the console is kept, and the function leaves the queue until
+    a new Check byte order run."""
+    from pathlib import Path
+
+    from decompnet.port import byte_order
+    net, cc = project
+    me = agent(net)
+    pc_compile.check(net, "game", print, cc=cc)
+    assert port_fix.fix(net, me, "game", "get_first", FIXED)["kept"]
+    with net.progress.view():
+        proj = net.project_row("game")
+        assert port_agents.queue(net, proj) == []
+    with pytest.raises(ValueError, match="Check byte order has no read left"):
+        port_agents.configure(net, "game", {"task": "port"}, 4)
+    root = Path(proj["root"])
+    report = byte_order.report_file(root)
+    report.parent.mkdir(parents=True)
+    report.write_text("# decompdecomp byte-order report 1\nget_first.c:2\t4\t3\t5\tget_first.c:2/1\n", encoding="utf-8")
+    assert port_agents.configure(net, "game", {"task": "port"}, 4) == {"task": "port"}
+    with net.progress.view():
+        assert port_agents.queue(net, proj) == ["get_first"]
+        brief = port_agents.brief(net, proj, "get_first")
+    assert "read bytes here that another line wrote at a different size" in brief and "get_first.c:2 reads 4 bytes" in brief
+    with pytest.raises(NetworkError, match="the C it has already"):
+        port_fix.fix(net, me, "game", "get_first", FIXED)
+    changed = FIXED.replace("return *table;", "return *table + 0;")
+    kept = port_fix.fix(net, me, "game", "get_first", changed)
+    if not kept["kept"]:
+        pytest.skip("the homemade function's bytes changed: " + kept["text"][:200])
+    with net.progress.view():
+        assert port_agents.queue(net, proj) == []
+    os_time = report.stat().st_mtime + 10  # a new run writes a newer report: the finding is back until a run says it's fixed
+    import os
+    os.utime(report, (os_time, os_time))
+    with net.progress.view():
+        assert port_agents.queue(net, proj) == ["get_first"]

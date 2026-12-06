@@ -55,6 +55,28 @@ static uint16_t be16(uint32_t a) { uint16_t v; memcpy(&v, M + gv(a), 2); return 
 static void wbe32(uint32_t a, uint32_t v) { v = __builtin_bswap32(v); memcpy(M + gv(a), &v, 4); }
 static void wbe16(uint32_t a, uint16_t v) { v = __builtin_bswap16(v); memcpy(M + gv(a), &v, 2); }
 uint8_t *port_memory(void) { return M; } /* for the renderer (render.c) */
+#ifdef PORT_BYTE_ORDER
+/* Check byte order (port/byte_order_build.py): the instrumented build's game C calls these beside every multi-byte load
+   and store (port/byte_order_rewrite.py). The memory is big-endian, which the recorder (port_glue/byte_order.c) reads
+   as the console's: it compares each load with the bytes a little-endian PC would have read. Memory the host writes
+   (a DMA, memcpy and its kin) is forgotten, since the recorder's bytes aren't there any more. The console's hardware
+   registers (0xA0000000 up) aren't RAM. */
+#include "../port_glue/byte_order.h"
+static int bo_ram(u32 a) { return a < 0xA0000000u; }
+void w2c_env_bo_store(struct w2c_env *e, u32 a, u32 size, u32 file, u32 line) {
+    (void)e; if (bo_ram(a)) bo_store(M + gv(a), size, (const char *)M + file, (int)line);
+}
+void w2c_env_bo_load(struct w2c_env *e, u32 a, u32 size, u32 file, u32 line) {
+    (void)e; if (bo_ram(a)) bo_load(M + gv(a), size, (const char *)M + file, (int)line);
+}
+#define BO_FORGET(a, n) do { if (bo_ram(a)) bo_forget(M + gv(a), (n)); } while (0)
+/* the report is written every 10 s of the game's retraces and at the end: a run is stopped by a time limit that exits at once */
+static void bo_write_report(void) { const char *path = getenv("DECOMP_BYTE_ORDER_REPORT"); if (path) bo_report(path); }
+#else
+#define BO_FORGET(a, n) ((void)0)
+#define bo_write_report() ((void)0)
+#define bo_frame() ((void)0)
+#endif
 void port_render_task(uint32_t task); /* render.c: a graphics task's display list, drawn into the game's frame buffer */
 void port_render_rdp_list(const uint8_t *cmds, size_t bytes); /* render.c: a list the game gives the RDP itself */
 
@@ -905,6 +927,8 @@ static void dp_deliver(int force); /* the RSP's and RDP's held-back interrupts (
 static void retrace(void) {
     dp_deliver(1); /* a task's SP and DP interrupts are raised before the next retrace at the latest */
     vi_count++;
+    bo_frame();
+    if (vi_count % 600 == 0) bo_write_report();
     cart_io_busy = 0;
     idle_random_owe();
 #ifndef PORT_WEB
@@ -944,7 +968,7 @@ u32 w2c_env_osPiStartDma(struct w2c_env *e, u32 mb, u32 pri, u32 dir, u32 dev, u
     u32 offset = dev & 0x0FFFFFFFu;
     if (dir != 0) LOG("osPiStartDma: a write to the cartridge (%08X), ignored", dev);
     else if (offset + (uint64_t)size > rom_size) LOG("osPiStartDma: %08X+%X is past the ROM's end", dev, size);
-    else memcpy(M + dram, rom + offset, size);
+    else { memcpy(M + dram, rom + offset, size); BO_FORGET(dram, size); }
     if (dmas <= 20 || dmas % 500 == 0 || getenv("PORT_DMA_LOG")) LOG("DMA %lu (retrace %lu): ROM %06X -> %08X, %X bytes", dmas, vi_count, offset, dram, size);
     if (mb) { wbe32(mb + 8, dram_given); wbe32(mb + 12, dev); wbe32(mb + 16, size); }
     if (mq) put(mq, mb, 0, 0);
@@ -1516,8 +1540,8 @@ void w2c_env_osMapTLB(struct w2c_env *e, u32 index, u32 pm, u32 va, u32 even, u3
     if (!said++) fprintf(stderr, "osMapTLB(%u, %08X -> %08X/%08X): the port has no TLB, so a mapped window keeps its KSEG0 spelling\n", index, va, even, odd);
     tlb_map(pm, va, even, odd);
 }
-u32 w2c_env_memcpy(struct w2c_env *e, u32 d, u32 s, u32 n) { (void)e; memmove(M + d, M + s, n); return d; }
-u32 w2c_env_memset(struct w2c_env *e, u32 d, u32 c, u32 n) { (void)e; memset(M + d, (int)c, n); return d; }
+u32 w2c_env_memcpy(struct w2c_env *e, u32 d, u32 s, u32 n) { (void)e; memmove(M + d, M + s, n); BO_FORGET(d, n); return d; }
+u32 w2c_env_memset(struct w2c_env *e, u32 d, u32 c, u32 n) { (void)e; memset(M + d, (int)c, n); BO_FORGET(d, n); return d; }
 /* PORT_SEED_REPLAY=file: the seeds a game's random-number generator was given on the console, one number a line, in the order its
    seeding function was called (the emulator's break on that function reports its argument). A port-only override of that function
    (port/wasm/src/) passes the seed it was given through port_seed_replay: the next number from the file while there are any, the
@@ -1539,7 +1563,7 @@ u32 w2c_env_strlen(struct w2c_env *e, u32 p) { (void)e; return (u32)strlen((char
 /* The rest of the C library's string and memory functions the kit counts as the host's (port.py _LIBC): left out of the build
    as the game's own copies, so one the host doesn't define was a stub returning 0: every strncmp said "equal" and every
    strcpy copied nothing. Their results are the C library's (a comparison's sign, the destination). */
-u32 w2c_env_memmove(struct w2c_env *e, u32 d, u32 s, u32 n) { (void)e; memmove(M + d, M + s, n); return d; }
+u32 w2c_env_memmove(struct w2c_env *e, u32 d, u32 s, u32 n) { (void)e; memmove(M + d, M + s, n); BO_FORGET(d, n); return d; }
 u32 w2c_env_memcmp(struct w2c_env *e, u32 a, u32 b, u32 n) { (void)e; return (u32)(int32_t)memcmp(M + a, M + b, n); }
 u32 w2c_env_strcmp(struct w2c_env *e, u32 a, u32 b) { (void)e; return (u32)(int32_t)strcmp((char *)M + a, (char *)M + b); }
 u32 w2c_env_strncmp(struct w2c_env *e, u32 a, u32 b, u32 n) { (void)e; return (u32)(int32_t)strncmp((char *)M + a, (char *)M + b, n); }
@@ -1547,14 +1571,14 @@ u32 w2c_env_strcpy(struct w2c_env *e, u32 d, u32 s) { (void)e; strcpy((char *)M 
 u32 w2c_env_strncpy(struct w2c_env *e, u32 d, u32 s, u32 n) { (void)e; strncpy((char *)M + d, (char *)M + s, n); return d; }
 u32 w2c_env_strcat(struct w2c_env *e, u32 d, u32 s) { (void)e; strcat((char *)M + d, (char *)M + s); return d; }
 u32 w2c_env_strchr(struct w2c_env *e, u32 s, u32 c) { (void)e; char *p = strchr((char *)M + s, (int)c); return p ? (u32)(p - (char *)M) : 0; }
-void w2c_env_0x5F_osCopyBytes(struct w2c_env *e, u32 s, u32 d, u32 n) { (void)e; memmove(M + d, M + s, n); }
+void w2c_env_0x5F_osCopyBytes(struct w2c_env *e, u32 s, u32 d, u32 n) { (void)e; memmove(M + d, M + s, n); BO_FORGET(d, n); }
 u32 w2c_env_abs(struct w2c_env *e, u32 x) { (void)e; return (u32)abs((int32_t)x); }
 /* What stays hand-written assembly in most games, answered by its library name: a game's C calls it by its automatic
    name, and the build renames the call to the name library detection found (play.library_names). Without these a
    racing game's bzero was stubbed to nothing. The TLB, the status register and interrupts are the host's own. */
-void w2c_env_bzero(struct w2c_env *e, u32 p, u32 n) { (void)e; memset(M + p, 0, n); }
+void w2c_env_bzero(struct w2c_env *e, u32 p, u32 n) { (void)e; memset(M + p, 0, n); BO_FORGET(p, n); }
 u32 w2c_env_bcmp(struct w2c_env *e, u32 a, u32 b, u32 n) { (void)e; return memcmp(M + a, M + b, n) != 0; }
-void w2c_env_bcopy(struct w2c_env *e, u32 s, u32 d, u32 n) { (void)e; memmove(M + d, M + s, n); }
+void w2c_env_bcopy(struct w2c_env *e, u32 s, u32 d, u32 n) { (void)e; memmove(M + d, M + s, n); BO_FORGET(d, n); }
 /* the same three by the labels libultra's assembly also gives them: a packed shooter's C called _bzero, so its
    clears were stubbed to nothing */
 void w2c_env_0x5Fbzero(struct w2c_env *e, u32 p, u32 n) { w2c_env_bzero(e, p, n); }
@@ -2478,6 +2502,7 @@ static void *watchdog(void *arg) {
     fprintf(stderr, "after %.1f s: %lu retraces, %lu DMAs, %lu graphics and %lu audio tasks, %lu buffer swaps, "
             "frame buffer %08X (the time limit ended a game stuck in a loop)\n", watchdog_seconds, vi_count, dmas,
             gfx_tasks, audio_tasks, swaps, frame_buffer);
+    bo_write_report();
     _exit(0);
     return NULL;
 }
@@ -2570,6 +2595,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "after %.1f s: %lu retraces, %lu DMAs, %lu graphics and %lu audio tasks, %lu buffer swaps, "
             "frame buffer %08X\n", seconds, vi_count, dmas, gfx_tasks, audio_tasks, swaps, frame_buffer);
     if (vtime && vtime_forced) fprintf(stderr, "virtual time: %lu retraces fired with a thread still running (a game that spins instead of waiting)\n", vtime_forced);
+    bo_write_report();
     return 0;
 }
 

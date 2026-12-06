@@ -45,6 +45,7 @@ from . import library_data
 HERE = Path(__file__).parent
 # The game's C as wasm32 IR, unoptimised: LLVM's load combining would assume little-endian memory, which beir.py and
 # bemem.py make big-endian after it.
+BYTE_ORDER_FOLDER = "build-byte-order"  # the instrumented build's own folder (Check byte order), apart from Play's
 IR_FLAGS = ["-target", "wasm32-freestanding", "-std=gnu17", "-DPORT_WASM=1", "-O0", "-g0",
             # WebAssembly has no return address to read: the heap's `#ifdef PORT` branch records 0 as its caller
             "-D__builtin_return_address(n)=((void *)0)",
@@ -1252,7 +1253,7 @@ def void_result_callees(calls: Path) -> set[str]:
 
 def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out=(), universal: bool = False,
           library_c=None, library_names=None, recomp=None, function_headers=None, ensure_host_import=False,
-          runtime_image=None, code_offsets=None, idle_random=None) -> Path:
+          runtime_image=None, code_offsets=None, idle_random=None, byte_order: bool = False) -> Path:
     """Build the game in the save repository `repo` for the PC; returns the program (port/wasm/build/game). Only
     what changed since the last build is made again (the keys, above). `steps` are the progress bar's, when a
     caller adds its own after these (play.py); `leave_out`, library files the host provides (gather). A second
@@ -1267,14 +1268,15 @@ def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out
     repo = Path(repo).expanduser().resolve()
     from ...app.recompile import build_turn
     recomp_turn = build_turn(recomp["folder"], log) if recomp else nullcontext()
-    with build_turn(repo / "port" / "wasm" / "build", log, resource="native port build"), recomp_turn:
+    with build_turn(repo / "port" / "wasm" / (BYTE_ORDER_FOLDER if byte_order else "build"), log,
+                    resource="native port build"), recomp_turn:
         def run(extra):
             from ...app.saves import _source_file
             return _build(repo, console=console, log=log, steps=steps,
                           leave_out=set(leave_out) | {_source_file(n) for n in extra}, universal=universal,
                           library_c=library_c or {}, library_names=library_names or {}, recomp=recomp,
                           function_headers=function_headers, ensure_host_import=ensure_host_import,
-                          runtime_image=runtime_image, code_offsets=code_offsets, idle_random=idle_random)
+                          runtime_image=runtime_image, code_offsets=code_offsets, idle_random=idle_random, byte_order=byte_order)
         placed_by_original: set[str] = set()
 
         def attempt(names):
@@ -1316,15 +1318,15 @@ class _PlaceFallback(NetworkError):
 
 def _build(repo: Path, *, console: str, log, steps, leave_out, universal: bool = False, library_c=None,
            library_names=None, recomp=None, function_headers=None, ensure_host_import=False, runtime_image=None,
-           code_offsets=None, idle_random=None) -> Path:
+           code_offsets=None, idle_random=None, byte_order: bool = False) -> Path:
     kit = consoles.get(console).port_kit
     if kit is None or kit.wasm is None:
         raise NetworkError(f"{consoles.get(console).name} has no WebAssembly build yet (its port kit has no host)")
     host = Path(kit.wasm)
-    out = repo / "port" / "wasm" / "build"
+    out = repo / "port" / "wasm" / (BYTE_ORDER_FOLDER if byte_order else "build")
     for name in ("ll", "o", "c", "obj"):
         (out / name).mkdir(parents=True, exist_ok=True)
-    _write(repo / "port" / "wasm" / ".gitignore", "build/\n")
+    _write(repo / "port" / "wasm" / ".gitignore", f"build/\n{BYTE_ORDER_FOLDER}/\n")
     progress = Progress(log, steps)
     progress.start(STEPS[0])
     toolchains.ensure("zig", log=log)
@@ -1348,6 +1350,9 @@ def _build(repo: Path, *, console: str, log, steps, leave_out, universal: bool =
     from . import bitfield_layout
     bitfield_layout.check(_run_quiet, zig, IR_FLAGS, out, rewritten.get("src", {}), rewritten.get("include", {}), log,
                           env=env)
+    if byte_order:
+        from .. import byte_order_build
+        byte_order_build.instrument(out, zig, IR_FLAGS, env, log, _parallel)
     from . import recomp as recomp_c
     hosted = {recomp_c._demangle(c) for path in sorted(host.glob("*.c")) for c in
               re.findall(r"\bw2c_env_(\w+)\(struct w2c_env \*", path.read_text(encoding="utf-8", errors="replace"))}
@@ -1561,12 +1566,16 @@ def _build(repo: Path, *, console: str, log, steps, leave_out, universal: bool =
     units = [*sorted((out / "c").glob("game_*.c")), rt / "wasm-rt-impl.c", rt / "wasm-rt-mem-impl.c",
              rt / "wasm-rt-exceptions-impl.c", *sorted(host.glob("*.c")), *own, *sorted(host.glob("window/*.c")),
              out / "funcs.c", out / "stubs.c", out / "interp.c", *recompiled]  # window/: PORT_WINDOW's SDL2 window, opened only when asked
+    kit_glue = Path(host).parent / "port_glue"
     includes = ["-I", wabt / "include", "-I", rt, "-I", out / "c"]
     quiet = ["-w", "-I", out / "recomp"]  # recompiled C: thousands of generated functions, warnings off
     arch = host_arch_flags(universal)
     cc = [*host_compiler(zig), *arch]
     host_flags = ["-O1", "-g", "-fno-inline"]
     host_flags += host_import_flags((out / "c" / "game.h").read_text(encoding="utf-8"))
+    if byte_order:  # the recorder's hooks in host.c, and the recorder itself
+        host_flags.append("-DPORT_BYTE_ORDER=1")
+        units.append(kit_glue / "byte_order.c")
     # The interpreter and the software renderer are where a game's time goes while it decompresses its code or draws
     # (a loader's decompressor ran for minutes at -O1): they get -O2; the rest of the host stays -O1 for readable
     # stack samples.

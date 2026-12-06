@@ -272,11 +272,14 @@ function portSteps(report) {
           + `${scan.settings.seconds} seconds)` + (scan.stopped ? `; the game stopped early: ${scan.stopped}` : ""),
       scanFlagged: scan?.runs || 0,
       buttons: ["portScan", "portScanStop", "portScanSettings"], logs: ["portScanLog"] }]),
-    ...(order ? [{ title: "Reads agree with the console's byte order", pct: order.lines ? null : 100,
-      detail: order.lines ? `${order.reads.toLocaleString()} reads on ${order.lines.toLocaleString()} lines saw different bytes than the console's`
+    ...(report.mode === "project" ? [] : [{ title: "Reads agree with the console's byte order", pct: order ? (order.lines ? null : 100) : null,
+      detail: !order ? "not checked yet: Check byte order plays an instrumented build and lists the reads that see bytes written at another size"
+        : order.lines ? `${order.reads.toLocaleString()} reads on ${order.lines.toLocaleString()} lines saw different bytes than the console's`
         : "no read saw bytes written at another size",
-      drawer: order.lines ? {label: `${order.lines.toLocaleString()} lines`,
-        title: "Show the lines that read bytes written at another size, and the lines that wrote them", open: () => openPortByteOrder(order)} : null }] : []),
+      drawer: order?.lines ? {label: `${order.lines.toLocaleString()} lines`,
+        title: "Show the lines that read bytes written at another size, and the lines that wrote them", open: () => openPortByteOrder(order)} : null,
+      buttons: ["portByteOrder", "portByteOrderStop", "portByteOrderSettings"],
+      logs: ["portByteOrderLog"] }]),
     { title: "Pictures match the console", pct: pictures ? pct(pictures.same, pictures.compared) : null,
       detail: !report.pictures_available ? "needs a reversing emulator for this console"
         : !pictures ? "not checked yet: Check pictures draws the console's frames and the port's from memory and compares them"
@@ -437,7 +440,7 @@ function openPortByteOrder(order) {
   openPortTable(`${order.lines.toLocaleString()} lines that read a different value on a PC`,
     "The console is big-endian and a PC little-endian, so bytes written at one size and read at another differ. "
     + "Each line shows how often it read such bytes, the frame it first did, and the lines that wrote them. Fix a read by "
-    + "putting the PC's version behind #ifdef TARGET_PC." + (order.truncated ? ` The ${order.truncated} least frequent are not listed.` : ""), rows, [
+    + "putting the PC's version behind #ifdef PORT, the original under #else." + (order.truncated ? ` The ${order.truncated} least frequent are not listed.` : ""), rows, [
       {label: "Reading line", get: (r) => r.place, plain: true},
       {label: "Size", get: (r) => r.size, num: true},
       {label: "Reads", get: (r) => r.count, num: true},
@@ -462,11 +465,11 @@ function renderPortSteps(report, steps = portSteps(report)) {
   if (!list) return;
   const parked = $("portParked");
   for (const id of ["portDrafts", "portCompile", "portRenameCalls", "portFixCalls", "portAssets", "portExtract", "portPlay", "portBeside", "portStop",
-    "portBehaviour", "portBehaviourStop", "portBehaviourSettings", "portScan", "portScanStop", "portScanSettings", "portPictures", "portPicturesStop", "portPicturesSettings", "portState", "portStateStop", "portStateSettings", "portSound", "portSoundStop", "portSoundSettings", "portShiftability", "portShiftabilityStop", "portShiftabilitySettings", "portRecompile", "portRecompileStop"]) {
+    "portBehaviour", "portBehaviourStop", "portBehaviourSettings", "portScan", "portScanStop", "portScanSettings", "portPictures", "portPicturesStop", "portPicturesSettings", "portByteOrder", "portByteOrderStop", "portByteOrderSettings", "portState", "portStateStop", "portStateSettings", "portSound", "portSoundStop", "portSoundSettings", "portShiftability", "portShiftabilityStop", "portShiftabilitySettings", "portRecompile", "portRecompileStop"]) {
     if (parked && $(id)) parked.append($(id));  // back where they wait, then into their step
   }
   for (const id of ["portDraftLog", "portCompileLog", "portRenameLog", "portFixCallsLog", "portAssetsLog", "portExtractLog", "portPlayLog",
-    "portBehaviourLog", "portScanLog", "portPicturesLog", "portStateLog", "portSoundLog", "portShiftabilityLog", "portRecompileLog", "portDiscoveries"]) {
+    "portBehaviourLog", "portScanLog", "portPicturesLog", "portByteOrderLog", "portStateLog", "portSoundLog", "portShiftabilityLog", "portRecompileLog", "portDiscoveries"]) {
     if (parked && $(id)) parked.append(...withWork($(id)));
   }
   const shown = steps.filter((s) => !s.diagnostic && s.pct != null);
@@ -996,6 +999,41 @@ function openPortPictures(pictures) {
   }; });
 }
 
+/* Check byte order (port/byte_order_build.py): the port built again with every multi-byte access recorded, played with a
+   scripted controller. Long (a second build, then a slow run); Stop ends the run; a check running when the panel is
+   drawn again is followed, not started again (report.play.byte_order_job). */
+let byteOrderJob = null;
+
+async function checkByteOrder(existing = null) {
+  if (byteOrderJob) return;
+  const slug = S.slug, log = $("portByteOrderLog"), stop = $("portByteOrderStop");
+  byteOrderJob = existing ? existing.id : "starting";
+  log.hidden = false; log._showJobProgress = true;
+  showJobError(log, "");
+  stop.hidden = false; stop.disabled = false; stop.textContent = "Stop checking";
+  const finish = beginWork(log, "Checking the byte order of the game's reads", [$("portByteOrder")], "Checked.");
+  if (existing?.progress) updateWorkProgress(log, existing.progress);
+  try {
+    const body = { slug, seconds: Number($("portByteOrderSeconds").value) || 60, input: $("portByteOrderInput").value || "" };
+    const result = existing ? { job: existing.id } : await api("/api/byte-order-check", { method: "POST", body });
+    if (result.job) { byteOrderJob = result.job; await followJob(result.job, log, null, () => S.slug === slug); }
+  } catch (error) {
+    showJobError(log, error.message);
+  } finally {
+    byteOrderJob = null; finish();
+    stop.hidden = true;
+  }
+  if (S.slug === slug) loadPortReadiness();
+}
+
+async function stopByteOrder() {
+  const stop = $("portByteOrderStop");
+  if (!byteOrderJob || byteOrderJob === "starting") return;
+  stop.disabled = true; stop.textContent = "Stopping…";
+  try { await api("/api/job/cancel", { method: "POST", body: { id: byteOrderJob } }); }
+  catch (error) { showJobError($("portByteOrderLog"), error.message); stop.disabled = false; stop.textContent = "Stop checking"; }
+}
+
 /* Check state (app/state_check.py): the first frame, object and field where the port's structs differ from the console's. */
 let stateJob = null;
 
@@ -1505,6 +1543,7 @@ function attachPlay(play) {
   if (play.behaviour_job && !behaviourJob) checkBehaviour(play.behaviour_job);
   if (play.render_scan_job && !scanJob) scanRenderFaults(play.render_scan_job);
   if (play.pictures_job && !picturesJob) checkPictures(play.pictures_job);
+  if (play.byte_order_job && !byteOrderJob) checkByteOrder(play.byte_order_job);
   if (play.state_job && !stateJob) checkState(play.state_job);
   if (play.sound_job && !soundJob) checkSound(play.sound_job);
   if (play.shiftability_job && !shiftabilityJob) checkShiftability(play.shiftability_job);
@@ -1787,6 +1826,8 @@ if ($("portPanel")) {
   if ($("portScanStop")) $("portScanStop").onclick = stopScan;
   if ($("portPictures")) $("portPictures").onclick = () => checkPictures();
   if ($("portPicturesStop")) $("portPicturesStop").onclick = stopPictures;
+  if ($("portByteOrder")) $("portByteOrder").onclick = () => checkByteOrder();
+  if ($("portByteOrderStop")) $("portByteOrderStop").onclick = stopByteOrder;
   if ($("portState")) $("portState").onclick = () => checkState();
   if ($("portStateStop")) $("portStateStop").onclick = stopState;
   if ($("portSound")) $("portSound").onclick = () => checkSound();

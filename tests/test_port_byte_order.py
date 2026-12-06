@@ -44,7 +44,7 @@ def test_the_report_reader_ranks_and_sums():
     summary = byte_order.counts(found)
     assert summary == {"lines": 2, "reads": 12}
     assert found[1]["writers"] == [{"file": "a.c", "line": 5, "size": 1}, {"file": "a.c", "line": 6, "size": 1}]
-    assert "#ifdef TARGET_PC" in byte_order.brief(found[1])
+    assert "#ifdef PORT" in byte_order.brief(found[1])
 
 
 def test_no_report_means_not_checked(tmp_path):

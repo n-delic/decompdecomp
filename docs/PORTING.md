@@ -281,8 +281,33 @@ host order counts as written at its converted size (`bo_store_n`), memory the ho
 and bytes nothing wrote match anything. The report (`build/byte-order/report.tsv`) has one row per reading line: how
 often, the first frame, the writing lines. `port/byte_order.py` reads it: the Porting tab's "Reads agree with the
 console's byte order" step shows the count as a button that opens the findings, and `byte_order.brief` is the text a
-port-fix agent gets for one (fix at the read, `#ifdef TARGET_PC` with the original under `#else`).
-Built: the recorder, the report reader and the tab. Not built yet: the instrumented build itself (see ROADMAP.md).
+port-fix agent gets for one (fix at the read, `#ifdef PORT` with the original under `#else`).
+
+**Check byte order** (Porting tab, `port/byte_order_build.py`) makes and runs the instrumented build. It is the
+browser-free wasm build (`port/wasm/build.py`, `byte_order=True`) in a folder of its own, `port/wasm/build-byte-order`,
+so it never undoes Play's objects. After the game's C is gathered, `port/byte_order_rewrite.py` rewrites each file
+from the compiler's own syntax tree (`zig cc -Xclang -ast-dump=json`, the pinned Zig's clang, with the flags the port
+compiles the file with): every load and store of a global, a field or a pointer's target becomes a GNU statement
+expression that takes the address once, does the access and calls `bo_load`/`bo_store` with the file name and line
+(`#line 1` keeps the lines the game's own). The host (`host.c`, `PORT_BYTE_ORDER`) answers those imports with the
+recorder, whose memory is the game's big-endian one (the recorder's comparison is the same in either order), forgets
+what the host wrote itself (`bo_forget`: DMA, memcpy, memmove, bzero, bcopy, osCopyBytes), counts retraces as frames,
+and writes the report every 600 retraces and at the end. The program plays the scripted controller in virtual time
+(the Scan for rendering faults settings) and the report lands in `build/byte-order/report.tsv`. A rewritten file that
+doesn't compile keeps its original C, and each rewrite is cached by the file's digest.
+What it doesn't see: accesses to a function's own locals and parameters (a register or stack slot; a wrong read of a
+local through a cast pointer shows only when the local was written through a field or global), bit-fields, accesses
+in a macro's expansion, one-byte reads (no order), library code built from ultralib's C, functions that run as
+recompiled C or in the interpreter, and bytes the host wrote (they count as unknown). `bo_store_n`, the call for ROM
+data a native build converts to host order, has no call site here: this build's memory is the console's, so nothing is
+converted. It finds what a *native* little-endian build would read wrongly, by running the big-endian build and comparing.
+Port-fix agents get the findings: Start agents with the Port task lists, after the functions the PC compiler refuses
+or warns of, every function with a finding no agent has fixed since the last report; its brief adds the findings
+(`byte_order.function_brief`), and a changed C that is no worse for the PC compiler and still matches the console is kept
+for it (`port_fix.fix`). Only a new Check byte order run shows whether the read now agrees, so the function stays out of
+the queue until the next report is written.
+Built: the recorder, the report reader, the tab, the instrumented build and its run, and the agent task.
+Not verified on a real game (the run needs the user's ROM and a long build).
 
 ### A WebAssembly build: running the game before the port is native
 

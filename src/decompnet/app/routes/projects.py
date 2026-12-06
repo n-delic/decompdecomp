@@ -641,6 +641,27 @@ def register(app: App) -> None:
             return {"job": jobs.start("picture-check", lambda log: picture_check.check(net, slug, tasks, text, tolerance, pace, lockstep, log=log),
                                       project=slug)}
 
+    def p_byte_order_check(slug, request, data):
+        """Check byte order: the instrumented port played with a scripted controller, the lines that read bytes written
+        at another size listed (port/byte_order_build.py), in the background; Stop ends the run."""
+        from pathlib import Path
+
+        from ...port import byte_order, byte_order_build
+        if request.method == "GET":  # the last run's findings, for the drawer and the port-fix agents' queue
+            return byte_order.summary(Path(net.project_row(slug, sync=False)["root"])) or {"findings": []}
+        try:
+            seconds = int(data.get("seconds") or 60)
+        except (TypeError, ValueError):
+            raise NetworkError("How long to run is a number of seconds") from None
+        if not 5 <= seconds <= 600:
+            raise NetworkError("Run the game for 5 to 600 seconds")
+        text = str(data.get("input") or "")[:20000]
+        with jobs._lock:
+            if (running := jobs.active(("byte-order-check",), project=slug)):  # a second click follows the run
+                return {"job": running["id"]}
+            return {"job": jobs.start("byte-order-check", lambda log: byte_order_build.check(
+                net, slug, seconds=seconds, input=text, log=log), project=slug)}
+
     def p_state_check(slug, request, data):
         """Check state: the first frame, object and field where the port's game state differs from the console's
         (app/state_check.py), in the background; Stop keeps nothing of the run."""
@@ -763,6 +784,7 @@ def register(app: App) -> None:
                           "trace_job": jobs.active(("function-trace",), project=slug),
                           "render_scan_job": jobs.active(("render-scan",), project=slug),
                           "pictures_job": jobs.active(("picture-check",), project=slug),
+                          "byte_order_job": jobs.active(("byte-order-check",), project=slug),
                           "state_job": jobs.active(("state-check",), project=slug),
                           "sound_job": jobs.active(("sound-check",), project=slug),
                           "shiftability_job": jobs.active(("shiftability-check",), project=slug)}
@@ -1888,6 +1910,7 @@ def register(app: App) -> None:
         "/api/function-trace": (p_function_trace, ["GET", "POST"]),
         "/api/render-scan": (p_render_scan, ["GET", "POST"]),
         "/api/picture-check": (p_picture_check, ["POST"]),
+        "/api/byte-order-check": (p_byte_order_check, ["GET", "POST"]),
         "/api/picture-check/image": (g_picture_image, ["GET"]),
         "/api/state-check": (p_state_check, ["POST"]),
         "/api/sound-check": (p_sound_check, ["POST"]),

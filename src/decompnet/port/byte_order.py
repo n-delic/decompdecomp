@@ -12,12 +12,15 @@ one, bytes converted from the ROM count as written at their converted size, and 
 This module reads what the recorder writes, `build/byte-order/report.tsv` under the project: one finding per
 reading line and size, with how often it happened, the frame it first did, and the lines that wrote the bytes.
 The Porting tab shows the count as a button that opens the findings, and `brief` is the text an agent gets for one.
-Not here yet: producing the instrumented build (a rewrite of the game's loads and stores), see ROADMAP.md.
+The instrumented build that writes the report is port/byte_order_build.py (Check byte order); the port-fix agents'
+queue of the functions with findings is app/port_agents.py, which reads `pending` and `function_brief` here.
 """
 
 from __future__ import annotations
 
+import json
 import re
+import time
 from pathlib import Path
 
 LIMIT = 200  # findings the readiness report carries; the file keeps every one
@@ -77,4 +80,59 @@ def brief(finding: dict) -> str:
             f"that were written at a different size by {wrote}. On the console (big-endian) and a PC (little-endian) the "
             "value differs. Make the read see what the console saw: read at the size the bytes were written, or "
             "reorder the bytes, and keep the console build as it is by putting the PC's version behind "
-            "`#ifdef TARGET_PC` with the original under `#else`.")
+            "`#ifdef PORT` with the original under `#else`.")
+
+
+def function_name(file: str) -> str | None:
+    """The function a finding's file holds: the build gathers one file per function, `func_80012345.c`. None for a
+    header or a unit with several functions' names (nothing to claim)."""
+    name = Path(file).name
+    return name[:-2] if name.endswith(".c") and name[:-2] else None
+
+
+def fixed_file(root: Path) -> Path:
+    return Path(root) / "build" / "byte-order" / "fixed.json"
+
+
+def _fixed(root: Path) -> set[str]:
+    """Functions an agent fixed since the last report was written: a new Check byte order (a newer report) starts over,
+    since only a run can say whether the fix worked."""
+    try:
+        saved = json.loads(fixed_file(root).read_text(encoding="utf-8"))
+        written = report_file(root).stat().st_mtime
+    except (OSError, ValueError):
+        return set()
+    return set(saved.get("names", [])) if saved.get("at", 0) >= written else set()
+
+
+def mark_fixed(root: Path, name: str) -> None:
+    names = _fixed(root) | {name}
+    path = fixed_file(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": time.time(), "names": sorted(names)}), encoding="utf-8")
+
+
+def pending(root: Path) -> dict[str, list[dict]]:
+    """{function: its findings} from the last report, for the functions no agent has fixed since: the port-fix queue's
+    byte-order part. A finding is the reading line's; a writer's function isn't claimed for it."""
+    try:
+        text = report_file(root).read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    done = _fixed(root)
+    found: dict[str, list[dict]] = {}
+    for finding in parse(text):
+        name = function_name(finding["file"])
+        if name and name not in done:
+            found.setdefault(name, []).append(finding)
+    return found
+
+
+def function_brief(root: Path, name: str) -> str:
+    """What a port-fix agent is told about a function's findings: each reading line (numbered as in the function's own
+    C) with the lines that wrote the bytes."""
+    found = pending(root).get(name, [])
+    if not found:
+        return ""
+    return ("The instrumented port read bytes here that another line wrote at a different size (a PC reads a different "
+            "value than the console; line numbers are the C's own):\n" + "\n".join(f"- {brief(f)}" for f in found[:12]))
