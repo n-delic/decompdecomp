@@ -130,6 +130,10 @@ RICH_LINKERS = {0x04, 0x13, 0x1E, 0x20, 0x25, 0x28, 0x3C, 0x3D, 0x47, 0x56, 0x5A
                 0xF0, 0x102}
 MAIN_BUILD_SHARE = 10  # without the linker's build: the newest build that compiled a tenth of the files or more
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# an import's name that is a symbol's too: a C name, or Visual C++'s decorated one for a C++ function, a method of a
+# class a game's DLL exports (?start@App@@QAEXXZ), which the compiler refers to as it is after __imp_ (import_symbol).
+# Any other (a space in it) goes by its DLL and index
+_IMPORT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\?\S+")
 # the C runtime as a DLL (/MD): a program importing from one was compiled with its headers' dllimport declarations
 # (`call [__imp__strncpy]`). 2015 on: vcruntime140 and the Universal CRT (ucrtbase, through api-ms-win-crt-*)
 C_RUNTIME_DLL = re.compile(r"(msvcrt|msvc[rp]\d*(_\w+)?|vcruntime\d+(_\d+)?|ucrtbase|api-ms-win-crt-[\w-]+)\.dll", re.I)
@@ -386,7 +390,8 @@ def _xbe_vsizes(data: bytes, most: int) -> dict[int, int]:
 
 
 def _imports(pe: PE) -> dict[int, str]:
-    """Import address table slot -> the function's name (or DLL ordinal), from the import directory."""
+    """Import address table slot -> the function's name (or DLL ordinal), from the import directory: a C++ name as
+    the DLL exports it, decorated (_IMPORT_NAME)."""
     rva = pe.directory(IMPORTS)[0]
     out: dict[int, str] = {}
     if not rva:
@@ -411,7 +416,7 @@ def _imports(pe: PE) -> dict[int, str]:
             else:
                 address = pe.image_base + (value & 0x7FFFFFFF) + IMPORT_HINT_BYTES
                 name = pe.read(address, IMPORT_NAME_BYTES).split(b"\0", 1)[0].decode("latin-1")
-            out[pe.image_base + iat + width * k] = name if _IDENT.fullmatch(name) else f"{Path(dll).stem}_{k}"
+            out[pe.image_base + iat + width * k] = name if _IMPORT_NAME.fullmatch(name) else f"{Path(dll).stem}_{k}"
         at += IMPORT_DESCRIPTOR_BYTES
     return out
 
@@ -1010,8 +1015,10 @@ def data_symbol(pe: PE, addr: int) -> str:
 
 
 def import_symbol(pe: PE, name: str) -> str:
-    """The symbol of an import's slot in the import address table: __imp__Sleep (32-bit x86), __imp_Sleep (x64)."""
-    return f"__imp_{'' if pe.x64 else '_'}{name}"
+    """The symbol of an import's slot in the import address table, as the compiler refers to it: __imp__Sleep (32-bit
+    x86, where a C name has an underscore in front), __imp_Sleep (x64); a C++ name's with one underscore on both
+    (?start@App@@QAEXXZ, a method a DLL exports: __imp_?start@App@@QAEXXZ), as a decorated name has none to double."""
+    return f"__imp_{'' if pe.x64 or name.startswith('?') else '_'}{name}"
 
 
 def reader(pe: PE):
@@ -1692,7 +1699,7 @@ def _relocations(md, pe: PE, start: int, code_end: int, end: int, entries: list[
         if addr in names:
             return names[addr], 0
         if addr in pe.imports:
-            return f"__imp__{pe.imports[addr]}", 0
+            return import_symbol(pe, pe.imports[addr]), 0
         return f"_D_{addr:08X}", 0
 
     relocs = []
@@ -1786,8 +1793,9 @@ def import_thunk(pe: PE, addr: int) -> str | None:
 
 def _thunk_symbol(name: str, row: dict | None = None, pe: PE | None = None) -> str:
     """The symbol of an import thunk, as the import library names it: _Name, _Name@16 for a __stdcall one (Ghidra's
-    purge, where it knows the function: Win32's, from its type libraries); a 64-bit program's, Name."""
-    if pe is not None and pe.x64:
+    purge, where it knows the function: Win32's, from its type libraries); a 64-bit program's, Name; a C++ name's
+    itself (?start@App@@QAEXXZ, a method a DLL exports) on 32-bit x86 too, where a decorated name needs no more."""
+    if (pe is not None and pe.x64) or name.startswith("?"):
         return name
     purge = int((row or {}).get("purge") or 0)
     return decorate(name, "", purge if 0 < purge <= MAX_PURGE else 0, 0)
@@ -2287,7 +2295,11 @@ def name_import_thunks(root: Path, version: str, keep: set[str] = frozenset()) -
     """Every import thunk of the project a function of its own, named after its import (`_RtlUnwind`: a call to it
     reads as one, in the brief and the draft) and set aside: functions.json says why (`generated`) and gives the
     import's name as the address's real name ("names"), so the C calls it however it's declared (`RtlUnwind`,
-    `__stdcall RtlUnwind`: tools/names.py pairs them). A project made before has its runs of thunks cut out of the
+    `__stdcall RtlUnwind`: tools/names.py pairs them). A thunk for a C++ import is named as its import library names
+    it (?start@App@@QAEXXZ, a method a DLL exports) and its real name as tools/names.py reads the decorated name
+    (App::start; a constructor's ??0App@@QAE@XZ App::App), so a call to the method pairs with it; an operator's or
+    a template's has no real name, and pairs by its symbol as it's spelled. A project made before has its runs of
+    thunks cut out of the
     function they were taken for (_thunk_cuts), the rest a function of its own; not one a matched function (`keep`)
     is, or refers to. The game's DLLs have thunks of their own, each read by its own import table. Returns how many
     thunks were set aside; None without the user's copies of the programs."""
@@ -2321,8 +2333,11 @@ def name_import_thunks(root: Path, version: str, keep: set[str] = frozenset()) -
                 pe.read(fn["addr"] + THUNK_BYTES, fn["size"] - THUNK_BYTES).strip(PADDING):
             continue
         fn["generated"] = THUNK_WHY.format(name=name)
-        if (key := f"func_{fn['addr']:08X}") not in names and name not in names.values():
-            names[key] = name
+        # (a C++ name's real name is as tools/names.py reads it: ?start@App@@QAEXXZ is App::start, ??0App@@QAE@XZ
+        # App::App; an operator's or a template's has none, and its symbol pairs as it's spelled)
+        real = debuginfo.plain_name(name) if name.startswith("?") else name
+        if real and (key := f"func_{fn['addr']:08X}") not in names and real not in names.values():
+            names[key] = real
         marked += 1
     if marked:
         path.write_text(json.dumps({**info, "names": dict(sorted(names.items()))}, indent=1), encoding="utf-8")
@@ -3053,12 +3068,14 @@ def _program_units(pe: PE, found: list[dict], log, sources: dict[int, str] | Non
 
 def own_symbols(functions: list[Function], taken: set[str]) -> None:
     """A program's functions whose symbols another program of the project has (the .exe's and a DLL's import thunks
-    for one import: _RtlUnwind@16) go by their address instead, as other functions do, and so do the calls to them:
-    a symbol names one address in the project (rebuild.py, names.py). `taken` gets this program's symbols."""
+    for one import: _RtlUnwind@16, ?start@App@@QAEXXZ) go by their address instead, as other functions do, and so do
+    the calls to them: a symbol names one address in the project (rebuild.py, names.py). A C++ name's goes by the bare
+    address (func_10001000), as there's no decoration of it to keep. `taken` gets this program's symbols."""
     renamed = {}
     for f in functions:
         if f.name in taken:
-            new = re.sub(r"^([_@]?)[^@]+", rf"\g<1>func_{f.addr:08X}", f.name, count=1)
+            new = f"func_{f.addr:08X}" if f.name.startswith("?") else \
+                re.sub(r"^([_@]?)[^@]+", rf"\g<1>func_{f.addr:08X}", f.name, count=1)
             renamed[f.name], f.name = new, new
         taken.add(f.name)
     for f in functions if renamed else ():

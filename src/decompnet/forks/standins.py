@@ -74,8 +74,9 @@ def skeleton(prog: Program, unit: str) -> dict[str, str]:
                 if target not in mine:
                     callees.setdefault(target, []).append((a, off))
                 continue
-            if name.startswith("__imp__"):
-                imports.add(name.removeprefix("__imp__"))
+            # (an import's slot: __imp__Sleep@4, x64's __imp_Sleep, a C++ import's __imp_?start@App@@QAEXXZ)
+            if name.startswith("__imp_"):
+                imports.add(name.removeprefix("__imp_").removeprefix("_"))
                 continue
             if not name.startswith("_D_"):
                 continue

@@ -132,6 +132,15 @@ def test_ghidras_callees_and_globals_are_declared_by_their_conventions():
     assert drafts.compilable(GHIDRA_CALLS.replace("param_1;", "unaff_ESI;"), "_func_00401000", SYMBOLS) is None
 
 
+def test_ghidras_draft_of_a_call_through_an_imports_pointer_is_not_compilable():
+    """A call through an import's pointer (`call [__imp__Sleep@4]`) is one no C stands for as Ghidra writes it, a C++
+    import's (__imp_?start@App@@QAEXXZ, a method a game's DLL exports) as much as a C one's: its decorated name
+    isn't even a C name, so the draft would never compile."""
+    for slot in ("__imp__Sleep", "__imp_Sleep", "__imp_?start@App@@QAEXXZ", "__imp_??0App@@QAE@XZ"):
+        draft = GHIDRA_CALLS.replace("  return;", f"  (*(code *){slot})();\n  return;")
+        assert drafts.compilable(draft, "_func_00401000", SYMBOLS) is None, slot
+
+
 def _tiny_pe(code: bytes) -> scratch_pe.PE:
     return scratch_pe.PE(b"\0" * 0x400 + code, 0x400000, 0x2000, AT, 0,
                          [scratch_pe.Section(".text", AT, len(code), 0x400, len(code), True)])
