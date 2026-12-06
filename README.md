@@ -1,5 +1,8 @@
 <p align="center">
-  <img alt="decompdecomp: RetroReversing Decomp Edition" src="docs/retroreversing-logo.png" width="640">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/retroreversing-logo-dark.png">
+    <img alt="decompdecomp: RetroReversing Edition" src="docs/retroreversing-logo-light.png" width="720">
+  </picture>
 </p>
 
 <p align="center">
