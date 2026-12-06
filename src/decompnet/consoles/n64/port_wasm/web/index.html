@@ -15,6 +15,13 @@
   #play:fullscreen { display: flex; flex-direction: column; justify-content: center; background: #000; }
   #play:fullscreen p { display: none; }
   #play:fullscreen canvas { width: auto; max-width: 100%; height: calc(100vh - 8px); margin: auto; object-fit: contain; }
+  /* the port option "aspect" (the menu's Aspect row sets data-aspect): 4:3 is the console's; 16:9 stretches the picture to that
+     shape; FILL stretches it over the whole area */
+  #play[data-aspect="16:9"] canvas { aspect-ratio: 16 / 9; width: min(100%, calc((100vh - 140px) * 16 / 9)); }
+  #play[data-aspect="FILL"] canvas { aspect-ratio: auto; width: 100%; height: calc(100vh - 140px); }
+  #play[data-aspect="16:9"]:fullscreen canvas { width: min(100%, calc(100vh * 16 / 9)); height: auto; }
+  #play[data-aspect="FILL"]:fullscreen canvas { width: 100%; height: calc(100vh - 8px); }
+  #play[data-aspect]:fullscreen canvas { object-fit: fill; }
   #menu { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); min-width: min(320px, 90%); padding: 12px 18px 16px;
           background: rgba(0, 0, 0, .88); border: 2px solid #fff; border-radius: 4px; z-index: 5; }
   #menu[hidden] { display: none; }

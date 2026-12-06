@@ -34,7 +34,7 @@ const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve
   const select=t.nodes.get('portOptionsRows').querySelectorAll('select')[0];
   assert.equal(select.value,'ON');assert.equal(select.children.length,2);
   assert.match(t.nodes.get('portOptionsRows').children[0].children[2].textContent,/Reaches the web build, the Mac window app/);
-  assert.equal(t.nodes.get('portOptionsContext').textContent,'1 on');
+  assert.equal(t.nodes.get('portOptionsContext').textContent,'1 changed');
   await t.c.loadPortOptions('a',true);assert.equal(t.calls.length,1,'a second look at the same project asks nothing');
   // a change: unavailable while saving, then drawn from the server's answer
   const save=deferred();

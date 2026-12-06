@@ -673,6 +673,28 @@ Plain Play from the Porting tab keeps the browser build's earlier defaults (WebG
 renderer unblended); an export with `options.json` is off until the project asks for it.
 Not done: interpolating vertices in the window build (it has only the software renderer), and in the RT64 window.
 
+#### Graphics options
+
+Chosen in the same card (Video), carried as `options.json` / `options.ini` like 60 fps, and rows of the settings menu:
+- **Internal resolution** (`scale`: 1X to 4X, default 2X): how many times the console's resolution the browser build's
+  WebGL renderer draws at. Browser build and iPhone/iPad only (the software renderer draws as the console does, and the
+  SDL window has no GPU renderer yet).
+- **Aspect ratio** (`aspect`): `4:3` (the console's; bars at the sides of a wider screen), `16:9` (the picture stretched
+  to that shape, bars only where the screen is not 16:9) or `FILL` (stretched over the whole window). The game draws 4:3,
+  so a wide choice stretches the picture: showing more of the world needs the game's own help (a widescreen patch), which
+  an option cannot do. The window sets SDL's logical presentation (`window/view.h`; the menu stays 4:3 inside it); the
+  browser lays the canvas out with CSS (`#play[data-aspect]`).
+- **Texture filtering** (`texfilter`): `GAME` as the game asks the RDP to filter, `SHARP` nearest texel everywhere,
+  `SMOOTH` the RDP's bilinear filter on every textured draw (`GpuRenderer.filtered`, which makes another shader program
+  per setting; copy and fill modes never filter). WebGL renderer only: the software renderer and the window always draw as
+  the console does.
+- **Vertical sync** (`vsync`): the window's present waits for the display (`SDL_SetRenderVSync`; SDL3 presents without it
+  unless asked). A browser always syncs.
+- **Start in full screen** (`fullscreen`): the window opens full screen (the Deck's and Retroid's launchers already do). A
+  browser goes full screen only on a player's click, so the page keeps its button.
+The scaling row (`smooth`: sharp or smooth pixels when the picture is scaled to the window) is the older, separate choice
+of how the finished picture is stretched.
+
 ### The settings menu (window ports)
 
 The game in its own window (`PORT_WINDOW=1`, `window/sdl.c`) has a standard settings menu: Tab or F1 (a gamepad's Back
@@ -681,7 +703,8 @@ while it is open. Its rows are declared once in `window/settings.h`, header-only
 CHOICE and ACTION rows, the shape recomp-ui's runtime overlay takes (`RecompRuntimeUiItem`: sectioned rows with read,
 apply and persist steps), so that overlay can show the same rows. Choices are kept as `KEY=VALUE` lines in
 `PORT_SETTINGS` (`settings.ini` in the app's own folder, beside the saves); a value that isn't one of a row's choices is
-ignored. Today: full screen, scaling (sharp or smooth), 60 fps (a port option, below), the FPS in the title, and volume.
+ignored. Today: full screen, scaling (sharp or smooth), aspect, 60 fps and vsync (port options, above), the FPS in the title, and volume;
+the browser build adds resolution and texture filter (WebGL only: `tests/test_n64_port_web_settings.py` lists the rows only one has).
 
 recomp-ui (MIT, Dear ImGui, github.com/RetroPortingToolKit/recomp-ui) is the community's launcher and in-game overlay for
 static recompilation ports. It is not linked in yet: it needs a C++17 toolchain and an ImGui renderer, which the window

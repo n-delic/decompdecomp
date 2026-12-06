@@ -28,6 +28,31 @@ SPEC = [
              "browser's WebGL renderer the in-between pictures move each vertex between two consecutive frames; "
              "elsewhere two frames are blended, which can ghost fast motion a little.",
      "applies": ["web", "ios", "window", "steamdeck", "retroid"]},
+    {"key": "scale", "label": "Internal resolution", "section": "Video", "values": ["1X", "2X", "3X", "4X"], "default": "2X",
+     "hint": "How many times the console's resolution the WebGL renderer draws at (the picture is then scaled to the window). "
+             "Higher is sharper and slower; 2X is the browser build's long-standing default. The software renderer draws "
+             "as the console does, and the SDL window has no GPU renderer yet, so neither uses it.",
+     "applies": ["web", "ios"]},
+    {"key": "aspect", "label": "Aspect ratio", "section": "Video", "values": ["4:3", "16:9", "FILL"], "default": "4:3",
+     "names": {"4:3": "4:3 (the console's, bars at the sides)", "16:9": "16:9 (the picture stretched to a wide shape)",
+               "FILL": "Fill the window (stretched)"},
+     "hint": "How the picture fills the screen. The game draws 4:3, so a wide choice stretches it: nothing more of the "
+             "world is shown, which would need the game's own help.",
+     "applies": ["web", "ios", "window", "steamdeck", "retroid"]},
+    {"key": "texfilter", "label": "Texture filtering", "section": "Video", "values": ["GAME", "SHARP", "SMOOTH"], "default": "GAME",
+     "names": {"GAME": "As the game asks (the console's)", "SHARP": "Sharp (nearest texel everywhere)",
+               "SMOOTH": "Smooth (bilinear everywhere)"},
+     "hint": "How textures are sampled in the WebGL renderer. \"As the game asks\" keeps the console's look; the other two "
+             "override every textured draw. The software renderer and the SDL window always draw as the console does.",
+     "applies": ["web", "ios"]},
+    {"key": "vsync", "label": "Vertical sync", "section": "Video", "values": ["OFF", "ON"], "default": "OFF",
+     "hint": "Wait for the display before showing each picture, which stops tearing. Browsers always sync to the display, so "
+             "this is for the window builds.",
+     "applies": ["window", "steamdeck", "retroid"]},
+    {"key": "fullscreen", "label": "Start in full screen", "section": "Video", "values": ["OFF", "ON"], "default": "OFF",
+     "hint": "Open the window full screen. A browser only goes full screen on a player's click, so the browser build can't "
+             "start that way; its Full screen button is there.",
+     "applies": ["window", "steamdeck", "retroid"]},
 ]
 BY_KEY = {row["key"]: row for row in SPEC}
 

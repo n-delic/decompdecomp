@@ -99,7 +99,8 @@ const video = (() => {
   const asked = new URLSearchParams(location.search).get("renderer");
   const fps60 = options ? options.fps60 === "ON" : true; // "60 fps": in-between pictures at the screen's rate
   const renderer = [asked, saved.renderer].find((r) => r === "software" || r === "webgl") || (options && fps60 ? "webgl" : "software");
-  return { renderer, scale: [1, 2, 3, 4].includes(Number(saved.scale)) ? Number(saved.scale) : 2,
+  const asked_scale = options && /^[1-4]X$/.test(options.scale) ? Number(options.scale[0]) : 2; // the project's resolution
+  return { renderer, scale: [1, 2, 3, 4].includes(Number(saved.scale)) ? Number(saved.scale) : asked_scale,
     smooth: "smooth" in saved ? saved.smooth !== false : fps60 };
 })();
 let g = null, gpu = null;
@@ -141,6 +142,7 @@ function useRenderer(renderer, scale, smooth) {
       if (!gpuSupported()) throw new Error("This browser has no WebGL 2");
       gpu = new GpuRenderer(canvas, scale, smooth);
       gpu.onShow = counted;
+      if (menu) gpu.setTextureFilter(menu.model.get("texfilter"));
       globalThis.n64Gpu = gpu; // its stats, for the console (frames drawn on the GPU, from RDRAM)
     } catch (error) {
       $("video-note").textContent = `${error.message || error}: drawing in software instead.`;
@@ -161,7 +163,7 @@ function useRenderer(renderer, scale, smooth) {
   $("scale").value = String(scale);
   $("smooth").checked = smooth;
   $("scale-choice").hidden = renderer !== "webgl";
-  if (menu) menu.ui.sync("fps60", smooth ? "ON" : "OFF");
+  if (menu) { menu.ui.sync("fps60", smooth ? "ON" : "OFF"); menu.ui.sync("scale", scale + "X"); }
   try { localStorage.setItem(VIDEO, JSON.stringify(video)); } catch {}
   if (menu) menu.applyScaling();
 }
@@ -207,7 +209,8 @@ const SETTINGS = `${STORE}-settings`;
 menu = (() => {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(SETTINGS) || "{}"); } catch {}
-  const model = menuModel(saved, { fps60: video.smooth ? "ON" : "OFF" });
+  // what a row starts as with nothing kept: the project's port options (options.json), and the page's own video choices
+  const model = menuModel(saved, { ...(options || {}), fps60: video.smooth ? "ON" : "OFF", scale: video.scale + "X" });
   let gain = null, touched = Object.keys(saved).includes("smooth");
   const applyScaling = () => { // untouched, each renderer keeps its own look (software: sharp pixels; WebGL: smooth)
     if (touched) $("screen").style.imageRendering = model.get("smooth") === "SMOOTH" ? "auto" : "pixelated";
@@ -218,6 +221,9 @@ menu = (() => {
     volume() { return Number(model.get("volume")) / 100; },
     apply(key, text, initial) {
       if (key === "smooth") { if (!initial) touched = true; applyScaling(); }
+      else if (key === "aspect") $("play").dataset.aspect = text; // the page's CSS lays the canvas out (index.html)
+      else if (key === "texfilter") { if (gpu) gpu.setTextureFilter(text); }
+      else if (key === "scale") { if (!initial && Number(text[0]) !== video.scale) useRenderer(video.renderer, Number(text[0]), video.smooth); }
       else if (key === "fps60") { if (!initial && (text === "ON") !== video.smooth) useRenderer(video.renderer, video.scale, text === "ON"); }
       else if (key === "fps") $("rate").hidden = text !== "ON";
       else if (key === "volume" && gain) gain.gain.value = Number(text) / 100;

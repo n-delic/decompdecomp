@@ -38,7 +38,9 @@ typedef struct {
 static PortSetting port_settings[] = {
     {"VIDEO", "fullscreen", "FULL SCREEN", PS_CHOICE, 2, {"OFF", "ON"}, 0, 0, 0},
     {"VIDEO", "smooth", "SCALING", PS_CHOICE, 2, {"SHARP", "SMOOTH"}, 0, 0, 0},
+    {"VIDEO", "aspect", "ASPECT", PS_CHOICE, 3, {"4:3", "16:9", "FILL"}, 0, 0, 0},
     {"VIDEO", "fps60", "60 FPS", PS_CHOICE, 2, {"OFF", "ON"}, 0, 0, 0},
+    {"VIDEO", "vsync", "VSYNC", PS_CHOICE, 2, {"OFF", "ON"}, 0, 0, 0},
     {"VIDEO", "fps", "SHOW FPS", PS_CHOICE, 2, {"OFF", "ON"}, 1, 1, 0},
     {"AUDIO", "volume", "VOLUME", PS_CHOICE, 11, {"0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"},
      10, 10, 0},

@@ -3,11 +3,15 @@
    closes; a gamepad's Back button, its d-pad, A and B), kept in the browser. The model (rows, choices, navigation) has no
    page in it, so it runs under node; mountMenu draws it over the game. */
 
-/* `keep: false`: not remembered by the menu's own record (a browser only goes full screen on a click, so it can't start
+/* `web: true`: a row only this build has (tests/test_n64_port_web_settings.py lists them). `keep: false`: not remembered by the menu's own record (a browser only goes full screen on a click, so it can't start
    that way; 60 FPS is kept with the page's video choices, play.js). */
 export const ROWS = [
   { section: "Video", key: "fullscreen", label: "Full screen", values: ["OFF", "ON"], fallback: 0, keep: false },
   { section: "Video", key: "smooth", label: "Scaling", values: ["SHARP", "SMOOTH"], fallback: 0 },
+  { section: "Video", key: "aspect", label: "Aspect", values: ["4:3", "16:9", "FILL"], fallback: 0 },
+  /* only in the browser build (the window build has no GPU renderer): the WebGL renderer's resolution and its texture filter */
+  { section: "Video", key: "scale", label: "Resolution (WebGL)", values: ["1X", "2X", "3X", "4X"], fallback: 1, keep: false, web: true },
+  { section: "Video", key: "texfilter", label: "Texture filter (WebGL)", values: ["GAME", "SHARP", "SMOOTH"], fallback: 0, web: true },
   { section: "Video", key: "fps60", label: "60 FPS", values: ["OFF", "ON"], fallback: 0, keep: false },
   { section: "Video", key: "fps", label: "Show FPS", values: ["OFF", "ON"], fallback: 1 },
   { section: "Audio", key: "volume", label: "Volume", values: ["0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"],

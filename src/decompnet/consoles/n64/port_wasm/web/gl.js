@@ -421,7 +421,20 @@ export class GpuRenderer {
     return t;
   }
 
+  /* The port option "texture filter" (port/wasm/options.py): "GAME" draws textures as the game asked the RDP to filter them;
+     "SHARP" takes the nearest texel everywhere; "SMOOTH" filters every textured draw as the RDP's bilinear filter does. Only
+     textured draws in the combiner are changed (copy and fill modes never filter). It makes other programs, so it takes
+     effect on the next draw of each setting. */
+  setTextureFilter(mode) { this.texFilter = mode === "SHARP" || mode === "SMOOTH" ? mode : "GAME"; }
+
+  filtered(d) {
+    if (!this.texFilter || this.texFilter === "GAME" || d.kind !== KIND.COMBINE || !(d.flags & FLAG.TEXTURED)) return d;
+    if (this.texFilter === "SHARP") return { ...d, modeH: d.modeH & ~0x3000 };
+    return { ...d, flags: d.flags & ~FLAG.POINT, modeH: (d.modeH & ~0x3000) | 0x2000 | 0x800 };
+  }
+
   program(d) {
+    d = this.filtered(d);
     const key = programKey(d);
     let prog = this.programs.get(key);
     if (!prog) {

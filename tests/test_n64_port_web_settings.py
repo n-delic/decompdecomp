@@ -29,11 +29,19 @@ def _c_rows():
              "fallback": int(fallback)} for s, k, label, _n, v, _value, fallback in rows]
 
 
+# rows only one build has: the browser's GPU renderer (resolution, texture filter) and the window's display sync
+WEB_ONLY = {"scale", "texfilter"}
+WINDOW_ONLY = {"vsync"}
+
+
 def test_the_browser_menu_offers_the_window_builds_rows_in_the_same_order():
     js = _node("console.log(JSON.stringify(s.ROWS));")
     web = [{"section": r["section"].lower(), "key": r["key"], "label": r["label"].lower(), "values": r["values"],
-            "fallback": r["fallback"]} for r in js]
-    assert web == _c_rows()
+            "fallback": r["fallback"]} for r in js if not r.get("web")]
+    window = [r for r in _c_rows() if r["key"] not in WINDOW_ONLY]
+    assert web == window
+    assert {r["key"] for r in js if r.get("web")} == WEB_ONLY  # the only rows the page has and the window lacks
+    assert {r["key"] for r in _c_rows()} - {r["key"] for r in js} == WINDOW_ONLY
 
 
 def test_the_model_moves_wraps_changes_and_keeps_only_what_a_browser_can_restore():
@@ -47,7 +55,7 @@ log.resume = m.input(s.NAV.ACCEPT);                        // Resume closes
 m.open = true; m.row = 1;
 log.right = [m.input(s.NAV.RIGHT).changed, m.get("smooth")];
 log.left = [m.input(s.NAV.LEFT).changed, m.get("smooth")];
-m.row = 4; for (let i = 0; i < 11; i++) m.input(s.NAV.RIGHT);   // eleven choices: back where it began
+m.row = 7; for (let i = 0; i < 11; i++) m.input(s.NAV.RIGHT);   // eleven choices: back where it began
 log.wrap = m.get("volume");
 log.kept = m.kept();
 log.set = [m.set("fullscreen", "ON"), m.set("fullscreen", "ON"), m.set("fullscreen", "MAYBE")];
@@ -55,10 +63,10 @@ log.back = (m.open = true, m.input(s.NAV.BACK).action, m.open);
 console.log(JSON.stringify(log));
 """)
     assert out["start"] == ["30", "SHARP", "OFF", "ON"]
-    assert out["up"] == 5 and out["resume"] == {"changed": None, "action": "resume"}
+    assert out["up"] == 8 and out["resume"] == {"changed": None, "action": "resume"}
     assert out["right"] == ["smooth", "SMOOTH"] and out["left"] == ["smooth", "SHARP"]
     assert out["wrap"] == "30"
-    assert out["kept"] == {"smooth": "SHARP", "fps": "ON", "volume": "30"}  # full screen is not kept
+    assert out["kept"] == {"smooth": "SHARP", "aspect": "4:3", "texfilter": "GAME", "fps": "ON", "volume": "30"}  # full screen, resolution and 60 FPS are not kept
     assert out["set"] == [True, False, False] and out["back"] is False
 
 

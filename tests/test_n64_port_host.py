@@ -148,7 +148,10 @@ def test_the_window_code_agrees_with_sdl3s_own_headers(tmp_path):
                "_Static_assert(sizeof(SDL_AudioSpec) == 12 && offsetof(SDL_AudioSpec, freq) == 8, \"SDL_AudioSpec\");",
                "_Static_assert(sizeof(SDL_DialogFileFilter) == 2 * sizeof(char *), \"SDL_DialogFileFilter\");",
                "_Static_assert(SDL_GAMEPAD_BUTTON_START == 6 && SDL_GAMEPAD_BUTTON_DPAD_RIGHT == 14, \"buttons\");",
-               "_Static_assert(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER == 5, \"axes\");"]
+               "_Static_assert(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER == 5, \"axes\");",
+               "_Static_assert(SDL_LOGICAL_PRESENTATION_STRETCH == 1 && SDL_LOGICAL_PRESENTATION_LETTERBOX == 2, \"presentation\");",
+               "_Static_assert(sizeof(SDL_FRect) == 4 * sizeof(float), \"SDL_FRect\");",
+               "static bool (*vsync)(SDL_Renderer *, int) = SDL_SetRenderVSync; static bool (*alpha)(SDL_Texture *, Uint8) = SDL_SetTextureAlphaMod;"]
     check = tmp_path / "check.c"
     check.write_text("#include <SDL3/SDL.h>\n#include <stddef.h>\n" + "\n".join(checks) + "\n")
     assert len(checks) > 30

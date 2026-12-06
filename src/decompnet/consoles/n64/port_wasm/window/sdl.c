@@ -33,6 +33,7 @@
 #include "../rt64/adapter.h"
 #include "settings.h"
 #include "present.h"
+#include "view.h"
 
 /* RT64 is loaded only for explicit macOS desktop Play. Keep the ordinary native host free of RT64 links. */
 #if defined(__APPLE__)
@@ -151,6 +152,7 @@ static struct {
     uint64_t (*GetTicksNS)(void);
     void *(*CreateRenderer)(void *, const char *);
     bool (*SetRenderLogicalPresentation)(void *, int, int, int);
+    bool (*SetRenderVSync)(void *, int);
     void *(*CreateTexture)(void *, uint32_t, int, int, int);
     bool (*SetTextureScaleMode)(void *, int);
     bool (*SetTextureBlendMode)(void *, uint32_t);
@@ -201,7 +203,7 @@ static int load_sdl(void) {
     if (!lib) return 0;
 #define SYM(name) if (!(*(void **)&sdl.name = dlsym(lib, "SDL_" #name))) return 0
     SYM(SetWindowTitle); SYM(RaiseWindow); SYM(GetTicksNS);
-    SYM(Init); SYM(SetHint); SYM(CreateWindow); SYM(CreateRenderer); SYM(SetRenderLogicalPresentation);
+    SYM(Init); SYM(SetHint); SYM(CreateWindow); SYM(CreateRenderer); SYM(SetRenderLogicalPresentation); SYM(SetRenderVSync);
     SYM(CreateTexture); SYM(SetTextureScaleMode); SYM(SetTextureBlendMode); SYM(SetTextureAlphaMod); SYM(DestroyTexture); SYM(UpdateTexture); SYM(SetRenderDrawColor);
     SYM(RenderClear); SYM(RenderTexture); SYM(RenderPresent); SYM(PollEvent); SYM(WaitEventTimeout);
     SYM(GetKeyboardState); SYM(GetWindowFlags); SYM(SetWindowFullscreen); SYM(OpenGamepad); SYM(CloseGamepad);
@@ -222,6 +224,15 @@ static void *window, *renderer, *texture, *prev_texture, *overlay, *pad;
 static uint64_t cur_at, prev_at, last_present; /* when the newest and the one before it were made, and the last picture shown */
 static char settings_path[4096];
 static pthread_mutex_t menu_lock = PTHREAD_MUTEX_INITIALIZER; /* the menu's state: the main thread changes it, RT64's render thread paints it */
+/* The picture's layout and the screen's sync from the menu's rows (view.h): the aspect choice sets what the renderer treats as
+   the whole screen, VSYNC makes a present wait for the display (SDL3 presents without it unless asked). */
+static void apply_view(void) {
+    int w, h, mode;
+    if (!renderer) return;
+    vw_logical(ps_value("aspect"), &w, &h, &mode);
+    sdl.SetRenderLogicalPresentation(renderer, w, h, mode);
+    sdl.SetRenderVSync(renderer, ps_value("vsync") ? 1 : 0);
+}
 static void load_settings(void) {
     const char *options = getenv("PORT_OPTIONS"); /* the project's port options: what the rows start as (settings.h) */
     if (options && *options) ps_options(options);
@@ -286,7 +297,6 @@ int port_sdl_start(void) {
         sdl.Quit();
         return 0;
     }
-    sdl.SetRenderLogicalPresentation(renderer, 640, 480, SDL_LOGICAL_PRESENTATION_LETTERBOX); /* the console's 4:3 */
     sdl.SetRenderDrawColor(renderer, 0, 0, 0, 255);
     sdl.RenderClear(renderer);
     sdl.RenderPresent(renderer);
@@ -294,6 +304,7 @@ int port_sdl_start(void) {
        with no key to make it so; F still leaves it */
     const char *full = getenv("PORT_FULLSCREEN");
     load_settings();
+    apply_view(); /* the console's 4:3 unless the options or the menu say otherwise */
     if ((full && *full && *full != '0') || ps_value("fullscreen")) sdl.SetWindowFullscreen(window, true);
     fps_since = sdl.GetTicksNS();
     fps_frames = 0;
@@ -450,6 +461,7 @@ static void menu_input(int nav) {
     pthread_mutex_unlock(&menu_lock);
     if (port_menu.changed) {
         sdl.SetWindowFullscreen(window, ps_value("fullscreen") != 0);
+        apply_view();
         scale_textures();
         if (!ps_save(settings_path)) fprintf(stderr, "the settings couldn't be kept in %s\n", settings_path);
     }
@@ -489,7 +501,9 @@ static void draw_picture(uint64_t now, int blend) {
             if (overlay) sdl.SetTextureBlendMode(overlay, SDL_BLENDMODE_BLEND);
         }
         ps_draw(panel, 640, 480);
-        if (overlay && sdl.UpdateTexture(overlay, NULL, panel, 640 * 4)) sdl.RenderTexture(renderer, overlay, NULL, NULL);
+        float rect[4];
+        vw_menu(ps_value("aspect"), &rect[0], &rect[1], &rect[2], &rect[3]); /* SDL_FRect: x, y, w, h */
+        if (overlay && sdl.UpdateTexture(overlay, NULL, panel, 640 * 4)) sdl.RenderTexture(renderer, overlay, NULL, rect);
     }
 }
 

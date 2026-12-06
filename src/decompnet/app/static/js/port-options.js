@@ -34,7 +34,7 @@ function portOptionsDraw(state) {
     box.append(field);
   }
   const changed = state.rows.filter((row) => state.options[row.key] !== row.default).length;
-  $("portOptionsContext").textContent = changed ? `${changed} on` : "Optional features of the exported port";
+  $("portOptionsContext").textContent = changed ? `${changed} changed` : "Optional features of the exported port";
 }
 
 async function portOptionsSave(state, row, select) {
