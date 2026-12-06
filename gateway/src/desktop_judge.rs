@@ -188,10 +188,11 @@ fn batch_summary(
 ) -> Value {
     match linked {
         Ok(link) if link["code"].is_string() => {
-            match comparison.summary(&link["code"], &link["relocs"], align) {
+            let clean = link["problems"].as_array().is_some_and(Vec::is_empty);
+            match comparison.summary(&link["code"], &link["relocs"], align, clean) {
                 Ok(score) if score["score"].is_u64() => json!({
                     "code": link["code"], "relocs": link["relocs"], "exact": link["exact"],
-                    "clean": link["problems"].as_array().is_some_and(Vec::is_empty),
+                    "clean": clean,
                     "score": score["score"], "max_score": score["max_score"],
                 }),
                 _ => Value::Null,

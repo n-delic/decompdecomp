@@ -455,6 +455,8 @@ impl PreparedComparison {
         Self::new(serde_json::from_value(value.clone()).map_err(|error| error.to_string())?)
     }
 
+    /// Only for a clean link (no problems), as the app's `rom.match._show_linked_literals` and the desktop judge's `clean` row: a
+    /// link with problems keeps its plain words, so the deep judge scored such near-misses 150 per word below the app's judge.
     /// The linked candidate with the target's `D_XXXXXXXX` %hi/%lo relocations added where its word is the target's own: a split can
     /// name a fixed address (`D_A0000000`) that the C writes as the plain constant, and those linked words are equal. The app's
     /// `rom.match.equivalent_literal_relocs` does the same; without it each such pair scored as two operand changes (+300).
@@ -505,6 +507,7 @@ impl PreparedComparison {
         code: &Value,
         relocs: &Value,
         align_branches: bool,
+        clean: bool,
     ) -> Result<Value, String> {
         let candidate = Function {
             name: self.function.name.clone(),
@@ -516,7 +519,9 @@ impl PreparedComparison {
             relocs: serde_json::from_value(relocs.clone()).map_err(|e| e.to_string())?,
         };
         let mut candidate = candidate;
-        self.equivalent_literals(&mut candidate)?;
+        if clean {
+            self.equivalent_literals(&mut candidate)?;
+        }
         let Some(candidate) = Self::new(candidate)? else {
             return Ok(Value::Null);
         };
@@ -534,7 +539,7 @@ impl PreparedComparison {
 impl PreparedComparison {
     /// `summary` with the detailed rows (`[marker, target, candidate]` per instruction: the judge's difference rows), for what ranks a
     /// search by the difference (`rows` of the result, `score` as in `summary`).
-    pub fn detailed(&self, code: &Value, relocs: &Value, align_branches: bool) -> Result<Value, String> {
+    pub fn detailed(&self, code: &Value, relocs: &Value, align_branches: bool, clean: bool) -> Result<Value, String> {
         let candidate = Function {
             name: self.function.name.clone(),
             big_endian: self.function.big_endian,
@@ -542,7 +547,9 @@ impl PreparedComparison {
             relocs: serde_json::from_value(relocs.clone()).map_err(|e| e.to_string())?,
         };
         let mut candidate = candidate;
-        self.equivalent_literals(&mut candidate)?;
+        if clean {
+            self.equivalent_literals(&mut candidate)?;
+        }
         let Some(candidate) = Self::new(candidate)? else { return Ok(Value::Null) };
         Ok(self.compare(&candidate, &Options { align_branches, details: true, summary: true }))
     }
@@ -658,18 +665,21 @@ mod tests {
         target["relocs"] = json!([[0, 5, "D_A0000000", 0], [4, 6, "D_A0000000", 0]]);
         let prepared = PreparedComparison::from_value(&target).unwrap().unwrap();
         let code = request["candidate"]["code"].clone();
-        let shown = prepared.summary(&code, &json!([]), true).unwrap();
+        let shown = prepared.summary(&code, &json!([]), true, true).unwrap();
         assert_eq!(shown["bytes_match"], true);
         assert_eq!(shown["score"], 0);
-        assert_eq!(prepared.detailed(&code, &json!([]), true).unwrap()["score"], 0);
+        assert_eq!(prepared.detailed(&code, &json!([]), true, true).unwrap()["score"], 0);
+        // A link with problems (an unknown symbol, data that differs) keeps its plain words, as the app's judge does: +300.
+        assert_eq!(prepared.summary(&code, &json!([]), true, false).unwrap()["score"], 300);
+        assert_eq!(prepared.detailed(&code, &json!([]), true, false).unwrap()["score"], 300);
         // A different word, a symbol that is not a fixed address, or a candidate relocation of its own still differ.
         let other = functions(&words, &[0x3c03_a001, 0x8c62_0004], true);
-        assert_eq!(prepared.summary(&other["candidate"]["code"], &json!([]), true).unwrap()["score"], 300);
+        assert_eq!(prepared.summary(&other["candidate"]["code"], &json!([]), true, true).unwrap()["score"], 300);
         target["relocs"] = json!([[0, 5, "gData", 0], [4, 6, "gData", 0]]);
         let named = PreparedComparison::from_value(&target).unwrap().unwrap();
-        assert_eq!(named.summary(&code, &json!([]), true).unwrap()["bytes_match"], false);
+        assert_eq!(named.summary(&code, &json!([]), true, true).unwrap()["bytes_match"], false);
         let own = json!([[0, 5, "other", 0], [4, 6, "other", 0]]);
-        assert_eq!(prepared.summary(&code, &own, true).unwrap()["bytes_match"], false);
+        assert_eq!(prepared.summary(&code, &own, true, true).unwrap()["bytes_match"], false);
     }
 
     #[test]

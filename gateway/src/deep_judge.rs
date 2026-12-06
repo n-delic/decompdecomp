@@ -608,7 +608,8 @@ impl Shared {
             if !linked["code"].is_string() {
                 return Err("the link produced no code".into());
             }
-            let summary = comparison.detailed(&linked["code"], &linked["relocs"], align)?;
+            let clean = linked["problems"].as_array().is_some_and(Vec::is_empty);
+            let summary = comparison.detailed(&linked["code"], &linked["relocs"], align, clean)?;
             let score = summary["score"].as_i64().ok_or("the comparison produced no score")?;
             let rows = summary["rows"]
                 .as_array()
