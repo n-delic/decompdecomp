@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 /// Routes older than this are not trusted: the app may have stalled with a change unsent.
 const STALE: Duration = Duration::from_secs(5);
-pub const TOOLS: [&str; 9] = [
+pub const TOOLS: [&str; 10] = [
     "get_claims",
     "list_functions",
     "project_info",
@@ -32,6 +32,7 @@ pub const TOOLS: [&str; 9] = [
     "search_notes",
     "resolve_addresses",
     "get_function",
+    "read_data",
 ];
 
 mod more;
@@ -46,6 +47,19 @@ pub struct Project {
     pub info_tail: String,
     /// The console id guide's texts are chosen by (the overview's platform).
     pub platform: Option<String>,
+    /// What read_data needs of a ROM project (app/tool_reader.py `_projects`), when the app described it.
+    pub read: Option<RomRead>,
+}
+
+/// A ROM project's original image, as the engine's reader sees it (core.py `_rom`, `reader`).
+#[derive(Clone, Debug, Default)]
+pub struct RomRead {
+    pub file: String,
+    /// (rom_start, rom_end, vram) of each split segment, in the engine's order.
+    pub segments: Vec<(i64, i64, i64)>,
+    pub big_endian: bool,
+    /// The console's RAM (low, high): where a word looks like an address.
+    pub ram: (i64, i64),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -105,6 +119,20 @@ impl Routes {
                         info_head: p.get("info_head")?.as_str()?.to_string(),
                         info_tail: p.get("info_tail")?.as_str()?.to_string(),
                         platform: p.get("platform").and_then(Value::as_str).map(String::from),
+                        read: p.get("read").and_then(|r| {
+                            let ram = r.get("ram")?.as_array()?;
+                            Some(RomRead {
+                                file: r.get("file")?.as_str()?.to_string(),
+                                segments: r
+                                    .get("segments")?
+                                    .as_array()?
+                                    .iter()
+                                    .map(|s| Some((s.get(0)?.as_i64()?, s.get(1)?.as_i64()?, s.get(2)?.as_i64()?)))
+                                    .collect::<Option<_>>()?,
+                                big_endian: r.get("big_endian")?.as_bool()?,
+                                ram: (ram.first()?.as_i64()?, ram.get(1)?.as_i64()?),
+                            })
+                        }),
                     },
                 ))
             })
@@ -408,6 +436,7 @@ impl Native {
             "get_context" => get_context(&db, agent_id, &slug, project, arguments)?,
             "get_assembly" => get_assembly(&db, agent_id, &agent_name, &slug, project, &routes, arguments)?,
             "get_function" => more::get_function(&db, &slug, arguments)?,
+            "read_data" => more::read_data(&db, project, arguments)?,
             "resolve_addresses" => more::resolve_addresses(&db, agent_id, project, arguments)?,
             "search_notes" if routes.catalog == project.db => more::search_notes(&db, &db, project, arguments)?,
             "search_notes" => {
@@ -742,12 +771,13 @@ fn inflate(data: &[u8]) -> Option<Vec<u8>> {
 #[derive(Clone)]
 struct Symbol {
     name: String,
+    address: i64,
     size: i64,
     kind: String,
 }
 
 /// rom/symbols.py SymbolTable, as the engine builds it (core.py symbols): by name, by address, sorted starts.
-struct SymbolTable {
+pub(crate) struct SymbolTable {
     by_name: HashMap<String, Symbol>,
     by_addr: std::collections::BTreeMap<i64, Symbol>,
 }
@@ -767,7 +797,7 @@ impl SymbolTable {
             else {
                 return None;
             };
-            let symbol = Symbol { name: name.clone(), size: *size, kind: kind.clone() };
+            let symbol = Symbol { name: name.clone(), address: *address, size: *size, kind: kind.clone() };
             // add(alias=True): the address's last symbol names it; every name stays findable
             table.by_name.insert(name.clone(), symbol.clone());
             table.by_addr.insert(*address, symbol);
@@ -787,6 +817,19 @@ impl SymbolTable {
         (format!("D_{address:08X}"), 0)
     }
 
+    /// SymbolTable.resolve: a known name's address, or an automatic name that spells one.
+    fn resolve(&self, name: &str) -> Option<i64> {
+        if let Some(symbol) = self.by_name.get(name) {
+            return Some(symbol.address);
+        }
+        let auto = pattern(
+            &AUTO_NAME,
+            r"^(?:func|D|B|jtbl|L|RO|STR|FLT|DBL|bss|data|sub|gUnknown|unk|off|dword|word|byte|loc)_([0-9A-Fa-f]{1,8})(?:_(?:overlay_[0-9]{3}|ovl_[0-9]{2,3}))?$",
+        );
+        let found = auto.captures(name).ok()??;
+        i64::from_str_radix(found.get(1)?.as_str(), 16).ok()
+    }
+
     fn label(&self, address: i64) -> String {
         match self.name_at(address) {
             (name, 0) => name,
@@ -800,7 +843,7 @@ impl SymbolTable {
 type SymbolCache = HashMap<(String, i64), ((i64, i64), Arc<SymbolTable>)>;
 static SYMBOLS: std::sync::OnceLock<Mutex<SymbolCache>> = std::sync::OnceLock::new();
 
-fn symbols_for(db: &Connection, project: i64) -> Option<Arc<SymbolTable>> {
+pub(crate) fn symbols_for(db: &Connection, project: i64) -> Option<Arc<SymbolTable>> {
     let revision = |kind: &str| -> i64 {
         db.query_row("SELECT revision FROM read_revisions WHERE kind=?", [format!("{kind}:{project}")], |r| r.get(0))
             .unwrap_or(0)
@@ -822,6 +865,7 @@ fn pattern(cell: &'static std::sync::OnceLock<fancy_regex::Regex>, text: &str) -
     cell.get_or_init(|| fancy_regex::Regex::new(text).expect("a valid pattern"))
 }
 
+static AUTO_NAME: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
 static AUTO_TOKEN: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
 static INSN: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
 static GLABEL: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();

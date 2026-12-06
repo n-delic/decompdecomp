@@ -1,6 +1,8 @@
 """search_notes, resolve_addresses and get_function's draft and matched sections answered by the MCP gateway itself
 (gateway/src/native/more.rs), byte for byte as the app's endpoint answers them, and left to the app wherever the
 app's own lookup, repr or paging decides the answer."""
+import json
+import struct
 import time
 
 import pytest
@@ -83,7 +85,17 @@ ADDRESSES = [["f"], ["g"], ["f", "h", "far"], ["0x80001000"], ["0x80001004"], ["
              ["helper"], ["helper+4"], ["h+4"], ["f+4"], ["0x90000000"], ["0X80003004"], ["`f`"], ["  f  "],
              ["gBlob", "gOverlap", "nothing+4"], ["nosuch_name"], ["x"], ["func_8000100"], ["0x80007000+0"], ["0x80001000+0x80000000"]]
 BEYOND_64_BITS = [["0xFFFFFFFFFFFFFFFFFF"], ["x+99999999999999999999"]]
-FUNCTIONS = [{"function": "f", "section": "draft"}, {"function": "g", "section": "draft"},
+# (a page of a long text: read from an offset, over what one page holds, with a small or a huge limit)
+FUNCTIONS = [{"function": "f", "section": "history", "start": 10}, {"function": "f", "section": "history", "limit": 200},
+             {"function": "f", "section": "history", "limit": 100}, {"function": "f", "section": "history", "start": 400, "limit": 300},
+             {"function": "f", "section": "history", "start": 99999}, {"function": "h", "section": "history", "start": 1000},
+             {"function": "g", "section": "matched", "start": 3}, {"function": "g", "section": "matched", "start": 3, "limit": 5},
+             {"function": "far", "section": "matched"}, {"function": "far", "section": "matched", "start": 30000, "limit": 12000},
+             {"function": "far", "section": "matched", "start": 44990, "limit": 99999},
+             {"function": "h", "section": "matched"}, {"function": "h", "section": "matched", "start": -5},
+             {"function": "g", "section": "quality", "start": 1}, {"function": "g", "section": "experiment", "start": 2},
+             {"function": "g", "section": "quality", "start": 1, "limit": 50},
+             {"function": "f", "section": "draft"}, {"function": "g", "section": "draft"},
              {"function": "g", "section": "matched"}, {"function": "f", "section": "matched"},
              {"function": "g", "section": "matched", "start": 0, "limit": 100},
              {"function": "g", "section": "draft", "start": 5},
@@ -97,11 +109,7 @@ FUNCTIONS = [{"function": "f", "section": "draft"}, {"function": "g", "section":
              {"function": "f", "section": "history", "start": -3}]
 # (a matched C of 40,000 characters is over what one page holds once fenced: the app pages it)
 # What the app answers itself: a name or section it resolves or pages, arguments of another kind, errors.
-LEFT = [("get_function", {"function": "h", "section": "matched"}),
-        ("get_function", {"function": "f", "section": "history", "start": 10}),
-        ("get_function", {"function": "f", "section": "history", "limit": 200}),
-        ("get_function", {"function": "f", "section": "history", "limit": 100}),
-        ("search_notes", {"query": "a'b\"c"}),
+LEFT = [("search_notes", {"query": "a'b\"c"}),
         ("search_notes", {"query": "x", "project": "game"}),
         ("resolve_addresses", {"queries": ["alias_sym"]}), ("resolve_addresses", {"queries": ["method_x"]}),
         ("resolve_addresses", {"queries": ["gTable", "Klass::go"]}), ("resolve_addresses", {"queries": ["CAFÉ"]}),
@@ -113,9 +121,6 @@ LEFT = [("get_function", {"function": "h", "section": "matched"}),
         ("get_function", {"function": "f", "section": "quality"}), ("get_function", {"function": "h", "section": "quality"}),
         ("get_function", {"function": "k", "section": "quality"}), ("get_function", {"function": "far", "section": "quality"}),
         ("get_function", {"function": "far", "section": "experiment"}),
-        ("get_function", {"function": "g", "section": "quality", "start": 1}),
-        ("get_function", {"function": "g", "section": "matched", "start": 3}),
-        ("get_function", {"function": "far", "section": "matched"}),
         ("get_function", {"function": "0x80001000", "section": "draft"}),
         ("get_function", {"function": "nothing", "section": "draft"})]
 
@@ -189,3 +194,45 @@ def test_notes_are_read_fresh_and_ownership_follows_the_database(world):
     answers(world, "search_notes", {"query": "fresh"})
     answers(world, "resolve_addresses", {"queries": ["0x80009000", "far"]})
     assert world.reached == []
+
+
+@pytest.fixture
+def image(world, tmp_path):
+    """The ROM project's original image on disk, one split segment of it, and the console's RAM."""
+    words = [0x80001010, 0x80003004, 0x3FC00000, 0x3DCCCCCD, 0x7FC00000, 0x501502F9, 0x00000000, 0x80002000,  # f32 1.5, 0.1, nan, 1e10
+             0xDEADBEEF, 0x80900000, 0x41200000, 0x0000FFFF]
+    rom = bytearray(0x20) + struct.pack(">12I", *words) + b"Hello, world\x00\x01\xff text tail" + bytes(range(64, 200))
+    (tmp_path / "game.z64").write_bytes(bytes(rom))
+    with world.net.store.tx() as db:
+        db.execute("UPDATE projects SET root=?, config=json_set(config,'$.platform','n64','$.rom',json(?),'$.segments',json(?),"
+                   "'$.big_endian',json('true'))",
+                   (str(tmp_path), json.dumps({"file": "game.z64", "title": "G", "sha1": "", "size": len(rom),
+                                               "game_code": "NGME", "region": "Europe"}),
+                    json.dumps([{"name": "main", "rom_start": 0x20, "rom_end": len(rom), "vram": 0x80001000}])))
+    world.gateway.changed()
+    time.sleep(0.4)
+    return world
+
+
+READS = [{"what": "0x80001000"}, {"what": "80001000"}, {"what": "0x80001004", "length": 16}, {"what": "0x80001000", "length": 1000},
+         {"what": "0x80001000", "length": 2}, {"what": " 0x80001010 "}, {"what": "func_80001000"}, {"what": "D_80001010", "length": 30},
+         {"what": "gOverlap"}, {"what": "0x80001000", "length": 48}, {"what": "0x80001000", "length": 0}, {"what": "0x80001060", "length": 8},
+         # outside the split segments: the engine's loaded images or unbacked memory, which the app reads
+         {"what": "gTable"}, {"what": "helper", "length": 100}, {"what": "D_80002000"}, {"what": "0x800010A0", "length": 256},
+         {"what": "func_80001000", "length": 300}]
+OUTSIDE = ("gTable", "helper", "D_80002000", "0x800010A0")
+
+
+@pytest.mark.parametrize("arguments", READS)
+def test_read_data_as_the_app_answers(image, arguments):
+    answers_ = answers(image, "read_data", arguments)
+    assert not answers_["result"].get("isError"), answers_
+    left = arguments["what"] in OUTSIDE or arguments.get("length", 0) in (300, 1000)
+    assert image.reached == (["read_data"] if left else []), arguments
+
+
+@pytest.mark.parametrize("arguments", [{"what": "0x10"}, {"what": "nosuch"}, {"what": "0x90000000"}, {"what": 5},
+                                       {"what": "0x80001000", "length": "8"}, {"what": "café"}, {"what": "0x80001000", "length": 8.5},
+                                       {"what": "0x80001000", "extra": 1}, {"what": ""}])
+def test_read_data_left_to_the_app(image, arguments):
+    answers(image, "read_data", arguments)

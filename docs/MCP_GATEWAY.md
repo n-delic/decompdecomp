@@ -41,8 +41,8 @@ the SQLite databases, read-only:
   say;
 - `get_context`: the unit's latest header, else the project's, from the compressed header store;
 - `guide`. The app sends every topic's text once per platform (`tool_reader.guides`), plus the tools' extended help.
-- `search_notes`, `resolve_addresses` and some sections of `get_function` (`gateway/src/native/more.rs`): `draft`,
-  `matched` and `history`; `summary` of a function that isn't open; `quality` and `experiment` of a function nothing
+- `search_notes`, `resolve_addresses`, `read_data` and some sections of `get_function` (`gateway/src/native/more.rs`):
+  `draft`, `matched` and `history` (pages read from an offset included); `summary` of a function that isn't open; `quality` and `experiment` of a function nothing
   was saved for. They read the project's database and the catalog's agent names, and answer exactly as
   `network.py`, `app/address_lookup.py` and `app/agent_tokens.py` do. What each leaves to the reader and the app:
   - `search_notes`: a query that matches nothing and that Python would quote differently (both quote marks, a
@@ -53,13 +53,24 @@ the SQLite databases, read-only:
   - `get_function`: every other section; `summary` of an open function (its stub, closer-profile and neighbour-level
     hints come from the app's analysis); `quality` or `experiment` once anything was saved for the function (a
     report, a checkpoint, a planned experiment) or one of its last 20 notes could read as a concern (or isn't ASCII);
-    `matched` over a page (40,000 characters once fenced) or read from an offset; `history` longer than the page
-    `limit` allows or read from an offset; a name that isn't exactly a stored name.
+    a name that isn't exactly a stored name; arguments of another type. Paging (`start`, `limit`) is the app's own
+    arithmetic, by characters.
+  - `read_data`: a ROM project's address that lies inside one of its split segments (the app reads the image at that
+    segment's offset); the bytes come from the original image file, read as the app reads it. The app describes the
+    image (`app/tool_reader.py` `_projects`: file, segments, byte order, the console's RAM). Left to the app: an address
+    outside every segment (the loaded images' raw data, unbacked memory and `.bss` have their own messages), a name
+    that doesn't resolve, a name or length that isn't plain ASCII or an integer, forks.
 - Not native, and why. `file_status`, `read_file`, `search_code` and `standins_for` answer forks only, which the gateway
-  never serves; for any other project the app says the tool isn't offered. `read_data` reads the original image and
-  decodes it with the console's symbol table and processor; `get_class`, `guess_struct` and `get_boundary_evidence`
-  run the disassembler and the analyses over every function (vtables, loads and stores through pointers, branch
-  targets). Those stay with the reader and the app until that analysis is in Rust.
+  never serves; for any other project the app says the tool isn't offered. `get_class` (recovering classes from every
+  constructor's vtable stores: `classes.py`, 440 lines over the engine's cross-reference and bank scoping),
+  `guess_struct` (`structs.py` and `arch/mips_fields.py`: loads and stores through pointers across every function that
+  shares a type, then the matched code's declarations) and `get_boundary_evidence` need MIPS decoding and those
+  analyses, none of which exist in Rust yet. The other `get_function` sections (`brief`, `notes`, `declarations`,
+  `compiler`, `layouts`, `all`, `candidate`, `warnings`, `work`) are cut from the full brief, which runs about thirty
+  analyses (wrapper contracts, return contracts, SDK evidence, compiler preflight, neighbour profiles, source
+  checks, the helper's own candidate) after the base text; the `notes` block ends wherever the next of those begins,
+  so no section can be answered without all of them. `summary` of an open function needs the neighbours' compiler
+  level and the saved closer attempts.
 
 Each reply is exactly what the app's handler gives: the same SQL, Python's number formatting, `json.dumps` and
 `splitlines`, and its regular expressions (fancy-regex for the lookarounds). `tests/test_gateway_native.py` and
@@ -68,11 +79,11 @@ Each reply is exactly what the app's handler gives: the same SQL, Python's numbe
 - 2,410 of 2,410 `get_assembly`, `get_context` and `guide` calls agreed. That covers every function's default view,
   pages, symbol and mismatch focus, display columns hidden and kept, every unit's header, and every guide topic.
 - `get_assembly` took a median of 4.5 ms in the gateway, against 8.9 ms in an idle app.
-- On copies of three ROM projects (1,292 to 2,747 functions, up to 28,632 notes), 7,319 of 7,319 calls of
-  `search_notes`, `resolve_addresses` and `get_function` agreed byte for byte; the gateway answered 6,733 of them and
-  declined the rest as described below. Medians in an idle app: `resolve_addresses` 6.0 ms in the gateway against
-  10.6 ms, `get_function` 5.5 ms against 10.6 ms, `search_notes` 11 ms against 16 ms (SQLite's scan of the notes
-  decides that one; the gain is that it answers while the app is busy).
+- On copies of three ROM projects (1,292 to 2,747 functions, up to 28,632 notes), 11,219 of 11,219 calls of
+  `search_notes`, `resolve_addresses`, `get_function` and `read_data` agreed byte for byte; the gateway answered 10,301
+  of them and declined the rest as described below. Medians in an idle app, gateway against app: `resolve_addresses`
+  5.5 ms against 10.0, `get_function` 5.1 against 9.6, `read_data` 4.9 against 9.0, `search_notes` 10 against 15
+  (SQLite's scan of the notes decides that one; the gain is that it answers while the app is busy).
 
 - The app sends what only it knows over the gateway's standard input every second, and at once when a handshake
   or investigation starts (`app/tool_reader.py` routes):

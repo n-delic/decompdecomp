@@ -335,7 +335,7 @@ def routes(net, manager, settings, jobs=None) -> dict:
 
 # The tools the gateway answers itself (gateway/src/native.rs TOOLS).
 GATEWAY_TOOLS = ("get_claims", "list_functions", "project_info", "get_assembly", "get_context", "guide", "claim_function",
-                 "search_notes", "resolve_addresses", "get_function")
+                 "search_notes", "resolve_addresses", "get_function", "read_data")
 
 
 def _hidden(net, helpers: dict) -> dict:
@@ -444,6 +444,16 @@ def _projects(net, slugs) -> dict:
                          "info_tail": tail}
             try:  # (guide's platform: the overview's, its console's id)
                 out[slug]["platform"] = net.console(proj).id
+            except Exception:
+                pass
+            try:  # (read_data: the original image and what reads it, core.py _rom and reader)
+                if out[slug]["fork"] or "root" not in proj.keys():
+                    raise ValueError("no image")
+                low, high = net.console(proj).ram
+                out[slug]["read"] = {
+                    "file": str(Path(proj["root"]) / cfg["rom"]["file"]),
+                    "segments": [[int(s["rom_start"]), int(s["rom_end"]), int(s["vram"])] for s in cfg["segments"]],
+                    "big_endian": bool(cfg.get("big_endian", True)), "ram": [int(low), int(high)]}
             except Exception:
                 pass
         except Exception:  # a project removed meanwhile: the app answers its helpers

@@ -398,6 +398,24 @@ static GENERATED: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock:
 
 // ------------------------------------------------------------------------------------------------ get_function
 
+/// agent_tokens.function_view's paging of a supporting section (characters, as Python slices them): the text itself when
+/// it fits one page read from the start, else the page with its header.
+fn page(text: String, start: i64, limit: i64) -> String {
+    let start = start.max(0) as usize;
+    let limit = limit.clamp(200, 12000) as usize;
+    let length = text.chars().count();
+    if start == 0 && length <= limit {
+        return text;
+    }
+    let end = length.min(start.saturating_add(limit));
+    let shown: String = text.chars().skip(start).take(end.saturating_sub(start)).collect();
+    let next = if end < length { end.to_string() } else { "end".to_string() };
+    format!(
+        "Reference page {start}:{end} of {length} characters; next start={next}. This may contain partial code; \
+         get_candidate returns complete editable C.\n{shown}"
+    )
+}
+
 /// agent_tokens.function_view for the sections that read the function's own rows alone: `summary` of a function that
 /// isn't open, `draft`, `matched`, `history`, and `quality` and `experiment` of one nothing was saved for. The paged reading of a long text or one asked from an offset, and every other section, are the app's.
 pub(super) fn get_function(db: &Connection, slug: &str, arguments: &Value) -> Option<String> {
@@ -439,10 +457,7 @@ pub(super) fn get_function(db: &Connection, slug: &str, arguments: &Value) -> Op
         ));
     }
     if section == "history" {
-        let limit = integer(arguments, "limit", 6000)?;
-        let text = history_text(db, *id)?;
-        // (a longer text, or one read from an offset, is paged by the app)
-        return if start <= 0 && text.chars().count() as i64 <= limit.clamp(200, 12000) { Some(text) } else { None };
+        return Some(page(history_text(db, *id)?, start, integer(arguments, "limit", 6000)?));
     }
     if section == "experiment" || section == "quality" {
         return saved_nothing(db, *id, section, start, integer(arguments, "limit", 6000)?);
@@ -469,11 +484,11 @@ pub(super) fn get_function(db: &Connection, slug: &str, arguments: &Value) -> Op
         Some(source) => format!("```c\n{source}\n```"),
         None => "No verified matched source; use section=candidate for the current attempt.".into(),
     };
-    // (a matched function's C is paged only when asked to or over what a tool can return: the app's)
+    // (a matched function's C is paged only when asked to or over what a tool can return)
     if start <= 0 && shown.chars().count() <= 40000 {
         Some(shown)
     } else {
-        None
+        Some(page(shown, start, integer(arguments, "limit", 6000)?))
     }
 }
 
@@ -510,12 +525,7 @@ fn saved_nothing(db: &Connection, function: i64, section: &str, start: i64, limi
         "Agent concerns are hypotheses, not semantic proofs. Alternatives retain their recorded scores; compile and judge \
          them again in the current context. Best C and exact-match status are unchanged."
     };
-    // (a longer text or one read from an offset is paged by the app)
-    if start <= 0 && text.chars().count() as i64 <= limit.clamp(200, 12000) {
-        Some(text.to_string())
-    } else {
-        None
-    }
+    Some(page(text.to_string(), start, limit))
 }
 
 /// agent_tokens.tried_summary and agent_tokens.history, joined as `_function_view` does for section=history.
@@ -625,6 +635,17 @@ mod tests {
     }
 
     #[test]
+    fn floats_print_as_percent_g() {
+        for (value, python) in [(1.0, "1"), (0.5, "0.5"), (123456.0, "123456"), (1234567.0, "1.23457e+06"), (0.0001, "0.0001"),
+                                (0.00001234, "1.234e-05"), (-2.5, "-2.5"), (0.0, "0"), (-0.0, "-0"), (9.999995, "10"),
+                                (999999.5, "1e+06"), (100000.0, "100000"), (3.14159265, "3.14159"), (1e-6, "1e-06")] {
+            assert_eq!(percent_g(value), python, "{value}");
+        }
+        assert_eq!(percent_g(f64::NAN), "nan");
+        assert_eq!(percent_g(f64::NEG_INFINITY), "-inf");
+    }
+
+    #[test]
     fn repr_follows_pythons_quoting_for_plain_text() {
         assert_eq!(repr("abc").as_deref(), Some("'abc'"));
         assert_eq!(repr("it's").as_deref(), Some("\"it's\""));
@@ -642,3 +663,105 @@ mod tests {
         assert_eq!(ago(&Py::Str("x".into())), None);
     }
 }
+
+// ---------------------------------------------------------------------------------------------------- read_data
+
+/// Python's `format(value, "g")`: six significant digits, no trailing zeros, an exponent below 1e-4 and from 1e6.
+fn percent_g(f: f64) -> String {
+    if f.is_nan() {
+        return "nan".into();
+    }
+    if f.is_infinite() {
+        return (if f > 0.0 { "inf" } else { "-inf" }).into();
+    }
+    let sign = if f.is_sign_negative() { "-" } else { "" };
+    if f == 0.0 {
+        return format!("{sign}0");
+    }
+    let magnitude = f.abs();
+    let scientific = format!("{magnitude:.5e}");
+    let (mantissa, exponent) = scientific.split_once('e').expect("an exponent");
+    let exponent: i32 = exponent.parse().expect("a number");
+    let trim = |text: &str| -> String {
+        if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.').to_string() } else { text.to_string() }
+    };
+    if !(-4..6).contains(&exponent) {
+        return format!("{sign}{}e{}{:02}", trim(mantissa), if exponent < 0 { '-' } else { '+' }, exponent.abs());
+    }
+    let places = (5 - exponent) as usize;
+    format!("{sign}{}", trim(&format!("{magnitude:.places$}")))
+}
+
+/// Network.read_data for a ROM project, when the address lies in a split segment of the image (the engine's reader
+/// then reads the ROM at that segment's offset). Bytes outside any segment (the loaded images' raw data, unbacked
+/// memory), a name that doesn't resolve, and arguments of another type are the app's.
+pub(super) fn read_data(db: &Connection, project: &Project, arguments: &Value) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    if !only(arguments, &["what", "length"]) {
+        return None;
+    }
+    let what = arguments.get("what")?.as_str()?;
+    let length = integer(arguments, "length", 64)?;
+    let image = project.read.as_ref()?;
+    if !plain(what) {
+        return None;
+    }
+    let what = what.trim_matches(' ');
+    let symbols = super::symbols_for(db, project.id)?;
+    let literal = pattern(&DATA_ADDRESS, r"^(?:0x(?=[0-9A-Fa-f]{1,8}$)|(?=[0-9A-Fa-f]{8}$))([0-9A-Fa-f]+)$");
+    let address = match literal.captures(what).ok()? {
+        Some(found) => i64::from_str_radix(found.get(1)?.as_str(), 16).ok()?,
+        None => symbols.resolve(what)?,
+    };
+    let length = length.clamp(4, 512);
+    let head = format!("{} at 0x{address:08X}", symbols.label(address));
+    let segment = image
+        .segments
+        .iter()
+        .find(|(start, end, vram)| *vram <= address && address + length <= vram + (end - start))?;
+    let at = segment.0 + address - segment.2;
+    let data = {
+        let mut file = std::fs::File::open(&image.file).ok()?;
+        let size = file.metadata().ok()?.len() as i64;
+        if at < 0 {
+            return None;
+        }
+        let wanted = (size - at).clamp(0, length) as usize;
+        let mut buffer = vec![0u8; wanted];
+        if wanted > 0 {
+            file.seek(SeekFrom::Start(at as u64)).ok()?;
+            file.read_exact(&mut buffer).ok()?;
+        }
+        buffer
+    };
+    let mut out = vec![head];
+    for (i, chunk) in data.chunks(16).enumerate() {
+        let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
+        let text: String = chunk.iter().map(|&c| if (32..127).contains(&c) { c as char } else { '.' }).collect();
+        out.push(format!("  {:08X}: {:<47}  {text}", address + (i * 16) as i64, hex.join(" ")));
+    }
+    let words: Vec<u32> = data
+        .chunks_exact(4)
+        .map(|w| {
+            let bytes = [w[0], w[1], w[2], w[3]];
+            if image.big_endian { u32::from_be_bytes(bytes) } else { u32::from_le_bytes(bytes) }
+        })
+        .collect();
+    let (low, high) = image.ram;
+    let pointers: Vec<String> = words
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| low <= **w as i64 && (**w as i64) < high)
+        .map(|(i, w)| format!("+0x{:X}: {}", 4 * i, symbols.label(*w as i64)))
+        .collect();
+    if !pointers.is_empty() {
+        out.push(format!("words that look like addresses: {}", pointers.iter().take(16).cloned().collect::<Vec<_>>().join(", ")));
+    }
+    let floats: Vec<f64> = words.iter().take(8).map(|w| f32::from_bits(*w) as f64).collect();
+    if floats.iter().any(|f| 1e-6 < f.abs() && f.abs() < 1e7) {
+        out.push(format!("as f32: {}", floats.iter().map(|f| percent_g(*f)).collect::<Vec<_>>().join(", ")));
+    }
+    Some(out.join("\n"))
+}
+
+static DATA_ADDRESS: std::sync::OnceLock<fancy_regex::Regex> = std::sync::OnceLock::new();
