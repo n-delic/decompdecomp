@@ -83,13 +83,28 @@ def serve(judge, source=None, sink=None) -> None:
                 break
 
 
+def attach_room(net, slug, client=None):
+    """Give this judge process the project's link to the room host, without its sync threads (the app's own link keeps those): the
+    Search's `_score` then takes the room path it takes in the app, `deep_room.submit` for an exact candidate (the host verifies it on
+    its own ROM) and `deep_room.best` for an improvement (queued in the project, sent now, retried by the app's link when the host
+    is away). Failing to attach is an error, never a silent local-only search: a room member's work must reach the host."""
+    from ..network import NetworkError
+    info = json.loads(net.project_row(slug, sync=False)['config']).get('link') or {}
+    if not all(info.get(key) for key in ('url', 'room', 'token', 'member')):
+        raise NetworkError(f'{slug} is searched as a room project, but its saved link to the host is incomplete.')
+    net._open_link(slug, info, client=client, start=False)
+
+
 class NetJudge:
     """One function's judge on the app's engine. The engine, the Search and the agent are the ones the Deep Permuter's worker makes."""
 
     @classmethod
-    def open(cls, db_path, workspace, slug, name, shared_history=False):
+    def open(cls, db_path, workspace, slug, name, shared_history=False, room=False):
         from .engine import RomNetwork
-        return cls(RomNetwork(db_path, Path(workspace)), slug, name, shared_history)
+        net = RomNetwork(db_path, Path(workspace))
+        if room:
+            attach_room(net, slug)
+        return cls(net, slug, name, shared_history)
 
     def __init__(self, net, slug, name, shared_history=False):
         from . import deep_permuter
@@ -171,11 +186,12 @@ def main(argv=None) -> int:
     parser.add_argument('--workspace', required=True)
     parser.add_argument('--slug', required=True)
     parser.add_argument('--function', required=True)
+    parser.add_argument('--room', action='store_true', help='the project is linked to a room: open its link to the host (no sync threads)')
     parser.add_argument('--shared-history', action='store_true', help='the Rust process writes the function\'s records as well')
     args = parser.parse_args(argv)
     logging.basicConfig(stream=sys.stderr, level=logging.INFO)
     stdout, sys.stdout = sys.stdout, sys.stderr  # whatever else prints stays out of the protocol
-    serve(NetJudge.open(args.db, args.workspace, args.slug, args.function, args.shared_history), sys.stdin, stdout)
+    serve(NetJudge.open(args.db, args.workspace, args.slug, args.function, args.shared_history, args.room), sys.stdin, stdout)
     return 0
 
 

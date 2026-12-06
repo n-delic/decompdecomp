@@ -492,12 +492,19 @@ def _describe_start(event, judge):
     return line, warning
 
 
+def rooms_enabled():
+    """Whether the Rust search may take a function of a project linked to a friend's room. Off by default until a real room has been
+    searched this way: the child has no link to the host, so it hands every verdict to the app's judge worker, which holds the link
+    (deep_judge_worker `--room`) and sends matches and improvements through the same `deep_room` path the Python search uses."""
+    return os.environ.get('DECOMP_RUST_ROOMS', '').strip().lower() in ('1', 'on', 'yes', 'true')
+
+
 def _eligible(net, slug, rank_candidates, all_repairs):
     """Why this search stays in Python, or ''. The child searches a ROM project's own database; the rest of what the Python search
     does for a room, an imported build or a ranked order is not in its protocol yet. An all-repairs pass is the library's own
     `all_repairs` profile (`--search-profile`), so it needs a gateway that takes that flag and the library's engine to run it."""
-    if slug in getattr(net, 'links', ()):
-        return 'a room search needs the host'
+    if slug in getattr(net, 'links', ()) and not rooms_enabled():
+        return 'a room search needs the host (DECOMP_RUST_ROOMS=on lets the Rust search take it)'
     if net.fork_slug(slug):
         return 'imported builds are searched in Python'
     if rank_candidates and not _rank_supported():
@@ -964,6 +971,8 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
     # and compares, so a match is what the app says is byte-identical and every attempt is written by the code that always did.
     judge_argv = [process_names.python('deep-judge', slug), '-m', 'decompnet.app.deep_judge_worker', '--db', str(net.store.path),
                   '--workspace', str(net.workspace), '--slug', slug, '--function', name]
+    if slug in getattr(net, 'links', ()):
+        judge_argv.append('--room')  # the judge worker opens the room's link itself: matches and improvements reach the host through it
     if all_repairs:  # every known repair once per function, no random rewriting: the library's profile, as in the Python pass
         command += engine + ['--search-profile', 'all_repairs']
     else:
@@ -1027,6 +1036,7 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
         process = _start(exe, command, environment)
         _loop(process, process.events, process.errors, state, function_log, minutes, max_variants, started)
         result = _result(net, slug, name, fn, state, function_log, started)
+        _room_note(net, slug, name, fn, result, function_log)
         return result
     except Unavailable as error:
         error.tested = max(error.tested, state['tried'])
@@ -1142,7 +1152,12 @@ def _result(net, slug, name, before, state, function_log, started):
         function_log(f"Warning: the function's saved state could not be read after the search ({error}); the result is the search's own.")
         current = {'status': 'open', 'best_score': state['best'] if state['best'] is not None else before['best_score']}
     matched = current['status'] == 'matched'
-    if done['reason'] == 'match' and not matched and state['match']:
+    in_room = slug in getattr(net, 'links', ())
+    if done['reason'] == 'match' and not matched and state['match'] and in_room:
+        # The judge worker already sent the exact candidate to the host (deep_room.submit), which verifies it on its own ROM and
+        # tells every member; sending it again here would only make the host verify it twice.
+        function_log('The match was sent to the room host for verification; it counts when the host confirms it.')
+    elif done['reason'] == 'match' and not matched and state['match']:
         matched = _rejudge(net, slug, name, before, state['match'])
         try:
             current = _stored(net, slug, name)
@@ -1155,6 +1170,27 @@ def _result(net, slug, name, before, state, function_log, started):
             'starting_score': before['best_score'], 'best_score': current['best_score'],
             'improvements': int(current['best_score'] is not None and (before['best_score'] is None or current['best_score'] < before['best_score'])),
             'elapsed': round(time.monotonic() - started, 1)}
+
+
+def _room_note(net, slug, name, fn, result, function_log):
+    """A search of a room's function ends with one note to the host, as the Python search's does (`deep_permuter._run`): what the turn
+    did, so the room's feed has one line per turn. Advisory: a host that cannot be reached never changes the search's result."""
+    link = getattr(net, 'links', {}).get(slug)
+    if link is None or not result.get('tested'):
+        return
+    from . import deep_room
+    if deep_room.offline(link):
+        return
+    text = (f"Deep permuter: score {result.get('starting_score')} → {result.get('best_score')}; "
+            f"{result.get('improvements', 0)} improvements; {result.get('tested', 0)} candidates tested; "
+            f"{result.get('skipped', 0)} cached skips; {result.get('rejected', 0)} rejected; "
+            f"{round(result.get('elapsed') or 0)}s elapsed. {result.get('reason')}.")
+    try:
+        agent, _ = net.local_agent(f"permuter-{fn['id']}")
+        link.call('/collab/note', agent, function=name, text=text, score_before=result.get('starting_score'),
+                  score_after=result.get('best_score'))
+    except NetworkError as error:
+        function_log(f'The room host could not take the turn note: {error}')
 
 
 def _rejudge(net, slug, name, fn, match):

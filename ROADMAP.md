@@ -5073,6 +5073,16 @@ Portable-save Git setup shares the Save location panel. Create repository adds G
 Done: bounded MIPS return-register reaching definitions (including branch-likely slots/traps), direct-caller use summaries, diagnostic-only final-guard/partial-return plus scalar-lifetime pairs even when the first edit regresses, mapped middle quotient sites and heuristic depth ranking, scoped negative diagnostics and seed-free private replay with independent linked verification. Narrow generated void-to-word return hypotheses now use existing autopilot/deep search to stage caller declarations, verify affected linked bytes and the complete image without assembly fallback, and publish normal match bundles atomically. Ambiguous callers stay diagnostic. No new UI. See docs/REVIEWED_SEARCH_SEEDS.md. Non-MIPS return-path readers, broader private-prototype shapes, imported builds and room guests remain explicit gaps; ordinary repairs remain available.
 
 
+### Rooms in Rust
+
+- Done: a project linked to a room can be searched by the Rust deep-permute child (`DECOMP_RUST_ROOMS=on`, off by default until a real
+  room has been searched this way): the judge worker holds the project's link and sends exact candidates and improvements through the
+  Python `deep_room` path, and the supervisor posts the turn's note (docs/RUST_ROOMS.md).
+- To do: git-source rooms (GameCube/Wii, DS, PC, forks) are still searched in Python (the child has no source-tree host protocol).
+- To do: a Rust room host (`host_app`) and a Rust guest `Link` need the app's `Network` layer (claims, attempt verification, notes,
+  knowledge, events, membership) in Rust first; docs/RUST_ROOMS.md says why they were not started.
+- To do: switch `DECOMP_RUST_ROOMS` on by default after a search through a real tunnel with a host on another release.
+
 ### Room match reconciliation
 
 - Done: host-requested ROM match inventories, target/location comparison, missing source/header/compiler bundle transfer, host byte verification, per-client/function outcomes, stale pending cleanup, Stop and drawer reattachment. Online clients advertise support through the independent heartbeat; offline/older clients are reported.
