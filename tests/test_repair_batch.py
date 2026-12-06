@@ -115,3 +115,36 @@ def test_the_library_answers_like_registry_run():
         assert different == []
     finally:
         monkey.undo()
+
+
+def test_shared_body_sends_each_context_once_in_order():
+    source, header = 'int f(void) { return 0; }', 'int g(void);'
+    requests = [
+        {'module': 'a', 'context': {'source': source, 'name': 'f'}},
+        {'module': 'b', 'context': {'source': source, 'name': 'f', 'header': header}},
+        {'module': 'c', 'context': {'name': 'f', 'source': source}},
+        {'module': 'd', 'context': {'source': source, 'name': 'f', 'flags': ['-O2']}},
+        {'module': 'e', 'context': {'source': source, 'name': 'f', 'flags': ['-O2']}},
+    ]
+    body = repair_batch.shared_body(requests)
+    assert [r['context'] for r in body['requests']] == [0, 1, 0, 2, 2]
+    assert [r['module'] for r in body['requests']] == ['a', 'b', 'c', 'd', 'e']
+    assert body['contexts'][1] == {'source': source, 'name': 'f', 'header': header}
+
+
+def test_an_older_library_is_asked_with_the_plain_array(monkeypatch):
+    """A library without the shared form answers it with an error object: the batch asks again with the array, and keeps doing so."""
+    sent = []
+
+    def fake_call(run, free, payload, threads):
+        sent.append('shared' if isinstance(payload, dict) else 'array')
+        if isinstance(payload, dict):
+            return {'error': 'the requests are a JSON array of objects', 'kind': 'request'}
+        return [{'children': []} for _ in payload]
+
+    monkeypatch.setattr(repair_batch, '_STATE', {'call': (None, None)})
+    monkeypatch.setattr(repair_batch, '_call', fake_call)
+    requests = [{'module': 'a', 'context': CONTEXT}] * 2
+    assert repair_batch.run_many(requests) == [{'children': []}] * 2
+    assert repair_batch.run_many(requests) == [{'children': []}] * 2
+    assert sent == ['shared', 'array', 'array']

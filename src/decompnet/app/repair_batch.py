@@ -55,21 +55,54 @@ def available():
     return _library() is not None
 
 
-def run_many(requests, threads=THREADS):
-    """The library's answers to `requests` ([{'module', 'context', 'tag'}]), in order, or None when it can't be asked."""
-    library = _library()
-    if library is None:
-        return None
-    run, free = library
-    body = json.dumps(requests, ensure_ascii=False).encode('utf-8')
+def shared_body(requests):
+    """`requests` as the library's shared-context form, `{"contexts": [...], "requests": [{"module", "context": <index>}]}`.
+
+    Every repair of a pass gets the same source and header (a 20-function pass sent 144 MB of JSON, almost all of it those texts
+    again), so each distinct context goes once and the library parses and encodes it once."""
+    contexts, index, out = [], {}, []
+    for request in requests:
+        context = request.get('context', {})
+        # A pass hands its repairs the very same text objects, so a text is known by identity (all of them are alive for the
+        # call); anything else is small and compared by value.
+        key = tuple(sorted((k, ('s', id(v)) if isinstance(v, str) else ('j', json.dumps(v, sort_keys=True))) for k, v in context.items()))
+        at = index.get(key)
+        if at is None:
+            at = index[key] = len(contexts)
+            contexts.append(context)
+        out.append({**request, 'context': at})
+    return {'contexts': contexts, 'requests': out}
+
+
+def _call(run, free, payload, threads):
+    body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
     size = ctypes.c_size_t(0)
     pointer = run(body, len(body), threads, ctypes.byref(size))
     if not pointer:
         return None
     try:
-        answers = json.loads(ctypes.string_at(pointer, size.value).decode('utf-8'))
+        return json.loads(ctypes.string_at(pointer, size.value).decode('utf-8'))
     finally:
         free(pointer, size.value)
+
+
+def run_many(requests, threads=THREADS):
+    """The library's answers to `requests` ([{'module', 'context', 'tag'}]), in order, or None when it can't be asked.
+
+    Sent in the shared-context form; a library from before it answers that with an error object, and is then asked with the plain
+    array from then on."""
+    library = _library()
+    if library is None:
+        return None
+    run, free = library
+    answers = None
+    if _STATE.get('shared', True):
+        answers = _call(run, free, shared_body(requests), threads)
+        if not isinstance(answers, list):
+            _STATE['shared'] = False
+            answers = None
+    if answers is None:
+        answers = _call(run, free, requests, threads)
     return answers if isinstance(answers, list) and len(answers) == len(requests) else None
 
 
