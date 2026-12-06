@@ -5,7 +5,7 @@
 # by hand, `curl -sL <url> | shasum -a 256` gives the checksum.
 [source]
 repository = "RetroReversing/decomp-repair"
-version = "0.6.760"
-ref = "7ea1469996cd5a3dda8df636c7b393baad55ed5b"
-url = "https://github.com/RetroReversing/decomp-repair/archive/7ea1469996cd5a3dda8df636c7b393baad55ed5b.tar.gz"
-sha256 = "50cb2141571399d833d8a621bd8473d2c9067d1237bcdf6638d23581ac048b7a"
+version = "0.6.761"
+ref = "3a77a494c47ddb7df392bd4b7166b87739b86649"
+url = "https://github.com/RetroReversing/decomp-repair/archive/3a77a494c47ddb7df392bd4b7166b87739b86649.tar.gz"
+sha256 = "43624162a43ece81b92887aeb97f1647e7ddc479026567d31732cde5c9f102b2"
