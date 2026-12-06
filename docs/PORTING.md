@@ -1240,6 +1240,12 @@ each differing picture as console, port and difference. What it can't do: the em
 the browser build still have no pixel reference; a game that needs its own seeds replayed (a port-only override, `PORT_SEED_REPLAY`)
 still shows those pictures as differences until it has one.
 
+Its Settings (frames to run, controller script, shift allowed and "Draw random numbers only where the game asks") are kept
+per project (`/api/picture-check/options`, `picture_check.options`), so they are what the last session left when the tab is
+opened again. The last box is lockstep: `compare_run(lockstep=True)` stops the console's idle thread and the port's from drawing
+random numbers on their own (see "Lockstep with the emulator" below), so a scene that differs only by chance matches; the run's
+saved settings record it.
+
 ### Renderer fixes borrowed from a LibUltraShip project
 
 The MIT-licensed turnbuckle-dive (soulsdweeb212) patches LibUltraShip's Fast3D for an N64 game with

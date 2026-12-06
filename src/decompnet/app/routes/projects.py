@@ -641,6 +641,11 @@ def register(app: App) -> None:
             return {"job": jobs.start("picture-check", lambda log: picture_check.check(net, slug, tasks, text, tolerance, pace, lockstep, log=log),
                                       project=slug)}
 
+    def p_picture_options(slug, request, data):
+        """The Check pictures settings kept per project (app/picture_check.py `options`)."""
+        from .. import picture_check
+        return {"options": picture_check.options(net, slug, data if request.method == "POST" else None)}
+
     def p_byte_order_check(slug, request, data):
         """Check byte order: the instrumented port played with a scripted controller, the lines that read bytes written
         at another size listed (port/byte_order_build.py), in the background; Stop ends the run."""
@@ -1911,6 +1916,7 @@ def register(app: App) -> None:
         "/api/render-scan": (p_render_scan, ["GET", "POST"]),
         "/api/picture-check": (p_picture_check, ["POST"]),
         "/api/byte-order-check": (p_byte_order_check, ["GET", "POST"]),
+        "/api/picture-check/options": (p_picture_options, ["GET", "POST"]),
         "/api/picture-check/image": (g_picture_image, ["GET"]),
         "/api/state-check": (p_state_check, ["POST"]),
         "/api/sound-check": (p_sound_check, ["POST"]),

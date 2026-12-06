@@ -74,6 +74,32 @@ def stalled(results: list[dict]) -> str | None:
     return None
 
 
+OPTIONS_KEY = "picture-check-options:{}"
+
+
+def options(net, slug: str, save: dict | None = None) -> dict:
+    """The panel's settings for this project (frames, controller script, shift, lockstep): saved with `save`, read without,
+    so a project's choices outlast the page. Values are checked as a run checks them."""
+    project = net.project_row(slug, sync=False)
+    store = net.project_store(project["id"])
+    key = OPTIONS_KEY.format(project["id"])
+    if save is not None:
+        try:
+            tasks, tolerance = int(save.get("tasks") or 6000), int(save.get("tolerance") if save.get("tolerance") not in (None, "") else TOLERANCE)
+        except (TypeError, ValueError):
+            raise NetworkError("How far to run and the tolerance are numbers") from None
+        saved = {"tasks": min(max(tasks, 700), 60000), "tolerance": min(max(tolerance, 0), 8),
+                 "input": str(save.get("input") or "")[:20000], "lockstep": bool(save.get("lockstep"))}
+        with store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps(saved)))
+        return saved
+    row = store.one("SELECT value FROM settings WHERE key=?", key)
+    try:
+        return json.loads(row["value"]) if row else {}
+    except ValueError:
+        return {}
+
+
 def check(net, slug: str, tasks: int = 6000, inputs: str = "", tolerance: int = TOLERANCE, pace: bool = True,
           lockstep: bool = False, log=print) -> dict:
     """Run the comparison (a background job): the summary, saved in results_file."""

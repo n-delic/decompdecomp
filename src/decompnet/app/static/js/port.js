@@ -181,6 +181,7 @@ function renderPortReadiness(report) {
   renderRecompileDiscoveries(report.recomp);
   portRenderedSlug = S.slug;
   attachPlay(report.play);
+  if (report.pictures_available && picturesOptionsSlug !== S.slug) { picturesOptionsSlug = S.slug; loadPictureOptions(S.slug); }
   renderTraceCard(report);
   const todo = $("portBlockers");
   todo.replaceChildren(...report.blockers.map((b) => { const li = document.createElement("li"); li.textContent = b; return li; }));
@@ -550,6 +551,7 @@ async function loadPortReadiness() {
   const slug = S.slug, epoch = ++portEpoch, log = $("portWork");
   loadDevBoot();
   loadInspectorEditor();
+  wirePictureOptions();
   if (portBuild.slug !== slug) {
     portBuild = {slug, mode: "compatibility", runtime: "wasm", exportable: true};
     $("portBuildChoices").hidden = true;
@@ -947,6 +949,41 @@ async function stopScan() {
    started again (report.play.pictures_job). */
 let picturesJob = null;
 
+/* The settings are kept per project (/api/picture-check/options): read when the panel is drawn, saved when one changes.
+   A reply for a project the user has left is dropped. */
+let picturesOptionsSlug = null;  // the project whose saved settings the fields show: read once, then the fields are the truth
+const picturesFields = { tasks: "portPicturesTasks", input: "portPicturesInput", tolerance: "portPicturesTolerance", lockstep: "portPicturesLockstep" };
+
+function picturesBody() {
+  return { tasks: Number($("portPicturesTasks").value) || 6000, input: $("portPicturesInput").value || "",
+           tolerance: Number($("portPicturesTolerance").value), lockstep: !!$("portPicturesLockstep")?.checked };
+}
+
+async function loadPictureOptions(slug) {
+  try {
+    const { options } = await api("/api/picture-check/options?slug=" + encodeURIComponent(slug));
+    if (S.slug !== slug || !options) return;
+    for (const [key, id] of Object.entries(picturesFields)) {
+      const field = $(id);
+      if (!field || options[key] === undefined) continue;
+      if (field.type === "checkbox") field.checked = !!options[key]; else field.value = options[key];
+    }
+  } catch (error) { /* the defaults stay; a run still works */ }
+}
+
+async function savePictureOptions() {
+  const slug = S.slug;
+  try { await api("/api/picture-check/options", { method: "POST", body: { slug, ...picturesBody() } }); }
+  catch (error) { toast(error.message); }
+}
+
+function wirePictureOptions() {
+  for (const id of Object.values(picturesFields)) {
+    const field = $(id);
+    if (field && !field.dataset.saves) { field.dataset.saves = "1"; field.addEventListener("change", savePictureOptions); }
+  }
+}
+
 async function checkPictures(existing = null) {
   if (picturesJob) return;
   const slug = S.slug, log = $("portPicturesLog"), stop = $("portPicturesStop");
@@ -957,8 +994,7 @@ async function checkPictures(existing = null) {
   const finish = beginWork(log, "Comparing the port's pictures with the console's", [$("portPictures")], "Compared.");
   if (existing?.progress) updateWorkProgress(log, existing.progress);
   try {
-    const body = { slug, tasks: Number($("portPicturesTasks").value) || 6000, input: $("portPicturesInput").value || "",
-                   tolerance: Number($("portPicturesTolerance").value), lockstep: !!$("portPicturesLockstep")?.checked };
+    const body = { slug, ...picturesBody() };
     const result = existing ? { job: existing.id } : await api("/api/picture-check", { method: "POST", body });
     if (result.job) { picturesJob = result.job; await followJob(result.job, log, null, () => S.slug === slug); }
   } catch (error) {

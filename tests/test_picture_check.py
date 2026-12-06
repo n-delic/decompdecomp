@@ -210,3 +210,32 @@ def test_check_passes_lockstep_to_the_comparison_and_keeps_it_in_the_settings(tm
     assert json.loads(picture_check.results_file(tmp_path).read_text())["settings"]["lockstep"] is True
     picture_check.check(Net(), "x", 6000, "", 3, True, log=lambda *a: None)
     assert seen["lockstep"] is False
+
+
+def test_the_panels_options_are_kept_per_project_and_checked():
+    """The settings (frames, controller script, shift, lockstep) outlast the page, one set per project."""
+    import contextlib
+    import sqlite3
+
+    from decompnet.network import NetworkError
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+
+    class Store:
+        def one(self, sql, *args):
+            return db.execute(sql, args).fetchone()
+
+        @contextlib.contextmanager
+        def tx(self):
+            yield db
+
+    net = type("Net", (), {"project_row": lambda self, slug, sync=True: {"id": slug}, "project_store": lambda self, pid: Store()})()
+    assert picture_check.options(net, "a") == {}
+    saved = picture_check.options(net, "a", {"tasks": "3000", "input": "300:START", "tolerance": 2, "lockstep": True})
+    assert saved == {"tasks": 3000, "input": "300:START", "tolerance": 2, "lockstep": True}
+    assert picture_check.options(net, "a") == saved and picture_check.options(net, "b") == {}
+    assert picture_check.options(net, "a", {"tasks": 5, "tolerance": 99})["tasks"] == 700  # clamped as a run's limits are
+    with pytest.raises(NetworkError):
+        picture_check.options(net, "a", {"tasks": "many"})
