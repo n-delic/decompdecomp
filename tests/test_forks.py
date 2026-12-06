@@ -2112,3 +2112,115 @@ def test_a_file_left_broken_is_put_back_from_its_last_commit(fork):
     assert "src/game.c" in (kept / "list.txt").read_text()
     os.utime(path, (old, old))
     assert net.forks.repair_stale_files(slug) == [], "a file that builds is left alone"
+
+
+def test_measuring_keeps_a_match_the_judge_confirms_though_objdiffs_rows_differ(tmp_path, monkeypatch):
+    """A match is judged per function (a resolved address and the symbol that names it are one operand); the report's
+    percent is objdiff's raw rows. Check again reopened every match whose only difference was such an operand: one
+    Xbox 360 game lost 7 matches at a Check again, and 25 earlier, that the judge still confirmed."""
+    from types import SimpleNamespace
+
+    from decompnet.forks.project import ForkProject
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    root.mkdir(parents=True)
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "version": "X", "fork_kind": "objdiff", "ready": False}, "x")
+    fn = lambda name, pct: {"name": name, "size": "40", "metadata": {"virtual_address": "1"}, "fuzzy_match_percent": pct}
+    report = {"measures": {}, "units": [{"name": "main/a", "functions": [
+        fn("operand", 100.0), fn("before", 100.0), fn("really", 100.0), fn("never", 99.5)]}]}
+    monkeypatch.setattr(ForkProject, "report", lambda self: report)
+    monkeypatch.setattr(ForkProject, "units", lambda self: [SimpleNamespace(name="main/a", source="src/a.c", target=None)])
+    (root / "src").mkdir()
+    (root / "src" / "a.c").write_text("/* C */\n")
+    net.forks.sync("p", log=lambda *_: None)
+    assert {r["name"] for r in net.store.all("SELECT name FROM functions WHERE status='matched'")} == {"operand", "before", "really"}
+    with net.store.tx() as db:  # one demoted by an earlier measure: its matched C kept
+        db.execute("UPDATE functions SET status='open', matched_source='int before;' WHERE name='before'")
+        # one never matched whose C is written (a draft): the judge counts it too
+        db.execute("UPDATE functions SET status='open', best_source='int drafted;' WHERE name='never'")
+    # objdiff's raw rows now say 99.x for three of them; the judge confirms "operand" and "before", not "really"
+    for f in report["units"][0]["functions"][:3]:
+        f["fuzzy_match_percent"] = 99.6
+    judged = []
+
+    def diff(self, unit, symbol):
+        judged.append(symbol)
+        return SimpleNamespace(matched=symbol in ("operand", "before", "never"))
+    monkeypatch.setattr(ForkProject, "diff", diff)
+    net.forks.sync("p", log=lambda *_: None)
+    status = {r["name"]: r["status"] for r in net.store.all("SELECT name, status FROM functions")}
+    assert status == {"operand": "matched", "before": "matched", "really": "open", "never": "matched"}
+    assert sorted(judged) == ["before", "never", "operand", "really"], "only functions with C written are judged"
+
+
+def test_a_unit_diff_keeps_a_match_the_judge_confirms_though_objdiffs_rows_differ(tmp_path, monkeypatch):
+    """The unit diff run before and after every compile took a match's status from objdiff's raw percent, as Check
+    again did: a function the judge confirms at 99.83% raw was reopened by each compile beside it and matched back by
+    the next Check again (three flips in an hour on one Xbox 360 game)."""
+    from types import SimpleNamespace
+
+    from decompnet.forks.project import ForkProject
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    root.mkdir(parents=True)
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "version": "X", "fork_kind": "objdiff", "ready": False}, "x")
+    fn = lambda name: {"name": name, "size": "40", "metadata": {"virtual_address": "1"}, "fuzzy_match_percent": 100.0}
+    report = {"measures": {}, "units": [{"name": "main/a", "functions": [fn("operand"), fn("really"), fn("far")]}]}
+    monkeypatch.setattr(ForkProject, "report", lambda self: report)
+    monkeypatch.setattr(ForkProject, "units", lambda self: [SimpleNamespace(name="main/a", source="src/a.c", target=None)])
+    (root / "src").mkdir()
+    (root / "src" / "a.c").write_text("/* C */\n")
+    net.forks.sync("p", log=lambda *_: None)
+    judged = []
+
+    def diff(self, unit, symbol):
+        judged.append(symbol)
+        return SimpleNamespace(matched=symbol == "operand")
+    monkeypatch.setattr(ForkProject, "diff", diff)
+    proj = net._project("p")
+    net.forks._apply_scores(proj, "main/a", {"operand": 99.83, "really": 99.6, "far": 60.0}, via="unit diff")
+    status = {r["name"]: r["status"] for r in net.store.all("SELECT name, status FROM functions")}
+    assert status == {"operand": "matched", "really": "open", "far": "open"}
+    assert sorted(judged) == ["operand", "really"], "a function far from matching isn't judged again"
+
+
+def test_a_function_moved_to_another_top_level_file_keeps_its_row_and_history(tmp_path, monkeypatch):
+    """A move between files was followed within a module (`main/a` to `main/b`) only. An Xbox 360 game's files are
+    all top level, so a reimport that moved 22 leaves to files of their own had their rows, which held attempts,
+    marked gone instead. One function of a symbol and one row that lost its file are the same function."""
+    from types import SimpleNamespace
+
+    from decompnet.forks.project import ForkProject
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    root.mkdir(parents=True)
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "version": "X", "fork_kind": "objdiff", "ready": False}, "x")
+    fn = lambda name: {"name": name, "size": "8", "metadata": {"virtual_address": "1"}, "fuzzy_match_percent": 40.0}
+    report = {"measures": {}, "units": [{"name": "text_a", "functions": [fn("FUN_1"), fn("FUN_2"), fn("dup")]},
+                                        {"name": "text_c", "functions": [fn("dup")]}]}
+    files = ["text_a", "text_c"]
+    monkeypatch.setattr(ForkProject, "report", lambda self: report)
+    monkeypatch.setattr(ForkProject, "units", lambda self: [SimpleNamespace(name=n, source=f"src/{n}.c", target=None)
+                                                           for n in files])
+    (root / "src").mkdir()
+    for n in ("text_a", "text_b", "text_c"):
+        (root / "src" / f"{n}.c").write_text("/* C */\n")
+    net.forks.sync("p", log=lambda *_: None)
+    store = net.project_store("p")
+    ids = {r["name"]: r["id"] for r in store.all("SELECT id, name FROM functions")}
+    with store.tx() as db:
+        db.execute("INSERT INTO attempts(function_id, agent_id, score, compiled, source, created_at) "
+                   "VALUES(?, 1, 5, 1, 'int f;', 0)", (ids["FUN_2"],))
+    report["units"] = [{"name": "text_a", "functions": [fn("FUN_1"), fn("dup")]},
+                       {"name": "text_b", "functions": [fn("FUN_2")]}, {"name": "text_c", "functions": [fn("dup")]}]
+    files.append("text_b")
+    net.forks.sync("p", log=lambda *_: None)
+    row = store.one("SELECT id, unit, status, meta FROM functions WHERE id=?", ids["FUN_2"])
+    assert (row["unit"], row["status"]) == ("text_b", "open") and '"gone"' not in (row["meta"] or "")
+    assert store.one("SELECT COUNT(*) AS n FROM attempts WHERE function_id=?", ids["FUN_2"])["n"] == 1

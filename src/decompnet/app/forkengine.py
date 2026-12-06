@@ -1411,6 +1411,35 @@ class ForkEngine:
                       if key[0] not in broken_before and (key[0] in broken or scores.get(key, 0) < 100))
         return lost, rep, broken
 
+    @staticmethod
+    def _keep_going(cmd: list[str]) -> list[str]:
+        """A ninja setup step that goes on past a source that doesn't compile (-k 0), so every failure is named."""
+        return [*cmd, "-k", "0"] if cmd and Path(cmd[0]).name.startswith("ninja") and "-k" not in cmd else cmd
+
+    @staticmethod
+    def _source_digests(fp) -> dict[str, str]:
+        """{source file (relative): its SHA-1}, for every file under src/."""
+        src = fp.root / "src"
+        return {f.relative_to(fp.root).as_posix(): hashlib.sha1(f.read_bytes()).hexdigest()
+                for f in src.rglob("*") if f.is_file()} if src.is_dir() else {}
+
+    def _already_broken(self, fp, failed: list[str], sources: dict[str, str]) -> list[str]:
+        """The sources behind `failed`, when every failed target is a unit's own object compiled from a source that
+        was there before (`sources`) and is unchanged: then the failures are those files', not a new analysis's.
+        Empty when anything else failed (a delinked target, a link, a new source), or nothing was named."""
+        if not failed:
+            return []
+        units = {fp._target(u.base): u for u in fp.units() if u.base is not None}
+        now = self._source_digests(fp)
+        stale = []
+        for target in failed:
+            unit = units.get(os.path.normpath(target))
+            source = unit.source if unit is not None else None
+            if not source or source not in sources or now.get(source) != sources[source]:
+                return []
+            stale.append(source)
+        return sorted(set(stale))
+
     def reanalyse(self, slug: str, step, paths=("config",), fix=False, log=print, matches=False,
                   again: list[str] | None = None, after=None) -> str | None:
         """A console's improved analysis of its games, applied to a project made before it (Console.on_start): `step`
@@ -1478,6 +1507,7 @@ class ForkEngine:
                 fp.build_all(log=log, failed=failed)
                 broken_before = fp.failed_units(failed)
             there = untracked()
+            sources = self._source_digests(fp)
             try:
                 said = step(fp)
             except (ForkError, NetworkError, OSError) as e:
@@ -1486,7 +1516,16 @@ class ForkEngine:
             else:
                 if said is None:
                     return None
-                setup = [fp.run(cmd, log=log)[0] for cmd in fp.setup_commands(version)]
+                failed: list[str] = []
+                commands = fp.setup_commands(version)
+                setup = [fp.run(self._keep_going(cmd), log=log, failed=failed)[0] for cmd in commands]
+                only_ninja = all(ok or (cmd and Path(cmd[0]).name.startswith("ninja")) for ok, cmd in zip(setup, commands))
+                if not all(setup) and only_ninja and (stale := self._already_broken(fp, failed, sources)):
+                    # Agents' work in progress that didn't compile before and still doesn't: not the analysis's
+                    # doing (it changes no source). Five such files of 3,511 took one game's reimport back.
+                    setup = [True]
+                    said += (f"; {len(stale)} source file{'s' if len(stale) != 1 else ''} that didn't compile before "
+                             f"still don't: {', '.join(stale[:5])}")
                 if after is not None and all(setup):
                     # what the console does once the project is set up again (an Xbox 360 project renames the
                     # callees its C named by offset); the files it changes come back if the change is taken back
@@ -1611,6 +1650,48 @@ class ForkEngine:
             self.link_soon(slug)  # files that are finished but not linked yet (in the project as it came, too)
         return measures
 
+    JUDGE_FROM = 90.0  # objdiff's raw score from which a function with matched C is judged again (_judged_matches)
+
+    def _judged_matches(self, proj, fp, units, rows, all_rows, broken) -> set[tuple[str, str]]:
+        """(unit, symbol) of the functions the app's judge calls matched though objdiff's raw report says under 100%.
+
+        A match is judged per function (ForkProject.diff: a resolved address and the symbol that names it are one
+        operand, a signed displacement and the half it names are one value), while the report's percent comes from
+        objdiff's own rows. Measuring the whole project from the report reopened every match whose only difference
+        was such an operand: on one Xbox 360 game a Check again took 7 matches, and earlier ones 25 more, that the
+        judge still confirms. Only functions that are matched, or were (their matched C kept), and that the report
+        puts at JUDGE_FROM or more are judged again, so a measure stays one diff per such function at most."""
+        prior = {}
+        for r in all_rows:
+            prior.setdefault((r["unit"], self._meta(r).get("symbol")), r)
+        keys = all_rows[0].keys() if all_rows else ()
+        recheck = []
+        for uname, f in rows:
+            raw = f.get("fuzzy_match_percent")
+            old = prior.get((uname, f["name"]))
+            # matched, or was, or has C of its own written: on one Xbox 360 game 231 functions whose C the judge
+            # calls identical read 95-99% in objdiff's raw rows (a relocation's spelling), and were never counted
+            written = old is not None and (old["status"] == "matched" or any(
+                k in keys and old[k] for k in ("matched_source", "best_source")))
+            if (raw is None or not self.JUDGE_FROM <= raw < 100 or uname in broken or not written
+                    or self._meta(old).get("reopened")):  # given back on purpose: not matched again by a measure
+                continue
+            recheck.append((uname, f["name"]))
+        confirmed: set[tuple[str, str]] = set()
+        if not recheck:
+            return confirmed
+        with self._tree(proj).exclusive():  # never read an object while a build writes it
+            for uname, sym in recheck:
+                unit = units.get(uname)
+                if unit is None:
+                    continue
+                try:
+                    if fp.diff(unit, sym).matched:
+                        confirmed.add((uname, sym))
+                except (ObjdiffError, ForkError):
+                    pass
+        return confirmed
+
     def sync(self, slug: str, log=print, rep: dict | None = None, broken: set[str] = frozenset(),
              agent: Agent | None = None) -> dict:
         """Measure the whole project with objdiff (or take a report just made) and update every function's state.
@@ -1658,6 +1739,7 @@ class ForkEngine:
                              for uname in assembly_units if uname in units}
         all_rows = self.net.project_store(slug).all("SELECT * FROM functions WHERE project_id=?", proj["id"])
         existing = {(r["unit"], self._meta(r).get("symbol"), self._meta(r).get("nth", 0)): r for r in all_rows}
+        confirmed = self._judged_matches(proj, fp, units, rows, all_rows, broken)
         used = {r["name"] for r in all_rows}
         nth: dict[tuple[str, str], int] = defaultdict(int)  # a unit can hold two functions of the same name
         held = {u: self._held(proj, u) for u in {r["unit"] for r in all_rows if '"held"' in (r["meta"] or "")}}
@@ -1672,6 +1754,9 @@ class ForkEngine:
         for key, r in existing.items():
             if key not in here and key[0]:
                 moved[(key[0].split("/", 1)[0], key[1])].append(r)
+        by_symbol: dict[str, list] = defaultdict(list)  # symbol -> the moved keys holding it
+        for key in moved:
+            by_symbol[key[1]].append(key)
         with self.net.project_store(slug).tx() as db:
             claimed = ({r['function_id'] for r in db.execute(
                 'SELECT c.function_id FROM claims c JOIN functions f ON f.id=c.function_id WHERE f.project_id=?',
@@ -1701,8 +1786,15 @@ class ForkEngine:
                 if real := reals.get(sym):
                     meta["real"] = real
                 old = existing.get((uname, sym, k))
-                if old is None and moved.get((uname.split("/", 1)[0], sym)):
-                    old = moved[(uname.split("/", 1)[0], sym)].pop(0)
+                mkey = (uname.split("/", 1)[0], sym)
+                if old is None and not moved.get(mkey) and counts[sym] == 1 and len(by_symbol[sym]) == 1 \
+                        and moved.get(by_symbol[sym][0]):
+                    # moved to another file of no module (an Xbox 360 game's files are all top level): one function
+                    # of that symbol, and one row that lost its file. A reimport moved 22 such out of the way of
+                    # matched code, and they were marked gone with their history instead of following
+                    mkey = by_symbol[sym][0]
+                if old is None and moved.get(mkey):
+                    old = moved[mkey].pop(0)
                     name = sym if counts[sym] == 1 else f"{sym}@{uname}" + (f"#{k + 1}" if k else "")
                     used.discard(old["name"])
                     while name in used:
@@ -1729,6 +1821,10 @@ class ForkEngine:
                     meta["asm_code"] = aside[sym]
                     meta["set_aside"] = True  # and progress takes it off, as no C code is (network.SET_ASIDE)
                 writable = u and u.source and Path(u.source).suffix.lower() not in ('.s', '.asm')
+                # the judge's 100%, not objdiff's raw rows (a held function stays under 100, as above)
+                judged = fuzzy is not None and (uname, sym) in confirmed and sym not in held.get(uname, ())
+                if judged:
+                    fuzzy = 100.0
                 status = "matched" if fuzzy is not None and fuzzy >= 100 else "open" if writable else "nosource"
                 proof = sdk_evidence.get(uname, {}).get(sym)
                 if (status != 'matched' and counts[sym] == 1 and proof and proof['bytes'] == size
@@ -3131,10 +3227,19 @@ class ForkEngine:
                                   "WHERE project_id=? AND unit=?", proj["id"], unit)
         held = self._held(proj, unit, text)
         stubs = objdiff.stub_symbols(text, scores) if text else set()
+        # A match the judge confirms stays one whatever objdiff's raw percent says (as in sync: _judged_matches),
+        # or every compile beside it reopened it and the next Check again matched it back (one Xbox 360 function
+        # at 99.83% raw flipped three times in an hour). Judged before the write, outside the transaction.
+        judged = {self._meta(r).get("symbol") for r in rows
+                  if r["status"] == "matched" and r["id"] != skip and not self._meta(r).get("reopened")
+                  and (sym := self._meta(r).get("symbol")) not in held and scores.get(sym) is not None
+                  and self.JUDGE_FROM <= scores[sym] < 100}
+        judged = self._judge(proj, unit, judged) if judged else set()
         with self.net.project_store(proj['id']).tx() as db:
             for r in rows:
                 sym = self._meta(r).get("symbol")
-                if r["id"] == skip or sym not in scores or sym in stubs or r["status"] in ("nosource", "asm"):
+                if (r["id"] == skip or sym not in scores or sym in stubs or r["status"] in ("nosource", "asm")
+                        or sym in judged):
                     continue
                 pct = scores[sym]
                 if pct is not None and pct >= 100 and sym not in held:
@@ -3153,6 +3258,26 @@ class ForkEngine:
                     db.execute("UPDATE functions SET best_score=?, "
                                "last_improved=CASE WHEN ? THEN ? ELSE last_improved END WHERE id=?",
                                (score, improved, time.time(), r["id"]))
+
+    def _judge(self, proj, unit: str, symbols: set[str]) -> set[str]:
+        """The `symbols` of `unit` the app's judge (ForkProject.diff) calls matched, read under the shared tree lock
+        (re-entrant: the callers that build hold it already)."""
+        try:
+            _, fp, _ = self.get(proj["slug"])
+            found = next((u for u in fp.units() if u.name == unit), None)
+        except (NetworkError, ForkError):
+            return set()
+        if found is None:
+            return set()
+        confirmed = set()
+        with self._tree(proj).shared():
+            for sym in symbols:
+                try:
+                    if fp.diff(found, sym).matched:
+                        confirmed.add(sym)
+                except (ObjdiffError, ForkError):
+                    pass
+        return confirmed
 
     def _matched(self, db, proj, r, agent: Agent | None, text: str | None) -> None:
         """Record a function that matches now (outside compile_and_diff, which records its own)."""
