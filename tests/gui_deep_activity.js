@@ -53,7 +53,17 @@ assert.equal(empty.hidden,false);
 assert.match(empty.textContent,/No function searches are active/);
 
 ctx.renderDeepActivity({workers:[{...worker('near', []),best_percent:99.999,best_score:1}]});
-assert.match(host.children[0].querySelector('[data-metrics]').textContent, /99\.9%/);
-assert.doesNotMatch(host.children[0].querySelector('[data-metrics]').textContent, /100\.0%/);
+assert.match(host.children[0].querySelector('[data-change]').textContent, /99\.9%/);
+assert.doesNotMatch(host.children[0].querySelector('[data-change]').textContent, /100\.0%/);
 ctx.renderDeepActivity({workers:[{...worker('exact', []),best_percent:100,best_score:0}]});
-assert.match(host.children[0].querySelector('[data-metrics]').textContent, /100\.0%/);
+assert.match(host.children[0].querySelector('[data-change]').textContent, /100\.0%/);
+
+ctx.renderDeepActivity({workers:[{...worker('all', []),all_repairs:true,tested:16157,variant_limit:99999583,extensions:2}]});
+const all=host.children[0];
+assert.equal(all.querySelector('[data-change]').textContent,'90.0% → 95.0%');
+assert.equal(all.querySelector('[data-metrics]').textContent,'34 instructions · 1 improvements · 16157 tested');
+assert.equal(all.querySelector('progress').hidden,true);
+assert.equal(all.querySelector('[data-duration]').textContent,'Elapsed 1m 15s · no improvement yet');
+ctx.renderDeepActivity({workers:[worker('w', [])]});
+assert.match(host.children[0].querySelector('[data-metrics]').textContent,/4 \/ 10 tested/);
+assert.equal(host.children[0].querySelector('progress').hidden,false);

@@ -937,7 +937,7 @@ def _percent(score, n_insns):
     return 100.0 if score == 0 else min(99.9, int(max(0, 100 * (1 - score / top)) * 10) / 10)
 
 
-def _progress(function_log, event, minutes, variants, start=None, n_insns=None, improvements=0):
+def _progress(function_log, event, minutes, variants, start=None, n_insns=None, improvements=0, all_repairs=False):
     """The card's fields, as the Python search reports them: without the starting score and the percentages the card showed
     "— → —" for every Rust search. The rates are the child's own (it compiles on its own threads, which the app's compile
     pool, and so the pass's "compiles/s", never sees)."""
@@ -954,7 +954,7 @@ def _progress(function_log, event, minutes, variants, start=None, n_insns=None, 
             'candidates_per_second': tested / elapsed if elapsed > 0 else 0.0,
             'compiles_per_second': compiled / elapsed if elapsed > 0 else 0.0,
             'current_family': event.get('family') or '', 'variant_limit': variants,
-            'seconds_left': max(0, round(minutes * 60 - elapsed)), 'engine': 'rust'})
+            'seconds_left': max(0, round(minutes * 60 - elapsed)), 'engine': 'rust', 'all_repairs': all_repairs})
 
 
 def _acquire(semaphore, function_log):
@@ -1048,7 +1048,7 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
     command += ['--workers', str(workers(maximum, _enter()))]
     started = time.monotonic()
     process = native = seeds_folder = None
-    state = {'tried': 0, 'best': fn['best_score'], 'match': None, 'done': None, 'started': False,
+    state = {'all_repairs': bool(all_repairs), 'tried': 0, 'best': fn['best_score'], 'match': None, 'done': None, 'started': False,
              'start': fn['best_score'], 'n_insns': dict(fn).get('n_insns'), 'limit': int(max_variants), 'budget_s': minutes * 60.0,
              'extensions': 0}
     try:
@@ -1126,7 +1126,8 @@ def _waiting(function_log, state, quiet, minutes, variants, started):
     report = getattr(function_log, 'progress', None)
     if report is not None:
         report({'phase': 'rust search · waiting', 'current_family': f'no report for {quiet:.0f} s', 'tested': state['tried'],
-                'variant_limit': variants, 'seconds_left': max(0, round(started + minutes * 60 - time.monotonic())), 'engine': 'rust'})
+                'variant_limit': variants, 'seconds_left': max(0, round(started + minutes * 60 - time.monotonic())), 'engine': 'rust',
+                'all_repairs': state.get('all_repairs', False)})
 
 
 def _hung(function_log, errors, state, quiet):
@@ -1197,7 +1198,8 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
                 if state['best'] is not None and event['best'] < state['best']:
                     state['improvements'] = state.get('improvements', 0) + 1
                 state['best'] = event['best']
-            _progress(function_log, event, state['budget_s'] / 60, state['limit'], state.get('start'), state.get('n_insns'), state.get('improvements', 0))
+            _progress(function_log, event, state['budget_s'] / 60, state['limit'], state.get('start'), state.get('n_insns'), state.get('improvements', 0),
+                      state.get('all_repairs', False))
             now = time.monotonic()
             if now - last_line >= PROGRESS_LINE_SECONDS:
                 last_line = now

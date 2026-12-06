@@ -487,7 +487,7 @@ class Search(Permuter):
                            'seconds_left': max(0, round(self.deadline-time.monotonic())), 'refinement_rounds': self.refinement_rounds,
                            'current_family': self.current_family, 'last_outcome': self.last_outcome,
                            'last_score': self.last_score, 'visited': self.visited,
-                           'randomizer': permute_available()})
+                           'randomizer': permute_available(), 'all_repairs': getattr(self, 'all_repairs', False)})
 
     def recipe(self, fn, source, best, score, outcome, elapsed_ms=0):
         provenance = current_trial() or {'kind': self.phase, 'family': 'unattributed'}

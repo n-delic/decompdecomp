@@ -22,7 +22,7 @@ function renderDeepActivity(progress = {}) {
     let card = Array.from(host.children).find(c => c.dataset.worker === worker.function);
     if (!card) {
       card = document.createElement("article"); card.className = "deep-worker"; card.dataset.worker = worker.function;
-      card.innerHTML = `<header><button class="link-btn mono" data-function type="button"></button><span>Working</span></header><p data-phase></p><div class="deep-worker-metrics" data-metrics></div><progress max="1" value="0" aria-label="Function search budget"></progress><p class="small muted" data-duration></p><details><summary>Recent output</summary><pre class="joblog" data-output></pre></details>`;
+      card.innerHTML = `<header><button class="link-btn mono" data-function type="button"></button><span data-change></span></header><p data-phase></p><div class="deep-worker-metrics" data-metrics></div><progress max="1" value="0" aria-label="Function search budget"></progress><p class="small muted" data-duration></p><details><summary>Recent output</summary><pre class="joblog" data-output></pre></details>`;
       card.querySelector("[data-function]").textContent = worker.function;
       card.querySelector("[data-function]").onclick = () => { if(S.slug === slug) openFn(worker.function); };
       host.append(card);
@@ -35,8 +35,12 @@ function renderDeepActivity(progress = {}) {
     const count = worker.n_insns;
     const instructions = count == null ? "Instruction count unavailable" :
       `${count.toLocaleString()} ${count === 1 ? "instruction" : "instructions"}`;
-    card.querySelector("[data-metrics]").textContent = `${instructions} · ${percent(worker.starting_percent)} → ${percent(worker.best_percent)} · ${worker.improvements || 0} improvements · ${worker.tested || 0} / ${worker.variant_limit || "—"} tested${worker.extensions ? ` · budget renewed ${worker.extensions}×` : ""}`;
+    // All-repairs mode tries every known repair once: an unknown count and time, so no total, bar or time left.
+    const allRepairs = Boolean(worker.all_repairs);
+    card.querySelector("[data-change]").textContent = `${percent(worker.starting_percent)} → ${percent(worker.best_percent)}`;
+    card.querySelector("[data-metrics]").textContent = `${instructions} · ${worker.improvements || 0} improvements · ${worker.tested || 0}${allRepairs ? "" : ` / ${worker.variant_limit || "—"}`} tested${worker.extensions && !allRepairs ? ` · budget renewed ${worker.extensions}×` : ""}`;
     const bar = card.querySelector("progress");
+    bar.hidden = allRepairs;
     bar.max = worker.variant_limit || 1; bar.value = Math.min(bar.max, worker.tested || 0);
     const duration = seconds => {
       if (seconds == null || !Number.isFinite(Number(seconds))) return "—";
@@ -45,7 +49,7 @@ function renderDeepActivity(progress = {}) {
     };
     card.querySelector("[data-duration]").textContent =
       `Elapsed ${duration(worker.elapsed_seconds)}` +
-      (worker.seconds_left != null ? ` · ${duration(worker.seconds_left)} left` : "") +
+      (worker.seconds_left != null && !allRepairs ? ` · ${duration(worker.seconds_left)} left` : "") +
       (worker.since_improvement_seconds != null ? ` · last improvement ${duration(worker.since_improvement_seconds)} ago` : " · no improvement yet");
     card.querySelector("[data-output]").textContent = (worker.lines || []).join("\n");
   }

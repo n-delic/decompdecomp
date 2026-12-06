@@ -152,7 +152,7 @@ def run(net, slug, name, minutes, variants, log, profiles, count, *, rank_candid
                 if sweeps:
                     sweeps.improvement(before, min(scores))
             aggregate.update(variant_limit=variants + sum(v.get('extra_variants', 0) for v in values), threads_per_function=count,
-                             starting_score=before['best_score'])
+                             starting_score=before['best_score'], all_repairs=all_repairs)
             log.progress(aggregate)
 
     def work(index):
