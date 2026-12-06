@@ -127,8 +127,12 @@ def _own_disabled_compilers(monkeypatch, tmp_path_factory):
 # watches its own physical footprint and, above the limit, names the test, prints every thread's stack and ends
 # itself: the test fails ("worker crashed") and xdist carries on with a new worker. DECOMP_TEST_MEMORY_MB sets the
 # limit (0: off). The per-test time limit is pytest-timeout's (addopts).
+# The limit is what one test adds to its process (from that test's start): a worker runs thousands of tests and
+# grows by what they leave cached, and an absolute limit ended a worker every ~20% of a full run, the test that
+# crossed it named though it added nothing; xdist then never handed the dead worker's remaining tests on, and the run
+# waited at 97% until its time ran out (2,010 tests never run). A worker past three times the limit still ends.
 MEMORY_LIMIT_MB = int(os.environ.get("DECOMP_TEST_MEMORY_MB", "4096"))
-_running = {"test": None}
+_running = {"test": None, "start_mb": None}
 _config = {}
 
 
@@ -167,15 +171,20 @@ def _watch_memory(limit_mb, interval=1.0, stop=None):
     stop = stop or threading.Event()
     while not stop.wait(interval):
         used = memory_mb()
-        if used is None or used <= limit_mb:
+        if used is None:
+            continue
+        start = _running.get("start_mb")
+        added = used - start if start is not None else used
+        if added <= limit_mb and used <= 3 * limit_mb:
             continue
         try:  # (pytest captures stderr at the descriptor, and an ended process never hands it back: show it now)
             _config["config"].pluginmanager.getplugin("capturemanager").suspend_global_capture(in_=False)
         except Exception:
             pass
         stream = sys.__stderr__
-        stream.write(f"\n{_running['test'] or 'pytest'} used {used:,.0f} MB, over the {limit_mb:,} MB a test may use "
-                     "(DECOMP_TEST_MEMORY_MB); ending this test process. Where every thread was:\n")
+        stream.write(f"\n{_running['test'] or 'pytest'} added {added:,.0f} MB (the process: {used:,.0f} MB), over the "
+                     f"{limit_mb:,} MB a test may add or three times that in all (DECOMP_TEST_MEMORY_MB); ending this test "
+                     "process. Where every thread was:\n")
         stream.flush()
         faulthandler.dump_traceback(file=stream, all_threads=True)
         stream.flush()
@@ -193,6 +202,7 @@ def pytest_configure(config):
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_protocol(item, nextitem):
     _running["test"] = item.nodeid
+    _running["start_mb"] = memory_mb() if MEMORY_LIMIT_MB > 0 else None
     try:
         yield
     finally:
@@ -224,3 +234,16 @@ def _fresh_kit_lookups():
     kits.forget()
     yield
     kits.forget()
+
+
+@pytest.fixture(autouse=True)
+def _no_shutdown_deadline_left_behind():
+    """A test that runs the app's real quit starts its deadline timer (shutdown_progress.exit_after), which hard-exits
+    the process when it fires: left running, it killed whichever parallel test worker it was in minutes later, and
+    the whole run hung. Stub server.exit_after in such a test."""
+    import threading
+
+    before = {t.ident for t in threading.enumerate() if t.name == 'shutdown-deadline'}
+    yield
+    left = [t for t in threading.enumerate() if t.name == 'shutdown-deadline' and t.ident not in before]
+    assert not left, "this test left the app's quit deadline timer running: stub server.exit_after"
