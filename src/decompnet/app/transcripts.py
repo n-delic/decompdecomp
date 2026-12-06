@@ -117,6 +117,11 @@ class Transcripts:
             except Exception:
                 logging.getLogger('decompdecomp').exception('Could not flush recent transcript messages.')
 
+    def flush(self, session):
+        """Write a session's buffered messages now, for a reader that needs its latest reply (the transport-failure check)."""
+        with self._lock:
+            self._flush_sessions({session})
+
     def _flush_sessions(self, session_ids):
         for key in list(self._pending):
             if key[0] in session_ids:

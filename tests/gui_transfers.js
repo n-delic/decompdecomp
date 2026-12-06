@@ -2,12 +2,12 @@
 const fs = require("fs"), path = require("path"), vm = require("vm"), assert = require("assert");
 const elements = new Map();
 const get = id => {
-  if (!elements.has(id)) elements.set(id, { dataset:{}, value: id === "crossGameFilter" ? "matches" : "", hidden: false, querySelectorAll() {return [];}, innerHTML: "", textContent: "", reportValidity() {return true;}, firstElementChild: {style: {}}, setAttribute(name,value) {this[name]=value;} });
+  if (!elements.has(id)) elements.set(id, { dataset:{}, value: id === "crossGameFilter" ? "matches" : "", hidden: false, querySelectorAll() {return [];}, innerHTML: "", textContent: "", reportValidity() {return true;}, focus() {}, firstElementChild: {style: {}}, setAttribute(name,value) {this[name]=value;} });
   return elements.get(id);
 };
 const opened = [];
 let elapsedTick, timersCleared=0;
-const ctx = { closeDialog(){ctx.S.dialogKind='';get('dialog').hidden=true;}, dialog(title,html,kind){ctx.S.dialogKind=kind;get('dialogBody').innerHTML=html;}, api:async()=>({results:{counts:{},recent:[],matches:[]}}), setInterval:fn=>{elapsedTick=fn;return 1;},clearInterval:()=>timersCleared++, S: {slug: "target-game"}, renderReleases:()=>{},renderSavedMatchRecovery: () => {}, openNoted: (slug, name) => opened.push([slug, name]), $: get, esc: s => String(s).replaceAll("<", "&lt;"), cFunctions: () => 0 };
+const ctx = { closeDialog(){ctx.S.dialogKind='';get('dialog').hidden=true;}, dialog(title,html,kind){ctx.S.dialogKind=kind;get('dialogBody').innerHTML=html;}, api:async()=>({results:{counts:{},recent:[],matches:[]}}), setInterval:fn=>{elapsedTick=fn;return 1;},clearInterval:()=>timersCleared++, S: {slug: "target-game"}, renderReleases:()=>{},renderSavedMatchRecovery: () => {}, openNoted: (slug, name) => opened.push([slug, name]), $: get, esc: s => String(s).replaceAll("<", "&lt;"), cFunctions: () => 0, projectPicker(){} };
 vm.createContext(ctx);
 const source = fs.readFileSync(path.join(__dirname, "../src/decompnet/app/static/js/steering.js"), "utf8");
 vm.runInContext(source.slice(source.indexOf("function renderAutopilot("), source.indexOf("async function renderSdkSelection(")), ctx);
@@ -100,8 +100,10 @@ async function checks() {
   render({slug:'target-game', kind:'rom', matched:0,
     autopilot:{state:'running',phase:'drafts',total:100,tried:20,matched:1},
     twins:{state:'running'}});
+  const settle=async()=>{for(let i=0;i<20;i++) await Promise.resolve();};  // (the dialog's Start search doesn't return the run)
+  const startSearch=()=>{get('crossGameRun').onclick();get('crossGameOptionsDone').onclick();return settle();};  // Run opens the options; Start search there begins
   assert.equal(get('crossGameRun').disabled,false);
-  const run=get('crossGameRun').onclick();
+  const run=startSearch();
   assert.equal(started,1); assert.equal(finished,0);
   assert.equal(get('crossGameRun').disabled,true);
   assert.equal(get('crossGameStop').disabled,true);
@@ -115,7 +117,7 @@ async function checks() {
   assert.equal(get('crossGameRunStatus').textContent,previousStatus);
   ctx.S.slug='target-game';
   assert.equal(posted.url,'/api/cross-game/run');
-  assert.deepEqual(posted.body,{slug:'target-game'});
+  assert.deepEqual(posted.body,{slug:'target-game',donor_slug:'',workers:0,compile_slots:0,maximum_throughput:false});
   resolveStart({job:'check'});
   for(let i=0;i<10;i++) await Promise.resolve();
   assert.equal(get('crossGameStop').disabled,false);
@@ -134,7 +136,7 @@ async function checks() {
   assert.equal(get('crossGameActivity').hidden,false);
   await get('crossGameStop').onclick();
   assert.equal(posted.url,'/api/job/cancel'); assert.equal(posted.body.id,'check');
-  rejectFollow(new Error('Stopped; matches saved.')); await run;
+  rejectFollow(new Error('Stopped; matches saved.')); await settle();
   assert.equal(timersCleared,1); assert.equal(get('crossGameActivity').hidden,true);
   assert.equal(finished,1); assert.equal(get('crossGameRun')._working,false);
   assert.equal(get('crossGameRun').disabled,false); assert.equal(get('crossGameStop').hidden,true);
@@ -142,11 +144,11 @@ async function checks() {
   assert.equal(get('crossGameState').textContent,'Search stopped');
   assert.equal(get('crossGamePhaseBar').hidden,true);
   ctx.api=async()=>{throw new Error('Could not start');};
-  await get('crossGameRun').onclick();
+  await startSearch();
   assert.equal(started,2);assert.equal(finished,2);assert.equal(ctx.error,'Could not start');
   ctx.api=async()=>({job:'ok'});
   ctx.followJob=async()=>({matched:1,improved:2});
-  await get('crossGameRun').onclick();
+  await startSearch();
   assert.equal(started,3);assert.equal(finished,3);assert.equal(timersCleared,3);assert.equal(get('crossGameActivity').hidden,true);
   assert.equal(get('crossGameState').textContent,'Search complete');
   assert.match(get('crossGamePhaseStatus').textContent,/1 verified match · 2 partial improvements saved/);

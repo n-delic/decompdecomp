@@ -81,6 +81,8 @@ def test_the_emulator_records_calls_and_rebuilds_its_frontend_when_its_source_ch
     from decompnet import toolchains
     monkeypatch.setattr(toolchains, "install", lambda tid, **kw: installed.append(tid) or tmp_path)
     (tmp_path / "programs.sha256").write_text(emulator._stamp())
+    for name in ("mupenre-frontend", *(f"{n}.{emulator.SO}" for n in ("input", "video", "audio"))):
+        (tmp_path / name).write_text("x")  # (the built programs the stamp vouches for)
     assert emulator.current(tmp_path, log=lambda *a: None) == tmp_path and not built and not installed
     (tmp_path / "programs.sha256").write_text("older")
     emulator.current(tmp_path, log=lambda *a: None)
