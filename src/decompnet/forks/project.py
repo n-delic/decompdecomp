@@ -490,6 +490,20 @@ class ForkProject:
         """What the project covers (SCOPES): PROGRAM only when its manifest says so."""
         return PROGRAM if (self.manifest or {}).get("scope") == PROGRAM else GAME
 
+    def _exported_tree(self) -> bool:
+        """Whether this is a rebuildable tree decompdecomp exported (rom/export_build.py): build.py and build.json at
+        the root, no Makefile and no build command in objdiff.json. Its build is `python3 build.py`, and objdiff's
+        targets come from `build.py targets`; `make` there finds no makefile, so a fork of one never set up."""
+        if (self.root / "Makefile").exists() or self.objdiff_config().get("custom_make"):
+            return False
+        script = self.root / "build.py"
+        if not (script.is_file() and (self.root / "build.json").is_file()):
+            return False
+        try:
+            return "build.py targets" in script.read_text(errors="replace", encoding="utf-8")[:4000]
+        except OSError:
+            return False
+
     def kind(self) -> str:
         """What kind of build the project has: decompdecomp's own manifest, dtk-template, a configure.py, splat
         with a Makefile, an objdiff.json alone, or something else."""
@@ -1398,6 +1412,8 @@ class ForkProject:
             jobs = min(os.cpu_count() or 4, 4) if self._docker_only_macos() else os.cpu_count() or 4
             return steps + [["make", *chosen, f"-j{jobs}", *_real_default_goal(make)]]
         if kind == "objdiff":
+            if self._exported_tree():  # decompdecomp's own export: its build.py builds, then writes objdiff's targets
+                return [[sys.executable, "build.py"], [sys.executable, "build.py", "targets"]]
             cfg = self.objdiff_config()
             return [[cfg.get("custom_make") or "make", *cfg.get("custom_args", [])]]
         raise ForkError("decompdecomp can't tell how to build this project; follow its README, then refresh")
@@ -2165,6 +2181,8 @@ class ForkProject:
                 return False, str(error)
         if unit.base is None:
             return False, "this unit has no source object to build"
+        if self._exported_tree():  # (its build.py builds every object at once; it has no one-object build)
+            return self.run([sys.executable, "build.py"], log=log)
         cfg = self.objdiff_config()
         make = cfg.get("custom_make") or "make"
         tool = _tool(make) or make
@@ -2362,6 +2380,8 @@ class ForkProject:
                 if done % 50 == 0:
                     log(f'Built {done} ROM reference candidates')
             return not problems, '\n'.join(problems)
+        if self._exported_tree():
+            return self.run([sys.executable, "build.py"], log=log, failed=failed)
         make = cfg.get("custom_make") or "make"
         if (make == "ninja" or Path(make).name.startswith("ninja")) and self._all_source():
             # -k 0: keep going past work in progress that doesn't compile yet

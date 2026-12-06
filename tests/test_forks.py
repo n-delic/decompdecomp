@@ -2051,3 +2051,24 @@ def test_a_splat_config_per_version_in_ver_is_found(tmp_path):
     (tmp_path / "ver/us/splat.yaml").write_text("options:\n  platform: n64\nsegments: []\n")
     (tmp_path / "ver/us/splat-debug.yaml").write_text("options:\n  platform: n64\nsegments: []\n")
     assert ForkProject(tmp_path)._splat_yaml() == tmp_path / "ver/us/splat.yaml"
+
+
+def test_exported_tree_is_set_up_and_built_with_its_own_build_py(tmp_path):
+    """A fork of decompdecomp's own export (an N64 game's rebuildable tree): no Makefile, so `make` found nothing and
+    objdiff's targets were never written. Its build.py builds, then `build.py targets` writes them."""
+    (tmp_path / "objdiff.json").write_text(json.dumps({"build_base": False, "build_target": False, "units": [
+        {"name": "main/f", "target_path": "build/asm/nonmatchings/main/f.o", "base_path": "build/src/main/f.o",
+         "metadata": {"source_path": "src/main/f.c"}}]}))
+    (tmp_path / "build.json").write_text("{}")
+    script = ("import pathlib, sys\n"
+              "# python3 build.py targets     each function's assembly as an object of its own\n"
+              "pathlib.Path('ran.txt').open('a').write(' '.join(sys.argv[1:]) + '|')\n")
+    (tmp_path / "build.py").write_text(script)
+    project = ForkProject(tmp_path)
+    commands = project.setup_commands()
+    assert commands == [[sys.executable, "build.py"], [sys.executable, "build.py", "targets"]]
+    assert project.build_unit(project.units()[0])[0]
+    assert project.build_all()[0]
+    assert (tmp_path / "ran.txt").read_text() == "||"
+    (tmp_path / "Makefile").write_text("all:\n\ttrue\n")  # a project with its own Makefile keeps building with make
+    assert ForkProject(tmp_path).setup_commands()[0][0] == "make"
