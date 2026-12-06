@@ -125,7 +125,7 @@ def test_release_keeps_payloads_until_the_index_is_complete_and_while_referenced
         assert not payload_links.indexed(db)
 
 
-def test_automatic_collection_waits_for_an_index_and_runs_in_the_background(project):
+def test_automatic_collection_prunes_without_an_index_and_collects_once_indexed(project):
     net, pid, _ = project
 
     class Jobs:
@@ -143,7 +143,17 @@ def test_automatic_collection_waits_for_an_index_and_runs_in_the_background(proj
     database_storage._next_collect.pop(id(net), None)
     database_storage.collect_tick(net, jobs, 0)
     start = database_storage.COLLECT_STARTUP_SECONDS
-    assert database_storage.collect_tick(net, jobs, start) is None and not jobs.calls  # no index yet
+    # No link index yet: the pass still starts (it prunes settled search caches) but collects no payloads.
+    with net.store.tx() as db:
+        fid = db.execute("SELECT id FROM functions WHERE name='func_0001'").fetchone()[0]
+        db.execute("INSERT INTO reuse_trials(function_id,signature,outcome,reason) VALUES(?,'deep-v1:k','miss','t')", (fid,))
+        db.execute("UPDATE functions SET status='matched' WHERE id=?", (fid,))
+    database_storage.collect_tick(net, jobs, start)
+    assert [call[0] for call in jobs.calls] == [database_storage.COLLECT_KIND]
+    assert jobs.calls[0][2]['foreground'] is False
+    first = jobs.calls[0][1](Log())
+    assert first['removed'] == 0 and first['pruned_settled_trials'] == 1
+    assert not net.store.one('SELECT 1 FROM reuse_trials WHERE function_id=?', fid)
     payload_links.collect(net.store)
     unused = "unused " * 200
     with net.store.tx() as db:
@@ -152,9 +162,8 @@ def test_automatic_collection_waits_for_an_index_and_runs_in_the_background(proj
     before = payloads(net)
     assert database_storage.collect_tick(net, jobs, start + 1) is None  # paced
     database_storage.collect_tick(net, jobs, start + database_storage.COLLECT_SECONDS)
-    assert [call[0] for call in jobs.calls] == [database_storage.COLLECT_KIND]
-    assert jobs.calls[0][2]['foreground'] is False
-    assert jobs.calls[0][1](Log())['removed'] == 1
+    assert len(jobs.calls) == 2
+    assert jobs.calls[1][1](Log())['removed'] == 1
     assert payloads(net) == before - 1
 
 

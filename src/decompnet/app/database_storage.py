@@ -57,7 +57,9 @@ def collect(net,log=None):
 # 17 GB of one big game's database) are otherwise only removed when the user runs a storage task. It runs in the
 # paced background maintenance lane, in the same 256-row writer transactions as the Settings task, and only on files
 # whose link index a Settings task has completed: before that, finding what is unused means scanning every text
-# column, which stays an explicit choice.
+# column, which stays an explicit choice. Settled functions' search caches (reuse_trials, repair_input_effects) are
+# pruned on every pass whatever the index: the pass once waited for an index first, and a home where none had ever
+# been built kept 150,000 matched functions' trials in one project until the user ran Settings by hand.
 COLLECT_KIND='Collect unused shared text'
 COLLECT_SECONDS=6*3600
 COLLECT_STARTUP_SECONDS=1800  # leave the first half hour after opening to the work the user opened the app for
@@ -89,29 +91,13 @@ def collect_indexed(net,log):
     return {'removed':removed,'pruned_settled_trials':pruned_trials,'pruned_settled_effects':pruned_effects}
 
 
-class _Rows(list):
-    def fetchone(self):return self[0] if self else None
-
-    def fetchall(self):return list(self)
-
-
-class _Reads:
-    """payload_links.indexed's connection interface over Store reads, for a check made without the writer."""
-    def __init__(self,store):self.store=store
-
-    def execute(self,sql,params=()):return _Rows(self.store.all(sql,*params))
-
-
 def collect_tick(net,jobs,now):
-    """Called by the retention check (database_cleanup.Retention.tick): at most every COLLECT_SECONDS, and only when
-    some file's link index is complete."""
-    from ..payload_links import indexed
-    from .storage_files import all_files
+    """Called by the retention check (database_cleanup.Retention.tick): at most every COLLECT_SECONDS. It prunes
+    settled search caches in every file and collects payloads only where the link index is complete."""
     key=id(net)
     if key not in _next_collect:_next_collect[key]=now+COLLECT_STARTUP_SECONDS
     if jobs is None or now<_next_collect[key]:return None
     _next_collect[key]=now+COLLECT_SECONDS
-    if not any(indexed(_Reads(store)) for store in all_files(net)):return None
     with jobs._lock:
         if any(j['kind'] in STORAGE_JOBS and j['state']=='running' for j in jobs.jobs.values()):return None
         def work(log):
