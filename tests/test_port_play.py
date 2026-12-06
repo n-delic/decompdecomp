@@ -260,3 +260,10 @@ def test_the_viewer_names_addresses_from_the_projects_symbols_and_functions():
 
     names = play.project_symbols(Net(), "game")
     assert names.name(0x80100000) == "gScore" and names.name(0x80001008) == "func_80001000+0x8"
+
+
+def test_the_dev_boot_is_offered_beside_the_console_too():
+    """#5737 left it refused (the console would still be at its title); play() no longer says so."""
+    import inspect
+    source = inspect.getsource(play.play)
+    assert "starts only the port" not in source and "emulator_start" in source

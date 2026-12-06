@@ -698,9 +698,12 @@ project:
 - **Where it is used.** The Porting tab's **Dev boot** card shows the recipe, starts the agent (the header's
   launcher, "Find the dev boot"), tests it again as a background job, and plays with it (`/api/play` with
   `dev_boot`: `play.play(..., dev_boot=True)` sets `PORT_DEV_BOOT`). `dev_boot.environment()` gives any other run
-  (`frame_compare.run_port(..., extra_env=...)`) the same start. Playing beside the console doesn't take it: the
-  console would still be at its title, and giving the emulator the same start (writing the same words at the same
-  retrace) is not done yet (ROADMAP.md, Ports).
+  (`frame_compare.run_port(..., extra_env=...)`) the same start. Playing beside the console takes it too (**Play beside the console** in the Dev boot card, or `/api/play` with `dev_boot` and
+  `compare`): the emulator is given the same start (`dev_boot.emulator_start`): the recipe's writes at the same retrace numbers
+  (`EMU_WRITES`, `frontend.c apply_writes`) and its redirect as a held code patch (`EMU_PATCH`: `j to; nop` at the entry, so
+  the pure interpreter runs). The patch also catches direct calls to the entry, which the port's pointer redirect does not;
+  a game that calls it directly leaves the menus in the emulator and not in the port. The two sides' retrace counts can
+  differ by the lockstep offset, which moves the settings by as much.
 
 Not yet run on a real game: the host's script reader is compiled and run against a RAM image by
 `tests/test_dev_boot.py`, and the judge against a stand-in port, but no agent has found a recipe for a real game

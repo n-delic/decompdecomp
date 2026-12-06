@@ -715,12 +715,13 @@ class Session:
     def __init__(self, rom: Path, port_url: str, work: Path | None = None, *, expansion_pak: bool = False,
                  lockstep: bool = False, rate: float = 60.0, offset: int = 0, ranges: list | None = None,
                  symbols: Symbols | None = None, title: str = "", screenshots: Path | None = None,
-                 port: Port | None = None, keep: Path | None = None, patches: dict[int, int] | None = None):
-        """`patches`: code words the emulator holds (live.start). `port`: the port's process, when the viewer may start it again (bookmarks need that and lockstep). `keep`: the
+                 port: Port | None = None, keep: Path | None = None, patches: dict[int, int] | None = None,
+                 writes: tuple = ()):
+        """`patches`, `writes`: code words the emulator holds and settings it writes at a retrace (live.start; a dev boot's). `port`: the port's process, when the viewer may start it again (bookmarks need that and lockstep). `keep`: the
         game's folder for the console's saves and the bookmarks (none: in `work`, gone with it)."""
         from ...consoles.n64.emulator import live
         self.rom, self.port, self.expansion_pak, self.offset = Path(rom), port, expansion_pak, offset
-        self.patches = patches
+        self.patches, self.writes = patches, writes
         self.title, self.screenshots = title, Path(screenshots or Path.home() / "Downloads")
         self.port_url = port_url.rstrip("/")
         self._tmp = tempfile.TemporaryDirectory(prefix="decomp-side-by-side-") if work is None else None
@@ -733,7 +734,7 @@ class Session:
         self.console_saves = read_saves({p.name: p for p in self.console_folder.iterdir() if not p.name.startswith(".")})
         self.bookmarks = Bookmarks(keep / "bookmarks") if port and lockstep else None
         self.rom_id = hashlib.sha1(self.rom.read_bytes()).hexdigest() if self.bookmarks is not None else ""
-        self.emulator = live.start(rom, self.shared, expansion_pak=expansion_pak, saves=self.console_folder, patches=patches)
+        self.emulator = live.start(rom, self.shared, expansion_pak=expansion_pak, saves=self.console_folder, patches=patches, writes=writes)
         self.console = ConsoleView(self.shared, self.work)
         self.lockstep = Lockstep(self, rate, offset, ranges, symbols) if lockstep else None
         session = self
@@ -877,7 +878,7 @@ class Session:
         folder = self.work / "replay" / "console"
         write_saves(mark["console_saves"], folder)
         self.console_saves = mark["console_saves"]
-        self.emulator = live.start(self.rom, self.shared, expansion_pak=self.expansion_pak, saves=folder, patches=self.patches)
+        self.emulator = live.start(self.rom, self.shared, expansion_pak=self.expansion_pak, saves=folder, patches=self.patches, writes=self.writes)
 
     def close(self) -> None:
         if self.lockstep:

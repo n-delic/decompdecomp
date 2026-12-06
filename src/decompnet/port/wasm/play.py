@@ -400,14 +400,11 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
     once it answers: {"url": ...}. `compare`: play it beside the console (side_by_side.py): the game and the reversing
     emulator run in lockstep in one page, one pad for both, and the RAM that differs is listed; the address is that page's.
     `dev_boot`: start the game with the project's dev boot recipe (port/dev_boot.py), straight into its state. The
-    console starts the usual way, so it isn't offered beside the console."""
+    console beside it (`compare`) is given the same start: the recipe's settings at the same retraces and its redirect as a code patch."""
     from . import build
 
     if view := running_result(slug):
         return view
-    if dev_boot and compare:
-        raise NetworkError("The dev boot starts only the port: the console beside it would still be at its title. "
-                           "Play with the dev boot on its own, or beside the console without it.")
     if compare:
         from ...consoles.n64 import emulator
         with net.progress.view():
@@ -438,6 +435,9 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
         from .. import dev_boot as recipe
         env.update(recipe.environment(net, slug, out))
         log("Starting with the dev boot: " + recipe.summary(recipe.read(net, slug)))
+        console_patches, console_writes = recipe.emulator_start(recipe.read(net, slug)["recipe"])
+    else:
+        console_patches, console_writes = None, ()
     if adapter:
         from ... import toolchains
 
@@ -492,13 +492,15 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
         try:  # the emulator has the Expansion Pak when the port's console does (the port defaults to it)
             session = side_by_side.Session(rom, url, out / "side-by-side", expansion_pak=megabytes != 4,
                                            lockstep=True, symbols=project_symbols(net, slug), title=slug,
-                                           port=proc, keep=rom.parent / "side-by-side")
+                                           port=proc, keep=rom.parent / "side-by-side",
+                                           patches=console_patches or None, writes=console_writes)
         except BaseException:
             end(proc)
             raise
         _sessions[slug] = session
         url, title = session.url, title.replace("(PC port)", "(PC port beside the console)")
-        log("Playing beside the console: the port and the reversing emulator run in lockstep, with one pad for both.")
+        log("Playing beside the console: the port and the reversing emulator run in lockstep, with one pad for both"
+            + (", both started with the dev boot." if dev_boot else "."))
     with _lock:
         _running[slug] = (proc, url)
         if adapter:

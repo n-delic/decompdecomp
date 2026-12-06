@@ -130,6 +130,23 @@ def script(recipe: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def emulator_start(recipe: dict) -> tuple[dict[int, int], list[tuple[int, int, int, int]]]:
+    """The recipe for the reference emulator (frontend.c EMU_PATCH and EMU_WRITES): ({address: code word}, [(retrace,
+    address, size, value)]). The port redirects a call through a function pointer to `from`; the emulator has no
+    pointer to follow, so the entry's first instruction becomes `j to` (its delay slot a nop), held in RDRAM like the
+    lockstep patch, which sends direct calls too: a game that calls the entry directly leaves the menus in the
+    emulator and not in the port (docs/PORTING.md). The settings are written at the same retrace numbers; the two
+    sides' retrace counts can differ by the lockstep offset."""
+    patches: dict[int, int] = {}
+    if recipe.get("redirect"):
+        start, target = int(recipe["redirect"]["from"], 16), int(recipe["redirect"]["to"], 16)
+        patches[start] = 0x08000000 | (target >> 2 & 0x03FFFFFF)  # j target
+        patches[start + 4] = 0  # nop
+    writes = [(w["at"], int(w["address"], 16), w["size"], int(w["value"], 16))
+              for w in sorted(recipe["writes"], key=lambda w: w["at"])]
+    return patches, writes
+
+
 def holds(dump: bytes, checks: list[dict]) -> list[dict]:
     """Each check against a RAM dump (the game's 8 MB from 0x80000000, big-endian): {check, value, ok}."""
     out = []

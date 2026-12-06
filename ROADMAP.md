@@ -3348,16 +3348,13 @@ console. The project-build port adapters remain planned: preserve each project's
 units when compiling/linking for a PC, map its own asset rules, then build Play/Export against the console's runtime.
 The report exposes these gaps and never marks unavailable steps complete.
 
-### A dev boot for the console side of a lockstep comparison
+### A dev boot for the console side: Check pictures, a real game
 
-The Porting tab's Dev boot (docs/PORTING.md) starts the port in gameplay from a recipe an agent finds and a run
-proves. Play beside the console and Check pictures don't take it yet, because the console would still be at its
-title: give the emulator the same start (the recipe's writes at the same retraces and the redirect as a breakpoint
-patch in mupenRE) so both sides leave the menus together, then compare gameplay from its first frame. Also open: the
-recipe's redirect reaches only calls through function pointers and thread entries (a direct call in the game's C is
-not intercepted); a game whose menu overlay is entered by a direct call needs the build to route that call through
-the table, or the recipe to write the state alone. Verified so far: the host's script reader and the judge on a
-stand-in port; not on a real game.
+Play beside the console now gives the emulator the dev boot's start (settings written at their retraces, the redirect as
+a `j` patch; docs/PORTING.md). Still open: Check pictures (`app/picture_check.py`) doesn't pass the recipe to its emulator
+run yet; the redirect catches direct calls on the console but only pointer calls in the port (a game that enters the
+overlay by a direct call needs the build to route it through the table, or the recipe to write the state alone); and nothing has run on a
+real game: the emulator's writer is tested compiled alone against a RAM array, not inside a built mupenRE.
 
 ### The Miyoo Mini export at full speed
 

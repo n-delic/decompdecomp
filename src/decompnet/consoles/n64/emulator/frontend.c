@@ -30,6 +30,7 @@
    EMU_INPUT           the input plugin's script (input.c); EMU_INPUT_CLOCK=frames times it in the game's frames
    EMU_FRAME_DUMP=n:path,…  RDRAM dumps, each as the game hands over its nth graphics task (the video plugin, video.c;
                        reported as "framedump <n> <path>")
+   EMU_WRITES=vi:address:size:value,…  a dev boot's settings, written once at that retrace (see apply_writes)
    EMU_PATCH=addr:word,…  code words (virtual address, word, both hex) held in RDRAM from the first retrace on: each retrace the
                        word is written again if the game's own writes (an overlay loaded over it) have changed it. Takes
                        the pure interpreter, which reads RDRAM at every step, so a patch is never run from a stale cache.
@@ -137,8 +138,42 @@ static void apply_patches(void) {
     }
 }
 
+/* EMU_WRITES=vi:address:size:value,… (hex address and value, size 1, 2 or 4): a dev boot's settings (port/dev_boot.py). Each is
+   written into RDRAM once, at the first retrace at or after `vi`, as the port's host does for the same recipe (host.c
+   dev_boot_retrace). RDRAM holds the console's words, so a part of a word is placed by its big-endian offset. */
+static void apply_writes(unsigned int vi) {
+    static unsigned long done_mask[8];  /* up to 512 writes; the recipe has at most 64 */
+    const char *p = getenv("EMU_WRITES");
+    uint32_t *rdram = p ? mem_pointer(M64P_DBG_PTR_RDRAM) : NULL;
+    size_t words = (expansion ? 8u << 20 : 4u << 20) / 4;
+    for (unsigned n = 0; rdram && *p && n < 512; n++) {
+        char *end;
+        unsigned long at = strtoul(p, &end, 10);
+        if (end == p || *end != ':') break;
+        unsigned long addr = strtoul(end + 1, &end, 16);
+        if (*end != ':') break;
+        unsigned long size = strtoul(end + 1, &end, 10);
+        if (*end != ':') break;
+        unsigned long value = strtoul(end + 1, &end, 16);
+        p = *end == ',' ? end + 1 : end;
+        unsigned long bit = 1ul << (n % 64), *done = &done_mask[n / 64];
+        if (*done & bit || at > vi) continue;
+        *done |= bit;
+        size_t w = (addr & 0x1FFFFFFFu) / 4;
+        if (w >= words) continue;
+        if (size == 4) rdram[w] = (uint32_t)value;
+        else if (size == 2 || size == 1) {
+            unsigned shift = size == 2 ? (2 - (addr & 2)) * 8 : (3 - (addr & 3)) * 8;
+            uint32_t mask = (size == 2 ? 0xFFFFu : 0xFFu) << shift;
+            rdram[w] = (rdram[w] & ~mask) | (((uint32_t)value << shift) & mask);
+        }
+        fprintf(stderr, "dev boot: wrote %08lX (%lu bytes) at retrace %u\n", addr, size, vi);
+    }
+}
+
 static void on_vi(unsigned int vi) {
     apply_patches();
+    apply_writes(vi);
     live_gate(vi);
     for (unsigned int s = 0; s < nscenes; s++)
         if (scenes[s] == vi)  /* a new scene: every function is reported again at its first call in it */

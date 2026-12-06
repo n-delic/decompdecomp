@@ -408,12 +408,18 @@ def _call_stream(server, callback, stop, errors):
             conn.close()
 
 
+def writes_env(writes) -> str:
+    """`EMU_WRITES` for [(retrace, address, size, value)]: a dev boot's settings, each written once at that retrace
+    (frontend.c apply_writes), as the port's host writes them for the same recipe."""
+    return ",".join(f"{int(vi)}:{a & 0xFFFFFFFF:X}:{int(size)}:{v & 0xFFFFFFFF:X}" for vi, a, size, v in writes)
+
+
 def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None = None,
         watches: list[tuple[int, int]] | tuple = (), breaks: list[int] | tuple = (), report_from: int = 0,
         max_hits: int = 200, expansion_pak: bool = False, controller_pak: bool = False, timeout: float = 1800,
         record: tuple[Path, int] | None = None, stop=lambda: False, on_record=None, pending: int = 0, on_call=None, on_call_progress=None,
         frame_dumps: dict[int, Path] | None = None, vi_frame_dumps: dict[int, Path] | None = None, input_clock: str = "vi", extra_env: dict[str, str] | None = None, saves: Path | None = None,
-        patches: dict[int, int] | None = None, first_only: bool = False,
+        patches: dict[int, int] | None = None, first_only: bool = False, writes: tuple = (),
         scenes: tuple[int, ...] | list[int] = ()) -> Run:
     """Run the user's ROM in the reversing emulator for `vis` vertical interrupts. `inputs`: the input script
     (input.c), timed in retraces or, with `input_clock` "frames", in the game's frames (its graphics tasks); `dumps`:
@@ -431,7 +437,7 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
     env = {**os.environ, "EMU_VIS": str(vis), "EMU_MAX": str(max_hits), "EMU_FROM": str(report_from)}
     for key in ("EMU_INPUT", "EMU_DUMP", "EMU_WATCH", "EMU_BREAK", "EMU_BREAK_FILE", "EMU_FIRST", "EMU_SCENES", "EMU_8MB",
                 "EMU_FRAME_DUMP", "EMU_INPUT_CLOCK", "EMU_VI_FRAME_DUMP", "EMU_CALL_SOCKET", "EMU_RECORD",
-                "EMU_RECORD_PENDING", "EMU_MEMPAK", "EMU_PATCH"):
+                "EMU_RECORD_PENDING", "EMU_MEMPAK", "EMU_PATCH", "EMU_WRITES"):
         env.pop(key, None)
     if input_clock == "frames":
         env["EMU_INPUT_CLOCK"] = "frames"
@@ -450,6 +456,8 @@ def run(rom: Path, vis: int, *, inputs: str = "", dumps: dict[int, Path] | None 
         env["EMU_BREAK"] = ",".join(f"{a & 0xFFFFFFFF:X}" for a in breaks)
     if patches:
         env["EMU_PATCH"] = ",".join(f"{a & 0xFFFFFFFF:X}:{w & 0xFFFFFFFF:X}" for a, w in sorted(patches.items()))
+    if writes:
+        env["EMU_WRITES"] = writes_env(writes)
     if first_only:
         env["EMU_FIRST"] = "1"
         if scenes:

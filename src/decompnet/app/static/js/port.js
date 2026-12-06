@@ -1572,7 +1572,7 @@ function wireInspectorEditor() {
    that finds it (the header's launcher, task "boot"), tests it again as a background job and plays with it. */
 let devBootJob = null;
 function devBootBusy(busy) {
-  for (const id of ["devBootFind", "devBootTest", "devBootPlay", "devBootForget"]) if ($(id)) $(id).disabled = busy || $(id).dataset.off === "1";
+  for (const id of ["devBootFind", "devBootTest", "devBootPlay", "devBootBeside", "devBootForget"]) if ($(id)) $(id).disabled = busy || $(id).dataset.off === "1";
   $("devBootStop").hidden = !busy; $("devBootStop").disabled = false;
 }
 
@@ -1588,7 +1588,7 @@ async function loadDevBoot(existing = null) {
   $("devBootState").textContent = recipe
     ? `Recorded: ${recipe.redirect ? `calls to ${recipe.redirect.from} go to ${recipe.redirect.to}; ` : ""}${recipe.writes.length} setting${recipe.writes.length === 1 ? "" : "s"} written; ${recipe.reach.checks.length} word${recipe.reach.checks.length === 1 ? "" : "s"} of RAM show ${recipe.state}.${recipe.note ? " " + recipe.note : ""}`
     : "No dev boot is recorded for this game. Find the dev boot starts an agent that looks for one.";
-  for (const [id, off] of [["devBootTest", !recipe], ["devBootPlay", !recipe], ["devBootForget", !recipe], ["devBootFind", !!recipe]]) {
+  for (const [id, off] of [["devBootTest", !recipe], ["devBootPlay", !recipe], ["devBootBeside", !recipe], ["devBootForget", !recipe], ["devBootFind", !!recipe]]) {
     $(id).dataset.off = off ? "1" : "0"; $(id).disabled = off || !!devBootJob;
   }
   const tries = saved.tries || [];
@@ -1640,9 +1640,9 @@ function findDevBoot() {
   showLaunch();
 }
 
-async function playWithDevBoot() {
+async function playWithDevBoot(beside = false) {  // beside: the reversing emulator gets the same start
   if (playJob || !portBuildAvailable()) return;
-  const slug = S.slug, log = $("portPlayLog"), button = $("devBootPlay");
+  const slug = S.slug, log = $("portPlayLog"), button = $(beside ? "devBootBeside" : "devBootPlay");
   playJob = "starting";
   log.hidden = false; log._showJobProgress = true;
   showJobError(log, "");
@@ -1650,7 +1650,7 @@ async function playWithDevBoot() {
   $("portStop").hidden = false; $("portStop").disabled = false; playStopLabel();
   let playing = false;
   try {
-    let result = await api("/api/play", { method: "POST", body: { slug, ...portBuildRequest(), dev_boot: true } });
+    let result = await api("/api/play", { method: "POST", body: { slug, ...portBuildRequest(), dev_boot: true, ...(beside ? { compare: true } : {}) } });
     if (result.job) { playJob = result.job; result = await followJob(result.job, log, null, () => S.slug === slug); }
     if (result?.url) {
       if (result.window) log.append("\nThe game opened in its own window, in the dev boot's state; closing it stops the game.");
@@ -1709,6 +1709,7 @@ if ($("portPanel")) {
   $("devBootTest").onclick = () => testDevBoot();
   $("devBootStop").onclick = stopDevBoot;
   $("devBootForget").onclick = forgetDevBoot;
-  $("devBootPlay").onclick = playWithDevBoot;
+  $("devBootPlay").onclick = () => playWithDevBoot();
+  if ($("devBootBeside")) $("devBootBeside").onclick = () => playWithDevBoot(true);
   if ($("inspectorAdd")) wireInspectorEditor();
 }

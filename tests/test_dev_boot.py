@@ -215,3 +215,43 @@ int main(void) {
     assert "dev boot: wrote 800F1230 (4 bytes) at retrace 120" in out.stderr
     unset = subprocess.run([str(exe)], env={}, capture_output=True, text=True, check=True)
     assert unset.stdout.splitlines()[-1] == "80123450 80123454"
+
+
+def test_the_emulator_gets_the_same_start_as_the_port():
+    """Playing beside the console: the redirect becomes `j to; nop` at the entry, the settings keep their retraces."""
+    recipe = dev_boot.parse({**RECIPE, "writes": [
+        {"address": "0x800F1232", "size": 2, "value": "0xBEEF", "at": 300},
+        {"address": "0x800F1230", "size": 4, "value": "0x3", "at": 120}]})
+    patches, writes = dev_boot.emulator_start(recipe)
+    assert patches == {0x80123450: 0x08000000 | (0x80145670 >> 2 & 0x03FFFFFF), 0x80123454: 0}
+    assert writes == [(120, 0x800F1230, 4, 3), (300, 0x800F1232, 2, 0xBEEF)]
+    assert dev_boot.emulator_start({**recipe, "redirect": None})[0] == {}
+    from decompnet.consoles.n64 import emulator
+    assert emulator.writes_env(writes) == "120:800F1230:4:3,300:800F1232:2:BEEF"
+
+
+def test_the_frontends_writer_places_parts_of_a_word(tmp_path):
+    """frontend.c's apply_writes, compiled alone against a RAM array (the same trick as the host's reader test)."""
+    import re
+    import shutil
+    import subprocess
+    cc = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+    if not cc:
+        pytest.skip("no C compiler")
+    from decompnet.consoles.n64 import emulator
+    source = (Path(emulator.__file__).parent / "frontend.c").read_text()
+    body = re.search(r"static void apply_writes\(unsigned int vi\) \{.*?\n\}\n", source, re.S).group(0)
+    program = tmp_path / "w.c"
+    program.write_text('#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n#include <string.h>\n'
+                       "static uint32_t ram[16]; static int expansion;\n"
+                       "#define M64P_DBG_PTR_RDRAM 0\nstatic uint32_t *mem_pointer(int k) { (void)k; return ram; }\n"
+                       + body + "int main(void) { ram[1] = 0x11223344u; apply_writes(5); printf(\"%08X\\n\", ram[1]);\n"
+                       "apply_writes(120); printf(\"%08X %08X\\n\", ram[1], ram[2]); ram[2] = 0; apply_writes(121);\n"
+                       "printf(\"%08X\\n\", ram[2]); return 0; }\n")
+    exe = tmp_path / "w"
+    subprocess.run([cc, str(program), "-o", str(exe)], check=True, capture_output=True)
+    env = {"EMU_WRITES": "120:80000004:2:BEEF,120:80000006:1:AA,120:80000008:4:5,200:8000000C:4:9"}
+    out = subprocess.run([str(exe)], env=env, capture_output=True, text=True, check=True).stdout.split("\n")
+    assert out[0] == "11223344"  # before its retrace nothing is written
+    assert out[1] == "BEEFAA44 00000005"  # 16 bits at the high half; the byte at offset 6 (0x33) replaced
+    assert out[2] == "00000000"  # once only
