@@ -519,10 +519,10 @@ def _describe_start(event, judge):
 
 
 def rooms_enabled():
-    """Whether the Rust search may take a function of a project linked to a friend's room. Off by default until a real room has been
-    searched this way: the child has no link to the host, so it hands every verdict to the app's judge worker, which holds the link
-    (deep_judge_worker `--room`) and sends matches and improvements through the same `deep_room` path the Python search uses."""
-    return os.environ.get('DECOMP_RUST_ROOMS', '').strip().lower() in ('1', 'on', 'yes', 'true')
+    """Whether the Rust search may take a function of a project linked to a friend's room: on unless `DECOMP_RUST_ROOMS=off`. The child
+    has no link to the host, so it hands every verdict to the app's judge worker, which holds the link (deep_judge_worker `--room`) and
+    sends matches and improvements through the same `deep_room` path the Python search uses."""
+    return os.environ.get('DECOMP_RUST_ROOMS', '').strip().lower() not in DISABLED
 
 
 def _eligible(net, slug, rank_candidates, all_repairs):
@@ -530,7 +530,7 @@ def _eligible(net, slug, rank_candidates, all_repairs):
     does for a room, an imported build or a ranked order is not in its protocol yet. An all-repairs pass is the library's own
     `all_repairs` profile (`--search-profile`), so it needs a gateway that takes that flag and the library's engine to run it."""
     if slug in getattr(net, 'links', ()) and not rooms_enabled():
-        return 'a room search needs the host (DECOMP_RUST_ROOMS=on lets the Rust search take it)'
+        return 'a room search needs the host (DECOMP_RUST_ROOMS=off keeps rooms on the Python search)'
     if net.fork_slug(slug):
         # A project-mode function (a fork of a public decomp, a GameCube, Wii, DS or PC project) is searched by the Rust child only with
         # its native objdiff judge (deep_objdiff_plan.py), and only when DECOMP_RUST_OBJDIFF=on: it is judged by objdiff, not linked.

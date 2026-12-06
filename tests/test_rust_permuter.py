@@ -368,6 +368,7 @@ def test_what_the_child_does_not_search_stays_in_python(net, child, monkeypatch,
     options = {}
     if setup == 'room':
         net.links['game'] = object()
+        monkeypatch.setenv('DECOMP_RUST_ROOMS', 'off')  # rooms are searched by the Rust child unless this switch is off
     elif setup == 'fork':
         monkeypatch.setattr(net, 'fork_slug', lambda slug: True)
     elif setup == 'rank':

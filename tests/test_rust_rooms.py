@@ -1,4 +1,4 @@
-"""A project linked to a friend's room can be searched by the Rust deep-permute child (DECOMP_RUST_ROOMS=on).
+"""A project linked to a friend's room can be searched by the Rust deep-permute child (on by default; DECOMP_RUST_ROOMS=off keeps rooms on the Python search).
 
 The child has no connection to the host. Its verdicts go to the app's judge worker, which opens the project's link (without sync
 threads) so `Search._score` sends exact candidates and improvements through `deep_room`, as the Python search does. The supervisor
@@ -29,8 +29,10 @@ def linked(net):
     return net.links['game']
 
 
-def test_a_room_project_stays_in_python_unless_the_switch_is_on(net, linked, monkeypatch):
+def test_a_room_project_is_taken_by_the_rust_search_unless_the_switch_is_off(net, linked, monkeypatch):
     monkeypatch.delenv('DECOMP_RUST_ROOMS', raising=False)
+    assert rust_permuter._eligible(net, 'game', False, False) == ''  # on by default
+    monkeypatch.setenv('DECOMP_RUST_ROOMS', 'off')
     assert 'DECOMP_RUST_ROOMS' in rust_permuter._eligible(net, 'game', False, False)
     assert 'host' in rust_permuter.why_python(net, 'game')
     monkeypatch.setenv('DECOMP_RUST_ROOMS', 'on')

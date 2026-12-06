@@ -5112,13 +5112,13 @@ Done: bounded MIPS return-register reaching definitions (including branch-likely
 
 ### Rooms in Rust
 
-- Done: a project linked to a room can be searched by the Rust deep-permute child (`DECOMP_RUST_ROOMS=on`, off by default until a real
-  room has been searched this way): the judge worker holds the project's link and sends exact candidates and improvements through the
+- Done: a project linked to a room can be searched by the Rust deep-permute child (on by default; `DECOMP_RUST_ROOMS=off` keeps rooms on the Python search; not yet
+  searched through a real tunnel against a host on another release): the judge worker holds the project's link and sends exact candidates and improvements through the
   Python `deep_room` path, and the supervisor posts the turn's note (docs/RUST_ROOMS.md).
 - To do: git-source rooms (GameCube/Wii, DS, PC, forks) are still searched in Python (the child has no source-tree host protocol).
 - To do: a Rust room host (`host_app`) and a Rust guest `Link` need the app's `Network` layer (claims, attempt verification, notes,
   knowledge, events, membership) in Rust first; docs/RUST_ROOMS.md says why they were not started.
-- To do: switch `DECOMP_RUST_ROOMS` on by default after a search through a real tunnel with a host on another release.
+- To do: search a room project through a real tunnel with a host on another release (the default is already on).
 
 ### Room match reconciliation
 

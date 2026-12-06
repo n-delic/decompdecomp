@@ -42,7 +42,7 @@ The host side calls straight into the app's `Network` layer: `claim_row` (strate
 ## Decision: what was done and what was not
 
 **Stage 1, done: the Rust deep-permute child can search a function of a project linked to a room**, behind
-`DECOMP_RUST_ROOMS=on` (off by default until a real room has been searched this way).
+on by default (`DECOMP_RUST_ROOMS=off` keeps rooms on the Python search). It has not yet been run through a real tunnel against a host on another release.
 
 The child never talks to the host. Options were (a) a Rust `Link` client inside the child or (b) route every verdict through code that
 already holds the link. (b) was chosen, because the verdicts that matter to a room (an exact candidate, an improvement) are already
