@@ -4,12 +4,14 @@
 wibo runs Visual C++ 6.0 to 2010 by itself. 2017's cl.exe calls much more of Windows: under a patched wibo a hello
 world compiled but exited 99, and `#include <windows.h>` failed without a word, where an unmodified wine 9.0 built
 both targets correctly. So these compilers run through wine, which the user installs (it's big, and their system
-keeps it updated); a pack that needs it says how to get it before it's downloaded (toolchains.runtime_error).
+keeps it updated); a pack that needs it says how to get it before it's downloaded (toolchains.runtime_error), and
+so does an import whose game builds with a copy of the user's own that wine runs, before Ghidra runs
+(consoles/pc/scratch.py, check_wine).
 
 What's here is the app's own, never the user's ~/.wine:
 - a wine prefix in decompdecomp's data folder (prefix; a development copy's of its own, so the two never stop each
-  other's wine server), created once when the pack is installed (prepare: wineboot takes a few seconds to a minute),
-  without the Mono and Gecko installers wine would offer;
+  other's wine server), created once when the pack is installed or at such an import (prepare: wineboot takes a few
+  seconds to a minute), without the Mono and Gecko installers wine would offer;
 - a wine server kept between compiles (`wineserver -p600`, started by the projects' tools/compile.py before a
   compile): a compile takes ~0.2 s instead of the ~2.7 s of starting wine each time. It leaves by itself ten
   minutes after its last compile, however the app ended, and at once when the app quits (stop). It's started with

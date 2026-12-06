@@ -19,7 +19,8 @@ import reads it and picks a compiler:
    (`bin/x86_amd64` or `bin/amd64` up to 2015, `bin/Hostx86/x64` or `bin/Hostx64/x64` from 2017 on), so a copy
    without one can't build it, and a 32-bit game likewise takes its 32-bit compiler. Many Visual Studio 2005 editions
    and default installs left the x64 compilers out: Setup says when a copy has no 64-bit compiler, and installing
-   that Visual C++ again with its x64 compilers gives it one.
+   that Visual C++ again with its x64 compilers gives it one. A copy that wine runs (Visual C++ 2015 and newer, and
+   one hosted by a 64-bit compiler) needs wine on Linux and macOS: the import says how to get it before Ghidra runs.
 3. Otherwise, the closest build of the same version. Every 2017 update builds with 14.16 (15.9), the one 2017 build
    decompdecomp has.
 4. A game built with a version decompdecomp doesn't have yet builds with the nearest version it has, by year, and
