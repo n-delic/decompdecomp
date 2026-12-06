@@ -7,7 +7,7 @@ import hashlib
 from bisect import bisect_right
 from collections import defaultdict
 
-from ...arch.mips import is_frame
+from ...arch.mips import JR_RA, is_frame
 from ...arch.mips_code_recovery import MAX_BYTES, called_extent, leaf_extent
 from ...arch.mips_gaps import extent
 from ...arch.mips_references import references
@@ -95,10 +95,17 @@ def complete(image, segments, banks, taken=(), log=print, *, table_ranges=(), wh
             # Start only at a two-instruction address/load pair after a hard
             # control-flow boundary; the whole body still needs corroboration.
             entry=at-8
-            if entry < lo or not _leading_global_load(image, entry, lo):
+            if entry >= lo and _leading_global_load(image, entry, lo):
+                size=called_extent(image,entry,hi,vram+entry-lo,cpu='vr4300',table_ranges=table_ranges)
+                if size:bodies[entry]=(entry,entry+size,vram+entry-lo)
                 continue
-            size=called_extent(image,entry,hi,vram+entry-lo,cpu='vr4300',table_ranges=table_ranges)
-            if size:bodies[entry]=(entry,entry+size,vram+entry-lo)
+            # The scheduler can also put a whole float setup (`lui $at; lwc1; mtc1; nop; mul.s`) ahead of
+            # the frame. Such a function's first instructions read float registers nothing in it wrote:
+            # starting at the frame left them in the gap and the body with undefined inputs.
+            if (entry := _leading_float_setup(image, at, lo)) is not None:
+                size=called_extent(image,entry,hi,vram+entry-lo,cpu='vr4300',table_ranges=table_ranges,
+                                   max_lead=FLOAT_LEAD)
+                if size:bodies[entry]=(entry,entry+size,vram+entry-lo)
     # A quiet framed function can be dead code or a callback. Its own calls to
     # independently established CPU callees corroborate it even without an incoming
     # edge. Require an RA spill/restore too; an asset's frame-like word is insufficient.
@@ -114,8 +121,8 @@ def complete(image, segments, banks, taken=(), log=print, *, table_ranges=(), wh
         return callee_cache[target]
     def linked_frame(a,b,v):
         words=[int.from_bytes(image[at:at+4],'big') for at in range(a,b,4)]
-        frame=0 if is_frame(words[0]) else 2
-        if len(words)<=frame or not is_frame(words[frame]):return False
+        frame=next((i for i,w in enumerate(words[:FLOAT_LEAD+1]) if is_frame(w)),None)
+        if frame is None or frame not in (0,2) and not _is_float_setup(words[:frame]):return False
         amount=0x10000-(words[frame]&0xffff)
         spills={w&0xffff for w in words if w&0xffff0000==0xafbf0000 and (w&0xffff)<amount}
         restores={w&0xffff for w in words if w&0xffff0000==0x8fbf0000}
@@ -190,3 +197,36 @@ def _leading_global_load(image, entry, gap_start):
         return False
     previous=int.from_bytes(image[entry-8:entry-4],'big')
     return previous == 0x03e00008 or previous>>26 == 2
+
+
+FLOAT_LEAD = 12  # words of float setup the scan will take ahead of a frame
+
+
+def _is_float_setup(words):
+    """Only what GCC schedules ahead of `addiu $sp` when a float constant or global is needed first: `lui`, `ori`,
+    `addiu` from $zero, `nop`, `lwc1` and coprocessor-1 arithmetic or moves (no branches), with at least one of
+    the coprocessor-1 ones."""
+    float_ops = 0
+    for word in words:
+        op = word >> 26
+        if op == 0x11 and (word >> 21) & 31 != 8 or op == 0x31:
+            float_ops += 1
+        elif not (word == 0 or op in (13, 15) or op == 9 and (word >> 21) & 31 == 0):
+            return False
+    return bool(float_ops)
+
+
+def _leading_float_setup(image, frame, gap_start):
+    """Where a float setup begins that sits between a hard boundary (a return or jump and its delay slot, or the
+    gap's start) and the frame at `frame`, or None."""
+    words = []
+    at = frame
+    while len(words) < FLOAT_LEAD:
+        at -= 4
+        if at < gap_start:
+            return None
+        words.append(int.from_bytes(image[at:at+4], 'big'))
+        before = int.from_bytes(image[at-8:at-4], 'big') if at-8 >= gap_start else None
+        if at == gap_start or before == JR_RA or before is not None and before >> 26 == 2:
+            return at if _is_float_setup(words) else None
+    return None

@@ -135,6 +135,27 @@ def test_quiet_leading_load_requires_a_safe_boundary_and_independent_evidence(da
     assert (0x4008,0x4034,BASE+8) not in complete(image,[],banks,taken)
 
 
+FLOAT_HEAD=[0x3c018012,0xc42254f0,0x3c0144b0,0x44810000,0,0x46001082,0x3c014280,0x44810000,0]
+CALLER=[0x27bdffe8,0xafbf0010,0xc4840078,0x46001080,jal(0x80001000),0,0x8fbf0010,0x03e00008,0x27bd0018]
+
+
+def test_quiet_function_with_float_setup_scheduled_before_its_frame_starts_at_the_setup():
+    words=[0x03e00008,0]+FLOAT_HEAD+CALLER
+    image,taken,banks=setup(words,[0x80001000])
+    assert (0x4008,0x4008+4*(len(FLOAT_HEAD)+len(CALLER)),BASE+8) in complete(image,[],banks,taken)
+
+
+@pytest.mark.parametrize('damage',['no_boundary','branch','integer_head'])
+def test_float_setup_before_a_frame_needs_a_boundary_and_only_float_setup_words(damage):
+    head=list(FLOAT_HEAD)
+    words=[0x03e00008,0]+head+CALLER
+    if damage=='no_boundary':words[0]=0
+    if damage=='branch':words[4]=0x45000002  # bc1f
+    if damage=='integer_head':words[2:11]=[0x3c018012,0x8c2254f0,0x3c0144b0,0x34210001,0,0x00421021,0x3c014280,0x34210002,0]
+    image,taken,banks=setup(words,[0x80001000])
+    assert all(a != 0x4008 for a,_,_ in complete(image,[],banks,taken))
+
+
 @pytest.mark.parametrize('words',[FRAME,LEAF,[0x27bdffe8,0x03e00008,0x27bd0020,0]])
 def test_assets_or_unbalanced_patterns_without_independent_evidence_stay_raw(words):
     image,taken,banks=setup(words)
