@@ -62,7 +62,14 @@ counters are the existing ones):
   (`ForkProject.build_invocation`: the console's tool folders first, the MIPS shims' `mips-linux-gnu-cpp` and the pinned binutils)
   and the build's variables go with it (`env K=V`), for ninja and make alike. The candidate is the unit's file text with the
   current definition's span replaced (the plan carries the file text and the byte span; Python's `_place` does the same for a
-  definition with nothing around it), written next to the real source under a private name (so relative `#include "x.h"` and `-I`
+  definition with nothing around it). The candidate's code is what Python's `csource.find` spans (`deep_objdiff.rs`
+  `python_span`): from the start of the line the name is on, with the lines above that belong to the declaration, to the closing
+  brace. Comments on lines of their own around it are left out, as the app leaves them out; a comment on the definition's first
+  line comes with the code and then replaces the file's comment above the definition (the plan's `comment_start`,
+  `csource.comment_above`), as `_place` does. A function the file does not define yet (no definition, no placeholder) is searched
+  from its saved draft (`best_source`) and placed where `_place` puts it (`_insert_in_order`: after the closest earlier function of
+  the original the file has, else before the closest later one, else at the end): the plan runs `_insert_in_order` once with a
+  mark for the code and carries the file with an empty span there, written next to the real source under a private name (so relative `#include "x.h"` and `-I`
   paths resolve as they do for the real file; a `#line 1 "<source>"` first line keeps `__FILE__` and debug names identical),
   compiled with the project root as the working directory into a private object, and deleted again.
 * **Assembly placeholders.** Other functions of the unit may still be `INCLUDE_ASM`/`GLOBAL_ASM`: Python's judge builds the
@@ -91,8 +98,8 @@ counters are the existing ones):
 * **Score.** `scaled(pct, n_insns)`. The candidate is an exact match when `pct >= 100`, and then, like every candidate that
   matches or beats the best, it is handed to the app's judge, which owns the literal-constant check, the LTCG mapping checks, the
   image verification and the recorded verdict.
-* **Declined (the app's judge judges it):** any candidate that is not exactly one function definition (extra includes, defines,
-  declarations, a leading comment, pragmas), that mentions assembly (`_CHEAT`), that breaks a protected function (Python records
+* **Declined (the app's judge judges it):** any candidate that is not exactly one function definition and comments (extra
+  includes, defines, declarations, pragmas), that mentions assembly (`_CHEAT`), that breaks a protected function (Python records
   it as REJECTED with its own score held), objdiff errors, MIPS section-address retries (`_run_compatible`), anything the plan could
   not describe.
 
@@ -100,7 +107,8 @@ The plan is `None` (and the search keeps the app's judge) unless ALL of these ho
 the unit builds with ninja (no `custom_args`) or with make in the project's own folder (no docker-only macOS project), the object and the source are inside the project, the
 source is C/C++ (not `.s`), the unit has no symbol mappings (project-mode objdiff config), the unit is not linked into the game
 (`source_is_linked`) and has no `rom_reference_manifest`, the saved object is not stale, the current definition is found in the
-file (not parked in an `#if` or a pragma wrapper, not an assembly placeholder itself) and equals the draft, the unit's compile is
+file (not parked in an `#if` or a pragma wrapper, not an assembly placeholder itself) and equals the draft, or the file has none
+and the function has a saved draft, the unit's compile is
 the compiler plus known object tools on its own files (above, asm-processor's two passes included), every program it runs is
 installed, and a unit with assembly placeholders builds through asm-processor only in its usual two passes.
 

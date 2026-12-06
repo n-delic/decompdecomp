@@ -37,6 +37,9 @@ pub struct ObjdiffPlan {
     pub before: String,
     pub start: usize,
     pub end: usize,
+    /// Where the comment right above the current definition starts (`csource.comment_above`): a candidate whose code starts with a
+    /// comment replaces it, as `ForkEngine._place` does (`None`: `start`).
+    pub comment_start: Option<usize>,
     pub function_names: Vec<String>,
     pub target: PathBuf,
     pub exe: PathBuf,
@@ -71,6 +74,11 @@ impl ObjdiffPlan {
         let before = text("before")?;
         let number = |key: &str| value[key].as_u64().map(|n| n as usize).ok_or_else(|| format!("the objdiff plan has no `{key}`"));
         let (start, end) = (number("start")?, number("end")?);
+        let comment_start = match value["comment_start"].as_u64().map(|n| n as usize) {
+            Some(at) if at <= start && before.is_char_boundary(at) => Some(at),
+            Some(_) => return Err("the objdiff plan's comment start is not before its definition".into()),
+            None => None,
+        };
         if start > end || end > before.len() || !before.is_char_boundary(start) || !before.is_char_boundary(end) {
             return Err("the objdiff plan's definition span is not inside its file".into());
         }
@@ -83,6 +91,7 @@ impl ObjdiffPlan {
             before,
             start,
             end,
+            comment_start,
             function_names: words("function_names")?,
             target: PathBuf::from(text("target")?),
             exe: PathBuf::from(text("exe")?),
@@ -136,25 +145,122 @@ impl ObjdiffPlan {
     }
 
     /// The unit's file with the candidate where the current definition was (what `ForkEngine._place` writes for a definition with
-    /// nothing around it), after a `#line` that keeps the file's name in the object. `Err`: the candidate is more than one function
-    /// definition, mentions assembly or starts with a comment, and the app's judge handles it (it places includes, prototypes and
-    /// pragmas around a definition, and refuses assembly).
+    /// nothing around it; for a function the file does not define yet, `before` is the file with the place `_insert_in_order` picks
+    /// at `start`), after a `#line` that keeps the file's name in the object. The candidate's code is what Python's `csource.find`
+    /// spans (`python_span`): a comment on the lines above it is left out, as the app leaves it out, and one on the definition's own
+    /// first line comes with the code and replaces the file's comment above the definition (`comment_start`), as the app's does.
+    /// `Err`: the candidate is more than one function definition (and comments), or mentions assembly, and the app's judge handles
+    /// it (it places includes, prototypes and pragmas around a definition, and refuses assembly).
     pub fn splice(&self, candidate: &str) -> Result<String, String> {
-        if self.cheat.is_match(candidate) {
+        if self.cheat.is_match(&blank_comments(candidate)) {
+            // (`forkengine._CHEAT` is matched on the source without its comments)
             return Err("the candidate mentions assembly (the app refuses it)".into());
         }
-        let code = candidate.trim();
-        only_the_definition(code, &self.function_names)?;
+        let (start, end) = python_span(candidate, &self.function_names)?;
+        let code = candidate[start..end].trim_end_matches('\n');
+        let commented = code.trim_start().starts_with("//") || code.trim_start().starts_with("/*");
+        let at = if commented { self.comment_start.unwrap_or(self.start) } else { self.start };
         let mut file = String::with_capacity(self.before.len() + code.len() + 64);
         if !self.asm_processor {
             file.push_str(&format!("#line 1 \"{}\"\n", self.source_token));
         }
-        file.push_str(&self.before[..self.start]);
+        file.push_str(&self.before[..at]);
         file.push_str(code);
         file.push('\n');
         file.push_str(&self.before[self.end..]);
         Ok(file)
     }
+}
+
+/// `code` with its comments made spaces (their newlines kept), string and character literals as they are: what Python's
+/// `csource._code_only` makes of the lines a definition's declarator is on.
+pub fn blank_comments(code: &str) -> String {
+    let bytes = code.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    out[index] = b' ';
+                    index += 1;
+                }
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                let close = code[index + 2..].find("*/").map(|at| index + 2 + at + 2).unwrap_or(bytes.len());
+                for at in index..close {
+                    if bytes[at] != b'\n' {
+                        out[at] = b' ';
+                    }
+                }
+                index = close;
+            }
+            quote @ (b'"' | b'\'') => {
+                index += 1;
+                while index < bytes.len() && bytes[index] != quote && bytes[index] != b'\n' {
+                    index += if bytes[index] == b'\\' { 2 } else { 1 };
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    // (only ASCII bytes were replaced, each by a space: still UTF-8, and every offset is the source's)
+    String::from_utf8(out).unwrap_or_else(|_| code.to_string())
+}
+
+/// The span of the candidate's definition as Python's `csource.find` gives it (`forkengine._place` places exactly that text): from
+/// the start of the line the name is on, up through the lines above that are part of the declaration (a return type or storage
+/// class on lines of their own), to the body's closing brace. What is outside the span may only be comments and white space (the
+/// app leaves comments out; anything else it places or refuses in ways this does not reproduce: `Err`).
+pub fn python_span(candidate: &str, names: &[String]) -> Result<(usize, usize), String> {
+    let blank = blank_comments(candidate);
+    let first = blank.find(|c: char| !c.is_whitespace()).ok_or("the candidate is empty")?;
+    if blank[first..].starts_with('#') {
+        return Err("the candidate starts with a directive".into());
+    }
+    let head_end = blank.find('{').ok_or("not a braced function body")?;
+    let head = &blank[..head_end];
+    let at = names
+        .iter()
+        .find_map(|name| {
+            let mut from = 0;
+            while let Some(found) = head[from..].find(name.as_str()) {
+                let at = from + found;
+                let before_ok = at == 0 || {
+                    let byte = head.as_bytes()[at - 1];
+                    !(byte.is_ascii_alphanumeric() || byte == b'_' || byte == b':' || byte == b'~')
+                };
+                if before_ok && head[at + name.len()..].trim_start().starts_with('(') {
+                    return Some(at);
+                }
+                from = at + name.len();
+            }
+            None
+        })
+        .ok_or("the declarator does not name the function")?;
+    // `csource.find`: the line's start, then each line above that is part of the declaration
+    let mut start = head[..at].rfind('\n').map(|at| at + 1).unwrap_or(0);
+    let prefix = Regex::new(r"^[\w\s*&:<>,]+$").expect("a pattern");
+    while start > 1 {
+        let prev_end = start - 1;
+        let prev_start = blank[..prev_end].rfind('\n').map(|at| at + 1).unwrap_or(0);
+        let prev = blank[prev_start..prev_end].trim();
+        if !prev.is_empty() && !prev.ends_with([';', '}', '{', ')']) && !prev.starts_with('#') && prefix.is_match(prev) {
+            start = prev_start;
+        } else {
+            break;
+        }
+    }
+    if !blank[..start].trim().is_empty() {
+        return Err("something other than a comment comes before the definition".into());
+    }
+    let end = blank.rfind('}').ok_or("not a braced function body")?;
+    only_the_definition(blank[start..=end].trim(), names)?;
+    if !blank[end + 1..].trim().is_empty() {
+        return Err("something follows the definition".into());
+    }
+    Ok((start, end + 1))
 }
 
 /// asm-processor's output for the private file `written` as it is for the tree's own: it names the file it read in its `#line`
@@ -540,10 +646,41 @@ mod tests {
         let end = before.find("\nint h").unwrap();
         let plan = plan_with(before, start, end);
         let file = plan.splice("  int lerp(int a) { return a + 1; }\n\n").unwrap();
-        assert_eq!(file, "#line 1 \"src/game.c\"\nint g;\n\nint lerp(int a) { return a + 1; }\n\nint h(void) { return 1; }\n");
+        // (the code from its line's start, as Python's `csource.find` spans it)
+        assert_eq!(file, "#line 1 \"src/game.c\"\nint g;\n\n  int lerp(int a) { return a + 1; }\n\nint h(void) { return 1; }\n");
         assert!(plan.splice("int lerp(int a) { asm(\"nop\"); return a; }").is_err());
         assert!(plan.splice("#include \"x.h\"\nint lerp(int a) { return a; }").is_err());
+        assert!(plan.splice("int lerp(int a) { return a; }\nint other;").is_err());
         assert!(plan.temp_source(Path::new("/stage/jobs/7")).ends_with(format!(".decomp-judge-{}-7.c", std::process::id())));
         assert!(ObjdiffPlan::from_value(&json!({"before": "é", "start": 1, "end": 1})).is_err());
+    }
+
+    #[test]
+    fn comments_around_a_candidate_are_placed_as_the_app_places_them() {
+        // the spans below are Python's `csource.find` of each candidate (checked with it); `_place` writes that text, and one that
+        // starts with a comment replaces the file's comment above the definition
+        let before = "int g;\n\n/* old */\nint lerp(int a)\n{\n    return a;\n}\n\nint h(void) { return 1; }\n";
+        let start = before.find("int lerp").unwrap();
+        let end = before.find("\nint h").unwrap();
+        let mut plan = plan_with(before, start, end);
+        plan.comment_start = Some(before.find("/* old */").unwrap());
+        let spans = [
+            ("/* Says. */ int lerp(int a) { return a; }\n", "/* Says. */ int lerp(int a) { return a; }"),
+            ("// one\n/* two\n three */\nstatic int\nlerp(int a)\n{\n    return a; /* } */\n}\n// after\n", "static int\nlerp(int a)\n{\n    return a; /* } */\n}"),
+            ("/* a\n b */ int lerp(int a) { return a; }", " b */ int lerp(int a) { return a; }"),
+            ("/* c */ static\nint lerp(int a) { return a; }", "/* c */ static\nint lerp(int a) { return a; }"),
+        ];
+        for (candidate, code) in spans {
+            let (from, to) = python_span(candidate, &names()).unwrap();
+            assert_eq!(candidate[from..to].trim_end_matches('\n'), code, "{candidate:?}");
+        }
+        // a comment on the definition's first line replaces the file's; one on lines of its own is left out and the file's stays
+        let file = plan.splice("/* Says. */ int lerp(int a) { return a; }\n").unwrap();
+        assert_eq!(file, "#line 1 \"src/game.c\"\nint g;\n\n/* Says. */ int lerp(int a) { return a; }\n\nint h(void) { return 1; }\n");
+        let file = plan.splice("// new\nint lerp(int a) { return a; }\n// trailing\n").unwrap();
+        assert_eq!(file, "#line 1 \"src/game.c\"\nint g;\n\n/* old */\nint lerp(int a) { return a; }\n\nint h(void) { return 1; }\n");
+        // a comment that mentions assembly is a comment (the app strips comments before its check)
+        assert!(plan.splice("// was asm(\"nop\")\nint lerp(int a) { return a; }").is_ok());
+        assert!(plan.splice("int lerp(int a) { /* } */ return a; } // }").is_ok());
     }
 }

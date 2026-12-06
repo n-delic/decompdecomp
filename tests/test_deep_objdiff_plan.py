@@ -332,6 +332,9 @@ def _candidates(code):
     out.append('\n'.join(lines[:statements[0]] + lines[statements[0] + 1:]))  # a statement dropped
     out.append(code.replace('{', '{\n    int unused = undefined_symbol_xyz;', 1))  # does not compile
     out.append(code.replace('{', '{\n    volatile int pad = 0;', 1))  # an extra local
+    # comments: on lines of their own the app leaves them out; on the definition's first line they replace the file's own
+    out.append(f'// a note\n{code}\n/* after */\n')
+    out.append(f'/* says what it does */ {code.lstrip()}')
     return out
 
 
@@ -369,9 +372,9 @@ def test_the_plan_of_the_demo_functions_draft_names_what_the_native_judge_needs(
         assert block['before'][block['start']:block['end']].strip() == (Path(stage) / 'draft.c').read_text().strip()
         assert 'clamp_s32' in block['protected'] and 'player_take_damage' not in block['protected']
         assert Path(block['target']).is_file() and Path(block['exe']).is_file()
-        # a function whose definition is not in the file yet has no draft to search from
+        # a function whose definition is not in the file yet and that has no saved draft has nothing to search from
         none, reason = deep_objdiff_plan.prepare_explained(net, slug, 'lerp')
-        assert none is None and 'definition' in reason
+        assert none is None and 'no saved draft' in reason
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 
@@ -406,6 +409,44 @@ def test_the_native_judge_scores_candidates_as_the_apps_fork_judge_does(fork, mo
         shutil.rmtree(stage, ignore_errors=True)
 
 
+LERP = 'f32 lerp(f32 a, f32 b, f32 t) {\n    return a + (b - a) * t;\n}\n'
+
+
+@needs_demo
+def test_a_function_the_file_does_not_define_yet_is_placed_where_the_app_places_it(fork, monkeypatch):
+    # `_place` writes a function the file lacks where `_insert_in_order` says: the plan carries that place, and the native judge
+    # scores the saved draft and its variants as the app's judge does
+    monkeypatch.setenv('DECOMP_RUST_OBJDIFF', 'on')
+    net, slug = fork
+    store = net.project_store(slug)
+    fn = net._function('lerp', slug)
+    with store.tx() as db:
+        db.execute('UPDATE functions SET best_source=? WHERE id=?', (LERP, fn['id']))
+    agent, _ = net.local_agent('objdiff-parity')
+    plan, why = deep_objdiff_plan.prepare_explained(net, slug, 'lerp')
+    assert plan is not None, why
+    path, stage = plan
+    try:
+        block = json.loads(Path(path).read_text())['objdiff']
+        assert block['start'] == block['end'] and (Path(stage) / 'draft.c').read_text().strip() == LERP.strip()
+        source_file = Path(block['cwd']) / block['source_token']
+        candidates = [LERP, LERP.replace('(b - a) * t', '(b - a) * t + 1.0f'), f'// lerp\n{LERP}', LERP.replace('return', 'return 0 +')]
+        lines = ''.join(json.dumps({'source': candidate}) + '\n' for candidate in candidates)
+        done = subprocess.run([str(_gateway()), 'deep-judge-score', '--judge-plan', path], input=lines, capture_output=True, text=True, timeout=600)
+        native = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
+        assert len(native) == len(candidates), done.stderr[-500:]
+        before = source_file.read_text()
+        for candidate, verdict in zip(candidates, native):
+            result = net.forks._attempt(agent, slug, 'lerp', candidate, keep=False, quiet=10**9, diagnostic=True)
+            assert verdict['result'] == 'scored', (candidate, verdict)
+            assert verdict['score'] == result['score'] or (verdict['exact'] and result['score'] in (0, 1)), (candidate, verdict, result)
+        assert source_file.read_text() == before
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        with store.tx() as db:
+            db.execute('UPDATE functions SET best_source=NULL WHERE id=?', (fn['id'],))
+
+
 @needs_demo
 def test_a_candidate_that_is_not_one_function_definition_is_left_to_the_app(fork, monkeypatch):
     monkeypatch.setenv('DECOMP_RUST_OBJDIFF', 'on')
@@ -414,14 +455,14 @@ def test_a_candidate_that_is_not_one_function_definition_is_left_to_the_app(fork
     path, stage = plan
     try:
         draft = (Path(stage) / 'draft.c').read_text()
-        sources = [f'#include "game.h"\n{draft}', f's32 helper(s32 a);\n{draft}', f'// note\n{draft}', draft.replace('{', '{ asm("nop");', 1),
+        sources = [f'#include "game.h"\n{draft}', f's32 helper(s32 a);\n{draft}', draft.replace('{', '{ asm("nop");', 1),
                    draft + '\ns32 other(void) { return 0; }\n']
         lines = ''.join(json.dumps({'source': source}) + '\n' for source in sources)
         done = subprocess.run([str(_gateway()), 'deep-judge-score', '--judge-plan', path], input=lines, capture_output=True, text=True, timeout=600)
         verdicts = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
         results = [verdict['result'] for verdict in verdicts]
-        assert results[3] in ('declined', 'rejected'), verdicts[3]  # (the source check refuses assembly, as the app's compile does)
-        assert results[:3] + results[4:] == ['declined'] * 4, verdicts
+        assert results[2] in ('declined', 'rejected'), verdicts[2]  # (the source check refuses assembly, as the app's compile does)
+        assert results[:2] + results[3:] == ['declined'] * 3, verdicts
         assert all('score' not in verdict for verdict in verdicts)
     finally:
         shutil.rmtree(stage, ignore_errors=True)

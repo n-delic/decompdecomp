@@ -401,6 +401,22 @@ def prepare_explained(net, slug, name):
     return deep_judge_plan.prepare_explained(net, slug, name)
 
 
+PLACE_MARK = '\x00decomp-judge-candidate\x00'
+
+
+def _with_place(engine, proj, fp, unit, fn, text):
+    """(the file without the place's own separator, where a candidate goes) for a function the file does not define:
+    `ForkEngine._insert_in_order` with a mark for the code, which it writes as `<mark>\\n` and the gateway as `<code>\\n`
+    (deep_objdiff.rs `splice`); None when the mark is not placed once."""
+    placed = engine._insert_in_order(proj, fp, unit, fn, text, PLACE_MARK + '\n')
+    if placed.count(PLACE_MARK) != 1 or PLACE_MARK in text:
+        return None
+    at = placed.index(PLACE_MARK)
+    if placed[at + len(PLACE_MARK):at + len(PLACE_MARK) + 1] != '\n':
+        return None
+    return placed[:at] + placed[at + len(PLACE_MARK) + 1:], at
+
+
 def _utf8_offset(text, index):
     return len(text[:index].encode('utf-8'))
 
@@ -454,19 +470,35 @@ def prepare(net, slug, name):
         return _declined('the unit\'s file cannot be read')
     names = engine._names(meta, fn)
     hit, span = engine._find(before, names)
-    if span is None:
-        return _declined('the function\'s definition is not in its unit\'s file')
     from ..forks import csource
-    if csource.is_stub(before[span[0]:span[1]]):
+    if span is None:
+        # not in the file yet: `_place` puts a candidate where `_insert_in_order` says (after the closest earlier function of
+        # the original that the file has, ...), the same place whatever the candidate is; the draft is the saved one
+        draft = fn['best_source'] or ''
+        found = engine._find(draft, names)[1] if isinstance(draft, str) else None
+        if found is None or csource.is_stub(draft[found[0]:found[1]]):
+            return _declined('the function\'s definition is not in its unit\'s file, and it has no saved draft')
+        place, current = _with_place(engine, proj, fp, unit, fn, before), draft[found[0]:found[1]]
+        if place is None:
+            return _declined('the function\'s definition is not in its unit\'s file, and the place for it is unclear')
+        text, at = place
+        span, comment_start = (at, at), at
+    elif csource.is_stub(before[span[0]:span[1]]):
         return _declined('the function is still an assembly placeholder in its unit\'s file')
-    if engine._hidden(fp, before, span[0]):
-        return _declined('the definition is parked in an #if the build leaves out')
-    from .forkengine import _pragmas_around
-    if _pragmas_around(before, span[0], span[1])[0] != span[0]:
-        return _declined('the definition is inside a #pragma wrapper')
-    current = engine._current_source(fp, fn)
-    if current is None or current.strip() != before[span[0]:span[1]].strip():
-        return _declined('the saved definition is not the unit file\'s own text')
+    else:
+        current = None
+    if current is None:
+        text = before
+        if engine._hidden(fp, before, span[0]):
+            return _declined('the definition is parked in an #if the build leaves out')
+        from .forkengine import _pragmas_around
+        if _pragmas_around(before, span[0], span[1])[0] != span[0]:
+            return _declined('the definition is inside a #pragma wrapper')
+        current = engine._current_source(fp, fn)
+        if current is None or current.strip() != before[span[0]:span[1]].strip():
+            return _declined('the saved definition is not the unit file\'s own text')
+        # a candidate whose code starts with a comment replaces the one above the definition (`_place`, `commented`)
+        comment_start = csource.comment_above(before, span[0])
     symbol = meta.get('symbol') or fn['name']
     held = engine._held(proj, unit.name, before)
     scores, builds = engine._baseline(proj, fp, unit, before)
@@ -525,9 +557,10 @@ def prepare(net, slug, name):
                 'source_dir': str(source_path.parent),
                 'source_token': unit.source,
                 'extension': Path(unit.source).suffix,
-                'before': before,
-                'start': _utf8_offset(before, span[0]),
-                'end': _utf8_offset(before, span[1]),
+                'before': text,
+                'start': _utf8_offset(text, span[0]),
+                'comment_start': _utf8_offset(text, comment_start),
+                'end': _utf8_offset(text, span[1]),
                 'function_names': names,
                 'target': str(target),
                 'exe': exe,
