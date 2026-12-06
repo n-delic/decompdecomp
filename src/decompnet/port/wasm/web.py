@@ -235,7 +235,8 @@ def merge_for_asyncify(host: Path, game: Path, out: Path, binaryen: Path, log, s
 
 
 def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out=(), simd: bool = False,
-          library_c=None, library_names=None, function_headers=None, runtime_image=None) -> Path:
+          library_c=None, library_names=None, function_headers=None, runtime_image=None, code_offsets=None,
+          idle_random=None) -> Path:
     """Build the game in the save repository `repo` for the browser; returns the folder that plays it
     (port/wasm/build/web: index.html and what it loads, without the ROM, which the player chooses). `simd`: also
     the faster build for browsers with WebAssembly SIMD (SIMD), which the page plays where it can."""
@@ -245,7 +246,8 @@ def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out
         raise NetworkError(f"{consoles.get(console).name} has no browser build yet (its port kit has no web host)")
     host = Path(kit.wasm)
     native.build(repo, console=console, log=log, steps=steps, leave_out=leave_out, library_c=library_c,
-                 library_names=library_names, function_headers=function_headers, runtime_image=runtime_image)  # its IR, tables and wasm2c header; only what changed
+                 library_names=library_names, function_headers=function_headers, runtime_image=runtime_image, code_offsets=code_offsets,
+                 idle_random=idle_random)  # its IR, tables and wasm2c header; only what changed
     out = repo / "port" / "wasm" / "build"
     web = out / "web"
     for name in ("gen", "obj"):
@@ -291,6 +293,11 @@ def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out
                                   [p.read_text(encoding="utf-8") for p in units])
     native._write(web / "gen" / "game.h", header)
     native._write(web / "gen" / "exports.c", exports)
+    # the host's idle draw (host.c) reads the game's guRandom address, which the native build keeps in funcs.c
+    fixed = (out / "fixed.txt").read_text(encoding="utf-8").splitlines() if (out / "fixed.txt").is_file() else []
+    native._write(web / "gen" / "idle_random.c", "const unsigned port_idle_random_address = 0x"
+                  f"{native.idle_random_address(fixed, idle_random):08X}u;\n")
+    units.append(web / "gen" / "idle_random.c")
     units += [web / "gen" / "exports.c", RUNTIME / "co.c", out / "stubs.c"]
     dirs = [RUNTIME / "include", web / "gen"]
     includes = [a for d in dirs for a in ("-I", d)]

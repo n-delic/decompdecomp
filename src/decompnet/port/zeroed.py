@@ -171,6 +171,9 @@ def _fixed(net, proj, names, cc: list[str], files: dict, log, boot_names=()) -> 
     offsets, boot, microcode = plan(net, proj, names)
     boot += [b for b in plan(net, proj, boot_names)[1] if b["name"] not in {x["name"] for x in boot}]
     made = fixed_files(offsets, boot, microcode)
+    from . import idle_random
+    if (random := idle_random.find(net, proj)):  # the glue's one draw per retrace needs the game's guRandom
+        made[idle_random.REGISTER] = idle_random.source(random)
     files.update(made)
     defined: set[str] = set()
     with tempfile.TemporaryDirectory(prefix="pc-fixed-") as tmp:

@@ -899,8 +899,11 @@ Two things made runs differ with the same input, and both are now fixed. The con
 glue, `port_glue/threads.c`, once a port registers the game's `guRandom` with `port_idle_random_function`) draws exactly one number per retrace in its place, paid by a game thread at its next
 safe point, whatever the machine's load. `PORT_IDLE_RANDOM=0` turns it off, for comparing with an emulator whose idle
 call is patched to a no-op (the generator then moves only when the game calls it); `PORT_SEED_LOG` reports the draws.
-The game is found by the project's name `guRandom` (the function table's `port_idle_random_address`); the browser build
-doesn't draw yet. And the game's C is compiled with `-ftrivial-auto-var-init=zero`, so a local read before it is set
+The game's function is found by the project's name `guRandom`, else by library detection (a full-size signature match, or a
+person's confirmation for the port; never a familiar name: `port/idle_random.py`, given to the builds as `idle_random`),
+and the function table's `port_idle_random_address` holds it. The browser build draws the same way (host.c, through the
+page's table; web.py writes the address beside its host), and the native export's `port/src` carries
+`port_idle_random.c`, a constructor that registers the function with the thread glue. And the game's C is compiled with `-ftrivial-auto-var-init=zero`, so a local read before it is set
 starts at zero in every run instead of holding what the stack had.
 Lockstep with the emulator: `tools/n64_frame_compare.py --lockstep [GURANDOM]` (and `side_by_side --program ... --idle-random [GURANDOM]`)
 makes the reference emulator draw only where the game asks too. A short unpatched run of the emulator is dumped (retrace 300)

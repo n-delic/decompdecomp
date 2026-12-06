@@ -376,6 +376,7 @@ def test_the_window_kind_is_offered_and_made_on_a_mac_only(tmp_path, monkeypatch
     monkeypatch.setattr(play, "recompiled", lambda net, slug, log=print: None)  # (no recompiled C)
     monkeypatch.setattr(play, "function_headers", lambda net, slug: {})  # (headers as the save names them)
     monkeypatch.setattr(play, "code_offsets", lambda net, slug: None)  # (no analysis image)
+    monkeypatch.setattr(play, "idle_random", lambda net, slug: None)  # (the project names its guRandom)
     monkeypatch.setattr(build, "build", lambda *a, **k: asked.update(k) or program)
     monkeypatch.setattr(toolchains, "ensure", lambda tid, log=print: asked.setdefault("tool", tid) and tmp_path)
     monkeypatch.setattr(export, "package_app", lambda program, dest, title, sdl=None: asked.update(sdl=sdl, dest=dest)

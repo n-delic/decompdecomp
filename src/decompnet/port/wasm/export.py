@@ -497,7 +497,8 @@ def export_from_save(repo: Path, kind: str, out: Path, ultralib: bool = False, l
             folder = ul.root()
         library_c = ul.units_from(wanted, folder)
     inputs = {"leave_out": set(data.get("leave_out") or ()), "library_c": library_c,
-              "library_names": dict(data.get("library_names") or {}), "recomp": None}
+              "library_names": dict(data.get("library_names") or {}), "recomp": None,
+              "idle_random": data.get("idle_random") or None}
     title = data.get("title") or repo.name
     folder, path = make(repo, kind, Path(out).resolve(), console=data.get("console") or "n64", title=title,
                         rom=data.get("rom") or {}, rom_file=None, inputs=inputs, simd=bool(data.get("simd")), log=log,

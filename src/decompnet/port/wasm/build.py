@@ -1080,7 +1080,23 @@ def renames(lls: list[Path], fixed: list[str], library_names=None, history: dict
 IDLE_RANDOM = "guRandom"
 
 
-def function_table(header: str, fixed: list[str]) -> str:
+def idle_random_address(fixed: list[str], name: str | None = None) -> int:
+    """The console address of the game's guRandom, or 0: `name` is the function library detection (or the user)
+    says it is (play.idle_random), else the project's own name for it. `fixed`: fixed.txt's rows."""
+    where = {}
+    for row in fixed:
+        n, a, k = row.split()
+        if k == "func":
+            where[n] = int(a, 16)
+    for n in (name, IDLE_RANDOM):
+        if n and n in where:
+            return where[n]
+        if n and (auto := re.fullmatch(r"func_([0-9A-Fa-f]{8})", n)):
+            return int(auto.group(1), 16)
+    return 0
+
+
+def function_table(header: str, fixed: list[str], idle_random: str | None = None) -> str:
     """funcs.c: the game's functions by console address, sorted, for calls through pointers (the host's port_func).
     A function the C declares void is listed through a wrapper that returns the $v0 word (adapt.py): called through
     a pointer for its value, it gives what its last call left there, as on the console (a racing game's heap calls
@@ -1114,7 +1130,8 @@ def function_table(header: str, fixed: list[str]) -> str:
              f"0x{REGS + 16:X}u, 4); return __builtin_bswap32(v); }}", *wrappers, "const PortFunc port_funcs[] = {"]
     lines += [f"    {{0x{a:08X}u, (void *){c}}}, /* {n} */" for a, c, n in entries]
     lines += ["};", f"const unsigned port_func_count = {len(entries)};",
-              f"const unsigned port_idle_random_address = 0x{where.get(IDLE_RANDOM, 0):08X}u; /* {IDLE_RANDOM}, or 0 */"]
+              f"const unsigned port_idle_random_address = 0x{idle_random_address(fixed, idle_random):08X}u; "
+              f"/* {IDLE_RANDOM}, or 0 */"]
     # one call from a recorded state (the host's PORT_CALL, app/behaviour.py): each function called with its own
     # types from MIPS's argument words, float registers and $v0 afterwards
     invokers.sort()
@@ -1235,7 +1252,7 @@ def void_result_callees(calls: Path) -> set[str]:
 
 def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out=(), universal: bool = False,
           library_c=None, library_names=None, recomp=None, function_headers=None, ensure_host_import=False,
-          runtime_image=None, code_offsets=None) -> Path:
+          runtime_image=None, code_offsets=None, idle_random=None) -> Path:
     """Build the game in the save repository `repo` for the PC; returns the program (port/wasm/build/game). Only
     what changed since the last build is made again (the keys, above). `steps` are the progress bar's, when a
     caller adds its own after these (play.py); `leave_out`, library files the host provides (gather). A second
@@ -1243,7 +1260,8 @@ def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out
     `universal`: on macOS, a program for Apple Silicon and Intel Macs alike (port/wasm/build/game-universal), its
     objects kept apart from Play's so neither build undoes the other's. `library_c`: {file name: (C, flags)} of
     library functions built from ultralib's C (port/ultralib.units). `library_names`: library code's own names for
-    functions with no C (renames). `recomp`: {"folder", "header"} of the console's recompiler's output, whose C the
+    functions with no C (renames). `idle_random`: the name of the function that is libultra's guRandom when the project
+    doesn't call it that (play.idle_random), for the host's one draw per retrace. `recomp`: {"folder", "header"} of the console's recompiler's output, whose C the
     host runs for functions with no C yet (port/wasm/recomp.py). A standalone candidate comparison sets
     `ensure_host_import` because its C can define a single leaf with no imports of its own."""
     repo = Path(repo).expanduser().resolve()
@@ -1256,7 +1274,7 @@ def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out
                           leave_out=set(leave_out) | {_source_file(n) for n in extra}, universal=universal,
                           library_c=library_c or {}, library_names=library_names or {}, recomp=recomp,
                           function_headers=function_headers, ensure_host_import=ensure_host_import,
-                          runtime_image=runtime_image, code_offsets=code_offsets)
+                          runtime_image=runtime_image, code_offsets=code_offsets, idle_random=idle_random)
         placed_by_original: set[str] = set()
 
         def attempt(names):
@@ -1298,7 +1316,7 @@ class _PlaceFallback(NetworkError):
 
 def _build(repo: Path, *, console: str, log, steps, leave_out, universal: bool = False, library_c=None,
            library_names=None, recomp=None, function_headers=None, ensure_host_import=False, runtime_image=None,
-           code_offsets=None) -> Path:
+           code_offsets=None, idle_random=None) -> Path:
     kit = consoles.get(console).port_kit
     if kit is None or kit.wasm is None:
         raise NetworkError(f"{consoles.get(console).name} has no WebAssembly build yet (its port kit has no host)")
@@ -1497,7 +1515,7 @@ def _build(repo: Path, *, console: str, log, steps, leave_out, universal: bool =
         raise NetworkError(f"making memory big-endian failed: {done.stderr.strip()[-400:]}")
     loop_safe_points(fresh)
     _sync(fresh, out / "c")  # only the parts that changed are compiled again
-    _write(out / "funcs.c", function_table((out / "c" / "game.h").read_text(encoding="utf-8"), fixed))
+    _write(out / "funcs.c", function_table((out / "c" / "game.h").read_text(encoding="utf-8"), fixed, idle_random))
     recompiled = []
     if recomp and Path(recomp["folder"], "recomp.json").is_file():  # recompiled C for the functions with no C yet
         from . import recomp as recomp_c

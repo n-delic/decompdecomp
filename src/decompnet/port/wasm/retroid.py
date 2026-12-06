@@ -36,11 +36,13 @@ def _folder(title: str) -> str:
 
 
 def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out=(), library_c=None,
-          library_names=None, function_headers=None, recomp=None, runtime_image=None) -> Path:
+          library_names=None, function_headers=None, recomp=None, runtime_image=None, code_offsets=None,
+          idle_random=None) -> Path:
     """Build the game for the PC (only what changed), then its host for 64-bit ARM Linux: port/wasm/build/retroid/
     game. `recomp`: the console's recompiler's output (play.recompiled), as in the native build (recomp.py)."""
     native.build(repo, console=console, log=log, steps=steps, leave_out=leave_out, library_c=library_c,
-                 library_names=library_names, function_headers=function_headers, recomp=recomp, runtime_image=runtime_image)
+                 library_names=library_names, function_headers=function_headers, recomp=recomp, runtime_image=runtime_image,
+                 code_offsets=code_offsets, idle_random=idle_random)
     repo = Path(repo).expanduser().resolve()
     host = Path(consoles.get(console).port_kit.wasm)
     if not (host / "window" / "sdl.c").is_file():

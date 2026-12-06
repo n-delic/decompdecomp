@@ -327,7 +327,19 @@ def inputs(net, slug: str, log=print) -> dict:
     functions with no C yet (`recomp`)."""
     return {"leave_out": library(net, slug, log) | unverified(net, slug, log) | relative_bank_code(net, slug, log), "library_c": library_c(net, slug),
             "library_names": library_names(net, slug), "recomp": recompiled(net, slug, log),
-            "function_headers": function_headers(net, slug), "code_offsets": code_offsets(net, slug)}
+            "function_headers": function_headers(net, slug), "code_offsets": code_offsets(net, slug),
+            "idle_random": idle_random(net, slug)}
+
+
+def idle_random(net, slug: str) -> str | None:
+    """The name of the function that is the game's libultra guRandom when the project doesn't call it that (found by
+    its signature, port/idle_random.py), for the host's one draw per retrace; None when the project names it or has none."""
+    from .. import idle_random as found
+
+    with net.progress.view():
+        proj = net._project(slug)
+    name = found.find(net, proj)
+    return name if name and name != found.NAME else None
 
 
 def function_headers(net, slug: str) -> dict[str, str]:

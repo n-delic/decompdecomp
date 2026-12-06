@@ -48,6 +48,7 @@ def manifest(net, slug: str, cfg: dict, inputs: dict, simd: bool) -> dict:
            "rom": {k: rom.get(k) for k in ("title", "region", "sha1") if rom.get(k)},
            "leave_out": sorted(inputs.get("leave_out") or ()), "library_names": dict(sorted((inputs.get("library_names")
                                                                                          or {}).items())),
+           "idle_random": inputs.get("idle_random") or None,
            "ultralib": {name: list(found) for name, found in sorted(ultralib_set_aside(net, proj).items())},
            "simd": bool(simd)}
     try:

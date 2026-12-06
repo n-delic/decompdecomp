@@ -2,6 +2,7 @@
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -809,6 +810,34 @@ def test_the_function_table_names_the_random_function_for_the_hosts_idle_stand_i
     assert "port_idle_random_address = 0x00000000u" in function_table(header, ["other 0x80002B50 func"])
     host = (get("n64").port_kit.wasm / "host.c").read_text()
     assert "idle_random_draw();" in host and "idle_random_owe();" in host and "PORT_IDLE_RANDOM" in host
+
+
+def test_a_guRandom_with_an_automatic_name_is_found_by_the_name_detection_gives_it():
+    """A game whose guRandom still carries `func_<address>` (a signature match named it, nothing renamed it): the table
+    and the browser host's variable use the address of the function detection names."""
+    from decompnet.port.wasm.build import idle_random_address
+    fixed = ["func_80002B50 0x80002B50 func", "other 0x80003000 func"]
+    header = "/* export: 'func_80002B50' */\nu32 w2c_game_func_80002B50(w2c_game*);\n"
+    assert idle_random_address(fixed, "func_80002B50") == 0x80002B50
+    assert idle_random_address(fixed, "other") == 0x80003000
+    assert idle_random_address(fixed) == 0 and idle_random_address(fixed, "missing") == 0
+    assert "port_idle_random_address = 0x80002B50u" in function_table(header, fixed, "func_80002B50")
+    assert "port_idle_random_address = 0x00000000u" in function_table(header, fixed)
+    # the project's own name wins nothing over the detected one, and is the fallback
+    assert idle_random_address(["guRandom 0x80001000 func", *fixed], None) == 0x80001000
+
+
+def test_the_browser_build_draws_the_idle_random_number_too():
+    """host.c draws in the browser build (through the page's table, as a thread's entry runs) and web.py gives it the
+    game's address in a file of its own, since the browser build has no funcs.c."""
+    host = (get("n64").port_kit.wasm / "host.c").read_text()
+    web = (Path(__file__).parents[1] / "src" / "decompnet" / "port" / "wasm" / "web.py").read_text()
+    draw = host[host.index("static void idle_random_draw(void) {"):]
+    draw = draw[:draw.index("\n}\n")]
+    assert "w2c_game_port_call1(&game, port_idle_random_address, 0)" in draw and "#ifdef PORT_WEB" in draw
+    assert "idle_random_owe();" in host[host.index("static void retrace(void)"):][:600]
+    assert "idle_random_draw();" in host[host.index("static void port_preempt(void) {"):][:120]
+    assert "idle_random.c" in web and "port_idle_random_address" in web
 
 
 def test_a_data_named_call_target_keeps_its_llvm_function_declaration():

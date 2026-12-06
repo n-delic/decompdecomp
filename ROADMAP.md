@@ -1915,9 +1915,13 @@ Timing moved a port's random numbers and its uninitialised locals, so lockstep a
 bug. On the console an idle thread calls libultra's `guRandom` whenever the CPU idles; the glue
 (`port_glue/threads.c`) and the WebAssembly host (`port_wasm/host.c`, the table's `port_idle_random_address`) draw
 exactly one number per retrace instead, paid by a game thread, and `PORT_IDLE_RANDOM=0` turns it off (for an emulator
-whose idle call is patched out). The game's C is compiled with `-ftrivial-auto-var-init=zero` (`IR_FLAGS`). Left: nothing registers the game's `guRandom` with the libultraship glue yet (`port_idle_random_function`, tested by the driver only), the
-browser build's host has no idle draw yet, and a game whose `guRandom` has no project name is not found (the table
-looks it up by name only). Neither has been run on a real game here.
+whose idle call is patched out). The game's C is compiled with `-ftrivial-auto-var-init=zero` (`IR_FLAGS`). The browser build's host draws the same way
+(through the page's table; `web.py` gives it `port_idle_random_address`), a game whose `guRandom` has no project name is
+found by library detection (a full-size signature match or a person's confirmation: `port/idle_random.py`, passed to
+every build as `idle_random`), and the native export's `port/src` gets a registration file that hands the function to
+the thread glue (`port_idle_random_function`) before `main`. Left: the libultraship export that compiles
+`port_glue/threads.c` with `port/src` doesn't exist yet, so the registration is tested by linking it against the glue and
+not by a game; none of it has been run on a real game here, and the browser host was not rebuilt.
 
 Lockstep with the reference emulator (`--lockstep` in `tools/n64_frame_compare.py`, `--idle-random` in the side-by-side
 viewer): the emulator's idle thread's `guRandom` call is found in a short run's RAM and patched to a nop (`EMU_PATCH`, pure

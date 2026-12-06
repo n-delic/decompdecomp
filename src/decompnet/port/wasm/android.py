@@ -111,11 +111,13 @@ def build_glue(host: Path, out: Path, log=print) -> Path:
 
 
 def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out=(), library_c=None,
-          library_names=None, function_headers=None, recomp=None, runtime_image=None) -> tuple[Path, Path]:
+          library_names=None, function_headers=None, recomp=None, runtime_image=None, code_offsets=None,
+          idle_random=None) -> tuple[Path, Path]:
     """Build the game for the PC (only what changed), then for Android: (the game's program, the activity library),
     in port/wasm/build/android/."""
     native.build(repo, console=console, log=log, steps=steps, leave_out=leave_out, library_c=library_c,
-                 library_names=library_names, function_headers=function_headers, recomp=recomp, runtime_image=runtime_image)
+                 library_names=library_names, function_headers=function_headers, recomp=recomp, runtime_image=runtime_image,
+                 code_offsets=code_offsets, idle_random=idle_random)
     repo = Path(repo).expanduser().resolve()
     host = Path(consoles.get(console).port_kit.wasm)
     if not (host / "android" / "glue.c").is_file():
