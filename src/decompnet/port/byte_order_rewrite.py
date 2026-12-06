@@ -14,8 +14,10 @@ Compound assignments and `++`/`--` record the load and then the store. The recor
 anything over eight bytes, so the rewrite never needs a type's size.
 
 What it leaves alone, on purpose:
-- accesses to a function's own locals and parameters (a register or a stack slot, nearly always a whole value: an
-  access through a pointer to one, `*(u8 *)&local`, is seen only on the store side of a global or field);
+- accesses to a function's own locals and parameters that nothing takes the address of (a register or a stack slot, a
+  whole value); a local whose address is taken (`&local`, handed to a callee or cast to `u8 *`) is a place memory is
+  shared through, so its direct loads and stores are recorded like a global's. An initializer (`u32 x = v;`) is not an
+  assignment and stays unrecorded;
 - bit-fields (no address), accesses in a macro's expansion (the text isn't the file's), `sizeof`/`offsetof` operands,
   case labels and the initializer of a static local (no statement expression there), and anything outside a function;
 - one-byte loads (no byte order to read wrongly; one-byte stores are recorded, a wider read is made of them).
@@ -105,6 +107,7 @@ def collect(ast: dict, path: str) -> list[_Edit]:
     span: dict[int, tuple] = {}  # node -> (start, end, line), for the nodes plainly in the file
     bitfields: set[str] = set()
     locals_: set[str] = set()
+    addressed: set[str] = set()  # locals and parameters something takes the address of: they are memory, not registers
 
     def index(node: dict, in_function: bool):
         # the locations are read in the order the dumper wrote them, which is this walk's
@@ -115,6 +118,12 @@ def collect(ast: dict, path: str) -> list[_Edit]:
             if begin is not None and end is not None and begin[3] == path and end[3] == path:
                 span[id(node)] = (begin[0], end[0] + end[2], begin[1])
         kind = node.get("kind")
+        if kind == "UnaryOperator" and node.get("opcode") == "&" and _inner(node):
+            target = _unparen(_inner(node)[0])
+            while target.get("kind") == "ImplicitCastExpr" and _inner(target):
+                target = _unparen(_inner(target)[0])
+            if target.get("kind") == "DeclRefExpr":
+                addressed.add((target.get("referencedDecl") or {}).get("id"))
         if kind == "FieldDecl" and node.get("isBitfield"):
             bitfields.add(node.get("id"))
         if in_function and kind in ("VarDecl", "ParmVarDecl") and node.get("storageClass") not in ("static", "extern"):
@@ -136,7 +145,7 @@ def collect(ast: dict, path: str) -> list[_Edit]:
             return node.get("referencedMemberDecl") not in bitfields and node.get("valueCategory") == "lvalue"
         if kind == "DeclRefExpr":
             ref = node.get("referencedDecl") or {}
-            return ref.get("kind") == "VarDecl" and ref.get("id") not in locals_
+            return ref.get("kind") in ("VarDecl", "ParmVarDecl") and (ref.get("id") not in locals_ or ref.get("id") in addressed)
         return False
 
     edits: list[_Edit] = []

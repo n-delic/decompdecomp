@@ -91,12 +91,16 @@ def _rewrite(zig, flags: list, include: Path, path: Path, name: str, original: s
         if not count:
             return original, 0
         probe = path.with_name(f".bo-{path.name}")
+        probe_object = probe.with_suffix(".o")
         probe.write_text(text, encoding="utf-8")
         try:
-            done = subprocess.run([str(a) for a in (zig, "cc", *argv, "-fsyntax-only", probe)], capture_output=True,
+            # compiled, not `-fsyntax-only`: the pinned Zig's driver stops that with "FileNotFound" (it wants an output),
+            # so every rewrite looked as if it didn't compile and kept its C
+            done = subprocess.run([str(a) for a in (zig, "cc", *argv, "-c", "-o", probe_object, probe)], capture_output=True,
                                   text=True, env=env, encoding="utf-8", errors="replace")
         finally:
             probe.unlink(missing_ok=True)
+            probe_object.unlink(missing_ok=True)
         if not done.returncode:
             return text, count
     return None, 0

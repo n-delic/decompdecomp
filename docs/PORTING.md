@@ -295,12 +295,16 @@ what the host wrote itself (`bo_forget`: DMA, memcpy, memmove, bzero, bcopy, osC
 and writes the report every 600 retraces and at the end. The program plays the scripted controller in virtual time
 (the Scan for rendering faults settings) and the report lands in `build/byte-order/report.tsv`. A rewritten file that
 doesn't compile keeps its original C, and each rewrite is cached by the file's digest.
-What it doesn't see: accesses to a function's own locals and parameters (a register or stack slot; a wrong read of a
-local through a cast pointer shows only when the local was written through a field or global), bit-fields, accesses
-in a macro's expansion, one-byte reads (no order), library code built from ultralib's C, functions that run as
-recompiled C or in the interpreter, and bytes the host wrote (they count as unknown). `bo_store_n`, the call for ROM
-data a native build converts to host order, has no call site here: this build's memory is the console's, so nothing is
-converted. It finds what a *native* little-endian build would read wrongly, by running the big-endian build and comparing.
+What it doesn't see: accesses to a function's own locals and parameters that nothing takes the address of (a register or
+stack slot; one whose address is taken, `&local` handed to a callee or cast to `u8 *`, is memory and is recorded like a
+global, parameters included), a local's initializer (`u32 x = v;`), bit-fields, accesses in a macro's expansion, one-byte
+reads (no order), library code built from ultralib's C, functions that run as recompiled C or in the interpreter, and bytes
+the host wrote (they count as unknown). `bo_store_n`, the call for ROM data a native build converts to host order, has no
+call site: neither this build nor the browser build converts anything (the DMA copies the ROM's bytes as they are into the
+console's memory, and the host reads them back with `be32`), so there is nothing to record until a native export that
+byte-swaps ROM data exists; the recorder's function is there for it. The rewrite is checked by compiling it for WebAssembly
+with the pinned Zig (`-c`, not `-fsyntax-only`, which Zig's driver refuses), and the instrumented host (`host.c` with
+`PORT_BYTE_ORDER`) builds and links with it. It finds what a *native* little-endian build would read wrongly, by running the big-endian build and comparing.
 Port-fix agents get the findings: Start agents with the Port task lists, after the functions the PC compiler refuses
 or warns of, every function with a finding no agent has fixed since the last report; its brief adds the findings
 (`byte_order.function_brief`), and a changed C that is no worse for the PC compiler and still matches the console is kept

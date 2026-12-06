@@ -5,9 +5,11 @@
   the game's C from the pinned Zig's clang syntax tree, `port/byte_order_rewrite.py`, wrapping each multi-byte load and
   store in `bo_load`/`bo_store`, host DMA/memcpy in `bo_forget`), the Check byte order button that builds it, plays
   the scripted controller and writes the report (`port/byte_order_build.py`), and the port-fix queue made from the
-  findings. Open: not yet run on a real game; locals and parameters aren't instrumented (an access through a cast
-  pointer to one is seen only as a store side); ROM data a native build converts to host order (`bo_store_n`) has no
-  call site in the wasm build; a "—" for project-mode consoles in the table until their ports are built.
+  findings. Address-taken locals and parameters are instrumented too, and the rewrite is checked with the pinned Zig
+  (a `-fsyntax-only` probe it refuses had made every rewrite fall back to the original C), and the instrumented
+  host builds and links with `PORT_BYTE_ORDER`. Open: not yet run on a real game; an initializer (`u32 x = v;`) of an
+  address-taken local isn't recorded; ROM data a native build converts to host order (`bo_store_n`) has no
+  call site because no build converts it (the wasm builds copy the ROM's bytes as they are); a "—" for project-mode consoles in the table until their ports are built.
 
 - Done: bounded indexed-record copy recipes reach shared local repairs, iterative
   search, deep search and copied-judge replay, including large MIPS functions.

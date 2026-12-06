@@ -83,6 +83,44 @@ def test_what_has_no_address_or_no_statement_expression_is_left_alone(tmp_path):
     assert byte_order_rewrite.rewrite("int x;\n", ast, "t.c", "t.c")[1] == 0  # nothing to find in another file
 
 
+LOCALS = r"""
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32;
+extern int bo_report(const char *);
+static void fill(u8 *p) { p[0] = 1; p[1] = 2; p[2] = 3; p[3] = 4; }
+static u32 through(u32 arg) { u8 *p = (u8 *)&arg; p[0] = 9; return arg; }
+int main(int argc, char **argv) {
+    u32 shared; u32 plain = 7; u32 sum;
+    fill((u8 *)&shared);
+    sum = shared + plain;                                    /* shared: bytes stored at 1, read at 4 */
+    sum += through(5);                                       /* the parameter, written through a pointer */
+    return bo_report(argv[1]) + (int)sum;
+}
+"""
+
+
+@needs_clang
+def test_a_local_whose_address_is_taken_is_recorded_and_one_nothing_points_at_is_not(tmp_path):
+    """A local handed to a callee as `u8 *` is memory the callee writes at another size: its direct reads are recorded
+    (the finding), a register-like local (`plain`) is left alone. Parameters likewise."""
+    path, ast = tree(tmp_path, LOCALS, "l.c")
+    text, count = byte_order_rewrite.rewrite(LOCALS, ast, "l.c", str(path))
+    body = text.split("#line 1\n", 1)[1]
+    assert "&(shared)" in body and "&(arg)" in body, body
+    assert "&(plain)" not in body and "&(sum)" not in body
+    out = tmp_path / "l2.c"
+    out.write_text(text, encoding="utf-8")
+    exe, report = tmp_path / "l2", tmp_path / "report.tsv"
+    built = subprocess.run([CLANG, "-std=gnu11", "-Wno-everything", "-pthread", "-I", str(GLUE), "-o", str(exe), str(out),
+                            str(GLUE / "byte_order.c")], capture_output=True, text=True)
+    assert built.returncode == 0, built.stderr
+    subprocess.run([str(exe), str(report)], capture_output=True, text=True, timeout=60)
+    found = byte_order.parse(report.read_text(encoding="utf-8"))
+    lines = LOCALS.splitlines()
+    read_shared = next(n for n, t in enumerate(lines, 1) if "sum = shared + plain;" in t)
+    read_arg = next(n for n, t in enumerate(lines, 1) if "return arg;" in t)
+    assert sorted((f["line"], f["size"]) for f in found) == sorted([(read_shared, 4), (read_arg, 4)])
+
+
 @needs_clang
 def test_the_lines_of_the_game_stay_where_they_were(tmp_path):
     path, ast = tree(tmp_path)
