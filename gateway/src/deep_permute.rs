@@ -98,7 +98,8 @@ pub trait SearchEngine: Send {
     }
 }
 
-/// Ids of the first phase's candidates: far above any id an engine hands out, so a report finds its way back.
+/// Ids of the first phase's candidates. An engine's ids are hashes of its candidates' sources and can be any 64-bit number, so the id
+/// does not say whose a report is: `SeededEngine` knows which seed it is waiting for and gives every other report to the engine.
 const SEED_IDS: u64 = 1 << 62;
 
 /// One candidate the app made before the search (`--seed-candidates`): the rewrites learnt from earlier matches (app/mined_rules.py),
@@ -261,7 +262,9 @@ impl SearchEngine for SeededEngine {
     }
 
     fn report_rows(&mut self, id: u64, score: Option<i64>, matched: bool, rows: Option<Vec<[String; 3]>>) {
-        if id < SEED_IDS {
+        if !self.waiting.as_ref().is_some_and(|(asked, _)| *asked == id) {
+            // (an engine candidate's id is the hash of its source: 3 in 4 are above SEED_IDS, and a range test dropped their reports,
+            // so an engine whose baseline hashed that high never heard it and ended after the first phase)
             if let Some(inner) = self.inner.as_mut() {
                 inner.report_rows(id, score, matched, rows);
             }
@@ -1389,6 +1392,53 @@ mod tests {
         let asked = asked.lock().unwrap().clone();
         let opened = opened.lock().unwrap().clone();
         (outcome, asked, opened, lines(&bytes))
+    }
+
+    /// An engine that hands out one candidate, whose id is a hash like any real one's (above SEED_IDS), and wants its report.
+    struct HashIds {
+        handed: bool,
+        heard: Arc<Mutex<Vec<(u64, Option<i64>)>>>,
+    }
+
+    impl SearchEngine for HashIds {
+        fn next_batch(&mut self, n: usize) -> Vec<Candidate> {
+            if self.handed || n == 0 {
+                return vec![];
+            }
+            self.handed = true;
+            vec![Candidate { id: 0x660a_026a_bb63_37bf, family: "baseline".into(), source: BASE.into(), parent: None }]
+        }
+        fn report(&mut self, id: u64, score: Option<i64>, _matched: bool) {
+            self.heard.lock().unwrap().push((id, score));
+        }
+        fn done(&self) -> bool {
+            false
+        }
+        fn best(&self) -> Option<(u64, i64)> {
+            None
+        }
+        fn stats(&self) -> Stats {
+            Stats::default()
+        }
+    }
+
+    #[test]
+    fn an_engine_candidate_whose_id_is_above_the_seed_range_still_hears_its_report() {
+        let heard = Arc::new(Mutex::new(vec![]));
+        let engine = HashIds { handed: false, heard: Arc::clone(&heard) };
+        let seeds = vec![Seed { family: "draft".into(), source: WORSE.into(), expand: None, climb: None }];
+        let open = |_: &str| -> Box<dyn SearchEngine> { unreachable!("no seed improves the saved C") };
+        let mut seeded = SeededEngine::new(seeds, Some(20), Box::new(engine), Box::new(open));
+        let first = seeded.next_batch(4);
+        assert_eq!(first.len(), 1, "the one seed goes first");
+        assert!(first[0].id >= SEED_IDS);
+        seeded.report(first[0].id, Some(30), false); // no better than the saved best: the engine starts
+        let second = seeded.next_batch(4);
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].id, 0x660a_026a_bb63_37bf);
+        assert!(second[0].id >= SEED_IDS, "this id is in the range a seed's would be");
+        seeded.report(second[0].id, Some(20), false);
+        assert_eq!(*heard.lock().unwrap(), vec![(0x660a_026a_bb63_37bf, Some(20))], "the engine heard its candidate's score");
     }
 
     // BASE differs from TARGET on two lines (20); these differ on three, and on one (with a comment the swaps keep)
