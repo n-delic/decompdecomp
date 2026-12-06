@@ -191,12 +191,16 @@ class Core(Network):
             if reconsidered:
                 said.append(f'{reconsidered} obsolete tooling verdicts reconsidered with supported C')
             return "; ".join(said) or None
+        dropped = 0
         if self.is_rom(row):
             self.rangechecks.reopen(slug)
+            dropped = self.drop_ranges_outside(slug, log=log)
         last = self.project_store(row['id']).one("SELECT COALESCE(MAX(id), 0) AS id FROM events WHERE project_id=?", row["id"])["id"]
         self.console(row).on_start(self, slug, log=log)
         # what the console's work did, it said in the feed ("8 pieces of functions ... joined"): in the answer too
         done = [rescored_said] if rescored else []
+        if dropped:
+            done.append(f"{dropped} compiler range{'' if dropped == 1 else 's'} outside the game taken out")
         if restored:
             done.append(restored_said)
         if self.is_rom(row):

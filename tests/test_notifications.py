@@ -91,6 +91,27 @@ def test_the_compiler_answer_checks_by_itself(tmp_path, monkeypatch):
     assert surveys == ["game"]  # (one survey at a time)
 
 
+
+def test_parts_of_a_game_without_a_compiler_map_are_checked_too(tmp_path, monkeypatch):
+    """A GBA game's 120 parts all said "not checked yet": the look at each part waited behind the compiler map, which
+    reads MIPS code only. The survey still needs the map; the parts need only the judge."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    tiny_game(net)
+    gba = {"toolchain": "agbcc", "flags": ["-mthumb-interwork", "-O2"]}
+    parts = [{"start": 0x100000, "end": 0x100010, "toolchain": "old_agbcc", "flags": gba["flags"]}]
+    net._update_cfg("game", lambda cfg: cfg.update(platform="gba", compiler=gba, compiler_ranges=parts))
+    monkeypatch.setattr(net, "compiler_map", lambda proj: None)
+    surveys, audits = [], []
+    monkeypatch.setattr(net, "start_survey", lambda slug: surveys.append(slug) or {"state": "running"})
+    monkeypatch.setattr(net.rangechecks, "audit", lambda proj: audits.append(proj["slug"]) or 0)
+    again = []
+    monkeypatch.setattr(net.rangechecks, "reweigh_audits", lambda proj: again.append(proj["slug"]) or 0)
+    net.compiler_answer("game")
+    assert audits == ["game"] and surveys == again == []
+    net.compiler_answer("game", check_now=True)  # "Check again now": the settled parts too
+    assert again == ["game"]
+
+
 def test_compiler_answer_includes_function_profiles(tmp_path):
     net = RomNetwork(tmp_path / "app.db", tmp_path)
     tiny_game(net)

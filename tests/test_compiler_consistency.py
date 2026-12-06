@@ -378,3 +378,30 @@ def test_moving_a_function_with_its_own_setting_changes_that_setting():
     assert compiler_for(config, fn['vram'], fn)['flags'] == ['-O3'] and not config.get('compiler_ranges')
     compiler_cleanup.move_function(config, fn, 0x80001010, ('ido-5.3', ('-O2',)))
     assert config['function_compilers'] == {}
+
+
+def test_a_range_outside_the_game_is_refused(net, monkeypatch):
+    """A GBA game's agent wrote 0x38E04-0x80390E4 for 0x08038E04 (it lost its 0x08): its range check grew it to nearly
+    the whole game, and Apply could only fail. A range must start and end among the game's functions."""
+    monkeypatch.setattr(net, 'regression_test', lambda *a, **kw: [])
+    with pytest.raises(NetworkError, match="isn't inside the game's code"):
+        net.set_compiler_ranges('demo', [[0x80001540, 0x90000000]], 'ido-5.3', ['-O3'])
+    agent, _ = net.local_agent('worker')
+    with pytest.raises(NetworkError, match="isn't inside the game's code"):
+        net.suggest(agent, 'demo', 'built by -O3', compiler='ido-5.3', flags='-O3', ranges='0x80001540-0x90000000')
+    assert net.cfg(net.project_row('demo')).get('suggestions', []) == []
+    net.set_compiler_ranges('demo', [[0x80001540, 0x90000000]], None)  # taking one out is never refused
+
+
+def test_check_again_takes_out_a_range_outside_the_game(net, monkeypatch):
+    """A range applied before such ranges were refused (a GBA game's 0x38E04-0x80390E4) is taken out by Check again;
+    ranges inside the game stay."""
+    monkeypatch.setattr(net, 'regression_test', lambda *a, **kw: [])
+    cfg = net.cfg(net.project_row('demo'))
+    inside = {'start': 0x80001000, 'end': 0x80001010, 'toolchain': 'ido-5.3', 'flags': ['-O3']}
+    cfg['compiler_ranges'] = [{'start': 0x1000, 'end': 0x80001000, 'toolchain': 'ido-5.3', 'flags': ['-O1']}, inside]
+    with net.store.tx() as db:
+        db.execute('UPDATE projects SET config=? WHERE slug=?', (json.dumps(cfg), 'demo'))
+    assert net.drop_ranges_outside('demo') == 1
+    assert net.cfg(net.project_row('demo'))['compiler_ranges'] == [inside]
+    assert net.drop_ranges_outside('demo') == 0

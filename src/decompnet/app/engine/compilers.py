@@ -786,6 +786,21 @@ class CompilerMixin:
             lines.append(self.rangechecks.task_text(c, fn["name"]))
         return ["", "### Compiler"] + lines if lines else []
 
+    def _in_game(self, proj, spans) -> None:
+        """Each address range starts and ends among the game's functions. A GBA game's agent wrote 0x38E04-0x80390E4
+        for 0x08038E04: its range check grew it to nearly the whole game, and Apply could only fail (it broke 1,447
+        matches)."""
+        if not spans:
+            return
+        row = self.project_store(proj["id"]).one("SELECT MIN(vram) lo, MAX(vram+size) hi FROM functions WHERE project_id=?",
+                                                 proj["id"])
+        if not row or row["lo"] is None:
+            return
+        for a, b in spans:
+            if b <= a or a < row["lo"] or b > row["hi"]:
+                raise NetworkError(f"0x{a:X}-0x{b:X} isn't inside the game's code (0x{row['lo']:X}-0x{row['hi']:X}): "
+                                   "check the range's start and end")
+
     def suggest(self, agent: Agent, slug: str, text: str, compiler: str = "", flags: str = "",
                 function: str | None = None, ranges: str = "", source: str = "", *, review_only: bool = False) -> str:
         """A change to the project's setup an agent can't make itself (the compiler, its flags, anything), for the user
@@ -801,6 +816,7 @@ class CompilerMixin:
             raise NetworkError("say what should change, and what you saw that says so")
         proj = self._project(slug)
         cfg = self.cfg(proj)
+        self._in_game(proj, spans)
         tc, flag_list, check = None, [], None
         if compiler and self.filecompilers.applies(slug):  # its files each have one: a range is checked on files
             return self.filecompilers.suggest(agent, slug, text, compiler, function, ranges)
@@ -899,15 +915,19 @@ class CompilerMixin:
         ranges = cfg.get("compiler_ranges", [])
         cmap = self.compiler_map(proj)  # None: this console has no map (no map, no survey)
         state = self.surveys.get(slug) or {}
-        if cmap is not None:
+        if cmap is not None:  # the survey reads the compiler map
             last = cfg.get("compiler_survey") or {}
             several = len({main} | {(r["toolchain"], tuple(r["flags"])) for r in ranges}) > 1  # (one compiler: nothing to try)
             if not display_only and several and state.get("state") != "running" and (check_now or time.time() - (last.get("t") or 0) > self.SURVEY_AGAIN_SECONDS):
                 state = self.start_survey(slug)
-            audited = {(tuple(map(tuple, c["spans"])), c["toolchain"]) for c in cfg.get("range_checks", []) if c.get("audit")}
-            if not display_only and ranges and (check_now or any((((r["start"], r["end"]),), r["toolchain"]) not in audited for r in ranges)):
-                self.rangechecks.audit(proj)
-                cfg = self.cfg(self._project(slug))
+        # checking a part on its neighbours needs only the judge: every ROM project's parts get it (a GBA game's 120
+        # parts all said "not checked yet" while it waited behind the compiler map, which reads MIPS code only)
+        if not display_only and ranges and check_now:  # "Check again now": the parts already settled are weighed again too
+            self.rangechecks.reweigh_audits(proj)
+        audited = {(tuple(map(tuple, c["spans"])), c["toolchain"]) for c in cfg.get("range_checks", []) if c.get("audit")}
+        if not display_only and ranges and (check_now or any((((r["start"], r["end"]),), r["toolchain"]) not in audited for r in ranges)):
+            self.rangechecks.audit(proj)
+            cfg = self.cfg(self._project(slug))
         checks = [dict(c) for c in cfg.get("range_checks", [])]
         if any(c["status"] == "waiting" for c in checks):
             rows = self.rangechecks._rows(proj)
@@ -1300,7 +1320,8 @@ class CompilerMixin:
         Returns the functions `reopen` opened, so the page can say which the range no longer matches."""
         if self.fork_slug(slug):
             raise NetworkError("a fork builds with the project's own compilers and flags")
-        if toolchain:
+        if toolchain:  # (taking a range out needn't be inside the game: Check again removes ranges that aren't)
+            self._in_game(self._project(slug), ranges)
             cfg = self.cfg(self._project(slug))
             toolchain = toolchains.get(toolchain).id
             flags = flags or consoles.default_flags(cfg, toolchain)
@@ -1326,6 +1347,30 @@ class CompilerMixin:
             self._event(db, proj["id"], None, "compiler", f"{consoles.compiler_name(toolchain)} {' '.join(flags)} for {where}"
                         if toolchain else f"the project's compiler again for {where}")
         return reopened
+
+    def drop_ranges_outside(self, slug: str, log=lambda line: None) -> int:
+        """Compiler ranges that don't start and end among the game's functions taken out, Check again's repair: a GBA
+        game's 0x38E04-0x80390E4 (an agent's 0x08038E04 without its 0x08) was applied over 1,487 matches made with
+        the game's compiler, before such ranges were refused. A match that holds only with the range's compiler keeps
+        it, for that function alone (`preserve_matches`). How many ranges went."""
+        proj = self._project(slug)
+        cfg = json.loads(proj["config"])
+        bad = []
+        for r in cfg.get("compiler_ranges") or []:
+            try:
+                self._in_game(proj, [[r["start"], r["end"]]])
+            except NetworkError:
+                bad.append(r)
+        if not bad:
+            return 0
+        log(f"taking out {len(bad)} compiler range(s) outside the game, checking the matches inside them")
+        cfg["compiler_ranges"] = [r for r in cfg["compiler_ranges"] if r not in bad]
+        self._apply_compiler_config(proj, cfg, log=log, preserve_matches=True)
+        with self.project_store(proj['id']).tx() as db:
+            for r in bad:
+                self._event(db, proj["id"], None, "compiler", f"the project's compiler again for 0x{r['start']:X}-"
+                            f"0x{r['end']:X}: that range isn't inside the game")
+        return len(bad)
 
     def _reopen(self, proj, names: list[str], why: str) -> list[str]:
         """Matched functions open again: their matching C becomes their best attempt, scored with the compiler they're

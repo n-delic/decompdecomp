@@ -9,7 +9,8 @@ real range shows on its neighbours too.
 
 A check walks out from the function that started it, on both sides, and gives each neighbour a verdict:
 - confirmed: its C matches the game with the range's compiler and not with today's (the judge, both compilers);
-- refuted: it's matched with today's compiler and its C doesn't match with the range's, or its code shows a habit
+- refuted: it's matched with today's compiler and its C compiles with the range's but doesn't match (C that doesn't
+  compile with it says nothing about the compiler: neutral), or its code shows a habit
   the range's compiler never has (compilermap: -G0 code never reads through $gp, ...), or the judge's survey
   confirmed another compiler for it;
 - neutral: its C matches with both (too little code to tell), or it's too short to test;
@@ -176,9 +177,10 @@ class RangeChecks:
         self.net._update_cfg(slug, change)
         return len(stale)
 
-    def _judged(self, proj, fn, label, source: str) -> bool:
+    def _judged(self, proj, fn, label, source: str) -> bool | None:
         """The judge's verdict on C built with a compiler, remembered by the C's hash: a recheck after every match
-        asked the same questions again, two compiles for each neighbour. A new header version asks again."""
+        asked the same questions again, two compiles for each neighbour. A new header version asks again. None: the C
+        doesn't compile with it (or the function isn't in what it made)."""
         ctx = self.net._context(proj["id"], fn["unit"])
         # shortcut: a renamed symbol can change what C links to, and a remembered verdict doesn't see it until the
         # app restarts; key verdicts by the symbols' version too if a check ever goes wrong that way
@@ -187,7 +189,8 @@ class RangeChecks:
         if key not in self._verdicts:
             if len(self._verdicts) >= VERDICTS_KEPT:
                 self._verdicts.pop(next(iter(self._verdicts)))  # the oldest
-            self._verdicts[key] = self.net._judge_with(proj, fn, label[0], list(label[1]), source)[0]
+            ok, diff, problem = self.net._judge_with(proj, fn, label[0], list(label[1]), source)
+            self._verdicts[key] = None if diff is None and problem and not ok else ok  # (a compile error: no diff)
         return self._verdicts[key]
 
     def _classify(self, proj, cfg, fn, label, cmap, survey: dict, source: str | None = None) -> str:
@@ -215,7 +218,11 @@ class RangeChecks:
             src = fn["matched_source"]
             if built == label:
                 return "neutral" if judge(other, src) else "confirmed"
-            return "neutral" if judge(label, src) else "refuted"
+            # C that doesn't compile with the range's compiler says nothing about which compiler built it: a GBA
+            # game's C neighbours of C++ methods aren't valid C++, and every range agents found for those methods was
+            # dismissed as a quirk on such "refutations", matches included
+            said = judge(label, src)
+            return "neutral" if said is None or said else "refuted"
         src = source or self.net._source_of(fn)
         if not src or not judge(label, src):
             return "unknown"
@@ -527,6 +534,23 @@ class RangeChecks:
         self.net._update_cfg(proj["slug"], add)
         self.recheck(proj["slug"])
         return len(added)
+
+    def reweigh_audits(self, proj) -> int:
+        """Every applied part's look weighed again from scratch, settled ones too ("Check again now"): a part judged
+        under an older rule kept its verdict for good (a GBA game's C++ parts stayed "doubtful" after the rule that
+        made them so was fixed). Free evidence only, as audits are. Returns how many."""
+        again: list[int] = []
+
+        def change(cfg):
+            for c in cfg.get("range_checks", []):
+                if c.get("audit"):
+                    c.update(status="checking", evidence={}, tasks=[], given_up=[], range=None, said="weighed again")
+                    again.append(c["id"])
+        self.net._update_cfg(proj["slug"], change)
+        if again:
+            self._verdicts.clear()  # from scratch: the judge is asked again, not what it said under the older rule
+            self.recheck(proj["slug"])
+        return len(again)
 
     def reopen(self, slug: str) -> int:
         """Once: weigh again the checks dismissed as quirks before checks told compilers apart by their flags. Their
