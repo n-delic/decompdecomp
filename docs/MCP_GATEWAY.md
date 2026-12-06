@@ -24,6 +24,7 @@ with their work.
   and a gateway that ended first sends it again when it starts. That helper's later calls to the app wait until it
   is recorded, so the next claim never hands back the function just released. The app's own answer (a pushback, a
   refusal) comes at the top of the helper's next tool reply. A gateway too old for the option runs without it.
+  A release the gateway can make itself (below, "`release_function` in detail") is answered at once instead.
 - **Waiting is free.** Helpers pay for answers, not time: the gateway holds a call open up to its deadline, and
   retries connections that never reached the app (the app restarting) instead of failing at once.
 - **Bounded everywhere.** Every wait has a deadline, no lock is held across an await, a helper may have 16 calls
@@ -167,7 +168,7 @@ fork fixture.
 
 ## Writes the gateway makes itself
 
-`gateway/src/writes.rs` answers `add_note`, `upvote_repair_example`, `report_candidate_issue` and one case of `release_function` by writing the project's database, as the
+`gateway/src/writes.rs` answers `add_note`, `upvote_repair_example`, `report_candidate_issue` and `release_function` (a function the helper no longer holds, and one it holds when the release passes) by writing the project's database, as the
 app's handlers do, and reports each call so the app does the rest (`app/gateway_writes.py`).
 
 **Which writes can move.** What each candidate changes, from reading its handler (`tools.py`, `network.py`,
@@ -184,7 +185,8 @@ app's handlers do, and reports each call so the app does the rest (`app/gateway_
 | `suggest` | the project's suggestions, applied at once when proven or agreed | applies compiler changes | no |
 | `edit_context`, `rename_symbol`, `set_global_type` | headers and names everywhere, every judged match rechecked, saved files published, `_syms`/`_generation` caches dropped | yes | no |
 | `release_function`, helper holds no claim on the function | the app's receipts (two `release-receipts:` settings) and the findings as a note | none | yes, see below |
-| `release_function` of a held function, `release_and_continue` | the claim row, the abandon count, the stall record (a hash of the candidate's whole scope), the quality capture, the review observation, the push-back (`release_pushed`; the fork's hints), the hand-off clock, and the CPU repair job the reply names by id | yes: the repair job queue, the job's id in the reply, the review and capture state | no (the gateway acknowledges after 3 s and journals it, as before) |
+| `release_function` of a held function | the claim row, the abandon count, the findings, `note` and `release` events and three receipts (database); the stall record, quality capture, review observation, range check and CPU repair job (the app's, from a record the gateway writes in the same transaction) | the repair job queue and the review state | yes, when the app published that the push-back passes or the helper asks with `move_on`; see below |
+| `release_and_continue` | the same, and the next function's brief | yes | no |
 
 **How a write stays consistent with the app.** Both tools are database-only, so the gateway writes the same rows and
 hears nothing from the app about them except on its routes:
@@ -221,26 +223,50 @@ under (checked to have its payload), the best C by its text or its packed digest
 scored and differ. A function that isn't open, one the helper holds no claim on, an unknown revision, an issue or reason
 the app refuses and a stored value the gateway can't copy exactly are the app's, with its own error text.
 
-**`release_function` in detail: only when the helper holds no claim.** Releasing a held function ends in
-`release_repairs.handoff`, which starts a job in the app and puts its id in the reply ("CPU handoff queued: job 4"),
-after `claim_stalls.released` hashed the candidate's whole scope and `candidate_quality.capture` and
-`agent_review.observe` kept state of their own. None of that can be reproduced byte for byte by another process, so a
-held function stays with the app, on the acknowledgement and journal path: the helper's later calls wait for it, and a
-call left over after a restart is sent again. What the gateway can answer exactly is what the app does when the
-claim is already gone (a retry of a release that went through, or a claim that lapsed), which the receipts of
-`release_receipts.py` define:
+**`release_function` in detail.** Two cases are answered by the gateway.
+
+*The helper holds no claim on the function* (a retry of a release that went through, or a claim that lapsed), as the
+receipts of `release_receipts.py` define:
 - the app's receipt of the same request (SHA-256 of `json.dumps` of the request's notes, `not_c`, `needs`, `move_on`
   and `next_experiment`, keys sorted) is repeated as it was, when the claim token is absent or the one it was made for;
 - otherwise "<function> is already released from your claims. [Findings saved. ]Claim another eligible function.",
   with the findings saved as the helper's note (the same code as `add_note`, in the same transaction) and the two
-  receipts the app writes (the engine's and the tool's, each keeping the last two);
-- every other case is the app's: a claim of the helper's on the function (expired or not), a verdict (`not_c`), a
-  prerequisite (`needs`), `start_from`, `next_experiment`, `move_on` without findings, the bookkeeping notes of
-  `add_note`, a claim token that no receipt was made for (the app's "stale" error), an engine receipt with no tool
-  receipt (its raw reply goes through the tool's reply handling), receipts the gateway can't copy exactly.
-The reply passes through the same writer gate and transaction as the other writes; the app is told with a `release`
-entry and tells a running recheck (the tool's `foreground_changed`). The helper's earlier calls left behind in the app
-are waited for first (`write_from_here` takes whether this call is behind one, as the release itself is journaled).
+  receipts the app writes (the engine's and the tool's, each keeping the last two).
+
+*The helper holds it, and the release passes.* The app publishes in the routes, per helper and held function
+(`gateway_writes.releases`), the claim's progress as `release_function` judges it (compiles, no-better count, move-on
+number, the facts it was judged on) and `ready`: whether the push-back rules that need only the database let the release
+through (the move-on count reached, the hand-off clock, an earlier push-back after a compile). The gateway reads those
+facts again inside its transaction (the claim's start, the helper's attempts since it, the function's best score, size
+and abandon count, the lease token) and releases only if nothing moved and the release is `ready` or `move_on`; a
+function whose compile can't help (`release_exempt`, a fork's hints) isn't published as ready and is the app's. In the
+transaction the gateway does what `Network.release` does to the database: deletes the claim, adds one abandon, saves the
+findings (with the app's "Released without compiling it once" prefix when it never compiled), adds the `note` and
+`release` events and writes the three receipts (tool, engine, release) of the claim that ended. It also writes one
+record, `gateway-release:<helper>:<function>:<lease>`, in `settings`, with everything the app needs for the rest.
+- **The reply** is the engine's, with one change: the repair job it queues has no id the gateway could know, so the line
+  reads "CPU handoff queued: bounded repair trials on the saved C, no AI tokens. Further proposals remain for the deep
+  pass." (the app's own wording, "CPU handoff queued: job N. Up to X repair trials / Y seconds, ...", remains for a
+  release the app makes; the queue-full, already-queued and deep-pass-running variants are no longer told to the helper).
+  The receipts hold the gateway's text, so a retry repeats it.
+- **The app's part** (`gateway_writes.apply`): the stall record (`claim_stalls.released`), the candidate-quality capture,
+  the review observation, then (after the transaction) the range check and the CPU repair job with the plateau setting
+  the app judged. It runs once: the record is deleted in the transaction of the database effects, so whichever of the
+  gateway's report, the helper's next call to the app, or the routes' sweep after a restart gets there first applies it
+  and the others find nothing; an application that fails rolls back and keeps the record (three tries, then it is
+  dropped with a log line). The review facts are read when the app applies the record, a moment after the release
+  rather than inside it.
+- **The next-claim hold.** While a record of the helper's is not applied the gateway answers none of its calls itself
+  (no prepared claim, no native read or write, no reader) and the app answers, which applies the record first
+  (`gateway_writes.settle`, before each tool call). The record in the database is the acknowledgement: no routes message
+  can be lost, and a gateway or app restart finds the same state. The helper's other calls running in the app
+  (`in_flight`) also make the release the app's, as a compile of the same function must finish first.
+- **Replay.** Calls the gateway leaves to the app keep the journal and replay of before. A release the gateway made and
+  whose journal entry survived a crash is sent again and answered from the receipts it wrote.
+- **Declined to the app:** a function not published (or with other facts), `not_c`, `needs`, `start_from`,
+  `next_experiment`, `move_on` without findings, the bookkeeping notes of `add_note`, a claim token that isn't the
+  lease's, any receipt of the same request or (with no token) any receipt at all, a reply over 4,096 characters, a
+  project the app is rechecking or sharing, a fork.
 `release_and_continue` returns the next function's brief and stays with the app.
 
 **What they decline** (left to the app, nothing written): `add_note` with an empty or blank text or one holding a NUL,
@@ -253,7 +279,7 @@ integer), an example that doesn't exist or is dismissed, any argument besides `i
 On copies of two real ROM projects' databases (58 MB with 796 notes; 885 MB with 6,960 notes and 861 helper
 sessions, 140 of the 150 new notes in an open session), 300 of 300 notes written by the gateway equalled what the app's
 own SQL (`agent_notes.save` and the event) wrote to a second copy, ids and scores included: median 5 ms, in the gateway.
-On a copy of a real ROM project's database, 400 of 400 `release_function` calls with no claim
+On copies of two real ROM projects' databases (the larger 2 GB), 51 of 51 and 178 of 178 `release_function` calls of a held function (0, 2 or 9 compiles since the claim, with and without findings, `move_on` or ready) were answered natively and equalled the app's own receipts decorators, `agent_notes.save` and statements on another copy (claims, abandon counts, notes, events and receipts identical), median 6 ms; the same with no claim
 held, with and without findings, answered exactly as the app's real receipts decorator and `agent_notes.save` did
 on another copy (receipts, notes and events identical): median 5.7 ms.
 

@@ -607,6 +607,12 @@ impl Gateway {
         }
     }
 
+    /// How many calls of this helper are running (its own permits in use).
+    fn in_flight(&self, auth: &str) -> usize {
+        let agents = self.agents.lock().unwrap();
+        agents.get(auth).map_or(0, |semaphore| self.config.per_agent.saturating_sub(semaphore.available_permits()))
+    }
+
     fn permits(&self, auth: &str) -> Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)> {
         let agent = {
             let mut agents = self.agents.lock().unwrap();
@@ -685,14 +691,23 @@ impl Gateway {
                         tokio::spawn(async move {
                             let _permits = permits;
                             let limit = gateway.config.upstream_limit;
-                            let mut read = if tool == "claim_function" {
+                            // A release the gateway made for this helper whose side effects the app hasn't applied: the
+                            // app answers (it applies them first), as it did after its own release.
+                            let owed = {
+                                let (writes, auth) = (gateway.writes.clone(), auth.clone());
+                                tokio::task::spawn_blocking(move || writes.pending(&auth)).await.unwrap_or(true)
+                            };
+                            let alone = gateway.in_flight(&auth) <= 1;
+                            let mut read = if owed {
+                                None
+                            } else if tool == "claim_function" {
                                 gateway.claim_from_here(&message, &headers).await
                             } else if writes::TOOLS.contains(&tool.as_str()) {
-                                gateway.write_from_here(&message, &headers, &tool, blocked).await
+                                gateway.write_from_here(&message, &headers, &tool, blocked, alone).await
                             } else {
                                 gateway.from_here(&message, &headers, &tool).await
                             };
-                            if read.is_none() {
+                            if read.is_none() && !owed {
                                 read = gateway.from_reader(&message, &headers, &tool).await;
                             }
                             let reply = match read {

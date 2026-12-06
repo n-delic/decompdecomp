@@ -72,7 +72,7 @@ def route(s, **changes):
             routes["projects"]["game"]["fork"] = value
         else:
             routes[key] = value
-    s.state["routes"] = lambda: routes
+    s.state["routes"] = lambda: {**routes, "at": time.time()}  # (fresh, as the app's are every second)
     s.gateway.changed()
     time.sleep(0.3)
 
@@ -579,18 +579,287 @@ def test_a_release_the_gateway_cannot_answer_exactly_is_the_apps(released, label
     assert comparable(snapshot(s.net)) == comparable(by_app)
 
 
-def test_a_function_the_helper_holds_is_released_by_the_app(writing):
-    s = writing
-    arguments = {"function": "f", "notes": "Findings.", "move_on": True}
-    s.reached.clear()
-    from_gateway = call(s.gateway.url, s.token, "release_function", arguments)
-    assert s.reached == ["release_function"] and text_of(from_gateway).startswith("Released f.")
-    assert s.net.store.one("SELECT 1 FROM claims WHERE agent_id=?", s.agent.id) is None
-
-
 def test_a_release_is_the_apps_when_it_has_not_said_the_gateway_may(released):
     s = released
     route(s, writers=[])
     s.reached.clear()
     call(s.gateway.url, s.token, "release_function", {"function": "f"})
     assert s.reached == ["release_function"]
+
+
+# ---------------------------------------------------------------------------- release_function of a held function
+
+HANDOFF = ("\nCPU handoff queued: bounded repair trials on the saved C, no AI tokens. "
+           "Further proposals remain for the deep pass.")
+
+
+def whole(net):
+    """Everything a release changes, without the ids and the clock."""
+    def rows(sql):
+        return [dict(r) for r in net.store.all(sql)]
+    return {"notes": rows("SELECT * FROM notes ORDER BY id"), "events": rows("SELECT * FROM events ORDER BY id"),
+            "claims": rows("SELECT * FROM claims ORDER BY function_id"),
+            "abandons": rows("SELECT id,abandons FROM functions ORDER BY id"),
+            "settings": rows("SELECT * FROM settings ORDER BY key")}
+
+
+def put_back(net, saved):
+    with net.store.tx() as db:
+        for table in ("notes", "events", "claims", "settings"):
+            db.execute(f"DELETE FROM {table}")
+            for row in saved[table]:
+                db.execute(f"INSERT INTO {table}({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
+        for row in saved["abandons"]:
+            db.execute("UPDATE functions SET abandons=? WHERE id=?", (row["abandons"], row["id"]))
+
+
+def normal(saved):
+    """What both sides must agree on: the rows without ids and clocks (the review state notes when it saw them)."""
+    out = {}
+    for table, rows in saved.items():
+        kept = []
+        for row in rows:
+            row = {k: v for k, v in row.items() if k not in ("id", "created_at") or table == "abandons"}
+            if table == "settings" and isinstance(row.get("value"), str) and row["key"].startswith("agent-review:"):
+                state = json.loads(row["value"])
+                for release in state.get("releases", []):
+                    release.pop("at", None)
+                row["value"] = json.dumps(state, sort_keys=True)
+            kept.append(row)
+        out[table] = kept
+    return out
+
+
+@pytest.fixture
+def holding(writing, monkeypatch):
+    """The helper holds f; the app's repair queue is a marker (a release would run the permuter's local repairs)."""
+    from decompnet.app import release_repairs
+    s = writing
+    s.queued = []
+    s.read = 0
+    monkeypatch.setattr(release_repairs, "handoff", lambda net, slug, fn, *, plateau=False: s.queued.append((fn["name"], plateau)) or HANDOFF)
+    return s
+
+
+def work(s, scores):
+    fn = s.net._function("f", "game")
+    for n, score in enumerate(scores):
+        s.net._record(fn, s.agent, score, f"int f(){{return {score};}} /* {n} */", 1)
+
+
+def settled(s, count=1):
+    """The gateway released: its report is read, and the app has applied its side effects."""
+    from decompnet.app import gateway_writes as w
+    manager = SimpleNamespace(record_agent=lambda *args: None)
+    deadline = time.time() + 5
+    while w.pending(s.net, "game") and time.time() < deadline:
+        # (the app reads the gateway's reports: it applies what each says)
+        while s.read < len(s.reports):
+            tool_reader.apply_report(s.net, manager, s.reports[s.read])
+            s.read += 1
+        time.sleep(0.05)
+    assert w.pending(s.net, "game") == []
+
+
+def both_held(s, arguments, *, compare_text=True):
+    """The app's release and the gateway's, from the same state: same reply, same rows, side effects applied once."""
+    start = whole(s.net)
+    from_app = call(s.app, s.token, "release_function", arguments)
+    by_app = whole(s.net)
+    queued_by_app = list(s.queued)
+    put_back(s.net, start)
+    s.queued.clear()
+    s.reached.clear()
+    from_gateway = call(s.gateway.url, s.token, "release_function", arguments)
+    assert s.reached == [], "the app ran it"
+    settled(s)
+    by_gateway = whole(s.net)
+    assert from_gateway == from_app
+    assert normal(by_gateway) == normal(by_app)
+    assert s.queued == queued_by_app
+    assert not any(r["key"].startswith("gateway-release:") for r in by_gateway["settings"])
+    return text_of(from_gateway), by_gateway, start
+
+
+def ready(s, extra=0):
+    """Compiles without a better score up to the function's move-on number: a release goes through without move_on."""
+    fn = s.net._function("f", "game")
+    after = s.net.claim_progress(s.agent, fn)["after"]
+    work(s, [20 + n for n in range(after + extra)])
+    route(s)
+
+
+def test_a_move_on_release_of_an_uncompiled_function_is_the_apps_release_exactly(holding):
+    s = holding
+    route(s)
+    reply, saved, start = both_held(s, {"function": "f", "notes": "Gave up: out of ideas.", "move_on": True})
+    assert reply.startswith("Released f. Your best attempt is kept. Your findings are saved for the next agent.")
+    assert reply.endswith("claim another one.") and HANDOFF not in reply and s.queued == []
+    assert saved["claims"] == [] and saved["notes"][-1]["text"].startswith("[Released without compiling it once;")
+    assert [r["kind"] for r in saved["events"][len(start["events"]):]] == ["note", "release"]
+    assert {r["id"]: r["abandons"] for r in saved["abandons"]}[1] == {r["id"]: r["abandons"] for r in start["abandons"]}[1] + 1
+
+
+@pytest.mark.parametrize("arguments", [
+    {"function": "f", "notes": "Stuck on the loop; the second block differs."},
+    {"function": "f", "notes": "  padded caf\u00e9 \u2713  ", "claim_token": "token"},
+    {"function": "f"},
+    {"function": "f", "notes": "blocked: the asm here cannot be written in C (no pure C)"},
+])
+def test_a_release_the_app_would_let_through_is_the_apps_release_exactly(holding, arguments):
+    s = holding
+    ready(s)
+    if arguments.get("claim_token") == "token":
+        arguments = dict(arguments, claim_token=json.loads(text_of(call(s.app, s.token, "get_claims", {})))["claims"][0]["claim_token"])
+    reply, saved, start = both_held(s, arguments)
+    assert reply.startswith("Released f.") and HANDOFF in reply and "Claim the next function now" in reply
+    assert s.queued == [("f", False)] and saved["claims"] == []
+    receipts = {r["key"].rsplit(":", 1)[1]: json.loads(r["value"]) for r in saved["settings"] if r["key"].startswith("release-receipts:")}
+    assert sorted(receipts) == ["function", "release", "tool"] and receipts["tool"][-1]["reply"] == reply
+    assert receipts["release"][-1]["reply"].startswith("Released f. Your best attempt is kept.") and "Claim the next" not in receipts["release"][-1]["reply"]
+    wait_report(s, 1)
+    write = s.reports[-1]["call"]["write"]
+    assert write["kind"] == "release" and write["held"] is True and write["effect"].startswith(f"gateway-release:{s.agent.id}:")
+
+
+def test_the_stall_record_is_the_one_the_app_writes_and_a_concern_is_captured(holding):
+    s = holding
+    ready(s, extra=1)
+    _, saved, _ = both_held(s, {"function": "f", "notes": "blocked by a $ra trick; cannot be written in C. The old C was wrong C: a counter is uninitialized."})
+    keys = sorted(r["key"].split(":")[0] for r in saved["settings"])
+    assert "agent-stall" in keys
+    assert any(k.startswith("candidate-quality") for k in keys) and any(k.startswith("agent-review") for k in keys)
+
+
+@pytest.mark.parametrize("why,change", [
+    ("not_ready", None),
+    ("a_try_since", "attempt"),
+    ("a_better_score", "score"),
+    ("a_token_that_isnt_the_claims", "token"),
+    ("an_earlier_receipt", "receipt"),
+    ("another_call_running", "busy"),
+])
+def test_what_moved_since_the_app_judged_it_is_the_apps_to_release(holding, why, change):
+    s = holding
+    arguments = {"function": "f", "notes": "Findings."}
+    if why == "not_ready":
+        work(s, [20])  # one compile of the move-on number: pushed back, once
+        route(s)
+    else:
+        ready(s)
+    if change == "attempt":
+        work(s, [30])
+    elif change == "score":
+        with s.net.store.tx() as db:
+            db.execute("UPDATE functions SET best_score=best_score-1")
+    elif change == "token":
+        arguments["claim_token"] = "not-the-lease"
+    elif change == "receipt":
+        fn = s.net._function("f", "game")
+        with s.net.store.tx() as db:
+            db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (f"release-receipts:{s.agent.id}:{fn['id']}:tool", json.dumps(
+                [{"claim": "old", "request": "0" * 64, "reply": "Released f."}])))
+    start = whole(s.net)
+    if change == "busy":
+        threading.Timer(0.3, lambda: None).start()
+        slow = threading.Thread(target=lambda: call(s.gateway.url, s.token, "get_function", {"function": "f", "section": "history"}))
+        slow.start()
+    s.reached.clear()
+    from_gateway = call(s.gateway.url, s.token, "release_function", arguments)
+    if change == "busy":
+        slow.join()
+        return  # (timing: whether the other call was still running is the gateway's; the exact answer is tested above)
+    assert s.reached == ["release_function"], why
+    from_app_state = whole(s.net)
+    put_back(s.net, start)
+    assert text_of(from_gateway) == text_of(call(s.app, s.token, "release_function", arguments)) or change == "receipt"
+    assert normal(whole(s.net)) == normal(from_app_state) or change == "receipt"
+
+
+def test_the_next_call_waits_for_the_side_effects_and_they_happen_once(holding, monkeypatch):
+    from decompnet import claim_stalls
+    from decompnet.app import gateway_writes as w
+    s = holding
+    ready(s)
+    seen = []
+    original = claim_stalls.released
+    monkeypatch.setattr(claim_stalls, "released", lambda *a, **k: (seen.append(1), original(*a, **k))[1])
+    monkeypatch.setattr(w, "applied", lambda *a, **k: None)  # (the report is never read: the record stays)
+    s.reached.clear()
+    call(s.gateway.url, s.token, "release_function", {"function": "f", "notes": "Findings."})
+    assert s.reached == [] and len(w.pending(s.net, "game", s.agent.id)) == 1 and seen == []
+    # a call that would otherwise be the gateway's own goes to the app, which applies the record first
+    reply = call(s.gateway.url, s.token, "get_claims", {})
+    assert s.reached == ["get_claims"] and seen == [1] and w.pending(s.net, "game") == []
+    assert json.loads(text_of(reply))["claims"] == []
+    # (and the helper's calls are the gateway's again)
+    s.reached.clear()
+    call(s.gateway.url, s.token, "get_claims", {})
+    assert s.reached == []
+
+
+def test_the_side_effects_are_applied_once_whoever_gets_there(holding, monkeypatch):
+    from decompnet import claim_stalls
+    from decompnet.app import gateway_writes as w
+    s = holding
+    ready(s)
+    seen = []
+    original = claim_stalls.released
+    monkeypatch.setattr(claim_stalls, "released", lambda *a, **k: (seen.append(1), time.sleep(0.2), original(*a, **k))[2])
+    monkeypatch.setattr(w, "applied", lambda *a, **k: None)
+    call(s.gateway.url, s.token, "release_function", {"function": "f", "notes": "Findings."})
+    key, = w.pending(s.net, "game")
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(w.apply(s.net, "game", key))) for _ in range(4)]
+    threads += [threading.Thread(target=w.settle, args=(s.net, s.agent.id, "game")), threading.Thread(target=w.sweep, args=(s.net, {"game"}))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    time.sleep(0.5)
+    assert sorted(results) == [False, False, False, True] and seen == [1] and w.pending(s.net, "game") == []
+    assert s.queued == [("f", False)]
+
+
+def test_a_restart_and_a_replay_leave_the_same_end_state(holding, monkeypatch):
+    """The app was down when the gateway released (nobody read its report): the next start applies the record; and the
+    journal's replay of the same call is answered from the receipts, adding nothing."""
+    from decompnet.app import gateway_writes as w
+    s = holding
+    ready(s)
+    monkeypatch.setattr(w, "applied", lambda *a, **k: None)
+    arguments = {"function": "f", "notes": "Findings.",
+                 "claim_token": json.loads(text_of(call(s.app, s.token, "get_claims", {})))["claims"][0]["claim_token"]}
+    first = call(s.gateway.url, s.token, "release_function", arguments)
+    assert len(w.pending(s.net, "game")) == 1 and s.queued == []
+    w.sweep(s.net, {"game"})  # (the routes' sweep, after a start)
+    deadline = time.time() + 5
+    while w.pending(s.net, "game") and time.time() < deadline:
+        time.sleep(0.02)
+    assert w.pending(s.net, "game") == [] and s.queued == [("f", False)]
+    after = whole(s.net)
+    replayed = call(s.app, s.token, "release_function", arguments)  # (what the journal sends again)
+    assert replayed == first and whole(s.net) == after and s.queued == [("f", False)]
+
+
+def test_the_gateways_replay_after_a_release_it_made_changes_nothing(holding):
+    s = holding
+    ready(s)
+    arguments = {"function": "f", "notes": "Findings."}
+    first = call(s.gateway.url, s.token, "release_function", arguments)
+    settled(s)
+    after = whole(s.net)
+    again = call(s.gateway.url, s.token, "release_function", arguments)
+    assert again == first and whole(s.net) == after
+
+
+def test_the_routes_publish_what_a_release_is_judged_on(holding):
+    from decompnet.app import gateway_writes as w
+    s = holding
+    ready(s)
+    fn = s.net._function("f", "game")
+    published = w.releases(s.net, {s.agent.id: "game"}, [s.agent.id])[str(s.agent.id)][str(fn["id"])]
+    progress = s.net.claim_progress(s.agent, fn)
+    assert published["ready"] is True and published["compiles"] == progress["compiles"] > 0
+    assert (published["no_better"], published["after"], published["claimed_at"]) == (progress["no_better"], progress["after"], progress["claimed_at"])
+    assert published["best"] == fn["best_score"] and published["abandons"] == fn["abandons"] and published["plateau"] is False

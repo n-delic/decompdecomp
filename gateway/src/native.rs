@@ -105,6 +105,24 @@ pub struct Routes {
     pub prepared: HashMap<i64, Prepared>,
     /// helpers the app says may have a plain write answered by the gateway (writes.rs; app/gateway_writes.py).
     pub writers: HashSet<i64>,
+    /// (helper, function) -> the claim's progress as the release rules judge it (app/gateway_writes.py releases).
+    pub releases: HashMap<(i64, i64), Held>,
+}
+
+/// A held claim as the app judged it when it published the routes: the gateway releases it only if the database still
+/// says the same (writes.rs).
+#[derive(Clone, Debug)]
+pub struct Held {
+    pub claimed_at: f64,
+    pub compiles: i64,
+    pub last: Option<i64>,
+    pub best: Option<i64>,
+    pub insns: Option<i64>,
+    pub abandons: i64,
+    pub no_better: i64,
+    pub after: i64,
+    pub ready: bool,
+    pub plateau: bool,
 }
 
 /// A claim the app picked and wrote the receipt of before the helper asked (app/claim_ahead.py).
@@ -201,6 +219,37 @@ impl Routes {
                 .map(|a| a.iter().filter_map(|pair| Some((pair.get(0)?.as_i64()?, pair.get(1)?.as_i64()?))).collect())
                 .unwrap_or_default(),
             writers: numbers("writers"),
+            releases: value
+                .get("releases")
+                .and_then(Value::as_object)
+                .map(|helpers| {
+                    let mut found = HashMap::new();
+                    for (agent, functions) in helpers {
+                        let (Ok(agent), Some(functions)) = (agent.parse::<i64>(), functions.as_object()) else { continue };
+                        for (function, h) in functions {
+                            let Ok(function) = function.parse::<i64>() else { continue };
+                            let held = (|| {
+                                Some(Held {
+                                    claimed_at: h.get("claimed_at")?.as_f64()?,
+                                    compiles: h.get("compiles")?.as_i64()?,
+                                    last: h.get("last").and_then(Value::as_i64),
+                                    best: h.get("best").and_then(Value::as_i64),
+                                    insns: h.get("insns").and_then(Value::as_i64),
+                                    abandons: h.get("abandons")?.as_i64()?,
+                                    no_better: h.get("no_better")?.as_i64()?,
+                                    after: h.get("after")?.as_i64()?,
+                                    ready: h.get("ready")?.as_bool()?,
+                                    plateau: h.get("plateau")?.as_bool()?,
+                                })
+                            })();
+                            if let Some(held) = held {
+                                found.insert((agent, function), held);
+                            }
+                        }
+                    }
+                    found
+                })
+                .unwrap_or_default(),
             prepared: value
                 .get("prepared")
                 .and_then(Value::as_object)
@@ -669,6 +718,16 @@ fn claim_token(db: &Connection, function: &Row, agent_id: i64) -> Option<String>
     };
     let text = format!("({}, {}, {}, {})", function_id, claimed_by, claimed_at.repr()?, event);
     Some(hex(&Sha256::digest(text.as_bytes()))[..24].to_string())
+}
+
+/// release_receipts.token of a function the caller already knows (writes.rs).
+pub(crate) fn lease_token(db: &Connection, function_id: i64, project_id: i64, name: &str, agent_id: i64) -> Option<String> {
+    let function: Row = HashMap::from([
+        ("id".to_string(), Py::Int(function_id)),
+        ("project_id".to_string(), Py::Int(project_id)),
+        ("name".to_string(), Py::Str(name.to_string())),
+    ]);
+    claim_token(db, &function, agent_id)
 }
 
 /// claim_state.get_claims

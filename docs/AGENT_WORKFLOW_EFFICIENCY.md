@@ -78,6 +78,8 @@ An update can defer new handoffs without undoing the release. Interrupted queues
 are not persisted; saved improvements and ordinary repair trial history remain available to
 the next deep pass. A bounded handoff never claims all possible repairs were exhausted.
 
+When the MCP gateway makes the release itself (docs/MCP_GATEWAY.md, "release_function in detail") the helper's reply says "CPU handoff queued: bounded repair trials on the saved C, no AI tokens" without a job id, and the app queues the job from the gateway's record a moment later, under the same rules (one per function, eight queued, a running deep pass owns the work). Nothing tells helpers a job id, and no guide or prompt depends on one.
+
 ## Verification
 
 `tests/test_agent_workflow_efficiency.py` covers idle receipts, held work, explicit claims,

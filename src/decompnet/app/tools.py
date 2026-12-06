@@ -1032,6 +1032,8 @@ def _undisturbed(net: RomNetwork, agent: Agent, slug: str, run: Callable[[], str
 
 
 def _invoke(net: RomNetwork, agent: Agent, slug: str, name: str, args: dict) -> str:
+    from . import gateway_writes
+    gateway_writes.settle(net, agent.id, slug)  # the side effects of a release the gateway made, before this call reads them
     with automatic_assignment.serialize(net, agent, slug, name):
         return _undisturbed(net, agent, slug, lambda: _invoke_once(net, agent, slug, name, args))
 
@@ -1276,6 +1278,9 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
                 raise ToolError(str(error)) from None
             if observe:
                 observe(agent,slug,prefix+'tool_request',{'name':name,'arguments':args,'call_id':call_id})
+            if not checking:
+                from . import gateway_writes
+                gateway_writes.settle(net, agent.id, slug)  # a release the gateway made: its side effects, before this call
             result=None
             error=None
             with capture() as metrics:

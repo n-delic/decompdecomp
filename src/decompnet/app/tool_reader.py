@@ -311,6 +311,10 @@ def routes(net, manager, settings, jobs=None) -> dict:
                     for r in net.store.all("SELECT agent_id,project FROM pairings WHERE state='approved'")}
     except Exception:  # (no pairing yet: the table comes with the first)
         pairings = {}
+    helpers = {**assignments, **pairings, **manual}
+    writers = gateway_writes.writers(net, helpers)
+    # Releases the gateway made whose side effects nobody applied (a restart, a report never read): done in the background.
+    gateway_writes.sweep(net, set(helpers.values()))
     return {
         "at": time.time(),
         "catalog": str(net.store.path),
@@ -325,7 +329,9 @@ def routes(net, manager, settings, jobs=None) -> dict:
         "busy": sorted(busy),
         "hidden": _hidden(net, {**assignments, **pairings, **manual}),
         # The helpers whose plain add_note and upvote_repair_example the gateway may write itself (app/gateway_writes.py).
-        "writers": gateway_writes.writers(net, {**assignments, **pairings, **manual}),
+        "writers": writers,
+        # What it needs to release a function a helper holds (app/gateway_writes.py releases).
+        "releases": gateway_writes.releases(net, helpers, writers),
         # (agent, function) with a kept compile diff: get_assembly's default view starts at its first mismatch, which
         # only the app knows.
         "diffs": sorted({(agent, function) for agent, function in list(getattr(net, "_last_diffs", {}))}),

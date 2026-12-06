@@ -34,7 +34,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::native::{Native, Served};
+use crate::native::{lease_token, Held, Native, Routes, Served};
 use crate::{bearer, Gateway};
 
 pub const TOOLS: [&str; 4] = ["add_note", "upvote_repair_example", "report_candidate_issue", "release_function"];
@@ -77,8 +77,26 @@ impl Writes {
         Some(shared)
     }
 
+    /// Whether the app still owes this helper the side effects of a release the gateway made for it (a record of
+    /// `gateway-release:<agent>:` in its project's settings): its calls are the app's until it has applied them, as the
+    /// app's own release finished them before the helper's next call. Blocking.
+    pub fn pending(&self, auth: &str) -> bool {
+        let Some((routes, agent_id, _, slug)) = self.native.helper(auth, "release_function") else { return false };
+        let Some(project) = routes.projects.get(&slug) else { return false };
+        let Some(connection) = self.connection(&project.db) else { return true };
+        let connection = connection.lock().unwrap();
+        connection
+            .query_row(
+                "SELECT 1 FROM settings WHERE key>=? AND key<? LIMIT 1",
+                params![format!("gateway-release:{agent_id}:"), format!("gateway-release:{agent_id};")],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_or(true, |found| found.is_some())
+    }
+
     /// The answer, and what the app has to do for it, or None: nothing was written. Blocking.
-    fn attempt(&self, state: &AtomicU8, auth: &str, tool: &str, arguments: &Value) -> Option<(Served, Value)> {
+    fn attempt(&self, state: &AtomicU8, auth: &str, tool: &str, arguments: &Value, alone: bool) -> Option<(Served, Value)> {
         let (routes, agent_id, agent_name, slug) = self.native.helper(auth, tool)?;
         if !routes.writers.contains(&agent_id) {
             return None;
@@ -105,7 +123,7 @@ impl Writes {
             Plan::Note { text, function } => note(&mut connection, db, &slug, project.id, agent_id, &agent_name, &function, &text)?,
             Plan::Vote { id } => vote(&mut connection, db, project.id, agent_id, id)?,
             Plan::Issue(ask) => issue(&mut connection, db, &slug, project.id, agent_id, &agent_name, &ask)?,
-            Plan::Release(ask) => release(&mut connection, db, &slug, project.id, agent_id, &agent_name, &ask)?,
+            Plan::Release(ask) => release(&mut connection, db, &slug, project.id, agent_id, &agent_name, &ask, &routes, alone)?,
         };
         Some((Served { text, agent_id, agent_name, slug }, write))
     }
@@ -919,9 +937,9 @@ fn request_digest(next_experiment: bool, ask: &Release) -> String {
 
 /// What the app's receipts do once a release has answered with no claim held on either side of it: the new receipt
 /// replaces any of the same request and the last two stay.
-fn saved_receipts(kept: &[Receipt], request: &str, reply: &str) -> Option<String> {
-    let mut all: Vec<String> = kept.iter().filter(|r| !(r.claim.is_empty() && r.request == request)).map(|r| r.text.clone()).collect();
-    all.push(format!("{{\"claim\": \"\", \"request\": {}, \"reply\": {}}}", py_json_string(request), py_json_string(reply)));
+fn saved_receipts(kept: &[Receipt], claim: &str, request: &str, reply: &str) -> Option<String> {
+    let mut all: Vec<String> = kept.iter().filter(|r| !(r.claim == claim && r.request == request)).map(|r| r.text.clone()).collect();
+    all.push(format!("{{\"claim\": {}, \"request\": {}, \"reply\": {}}}", py_json_string(claim), py_json_string(request), py_json_string(reply)));
     Some(format!("[{}]", all[all.len().saturating_sub(2)..].join(", ")))
 }
 
@@ -938,6 +956,8 @@ fn release(
     agent_id: i64,
     agent_name: &str,
     ask: &Release,
+    routes: &Routes,
+    alone: bool,
 ) -> Option<(String, Value)> {
     let _gate = crate::deep_records::Gate::hold_within(db_path, GATE).ok()?;
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).ok()?;
@@ -953,9 +973,19 @@ fn release(
     if function_project != project_id || name != ask.function {
         return None;
     }
-    // a claim of the helper's on it, expired or not, is a release the app makes
-    if tx.query_row("SELECT 1 FROM claims WHERE function_id=? AND agent_id=?", params![function_id, agent_id], |_| Ok(())).optional().ok()?.is_some() {
-        return None;
+    // a claim of the helper's on it, expired or not: a release with side effects (`held`)
+    let claimed: Option<Option<f64>> = tx
+        .query_row("SELECT claimed_at FROM claims WHERE function_id=? AND agent_id=?", params![function_id, agent_id], |row| {
+            Ok(match row.get_ref(0)? {
+                ValueRef::Integer(i) => Some(i as f64),
+                ValueRef::Real(f) => Some(f),
+                _ => None,
+            })
+        })
+        .optional()
+        .ok()?;
+    if let Some(claimed_at) = claimed {
+        return held(tx, slug, project_id, agent_id, agent_name, &name, function_id, claimed_at?, ask, routes, alone);
     }
     let told = |saved: bool| json!({"kind": "release", "function": name, "function_id": function_id, "saved": saved});
     // the outer receipts (the tool's): an earlier answer to the same request is repeated as it was
@@ -991,11 +1021,151 @@ fn release(
         return None; // (the app cuts what it keeps)
     }
     for (key, kept, request) in [(&function_key, &function_receipts, &function_request), (&tool_key, &tool_receipts, &tool_request)] {
-        let value = saved_receipts(kept, request, &reply)?;
+        let value = saved_receipts(kept, "", request, &reply)?;
         tx.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", params![key, value]).ok()?;
     }
     tx.commit().ok()?;
     Some((reply, told(true)))
+}
+
+/// The text the engine's reply says of the repair job it queues, without the job's id (which only the app's queue has).
+const HANDOFF: &str = "\nCPU handoff queued: bounded repair trials on the saved C, no AI tokens. Further proposals remain for the deep pass.";
+
+/// The digest of a request to Network.release (kind `release`): its notes after the engine's changes, and `not_c`.
+fn release_digest(notes: &str) -> String {
+    hex_of(&Sha256::digest(format!("{{\"not_c\": false, \"notes\": {}}}", py_json_string(notes)).as_bytes()))
+}
+
+/// engine release_function and Network.release for a function the helper holds, which `routes.releases` says passes the
+/// push-back (or `move_on`): the claim row, the abandon count, the findings, the `note` and `release` events and the three
+/// receipts, in this transaction, and the app's part (stall record, quality capture, review observation, range check,
+/// repair job) as a record in the same transaction that the app applies once (app/gateway_writes.py apply). Everything
+/// the app judged is read again here and declines when it moved.
+#[allow(clippy::too_many_arguments)]
+fn held(
+    tx: rusqlite::Transaction,
+    slug: &str,
+    project_id: i64,
+    agent_id: i64,
+    agent_name: &str,
+    name: &str,
+    function_id: i64,
+    claimed_at: f64,
+    ask: &Release,
+    routes: &Routes,
+    alone: bool,
+) -> Option<(String, Value)> {
+    let entry: &Held = routes.releases.get(&(agent_id, function_id))?;
+    // (the helper's other calls running in the app may be compiling this function: the app releases then, in order)
+    // (the route's float went through JSON, which may be an ulp off: a new claim is seconds apart, not microseconds)
+    if !alone || !(ask.move_on || entry.ready) || (entry.claimed_at - claimed_at).abs() > 1e-6 {
+        return None;
+    }
+    let (status, best, insns, abandons, has_source) = tx
+        .query_row("SELECT status,best_score,n_insns,abandons,best_source FROM functions WHERE id=?", [function_id], |row| {
+            let number = |i: usize| -> rusqlite::Result<Option<Option<i64>>> {
+                Ok(match row.get_ref(i)? {
+                    ValueRef::Null => Some(None),
+                    ValueRef::Integer(n) => Some(Some(n)),
+                    _ => None,
+                })
+            };
+            let source = match row.get_ref(4)? {
+                ValueRef::Null => Some(false),
+                ValueRef::Text(t) => Some(!t.is_empty()),
+                ValueRef::Blob(b) => Some(!b.is_empty()),
+                _ => None,
+            };
+            Ok((row.get::<_, String>(0)?, number(1)?, number(2)?, row.get::<_, i64>(3)?, source))
+        })
+        .ok()?;
+    let (best, insns, has_source) = (best?, insns?, has_source?);
+    if status != "open" || best != entry.best || insns != entry.insns || abandons != entry.abandons {
+        return None;
+    }
+    let (count, last): (i64, Option<i64>) = tx
+        .query_row(
+            "SELECT COUNT(*),MAX(id) FROM attempts WHERE function_id=? AND agent_id=? AND created_at>=?",
+            params![function_id, agent_id, claimed_at],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()?;
+    if count != entry.compiles || last != entry.last {
+        return None;
+    }
+    let token = lease_token(&tx, function_id, project_id, name, agent_id)?;
+    if token.is_empty() || (!ask.claim_token.is_empty() && ask.claim_token != token) {
+        return None;
+    }
+    let findings = py_strip(&ask.notes);
+    let notes = if !findings.is_empty() && entry.compiles == 0 {
+        format!("[Released without compiling it once; notes not checked by a compile.] {}", ask.notes)
+    } else {
+        ask.notes.clone()
+    };
+    let saved_notes = py_strip(&notes);
+    // the three receipts: none of the same request, and (without a token) none at all, as release_receipts.operation
+    let tool_key = format!("release-receipts:{agent_id}:{function_id}:tool");
+    let function_key = format!("release-receipts:{agent_id}:{function_id}:function");
+    let release_key = format!("release-receipts:{agent_id}:{function_id}:release");
+    let requests = [
+        (&tool_key, request_digest(true, ask)),
+        (&function_key, request_digest(false, ask)),
+        (&release_key, release_digest(&notes)),
+    ];
+    let mut kept = vec![];
+    for (key, request) in &requests {
+        let list = receipts(&tx, key)?;
+        if (ask.claim_token.is_empty() && !list.is_empty())
+            || list.iter().any(|r| r.request == *request && (ask.claim_token.is_empty() || ask.claim_token == r.claim))
+        {
+            return None;
+        }
+        kept.push(list);
+    }
+    // the reply, as the engine builds it
+    let said = format!(
+        "Released {name}. Your best attempt is kept.{} Call claim_function for a new one.",
+        if saved_notes.is_empty() { "" } else { " Your findings are saved for the next agent." }
+    );
+    let queued = entry.compiles > 0 && has_source && best.is_some_and(|b| b != 0);
+    let reply = format!(
+        "{said}{}{}",
+        if queued { HANDOFF } else { "" },
+        if entry.compiles == 0 {
+            "\nYou didn't compile it, so this release doesn't count against your session's claims: claim another one."
+        } else {
+            "\nClaim the next function now, until you've done your session's full count of claims: the functions left are the hard ones, and that's no reason to stop early."
+        }
+    );
+    if said.chars().count() > 4096 || reply.chars().count() > 4096 {
+        return None; // (the app cuts what it keeps)
+    }
+    // Network.release
+    tx.execute("DELETE FROM claims WHERE function_id=?", [function_id]).ok()?;
+    tx.execute("UPDATE functions SET abandons=abandons+1 WHERE id=?", [function_id]).ok()?;
+    if !saved_notes.is_empty() {
+        note_in(&tx, slug, project_id, agent_id, agent_name, name, saved_notes)?;
+    }
+    tx.execute(
+        "INSERT INTO events(project_id,agent_id,kind,detail,created_at) VALUES(?,?,?,?,?)",
+        params![project_id, agent_id, "release", name, now()],
+    )
+    .ok()?;
+    // (the receipts of the claim that ended)
+    for (((key, request), list), text) in requests.iter().zip(&kept).zip([&reply, &reply, &said]) {
+        let value = saved_receipts(list, &token, request, text)?;
+        tx.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", params![key, value]).ok()?;
+    }
+    let effect = format!("gateway-release:{agent_id}:{function_id}:{token}");
+    let record = json!({
+        "function": name, "function_id": function_id, "agent_id": agent_id, "agent_name": agent_name, "slug": slug,
+        "notes": notes, "claimed_at": claimed_at, "compiles": entry.compiles, "no_better": entry.no_better,
+        "after": entry.after, "plateau": entry.plateau, "handoff": entry.compiles > 0, "released_at": now(),
+    });
+    tx.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", params![effect, record.to_string()]).ok()?;
+    tx.commit().ok()?;
+    Some((reply, json!({"kind": "release", "held": true, "function": name, "function_id": function_id, "effect": effect, "saved": true})))
 }
 
 // ----------------------------------------------------------------------------------------------- the gateway
@@ -1003,7 +1173,7 @@ fn release(
 impl Gateway {
     /// A write tool answered with the database change made here (see the module docs), or None: nothing was written,
     /// and the app answers.
-    pub(crate) async fn write_from_here(&self, message: &Value, headers: &HeaderMap, tool: &str, blocked: bool) -> Option<Value> {
+    pub(crate) async fn write_from_here(&self, message: &Value, headers: &HeaderMap, tool: &str, blocked: bool, alone: bool) -> Option<Value> {
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let arguments = message.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
         let auth = bearer(headers);
@@ -1013,7 +1183,7 @@ impl Gateway {
         let started = Instant::now();
         let state = Arc::new(AtomicU8::new(PENDING));
         let (writes, held, tool_name, asked) = (self.writes.clone(), state.clone(), tool.to_string(), arguments.clone());
-        let mut work = tokio::task::spawn_blocking(move || writes.attempt(&held, &auth, &tool_name, &asked));
+        let mut work = tokio::task::spawn_blocking(move || writes.attempt(&held, &auth, &tool_name, &asked, alone));
         let outcome = match tokio::time::timeout(START, &mut work).await {
             Ok(joined) => joined.ok()?,
             Err(_) => {
@@ -1135,5 +1305,21 @@ mod tests {
         assert!(!plan(json!({"function": "f", "next_experiment": {"a": 1}})));
         assert!(!plan(json!({"function": "f", "notes": 5})));
         assert!(plan(json!({"function": "f", "next_experiment": null})));
+    }
+
+    #[test]
+    fn a_release_requests_digest_is_the_apps() {
+        assert_eq!(release_digest("[R] caf\u{e9}"), "6572f04f1d6662ea5e2695a86e50aec06362ca621fbe3a3553ce9a57a6d3ab4b");
+    }
+
+    #[test]
+    fn a_receipt_of_a_claim_replaces_its_own_request_and_the_last_two_stay() {
+        let kept = |claim: &str, request: &str| Receipt { text: format!("{{\"claim\": \"{claim}\", \"request\": \"{request}\", \"reply\": \"r\"}}"), claim: claim.into(), request: request.into(), reply: "r".into() };
+        let list = vec![kept("a", "x"), kept("b", "y")];
+        assert_eq!(
+            saved_receipts(&list, "b", "y", "new").unwrap(),
+            "[{\"claim\": \"a\", \"request\": \"x\", \"reply\": \"r\"}, {\"claim\": \"b\", \"request\": \"y\", \"reply\": \"new\"}]"
+        );
+        assert!(saved_receipts(&list, "c", "z", "n").unwrap().starts_with("[{\"claim\": \"b\""));
     }
 }
