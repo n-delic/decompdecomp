@@ -254,3 +254,17 @@ def test_every_rom_console_gets_the_shared_report(project, console):
     report = readiness(net, 'game')
     assert report['mode'] == 'rom' and report['console'] == console.name
     assert report['code']['total'] == 10
+
+
+def test_byte_order_findings_come_from_the_recorders_report(project):
+    """Port readiness carries the last byte-order report's findings for the Porting tab, and none before one ran."""
+    net, root = project
+    with net.progress.view():
+        assert readiness(net, "game")["byte_order"] is None
+    path = root / "build" / "byte-order" / "report.tsv"
+    path.parent.mkdir(parents=True)
+    path.write_text("# decompdecomp byte-order report 1\nsrc/a.c:9\t4\t5\t3\tsrc/a.c:4/1,src/a.c:5/1\n", encoding="utf-8")
+    with net.progress.view():
+        order = readiness(net, "game")["byte_order"]
+    assert (order["lines"], order["reads"], order["truncated"]) == (1, 5, 0)
+    assert order["findings"][0]["writers"][1] == {"file": "src/a.c", "line": 5, "size": 1}

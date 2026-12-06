@@ -227,7 +227,7 @@ function needsRenamedCalls(link) {
 function portSteps(report) {
   const code = report.code, pc = report.pc, link = report.link, assets = report.assets, calls = report.calls;
   const behaviour = report.behaviour, compared = behaviour ? behaviour.same + behaviour.differs : 0, pictures = report.pictures;
-  const scan = report.render_scan, shift = report.shiftability;
+  const scan = report.render_scan, shift = report.shiftability, order = report.byte_order;
   const library = code.replaced + code.native + (code.glue || 0);
   const steps = [
     { title: "The game's code in C", pct: pct(code.c, code.total),
@@ -271,6 +271,11 @@ function portSteps(report) {
           + `${scan.settings.seconds} seconds)` + (scan.stopped ? `; the game stopped early: ${scan.stopped}` : ""),
       scanFlagged: scan?.runs || 0,
       buttons: ["portScan", "portScanStop", "portScanSettings"], logs: ["portScanLog"] }]),
+    ...(order ? [{ title: "Reads agree with the console's byte order", pct: order.lines ? null : 100,
+      detail: order.lines ? `${order.reads.toLocaleString()} reads on ${order.lines.toLocaleString()} lines saw different bytes than the console's`
+        : "no read saw bytes written at another size",
+      drawer: order.lines ? {label: `${order.lines.toLocaleString()} lines`,
+        title: "Show the lines that read bytes written at another size, and the lines that wrote them", open: () => openPortByteOrder(order)} : null }] : []),
     { title: "Pictures match the console", pct: pictures ? pct(pictures.same, pictures.compared) : null,
       detail: !report.pictures_available ? "needs a reversing emulator for this console"
         : !pictures ? "not checked yet: Check pictures draws the console's frames and the port's from memory and compares them"
@@ -380,7 +385,7 @@ function openPortTable(title, intro, rows, cols) {
       const tr = document.createElement("tr");
       cols.forEach((c, i) => {
         const td = document.createElement("td");
-        if (i === 0) {
+        if (i === 0 && !c.plain) {  // a function's name opens it; `plain` is for a first column that names no function
           const link = document.createElement("button"); link.type = "button"; link.className = "ghost small-btn mono";
           link.textContent = c.get(r); link.onclick = () => { closeDialog(); openFn(c.get(r)); };
           td.append(link);
@@ -400,6 +405,21 @@ function openPortFailures(failures) {
       {label: "Function", get: (f) => f.name},
       {label: "Kind", get: (f) => f.kinds.join(", ") || "error"},
       {label: "First error", get: (f) => f.message ? `${f.file || "line"}${f.file ? ":" : " "}${f.line}: ${f.message}` : ""}]);
+}
+
+// The lines that read bytes another line wrote at a different size (port/byte_order.py): a PC reads them differently.
+function openPortByteOrder(order) {
+  const rows = order.findings.map((f) => ({...f, place: `${f.file}:${f.line}`,
+    wrote: f.writers.map((w) => `${w.file}:${w.line} (${w.size}-byte)`).join(", ")}));
+  openPortTable(`${order.lines.toLocaleString()} lines that read a different value on a PC`,
+    "The console is big-endian and a PC little-endian, so bytes written at one size and read at another differ. "
+    + "Each line shows how often it read such bytes, the frame it first did, and the lines that wrote them. Fix a read by "
+    + "putting the PC's version behind #ifdef TARGET_PC." + (order.truncated ? ` The ${order.truncated} least frequent are not listed.` : ""), rows, [
+      {label: "Reading line", get: (r) => r.place, plain: true},
+      {label: "Size", get: (r) => r.size, num: true},
+      {label: "Reads", get: (r) => r.count, num: true},
+      {label: "First frame", get: (r) => r.first_frame, num: true},
+      {label: "Written by", get: (r) => r.wrote}]);
 }
 
 // The functions whose definitions their callers disagree with, and why Make calls agree left each one's C alone.

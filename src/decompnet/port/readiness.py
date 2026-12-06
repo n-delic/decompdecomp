@@ -117,6 +117,12 @@ def _render_scan(proj) -> dict | None:
             "stopped": saved.get("stopped")}
 
 
+def _byte_order(proj) -> dict | None:
+    """The last byte-order run's findings (port/byte_order.py), read from its report. Never run here."""
+    from .byte_order import summary
+    return summary(Path(proj["root"]))
+
+
 def _pictures(net, proj) -> dict | None:
     """The last Check pictures (app/picture_check.py): the port's pictures against the console's, counted. Never run here."""
     from ..app.picture_check import summary
@@ -276,6 +282,7 @@ def _readiness(net, slug: str) -> dict:
         "recomp_available": rom_mode and console.recompiler is not None,
         "behaviour": _behaviour(net, proj) if rom_mode else None,
         "render_scan": _render_scan(proj) if rom_mode else None,
+        "byte_order": _byte_order(proj) if rom_mode else None,
         "behaviour_available": rom_mode and console.recompiler is not None and console.emulator is not None,
         "pictures": _pictures(net, proj) if rom_mode else None,
         "pictures_available": rom_mode and console.emulator is not None,

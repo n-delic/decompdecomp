@@ -246,7 +246,8 @@ data is migrated. The brief lists what blocks the port build in that function, f
 static checks:
 - pointers held in `u32`/`s32` and struct fields sized for 32-bit pointers;
 - `Gfx` commands built by hand as two words (a `Gfx` is larger on a 64-bit host);
-- byte order where game code parses raw ROM data itself, rather than through an extracted asset;
+- byte order where game code parses raw ROM data itself, rather than through an extracted asset, and where it writes
+  a value at one size and reads the same bytes at another (see "Byte-order findings" below);
 - segmented addresses and `osVirtualToPhysical`;
 - undefined behaviour the MIPS build gets away with (uninitialised locals, out-of-bounds reads, signed overflow);
 - K&R-era C that a current compiler refuses (implicit declarations, implicit `int`).
@@ -267,6 +268,21 @@ callee first (`app/guide/port.md`). The PC side judges the one function with the
 it is; a prototype an agent adds to the header for it is judged with it, and the next full check shows what it does
 to the rest. Not caught by compiling yet: `Gfx` commands built by hand as two words, which compile for a PC and
 are wrong there. Building the port 32-bit first (Linux, Windows) defers most pointer fixes; macOS needs 64-bit.
+
+#### Byte-order findings
+
+The console is big-endian and a PC little-endian, so code that writes a value at one size and reads the bytes at
+another (one byte of a 4-byte int, two 2-byte fields read as one 4-byte value) reads a different value on a PC. The
+browser build sidesteps this with big-endian slots (`port/wasm/beslots.py`); a native build needs the spots found.
+An instrumented build calls a recorder (`consoles/n64/port_glue/byte_order.{h,c}`) next to the game's stores and loads:
+for every byte written it keeps what the console's memory would hold and the size and line that wrote it, and a load
+whose bytes disagree with what the PC reads is a finding. A same-size copy-through is not one, ROM data converted to
+host order counts as written at its converted size (`bo_store_n`), memory the host wrote is dropped with `bo_forget`,
+and bytes nothing wrote match anything. The report (`build/byte-order/report.tsv`) has one row per reading line: how
+often, the first frame, the writing lines. `port/byte_order.py` reads it: the Porting tab's "Reads agree with the
+console's byte order" step shows the count as a button that opens the findings, and `byte_order.brief` is the text a
+port-fix agent gets for one (fix at the read, `#ifdef TARGET_PC` with the original under `#else`).
+Built: the recorder, the report reader and the tab. Not built yet: the instrumented build itself (see ROADMAP.md).
 
 ### A WebAssembly build: running the game before the port is native
 

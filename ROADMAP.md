@@ -1,5 +1,14 @@
 # Roadmap
 
+- Done (first slice): the native N64 port's byte-order check has its runtime recorder
+  (`consoles/n64/port_glue/byte_order.c`), report reader (`port/byte_order.py`) and a Porting step that opens the
+  findings in the side drawer (docs/PORTING.md, "Byte-order findings"). Planned: the instrumented build. A rewrite of
+  the game's C through our own pinned tooling (a Clang-based pass over the port's compile commands, wrapping each load
+  and store of a multi-byte value in `BO_LOAD`/`BO_STORE` and the ROM-to-host conversions in `bo_store_n`, with the
+  host's memcpy/DMA calls in `bo_forget`), a Check byte order button that builds it, plays the scripted controller
+  (as Scan for rendering faults does) and writes the report, port-fix tasks made from the findings (`byte_order.brief`)
+  and a "—" for project-mode consoles in the table until their ports are built.
+
 - Done: bounded indexed-record copy recipes reach shared local repairs, iterative
   search, deep search and copied-judge replay, including large MIPS functions.
   Candidate-owned declarations, raw target bases, scalar widths and volatile
