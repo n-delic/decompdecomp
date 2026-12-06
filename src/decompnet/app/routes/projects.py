@@ -37,6 +37,7 @@ def register(app: App) -> None:
     settings, guard, body, call, fail = app.settings, app.guard, app.body, app.call, app.fail
 
     slow_requests = {}
+    render_selftest_last = {}  # the renderer self-test's last result: it needs no project, so one is kept for the app
     compiler_comparisons = {}
 
     def compiler_comparison(slug):
@@ -593,6 +594,33 @@ def register(app: App) -> None:
             return {"job": jobs.start("render-scan", lambda log: render_scan.scan(
                 net, slug, seconds=seconds, every=every, input=text, log=log), project=slug)}
 
+    def p_render_selftest(slug, request, data):
+        """The renderer's self-test (consoles/n64/render_selftest.py): GET says whether this project's console has one,
+        its last result and a running job; POST runs it in the background (a homemade picture, no game data)."""
+        with net.progress.view():
+            kit = net.console(net.project_row(slug, sync=False)).port_kit
+        test = getattr(kit, "renderer_selftest", None)
+        if test is None:
+            return {"available": False}
+        if request.method == "GET":
+            return {"available": True, "last": render_selftest_last.get("result"),
+                    "job": jobs.active(("render-selftest",), project=slug)}
+
+        def run(log):
+            log("Building the renderer and drawing the test picture")
+            result = test()
+            if result is None:
+                raise NetworkError("The self-test builds the renderer with a C compiler (cc, clang or gcc), and none was found.")
+            render_selftest_last["result"] = result
+            bad = sum(not cell["ok"] for cell in result["cells"])
+            log("Every cell is right." if not bad else f"{bad} of {len(result['cells'])} cells are wrong.")
+            return result
+
+        with jobs._lock:
+            if (running := jobs.active(("render-selftest",), project=slug)):  # a second click follows the run
+                return {"job": running["id"]}
+            return {"job": jobs.start("render-selftest", run, project=slug)}
+
     def p_function_trace(slug, request, data):
         """The function trace (app/function_trace.py): GET the saved one (each scene's counts, and each traced
         function's scenes) with the running job; POST runs the game with a break on every function in the
@@ -788,6 +816,7 @@ def register(app: App) -> None:
                           "behaviour_job": jobs.active(("behaviour-check",), project=slug),
                           "trace_job": jobs.active(("function-trace",), project=slug),
                           "render_scan_job": jobs.active(("render-scan",), project=slug),
+                          "render_selftest_job": jobs.active(("render-selftest",), project=slug),
                           "pictures_job": jobs.active(("picture-check",), project=slug),
                           "byte_order_job": jobs.active(("byte-order-check",), project=slug),
                           "state_job": jobs.active(("state-check",), project=slug),
@@ -1914,6 +1943,7 @@ def register(app: App) -> None:
         "/api/behaviour-check": (p_behaviour_check, ["POST"]),
         "/api/function-trace": (p_function_trace, ["GET", "POST"]),
         "/api/render-scan": (p_render_scan, ["GET", "POST"]),
+        "/api/render-selftest": (p_render_selftest, ["GET", "POST"]),
         "/api/picture-check": (p_picture_check, ["POST"]),
         "/api/byte-order-check": (p_byte_order_check, ["GET", "POST"]),
         "/api/picture-check/options": (p_picture_options, ["GET", "POST"]),

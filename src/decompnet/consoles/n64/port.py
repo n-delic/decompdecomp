@@ -297,6 +297,11 @@ def runtime_sdk_patterns(image: bytes, hosted: set[str]):
     return patterns(image, hosted)
 
 
+def _renderer_selftest() -> dict | None:
+    from .render_selftest import run_selftest
+    return run_selftest()
+
+
 KIT = PortKit(
     name="libultraship and Torch",
     summary="libultra's API, a renderer for the game's display lists, input and saves (libultraship); the assets "
@@ -312,6 +317,7 @@ KIT = PortKit(
     coprocessor_boot=RSPBOOT,
     wasm=Path(__file__).parent / "port_wasm",
     runtime_sdk_patterns=runtime_sdk_patterns,
+    renderer_selftest=_renderer_selftest,
     runtimes=(
         PortRuntime("wasm", "WebAssembly",
                     "decompdecomp’s built-in graphics, audio, input, and N64 services.",

@@ -1303,11 +1303,18 @@ gSPForceMatrix (G_MOVEMEM index 14), which now replaces the combined matrix unti
 already handled). The renderer tests (`tests/test_n64_port_render_gbi.py`) cover it, shade alpha and G_MODIFYVTX's
 colour and screen place.
 
-Our own `hello --check`: `tests/n64_render_selftest.py` builds one homemade display list (no game data) that draws a grid
+Our own `hello --check`: `consoles/n64/render_selftest.py` (`tests/n64_render_selftest.py` is the same module) builds one homemade display list (no game data) that draws a grid
 of 40x40 cells through `render.c`: gSPForceMatrix, G_MODIFYVTX's colour and screen place, CI4 and CI8 through RGBA16 and IA16
 palettes, and IA4 and IA8 with the palette on and off, each with its expected colours beside it
 (`tests/test_n64_port_render_selftest.py` runs it). `uv run python tools/n64_render_selftest.py --out picture.png` draws it,
 writes the picture and names the cells that are wrong, for a change to the renderer that the unit tests don't reach.
+
+The Porting tab has it as the **Renderer self-test** card (N64: the console's `PortKit.renderer_selftest`; `/api/render-selftest`): Run
+self-test builds the renderer with the machine's C compiler in a background job with a progress bar, then shows the picture and
+a sortable table with each cell's expected colours and Right or Wrong with the first wrong pixel; the heading says how many
+cells are wrong, and the last result is shown again when the tab is reopened. `tests/test_n64_port_render_selftest.py` also runs
+the test against a copy of `render.c` with G_MODIFYVTX's colour edit removed and requires exactly that cell to fail, so the
+check is known to be able to fail. The browser/GPU renderers (WebGL, WebGPU) are not covered by it.
 
 ### What a per-task picture can't tell (a second route's car-selection screen)
 

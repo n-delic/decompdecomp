@@ -18,8 +18,9 @@ function setup(){
       if(url.startsWith('/api/port-export-options?'))return c.exportOptions(url);
       if(url.startsWith('/api/dev-boot?'))return c.devBoot(url);
       if(url.startsWith('/api/port-inspector?'))return c.inspectorGet(url);
+      if(url.startsWith('/api/render-selftest?'))return c.selftestGet(url);
       calls.push(url);bodies.push(opts&&opts.body);return c.reply(url,opts);
-    },recompileStatus:async()=>({recomp_available:false}),exportOptions:async()=>({available:true,mac:true,targets:[]}),devBoot:async()=>({available:false,recipe:null,tries:[]}),inspectorGet:async()=>({}),reply:async()=>({})});
+    },recompileStatus:async()=>({recomp_available:false}),exportOptions:async()=>({available:true,mac:true,targets:[]}),devBoot:async()=>({available:false,recipe:null,tries:[]}),inspectorGet:async()=>({}),selftestGet:async()=>({available:false}),reply:async()=>({})});
   vm.runInContext(base.slice(base.indexOf('function beginWork('),base.indexOf('function updateWorkProgress(')),c);
   vm.runInContext(base.slice(base.indexOf('function showJobError('),base.indexOf('/*',base.indexOf('function showJobError('))),c);
   vm.runInContext(source,c);
@@ -51,6 +52,28 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    t.c.devBoot=async()=>({available:false,recipe:null,tries:[]});await t.run('loadDevBoot()');
    assert.equal(t.c.$('devBootPanel').hidden,true,'a console with no port kit shows no panel');
    t.c.S.tab='rom';t.c.devBoot=async()=>{throw new Error('asked on another tab');};await t.run('loadDevBoot()');}
+  {const t=setup();t.c.S.tab='porting';  // the renderer self-test card: hidden without one, drawn from the last result, run and followed, sortable
+   const cells=[{name:'plain quad',col:0,row:1,expected:'(31, 0, 0)',ok:true,detail:''},{name:'G_MODIFYVTX colour',col:1,row:1,expected:'(0, 31, 0)',ok:false,detail:'pixel 44,44 is (31, 0, 0), expected (0, 31, 0)'},
+     {name:'empty cells',col:-1,row:-1,expected:'black',ok:true,detail:''}];
+   const follow=deferred();let last=null;
+   t.c.selftestGet=async()=>({available:true,last,job:null});
+   t.c.reply=async(url)=>{if(url==='/api/render-selftest')return {job:'t1'};return report;};
+   t.c.followJob=()=>follow.promise;t.c.updateWorkProgress=()=>{};
+   await t.run('loadSelftest()');
+   assert.equal(t.c.$('selftestPanel').hidden,false);assert.equal(t.c.$('selftestResult').hidden,true,'nothing drawn before a run');
+   const running=t.run('runSelftest()');for(let i=0;i<6;i++)await Promise.resolve();
+   assert.equal(t.c.$('selftestRun').disabled,true,'one run at a time');
+   await t.run('runSelftest()');assert.equal(t.calls.filter(u=>u==='/api/render-selftest').length,1,'a second click starts nothing');
+   follow.resolve({ok:false,picture:'data:image/png;base64,AA==',cells});await running;
+   assert.equal(t.c.$('selftestRun').disabled,false,'the button comes back');
+   assert.equal(t.c.$('selftestResult').hidden,false);assert.equal(t.c.$('selftestPicture').src,'data:image/png;base64,AA==');
+   assert.match(t.c.$('selftestSummary').textContent,/1 of 3 cells are wrong/);
+   const names=()=>t.c.$('selftestRows').children.map(r=>r.dataset.cell);
+   assert.deepEqual(names(),['plain quad','G_MODIFYVTX colour','empty cells'],'the grid order');
+   assert.match(t.c.$('selftestRows').children[1].children[3].textContent,/^Wrong: pixel 44,44/,'a wrong cell says which pixel');
+   t.c.$('selftestHead').children[3].children[0].onclick();assert.deepEqual(names(),['G_MODIFYVTX colour','plain quad','empty cells'],'sorted by result, wrong first');
+   assert.equal(t.c.$('selftestHead').children[3].children[0].textContent.includes('↑'),true);
+   t.c.S.tab='porting';t.c.selftestGet=async()=>({available:false});await t.run('loadSelftest()');assert.equal(t.c.$('selftestPanel').hidden,true,'a console without one hides the card');}
   {const t=setup();t.c.S.tab='porting';  // the inspector watch list: drawn sorted, saved on every change, a struct's fields read from the code
    const watch=[{name:'gScore',address:0x80123450,type:'s16'},{name:'actors',address:'gActors',type:'ptr',count:4,fields:[{name:'f0',offset:0,type:'u32'}]},{name:'angle',address:0x80100000,type:'f32'}];
    t.c.inspectorGet=async()=>({config:{version:1,enabled:true,watch},types:['u8','s16','u32','f32','ptr']});

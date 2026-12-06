@@ -551,6 +551,7 @@ async function loadPortReadiness() {
   const slug = S.slug, epoch = ++portEpoch, log = $("portWork");
   loadDevBoot();
   loadInspectorEditor();
+  loadSelftest();
   wirePictureOptions();
   if (portBuild.slug !== slug) {
     portBuild = {slug, mode: "compatibility", runtime: "wasm", exportable: true};
@@ -1033,6 +1034,83 @@ function openPortPictures(pictures) {
       view.innerHTML = `<img alt="the console's picture, the port's and their difference" style="max-width:100%;image-rendering:pixelated" src="${got.url}">`;
     } catch (error) { toast(error.message); } finally { button.disabled = false; }
   }; });
+}
+
+/* Renderer self-test (consoles/n64/render_selftest.py): one homemade picture through the port's renderer, a verdict per cell.
+   A short job (a C compile and a draw): the card follows it, offers no Stop, and takes the last result from the server. */
+const selftest = {slug: null, job: null, sort: "place", dir: 1, result: null};
+const SELFTEST_COLUMNS = [["name", "Cell"], ["place", "Place"], ["expected", "Expected"], ["ok", "Result"]];
+
+function selftestValue(cell, key) {
+  if (key === "place") return cell.col < 0 ? 1e6 : cell.row * 100 + cell.col;
+  if (key === "ok") return cell.ok ? 1 : 0;
+  return cell[key];
+}
+
+function drawSelftest() {
+  const result = selftest.result;
+  $("selftestResult").hidden = !result;
+  if (!result) return;
+  const bad = result.cells.filter((cell) => !cell.ok).length;
+  $("selftestSummary").textContent = bad ? `${bad} of ${result.cells.length} cells are wrong: the renderer no longer draws them as it should.`
+    : `All ${result.cells.length} cells are right.`;
+  $("selftestContext").textContent = bad ? `${bad} wrong` : "all cells right";
+  $("selftestPicture").src = result.picture;
+  const key = selftest.sort, dir = selftest.dir;
+  const rows = [...result.cells].sort((x, y) => {
+    const a = selftestValue(x, key), b = selftestValue(y, key);
+    return (typeof a === "number" ? a - b : String(a).localeCompare(String(b), undefined, {numeric: true})) * dir;
+  });
+  $("selftestHead").replaceChildren(...SELFTEST_COLUMNS.map(([k, label]) => {
+    const th = document.createElement("th"); th.scope = "col";
+    th.setAttribute("aria-sort", k === key ? (dir > 0 ? "ascending" : "descending") : "none");
+    const button = document.createElement("button"); button.type = "button"; button.className = "table-sort";
+    button.textContent = label + (k === key ? (dir > 0 ? " ↑" : " ↓") : " ↕");
+    button.onclick = () => { selftest.dir = k === selftest.sort ? -selftest.dir : 1; selftest.sort = k; drawSelftest(); };
+    th.append(button); return th;
+  }));
+  $("selftestRows").replaceChildren(...rows.map((cell) => {
+    const tr = document.createElement("tr");
+    tr.dataset.cell = cell.name;
+    const place = cell.col < 0 ? "the rest of the grid" : `column ${cell.col}, row ${cell.row}`;
+    for (const text of [cell.name, place, cell.expected, cell.ok ? "Right" : `Wrong: ${cell.detail}`]) {
+      const td = document.createElement("td"); td.textContent = text; tr.append(td);
+    }
+    return tr;
+  }));
+}
+
+async function loadSelftest() {
+  if (!$("selftestPanel") || S.tab !== "porting" || !S.slug) return;
+  const slug = S.slug;
+  let reply;
+  try { reply = await api("/api/render-selftest?slug=" + encodeURIComponent(slug)); } catch (error) { reply = null; }
+  if (S.slug !== slug) return;  // a reply for a project the user has left
+  $("selftestPanel").hidden = !reply || !reply.available;
+  if (!reply || !reply.available) return;
+  if (selftest.slug !== slug) { selftest.slug = slug; selftest.result = null; }
+  if (reply.last && !selftest.result) selftest.result = reply.last;
+  drawSelftest();
+  if (reply.job && !selftest.job) runSelftest(reply.job);
+}
+
+async function runSelftest(existing = null) {
+  if (selftest.job) return;
+  const slug = S.slug, log = $("selftestLog"), button = $("selftestRun");
+  selftest.job = existing ? existing.id : "starting";
+  log.hidden = false; log._showJobProgress = true;
+  showJobError(log, "");
+  const finish = beginWork(log, "Drawing the renderer's test picture", [button], "Drawn.");
+  try {
+    const started = existing ? {job: existing.id} : await api("/api/render-selftest", {method: "POST", body: {slug}});
+    selftest.job = started.job;
+    const result = await followJob(started.job, log, null, () => S.slug === slug);
+    if (result && S.slug === slug) { selftest.slug = slug; selftest.result = result; drawSelftest(); }
+  } catch (error) {
+    showJobError(log, error.message);
+  } finally {
+    selftest.job = null; finish();
+  }
 }
 
 /* Check byte order (port/byte_order_build.py): the port built again with every multi-byte access recorded, played with a
@@ -1579,6 +1657,7 @@ function attachPlay(play) {
   if (play.behaviour_job && !behaviourJob) checkBehaviour(play.behaviour_job);
   if (play.render_scan_job && !scanJob) scanRenderFaults(play.render_scan_job);
   if (play.pictures_job && !picturesJob) checkPictures(play.pictures_job);
+  if (play.render_selftest_job && !selftest.job) runSelftest(play.render_selftest_job);
   if (play.byte_order_job && !byteOrderJob) checkByteOrder(play.byte_order_job);
   if (play.state_job && !stateJob) checkState(play.state_job);
   if (play.sound_job && !soundJob) checkSound(play.sound_job);
@@ -1862,6 +1941,7 @@ if ($("portPanel")) {
   if ($("portScanStop")) $("portScanStop").onclick = stopScan;
   if ($("portPictures")) $("portPictures").onclick = () => checkPictures();
   if ($("portPicturesStop")) $("portPicturesStop").onclick = stopPictures;
+  if ($("selftestRun")) $("selftestRun").onclick = () => runSelftest();
   if ($("portByteOrder")) $("portByteOrder").onclick = () => checkByteOrder();
   if ($("portByteOrderStop")) $("portByteOrderStop").onclick = stopByteOrder;
   if ($("portState")) $("portState").onclick = () => checkState();

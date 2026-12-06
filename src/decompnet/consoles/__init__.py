@@ -91,6 +91,8 @@ class PortKit:
     # (libultra.sigs: each a name, a return type and parameter types, tab-separated); None: no such build yet
     runtimes: tuple = ()  # PortRuntime each, the order the Porting runtime picker offers them
     runtime_sdk_patterns: object = None  # (owned image bytes, hosted SDK names) -> verified runtime patterns
+    renderer_selftest: object = None  # () -> {ok, cells, picture, size, cell} or None (no C compiler): draws a homemade
+    # test picture through the port's software renderer; the Porting tab's Renderer self-test card. None: no such test
 
 
 class Console:
