@@ -596,8 +596,14 @@ def _native_mips_decoder_compatible():
         return False
 
 
+# gateway/src/mips_diff.rs MAX_CODE: a longer function has no native comparison (the gateway answers null, and a deep judge plan
+# for it made the gateway exit: a 9,500-instruction N64 function).
+NATIVE_MIPS_MAX_CODE = 8192 * 4
+
+
 def native_mips_comparison(target: FunctionObj, candidate: FunctionObj) -> bool:
     return (target.arch == candidate.arch == "mips" and _native_mips_decoder_compatible()
+            and max(len(target.code), len(candidate.code)) <= NATIVE_MIPS_MAX_CODE
             and target.cpu not in arch.get("mips").variants
             and all(fn.name.isascii() and all(r.symbol.isascii() for r in fn.relocs) for fn in (target, candidate)))
 

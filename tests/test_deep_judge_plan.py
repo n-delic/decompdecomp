@@ -236,3 +236,14 @@ def test_the_deep_permute_process_judges_natively_and_the_app_records_what_could
     judged = re.search(r'deep judge: native (\d+) judged here', run.stderr)
     assert judged and int(judged[1]) >= 1, run.stderr
     assert ' 0 disagreements' in run.stderr, run.stderr
+
+
+def test_a_function_longer_than_the_gateway_compares_has_no_native_comparison(monkeypatch):
+    # a 9,500-instruction N64 function: its deep judge plan made the gateway exit ("the target cannot be compared natively")
+    from decompnet.elfobj import FunctionObj
+    monkeypatch.setattr(scoring, '_native_mips_decoder_compatible', lambda: True)
+    small = FunctionObj('f', 'mips', True, bytes(scoring.NATIVE_MIPS_MAX_CODE), [])
+    large = FunctionObj('f', 'mips', True, bytes(scoring.NATIVE_MIPS_MAX_CODE + 4), [])
+    assert scoring.native_mips_comparison(small, small)
+    assert not scoring.native_mips_comparison(large, large)
+    assert not scoring.native_mips_comparison(small, large)
