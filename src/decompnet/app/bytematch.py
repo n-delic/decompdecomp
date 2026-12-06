@@ -29,11 +29,15 @@ def _n64_cartridge_id(stage: Path, manifest: dict | None) -> str | None:
             continue
         try:
             with rom.open('rb') as stream:
-                header = stream.read(0x40)
+                header = stream.read(0xC0)
         except OSError:
             continue
         if len(header) >= 0x40 and header[:4] == b'\x80\x37\x12\x40':
             code = header[0x3B:0x3F]
+            if all(48 <= b <= 57 or 65 <= b <= 90 for b in code):
+                return code.decode('ascii')
+        if len(header) >= 0xB3 and header[0xB2] == 0x96:  # a Game Boy Advance cartridge: its game code is at 0xAC
+            code = header[0xAC:0xB0]
             if all(48 <= b <= 57 or 65 <= b <= 90 for b in code):
                 return code.decode('ascii')
     return None

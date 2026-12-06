@@ -494,7 +494,7 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
             previous=json.loads((stage/STATE).read_text(encoding='utf-8')) if (stage/STATE).exists() else {}
             report={'format':1,'owned':owned,'accepted':sorted(set(previous.get('accepted',[])+accepted)),'skipped':skipped,
                     'verified_build':bool(accepted) or previous.get('verified_build',False),'matched_app':store.one("SELECT COUNT(*) n FROM functions WHERE project_id=? AND status='matched'",proj['id'])['n']}
-            if build_tools.current(stage):report[build_tools.RECORD]=build_tools.hashes()
+            if build_tools.current(stage):report[build_tools.RECORD]=build_tools.hashes(stage)
             elif previous.get(build_tools.RECORD):report[build_tools.RECORD]=previous[build_tools.RECORD]
             # A sync by hand that changed nothing must not leave the checkout dirty with only its list of rejections:
             # nobody would commit that, and it stopped the next pull.

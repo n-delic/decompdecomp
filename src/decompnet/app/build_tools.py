@@ -20,8 +20,20 @@ TEMPLATES = {'build.py': 'export_build.py', 'export_entry.py': 'export_entry.py'
 RECORD = 'build_tools'  # in the sync's state file: the hashes of the files an upgrade wrote
 
 
-def _template(name):
+def _template(name, platform='n64'):
+    if platform == 'gba':  # (its own standalone build: consoles/gba/export_build.py)
+        from ..consoles.gba import export as gba_export  # (the template itself runs a build when imported)
+        return Path(gba_export.__file__).with_name('export_build.py')
     return Path(export.__file__).with_name(TEMPLATES[name])
+
+
+def platform_of(root):
+    return _json(Path(root)/'build.json').get('platform') if root is not None else None
+
+
+def _names(root):
+    """The files an upgrade replaces in `root`'s build: a Game Boy Advance export has only its build.py."""
+    return ('build.py',) if platform_of(root) == 'gba' else tuple(TEMPLATES)
 
 
 def _digest(path):
@@ -36,17 +48,20 @@ def _json(path):
     return value if isinstance(value, dict) else {}
 
 
-def hashes():
+def hashes(root=None):
+    if platform_of(root) == 'gba':
+        return {'build.py': _digest(_template('build.py', 'gba'))}
     return {name: _digest(_template(name)) for name in TEMPLATES}
 
 
 def current(root):
-    return {name: _digest(root/name) for name in TEMPLATES} == hashes()
+    return {name: _digest(root/name) for name in _names(root)} == hashes(root)
 
 
 def version():
     """Names the current templates, so one that didn't rebuild a repository isn't tried again every hour."""
-    return hashlib.sha256(json.dumps(hashes(), sort_keys=True).encode()).hexdigest()
+    both = {**hashes(), 'gba': _digest(_template('build.py', 'gba'))}
+    return hashlib.sha256(json.dumps(both, sort_keys=True).encode()).hexdigest()
 
 
 def standalone(root):
@@ -75,6 +90,8 @@ def outdated(root):
     from .rebuildable_repository import MARKER, pending
     from .repository_sync import STATE
     manifest, script = _json(root/'build.json'), root/'build.py'
+    if manifest.get('platform') == 'gba':
+        return _gba_outdated(root, manifest, script)
     if manifest.get('platform') != 'n64' or not isinstance(manifest.get('functions'), list) or not script.is_file():
         return False
     if 'def build_objects(' not in script.read_text(encoding='utf-8'):
@@ -88,11 +105,56 @@ def outdated(root):
     return not pending(root)  # (its first checkpoint commits exactly the files its export recorded)
 
 
+def _gba_outdated(root, manifest, script):
+    """A Game Boy Advance export from before ByteMatch support: its build.py has no `targets`, its manifest no `seg`/`vram`
+    and it has no objdiff.json, so a sync could neither read it nor report its progress."""
+    from .rebuildable_repository import MARKER, pending
+    from .repository_sync import STATE
+    functions = manifest.get('functions')
+    if not isinstance(functions, list) or not script.is_file():
+        return False
+    latest, found = _digest(_template('build.py', 'gba')), _digest(script)
+    stale = any(not isinstance(f, dict) or not {'seg', 'vram'} <= f.keys() for f in functions) or not (root/'objdiff.json').is_file()
+    if found == latest and not stale:
+        return False
+    exported, synced = _json(root/MARKER).get('hashes') or {}, _json(root/STATE).get(RECORD) or {}
+    if found not in (latest, exported.get('build.py'), synced.get('build.py')):
+        return False  # (somebody edited it: it is theirs)
+    return not pending(root)
+
+
+def _upgrade_gba(root, stage, command, log):
+    from ..consoles.gba.export import migrate_export
+    from .repository_sync import inside
+    manifest = _json(stage/'build.json')
+    names = {'build.py', 'build.json', 'objdiff.json'}
+    before = {name: (stage/name).read_bytes() if (stage/name).is_file() else None for name in names}
+    target = inside(stage, manifest['image'])
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(inside(root, manifest['image']), target)
+    log('Updating this repository so its progress can be reported to ByteMatch, and checking it rebuilds the game…')
+    shutil.copyfile(_template('build.py', 'gba'), stage/'build.py')
+    migrate_export(stage, manifest)
+    code, text = command(stage, [hostenv.console_python(), 'build.py'], log)
+    if code:
+        for name, data in before.items():
+            if data is None:
+                (stage/name).unlink(missing_ok=True)
+            else:
+                (stage/name).write_bytes(data)
+        log('Kept the previous build.py: the current one did not rebuild this game. ' + text[-800:])
+        return set()
+    return names
+
+
 def upgrade(root, stage, command, log):
     """Put the current build in `stage`, a copy of `root`, when `root`'s is outdated and the copy still rebuilds the
     original. The names of the files written, or none with the stage as it was."""
     if not outdated(root):
         return set()
+    if platform_of(root) == 'gba':
+        return _upgrade_gba(root, stage, command, log)
     manifest = _json(stage/'build.json')
     names = {*TEMPLATES, 'requirements.txt', 'build.json'}
     before = {name: (stage/name).read_bytes() if (stage/name).is_file() else None for name in names}

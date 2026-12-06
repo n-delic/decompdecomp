@@ -13,7 +13,9 @@ checksum; its built ROM isn't committed).
   Thumb's 2-byte boundaries. luvdis only reads Thumb: ARM functions are found by their prologue in what it left
   (and read to their return), listed by split.py itself.
 - export.py, export_build.py: luvdis assembly for the functions still in assembly, the matched C built with agbcc, and
-  a tree whose build rebuilds the cartridge byte for byte.
+  a tree whose build rebuilds the cartridge byte for byte. Its objdiff.json (one unit per function, the target object
+  made by `build.py targets`) lets a repository sync report progress to ByteMatch like an N64 one; an older export is
+  migrated by `export.migrate_export` through app/build_tools.py.
 - The ARM/Thumb judge is arch/arm.py's (`ArmTarget`, `link`): each candidate is linked at its ROM address and compared
   byte for byte. The Deep Permuter's misses are scored in the gateway (gateway/src/deep_arm.rs, `rust_deep_judge`).
 

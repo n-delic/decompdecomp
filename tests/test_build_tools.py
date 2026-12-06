@@ -93,7 +93,7 @@ def test_other_builds_are_left_alone(repository, change):
         marker.unlink()
     elif change == 'other console':
         manifest = json.loads((root/'build.json').read_text())
-        (root/'build.json').write_text(json.dumps({**manifest, 'platform': 'gba'}))
+        (root/'build.json').write_text(json.dumps({**manifest, 'platform': 'ps1'}))
     elif change == 'variants':
         (root/'build.py').write_text('# starts each variant\n')
         marker.write_text(json.dumps({'hashes': {name: sync.digest(root/name) for name in build_tools.TEMPLATES}}))

@@ -23,6 +23,47 @@ from ...rom.export_process import verify as verify_build
 from ...rom.symbols import AUTO_NAME
 from .split import BASE
 
+SEGMENT = "game"  # the one segment a cartridge's code is listed under: repository sync and ByteMatch name a function `seg/name`
+
+
+def sync_fields(functions: list[dict]) -> bool:
+    """Give each function the fields the repository sync and the ByteMatch report read (`seg`, `vram`, `rom`) beside
+    the ones this build uses (`addr`, `thumb`, `size`, `c`). Whether any function changed."""
+    changed = False
+    for fn in functions:
+        wanted = {"seg": fn.get("seg", SEGMENT), "vram": fn["addr"], "rom": fn["addr"] - BASE}
+        if any(fn.get(key) != value for key, value in wanted.items()):
+            fn.update(wanted)
+            changed = True
+    return changed
+
+
+def objdiff_json(functions: list[dict]) -> str:
+    """objdiff's units, one per function: its original assembly (`build.py targets` makes the object) against the C
+    object the build makes for it, once it has C."""
+    units = []
+    for fn in functions:
+        unit = {"name": f"{fn['seg']}/{fn['name']}", "target_path": f"build/asm/fn/{fn['name']}.o",
+                "metadata": {"complete": bool(fn.get("c")), "source_path": fn.get("c")}}
+        if fn.get("c"):
+            unit["base_path"] = "build/" + Path(fn["c"]).with_suffix(".o").as_posix()
+        units.append(unit)
+    return json.dumps({"build_base": False, "build_target": False, "units": units}, indent=2)
+
+
+def migrate_export(stage: Path, manifest: dict) -> set[str]:
+    """Bring an export made before ByteMatch support up to date in `stage`: the fields the sync reads in build.json and
+    objdiff.json. The names of the files written."""
+    written = set()
+    if sync_fields(manifest["functions"]):
+        (stage / "build.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+        written.add("build.json")
+    units = objdiff_json(manifest["functions"])
+    if not (stage / "objdiff.json").is_file() or (stage / "objdiff.json").read_text(encoding="utf-8") != units:
+        (stage / "objdiff.json").write_text(units, encoding="utf-8")
+        written.add("objdiff.json")
+    return written
+
 
 def export_gba(net, slug: str, out: Path, log=print) -> dict:
     progress_step(log, 1, "Preparing export inputs")
@@ -60,6 +101,7 @@ def export_gba(net, slug: str, out: Path, log=print) -> dict:
             progress_step(log, 2, 'Checking exported functions', done=index, total=len(rows), function=row['name'])
             thumb = "arm_func_start" not in (row["asm"] or "")
             f = {"name": row["name"], "addr": row["vram"], "size": len(row["target"]), "thumb": thumb}
+            sync_fields([f])
             functions.append(f)
             if not has_match(row):
                 continue
@@ -84,6 +126,7 @@ def export_gba(net, slug: str, out: Path, log=print) -> dict:
         "functions": functions, "symbols": dict(sorted(symbols.items(), key=lambda kv: kv[1])),
     }
     (out / "build.json").write_text(json.dumps(build, indent=1), encoding="utf-8")
+    (out / "objdiff.json").write_text(objdiff_json(functions), encoding="utf-8")
     shutil.copyfile(Path(__file__).with_name("export_build.py"), out / "build.py")
     shutil.copyfile(work / cfg["rom"]["file"], out / "baserom.gba")
     matched = sum(1 for f in functions if f.get("c"))
@@ -161,6 +204,7 @@ function, using the names in `functions.cfg`.
 | `include/common.h` | Types, structs and prototypes worked out so far. |
 | `functions.cfg` | Every function's address and name (rename here, then delete `asm/` to regenerate). |
 | `build.json`, `build.py` | What's where, and the build. `build/game.ld` puts every piece at its address. |
+| `objdiff.json` | Per-function units for [objdiff](https://github.com/encounter/objdiff) and the ByteMatch report (`python build.py targets` makes their targets). |
 
 Keep going with any tool: write a function as `src/<name>.c`, run `python build.py check <name>`, then
 `python build.py`. When it says *identical*, the ROM still matches. This is the base for ports and mods: once

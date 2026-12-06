@@ -4,6 +4,7 @@
     python build.py              disassemble your copy (first run), build, compare
     python build.py check NAME   check one function's C (src/NAME.c) against the original
     python build.py status       how many functions are C so far
+    python build.py targets      each function's original assembly as an object of its own: the targets objdiff.json names
 
 The ROM is built from pieces, each at its original address (build/game.ld, generated on every build): luvdis's
 assembly of your copy, split at the functions, and the decompiled functions compiled with agbcc. A function with C
@@ -153,8 +154,63 @@ def disassemble() -> None:
 
 
 def c_source(fn: dict) -> str | None:
-    path = fn.get("c") or f"src/{fn['name']}.c"
-    return path if (ROOT / path).exists() and fn["addr"] % 4 == 0 else None
+    """The function's C file: the one build.json names, else under its segment (where repository syncs put it), else src/."""
+    paths = [fn["c"]] if fn.get("c") else [*([f"src/{fn['seg']}/{fn['name']}.c"] if fn.get("seg") else []), f"src/{fn['name']}.c"]
+    path = next((p for p in paths if (ROOT / p).exists()), None)
+    return path if path and fn["addr"] % 4 == 0 else None
+
+
+def function_slices() -> dict[str, tuple[str, str, int]]:
+    """name -> (its piece's file, its assembly, the address its piece starts at) for every function luvdis wrote:
+    the piece's lines from the function's own `*_func_start` to the next one."""
+    out = {}
+    for p in json.loads((ROOT / "asm" / "pieces.json").read_text(encoding="utf-8")):
+        lines = (ROOT / p["src"]).read_text(encoding="utf-8").splitlines()
+        starts = [(i, m.group(1)) for i, line in enumerate(lines) if (m := _START.match(line))]
+        for k, (at, name) in enumerate(starts):
+            end = starts[k + 1][0] if k + 1 < len(starts) else len(lines)
+            out.setdefault(name, (p["src"], "\n".join(lines[at:end]) + "\n", p["addr"]))
+    return out
+
+
+def raw_target(fn: dict, image: bytes) -> str:
+    """A function's original bytes as assembly: an ARM function (the build keeps those as words too), or one the
+    assembler cannot take apart on its own."""
+    code = image[fn["addr"] - B["base"]:fn["addr"] - B["base"] + fn["size"]]
+    width = 2 if fn["thumb"] and len(code) % 2 == 0 else 4 if not fn["thumb"] and len(code) % 4 == 0 else 1
+    unit = {1: "byte", 2: "2byte", 4: "4byte"}[width]
+    body = "".join(f"    .{unit} 0x{int.from_bytes(code[i:i + width], 'little'):X}\n" for i in range(0, len(code), width))
+    mode = ".thumb\n    .thumb_func" if fn["thumb"] else ".arm"
+    return (f".syntax unified\n.text\n    {mode}\n    .global {fn['name']}\n    .type {fn['name']}, %function\n"
+            f"{fn['name']}:\n{body}    .size {fn['name']}, {fn['size']}\n")
+
+
+def targets() -> None:
+    """Each function's original assembly as an object of its own, where objdiff.json says its target is. The build
+    assembles pieces (a piece can hold several functions, and its symbols have no size), which objdiff can't compare a
+    function with; these name the function, size it, and keep the original's names for what it calls. An ARM function,
+    or a Thumb one the assembler cannot take apart alone, is its original bytes instead."""
+    setup()
+    image = (ROOT / B["image"]).read_bytes()
+    addr = {f["name"]: f["addr"] for f in B["functions"]}
+    slices = function_slices()
+    out = ROOT / "build" / "asm" / "fn"
+    out.mkdir(parents=True, exist_ok=True)
+    raw = 0
+    for fn in B["functions"]:
+        source, obj = out / f"{fn['name']}.s", out / f"{fn['name']}.o"
+        found = slices.get(fn["name"]) if fn["thumb"] else None
+        assembled = False
+        if found:
+            source.write_text('.syntax unified\n.include "macros.inc"\n.text\n' + far_pool_loads(found[1], fn["addr"], addr)
+                              + f"\n    .size {fn['name']}, {fn['size']}\n", encoding="utf-8")
+            assembled = subprocess.run([arm("as"), *AS_FLAGS, "-o", str(obj), str(source)], cwd=ROOT,
+                                       capture_output=True).returncode == 0
+        if not assembled:
+            raw += 1
+            source.write_text(raw_target(fn, image), encoding="utf-8")
+            run([arm("as"), *AS_FLAGS, "-o", str(obj), str(source)])
+    print(f"assembled {len(B['functions'])} functions' targets for objdiff ({raw} from their bytes)")
 
 
 def trim(path: Path) -> None:
@@ -436,5 +492,8 @@ if __name__ == "__main__":
         sys.exit(0 if check(args[1]) else 1)
     if args[:1] == ["status"]:
         status()
+        sys.exit(0)
+    if args[:1] == ["targets"]:
+        targets()
         sys.exit(0)
     sys.exit(0 if build() else 1)
