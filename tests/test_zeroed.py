@@ -90,7 +90,7 @@ def test_rom_offsets_and_boot_values_are_written_for_the_pc(project):  # noqa: F
     assert ".set SYM(D_100), 0x100" in asm and "#define SYM(x) _##x" in asm  # macOS's leading underscore
     assert "int32_t D_80000300 = 0x1; /* 0x80000300: osTvType */" in boot  # NTSC: no game code says otherwise
     # libultra's own name sorts as glue in the link check, and still gets the boot's value
-    assert "uint32_t osMemSize = 0x400000; /* 0x80000318: osMemSize */" in boot
+    assert "uint32_t osMemSize = 0x800000; /* 0x80000318: osMemSize */" in boot
     # linked into a program on this computer, the ROM offset's address is the offset and the boot value is set
     import shutil
     import subprocess
