@@ -37,8 +37,12 @@ function renderDeepActivity(progress = {}) {
       `${count.toLocaleString()} ${count === 1 ? "instruction" : "instructions"}`;
     // All-repairs mode tries every known repair once: an unknown count and time, so no total, bar or time left.
     const allRepairs = Boolean(worker.all_repairs);
-    card.querySelector("[data-change]").textContent = `${percent(worker.starting_percent)} → ${percent(worker.best_percent)}`;
-    card.querySelector("[data-metrics]").textContent = `${instructions} · ${worker.improvements || 0} improvements · ${worker.tested || 0}${allRepairs ? "" : ` / ${worker.variant_limit || "—"}`} tested${worker.extensions && !allRepairs ? ` · budget renewed ${worker.extensions}×` : ""}`;
+    // Same start and best: one value, no arrow. Improved: bold, with the improvement count in brackets.
+    const start = percent(worker.starting_percent), best = percent(worker.best_percent), change = card.querySelector("[data-change]");
+    const improved = best !== start && worker.best_percent != null;
+    change.textContent = improved ? `${start} → ${best}${worker.improvements ? ` (${worker.improvements})` : ""}` : best;
+    change.style.fontWeight = improved ? "bold" : "";
+    card.querySelector("[data-metrics]").textContent = `${instructions} · ${worker.tested || 0}${allRepairs ? "" : ` / ${worker.variant_limit || "—"}`} tested${worker.extensions && !allRepairs ? ` · budget renewed ${worker.extensions}×` : ""}`;
     const bar = card.querySelector("progress");
     bar.hidden = allRepairs;
     bar.max = worker.variant_limit || 1; bar.value = Math.min(bar.max, worker.tested || 0);

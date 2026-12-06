@@ -1,6 +1,6 @@
 'use strict';
 const vm=require('node:vm'), fs=require('node:fs'), assert=require('node:assert/strict');
-function element(){return {dataset:{},children:[],fields:new Map(),textContent:'',innerHTML:'',
+function element(){return {style:{},dataset:{},children:[],fields:new Map(),textContent:'',innerHTML:'',
  querySelector(key){if(!this.fields.has(key))this.fields.set(key,element());return this.fields.get(key);},
  querySelectorAll(){return this.children;},replaceChildren(){this.children=[];},insertBefore(child,before){this.children=this.children.filter(c=>c!==child);const i=this.children.indexOf(before);this.children.splice(i<0?this.children.length:i,0,child);},append(child){this.children=this.children.filter(c=>c!==child);this.children.push(child);child.remove=()=>{this.children=this.children.filter(c=>c!==child);};}};}
 const host=element(), count=element(), opened=[], sort=element();
@@ -60,10 +60,14 @@ assert.match(host.children[0].querySelector('[data-change]').textContent, /100\.
 
 ctx.renderDeepActivity({workers:[{...worker('all', []),all_repairs:true,tested:16157,variant_limit:99999583,extensions:2}]});
 const all=host.children[0];
-assert.equal(all.querySelector('[data-change]').textContent,'90.0% → 95.0%');
-assert.equal(all.querySelector('[data-metrics]').textContent,'34 instructions · 1 improvements · 16157 tested');
+assert.equal(all.querySelector('[data-change]').textContent,'90.0% → 95.0% (1)');
+assert.equal(all.querySelector('[data-metrics]').textContent,'34 instructions · 16157 tested');
 assert.equal(all.querySelector('progress').hidden,true);
 assert.equal(all.querySelector('[data-duration]').textContent,'Elapsed 1m 15s · no improvement yet');
 ctx.renderDeepActivity({workers:[worker('w', [])]});
 assert.match(host.children[0].querySelector('[data-metrics]').textContent,/4 \/ 10 tested/);
 assert.equal(host.children[0].querySelector('progress').hidden,false);
+assert.equal(all.querySelector('[data-change]').style.fontWeight,'bold');
+ctx.renderDeepActivity({workers:[{...worker('same', []),best_percent:90,improvements:0}]});
+assert.equal(host.children[0].querySelector('[data-change]').textContent,'90.0%');
+assert.equal(host.children[0].querySelector('[data-change]').style.fontWeight,'');
