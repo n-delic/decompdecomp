@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 #!/usr/bin/env python3
 """Tests for wii_donor_matcher: ELF parsing, norm_ppc, run grouping, CLI."""
@@ -13,7 +14,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from wii_donor_matcher import Elf32, classify, group_runs, main, norm_ppc, parse_object
+from wii_donor_matcher import Elf32, classify, group_runs, main, norm_ppc
 
 
 def build_elf(funcs):
@@ -22,7 +23,6 @@ def build_elf(funcs):
     for name, code in funcs:
         stroff = len(names)
         names += name.encode() + b"\x00"
-        info = (0x1 << 4) | 0x2  # BIND_LOCAL? use global-ish: bind=1? keep 0x12
         syms += struct.pack(">IIIBBH", stroff, off, len(code), 0x12, 0, 1)
         off += len(code)
         text += code

@@ -140,7 +140,8 @@ def _notes(base, local, incoming, names):
 def _verify(root, stage, proj, net, rows, report):
     from . import repository_sync_build
     repository_sync.copy_checkout(root, stage)
-    manifest, owned, files, accepted, skipped, _ = repository_sync.integrate(net, proj, root, stage, report, rows=rows)
+    manifest, owned, files, accepted, skipped, rollbacks = repository_sync.integrate(
+        net, proj, root, stage, report, rows=rows)
     if rows is not None and set(accepted) != {row['name'] for row in rows}:
         reasons = '\n'.join(item['function'] + ': ' + item['reason'] for item in skipped)
         raise NetworkError('An incoming match could not be installed in the local build. The merge was not applied.\n'
@@ -151,6 +152,18 @@ def _verify(root, stage, proj, net, rows, report):
     report.progress({'phase': 'Verifying the complete rebuilt game'})
     report('Rebuilding with the local layout and checking every byte…')
     code, output = repository_sync.command(stage, [hostenv.console_python(), 'build.py'], report)
+    # A match that calls a library routine the export gives no address (sqrtf, __udivdi3) links only by itself,
+    # as the ordinary sync builds it: retry those as matching-only entries instead of refusing the merge.
+    while code and (unlinkable := repository_sync_build._unlinkable(output, rollbacks)):
+        remaining = repository_sync_build._link_alone(stage, unlinkable, rollbacks)
+        if len(remaining) == len(unlinkable):
+            break
+        for name in set(unlinkable) - set(remaining):
+            rollbacks.pop(name)
+        report(f'{len(unlinkable) - len(remaining)} incoming match(es) could not be linked with the whole game: '
+               'building them as matching-only entries instead.')
+        manifest = json.loads((stage/'build.json').read_text(encoding='utf-8'))
+        code, output = repository_sync.command(stage, [hostenv.console_python(), 'build.py'], report)
     if code:
         raise NetworkError('The merged repository could not rebuild. The merge was not applied.\n' + output)
     cartridge = manifest.get('cartridge') or {}
