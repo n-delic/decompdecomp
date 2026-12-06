@@ -84,6 +84,30 @@ it does too. Report issues at [RetroReversing/decompdecomp](https://github.com/R
 
 Which feature works where: [ROADMAP.md](ROADMAP.md).
 
+## Decomp projects made with it
+
+Games being decompiled with this edition. Bring your own copy of the game to build them.
+
+| Game | Console | Repository |
+| :-- | :-- | :-- |
+| 007: The World Is Not Enough | N64 | [twine-n64-decomp](https://github.com/RetroReversing/twine-n64-decomp) |
+| V-Rally Edition 99 | N64 | [v-rally-decomp](https://github.com/RetroReversing/v-rally-decomp) |
+| Turok: Dinosaur Hunter | N64 | [turok-decomp](https://github.com/RetroReversing/turok-decomp) |
+| South Park | N64 | [south-park-decomp](https://github.com/RetroReversing/south-park-decomp) |
+| Micro Machines 64 Turbo | N64 | [micromachines64turbo-n64-decomp](https://github.com/RetroReversing/micromachines64turbo-n64-decomp) |
+| Blues Brothers 2000 | N64 | [blues-brothers-2000-decomp](https://github.com/RetroReversing/blues-brothers-2000-decomp) |
+| Penny Racers | N64 | [penny-racers-decomp](https://github.com/RetroReversing/penny-racers-decomp) |
+| The New Tetris | N64 | [new-tetris-n64-decomp](https://github.com/RetroReversing/new-tetris-n64-decomp) |
+| Rugrats in Paris | N64 | [rugrats-in-paris-n64-decomp](https://github.com/RetroReversing/rugrats-in-paris-n64-decomp) |
+| Aero Fighters Assault | N64 | [aero-fighters-assault-decomp](https://github.com/RetroReversing/aero-fighters-assault-decomp) |
+| Asteroids Hyper 64 | N64 | [asteroids-hyper-64-decomp](https://github.com/RetroReversing/asteroids-hyper-64-decomp) |
+| Brunswick Circuit Pro Bowling | N64 | [brunswickbowling-n64-decomp](https://github.com/RetroReversing/brunswickbowling-n64-decomp) |
+| Shadow Man | N64 | [shadowman-decomp](https://github.com/RetroReversing/shadowman-decomp) |
+| Master Rallye | PS2 | [master-rallye-decomp](https://github.com/RetroReversing/master-rallye-decomp) |
+| Jackie Chan Adventures | GBA | [jackie-chan-gba-decomp](https://github.com/RetroReversing/jackie-chan-gba-decomp) |
+
+Using decompdecomp for your own decomp? [Open an issue](https://github.com/RetroReversing/decompdecomp/issues) to have it listed.
+
 ## Install
 
 **Linux** (also fetches the free compilers and keeps itself updated):
