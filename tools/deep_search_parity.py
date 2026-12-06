@@ -482,7 +482,8 @@ def run_one(args):
     result['updates'] = log.updates[-120:]
     result['breakdown'] = time_breakdown(log.timed, result['wall'])
     Path(args.out).write_text(json.dumps(result))
-    if not (os.environ.get('PARITY_KEEP') and result.get('error')):  # (PARITY_KEEP=1 keeps a failed run's clone for a look)
+    keep = os.environ.get('PARITY_KEEP')
+    if not (keep and (result.get('error') or keep == 'all')):  # (PARITY_KEEP=1 keeps a failed run's clone for a look; =all keeps every run's)
         shutil.rmtree(run_dir, ignore_errors=True)
 
 
