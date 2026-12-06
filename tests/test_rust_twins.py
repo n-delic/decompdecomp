@@ -84,3 +84,27 @@ def test_a_changed_python_file_is_not_routed(module, monkeypatch, tmp_path):
 def test_the_shipped_table_names_installed_modules():
     table = json.loads(rust_twins.TABLE.read_text())['twins']
     assert len(table) > 100 and all(set(v) == {'sha256', 'route'} for v in table.values())
+
+
+def test_a_prefetched_answer_is_used_for_exactly_the_same_call(module, monkeypatch, tmp_path):
+    pytest.importorskip('decomprepair._rust_core')
+    mod, path = module
+    core = Core([('single', 'c')])
+    use(monkeypatch, tmp_path, path, True, core)
+    rust_twins._prefetched.answers = {('twin_probe', rust_twins._encode(('c', 'f', ''))): [('batched', 'c')]}
+    try:
+        assert mod.variants('c', 'f') == [('batched', 'c')] and not core.calls
+        assert mod.variants('d', 'f') == [('single', 'c')]   # another source: asked alone
+    finally:
+        rust_twins.forget()
+
+
+def test_dispatch_many_answers_are_split_by_length():
+    assert rust_twins._split(b'2\nni5\n[a,b]0\n') == ['ni', '[a,b]', '']
+    assert rust_twins._split(b'') == []
+
+
+def test_prefetch_without_the_batch_entry_point_changes_nothing(monkeypatch):
+    monkeypatch.setattr(rust_twins, '_many', lambda: None)
+    assert rust_twins.prefetch(source='c', name='f') == 0
+    assert rust_twins._ready('twin_probe', ('c', 'f', '')) is NotImplemented

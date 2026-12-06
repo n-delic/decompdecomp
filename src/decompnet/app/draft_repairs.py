@@ -680,6 +680,8 @@ def _spelled(source: str, name: str, arch: str, asm: str = '', flags=(), labels=
     opening = clean.find('{', start, end)
     if opening < 0:
         return []
+    # One library call answers every Rust-run twin for this spelling on its own threads; the calls below then find them ready.
+    _rust_twins.prefetch(source=source, name=name, header=header, arch=arch, asm=asm, flags=flags)
     # The dedicated path preserves directives and never rewrites their bodies.
     semantic=(_generated(snapshot_branch_repairs.variants,source,name,header,arch)
               + _generated(known_bit_repairs.variants,source,name,header,arch)

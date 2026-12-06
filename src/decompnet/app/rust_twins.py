@@ -12,7 +12,13 @@ makes it from a sample of the user's own open functions; the file keeps no game 
 it was checked against, so a library bump drops the twins until they are checked again. A twin marked `route` runs in Rust
 always (its Rust was no more than 25% slower on the sample, faster overall). The others run in Rust only for the rest of the
 process once their Python family has been cut off (`rescue`, from repair_generation): one cut-off, not one per request.
-Whatever the Rust hands back (`ni`, a panic) runs in Python, as before. DECOMP_RUST_TWINS=0 turns it off."""
+Whatever the Rust hands back (`ni`, a panic) runs in Python, as before. DECOMP_RUST_TWINS=0 turns it off.
+
+`prefetch`, at the start of each spelling of the draft pass, asks all the Rust-run twins at once (decomp-repair's
+`decomprepair_dispatch_many`, 0.6.743 and later) on the library's threads; the calls the pass then makes with the same
+arguments (98% of them on that sample) take the answer from there. It cut the 90-function sample from 33.6 s to 32.1 s.
+Routing every checked twin through it was slower (47 s): most of the library's Rust is slower per call than CPython for
+these modules, so the table, not the batch, decides what runs in Rust. With an older library it does nothing."""
 import functools
 import hashlib
 import inspect
@@ -29,6 +35,9 @@ PREFIX = 'decomprepair.'
 _LOCK = threading.Lock()
 _installed = set()
 _rescued = set()
+_signatures = {}   # module: its Python `variants` signature, for the twins installed here
+_prefetched = threading.local()   # .answers: {(module, encoded args): answer} from the last `prefetch` on this thread
+THREADS = max(1, int(os.environ.get('DECOMP_REPAIR_BATCH_THREADS') or min(4, os.cpu_count() or 1)))
 
 
 @functools.lru_cache(maxsize=1)
@@ -75,12 +84,15 @@ def _wrap(name, function, route):
             except TypeError:
                 return function(*args, **kwargs)
             bound.apply_defaults()
-            answer = core.call(call, *bound.args) if core is not None else NotImplemented
+            answer = _ready(name, bound.args)
+            if answer is NotImplemented and core is not None:
+                answer = core.call(call, *bound.args)
             if answer is not NotImplemented:
                 return answer
         return function(*args, **kwargs)
 
     variants.rust_twin = name
+    _signatures[name] = signature
     return variants
 
 
@@ -116,3 +128,110 @@ def rescue(module_name):
         log.warning('%s runs on its Rust twin from now on in this process: its Python was cut off.', name)
         return True
     return False
+
+
+def _ready(name, args):
+    """The answer `prefetch` already has for this exact call, or NotImplemented."""
+    answers = getattr(_prefetched, 'answers', None)
+    if not answers:
+        return NotImplemented
+    try:
+        key = (name, _encode(args))
+    except TypeError:
+        return NotImplemented
+    return answers.get(key, NotImplemented)
+
+
+def _encode(args):
+    from decomprepair import _rust_core
+    return '\t'.join(_rust_core._enc(value) for value in args)
+
+
+@functools.lru_cache(maxsize=1)
+def _many():
+    """The library's `decomprepair_dispatch_many` (decomp-repair 0.6.742 and later), or None."""
+    import ctypes
+    core = _core()
+    path = core._find_library() if core is not None else None
+    if path is None:
+        return None
+    try:
+        lib = ctypes.CDLL(str(path))
+        run, free = lib.decomprepair_dispatch_many, lib.decomprepair_free
+    except (OSError, AttributeError):
+        return None
+    run.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    run.restype = ctypes.POINTER(ctypes.c_uint8)
+    free.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t]
+    free.restype = None
+    return run, free
+
+
+def _split(raw):
+    out, at = [], 0
+    while at < len(raw):
+        newline = raw.index(b'\n', at)
+        length = int(raw[at:newline])
+        out.append(raw[newline + 1:newline + 1 + length].decode('utf-8'))
+        at = newline + 1 + length
+    return out
+
+
+def prefetch(**context):
+    """Ask every Rust-run twin for `context` (source, name and what else the pass has: header, arch, asm, flags) in one
+    library call on THREADS workers, holding no interpreter lock, instead of one call each as the pass reaches them. The pass
+    then calls the modules as always; a call whose arguments are exactly the prefetched ones is answered from here, any other
+    goes to the library alone. Replaces the previous prefetch on this thread. Returns how many calls were prefetched."""
+    _prefetched.answers = {}
+    many = _many()
+    if many is None or 'source' not in context or 'name' not in context:
+        return 0
+    from decomprepair import _rust_core
+    keys, lines = [], []
+    for name, signature in list(_signatures.items()):
+        if not (_table().get(name, {}).get('route') or name in _rescued):
+            continue
+        args = []
+        for parameter in signature.parameters.values():
+            if parameter.name in context:
+                args.append(context[parameter.name])
+            elif parameter.default is not inspect.Parameter.empty:
+                args.append(parameter.default)
+            else:
+                break
+        else:
+            try:
+                encoded = _encode(args)
+            except TypeError:
+                continue
+            keys.append((name, encoded))
+            lines.append(f'{name}.variants\t{encoded}')
+    if not lines:
+        return 0
+    import ctypes
+    run, free = many
+    body = '\n'.join(lines).encode('utf-8')
+    size = ctypes.c_size_t(0)
+    pointer = run(body, len(body), THREADS, ctypes.byref(size))
+    if not pointer:
+        return 0
+    try:
+        answers = _split(ctypes.string_at(pointer, size.value))
+    finally:
+        free(pointer, size.value)
+    if len(answers) != len(keys):
+        return 0
+    ready = {}
+    for key, raw in zip(keys, answers):
+        if raw != 'ni':
+            try:
+                ready[key] = _rust_core._dec(raw)
+            except ValueError:
+                continue
+    _prefetched.answers = ready
+    return len(ready)
+
+
+def forget():
+    """Drop this thread's prefetched answers (they belong to one source)."""
+    _prefetched.answers = {}
