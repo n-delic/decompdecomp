@@ -1028,6 +1028,18 @@ fn release(
     Some((reply, told(true)))
 }
 
+/// engine `_rom_release_exempt`: an open boundary report for the function in the project's config. An error is "not exempt".
+fn boundary_waits(db: &Connection, project_id: i64, name: &str) -> Option<bool> {
+    let config: String = db.query_row("SELECT config FROM projects WHERE id=?", [project_id], |row| row.get(0)).ok()?;
+    let config: Value = serde_json::from_str(&config).ok()?;
+    let reports = match config.get("boundaries") {
+        None => return Some(false),
+        Some(Value::Array(reports)) => reports,
+        _ => return None,
+    };
+    Some(reports.iter().any(|r| r.get("status").and_then(Value::as_str) == Some("open") && r.get("function").and_then(Value::as_str) == Some(name)))
+}
+
 /// The text the engine's reply says of the repair job it queues, without the job's id (which only the app's queue has).
 const HANDOFF: &str = "\nCPU handoff queued: bounded repair trials on the saved C, no AI tokens. Further proposals remain for the deep pass.";
 
@@ -1095,6 +1107,10 @@ fn held(
     }
     let token = lease_token(&tx, function_id, project_id, name, agent_id)?;
     if token.is_empty() || (!ask.claim_token.is_empty() && ask.claim_token != token) {
+        return None;
+    }
+    // ready only because compiling can't help (engine `_rom_release_exempt`): the report must still be open
+    if !ask.move_on && entry.exempt && !boundary_waits(&tx, project_id, name)? {
         return None;
     }
     let findings = py_strip(&ask.notes);
@@ -1174,6 +1190,15 @@ impl Gateway {
     /// A write tool answered with the database change made here (see the module docs), or None: nothing was written,
     /// and the app answers.
     pub(crate) async fn write_from_here(&self, message: &Value, headers: &HeaderMap, tool: &str, blocked: bool, alone: bool) -> Option<Value> {
+        let reply = self.write_inner(message, headers, tool, blocked, alone).await;
+        if tool == "release_function" {
+            let counter = if reply.is_some() { &self.releases_native } else { &self.releases_declined };
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        reply
+    }
+
+    async fn write_inner(&self, message: &Value, headers: &HeaderMap, tool: &str, blocked: bool, alone: bool) -> Option<Value> {
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let arguments = message.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
         let auth = bearer(headers);

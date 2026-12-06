@@ -122,6 +122,8 @@ pub struct Held {
     pub no_better: i64,
     pub after: i64,
     pub ready: bool,
+    /// ready only because a boundary report waits for the user (the gateway reads the project's config again)
+    pub exempt: bool,
     pub plateau: bool,
 }
 
@@ -239,6 +241,7 @@ impl Routes {
                                     no_better: h.get("no_better")?.as_i64()?,
                                     after: h.get("after")?.as_i64()?,
                                     ready: h.get("ready")?.as_bool()?,
+                                    exempt: h.get("exempt").and_then(Value::as_bool).unwrap_or(false),
                                     plateau: h.get("plateau")?.as_bool()?,
                                 })
                             })();

@@ -336,6 +336,9 @@ struct Gateway {
     ids: AtomicU64,
     acknowledged: AtomicU64,
     claims_given: AtomicU64,
+    /// release_function: answered by the gateway's own release, and left to the app (`/health` "releases").
+    releases_native: AtomicU64,
+    releases_declined: AtomicU64,
     /// Per tool, how long helpers waited for each reply (`/health` "tools").
     latency: Mutex<HashMap<String, Latency>>,
     write_queue: write_queue::WriteQueue,
@@ -1106,6 +1109,8 @@ async fn health(State(gateway): State<Arc<Gateway>>) -> Response {
         "answered_by_gateway": gateway.answered.load(Ordering::Relaxed),
         "accepted_in_background": gateway.acknowledged.load(Ordering::Relaxed),
         "prepared_claims_given": gateway.claims_given.load(Ordering::Relaxed),
+        "releases": {"by_gateway": gateway.releases_native.load(Ordering::Relaxed),
+                     "left_to_app": gateway.releases_declined.load(Ordering::Relaxed)},
         "tools": gateway.latency.lock().unwrap().iter().map(|(tool, l)| (tool.clone(), json!({
             "calls": l.calls, "mean_ms": (l.total_ms / l.calls.max(1) as f64).round(), "max_ms": l.max_ms.round(),
             "over_10s": l.over_10s, "still_running": l.still_running,
@@ -1243,6 +1248,8 @@ async fn gateway_main(mut args: Vec<String>) {
         ids: AtomicU64::new(0),
         acknowledged: AtomicU64::new(0),
         claims_given: AtomicU64::new(0),
+        releases_native: AtomicU64::new(0),
+        releases_declined: AtomicU64::new(0),
         latency: Mutex::new(HashMap::new()),
         write_queue: write_queue::WriteQueue::start(
             config

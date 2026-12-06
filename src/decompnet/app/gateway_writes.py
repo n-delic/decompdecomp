@@ -96,7 +96,8 @@ def releases(net, helpers: dict, writers: list[int]) -> dict:
     """What the gateway needs to release the functions these helpers hold without the app: per helper and function, the
     claim's progress as the release rules judge it and whether the release would pass the push-back (`ready`), with
     the facts it was judged on (the gateway rereads them in its transaction and declines when any moved).
-    {helper: {function id: {claimed_at, compiles, last, best, insns, abandons, no_better, after, ready, plateau}}}"""
+    {helper: {function id: {claimed_at, compiles, last, best, insns, abandons, no_better, after, ready, exempt, plateau}}}
+    (`exempt`: ready only because a boundary report waits for the user; the gateway reads that again)"""
     from ..network import MACHINE_AGENTS, Agent, large_plateau
     out: dict = {}
     for agent_id in writers:
@@ -121,11 +122,13 @@ def releases(net, helpers: dict, writers: list[int]) -> dict:
                     continue
                 last = store.one("SELECT MAX(id) AS last FROM attempts WHERE function_id=? AND agent_id=? AND created_at>=?",
                                  fn["id"], agent_id, progress["claimed_at"])["last"]
+                rules = push_back_clear(store, agent, fn, progress)
+                exempt = not rules and rom_exempt(net, fn)
                 entries[str(fn["id"])] = {
                     "claimed_at": progress["claimed_at"], "compiles": progress["compiles"], "last": last,
                     "best": fn["best_score"], "insns": fn["n_insns"], "abandons": fn["abandons"],
                     "no_better": progress["no_better"], "after": progress["after"],
-                    "ready": push_back_clear(store, agent, fn, progress),
+                    "ready": rules or exempt, "exempt": exempt,
                     "plateau": bool(large_plateau(fn) and progress["no_better"] >= progress["after"])}
             if entries:
                 out[str(agent_id)] = entries
@@ -137,7 +140,7 @@ def releases(net, helpers: dict, writers: list[int]) -> dict:
 def push_back_clear(store, agent, fn, progress) -> bool:
     """Whether engine `_push_back` would let this release through, by the rules that need nothing but the database
     (compile count against the move-on number, the hand-off clock and its note, an earlier push-back after a compile).
-    A function compiling can't help with (`release_exempt`) is not judged here: the app releases it."""
+    A function compiling can't help with (a ROM project's open boundary report) goes through whenever it is asked: `rom_exempt`. A fork's is the app's."""
     n, streak, after = progress["compiles"], progress["no_better"], progress["after"]
     if n and streak >= after:
         return True
@@ -149,6 +152,16 @@ def push_back_clear(store, agent, fn, progress) -> bool:
     pushed = store.one("SELECT COUNT(*) AS n FROM events WHERE agent_id=? AND kind='release_pushed' AND detail=? AND created_at >= ?",
                        agent.id, fn["name"], progress["claimed_at"])["n"]
     return bool(n and pushed)
+
+
+def rom_exempt(net, fn) -> bool:
+    """A ROM project's function compiling can't help with (a boundary report waits for the user): `_push_back` lets its
+    release through whenever it is asked, after the other rules. A fork's (`release_exempt`, from its build) is the app's."""
+    try:
+        slug = net.project_store(fn["project_id"]).one("SELECT slug FROM projects WHERE id=?", fn["project_id"])["slug"]
+        return not net.fork_slug(slug) and bool(net._rom_release_exempt(fn))
+    except Exception:
+        return False
 
 
 _settling = set()

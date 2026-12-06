@@ -863,3 +863,56 @@ def test_the_routes_publish_what_a_release_is_judged_on(holding):
     assert published["ready"] is True and published["compiles"] == progress["compiles"] > 0
     assert (published["no_better"], published["after"], published["claimed_at"]) == (progress["no_better"], progress["after"], progress["claimed_at"])
     assert published["best"] == fn["best_score"] and published["abandons"] == fn["abandons"] and published["plateau"] is False
+
+
+# ------------------------------------------------------------------------- a release nothing can help with
+
+
+def boundary_report(s, status="open"):
+    with s.net.store.tx() as db:
+        db.execute("UPDATE projects SET config=json_set(config,'$.boundaries',json(?))",
+                   (json.dumps([{"status": status, "function": "f", "reason": "the end of f is unclear"}]),))
+
+
+@pytest.mark.parametrize("arguments", [{"function": "f", "notes": "The function end is unclear."}, {"function": "f"}])
+def test_a_release_with_a_boundary_report_waiting_goes_through_untried_as_the_app_lets_it(holding, arguments):
+    s = holding
+    boundary_report(s)
+    route(s)
+    from decompnet.app import gateway_writes as w
+    published = w.releases(s.net, {s.agent.id: "game"}, [s.agent.id])[str(s.agent.id)][str(s.net._function("f", "game")["id"])]
+    assert published["ready"] is True and published["exempt"] is True and published["compiles"] == 0
+    reply, saved, _ = both_held(s, arguments)
+    assert reply.startswith("Released f.") and "You didn't compile it" in reply and saved["claims"] == []
+
+
+def test_without_the_report_an_uncompiled_release_is_still_pushed_back(holding):
+    s = holding
+    route(s)
+    s.reached.clear()
+    reply = text_of(call(s.gateway.url, s.token, "release_function", {"function": "f", "notes": "Findings."}))
+    assert s.reached == ["release_function"] and reply.startswith("Not released yet")
+
+
+def test_a_report_closed_since_the_app_judged_it_is_the_apps_to_release(holding):
+    s = holding
+    boundary_report(s)
+    route(s)
+    boundary_report(s, "resolved")  # (the user answered it a moment later)
+    s.reached.clear()
+    reply = text_of(call(s.gateway.url, s.token, "release_function", {"function": "f", "notes": "Findings."}))
+    assert s.reached == ["release_function"] and reply.startswith("Not released yet")
+
+
+def test_the_health_report_counts_the_releases_the_gateway_made_and_the_ones_it_left(holding):
+    import httpx
+    s = holding
+    boundary_report(s)
+    route(s)
+    health = lambda: httpx.get(s.gateway.url.replace("/mcp", "/health"), timeout=5).json()["releases"]
+    before = health()
+    call(s.gateway.url, s.token, "release_function", {"function": "f", "notes": "Findings."})
+    settled(s)
+    call(s.gateway.url, s.token, "release_function", {"function": "nowhere"})
+    after = health()
+    assert after["by_gateway"] == before["by_gateway"] + 1 and after["left_to_app"] == before["left_to_app"] + 1

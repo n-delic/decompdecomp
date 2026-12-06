@@ -239,7 +239,7 @@ number, the facts it was judged on) and `ready`: whether the push-back rules tha
 through (the move-on count reached, the hand-off clock, an earlier push-back after a compile). The gateway reads those
 facts again inside its transaction (the claim's start, the helper's attempts since it, the function's best score, size
 and abandon count, the lease token) and releases only if nothing moved and the release is `ready` or `move_on`; a
-function whose compile can't help (`release_exempt`, a fork's hints) isn't published as ready and is the app's. In the
+ROM function whose compile can't help (an open boundary report waits for the user: `_rom_release_exempt`) is published as ready with `exempt`, and the gateway reads the project's boundary reports again in its transaction (a report closed meanwhile is the app's); a fork's `release_exempt` isn't judged and is the app's. In the
 transaction the gateway does what `Network.release` does to the database: deletes the claim, adds one abandon, saves the
 findings (with the app's "Released without compiling it once" prefix when it never compiled), adds the `note` and
 `release` events and writes the three receipts (tool, engine, release) of the claim that ended. It also writes one
@@ -263,6 +263,7 @@ record, `gateway-release:<helper>:<function>:<lease>`, in `settings`, with every
   (`in_flight`) also make the release the app's, as a compile of the same function must finish first.
 - **Replay.** Calls the gateway leaves to the app keep the journal and replay of before. A release the gateway made and
   whose journal entry survived a crash is sent again and answered from the receipts it wrote.
+- **Counted:** `/health` has `releases: {by_gateway, left_to_app}`, the `release_function` calls the gateway released itself and the ones it reached and left to the app (a call held back while a record is unapplied isn't counted).
 - **Declined to the app:** a function not published (or with other facts), `not_c`, `needs`, `start_from`,
   `next_experiment`, `move_on` without findings, the bookkeeping notes of `add_note`, a claim token that isn't the
   lease's, any receipt of the same request or (with no token) any receipt at all, a reply over 4,096 characters, a
