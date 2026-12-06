@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 class FakeProject:
     def __init__(self, output, *, make='ninja', args=None, ok=True):
         self.output, self.make, self.args, self.ok, self.ran = output, make, args, ok, []
+        self.root = Path('/project')
 
     def objdiff_config(self):
         return {'custom_make': self.make, **({'custom_args': self.args} if self.args else {})}
@@ -44,23 +45,32 @@ def command(output, **options):
 
 def test_the_units_compile_command_keeps_its_flags_and_names_the_source_and_object_once():
     (argv, why), fp = command('python tools/compile.py src/game.c build/src/game.o -G0 -O2\n')
-    assert why == '' and argv == ['python', 'tools/compile.py', '{src}', '{obj}', '-G0', '-O2']
+    assert why == '' and argv == [['python', 'tools/compile.py', '{src}', '{obj}', '-G0', '-O2']]
     assert fp.ran == [['ninja', '-t', 'commands', 'build/src/game.o']]
     # the last command of the list is the object's own: earlier ones build what it needs
     (argv, why), _ = command('python gen.py headers\ncc -c src/game.c -o build/src/game.o -O2\n')
-    assert argv == ['cc', '-c', '{src}', '-o', '{obj}', '-O2']
+    assert argv == [['cc', '-c', '{src}', '-o', '{obj}', '-O2']]
     (argv, why), _ = command('mwcceppc -c src/game.c -o=build/src/game.o\n')
-    assert argv == ['mwcceppc', '-c', '{src}', '-o={obj}']
+    assert argv == [['mwcceppc', '-c', '{src}', '-o={obj}']]
 
 
 def test_dependency_files_are_not_written_by_a_candidate():
     (argv, why), _ = command('cc -MMD -MF build/src/game.o.d -MT build/src/game.o -c src/game.c -o build/src/game.o -O2\n')
-    assert why == '' and argv == ['cc', '-c', '{src}', '-o', '{obj}', '-O2']
+    assert why == '' and argv == [['cc', '-c', '{src}', '-o', '{obj}', '-O2']]
 
 
 @pytest.mark.parametrize('line', [
-    'cc -c src/game.c -o build/src/game.o && strip build/src/game.o',
     'cc -c src/game.c -o build/src/game.o | tee log',
+    'cc -c src/game.c -o build/src/game.o || true',
+    'cc -c src/game.c -o build/src/game.o; strip build/src/game.o',
+    'cc -c src/game.c -o build/src/game.o > log 2>&1',
+    'cc -c src/game.c -o build/src/game.o && sha1sum -c game.sha1',
+    'cc -c src/game.c -o build/src/game.o && strip build/other.o',
+    'cc -c src/game.c -o build/src/game.o && python3 tools/other.py build/src/game.o',
+    'cc -c src/game.c -o build/src/game.o && python3 ../elsewhere/set_o32abi_bit.py build/src/game.o',
+    'cc -c src/game.c -o build/src/game.o && rm -f build/src/game.o',
+    '(export A=b; cc -c src/game.c -o build/src/game.o; strip build/src/game.o)',
+    'cc -c src/game.c -o build/src/game.o &&',
     'cc -c src/other.c -o build/src/game.o',
     'cc -c src/game.c src/game.c -o build/src/game.o',
     'cc -c src/game.c -o build/src/other.o',
@@ -70,6 +80,71 @@ def test_dependency_files_are_not_written_by_a_candidate():
 def test_a_command_that_is_not_one_plain_compile_of_the_unit_is_left_to_the_app(line):
     (argv, why), _ = command(line + '\n')
     assert argv is None and why
+
+
+def test_the_usual_n64_two_step_compiles_run_their_later_steps_on_the_private_object():
+    # IDO: the compile, then the ABI bit set on the object
+    (steps, why), _ = command('tools/ido/cc -c -O2 -o build/src/game.o src/game.c && python3 tools/set_o32abi_bit.py build/src/game.o\n')
+    assert why == '' and steps == [['tools/ido/cc', '-c', '-O2', '-o', '{obj}', '{src}'], ['python3', 'tools/set_o32abi_bit.py', '{obj}']]
+    # GCC 2.7.2 with its own COMPILER_PATH, then strip: the variables become `env`, which needs no shell
+    (steps, why), _ = command('(export COMPILER_PATH=tools/gcc; tools/gcc/gcc -c -G0 -o build/src/game.o src/game.c) && '
+                              'mips-linux-gnu-strip build/src/game.o -N dummy\n')
+    assert why == '' and steps == [['env', 'COMPILER_PATH=tools/gcc', 'tools/gcc/gcc', '-c', '-G0', '-o', '{obj}', '{src}'],
+                                   ['mips-linux-gnu-strip', '{obj}', '-N', 'dummy']]
+    (steps, why), _ = command('COMPILER_PATH=tools/gcc tools/gcc/gcc -c -o build/src/game.o src/game.c\n')
+    assert why == '' and steps == [['env', 'COMPILER_PATH=tools/gcc', 'tools/gcc/gcc', '-c', '-o', '{obj}', '{src}']]
+    # cpp, cc1 and as with intermediate files named after the object: those become private too
+    (steps, why), _ = command('mips-linux-gnu-cpp -MD -MF build/src/game.o.d -MT build/src/game.o -o build/src/game.o.i src/game.c && '
+                              'wibo tools/bin/cc1n64.exe -O2 build/src/game.o.i -o build/src/game.o.s && '
+                              'python3 tools/modern-asn64/modern-asn64.py mips-linux-gnu-as build/src/game.o.s -I. -o build/src/game.o\n')
+    assert why == '' and steps == [['mips-linux-gnu-cpp', '-o', '{obj}.i', '{src}'],
+                                   ['wibo', 'tools/bin/cc1n64.exe', '-O2', '{obj}.i', '-o', '{obj}.s'],
+                                   ['python3', 'tools/modern-asn64/modern-asn64.py', 'mips-linux-gnu-as', '{obj}.s', '-I.', '-o', '{obj}']]
+
+
+def test_a_compile_whose_program_is_not_installed_is_named(tmp_path):
+    (tmp_path / 'tools').mkdir()
+    (tmp_path / 'tools' / 'cc').write_text('')
+    assert deep_objdiff_plan._missing_program([['env', 'A=b', 'tools/cc', '-c'], ['sh', '-c', 'true']], tmp_path) is None
+    assert deep_objdiff_plan._missing_program([['tools/cc'], ['no-such-cpp-anywhere', 'x']], tmp_path) == 'no-such-cpp-anywhere'
+
+
+class FakeUnit:
+    def __init__(self, root, scaffold_dir=None):
+        self.source, self.base, self.scaffold, self.scaffold_dir = 'src/cand/a.c', root / 'build/src/cand/a.o', True, scaffold_dir
+
+
+class ScaffoldProject(FakeProject):
+    def __init__(self, root, manifest_text, outputs):
+        super().__init__('')
+        self.root, self.outputs = root, outputs
+        root.mkdir(parents=True, exist_ok=True)
+        (root / 'build.ninja').write_text(manifest_text)
+        (root / 'src/cand').mkdir(parents=True)
+        (root / 'src/cand/a.c').write_text('int f(void) { return 0; }\n')
+
+    def run(self, command, log=None, timeout=None):
+        self.ran.append(command)
+        return self.outputs.pop(0)
+
+
+def test_a_candidate_scaffold_unit_is_compiled_by_the_projects_c_rule_as_the_app_builds_it(tmp_path):
+    rules = 'rule cc\n  command = cc -c $in -o $out\nbuild build/src/x.o: cc src/x.c\n'
+    fp = ScaffoldProject(tmp_path, rules, [(True, 'cc -c src/cand/a.c -o build/src/cand/a.o\n')])
+    steps, why = deep_objdiff_plan._scaffold_command(fp, FakeUnit(tmp_path), 'build/src/cand/a.o')
+    assert why == '' and steps == [['cc', '-c', '{src}', '-o', '{obj}']]
+    assert fp.ran[0][1] == '-f' and fp.ran[0][2].endswith('candidate.ninja'), 'the same temporary manifest as the app\'s build'
+    assert not list((tmp_path / '.decomp-wtf').iterdir()), 'the manifest is removed again'
+    # two rules for the object: the project's own graph, as the app falls back to
+    fp = ScaffoldProject(tmp_path / 'two', rules, [(False, 'ninja: error: multiple rules generate build/src/cand/a.o'),
+                                                   (False, 'ninja: error: multiple rules generate build/src/cand/a.o'),
+                                                   (True, 'cc -c src/cand/a.c -o build/src/cand/a.o\n')])
+    steps, why = deep_objdiff_plan._scaffold_command(fp, FakeUnit(tmp_path / 'two'), 'build/src/cand/a.o')
+    assert steps == [['cc', '-c', '{src}', '-o', '{obj}']] and '-f' not in fp.ran[-1]
+    # no C rule and no edge in the graph: the app's build fails too
+    fp = ScaffoldProject(tmp_path / 'none', 'rule as\n  command = as $in -o $out\n', [(True, 'input: phony\n')])
+    assert deep_objdiff_plan._scaffold_command(fp, FakeUnit(tmp_path / 'none'), 'build/src/cand/a.o')[0] is None
+    assert deep_objdiff_plan._scaffold_command(fp, FakeUnit(tmp_path / 'none', 'sub'), 'build/src/cand/a.o')[0] is None
 
 
 def test_only_ninja_builds_without_arguments_are_taken():

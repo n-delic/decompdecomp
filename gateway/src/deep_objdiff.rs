@@ -41,6 +41,9 @@ pub struct ObjdiffPlan {
     pub symbol: String,
     pub n_insns: i64,
     pub protected: Vec<String>,
+    /// The commands the unit's compile runs after the compiler (`&& strip x.o`, `&& python3 set_o32abi_bit.py x.o`, cc1 and as after
+    /// cpp), with `{obj}` in them for the private object and its intermediate files: run in order, in `cwd`, after the first.
+    pub post: Vec<Vec<String>>,
     cheat: Regex,
 }
 
@@ -76,6 +79,22 @@ impl ObjdiffPlan {
             symbol: text("symbol")?,
             n_insns: value["n_insns"].as_i64().ok_or("the objdiff plan has no `n_insns`")?,
             protected: words("protected")?,
+            post: match value.get("post") {
+                None | Some(Value::Null) => vec![],
+                Some(steps) => steps
+                    .as_array()
+                    .ok_or("the objdiff plan's `post` is not a list")?
+                    .iter()
+                    .map(|step| {
+                        step.as_array()
+                            .filter(|words| !words.is_empty())
+                            .ok_or_else(|| "a step of `post` is not a command".to_string())?
+                            .iter()
+                            .map(|word| word.as_str().map(str::to_string).ok_or_else(|| "`post` holds a non-string".to_string()))
+                            .collect()
+                    })
+                    .collect::<Result<_, String>>()?,
+            },
             cheat: Regex::new(&text("cheat")?).map_err(|error| format!("the objdiff plan's assembly pattern is not a pattern: {error}"))?,
         })
     }

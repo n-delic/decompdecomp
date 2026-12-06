@@ -32,13 +32,30 @@ A plan of `kind: objdiff` (`processor: "objdiff"` in the plan file, `app/deep_ob
 as another `Linker` of the existing `Shared` judge (so records, the engine's rows/fingerprints, `authoritative_for`, Stop and the
 counters are the existing ones):
 
-* **Compile.** The unit's own compile command comes from the build system once (`ninja -t commands <object>`), is checked to be ONE
-  plain compiler invocation, and kept with `{src}` and `{obj}` in place of the source and the object; dependency-file flags
-  (`-MMD`, `-MF x`, ...) are removed (they would write the shared tree's `.d` files). The candidate is the unit's file text with the
+* **Compile.** The unit's own compile command comes from the build system once (`ninja -t commands <object>`) and is kept with
+  `{src}` and `{obj}` in place of the source and the object; dependency-file flags (`-MMD`, `-MF x`, ...) are removed (they would
+  write the shared tree's `.d` files). It may be several commands joined by `&&`, the usual N64 shapes: IDO's
+  `cc ... && python3 tools/set_o32abi_bit.py x.o`, GCC 2.7.2's `(export COMPILER_PATH=...; gcc ...) && strip x.o`, and
+  `cpp ... -o x.o.i && wibo cc1 x.o.i -o x.o.s && python3 modern-asn64.py as x.o.s -o x.o`. Variables set for a command become
+  `env A=b cmd` (no shell runs). The first command is the compiler; every later one must be an object tool (`FOLLOW_PROGRAMS`:
+  strip, objcopy, as, gcc, cpp, cc1, wibo, or Python running `set_o32abi_bit.py` / `modern-asn64.py` from inside the project) and
+  must work on the object's own files: the object and the files named after it (`x.o.i`, `x.o.s`, `x.o_`) all become the
+  candidate's private files (`{obj}.i`, ...), so no step writes into the shared tree. Pipes, redirections, `||`, `;` outside an
+  `(export ...;)` and any other program keep the app's judge. The candidate is the unit's file text with the
   current definition's span replaced (the plan carries the file text and the byte span; Python's `_place` does the same for a
   definition with nothing around it), written next to the real source under a private name (so relative `#include "x.h"` and `-I`
   paths resolve as they do for the real file; a `#line 1 "<source>"` first line keeps `__FILE__` and debug names identical),
   compiled with the project root as the working directory into a private object, and deleted again.
+* **Assembly placeholders.** Other functions of the unit may still be `INCLUDE_ASM`/`GLOBAL_ASM`: Python's judge builds the
+  file as it is and diffs one symbol (objdiff's stub exclusion is only the progress report's, `objdiff._exclude_stubs`), and the
+  placeholders' `.include "asm/..."` paths are relative to the project root, which is the private compile's working directory too,
+  so they assemble the same. Declined: a function that is itself still a placeholder, and a unit whose compile goes through
+  asm-processor (it reads the C file itself, which the private copy's `#line` changes).
+* **Candidate scaffold units** (`autopilot_scaffold`: a C file the app made for a source-less unit, `forks/scaffold.py`). The app
+  builds one with the project's own C rule in a temporary manifest (`ninja_candidates.manifest`: `include build.ninja` plus one
+  edge); the plan reads that manifest's command, and falls back to the project's own graph exactly when the app's build does (two
+  rules for the object, or no C rule but a real edge). A nested scaffold built by make in a sub-project (`autopilot_build_dir`)
+  keeps the app's judge.
 * **Compare.** The pinned `objdiff-cli` is run exactly as `ForkProject.diff` runs it (same options), against the plan's target
   (the verified object view, made once), and its JSON is read the way `objdiff._diff` reads it: the symbol's function (an undefined
   reference is not it), `match_percent`, every function of the unit with its percent (`None` when the object does not define it).
@@ -54,14 +71,15 @@ The plan is `None` (and the search keeps the app's judge) unless ALL of these ho
 the unit builds with ninja (no `custom_args`, no docker-only macOS project), the object and the source are inside the project, the
 source is C/C++ (not `.s`), the unit has no symbol mappings (project-mode objdiff config), the unit is not linked into the game
 (`source_is_linked`) and has no `rom_reference_manifest`, the saved object is not stale, the current definition is found in the
-file (not parked in an `#if` or a pragma wrapper) and equals the draft, the unit's compile command is a single plain invocation,
-and the unit's file has no assembly placeholders (`INCLUDE_ASM`, `GLOBAL_ASM`, `INCLUDE_RODATA_FN`: objdiff's "stub" exclusion).
+file (not parked in an `#if` or a pragma wrapper, not an assembly placeholder itself) and equals the draft, the unit's compile is
+the compiler plus known object tools on its own files (above), every program it runs is installed, and a unit with assembly
+placeholders does not build through asm-processor.
 
 ## What is not native
 
 * Recording: `deep_records.rs` writes the ROM-mode scope; for a fork project only the app's judge records what it judges (every
   candidate that matches or beats the best), so a native miss leaves no record in a fork project. (A gap; a ROADMAP item.)
-* Units with symbol mappings, linked units, `make` projects, docker-only projects, nested scaffold units, C++ structors renamed in the
+* Units with symbol mappings, linked units, `make` projects, docker-only projects, nested (make) scaffold units, make projects (most N64 decomps: their compile has no `ninja -t commands`), C++ structors renamed in the
   config, and every console whose compiler is not installed on a machine this was written on (see `ROADMAP.md`): they keep the app's
   judge, and the search runs in Rust with it (the child's loop, workers, budgets and Stop) when `DECOMP_RUST_OBJDIFF=on`.
 

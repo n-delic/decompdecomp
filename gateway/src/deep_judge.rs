@@ -372,16 +372,29 @@ impl Plan {
         let source = self.candidate_path(job, name).to_string_lossy().into_owned();
         let object = format!("{root}/func.o");
         let mut argv: Vec<String> = self.wrap.clone();
-        for word in &self.argv {
-            let word = match word.as_str() {
-                "{src}" => source.clone(),
-                "{obj}" => object.clone(),
-                "{include}" => self.include.clone(),
-                other => other.to_string(),
-            };
-            argv.push(word.replace("{include}", &self.include));
-        }
+        argv.extend(self.fill(&self.argv, &source, &object));
         argv
+    }
+
+    /// `words` with `{src}`, `{obj}` and `{include}` filled in; `{obj}` also inside a word (`-o={obj}`, `{obj}.s`: an objdiff plan's
+    /// object flag and the object's intermediate files).
+    fn fill(&self, words: &[String], source: &str, object: &str) -> Vec<String> {
+        words
+            .iter()
+            .map(|word| match word.as_str() {
+                "{src}" => source.to_string(),
+                "{include}" => self.include.clone(),
+                other => other.replace("{obj}", object).replace("{include}", &self.include),
+            })
+            .collect()
+    }
+
+    /// The commands an objdiff plan's compile runs after the compiler, filled in for the job folder `job`.
+    pub fn post_commands(&self, job: &Path, name: &str) -> Vec<Vec<String>> {
+        let Some(objdiff) = &self.objdiff else { return vec![] };
+        let source = self.candidate_path(job, name).to_string_lossy().into_owned();
+        let object = format!("{}/func.o", job.to_string_lossy());
+        objdiff.post.iter().map(|step| self.fill(step, &source, &object)).collect()
     }
 
     /// The file the compiler reads: the prelude, the staged header and the candidate's lines numbered from 1.
@@ -443,36 +456,41 @@ fn compile_as(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name:
 
 fn compile_written(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name: &str, written: &Path) -> Result<Attempt, String> {
     std::fs::write(written, plan.candidate_file(source, name)?).map_err(|error| format!("cannot write the candidate: {error}"))?;
-    let argv = plan.command_for(job, name);
     let _ = std::fs::remove_file(job.join("func.o"));
-    let (program, rest) = argv.split_first().ok_or("the judge plan has an empty compile command")?;
     let log = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
-    let mut child = Command::new(program)
-        .args(rest)
-        .current_dir(plan.objdiff.as_ref().map(|objdiff| objdiff.cwd.as_path()).unwrap_or(job))
-        .stdin(Stdio::null())
-        .stdout(log.try_clone().map_err(|error| error.to_string())?)
-        .stderr(log)
-        .spawn()
-        .map_err(|error| format!("cannot start the compiler {program}: {error}"))?;
     let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(error) => return Err(format!("waiting for the compiler failed: {error}")),
+    for argv in std::iter::once(plan.command_for(job, name)).chain(plan.post_commands(job, name)) {
+        let (program, rest) = argv.split_first().ok_or("the judge plan has an empty compile command")?;
+        let mut child = Command::new(program)
+            .args(rest)
+            .current_dir(plan.objdiff.as_ref().map(|objdiff| objdiff.cwd.as_path()).unwrap_or(job))
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().map_err(|error| error.to_string())?)
+            .stderr(log.try_clone().map_err(|error| error.to_string())?)
+            .spawn()
+            .map_err(|error| format!("cannot start the compiler {program}: {error}"))?;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {}
+                Err(error) => return Err(format!("waiting for the compiler failed: {error}")),
+            }
+            if started.elapsed() >= plan.timeout || stopped.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                why_failed(job, &format!("{} after {} ms", if stopped.load(Ordering::Relaxed) { "stopped" } else { "timed out" }, started.elapsed().as_millis()));
+                return Ok(Attempt::Failed { retry: false });
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        if !status.success() {
+            why_failed(job, &format!("{status} as {name}"));
+            return Ok(Attempt::Failed { retry: true });
         }
-        if started.elapsed() >= plan.timeout || stopped.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            why_failed(job, &format!("{} after {} ms", if stopped.load(Ordering::Relaxed) { "stopped" } else { "timed out" }, started.elapsed().as_millis()));
-            return Ok(Attempt::Failed { retry: false });
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    };
+    }
     let object = job.join("func.o");
-    if !status.success() || !object.exists() {
-        why_failed(job, &format!("{status} as {name}"));
+    if !object.exists() {
+        why_failed(job, &format!("no object as {name}"));
         return Ok(Attempt::Failed { retry: true });
     }
     std::fs::read(&object).map(Attempt::Object).map_err(|error| format!("cannot read the object: {error}"))
@@ -1176,6 +1194,32 @@ mod tests {
         let mut bad = value;
         bad.as_object_mut().unwrap().remove("argv");
         assert!(Plan::from_value(&bad).unwrap_err().contains("argv"));
+    }
+
+    #[test]
+    fn an_objdiff_plans_later_steps_run_on_the_private_object_and_its_intermediate_files() {
+        let stage = scratch("post");
+        let project = stage.join("project");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        let mut judge = plan(&stage, &["/bin/sh", "-c", "cp \"$0\" \"$1\"", "{src}", "{obj}.i"]);
+        let block = json!({"cwd": project, "source_dir": project.join("src"), "source_token": "src/a.c", "extension": ".c",
+            "before": "int f(void) { return 0; }\n", "start": 0, "end": 25, "function_names": ["f"], "target": "/t.o", "exe": "/x",
+            "options": [], "symbol": "f", "n_insns": 1, "protected": [], "cheat": "INCLUDE_ASM",
+            "post": [["/bin/sh", "-c", "tr a-z A-Z < \"$0\" > \"$1\"", "{obj}.i", "{obj}.s"], ["/bin/sh", "-c", "cp \"$0\" \"$1\"", "{obj}.s", "{obj}"]]});
+        judge.objdiff = Some(crate::deep_objdiff::ObjdiffPlan::from_value(&block).unwrap());
+        let job = stage.join("jobs").join("1");
+        let stopped = AtomicBool::new(false);
+        let Compiled::Object(object) = compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap() else { panic!("did not compile") };
+        let text = String::from_utf8(object).unwrap();
+        assert!(text.contains("INT F(VOID) { RETURN 1; }"), "each step ran, in order, on the job's own files: {text}");
+        assert!(job.join("func.o.i").is_file() && job.join("func.o.s").is_file(), "the intermediate files are the job's");
+        assert_eq!(std::fs::read_dir(project.join("src")).unwrap().count(), 0, "nothing stays beside the real source");
+        // a later step that fails is a compile failure
+        let mut failing = block.clone();
+        failing["post"] = json!([["/bin/sh", "-c", "exit 1"]]);
+        judge.objdiff = Some(crate::deep_objdiff::ObjdiffPlan::from_value(&failing).unwrap());
+        assert!(matches!(compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap(), Compiled::Failed));
+        let _ = std::fs::remove_dir_all(&stage);
     }
 
     struct Recorded {

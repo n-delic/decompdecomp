@@ -11,6 +11,7 @@ the app (`deep_judge_worker.py`). `DECOMP_RUST_OBJDIFF=on` lets the Rust child t
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import tempfile
@@ -30,8 +31,82 @@ def enabled():
     return os.environ.get('DECOMP_RUST_OBJDIFF', '').strip().lower() in ('1', 'on', 'true', 'yes')
 
 
-def _command(fp, unit, relative_base, relative_source):
-    """(argv with {src} and {obj} in it, why not): the unit's compile as the project's own ninja runs it."""
+# Programs a compile may run after its first command, on the object it made (`cc ... && strip x.o`, `cpp ... && cc1 ... && as ...`):
+# compilers, assemblers and object tools, each given only the private object's own files. Anything else (a script that writes
+# elsewhere, a checksum of the whole ROM) keeps the app's judge.
+FOLLOW_PROGRAMS = re.compile(r'^(?:[\w.+-]*-)?(?:strip|objcopy|as|gcc|cc|cpp|cc1\w*|wibo)(?:\.exe)?$')
+FOLLOW_SCRIPTS = ('set_o32abi_bit.py', 'modern-asn64.py')
+PYTHON = re.compile(r'^python(?:3(?:\.\d+)?)?(?:\.exe)?$')
+ASSIGNMENT = re.compile(r'^[A-Za-z_]\w*=')
+DERIVED = re.compile(r'^[\w.]+$')
+
+
+def _steps(line):
+    """The commands of one ninja command line, `&&` between them, or (None, why). Each is an argv; variables set for it
+    (`A=b cc ...`, `(export A=b; cc ...)`) become `env A=b cc ...`, which is the same thing without a shell."""
+    lexer = shlex.shlex(line, posix=True, punctuation_chars='();&|<>')
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None, 'the unit\'s compile command cannot be read'
+    steps, index = [], 0
+    while index < len(tokens):
+        grouped = tokens[index] == '('
+        if grouped:
+            index += 1
+        env, words = [], []
+        while index < len(tokens) and tokens[index] not in ('&&', ')'):
+            token = tokens[index]
+            if grouped and token == 'export' and not words:
+                index += 1
+                while index < len(tokens) and ASSIGNMENT.match(tokens[index]):
+                    env.append(tokens[index])
+                    index += 1
+                if index >= len(tokens) or tokens[index] != ';':
+                    return None, 'the unit\'s compile is more than plain commands'
+                index += 1
+                continue
+            if token in SHELL_WORDS or set(token) <= set('();&|<>'):
+                return None, 'the unit\'s compile is more than plain commands'
+            if not words and ASSIGNMENT.match(token):
+                env.append(token)
+            else:
+                words.append(token)
+            index += 1
+        if grouped:
+            if index >= len(tokens) or tokens[index] != ')':
+                return None, 'the unit\'s compile is more than plain commands'
+            index += 1
+        if not words:
+            return None, 'the unit\'s compile has an empty command'
+        steps.append((['env', *env] if env else []) + words)
+        if index < len(tokens):
+            if tokens[index] != '&&' or index + 1 >= len(tokens):
+                return None, 'the unit\'s compile is more than plain commands'
+            index += 1
+    if not steps:
+        return None, 'ninja lists no command for the unit'
+    return steps, ''
+
+
+def _follow_allowed(step, root):
+    """Whether a command after the first may run on a candidate's private object (FOLLOW_PROGRAMS, FOLLOW_SCRIPTS)."""
+    words = [word for word in (step[1:] if step[0] == 'env' else step) if not ASSIGNMENT.match(word)]
+    if not words:
+        return False
+    name = Path(words[0]).name
+    if PYTHON.match(name):
+        script = next((word for word in words[1:] if not word.startswith('-')), None)
+        if script is None or Path(script).name not in FOLLOW_SCRIPTS:
+            return False
+        return root is not None and Path(root).resolve() in (Path(root) / script).resolve().parents
+    return bool(FOLLOW_PROGRAMS.match(name))
+
+
+def _command(fp, unit, relative_base, relative_source, ninja_file=None):
+    """(steps: argvs with {src} and {obj} in them, why not): the unit's compile as the project's own ninja runs it. The first
+    step is the compiler; later ones (`&&`) are FOLLOW_PROGRAMS working on the object's own files, which become private too."""
     cfg = fp.objdiff_config()
     if (cfg.get('custom_make') or 'make') != 'ninja':
         return None, 'the project does not build with ninja (make projects are judged by the app)'
@@ -39,41 +114,88 @@ def _command(fp, unit, relative_base, relative_source):
         return None, 'the project passes its own arguments to ninja'
     from ..forks.project import _tool
     tool = _tool('ninja') or 'ninja'
-    ok, text = fp.run([tool, '-t', 'commands', relative_base], timeout=120)
+    ok, text = fp.run([tool, *(['-f', str(ninja_file)] if ninja_file else []), '-t', 'commands', relative_base], timeout=120)
     if not ok:
         return None, 'ninja cannot list the unit\'s commands'
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
         return None, 'ninja lists no command for the unit'
-    try:
-        words = shlex.split(lines[-1])
-    except ValueError:
-        return None, 'the unit\'s compile command cannot be read'
-    if any(word in SHELL_WORDS for word in words):
-        return None, 'the unit\'s compile is more than one plain command'
-    argv, sources, objects, skip = [], 0, 0, False
-    for index, word in enumerate(words):
-        if skip:
-            skip = False
-            continue
-        if word in DEPENDENCY_FLAGS:
-            continue
-        if word in DEPENDENCY_FLAGS_WITH_VALUE:
-            skip = True
-            continue
-        if word == relative_source:
-            argv.append('{src}')
-            sources += 1
-            continue
-        matched = next((prefix for prefix in OBJECT_PREFIXES if word == prefix + relative_base), None)
-        if matched is not None:
-            argv.append(matched + '{obj}')
-            objects += 1
-            continue
-        argv.append(word)
-    if sources != 1 or objects != 1:
+    steps, why = _steps(lines[-1])
+    if steps is None:
+        return None, why
+    out, sources, objects = [], 0, 0
+    for number, words in enumerate(steps):
+        argv, skip, private = [], False, False
+        for word in words:
+            if skip:
+                skip = False
+                continue
+            if word in DEPENDENCY_FLAGS:
+                continue
+            if word in DEPENDENCY_FLAGS_WITH_VALUE:
+                skip = True
+                continue
+            if word == relative_source:
+                argv.append('{src}')
+                sources += 1
+                continue
+            matched = next((prefix for prefix in OBJECT_PREFIXES if word == prefix + relative_base), None)
+            if matched is not None:
+                argv.append(matched + '{obj}')
+                objects += 1
+                private = True
+                continue
+            # the object's own intermediate files (`x.o.i`, `x.o.s`, `x.o_`) are the private object's too
+            derived = next((prefix for prefix in OBJECT_PREFIXES if word.startswith(prefix + relative_base)
+                            and DERIVED.match(word[len(prefix + relative_base):])), None)
+            if derived is not None:
+                argv.append(derived + '{obj}' + word[len(derived + relative_base):])
+                private = True
+                continue
+            argv.append(word)
+        if number and not (private and _follow_allowed(words, getattr(fp, 'root', None))):
+            return None, 'the unit\'s compile is more than one plain command (a later step is not a known object tool)'
+        if len(steps) > 1 and not private:
+            return None, 'a step of the unit\'s compile does not work on the unit\'s object'
+        out.append(argv)
+    if sources != 1 or objects < 1 or (len(steps) == 1 and objects != 1):
         return None, 'the unit\'s compile command does not name its source and object once each'
-    return argv, ''
+    return out, ''
+
+
+def _missing_program(steps, root):
+    """The first program of the compile's steps that is neither on PATH nor a file in the project, or None."""
+    for step in steps:
+        program = next(word for word in (step[1:] if step[0] == 'env' else step) if not ASSIGNMENT.match(word))
+        if not (shutil.which(program) or ('/' in program and (Path(root) / program).is_file())):
+            return program
+    return None
+
+
+def _scaffold_command(fp, unit, relative_base):
+    """The compile of an app-made candidate unit (`autopilot_scaffold`), as `ForkProject.build_unit` builds it with ninja: the
+    project's own C rule in a temporary manifest (forks/ninja_candidates.py); when that manifest has two rules for the object, or
+    the project has no such rule but its own graph builds the object, the graph's command."""
+    from ..forks import ninja_candidates
+    from ..forks.project import _tool
+    if unit.scaffold_dir:
+        return None, 'a nested candidate build (make in a sub-project) is judged by the app'
+    if (fp.objdiff_config().get('custom_make') or 'make') != 'ninja':
+        return _command(fp, unit, relative_base, unit.source)
+    tool = _tool('ninja') or 'ninja'
+    with ninja_candidates.manifest(fp, unit) as manifest_path:
+        if manifest_path is not None:
+            argv, why = _command(fp, unit, relative_base, unit.source, ninja_file=manifest_path)
+            if argv is not None:
+                return argv, why
+            ok, text = fp.run([tool, '-f', str(manifest_path), '-t', 'commands', relative_base], timeout=120)
+            if ok or 'multiple rules generate' not in text:
+                return None, why
+        else:
+            ok, query = fp.run([tool, '-t', 'query', relative_base], timeout=120)
+            if not ok or not re.search(r'^\s+input:\s*(?!phony(?:\s|$))\S+', query, re.M):
+                return None, 'the project has no C build rule for the candidate unit'
+    return _command(fp, unit, relative_base, unit.source)
 
 
 def _declined(why):
@@ -115,8 +237,8 @@ def prepare(net, slug, name):
         return _declined('a ROM-backed reference project is judged by the app')
     if unit.base is None or not unit.source or unit.target is None:
         return _declined('the unit has no source, object or target')
-    if unit.scaffold or unit.scaffold_dir:
-        return _declined('a candidate scaffold unit is judged by the app')
+    if unit.scaffold_dir:
+        return _declined('a nested candidate build (make in a sub-project) is judged by the app')
     if unit.mappings:
         return _declined('the unit has objdiff symbol mappings')
     if Path(unit.source).suffix.lower() in ('.s', '.asm'):
@@ -136,12 +258,13 @@ def prepare(net, slug, name):
         before = source_path.read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError):
         return _declined('the unit\'s file cannot be read')
-    if any(macro in before for macro in STUB_MACROS):
-        return _declined('the unit\'s file has assembly placeholders (objdiff\'s stub rule)')
     names = engine._names(meta, fn)
     hit, span = engine._find(before, names)
     if span is None:
         return _declined('the function\'s definition is not in its unit\'s file')
+    from ..forks import csource
+    if csource.is_stub(before[span[0]:span[1]]):
+        return _declined('the function is still an assembly placeholder in its unit\'s file')
     if engine._hidden(fp, before, span[0]):
         return _declined('the definition is parked in an #if the build leaves out')
     from .forkengine import _pragmas_around
@@ -157,9 +280,22 @@ def prepare(net, slug, name):
         return _declined('the unit does not build or objdiff cannot measure it')
     protected = sorted(n for n, pct in scores.items() if n != symbol and n not in held and pct is not None and pct >= 100)
     relative_base = fp._target(unit.base)
-    argv, why = _command(fp, unit, relative_base, unit.source)
-    if argv is None:
+    if unit.scaffold:
+        steps, why = _scaffold_command(fp, unit, relative_base)
+    else:
+        steps, why = _command(fp, unit, relative_base, unit.source)
+    if steps is None:
         return _declined(why)
+    if any(macro in before for macro in STUB_MACROS) and any('asm-processor' in word or 'asm_processor' in word
+                                                             for step in steps for word in step):
+        # asm-processor reads the C file itself (its GLOBAL_ASM blocks and line numbers), which a candidate's private copy
+        # with its `#line` changes; other placeholders (INCLUDE_ASM's `.include "asm/..."`) name files from the project
+        # root, which the private compile's working directory is too, so they build as in the tree
+        return _declined('the unit\'s assembly placeholders go through asm-processor')
+    if (program := _missing_program(steps, fp.root)) is not None:
+        # the project's own build cannot run either: every candidate would fail in both judges
+        return _declined(f'the compile\'s program {program} is not installed here')
+    argv, post = steps[0], steps[1:]
     try:
         exe = str(toolchains.binary('objdiff-cli'))
     except Exception as error:  # noqa: BLE001 - not installed here: the app reports it when it judges
@@ -203,6 +339,7 @@ def prepare(net, slug, name):
                 'n_insns': int(fn['n_insns'] or 0),
                 'protected': protected,
                 'cheat': csource_cheat_pattern(),
+                'post': post,
             },
         }
         (stage / 'draft.c').write_text(current, encoding='utf-8', newline='\n')
