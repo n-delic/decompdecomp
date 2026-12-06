@@ -5,6 +5,8 @@ from pathlib import Path
 
 from ..network import NetworkError
 from . import (
+    bytematch,
+    rebuildable_repository,
     repository_operations,
     repository_progress,
     repository_pull_generated,
@@ -184,7 +186,7 @@ def _merge(net, slug, root, head, target, ahead, name, commits, destination, sel
         output.progress({'phase': f'Merging {commits} from {name}', 'queued': False})
         check()
         commit, resolved = prepared
-        _apply_tree(root, head, commit, output)
+        _apply_tree(root, head, commit, output, regenerated=verified)
         message = f'Merged {commits} from {name}. Both histories are saved in a local merge commit.'
         if verified:
             message += ' The rebuilt game matched the original byte for byte.'
@@ -197,6 +199,10 @@ def _merge(net, slug, root, head, target, ahead, name, commits, destination, sel
         _apply_tree(root, head, target, output)
         message = f'Pulled {commits} from {name}.'
     return message
+
+
+def _generated_file(path):
+    return (path in rebuildable_repository.BUILD_FILES and path != 'README.md') or path == bytematch.WORKFLOW_PATH
 
 
 def _generated(net, slug, root, head, target, preview):
@@ -215,12 +221,19 @@ def _generated(net, slug, root, head, target, preview):
     return repository_pull_generated.generated(root, head, target, conflicts, prefix)
 
 
-def _apply_tree(root, head, target, output):
+def _apply_tree(root, head, target, output, *, regenerated=False):
     _check_checkout(root)
     if git(root, 'rev-parse', 'HEAD') != head:
         raise NetworkError('Local commits changed before the pull could be applied. Review the pull again.')
     edits = _changed_paths(root, head)
     incoming = _changed_paths(root, head, target)
+    if regenerated and (stale := {path for path in edits & incoming if _generated_file(path)}):
+        # The merge rebuilt these from both sides' matches and checked the game byte for byte; the copies in the
+        # checkout are only the last build sync's uncommitted output. Every N64 pull with a sync since the last
+        # commit stopped on build.json, objdiff.json, the sync state and the ByteMatch workflow.
+        git(root, 'checkout', head, '--', *sorted(stale))
+        output(f'Replaced {len(stale)} uncommitted generated build files with the verified merge\'s.')
+        edits -= stale
     if overlap := edits & incoming:
         paths = ', '.join(json.dumps(path) for path in sorted(overlap)[:8])
         raise NetworkError(f'The pull would replace local edits in {paths}. Your edits are still in the checkout. '

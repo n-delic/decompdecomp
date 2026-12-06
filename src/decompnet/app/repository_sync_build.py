@@ -64,6 +64,32 @@ def _link_alone(stage, names, rollbacks):
     return [name for name in names if name not in changed]
 
 
+def unlinkable_sources(text):
+    """The C files whose objects the linker's errors name, whoever added them."""
+    if not re.search(r'^error: \S.*\bld\b.* exited with ', text, re.M):
+        return set()
+    return {path + '.c' for path in re.findall(r'\bbuild/(src/[^\s:()]+)\.o\b', text)}
+
+
+def link_sources_alone(stage, sources):
+    """Build the functions compiled from these C files as matching-only entries, like `_link_alone`, for matches that
+    are already in the build (an incoming match from another computer, not one this sync adds). Returns those
+    changed."""
+    if not sources or 'def normalize_entry(' not in (stage/'build.py').read_text(encoding='utf-8'):
+        return set()
+    path=stage/'build.json'
+    manifest=json.loads(path.read_text(encoding='utf-8'))
+    changed=set()
+    for fn in manifest['functions']:
+        if fn.get('c') in sources and not fn.get('entry_only'):
+            fn.update(entry_only=True,own={})
+            changed.add(fn['c'])
+            (stage/'build'/Path(fn['c']).with_suffix('.o')).unlink(missing_ok=True)
+    if changed:
+        path.write_text(json.dumps(manifest,indent=1)+'\n',encoding='utf-8')
+    return changed
+
+
 def verify_image(stage, manifest, inside):
     original=manifest.get('cartridge',{}).get('image',manifest['image'])
     output=inside(stage,manifest['output']).read_bytes()

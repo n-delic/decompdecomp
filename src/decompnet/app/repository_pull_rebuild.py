@@ -164,6 +164,15 @@ def _verify(root, stage, proj, net, rows, report):
                'building them as matching-only entries instead.')
         manifest = json.loads((stage/'build.json').read_text(encoding='utf-8'))
         code, output = repository_sync.command(stage, [hostenv.console_python(), 'build.py'], report)
+    # The same for a match the merge brought in from origin, which is in the build already and in no rollback: an
+    # incoming N64 match that divides 64-bit values needs __umoddi3, and the whole pull stopped on it.
+    while code and (changed := repository_sync_build.link_sources_alone(
+            stage, repository_sync_build.unlinkable_sources(output))):
+        report(f'{len(changed)} merged match(es) could not be linked with the whole game: '
+               'building them as matching-only entries instead.')
+        manifest = json.loads((stage/'build.json').read_text(encoding='utf-8'))
+        files.add('build.json')
+        code, output = repository_sync.command(stage, [hostenv.console_python(), 'build.py'], report)
     if code:
         raise NetworkError('The merged repository could not rebuild. The merge was not applied.\n' + output)
     cartridge = manifest.get('cartridge') or {}
