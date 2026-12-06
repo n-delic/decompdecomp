@@ -1,6 +1,6 @@
 //! Bind and verify MIPS ELF candidates against a ROM image supplied by the pack reader.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 use serde::Deserialize;
@@ -76,6 +76,8 @@ struct Linker<'a, R> {
     placements: BTreeMap<Key, i64>,
     data: BTreeMap<Key, Datum>,
     data_order: Vec<Key>,
+    /// Data placed where only the ROM's code says it is (#335): a table there with no ROM bytes is a problem.
+    unnamed: BTreeSet<Key>,
     problems: Vec<String>,
     required: Vec<Read>,
     mismatches: Vec<Value>,
@@ -91,6 +93,24 @@ pub(crate) fn hex(data: &[u8]) -> String {
 
 fn wrapped(value: i64) -> i64 {
     i64::from(value as u32)
+}
+
+/// SPECIAL's add/addu/sub/subu/dadd/daddu/dsub/dsubu: a table's address is indexed with one of these before its load.
+const ADDS: [u32; 8] = [0x20, 0x21, 0x22, 0x23, 0x2c, 0x2d, 0x2e, 0x2f];
+/// addi/addiu/daddi/daddiu.
+const ADDI: [u32; 4] = [0x08, 0x09, 0x18, 0x19];
+const LUI: u32 = 0x0f;
+
+/// Whether `word` adds a register to `reg` (`addu $reg,$reg,$idx`, `addiu $reg,$reg,4`), as rom/match.py's `_adds`.
+fn adds(word: u32, reg: u32) -> bool {
+    if word >> 26 == 0 {
+        return (word >> 11) & 0x1f == reg && ADDS.contains(&(word & 0x3f));
+    }
+    ADDI.contains(&(word >> 26)) && (word >> 16) & 0x1f == reg
+}
+
+fn same_symbol(a: &Reference, b: &Reference) -> bool {
+    a.symbol == b.symbol && a.section == b.section
 }
 
 fn width(op: u32) -> Option<usize> {
@@ -136,6 +156,7 @@ impl<'a, R: Reader> Linker<'a, R> {
             placements: BTreeMap::new(),
             data: BTreeMap::new(),
             data_order: Vec::new(),
+            unnamed: BTreeSet::new(),
             problems: Vec::new(),
             required: Vec::new(),
             mismatches: Vec::new(),
@@ -251,6 +272,65 @@ impl<'a, R: Reader> Linker<'a, R> {
         Ok(())
     }
 
+    /// The candidate's instruction word at `off`, or None outside its code.
+    fn word_at(&self, off: usize) -> Option<u32> {
+        let start = off / 4 * 4;
+        self.code.get(start..start + 4).map(|raw| self.elf.word(raw))
+    }
+
+    /// The ROM's instruction word at `off` in the function, or None outside it.
+    fn target_word(&self, off: usize) -> Option<u32> {
+        if off % 4 != 0 {
+            return None;
+        }
+        let raw: [u8; 4] = self.target_code.get(off..off + 4)?.try_into().ok()?;
+        Some(if self.target.big_endian { u32::from_be_bytes(raw) } else { u32::from_le_bytes(raw) })
+    }
+
+    /// (type, address) for a hi/lo pair the disassembler left as plain numbers (#312): a jump table that is an
+    /// overlay's tail data has no symbol, so the target records no relocation for its `lui`/`lw`, but the ROM's words
+    /// still hold the address. Only where the candidate has such a pair (rom/match.py's `_raw_ref`).
+    fn raw_ref(&self, relocs: &[Reference], k: usize) -> Option<(u8, i64)> {
+        let row = &relocs[k];
+        if row.kind != 5 && row.kind != 6 {
+            return None;
+        }
+        let mut same = relocs.iter().filter(|other| same_symbol(other, row));
+        let mate = if row.kind == 5 {
+            same.find(|other| other.off > row.off && other.kind == 6)
+        } else {
+            same.filter(|other| other.off < row.off && other.kind == 5).last()
+        }?;
+        let (hi_off, lo_off) = if row.kind == 5 { (row.off, mate.off) } else { (mate.off, row.off) };
+        let (hi, lo) = (self.target_word(hi_off)?, self.target_word(lo_off)?);
+        if hi >> 26 != LUI {
+            return None;
+        }
+        Some((row.kind, wrapped((i64::from(hi & 0xffff) << 16) + i64::from(lo as u16 as i16))))
+    }
+
+    /// Whether the code adds an index to the datum's address before the load this `%lo` completes (#335): a
+    /// switch's `lw $t,%lo(tbl)($at)` after `addu $at,$at,$idx` reads any entry, so its width says nothing about how
+    /// much of the table must match. Anything the `lui` pair doesn't explain counts as indexed (rom/match.py).
+    fn indexed(&self, relocs: &[Reference], k: usize) -> bool {
+        let row = &relocs[k];
+        let Some(word) = self.word_at(row.off) else { return true };
+        let Some(hi) = relocs[..k].iter().rev().find(|other| other.kind == 5 && same_symbol(other, row)) else {
+            return true;
+        };
+        let Some(lui) = self.word_at(hi.off) else { return true };
+        let base = (word >> 21) & 0x1f;
+        if lui >> 26 != LUI || (lui >> 16) & 0x1f != base {
+            return true;
+        }
+        (hi.off / 4 + 1..row.off / 4).any(|i| self.word_at(i * 4).is_some_and(|w| adds(w, base)))
+    }
+
+    /// Whether a `$gp`-relative load reads an indexed entry (#335): its base isn't `$gp` itself.
+    fn gp_indexed(&self, row: &Reference) -> bool {
+        self.word_at(row.off).is_none_or(|word| (word >> 21) & 0x1f != 28)
+    }
+
     fn section_place(&self, key: Key, kind: u8) -> Option<i64> {
         let address = wrapped(self.bases.get(&key.0)? + key.1);
         self.target_at
@@ -272,7 +352,8 @@ impl<'a, R: Reader> Linker<'a, R> {
         }
     }
 
-    async fn address(&mut self, row: &Reference, prefer_base: bool) -> Result<Option<i64>, String> {
+    async fn address(&mut self, relocs: &[Reference], k: usize, prefer_base: bool) -> Result<Option<i64>, String> {
+        let row = &relocs[k];
         if row.kind == 8 {
             self.problem(if self.target.gp == 0 {
                 "R_MIPS_LITERAL (8) needs the target $gp, which is not configured. Check actual target $gp use and compiler small-data settings (-G0 avoids generated $gp-relative literals); do not guess $gp or literal placement."
@@ -355,6 +436,9 @@ impl<'a, R: Reader> Linker<'a, R> {
                     want = Some((row.kind, placed));
                 }
             }
+            if want.is_none_or(|(kind, _)| kind != row.kind) {
+                want = self.raw_ref(relocs, k);
+            }
             let Some((_, address)) = want.filter(|&(kind, _)| kind == row.kind) else {
                 let label = if let Some((name, residual)) = named {
                     format!("{name}+0x{residual:X}")
@@ -373,6 +457,7 @@ impl<'a, R: Reader> Linker<'a, R> {
                 ));
                 return Ok(None);
             }
+            self.unnamed.insert(key);
             address
         };
         let load = (row.kind != 5).then(|| {
@@ -380,6 +465,8 @@ impl<'a, R: Reader> Linker<'a, R> {
             self.code
                 .get(start..start + 4)
                 .and_then(|raw| width(self.elf.word(raw) >> 26))
+                // #335: an indexed load reads whichever entry runs, not the datum's first bytes
+                .filter(|_| !(row.kind == 6 && self.indexed(relocs, k) || row.kind == 7 && self.gp_indexed(row)))
         });
         self.place_data(key, address, load);
         Ok(Some(address))
@@ -389,8 +476,8 @@ impl<'a, R: Reader> Linker<'a, R> {
         self.vote_bases(relocs).await?;
         let mut linked = self.code[..self.code.len() / 4 * 4].to_vec();
         let mut canonical = Vec::new();
-        for row in relocs {
-            if let Some(address) = self.address(row, prefer_base).await? {
+        for (k, row) in relocs.iter().enumerate() {
+            if let Some(address) = self.address(relocs, k, prefer_base).await? {
                 let start = row.off / 4 * 4;
                 if let Some(raw) = linked.get_mut(start..start + 4) {
                     let word = patch(

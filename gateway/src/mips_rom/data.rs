@@ -1,6 +1,6 @@
 //! Traverse and compare the data defined in a MIPS candidate.
 
-use std::collections::{hash_map::Entry, BTreeSet};
+use std::collections::hash_map::Entry;
 
 use super::*;
 
@@ -204,6 +204,29 @@ impl<'a, R: Reader> Linker<'a, R> {
         Ok(if text { end + 1 } else { mine.len() })
     }
 
+    /// Whether no symbol of the object names the datum at `off` (a switch's `.L` table, a string literal).
+    fn anonymous(&self, (section, off): Key) -> bool {
+        !self.symbols.iter().any(|symbol| {
+            usize::from(symbol.section) == section && symbol.value == off && symbol.kind != 3 && symbol.kind != 4
+        })
+    }
+
+    /// How many bytes from the datum's start are addresses, one after another (a jump table): all of them must
+    /// match, not just the first (#335, rom/match.py's `_address_run`).
+    fn address_run(&mut self, (section, off): Key, length: i64) -> Result<usize, String> {
+        let at: BTreeSet<i64> = self
+            .data_relocs(section)?
+            .iter()
+            .filter(|(_, kind, _)| *kind == 2)
+            .map(|(at, _, _)| *at as i64)
+            .collect();
+        let mut run = 0;
+        while run + 4 <= length && at.contains(&(off + run)) {
+            run += 4;
+        }
+        Ok(run as usize)
+    }
+
     pub(super) async fn verify_data(
         &mut self,
         key @ (section, off): Key,
@@ -262,7 +285,13 @@ impl<'a, R: Reader> Linker<'a, R> {
                 code_pointers.insert(index);
             }
         }
-        let mut size = self.significant(&mine, address, width).await?;
+        let run = self.address_run(key, length)?;
+        if run > 0 && self.anonymous(key) {
+            // a switch's table has no symbol, so its extent runs on to the next thing the object names: it ends at
+            // its last address (a named table keeps its extent; never fewer bytes than a load of it reads)
+            mine.truncate(run.max(width.unwrap_or(0)).min(mine.len()));
+        }
+        let mut size = self.significant(&mine, address, if run > 0 { None } else { width }).await?;
         if instructions_exact
             && size < 4 * code_pointers.len()
             && (2..=256).contains(&code_pointers.len())
@@ -297,6 +326,13 @@ impl<'a, R: Reader> Linker<'a, R> {
             }
         }
         let Some(rom) = self.read(address, size, true).await? else {
+            // #335: a table of addresses the code indexes, placed only by the ROM's code where the ROM stores
+            // nothing, isn't .bss: skipping it let a wrong entry match. Other data with no ROM bytes is skipped.
+            if run >= 8 && width.is_none() && self.unnamed.contains(&key) {
+                let label = self.reader.ask(json!({"label": address})).await?;
+                let label = label.as_str().ok_or("missing ROM data label")?;
+                self.problem(format!("the ROM has no bytes at {label} for your data: the ROM's code points there, but nothing is stored there to compare it with"));
+            }
             return Ok(());
         };
         let compared = &mine[..size.min(mine.len())];
