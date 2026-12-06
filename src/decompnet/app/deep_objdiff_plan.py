@@ -104,14 +104,21 @@ def _follow_allowed(step, root):
     return bool(FOLLOW_PROGRAMS.match(name))
 
 
+def _unplannable_build(fp):
+    """Why the project's build gives no command to plan with ('' when it does): only ninja, without its own arguments."""
+    cfg = fp.objdiff_config()
+    if (cfg.get('custom_make') or 'make') != 'ninja':
+        return 'the project does not build with ninja (make projects are judged by the app)'
+    if cfg.get('custom_args'):
+        return 'the project passes its own arguments to ninja'
+    return ''
+
+
 def _command(fp, unit, relative_base, relative_source, ninja_file=None):
     """(steps: argvs with {src} and {obj} in them, why not): the unit's compile as the project's own ninja runs it. The first
     step is the compiler; later ones (`&&`) are FOLLOW_PROGRAMS working on the object's own files, which become private too."""
-    cfg = fp.objdiff_config()
-    if (cfg.get('custom_make') or 'make') != 'ninja':
-        return None, 'the project does not build with ninja (make projects are judged by the app)'
-    if cfg.get('custom_args'):
-        return None, 'the project passes its own arguments to ninja'
+    if (why := _unplannable_build(fp)):
+        return None, why
     from ..forks.project import _tool
     tool = _tool('ninja') or 'ninja'
     ok, text = fp.run([tool, *(['-f', str(ninja_file)] if ninja_file else []), '-t', 'commands', relative_base], timeout=120)
@@ -235,6 +242,8 @@ def prepare(net, slug, name):
         return _declined(f'the project cannot be read ({error})')
     if fp.objdiff_config().get('rom_reference_manifest'):
         return _declined('a ROM-backed reference project is judged by the app')
+    if (why := _unplannable_build(fp)):
+        return _declined(why)  # (before the baseline below builds the unit: a make project's plan would only be refused after it)
     if unit.base is None or not unit.source or unit.target is None:
         return _declined('the unit has no source, object or target')
     if unit.scaffold_dir:

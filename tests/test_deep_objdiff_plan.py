@@ -153,6 +153,35 @@ def test_only_ninja_builds_without_arguments_are_taken():
     assert command('', ok=False)[0][0] is None
 
 
+def test_a_make_project_is_refused_before_its_unit_is_built(monkeypatch):
+    monkeypatch.setenv('DECOMP_RUST_OBJDIFF', '1')
+
+    class Unit:
+        name, base, source, target, scaffold, scaffold_dir, mappings = 'u', Path('/p/build/u.o'), 'src/u.c', Path('/t.o'), False, None, None
+
+    class Engine:
+        def get(self, slug):
+            return {}, FakeProject('', make='make'), {}
+
+        def _meta(self, fn):
+            return {}
+
+        def _baseline(self, *args):
+            raise AssertionError('the unit was built before the plan was refused')
+
+    class Net:
+        links = ()
+        forks = Engine()
+
+        def _function(self, name, slug):
+            return {'unit': 'u'}
+
+    monkeypatch.setattr(FakeProject, 'unit', lambda self, name: Unit(), raising=False)
+    from decompnet.app import deep_judge_plan
+    assert deep_objdiff_plan.prepare(Net(), 'slug', 'f') is None
+    assert 'does not build with ninja' in deep_judge_plan._LAST.why
+
+
 def test_the_switch(monkeypatch):
     monkeypatch.delenv('DECOMP_RUST_OBJDIFF', raising=False)
     assert deep_objdiff_plan.enabled() is False
