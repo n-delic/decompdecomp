@@ -4,6 +4,8 @@ import re
 
 from decomprepair.switch_tables import *  # noqa: F403 - the rewrites (variants, hints, value)
 
+from ..network import NetworkError
+
 
 def _binary_tables(net, proj, fn):
     """Read validated dispatches even when the address was hoisted out of the switch."""
@@ -87,7 +89,13 @@ def _read(net, proj, fn, *, diagnostic=False):
         address=net.symbols(proj['id']).resolve(hit[1])
         if address is None or not 2<=count<=256:
             continue
-        data=net.reader(proj,fn)(address,count*4)
+        try:
+            data=net.reader(proj,fn)(address,count*4)
+        except NetworkError:
+            # An address several overlay banks cover at different ROM offsets (the function's own bank cannot
+            # supply it): no table is read, as float_literal_words does, instead of failing the whole function
+            # (`raw_slot` functions made fast_judge, --header and prove_chain refuse to start).
+            continue
         if data is None:
             # Some basic imports describe code ranges only. A single consistent linear image
             # mapping can propose a nearby data table; ambiguous/overlay mappings are excluded.
