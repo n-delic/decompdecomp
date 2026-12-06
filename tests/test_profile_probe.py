@@ -952,3 +952,26 @@ def test_clean_rewrite_and_kept_attempt_propagate_their_own_source_into_level_cl
     assert [(src, sc) for _, src, sc in climbed] == [('KEPT_O1', 40), ('CLEAN_DRAFT', 90), ('DRAFT', 350)]
     stored_probes = json.loads(search.stored[-1][4])['probes']
     assert all('source' not in p for p in stored_probes)
+
+
+def test_a_neighbour_vote_that_forms_after_a_pass_makes_a_new_marker(monkeypatch):
+    # a function probed before its neighbours matched with -g has no record under their vote: it is probed once more
+    from decompnet.app import agent_tokens, profile_detection
+    monkeypatch.setattr(agent_tokens, 'target_scope', lambda *a: 'scope')
+    with_g = ('sn-n64-281', (*SN['flags'], '-g'))
+    net = SimpleNamespace(cfg=lambda proj: {})
+    votes = {'now': (Counter(), 0)}
+    monkeypatch.setattr(profile_detection, 'neighbours', lambda *a: votes['now'])
+    assert profile_probe.neighbour_lead(net, PROJ, FN, SN) is None
+    before = profile_probe.marker_key(net, FN, 'C', SN, profile_probe.neighbour_lead(net, PROJ, FN, SN))
+    assert before == profile_probe.marker_key(net, FN, 'C', SN)  # (no vote: the marker is what it was)
+    votes['now'] = (Counter({with_g: 7, key_of(SN): 1}), 8)
+    assert profile_probe.neighbour_lead(net, PROJ, FN, SN) == with_g
+    after = profile_probe.marker_key(net, FN, 'C', SN, with_g)
+    assert after != before
+    votes['now'] = (Counter({with_g: 2, key_of(SN): 6}), 8)  # a weak vote, or the function's own, changes nothing
+    assert profile_probe.neighbour_lead(net, PROJ, FN, SN) is None
+
+
+def key_of(profile):
+    return profile['toolchain'], tuple(profile['flags'])

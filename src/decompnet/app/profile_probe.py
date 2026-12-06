@@ -33,6 +33,9 @@ for the saved C, 4 for the draft and 1 for the draft under its own settings. A v
 kept is not compiled again. The search under a closer level comes out of the pass's own allowance (at most a quarter of
 what is left, profile_climb).
 
+A pass's record also names the profile its matched neighbours had settled on (`neighbour_lead`), so a function probed
+before its neighbours matched is probed again, once, when they all turn out to share a profile it lacks.
+
 Both callers hold the function the way they always do and stop through their own Stop: the Deep Permuter after its
 profile sweep (deep_permuter.py) and the autopilot's saved-source pass (profile_probe_autopilot.py, which leaves the
 search of step 4 to the Deep Permuter). A Deep Permuter pass that doesn't repeat finished functions still gives them
@@ -360,16 +363,37 @@ def gather(net, proj, fn, source, own=None) -> Facts | None:
                  asm=row.get('asm') or '', source=source, header=context['header'] if context else '')
 
 
-def marker_key(net, fn, source, own) -> str:
+def neighbour_lead(net, proj, fn, own) -> tuple | None:
+    """The profile most matched neighbours now use when it is not `own` (the probe's first candidate), or None.
+
+    Part of a pass's marker: a function probed while its neighbours were still open, or built at the project default,
+    has no record under the vote its neighbours later settle on (seven of eight hand matches in a KMC game needed only
+    the `-g` their neighbours already used, and had been probed before those neighbours matched). Once the vote forms the
+    pass runs again, once, for that one profile (the judge's cache covers the rest); a vote that never forms leaves the
+    marker as it was."""
+    try:
+        from . import profile_detection
+        votes, read = profile_detection.neighbours(net, proj, net.cfg(proj), fn)
+    except Exception:  # noqa: BLE001 - the vote only decides whether to look again
+        return None
+    mine = key(own)
+    for other, count in votes.most_common():
+        if other != mine and count >= NEIGHBOUR_MIN and read and count >= read * NEIGHBOUR_SHARE:
+            return other
+    return None
+
+
+def marker_key(net, fn, source, own, lead=None) -> str:
     from . import agent_tokens
     scope = agent_tokens.target_scope(net, {**dict(fn), 'best_source': source}, '')
-    return SIGNATURE + hashlib.sha256(repr((scope, source, key(own))).encode()).hexdigest()
+    basis = (scope, source, key(own)) + ((lead,) if lead else ())
+    return SIGNATURE + hashlib.sha256(repr(basis).encode()).hexdigest()
 
 
 def finished(net, proj, fn, source, own) -> dict | None:
     """The record of a complete pass over this saved C and these build inputs, or None."""
     found = net.project_store(proj['id']).one('SELECT feedback FROM reuse_trials WHERE function_id=? AND signature=?',
-                                              fn['id'], marker_key(net, fn, source, own))
+                                              fn['id'], marker_key(net, fn, source, own, neighbour_lead(net, proj, fn, own)))
     try:
         return json.loads(found['feedback']) if found else None
     except (TypeError, ValueError):
@@ -734,7 +758,7 @@ def judge_record_arrays(search, agent, proj, fn, text, facts, item, profile) -> 
 def keep(net, proj, fn, source, own, record) -> None:
     with net.project_store(proj['id']).tx() as db:
         db.execute('INSERT OR REPLACE INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(?,?,?,?,?)',
-                   (fn['id'], marker_key(net, fn, source, own), 'probed', 'profile probe', json.dumps(record)))
+                   (fn['id'], marker_key(net, fn, source, own, neighbour_lead(net, proj, fn, own)), 'probed', 'profile probe', json.dumps(record)))
 
 
 def diagnose(search, agent, proj, fn, source, own, scores, complete, *, lead=(), draft_own=None, said=False) -> dict:
