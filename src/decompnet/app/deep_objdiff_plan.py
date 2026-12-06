@@ -68,6 +68,13 @@ def _steps(line):
                     return None, 'the unit\'s compile is more than plain commands'
                 index += 1
                 continue
+            if (token == '>' and words and index + 1 < len(tokens) and not set(tokens[index + 1]) & set('();&|<>')
+                    and (index + 2 == len(tokens) or tokens[index + 2] in ('&&', ')'))):
+                # one redirection of the standard output, ending the command (asm-processor's first pass: `_convert` takes
+                # it only there, `asm_processor.py -O2 src/x.c > build/src/x.c`)
+                words += ['>', tokens[index + 1]]
+                index += 2
+                continue
             if token in SHELL_WORDS or set(token) <= set('();&|<>'):
                 return None, 'the unit\'s compile is more than plain commands'
             if not words and ASSIGNMENT.match(token):
@@ -110,6 +117,19 @@ def _follow_allowed(step, root):
             return False
         return root is not None and Path(root).resolve() in (Path(root) / script).resolve().parents
     return bool(FOLLOW_PROGRAMS.match(name))
+
+
+ASM_PROCESSOR = 'asm_processor.py'
+
+
+def _asm_processor(step, root):
+    """Whether the step is the project's own asm-processor (`python3 tools/asm-processor/asm_processor.py ...`)."""
+    words = [word for word in (step[1:] if step[0] == 'env' else step) if not ASSIGNMENT.match(word)]
+    if not words or not PYTHON.match(Path(words[0]).name):
+        return False
+    script = next((word for word in words[1:] if not word.startswith('-')), None)
+    return (script is not None and Path(script).name == ASM_PROCESSOR and root is not None
+            and Path(root).resolve() in (Path(root) / script).resolve().parents)
 
 
 def _make_tool(fp):
@@ -249,8 +269,41 @@ def _convert(fp, steps, relative_base, relative_source):
     usual first line) writes nothing once its dependency flags are gone and runs on the private source; strip and objcopy keep
     a source path they are given as a word (`strip x.o -N src/x.c` names a symbol, not the file)."""
     out, sources, objects, compiles = [], 0, 0, 0
+    root = getattr(fp, 'root', None)
+    made = {}  # asm-processor's first pass writes the compiler's input (`> build/src/x.c`): the candidate's private file
     for words in steps:
         argv, skip, private = [], False, False
+        redirect = None
+        if '>' in words:
+            # only asm-processor's first pass, before the compiler, writing a file the compile then reads (asm-processor
+            # names that file's path in nothing it writes: the C goes to standard output)
+            at = words.index('>')
+            if at != len(words) - 2 or compiles or not _asm_processor(words[:at], root):
+                return None, 'the unit\'s compile is more than plain commands'
+            redirect, words = words[-1], words[:at]
+            if redirect == relative_source or Path(redirect).is_absolute() or '..' in Path(redirect).parts:
+                return None, 'asm-processor\'s first pass does not write a file of the unit\'s own'
+        if _asm_processor(words, root):
+            if 'global-with-filename' in words:  # (names the statics after the file asm-processor reads: the private one)
+                return None, 'asm-processor names the unit\'s statics after its file'
+            passes = 'post' if '--post-process' in words else 'pre'
+            if (passes == 'pre') != (redirect is not None) or (passes == 'pre') == bool(compiles):
+                return None, 'the unit\'s compile runs asm-processor in an order the judge does not know'
+            for word in words:
+                if word == relative_source:
+                    argv.append('{src}')
+                elif word == relative_base:
+                    argv.append('{obj}')
+                    private = True
+                else:
+                    argv.append(word)
+            if passes == 'post' and (not private or argv[argv.index('--post-process') + 1:][:1] != ['{obj}']):
+                return None, 'asm-processor\'s second pass does not work on the unit\'s object'
+            if passes == 'pre':
+                made[redirect] = '{obj}.asmproc' + Path(redirect).suffix
+                argv += ['>', made[redirect]]
+            out.append(argv)
+            continue
         program = next((word for word in (words[1:] if words[0] == 'env' else words) if not ASSIGNMENT.match(word)), '')
         check = any(flag in words for flag in CHECK_FLAGS)
         literal_source = bool(OBJECT_TOOLS.match(Path(program).name))
@@ -262,6 +315,11 @@ def _convert(fp, steps, relative_base, relative_source):
                 continue
             if word in DEPENDENCY_FLAGS_WITH_VALUE:
                 skip = True
+                continue
+            if word in made and not literal_source:
+                argv.append(made[word])  # the compiler reads asm-processor's private output of the candidate
+                sources += 0 if check else 1
+                private = True
                 continue
             if word == relative_source and not literal_source:
                 argv.append('{src}')
@@ -422,10 +480,13 @@ def prepare(net, slug, name):
         steps, why = _command(fp, unit, relative_base, unit.source)
     if steps is None:
         return _declined(why)
-    if any(macro in before for macro in STUB_MACROS) and any('asm-processor' in word or 'asm_processor' in word
-                                                             for step in steps for word in step):
-        # asm-processor reads the C file itself (its GLOBAL_ASM blocks and line numbers), which a candidate's private copy
-        # with its `#line` changes; other placeholders (INCLUDE_ASM's `.include "asm/..."`) name files from the project
+    stdout = [step[-1] if len(step) > 2 and step[-2] == '>' else None for step in steps]
+    steps = [step[:-2] if out is not None else step for step, out in zip(steps, stdout)]
+    asm_processor = any(_asm_processor(step, fp.root) for step in steps)
+    if not asm_processor and any(macro in before for macro in STUB_MACROS) and any(
+            'asm-processor' in word or 'asm_processor' in word for step in steps for word in step):
+        # asm-processor other than its two passes around the compiler (above) reads the C file itself (its GLOBAL_ASM blocks
+        # and line numbers), which a candidate's private copy with its `#line` changes; other placeholders (INCLUDE_ASM's `.include "asm/..."`) name files from the project
         # root, which the private compile's working directory is too, so they build as in the tree
         return _declined('the unit\'s assembly placeholders go through asm-processor')
     if (program := _missing_program(steps, fp.root)) is not None:
@@ -476,6 +537,11 @@ def prepare(net, slug, name):
                 'protected': protected,
                 'cheat': csource_cheat_pattern(),
                 'post': post,
+                # each step's standard output (asm-processor's first pass writes the compiler's input) and whether the
+                # candidate goes through asm-processor (the gateway then writes it without its own `#line` and gives
+                # asm-processor's `#line` the tree's file name: deep_objdiff.rs `as_the_trees`)
+                'stdout': stdout,
+                'asm_processor': asm_processor,
             },
         }
         (stage / 'draft.c').write_text(current, encoding='utf-8', newline='\n')

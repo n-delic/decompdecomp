@@ -445,3 +445,51 @@ def test_a_ninja_compiles_programs_are_found_on_the_builds_path_and_carried_to_t
     assert why == '' and steps[0][0] == 'env' and 'BUILD_ONLY=1' in steps[0] and str(cpp) in steps[0]
     assert steps[0][steps[0].index(str(cpp)):] == [str(cpp), '-o', '{obj}', '{src}']
     assert deep_objdiff_plan._missing_program(steps, tmp_path) is None
+
+
+ASM_PROCESSOR_MAKEFILE = """\
+build/src/%.o: src/%.c
+\tgcc -fsyntax-only $<
+\t@printf "[CHECK] $<\\n"
+\tpython3 tools/asm-processor/asm_processor.py -O2 $< > build/$<
+\ttools/cc -c -O2 -o $@ build/$<
+\tpython3 tools/asm-processor/asm_processor.py -O2 $< --post-process $@ \\
+\t\t--assembler "mips-linux-gnu-as -march=vr4300 -I include" --asm-prelude tools/asm-processor/prelude.inc
+"""
+
+
+@needs_make
+def test_an_asm_processor_recipe_runs_both_passes_privately_around_the_compile(tmp_path):
+    # aerogauge-style: the first pass writes the compiler's input with a shell redirection; the plan gives it to the gateway as
+    # that step's output, a private file the compile reads, and the second pass works on the private object
+    fp = MakeProject(tmp_path, ASM_PROCESSOR_MAKEFILE)
+    (tmp_path / 'tools/asm-processor').mkdir()
+    (tmp_path / 'tools/asm-processor/asm_processor.py').write_text('')
+    before = _tree(tmp_path)
+    steps, why = deep_objdiff_plan._command(fp, None, 'build/src/game.o', 'src/game.c')
+    assert _tree(tmp_path) == before and why == '', why
+    assert [_plain(step) for step in steps] == [
+        ['gcc', '-fsyntax-only', '{src}'],
+        ['python3', 'tools/asm-processor/asm_processor.py', '-O2', '{src}', '>', '{obj}.asmproc.c'],
+        ['tools/cc', '-c', '-O2', '-o', '{obj}', '{obj}.asmproc.c'],
+        ['python3', 'tools/asm-processor/asm_processor.py', '-O2', '{src}', '--post-process', '{obj}', '--assembler',
+         'mips-linux-gnu-as -march=vr4300 -I include', '--asm-prelude', 'tools/asm-processor/prelude.inc']], steps
+
+
+@pytest.mark.parametrize('line', [
+    # a redirection by anything but asm-processor's first pass, after the compile, or of the source itself
+    'cc -c src/game.c -o build/src/game.o > log',
+    'tools/cc -c -o build/src/game.o src/game.c && python3 tools/asm-processor/asm_processor.py -O2 src/game.c > build/x.c',
+    'python3 tools/asm-processor/asm_processor.py -O2 src/game.c > src/game.c && tools/cc -c -o build/src/game.o src/game.c',
+    'python3 tools/asm-processor/asm_processor.py -O2 src/game.c > /tmp/x.c && tools/cc -c -o build/src/game.o /tmp/x.c',
+    # asm-processor that names the statics after the file it reads (the private one)
+    'python3 tools/asm-processor/asm_processor.py -O2 src/game.c > build/src/game.c && tools/cc -c -o build/src/game.o build/src/game.c'
+    ' && python3 tools/asm-processor/asm_processor.py -O2 src/game.c --post-process build/src/game.o --convert-statics global-with-filename',
+])
+def test_an_asm_processor_compile_the_judge_cannot_reproduce_is_left_to_the_app(line, tmp_path):
+    fp = FakeProject(line + '\n')
+    fp.root = tmp_path
+    (tmp_path / 'tools/asm-processor').mkdir(parents=True)
+    (tmp_path / 'tools/asm-processor/asm_processor.py').write_text('')
+    steps, why = deep_objdiff_plan._command(fp, None, 'build/src/game.o', 'src/game.c')
+    assert steps is None and why, steps

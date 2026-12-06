@@ -57,7 +57,7 @@ counters are the existing ones):
   refuse. The dry run never writes into the tree (checked by test and on clones of every make project in a dev home, by
   `git status` and mtimes; only the app's own `.decomp-wtf/build-tools` wrappers, which every build refreshes, are touched by
   `build_invocation`). What a dry run cannot show: make variables that read `MAKEFLAGS` (a Makefile that behaves differently
-  under `-n`), and `+` lines, which make runs even then; neither is in the N64 Makefiles seen. Pipes, redirections, `||`, `;` outside an
+  under `-n`), and `+` lines, which make runs even then; neither is in the N64 Makefiles seen. Pipes, redirections (but asm-processor's first pass, below), `||`, `;` outside an
   `(export ...;)` and any other program keep the app's judge. Every program is found on the build's own PATH
   (`ForkProject.build_invocation`: the console's tool folders first, the MIPS shims' `mips-linux-gnu-cpp` and the pinned binutils)
   and the build's variables go with it (`env K=V`), for ninja and make alike. The candidate is the unit's file text with the
@@ -68,8 +68,18 @@ counters are the existing ones):
 * **Assembly placeholders.** Other functions of the unit may still be `INCLUDE_ASM`/`GLOBAL_ASM`: Python's judge builds the
   file as it is and diffs one symbol (objdiff's stub exclusion is only the progress report's, `objdiff._exclude_stubs`), and the
   placeholders' `.include "asm/..."` paths are relative to the project root, which is the private compile's working directory too,
-  so they assemble the same. Declined: a function that is itself still a placeholder, and a unit whose compile goes through
-  asm-processor (it reads the C file itself, which the private copy's `#line` changes).
+  so they assemble the same. Declined: a function that is itself still a placeholder.
+* **asm-processor.** A `GLOBAL_ASM` unit compiles in three steps: `python3 tools/asm-processor/asm_processor.py -O2 src/x.c >
+  build/src/x.c` (the C with each block replaced by a stand-in), the compiler on `build/src/x.c`, then
+  `asm_processor.py -O2 src/x.c --post-process build/src/x.o --assembler "..."` (the blocks assembled into the object). The plan
+  takes exactly that shape (the project's own `asm_processor.py`, the first pass before the compiler and redirected into a file
+  the compile then reads, the second after it on the object): the redirection is the only one the plan accepts, and it becomes
+  that step's `stdout` in the plan, a private `{obj}.asmproc.c`. asm-processor reads the C file itself and names it in its output
+  (`#line 1 "<the file it read>"`), so the candidate is written WITHOUT the plan's own `#line` (`asm_processor: true`), and the
+  gateway turns the private file's name in asm-processor's `#line` lines into the tree's (`deep_objdiff.rs` `as_the_trees`): the
+  compiler then reads the same text the tree's build would, but for the candidate. Declined: `--convert-statics
+  global-with-filename` (names statics after the file read), a redirection anywhere else, asm-processor in any other order, and
+  asm-processor in another shape when the unit has placeholders (`build.py`'s, which reads the file the same way).
 * **Candidate scaffold units** (`autopilot_scaffold`: a C file the app made for a source-less unit, `forks/scaffold.py`). The app
   builds one with the project's own C rule in a temporary manifest (`ninja_candidates.manifest`: `include build.ninja` plus one
   edge); the plan reads that manifest's command, and falls back to the project's own graph exactly when the app's build does (two
@@ -91,8 +101,8 @@ the unit builds with ninja (no `custom_args`) or with make in the project's own 
 source is C/C++ (not `.s`), the unit has no symbol mappings (project-mode objdiff config), the unit is not linked into the game
 (`source_is_linked`) and has no `rom_reference_manifest`, the saved object is not stale, the current definition is found in the
 file (not parked in an `#if` or a pragma wrapper, not an assembly placeholder itself) and equals the draft, the unit's compile is
-the compiler plus known object tools on its own files (above), every program it runs is installed, and a unit with assembly
-placeholders does not build through asm-processor.
+the compiler plus known object tools on its own files (above, asm-processor's two passes included), every program it runs is
+installed, and a unit with assembly placeholders builds through asm-processor only in its usual two passes.
 
 ## What is not native
 

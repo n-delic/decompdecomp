@@ -397,6 +397,14 @@ impl Plan {
         objdiff.post.iter().map(|step| self.fill(step, &source, &object)).collect()
     }
 
+    /// Where each step of an objdiff plan's compile writes its standard output (`None`: the compile log), filled in for `job`.
+    pub fn step_outputs(&self, job: &Path, name: &str) -> Vec<Option<String>> {
+        let Some(objdiff) = &self.objdiff else { return vec![] };
+        let source = self.candidate_path(job, name).to_string_lossy().into_owned();
+        let object = format!("{}/func.o", job.to_string_lossy());
+        objdiff.stdout.iter().map(|path| path.as_ref().map(|path| self.fill(std::slice::from_ref(path), &source, &object).remove(0))).collect()
+    }
+
     /// The file the compiler reads: the prelude, the staged header and the candidate's lines numbered from 1.
     pub fn file(&self, source: &str) -> String {
         self.file_as(source, &self.source_name)
@@ -459,13 +467,19 @@ fn compile_written(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, 
     let _ = std::fs::remove_file(job.join("func.o"));
     let log = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
     let started = Instant::now();
-    for argv in std::iter::once(plan.command_for(job, name)).chain(plan.post_commands(job, name)) {
+    let outputs = plan.step_outputs(job, name);
+    for (step, argv) in std::iter::once(plan.command_for(job, name)).chain(plan.post_commands(job, name)).enumerate() {
         let (program, rest) = argv.split_first().ok_or("the judge plan has an empty compile command")?;
+        let output = outputs.get(step).cloned().flatten();
+        let stdout = match &output {
+            Some(path) => std::fs::File::create(path).map_err(|error| format!("cannot write {path}: {error}"))?,
+            None => log.try_clone().map_err(|error| error.to_string())?,
+        };
         let mut child = Command::new(program)
             .args(rest)
-            .current_dir(plan.objdiff.as_ref().map(|objdiff| objdiff.cwd.as_path()).unwrap_or(job))
+            .current_dir(plan.objdiff.as_ref().map(|objdiff| objdiff.compile_cwd()).unwrap_or(job))
             .stdin(Stdio::null())
-            .stdout(log.try_clone().map_err(|error| error.to_string())?)
+            .stdout(stdout)
             .stderr(log.try_clone().map_err(|error| error.to_string())?)
             .spawn()
             .map_err(|error| format!("cannot start the compiler {program}: {error}"))?;
@@ -486,6 +500,13 @@ fn compile_written(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, 
         if !status.success() {
             why_failed(job, &format!("{status} as {name}"));
             return Ok(Attempt::Failed { retry: true });
+        }
+        if let (Some(path), Some(objdiff)) = (&output, &plan.objdiff) {
+            if objdiff.asm_processor {
+                let text = std::fs::read(path).map_err(|error| format!("cannot read {path}: {error}"))?;
+                let fixed = crate::deep_objdiff::as_the_trees(&text, &written.to_string_lossy(), &objdiff.source_token);
+                std::fs::write(path, fixed).map_err(|error| format!("cannot write {path}: {error}"))?;
+            }
         }
     }
     let object = job.join("func.o");
@@ -1219,6 +1240,29 @@ mod tests {
         failing["post"] = json!([["/bin/sh", "-c", "exit 1"]]);
         judge.objdiff = Some(crate::deep_objdiff::ObjdiffPlan::from_value(&failing).unwrap());
         assert!(matches!(compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap(), Compiled::Failed));
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn an_asm_processor_compile_reads_its_first_pass_and_names_the_trees_file() {
+        // asm-processor's first pass prints `#line 1 "<the file it read>"` and the file; the compile reads that output; the second
+        // pass works on the object. The plan's `#line` is left out and the private file's name becomes the tree's.
+        let stage = scratch("asmproc");
+        let project = stage.join("project");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        let first = "printf '#line 1 \"%s\"\n' \"$0\"; cat \"$0\"";
+        let mut judge = plan(&stage, &["/bin/sh", "-c", first, "{src}"]);
+        let block = json!({"cwd": project, "source_dir": project.join("src"), "source_token": "src/a.c", "extension": ".c",
+            "before": "int f(void) { return 0; }\n", "start": 0, "end": 25, "function_names": ["f"], "target": "/t.o", "exe": "/x",
+            "options": [], "symbol": "f", "n_insns": 1, "protected": [], "cheat": "INCLUDE_ASM", "asm_processor": true,
+            "post": [["/bin/sh", "-c", "cp \"$0\" \"$1\" && echo pass2 >> \"$1\"", "{obj}.asmproc.c", "{obj}"]],
+            "stdout": ["{obj}.asmproc.c", null]});
+        judge.objdiff = Some(crate::deep_objdiff::ObjdiffPlan::from_value(&block).unwrap());
+        let job = stage.join("jobs").join("1");
+        let stopped = AtomicBool::new(false);
+        let Compiled::Object(object) = compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap() else { panic!("did not compile") };
+        assert_eq!(String::from_utf8(object).unwrap(), "#line 1 \"src/a.c\"\nint f(void) { return 1; }\n\npass2\n");
+        assert_eq!(std::fs::read_dir(project.join("src")).unwrap().count(), 0, "nothing stays beside the real source");
         let _ = std::fs::remove_dir_all(&stage);
     }
 

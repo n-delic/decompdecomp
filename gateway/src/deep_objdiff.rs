@@ -26,6 +26,9 @@ use crate::deep_judge::{Linked, Linker, Plan};
 pub struct ObjdiffPlan {
     /// The project root: the working directory of the compile and of objdiff, as `ForkProject.run` and `objdiff.diff` use.
     pub cwd: PathBuf,
+    /// The compile's own working directory when it is not `cwd`: a nested candidate unit is built by make in its sub-project
+    /// (`make -C game ...`), so its commands name files from there.
+    pub compile_dir: Option<PathBuf>,
     /// The folder of the unit's real source file, where a candidate is written (relative `#include "x.h"` resolves as for the real file).
     pub source_dir: PathBuf,
     /// The source as the unit's compile command names it (`src/game.c`): the first line of a candidate file is `#line 1 "<this>"`.
@@ -44,6 +47,13 @@ pub struct ObjdiffPlan {
     /// The commands the unit's compile runs after the compiler (`&& strip x.o`, `&& python3 set_o32abi_bit.py x.o`, cc1 and as after
     /// cpp), with `{obj}` in them for the private object and its intermediate files: run in order, in `cwd`, after the first.
     pub post: Vec<Vec<String>>,
+    /// Where a step's standard output goes, one entry per step (the compile, then `post`): `None` for the compile log, or a private
+    /// file (`{obj}.asmproc.c`): asm-processor's first pass, `asm_processor.py -O2 src/x.c > build/src/x.c`, the compiler's input.
+    pub stdout: Vec<Option<String>>,
+    /// The unit compiles through asm-processor, which reads the C file itself and writes `#line 1 "<the file it read>"`: the candidate
+    /// is written without the plan's own `#line`, and the private file's name in what asm-processor writes becomes `source_token`,
+    /// so its output is the tree's, byte for byte, but for the candidate.
+    pub asm_processor: bool,
     cheat: Regex,
 }
 
@@ -66,6 +76,7 @@ impl ObjdiffPlan {
         }
         Ok(ObjdiffPlan {
             cwd: PathBuf::from(text("cwd")?),
+            compile_dir: value["compile_cwd"].as_str().map(PathBuf::from),
             source_dir: PathBuf::from(text("source_dir")?),
             source_token: text("source_token")?,
             extension: text("extension")?,
@@ -95,8 +106,27 @@ impl ObjdiffPlan {
                     })
                     .collect::<Result<_, String>>()?,
             },
+            stdout: match value.get("stdout") {
+                None | Some(Value::Null) => vec![],
+                Some(list) => list
+                    .as_array()
+                    .ok_or("the objdiff plan's `stdout` is not a list")?
+                    .iter()
+                    .map(|entry| match entry {
+                        Value::Null => Ok(None),
+                        Value::String(path) => Ok(Some(path.clone())),
+                        _ => Err("`stdout` holds neither a path nor null".to_string()),
+                    })
+                    .collect::<Result<_, String>>()?,
+            },
+            asm_processor: value["asm_processor"].as_bool().unwrap_or(false),
             cheat: Regex::new(&text("cheat")?).map_err(|error| format!("the objdiff plan's assembly pattern is not a pattern: {error}"))?,
         })
+    }
+
+    /// The working directory of the compile's commands.
+    pub fn compile_cwd(&self) -> &Path {
+        self.compile_dir.as_deref().unwrap_or(&self.cwd)
     }
 
     /// Where a candidate of this job is written: beside the real source, under a name no build of the project knows.
@@ -116,13 +146,34 @@ impl ObjdiffPlan {
         let code = candidate.trim();
         only_the_definition(code, &self.function_names)?;
         let mut file = String::with_capacity(self.before.len() + code.len() + 64);
-        file.push_str(&format!("#line 1 \"{}\"\n", self.source_token));
+        if !self.asm_processor {
+            file.push_str(&format!("#line 1 \"{}\"\n", self.source_token));
+        }
         file.push_str(&self.before[..self.start]);
         file.push_str(code);
         file.push('\n');
         file.push_str(&self.before[self.end..]);
         Ok(file)
     }
+}
+
+/// asm-processor's output for the private file `written` as it is for the tree's own: it names the file it read in its `#line`
+/// lines (`#line 1 "<path>"`, and `#line N "<path>"` after an include), which is the private file's path; everything else it writes
+/// comes from the file's text.
+pub fn as_the_trees(output: &[u8], written: &str, source_token: &str) -> Vec<u8> {
+    let (from, to) = (format!("\"{written}\""), format!("\"{source_token}\""));
+    let mut out = Vec::with_capacity(output.len());
+    for line in output.split_inclusive(|byte| *byte == b'\n') {
+        if line.starts_with(b"#line") {
+            let text = String::from_utf8_lossy(line);
+            if text.contains(&from) && std::str::from_utf8(line).is_ok() {
+                out.extend_from_slice(text.replace(&from, &to).as_bytes());
+                continue;
+            }
+        }
+        out.extend_from_slice(line);
+    }
+    out
 }
 
 /// Whether `code` is exactly one function definition named one of `names`: a declarator (no `;`, no preprocessor line, no comment
