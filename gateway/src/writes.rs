@@ -102,7 +102,9 @@ impl Writes {
             return None;
         }
         let project = routes.projects.get(&slug)?;
-        if !project.serves(tool) {
+        // A fork's release of a held claim is answered too (`held` declines what only the app can match); its other
+        // release_function cases and every other tool of a fork stay with `serves`.
+        if !project.serves(tool) && !(tool == "release_function" && project.fork && project.fork_root.is_some()) {
             return None;
         }
         let plan = match tool {
@@ -123,7 +125,7 @@ impl Writes {
             Plan::Note { text, function } => note(&mut connection, db, &slug, project.id, agent_id, &agent_name, &function, &text)?,
             Plan::Vote { id } => vote(&mut connection, db, project.id, agent_id, id)?,
             Plan::Issue(ask) => issue(&mut connection, db, &slug, project.id, agent_id, &agent_name, &ask)?,
-            Plan::Release(ask) => release(&mut connection, db, &slug, project.id, agent_id, &agent_name, &ask, &routes, alone)?,
+            Plan::Release(ask) => release(&mut connection, db, &slug, project.id, project.fork, agent_id, &agent_name, &ask, &routes, alone)?,
         };
         Some((Served { text, agent_id, agent_name, slug }, write))
     }
@@ -953,6 +955,7 @@ fn release(
     db_path: &Path,
     slug: &str,
     project_id: i64,
+    fork: bool,
     agent_id: i64,
     agent_name: &str,
     ask: &Release,
@@ -985,7 +988,11 @@ fn release(
         .optional()
         .ok()?;
     if let Some(claimed_at) = claimed {
-        return held(tx, slug, project_id, agent_id, agent_name, &name, function_id, claimed_at?, ask, routes, alone);
+        return held(tx, slug, project_id, fork, agent_id, agent_name, &name, function_id, claimed_at?, ask, routes, alone);
+    }
+    // (a fork's release with no claim runs the fork engine's own steps: the app answers)
+    if fork {
+        return None;
     }
     let told = |saved: bool| json!({"kind": "release", "function": name, "function_id": function_id, "saved": saved});
     // the outer receipts (the tool's): an earlier answer to the same request is repeated as it was
@@ -1058,6 +1065,7 @@ fn held(
     tx: rusqlite::Transaction,
     slug: &str,
     project_id: i64,
+    fork: bool,
     agent_id: i64,
     agent_name: &str,
     name: &str,
@@ -1105,12 +1113,37 @@ fn held(
     if count != entry.compiles || last != entry.last {
         return None;
     }
+    if fork && has_source {
+        // ForkEngine.release leaves the file at its best state first when the helper's latest attempt scored worse than
+        // the best (a file and judge action of the app's): that release is the app's.
+        let latest: Option<Option<i64>> = tx
+            .query_row(
+                "SELECT score FROM attempts WHERE function_id=? AND agent_id=? ORDER BY id DESC LIMIT 1",
+                params![function_id, agent_id],
+                |row| {
+                    Ok(match row.get_ref(0)? {
+                        ValueRef::Null => Some(None),
+                        ValueRef::Integer(n) => Some(Some(n)),
+                        _ => None,
+                    })
+                },
+            )
+            .optional()
+            .ok()?
+            .unwrap_or(Some(None));
+        if let (Some(latest), Some(best)) = (latest?, best) {
+            if latest > best {
+                return None;
+            }
+        }
+    }
     let token = lease_token(&tx, function_id, project_id, name, agent_id)?;
     if token.is_empty() || (!ask.claim_token.is_empty() && ask.claim_token != token) {
         return None;
     }
     // ready only because compiling can't help (engine `_rom_release_exempt`): the report must still be open
-    if !ask.move_on && entry.exempt && !boundary_waits(&tx, project_id, name)? {
+    // (a fork's exemption comes from its build and twins, which the route's word stands for: see `fork`)
+    if !fork && !ask.move_on && entry.exempt && !boundary_waits(&tx, project_id, name)? {
         return None;
     }
     let findings = py_strip(&ask.notes);

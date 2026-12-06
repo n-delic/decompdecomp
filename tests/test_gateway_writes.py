@@ -674,6 +674,7 @@ def both_held(s, arguments, *, compare_text=True):
     assert s.reached == [], "the app ran it"
     settled(s)
     by_gateway = whole(s.net)
+    assert text_of(from_gateway) == text_of(from_app)
     assert from_gateway == from_app
     assert normal(by_gateway) == normal(by_app)
     assert s.queued == queued_by_app
@@ -916,3 +917,99 @@ def test_the_health_report_counts_the_releases_the_gateway_made_and_the_ones_it_
     call(s.gateway.url, s.token, "release_function", {"function": "nowhere"})
     after = health()
     assert after["by_gateway"] == before["by_gateway"] + 1 and after["left_to_app"] == before["left_to_app"] + 1
+
+
+# ------------------------------------------------------------------------- a fork's release
+
+
+@pytest.fixture
+def forking(holding, tmp_path, monkeypatch):
+    """The held function is a fork project's. The fork engine is a stand-in with ForkEngine's release rules (its
+    exemption from the build, the file it rewrites first, `attempt`), since a real one needs a built game."""
+    from decompnet.network import Network
+    s = holding
+    s.exempt, s.rewrites, s.gave_up = None, [], []
+    (tmp_path / "forkrepo").mkdir()
+    with s.net.store.tx() as db:
+        db.execute("UPDATE projects SET root=?, config=json_set(config,'$.kind','fork','$.platform','n64')", (str(tmp_path / "forkrepo"),))
+    s.net.__dict__.pop("_fork_slugs", None)
+
+    def release(agent, slug, function, notes, not_c=False, claim_token="", *, handoff=None, room_evidence=None):
+        fn = s.net._function(function, slug)
+        latest = s.net.project_store(slug).one("SELECT score FROM attempts WHERE function_id=? AND agent_id=? ORDER BY id DESC LIMIT 1", fn["id"], agent.id)
+        if (fn["best_source"] and fn["status"] != "matched" and latest and latest["score"] is not None
+                and fn["best_score"] is not None and latest["score"] > fn["best_score"]):
+            s.rewrites.append(function)
+        return Network.release(s.net, agent, function, notes, slug, not_c, claim_token=claim_token, handoff=handoff,
+                               room_evidence=room_evidence)
+
+    from decompnet.forks.project import ForkError
+
+    def get(slug):
+        raise ForkError("no build in a test")
+
+    s.net.forks = SimpleNamespace(get=get, release=release, release_exempt=lambda slug, fn: s.exempt, release_hints=lambda slug, fn: [])
+    s.net.rangechecks = SimpleNamespace(gave_up=lambda proj, fn: s.gave_up.append(fn["name"]))
+    return s
+
+
+def test_a_fork_release_nothing_can_help_with_goes_through_untried_as_the_apps_does(forking):
+    s = forking
+    s.exempt = "its unit has no source file"
+    route(s)
+    from decompnet.app import gateway_writes as w
+    published = w.releases(s.net, {s.agent.id: "game"}, [s.agent.id])[str(s.agent.id)][str(s.net._function("f", "game")["id"])]
+    assert published["ready"] is True and published["exempt"] is True and published["compiles"] == 0
+    reply, saved, _ = both_held(s, {"function": "f", "notes": "No source file for its unit."})
+    assert reply.startswith("Released f.") and saved["claims"] == []
+    assert s.gave_up == [], "a fork's release has no range check"
+
+
+def test_a_fork_release_the_rules_let_through_is_the_apps_release_exactly(forking):
+    s = forking
+    work(s, [12])  # (its one try is the best: nothing for the fork engine to put back)
+    route(s)
+    reply, saved, _ = both_held(s, {"function": "f", "notes": "Stuck on the loop.", "move_on": True})
+    assert reply.startswith("Released f.") and HANDOFF in reply and s.queued == [("f", False)] and s.gave_up == []
+
+
+def test_a_fork_without_the_exemption_is_still_pushed_back(forking):
+    s = forking
+    route(s)
+    s.reached.clear()
+    reply = text_of(call(s.gateway.url, s.token, "release_function", {"function": "f", "notes": "Findings."}))
+    assert s.reached == ["release_function"] and reply.startswith("Not released yet")
+
+
+def test_a_fork_release_that_first_rewrites_the_file_is_the_apps(forking):
+    """The fork engine puts the best source back when the helper's last try scored worse: a file action only the app does."""
+    s = forking
+    s.exempt = "its unit has no source file"
+    work(s, [10, 50])
+    with s.net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(){return 10;}'")
+    route(s)
+    s.reached.clear()
+    reply = text_of(call(s.gateway.url, s.token, "release_function", {"function": "f", "notes": "Findings."}))
+    assert s.reached == ["release_function"] and reply.startswith("Released f.") and s.rewrites == ["f"]
+
+
+def test_a_fork_release_whose_latest_try_is_the_best_stays_native(forking):
+    s = forking
+    s.exempt = "its twin is hand-written assembly"
+    work(s, [50, 10])
+    with s.net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(){return 10;}'")
+    route(s)
+    reply, saved, _ = both_held(s, {"function": "f", "notes": "Findings."})
+    assert reply.startswith("Released f.") and s.rewrites == [] and saved["claims"] == []
+
+
+def test_a_fork_function_nobody_holds_is_released_by_the_app(forking):
+    s = forking
+    s.exempt = "its unit has no source file"
+    s.net.release(s.agent, "f", "", "game")  # (the claim goes)
+    route(s)
+    s.reached.clear()
+    call(s.gateway.url, s.token, "release_function", {"function": "f", "notes": "Findings."})
+    assert s.reached == ["release_function"]

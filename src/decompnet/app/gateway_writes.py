@@ -140,7 +140,8 @@ def releases(net, helpers: dict, writers: list[int]) -> dict:
 def push_back_clear(store, agent, fn, progress) -> bool:
     """Whether engine `_push_back` would let this release through, by the rules that need nothing but the database
     (compile count against the move-on number, the hand-off clock and its note, an earlier push-back after a compile).
-    A function compiling can't help with (a ROM project's open boundary report) goes through whenever it is asked: `rom_exempt`. A fork's is the app's."""
+    A function compiling can't help with (a ROM project's open boundary report, a fork's unit without a source file or twin in assembly) goes through
+    whenever it is asked: `rom_exempt`."""
     n, streak, after = progress["compiles"], progress["no_better"], progress["after"]
     if n and streak >= after:
         return True
@@ -156,10 +157,13 @@ def push_back_clear(store, agent, fn, progress) -> bool:
 
 def rom_exempt(net, fn) -> bool:
     """A ROM project's function compiling can't help with (a boundary report waits for the user): `_push_back` lets its
-    release through whenever it is asked, after the other rules. A fork's (`release_exempt`, from its build) is the app's."""
+    release through whenever it is asked, after the other rules. A fork's (`release_exempt`: its build and the twins) is published too: the gateway can't read those, so it
+    trusts the route (a few seconds old at most) for them and reads everything in the database again."""
     try:
         slug = net.project_store(fn["project_id"]).one("SELECT slug FROM projects WHERE id=?", fn["project_id"])["slug"]
-        return not net.fork_slug(slug) and bool(net._rom_release_exempt(fn))
+        if (fork := net.fork_slug(slug)):
+            return bool(net.forks.release_exempt(fork, fn))
+        return bool(net._rom_release_exempt(fn))
     except Exception:
         return False
 
@@ -247,7 +251,7 @@ def apply(net, slug: str, key: str) -> bool:
     try:
         fn = net._function(effect["function"], slug)
         proj = net.project_store(fn["project_id"]).one("SELECT * FROM projects WHERE id=?", fn["project_id"])
-        if getattr(net, "rangechecks", None) is not None:
+        if getattr(net, "rangechecks", None) is not None and not net.fork_slug(slug):  # (a fork's release has none)
             net.rangechecks.gave_up(proj, fn)
         if effect.get("handoff"):
             from . import release_repairs
