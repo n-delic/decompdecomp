@@ -668,3 +668,17 @@ def test_nonmatch_uses_current_name_when_renamed_before_preparation(net,monkeypa
     monkeypatch.setattr(net,'_judge_with',lambda *args:(True,None,''))
     out=trial.run(net,'game',PROFILE,nonmatches=True)
     assert out['matches']==['renamed'] and not out['stale']
+
+
+def test_nonmatch_passes_are_saved_as_they_are_found(net,monkeypatch):
+    # The app's test saves each pass at once instead of leaving a recheck stage for the end; the
+    # test's own exact verdict is reused, so a pass is compiled only once.
+    from decompnet.app import compiler_match_batch as batch
+    seen,calls=[],[]
+    monkeypatch.setattr(net,'_judge_with',lambda proj,fn,*args:(seen.append(fn['name']) or True,NS(score=0),''))
+    real=batch.apply
+    monkeypatch.setattr(batch,'apply',lambda *a,**k:calls.append(a[3]) or real(*a,**k))
+    out=trial.run(net,'game',PROFILE,nonmatches=True,save_passes=True)
+    assert out['saved']==out['matches']==['f3'] and calls==[['f3']] and seen==['f3']
+    assert not out['stale']
+    assert net.store.one('SELECT COUNT(*) n FROM verified_matches')['n']==1

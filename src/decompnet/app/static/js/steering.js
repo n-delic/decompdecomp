@@ -2429,7 +2429,13 @@ async function testProfileAsDefault(button, action="test") {
     if(out.replaced){get('[data-default-status]').textContent='Default compiler replaced';get('[data-default-verdict]').textContent=`Default replaced. ${out.preserved} functions kept their previous compiler profile. All existing matches remain verified.`; if(S.slug===slug){S.ov=await api(`/api/project?slug=${encodeURIComponent(slug)}`);renderStats(S.ov);renderProjectSettings();await loadCompilerAnswer();} return;}
     render(out);
     get('[data-default-status]').textContent=out.total ? 'Test complete' : 'No functions to test';
-    if(nonmatches){get('[data-default-verdict]').textContent=out.stale ? `${out.changed_matches?.length || 0} passing functions changed during testing. Unchanged exact results can be reused; changed functions will be rechecked; only functions that still match will be saved.` : `${out.passed} of ${out.total} non-matching functions match this compiler profile. No settings or saved matches changed.`;
+    if(nonmatches){
+      // Passes are saved as the test finds them; only those that could not be saved then are applied below.
+      const savedNow=new Set(out.saved || []);out.matches=(out.matches || []).filter(name=>!savedNow.has(name));
+      if(savedNow.size && !out.matches.length){get('[data-default-status]').textContent='Matches saved';get('[data-default-verdict]').textContent=`${savedNow.size} of ${out.total} non-matching functions match this compiler profile and were saved as they were found.`;
+        if(S.slug===slug){S.ov=await api(`/api/project?slug=${encodeURIComponent(slug)}`);renderStats(S.ov);renderProjectSettings();await loadCompilerAnswer();}
+        return;}
+      get('[data-default-verdict]').textContent=out.stale ? `${out.changed_matches?.length || 0} passing functions changed during testing. Unchanged exact results can be reused; changed functions will be rechecked; only functions that still match will be saved.` : `${out.passed} of ${out.total} non-matching functions match this compiler profile. No settings or saved matches changed.`;
       if(out.matches?.length){
         get('[data-apply-matches]').hidden=false;
         const apply=get('[data-apply-matches-button]');apply.textContent=out.stale ? `Recheck & apply ${out.matches.length} matches` : `Apply ${out.matches.length} matches`;

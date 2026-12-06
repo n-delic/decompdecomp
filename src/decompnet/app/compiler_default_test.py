@@ -45,10 +45,10 @@ def _signature(fn):
     return sha256(repr(tuple(fn[key] for key in _INPUT_FIELDS)).encode()).digest()
 
 
-def run(net, slug, selected, log=print, nonmatches=False):
+def run(net, slug, selected, log=print, nonmatches=False, save_passes=False):
     if nonmatches:
         from .compiler_nonmatch_test import run as test_nonmatches
-        return test_nonmatches(net,slug,selected,log)
+        return test_nonmatches(net,slug,selected,log,save_passes=save_passes)
     report = getattr(log, 'progress', lambda value: None)
     cancel = getattr(log, 'check_cancel', lambda: None)
     cancel()

@@ -8,7 +8,8 @@ from . import compiler_match_batch as batch
 from .compiler_cleanup import profile
 
 
-def run(net, slug, selected, log=print):
+def run(net, slug, selected, log=print, save_passes=False):
+    """With save_passes, each pass is saved as soon as it is found (the app's Test non-matches button)."""
     cancel=getattr(log,'check_cancel',lambda:None)
     report=getattr(log,'progress',lambda value:None)
     cancel()
@@ -32,7 +33,7 @@ def run(net, slug, selected, log=print):
         raise NetworkError('Install the selected compiler before testing it as default.')
     candidates={f['id']:f['name'] for f in rows if f['status']=='open'}
     state={'total':len(candidates),'checked':0,'passed':0,'failed':0,'profile':selected,
-           'default':cfg['compiler'],'failures':[],'matches':[],'stale':False,'nonmatches':True}
+           'default':cfg['compiler'],'failures':[],'matches':[],'saved':[],'stale':False,'nonmatches':True}
     def publish(phase='Preparing and testing non-matches'):
         report({**state,'matches':list(state['matches']),'failures':list(state['failures']),'phase':phase})
     publish('Preparing compiler context')
@@ -41,6 +42,27 @@ def run(net, slug, selected, log=print):
     log(f"Testing {len(candidates)} non-matching functions against {target[0]} {' '.join(target[1])}. No settings will change.")
     publish()
     proofs={};tested_names={}
+
+    class _Quiet:
+        # The save reports through this test's own progress, not the batch's phases.
+        check_cancel=staticmethod(cancel)
+        def progress(self,value):pass
+        def __call__(self,line):pass
+
+    def save(identity,name,proof):
+        """Save a pass the moment it is found. The batch revalidates the inputs under the project lock and
+        reuses this test's exact verdict when nothing changed, so nothing unverified is saved."""
+        publish(f'Saving match: {name}')
+        try:
+            out=batch.apply(net,slug,selected,[name],_Quiet(),batch.remember(net,slug,selected,{identity:proof}))
+        except (NetworkError,toolchains.ToolchainError,OSError) as error:
+            log(f'{name} passed but was not saved yet: {error}')
+            return
+        if out['matches']:
+            state['saved'].append(name)
+            log(f'{name} matches; saved.')
+        elif out['failures']:
+            log(f"{name} passed but was not saved yet: {out['failures'][0]['reason']}")
     def check(identity):
         cancel()
         name=candidates[identity]
@@ -69,6 +91,7 @@ def run(net, slug, selected, log=print):
             state['matches'].append(name)
             proofs[identity]=proof
             tested_names[identity]=name
+            if save_passes:save(identity,name,proof)
         else:state['failures'].append({'function':name,'reason':reason})
         publish()
         if state['checked']%25==0 or state['checked']==state['total']:
@@ -82,6 +105,7 @@ def run(net, slug, selected, log=print):
     changed=[]
     for identity,proof in proofs.items():
         cancel()
+        if tested_names[identity] in state['saved']:continue
         fn=net.project_store(proj['id']).one('SELECT * FROM functions WHERE project_id=? AND id=?',proj['id'],identity)
         try:
             same=(current_env is not None and fn is not None and fn['status']=='open'
