@@ -345,7 +345,8 @@ impl Drop for Gate {
 }
 
 pub fn open(db_path: &Path) -> Result<Connection, String> {
-    let connection = Connection::open(db_path).map_err(|error| format!("cannot open {}: {error}", db_path.display()))?;
+    // with the app's SQL functions: the triggers on the tables written here call them (sql_functions.rs)
+    let connection = crate::sql_functions::open(db_path)?;
     connection.busy_timeout(BUSY).map_err(|error| error.to_string())?;
     Ok(connection)
 }

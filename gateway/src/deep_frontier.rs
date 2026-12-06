@@ -381,7 +381,7 @@ pub fn stalled_passes(db_path: &str, function_id: i64) -> i64 {
 }
 
 fn record_pass(req: &RecordPassRequest) -> Result<(), String> {
-    let conn = Connection::open(&req.db_path).map_err(|e| format!("open db: {e}"))?;
+    let conn = crate::sql_functions::open(std::path::Path::new(&req.db_path))?;
     let _ = conn.busy_timeout(Duration::from_millis(5000));
     let result_json = serde_json::to_string(&req.result).map_err(|e| format!("serialize result: {e}"))?;
     conn.execute(

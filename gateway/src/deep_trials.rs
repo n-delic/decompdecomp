@@ -103,7 +103,12 @@ impl TrialCache {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
             transaction.execute(SCHEMA, []).map_err(|error| error.to_string())?;
             for (key, score) in &items {
-                transaction.execute("INSERT OR REPLACE INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(?1,?2,'miss',?3,?4)",
+                // Like `search_history._MISS`, a row that is already there is never made worse: an `exact` outcome stays, and so does
+                // richer evidence (a blob, the app's storage of a long feedback with its diff rows). A plain score that differs is
+                // refreshed. (`INSERT OR REPLACE` overwrote all of them.)
+                transaction.execute("INSERT INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(?1,?2,'miss',?3,?4)
+                    ON CONFLICT(function_id,signature) DO UPDATE SET outcome=excluded.outcome, reason=excluded.reason, feedback=excluded.feedback
+                    WHERE reuse_trials.outcome != 'exact' AND typeof(reuse_trials.feedback)='text' AND reuse_trials.feedback IS NOT excluded.feedback",
                     params![self.function_id, key, REASON, score.to_string()]).map_err(|error| error.to_string())?;
             }
             transaction.commit().map_err(|error| error.to_string())
@@ -147,7 +152,8 @@ pub(crate) mod tests {
         let folder = Folder(std::env::temp_dir().join(format!("deep-trials-{}-{}", std::process::id(), COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
         std::fs::create_dir_all(&folder.0).unwrap();
         let path = folder.0.join("project.sqlite3");
-        Connection::open(&path).unwrap().execute(SCHEMA, []).unwrap();
+        // the app's own table with its triggers: they call SQL functions the app registers (sql_functions.rs), so every write below proves a connection has them
+        crate::sql_functions::open(&path).unwrap().execute_batch(crate::sql_functions::tests::APP_SCHEMA).unwrap();
         (folder, path)
     }
 
@@ -189,10 +195,50 @@ pub(crate) mod tests {
     fn pythons_feedback_is_read_with_its_rows() {
         let (_folder, path) = database();
         let key = signature("s", "src");
-        Connection::open(&path).unwrap().execute("INSERT INTO reuse_trials VALUES(1,?1,'miss','x',?2)",
+        crate::sql_functions::open(&path).unwrap().execute("INSERT INTO reuse_trials VALUES(1,?1,'miss','x',?2)",
             params![key, r#"{"score":12,"rows":[["a","b","c"]],"output":"h"}"#]).unwrap();
         let hit = TrialCache::new(&path, 1, "s").lookup("src").unwrap();
         assert_eq!(hit, Hit { score: 12, rows: Some(vec![["a".into(), "b".into(), "c".into()]]) });
         assert_eq!(parse("null"), None);
+    }
+    #[test]
+    fn a_miss_is_written_through_the_apps_triggers_even_when_it_is_the_first_write_to_a_fresh_connection() {
+        // the failure a native search logged: "4 judged candidates were not remembered: no such function: payload_digest"
+        let (_folder, path) = database();
+        let cache = TrialCache::new(&path, 3, "scope");
+        for score in [10, 20, 30, 40] {
+            cache.record(&format!("int f(void) {{ return {score}; }}"), Some(score), false);
+        }
+        cache.flush();
+        let count: i64 = Connection::open(&path).unwrap().query_row("SELECT COUNT(*) FROM reuse_trials WHERE function_id=3", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 4);
+    }
+
+    #[test]
+    fn a_native_miss_never_replaces_an_exact_row_or_richer_evidence_but_refreshes_a_stale_score() {
+        let (_folder, path) = database();
+        let writer = crate::sql_functions::open(&path).unwrap();
+        let big = format!(r#"{{"score":12,"rows":[["{}","b","c"]],"output":"h"}}"#, "x".repeat(600)); // >= 512 bytes: the app stores it as a blob
+        for (source, outcome, feedback) in [("exact", "exact", "5".to_string()), ("rich", "miss", big.clone()), ("stale", "miss", "99".to_string())] {
+            writer.execute("INSERT INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(1,?1,?2,'earlier',?3)",
+                params![signature("s", source), outcome, feedback]).unwrap();
+        }
+        let kind = |source: &str| -> (String, String, String) {
+            writer.query_row("SELECT outcome, typeof(feedback), CASE WHEN typeof(feedback)='blob' THEN hex(feedback) ELSE feedback END FROM reuse_trials WHERE signature=?1", [signature("s", source)],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap()
+        };
+        assert_eq!(kind("rich").1, "blob", "the app's trigger moved the long feedback into text_payloads");
+        let before = kind("rich");
+        let cache = TrialCache::new(&path, 1, "s");
+        for source in ["exact", "rich", "stale", "new"] {
+            cache.record(source, Some(40), false);
+        }
+        cache.flush();
+        assert_eq!(kind("exact"), ("exact".to_string(), "text".to_string(), "5".to_string()));
+        assert_eq!(kind("rich"), before, "richer evidence is kept");
+        assert_eq!(kind("stale"), ("miss".to_string(), "text".to_string(), "40".to_string()));
+        assert_eq!(kind("new"), ("miss".to_string(), "text".to_string(), "40".to_string()));
+        // the rows Python kept are still read with their diff rows through the payload
+        assert_eq!(TrialCache::new(&path, 1, "s").lookup("rich").map(|hit| hit.score), Some(12));
     }
 }

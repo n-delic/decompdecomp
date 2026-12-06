@@ -33,6 +33,7 @@ mod deep_engine;
 mod deep_judge;
 mod deep_records;
 mod deep_trials;
+mod sql_functions;
 mod deep_permute;
 mod deep_rank;
 mod deep_lanes;

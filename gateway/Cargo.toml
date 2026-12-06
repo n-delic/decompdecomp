@@ -16,7 +16,7 @@ regex = "1"
 # Match the 5.0.9 decoder in the Python worker and keep the standalone gateway statically linked.
 capstone = { git = "https://github.com/capstone-rust/capstone-rs.git", rev = "58f44a4a3ef918c54ae7b123d3a7cde41d458f66", default-features = false, features = ["arch_arm", "arch_mips", "full", "std"] }
 sha2 = "0.10"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 getrandom = "0.2"
 fancy-regex = "0.14"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }

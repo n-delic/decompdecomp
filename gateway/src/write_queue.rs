@@ -126,6 +126,7 @@ fn writer_loop(rx: mpsc::Receiver<Command>) {
 
 fn commit_batch(path: &Path, attempts: &[AttemptRow], misses: &[MissRow]) -> rusqlite::Result<()> {
     let mut conn = Connection::open(path)?;
+    crate::sql_functions::register(&conn)?; // the triggers on the tables written here may call the app's SQL functions
     conn.busy_timeout(Duration::from_secs(30))?;
     let tx = conn.transaction()?;
     if !attempts.is_empty() {
