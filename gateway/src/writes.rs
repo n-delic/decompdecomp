@@ -32,11 +32,12 @@ use axum::http::HeaderMap;
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::native::{Native, Served};
 use crate::{bearer, Gateway};
 
-pub const TOOLS: [&str; 2] = ["add_note", "upvote_repair_example"];
+pub const TOOLS: [&str; 3] = ["add_note", "upvote_repair_example", "report_candidate_issue"];
 
 /// How long a write waits for another process's writer lock, and for SQLite's own lock: then it declines.
 const GATE: Duration = Duration::from_secs(3);
@@ -89,6 +90,7 @@ impl Writes {
         let plan = match tool {
             "add_note" => Plan::note(arguments)?,
             "upvote_repair_example" => Plan::vote(arguments)?,
+            "report_candidate_issue" => Plan::issue(arguments)?,
             _ => return None,
         };
         let connection = self.connection(&project.db)?;
@@ -101,6 +103,7 @@ impl Writes {
         let (text, write) = match plan {
             Plan::Note { text, function } => note(&mut connection, db, &slug, project.id, agent_id, &agent_name, &function, &text)?,
             Plan::Vote { id } => vote(&mut connection, db, project.id, agent_id, id)?,
+            Plan::Issue(ask) => issue(&mut connection, db, &slug, project.id, agent_id, &agent_name, &ask)?,
         };
         Some((Served { text, agent_id, agent_name, slug }, write))
     }
@@ -109,7 +112,20 @@ impl Writes {
 enum Plan {
     Note { text: String, function: String },
     Vote { id: i64 },
+    Issue(Issue),
 }
+
+/// report_candidate_issue's arguments, already checked against the app's own rules for them.
+struct Issue {
+    function: String,
+    revision: String,
+    issue: String,
+    reason: String,
+    alternative: String,
+}
+
+/// candidate_quality.ISSUES
+const ISSUES: [&str; 5] = ["uninitialized", "loop_mutation", "wrong_store", "wrong_value", "other"];
 
 /// Only these argument names: the app's own checks (and its errors) apply to any other.
 fn only(arguments: &Value, names: &[&str]) -> bool {
@@ -140,6 +156,28 @@ impl Plan {
             return None;
         }
         Some(Plan::Note { text: stripped.chars().take(NOTE_CHARS).collect(), function: function.to_string() })
+    }
+
+    /// candidate_quality.report up to its reads: strings, a supported issue, a reason of 10-600 characters, revisions
+    /// of 20 or 64 lowercase hex digits. What the app refuses it says itself.
+    fn issue(arguments: &Value) -> Option<Plan> {
+        let object = arguments.as_object()?;
+        let known = ["function", "revision", "issue", "reason", "alternative_revision"];
+        if !object.keys().all(|k| known.contains(&k.as_str())) {
+            return None;
+        }
+        let text = |key: &str| object.get(key)?.as_str().map(str::to_string);
+        let function = text("function")?;
+        let (revision, issue, reason) = (text("revision")?, text("issue")?, text("reason")?);
+        let alternative = if object.contains_key("alternative_revision") { text("alternative_revision")? } else { String::new() };
+        let reason = py_strip(&reason).to_string();
+        let hex = |value: &str| value.is_empty() || ((value.len() == 20 || value.len() == 64) && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        if function.is_empty() || function != function.trim() || revision.is_empty() || !ISSUES.contains(&issue.as_str())
+            || !(10..=600).contains(&reason.chars().count()) || !hex(&revision) || !hex(&alternative) || reason.contains('\0')
+        {
+            return None;
+        }
+        Some(Plan::Issue(Issue { function, revision, issue, reason, alternative }))
     }
 
     /// repair_search.upvote: a positive integer, exactly one argument.
@@ -425,6 +463,335 @@ fn vote(connection: &mut Connection, db_path: &Path, project_id: i64, agent_id: 
     Some((reply, json!({"kind": "vote", "example": id, "added": added > 0})))
 }
 
+// ------------------------------------------------------------------------------- report_candidate_issue
+
+/// Python's `json.dumps` of a string (ASCII only: everything else as \\uXXXX, astral characters as surrogate pairs).
+fn py_json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (' '..='~').contains(&c) => out.push(c),
+            c => {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The elements of a JSON array as the text they were written in, when the array is exactly what `json.dumps` writes
+/// ("[a, b]"): the app writes every value of this key that way, and a record it keeps is written back as it was.
+fn split_array(text: &str) -> Option<Vec<&str>> {
+    let inner = text.strip_prefix('[')?.strip_suffix(']')?;
+    if inner.is_empty() {
+        return Some(vec![]);
+    }
+    let (mut parts, mut start, mut depth, mut quoted, mut escaped) = (vec![], 0usize, 0i32, false, false);
+    let bytes = inner.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                quoted = false;
+            }
+        } else {
+            match b {
+                b'"' => quoted = true,
+                b'{' | b'[' => depth += 1,
+                b'}' | b']' => depth -= 1,
+                b',' if depth == 0 => {
+                    parts.push(&inner[start..i]);
+                    if bytes.get(i + 1) != Some(&b' ') {
+                        return None;
+                    }
+                    start = i + 2;
+                    i += 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    if quoted || depth != 0 {
+        return None;
+    }
+    parts.push(&inner[start..]);
+    Some(parts)
+}
+
+/// Whether `text` is written exactly as `json.dumps` writes a value: no whitespace but one space after each `,` and `:`,
+/// strings in ASCII with lowercase `\\uXXXX` escapes, numbers that are plain integers (so re-dumping it can't change it).
+fn dumped_by_python(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let (mut i, mut quoted) = (0, false);
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quoted {
+            match b {
+                b'"' => quoted = false,
+                b'\\' => {
+                    match bytes.get(i + 1) {
+                        Some(b'"' | b'\\' | b'n' | b'r' | b't' | b'b' | b'f') => i += 1,
+                        Some(b'u') => {
+                            let digits = bytes.get(i + 2..i + 6);
+                            if !digits.is_some_and(|d| d.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))) {
+                                return false;
+                            }
+                            // (Python writes \u escapes only for what it must: controls, DEL and non-ASCII)
+                            let code = u32::from_str_radix(std::str::from_utf8(digits.unwrap()).unwrap_or("0"), 16).unwrap_or(0);
+                            if (0x20..0x7f).contains(&code) {
+                                return false;
+                            }
+                            i += 5;
+                        }
+                        _ => return false,
+                    }
+                }
+                b' '..=b'~' => {}
+                _ => return false, // raw control or non-ASCII
+            }
+        } else {
+            match b {
+                b'"' => quoted = true,
+                b',' | b':' => {
+                    if bytes.get(i + 1) != Some(&b' ') {
+                        return false;
+                    }
+                    i += 1;
+                }
+                b' ' | b'\t' | b'\n' | b'\r' => return false,
+                // numbers with a point or an exponent (floats) are not copied
+                b'.' | b'+' | b'E' => return false,
+                b'e' if i > 0 && bytes[i - 1].is_ascii_digit() => return false,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    !quoted
+}
+
+/// The SHA-256 (hex) of an attempt's or a function's source column: the text itself, or the digest the app keeps a
+/// packed text under (its SHA-256, checked to have its payload).
+fn source_digest(db: &Connection, text: ValueRef, hash: ValueRef) -> Option<String> {
+    match hash {
+        ValueRef::Text(h) => {
+            let h = std::str::from_utf8(h).ok()?;
+            if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return None;
+            }
+            let there = db.query_row("SELECT 1 FROM text_payloads WHERE hash=?", [h], |_| Ok(())).optional().ok()?;
+            there.map(|_| h.to_string())
+        }
+        ValueRef::Null => match text {
+            ValueRef::Text(t) => Some(hex_of(&Sha256::digest(t))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn hex_of(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// candidate_quality.report: the concern recorded under the candidate's source hash, in the function's
+/// `candidate-quality:` setting (the newest four records), and the `investigation` event the dispatcher adds after it.
+#[allow(clippy::too_many_arguments)]
+fn issue(
+    connection: &mut Connection,
+    db_path: &Path,
+    slug: &str,
+    project_id: i64,
+    agent_id: i64,
+    agent_name: &str,
+    ask: &Issue,
+) -> Option<(String, Value)> {
+    let _gate = crate::deep_records::Gate::hold_within(db_path, GATE).ok()?;
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate).ok()?;
+    let found = tx
+        .query_row(
+            "SELECT f.id,f.project_id,f.name,f.status,f.best_source FROM functions f JOIN projects p ON p.id=f.project_id \
+             WHERE p.slug=? AND f.name=?",
+            params![slug, ask.function],
+            |row| {
+                let (bytes, packed) = match row.get_ref(4)? {
+                    ValueRef::Null => (Some(None), false),
+                    ValueRef::Text(t) => (Some(Some(t.to_vec())), false),
+                    ValueRef::Blob(b) => (Some(Some(b.to_vec())), true),
+                    _ => (None, false),
+                };
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, bytes, packed))
+            },
+        )
+        .optional()
+        .ok()?;
+    let (function_id, function_project, name, status, best, packed) = found?;
+    if function_project != project_id || name != ask.function || status != "open" {
+        return None;
+    }
+    let best = best?;
+    // (fn['best_source'] or ''): the text, or the packed text's SHA-256 it is stored under
+    let (best_digest, best_present) = match best {
+        None => (hex_of(&Sha256::digest(b"")), false),
+        Some(bytes) if packed && bytes.len() == 32 => (hex_of(&bytes), true),
+        Some(_) if packed => return None,
+        Some(bytes) => (hex_of(&Sha256::digest(&bytes)), !bytes.is_empty()),
+    };
+    // (the app asks for the helper's claim on it, expired or not)
+    tx.query_row("SELECT 1 FROM claims WHERE function_id=? AND agent_id=?", params![function_id, agent_id], |_| Ok(())).optional().ok()??;
+    let rows: Vec<(String, bool)> = {
+        let mut statement = tx
+            .prepare(
+                "SELECT source,source_hash,compiled,score FROM attempts WHERE function_id=? AND (source_hash IS NOT NULL OR source IS NOT NULL) \
+                 ORDER BY id DESC LIMIT 1000",
+            )
+            .ok()?;
+        let mut query = statement.query(params![function_id]).ok()?;
+        let mut rows = vec![];
+        while let Some(row) = query.next().ok()? {
+            let ok = match (row.get_ref(2).ok()?, row.get_ref(3).ok()?) {
+                (ValueRef::Integer(c), score) => c != 0 && !matches!(score, ValueRef::Null),
+                (ValueRef::Null, _) => false,
+                _ => return None,
+            };
+            let digest = source_digest(&tx, row.get_ref(0).ok()?, row.get_ref(1).ok()?).unwrap_or_default();
+            rows.push((digest, ok)); // (an empty digest never matches: the app's own error for such a row is not reproduced)
+        }
+        rows
+    };
+    // the attempts' ids, for the linked alternative
+    let ids: Vec<i64> = {
+        let mut statement = tx
+            .prepare("SELECT id FROM attempts WHERE function_id=? AND (source_hash IS NOT NULL OR source IS NOT NULL) ORDER BY id DESC LIMIT 1000")
+            .ok()?;
+        let found = statement.query_map(params![function_id], |row| row.get::<_, i64>(0)).ok()?.collect::<Result<_, _>>().ok()?;
+        found
+    };
+    if rows.iter().any(|(digest, _)| digest.is_empty()) {
+        return None; // (a packed text without its payload, a source of an odd type: the app's error)
+    }
+    let find = |value: &str, compiled: bool| rows.iter().position(|(digest, ok)| digest.starts_with(value) && (!compiled || *ok));
+    let bad = find(&ask.revision, false);
+    if bad.is_none() && !(best_present && best_digest.starts_with(&ask.revision)) {
+        return None;
+    }
+    let digest = bad.map_or_else(|| best_digest.clone(), |at| rows[at].0.clone());
+    let alternative = if ask.alternative.is_empty() { None } else { find(&ask.alternative, true) };
+    if !ask.alternative.is_empty() && alternative.map_or(true, |at| rows[at].0 == digest) {
+        return None;
+    }
+    let key = format!("candidate-quality:{function_id}");
+    let stored: Option<String> = tx
+        .query_row("SELECT value FROM settings WHERE key=?", [&key], |row| match row.get_ref(0)? {
+            ValueRef::Text(t) => Ok(String::from_utf8(t.to_vec()).ok()),
+            _ => Ok(None),
+        })
+        .optional()
+        .ok()?
+        .map(|v| v.ok_or(()))
+        .transpose()
+        .ok()?;
+    let kept_text = stored.unwrap_or_else(|| "[]".to_string());
+    let elements = split_array(&kept_text)?;
+    let mut previous: Option<Value> = None;
+    let mut others: Vec<&str> = vec![];
+    for element in &elements {
+        let record: Value = serde_json::from_str(element).ok()?;
+        let hash = record.as_object()?.get("source_hash")?.as_str()?;
+        if hash == digest {
+            if previous.is_none() {
+                previous = Some(record);
+            }
+        } else {
+            if !dumped_by_python(element) {
+                return None;
+            }
+            others.push(element);
+        }
+    }
+    // (every record of the same hash goes: `saved = [r for r in saved if r['source_hash'] != digest]`)
+    let empty = Value::Null;
+    let before = previous.as_ref().unwrap_or(&empty);
+    let mut linked: Vec<i64> = vec![];
+    if let Some(at) = alternative {
+        linked.push(ids[at]);
+    }
+    match before.get("alternatives") {
+        None => {}
+        Some(Value::Array(items)) => {
+            for item in items {
+                if !(item.is_i64() || item.is_u64()) {
+                    return None;
+                }
+                let id = item.as_i64()?;
+                if !linked.contains(&id) {
+                    linked.push(id);
+                }
+            }
+        }
+        _ => return None,
+    }
+    linked.truncate(3);
+    let review = match before.get("review") {
+        None => "pending".to_string(),
+        Some(Value::String(s)) => s.clone(),
+        _ => return None,
+    };
+    let corrected = match alternative {
+        Some(at) => ids[at].to_string(),
+        None => match before.get("corrected_attempt") {
+            None | Some(Value::Null) => "null".to_string(),
+            Some(value) if value.is_i64() || value.is_u64() => value.as_i64()?.to_string(),
+            _ => return None,
+        },
+    };
+    let item = format!(
+        "{{\"source_hash\": {}, \"issue\": {}, \"warning\": {}, \"agent\": {}, \"alternatives\": [{}], \"review\": {}, \"structured\": true, \"corrected_attempt\": {}}}",
+        py_json_string(&digest),
+        py_json_string(&ask.issue),
+        py_json_string(&ask.reason),
+        py_json_string(agent_name),
+        linked.iter().map(i64::to_string).collect::<Vec<_>>().join(", "),
+        py_json_string(&review),
+        corrected
+    );
+    let mut all: Vec<String> = others.iter().map(|s| s.to_string()).collect();
+    all.push(item);
+    let tail = &all[all.len().saturating_sub(4)..];
+    let value = format!("[{}]", tail.join(", "));
+    tx.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", params![key, value]).ok()?;
+    // candidate_quality's dispatcher: session_followups.investigation_completed
+    tx.execute(
+        "INSERT INTO events(project_id,agent_id,kind,detail,created_at) VALUES(?,?,?,?,?)",
+        params![project_id, agent_id, "investigation", "report_candidate_issue", now()],
+    )
+    .ok()?;
+    tx.commit().ok()?;
+    let reply = format!(
+        "Candidate issue recorded as a hypothesis, tied to revision {}. Best C, score and exact-match status unchanged. Release with notes when finished; agents and automatic repairs can continue while this concern is reviewed.",
+        &digest[..20]
+    );
+    Some((reply, json!({"kind": "issue", "function": name, "function_id": function_id})))
+}
+
 // ----------------------------------------------------------------------------------------------- the gateway
 
 impl Gateway {
@@ -501,6 +868,32 @@ mod tests {
         let long = "é".repeat(NOTE_CHARS + 10);
         let Some(Plan::Note { text, .. }) = plan(json!({"text": long, "function": "f"})) else { panic!() };
         assert_eq!(text.chars().count(), NOTE_CHARS);
+    }
+
+    #[test]
+    fn json_strings_are_written_as_python_writes_them() {
+        assert_eq!(py_json_string("a\"b\\c\n\t\u{1}\u{7f}"), "\"a\\\"b\\\\c\\n\\t\\u0001\\u007f\"");
+        assert_eq!(py_json_string("caf\u{e9} \u{2713} \u{1f600}"), "\"caf\\u00e9 \\u2713 \\ud83d\\ude00\"");
+    }
+
+    #[test]
+    fn an_array_is_split_only_when_it_is_what_json_dumps_writes() {
+        assert_eq!(split_array("[]"), Some(vec![]));
+        assert_eq!(split_array("[{\"a\": [1, 2], \"b\": \"x, y]\"}, {\"c\": \"\\\", \"}]"), Some(vec!["{\"a\": [1, 2], \"b\": \"x, y]\"}", "{\"c\": \"\\\", \"}"]));
+        assert_eq!(split_array("[1,2]"), None);
+        assert_eq!(split_array("{\"a\": 1}"), None);
+        assert_eq!(split_array("[{\"a\": 1]"), None);
+    }
+
+    #[test]
+    fn only_what_json_dumps_wrote_is_copied() {
+        assert!(dumped_by_python("{\"a\": [1, 2, true, null], \"b\": \"caf\\u00e9 \\n\"}"));
+        assert!(!dumped_by_python("{\"a\":1}"));
+        assert!(!dumped_by_python("{\"a\": 1.5}"));
+        assert!(!dumped_by_python("{\"a\": \"caf\u{e9}\"}"));
+        assert!(!dumped_by_python("{\"a\": \"\\u00E9\"}"));
+        assert!(!dumped_by_python("{\"a\": \"\\u0041\"}"));
+        assert!(!dumped_by_python("{ \"a\": 1}"));
     }
 
     #[test]

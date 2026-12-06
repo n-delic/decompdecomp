@@ -337,7 +337,8 @@ def routes(net, manager, settings, jobs=None) -> dict:
 
 # The tools the gateway answers itself (gateway/src/native.rs TOOLS).
 GATEWAY_TOOLS = ("get_claims", "list_functions", "project_info", "get_assembly", "get_context", "guide", "claim_function",
-                 "search_notes", "resolve_addresses", "get_function", "read_data", "add_note", "upvote_repair_example")
+                 "search_notes", "resolve_addresses", "get_function", "read_data", "add_note", "upvote_repair_example",
+                 "report_candidate_issue")
 
 
 def _hidden(net, helpers: dict) -> dict:

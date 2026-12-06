@@ -16,7 +16,7 @@ SESSIONS = """CREATE TABLE IF NOT EXISTS helper_sessions(
       id INTEGER PRIMARY KEY, helper_id INTEGER NOT NULL, project TEXT NOT NULL, kind TEXT NOT NULL,
       model TEXT NOT NULL, agent TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL,
       outcome TEXT NOT NULL DEFAULT '', task TEXT NOT NULL DEFAULT '')"""
-TABLES = ("notes", "events", "repair_example_votes")
+TABLES = ("notes", "events", "repair_example_votes", "settings")
 
 
 def text_of(reply):
@@ -26,13 +26,14 @@ def text_of(reply):
 def snapshot(net):
     return {"notes": [dict(r) for r in net.store.all("SELECT * FROM notes ORDER BY id")],
             "events": [dict(r) for r in net.store.all("SELECT * FROM events ORDER BY id")],
-            "repair_example_votes": [dict(r) for r in net.store.all("SELECT * FROM repair_example_votes ORDER BY example_id,agent_id")]}
+            "repair_example_votes": [dict(r) for r in net.store.all("SELECT * FROM repair_example_votes ORDER BY example_id,agent_id")],
+            "settings": [dict(r) for r in net.store.all("SELECT * FROM settings WHERE key LIKE 'candidate-quality:%' ORDER BY key")]}
 
 
 def restore(net, saved):
     with net.store.tx() as db:
         for table in TABLES:
-            db.execute(f"DELETE FROM {table}")
+            db.execute("DELETE FROM settings WHERE key LIKE 'candidate-quality:%'" if table == "settings" else f"DELETE FROM {table}")
             for row in saved[table]:
                 db.execute(f"INSERT INTO {table}({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
 
@@ -337,3 +338,133 @@ def test_the_app_does_its_part_of_a_reported_write(writing):
     # usage is counted like any call
     usage = {r["name"]: r["calls"] for r in s.net.store.all("SELECT name,calls FROM agent_tool_usage")}
     assert usage.get("add_note", 0) >= 1 and usage.get("upvote_repair_example", 0) >= 1
+
+
+# ------------------------------------------------------------------------------------ report_candidate_issue
+import hashlib  # noqa: E402
+import json  # noqa: E402
+
+REASON = "The loop never resets the counter, so it reads uninitialized data \u2014 caf\u00e9 \u2713 \U0001f600."
+
+
+def sha(source):
+    return hashlib.sha256(source.encode()).hexdigest()
+
+
+@pytest.fixture
+def attempts(writing):
+    """f: attempt 1 (score 10, the app's fixture), 2 (a long, packed source) and 3 (better)."""
+    s = writing
+    fn = s.net._function("f", "game")
+    s.sources = ["int f(){return 1;}"]
+    for score, source in ((7, "int f(){return 2; /* " + "x" * 700 + " */}"), (4, "int f(){return 3;}")):
+        s.net._record(fn, s.agent, score, source, 1)
+        s.sources.append(source)
+    return s
+
+
+def issue(s, **changes):
+    arguments = {"function": "f", "revision": sha(s.sources[0])[:20], "issue": "uninitialized", "reason": REASON}
+    arguments.update(changes)
+    return arguments
+
+
+def test_a_candidate_issue_is_recorded_exactly_as_the_app_records_it(attempts):
+    s = attempts
+    reply, saved, _ = both(s, "report_candidate_issue", issue(s))
+    assert text_of(reply).startswith("Candidate issue recorded as a hypothesis, tied to revision " + sha(s.sources[0])[:20])
+    record = json.loads(saved["settings"][0]["value"])[0]
+    assert record["source_hash"] == sha(s.sources[0]) and record["structured"] is True
+    assert saved["events"][-1]["kind"] == "investigation" and saved["events"][-1]["detail"] == "report_candidate_issue"
+    wait_report(s, 1)
+    assert s.reports[-1]["call"]["write"]["kind"] == "issue"
+
+
+@pytest.mark.parametrize("which", ["packed", "best", "full_hash"])
+def test_by_packed_source_best_source_or_full_hash(attempts, which):
+    s = attempts
+    revision = {"packed": sha(s.sources[1])[:20], "best": sha(s.sources[2])[:20], "full_hash": sha(s.sources[0])}[which]
+    both(s, "report_candidate_issue", issue(s, revision=revision))
+
+
+def test_with_a_linked_alternative_and_earlier_records(attempts):
+    s = attempts
+    fn = s.net._function("f", "game")
+    both(s, "report_candidate_issue", issue(s, alternative_revision=sha(s.sources[2])[:20]))
+    # the first record stays on the same hash and joins; another hash is kept beside it
+    call(s.gateway.url, s.token, "report_candidate_issue", issue(s, alternative_revision=sha(s.sources[2])[:20]))
+    both(s, "report_candidate_issue", issue(s, issue="other", reason="A different concern about the same candidate.",
+                                             alternative_revision=sha(s.sources[1])[:20]))
+    both(s, "report_candidate_issue", issue(s, revision=sha(s.sources[1])[:20], reason="Another candidate has a wrong store."))
+    # the app's older shape (capture(): no `structured`, another key order) and a review state are kept as written
+    key = "candidate-quality:" + str(fn["id"])
+    older = [{"source_hash": "b" * 64, "warning": "older \u00e9", "agent": "x", "alternatives": [9], "review": "resume"},
+             {"source_hash": sha(s.sources[2]), "warning": "w", "agent": "y", "alternatives": [1, 2, 3, 4], "review": "resume", "structured": True,
+              "issue": "other", "corrected_attempt": 3}]
+    with s.net.store.tx() as db:
+        db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps(older)))
+    both(s, "report_candidate_issue", issue(s, revision=sha(s.sources[2])[:20]))
+    both(s, "report_candidate_issue", issue(s, revision=sha(s.sources[0])[:20]))
+    both(s, "report_candidate_issue", issue(s, revision=sha(s.sources[1])[:20]))
+
+
+ISSUE_DECLINES = [
+    ("bad_issue", {"issue": "nonsense"}),
+    ("short_reason", {"reason": "too short"}),
+    ("long_reason", {"reason": "y" * 601}),
+    ("upper_hex", {"revision": "A" * 20}),
+    ("odd_length", {"revision": "a" * 21}),
+    ("empty_revision", {"revision": ""}),
+    ("unknown_revision", {"revision": "0" * 20}),
+    ("same_alternative", {"alternative_revision": "same"}),
+    ("unknown_alternative", {"alternative_revision": "1" * 20}),
+    ("no_such_function", {"function": "nowhere"}),
+    ("extra", {"project": "game"}),
+]
+
+
+@pytest.mark.parametrize("label,changes", ISSUE_DECLINES)
+def test_a_candidate_issue_the_app_refuses_is_the_apps_to_answer(attempts, label, changes):
+    s = attempts
+    changes = {k: (sha(s.sources[0])[:20] if v == "same" else v) for k, v in changes.items()}
+    arguments = issue(s, **changes)
+    start = snapshot(s.net)
+    from_app = call(s.app, s.token, "report_candidate_issue", arguments)
+    restore(s.net, start)
+    s.reached.clear()
+    from_gateway = call(s.gateway.url, s.token, "report_candidate_issue", arguments)
+    assert from_gateway == from_app
+    assert s.reached in (["report_candidate_issue"], [])
+    assert snapshot(s.net)["settings"] == start["settings"] or "recorded as a hypothesis" in text_of(from_app)
+
+
+def test_without_a_claim_or_on_a_matched_function_the_app_answers(attempts):
+    s = attempts
+    fn = s.net._function("f", "game")
+    for change in ("claim", "matched"):
+        start = snapshot(s.net)
+        with s.net.store.tx() as db:
+            if change == "claim":
+                db.execute("DELETE FROM claims WHERE function_id=?", (fn["id"],))
+            else:
+                db.execute("UPDATE functions SET status='matched', matched_source='int f(){return 1;}' WHERE id=?", (fn["id"],))
+        s.reached.clear()
+        from_gateway = call(s.gateway.url, s.token, "report_candidate_issue", issue(s))
+        assert s.reached == ["report_candidate_issue"] and "Report a quality concern" in text_of(from_gateway)
+        assert from_gateway == call(s.app, s.token, "report_candidate_issue", issue(s))
+        assert snapshot(s.net)["settings"] == start["settings"]
+        with s.net.store.tx() as db:  # (put it back for the next case)
+            db.execute("UPDATE functions SET status='open', matched_source=NULL WHERE id=?", (fn["id"],))
+            if change == "claim":
+                s.net.claim_row(s.agent, "game", "f")
+
+
+def test_records_it_cannot_copy_byte_for_byte_are_left_to_the_app(attempts):
+    s = attempts
+    fn = s.net._function("f", "game")
+    key = "candidate-quality:" + str(fn["id"])
+    with s.net.store.tx() as db:  # (written by hand, not by json.dumps: no way to keep it as it was)
+        db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, '[{"source_hash":"' + "c" * 64 + '"}]'))
+    s.reached.clear()
+    from_gateway = call(s.gateway.url, s.token, "report_candidate_issue", issue(s))
+    assert s.reached == ["report_candidate_issue"] and "recorded as a hypothesis" in text_of(from_gateway)

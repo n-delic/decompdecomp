@@ -9,8 +9,11 @@ compares them). Both tools change only rows in that database and nothing the app
   Nothing reads notes from a cache. The one thing the app's call also did, telling a recheck that is running that a
   foreground call changed the project (`Progress.foreground_changed`, in tools._tool_foreground), is `applied` here.
 - `upvote_repair_example`: a `repair_example_votes` row. Nothing but its readers' SQL counts votes.
+- `report_candidate_issue`: one `candidate-quality:<id>` setting and the `investigation` event the dispatcher
+  (`session_followups.investigation_completed`) adds afterwards; both are written in the gateway's transaction.
+  Nothing is kept in memory (`candidate_quality.records` reads the setting each time).
 Not here, and why: the tools that change what the app keeps or does more than a row (release_function and its claim
-bookkeeping, report_candidate_issue's source hashes and review state, share_knowledge's agreement and room sharing,
+bookkeeping, share_knowledge's agreement and room sharing,
 suggest, edit_context and rename_symbol, which publish files and drop caches, report_repair, report_data_region) stay with the app.
 """
 from __future__ import annotations
@@ -21,7 +24,7 @@ import threading
 log = logging.getLogger("decompdecomp")
 
 # (gateway/src/writes.rs TOOLS)
-WRITE_TOOLS = ("add_note", "upvote_repair_example")
+WRITE_TOOLS = ("add_note", "upvote_repair_example", "report_candidate_issue")
 
 
 def writers(net, helpers: dict) -> list[int]:

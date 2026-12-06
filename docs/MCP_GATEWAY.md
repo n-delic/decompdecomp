@@ -118,7 +118,7 @@ Each reply is exactly what the app's handler gives: the same SQL, Python's numbe
 
 ## Writes the gateway makes itself
 
-`gateway/src/writes.rs` answers `add_note` and `upvote_repair_example` by writing the project's database, as the
+`gateway/src/writes.rs` answers `add_note`, `upvote_repair_example` and `report_candidate_issue` by writing the project's database, as the
 app's handlers do, and reports each call so the app does the rest (`app/gateway_writes.py`).
 
 **Which writes can move.** What each candidate changes, from reading its handler (`tools.py`, `network.py`,
@@ -128,7 +128,7 @@ app's handlers do, and reports each call so the app does the rest (`app/gateway_
 |---|---|---|---|
 | `add_note` | `notes` (a row, or the helper's session note appended to) and an `events` row, one transaction | none: nothing caches notes (the revision triggers don't cover them, every reader runs its SQL); the saved folder is published by the autosave, which finds a new note through the `progress_dirty` triggers; a running recheck is told of a foreground change (`Progress.foreground_changed`) | yes |
 | `upvote_repair_example` | one `repair_example_votes` row | none | yes |
-| `report_candidate_issue` | a JSON record under `settings`, keyed by the hash of a candidate's source (payload text resolved through `text_payloads`), and the investigation hand-off (`session_followups`) | review state, resumed stalls (`claim_stalls.resume`) | not yet: the source hashing and the key order of its `json.dumps` are to be reproduced and compared |
+| `report_candidate_issue` | one JSON value under `settings` (`candidate-quality:<function id>`, the newest four records) and the `investigation` event the dispatcher adds afterwards | none: `records()` reads the setting each time; `session_followups.investigation_completed` is only that event; the claim-stall resume belongs to the user's review, not to the report | yes |
 | `report_repair` | classifies a captured example; reads `_pending_repair_classifications`, a per-helper memory | yes | no |
 | `report_data_region`, `suggest_boundary` | advisory records, and the investigators' completion in memory (`investigation_completed`) | yes | no |
 | `share_knowledge` | `knowledge` rows with agreement between models, saved-folder marks, and room sharing | proposals and rooms | no |
@@ -162,6 +162,14 @@ hears nothing from the app about them except on its routes:
   `add_note`). The autosave publishes the new note to the saved folder from the database's dirty mark, as it does for
   notes written by the permuter's child. A gateway without this (an older download) leaves `writers` unread, and a
   gateway given no `writers` by an older app writes nothing.
+
+**`report_candidate_issue` in detail.** The record is written as `json.dumps` writes it (`", "`, `": "`, ASCII
+escapes, the app's key order). The records already stored are kept as the text they were written in (the array must be
+exactly `json.dumps`'s: else the app answers), the record of the same source hash replaced, the newest four kept. The
+candidate is found as the app finds it: the newest 1,000 attempts with a source, a packed one by the SHA-256 it is stored
+under (checked to have its payload), the best C by its text or its packed digest; an alternative must be compiled and
+scored and differ. A function that isn't open, one the helper holds no claim on, an unknown revision, an issue or reason
+the app refuses and a stored value the gateway can't copy exactly are the app's, with its own error text.
 
 **What they decline** (left to the app, nothing written): `add_note` with an empty or blank text or one holding a NUL,
 the deep permuter's `Deep permuter:` summary (it replaces its predecessor) and the bookkeeping notes
@@ -324,3 +332,8 @@ the project snapshot where available. Export checks with their own reviewed imag
 through the private pipe. The Rust data judge checks standalone definitions and their pointers using the same
 read interface. A cartridge rebuild validates its saved placement against the original cartridge,
 then asks the Rust USO linker for the linked bytes and exact verdict before replacing the text.
+
+On a copy of a real project database with 43 stored records (885 MB), 150 `report_candidate_issue` calls (packed
+sources, 20- and 64-digit revisions, linked alternatives, non-ASCII and quoted reasons) gave the app's reply in 149
+cases and were refused by both in the other; the settings and events of the two copies were identical afterwards. Median
+6 ms.
