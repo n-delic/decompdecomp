@@ -1,4 +1,4 @@
-"""Bounded hypotheses from captured successes, using existing types and known callee bodies only."""
+"""Bounded hypotheses from captured successes, using existing types and callee evidence."""
 import json
 import re
 
@@ -14,9 +14,35 @@ TYPE = rf'(?:{INTEGER}|void|float|double|f32|f64|{IDENT})(?:\s*\*)*'
 PARAM = re.compile(rf'\s*(?P<type>{TYPE})\s*\b(?P<name>{IDENT})\s*')
 
 
+def _mips_callee_seed_evidence(store, project_id, names):
+    """Send a bounded seed signature and the instructions that can corroborate it."""
+    from .match_brief import signature
+
+    if not names:
+        return []
+    rows = store.all(
+        "SELECT name,seed,asm FROM functions WHERE project_id=? AND status='open' "
+        'AND gone_mark IS NULL AND seed IS NOT NULL AND asm IS NOT NULL '
+        'AND n_insns<=128 AND name IN (SELECT value FROM json_each(?)) ORDER BY name LIMIT 4',
+        project_id, json.dumps(names),
+    )
+    evidence = []
+    for row in rows:
+        declaration = signature(row['seed'], row['name'])
+        if not declaration.startswith('void ') or not row['asm']:
+            continue
+        # The record stays inside a comment, so existing families still see only
+        # matched definitions. Strip per-instruction address comments first.
+        asm = re.sub(r'/\*[^*\n]*\*/', '', row['asm'])
+        if '/*' in declaration or '*/' in declaration or '/*' in asm or '*/' in asm:
+            continue
+        evidence.append(f'/* decompdecomp MIPS callee seed: {declaration};\n{asm}\n*/')
+    return evidence
+
+
 def callee_evidence(net, proj, fn, source):
     """Generation-only evidence; never inserted into compiler headers or shared source."""
-    from ..candidate_scope import callees
+    from ..candidate_scope import _callee_names, callees
     if not hasattr(net,'store'):
         return ''
     rows = callees(net,proj,fn,source)
@@ -43,6 +69,13 @@ def callee_evidence(net, proj, fn, source):
                           lambda hit, result=proof['return_type']: hit[1] + result, text, count=1)
         if text and sum(map(len,parts))+len(text) <= 32000:
             parts.append(text)
+    if dict(proj).get('arch') == 'mips' and 0 < (dict(fn).get('n_insns') or 0) <= 64:
+        # Only short callers can currently use this evidence. A machine seed is
+        # lower confidence than matched C, even when its arguments are observed.
+        unmatched = sorted(set(_callee_names(fn, source)) - {row['name'] for row in rows})
+        for item in _mips_callee_seed_evidence(net.project_store(proj['id']), proj['id'], unmatched):
+            if sum(map(len, parts)) + len(item) <= 32000:
+                parts.append(item)
     return '\n'.join(parts)
 
 

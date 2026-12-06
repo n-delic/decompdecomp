@@ -115,3 +115,25 @@ def test_known_float_callee_writes_grow_the_buffer_without_changing_its_type():
     helper = 'void fill(float *p) { p[0]=1.0f; p[1]=2.0f; p[2]=3.0f; }'
     [candidate] = family(source, 'f', 'callee_buffer_extent', callees=helper)
     assert 'float result[3]; fill(result); use(result[0]);' in candidate
+
+
+def test_open_callee_seed_reaches_generation_as_assembly_evidence(tmp_path):
+    from tests.test_hosted import project
+
+    net = project(tmp_path, functions=3)
+    with net.store.tx() as db:
+        db.execute(
+            "UPDATE functions SET seed=?, asm=? WHERE name='f1'",
+            ("void f1(void *ctx, s32 bits, s32 count) {}", "/* 0 80001000 00000000 */ move $t0, $a2\n"),
+        )
+        db.execute(
+            "UPDATE functions SET status='matched', matched_source=? WHERE name='f2'",
+            ("s32 f2(void *ctx, s32 count) { return count; }",),
+        )
+    proj = net.store.one("SELECT * FROM projects WHERE slug='game'")
+    fn = net.store.one("SELECT * FROM functions WHERE name='f0'")
+    evidence = repairs.callee_evidence(net, proj, fn, "void f0(void) { f1(); f2(); }")
+    assert "/* decompdecomp MIPS callee seed: void f1(void *ctx, s32 bits, s32 count);" in evidence
+    assert "move $t0, $a2" in evidence and "80001000" not in evidence
+    assert set(repairs.definitions(evidence)) == {"f2"}
+    assert "f1" not in repairs.callee_evidence(net, proj, fn, "void f0(void) { f2(); }")
