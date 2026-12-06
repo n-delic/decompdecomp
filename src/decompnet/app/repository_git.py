@@ -123,7 +123,7 @@ def push(root, commit, upstream, log):
         log('Progress committed and pushed successfully.')
     except NetworkError:
         result['push_error'] = ('Commit '+commit+' is saved locally, but push failed. Check your Git credentials '
-                                'and upstream in a terminal, then click Verify, commit and push again. No force push was attempted.')
+                                'and upstream in a terminal, then push again from Version history and sharing. No force push was attempted.')
         log(result['push_error'])
     if result['pushed'] and branch and ref == 'refs/heads/'+branch:
         try:

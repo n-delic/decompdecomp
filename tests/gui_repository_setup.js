@@ -258,6 +258,12 @@ async function stalePathAndTimeoutRegression() {
 
 const markup=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/index.html'),'utf8');
 for(const id of ['repositoryAutoCommitGroup','repositoryScoreCommitGroup','repositoryAutoPushGroup','repositoryPublish'])assert.match(markup,new RegExp('id="'+id+'" hidden'),'Git settings must be hidden before the first status response');
+{ // One repository card: build files sit between saving and publishing, and only Publish pushes (two push buttons confused people).
+  const order=['repositoryAutoCommitGroup','repositoryDestination','repositoryAutoPushGroup','repositoryPublish'].map(id=>markup.indexOf('id="'+id+'"'));
+  assert.deepEqual([...order].sort((a,b)=>a-b),order);
+  assert.ok(markup.indexOf('id="repositoryDestination"')<markup.indexOf('</section>',markup.indexOf('id="repositorySync"')),'build files are part of Version history and sharing');
+  assert.ok(!markup.includes('repositoryCommitGo'));
+}
 
 (async () => {
   const fields = {};

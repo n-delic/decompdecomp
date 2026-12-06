@@ -1233,6 +1233,20 @@
                 <button class="ghost small-btn" id="repositoryScoreDetails" type="button" hidden>Pending improved functions</button>
                 <pre class="joblog" id="repositoryScoreCommitLog" hidden></pre>
               </div>
+              <div class="repository-auto-commit repository-build" id="repositoryDestination" hidden>
+                <h4>Build files</h4>
+                <p class="small muted">With automatic commits on, new matches reach the standalone build (<code>src/</code>, <code>build.json</code>) and the ByteMatch report on their own, at most once an hour. Update now to add them straight away; the changes are left for you to review, then push below.</p>
+                <p class="small mono" id="repositoryBuildPath"></p>
+                <input id="repositoryFolder" type="hidden">
+                <p class="small muted" id="repositorySyncHint">The app's own progress save never blocks this. Commit or move other edits in the checkout first.</p>
+                <div class="row" id="repositorySyncActions"><button class="ghost small-btn" id="repositorySyncGo" type="button">Verify and update build files</button><button class="ghost small-btn" id="repositorySyncStop" type="button" hidden>Stop</button></div>
+                <details class="repository-sync-help" id="repositorySyncHelp"><summary>How the build update works</summary><ul>
+                  <li>The build is checked in a private copy first: each function passes <code>build.py check</code> and the whole game rebuilds identically.</li>
+                  <li>Only app-generated sources change; your build setup and hand-written C are kept.</li>
+                  <li>Your checkout is only written once the check passes.</li>
+                </ul></details>
+                <pre class="joblog" id="repositorySyncLog" hidden></pre>
+              </div>
               <div class="repository-auto-commit" id="repositoryAutoPushGroup" hidden>
                 <label class="check"><input type="checkbox" id="repositoryAutoPush" aria-describedby="repositoryAutoPushAbout repositoryAutoPushState"><span>Automatically push commits to origin</span></label>
                 <label class="field"><span>Commits per push</span><input id="repositoryAutoPushThreshold" type="number" min="1" max="10000" step="1" value="10"></label>
@@ -1250,22 +1264,6 @@
                 <p><button class="ghost small-btn" type="button" id="repositoryForkGo" hidden>Set up a GitHub fork…</button> <button class="ghost small-btn" type="button" id="repositoryForkStop" hidden>Stop fork setup</button></p>
                 <pre class="joblog" id="repositoryForkLog" hidden></pre>
               </div>
-              <section id="repositoryDestination" hidden><h3>Update build files</h3><p class="small muted">Automatic commits save progress. To update the standalone C sources and build-based trackers such as ByteMatch, run a verified build sync here.</p><p class="small mono" id="repositoryBuildPath"></p>
-              <input id="repositoryFolder" type="hidden">
-              <p class="small muted" id="repositorySyncHint">App-saved progress can be committed. Other checkout edits must be committed or moved first.</p>
-              <div class="repository-sync-actions" id="repositorySyncActions">
-                <div><button class="primary small-btn" id="repositorySyncGo" type="button">Verify and update build files</button><p>Leave changes ready to review.</p></div>
-                <div><button class="ghost small-btn" id="repositoryCommitGo" type="button">Verify, commit and push</button><p>Save progress and push the current branch.</p></div>
-                <button class="ghost small-btn" id="repositorySyncStop" type="button" hidden>Stop</button>
-              </div>
-              <details class="repository-sync-help" id="repositorySyncHelp"><summary>How syncing works</summary><ul>
-                <li>A linked progress checkout includes matches, drafts, notes and settings. Newer helper work stays uncommitted.</li>
-                <li>A rebuildable export checks the build in a private copy before updating your checkout.</li>
-                <li>Updates app-generated sources; keeps your build setup and hand-written C.</li>
-                <li>Commit and push also saves portable progress and uses your configured upstream and Git credentials.</li>
-              </ul></details>
-              </section>
-              <pre class="joblog" id="repositorySyncLog" hidden></pre>
             </section>
           </div>
         </section>

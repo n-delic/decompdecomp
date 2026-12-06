@@ -71,7 +71,7 @@ class GuiMixin:
             # progress or curated source; export a separate disposable build tree.
             out = export_root / "source-export"
             if protected(out):
-                raise NetworkError("The export destination is a saved repository. Use Update build files to update it safely.")
+                raise NetworkError("The export destination is a saved repository. Use Verify and update build files under Version history and sharing to update it safely.")
         try:
             if group:
                 from ...rom.export_variants import export_game

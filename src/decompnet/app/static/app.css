@@ -2160,6 +2160,11 @@ body:has(.pwa-status:not([hidden])) { padding-bottom:80px; }
 .repository-auto-commit > .field { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-left:28px; font-size:12px; }
 .repository-auto-commit > .field input { width:95px; }
 .repository-auto-commit > button { margin-left:28px; }
+/* Build files has no checkbox to line up under: its text starts at the edge, like its heading. */
+.repository-build > h4 { margin:0; font-size:13px; }
+.repository-build > p, #repositorySyncHint { margin:0; max-width:65ch; }
+.repository-build > .row { margin:4px 0 0; }
+.repository-build > .repository-sync-help { margin-top:4px; padding-top:0; border-top:0; }
 #repositoryInit { margin:4px 0 16px; }
 #repositoryOriginGroup { padding:16px 0; border-bottom:1px solid var(--line-soft); }
 

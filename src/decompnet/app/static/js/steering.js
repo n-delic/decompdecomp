@@ -211,7 +211,6 @@ function loadRepositoryFolder(slug) {
   field.dataset.progressFolder = "";
   const setMode = progress => {
     $("repositorySyncGo").textContent = progress ? "Review saved progress" : "Verify and update build files";
-    $("repositoryCommitGo").textContent = progress ? "Commit and push" : "Verify, commit and push";
   };
   setMode(false);
   const defaultHint = "Commit or move any existing checkout changes first.";
@@ -3427,12 +3426,12 @@ $("repositorySyncStop").onclick = async () => {
   try { if (repositorySyncJob) await api("/api/job/cancel", {method:"POST", body:{id:repositorySyncJob}}); }
   catch (error) { showJobError($("repositorySyncLog"), error.message); }
 };
-async function syncRepository(commitPush = false) {
+async function syncRepository() {
   const log = $("repositorySyncLog"), button = $("repositorySyncGo"), stop = $("repositorySyncStop");
-  const finish = beginWork(log, "Verifying repository progress", [button, $("repositoryCommitGo")], "Repository sync finished.");
+  const finish = beginWork(log, "Verifying repository progress", [button], "Repository sync finished.");
   showJobError(log, "");
   try {
-    const {job} = await api("/api/repository-sync", {method:"POST", body:{slug:S.slug, folder:$("repositoryFolder").value.trim(), commit_push:commitPush}});
+    const {job} = await api("/api/repository-sync", {method:"POST", body:{slug:S.slug, folder:$("repositoryFolder").value.trim()}});
     repositorySyncJob = job; stop.hidden = false;
     const result = await followJob(job, log);
     log.textContent += result.mode === "progress"
@@ -3449,7 +3448,6 @@ async function syncRepository(commitPush = false) {
   finally { repositorySyncJob = null; stop.hidden = true; finish(); }
 }
 $("repositorySyncGo").onclick = () => syncRepository();
-$("repositoryCommitGo").onclick = () => syncRepository(true);
 
 
 $("sourcePrepReviewsRefresh").onclick = async () => {

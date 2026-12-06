@@ -1248,7 +1248,7 @@ A polished function keeps its **matched** badge and adds a badge in the map’s 
 New polishes retain that original in the local database. Older functions use their earliest saved matching attempt
 when available; if no earlier C was retained, the drawer says so. Switching versions protects unsaved editor changes.
 
-**How do I save and commit progress?** This fork creates a **full rebuildable decompilation repository**, with source and build scripts at its root and all app progress in `progress/`. New ROM imports create the local repository automatically where rebuildable export is supported. Creation verifies a complete byte-identical rebuild first. Use **Create rebuildable repository** in **Settings → Save your progress** for older projects or to retry a failed setup. Choose **Commit saved progress** to make the first commit, or enable automatic commits. Existing portable Git saves can be upgraded in place without replacing their history or origin. ROMs, extracted assembly/data and build output remain local and ignored by a source-file allowlist. Open the repository through **New project → Open a saved project**, supplying your own game copy; matches, drafts, names, notes, headers and compiler settings are restored and verified. Automatic commits update nested app progress while retaining the standalone build checkpoint. **Update build files → Verify, commit and push** integrates subsequent matches into the standalone source tree after another byte-identical full rebuild. Manual source edits remain protected. Commits stay local unless pushing is enabled.
+**How do I save and commit progress?** This fork creates a **full rebuildable decompilation repository**, with source and build scripts at its root and all app progress in `progress/`. New ROM imports create the local repository automatically where rebuildable export is supported. Creation verifies a complete byte-identical rebuild first. Use **Create rebuildable repository** in **Settings → Save your progress** for older projects or to retry a failed setup. Choose **Commit saved progress** to make the first commit, or enable automatic commits. Existing portable Git saves can be upgraded in place without replacing their history or origin. ROMs, extracted assembly/data and build output remain local and ignored by a source-file allowlist. Open the repository through **New project → Open a saved project**, supplying your own game copy; matches, drafts, names, notes, headers and compiler settings are restored and verified. Automatic commits update nested app progress while retaining the standalone build checkpoint. With automatic commits on, later matches reach the standalone source tree after another byte-identical full rebuild, at most once an hour; **Verify and update build files** does it at once. Manual source edits remain protected. Commits stay local unless pushing is enabled.
 
 **How do I pause saved match rechecks?** In **Settings → Saved progress**, turn on **Pause automatic rechecks of matched functions**. Automatic syncs across ROM projects keep judging new code and queue existing matches for later, including matches affected by saved source, header or compiler changes. The setting applies from the next sync. Turn it off to let the next sync process the queue.
 
@@ -1938,15 +1938,14 @@ The checkout, branch and origin are checked again before pushing, so a changed d
 
 For ROM projects with a decompdecomp export, choose its root in
 **Settings → Save your progress → Project folder** and save. The app detects the
-build and uses its `progress/` child for saves and automatic commits. Under
-**Update build files**, click **Verify, commit and push**. The app checks new matches
-in a private build, saves all portable progress under `progress/` (including drafts, names,
-notes, headers and compiler settings), commits those files and pushes the current branch
-to its configured upstream using your existing Git credentials. If the branch has no upstream
-and the checkout has exactly one remote, it pushes the same branch name there and records
-the upstream after a successful push. A new remote branch can be created this way. With
-several remotes, configure the intended upstream first. The result shows the commit
-and, for GitHub remotes, a link. **Verify and sync** still leaves changes for manual review.
+build and uses its `progress/` child for saves and automatic commits. Everything about
+the repository is in one place, **Version history and sharing**: automatic commits save
+progress, **Build files** adds new matches to the standalone build (on its own with
+automatic commits, at most once an hour, or at once with **Verify and update build files**,
+which leaves the changes for you to review), and **Push commits to origin** publishes them.
+Every build update is checked in a private copy first: each function passes `build.py check`
+and the whole game rebuilds identically. The app's own `progress/` save never blocks it;
+other edits in the checkout must be committed or moved first.
 
 Start with a clean checkout and a configured Git author. An existing upstream is respected;
 a checkout without one needs exactly one remote. If the remote
