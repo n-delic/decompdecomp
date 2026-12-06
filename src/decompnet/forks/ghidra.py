@@ -110,13 +110,15 @@ _OBJECTS: dict[str, threading.Lock] = defaultdict(threading.Lock)
 
 
 def decompile_object(obj: Path, cache_dir: Path, timeout: float = 900,
-                     types: tuple[str, dict[str, str]] | None = None) -> dict[str, str]:
+                     types: tuple[str, dict[str, str]] | None = None, packing: int = 1) -> dict[str, str]:
     """name -> decompiled C for every function in an object file (cached by the object's content, and the types).
     `types`: (a C header of the project's types, {symbol: type}) given to Ghidra first (DecompWtfExport), so the C
-    reads those symbols' fields by name; a type is a name, a pointer to it ("T *") or an array of it ("T[14]")."""
+    reads those symbols' fields by name; a type is a name, a pointer to it ("T *") or an array of it ("T[14]").
+    `packing`: the structures' packing, 1 (#pragma pack(1), as Watcom's games have it) or 0 (each field at its natural
+    alignment, as Visual C++ lays it out)."""
     digest = hashlib.sha1(obj.read_bytes())
     if types:
-        digest.update(json.dumps([types[0], sorted(types[1].items())]).encode())
+        digest.update(json.dumps([types[0], sorted(types[1].items())] + ([packing] if packing != 1 else [])).encode())
     key = digest.hexdigest()[:16]
     cache = cache_dir / f"{obj.stem}-{key}.json"
     with _OBJECTS[str(cache)]:
@@ -131,7 +133,7 @@ def decompile_object(obj: Path, cache_dir: Path, timeout: float = 900,
                     header, data = Path(given) / "types.h", Path(given) / "data.tsv"
                     header.write_text(types[0], encoding="utf-8")
                     data.write_text("".join(f"{sym}\t{t}\n" for sym, t in sorted(types[1].items())), encoding="utf-8")
-                    extra = (str(header), str(data))
+                    extra = (str(header), str(data), str(packing))
                 result = {row["name"]: row["c"] for row in _run_script(obj, "DecompWtfExport.java", timeout, extra=extra)}
         except ForkError:  # a draft is optional: none this time, and nothing cached, so it's tried again
             return {}

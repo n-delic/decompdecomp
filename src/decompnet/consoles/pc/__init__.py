@@ -454,6 +454,11 @@ class WindowsPC(Console):
 
     # Autopilot's drafts: Ghidra's made compilable, and exact ones for the tiny shapes Visual C++ makes (drafts.py)
     own_drafts = True
+
+    def draft_types(self, fp) -> dict | None:
+        """The types agents wrote in include/ and the globals declared with them (draft_types.py)."""
+        from .draft_types import draft_types
+        return draft_types(fp)
     own_tools = frozenset({"redraft", "search_flags"})
 
     def prepare_drafts(self, fp) -> str | None:

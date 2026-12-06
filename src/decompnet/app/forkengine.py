@@ -3433,7 +3433,8 @@ class ForkEngine:
                 console = consoles.get(cfg.get("platform") or "")
                 typed = console.draft_types(fp)  # (the project's own types for Ghidra: field names, not offsets)
                 found = ghidra.decompile_object(unit.target, fp.root / STATE / "ghidra",
-                                                types=(typed["header"], typed["data"]) if typed else None)
+                                                types=(typed["header"], typed["data"]) if typed else None,
+                                                packing=(typed or {}).get("packing", 1))
                 names = [meta.get("symbol") or fn["name"], *self._names(meta, fn)]
                 body = next((found[n] for n in names if n in found), None)
                 text = body and console.adapt_draft(body.strip())
