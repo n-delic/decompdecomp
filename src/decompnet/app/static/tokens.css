@@ -13,7 +13,7 @@
   --button-primary-bg: oklch(0.27 0.055 var(--brand-h));
   --button-primary-bg-hover: oklch(0.38 0.08 var(--brand-h));
   --button-primary-bg-pressed: oklch(0.2 0.014 var(--brand-h));
-  --button-primary-fg: oklch(0.9 0.175 var(--brand-h));
+  --button-primary-fg: oklch(0.75 0.13 var(--brand-h));
   --button-secondary-bg: oklch(0.94 0.009 var(--neutral-h));
   --button-secondary-bg-hover: oklch(0.91 0.01 var(--neutral-h));
   --button-secondary-border: oklch(0.62 0.012 var(--neutral-h));
@@ -37,8 +37,8 @@
   --color-brand-2: oklch(0.97 0.06 var(--brand-h));
   --color-brand-3: oklch(0.95 0.1 var(--brand-h));
   --color-brand-4: oklch(0.93 0.14 var(--brand-h));
-  --color-brand-5: oklch(0.9 0.175 var(--brand-h));
-  --color-brand-6: oklch(0.86 0.17 var(--brand-h));
+  --color-brand-5: oklch(0.75 0.13 var(--brand-h));
+  --color-brand-6: oklch(0.68 0.13 var(--brand-h));
   --color-brand-7: oklch(0.78 0.16 var(--brand-h));
   --color-brand-8: oklch(0.68 0.14 var(--brand-h));
   --color-brand-9: oklch(0.58 0.12 var(--brand-h));
@@ -53,7 +53,7 @@
   --color-info-11: oklch(0.42 0.12 245);
   --color-info-3: oklch(0.94 0.03 245);
   --color-info-9: oklch(0.58 0.14 245);
-  --color-mark-fill: oklch(0.9 0.175 var(--brand-h));
+  --color-mark-fill: oklch(0.75 0.13 var(--brand-h));
   --color-mark-text: oklch(0.2 0.014 var(--brand-h));
   --color-neutral-dark-1: oklch(0.17 0.008 var(--neutral-h));
   --color-neutral-dark-10: oklch(0.7 0.01 var(--neutral-h));
@@ -107,7 +107,7 @@
   --color-text-disabled: oklch(0.62 0.012 var(--neutral-h));
   --color-text-link: oklch(0.27 0.055 var(--brand-h));
   --color-text-link-visited: oklch(0.42 0.012 var(--brand-h));
-  --color-text-on-action: oklch(0.9 0.175 var(--brand-h));
+  --color-text-on-action: oklch(0.75 0.13 var(--brand-h));
   --color-text-on-destructive: #ffffff; /* Text on destructive fills; kept separate from on-action so dark mode can invert one without the other. */
   --color-text-on-inverse: oklch(0.985 0.006 var(--neutral-h));
   --color-text-primary: oklch(0.2 0.014 var(--neutral-h));
@@ -265,25 +265,25 @@
 }
 
 [data-theme="dark"] {
-  --button-primary-bg: oklch(0.9 0.175 var(--brand-h));
+  --button-primary-bg: oklch(0.75 0.13 var(--brand-h));
   --button-primary-bg-hover: oklch(0.93 0.14 var(--brand-h));
-  --button-primary-bg-pressed: oklch(0.86 0.17 var(--brand-h));
+  --button-primary-bg-pressed: oklch(0.68 0.13 var(--brand-h));
   --button-primary-fg: oklch(0.17 0.008 var(--brand-h));
   --button-secondary-bg: oklch(0.235 0.011 var(--neutral-h));
   --button-secondary-bg-hover: oklch(0.27 0.011 var(--neutral-h));
   --button-secondary-border: oklch(0.52 0.011 var(--neutral-h));
   --button-secondary-fg: oklch(0.94 0.008 var(--neutral-h));
-  --color-action-primary: oklch(0.9 0.175 var(--brand-h));
+  --color-action-primary: oklch(0.75 0.13 var(--brand-h));
   --color-action-primary-hover: oklch(0.93 0.14 var(--brand-h));
-  --color-action-primary-pressed: oklch(0.86 0.17 var(--brand-h)); /* In dark mode pressed goes lighter, toward the light source. */
+  --color-action-primary-pressed: oklch(0.68 0.13 var(--brand-h)); /* In dark mode pressed goes lighter, toward the light source. */
   --color-action-secondary: oklch(0.235 0.011 var(--neutral-h));
   --color-action-secondary-hover: oklch(0.27 0.011 var(--neutral-h));
   --color-action-secondary-pressed: oklch(0.3 0.011 var(--neutral-h));
-  --color-border-focus: oklch(0.9 0.175 var(--brand-h));
+  --color-border-focus: oklch(0.75 0.13 var(--brand-h));
   --color-border-strong: oklch(0.52 0.011 var(--neutral-h));
   --color-border-subtle: oklch(0.35 0.011 var(--neutral-h));
-  --color-focus: oklch(0.9 0.175 var(--brand-h));
-  --color-mark-fill: oklch(0.86 0.17 var(--brand-h));
+  --color-focus: oklch(0.75 0.13 var(--brand-h));
+  --color-mark-fill: oklch(0.75 0.13 var(--brand-h));
   --color-mark-text: oklch(0.17 0.008 var(--brand-h));
   --color-scrim: oklch(0.05 0.006 96 / 0.6);
   --color-selection: oklch(0.38 0.08 var(--neutral-h));
@@ -302,7 +302,7 @@
   --color-surface-raised: oklch(0.2 0.01 var(--neutral-h)); /* panels, interactive cards, sheets */
   --color-surface-sunken: oklch(0.17 0.008 var(--neutral-h)); /* wells, inputs on raised */
   --color-text-disabled: oklch(0.52 0.011 var(--neutral-h));
-  --color-text-link: oklch(0.9 0.175 var(--brand-h));
+  --color-text-link: oklch(0.75 0.13 var(--brand-h));
   --color-text-link-visited: oklch(0.78 0.16 var(--brand-h));
   --color-text-on-action: oklch(0.17 0.008 var(--brand-h)); /* Dark text on the lighter dark-mode brand fill; white would fail 4.5:1 on brand.8. */
   --color-text-on-inverse: oklch(0.17 0.008 var(--neutral-h));
@@ -320,25 +320,25 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --button-primary-bg: oklch(0.9 0.175 var(--brand-h));
+    --button-primary-bg: oklch(0.75 0.13 var(--brand-h));
     --button-primary-bg-hover: oklch(0.93 0.14 var(--brand-h));
-    --button-primary-bg-pressed: oklch(0.86 0.17 var(--brand-h));
+    --button-primary-bg-pressed: oklch(0.68 0.13 var(--brand-h));
     --button-primary-fg: oklch(0.17 0.008 var(--brand-h));
     --button-secondary-bg: oklch(0.235 0.011 var(--neutral-h));
     --button-secondary-bg-hover: oklch(0.27 0.011 var(--neutral-h));
     --button-secondary-border: oklch(0.52 0.011 var(--neutral-h));
     --button-secondary-fg: oklch(0.94 0.008 var(--neutral-h));
-    --color-action-primary: oklch(0.9 0.175 var(--brand-h));
+    --color-action-primary: oklch(0.75 0.13 var(--brand-h));
     --color-action-primary-hover: oklch(0.93 0.14 var(--brand-h));
-    --color-action-primary-pressed: oklch(0.86 0.17 var(--brand-h)); /* In dark mode pressed goes lighter, toward the light source. */
+    --color-action-primary-pressed: oklch(0.68 0.13 var(--brand-h)); /* In dark mode pressed goes lighter, toward the light source. */
     --color-action-secondary: oklch(0.235 0.011 var(--neutral-h));
     --color-action-secondary-hover: oklch(0.27 0.011 var(--neutral-h));
     --color-action-secondary-pressed: oklch(0.3 0.011 var(--neutral-h));
-    --color-border-focus: oklch(0.9 0.175 var(--brand-h));
+    --color-border-focus: oklch(0.75 0.13 var(--brand-h));
     --color-border-strong: oklch(0.52 0.011 var(--neutral-h));
     --color-border-subtle: oklch(0.35 0.011 var(--neutral-h));
-    --color-focus: oklch(0.9 0.175 var(--brand-h));
-    --color-mark-fill: oklch(0.86 0.17 var(--brand-h));
+    --color-focus: oklch(0.75 0.13 var(--brand-h));
+    --color-mark-fill: oklch(0.75 0.13 var(--brand-h));
     --color-mark-text: oklch(0.17 0.008 var(--brand-h));
     --color-scrim: oklch(0.05 0.006 96 / 0.6);
     --color-selection: oklch(0.38 0.08 var(--neutral-h));
@@ -357,7 +357,7 @@
     --color-surface-raised: oklch(0.2 0.01 var(--neutral-h)); /* panels, interactive cards, sheets */
     --color-surface-sunken: oklch(0.17 0.008 var(--neutral-h)); /* wells, inputs on raised */
     --color-text-disabled: oklch(0.52 0.011 var(--neutral-h));
-    --color-text-link: oklch(0.9 0.175 var(--brand-h));
+    --color-text-link: oklch(0.75 0.13 var(--brand-h));
     --color-text-link-visited: oklch(0.78 0.16 var(--brand-h));
     --color-text-on-action: oklch(0.17 0.008 var(--brand-h)); /* Dark text on the lighter dark-mode brand fill; white would fail 4.5:1 on brand.8. */
     --color-text-on-inverse: oklch(0.17 0.008 var(--neutral-h));
