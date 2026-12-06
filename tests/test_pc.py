@@ -4480,6 +4480,7 @@ def test_own_compiler_selection_never_crosses_targets(tmp_path, monkeypatch):
     assert scratch_pe.own_copy("14.2", 30137, "x64").version == "own-19.29.30137-x64"
     assert scratch_pe.own_copy("14.2", 30137, "arm64") is None
     make_vc(tmp_path, "19.29.30136.0", "VC/bin/Hostx64/x86")
+    kits.forget()  # (a build added inside a recorded copy is read when Setup records copies again: kits.compilers is kept)
     assert scratch_pe.own_copy("14.2", 30137, "x86").version == "own-19.29.30136"
     assert scratch_pe.own_copy("14.2", None, "x64").version == "own-19.29.30137-x64"
 

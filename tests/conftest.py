@@ -214,3 +214,13 @@ def _unbuffered_tool_counts(monkeypatch):
     write at once here. A test of the buffer itself sets FLUSH_SECONDS back up."""
     from decompnet.app import tool_policy
     monkeypatch.setattr(tool_policy, 'FLUSH_SECONDS', 0.0)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_kit_lookups():
+    """kits.compilers is kept between calls (a project asks it for every file); each test sets up its own copies, so
+    none may see the compilers an earlier test's copies gave."""
+    from decompnet import kits
+    kits.forget()
+    yield
+    kits.forget()

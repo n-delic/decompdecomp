@@ -77,6 +77,7 @@
     <label><input type="radio" name="platform" value="psp"><span>PSP</span></label>
     <label><input type="radio" name="platform" value="pc"><span>Windows PC</span></label>
     <label><input type="radio" name="platform" value="xbox"><span>Xbox</span></label>
+    <label><input type="radio" name="platform" value="xbox360"><span>Xbox 360</span></label>
     <label><input type="radio" name="platform" value="nds"><span>Nintendo DS</span></label>
     <label><input type="radio" name="platform" value="gba"><span>Game Boy Advance</span></label>
   </fieldset>
@@ -190,6 +191,16 @@
         <li><small>You get</small><b>A project of your game's functions</b><span>as C and C++ sources</span></li>
       </ol>
     </article>
+    <article class="pipeline" data-platform="xbox360" data-file="default.xex">
+      <h3><span class="pl-name">Xbox 360</span> <span class="status beta">Beta</span></h3>
+      <ol class="stations">
+        <li><small>Your file</small><b>Program or disc</b><span>a XEX2, its decrypted base image, or a disc image (converted with your own XexTool)</span></li>
+        <li><small>Split by</small><b>Ghidra</b><span>or the game's own function table, or a functions.jsonl map beside it</span></li>
+        <li><small>Built by</small><b>Your XDK</b><span>its PowerPC Visual C++, through wine on Linux and macOS; several copies compared to find the game's</span></li>
+        <li><small>Judged by</small><b>objdiff</b><span>per function</span></li>
+        <li><small>You get</small><b>A project of your game's functions</b><span>as C and C++ sources</span></li>
+      </ol>
+    </article>
     <article class="pipeline" data-platform="nds" data-file="game.nds">
       <h3><span class="pl-name">Nintendo DS</span> <span class="status beta">Beta</span></h3>
       <ol class="stations">
@@ -213,7 +224,7 @@
   </div>
 
   <p class="fineprint">1.0.3 rewrote most of the app, so every platform needs testing again. Try it on a game you own and <a href="https://github.com/RetroReversing/decompdecomp/issues">tell us how it went</a>.</p>
-  <p class="fineprint">Proprietary compilers (IDO, CodeWarrior, SN Systems, Visual C++) install only after you accept them in Setup. Also: 3DS, Switch and Xbox 360, through a fork of a community decomp repository.</p>
+  <p class="fineprint">Proprietary compilers (IDO, CodeWarrior, SN Systems, Visual C++) install only after you accept them in Setup. Also: 3DS and Switch, through a fork of a community decomp repository.</p>
   <p class="fineprint">For a MIPS public project without a matching build, an exported analysis of your own game can provide a separate local matching workspace. The public checkout stays intact; rebuilding the whole game with new matches is not available there yet.</p>
 </section>
 

@@ -79,8 +79,8 @@ it does too. Report issues at [RetroReversing/decompdecomp](https://github.com/R
 | PlayStation, PlayStation 2, PSP | Beta |
 | PlayStation 3 / 4 | Beta (your decrypted ELF; PS4 needs the Linux app) |
 | GameCube, Wii, Nintendo DS, Game Boy Advance | Beta |
-| Windows PC games, Original Xbox | Beta |
-| 3DS, Switch, Xbox 360 | Community decomps only |
+| Windows PC games, Original Xbox, Xbox 360 | Beta (Xbox 360: your own XDK) |
+| 3DS, Switch | Community decomps only |
 
 Which feature works where: [ROADMAP.md](ROADMAP.md).
 
