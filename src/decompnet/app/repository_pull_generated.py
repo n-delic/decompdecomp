@@ -86,6 +86,17 @@ def _merged_state(root, worktree, head, target):
     return state
 
 
+def _same_split(root, worktree):
+    """Whether this computer's generated asm/ and assets/ (ignored by Git) fit the merged build: they came from
+    splat.yaml, so only while the merge kept the same splat.yaml. Otherwise build.py extracts them again for the merged
+    layout: the other computer's export split overlays this one did not and renamed 315 functions, and the local asm
+    had none of those files (an N64 game's merge stopped on a missing .s)."""
+    mine, merged = root/'splat.yaml', worktree/'splat.yaml'
+    if not merged.is_file():
+        return True
+    return mine.is_file() and mine.read_bytes() == merged.read_bytes()
+
+
 def rebuild(net, slug, root, head, target, commit, report, check):
     """Install the project's matches into the merged build and rebuild it; return a commit with the reinstalled files,
     or raise NetworkError (the checkout is untouched) when the merged game differs from the original."""
@@ -108,9 +119,12 @@ def rebuild(net, slug, root, head, target, commit, report, check):
                 if source.is_file() and not (worktree/name).exists():
                     (worktree/name).parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(source, worktree/name)
-            for name in ('asm', 'assets'):
-                if (root/name).is_dir() and not (worktree/name).exists():
-                    shutil.copytree(root/name, worktree/name)
+            if _same_split(root, worktree):
+                for name in ('asm', 'assets'):
+                    if (root/name).is_dir() and not (worktree/name).exists():
+                        shutil.copytree(root/name, worktree/name)
+            else:
+                report('Origin\'s export has another layout; extracting its assembly from your copy of the game…')
             state = _merged_state(root, worktree, head, target)
             (worktree/repository_sync.STATE).write_text(json.dumps(state, indent=2) + '\n')
             check()
