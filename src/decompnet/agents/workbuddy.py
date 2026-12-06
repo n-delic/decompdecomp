@@ -31,6 +31,13 @@ ALIASES = {"default-model": "the account's default", "deep-model": "the stronges
 SIGNED_OUT = re.compile(r"authentication required|use /login", re.I)
 
 
+# CodeBuddy defers MCP tools: the model calls them through DeferExecuteTool({"tool": "mcp__decomp__...", ...}), so a
+# session allowed only mcp__decomp had every call denied ("requires approval") and never reached project_info.
+# DeferExecuteTool is allowed; the built-ins it could reach stay in DISALLOWED.
+DEFERRED = "DeferExecuteTool"
+ALLOWED = ["mcp__decomp", DEFERRED, "ToolSearch"]
+
+
 class WorkBuddy(ClaudeCode):
     id = "workbuddy"
     name = "WorkBuddy (CodeBuddy Code)"
@@ -75,6 +82,16 @@ class WorkBuddy(ClaudeCode):
         return self.signin
 
     def parse(self, event: dict, state: dict) -> list[tuple[str, str] | None]:
+        """As Claude Code's, but a DeferExecuteTool call shows as the decompdecomp tool it runs, and a signed-out
+        reply is an error."""
+        if event.get("type") == "assistant" and isinstance(event.get("message"), dict):
+            for c in event["message"].get("content", []):
+                if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == DEFERRED:
+                    args = c.get("input") if isinstance(c.get("input"), dict) else {}
+                    inner = next((v for v in args.values() if isinstance(v, str) and v.startswith("mcp__")), "")
+                    if inner:
+                        params = next((v for v in args.values() if isinstance(v, dict)), {})
+                        c.update(name=inner, input=params)
         return [("error", f"Not signed in to CodeBuddy. {self.signin}")
                 if item and item[0] == "text" and SIGNED_OUT.search(item[1]) else item
                 for item in super().parse(event, state)]
@@ -88,7 +105,7 @@ class WorkBuddy(ClaudeCode):
                                                               "headers": {"Authorization": f"Bearer {token}"}}}}),
                        encoding="utf-8")
         cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--mcp-config", str(cfg),
-               "--strict-mcp-config", "--permission-mode", "dontAsk", "--allowedTools", "mcp__decomp",
+               "--strict-mcp-config", "--permission-mode", "dontAsk", "--allowedTools", *ALLOWED,
                "--disallowedTools", DISALLOWED]
         model, _, effort = (model or "").partition("#")
         return cmd + (["--model", model] if model else []) + (["--effort", effort] if effort else []), {}

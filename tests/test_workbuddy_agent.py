@@ -48,3 +48,14 @@ def test_signed_out_is_a_fatal_error_with_the_signin():
     [(kind, said)] = w.parse_line(line, {})
     assert kind == "error" and "/login" in said and w.fatal(said)
     assert not w.fatal("rate limited, try again")
+
+
+def test_deferred_mcp_calls_are_allowed_and_shown_as_the_tool_they_run(tmp_path):
+    """CodeBuddy calls MCP tools through DeferExecuteTool: denied, a helper never reached project_info."""
+    w = agents.get("workbuddy")
+    cmd, _ = w.session_command("codebuddy", tmp_path, "http://127.0.0.1:1/mcp", "tok", "")
+    allowed = cmd[cmd.index("--allowedTools") + 1:cmd.index("--disallowedTools")]
+    assert "DeferExecuteTool" in allowed and "mcp__decomp" in allowed and "Bash" not in allowed
+    line = ('{"type":"assistant","message":{"content":[{"type":"tool_use","name":"DeferExecuteTool",'
+            '"input":{"params":{"detail":false},"toolName":"mcp__decomp__project_info"}}]}}')
+    assert ("tool", "project_info(False)") in w.parse_line(line, {})
