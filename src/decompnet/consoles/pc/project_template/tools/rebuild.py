@@ -35,6 +35,9 @@ XBE_MARK = 0x28  # where an Xbox game's view says where its XBE is (decompdecomp
 PADDING = b"\x90\xcc"  # what pads a function (Visual C++ 6's nops) or aligns the next one (the linker's int3)
 EH_CODE = ".text$x"  # the section Visual C++ puts a function's exception handler and unwind funclets in
 DATA_SYMBOL = re.compile(r"_?D_([0-9A-F]{8,16})")  # (_D_00402034 on 32-bit x86, D_140003000 on x64)
+# an import's name that is a symbol's too: a C name, or Visual C++'s decorated one for a C++ function or method
+# (?start@App@@QAEXXZ); any other goes by its DLL and index, as decompdecomp's analysis names them
+IMPORT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\?\S+")
 # symbols the C runtime defines as numbers, not places: __except_list is the thread's exception handler chain, fs:[0],
 # which every function with C++ exception handling (/GX) reads and writes
 ABSOLUTE = {"__except_list": 0}
@@ -91,9 +94,17 @@ class Program:
         return b"" if off is None else self.exe[off:off + n]
 
     def _imports(self, exe: bytes, at: int, base: int) -> dict[str, int]:
-        """__imp__<name> (x64: __imp_<name>) -> its import address table slot, as the project's analysis names them."""
+        """__imp__<name> (x64: __imp_<name>) -> its import address table slot, as the project's analysis names them
+        (decompdecomp's scratch._imports and import_symbol); a C++ name's (?start@App@@QAEXXZ, a method a DLL exports)
+        is __imp_?start@App@@QAEXXZ on both, as the compiler refers to it. functions.json written before the analysis
+        kept such a name says __imp__engine_3 for it: that stays as another name of its slot, so a project made then
+        rebuilds until it's imported again."""
+
+        def symbol(name: str) -> str:
+            return f"__imp_{'_' if not self.x64 and not name.startswith('?') else ''}{name}"
+
         out, rva = {}, struct.unpack_from("<I", exe, at + 24 + (120 if self.x64 else 104))[0]
-        width, form, ordinal, prefix = (8, "<Q", 1 << 63, "__imp_") if self.x64 else (4, "<I", 0x80000000, "__imp__")
+        width, form, ordinal = (8, "<Q", 1 << 63) if self.x64 else (4, "<I", 0x80000000)
         desc = base + rva
         while rva and len(d := self.read(desc, 20)) == 20 and d != bytes(20):
             lookup, _, _, name_rva, iat = struct.unpack("<IIIII", d)
@@ -105,15 +116,19 @@ class Program:
                     name = f"{Path(dll).stem}_{value & 0xFFFF}"
                 else:
                     name = self.read(base + (value & 0x7FFFFFFF) + 2, 256).split(b"\0", 1)[0].decode("latin-1")
-                out[f"{prefix}{name if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) else f'{Path(dll).stem}_{k}'}"] = \
-                    base + iat + width * k
+                    if not IMPORT_NAME.fullmatch(name):
+                        name = f"{Path(dll).stem}_{k}"
+                slot = base + iat + width * k
+                if name.startswith("?"):
+                    out.setdefault(symbol(f"{Path(dll).stem}_{k}"), slot)  # (how functions.json named it before)
+                out[symbol(name)] = slot
                 k += 1
             desc += 20
         return out
 
     def address(self, name: str) -> int | None:
         """The address a symbol names: a function, data by its address, an import (as C declares it too:
-        __imp__Sleep@4 is the slot of Sleep)."""
+        __imp__Sleep@4 is the slot of Sleep, __imp_?start@App@@QAEXXZ the slot of a method a DLL exports)."""
         if name in self.where:
             return self.where[name]
         if name in ABSOLUTE:
