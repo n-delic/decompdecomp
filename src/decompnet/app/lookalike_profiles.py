@@ -183,6 +183,24 @@ def proposals(source: str, pairs) -> list[tuple[int, int, str]]:
     return list(dict.fromkeys(out + float_proposals(source, pairs)))
 
 
+def grouped_proposals(source: str, pairs) -> list[list[tuple[int, int, str]]]:
+    """[[(start, end, text)]]: for each compiled value written by several C literals, all of them rewritten at once.
+    The compiler loads one such constant once (`lui $at, 0x4000` for two `2.0f`), so changing a single occurrence
+    builds a second load and leaves more instructions differing than before: no greedy single edit sees the
+    look-alike whose `2.0f, 2.0f` is `8.0f, 8.0f` (three twins of one constructor were matched by hand this way)."""
+    out = []
+    for pair in pairs:
+        edits = proposals(source, [pair])
+        if len(edits) > 1:
+            out.append(edits)
+    return out
+
+
+def options(source: str, pairs) -> list[list[tuple[int, int, str]]]:
+    """Edit lists the search tries in order: a repeated value changed everywhere, then each literal alone."""
+    return grouped_proposals(source, pairs) + [[edit] for edit in proposals(source, pairs)]
+
+
 MARKERS = 24  # literals one marked build tells apart
 MARK_RANGE = range(3, 120)  # marker magnitudes: small enough for a char-typed sum (an s8 `tmp + 275` built as 19)
 
@@ -262,13 +280,14 @@ def search(net, proj, fn, source: str, settings, first: Measure, budget: int):
         if not pairs:
             break
         improved = False
-        for start, end, text in proposals(source, pairs):
-            key = (source[:start].count('\n'), len(source[:start]) - source[:start].rfind('\n'), text)
+        for edits in options(source, pairs):
+            key = tuple((source[:start].count('\n'), len(source[:start]) - source[:start].rfind('\n'), text)
+                        for start, _, text in edits)
             if key in rejected:
                 continue
             if compiles >= budget:
                 break
-            candidate = source[:start] + text + source[end:]
+            candidate = _replace(source, edits)
             compiles += 1
             result = measure(net, proj, fn, candidate, settings)
             if result is not None and (result.exact or result.differing < current.differing):

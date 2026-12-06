@@ -298,3 +298,33 @@ def test_a_near_miss_under_the_donor_profile_gets_repair_children_judged_under_i
     assert ('new', ('-O1',), sm.DONOR_REPAIRS) in asked
     repaired = [(s, b) for s, source, b in tried if '/* repair' in source]
     assert repaired == [({'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O1']}, 0)]  # an exact child stops the rest
+
+
+def test_a_value_written_twice_is_changed_everywhere_before_one_at_a_time():
+    # two `2.0f` share one `lui $at, 0x4000`: editing one builds a second load and looks worse
+    source = 'a = 2.0f; b = 2.0f; c = 2.5f;'
+    pairs = [(0x40000000, 0x41000000), (0x40200000, 0x3F000000)]
+    first = lp.options(source, pairs)[0]
+    assert [text for _, _, text in first] == ['8.0f', '8.0f']
+    assert lp._replace(source, first) == 'a = 8.0f; b = 8.0f; c = 2.5f;'
+    assert len(lp.options(source, pairs)) == 1 + 3  # the group, then each literal alone
+
+
+def test_search_takes_the_grouped_edit_when_single_edits_get_worse(monkeypatch):
+    target_text = 'a = 8.0f; b = 8.0f;'
+
+    def measure(net, proj, fn, text, settings=None):
+        left = text.count('2.0f')
+        exact = text == target_text
+        # one literal changed alone builds a second constant: worse than the start
+        differing = 0 if exact else (1 if left == 2 else 5)
+        code = (0x3C010000 | (0x4100 if exact else 0x4000)).to_bytes(4, 'big') + bytes(4)
+        return lp.Measure(exact, 0 if exact else 40, code, set(), differing)
+
+    monkeypatch.setattr(lp, 'measure', measure)
+    target = (0x3C014100).to_bytes(4, 'big') + bytes(4)
+    proj, fn = {'big_endian': 1}, {'target': target}
+    source = 'a = 2.0f; b = 2.0f;'
+    first = measure(None, proj, fn, source)
+    out, result, compiles = lp.search(None, proj, fn, source, None, first, budget=10)
+    assert result.exact and out == target_text and compiles == 1
