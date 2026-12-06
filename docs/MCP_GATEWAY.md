@@ -41,6 +41,23 @@ the SQLite databases, read-only:
   say;
 - `get_context`: the unit's latest header, else the project's, from the compressed header store;
 - `guide`. The app sends every topic's text once per platform (`tool_reader.guides`), plus the tools' extended help.
+- `search_notes`, `resolve_addresses` and `get_function`'s `draft`, `matched`, `history` and (for a function that isn't
+  open) `summary` sections (`gateway/src/native/more.rs`). They read the project's database and the catalog's agent
+  names, and answer exactly as `network.py`, `app/address_lookup.py` and `app/agent_tokens.py` do. What each leaves to
+  the reader and the app:
+  - `search_notes`: a query whose empty answer Python would quote differently (both quote marks, a backslash, any
+    non-ASCII), a type other than a string, any other argument.
+  - `resolve_addresses`: a name the app's looser lookup finds (a symbol stored as `symbol@unit`, a name kept in a
+    function's meta, `Class::method`, a name with parameters or quotes, units), `context_function`, queries that
+    aren't printable ASCII or that are outside 1-20 names of 1-200 characters, an address past 64 bits.
+  - `get_function`: every other section, `summary` of an open function (its stub, closer-profile and neighbour-level
+    hints come from the app's analysis), `matched` over a page (40,000 characters once fenced) or read from an offset,
+    `history` longer than the page `limit` allows or read from an offset, a name that isn't exactly a stored name.
+- Not native, and why. `file_status`, `read_file`, `search_code` and `standins_for` answer forks only, which the gateway
+  never serves; for any other project the app says the tool isn't offered. `read_data` reads the original image and
+  decodes it with the console's symbol table and processor; `get_class`, `guess_struct` and `get_boundary_evidence`
+  run the disassembler and the analyses over every function (vtables, loads and stores through pointers, branch
+  targets). Those stay with the reader and the app until that analysis is in Rust.
 
 Each reply is exactly what the app's handler gives: the same SQL, Python's number formatting, `json.dumps` and
 `splitlines`, and its regular expressions (fancy-regex for the lookarounds). `tests/test_gateway_native.py` and
@@ -49,6 +66,11 @@ Each reply is exactly what the app's handler gives: the same SQL, Python's numbe
 - 2,410 of 2,410 `get_assembly`, `get_context` and `guide` calls agreed. That covers every function's default view,
   pages, symbol and mismatch focus, display columns hidden and kept, every unit's header, and every guide topic.
 - `get_assembly` took a median of 4.5 ms in the gateway, against 8.9 ms in an idle app.
+- On copies of two ROM projects (2,137 and 1,292 functions, 28,632 and 5,657 notes), 3,031 of 3,031 calls of
+  `search_notes`, `resolve_addresses` and `get_function` (`draft`, `matched`, `history`) agreed byte for byte (all
+  but 5 answered by the gateway; those were declined as above). Medians in an idle app: `resolve_addresses`
+  6.1 ms in the gateway against 11.4 ms, `get_function` 5.4 ms against 10.3 ms, `search_notes` 20 ms against 20 ms (SQLite's
+  scan of the notes decides that one; the gain is that it answers while the app is busy).
 
 - The app sends what only it knows over the gateway's standard input every second, and at once when a handshake
   or investigation starts (`app/tool_reader.py` routes):

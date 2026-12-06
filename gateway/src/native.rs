@@ -22,7 +22,19 @@ use sha2::{Digest, Sha256};
 
 /// Routes older than this are not trusted: the app may have stalled with a change unsent.
 const STALE: Duration = Duration::from_secs(5);
-pub const TOOLS: [&str; 6] = ["get_claims", "list_functions", "project_info", "get_assembly", "get_context", "guide"];
+pub const TOOLS: [&str; 9] = [
+    "get_claims",
+    "list_functions",
+    "project_info",
+    "get_assembly",
+    "get_context",
+    "guide",
+    "search_notes",
+    "resolve_addresses",
+    "get_function",
+];
+
+mod more;
 
 #[derive(Clone, Debug, Default)]
 pub struct Project {
@@ -395,6 +407,14 @@ impl Native {
             "project_info" => project_info(&db, project, arguments)?,
             "get_context" => get_context(&db, agent_id, &slug, project, arguments)?,
             "get_assembly" => get_assembly(&db, agent_id, &agent_name, &slug, project, &routes, arguments)?,
+            "get_function" => more::get_function(&db, &slug, arguments)?,
+            "resolve_addresses" => more::resolve_addresses(&db, agent_id, project, arguments)?,
+            "search_notes" if routes.catalog == project.db => more::search_notes(&db, &db, project, arguments)?,
+            "search_notes" => {
+                let catalog = self.connection(&routes.catalog)?;
+                let catalog = catalog.lock().unwrap();
+                more::search_notes(&db, &catalog, project, arguments)?
+            }
             "guide" => {
                 let guides = self.guides.lock().unwrap().clone()?;
                 guide(&guides, project, arguments)?

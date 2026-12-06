@@ -110,7 +110,7 @@ def test_leaves_the_rest_to_the_app(setup, case):
         routes["at"] = 0
         routes["assignments"] = {}
     elif case == "other_tool":
-        name, arguments = "search_notes", {"query": "x"}
+        name, arguments = "search_learnings", {"symptom": "x"}
     setup.state["routes"] = lambda: routes
     setup.gateway.changed()
     time.sleep(0.2)
