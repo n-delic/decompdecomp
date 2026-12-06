@@ -1896,6 +1896,16 @@ against libultraship built on a Mac with only the Command Line Tools. The kit co
 provided. Left: preempting a thread that never waits (counted, `port_thread_stalls`), RSP tasks handed to
 libultraship's renderer and mixer, the rest of the glue.
 
+### N64 port runs repeat with the same input
+
+Timing moved a port's random numbers and its uninitialised locals, so lockstep and frame comparisons drifted for no
+bug. On the console an idle thread calls libultra's `guRandom` whenever the CPU idles; the glue
+(`port_glue/threads.c`) and the WebAssembly host (`port_wasm/host.c`, the table's `port_idle_random_address`) draw
+exactly one number per retrace instead, paid by a game thread, and `PORT_IDLE_RANDOM=0` turns it off (for an emulator
+whose idle call is patched out). The game's C is compiled with `-ftrivial-auto-var-init=zero` (`IR_FLAGS`). Left: nothing registers the game's `guRandom` with the libultraship glue yet (`port_idle_random_function`, tested by the driver only), the
+browser build's host has no idle draw yet, and a game whose `guRandom` has no project name is not found (the table
+looks it up by name only). Neither has been run on a real game here.
+
 ### Library functions a person confirms, for the port
 
 The app names library functions only from full-size signature matches. A game built with a libultra version it

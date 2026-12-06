@@ -19,6 +19,12 @@ int osRecvMesg(OSMesgQueue *, OSMesg *, int);
 void osSetEventMesg(unsigned, OSMesgQueue *, OSMesg);
 void port_post_event(unsigned);
 unsigned long port_thread_stalls(void);
+void port_set_idle_random(int);
+void port_idle_random_function(unsigned (*)(void));
+unsigned long port_idle_random_draws(void);
+/* the game's libultra random-number function: the glue draws one per retrace as the console's idle thread would */
+static unsigned guRandom_calls;
+unsigned guRandom(void) { return ++guRandom_calls; }
 #define BLOCK 1
 #define NOBLOCK 0
 #define M(x) ((OSMesg){ .data32 = (x) })
@@ -99,10 +105,18 @@ static void boot_main(void *a) {
     osSetThreadPri(NULL, 10);
     if (osRecvMesg(&vq, &m, NOBLOCK) == -1) say("e");
     expect("events from a host thread", "wvvve");
+
+    /* the idle thread's guRandom, as one draw per retrace: three retraces, three draws, paid by a game thread */
+    if (guRandom_calls != 3 || port_idle_random_draws() != 3) { printf("FAIL idle random: %u calls\n", guRandom_calls); failures++; }
+    port_set_idle_random(0);  /* off: for lockstep against an emulator whose idle call is a no-op */
+    port_post_event(7);
+    osRecvMesg(&vq, &m, BLOCK);
+    if (guRandom_calls != 3) { printf("FAIL idle random still drawn when off\n"); failures++; }
     pthread_mutex_lock(&done_lock); done = 1; pthread_cond_signal(&done_cond); pthread_mutex_unlock(&done_lock);
 }
 
 int main(void) {
+    port_idle_random_function(guRandom);
     osCreateThread(&boot, 1, boot_main, NULL, NULL, 10);
     osStartThread(&boot);
     pthread_mutex_lock(&done_lock);

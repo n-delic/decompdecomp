@@ -64,6 +64,12 @@ typedef struct { unsigned address; void *func; } PortFunc;
 extern const PortFunc port_funcs[];
 extern const unsigned port_func_count;
 void port_trace(void);
+#ifndef PORT_WEB
+/* The game's random-number function (libultra's guRandom), found by name when the build made the function table
+   (port/wasm/build.py, function_table); 0 when the game has none. See idle_random below. */
+extern const unsigned port_idle_random_address;
+static void idle_random_draw(void);
+#endif
 
 /* The function at a console address: a function pointer in the game is that address. */
 static void port_preempt(void);
@@ -215,6 +221,9 @@ static void after_wake(PortThread *woken) {
 /* A safe point (an indirect call): if a thread woken from outside outranks this one, it runs now, as the N64's
    interrupt would have switched to it. */
 static void port_preempt(void) {
+#ifndef PORT_WEB
+    idle_random_draw();
+#endif
     if (self && running != self) {
         static int told;
         if (told++ < 3) {
@@ -812,12 +821,44 @@ unsigned port_ai_completions(void); /* audio.c */
 static void port_audio_interrupts(void) {
     for (unsigned n = port_ai_completions(); n; n--) post_event(EV_AI);
 }
+#ifndef PORT_WEB
+/* The console's idle thread. On the console a game's idle thread (the boot thread, at the lowest priority) often calls
+   guRandom in a loop, so the generator's state moves with however much the CPU had left over each frame: timing, which
+   no port repeats. On a PC nothing idles, and the draws either vanish or follow the host's scheduling. As a stand-in
+   the port draws exactly one number per retrace, the same count every run with the same input, whichever thread
+   runs the draw. The retrace only records that one is owed (it isn't a game thread, and the game's stack belongs to
+   the running one); the next safe point of a game thread pays it (port_preempt). PORT_IDLE_RANDOM=0 turns it off:
+   for comparing with an emulator whose idle call has been patched out, where the generator must not move on its own.
+   A game without a guRandom (port_idle_random_address 0) is left alone. */
+static volatile unsigned idle_random_owed;
+static unsigned long idle_random_draws; /* PORT_SEED_LOG: how many were drawn, said at each graphics task */
+static int idle_random_enabled(void) {
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("PORT_IDLE_RANDOM"); on = !(v && v[0] == '0'); }
+    return on && port_idle_random_address;
+}
+static void idle_random_owe(void) {
+    if (idle_random_enabled() && idle_random_owed < 4) __atomic_add_fetch(&idle_random_owed, 1, __ATOMIC_RELAXED);
+}
+static void idle_random_draw(void) {
+    static _Thread_local int drawing;
+    if (!self || drawing || !idle_random_owed || !booted) return;
+    drawing = 1; /* (the call goes through port_func, a safe point itself) */
+    while (idle_random_owed) {
+        __atomic_sub_fetch(&idle_random_owed, 1, __ATOMIC_RELAXED);
+        ((u32 (*)(w2c_game *))port_func(port_idle_random_address))(&game);
+        idle_random_draws++;
+    }
+    drawing = 0;
+}
+#endif
 static void dp_deliver(int force); /* the RSP's and RDP's held-back interrupts (osSpTaskStartGo) */
 static void retrace(void) {
     dp_deliver(1); /* a task's SP and DP interrupts are raised before the next retrace at the latest */
     vi_count++;
     cart_io_busy = 0;
 #ifndef PORT_WEB
+    idle_random_owe();
     if (getenv("PORT_RT64")) port_rt64_retrace(vi_count & 1);
 #endif
     ram_dumps("PORT_RAM_DUMPS", vi_count, 0);
@@ -991,7 +1032,7 @@ void w2c_env_osSpTaskStartGo(struct w2c_env *e, u32 task) {
         if (vtrace[gfx_tasks] > vi_target) vi_target = vtrace[gfx_tasks];
     }
 #endif
-    if (type == 1 && getenv("PORT_SEED_LOG")) fprintf(stderr, "SEEDS task %lu calls %lu\n", gfx_tasks, seed_calls);
+    if (type == 1 && getenv("PORT_SEED_LOG")) fprintf(stderr, "SEEDS task %lu calls %lu idle draws %lu\n", gfx_tasks, seed_calls, idle_random_draws);
     if (type == 1 && getenv("PORT_ORDER_LOG")) fprintf(stderr, "ORDER task %lu vi %lu\n", gfx_tasks, vi_count);
     if (type == 1) ram_dumps("PORT_FRAME_DUMPS", gfx_tasks, task);
     if (type == 1) {

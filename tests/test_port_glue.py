@@ -45,3 +45,24 @@ def test_the_kit_counts_what_the_glue_defines():
                                        "osSetEventMesg"} <= LIBULTRASHIP
     assert {_sdk_group(n) for n in GLUE_PROVIDES} == {"replaced"}
     assert "__osEventStateTab[OS_NUM_EVENTS] = {" in text  # a definition, not a tentative one (see the file)
+
+
+def test_the_glue_draws_one_random_number_per_retrace_in_place_of_the_idle_thread():
+    """On the console an idle thread calls guRandom whenever the CPU idles, so the generator moves with timing. The
+    glue owes one draw per VI event instead, paid by a game thread, and a switch turns it off (the driver counts the
+    calls, three retraces, then none with it off)."""
+    text = (GLUE / "threads.c").read_text(encoding="utf-8")
+    assert "port_idle_random_function" in text and "PORT_IDLE_RANDOM" in text
+    assert "port_set_idle_random" in text
+
+
+def test_a_game_with_no_random_function_links_and_runs(tmp_path):
+    """Nothing is registered by a game with no guRandom: the glue links and posts as before."""
+    if CC is None:
+        pytest.skip("No C compiler on this computer.")
+    main = tmp_path / "m.c"
+    main.write_text("void port_post_event(unsigned); int main(void) { port_post_event(7); return 0; }\n")
+    done = subprocess.run([CC, "-std=c11", "-pthread", "-o", str(tmp_path / "m"), str(main), str(GLUE / "threads.c")],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert subprocess.run([str(tmp_path / "m")], timeout=30).returncode == 0

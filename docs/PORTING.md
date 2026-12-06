@@ -797,6 +797,14 @@ the console and the port have apart: counted in retraces, a racing game's video-
 console and about 10 in the port, though they are the same 25, 25 and 21 graphics tasks on both: the console spends two
 to seven retraces on a frame where the port, with no CPU time to spend, spends one, so a scene is the same by game frame
 and not by retrace. `EMU_VI_LOG` lines now carry the retrace (`vi V`) as well as the task.
+Two things made runs differ with the same input, and both are now fixed. The console's idle thread calls libultra's
+`guRandom` whenever the CPU idles, so its state advances by timing, which no port repeats; the host (and the thread
+glue, `port_glue/threads.c`, once a port registers the game's `guRandom` with `port_idle_random_function`) draws exactly one number per retrace in its place, paid by a game thread at its next
+safe point, whatever the machine's load. `PORT_IDLE_RANDOM=0` turns it off, for comparing with an emulator whose idle
+call is patched to a no-op (the generator then moves only when the game calls it); `PORT_SEED_LOG` reports the draws.
+The game is found by the project's name `guRandom` (the function table's `port_idle_random_address`); the browser build
+doesn't draw yet. And the game's C is compiled with `-ftrivial-auto-var-init=zero`, so a local read before it is set
+starts at zero in every run instead of holding what the stack had.
 `PORT_VTIME_TRACE=file` replays the console's own pacing: the emulator's `EMU_TASK_LOG=file` writes the retrace the console was at when
 it started each graphics task, and the port, as each of those tasks starts, moves its virtual clock to that retrace and fires the
 retraces it is short of when the game next goes idle (they queue for it as they did while the console was busy). On a racing

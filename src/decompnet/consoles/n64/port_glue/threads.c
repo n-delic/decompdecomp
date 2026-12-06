@@ -86,6 +86,56 @@ static _Thread_local PortThread *self;   /* the game thread this host thread is,
 static unsigned long long ticks;
 static unsigned long stalls;
 
+/* The console's idle thread calls libultra's guRandom whenever the CPU idles, so the generator moves with timing,
+   which no port repeats. Here one number is drawn per retrace instead (the VI event, which port_post_event posts):
+   the same count every run. The post only records that one is owed; the next game thread to run pays it (lock held,
+   after it receives), so guRandom never runs beside a game thread. The port registers the game's guRandom with
+   port_idle_random_function (a game without one registers nothing; a weak reference would not link on a Mac).
+   PORT_IDLE_RANDOM=0 or port_set_idle_random(0) turns it off, for comparing with an emulator whose idle call is
+   patched out. */
+static uint32_t (*random_function)(void);
+#define PORT_EVENT_VI 7 /* OS_EVENT_VI */
+static int idle_random = -1;            /* -1: not asked yet */
+static unsigned idle_random_owed;
+static unsigned long idle_random_draws;
+
+static int idle_random_on(void) {
+    if (idle_random < 0) {
+        const char *v = getenv("PORT_IDLE_RANDOM");
+        idle_random = !(v && v[0] == '0');
+    }
+    return idle_random && random_function;
+}
+
+void port_idle_random_function(uint32_t (*fn)(void)) {
+    pthread_mutex_lock(&lock);
+    random_function = fn;
+    pthread_mutex_unlock(&lock);
+}
+
+void port_set_idle_random(int on) {
+    pthread_mutex_lock(&lock);
+    idle_random = on != 0;
+    idle_random_owed = 0;
+    pthread_mutex_unlock(&lock);
+}
+
+unsigned long port_idle_random_draws(void) {
+    pthread_mutex_lock(&lock);
+    unsigned long n = idle_random_draws;
+    pthread_mutex_unlock(&lock);
+    return n;
+}
+
+/* (lock held, by a game thread that has the CPU) */
+static void pay_idle_random(void) {
+    while (self && idle_random_owed) {
+        idle_random_owed--;
+        random_function();
+        idle_random_draws++;
+    }
+}
+
 static PortThread *find(OSThread *t) {
     for (PortThread *p = threads; p; p = p->next)
         if (p->os == t) return p;
@@ -313,6 +363,7 @@ int32_t osRecvMesg(OSMesgQueue *mq, OSMesg *msg, int32_t flag) {
     mq->first = (mq->first + 1) % mq->msgCount;
     mq->validCount--;
     after_wake(wake_one(mq));
+    pay_idle_random();
     pthread_mutex_unlock(&lock);
     return 0;
 }
@@ -329,6 +380,7 @@ void osSetEventMesg(OSEvent event, OSMesgQueue *mq, OSMesg msg) {
 void port_post_event(OSEvent event) {
     if (event >= OS_NUM_EVENTS) return;
     pthread_mutex_lock(&lock);
+    if (event == PORT_EVENT_VI && idle_random_on() && idle_random_owed < 4) idle_random_owed++;
     OSMesgQueue *mq = __osEventStateTab[event].queue;
     OSMesg msg = __osEventStateTab[event].msg;
     pthread_mutex_unlock(&lock);

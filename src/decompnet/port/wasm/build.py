@@ -51,7 +51,10 @@ IR_FLAGS = ["-target", "wasm32-freestanding", "-std=gnu17", "-DPORT_WASM=1", "-O
             "-fno-sanitize=all", "-ffreestanding", "-fno-strict-aliasing", "-fwrapv", "-Wno-everything",
             # zig cc defines _DEBUG at -O0: the game's `#ifdef _DEBUG` code (libultra's debug heap, its thread
             # checks) was compiled into the port, against headers without its fields
-            "-U_DEBUG"]
+            "-U_DEBUG",
+            # a local read before it is set (the console's stack held whatever the last call left, which a port can't
+            # repeat) starts at zero in every run, so a run with the same input plays the same each time
+            "-ftrivial-auto-var-init=zero"]
 # The console's C, not the native port's: memory here is the console's own 32-bit layout, where the matched C is
 # right, and a fix behind `#ifdef PORT` is for a 64-bit PC (one wrote a display list's address as 0 there: "no
 # meaning on PC", and the racing game's menu text sampled the wrong glyphs). PORT is defined only for a file that
@@ -1072,6 +1075,11 @@ def renames(lls: list[Path], fixed: list[str], library_names=None, history: dict
     return out
 
 
+# libultra's random-number function. A game's idle thread calls it whenever the CPU idles, so on the console its state
+# moves with timing; the host draws one number per retrace instead (host.c, idle_random), PORT_IDLE_RANDOM=0 off.
+IDLE_RANDOM = "guRandom"
+
+
 def function_table(header: str, fixed: list[str]) -> str:
     """funcs.c: the game's functions by console address, sorted, for calls through pointers (the host's port_func).
     A function the C declares void is listed through a wrapper that returns the $v0 word (adapt.py): called through
@@ -1105,7 +1113,8 @@ def function_table(header: str, fixed: list[str]) -> str:
              "static u32 port_v0(w2c_game* g) { u32 v; __builtin_memcpy(&v, g->w2c_memory.data + "
              f"0x{REGS + 16:X}u, 4); return __builtin_bswap32(v); }}", *wrappers, "const PortFunc port_funcs[] = {"]
     lines += [f"    {{0x{a:08X}u, (void *){c}}}, /* {n} */" for a, c, n in entries]
-    lines += ["};", f"const unsigned port_func_count = {len(entries)};"]
+    lines += ["};", f"const unsigned port_func_count = {len(entries)};",
+              f"const unsigned port_idle_random_address = 0x{where.get(IDLE_RANDOM, 0):08X}u; /* {IDLE_RANDOM}, or 0 */"]
     # one call from a recorded state (the host's PORT_CALL, app/behaviour.py): each function called with its own
     # types from MIPS's argument words, float registers and $v0 afterwards
     invokers.sort()

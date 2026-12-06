@@ -795,6 +795,22 @@ def test_the_build_leaves_debug_only_code_out():
     assert "-U_DEBUG" in IR_FLAGS
 
 
+def test_the_games_locals_start_at_zero_so_a_run_repeats():
+    """A local read before it is set held whatever the console's stack had; the port zeroes it in every run."""
+    from decompnet.port.wasm.build import IR_FLAGS
+    assert "-ftrivial-auto-var-init=zero" in IR_FLAGS
+
+
+def test_the_function_table_names_the_random_function_for_the_hosts_idle_stand_in():
+    """The host draws one guRandom per retrace in place of the console's idle thread (host.c, idle_random): the table
+    names it by the project's name for it, and gives 0 to a game that has none."""
+    header = "/* export: 'guRandom' */\nu32 w2c_game_guRandom(w2c_game*);\n"
+    assert "port_idle_random_address = 0x80002B50u" in function_table(header, ["guRandom 0x80002B50 func"])
+    assert "port_idle_random_address = 0x00000000u" in function_table(header, ["other 0x80002B50 func"])
+    host = (get("n64").port_kit.wasm / "host.c").read_text()
+    assert "idle_random_draw();" in host and "idle_random_owe();" in host and "PORT_IDLE_RANDOM" in host
+
+
 def test_a_data_named_call_target_keeps_its_llvm_function_declaration():
     from decompnet.port.wasm.beir import pin
     text = """@callback = global ptr @D_80001200
