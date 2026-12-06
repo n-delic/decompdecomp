@@ -124,6 +124,7 @@ def judge_share(log_text):
     return {'native': native, 'app': app, 'did_not_compile': failed, 'rejected': rejected}
 
 
+CRASH = re.compile(r'dyld|Library not loaded|Traceback|panicked|could not start', re.I)
 DELEGATED = re.compile(r"deep judge: delegated to the app's judge: (.+)")
 
 
@@ -444,6 +445,7 @@ def run_one(args):
         text = Path(gateway_log).read_text(errors='replace')
         result['judge'] = judge_share(text)
         result['delegated'] = delegated_reasons(text)
+        result['crash_lines'] = [line[:160] for line in text.splitlines() if CRASH.search(line)][:5]
         Path(gateway_log).unlink(missing_ok=True)
     result['log'] = log.lines[-40:]
     Path(args.out).write_text(json.dumps(result))
@@ -456,8 +458,11 @@ def bench(args):
     out = Path(args.out)
     (out / 'runs').mkdir(parents=True, exist_ok=True)
     env_base = dict(os.environ, DECOMP_WINDOW='0', DECOMP_TRAY='0', DECOMPNET_TOOLCHAINS=args.toolchains, PYTHONPATH=str(ROOT / 'src'),
-                    DECOMP_RUST_PREPASS=os.environ.get('DECOMP_RUST_PREPASS', ''), HOME=str(out / 'home'),
-                    DECOMP_PROCESS_NAMES='0')  # (named hard links of a uv-managed Python do not start: see the report)
+                    DECOMP_RUST_PREPASS=os.environ.get('DECOMP_RUST_PREPASS', ''), HOME=str(out / 'home'))
+    if args.process_names:
+        env_base.pop('DECOMP_PROCESS_NAMES', None)  # the app's own default (named children), to see whether they start
+    else:
+        env_base['DECOMP_PROCESS_NAMES'] = '0'  # (a named hard link of a uv-managed Python did not start before the fix)
     (out / 'home').mkdir(exist_ok=True)
     wrapper = out / 'gateway-wrapper.sh'  # the gateway's own stderr (which judge scored what) goes to a file per run
     wrapper.write_text('#!/bin/sh\nexec "$PARITY_GATEWAY" "$@" 2>>"$PARITY_GW_LOG"\n')
@@ -539,6 +544,7 @@ def main(argv=None):
             p.add_argument('--toolchains', default=str(Path.home() / 'Library' / 'Application Support' / 'decompnet' / 'toolchains'))
             p.add_argument('--parallel', type=int, default=4)
             p.add_argument('--rust-runs', type=int, default=2)
+            p.add_argument('--process-names', action='store_true', help="leave the app's process naming at its default instead of off")
             p.add_argument('--arms', default='python,rust', help='which searches to run: python, rust or both')
         else:
             p.add_argument('--slug', required=True)
