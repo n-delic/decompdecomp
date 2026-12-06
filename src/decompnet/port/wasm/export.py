@@ -37,6 +37,7 @@ from functools import wraps
 from pathlib import Path
 
 from ...network import NetworkError
+from . import options as opts
 
 KINDS = {"app": "a standalone app", "window": "a standalone app with its own window", "web": "a browser build", "miyoo": "a Miyoo Mini SD card folder", "steamdeck": "a Steam Deck folder", "retroid": "a Retroid Pocket (ROCKNIX) port", "android": "an Android APK", "ios": "an iPhone/iPad Xcode project"}
 PACKING = "Packing the export"
@@ -218,9 +219,11 @@ def _sign(app: Path) -> None:
             raise NetworkError(f"signing the app failed: {done.stderr.strip()[-400:]}")
 
 
-def package_app(program: Path, dest: Path, title: str, platform: str = sys.platform, sdl: Path | None = None) -> Path:
+def package_app(program: Path, dest: Path, title: str, platform: str = sys.platform, sdl: Path | None = None,
+                options: dict | None = None) -> Path:
     """The native program as an app for `platform` in `dest` (replaced): what the player opens. With `sdl` (the
-    `sdl3` toolchain's folder, macOS only) the app is the game itself, in a window of its own, SDL3 inside it."""
+    `sdl3` toolchain's folder, macOS only) the app is the game itself, in a window of its own, SDL3 inside it, with the
+    project's port options (options.py) as Resources/options.ini."""
     name, ident = _name(title), _ident(title)
     if dest.exists():
         shutil.rmtree(dest)
@@ -236,6 +239,8 @@ def package_app(program: Path, dest: Path, title: str, platform: str = sys.platf
             shutil.copy2(sdl / "LICENSE.txt", app / "Contents" / "Resources" / "SDL3-LICENSE.txt")
             _write(app / "Contents" / "Resources" / "port.env",
                    MAC_WINDOW_SETTINGS.format(title=" ".join(title.split()), ident=ident))
+            if options is not None:
+                _write(app / "Contents" / "Resources" / "options.ini", opts.for_window(options))
         else:
             shutil.copy2(program, app / "Contents" / "Resources" / "game")
             _write(app / "Contents" / "Resources" / "play.sh",
@@ -285,13 +290,23 @@ def _inspector_config(net, slug: str) -> dict | None:
         return None
 
 
+def _options(net, slug: str) -> dict | None:
+    """The project's port options (options.py); None where they can't be read (a store with no settings table)."""
+    try:
+        return opts.read(net, slug)
+    except Exception:  # noqa: BLE001  a project without a database row (a test, the command line): the defaults
+        return None
+
+
 def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: dict, rom_file: Path | None,
          inputs: dict, simd: bool = False, log=print, touch_layout: dict | None = None,
-         debug_tools: bool = True, inspector_config: dict | None = None) -> tuple[Path, Path]:
+         debug_tools: bool = True, inspector_config: dict | None = None,
+         options: dict | None = None) -> tuple[Path, Path]:
     """Build the game in the save `repo` (only what changed) and pack it as `kind` into `dest` (replaced): (the
     folder, what to open in it). `inputs`: what the build takes besides the save (play.inputs); `rom`: the game's
     title, region and SHA-1, for the handhelds' READMEs; `rom_file`: the ROM the Miyoo Mini's and the Steam Deck's
-    packs carry, or None (the player adds theirs). `debug_tools`: the browser build carries its inspector (web/inspector.js,
+    packs carry, or None (the player adds theirs). `options`: the project's port options (options.py), carried by the
+    browser build, the iPhone/iPad project and the window builds. `debug_tools`: the browser build carries its inspector (web/inspector.js,
     docs/PORTING.md); `inspector_config`: the project's watch list for it (inspector.for_web); a release leaves both out."""
     from ... import toolchains
     from . import android, build, ios, miyoo, retroid, steamdeck, web
@@ -307,7 +322,7 @@ def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: di
         build.Progress(log, steps).start(PACKING)
         log(f"packing {title} as an app for " + ("Apple Silicon and Intel Macs" if sys.platform == "darwin"
                                                   else "this computer") + (", in a window of its own" if sdl else ""))
-        return dest, package_app(program, dest, title, sdl=sdl)
+        return dest, package_app(program, dest, title, sdl=sdl, options=options)
     if kind == "miyoo":
         steps = (*miyoo.STEPS, PACKING)
         program = miyoo.build(repo, console=console, log=log, steps=steps, runtime_image=rom_file, **inputs)
@@ -329,7 +344,7 @@ def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: di
         build.Progress(log, steps).start(PACKING)
         log("packing the Retroid Pocket's port")
         version = " ".join(x for x in (rom.get("title"), rom.get("region"), rom.get("sha1") and f"SHA-1 {rom['sha1']}") if x)
-        folder = retroid.package(program, dest, title, version, rom_file)
+        folder = retroid.package(program, dest, title, version, rom_file, options=options)
         return folder, folder / "README.txt"
     if kind == "steamdeck":
         steps = (*steamdeck.STEPS, PACKING)
@@ -337,17 +352,17 @@ def make(repo: Path, kind: str, dest: Path, *, console: str, title: str, rom: di
         build.Progress(log, steps).start(PACKING)
         log("packing the Steam Deck's folder")
         version = " ".join(x for x in (rom.get("title"), rom.get("region"), rom.get("sha1") and f"SHA-1 {rom['sha1']}") if x)
-        folder = steamdeck.package(program, dest, title, version, rom_file)
+        folder = steamdeck.package(program, dest, title, version, rom_file, options=options)
         return folder, folder / "README.txt"
     steps = (*web.STEPS, PACKING)
     folder = web.build(repo, console=console, log=log, steps=steps, simd=simd, runtime_image=rom_file, **_game_c_only(inputs))
     build.Progress(log, steps).start(PACKING)
     if kind == "ios":
         log("packing the offline iPhone/iPad Xcode project")
-        return dest, ios.package(folder, dest, title, touch_layout=touch_layout)
+        return dest, ios.package(folder, dest, title, touch_layout=touch_layout, options=options)
     log("copying the browser build")
     folder = web.export(folder, dest, touch_layout=touch_layout, debug_tools=debug_tools,
-                        inspector_config=inspector_config)
+                        inspector_config=inspector_config, options=options)
     _write(folder / "README.txt", README_WEB.format(title=title) + (README_WEB_SIMD if simd else ""))
     return folder, folder / "index.html"
 
@@ -372,7 +387,8 @@ def export(net, slug: str, kind: str, log=print, simd: bool = False, release: bo
     folder, path = make(repo, kind, out / kind, console=console, title=title, rom=cfg.get("rom", {}),
                         rom_file=rom_file, inputs=inputs, simd=simd, log=log,
                         touch_layout=_touch_layout(net, slug) if kind in touch.EXPORT_KINDS else None,
-                        debug_tools=not release, inspector_config=None if release or kind != "web" else _inspector_config(net, slug))
+                        debug_tools=not release, inspector_config=None if release or kind != "web" else _inspector_config(net, slug),
+                        options=_options(net, slug))
     files = sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
     size = sum((folder / f).stat().st_size for f in files)
     log(f"exported {KINDS[kind]} to {path} ({len(files)} files, {size / 1e6:.1f} MB)"
@@ -503,6 +519,6 @@ def export_from_save(repo: Path, kind: str, out: Path, ultralib: bool = False, l
     folder, path = make(repo, kind, Path(out).resolve(), console=data.get("console") or "n64", title=title,
                         rom=data.get("rom") or {}, rom_file=None, inputs=inputs, simd=bool(data.get("simd")), log=log,
                         touch_layout=data.get("touch"), debug_tools=bool(data.get("debug_tools", True)),
-                        inspector_config=data.get("inspector"))
+                        inspector_config=data.get("inspector"), options=data.get("options"))
     log(f"exported {KINDS[kind]} to {path}")
     return folder

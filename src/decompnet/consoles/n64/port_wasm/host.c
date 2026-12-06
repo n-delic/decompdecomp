@@ -1187,6 +1187,7 @@ static int8_t stick_x, stick_y;
 int port_live_input(uint16_t *buttons, int8_t *x, int8_t *y); /* live.c: the keyboard, with PORT_LIVE */
 void port_live_start(void);
 void port_live_gate(unsigned long next, const uint8_t *ram); /* live.c: PORT_LOCKSTEP parks here before retrace `next` until the viewer allows it */
+__attribute__((weak)) void port_live_tick(void) {} /* live.c: the window shows the picture again between retraces ("60 fps"); the other hosts: nothing */
 void port_live_pump(void); /* live.c: the main thread's turn at the window (PORT_WINDOW), every retrace */
 void port_live_app(const char *argv0); /* live.c: an exported app's settings, when no ROM is named */
 const char *port_live_rom(void);        /* live.c: the ROM the player chooses in the window */
@@ -2346,6 +2347,7 @@ static void wait_retrace(void) {
     while ((time = monotonic_us()) < deadline) {
         uint64_t left = deadline - time;
         usleep((useconds_t)(left < 1000 ? left : 1000));
+        port_live_tick();
         dp_deliver(0);
         port_audio_interrupts();
     }

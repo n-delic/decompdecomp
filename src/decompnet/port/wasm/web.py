@@ -352,11 +352,12 @@ def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out
 
 
 def export(web: Path, dest: Path, touch_layout: dict | None = None, *, debug_tools: bool = False,
-           inspector_config: dict | None = None) -> Path:
+           inspector_config: dict | None = None, options: dict | None = None) -> Path:
     """The browser build's files (no ROM, no saves) copied to `dest` (replaced), ready to serve.
     `touch_layout`: when given, written as `touch.json` (touch.py) for phones and tablets (and iOS).
     `debug_tools`: carry the page's inspector (`inspector.js`, with `inspector.json`: `inspector_config`, the project's
-    watch list as inspector.for_web makes it): F3 opens it over the game. A release export leaves it out."""
+    watch list as inspector.for_web makes it): F3 opens it over the game. A release export leaves it out.
+    `options`: the project's port options (options.py), written as `options.json` for the page to read."""
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
@@ -364,7 +365,7 @@ def export(web: Path, dest: Path, touch_layout: dict | None = None, *, debug_too
         simd = json.loads((web / "build.json").read_text(encoding="utf-8")).get("simd")
     except (OSError, ValueError, AttributeError):  # no build.json, or not one this writes: no SIMD modules
         simd = False
-    for name in ("index.html", "play.js", "gl.js", "touch.js", "touch.json", "settings.js", "runtime.js", "build.json",
+    for name in ("index.html", "play.js", "gl.js", "touch.js", "touch.json", "settings.js", "pacing.js", "runtime.js", "build.json",
                  "game-web.wasm", "host-web.wasm", ASYNCIFY, *(SIMD.values() if simd else ())):
         if (web / name).is_file():
             shutil.copyfile(web / name, dest / name)
@@ -373,6 +374,9 @@ def export(web: Path, dest: Path, touch_layout: dict | None = None, *, debug_too
     if touch_layout is not None:
         from . import touch
         native._write(dest / "touch.json", json.dumps(touch.for_web(touch_layout)) + "\n")
+    if options is not None:
+        from . import options as opts
+        native._write(dest / "options.json", json.dumps(opts.for_web(options)) + "\n")
     if debug_tools and (web / "inspector.js").is_file():
         shutil.copyfile(web / "inspector.js", dest / "inspector.js")
         from . import inspector

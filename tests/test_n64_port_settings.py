@@ -22,6 +22,7 @@ int main(int argc, char **argv) {
     fputs("fullscreen=ON\nvolume=30\nsmooth=NOPE\nunknown=1\n", f);
     fclose(f);
     ps_load(file);
+    ps_options("/nonexistent/options.ini");        /* the project's options: none here, nothing changes (test_port_options.py) */
     assert(ps_value("fullscreen") == 1);           /* read */
     assert(ps_value("volume") == 3);               /* the index of "30" */
     assert(ps_value("smooth") == 0);               /* a value that isn't a choice is ignored */

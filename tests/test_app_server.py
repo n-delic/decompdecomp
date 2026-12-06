@@ -366,6 +366,24 @@ def test_port_recompile_discovery_reuses_the_project_job(app, tmp_path, monkeypa
     assert status["result"] == {"added": ["recompile-rom", 42, address]}
 
 
+def test_port_options_are_read_saved_and_checked_per_project(app, tmp_path):
+    client, net, _ = app
+    slug, other = "options-one", "options-two"
+    for name in (slug, other):
+        root = tmp_path / name
+        root.mkdir()
+        with net.project_registration(slug=name, name=name, description="", arch="mips",
+                                      big_endian=True, root=root, config={"kind": "rom"}):
+            pass
+    path, headers = "/api/port-options", {"X-Decomp": "1"}
+    first = client.get(path, params={"slug": slug}).json()
+    assert first["options"]["fps60"] == "OFF" and {row["key"] for row in first["rows"]} >= {"fps60"}
+    assert client.post(path, headers=headers, json={"slug": slug, "options": {"fps60": "ON"}}).json()["options"]["fps60"] == "ON"
+    assert client.post(path, headers=headers, json={"slug": slug, "options": {"fps60": "MAYBE"}}).status_code == 400
+    assert client.get(path, params={"slug": slug}).json()["options"]["fps60"] == "ON"
+    assert client.get(path, params={"slug": other}).json()["options"]["fps60"] == "OFF"
+
+
 def test_port_export_selections_and_batch_are_scoped_to_the_project(app, tmp_path, monkeypatch):
     from decompnet.network import NetworkError
     from decompnet.port.wasm import export

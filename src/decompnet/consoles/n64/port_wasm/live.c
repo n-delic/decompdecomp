@@ -50,6 +50,7 @@ static int window; /* PORT_WINDOW: window/sdl.c has the calls below */
 int port_sdl_start(void);
 const char *port_sdl_rom(void);
 void port_sdl_pump(void);
+void port_sdl_tick(void);
 void port_sdl_frame(const uint8_t *rgb, int w, int h);
 int port_sdl_input(uint16_t *buttons, int8_t *x, int8_t *y);
 void port_sdl_audio(const int16_t *lr, int frames, int hz);
@@ -235,6 +236,8 @@ void port_live_app(const char *argv0) {
     }
     fclose(f);
     const char *app = getenv("PORT_APP"), *home = getenv("HOME");
+    snprintf(path, sizeof path, "%s/../Resources/options.ini", exe); /* the project's port options (options.py) */
+    setenv("PORT_OPTIONS", path, 0);
     if (!app || !*app || strchr(app, '/') || !home) return;
 #ifdef __APPLE__
     snprintf(path, sizeof path, "%s/Library/Application Support/%s", home, app);
@@ -298,6 +301,12 @@ const char *port_live_rom(void) {
 /* The host's main thread, every retrace: the window's events and drawing (window/sdl.c); nothing for the browser. */
 void port_live_pump(void) {
     if (window) port_sdl_pump();
+}
+
+/* The host's main thread, between retraces, while it waits for the next one: the window shows the picture again when
+   the screen is due one ("60 fps", window/sdl.c). Nothing for the browser view. */
+void port_live_tick(void) {
+    if (window) port_sdl_tick();
 }
 
 void port_live_frame(const uint8_t *rgb, int w, int h) {

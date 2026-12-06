@@ -65,7 +65,7 @@ def register(app: App) -> None:
                         return fn(slug, request, data)  # Metadata is published by autosave, without another recheck here.
                     if request.method == "POST" and request.url.path in (
                         '/api/try', '/api/cross-game/run', '/api/reconcile-matches', '/api/reimport', '/api/code-audit', '/api/missed-functions',
-                        '/api/permuter/function', '/api/deep-permuter', '/api/play', '/api/play-export', '/api/port-export-options', '/api/port-touch', '/api/recompile',
+                        '/api/permuter/function', '/api/deep-permuter', '/api/play', '/api/play-export', '/api/port-export-options', '/api/port-touch', '/api/port-options', '/api/recompile',
                     ):
                         return fn(slug, request, data)  # The worker synchronizes; return its job without waiting.
                     if request.method == "GET" or request.url.path == "/api/permuter/pass":
@@ -106,7 +106,7 @@ def register(app: App) -> None:
                         return response(perform, started, JSONResponse, request.url.path)
                     finally:current_project.reset(token)
                 execute=(reader or call) if request.method=="GET" else call
-                if request.url.path in ('/api/cross-game/run', '/api/port-export-options', '/api/port-touch', '/api/port-inspector') or (
+                if request.url.path in ('/api/cross-game/run', '/api/port-export-options', '/api/port-touch', '/api/port-options', '/api/port-inspector') or (
                     request.url.path == '/api/recompile' and 'preview' not in request.query_params
                 ) or (request.url.path == '/api/play-export' and not data.get('show')):
                     execute=app.control
@@ -448,6 +448,14 @@ def register(app: App) -> None:
                 return {"layout": touch.save(net, slug, touch.default_layout()), "buttons": touch.BUTTONS}
             return {"layout": touch.save(net, slug, data.get("layout")), "buttons": touch.BUTTONS}
         return {"layout": touch.read(net, slug), "buttons": touch.BUTTONS, "shapes": touch.SHAPES}
+
+    def port_options(slug, request, data):
+        """The optional features of the project's port (port/wasm/options.py): read with the card's rows, or saved."""
+        from ...port.wasm import options
+
+        if request.method == "POST":
+            return {"options": options.save(net, slug, data.get("options")), "rows": options.card()}
+        return {"options": options.read(net, slug), "rows": options.card()}
 
     def port_inspector(slug, request, data):
         """The browser port's inspector watch list (port/wasm/inspector.py): read, or saved (a symbol's name or an address, a type)."""
@@ -1867,6 +1875,7 @@ def register(app: App) -> None:
         "/api/play-export": (p_play_export, ["POST"]),
         "/api/port-export-options": (port_export_options, ["GET", "POST"]),
         "/api/port-touch": (port_touch, ["GET", "POST"]),
+        "/api/port-options": (port_options, ["GET", "POST"]),
         "/api/port-inspector": (port_inspector, ["GET", "POST"]),
         "/api/port-inspector-layout": (port_inspector_layout, ["POST"]),
         "/api/rename-calls": (p_rename_calls, ["POST"]),

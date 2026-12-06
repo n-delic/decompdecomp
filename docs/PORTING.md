@@ -638,6 +638,41 @@ Found on the first game, all things the judge can't see:
 - C that reached locals through the console's stack layout;
 - functions the split had left as data.
 
+### Port options (optional features of an export)
+
+Features a port can offer on top of what the console did are chosen once per project, in the Porting tab's **Port
+options** card (a collapsed card beside Export; each choice saves the moment it is made), and every export carries
+them. The rows are one list in `port/wasm/options.py` (`SPEC`: key, label, choices, default, a sentence, where it
+reaches), so the card, the saved record, the files an export writes and the players' menus are one set of names:
+- the browser build and the iPhone/iPad project get `options.json` (`options.for_web`), read by `web/play.js` before
+  the first frame;
+- the window builds (the Mac window app, the Steam Deck's and Retroid's folders) get `options.ini` (`for_window`), in
+  the settings menu's own `KEY=VALUE` format; `settings.h`'s `ps_options` reads it first (`PORT_OPTIONS`, set by the
+  launchers and by `port_live_app` for the Mac app), so it is what each row starts as and a player's own `settings.ini`
+  still wins;
+- the release workflow's `export.json` keeps them (`options`), so a GitHub runner makes the same export.
+Every option is off until chosen, and a player changes it in the game's settings menu. None of them changes what the
+game computes: Check pictures, Check state and the lockstep runs drive the host through `PORT_` variables and never
+read the export's files (`tests/test_port_options.py` checks that the host and those tools name none of them).
+Not reached yet: the native app that plays in the browser through `live.c` (`app`), the Miyoo Mini and the Android APK
+carry no options (ROADMAP.md says so for each option).
+
+#### 60 fps
+
+Shows the game at the screen's refresh rate by drawing between the frames the game makes. The game's logic and its
+retrace stay at the console's rate; a picture is always one game frame behind, so nothing is guessed about what the
+game will do next. What differs is how the in-between picture is made:
+- **WebGL renderer (browser build)**: each vertex of a triangle is sent twice, as this frame and the previous one have
+  it (`render_gpu.h`, "In-between frames"), and the page draws the frame again between the two on every refresh. This
+  is the interpolation of positions; it was in the browser build before as "Smooth motion", on by default.
+- **Software renderer (browser build, with an export's options)** and **the SDL window**: the last two frames are
+  blended by how far the next is due (`web/pacing.js`, `window/present.h`: one rule, tested in both). Fast motion can
+  ghost a little. The window shows the picture again from the host's wait for the next retrace (`port_live_tick`,
+  `window/sdl.c`), at 60 pictures a second (`PORT_PRESENT_HZ` for another rate), without moving the retrace.
+Plain Play from the Porting tab keeps the browser build's earlier defaults (WebGL's Smooth motion on, the software
+renderer unblended); an export with `options.json` is off until the project asks for it.
+Not done: interpolating vertices in the window build (it has only the software renderer), and in the RT64 window.
+
 ### The settings menu (window ports)
 
 The game in its own window (`PORT_WINDOW=1`, `window/sdl.c`) has a standard settings menu: Tab or F1 (a gamepad's Back
@@ -646,7 +681,7 @@ while it is open. Its rows are declared once in `window/settings.h`, header-only
 CHOICE and ACTION rows, the shape recomp-ui's runtime overlay takes (`RecompRuntimeUiItem`: sectioned rows with read,
 apply and persist steps), so that overlay can show the same rows. Choices are kept as `KEY=VALUE` lines in
 `PORT_SETTINGS` (`settings.ini` in the app's own folder, beside the saves); a value that isn't one of a row's choices is
-ignored. Today: full screen, scaling (sharp or smooth), the FPS in the title, and volume.
+ignored. Today: full screen, scaling (sharp or smooth), 60 fps (a port option, below), the FPS in the title, and volume.
 
 recomp-ui (MIT, Dear ImGui, github.com/RetroPortingToolKit/recomp-ui) is the community's launcher and in-game overlay for
 static recompilation ports. It is not linked in yet: it needs a C++17 toolchain and an ImGui renderer, which the window

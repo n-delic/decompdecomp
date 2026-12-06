@@ -38,6 +38,7 @@ typedef struct {
 static PortSetting port_settings[] = {
     {"VIDEO", "fullscreen", "FULL SCREEN", PS_CHOICE, 2, {"OFF", "ON"}, 0, 0, 0},
     {"VIDEO", "smooth", "SCALING", PS_CHOICE, 2, {"SHARP", "SMOOTH"}, 0, 0, 0},
+    {"VIDEO", "fps60", "60 FPS", PS_CHOICE, 2, {"OFF", "ON"}, 0, 0, 0},
     {"VIDEO", "fps", "SHOW FPS", PS_CHOICE, 2, {"OFF", "ON"}, 1, 1, 0},
     {"AUDIO", "volume", "VOLUME", PS_CHOICE, 11, {"0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"},
      10, 10, 0},
@@ -78,6 +79,13 @@ static void ps_load(const char *path) {
             if (!strcmp(s->values[v], eq + 1)) s->value = v;
     }
     fclose(f);
+}
+
+/* The project's port options (port/wasm/options.py), in the same file format: what the rows start as when the player
+   has chosen nothing, so a choice read afterwards (ps_load of the player's own file) wins. */
+static void ps_options(const char *path) {
+    ps_load(path);
+    for (int i = 0; i < PS_ROWS; i++) port_settings[i].fallback = port_settings[i].value;
 }
 
 /* Written whole, to a temporary file first, so a crash never leaves half a file. */

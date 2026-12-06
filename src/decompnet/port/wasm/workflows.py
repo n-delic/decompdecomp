@@ -57,6 +57,11 @@ def manifest(net, slug: str, cfg: dict, inputs: dict, simd: bool) -> dict:
         saved_touch = None
     if saved_touch is not None:
         out["touch"] = touch.for_web(saved_touch)
+    try:
+        from . import options
+        out["options"] = options.read(net, slug)  # the port options (options.py): a release's runner exports the same
+    except Exception:  # noqa: BLE001  tests or stores without a settings table
+        pass
     config = export._inspector_config(net, slug)  # the browser build's watch list, so a release's runner makes the same one
     if config is not None:
         out["inspector"] = config

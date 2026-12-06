@@ -722,6 +722,11 @@
         <div class="note export-next" id="portExportNext" hidden></div>
       </div>
     </section>
+    <details class="panel settings-disclosure" id="portOptionsPanel" hidden><summary class="panel-head"><h2>Port options</h2><span class="disclosure-context muted small" id="portOptionsContext">Optional features of the exported port</span></summary><div class="pad">
+      <p class="small">Features the exported game can offer on top of what the console did, such as 60 fps. Each is chosen here once for this project and every export carries it; a player can change it in the game's settings menu. None of them changes what the game computes, and Check pictures and Check state never use them.</p>
+      <div id="portOptionsRows"></div>
+      <p class="small muted" id="portOptionsStatus" role="status"></p>
+    </div></details>
     <section class="panel" id="touchPanel" hidden>
       <div class="pad">
         <details id="touchDetails">
@@ -1639,6 +1644,7 @@
 <script defer src="/assets/js/port.js"></script>
 <script defer src="/assets/js/function-trace.js"></script>
 <script defer src="/assets/js/touch.js"></script>
+<script defer src="/assets/js/port-options.js"></script>
 <script defer src="/assets/js/boundary-repairs.js"></script>
 <script defer src="/assets/js/repository-setup.js"></script>
 <script defer src="/assets/js/repository-push.js"></script>

@@ -1365,6 +1365,7 @@ async function loadPortExportOptions(slug) {
     state.mac = options.mac;
     panel.hidden = !options.available;
     if (typeof loadTouchControls === "function") loadTouchControls(slug, options.available);  // touch.js
+    if (typeof loadPortOptions === "function") loadPortOptions(slug, options.available);  // port-options.js
     renderExportControls(state);
     if (options.job && !state.job) exportGame(options.job);
   } catch (error) {

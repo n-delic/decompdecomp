@@ -32,6 +32,7 @@
 
 #include "../rt64/adapter.h"
 #include "settings.h"
+#include "present.h"
 
 /* RT64 is loaded only for explicit macOS desktop Play. Keep the ordinary native host free of RT64 links. */
 #if defined(__APPLE__)
@@ -108,6 +109,7 @@ void port_rt64_features(uint32_t flags) { (void)flags; }
 int port_sdl_start(void) { return 0; }
 const char *port_sdl_rom(void) { return NULL; }
 void port_sdl_pump(void) {}
+void port_sdl_tick(void) {}
 void port_sdl_frame(const uint8_t *rgb, int w, int h) { (void)rgb; (void)w; (void)h; }
 int port_sdl_input(uint16_t *buttons, int8_t *x, int8_t *y) { (void)buttons; (void)x; (void)y; return 0; }
 void port_sdl_audio(const int16_t *lr, int frames, int hz) { (void)lr; (void)frames; (void)hz; }
@@ -152,6 +154,7 @@ static struct {
     void *(*CreateTexture)(void *, uint32_t, int, int, int);
     bool (*SetTextureScaleMode)(void *, int);
     bool (*SetTextureBlendMode)(void *, uint32_t);
+    bool (*SetTextureAlphaMod)(void *, uint8_t);
     void (*DestroyTexture)(void *);
     bool (*UpdateTexture)(void *, const void *, const void *, int);
     bool (*SetRenderDrawColor)(void *, uint8_t, uint8_t, uint8_t, uint8_t);
@@ -199,7 +202,7 @@ static int load_sdl(void) {
 #define SYM(name) if (!(*(void **)&sdl.name = dlsym(lib, "SDL_" #name))) return 0
     SYM(SetWindowTitle); SYM(RaiseWindow); SYM(GetTicksNS);
     SYM(Init); SYM(SetHint); SYM(CreateWindow); SYM(CreateRenderer); SYM(SetRenderLogicalPresentation);
-    SYM(CreateTexture); SYM(SetTextureScaleMode); SYM(SetTextureBlendMode); SYM(DestroyTexture); SYM(UpdateTexture); SYM(SetRenderDrawColor);
+    SYM(CreateTexture); SYM(SetTextureScaleMode); SYM(SetTextureBlendMode); SYM(SetTextureAlphaMod); SYM(DestroyTexture); SYM(UpdateTexture); SYM(SetRenderDrawColor);
     SYM(RenderClear); SYM(RenderTexture); SYM(RenderPresent); SYM(PollEvent); SYM(WaitEventTimeout);
     SYM(GetKeyboardState); SYM(GetWindowFlags); SYM(SetWindowFullscreen); SYM(OpenGamepad); SYM(CloseGamepad);
     SYM(GetGamepadID); SYM(GetGamepadButton); SYM(GetGamepadAxis); SYM(OpenAudioDeviceStream);
@@ -215,10 +218,13 @@ static int load_sdl(void) {
 
 /* ---------------------------------------------------------------- the window (the main thread) */
 
-static void *window, *renderer, *texture, *overlay, *pad;
+static void *window, *renderer, *texture, *prev_texture, *overlay, *pad;
+static uint64_t cur_at, prev_at, last_present; /* when the newest and the one before it were made, and the last picture shown */
 static char settings_path[4096];
 static pthread_mutex_t menu_lock = PTHREAD_MUTEX_INITIALIZER; /* the menu's state: the main thread changes it, RT64's render thread paints it */
 static void load_settings(void) {
+    const char *options = getenv("PORT_OPTIONS"); /* the project's port options: what the rows start as (settings.h) */
+    if (options && *options) ps_options(options);
     const char *kept = getenv("PORT_SETTINGS");
     snprintf(settings_path, sizeof settings_path, "%s", kept && *kept ? kept : "settings.ini");
     ps_load(settings_path);
@@ -436,6 +442,7 @@ static int rt64_paint(uint8_t *rgba, uint32_t w, uint32_t h, PortRt64Rect *rect)
 }
 #endif
 
+static void scale_textures(void);
 static void menu_input(int nav) {
     pthread_mutex_lock(&menu_lock);
     port_menu.changed = 0;
@@ -443,10 +450,59 @@ static void menu_input(int nav) {
     pthread_mutex_unlock(&menu_lock);
     if (port_menu.changed) {
         sdl.SetWindowFullscreen(window, ps_value("fullscreen") != 0);
-        if (texture) sdl.SetTextureScaleMode(texture, ps_value("smooth") ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+        scale_textures();
         if (!ps_save(settings_path)) fprintf(stderr, "the settings couldn't be kept in %s\n", settings_path);
     }
     if (result == PS_QUIT) quit();
+}
+
+/* The textures' scaling: sharp pixels, or smooth when the menu says so. */
+static void scale_textures(void) {
+    int mode = ps_value("smooth") ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST;
+    if (texture) sdl.SetTextureScaleMode(texture, mode);
+    if (prev_texture) sdl.SetTextureScaleMode(prev_texture, mode);
+}
+
+/* The picture at time `now`: the newest frame, or with "60 fps" (settings.h) the game's last two blended by how far
+   `now` is from the newest (present.h), so a screen faster than the console's retrace shows motion between frames.
+   Then the menu over it. */
+static void draw_picture(uint64_t now, int blend) {
+    sdl.RenderClear(renderer);
+    if (texture) {
+        int weight = blend && prev_texture && prev_at ? pr_weight(now, prev_at, cur_at) : 255;
+        if (blend && weight < 255) {
+            sdl.SetTextureBlendMode(prev_texture, 0);
+            sdl.SetTextureAlphaMod(prev_texture, 255);
+            sdl.RenderTexture(renderer, prev_texture, NULL, NULL);
+            sdl.SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+            sdl.SetTextureAlphaMod(texture, (uint8_t)weight);
+        } else if (blend) {
+            sdl.SetTextureBlendMode(texture, 0);
+            sdl.SetTextureAlphaMod(texture, 255);
+        }
+        sdl.RenderTexture(renderer, texture, NULL, NULL);
+    }
+    if (port_menu.open) {
+        static uint8_t panel[640 * 480 * 4];
+        if (!overlay) {
+            overlay = sdl.CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, 640, 480);
+            if (overlay) sdl.SetTextureBlendMode(overlay, SDL_BLENDMODE_BLEND);
+        }
+        ps_draw(panel, 640, 480);
+        if (overlay && sdl.UpdateTexture(overlay, NULL, panel, 640 * 4)) sdl.RenderTexture(renderer, overlay, NULL, NULL);
+    }
+}
+
+/* Between two retraces (host.c's wait for the next one, through live.c): with "60 fps" on, show the picture again
+   whenever the screen is due one, blended further toward the newest frame. The game's own timing is the retrace's:
+   this only draws. */
+void port_sdl_tick(void) {
+    if (!renderer || !prev_texture || !ps_value("fps60")) return;
+    const char *hz = getenv("PORT_PRESENT_HZ");
+    uint64_t now = sdl.GetTicksNS();
+    if (!pr_due(now, last_present, pr_interval(hz ? atoi(hz) : 60))) return;
+    draw_picture(now, 1);
+    if (sdl.RenderPresent(renderer)) last_present = now;
 }
 
 void port_sdl_pump(void) {
@@ -485,31 +541,34 @@ void port_sdl_pump(void) {
     }
     read_controls();
     if (!renderer) return;  /* RT64 presents through its own Metal layer. */
-    int fresh = 0;
+    int fresh = 0, blend = ps_value("fps60");
     pthread_mutex_lock(&lock);
     if (frame_new) {
-        if (!texture || texture_w != frame_w || texture_h != frame_h) {
+        int same = texture && texture_w == frame_w && texture_h == frame_h;
+        if (!same) { /* a new size: nothing of the old pictures is worth blending */
             if (texture) sdl.DestroyTexture(texture);
+            if (prev_texture) sdl.DestroyTexture(prev_texture);
+            texture = prev_texture = NULL;
+            prev_at = 0;
+        } else if (blend) { /* the picture shown becomes the one to blend from: its texture is kept, the older one reused */
+            void *older = prev_texture;
+            prev_texture = texture; texture = older;
+            prev_at = cur_at;
+        } else prev_at = 0;
+        if (!blend && prev_texture) { sdl.DestroyTexture(prev_texture); prev_texture = NULL; }
+        if (!texture) {
             texture = sdl.CreateTexture(renderer, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, frame_w, frame_h);
-            if (texture) sdl.SetTextureScaleMode(texture, ps_value("smooth") ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST); /* sharp, as the browser's, unless the menu says smooth */
+            scale_textures(); /* sharp, as the browser's, unless the menu says smooth */
             texture_w = frame_w; texture_h = frame_h;
         }
         if (texture) fresh = sdl.UpdateTexture(texture, NULL, frame, frame_w * 3);
+        cur_at = sdl.GetTicksNS();
         frame_new = 0;
     }
     pthread_mutex_unlock(&lock);
-    sdl.RenderClear(renderer);
-    if (texture) sdl.RenderTexture(renderer, texture, NULL, NULL);
-    if (port_menu.open) {
-        static uint8_t panel[640 * 480 * 4];
-        if (!overlay) {
-            overlay = sdl.CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, 640, 480);
-            if (overlay) sdl.SetTextureBlendMode(overlay, SDL_BLENDMODE_BLEND);
-        }
-        ps_draw(panel, 640, 480);
-        if (overlay && sdl.UpdateTexture(overlay, NULL, panel, 640 * 4)) sdl.RenderTexture(renderer, overlay, NULL, NULL);
-    }
+    draw_picture(sdl.GetTicksNS(), blend);
     bool presented = sdl.RenderPresent(renderer);
+    if (presented) last_present = sdl.GetTicksNS();
     /* Count new pictures, not the retraces that redraw the previous picture. Window calls stay on this thread. */
     if (fresh && presented) fps_frames++;
     uint64_t now = sdl.GetTicksNS(), elapsed = now - fps_since;

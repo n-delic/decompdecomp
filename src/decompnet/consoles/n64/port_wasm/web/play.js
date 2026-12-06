@@ -4,6 +4,7 @@ import { start, supported } from "./runtime.js";
 import { GpuRenderer, gpuSupported } from "./gl.js";
 import { touchController } from "./touch.js";
 import { menuModel, mountMenu } from "./settings.js";
+import { blender } from "./pacing.js";
 
 const $ = (id) => document.getElementById(id);
 const status = (text) => { $("status").textContent = text; };
@@ -89,15 +90,29 @@ function input() {
    at a chosen resolution). The choice is kept for next time, and can change while the game plays: the canvas is
    made again for the other kind of drawing. ?renderer=webgl or ?renderer=software chooses for one visit. */
 const VIDEO = `${STORE}-video`;
+/* The project's port options (options.json, port/wasm/options.py), when the export carries them: what a player who has
+   chosen nothing starts with. With none (Play from the Porting tab) the page is as it always was. */
+const options = await fetch("options.json").then((r) => (r.ok ? r.json() : null)).catch(() => null);
 const video = (() => {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(VIDEO) || "{}"); } catch {}
   const asked = new URLSearchParams(location.search).get("renderer");
-  const renderer = [asked, saved.renderer].find((r) => r === "software" || r === "webgl") || "software";
+  const fps60 = options ? options.fps60 === "ON" : true; // "60 fps": in-between pictures at the screen's rate
+  const renderer = [asked, saved.renderer].find((r) => r === "software" || r === "webgl") || (options && fps60 ? "webgl" : "software");
   return { renderer, scale: [1, 2, 3, 4].includes(Number(saved.scale)) ? Number(saved.scale) : 2,
-    smooth: saved.smooth !== false };
+    smooth: "smooth" in saved ? saved.smooth !== false : fps60 };
 })();
 let g = null, gpu = null;
+/* In-between pictures for the software renderer: the last two frames blended at each display refresh (pacing.js). The
+   WebGL renderer moves each vertex between two frames instead (gl.js). */
+const mix = blender((w, h) => Object.assign(document.createElement("canvas"), { width: w, height: h }));
+let mixing = 0, mixFrames = 0;
+function mixLoop() {
+  if (!mixing) return;
+  const canvas = $("screen");
+  if (canvas.width && mix.size() === `${canvas.width}x${canvas.height}` && mix.draw(g, performance.now())) counted();
+  requestAnimationFrame(mixLoop);
+}
 /* Frames a second: shown on the screen and, with in-between frames, how many of them the game drew. */
 let shown = 0, since = performance.now(), gameSince = 0;
 function counted() {
@@ -106,8 +121,8 @@ function counted() {
   if (now - since < 1000) return;
   const rate = (n) => Math.round(n * 1000 / (now - since));
   let text = `${rate(shown)} frames a second`;
-  if (gpu && video.smooth) {
-    const game = gpu.stats.gpuFrames + gpu.stats.rdramFrames;
+  if (gpu && video.smooth || !gpu && mixing) {
+    const game = gpu ? gpu.stats.gpuFrames + gpu.stats.rdramFrames : mixFrames;
     text += ` (${rate(game - gameSince)} from the game)`;
     gameSince = game;
   }
@@ -133,6 +148,11 @@ function useRenderer(renderer, scale, smooth) {
     }
   }
   if (!gpu) g = canvas.getContext("2d");
+  mixing = 0; mix.reset();
+  if (!gpu && smooth && options) { // an export that carries the options blends; Play keeps its software renderer as it was
+    mixing = 1;
+    requestAnimationFrame(mixLoop);
+  }
   canvas.style.imageRendering = gpu ? "auto" : "";
   video.renderer = renderer;
   video.scale = scale;
@@ -140,7 +160,8 @@ function useRenderer(renderer, scale, smooth) {
   $("renderer").value = renderer;
   $("scale").value = String(scale);
   $("smooth").checked = smooth;
-  $("scale-choice").hidden = $("smooth-choice").hidden = renderer !== "webgl";
+  $("scale-choice").hidden = renderer !== "webgl";
+  if (menu) menu.ui.sync("fps60", smooth ? "ON" : "OFF");
   try { localStorage.setItem(VIDEO, JSON.stringify(video)); } catch {}
   if (menu) menu.applyScaling();
 }
@@ -152,6 +173,7 @@ function frame(rgb, w, h) {
   if (gpu) { gpu.showRGB(rgb, w, h); return; } // a frame from RDRAM (one the CPU wrote), on the GPU's canvas
   const canvas = $("screen");
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  if (mixing) { mix.push(rgb, w, h, performance.now()); mixFrames++; return; } // drawn at the display's refresh (mixLoop)
   const image = g.createImageData(w, h), p = image.data;
   for (let i = 0, j = 0; i < w * h; i++, j += 3) { p[i * 4] = rgb[j]; p[i * 4 + 1] = rgb[j + 1]; p[i * 4 + 2] = rgb[j + 2]; p[i * 4 + 3] = 255; }
   g.putImageData(image, 0, 0);
@@ -185,7 +207,7 @@ const SETTINGS = `${STORE}-settings`;
 menu = (() => {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(SETTINGS) || "{}"); } catch {}
-  const model = menuModel(saved);
+  const model = menuModel(saved, { fps60: video.smooth ? "ON" : "OFF" });
   let gain = null, touched = Object.keys(saved).includes("smooth");
   const applyScaling = () => { // untouched, each renderer keeps its own look (software: sharp pixels; WebGL: smooth)
     if (touched) $("screen").style.imageRendering = model.get("smooth") === "SMOOTH" ? "auto" : "pixelated";
@@ -196,6 +218,7 @@ menu = (() => {
     volume() { return Number(model.get("volume")) / 100; },
     apply(key, text, initial) {
       if (key === "smooth") { if (!initial) touched = true; applyScaling(); }
+      else if (key === "fps60") { if (!initial && (text === "ON") !== video.smooth) useRenderer(video.renderer, video.scale, text === "ON"); }
       else if (key === "fps") $("rate").hidden = text !== "ON";
       else if (key === "volume" && gain) gain.gain.value = Number(text) / 100;
       else if (key === "fullscreen" && !initial) {

@@ -3,23 +3,25 @@
    closes; a gamepad's Back button, its d-pad, A and B), kept in the browser. The model (rows, choices, navigation) has no
    page in it, so it runs under node; mountMenu draws it over the game. */
 
-/* `keep: false`: not remembered (a browser only goes full screen on a click, so it can't start that way). */
+/* `keep: false`: not remembered by the menu's own record (a browser only goes full screen on a click, so it can't start
+   that way; 60 FPS is kept with the page's video choices, play.js). */
 export const ROWS = [
   { section: "Video", key: "fullscreen", label: "Full screen", values: ["OFF", "ON"], fallback: 0, keep: false },
   { section: "Video", key: "smooth", label: "Scaling", values: ["SHARP", "SMOOTH"], fallback: 0 },
+  { section: "Video", key: "fps60", label: "60 FPS", values: ["OFF", "ON"], fallback: 0, keep: false },
   { section: "Video", key: "fps", label: "Show FPS", values: ["OFF", "ON"], fallback: 1 },
   { section: "Audio", key: "volume", label: "Volume", values: ["0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"],
     fallback: 10 },
 ];
 export const NAV = { UP: 0, DOWN: 1, LEFT: 2, RIGHT: 3, ACCEPT: 4, BACK: 5 };
 
-/* The menu's state. `saved` is {key: "VALUE"} as kept before; a value that isn't one of a row's choices is ignored, so
+/* The menu's state. `saved` is {key: "VALUE"} as kept before, `defaults` the same for what a row starts as when nothing was kept (the project's port options, options.json); a value that isn't one of a row's choices is ignored, so
    an edited or newer record can't break the page. */
-export function menuModel(saved = {}) {
+export function menuModel(saved = {}, defaults = {}) {
   const value = {};
   for (const r of ROWS) {
-    const i = r.values.indexOf(saved[r.key]);
-    value[r.key] = i >= 0 && r.keep !== false ? i : r.fallback;
+    const i = r.values.indexOf(saved[r.key]), d = r.values.indexOf(defaults[r.key]);
+    value[r.key] = i >= 0 && r.keep !== false ? i : d >= 0 ? d : r.fallback;
   }
   const items = [...ROWS, { action: "resume", label: "Resume" }];
   const model = {
