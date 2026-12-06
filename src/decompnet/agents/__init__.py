@@ -119,6 +119,7 @@ class Agent:
     aliases: tuple[str, ...] = ()  # ids older versions stored for it ("gemini" for "antigravity")
     family = ""  # who made the models it runs, when that's one maker ("claude"); "": the model in a helper's name says
     models_args: tuple[str, ...] = ()  # the arguments that make it list the models the user's sign-in offers
+    places: tuple[str, ...] = ()  # where its program is when not on PATH (an app bundle's own copy); "~" is home
     tool_meta: dict = {}  # what it reads on the definition of each of decompdecomp's MCP tools (tools.ALWAYS_LOAD)
     recommended = False  # the launcher lists it first, and starts on it until the user picks another
     uses_endpoints = False  # its model and key come from the API endpoints saved in Agents & models, not a sign-in
@@ -460,10 +461,11 @@ def _registry() -> list[Agent]:
     from .kimi import KIMI
     from .ohmy import OMP
     from .opencode import OPENCODE
+    from .workbuddy import WORKBUDDY
     from .zcode import ZCODE
 
     # the order the Agents page lists them in (the launcher puts the recommended one first)
-    return [CLAUDE, CODEX, CURSOR, KIMI, ANTIGRAVITY, OPENCODE, ZCODE, OMP, API]
+    return [CLAUDE, CODEX, CURSOR, KIMI, ANTIGRAVITY, OPENCODE, ZCODE, OMP, WORKBUDDY, API]
 
 
 AGENTS: list[Agent] = _registry()

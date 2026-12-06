@@ -912,6 +912,9 @@ Kimi Code 2.x helpers use the same MCP tools and session controls as other CLI h
 configuration and request token breakdowns. Live integration checked on macOS; Windows and Linux
 launcher behavior is covered by portable tests but still needs physical host verification.
 
+WorkBuddy helpers run Tencent's CodeBuddy Code CLI (npm, or the copy inside WorkBuddy.app) with the same
+MCP tools and session controls as Claude Code. Its models are read from `codebuddy --help`.
+
 N64 additionally lists PM matching GCC 2.8.1, EGCS 1.1.2, reconstructed SN64
 970404 and original SN64 builds 0004/0006. All five profiles have real compile/link checks on macOS, with explicit
 license acceptance for the original packs. Physical Linux and Windows/WSL

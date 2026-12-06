@@ -365,6 +365,11 @@ def _which(cmd: str) -> str | None:
                 return found
         elif (d / cmd).is_file() and os.access(d / cmd, os.X_OK):
             return str(d / cmd)
+    # a copy inside an app bundle the agent names (WorkBuddy.app's own codebuddy)
+    for place in (p for a in agents.AGENTS if a.command == cmd for p in a.places):
+        p = Path(place).expanduser()
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
     return None
 
 

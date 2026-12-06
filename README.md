@@ -40,7 +40,7 @@ it does too. Report issues at [RetroReversing/decompdecomp](https://github.com/R
 
 ### Agents
 
-- More helpers: Claude Code, Codex, Cursor Agent, Kimi Code, opencode, Antigravity, ZCode / ZCode CLI, Oh My Pi,
+- More helpers: Claude Code, Codex, Cursor Agent, Kimi Code, opencode, Antigravity, ZCode / ZCode CLI, Oh My Pi, WorkBuddy (CodeBuddy Code),
   and any OpenAI- or Anthropic-compatible API.
 - **Multiple Claude accounts**, per-agent work choice (by recency or model history), editable prompts and tool policy.
 - **Resuming interrupted agents**, continuation with repair evidence, shared knowledge across sessions.
