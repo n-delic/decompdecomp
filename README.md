@@ -103,7 +103,6 @@ Games being decompiled with this edition. Bring your own copy of the game to bui
 | Asteroids Hyper 64 | N64 | [asteroids-hyper-64-decomp](https://github.com/RetroReversing/asteroids-hyper-64-decomp) |
 | Brunswick Circuit Pro Bowling | N64 | [brunswickbowling-n64-decomp](https://github.com/RetroReversing/brunswickbowling-n64-decomp) |
 | Shadow Man | N64 | [shadowman-decomp](https://github.com/RetroReversing/shadowman-decomp) |
-| Master Rallye | PS2 | [master-rallye-decomp](https://github.com/RetroReversing/master-rallye-decomp) |
 | Jackie Chan Adventures | GBA | [jackie-chan-gba-decomp](https://github.com/RetroReversing/jackie-chan-gba-decomp) |
 
 Using decompdecomp for your own decomp? [Open an issue](https://github.com/RetroReversing/decompdecomp/issues) to have it listed.
