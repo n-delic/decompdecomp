@@ -1927,12 +1927,21 @@ class ForkEngine:
     def link_candidates(self, proj, fp: ForkProject, rep: dict) -> list[str]:
         """Source files not linked yet whose every unit matches in code and data (and loads the original's constants)."""
         states = fp.link_states()
+        known_link_failed: set[str] = set()
+        try:
+            cfg = self.net.config(proj) or {}
+            lf = cfg.get("link_failed")
+            if isinstance(lf, dict):
+                known_link_failed = set(lf.keys())
+        except Exception:
+            pass
         units: dict[str, list[dict]] = defaultdict(list)
         for u in rep.get("units", []):
             src = (u.get("metadata") or {}).get("source_path")
             if src:
                 units[src].append(u)
         return sorted(src for src, us in units.items() if states.get(src, ("",))[0] == "NonMatching"
+                      and src not in known_link_failed
                       and all(self._finished(u) and not self._held(proj, u["name"]) for u in us))
 
     def link(self, slug: str, log=print, agent: Agent | None = None) -> dict:
