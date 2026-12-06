@@ -101,6 +101,8 @@ def test_the_pin_moves_by_a_local_script_not_a_workflow_or_uv_sync():
     assert "test_library_family_wiring.py; then" in script  # a warning, not a stop
     assert "git add src/decompnet/repair_library.toml" in script and "gh pr merge --squash" in script
     assert "uv lock" not in script and "git tag" not in script  # the Python package pin stays at 0.6.716
+    assert script.count("step \"") >= 6  # says what it is doing: the cargo build alone takes minutes
+    assert "already on its way" in script  # a second run stops instead of racing the first
     assert "pin_library" not in (ROOT / "build_backend.py").read_text()  # never from uv sync
 
 
