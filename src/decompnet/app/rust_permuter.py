@@ -415,7 +415,16 @@ def _engine_arguments(net, slug, fn):
     if library is None:
         return []
     context = engine_context(net, slug, fn)
+    if feedback_enabled():
+        context['feedback'] = True
     return ['--engine-lib', str(library), '--engine-config', json.dumps(context)]
+
+
+def feedback_enabled():
+    """Whether the engine learns from what each candidate compiled to (decomp-repair's `feedback`, the Python search's
+    `Feedback.order`: a repair family whose children leave their parent's compiled output unchanged has its siblings tried later).
+    `DECOMP_RUST_FEEDBACK=on` turns it on; it stays off until it has been measured on real projects."""
+    return os.environ.get('DECOMP_RUST_FEEDBACK', '').strip().lower() in ('1', 'on', 'true', 'yes')
 
 
 def _stand_in_allowed():

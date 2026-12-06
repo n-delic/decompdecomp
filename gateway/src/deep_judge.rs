@@ -385,6 +385,8 @@ pub struct Shared {
     native_records: Mutex<Option<NativeRecords>>,
     /// The difference rows of the candidates judged natively, by the candidate's id (the search takes them with the verdict).
     rows: Mutex<HashMap<u64, Vec<[String; 3]>>>,
+    /// What the candidates judged natively linked to (`Linked::output`), by the candidate's id, for the engine's output feedback.
+    outputs: Mutex<HashMap<u64, String>>,
 }
 
 struct NativeRecords {
@@ -431,6 +433,7 @@ impl Shared {
             counters: Counters::default(),
             native_records: Mutex::new(None),
             rows: Mutex::new(HashMap::new()),
+            outputs: Mutex::new(HashMap::new()),
             records: Mutex::new(Records { on: false, base: String::new(), bases: HashMap::new(), outputs: HashMap::new(), pending: vec![], since: Instant::now() }),
         })
     }
@@ -670,6 +673,7 @@ impl Shared {
             Native::Scored(linked) => {
                 self.counters.native.fetch_add(1, Ordering::Relaxed);
                 self.keep_rows(source, &linked.rows);
+                self.keep_output(source, &linked.output);
                 let score = if linked.exact { 0 } else { linked.score.max(1) };
                 if linked.exact || score < self.best.load(Ordering::Relaxed) {
                     return self.authoritative_for(source, Some(linked), family);
@@ -695,6 +699,23 @@ impl Shared {
     /// Take the difference rows kept for the candidate with this id.
     pub fn take_rows(&self, id: u64) -> Option<Vec<[String; 3]>> {
         self.rows.lock().unwrap().remove(&id)
+    }
+
+    /// Keep what a candidate linked to until the search takes it with the verdict (at most a few hundred are waiting at any time).
+    fn keep_output(&self, source: &str, output: &str) {
+        if output.is_empty() {
+            return;
+        }
+        let mut kept = self.outputs.lock().unwrap();
+        if kept.len() >= 1024 {
+            kept.clear();
+        }
+        kept.insert(crate::deep_permute::fnv(source), output.to_string());
+    }
+
+    /// Take the output token kept for the candidate with this id.
+    pub fn take_output(&self, id: u64) -> Option<String> {
+        self.outputs.lock().unwrap().remove(&id)
     }
 
     pub fn summary(&self) -> String {
@@ -726,6 +747,10 @@ impl Judge for NativeJudge {
 
     fn rows_of(&self, id: u64) -> Option<Vec<[String; 3]>> {
         self.0.take_rows(id)
+    }
+
+    fn output_of(&self, id: u64) -> Option<String> {
+        self.0.take_output(id)
     }
 
     fn stop(&self, grace: Duration) {
@@ -1026,6 +1051,20 @@ mod tests {
 
     // The fake "object" is the candidate's text, which is not an ELF file: `needs_unmangle` declines it, so these tests drive the
     // pieces they can without a real object (the real objects are judged by tests/test_deep_judge_plan.py against the app).
+    #[test]
+    fn the_output_of_a_natively_judged_candidate_is_kept_until_the_search_takes_it() {
+        let stage = scratch("output");
+        let (shared, _) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        shared.keep_output("int f(void) { return 1; }", "rs1:aa");
+        shared.keep_output("int g(void) { return 2; }", ""); // nothing to say, nothing kept
+        let judge = NativeJudge(shared);
+        let id = crate::deep_permute::fnv("int f(void) { return 1; }");
+        assert_eq!(judge.output_of(id), Some("rs1:aa".to_string()));
+        assert_eq!(judge.output_of(id), None, "taken once");
+        assert_eq!(judge.output_of(crate::deep_permute::fnv("int g(void) { return 2; }")), None);
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
     #[test]
     fn the_rows_of_a_natively_judged_candidate_are_kept_until_the_search_takes_them() {
         let stage = scratch("rows");

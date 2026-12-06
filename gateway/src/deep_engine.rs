@@ -315,9 +315,16 @@ impl SearchEngine for RustEngine {
     }
 
     fn report_rows(&mut self, id: u64, score: Option<i64>, matched: bool, rows: Option<Vec<[String; 3]>>) {
+        self.report_output(id, score, matched, rows, None);
+    }
+
+    fn report_output(&mut self, id: u64, score: Option<i64>, matched: bool, rows: Option<Vec<[String; 3]>>, output: Option<String>) {
         let mut report = json!({"id": hex(id), "score": score, "matched": matched});
         if let Some(rows) = rows.filter(|rows| !rows.is_empty()) {
             report["rows"] = json!(rows);
+        }
+        if let Some(output) = output {
+            report["output"] = json!(output); // what the candidate compiled to: the library's `feedback` compares it for equality
         }
         let body = report.to_string();
         let entry = self.entry;
@@ -444,6 +451,31 @@ mod tests {
         assert_eq!(engine.unknown, 0, "every report named a candidate the engine had handed out");
         assert_eq!(engine.stats().proposed, engine.stats().reported);
         assert!(engine.best().is_some());
+    }
+
+    #[test]
+    fn the_real_engine_takes_output_tokens_and_learns_from_them_when_asked() {
+        let Some(path) = library() else { return };
+        // the toy judge: candidates that score alike compiled alike, so the token a judge would send is the score
+        let run = |feedback: bool| {
+            let options = EngineOptions { max_candidates: 400, context: Some(json!({ "feedback": feedback })), ..Default::default() };
+            let mut engine = RustEngine::open(&path, &config(), &options).expect("the library opens");
+            let (mut rounds, mut reported) = (0, 0);
+            while !engine.done() && rounds < 400 {
+                rounds += 1;
+                for candidate in engine.next_batch(4) {
+                    let value = score(&candidate.source);
+                    engine.report_output(candidate.id, Some(value), value == 0, None, Some(format!("s{value}")));
+                    reported += 1;
+                }
+            }
+            assert_eq!(engine.unknown, 0, "every report named a candidate the engine had handed out");
+            (engine.best().map(|b| b.1), reported)
+        };
+        let (off, off_reported) = run(false);
+        let (on, on_reported) = run(true);
+        assert!(off_reported > 1 && on_reported > 1, "the engine proposed candidates to report on");
+        assert!(on <= off, "learning from outputs finds at least what the search finds without: {on:?} against {off:?}");
     }
 
     /// `deep_permute::run` over a throwaway project database with the no-compiler judge (a score is the lines that differ from TARGET).

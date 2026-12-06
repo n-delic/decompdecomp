@@ -141,6 +141,10 @@ impl SearchEngine for RankedEngine {
         self.inner.report_rows(id, score, matched, rows);
     }
 
+    fn report_output(&mut self, id: u64, score: Option<i64>, matched: bool, rows: Option<Vec<[String; 3]>>, output: Option<String>) {
+        self.inner.report_output(id, score, matched, rows, output);
+    }
+
     fn done(&self) -> bool {
         self.inner.done()
     }

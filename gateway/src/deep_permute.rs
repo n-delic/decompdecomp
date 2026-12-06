@@ -83,6 +83,11 @@ pub trait SearchEngine: Send {
     fn report_rows(&mut self, id: u64, score: Option<i64>, matched: bool, _rows: Option<Vec<[String; 3]>>) {
         self.report(id, score, matched);
     }
+    /// `report_rows` with an opaque token of what the candidate compiled to (equal tokens: the same code), for an engine that learns
+    /// from outputs (`Config.feedback` of decomp-repair's search engine). None: unknown.
+    fn report_output(&mut self, id: u64, score: Option<i64>, matched: bool, rows: Option<Vec<[String; 3]>>, _output: Option<String>) {
+        self.report_rows(id, score, matched, rows);
+    }
     /// Nothing is left to propose and nothing reported can add more.
     fn done(&self) -> bool;
     /// The best candidate so far: (id, score).
@@ -259,6 +264,16 @@ impl SearchEngine for SeededEngine {
 
     fn report(&mut self, id: u64, score: Option<i64>, matched: bool) {
         self.report_rows(id, score, matched, None);
+    }
+
+    fn report_output(&mut self, id: u64, score: Option<i64>, matched: bool, rows: Option<Vec<[String; 3]>>, output: Option<String>) {
+        if id < SEED_IDS {
+            if let Some(inner) = self.inner.as_mut() {
+                inner.report_output(id, score, matched, rows, output);
+            }
+            return;
+        }
+        self.report_rows(id, score, matched, rows);
     }
 
     fn report_rows(&mut self, id: u64, score: Option<i64>, matched: bool, rows: Option<Vec<[String; 3]>>) {
@@ -476,6 +491,10 @@ pub trait Judge: Send + Sync {
     /// The difference rows (`[marker, target, candidate]` per instruction) of the candidate with this id, taken once, when the judge
     /// computed them: the search engine ranks by what the difference says.
     fn rows_of(&self, _id: u64) -> Option<Vec<[String; 3]>> {
+        None
+    }
+    /// What the candidate with this id linked to (an opaque token, equal for equal code), taken once, when the judge fingerprinted it.
+    fn output_of(&self, _id: u64) -> Option<String> {
         None
     }
     /// `judge`, told which repair family proposed the candidate: what the trial is counted under in the project's records.
@@ -938,10 +957,11 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
                 // the native judge keeps rows under the source's hash, which is an engine candidate's id; a seed's id is its own
                 let key = if candidate.id >= SEED_IDS { fnv(&candidate.source) } else { candidate.id };
                 let rows = judges.iter().find_map(|judge| judge.rows_of(key));
+                let output = judges.iter().find_map(|judge| judge.output_of(key));
                 if let Some(trials) = &options.trials {
                     trials.record(&candidate.source, verdict.score, verdict.matched);
                 }
-                engine.report_rows(candidate.id, verdict.score, verdict.matched, rows);
+                engine.report_output(candidate.id, verdict.score, verdict.matched, rows, output);
                 family = candidate.family.clone();
                 if verdict.matched {
                     best = Some(0);

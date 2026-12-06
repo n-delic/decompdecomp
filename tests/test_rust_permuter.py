@@ -168,6 +168,21 @@ def test_the_child_gets_the_search_engine_library_and_what_it_reads_about_the_fu
     assert context['arch'] == net.project_row('game')['arch']
 
 
+def test_the_engine_learns_from_outputs_only_when_asked_to(net, child, monkeypatch, tmp_path):
+    from decompnet.app import native_library
+    library = tmp_path / 'libdecomprepair_core.dylib'
+    library.write_bytes(b'lib')
+    monkeypatch.setattr(native_library, 'engine_library', lambda *a: library)
+    monkeypatch.delenv('DECOMP_RUST_FEEDBACK', raising=False)
+    run(net, Log())
+    off = json.loads(json.loads((child / 'args.json').read_text())[json.loads((child / 'args.json').read_text()).index('--engine-config') + 1])
+    assert 'feedback' not in off
+    monkeypatch.setenv('DECOMP_RUST_FEEDBACK', 'on')
+    run(net, Log())
+    arguments = json.loads((child / 'args.json').read_text())
+    assert json.loads(arguments[arguments.index('--engine-config') + 1])['feedback'] is True
+
+
 def test_the_engine_gets_the_context_the_python_search_gives_its_repairs(net, monkeypatch):
     """Float words, the callees' matched C, the jump tables and the compiler flags, with the arch, header and assembly."""
     from decompnet import project
