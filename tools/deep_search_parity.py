@@ -446,6 +446,8 @@ def run_one(args):
         result['judge'] = judge_share(text)
         result['delegated'] = delegated_reasons(text)
         result['crash_lines'] = [line[:160] for line in text.splitlines() if CRASH.search(line)][:5]
+        result['not_remembered'] = sum(1 for line in text.splitlines() if 'were not remembered' in line or 'was not remembered' in line)
+        result['not_remembered_why'] = sorted({line.split('remembered:')[-1].strip()[:100] for line in text.splitlines() if 'not remembered' in line})[:3]
         Path(gateway_log).unlink(missing_ok=True)
     result['log'] = log.lines[-40:]
     Path(args.out).write_text(json.dumps(result))
