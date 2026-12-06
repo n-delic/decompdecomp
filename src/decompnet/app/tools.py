@@ -38,6 +38,7 @@ from . import (
     repair_rules,
     repair_search,
     reviewed_search_seeds,
+    rom_search,
     score_permutations,
     search_brief,
 )
@@ -833,6 +834,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "find_similar": lambda net, agent, slug, function, limit=5: net.find_similar(slug, function, limit),
     "get_callers": lambda net, agent, slug, function, limit=8: net.get_callers(slug, function, limit),
     "search_learnings": lambda net, agent, slug, symptom, top=5: learnings_search.run(net, agent, slug, symptom, top),
+    "search_rom": lambda net, agent, slug, pattern, kind="instructions", limit=20, status="all":
+        rom_search.run(net, agent, slug, pattern, kind, limit, status),
     "add_repair_rule": lambda net, agent, slug, function, rule: repair_rules.run(net, agent, slug, function, rule),
     "guide": lambda net, agent, slug, topic="": guide_text(topic, net.overview(slug).get("platform")),
     "read_file": lambda net, agent, slug, path, start=1, count=200:
@@ -850,7 +853,7 @@ HANDLERS: dict[str, Callable[..., str]] = {
 
 READ_ONLY = frozenset({"search_repair_examples", "get_repair_examples", "get_search_brief","get_boundary_evidence", "get_claims", "resolve_addresses", "project_info", "get_function", "last_diff", "get_context", "read_data", "get_class",
                        "guess_struct", "compiler_map", "list_functions", "search_flags", "search_notes",
-                       "find_similar", "get_callers", "search_learnings", "compiler_source", "guide", "read_file", "search_code", "file_status", "standins_for",
+                       "find_similar", "get_callers", "search_learnings", "search_rom", "compiler_source", "guide", "read_file", "search_code", "file_status", "standins_for",
                        "port_readiness", "get_data_unit", "check_for_pc", "watch_in_emulator", "get_function_trace"})
 
 # Read-only tools that read a function's saved C or the headers: they read the saved folder first (an edit made there
@@ -875,7 +878,7 @@ REPAIR_CAPTURE_TOOLS = frozenset({'compile_and_diff', 'compile_patch', 'compile_
 
 ROM_ONLY = {"get_dev_boot","record_dev_boot","set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
             # GCC pass dumps and the standalone judge worker are ROM-mode (compiler_passes.py, score_permutations.py)
-            "compiler_passes", "score_permutations", "prove_chain"}
+            "compiler_passes", "score_permutations", "prove_chain", "search_rom"}
 FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done", "tidy_file",
              "standins_for"}
 LTCG_ONLY = {"standins_for"}  # only projects of games built with link-time code generation have harness/ files
@@ -1251,7 +1254,7 @@ ALWAYS_LOAD = agents.TOOL_META
 # Tools that read, claim or note without compiling: they share a lane no compile can fill.
 QUICK_TOOLS = frozenset({
     'guide', 'project_info', 'get_claims', 'list_functions', 'get_function', 'get_assembly', 'get_context',
-    'last_diff', 'search_notes', 'search_learnings', 'read_file', 'search_code', 'file_status', 'get_class', 'get_callers', 'compiler_map',
+    'last_diff', 'search_notes', 'search_learnings', 'search_rom', 'read_file', 'search_code', 'file_status', 'get_class', 'get_callers', 'compiler_map',
     'get_candidate', 'get_compiler_trial', 'get_search_brief', 'family_targets', 'get_boundary_evidence',
     'resolve_addresses', 'read_data', 'standins_for', 'claim_function', 'claim_readable', 'release_function', automatic_assignment.RELEASE,
     'search_repair_examples', 'get_repair_examples', 'upvote_repair_example', 'add_repair_rule',
@@ -2024,6 +2027,18 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
         makes at least one child there; the draft pass, the beam and the Deep Permuter then run it on every function of
         the game. Use it when you fixed a near-match by a rewrite that other functions will need too."""
         return await run(ctx, "add_repair_rule", function=function, rule=rule)
+
+    @tool
+    async def search_rom(ctx: Context, pattern: str, kind: str = "instructions", limit: int = 20, status: str = "all") -> str:
+        """Search the original game for a shape, read-only. kind="instructions": one regular expression per
+        instruction, separated by `;`, matched against consecutive instructions of every function as the assembly
+        writes them (`lui .*; addiu .*, 0x5478`, `jal func_80001234; nop`). Each hit is the function, the address and
+        the instructions. kind="bytes": hexadecimal bytes or words, `?` for any digit (`3C02???? 2442????`), searched
+        through the whole ROM, so data, jump tables and code no function covers are found too; each hit says where the
+        ROM holds it, where the game loads it and which function it lies in. Use it to find the other users of a
+        constant, a prologue or an inlined helper, or the table that points into a function. status limits the
+        instruction search to open, matched or asm functions."""
+        return await run(ctx, "search_rom", pattern=pattern, kind=kind, limit=limit, status=status)
 
     @tool
     async def search_learnings(ctx: Context, symptom: str, top: int = 5) -> str:

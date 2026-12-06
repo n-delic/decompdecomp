@@ -694,6 +694,12 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                                  patches={"type":"array","maxItems":6,"items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"},"occurrence":{"type":"integer"}},"required":["old","new"]}},max=it("at most 64 (2000 with marked)"),marked=st("a full source with /*{*/a/*|*/b/*}*/ alternatives and /*permute{*/ ... /*}permute*/ blocks: every combination, up to 2000"))),
         "add_repair_rule": ("Save a JSON repair rule (guide repair-rules): a C shape to find and what to write instead. Tried on the function's current C first; saved only when it makes a child there, then run by the draft pass, the beam and the Deep Permuter on every function.",
                             s(function=st("function whose current C the rule is tried on", True), rule=st("the rule as JSON", True))),
+        "search_rom": ("Search the original game, read-only: kind=instructions takes one regular expression per instruction, "
+                       "separated by `;` (`lui .*; addiu .*, 0x5478`); kind=bytes takes hexadecimal bytes or words with `?` "
+                       "for any digit (`3C02???? 2442????`) and searches the whole ROM, data included.",
+                       s(pattern=st("instruction regexes separated by `;`, or hexadecimal bytes", True),
+                         kind=st("instructions (default) or bytes"), limit=it("how many hits (default 20)"),
+                         status=st("instructions only: all, open, matched or asm"))),
         "search_learnings": ("Recorded compiler-matching evidence ranked by a symptom (register swap, store too early, frame size): each entry's fix and its repair families.",
                              s(symptom=st("the symptom in a few words", True), top=it("entries, at most 10"))),
         "prove_chain": ("Greedy chain of repair-library families from a candidate revision, judged exactly (at most 8 steps, max_judged variants a call); says how many children the cap left; only a final source beating the saved best is recorded. ROM projects.",

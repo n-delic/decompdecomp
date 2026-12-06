@@ -10,6 +10,9 @@ Names
 
 Look at the bytes
 - `read_data("D_80012340", 64)` shows a hex dump, text, words that look like pointers, and floats.
+- `search_rom("3C02???? 2442????", kind="bytes")` finds a byte pattern anywhere in the ROM (`?` is any digit), data and
+  jump tables included; each hit says where the game loads it and which function it lies in. With the default
+  `kind="instructions"` it finds a sequence of instructions in every function instead (`lui .*; addiu .*, 0x5478`).
 - `.bss` (uninitialized) data has no bytes in the ROM; only its address and size are known.
 
 Data you define yourself

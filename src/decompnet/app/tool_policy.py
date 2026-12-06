@@ -20,7 +20,7 @@ MATCHING = REQUIRED | {'get_search_brief','get_claims','get_candidate','compile_
     'report_candidate_issue','propose_change','add_note','search_notes','share_knowledge','find_similar','get_callers','search_learnings','add_repair_rule','guide',
     'read_file','search_code','edit_file','file_status','standins_for'}
 PRESETS = {'full': ('All tools', None), 'matching': ('Matching essentials', MATCHING),
-           'investigation': ('Compiler and data investigation', MATCHING | {'read_data','resolve_addresses','get_class','guess_struct',
+           'investigation': ('Compiler and data investigation', MATCHING | {'read_data','search_rom','resolve_addresses','get_class','guess_struct',
                'compiler_map','try_compiler','search_flags','compiler_experiments','get_compiler_trial','review_search_seed','suggest','report_boundary','report_data_region',
                'get_boundary_evidence','suggest_boundary','get_data_unit','compile_data','set_global_type','watch_in_emulator','get_function_trace','get_call_hints','compare_behaviour','compare_candidate_behaviour'}),
            'polishing': ('Polishing and names', REQUIRED | {'claim_readable','make_readable','polish_function','tidy_file','read_data','tidy_done','rename_symbol','set_global_type',
