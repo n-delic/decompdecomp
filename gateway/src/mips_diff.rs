@@ -2,7 +2,7 @@
 
 mod disasm;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -415,10 +415,17 @@ fn compare(
     json!({"operand_penalty": penalty, "missing": missing, "extra": extra, "bytes_match": bytes_match})
 }
 
+/// `D_` and eight hex digits: the split's name for a fixed address (`rom.match.equivalent_literal_relocs`).
+fn is_literal_symbol(symbol: &str) -> bool {
+    symbol.len() == 10 && symbol.starts_with("D_") && symbol[2..].bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 const MAX_CODE: usize = 8192 * 4;
 
 pub struct PreparedComparison {
     function: Function,
+    /// The target's words before masking: what `equivalent_literals` compares a candidate's words with.
+    raw: Vec<u8>,
     code: Vec<u8>,
     instructions: Vec<Insn>,
 }
@@ -432,11 +439,13 @@ impl PreparedComparison {
         {
             return Ok(None);
         }
+        let raw = code.clone();
         disasm::mask(&mut code, &function.relocs, function.big_endian);
         let instructions = disasm::decode(&function, &code)?;
         function.relocs.sort_unstable();
         Ok(Some(Self {
             function,
+            raw,
             code,
             instructions,
         }))
@@ -444,6 +453,39 @@ impl PreparedComparison {
 
     pub fn from_value(value: &Value) -> Result<Option<Self>, String> {
         Self::new(serde_json::from_value(value.clone()).map_err(|error| error.to_string())?)
+    }
+
+    /// The linked candidate with the target's `D_XXXXXXXX` %hi/%lo relocations added where its word is the target's own: a split can
+    /// name a fixed address (`D_A0000000`) that the C writes as the plain constant, and those linked words are equal. The app's
+    /// `rom.match.equivalent_literal_relocs` does the same; without it each such pair scored as two operand changes (+300).
+    fn equivalent_literals(&self, candidate: &mut Function) -> Result<(), String> {
+        let code = bytes(&json!(candidate.code))?;
+        if code.len() != self.raw.len() || code.len() % 4 != 0 || candidate.big_endian != self.function.big_endian {
+            return Ok(());
+        }
+        let occupied: HashSet<i64> = candidate.relocs.iter().map(|reloc| reloc.0 / 4).collect();
+        let symbols: HashSet<String> = candidate.relocs.iter().map(|reloc| reloc.2.clone()).collect();
+        let mut added = Vec::new();
+        for Reloc(offset, kind, symbol, addend) in &self.function.relocs {
+            let off = *offset;
+            if !matches!(kind, 5 | 6)
+                || !is_literal_symbol(symbol)
+                || *addend != 0
+                || symbols.contains(symbol)
+                || off < 0
+                || off % 4 != 0
+                || off as usize + 4 > code.len()
+                || occupied.contains(&(off / 4))
+            {
+                continue;
+            }
+            let at = off as usize;
+            if self.raw[at..at + 4] == code[at..at + 4] {
+                added.push(Reloc(off, *kind, symbol.clone(), *addend));
+            }
+        }
+        candidate.relocs.extend(added);
+        Ok(())
     }
 
     fn compare(&self, candidate: &Self, options: &Options) -> Value {
@@ -473,6 +515,8 @@ impl PreparedComparison {
                 .to_owned(),
             relocs: serde_json::from_value(relocs.clone()).map_err(|e| e.to_string())?,
         };
+        let mut candidate = candidate;
+        self.equivalent_literals(&mut candidate)?;
         let Some(candidate) = Self::new(candidate)? else {
             return Ok(Value::Null);
         };
@@ -497,6 +541,8 @@ impl PreparedComparison {
             code: code.as_str().ok_or("missing linked candidate code")?.to_owned(),
             relocs: serde_json::from_value(relocs.clone()).map_err(|e| e.to_string())?,
         };
+        let mut candidate = candidate;
+        self.equivalent_literals(&mut candidate)?;
         let Some(candidate) = Self::new(candidate)? else { return Ok(Value::Null) };
         Ok(self.compare(&candidate, &Options { align_branches, details: true, summary: true }))
     }
@@ -601,6 +647,29 @@ mod tests {
         assert_eq!(value["extra"].as_object().unwrap().len(), 1);
         request["align_branches"] = json!(false);
         assert_eq!(evidence(&request).unwrap()["operand_penalty"], 150);
+    }
+
+    #[test]
+    fn a_fixed_address_written_as_a_constant_scores_like_its_d_symbol() {
+        // lui $v1, 0xa000; lw $v0, 0($v1): the split names it D_A0000000, the C writes 0xA0000000 (#: Rust deep judge +300).
+        let words = [0x3c03_a000u32, 0x8c62_0000];
+        let request = functions(&words, &words, true);
+        let mut target = request["target"].clone();
+        target["relocs"] = json!([[0, 5, "D_A0000000", 0], [4, 6, "D_A0000000", 0]]);
+        let prepared = PreparedComparison::from_value(&target).unwrap().unwrap();
+        let code = request["candidate"]["code"].clone();
+        let shown = prepared.summary(&code, &json!([]), true).unwrap();
+        assert_eq!(shown["bytes_match"], true);
+        assert_eq!(shown["score"], 0);
+        assert_eq!(prepared.detailed(&code, &json!([]), true).unwrap()["score"], 0);
+        // A different word, a symbol that is not a fixed address, or a candidate relocation of its own still differ.
+        let other = functions(&words, &[0x3c03_a001, 0x8c62_0004], true);
+        assert_eq!(prepared.summary(&other["candidate"]["code"], &json!([]), true).unwrap()["score"], 300);
+        target["relocs"] = json!([[0, 5, "gData", 0], [4, 6, "gData", 0]]);
+        let named = PreparedComparison::from_value(&target).unwrap().unwrap();
+        assert_eq!(named.summary(&code, &json!([]), true).unwrap()["bytes_match"], false);
+        let own = json!([[0, 5, "other", 0], [4, 6, "other", 0]]);
+        assert_eq!(prepared.summary(&code, &own, true).unwrap()["bytes_match"], false);
     }
 
     #[test]
