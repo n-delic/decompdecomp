@@ -313,6 +313,12 @@ The gateway deduplicates pending calls by connection, tool and arguments.
   game data, identify the app's data home as described in AGENTS.md and read the project files there.
 - Game data (ROMs, extracted code) is read only and never copied into the repo or a PR.
 - Use the scratchpad for experiments, a worktree + branch + PR for repo changes (AGENTS.md workflow).
+- **A decomp-repair change starts from a warm slot, never a fresh worktree:** `dr=$(scripts/warm_repair.sh claim
+  feat/<name>)` gives a worktree on that new branch from the latest origin/main whose release build is already compiled
+  (incremental, so a one-module edit rebuilds in seconds of CPU; a fresh worktree compiles the whole library, ~27
+  CPU-minutes, and several at once saturate the machine). Work, build and push from `$dr`; once its PR is merged,
+  `scripts/warm_repair.sh release "$dr"`. Don't copy a slot's `target/` elsewhere or set `CARGO_TARGET_DIR`: the
+  incremental cache only works at the slot's own path.
 - **In the primary checkout, never `git pull`/`checkout`/`stash`, `uv sync`, or create branches**: the user's live
   app runs from its `.venv`, and a pull leaves the source ahead of it (the app's judge-worker then failed to import
   decomprepair). Read the latest skill with `git fetch -q origin && git show origin/main:.claude/skills/match-function/SKILL.md`.
