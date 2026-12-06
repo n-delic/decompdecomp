@@ -1060,3 +1060,35 @@ def test_the_python_draft_passes_skip_only_what_the_rust_search_runs(monkeypatch
             assert stores == [1], 'an uncovered compiler runs the Python pass'
     finally:
         dp._DIFF_GATED_IN_RUST.reset(token)
+
+
+REJECTED_MANIFEST = ("Fix progress/decompdecomp.json: it must describe this game and reference existing headers (layout entry "
+                     "'.L800D640C_overlay_001' needs a name, an integer vram and a size above 0).")
+
+
+def test_a_saved_progress_folder_that_fails_its_sync_never_hides_a_search_result(net, child, monkeypatch):
+    """The engine's `net._function` syncs the project's saved folder first (core._project), and after the child saved an improvement that
+    sync validates the project's own manifest. A game's own label that the validator rejects made it raise after the search, in every
+    one of 36 improving benchmark runs, and replaced the result with an error. The Python search reads inside `looking`; so does this."""
+    synced = []
+
+    def failing(slug, *args, **kwargs):
+        synced.append(slug)
+        raise NetworkError(REJECTED_MANIFEST)
+
+    monkeypatch.setattr(net.progress, 'sync', failing)
+    result = run(net, Log())
+    assert result['engine'] == 'rust' and result['tested'] == 12 and result['best_score'] == 50
+    assert synced == []  # the turn is a look at the database as it stands: nothing syncs the folder
+
+
+def test_a_result_is_returned_even_when_the_function_cannot_be_read_back(net, child, monkeypatch):
+    """A verified improvement is already saved by the child: failing to read it back must not turn into an error."""
+    def unreadable(net_, slug, name):
+        raise NetworkError(REJECTED_MANIFEST)
+
+    monkeypatch.setattr(rust_permuter, '_stored', unreadable)
+    log = Log()
+    result = run(net, log)
+    assert result['engine'] == 'rust' and result['tested'] == 12 and result['best_score'] == 30  # the child's own best, not the stale 50
+    assert any(line.startswith('Warning: the function') and 'could not be read' in line for line in log.lines)

@@ -32,7 +32,7 @@ from pathlib import Path
 
 from .. import permuter_claims
 from ..hostenv import NO_WINDOW
-from ..network import NetworkError
+from ..network import Network, NetworkError
 from . import process_names
 
 log = logging.getLogger("decompdecomp")
@@ -920,9 +920,27 @@ def _acquire(semaphore, function_log):
         function_log.check_cancel()
 
 
-def run(net, slug, name, minutes, max_variants, function_log, compiler_profiles=1, *, rank_candidates=False, all_repairs=False,
-        seed=None, maximum=None, learnt=False, relocated=False, diff_gated=False):
-    """The search's result dict, or raises `Unavailable` (then the Python search runs). Stop raises what `check_cancel` raises."""
+def run(net, slug, name, *arguments, **options):
+    """The search's result dict, or raises `Unavailable` (then the Python search runs). Stop raises what `check_cancel` raises.
+
+    The whole turn is a look at the database as it stands (deep_sweep.looking), as the Python search's is: a read of the function in
+    the app's engine (`net._function`) first syncs the project's saved-progress folder, and after the child saved an improvement
+    that sync validates the project's own manifest, which a game's own labels can fail ("Fix progress/decompdecomp.json ... layout
+    entry '.L800D640C_overlay_001' needs a name ..."): that error replaced the result of every one of 36 improving runs of a
+    benchmark. What a turn changes is marked for the folder's own sync by the progress_dirty triggers."""
+    from .deep_sweep import looking
+    with looking(net):
+        return _run_child(net, slug, name, *arguments, **options)
+
+
+def _stored(net, slug, name):
+    """The function as the database has it, with no sync of the saved-progress folder first (`Network._function`, not the engine's)."""
+    return Network._function(net, name, slug)
+
+
+def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_profiles=1, *, rank_candidates=False, all_repairs=False,
+               seed=None, maximum=None, learnt=False, relocated=False, diff_gated=False):
+    """`run` itself."""
     why = _eligible(net, slug, rank_candidates, all_repairs)
     if why:
         raise Unavailable(why, quiet=True)
@@ -1118,10 +1136,18 @@ def _result(net, slug, name, before, state, function_log, started):
     done = state['done']
     if done.get('reason') == 'error' or done.get('reason') not in REASONS:
         raise Unavailable(f"the Rust search failed: {done.get('message') or done.get('reason') or 'no reason given'}", tested=state['tried'])
-    matched = net._function(name, slug)['status'] == 'matched'
+    try:
+        current = _stored(net, slug, name)
+    except NetworkError as error:  # the child already saved what it verified: its own counts still make the result
+        function_log(f"Warning: the function's saved state could not be read after the search ({error}); the result is the search's own.")
+        current = {'status': 'open', 'best_score': state['best'] if state['best'] is not None else before['best_score']}
+    matched = current['status'] == 'matched'
     if done['reason'] == 'match' and not matched and state['match']:
         matched = _rejudge(net, slug, name, before, state['match'])
-    current = net._function(name, slug)
+        try:
+            current = _stored(net, slug, name)
+        except NetworkError:
+            pass
     reason = REASONS[done['reason']]
     function_log(f"{reason}: {state['tried']:,} candidates tested by the Rust search. Verified improvements are saved immediately.")
     return {'function': name, 'reason': reason if not matched else 'Matched', 'tested': state['tried'], 'skipped': state.get('reused', 0), 'rejected': 0,
@@ -1142,7 +1168,7 @@ def _rejudge(net, slug, name, fn, match):
     except NetworkError as error:
         log.warning('The judge could not take the Rust search\'s match for %s: %s', name, error)
         return False
-    matched = bool(verdict.get('exact') or verdict.get('new_match') or net._function(name, slug)['status'] == 'matched')
+    matched = bool(verdict.get('exact') or verdict.get('new_match') or _stored(net, slug, name)['status'] == 'matched')
     from . import judge_parity
     judge_parity.record(net, slug=slug, function=name, native=0, app=0 if matched else verdict.get('score'), source=source,
                         origin='match')
