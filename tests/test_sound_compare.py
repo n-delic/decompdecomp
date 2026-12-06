@@ -109,6 +109,14 @@ def test_another_sample_rate_is_reported():
     assert result["rates"] == {"console": [RATE], "port": [22050]}
 
 
+def test_a_rate_a_rounding_apart_is_the_same_rate():
+    """The console's audio interface divides the video clock by an integer (22050 asked, 22049 played); the port plays 22050."""
+    assert sc.same_rates([22049], [22050]) and sc.same_rates([22050], [22050])
+    assert not sc.same_rates([22050], [16000]) and not sc.same_rates([22050], [22050, 16000])
+    console, port = side(tone(1.0), rate=22049), side(tone(1.0), rate=22050)
+    assert not any(d["kind"] == "rate" for d in sc.compare(console, port)["list"])
+
+
 def test_timeline_places_buffers_at_their_retrace_and_queues_the_rest():
     half = tone(0.5)
     buffers = [sc.Buffer(0, RATE, half), sc.Buffer(10, RATE, half), sc.Buffer(60, RATE, half), sc.Buffer(61, RATE, half)]

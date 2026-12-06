@@ -237,6 +237,13 @@ def classify(c: dict, p: dict) -> tuple[str, str] | None:
     return None
 
 
+def same_rates(console: list[int], port: list[int]) -> bool:
+    """Whether two sides play at the same sample rates. libultra derives its rate from an integer divisor of the video clock
+    (osAiSetFrequency(22050) plays at 22049 Hz on the console) and the port plays the rate it was asked for, so a rate a
+    rounding apart (a thousandth) is the same rate, not a difference the check should lead with."""
+    return len(console) == len(port) and all(abs(c - p) <= max(1, max(c, p) // 1000) for c, p in zip(console, port))
+
+
 def compare(console: Track, port: Track, *, align: bool = True, limit: float | None = None) -> dict:
     """Compare two tracks window by window: the result is JSON (see describe, and app/sound_check.summary for how it is shown).
     `limit` ends the comparison at that many seconds (the shorter run's end). The port's track is moved to start where the
@@ -276,7 +283,7 @@ def compare(console: Track, port: Track, *, align: bool = True, limit: float | N
         differences.append({"at": a, "window": w, "kind": found[0], "detail": found[1], "console_db": round(c["db"], 1),
                             "port_db": round(p["db"], 1)})
     rates = {"console": sorted(console.rates), "port": sorted(port.rates)}
-    if rates["console"] != rates["port"]:
+    if not same_rates(rates["console"], rates["port"]):
         differences.append({"at": 0.0, "kind": "rate",
                             "detail": f"the console plays at {', '.join(map(str, rates['console']))} Hz, the port at "
                                       f"{', '.join(map(str, rates['port']))} Hz"})
