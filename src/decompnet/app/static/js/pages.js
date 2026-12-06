@@ -831,10 +831,11 @@ async function loadManualMcp() {
   catch(error){if(read===manualMcpProjectsRead){select.innerHTML='<option value="">Could not load projects — try Refresh</option>';showJobError(log,error.message);}return;}
   finally{done();}
   if(read!==manualMcpProjectsRead)return;
-  select.innerHTML = projects.map(p => `<option value="${esc(p.slug)}">${esc(p.title || p.name || p.slug)}</option>`).join("");
+  select.innerHTML = (projects.length ? '<option value="*">All projects (the agent chooses with choose_project)</option>' : '')
+    + projects.map(p => `<option value="${esc(p.slug)}">${esc(p.title || p.name || p.slug)}</option>`).join("");
   select.disabled=!projects.length;
   if(!projects.length)select.innerHTML='<option value="">No open projects</option>';
-  select.value=projects.some(p=>p.slug===previous) ? previous : projects[0]?.slug || "";
+  select.value=previous==='*'||projects.some(p=>p.slug===previous) ? previous : projects[0]?.slug || "";
   projectPicker(select);
   $("mcpCreate").disabled = !select.value;
   select.onchange = () => { $("mcpCreate").disabled=!select.value; $("mcpConfig").replaceChildren(); refreshManualMcp(); };
@@ -868,7 +869,7 @@ async function refreshManualMcp() {
     if(!slug)$("mcpStatus").insertAdjacentHTML?.('beforeend','<p class="small muted">No projects are open. Add a project before creating an MCP connection.</p>');
     $("mcpToolCount").textContent = `(${info.tools.length})`;
     $("mcpTools").replaceChildren(toolCatalog(info.tools));
-    $("mcpConnections").innerHTML = info.connections.length ? info.connections.map(c => `<div class="row mcp-connection"><code class="grow">${esc(c.name)} · ${esc(c.slug)}</code><button class="ghost small-btn" data-revoke-mcp="${c.id}" type="button">Revoke</button></div>`).join("") : `<p class="muted small">No manual connections yet.</p>`;
+    $("mcpConnections").innerHTML = info.connections.length ? info.connections.map(c => `<div class="row mcp-connection"><code class="grow">${esc(c.name)} · ${c.slug==='*' ? `all projects${c.chosen ? ` (now ${esc(c.chosen)})` : ''}` : esc(c.slug)}</code><button class="ghost small-btn" data-revoke-mcp="${c.id}" type="button">Revoke</button></div>`).join("") : `<p class="muted small">No manual connections yet.</p>`;
     $("mcpConnections").querySelectorAll("[data-revoke-mcp]").forEach(button => { button.onclick = async () => {
       button.disabled = true;
       const done = beginWork(log,"Revoking MCP connection",[],"Connection revoked.");

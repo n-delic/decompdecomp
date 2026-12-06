@@ -171,3 +171,24 @@ def test_resolving_a_connections_project_never_waits_for_the_project_sync(tmp_pa
     net.progress = Progress()
     assert manual_mcp.project_for(net, settings, connection['id']) == 'one'
     assert synced == []
+
+
+def test_all_projects_connection_waits_for_the_agent_to_choose(tmp_path):
+    net = RomNetwork(tmp_path / 'test.db', tmp_path)
+    settings = Settings(tmp_path / 'settings.json')
+    with net.store.tx() as db:
+        for slug in ('one', 'two'):
+            db.execute('INSERT INTO projects(slug,name,arch,root,config) VALUES(?,?,?,?,?)',
+                       (slug, slug, 'mips', str(tmp_path), '{}'))
+    every = manual_mcp.create(net, settings, manual_mcp.ALL)
+    fixed = manual_mcp.create(net, settings, 'one')
+    assert manual_mcp.is_all(settings, every['id']) and not manual_mcp.is_all(settings, fixed['id'])
+    assert manual_mcp.project_for(net, settings, every['id']) is None
+    with pytest.raises(NetworkError):
+        manual_mcp.choose(net, settings, every['id'], 'missing')
+    with pytest.raises(NetworkError, match='fixed'):
+        manual_mcp.choose(net, settings, fixed['id'], 'two')
+    manual_mcp.choose(net, settings, every['id'], 'two')
+    assert manual_mcp.project_for(net, Settings(settings.path), every['id']) == 'two'
+    manual_mcp.choose(net, settings, every['id'], 'one')
+    assert manual_mcp.project_for(net, settings, every['id']) == 'one'

@@ -195,6 +195,9 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         auth = headers.get("authorization") or headers.get("Authorization") or ""
         agent = net.authenticate(auth.removeprefix("Bearer ").strip() or None)
         slug = project_for(agent.id)
+        if not slug and manual_mcp.is_all(settings, agent.id):
+            raise NetworkError("This connection works on any project: call choose_project() to list them, then "
+                               "choose_project(project=SLUG) to pick one.")
         if not slug:
             raise NetworkError("This MCP connection is no longer assigned to a project. Create or pair one in "
                                "Agents & models.")
@@ -286,7 +289,23 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     threading.Thread(target=resume_work, daemon=True, name="resume-work").start()
 
     begin("Building the agents' tools and the window's pages")
-    mcp = tools.build_mcp(net, agent_of, observe=manager.record_agent)
+    def choose_project(ctx: Context, project: str) -> str:
+        """choose_project for an all-projects manual connection (app/manual_mcp.py)."""
+        headers = ctx.headers or {}
+        auth = headers.get("authorization") or headers.get("Authorization") or ""
+        agent = net.authenticate(auth.removeprefix("Bearer ").strip() or None)
+        if not manual_mcp.is_all(settings, agent.id):
+            return f"This connection is fixed to {project_for(agent.id)}."
+        rows = net.store.all("SELECT slug,name FROM projects ORDER BY name")
+        if not project:
+            current = project_for(agent.id)
+            return ("Projects (call choose_project(project=SLUG)):\n" + "\n".join(f"- {r['slug']}: {r['name']}" for r in rows)
+                    + (f"\nCurrently working on {current}." if current else ""))
+        slug = manual_mcp.choose(net, settings, agent.id, project)
+        net.project_activity.touch(slug)
+        return f"Now working on {slug}. Call project_info next; the tool list now matches this project."
+
+    mcp = tools.build_mcp(net, agent_of, observe=manager.record_agent, choose=choose_project)
     # Read-only tools answered outside this process: by the gateway itself (gateway/src/native.rs) and the reader
     # process (app/tool_reader.py). Both learn which helper works which project, and report what they answered.
     served_elsewhere = [side for side in (gateway, reader) if side is not None]
@@ -339,9 +358,10 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
             except NetworkError:
                 return ListToolsResult(tools=[])
             slug=project_for(agent.id)
+            every=manual_mcp.is_all(settings,agent.id)
             if not slug:
-                return ListToolsResult(tools=[])
-            keep=set(tools.project_tools(net,slug,agent))
+                return ListToolsResult(tools=[t for t in everything if every and t.name=='choose_project'])
+            keep=set(tools.project_tools(net,slug,agent))|({'choose_project'} if every else set())
             selected=[t for t in everything if t.name in keep]
             # The authenticated wiring probe validates names, not schemas. Saving
             # every full definition here compresses a repeated large payload on

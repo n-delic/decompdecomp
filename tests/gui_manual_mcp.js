@@ -10,7 +10,7 @@ const ctx=vm.createContext({$,URL,JSON,Number,S:{projects:[]},
   disclosureContext:()=>{},loadGlobalPrompts:()=>{},
   loadGlobalAgentTools:()=>{},toolCatalog:tools=>tools,
   esc:s=>String(s).replaceAll('<','&lt;'),cmdBox:s=>String(s),wireCopies:()=>{},
-  beginWork:()=>()=>{completed++;},showJobError:(log,error)=>{log.textContent=error;},
+  projectPicker:()=>{},beginWork:()=>()=>{completed++;},showJobError:(log,error)=>{log.textContent=error;},
   api:(url,options)=>new Promise((resolve,reject)=>requests.push({url,options,resolve,reject}))});
 const source=fs.readFileSync('src/decompnet/app/static/js/pages.js','utf8');
 vm.runInContext(source.slice(source.indexOf('let manualMcpRead')),ctx);

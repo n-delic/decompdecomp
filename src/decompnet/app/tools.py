@@ -1240,7 +1240,8 @@ QUICK_LANE = 16
 WORK_LANE = 32
 
 
-def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]], observe=None, reader=None) -> MCPServer:
+def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]], observe=None, reader=None,
+              choose=None) -> MCPServer:
     """MCP server for CLI agents. `agent_of` maps a request to (agent, project slug). `reader` (ctx, name, args) ->
     text answers every call instead, in the read-only tool process (app/tool_reader.py)."""
     if reader is None:
@@ -1354,6 +1355,16 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
     async def defer_asset_region(ctx: Context, region: str, claim_token: str, approach: str, findings: str) -> str:
         """Record an unsuccessful approach and release this region; then claim another."""
         return await run(ctx,"defer_asset_region",region=region,claim_token=claim_token,approach=approach,findings=findings)
+
+    @tool
+    async def choose_project(ctx: Context, project: str = "") -> str:
+        """All-projects connections only: with no project, list the projects; with one, work on it from now on."""
+        if choose is None:
+            raise ToolError("Choosing a project is not available here.")
+        try:
+            return await anyio.to_thread.run_sync(lambda: choose(ctx, project), limiter=fast_limiter)
+        except NetworkError as error:
+            raise ToolError(str(error)) from None
 
     @tool
     async def project_info(ctx: Context, detail: bool = False) -> str:

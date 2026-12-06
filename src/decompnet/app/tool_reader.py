@@ -304,7 +304,8 @@ def routes(net, manager, settings, jobs=None) -> dict:
     spent = [agent for (agent, _slug), budget in list(budgets.items())
              if isinstance(budget, Budget) and (budget.calls >= budget.tool_limit or budget.chars >= budget.char_limit)]
     assignments = {str(agent): slug for agent, slug in list(manager.assignments.items())}
-    manual = {str(item["id"]): item["slug"] for item in manual_mcp.connections(settings)}
+    manual = {str(item["id"]): slug for item in manual_mcp.connections(settings)
+              if (slug := item.get("chosen") if item["slug"] == manual_mcp.ALL else item["slug"])}
     try:
         pairings = {str(r["agent_id"]): r["project"]
                     for r in net.store.all("SELECT agent_id,project FROM pairings WHERE state='approved'")}

@@ -10,24 +10,46 @@ def connections(settings):
     return settings.data.get('manual_mcp', [])
 
 
+ALL = '*'  # a connection for every project: the agent picks one with choose_project
+
+
+def is_all(settings, agent_id):
+    return any(item['id'] == agent_id and item['slug'] == ALL for item in connections(settings))
+
+
+def choose(net, settings, agent_id, slug):
+    """An all-projects connection's agent picks the project its next tool calls work on (kept across restarts)."""
+    for item in connections(settings):
+        if item['id'] == agent_id and item['slug'] == ALL:
+            net.project_row(slug)
+            item['chosen'] = slug
+            settings.save()
+            return slug
+    raise NetworkError('This connection is fixed to one project; create an "All projects" connection to choose.')
+
+
 def project_for(net, settings, agent_id):
     for item in connections(settings):
         if item['id'] == agent_id:
+            slug = item.get('chosen') if item['slug'] == ALL else item['slug']
+            if not slug:
+                return None
             try:
                 # Existence only. project_row() first syncs saved progress, which queues behind the project lock
                 # that a saved-file check or a compile holds: every tool call of every connection then parked here
                 # for minutes before it began (before_dispatch_ms in slow-tool-calls.log), filling the work lane.
-                Network._project(net, item['slug'])
+                Network._project(net, slug)
             except NetworkError:
                 return None
-            return item['slug']
+            return slug
     return None
 
 
 def create(net, settings, slug):
     if not slug:
         raise NetworkError('Choose a project for this connection.')
-    net.project_row(slug)
+    if slug != ALL:
+        net.project_row(slug)
     name = 'manual-' + uuid.uuid4().hex[:16]
     token = net.register_agent(name, 'you', origin='manual-mcp')
     agent = net.authenticate(token)
