@@ -141,7 +141,9 @@ one claim; one function back is normal.)
    "Next step: ..." for the next agent. Omit notes if there is nothing useful to pass on. Before
    that, compile the next step instead of releasing. A direct callee blocks work?
    release_function(needs=that one) allows one pivot per unchanged input, respecting pauses. Sure that
-   no C makes its code at all (hand-written assembly): not_c=true, saying why. Can you show it is driver or
+   no C makes its code at all (hand-written assembly): not_c=true, saying why. The best attempt scores
+   lowest but doesn't do what the game does? release_function(start_from=C that does) makes that the start.
+   Can you show it is driver or
    SDK code, or that its extent is wrong? propose_change(...) once with the evidence; the user approves it.
    A boundary-review warning comes first: use get_boundary_evidence to inspect the original bytes, overlap,
    and possible data references. Leave boundary decisions to review and move to an eligible function.
@@ -242,7 +244,8 @@ neighbours may come along in one claim; one function back is normal.)
    compile the next step instead of releasing; sure that no C makes its code at all (hand-written
    assembly): not_c=true, saying why. Very large functions: get the structure right first; a near miss
    is worth the extra compiles. A direct callee blocks work?
-   release_function(needs=that one) allows one pivot per unchanged input, respecting pauses.
+   release_function(needs=that one) allows one pivot per unchanged input, respecting pauses. A best attempt
+   that scores lowest but doesn't do what the game does: release_function(start_from=C that does) makes that the start.
 
 Rules: C/C++ only (no inline asm, asm functions or asm includes); don't touch targets, configs or build
 scripts (the tools refuse). Never fetch or copy code from outside this project (another repository, a
@@ -500,7 +503,7 @@ def _project_info(net: RomNetwork, slug: str, detail: bool = True) -> str:
 # name -> handler(net, agent, slug, **args); every handler returns text for the model
 @release_operation("tool", protect_new=True)
 def _release_with_experiment(net, agent, slug, function, notes="", needs="", not_c=False, move_on=False,
-                             next_experiment=None, claim_token="", *, automatic=False):
+                             next_experiment=None, claim_token="", start_from="", *, automatic=False):
     from . import session_budget
 
     pivot = {}
@@ -508,7 +511,8 @@ def _release_with_experiment(net, agent, slug, function, notes="", needs="", not
         budget = session_budget.current(net, agent, slug)
         pivot['automatic_pivot'] = bool(budget and automatic_assignment.available(net, agent, slug, budget, completed=1))
     released = net.release_function(agent, function, notes, slug, needs or '', bool(not_c), bool(move_on),
-                                    claim_token=claim_token, next_experiment=next_experiment, **pivot)
+                                    claim_token=claim_token, next_experiment=next_experiment,
+                                    start_from=start_from or "", **pivot)
     return agent_tokens.brief(net, released, slug, agent)
 
 
@@ -1547,7 +1551,7 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
                          reason=reason, alternative_revision=alternative_revision)
 
     @tool
-    async def release_function(ctx: Context, function: str, notes: str = "", needs: str = "", not_c: bool = False, move_on: bool = False, next_experiment: dict | None = None, claim_token: str = "") -> str:
+    async def release_function(ctx: Context, function: str, notes: str = "", needs: str = "", not_c: bool = False, move_on: bool = False, next_experiment: dict | None = None, claim_token: str = "", start_from: str = "") -> str:
         """Give up a function you're stuck on, once compile_and_diff says to move on. Your best attempt is kept.
         Leave a brief handoff only if you learned something. Released before that (fewer compiles than
         the move-on rule), it answers once with what to try instead; call it again to release anyway. A release with
@@ -1569,18 +1573,23 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
             move_on: explicitly release now with precise notes explaining why further exploration is unproductive. Skips the one-time release pushback; does not mark a match or no-C verdict.
             not_c: true only with evidence no C makes its code at all (hand-written assembly), saying why in notes. Unsupported compiler extensions, asm-register/tool restrictions, return-address builtins or unsuitable build flags are not proof; describe those as blockers and release normally:
                 once agents of two models agree, it's set aside and no one is handed it again.
+            start_from: when the best attempt scores lowest but doesn't do what the game does (passes the wrong
+                argument, truncates a pointer): C that does, judged now and kept as the best attempt for the next
+                agent to start from, although it scores worse. The lower-scoring C stays among the attempts.
         """
-        return await run(ctx, "release_function", function=function, notes=notes, needs=needs, not_c=not_c, move_on=move_on, next_experiment=next_experiment, claim_token=claim_token)
+        return await run(ctx, "release_function", function=function, notes=notes, needs=needs, not_c=not_c, move_on=move_on, next_experiment=next_experiment, claim_token=claim_token, start_from=start_from)
 
     @tool
     async def release_and_continue(ctx: Context, function: str, notes: str = "", needs: str = "", not_c: bool = False,
-                                   move_on: bool = False, next_experiment: dict | None = None, claim_token: str = "") -> str:
+                                   move_on: bool = False, next_experiment: dict | None = None, claim_token: str = "",
+                                   start_from: str = "") -> str:
         """Release your current function with optional findings and receive your next assignment when eligible. Remember to
         pass the current claim_token. All other arguments and release rules are the same as release_function."""
         # The gateway can acknowledge release_function before it finishes. This
         # tool needs the real response, which also contains the next brief.
         return await run(ctx, automatic_assignment.RELEASE, function=function, notes=notes, needs=needs,
-                         not_c=not_c, move_on=move_on, next_experiment=next_experiment, claim_token=claim_token)
+                         not_c=not_c, move_on=move_on, next_experiment=next_experiment, claim_token=claim_token,
+                         start_from=start_from)
 
     @tool
     async def get_context(ctx: Context, function: str = "") -> str:

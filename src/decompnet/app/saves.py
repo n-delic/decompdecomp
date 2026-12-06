@@ -98,6 +98,12 @@ def _source_text(text: str) -> str:
     return text if text.endswith("\n") else text + "\n"
 
 
+def _same_saved(stored: str | None, text: str | None) -> bool:
+    """Whether the database's C is the C saved on disk: a save adds a final newline (_source_text) that the database's
+    copy may lack, and compared raw, every read judged the same ~140 saved attempts again."""
+    return stored is not None and text is not None and _source_text(stored) == text
+
+
 def default_folder(net, slug: str) -> Path:
     """The project's progress folder. Reads the project row rather than `net._project`, which synchronizes: a save to
     another folder must not be stopped by the default folder's unresolved git merge (#101 review)."""
@@ -1513,12 +1519,12 @@ def _saved_checks(net, proj, folder, files, by_name, by_vram, saved, judge_code,
                 if judge_code and name is not None and text is not None:
                     current = _saved_current(store, proj["id"], name, kind)
                     if name in verifying or (current["status"] != "matched"
-                                             and not (kind == "best" and name not in rejudge_best and current["best_source"] == text)):
+                                             and not (kind == "best" and name not in rejudge_best and _same_saved(current["best_source"], text))):
                         fn = dict(store.one("SELECT * FROM functions WHERE project_id=? AND name=?", proj["id"], name))
                         # A foreground result can arrive between the narrow read and
                         # the full compiler snapshot. Recheck against that fresh row.
                         if name in verifying or (fn["status"] != "matched"
-                                                 and not (kind == "best" and name not in rejudge_best and fn["best_source"] == text)):
+                                                 and not (kind == "best" and name not in rejudge_best and _same_saved(fn["best_source"], text))):
                             ctx = net._context(proj["id"], fn["unit"])
                             if ctx is not None:
                                 snapshot = net._compile_snapshot(proj, fn, ctx["header"], text)
@@ -1610,7 +1616,7 @@ def _judge_saved(net, slug: str, folder: Path, manifest: dict, by_name: dict, sa
                                    _saved_current(store, pid, name, kind) if judge_code else current_rows[name])
                         needs_attempt = (judge_code and name not in verifying and current is not None
                                          and current['status'] != 'matched'
-                                         and not (kind == 'best' and name not in rejudge_best and current['best_source'] == text))
+                                         and not (kind == 'best' and name not in rejudge_best and _same_saved(current['best_source'], text)))
                         if needs_attempt and not yielded_autopilot:
                             # Only entries needing a verdict may wait for a claim.
                             # Leave the lock first, then recheck eligibility: the
@@ -1663,7 +1669,7 @@ def _judge_saved(net, slug: str, folder: Path, manifest: dict, by_name: dict, sa
                         if current["status"] == "matched":
                             matched += kind == "src"
                             break
-                        if judge_code and kind == "best" and name not in rejudge_best and current["best_source"] == text:
+                        if judge_code and kind == "best" and name not in rejudge_best and _same_saved(current["best_source"], text):
                             best += 1
                             break
                         if not judge_code:

@@ -497,6 +497,7 @@ def test_codex_helpers_cannot_search_the_web(tmp_path, monkeypatch):
     m = _manager(tmp_path, monkeypatch, "codex")
     cmd, _, _ = m._command(agents.Session("codex-1", "codex", "c", "demo", "codex-1", {}), "t", tmp_path)
     assert 'web_search="disabled"' in cmd and cmd[cmd.index("-s") + 1] == "read-only"
+    assert "features.multi_agent=false" in cmd  # its sub-agents would share the helper's one claim
 
 
 def test_gemini_cli_helpers_carry_on_as_antigravity():

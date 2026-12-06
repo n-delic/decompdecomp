@@ -4512,3 +4512,13 @@ def test_gcc_295_dotted_symbol_names_are_accepted():
     assert _valid_symbol_name({"name": "_._14TilePoolRef756", "kind": "func"})
     assert not _valid_symbol_name({"name": "_._15TilePoolRef756", "kind": "func"})  # the length must be the name's
     assert not _valid_symbol_name({"name": "__vt_11ScriptScene.15HardwareContext", "kind": "func"})
+
+
+def test_a_saved_best_is_the_databases_c_although_the_save_added_a_newline():
+    """A save writes C with a final newline the database's copy may not have: compared raw, every read of the folder
+    judged ~140 saved attempts again."""
+    from decompnet.app.saves import _same_saved
+    assert _same_saved("int f(void) { return 0; }", "int f(void) { return 0; }\n")
+    assert _same_saved("int f(void) { return 0; }\n", "int f(void) { return 0; }\n")
+    assert not _same_saved("int f(void) { return 1; }", "int f(void) { return 0; }\n")
+    assert not _same_saved(None, "x\n")
