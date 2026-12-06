@@ -195,7 +195,7 @@ def test_try_compiler_tries_both_copies(tmp_path, monkeypatch, two_xdks):
 
     def attempt(agent, slug, function, source, **kwargs):
         seen.append(XBOX360.file_compiler(fp, "a.c"))
-        return {"matched": False, "text": "score 9", "broken": []}
+        return {"matched": False, "text": "score 9", "score": 9, "broken": []}
 
     class Tree:
         def exclusive(self):
