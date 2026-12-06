@@ -79,7 +79,7 @@ async function loadDatabaseStorage() {
   const size=n=>`${(Number(n)/1048576).toLocaleString(undefined,{maximumFractionDigits:1})} MiB`;
   const incomplete=data.statistics_complete===false;
   $('databaseStorageSize').textContent=incomplete?'— Storage totals incomplete':`— ${size(data.stored_bytes)} shared content`;
-  $('databaseStorageEstimate').textContent=(incomplete?'Totals cover indexed content only. Use Compress existing records to finish indexing in stoppable batches. ':'')+`${size(data.logical_bytes)} of shared text stored in ${size(data.stored_bytes)}. ${size(data.free_bytes)} reusable inside the database. Repair evidence: ${size(data.repair_archive_bytes)} in its separate database.`;
+  $('databaseStorageEstimate').textContent=(incomplete?'Totals cover indexed content only. Use Compress existing records to finish indexing in stoppable batches. ':'')+`${size(data.logical_bytes)} of shared text stored in ${size(data.stored_bytes)}. ${size(data.free_bytes)} reusable inside the database. Repair evidence: ${size(data.repair_archive_bytes)} in its separate database. Deep search cache: ${size(data.deep_cache_bytes||0)} in each project's .deep-cache.sqlite3 file, which you may delete at any time (it only saves compiles).`;
   $('repairEvidenceEnabled').checked=data.repair_evidence.enabled;
   $('repairEvidenceAutomatic').value=data.repair_evidence.automatic_limit;
   $('repairEvidenceManual').value=data.repair_evidence.manual_limit;

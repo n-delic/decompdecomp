@@ -3,72 +3,47 @@ import hashlib
 import json
 from contextlib import contextmanager
 
-from .. import compile_timing, payload_storage
-from . import trial_bookkeeping
+from .. import compile_timing
+from . import deep_cache, trial_bookkeeping
 
 MAX_DETAIL_BYTES = 16 * 1024
 SETTLED_BATCH = 500
 ACTIVE_STATUSES = ('open', 'nosource')
 
 
-_MISS = """INSERT INTO reuse_trials(function_id,signature,outcome,reason,feedback)
-    VALUES(?,?,?,?,?)
-    ON CONFLICT(function_id,signature) DO UPDATE SET
-        outcome=excluded.outcome, reason=excluded.reason, feedback=excluded.feedback
-    WHERE reuse_trials.outcome != 'exact' AND (
-       reuse_trials.outcome IS NOT excluded.outcome
-       OR reuse_trials.reason IS NOT excluded.reason
-       OR reuse_trials.feedback IS NOT CASE WHEN typeof(reuse_trials.feedback)='blob'
-           THEN unhex(payload_digest(excluded.feedback)) ELSE excluded.feedback END)"""
-
-
-# The composite trial index bounds each range to this function. Load rich
-# evidence in its stored form and only decompress it when a trial uses it.
 _ABSENT = object()
-_SAVED_MISSES = """SELECT signature, outcome, feedback,
-    CASE WHEN typeof(feedback)='blob' THEN
-        (SELECT payload FROM text_payloads WHERE hash=lower(hex(reuse_trials.feedback)))
-    END AS packed
-    FROM main.reuse_trials
-    WHERE function_id=? AND outcome IN ('miss','compile_failed') AND (
-        (signature >= 'deep-v1:' AND signature < 'deep-v1;') OR
-        (signature >= 'deep-profile-v1:' AND signature < 'deep-profile-v1;'))"""
 
 
 class FunctionMisses:
-    """One snapshot and one flush for a function, including its parallel paths."""
+    """One snapshot and one flush for a function, including its parallel paths, through the deep search cache
+    (app/deep_cache.py, its own file). A stored diff is read only when a trial uses it."""
 
     def __init__(self, store, fid, check):
         self.store = store
+        self.cache = deep_cache.for_store(store)
         self.fid = fid
         self.saved = {}
         self.pending = {}
+        check()
         with compile_timing.phase('history_read'):
-            store.scan(_SAVED_MISSES, lambda rows: self._load(rows, check), fid)
+            for signature, outcome, feedback in self.cache.misses(fid):
+                self.saved[signature] = (outcome, feedback)
         compile_timing.add('history_read_rows', len(self.saved))
-
-    def _load(self, rows, check):
-        while page := rows.fetchmany(1024):
-            check()
-            for row in page:
-                value = row['feedback'] if row['outcome'] == 'miss' else None
-                if isinstance(value, bytes):
-                    value = (value, row['packed'])
-                self.saved[row['signature']] = value
 
     def get(self, key):
         queued = self.pending.get(key)
         if queued is not None:
             outcome, _, value = queued
             return outcome, value
-        value = self.saved.get(key, _ABSENT)
-        if value is _ABSENT:
+        item = self.saved.get(key, _ABSENT)
+        if item is _ABSENT:
             return None
-        if value is None:
+        outcome, value = item
+        if outcome != 'miss':
             return 'compile_failed', None
-        if isinstance(value, tuple):
-            digest, packed = value
-            value = payload_storage.unpack(digest.hex(), packed)
+        if value is None:
+            value = self.cache.get(self.fid, [key]).get(key, (None, None))[1]
+            self.saved[key] = (outcome, value)
         return 'miss', value
 
     def forget(self, key):
@@ -81,11 +56,14 @@ class FunctionMisses:
         self.pending[key] = (outcome, reason, value)
 
     def flush(self):
-        if not self.pending:
-            return
-        rows = ((self.fid, key, *row) for key, row in self.pending.items())
-        trial_bookkeeping.flush_with(self.store, _MISS, rows, len(self.pending))
-        self.pending.clear()
+        if self.pending:
+            self.cache.put([(self.fid, key, *row) for key, row in self.pending.items()], mode='miss')
+            self.pending.clear()
+        # The function's advisory evidence (counters in the project database) is written as the turn ends, as before.
+        turn = trial_bookkeeping.current_turn()
+        batch = turn.batch if turn is not None else trial_bookkeeping.current()
+        if batch is not None:
+            batch.flush(self.store)
 
 
 @contextmanager
@@ -111,22 +89,20 @@ def signature(scope, source):
 
 
 def miss_feedback(store, fid, key, primed, *, read=False):
-    slot = (fid, key)
-    pending = trial_bookkeeping.lookup(store, ('reuse_trials', *slot))
+    cache = deep_cache.for_store(store)
+    pending = cache.pending(fid, key)
     if pending is not None:
-        return pending
+        return pending[1]
+    slot = (fid, key)
     if slot in primed:
         return primed[slot]
     if read:
-        row = store.one('SELECT feedback FROM reuse_trials WHERE function_id=? AND signature=?', *slot)
-        return row['feedback'] if row else None
+        found = cache.get(fid, [key]).get(key)
+        return found[1] if found else None
 
 
 def record_miss(store, fid, key, reason, value):
-    # These keys are separate from probes and saved roots. Keep the latest record per
-    # key in the flush and preserve the feedback for work reusing it before commit.
-    trial_bookkeeping.count(store, _MISS, (fid, key, 'miss', reason, value), 2,
-                            memo=(('reuse_trials', fid, key), value))
+    deep_cache.for_store(store).record(fid, key, 'miss', reason, value)
 
 
 def local_feedback(parent, rows, parent_focus, arch, best, score, output):
@@ -198,13 +174,15 @@ def prune(store,log):
 
 
 def prune_settled(store, log):
-    """Remove per-function search caches for functions that are already matched, set aside or removed."""
+    """Remove per-function search caches for functions that are already matched, set aside or removed: their rows of
+    the project database and their trials in the deep search cache. Also removes the deep trials an older version kept
+    in the project database (`deep-v1`, `deep-profile-v1`): they are the cache's now, and only cost compiles."""
     from .maintenance import checkpoint
     tables = {r['name'] for r in store.all("SELECT name FROM sqlite_master WHERE type='table'")}
+    removed = {'reuse_trials': 0, 'repair_input_effects': 0, 'old_deep_trials': 0, 'deep_cache': 0}
     if 'functions' not in tables:
-        return {'reuse_trials': 0, 'repair_input_effects': 0}
+        return removed
     placeholders = ','.join('?' for _ in ACTIVE_STATUSES)
-    removed = {'reuse_trials': 0, 'repair_input_effects': 0}
     for table, phase in (('reuse_trials', 'Pruning settled search trials'),
                          ('repair_input_effects', 'Pruning settled repair input effects')):
         if table not in tables:
@@ -225,4 +203,27 @@ def prune_settled(store, log):
             removed[table] += count
             log.progress({'phase': phase, 'done': removed[table]})
             checkpoint()
+    if 'reuse_trials' in tables:
+        # One function at a time: the key's index leads with the function, so each delete reads only its rows.
+        for row in store.all('SELECT DISTINCT function_id FROM main.reuse_trials'):
+            while True:
+                log.check_cancel()
+                with store.tx(wait=log.check_cancel) as db:
+                    count = db.execute(
+                        'DELETE FROM reuse_trials WHERE rowid IN (SELECT rowid FROM main.reuse_trials WHERE function_id=? AND ('
+                        + OLD_DEEP_SIGNATURES + ') LIMIT ?)', (row['function_id'], SETTLED_BATCH)).rowcount
+                if not count:
+                    break
+                removed['old_deep_trials'] += count
+                log.progress({'phase': 'Removing deep trials an older version kept in the project database',
+                              'done': removed['old_deep_trials']})
+                checkpoint()
+    active = [r['id'] for r in store.all(f'SELECT id FROM main.functions WHERE status IN ({placeholders})',
+                                         *ACTIVE_STATUSES)]
+    log.progress({'phase': 'Pruning the deep search cache'})
+    removed['deep_cache'] = deep_cache.for_store(store).prune(active)['trials']
     return removed
+
+
+OLD_DEEP_SIGNATURES = ("(signature >= 'deep-v1:' AND signature < 'deep-v1;') OR "
+                       "(signature >= 'deep-profile-v1:' AND signature < 'deep-profile-v1;')")

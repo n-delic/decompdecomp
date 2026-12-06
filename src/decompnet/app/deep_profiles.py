@@ -3,7 +3,7 @@ import hashlib
 import json
 
 from ..network import NetworkError
-from . import trial_bookkeeping
+from . import deep_cache
 
 
 def validate(count):
@@ -98,11 +98,7 @@ def probe(search, agent, proj, fn, source, profile, *, scored=False, review_vari
     if misses is not None:
         cached = misses.get(key)
     else:
-        queued = trial_bookkeeping.lookup(store, ('profile-probe', fn['id'], key))
-        row = store.one('SELECT outcome,feedback FROM reuse_trials WHERE function_id=? AND signature=?',
-                        fn['id'], key) if queued is None else None
-        cached = (queued[0], json.dumps({'score': queued[1]})) if queued is not None else (
-            (row['outcome'], row['feedback']) if row else None)
+        cached = deep_cache.for_store(store).get(fn['id'], [key]).get(key)
     # (a compile failure is as settled as a miss: retrying one recompiled 88 broken rewrites 9,844 times)
     if cached and cached[0] in ('miss', 'compile_failed'):
         search.skipped += 1
@@ -133,10 +129,7 @@ def probe(search, agent, proj, fn, source, profile, *, scored=False, review_vari
     else:
         if misses is not None:
             misses.forget(key)
-        trial_bookkeeping.submit(store, [
-            ('INSERT OR REPLACE INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(?,?,?,?,?)',
-             (fn['id'], key, outcome, reason, feedback))],
-            immediate=bool(exact), memo=(('profile-probe', fn['id'], key), (outcome, score)))
+        deep_cache.for_store(store).record(fn['id'], key, outcome, reason, feedback, mode='replace', immediate=bool(exact))
     search.log('Profile '+profile['toolchain']+' '+' '.join(profile['flags'])+': '+
                ('exact; rechecking source/profile bundle' if exact else 'score '+str(score) if score is not None else 'does not compile'))
     if exact:

@@ -34,6 +34,7 @@ mod deep_judge;
 mod deep_objdiff;
 mod deep_records;
 mod deep_trials;
+mod deep_cache;
 mod sql_functions;
 mod deep_permute;
 mod deep_rank;
@@ -1154,6 +1155,9 @@ fn main() {
     }
     if args.first().map(String::as_str) == Some("deep-records") {
         std::process::exit(deep_records::serve());
+    }
+    if args.first().map(String::as_str) == Some("deep-cache") {
+        std::process::exit(deep_cache::serve(&args[1..]));
     }
     if args.first().map(String::as_str) == Some("deep-lanes") {
         std::process::exit(deep_lanes::serve(&args[1..]));

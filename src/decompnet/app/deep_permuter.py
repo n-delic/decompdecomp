@@ -35,6 +35,7 @@ from . import (
     agent_tokens,
     allocation_evidence,
     allocation_search,
+    deep_cache,
     deep_compilation,
     deep_repair_feedback,
     deep_resume,
@@ -2500,19 +2501,11 @@ class Search(Permuter):
                 self._primed_scopes[recent_key] = scope
                 if self.miss_cache is not None:
                     continue
-                key = search_history.signature(scope, source)
-                pending = trial_bookkeeping.lookup(store, ('reuse_trials', fid, key))
-                if pending is None:
-                    keys.append(key)
-                else:
-                    self._primed_trials[fid, key] = pending
-        for at in range(0, len(keys), 64):
-            group = keys[at:at+64]
-            rows = store.all(
-                'SELECT signature,feedback FROM reuse_trials WHERE function_id=? AND signature IN ('+
-                ','.join('?' for _ in group)+')', fid, *group)
-            found = {row['signature']: row['feedback'] for row in rows}
-            self._primed_trials.update({(fn['id'], key): found.get(key) for key in group})
+                keys.append(search_history.signature(scope, source))
+        if keys:
+            # one request for the chunk: the deep search cache answers for its buffered writes too
+            found = deep_cache.for_store(store).get(fid, keys)
+            self._primed_trials.update({(fid, key): found[key][1] if key in found else None for key in keys})
 
     def _miss_feedback(self, proj, fn, key, *, read=False):
         if self.miss_cache is not None:

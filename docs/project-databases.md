@@ -8,6 +8,7 @@ home before starting project workers. A successful upgrade uses:
 | `.decomp/decomp.db` | Project catalog, global identities, helper configuration, app settings and compact notification metadata |
 | `.decomp/project-databases/<project ID>.sqlite3` | One project's functions, attempts, claims, notes, headers, compiler evidence, session summaries and saved-progress state |
 | `<project database>.transcripts.sqlite3` | That project's agent messages, compressed conversation payloads, resumable API conversations and cleanup receipts |
+| `<project database>.deep-cache.sqlite3` | That project's deep search cache: candidates the deep searches already compiled (`deep-v1`, `deep-profile-v1`), kept by the gateway (`gateway/src/deep_cache.rs`, Python's client `app/deep_cache.py`). Throwaway: delete it at any time, even while the app runs; the only cost is compiling those candidates again |
 | Existing repair evidence database | Shared immutable repair cases and content |
 | Existing match library database | Shared verified reusable functions |
 

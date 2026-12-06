@@ -30,6 +30,7 @@ def _scope(path):
     if path is None:return 'memory'
     if path.name == 'match-library.sqlite3':return 'match-library'
     if path.name.endswith('.transcripts.sqlite3'):return 'transcripts'
+    if path.name.endswith('.deep-cache.sqlite3'):return 'deep-cache'
     if path.name == 'decomp.db':return 'root'
     return 'project' if path.parent.name == 'project-databases' else 'other'
 

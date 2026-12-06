@@ -265,12 +265,23 @@ def scope(maximum=False):
     try:
         yield
     except BaseException:
-        try:value.flush()
+        try:
+            value.flush()
+            _flush_deep_cache()
         except Exception:
             logging.getLogger('decompdecomp').exception('Could not flush advisory trial statistics while ending a search')
         raise
-    else:value.flush()
+    else:
+        value.flush()
+        _flush_deep_cache()
     finally:_current.reset(token)
+
+
+def _flush_deep_cache():
+    """The deep search cache buffers its writes the same way (app/deep_cache.py): a search that ends, or is stopped,
+    writes them as its other advisory evidence."""
+    from . import deep_cache
+    deep_cache.flush_all()
 
 
 def buffered(function):

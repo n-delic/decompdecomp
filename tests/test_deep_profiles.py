@@ -3,10 +3,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from decompnet.app import deep_permuter, deep_profiles
+from decompnet.app import deep_cache, deep_permuter, deep_profiles
 from decompnet.network import NetworkError
 from tests.test_deep_permuter import Log, setup
 from tests.test_permute import AGENT
+
+needs_cache = pytest.mark.skipif(not deep_cache.available(), reason='the deep search cache needs the built gateway')
+
+
+def cache_rows(net, fn):
+    """The function's trials in the deep search cache: [(signature, outcome, feedback)]."""
+    cache = deep_cache.for_store(net.project_store(fn['project_id']))
+    cache.flush()
+    misses = cache.misses(fn['id'])
+    stored = cache.get(fn['id'], [key for key, _, _ in misses])
+    return sorted((key, *stored[key]) for key, _, _ in misses)
 
 
 def test_default_first_then_matched_usage_unique_and_stable():
@@ -101,6 +112,7 @@ def test_exact_uses_guarded_suggestion_and_reserves_verification_budget(monkeypa
     assert suggestions[0]['source'] == 'exact C' and suggestions[0]['compiler'] == 'one'
 
 
+@needs_cache
 def test_insufficient_budget_retains_exact_evidence_without_applying(monkeypatch):
     net = setup(monkeypatch)
     net._judge_with = lambda *args:(True, SimpleNamespace(score=0), '')
@@ -110,8 +122,16 @@ def test_insufficient_budget_retains_exact_evidence_without_applying(monkeypatch
     # (the rest of the allowance can't reverify it either: the pass ends, saying what it found)
     with pytest.raises(deep_permuter.SearchLimit, match='Exact match found with one -O2; run the pass again'):
         deep_profiles.probe(search, AGENT, proj, fn, 'exact C', {'toolchain':'one','flags':['-O2']})
-    row = net.store.one("SELECT feedback FROM reuse_trials WHERE signature LIKE 'deep-profile-v1:%'")
-    assert 'exact C' in row['feedback']
+    from decompnet.app import agent_tokens
+    import hashlib
+    scope = agent_tokens.target_scope(net, {**dict(fn), 'best_source': 'exact C'}, '')
+    key = 'deep-profile-v1:'+hashlib.sha256(repr((scope, 'exact C', {'toolchain':'one','flags':['-O2']})).encode()).hexdigest()
+    cache = deep_cache.for_store(net.project_store(fn['project_id']))
+    cache.flush()
+    outcome, feedback = cache.get(fn['id'], [key])[key]
+    assert outcome == 'exact' and 'exact C' in feedback
+    # the exact bundle itself is the project's evidence, kept in its database
+    assert 'exact C' in net.store.one("SELECT feedback FROM reuse_trials WHERE signature LIKE 'local-source-deep-profile-v1:%'")['feedback']
 
 
 def test_exact_pair_waiting_for_approval_ends_the_pass_instead_of_counting_a_failure(monkeypatch):
@@ -276,10 +296,11 @@ def _probe_records(monkeypatch, native):
     finally:
         native_profile_judge._CURRENT.reset(token)
     search.flush_recipes()
-    rows = sorted(tuple(r) for r in net.store.all('SELECT signature,outcome,reason,feedback FROM reuse_trials'))
+    rows = cache_rows(net, fn)
     return scores, rows, calls, search.tested
 
 
+@needs_cache
 def test_a_native_miss_score_stands_for_the_apps_judge_and_records_the_same(monkeypatch):
     """When the Rust search takes the function, the profile checks' misses are scored natively: the same scores, records and
     compile counts as the app's judge, and only what the native judge cannot call a miss (here, a compile failure) is judged by the app."""

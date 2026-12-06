@@ -24,9 +24,13 @@ def stats(net):
         blobs=payload_stats(selected)
         complete = complete and blobs['complete']
         for key in ('contents','logical_bytes','stored_bytes'):totals[key] += blobs[key]
+    from . import deep_cache
+    from .storage_files import operational
+    deep_cache_bytes=sum(deep_cache.file_bytes(selected) for selected in operational(net))
     row=store.one('SELECT value FROM settings WHERE key=?',KEY)
     path=Path(store.conn.repair_archive.path)
     return {'statistics_complete':complete,'repair_archive_bytes':path.stat().st_size if path.is_file() else 0,**totals,
+            'deep_cache_bytes':deep_cache_bytes,
             'repair_evidence':read_options(store),
             'retention':json.loads(row['value']) if row else {'days':0,'automatic':False},
             'history_plan':[r['detail'] for r in store.all('EXPLAIN QUERY PLAN SELECT id,score,compiled,created_at FROM main.attempts WHERE function_id=? AND id<? ORDER BY id DESC LIMIT 101',0,9223372036854775807)]}

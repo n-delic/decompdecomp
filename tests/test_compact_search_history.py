@@ -5,8 +5,16 @@ import json
 import pytest
 
 from decompnet import payload_links
-from decompnet.app import agent_tokens, database_storage, search_history, trial_bookkeeping
+from decompnet.app import agent_tokens, database_storage, deep_cache, search_history, trial_bookkeeping
 from decompnet.network import Network
+
+
+needs_cache = pytest.mark.skipif(not deep_cache.available(), reason='the deep search cache needs the built gateway')
+
+
+def cached(store, fid, signature):
+    """(outcome, feedback) of a trial in the project's deep search cache."""
+    return deep_cache.for_store(store).get(fid, [signature]).get(signature)
 
 
 class Log:
@@ -116,6 +124,7 @@ def test_oversized_deep_feedback_keeps_negative_cache_and_other_search_evidence(
     assert search_history.prune(net.store,Log())==0
 
 
+@needs_cache
 def test_miss_batch_survives_stop_and_reopen_and_identical_upsert_does_not_write(data):
     from pathlib import Path
 
@@ -125,55 +134,55 @@ def test_miss_batch_survives_stop_and_reopen_and_identical_upsert_does_not_write
     first = 'deep-v1:first'
     second = 'deep-v1:second'
     rich = json.dumps({'score': 42, 'rows': [['instruction' * 70]], 'output': 'fingerprint'})
+    cache = deep_cache.for_store(net.store)
     with pytest.raises(RuntimeError, match='Stop'), trial_bookkeeping.scope():
         for value in ('50', rich, rich):
             search_history.record_miss(net.store, fid, first, 'measured', value)
         search_history.record_miss(net.store, fid, second, 'other candidate', '100')
-        assert trial_bookkeeping.current().statement_count == 2
+        assert len(cache.buffer) == 2  # buffered, one row per trial
         assert search_history.miss_feedback(net.store, fid, first, {}) == rich
         raise RuntimeError('Stop')
+    assert not cache.buffer  # the stopped search wrote them
     reopened = Store(Path(net.store.path))
     try:
         assert search_history.miss_feedback(reopened, fid, first, {}, read=True) == rich
         assert search_history.miss_feedback(reopened, fid, second, {}, read=True) == '100'
-        assert reopened.one("SELECT typeof(feedback) FROM main.reuse_trials WHERE signature=?", first)[0] == 'blob'
-        before = reopened.conn.total_changes
-        search_history.record_miss(reopened, fid, first, 'measured', rich)
-        search_history.record_miss(reopened, fid, second, 'other candidate', '100')
-        assert reopened.conn.total_changes == before
+        assert deep_cache.for_store(reopened).stats()['payloads'] == 1  # the diff is stored once, compressed
+        # nothing of the cache is in the project database
+        assert not reopened.one("SELECT 1 FROM main.reuse_trials WHERE signature LIKE 'deep-v1:%'")
         search_history.record_miss(reopened, fid, first, 'new measurement', '35')
+        deep_cache.flush_all()
         assert search_history.miss_feedback(reopened, fid, first, {}, read=True) == '35'
     finally:
         reopened.conn.close()
 
 
+@needs_cache
 def test_function_miss_cache_reads_once_and_flushes_on_stop(data, monkeypatch):
     net, _, _, fid = data
     store = net.store
     rich = json.dumps({'score': 42, 'rows': [['instruction' * 70]], 'output': 'fingerprint'})
-    search_history.record_miss(store, fid, 'deep-v1:rich', 'prior turn', rich)
+    cache = deep_cache.for_store(store)
+    cache.put([(fid, 'deep-v1:rich', 'miss', 'prior turn', rich),
+               (fid, 'deep-profile-v1:failed', 'compile_failed', 'probe', '{}'),
+               (fid, 'deep-profile-v1:exact', 'exact', 'verified', '{}')], mode='replace')
     with store.tx() as db:
-        db.execute('INSERT INTO reuse_trials VALUES(?,?,?,?,?)',
-                   (fid, 'deep-profile-v1:failed', 'compile_failed', 'probe', '{}'))
-        db.execute('INSERT INTO reuse_trials VALUES(?,?,?,?,?)',
-                   (fid, 'deep-profile-v1:exact', 'exact', 'verified', '{}'))
         db.execute('INSERT INTO reuse_trials VALUES(?,?,?,?,?)',
                    (fid, 'deep-resume-v1', 'frontier', 'repair roots', '[1]'))
 
-    misses_reads = []
-    read = store._read
+    asked = []
+    ask = cache._ask
 
-    def counted(sql, *args, **kwargs):
-        if 'reuse_trials' in sql:
-            misses_reads.append(sql)
-        return read(sql, *args, **kwargs)
+    def counted(request):
+        asked.append(request['op'])
+        return ask(request)
 
-    monkeypatch.setattr(store, '_read', counted)
+    monkeypatch.setattr(cache, '_ask', counted)
     log = Log()
     changes = store.conn.total_changes
     with pytest.raises(RuntimeError, match='Stop'), search_history.function_turn(log, store, fid) as misses:
         assert log.miss_cache is misses
-        assert isinstance(misses.saved['deep-v1:rich'], tuple)  # compressed until needed
+        assert misses.saved['deep-v1:rich'] == ('miss', None)  # the stored diff is read only when a trial uses it
         assert misses.get('deep-v1:rich') == ('miss', rich)
         assert misses.get('deep-profile-v1:failed') == ('compile_failed', None)
         assert misses.get('deep-profile-v1:exact') is None
@@ -184,20 +193,14 @@ def test_function_miss_cache_reads_once_and_flushes_on_stop(data, monkeypatch):
             misses.record(key, 'miss', 'new turn', '100')
             assert misses.get(key) == ('miss', '100')
         misses.record('deep-profile-v1:exact', 'miss', 'stale parallel verdict', '100')
-        assert len(misses_reads) == 1 and store.conn.total_changes == changes
+        assert asked == ['misses', 'get'] and store.conn.total_changes == changes
         raise RuntimeError('Stop')
     assert log.miss_cache is None
-    from decompnet.store import Store
-    reopened = Store(store.path)
-    try:
-        row = reopened.one("SELECT COUNT(*) n FROM reuse_trials WHERE signature LIKE 'deep-v1:new%'")
-        assert row['n'] == 700
-        assert reopened.one("SELECT outcome FROM reuse_trials WHERE signature='deep-profile-v1:exact'")[0] == 'exact'
-    finally:
-        reopened.close_readers()
-        reopened.conn.close()
+    assert sum(1 for key, _, _ in cache.misses(fid) if key.startswith('deep-v1:new')) == 700
+    assert cached(store, fid, 'deep-profile-v1:exact')[0] == 'exact'
 
 
+@needs_cache
 def test_stop_flushes_misses_cursor_handoff_and_counters_in_one_transaction(data, monkeypatch):
     from decompnet.app import deep_handoff, experiment_evidence, proposal_progress
     from decompnet.app.deep_sweep import Sweeps
@@ -244,7 +247,7 @@ def test_stop_flushes_misses_cursor_handoff_and_counters_in_one_transaction(data
     assert writes == [1]
     reopened = Store(store.path)
     try:
-        assert reopened.one('SELECT feedback FROM reuse_trials WHERE signature=?', 'deep-v1:stored')[0] == '5'
+        assert cached(reopened, fid, 'deep-v1:stored') == ('miss', '5')
         assert reopened.one('SELECT tested FROM deep_permutation_recipes WHERE function_id=?', fid)[0] == 3
         assert reopened.one('SELECT attempted FROM repair_input_effects WHERE function_id=?', fid)[0] == 3
         assert reopened.one('SELECT last_source FROM repair_proposal_progress WHERE function_id=?', fid)[0] == hashlib.sha256(pool[1][1].encode()).hexdigest()
@@ -332,7 +335,7 @@ def test_prune_settled_removes_matched_and_asm_search_caches_only(data):
         nosource_fid=db.execute("INSERT INTO functions(project_id,name,status) VALUES(?,'nosrc_fn','nosource')",(pid,)).lastrowid
         large_feedback=json.dumps({'score':10,'detail':'x'*4096})
         for fid in (open_fid,matched_fid,asm_fid,nosource_fid):
-            db.execute('INSERT INTO reuse_trials VALUES(?,?,?,?,?)',(fid,'deep-v1:k','miss','tried',large_feedback))
+            db.execute('INSERT INTO reuse_trials VALUES(?,?,?,?,?)',(fid,'matching-preflight-v10:k','miss','tried',large_feedback))
             db.execute('INSERT INTO repair_input_effects VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                        (fid,'scope','fam',5,1,1,2,1,0,100,'[]',1.0))
     res=database_storage.prune(net,{'days':1},Log())
@@ -352,6 +355,47 @@ def test_prune_settled_removes_matched_and_asm_search_caches_only(data):
     assert {r['function_id'] for r in net.store.all('SELECT function_id FROM repair_input_effects')}=={nosource_fid}
 
 
+def test_prune_settled_removes_old_deep_rows_from_the_project_database_and_keeps_other_evidence(data):
+    net,_,pid,fid=data
+    with net.store.tx() as db:
+        for signature in ('deep-v1:'+'a'*64,'deep-profile-v1:'+'b'*64,'local-source-deep-profile-v1:'+'b'*64,'source-analysis-v1:x'):
+            db.execute('INSERT INTO reuse_trials VALUES(?,?,?,?,?)',(fid,signature,'miss','older version','{}'))
+    removed=search_history.prune_settled(net.store,Log())
+    assert removed['old_deep_trials']==2
+    assert sorted(r['signature'] for r in net.store.all('SELECT signature FROM reuse_trials'))==[
+        'local-source-deep-profile-v1:'+'b'*64,'source-analysis-v1:x']
+
+
+@needs_cache
+def test_prune_settled_forgets_settled_functions_in_the_deep_search_cache(data):
+    net,_,pid,open_fid=data
+    with net.store.tx() as db:
+        matched_fid=db.execute("INSERT INTO functions(project_id,name,status) VALUES(?,'done_fn','matched')",(pid,)).lastrowid
+    rich=json.dumps({'score':3,'rows':[['x'*600,'b','c']]})
+    deep_cache.for_store(net.store).put([(open_fid,'deep-v1:'+'a'*64,'miss','t','5'),(matched_fid,'deep-v1:'+'a'*64,'miss','t',rich)])
+    assert search_history.prune_settled(net.store,Log())['deep_cache']==1
+    assert cached(net.store,open_fid,'deep-v1:'+'a'*64)==('miss','5')
+    assert cached(net.store,matched_fid,'deep-v1:'+'a'*64) is None
+    assert deep_cache.for_store(net.store).stats()['payloads']==0
+
+
+@needs_cache
+def test_a_deleted_cache_file_only_costs_compiles(data):
+    from pathlib import Path
+    net,_,_,fid=data
+    key='deep-v1:'+'c'*64
+    search_history.record_miss(net.store,fid,key,'t','7')
+    deep_cache.flush_all()
+    assert search_history.miss_feedback(net.store,fid,key,{},read=True)=='7'
+    for suffix in ('','-wal','-shm'):Path(deep_cache.path_for(net.store)+suffix).unlink(missing_ok=True)
+    assert search_history.miss_feedback(net.store,fid,key,{},read=True) is None
+    search_history.record_miss(net.store,fid,key,'t','8')
+    deep_cache.flush_all()
+    assert Path(deep_cache.path_for(net.store)).is_file()
+    assert search_history.miss_feedback(net.store,fid,key,{},read=True)=='8'
+
+
+@needs_cache
 def test_routine_local_miss_keeps_score_and_fingerprint_without_diff(data):
     net, _, _, fid = data
     parent = [('i', 'addiu $v0,$a0,4', 'addiu $v0,$a0,8')]
@@ -373,3 +417,25 @@ def test_routine_local_miss_keeps_score_and_fingerprint_without_diff(data):
         assert outcome == 'miss'
         assert json.loads(packed) == compact
         assert misses.get(search_history.signature('changed inputs', 'candidate')) is None
+
+
+def test_pruning_never_makes_a_cache_file_and_settings_shows_its_size(tmp_path):
+    from pathlib import Path
+
+    from decompnet.store import Store
+    store=Store(tmp_path/'p.sqlite3')
+    try:
+        with store.tx() as db:
+            pid=db.execute("INSERT INTO projects(slug,root,config) VALUES('g','/s','{}')").lastrowid
+            db.execute("INSERT INTO functions(project_id,name,status) VALUES(?,'f','matched')",(pid,))
+        assert search_history.prune_settled(store,Log())['deep_cache']==0
+        assert not Path(deep_cache.path_for(store)).exists()
+        assert deep_cache.file_bytes(store)==0
+        Path(deep_cache.path_for(store)).write_bytes(b'x'*10)
+        assert deep_cache.file_bytes(store)==10
+    finally:
+        store.conn.close()
+
+
+def test_storage_statistics_name_the_deep_cache(data):
+    assert database_storage.stats(data[0])['deep_cache_bytes']==0
