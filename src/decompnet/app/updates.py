@@ -50,7 +50,12 @@ def installed() -> dict:
         # main is the release line: installed from a checkout of it, every commit (a website edit too) was offered
         # as an update; it updates on releases, as an install from the installer does
         data = {**data, "channel": "release", "branch": "", "commit": ""}
-    data.setdefault("repo", REPO)
+    if data["channel"] == "release" or not data.get("repo"):
+        # The record lives in the per-user data folder that upstream decompdecomp shares with this fork (same
+        # internal names). A Windows user who had upstream installed got its record, repo n-delic/decompdecomp:
+        # this copy then fetched the MCP gateway (404) and its updates from upstream's releases. Releases always
+        # come from this fork's repository; only a branch the user chose (configure_source) keeps its own.
+        data = {**data, "repo": REPO}
     data["version"] = __version__
     return data
 
