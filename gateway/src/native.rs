@@ -77,6 +77,8 @@ pub struct Routes {
     pub diffs: HashSet<(i64, i64)>,
     /// helper -> its next claim, prepared by the app (app/claim_ahead.py).
     pub prepared: HashMap<i64, Prepared>,
+    /// helpers the app says may have a plain write answered by the gateway (writes.rs; app/gateway_writes.py).
+    pub writers: HashSet<i64>,
 }
 
 /// A claim the app picked and wrote the receipt of before the helper asked (app/claim_ahead.py).
@@ -171,6 +173,7 @@ impl Routes {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().filter_map(|pair| Some((pair.get(0)?.as_i64()?, pair.get(1)?.as_i64()?))).collect())
                 .unwrap_or_default(),
+            writers: numbers("writers"),
             prepared: value
                 .get("prepared")
                 .and_then(Value::as_object)
@@ -354,7 +357,7 @@ impl Native {
 
     /// The routes, if fresh, and the helper behind `auth` with its project, when the gateway may answer `tool` for
     /// it: not a helper with app-only state or one whose settings hide the tool, not a busy project.
-    fn helper(&self, auth: &str, tool: &str) -> Option<(Routes, i64, String, String)> {
+    pub(crate) fn helper(&self, auth: &str, tool: &str) -> Option<(Routes, i64, String, String)> {
         let routes = {
             let held = self.routes.lock().unwrap();
             let (routes, at) = held.as_ref()?;

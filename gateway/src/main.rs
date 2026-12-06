@@ -56,6 +56,7 @@ mod window;
 mod window_db;
 mod window_static;
 mod write_queue;
+mod writes;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -321,6 +322,8 @@ struct Gateway {
     declined: AtomicU64,
     /// Tools answered here, from the databases (native.rs), and how many.
     native: Arc<native::Native>,
+    /// The write tools answered here (writes.rs), and the connections that write.
+    writes: Arc<writes::Writes>,
     answered: AtomicU64,
     reports: AtomicU64,
     /// The app window's proxy, when it listens (window.rs).
@@ -683,6 +686,8 @@ impl Gateway {
                             let limit = gateway.config.upstream_limit;
                             let mut read = if tool == "claim_function" {
                                 gateway.claim_from_here(&message, &headers).await
+                            } else if writes::TOOLS.contains(&tool.as_str()) {
+                                gateway.write_from_here(&message, &headers, &tool).await
                             } else {
                                 gateway.from_here(&message, &headers, &tool).await
                             };
@@ -1197,6 +1202,7 @@ async fn gateway_main(mut args: Vec<String>) {
         .pool_idle_timeout(Duration::from_secs(30))
         .build()
         .expect("HTTP client");
+    let native = Arc::new(native::Native::new());
     let gateway = Arc::new(Gateway {
         total: Arc::new(Semaphore::new(config.total)),
         config: config.clone(),
@@ -1210,7 +1216,8 @@ async fn gateway_main(mut args: Vec<String>) {
         reachable: AtomicBool::new(true),
         read: AtomicU64::new(0),
         declined: AtomicU64::new(0),
-        native: Arc::new(native::Native::new()),
+        native: native.clone(),
+        writes: Arc::new(writes::Writes::new(native)),
         answered: AtomicU64::new(0),
         reports: AtomicU64::new(0),
         window: std::sync::OnceLock::new(),

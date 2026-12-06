@@ -296,7 +296,7 @@ def start(net, internal: Path, window: dict | None = None) -> Reader | None:
 
 def routes(net, manager, settings, jobs=None) -> dict:
     """What the reader needs from the app's memory to answer as the app would (see the module docstring)."""
-    from . import manual_mcp
+    from . import gateway_writes, manual_mcp
     from .session_budget import Budget
     progress = getattr(net, "progress", None)
     busy = set(getattr(progress, "rechecking", {}) or {}) | set(net.links) | set(net.rooms)
@@ -323,6 +323,8 @@ def routes(net, manager, settings, jobs=None) -> dict:
         "tasks": {str(agent): task for agent, task in getattr(net, "_agent_tool_tasks", {}).items()},
         "busy": sorted(busy),
         "hidden": _hidden(net, {**assignments, **pairings, **manual}),
+        # The helpers whose plain add_note and upvote_repair_example the gateway may write itself (app/gateway_writes.py).
+        "writers": gateway_writes.writers(net, {**assignments, **pairings, **manual}),
         # (agent, function) with a kept compile diff: get_assembly's default view starts at its first mismatch, which
         # only the app knows.
         "diffs": sorted({(agent, function) for agent, function in list(getattr(net, "_last_diffs", {}))}),
@@ -335,7 +337,7 @@ def routes(net, manager, settings, jobs=None) -> dict:
 
 # The tools the gateway answers itself (gateway/src/native.rs TOOLS).
 GATEWAY_TOOLS = ("get_claims", "list_functions", "project_info", "get_assembly", "get_context", "guide", "claim_function",
-                 "search_notes", "resolve_addresses", "get_function", "read_data")
+                 "search_notes", "resolve_addresses", "get_function", "read_data", "add_note", "upvote_repair_example")
 
 
 def _hidden(net, helpers: dict) -> dict:
@@ -491,6 +493,12 @@ def apply_report(net, manager, message: dict) -> None:
         net.project_activity.touch(slug)
     except Exception:
         pass
+    if call.get("write") is not None:  # a write the gateway made itself (app/gateway_writes.py)
+        try:
+            from . import gateway_writes
+            gateway_writes.applied(net, slug, name, call["write"])
+        except Exception:
+            log.exception("A write the MCP gateway made could not be applied")
     timings = dict(call.get("timings") or {})
     if not timings.get("gateway"):
         timings["reader"] = True

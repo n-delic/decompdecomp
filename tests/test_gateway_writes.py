@@ -1,0 +1,339 @@
+"""add_note and upvote_repair_example written by the MCP gateway itself (gateway/src/writes.rs): the same rows and the
+same reply as the app's handlers, reported to the app, and left to the app whenever the gateway can't be exact."""
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from decompnet.app import gateway_writes, mcp_gateway, tool_reader
+from tests.test_gateway_native import call, setup  # noqa: F401  (the fixture)
+
+pytestmark = pytest.mark.skipif(mcp_gateway.built() is None,
+                                reason="the gateway isn't built (cargo build --release in gateway/)")
+
+SESSIONS = """CREATE TABLE IF NOT EXISTS helper_sessions(
+      id INTEGER PRIMARY KEY, helper_id INTEGER NOT NULL, project TEXT NOT NULL, kind TEXT NOT NULL,
+      model TEXT NOT NULL, agent TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL,
+      outcome TEXT NOT NULL DEFAULT '', task TEXT NOT NULL DEFAULT '')"""
+TABLES = ("notes", "events", "repair_example_votes")
+
+
+def text_of(reply):
+    return reply["result"]["content"][0]["text"]
+
+
+def snapshot(net):
+    return {"notes": [dict(r) for r in net.store.all("SELECT * FROM notes ORDER BY id")],
+            "events": [dict(r) for r in net.store.all("SELECT * FROM events ORDER BY id")],
+            "repair_example_votes": [dict(r) for r in net.store.all("SELECT * FROM repair_example_votes ORDER BY example_id,agent_id")]}
+
+
+def restore(net, saved):
+    with net.store.tx() as db:
+        for table in TABLES:
+            db.execute(f"DELETE FROM {table}")
+            for row in saved[table]:
+                db.execute(f"INSERT INTO {table}({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
+
+
+def comparable(saved):
+    """What a call wrote, without the ids and the clock."""
+    return {table: [{k: v for k, v in row.items() if k not in ("id", "created_at")} for row in rows]
+            for table, rows in saved.items()}
+
+
+def fresh(rows, earlier):
+    now = time.time()
+    return all(abs(row["created_at"] - now) < 30 for row in rows if row not in earlier and "created_at" in row)
+
+
+def both(s, name, arguments):
+    """The app's reply and rows for a call, then the gateway's for the same call from the same state."""
+    start = snapshot(s.net)
+    from_app = call(s.app, s.token, name, arguments)
+    by_app = snapshot(s.net)
+    restore(s.net, start)
+    s.reached.clear()
+    from_gateway = call(s.gateway.url, s.token, name, arguments)
+    by_gateway = snapshot(s.net)
+    assert s.reached == [], "the app ran it"
+    assert from_gateway == from_app
+    assert comparable(by_gateway) == comparable(by_app)
+    assert fresh(by_gateway["notes"], start["notes"]) and fresh(by_gateway["events"], start["events"])
+    return from_gateway, by_gateway, start
+
+
+def route(s, **changes):
+    routes = tool_reader.routes(s.net, SimpleNamespace(assignments={s.agent.id: "game"}), SimpleNamespace(data={}))
+    for key, value in changes.items():
+        if key == "fork":
+            routes["projects"]["game"]["fork"] = value
+        else:
+            routes[key] = value
+    s.state["routes"] = lambda: routes
+    s.gateway.changed()
+    time.sleep(0.3)
+
+
+@pytest.fixture
+def writing(setup):  # noqa: F811
+    s = setup
+    s.net.store.conn.execute(SESSIONS)
+    s.net.store.conn.commit()
+    route(s)
+    return s
+
+
+def wait_report(s, count):
+    deadline = time.time() + 5
+    while len(s.reports) < count and time.time() < deadline:
+        time.sleep(0.02)
+
+
+NOTES = [
+    "Tried a different loop shape; the second block still differs.",
+    "  padded with spaces and a tab\t ",
+    "\u001fUnicode — café ✓ and a \u00a0 no-break space\u001c",
+    "x" * 5000,
+    "multi\nline\r\nnote with 'quotes' and \"double\" and \\backslashes\\",
+]
+
+
+@pytest.mark.parametrize("text", NOTES)
+def test_a_note_is_written_exactly_as_the_app_writes_it(writing, text):
+    reply, saved, _ = both(writing, "add_note", {"text": text, "function": "f"})
+    assert text_of(reply) == "Noted. Other agents will see it when they open f."
+    assert len(saved["notes"]) == 1 and len(saved["events"]) >= 1
+    assert saved["events"][-1]["kind"] == "note" and saved["events"][-1]["detail"] == "f"
+    assert saved["notes"][0]["text"] == text.strip()[:4000]
+    assert saved["notes"][0]["score_before"] == saved["notes"][0]["score_after"] == 10  # (the saved score, as the app records it)
+
+
+def test_the_app_is_told_of_each_write(writing):
+    s = writing
+    both(s, "add_note", {"text": "first finding", "function": "f"})
+    wait_report(s, 1)
+    report = s.reports[-1]["call"]
+    assert (report["name"], report["slug"], report["agent_id"]) == ("add_note", "game", s.agent.id)
+    assert report["arguments"] == {"text": "first finding", "function": "f"}
+    assert report["write"] == {"kind": "note", "function": "f", "function_id": s.net._function("f", "game")["id"]}
+    assert report["content"] == "Noted. Other agents will see it when they open f."
+
+
+def test_the_same_finding_twice_is_kept_once_as_in_the_app(writing):
+    s = writing
+    call(s.gateway.url, s.token, "add_note", {"text": "same finding", "function": "f"})
+    first = snapshot(s.net)
+    reply = call(s.gateway.url, s.token, "add_note", {"text": "same finding", "function": "f"})
+    assert snapshot(s.net) == first
+    assert reply == call(s.app, s.token, "add_note", {"text": "same finding", "function": "f"})
+    assert snapshot(s.net) == first
+
+
+def test_a_note_on_a_matched_function_is_kept_every_time(writing):
+    s = writing
+    with s.net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched', matched_source='int f(){return 1;}' WHERE name='f'")
+    call(s.gateway.url, s.token, "add_note", {"text": "after the match", "function": "f"})
+    call(s.gateway.url, s.token, "add_note", {"text": "after the match", "function": "f"})
+    assert [n["text"] for n in snapshot(s.net)["notes"]] == ["after the match", "after the match"]
+    assert s.reached == []
+
+
+def test_a_session_note_is_appended_to_as_in_the_app(writing):
+    s = writing
+    fn = s.net._function("f", "game")
+    now = time.time()
+    with s.net.store.tx() as db:
+        db.execute("INSERT INTO helper_sessions(id,helper_id,project,kind,model,agent,started_at) VALUES(5,1,'game','claude','m',?,?)",
+                   (s.agent.name, now - 600))
+        # tries of this helper in the session: 9 then 4, built on the same inputs
+        for score, at, before in ((9, now - 300, 10), (4, now - 200, 9)):
+            db.execute("INSERT INTO attempts(function_id,agent_id,source,score,compiled,created_at,score_before,handoff_inputs) "
+                       "VALUES(?,?,?,?,1,?,?,?)", (fn["id"], s.agent.id, f"int f(){{return {score};}}", score, at, before, "a" * 64))
+    _, saved, _ = both(s, "add_note", {"text": "first handoff", "function": "f"})
+    assert saved["notes"][0]["session_id"] == 5 and saved["notes"][0]["handoff_inputs"] == "a" * 64
+    assert saved["notes"][0]["score_after"] == 4
+    # (the second note of the session joins the first, from either side)
+    call(s.gateway.url, s.token, "add_note", {"text": "first handoff", "function": "f"})
+    reply, saved, start = both(s, "add_note", {"text": "second handoff", "function": "f"})
+    assert len(saved["notes"]) == 1 and saved["notes"][0]["text"] == "first handoff\n\nsecond handoff"
+    # a note already inside it adds nothing to its text
+    both(s, "add_note", {"text": "first handoff", "function": "f"})
+
+
+def test_a_helper_without_a_session_gets_the_scores_between_its_notes(writing):
+    s = writing
+    fn = s.net._function("f", "game")
+    now = time.time()
+    with s.net.store.tx() as db:
+        db.execute("INSERT INTO attempts(function_id,agent_id,source,score,compiled,created_at,score_before) VALUES(?,?,?,?,1,?,?)",
+                   (fn["id"], s.agent.id, "int f(){return 3;}", 3, now - 5, 10))
+    both(s, "add_note", {"text": "after a try", "function": "f"})
+
+
+def test_votes_are_written_as_the_app_writes_them(writing):
+    s = writing
+    pid = s.net._function("f", "game")["project_id"]
+    fid = s.net._function("f", "game")["id"]
+    with s.net.store.tx() as db:
+        db.execute("INSERT INTO repair_examples(id,project_id,function_id,created_at,evidence,category) VALUES(7,?,?,?,'{}','types')",
+                   (pid, fid, time.time()))
+        db.execute("INSERT INTO repair_examples(id,project_id,function_id,created_at,evidence,category,status) VALUES(8,?,?,?,'{}','types','dismissed')",
+                   (pid, fid, time.time()))
+    reply, saved, _ = both(writing, "upvote_repair_example", {"id": 7})
+    assert text_of(reply) == "Upvoted repair example #7." and saved["repair_example_votes"] == [{"example_id": 7, "agent_id": s.agent.id}]
+    wait_report(s, 1)
+    assert s.reports[-1]["call"]["write"] == {"kind": "vote", "example": 7, "added": True}
+    s.reached.clear()
+    again = call(s.gateway.url, s.token, "upvote_repair_example", {"id": 7})
+    assert text_of(again) == "You already upvoted repair example #7." and s.reached == []
+    assert again == call(s.app, s.token, "upvote_repair_example", {"id": 7})
+    assert snapshot(s.net)["repair_example_votes"] == saved["repair_example_votes"]
+    # no such example, a dismissed one, an ID the app refuses: the app answers, with its own words
+    for arguments in ({"id": 99}, {"id": 8}, {"id": 0}, {"id": -3}, {"id": 7.0}, {"id": "7"}, {"id": 7, "x": 1}):
+        s.reached.clear()
+        from_gateway = call(s.gateway.url, s.token, "upvote_repair_example", arguments)
+        assert s.reached == ["upvote_repair_example"], arguments
+        assert from_gateway == call(s.app, s.token, "upvote_repair_example", arguments)
+    assert snapshot(s.net)["repair_example_votes"] == saved["repair_example_votes"]
+
+
+DECLINED = [
+    ("empty", {"text": "   \n", "function": "f"}),
+    ("blank_function", {"text": "x", "function": ""}),
+    ("no_function", {"text": "x"}),
+    ("unknown_function", {"text": "x", "function": "nowhere"}),
+    ("address", {"text": "x", "function": "0x80001000"}),
+    ("spaced_function", {"text": "x", "function": " f "}),
+    ("deep_permuter", {"text": "Deep permuter: 3 tries, best 4", "function": "f"}),
+    ("bookkeeping", {"text": "Released because its agent stopped (x); its attempts are kept.", "function": "f"}),
+    ("tries", {"text": "User's max tries reached (3/3); best attempt retained.", "function": "f"}),
+    ("permutation", {"text": "Deep permutation turn ended; improvements shared.", "function": "f"}),
+    ("extra_argument", {"text": "x", "function": "f", "project": "game"}),
+    ("not_text", {"text": 5, "function": "f"}),
+]
+
+
+@pytest.mark.parametrize("label,arguments", DECLINED)
+def test_what_the_gateway_cannot_reproduce_is_left_to_the_app(writing, label, arguments):
+    s = writing
+    start = snapshot(s.net)
+    from_app = call(s.app, s.token, "add_note", arguments)
+    by_app = snapshot(s.net)
+    restore(s.net, start)
+    s.reached.clear()
+    from_gateway = call(s.gateway.url, s.token, "add_note", arguments)
+    # (the app ran it, once; a call its schema refuses never reaches the handler, and the refusal is the app's)
+    assert s.reached == ([] if label in ("no_function", "not_text") else ["add_note"]), label
+    assert "Noted" not in text_of(from_gateway) or label not in ("no_function", "not_text")
+    assert from_gateway == from_app
+    assert comparable(snapshot(s.net)) == comparable(by_app)
+
+
+@pytest.mark.parametrize("case", ["not_writer", "app_only", "busy", "fork", "stale", "hidden"])
+def test_the_app_answers_when_it_has_not_said_the_gateway_may(writing, case):
+    s = writing
+    arguments = {"text": "careful", "function": "f"}
+    start = snapshot(s.net)
+    from_app = call(s.app, s.token, "add_note", arguments)
+    by_app = snapshot(s.net)
+    restore(s.net, start)
+    if case == "not_writer":
+        route(s, writers=[])
+    elif case == "app_only":
+        route(s, app_only=[s.agent.id])
+    elif case == "busy":
+        route(s, busy=["game"])
+    elif case == "fork":
+        route(s, fork=True)
+    elif case == "hidden":
+        route(s, hidden={str(s.agent.id): ["add_note"]})
+    elif case == "stale":
+        s.state["routes"] = lambda: (_ for _ in ()).throw(RuntimeError("the app stalled"))
+        time.sleep(5.5)
+    s.reached.clear()
+    from_gateway = call(s.gateway.url, s.token, "add_note", arguments)
+    assert s.reached == ["add_note"]
+    assert from_gateway == from_app
+    assert comparable(snapshot(s.net)) == comparable(by_app)
+
+
+def test_a_write_waits_for_nobody_and_never_happens_twice(writing):
+    """Another writer holds the project's lock: the gateway gives up with nothing written, and the app's own run of
+    the call, which waits for that lock, is the only write."""
+    s = writing
+    held, done = threading.Event(), threading.Event()
+    store = s.net.project_store("game")
+
+    def hold():
+        with store.tx():
+            held.set()
+            done.wait(20)
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(5)
+    threading.Timer(5, done.set).start()
+    started = time.time()
+    reply = call(s.gateway.url, s.token, "add_note", {"text": "wait for it", "function": "f"})
+    holder.join()
+    assert time.time() - started >= 3  # (the gateway tried for its three seconds before the app took over)
+    assert text_of(reply) == "Noted. Other agents will see it when they open f."
+    assert [n["text"] for n in snapshot(s.net)["notes"]] == ["wait for it"]
+    assert s.reached == ["add_note"]
+
+
+def test_the_helpers_the_app_lets_the_gateway_write_for(writing):
+    s = writing
+    helpers = {s.agent.id: "game"}
+    assert gateway_writes.writers(s.net, helpers) == [s.agent.id]
+    assert tool_reader.routes(s.net, SimpleNamespace(assignments=helpers), SimpleNamespace(data={}))["writers"] == [s.agent.id]
+    s.net.__dict__["_agent_focus"] = {s.agent.id: {"slug": "game"}}
+    assert gateway_writes.writers(s.net, helpers) == []
+    del s.net.__dict__["_agent_focus"]
+    s.net.__dict__["_automatic_assignment"] = {s.agent.id: SimpleNamespace(slug="game")}
+    assert gateway_writes.writers(s.net, helpers) == []
+    del s.net.__dict__["_automatic_assignment"]
+    for scope in ("_asset_investigators", "_boundary_investigators", "_data_agents", "_port_agents"):
+        s.net.__dict__[scope] = {s.agent.id: object()}
+        assert gateway_writes.writers(s.net, helpers) == [], scope
+        del s.net.__dict__[scope]
+    from decompnet.app import session_budget
+    budget = session_budget.start(s.net, s.agent.id, "game", {})
+    assert gateway_writes.writers(s.net, helpers) == [s.agent.id]
+    budget.rotate = True
+    assert gateway_writes.writers(s.net, helpers) == []
+
+
+def test_the_app_does_its_part_of_a_reported_write(writing):
+    s = writing
+    seen = []
+    progress = s.net.progress
+    original = progress.rechecking
+    progress.rechecking = {"game": object()}
+    progress.foreground_changed = lambda slug, name="": seen.append((slug, name))
+    try:
+        manager = SimpleNamespace(record_agent=lambda *args: None)
+        tool_reader.apply_report(s.net, manager, {"call": {
+            "agent_id": s.agent.id, "agent_name": s.agent.name, "slug": "game", "name": "add_note", "call_id": "gw1",
+            "arguments": {"text": "x", "function": "f"}, "content": "Noted.",
+            "write": {"kind": "note", "function": "f", "function_id": 1}}})
+        deadline = time.time() + 3
+        while not seen and time.time() < deadline:
+            time.sleep(0.02)
+        assert seen == [("game", "f")]
+        seen.clear()
+        progress.rechecking = {}  # (no recheck running: nothing to tell)
+        tool_reader.apply_report(s.net, manager, {"call": {
+            "agent_id": s.agent.id, "agent_name": s.agent.name, "slug": "game", "name": "upvote_repair_example",
+            "call_id": "gw2", "arguments": {"id": 1}, "content": "Upvoted repair example #1.",
+            "write": {"kind": "vote", "example": 1, "added": True}}})
+        time.sleep(0.2)
+        assert seen == []
+    finally:
+        progress.rechecking = original
+        del progress.__dict__["foreground_changed"]
+    # usage is counted like any call
+    usage = {r["name"]: r["calls"] for r in s.net.store.all("SELECT name,calls FROM agent_tool_usage")}
+    assert usage.get("add_note", 0) >= 1 and usage.get("upvote_repair_example", 0) >= 1

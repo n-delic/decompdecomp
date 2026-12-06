@@ -113,8 +113,66 @@ Each reply is exactly what the app's handler gives: the same SQL, Python's numbe
   the function in the moment between), its answer, with the function it gave instead, comes at the top of the
   helper's next reply: a duplicate is possible for that moment, never silent. A function named, a batch, a strategy,
   a focused helper, forks, rooms and functions only a retry grant opens are claimed by the app.
-- Releases, notes and everything that compiles stay with the app. They move once projects have their slim
-  hosted format, with the gateway as the only thing that claims.
+- Releases and everything that compiles stay with the app. They move once projects have their slim hosted format,
+  with the gateway as the only thing that claims. Two simple writes are the gateway's already, below.
+
+## Writes the gateway makes itself
+
+`gateway/src/writes.rs` answers `add_note` and `upvote_repair_example` by writing the project's database, as the
+app's handlers do, and reports each call so the app does the rest (`app/gateway_writes.py`).
+
+**Which writes can move.** What each candidate changes, from reading its handler (`tools.py`, `network.py`,
+`app/engine/`):
+
+| Tool | Changes | Memory the app keeps | Moves? |
+|---|---|---|---|
+| `add_note` | `notes` (a row, or the helper's session note appended to) and an `events` row, one transaction | none: nothing caches notes (the revision triggers don't cover them, every reader runs its SQL); the saved folder is published by the autosave, which finds a new note through the `progress_dirty` triggers; a running recheck is told of a foreground change (`Progress.foreground_changed`) | yes |
+| `upvote_repair_example` | one `repair_example_votes` row | none | yes |
+| `report_candidate_issue` | a JSON record under `settings`, keyed by the hash of a candidate's source (payload text resolved through `text_payloads`), and the investigation hand-off (`session_followups`) | review state, resumed stalls (`claim_stalls.resume`) | not yet: the source hashing and the key order of its `json.dumps` are to be reproduced and compared |
+| `report_repair` | classifies a captured example; reads `_pending_repair_classifications`, a per-helper memory | yes | no |
+| `report_data_region`, `suggest_boundary` | advisory records, and the investigators' completion in memory (`investigation_completed`) | yes | no |
+| `share_knowledge` | `knowledge` rows with agreement between models, saved-folder marks, and room sharing | proposals and rooms | no |
+| `suggest` | the project's suggestions, applied at once when proven or agreed | applies compiler changes | no |
+| `edit_context`, `rename_symbol`, `set_global_type` | headers and names everywhere, every judged match rechecked, saved files published, `_syms`/`_generation` caches dropped | yes | no |
+| `release_function`, `release_and_continue` | the claim, its receipt, the pushback, the hand-off clock, the helper's session budget | yes | no (the gateway only acknowledges and journals it) |
+
+**How a write stays consistent with the app.** Both tools are database-only, so the gateway writes the same rows and
+hears nothing from the app about them except on its routes:
+- **The app's transaction rules.** One connection per database, with the app's SQL functions registered (as for every
+  gateway write), an exclusive `flock` on `<database>.writer.lock` first (`deep_records::Gate`, as `writer_gate.py`)
+  and `BEGIN IMMEDIATE`: a Python writer waiting for the gate never meets a gateway transaction. The wait is bounded
+  (3 s for the lock, 3 s of SQLite's busy timeout); past that the call is left to the app, which waits as it always did.
+- **Exactly once.** The app answers a call only if nothing was written. A call that has waited 10 s for a thread is
+  cancelled before it starts (`PENDING` to `CANCELLED`, compare-and-swapped); one that has started finishes within its own
+  bounds and its result is used. A transaction that fails for any reason (a missing column, a trigger error) rolls back
+  and is left to the app.
+- **The same rows.** `add_note` copies `agent_notes.save` (the one-copy rule for unmatched functions, the helper's
+  session, the measured scores between its tries or since its previous note, the session note it appends to), the
+  4,000-character cut, Python's `strip` and the `note` event. The reply is the app's text with the function's stored
+  name. `tests/test_gateway_writes.py` compares the reply and every column but the ids and the clock, app against gateway,
+  from the same state.
+- **Only when the app says so.** The routes carry `writers`: the helpers whose calls the app would run with nothing but
+  the handler (`gateway_writes.writers`). Not a focused run, an automatic assignment, an asset, boundary, data or port
+  assignment, a pending handshake or a session budget about to rotate. The usual rules for any native answer apply too: a
+  fresh route, the tool not disabled for the helper, not a fork, not a project the app is rechecking or sharing.
+- **In order.** A helper whose earlier call is still running in the app (a release left behind) is answered by the app.
+- **What the app does for the report.** Each call goes back on standard output with a `write` entry. `apply_report`
+  keeps the transcript, session budget, tool usage and activity as for any native answer, and
+  `gateway_writes.applied` tells a running recheck of a note (the one thing `_tool_foreground` did after the app's own
+  `add_note`). The autosave publishes the new note to the saved folder from the database's dirty mark, as it does for
+  notes written by the permuter's child. A gateway without this (an older download) leaves `writers` unread, and a
+  gateway given no `writers` by an older app writes nothing.
+
+**What they decline** (left to the app, nothing written): `add_note` with an empty or blank text or one holding a NUL,
+the deep permuter's `Deep permuter:` summary (it replaces its predecessor) and the bookkeeping notes
+`search_notes.boilerplate` drops, a missing, blank or loosely named function (anything but the exact stored name), any
+other argument, a type other than a string, a score among the function's attempts that isn't an integer; for a project
+the app shares in a room, the gateway never answers. `upvote_repair_example` with an ID the app refuses (not a positive
+integer), an example that doesn't exist or is dismissed, any argument besides `id`.
+
+On copies of two real ROM projects' databases (58 MB with 796 notes; 885 MB with 6,960 notes and 861 helper
+sessions, 140 of the 150 new notes in an open session), 300 of 300 notes written by the gateway equalled what the app's
+own SQL (`agent_notes.save` and the event) wrote to a second copy, ids and scores included: median 5 ms, in the gateway.
 
 ## Read-only tools in their own process
 
@@ -217,7 +275,7 @@ its CPU, all of it under the interpreter lock the background work holds, so busy
 
 ```sh
 cd gateway && cargo build --release   # a checkout finds gateway/target/release/decomp-mcp-gateway
-uv run pytest -q tests/test_mcp_gateway.py tests/test_mcp_gateway_install.py tests/test_tool_reader.py tests/test_gateway_native.py \
+uv run pytest -q tests/test_mcp_gateway.py tests/test_mcp_gateway_install.py tests/test_tool_reader.py tests/test_gateway_native.py tests/test_gateway_writes.py \
   tests/test_window_gateway.py tests/test_window_reads.py && (cd gateway && cargo test)
 ```
 

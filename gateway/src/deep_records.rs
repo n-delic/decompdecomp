@@ -309,6 +309,11 @@ mod unix_lock {
 
 impl Gate {
     pub fn hold(db_path: &Path) -> Result<Gate, String> {
+        Gate::hold_within(db_path, BUSY)
+    }
+
+    /// `hold`, giving up after `limit` (a write that must never wait long, writes.rs: it declines instead).
+    pub fn hold_within(db_path: &Path, limit: Duration) -> Result<Gate, String> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -322,15 +327,15 @@ impl Gate {
                 if unsafe { unix_lock::flock(file.as_raw_fd(), unix_lock::LOCK_EX | unix_lock::LOCK_NB) } == 0 {
                     return Ok(Gate(file));
                 }
-                if started.elapsed() > BUSY {
-                    return Err("another process kept the project's writer lock for a minute".into());
+                if started.elapsed() > limit {
+                    return Err(format!("another process kept the project's writer lock for {} s", limit.as_secs()));
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
         #[cfg(not(unix))]
         {
-            let _ = db_path;
+            let _ = (db_path, limit);
             Ok(Gate())
         }
     }
