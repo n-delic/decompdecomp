@@ -51,7 +51,8 @@ def seed(net: RomNetwork, home: Path) -> None:
         db.execute("INSERT INTO projects(id, slug, name, arch, root, config) VALUES(2, 'tui-broken', 'Broken', "
                    "'mips', ?, '{}')", (str(home / "gone"),))
         rows = [  # name, insns, status, best, attempts, matched_by, matched_at, readable, meta
-            ("func_80000000", 132, "matched", 0, 4, 1, 1700000000.0, 1, None),
+            # (polished needs a real name: polish_names clears it for a func_XXXXXXXX one with none)
+            ("func_80000000", 132, "matched", 0, 4, 1, 1700000000.0, 1, '{"real": "update_world"}'),
             ("func_80000010", 12, "matched", 0, 7, 1, 1700000100.0, 0, None),
             (CLAIMED, 64, "open", 700, 1, None, None, 0, None),
             (TRIED, 28, "open", 400, 2, None, None, 0, None),
@@ -799,15 +800,15 @@ def test_serve_keeps_running_when_the_tui_ends_by_an_error(monkeypatch, tmp_path
     stopped = []
 
     class Server:
-        def __init__(self, config):
+        def __init__(self, config, quit_app=None):
             pass
 
         def run(self, sockets):
             threading.Event().wait()  # (it serves until the process ends)
 
-    from decompnet.app.sessions import Sessions
+    from decompnet.app.web_login import WebLogin
     monkeypatch.setattr("signal.signal", lambda *how: None)  # (not pytest's own Ctrl-C)
-    monkeypatch.setattr(uvicorn, "Server", Server)
+    monkeypatch.setattr("decompnet.app.runtime_server.Server", Server)  # (ours: cleanup starts on a signal)
     monkeypatch.setattr(cli, "server_config", lambda app: None)
     def broken(port, secret, new_code, **about):
         raise RuntimeError("the TUI broke as it started")
@@ -823,7 +824,7 @@ def test_serve_keeps_running_when_the_tui_ends_by_an_error(monkeypatch, tmp_path
         def wait(waited=waited):  # (the real one never returns: a signal ends the process, stop_on)
             waited.append(True)
 
-        cli._serve(None, None, 6464, SECRET, tmp_path, Sessions(), None, lambda: stopped.append(True), wait=wait)
+        cli._serve(None, None, 6464, SECRET, tmp_path, WebLogin(6464), None, lambda: stopped.append(True), wait=wait)
         assert bool(waited) is not quits_before_waiting and stopped.pop()
     said = capsys.readouterr().out
     assert "the TUI ended (an error in it" in said and "the TUI ended (it couldn't start" in said
@@ -834,15 +835,15 @@ def test_serve_stops_when_its_server_does(monkeypatch, tmp_path, capsys):
     """The server runs in a thread beside the TUI. If it ends (a failed start or lifespan, a crash), the app ends,
     as when it ran on the main thread: no TUI polling a dead server, no printed link leading nowhere."""
     class Server:
-        def __init__(self, config):
+        def __init__(self, config, quit_app=None):
             pass
 
         def run(self, sockets):
             raise OSError("the lifespan failed")
 
-    from decompnet.app.sessions import Sessions
+    from decompnet.app.web_login import WebLogin
     monkeypatch.setattr("signal.signal", lambda *how: None)
-    monkeypatch.setattr(uvicorn, "Server", Server)
+    monkeypatch.setattr("decompnet.app.runtime_server.Server", Server)  # (ours: cleanup starts on a signal)
     monkeypatch.setattr(cli, "server_config", lambda app: None)
     monkeypatch.setattr(tui, "run", lambda port, secret, new_code, **about: None)
     stopped, stops = threading.Event(), []
@@ -851,7 +852,7 @@ def test_serve_stops_when_its_server_does(monkeypatch, tmp_path, capsys):
         stops.append(True)
         stopped.set()
 
-    cli._serve(None, None, 6464, SECRET, tmp_path, Sessions(), None, quit_app, wait=lambda: stopped.wait(10))
+    cli._serve(None, None, 6464, SECRET, tmp_path, WebLogin(6464), None, quit_app, wait=lambda: stopped.wait(10))
     assert stops == [True] and "the server stopped" in capsys.readouterr().err  # stopped once: not again by _serve
 
 

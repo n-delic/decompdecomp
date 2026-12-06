@@ -21,6 +21,14 @@ Reading the code
   piece of a function, not one: split or join it rather than writing C for it.
 
 Matching agbcc
+- ARM functions (`arm_func_start` in the listing) are built with `agbcc_arm`: agbcc and old_agbcc only make Thumb. A
+  split gives each run of them a compiler range, so drafts and `compile_and_diff` already use it. Its code differs:
+  without `-fomit-frame-pointer` a function opens `mov ip, sp` + `push {..., fp, ip, lr, pc}`, and conditions run on
+  single instructions (`ldmdbge`, `bxge lr`). Much hand-written ARM (interrupt handlers, mixers, copy loops) has no C.
+- Some code was built with `old_agbcc`, the older build of the same compiler: often Nintendo's SDK sound engine (m4a)
+  and flash save routines, and some early games. When natural C stays close but registers differ,
+  `try_compiler(function, "old_agbcc")`; if it matches, suggest it for that function. `compiler_map` shows which
+  parts of the game use which.
 - Declaration order and first use decide register allocation. Reorder before rewriting.
 - Narrow types matter: every `u8`/`s16` local or parameter gets truncation shifts after arithmetic; `int` doesn't.
 - Loop shape (`for`, `while`, `do {} while`), `if (a) { if (b) }` against `if (a && b)`, and early returns against

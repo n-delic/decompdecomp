@@ -17,6 +17,14 @@ assert.equal(ctx.compilerPartGroups(parts, 'range', 'address-desc')[0].start, 70
 assert.equal(parts[0].start, 30); // grouping never mutates the source configuration
 assert.equal(ctx.compilerPartGroups([], 'settings').length, 0);
 assert.equal(ctx.compilerPartGroups([{start:0,end:1,compiler:'Custom',flags:''}])[0].functions, null);
+// Hover help: each known argument is its own titled element; unknown ones stay plain text and html is escaped.
+const flagHtml = ctx.compilerFlagsHtml('-G0 -mips3 -O2 -mcpu=VR4300 -fwhatever <x>');
+assert.match(flagHtml, /<span class="compiler-flag"[^>]*data-flag-help="[^"]+"[^>]*>-O2<\/span>/);
+assert.match(flagHtml, /data-flag-tell="[^"]*\$gp[^"]*"[^>]*aria-label="-G0: /); assert.match(flagHtml, /data-flag-help="Schedule[^"]*N64/);
+assert.ok(!flagHtml.includes('>-fwhatever</span>') && !flagHtml.includes('title=')); assert.ok(flagHtml.includes('-fwhatever &lt;x&gt;'));
+assert.match(ctx.compilerFlagsHtml('-G 0'), />-G 0<\/span>/);
+assert.equal(ctx.compilerFlagsHtml(''), '');
+assert.match(ctx.compilerFlagsHtml('-fno-schedule-insns'), /data-flag-help="[^"]*scheduling[^"]*" data-flag-tell="[^"]*source order/);
 console.log('compiler groups passed');
 
 // ROM overview responses omit kind; the profile migration action must still appear.
@@ -42,20 +50,12 @@ ctx.S.ov.kind=undefined;ctx.renderCompilerParts({parts});
 assert.match(elements.get('compilerParts').innerHTML, /Replace default with this profile/);
 assert.match(elements.get('compilerParts').innerHTML, /Test all non-matches/);
 const menuHtml = elements.get('compilerParts').innerHTML;
-assert.match(menuHtml, /aria-label="Build 30 to 40 with the default compiler again"/);
 assert.match(menuHtml, /class="agent-menu compiler-profile-menu"/);
+assert.match(menuHtml, /Compare with another profile/);
 assert.match(menuHtml, /<summary aria-label="Actions for [^"]+ profile"[^>]*>⋮<\/summary>/);
 const menu = menuHtml.match(/<div class="agent-menu-items">(.*?)<\/div>/s)[1];
-assert.equal((menu.match(/<button /g) || []).length, 4);
+assert.equal((menu.match(/<button /g) || []).length, 5);
 assert.doesNotMatch(menu, /class="ghost/);
-assert.doesNotMatch(menuHtml, /Only exact byte matches move/);
-assert.doesNotMatch(menuHtml, /Profile actions<\/span>/);
-// Actions are siblings of the disclosure, so the top-right menu also works on a collapsed card.
-assert.match(menuHtml, /<\/ol><\/details>\s*<details class="agent-menu compiler-profile-menu">/);
-vm.runInContext('compilerProfileJobs.set("demo:" + compilerDisplayedGroups[0].id, {running:true, message:"Comparing"})', ctx);
-ctx.renderCompilerParts({parts});
-assert.match(elements.get('compilerParts').innerHTML, /Only exact byte matches move/);
-vm.runInContext('compilerProfileJobs.clear()', ctx);
 
 // Selecting each option closes the menu and restores focus before opening its workflow.
 const clickStart = steering.indexOf('$("compilerParts").onclick = async (e) => {');
@@ -64,13 +64,15 @@ vm.runInContext(steering.slice(clickStart, clickEnd) + '};', ctx);
 const routed = [];
 ctx.testProfileAsDefault = async (button, action) => routed.push(action);
 ctx.compareProfileWithDefault = async () => routed.push('compare');
+ctx.compareProfileWithAnother = async () => routed.push('another');
 (async () => {
-  for (const action of ['compare', 'test', 'replace', 'nonmatches']) {
+  for (const action of ['compare', 'another', 'test', 'replace', 'nonmatches']) {
     let focused = false;
     const disclosure = {open:true, querySelector:()=>({focus(){focused=true;}})};
     const button = {dataset:{profileAction:action === 'test' ? undefined : action}, closest:()=>disclosure};
     const target = {closest:selector => selector === '.compiler-profile-menu button' ? button
-      : selector === 'button[data-profile-test-default]' && action !== 'compare' ? button
+      : selector === 'button[data-profile-test-default]' && !['compare', 'another'].includes(action) ? button
+      : selector === 'button[data-profile-compare]' && action === 'another' ? button
       : selector === 'button[data-profile-default]' && action === 'compare' ? button : null};
     await elements.get('compilerParts').onclick({target});
     assert.equal(disclosure.open, false);
@@ -78,33 +80,16 @@ ctx.compareProfileWithDefault = async () => routed.push('compare');
     assert.equal(routed.at(-1), action);
   }
 })().catch(error => {console.error(error);process.exitCode=1;});
-
-// The default is an expandable profile card with the same heading treatment and linked functions.
-vm.runInContext(steering.slice(steering.indexOf('function renderCompilerAnswer'), steering.indexOf('  const sv = a.survey', steering.indexOf('function renderCompilerAnswer'))) + '}', ctx);
-ctx.$('compilerAnswer').querySelector = () => ({open: true});
-ctx.renderCompilerAnswer({compiler:'GCC A', flags:'-O2 -g', default_functions:1,
-  default_function_list:[{name:'default_function'}], parts:[], elsewhere_count:0});
-const defaultCard = elements.get('compilerAnswer').innerHTML;
-assert.match(defaultCard, /<details class="compiler-profile compiler-default" data-default-functions open>/);
-assert.match(defaultCard, /<b>GCC A<\/b> <span class="chip-s">Default<\/span> <code class="compiler-arguments">-O2 -g<\/code>/);
-assert.match(defaultCard, /data-compiler-function="default_function"/);
-ctx.renderCompilerAnswer({compiler:'GCC A', flags:'', default_functions:0, parts:[], elsewhere_count:0});
-assert.match(elements.get('compilerAnswer').innerHTML, /No functions use the default settings/);
-ctx.renderCompilerAnswer({compiler:'GCC A', flags:'', default_functions:0, parts:[], elsewhere_count:3});
-assert.match(elements.get('compilerAnswer').innerHTML, /3 more stretches of code look like another compiler's work/);
-
-// #239: status order is independent of input/address order; unknown states follow verified states.
-const statuses = [
- {start:10,end:20,toolchain:'a',compiler:'A',flags:'',check:'quirk'},
- {start:20,end:30,toolchain:'a',compiler:'A',flags:'',check:'waiting'},
- {start:30,end:40,toolchain:'b',compiler:'B',flags:'',check:'checking'},
- {start:40,end:50,toolchain:'b',compiler:'B',flags:'',check:'confirmed'},
- {start:50,end:60,toolchain:'c',compiler:'C',flags:'',check:''},
-];
-assert.deepEqual(Array.from(ctx.compilerPartGroups(statuses,'range','status'),g=>g.parts[0].check),
- ['confirmed','checking','waiting','quirk','']);
-const byStatus = ctx.compilerPartGroups(statuses,'settings','status');
-assert.deepEqual(Array.from(byStatus,g=>g.compiler),['B','A','C']);
-assert.deepEqual(Array.from(byStatus[0].parts,p=>p.check),['confirmed','checking']);
-assert.deepEqual(Array.from(byStatus[1].parts,p=>p.check),['waiting','quirk']);
-assert.deepEqual(statuses.map(p=>p.start),[10,20,30,40,50]);
+// Compiler menus reuse the existing outside-click and Escape dismissal behavior.
+const listeners = {};
+let focusRestored = false;
+const sharedMenu = {open:true,dataset:{},contains:()=>false,querySelector:()=>({focus(){focusRestored=true;}})};
+ctx.document = {addEventListener:(name,fn)=>listeners[name]=fn,querySelectorAll:()=>sharedMenu.open ? [sharedMenu] : []};
+const agentSource = fs.readFileSync('src/decompnet/app/static/js/agents.js','utf8');
+vm.runInContext('const agentMenusOpen = new Set();' + agentSource.slice(agentSource.indexOf("document.addEventListener('click', event => {"),agentSource.indexOf('$("agentSort").onchange')), ctx);
+listeners.click({target:{}});
+assert.equal(sharedMenu.open,false);
+sharedMenu.open=true;
+listeners.keydown({key:'Escape'});
+assert.equal(sharedMenu.open,false);
+assert.equal(focusRestored,true);

@@ -83,7 +83,7 @@ def test_mips_code_no_compiler_makes():
     def mips_reason(code, big_endian, console):
         return ps2(code) if console == "ps2" else asm_reason(code, big_endian)
 
-    assert mips_reason(le(0x8D110024), False, "ps2").startswith("ends without a return")  # lw s1, 0x24(t0)
+    assert mips_reason(le(0x8D110024), False, "ps2") is None  # lw s1, 0x24(t0)
     assert "VU0" in mips_reason(le(0x48C4D000, 0x03E00008, 0), False, "ps2")  # ctc2 a0, $26; jr ra; nop
     assert mips_reason(le(0x48C4D000, 0x03E00008, 0), False, "n64") is None  # no VU0 there
     assert "coprocessor 0" in mips_reason(le(0x40026000, 0x03E00008, 0), False, "n64")  # mfc0 v0, Status
@@ -97,3 +97,11 @@ def test_mips_code_no_compiler_makes():
     assert "system call" in mips_reason(le(0x24030010, 0x0000000C, 0x03E00008, 0), False, "ps2")  # li v1, 0x10; syscall
     # but break is GCC's own: a divide with its divide-by-zero check is compiled code
     assert mips_reason(le(0x0085001A, 0x14A00002, 0, 0x0007000D, 0x00001012, 0x03E00008, 0), False, "ps2") is None
+
+
+def test_n64_cache_routines_are_set_aside_as_assembly():
+    # libultra's osInvalICache: cache 0x10, 0($a0) in a loop. No C makes it, so agents must not claim it
+    # (decomprepair 0.5.610 added the rule; 63 such functions were open in one user's projects).
+    from decompnet import consoles
+    code = b''.join(w.to_bytes(4, 'big') for w in (0xBC900000, 0x03E00008, 0))
+    assert 'cache' in (consoles.get('n64').asm_reason(code) or '')

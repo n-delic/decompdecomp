@@ -36,8 +36,6 @@ says how to send a change. Examples point at real code by file and name: search 
 | The GUI | `app/static/`: `index.html`, `app.css`, and `js/` (twelve plain scripts loaded in order; `js/base.js` lists them; no build step). The notification centre is in `js/sidebar.js` |
 | Know-how agents read | `app/guide/*.md` (shared), `consoles/<id>/guides/*.md` (one console's), served by `guide(topic)` |
 | Compilers and tools themselves | `toolchains.toml` (pinned, with checksums), `toolchains.py` |
-| Running with no window (`decomp serve`) and pairing a browser | `app/cli.py` (`serve`, `_serve`), `app/sessions.py` (one-time codes, sessions), `app/routes/pages.py` (`/pair`, `/api/pair`), `guard()` in `app/server.py` |
-| The TUI, `decomp serve`'s terminal front end | `app/tui/` ([TUI.md](TUI.md)): one more client of the GUI's API, read-only |
 | The app's window, tray, updates | `app/window.py` + `app/gtkwindow.py` + `app/macwindow.py` + `app/winwindow.py`, `app/tray.py`, `app/updates.py`; dev or release: `app/edition.py`; the `decomp` command `app/cli.py`; the apps-menu entry `app/launcher.py`; what the first start removes from older versions `app/cleanup.py` |
 
 A console's code stays in its folder and reaches the rest of the app only through the connector: the engine,
@@ -60,8 +58,11 @@ the feature easy to move.
 
 ## 2. Names
 
+This fork defaults to `~/Decomp-RetroReversing` (checkouts: `~/Decomp-RetroReversing-dev`)
+to keep its database separate from upstream. Explicit `DECOMP_HOME` settings remain supported.
+
 - The project is **decompdecomp** in everything users read. Internal names stay as decomp.wtf left them, because
-  existing installs depend on them: the `decomp` command, the `decompnet` package, `~/Decomp`, `.decomp.wtf.json`,
+  existing installs depend on them: the `decomp` command, the `decompnet` package, `.decomp.wtf.json`,
   `.decomp-wtf/`, the `decomp-wtf` branch. The decomp.wtf domain isn't ours: nothing points at it.
 - Python: `snake_case` for functions and variables, `CapWords` for classes, `UPPER_CASE` for module constants
   (`STALL_BUDGET`, `MAX_FLAG_VARIANTS`), a leading underscore for what's private to its module or class. The engine's
@@ -119,6 +120,13 @@ and returns a cleanup function. `followJob(id, log)` follows the server's job an
 loop for a new foreground job. These helpers are already shared; extend them when another flow needs the same
 behaviour.
 
+A log box is a `<pre class="joblog">`, nothing more: `base.js` wraps every one that reaches the page (from
+`index.html`, `innerHTML` or `createElement`) in a `.joblog-frame` with a Copy button in its top-right corner, and
+hides the frame while the log is hidden or empty. Don't add a separate copy button or toolbar to a log. To put
+something beside a log, insert it next to `log._frame || log`, not `log` itself, so it lands outside the frame. Logs are
+coloured like a terminal from their text (errors, warnings, notes, file:line:col, tracebacks, success lines): keep
+writing plain text to them, never HTML. `data-plain` on a log turns the colouring off.
+
 ```javascript
 const log = $("taskLog"), button = $("taskGo");
 const finish = beginWork(log, "Measuring project", [button], "Project measurement finished.");
@@ -166,11 +174,12 @@ try {
   (`wine.py`), for the packs marked `wine = true`: a Windows runtime the user's system installs and updates, with no
   build to pin for every Linux distribution and Mac. It comes from `$DECOMPNET_WINE`, the PATH or wine.py's known
   places; the compilers it runs stay pinned.
-- The app's address alone grants nothing. Its API answers its own window and `decomp`'s own commands, which carry
-  the per-launch secret, and under `decomp serve` a browser paired by a one-time code (`app/sessions.py`), under the
-  names `127.0.0.1` and `localhost` only. Writes also need the `X-Decomp` header.
 - Proprietary compilers are installed only after the user accepts their licence in the app.
 - Heavy tools run through `limits.capped(argv)` (a memory cap) and with a timeout.
+- Draft repair proposal generation uses a separate Python process, including during an active local repair
+  discovery session. Regex searches can hold the interpreter lock for their entire run. Server handlers
+  dispatch to request workers before waiting for proposal results. A failed or timed-out proposal process
+  must never fall back to generating in the server.
 - Agents may edit only source and header files: `EDITABLE` and `FORBIDDEN_PARTS` in `forks/project.py`.
 - The judge is never weakened. A match is byte-identical after linking (ROM mode) or objdiff 100% (fork mode).
   decompdecomp never accepts code that "does the same thing".
@@ -182,8 +191,6 @@ try {
 - No new dependency for a few lines of code. capstone, pyelftools, httpx and rabbitizer are already there.
 - A new runtime dependency needs a reason in its commit message.
 - Development tools (pytest, ruff) go in the `dev` dependency group, never in the runtime dependencies.
-- Textual (the TUI) is pinned below its next major version; raising the pin is a change of its own, with
-  `tests/test_tui.py` run against the new version.
 - No JavaScript build step: the GUI is plain files the app's window loads.
 
 ## 8. Concurrency
@@ -193,8 +200,6 @@ try {
 - Long work is a background job the GUI follows (`Jobs.start`), or a thread with its own state dictionary (autopilot,
   the compiler survey, range checks).
 - Where two threads write the same state, a `threading.Lock` guards it (`RangeChecks` in `app/rangecheck.py`).
-- The TUI never asks the app on its own thread: every request goes through `Base.fetch` (`app/tui/app.py`), which
-  asks in a worker thread and applies the answer on the screen.
 
 ## 9. Tests
 
@@ -205,8 +210,6 @@ try {
 - Homemade games and objects live in `projects/demo-*` and are built by their own scripts. Small hand-assembled
   machine code in a test is fine (`tests/test_classes.py`, `tests/test_compilermap.py`).
 - Code that's hard to set up gets a small stand-in for what it uses (`FakeNet` in `tests/test_rangecheck.py`).
-- `tests/test_tui.py` runs the TUI against the real app. A change to an `/api/` route that fails it updates the TUI
-  (`tui/client.py`'s `READS` lists every field it reads) in the same pull request.
 - Tests never reach the user's own app: `tests/conftest.py` sets a throwaway `DECOMP_HOME`, `DECOMP_WINDOW=0` and
   `DECOMP_TRAY=0`. Agent CLIs are always stubbed: listing Antigravity's models starts the MCP servers in its settings.
 
@@ -215,21 +218,21 @@ try {
 People working on decompdecomp usually have it running too, with agents working in it. A test or an experiment must
 not touch it.
 
-- A checkout is a separate app, "decompdecomp dev" (`app/edition.py`): its own home `~/Decomp-dev`, port 6474 and
+- A checkout is a separate app, "decompdecomp dev" (`app/edition.py`): its own home `~/Decomp-RetroReversing-dev`, port 6474 and
   window class. A newer `decomp` that finds an older one running in the same home quits it and takes its place
-  (`app/cli.py`), so never point a checkout at your real `~/Decomp`. For an experiment, use a throwaway home:
+  (`app/cli.py`), so never point a checkout at your real `~/Decomp-RetroReversing`. For an experiment, use a throwaway home:
   `DECOMP_HOME=<scratch> DECOMP_TRAY=0 uv run decomp`, with a PATH without agent CLIs.
 - If your app runs from the checkout's `.venv`, run the tests in another environment, so uv doesn't rebuild the one
   your app uses: `UV_PROJECT_ENVIRONMENT=<scratch venv> uv run pytest -q`.
-- To try a change on a real project, use a copy:
-  `sqlite3 "file:$HOME/Decomp/.decomp/decomp.db?mode=ro" ".backup <copy>/.decomp/decomp.db"`, copy the
-  project's folder, and point `projects.root` in the copy at it. Read a live database only with `?mode=ro`.
+- To try a change on a real project, use a copy: `sqlite3 "file:$HOME/Decomp-RetroReversing/.decomp/decomp.db?mode=ro" ".backup
+  <copy>/.decomp/decomp.db"`, copy the project's folder, and point `projects.root` in the copy at it. Read a live
+  database only with `?mode=ro`.
 
 ## 11. Commits and releases
 
 - A change goes on a branch named `<type>/<short-name>`, the type one of `feat`, `fix`, `refactor`, `perf`, `docs`,
-  `test`, `ci`, `build`, `chore`, `revert` (`fix/ps2-long-symbol-names`). `main` is what users update from. CI
-   (`.github/workflows/labels.yml`) fails a pull request from any other branch, and labels it by the prefix.
+  `test`, `ci`, `build`, `chore`, `revert` (`fix/ps2-long-symbol-names`). `main` is what users update from. Automatic branch-name labeling
+  is currently paused in this fork; keep the branch naming convention anyway.
 - An issue gets a label for its kind (`bug`, `enhancement`, `documentation`, `question`) and for each console and
   system it's about (`gh label list`). The issue forms add them; an agent's `gh issue create` passes `--label`.
 - A commit's subject says what users (or contributors) get, in one sentence. The body says why.

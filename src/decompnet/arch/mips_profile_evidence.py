@@ -1,0 +1,120 @@
+"""What a MIPS target's own instructions say about the compiler profile it was built with (app/profile_probe.py).
+
+Words only: no diff, no compile. The rules that read them are the profile probe's and the console's.
+"""
+from __future__ import annotations
+
+import struct
+
+JR_RA = 0x03E00008
+NOP = 0
+MOVE_FP_SP = (0x03A0F021, 0x03A0F025, 0x03A0F02D)  # `$fp = $sp` written as addu, or, daddu
+
+
+def words_of(code: bytes, big_endian: bool = True) -> list[int]:
+    count = len(code) // 4
+    if not count:
+        return []
+    return list(struct.unpack(('>' if big_endian else '<') + f'{count}I', code[:count * 4]))
+
+
+def float_pool_through_at(words) -> bool:
+    """A float read through the assembler's own temporary: `lui $at, %hi(X)` and then `lwc1 $fN, %lo(X)($at)`. SN GCC
+    splits a global in the compiler above its `-G` threshold and leaves a smaller one to the assembler, which uses `$at`:
+    the target's float pool words (small data) are the second kind."""
+    for before, word in zip(words, words[1:]):
+        if before >> 26 == 0x0F and (before >> 16) & 31 == 1 and word >> 26 == 0x31 and (word >> 21) & 31 == 1:
+            return True
+    return False
+
+
+GPR_LOADS = (0x20, 0x21, 0x23, 0x24, 0x25, 0x27, 0x37)  # lb lh lw lbu lhu lwu ld
+
+
+def word_load_through_at(words) -> bool:
+    """An integer load from a symbol plus a register written by the assembler with `$at`, though the loaded register was
+    free for it: `lui $at, %hi(X); addu $at, $at, $rB; lbu $rT, %lo(X)($at)` with `$rT` neither `$at` nor `$rB`. GNU as
+    (KMC GCC 2.7.2's and gcc-2.8.1-pm's) builds that address in the destination (`lui $rT; addu $rT, $rT, $rB`) and
+    uses `$at` only when the destination is the base; SN's assembler (asn64: the SN packs and gcc-2.8.1-pm-sn-as)
+    always uses `$at`. A 45-instruction function of a KMC game scored 15 on its KMC profile with only those three rows,
+    and its saved C was exact under sn-n64-272-0001-as0004; that game has this form in some 370 functions and the GNU
+    form in 3."""
+    for index in range(len(words) - 2):
+        lui, add, load = words[index:index + 3]
+        if lui >> 26 != 0x0F or (lui >> 16) & 31 != 1 or add >> 26 != 0 or add & 63 not in (0x21, 0x2D):
+            continue
+        rs, rt = (add >> 21) & 31, (add >> 16) & 31
+        if (add >> 11) & 31 != 1 or 1 not in (rs, rt):
+            continue
+        base = rt if rs == 1 else rs
+        target = (load >> 16) & 31
+        if load >> 26 in GPR_LOADS and (load >> 21) & 31 == 1 and target not in (0, 1, base):
+            return True
+    return False
+
+
+def uses_ldc1(words) -> bool:
+    return any(word >> 26 == 0x35 for word in words)
+
+
+def ends_jr_ra_nop(words) -> bool:
+    """The code ends `jr $ra; nop` with something before it a scheduler could have put in the slot: SN GCC 2.8.1 fills
+    that slot whenever it can, SN 2.7.2's builds do not."""
+    if len(words) < 4 or list(words[-2:]) != [JR_RA, NOP]:
+        return False
+    before = words[-3]
+    op, funct = before >> 26, before & 63
+    transfer = op in (1, 2, 3, 4, 5, 6, 7, 0x14, 0x15, 0x16, 0x17) or (op == 0 and funct in (8, 9, 0xC, 0xD))
+    return before != NOP and not transfer
+
+
+def keeps_frame_pointer(words) -> bool:
+    """The prologue copies `$sp` into `$fp`: GCC's unoptimised (`-O0`) code does it in every function, optimised code
+    omits the frame pointer unless it needs one (`alloca`)."""
+    return any(word in MOVE_FP_SP for word in words[:16])
+
+
+def saves_before_parameter_moves(words) -> bool:
+    """The prologue stores every saved register first and only then copies the parameters into them (`sw $s1; sw $s0;
+    move $s3, $a3`), as code GCC never ran its second scheduler over does (-O1, -O0 or -fno-schedule-insns2). The
+    scheduler pairs each store with its copy (`sw $s3; move $s3, $a3; sw $s2; ...`). Needs three stores and two copies
+    in the first basic block: fewer say nothing. Of one KMC game's matched functions with that many, all 87 built -O2
+    interleaved them and all 13 built -O1 did not."""
+    saves, moves = [], []
+    for index, word in enumerate(words):
+        op, rs, rt, rd, func = word >> 26, (word >> 21) & 31, (word >> 16) & 31, (word >> 11) & 31, word & 63
+        if op == 0x2B and rs == 29 and (16 <= rt <= 23 or rt in (30, 31)):  # sw $s*/$fp/$ra, n($sp)
+            saves.append(index)
+        elif op == 0 and func in (0x21, 0x25) and rt == 0 and 4 <= rs <= 7 and (16 <= rd <= 23 or rd == 30):
+            moves.append(index)
+        elif op in (1, 2, 3, 4, 5, 6, 7, 0x14, 0x15, 0x16, 0x17) or (op == 0 and func in (8, 9)):
+            break
+    return len(saves) >= 3 and len(moves) >= 2 and min(moves) > max(saves)
+
+
+def reads_through_held_address(words) -> bool:
+    """A symbol's address built into a register (`lui r; addiu r, r`) and two or more other offsets read or written
+    through it before the next jump: GCC folds `sym + 4` into the instruction itself for a pointer that holds a
+    constant address, and keeps `4(r)` under `-fforce-addr`."""
+    for index, word in enumerate(words):
+        if word >> 26 != 0x0F:  # lui
+            continue
+        register = (word >> 16) & 31
+        built = next((at for at in range(index + 1, min(index + 3, len(words)))
+                      if words[at] >> 26 == 9 and (words[at] >> 21) & 31 == register == (words[at] >> 16) & 31), None)
+        if register in (1, 29) or built is None:
+            continue
+        offsets = set()
+        for after in words[built + 1:]:
+            op, base, rt = after >> 26, (after >> 21) & 31, (after >> 16) & 31
+            if op in (1, 2, 3, 4, 5, 6, 7, 0x14, 0x15, 0x16, 0x17) or (op == 0 and after & 63 in (8, 9)):
+                break
+            load, store = op in (0x20, 0x21, 0x23, 0x24, 0x25), op in (0x28, 0x29, 0x2B)
+            if base == register and (load or store or op in (0x31, 0x35, 0x39, 0x3D)) and after & 0xFFFF:
+                offsets.add(after & 0xFFFF)
+            written = (after >> 11) & 31 if op == 0 and after else rt if load or 8 <= op <= 15 else None
+            if written == register:
+                break
+        if len(offsets) >= 2:
+            return True
+    return False

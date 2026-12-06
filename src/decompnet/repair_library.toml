@@ -1,0 +1,11 @@
+# The pure-Rust repair library (RetroReversing/decomp-repair): its source, pinned by commit and checksum. The app builds it with
+# `cargo` (once per ref, app/native_library.py) and installs the library file where the installed `decomprepair` package loads
+# its Rust engine from, so every repair the package routes through Rust runs on this build, the faster one.
+# `version` is the newest release `ref` contains. tools/bump_library.py (through tools/pin_library.sh) moves `version` and its `ref`/`url`/`sha256` to each new release tag;
+# by hand, `curl -sL <url> | shasum -a 256` gives the checksum.
+[source]
+repository = "RetroReversing/decomp-repair"
+version = "0.6.750"
+ref = "67738c9c797e67b34c7dd9d3e1730380179add70"
+url = "https://github.com/RetroReversing/decomp-repair/archive/67738c9c797e67b34c7dd9d3e1730380179add70.tar.gz"
+sha256 = "627fa8510cfd8e3a7331da94c3bfe951807150d38d8618355414c8d3a2715ee9"

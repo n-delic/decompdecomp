@@ -12,9 +12,11 @@ from ...network import NetworkError
 # Tools shown in Setup besides the compilers, with what each console adds (its packs and the kits users bring for it:
 # consoles/<id>/, kits/)
 TOOLS = {
+    "wibo": "runs Windows-based compilers on macOS and Linux; installed automatically with compiler packs that need it",
     "m2c": "machine-made first drafts (MIPS, PowerPC, ARM)",
     "decomp-permuter": "rewrites near misses thousands of ways in the background, so more of them match",
     "objdiff-cli": "judges forks of public decomps, function by function",
+    "mupenre": "runs your N64 game headless to find the code it loads while it runs; built from pinned source on first use",
 } | {tool: use for console in consoles.CONSOLES for tool, use in console.packs} | {
     kid: kits.get(kid).description for console in consoles.CONSOLES for kid in console.kits}
 # ROM mode's compilers, with which games each built, for Setup

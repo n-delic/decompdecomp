@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from decompnet.hostenv import NO_WINDOW
 
-from .. import toolchains
+from .. import spawner, toolchains
 from ..network import NetworkError
 
 KIND_MARK = {None: " ", "DIFF_NONE": " ", "DIFF_REPLACE": "|", "DIFF_DELETE": "<", "DIFF_INSERT": ">",
@@ -49,11 +48,139 @@ def judge_options(project_options: dict | None = None, unit_options: dict | None
 
 
 def _run(args: list[str], cwd: Path, timeout: float = 600) -> str:
-    res = subprocess.run([_exe(), "--no-color", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout,
+    # Judged once per unit: started without forking the app (spawner.py)
+    res = spawner.run([_exe(), "--no-color", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout,
                          encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
     if res.returncode != 0:
         raise ObjdiffError((res.stderr or res.stdout).strip()[-1500:] or f"objdiff-cli exited with {res.returncode}")
     return res.stdout
+
+
+def _run_compatible(args: list[str], cwd: Path, timeout: float = 600) -> str:
+    """Retry objdiff's section-address error using temporary views of relocatable MIPS objects."""
+    try:
+        return _run(args, cwd=cwd, timeout=timeout)
+    except ObjdiffError as error:
+        if "Symbol address out of section bounds" not in str(error):
+            raise
+        original_error = error
+    from .objdiff_mips import view
+
+    with tempfile.TemporaryDirectory(prefix="decompwtf-objdiff-mips-") as tmp:
+        directory = Path(tmp)
+        cache: dict[Path, Path] = {}
+        retry = list(args)
+        if "-p" in retry:
+            index = retry.index("-p") + 1
+            project = (cwd / retry[index]).resolve()
+            config = json.loads((project / "objdiff.json").read_text(encoding="utf-8"))
+            for unit in config.get("units", []):
+                for key in ("target_path", "base_path"):
+                    if unit.get(key):
+                        path = (project / unit[key]).resolve()
+                        unit[key] = str(view(path, directory, cache))
+            (directory / "objdiff.json").write_text(json.dumps(config), encoding="utf-8")
+            retry[index] = str(directory)
+        for flag in ("-1", "-2"):
+            if flag in retry:
+                index = retry.index(flag) + 1
+                path = Path(retry[index])
+                path = (cwd / path).resolve()
+                retry[index] = str(view(path, directory, cache))
+        if not any(source != result for source, result in cache.items()):
+            raise original_error
+        return _run(retry, cwd=cwd, timeout=timeout)
+
+
+def stub_symbols(text: str, names) -> set[str]:
+    """Names whose source definition is an assembly placeholder, not recovered C."""
+    from . import csource
+
+    # Only parse a name if a placeholder line can mention it: a unit can have
+    # thousands of real C definitions and very few assembly stubs.
+    lines = [line for line in text.splitlines()
+             if any(macro in line for macro in ('INCLUDE_ASM', 'GLOBAL_ASM', 'INCLUDE_RODATA_FN'))]
+    if not lines:
+        return set()
+    found = set()
+    for name in names:
+        if not any(name.split('::')[-1] in line for line in lines):
+            continue
+        span = csource.find(text, name)
+        if span and csource.is_stub(text[span[0]:span[1]]):
+            found.add(name)
+    return found
+
+
+def _exclude_stubs(project: Path, cfg: dict, rep: dict) -> dict:
+    """Assembly placeholders are undecompiled even when their bytes compare identically."""
+    units = {(u.get('name') or u.get('path')): u for u in cfg.get('units') or cfg.get('objects') or []}
+    removed_count = removed_bytes = 0
+    for unit in rep.get("units", []):
+        source = (units.get(unit.get("name"), {}).get("metadata") or {}).get("source_path")
+        if not source:
+            continue
+        path = (project / source).resolve()
+        names = [fn['name'] for fn in unit.get('functions', [])]
+        if project.resolve() not in path.parents or path.suffix.lower() in ('.s', '.asm'):
+            stubs = set(names)
+        else:
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                stubs = set(names)  # An old object without readable source is not C evidence.
+            else:
+                stubs = stub_symbols(text, names)
+        if not stubs:
+            continue
+        count = size = 0
+        for fn in unit.get("functions", []):
+            if fn['name'] in stubs:
+                if float(fn.get("fuzzy_match_percent") or 0) >= 100:
+                    count += 1
+                    size += int(fn.get("size") or 0)
+                fn.pop("fuzzy_match_percent", None)
+        removed_count += count
+        removed_bytes += size
+        _subtract_matches(unit.get("measures", {}), count, size)
+    _subtract_matches(rep.get("measures", {}), removed_count, removed_bytes)
+    return rep
+
+
+def exclude_diff_stubs(result: FunctionDiff, text: str) -> FunctionDiff:
+    """Unit diffs and reports agree: exact assembly placeholders are not C matches."""
+    names = set(result.unit_scores)
+    if result.symbol:
+        names.add(result.symbol)
+    stubs = stub_symbols(text, names)
+    for name in stubs:
+        if name in result.unit_scores:
+            result.unit_scores[name] = None
+    if result.symbol in stubs:
+        result.match_percent = None
+    return result
+
+
+def _subtract_matches(measures: dict, count: int, size: int) -> None:
+    if not count:
+        return
+    measures["matched_functions"] = max(0, int(measures.get("matched_functions") or 0) - count)
+    measures["matched_code"] = str(max(0, int(measures.get("matched_code") or 0) - size))
+    for kind in ("functions", "code"):
+        total = int(measures.get("total_" + kind) or 0)
+        measures["matched_" + kind + "_percent"] = 100 * int(measures["matched_" + kind]) / total if total else 0
+
+
+def _absolute_config(project, cfg):
+    """Keep object paths anchored to the real project in a temporary objdiff view."""
+    for key in ('target_dir', 'base_dir'):
+        if cfg.get(key):
+            cfg[key] = str((project / cfg[key]).resolve())
+    for unit in cfg.get('units') or cfg.get('objects') or []:
+        for key in ('target_path', 'base_path'):
+            if unit.get(key):
+                unit[key] = str((project / unit[key]).resolve())
+    return cfg
 
 
 def report(project: Path, out: Path) -> dict:
@@ -63,20 +190,34 @@ def report(project: Path, out: Path) -> dict:
     compile yet, or that the project's default build never compiles). Those units are measured from the game's
     object alone, as not matched yet, the way the projects' own report scripts do it."""
     cfg = json.loads((project / "objdiff.json").read_text(encoding="utf-8"))
-    missing = [u for u in cfg.get("units", []) if u.get("base_path") and not (project / u["base_path"]).is_file()]
-    if not missing:
-        _run(["report", "generate", "-p", str(project), "-o", str(out)], cwd=project, timeout=1800)
-        return subtract_conflicts(project, json.loads(out.read_text(encoding="utf-8")))
-    for unit in cfg.get("units", []):
-        for key in ("target_path", "base_path"):
-            if unit.get(key):
-                unit[key] = str((project / unit[key]).resolve())
-    for unit in missing:
-        del unit["base_path"]
+    from .linkedimages import stale
+    guards = {}
+    missing = [u for u in cfg.get("units", []) if u.get("base_path") and
+               (not (project / u["base_path"]).is_file() or stale(project, u, guards))]
     with tempfile.TemporaryDirectory(prefix="decompwtf-report-") as tmp:
-        (Path(tmp) / "objdiff.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _run(["report", "generate", "-p", tmp, "-o", str(out.resolve())], cwd=project, timeout=1800)
-    return subtract_conflicts(project, json.loads(out.read_text(encoding="utf-8")))
+        from .untyped_entries import view
+
+        directory = Path(tmp)
+        changed = False
+        for index, unit in enumerate(cfg.get('units') or cfg.get('objects') or []):
+            target = unit.get('target_path') or (str(Path(cfg['target_dir']) / unit['path'])
+                                                 if cfg.get('target_dir') and unit.get('path') else None)
+            if not target:
+                continue
+            original = (project / target).resolve()
+            adjusted = view(original, directory, f'target-{index}.o')
+            if adjusted != original:
+                unit['target_path'] = str(adjusted)
+                changed = True
+        if not missing and not changed:
+            _run_compatible(["report", "generate", "-p", str(project), "-o", str(out)], cwd=project, timeout=1800)
+        else:
+            _absolute_config(project, cfg)
+            for unit in missing:
+                del unit["base_path"]
+            (directory / "objdiff.json").write_text(json.dumps(cfg), encoding="utf-8")
+            _run_compatible(["report", "generate", "-p", tmp, "-o", str(out.resolve())], cwd=project, timeout=1800)
+    return _exclude_stubs(project, cfg, subtract_conflicts(project, json.loads(out.read_text(encoding="utf-8"))))
 
 
 @dataclass
@@ -244,6 +385,9 @@ def subtract_conflicts(project: Path, rep: dict) -> dict:
     bases = {u.get("name"): project / u["base_path"] for u in cfg.get("units", []) if u.get("base_path")}
     lost_fns, lost_code = 0, 0
     for unit in rep.get("units", []):
+        # A data-only unit cannot have a function whose match a sidecar changes.
+        if not unit.get("functions"):
+            continue
         base = bases.get(unit.get("name"))
         if base is None or not base.with_suffix(".ltcg.json").is_file():
             continue
@@ -335,6 +479,27 @@ def _renamed(left: dict | None, right: dict | None, lrows: list[dict], rrows: li
 
 def diff(target: Path | None, base: Path | None, symbol: str | None, cwd: Path, options: dict | None = None,
          project: Path | None = None, unit: str | None = None) -> FunctionDiff:
+    """Compare the same verified object view used by project reports."""
+    from .untyped_entries import view
+
+    with tempfile.TemporaryDirectory(prefix='decompwtf-objdiff-entry-') as tmp:
+        directory = Path(tmp)
+        adjusted = view(target, directory)
+        original = Path(target).resolve() if target is not None else None
+        if adjusted != original and project is not None and unit and base is not None and base.exists():
+            cfg = json.loads((project / 'objdiff.json').read_text(encoding='utf-8'))
+            _absolute_config(project, cfg)
+            entry = next((item for item in cfg.get('units') or cfg.get('objects') or []
+                          if (item.get('name') or item.get('path')) == unit), None)
+            if entry is not None:
+                entry['target_path'] = str(adjusted)
+                (directory / 'objdiff.json').write_text(json.dumps(cfg), encoding='utf-8')
+                project = directory
+        return _diff(adjusted, base, symbol, cwd, options, project, unit)
+
+
+def _diff(target: Path | None, base: Path | None, symbol: str | None, cwd: Path, options: dict | None = None,
+         project: Path | None = None, unit: str | None = None) -> FunctionDiff:
     """Diff one function between the target (expected) and base (yours) objects; symbol None measures the whole
     unit (unit_scores) without one function's rows.
 
@@ -350,7 +515,7 @@ def diff(target: Path | None, base: Path | None, symbol: str | None, cwd: Path, 
             args += ["-1", str(target)]
         if base is not None and base.exists():
             args += ["-2", str(base)]
-    data = json.loads(_run([*args, *([symbol] if symbol else [])], cwd=cwd, timeout=120))
+    data = json.loads(_run_compatible([*args, *([symbol] if symbol else [])], cwd=cwd, timeout=120))
     left, right = _sym(data.get("left"), symbol), _sym(data.get("right"), symbol)
     if left is None and symbol is not None:
         raise ObjdiffError(f"{symbol} isn't in the target object")

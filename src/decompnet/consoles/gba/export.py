@@ -12,17 +12,61 @@ import hashlib
 import json
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 from ...arch import arm
-from ...limits import capped
+from ...readme_links import DECOMPDECOMP, START_YOUR_OWN
+from ...rom import export_workers
+from ...rom.export_process import progress_step
+from ...rom.export_process import verify as verify_build
 from ...rom.symbols import AUTO_NAME
 from .split import BASE
 
+SEGMENT = "game"  # the one segment a cartridge's code is listed under: repository sync and ByteMatch name a function `seg/name`
+
+
+def sync_fields(functions: list[dict]) -> bool:
+    """Give each function the fields the repository sync and the ByteMatch report read (`seg`, `vram`, `rom`) beside
+    the ones this build uses (`addr`, `thumb`, `size`, `c`). Whether any function changed."""
+    changed = False
+    for fn in functions:
+        wanted = {"seg": fn.get("seg", SEGMENT), "vram": fn["addr"], "rom": fn["addr"] - BASE}
+        if any(fn.get(key) != value for key, value in wanted.items()):
+            fn.update(wanted)
+            changed = True
+    return changed
+
+
+def objdiff_json(functions: list[dict]) -> str:
+    """objdiff's units, one per function: its original assembly (`build.py targets` makes the object) against the C
+    object the build makes for it, once it has C."""
+    units = []
+    for fn in functions:
+        unit = {"name": f"{fn['seg']}/{fn['name']}", "target_path": f"build/asm/fn/{fn['name']}.o",
+                "metadata": {"complete": bool(fn.get("c")), "source_path": fn.get("c")}}
+        if fn.get("c"):
+            unit["base_path"] = "build/" + Path(fn["c"]).with_suffix(".o").as_posix()
+        units.append(unit)
+    return json.dumps({"build_base": False, "build_target": False, "units": units}, indent=2)
+
+
+def migrate_export(stage: Path, manifest: dict) -> set[str]:
+    """Bring an export made before ByteMatch support up to date in `stage`: the fields the sync reads in build.json and
+    objdiff.json. The names of the files written."""
+    written = set()
+    if sync_fields(manifest["functions"]):
+        (stage / "build.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+        written.add("build.json")
+    units = objdiff_json(manifest["functions"])
+    if not (stage / "objdiff.json").is_file() or (stage / "objdiff.json").read_text(encoding="utf-8") != units:
+        (stage / "objdiff.json").write_text(units, encoding="utf-8")
+        written.add("objdiff.json")
+    return written
+
 
 def export_gba(net, slug: str, out: Path, log=print) -> dict:
+    progress_step(log, 1, "Preparing export inputs")
     proj = net._project(slug)
     cfg = net.cfg(proj)
     work = Path(proj["root"])
@@ -33,29 +77,43 @@ def export_gba(net, slug: str, out: Path, log=print) -> dict:
                 shutil.rmtree(child) if child.is_dir() else child.unlink()
     out.mkdir(parents=True, exist_ok=True)
 
-    rows = net.store.all("SELECT * FROM functions WHERE project_id=? ORDER BY vram", proj["id"])
+    rows = net.project_store(proj['id']).all("SELECT * FROM functions WHERE project_id=? ORDER BY vram", proj["id"])
     syms = net.symbols(proj["id"])
     units = net._unit_contexts(proj["id"])
+    headers = net._contexts(proj["id"], {*units, ""})
     (out / "include").mkdir(exist_ok=True)
-    (out / "include" / "common.h").write_text(net._context(proj["id"])["header"], encoding="utf-8")
+    (out / "include" / "common.h").write_text(headers[""]["header"], encoding="utf-8")
 
     log("checking the matched functions and writing them as C")
     functions, fallback = [], []
-    for row in rows:
-        thumb = "arm_func_start" not in (row["asm"] or "")
-        f = {"name": row["name"], "addr": row["vram"], "size": len(row["target"]), "thumb": thumb}
-        functions.append(f)
-        if row["status"] != "matched" or not row["matched_source"]:
-            continue
-        why = _check_c(net, proj, row, thumb, units, f)
-        if why:
-            fallback.append((row["name"], why))
-            continue
-        src = out / "src" / f"{row['name']}.c"
-        src.parent.mkdir(exist_ok=True)
-        src.write_text(f'#include "common.h"\n\n{row["matched_source"].strip()}\n', encoding="utf-8")
-        f["c"] = src.relative_to(out).as_posix()
+    def has_match(row):
+        return row["status"] == "matched" and bool(row["matched_source"])
 
+    def check_match(row):
+        thumb = "arm_func_start" not in (row["asm"] or "")
+        header = headers[net._effective_unit(row, units)]["header"]
+        return _check_c(net, proj, row, thumb, header)
+
+    check = getattr(log, 'check_cancel', lambda: None)
+    with export_workers.ordered(check_match, filter(has_match, rows), check) as results:
+        for index, row in enumerate(rows):
+            check()
+            progress_step(log, 2, 'Checking exported functions', done=index, total=len(rows), function=row['name'])
+            thumb = "arm_func_start" not in (row["asm"] or "")
+            f = {"name": row["name"], "addr": row["vram"], "size": len(row["target"]), "thumb": thumb}
+            sync_fields([f])
+            functions.append(f)
+            if not has_match(row):
+                continue
+            if why := next(results):
+                fallback.append((row["name"], why))
+                continue
+            src = out / "src" / f"{row['name']}.c"
+            src.parent.mkdir(exist_ok=True)
+            src.write_text(f'#include "common.h"\n\n{row["matched_source"].strip()}\n', encoding="utf-8")
+            f["c"] = src.relative_to(out).as_posix()
+
+    progress_step(log, 3, 'Writing data and layout')
     names = {f["name"] for f in functions}
     symbols = {s.name: s.address for s in syms.by_name.values() if s.name not in names and not AUTO_NAME.match(s.name)}
     # luvdis writes the project's names: every function by name, ARM or Thumb
@@ -64,9 +122,11 @@ def export_gba(net, slug: str, out: Path, log=print) -> dict:
     build = {
         "title": proj["name"], "platform": "gba", "image": "baserom.gba", "output": "build/game.gba",
         "sha1": hashlib.sha1(image).hexdigest(), "base": BASE, "compiler": cfg["compiler"],
+        "compiler_ranges": cfg.get("compiler_ranges") or [], "function_compilers": cfg.get("function_compilers") or {},
         "functions": functions, "symbols": dict(sorted(symbols.items(), key=lambda kv: kv[1])),
     }
     (out / "build.json").write_text(json.dumps(build, indent=1), encoding="utf-8")
+    (out / "objdiff.json").write_text(objdiff_json(functions), encoding="utf-8")
     shutil.copyfile(Path(__file__).with_name("export_build.py"), out / "build.py")
     shutil.copyfile(work / cfg["rom"]["file"], out / "baserom.gba")
     matched = sum(1 for f in functions if f.get("c"))
@@ -74,8 +134,7 @@ def export_gba(net, slug: str, out: Path, log=print) -> dict:
     (out / ".gitignore").write_text("build/\nbaserom*\nasm/\n", encoding="utf-8")
 
     log("building the exported project to check it rebuilds the game byte for byte")
-    proc = subprocess.run(capped([sys.executable, "build.py"]), cwd=out, capture_output=True, text=True, timeout=3600,
-                          encoding="utf-8", errors="replace")
+    proc = verify_build([sys.executable, "build.py"], out, log)
     identical = proc.returncode == 0 and "identical" in proc.stdout
     if not identical:
         log((proc.stdout + proc.stderr)[-3000:])
@@ -83,14 +142,13 @@ def export_gba(net, slug: str, out: Path, log=print) -> dict:
             "fallback": fallback, "log": (proc.stdout + proc.stderr)[-3000:]}
 
 
-def _check_c(net, proj, row, thumb: bool, units, f: dict) -> str | None:
-    """Why a matched function can't be C in the tree (None: it can), recording where its own data goes."""
+def _check_c(net, proj, row, thumb: bool, header: str) -> str | None:
+    """Why a matched function can't be C in the tree (None: it can)."""
     if row["vram"] % 4:
         return "it starts halfway a word, where agbcc never puts a function"
-    hdr = net._context(proj["id"], net._effective_unit(row, units))["header"]
     if re.search(r"\bstatic\b[^;{]*\b" + re.escape(row["name"]) + r"\s*\(", row["matched_source"] or ""):
         return "a static function: kept as assembly so its callers link to its Thumb symbol"
-    compiled = net._compile(proj, hdr, row["matched_source"], row)
+    compiled = net._compile(proj, header, row["matched_source"], row)
     if not compiled.ok:
         return "doesn't compile any more"
     from io import BytesIO
@@ -122,9 +180,12 @@ def _docs(out: Path, title: str, matched: int, total: int, fallback) -> None:
     notes = "".join(f"\n- `{n}`: kept as assembly, {why}" for n, why in fallback)
     (out / "README.md").write_text(f"""# {title} (decompilation)
 
-A matching decompilation of {title} for the Game Boy Advance, started with [decompdecomp](https://github.com/n-delic/decompdecomp).
-{matched} of {total} functions are C that agbcc compiles to exactly the original code; the rest is still assembly.
+A matching decompilation of {title} for the Game Boy Advance, started with {DECOMPDECOMP}.
+{matched} of {total} functions are C that agbcc (or old_agbcc and agbcc_arm, where the game used them) compiles to
+exactly the original code; the rest is still assembly.
 `build.py` rebuilds the ROM from this tree and checks it against your original, byte for byte.
+
+{START_YOUR_OWN}
 
 ## Build
 
@@ -143,6 +204,7 @@ function, using the names in `functions.cfg`.
 | `include/common.h` | Types, structs and prototypes worked out so far. |
 | `functions.cfg` | Every function's address and name (rename here, then delete `asm/` to regenerate). |
 | `build.json`, `build.py` | What's where, and the build. `build/game.ld` puts every piece at its address. |
+| `objdiff.json` | Per-function units for [objdiff](https://github.com/encounter/objdiff) and the ByteMatch report (`python build.py targets` makes their targets). |
 
 Keep going with any tool: write a function as `src/<name>.c`, run `python build.py check <name>`, then
 `python build.py`. When it says *identical*, the ROM still matches. This is the base for ports and mods: once

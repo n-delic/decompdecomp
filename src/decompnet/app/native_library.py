@@ -1,0 +1,532 @@
+"""Keep the repair library compiled, so the app runs its compiled code without anybody building it.
+
+`uv sync` installs decomprepair as `.py` files and `.pyx` kernels and compiles nothing, so a checkout, and every update
+of an installed copy, ran interpreted until somebody remembered to run the library's `native_build.py`. Now the app
+runs it itself, in two parts:
+
+- `ensure_kernels`, as the app starts and before anything imports the library (its modules choose between a kernel and
+  the plain Python once, when imported): the typed kernels, seconds.
+- `Compiler`, afterwards in the background: every other module, at low priority on a few cores, then linked into the
+  library's one compiled file. That is about ten minutes the first time and only what changed after an update. Processes that start later (the
+  repair proposals, permuter workers) use them as they arrive; the app itself from its next start.
+
+Nothing here is needed for correct results: without a C compiler, in a copy that can't be written to, or with
+`DECOMP_NATIVE_LIBRARY=0`, the library stays as it is and behaves the same. This module must not import decomprepair.
+"""
+import hashlib
+import importlib.util
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import sysconfig
+import tarfile
+import threading
+import tomllib
+import urllib.request
+from contextlib import contextmanager
+from pathlib import Path
+
+from .. import limits
+from ..hostenv import NO_WINDOW
+
+log = logging.getLogger("decompdecomp")
+
+KERNEL_SECONDS = 600
+BATCH_SECONDS = 1800  # the largest modules take minutes each
+MODULES_PER_JOB = 4
+START_AFTER_SECONDS = 60  # leave the app's own startup work the machine first
+
+
+def package_folder() -> Path | None:
+    """Where the installed library is, found without importing it."""
+    spec = importlib.util.find_spec("decomprepair")
+    places = list(spec.submodule_search_locations or []) if spec else []
+    return Path(places[0]) if places else None
+
+
+def _has_c_compiler() -> bool:
+    if sys.platform == "win32":
+        return True  # setuptools looks for Visual C++ itself, and the build says so when there is none
+    if sys.platform == "darwin":
+        # asked first: running `cc` without the Command Line Tools opens Apple's install dialog
+        try:
+            return subprocess.run(["xcode-select", "-p"], capture_output=True, timeout=30).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+    compiler = (sysconfig.get_config_var("CC") or "cc").split()
+    return shutil.which(compiler[0]) is not None
+
+
+def unavailable(package: Path | None) -> str:
+    """Why this copy can't compile the library, or '' when it can."""
+    if os.environ.get("DECOMP_NATIVE_LIBRARY") == "0":
+        return "DECOMP_NATIVE_LIBRARY=0"
+    if package is None or not (package / "native_build.py").is_file():
+        return "this decomprepair has no native_build.py"
+    if "--missing" not in (package / "native_build.py").read_text(encoding="utf-8"):
+        return "this decomprepair is too old to build only what is missing"
+    if any(part.endswith(".app") for part in package.parts):
+        return "a signed application bundle is compiled when it is built"
+    if not os.access(package, os.W_OK):
+        return "the installed library can't be written to"
+    if any(importlib.util.find_spec(name) is None for name in ("Cython", "setuptools")):
+        return "Cython or setuptools is not installed (run `uv sync`)"
+    if not _has_c_compiler():
+        return "no C compiler (macOS: `xcode-select --install`; Linux: gcc)"
+    return ""
+
+
+def _command(package: Path, *arguments: str) -> list[str]:
+    # -P: the library's flat module names must not shadow what the build itself imports
+    return [sys.executable, "-P", str(package / "native_build.py"), "--package", str(package), *arguments]
+
+
+def _run(command: list[str], seconds: float, jobs: int = 1, env: dict | None = None) -> str:
+    """The build's output; '' with a log line when it couldn't run. It never stops the app."""
+    priority = {"creationflags": NO_WINDOW}
+    if sys.platform == "win32":
+        priority = {"creationflags": NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS}
+    elif shutil.which("nice"):
+        command = ["nice", "-n", "10", *command]
+    try:
+        done = subprocess.run(limits.capped(command), capture_output=True, text=True, timeout=seconds,
+                              env=dict(os.environ, DECOMPREPAIR_NATIVE_JOBS=str(jobs), **(env or {})), **priority)
+    except (OSError, subprocess.SubprocessError) as error:
+        log.warning("compiling the repair library failed: %s", error)
+        return ""
+    if done.returncode or "not built" in done.stdout:
+        log.warning("compiling the repair library: %s", (done.stdout + done.stderr).strip()[-1000:])
+    return done.stdout
+
+
+def missing(package: Path, everything: bool = False) -> list[str]:
+    return _run(_command(package, "--list-missing", *(["--all"] if everything else [])), KERNEL_SECONDS).split()
+
+
+def _rust_lib_name() -> str:
+    if sys.platform == "darwin":
+        return "libdecomprepair_core.dylib"
+    if sys.platform == "win32":
+        return "decomprepair_core.dll"
+    return "libdecomprepair_core.so"
+
+
+def ensure_rust_core(package: Path | None = None) -> bool:
+    """Build `decomprepair`'s Rust core cdylib into `<package>/bin/` when missing and `rust/Cargo.toml` is present."""
+    if (os.environ.get("DECOMP_NATIVE_LIBRARY") == "0"
+            or os.environ.get("DECOMP_RUST_CORE") == "0"
+            or os.environ.get("DECOMP_BUILD_RUST") == "0"):
+        return False
+    package = package or package_folder()
+    if package is None:
+        return False
+    lib_path = package / "bin" / _rust_lib_name()
+    if lib_path.is_file():
+        return True
+    if any(part.endswith(".app") for part in package.parts) or not os.access(package, os.W_OK):
+        return False
+    native_build = package / "native_build.py"
+    manifest = package.parent.parent / "rust" / "Cargo.toml"
+    if not native_build.is_file() or not manifest.is_file() or not shutil.which("cargo"):
+        return False
+    if "--rust-only" not in native_build.read_text(encoding="utf-8"):
+        return False
+    print("    compiling decomprepair Rust core (once per library update)…", flush=True)
+    _run(_command(package, "--rust-only"), KERNEL_SECONDS)
+    if not lib_path.is_file():
+        log.warning("the repair library's Rust core was not built")
+        return False
+    return True
+
+
+# ---- the pure-Rust repair library, installed as the package's Rust engine
+
+REPAIR_LIBRARY_PIN = Path(__file__).resolve().parent.parent / "repair_library.toml"
+REPAIR_LIBRARY_BUILD_SECONDS = 1800
+REPAIR_LIBRARY_MARK = ".repair-library"  # in `<package>/bin/`: the ref of the library installed there
+
+
+def repair_library_pin() -> dict | None:
+    """The pinned source of the Rust library (`repair_library.toml`), or None when it is missing or incomplete."""
+    try:
+        source = tomllib.loads(REPAIR_LIBRARY_PIN.read_text(encoding="utf-8")).get("source", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    return source if all(isinstance(source.get(key), str) and source[key] for key in ("ref", "url", "sha256")) else None
+
+
+def _repair_library_cache(pin: dict) -> Path:
+    from .. import toolchains
+    return toolchains.data_dir() / "repair-library" / pin["ref"]
+
+
+def _fetch(url: str, sha256: str, target: Path) -> bool:
+    """Download `url` to `target` when its SHA-256 is `sha256`; never keeps a file that does not match."""
+    if not url.startswith("https://"):
+        return False
+    digest = hashlib.sha256()
+    try:
+        with urllib.request.urlopen(url, timeout=120) as response, open(target, "wb") as out:
+            for block in iter(lambda: response.read(1 << 20), b""):
+                digest.update(block)
+                out.write(block)
+    except (OSError, ValueError) as error:
+        log.warning("downloading the repair library failed: %s", error)
+        return False
+    if digest.hexdigest() != sha256:
+        log.warning("the repair library download does not match its pinned checksum: not building it")
+        target.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def _unpack(archive: Path, folder: Path) -> Path | None:
+    """The one top-level folder of the tarball, unpacked into `folder` (members that would leave it are refused)."""
+    try:
+        with tarfile.open(archive) as tar:
+            base = folder.resolve()
+            for member in tar.getmembers():
+                if not (folder / member.name).resolve().is_relative_to(base) or member.issym() or member.islnk():
+                    log.warning("the repair library tarball holds %r, which is not a plain file: not building it", member.name)
+                    return None
+            tar.extractall(folder, filter="data")  # every member is also checked above
+    except (OSError, tarfile.TarError) as error:
+        log.warning("unpacking the repair library failed: %s", error)
+        return None
+    tops = [path for path in folder.iterdir() if path.is_dir()]
+    return tops[0] if len(tops) == 1 and (tops[0] / "Cargo.toml").is_file() else None
+
+
+# Cargo's release profile is not incremental by default: with it, a pin that changed a few modules recompiles those, not the crate.
+INCREMENTAL_RELEASE = {"CARGO_PROFILE_RELEASE_INCREMENTAL": "true"}
+
+
+@contextmanager
+def _build_lock(folder: Path):
+    """Hold `folder`/build.lock while building: `uv sync` and the app may build at once, and both use the one source folder."""
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / "build.lock", "a+b") as handle:
+        try:
+            import fcntl
+        except ImportError:  # Windows: msvcrt locks a byte range
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            return
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _replace_folder(source: Path, fixed: Path) -> Path:
+    """Move `source` to `fixed`, replacing what was there (the previous pin's source)."""
+    shutil.rmtree(fixed, ignore_errors=True)
+    shutil.move(str(source), str(fixed))
+    return fixed
+
+
+def _build_repair_library(pin: dict, cache: Path) -> Path | None:
+    """Build the pinned source into `cache` and return the library file, or None (the app then keeps what it has)."""
+    import tempfile
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        log.info("no cargo: the repair library's Rust engine stays as the package built it")
+        return None
+    cache.mkdir(parents=True, exist_ok=True)
+    # One build folder for every pinned ref: a new pin then recompiles only what changed (its dependencies and unchanged
+    # crates are reused), seconds instead of the minutes a fresh folder took for each library update. Cargo locks it, so two
+    # builds at once (uv sync and the app) wait for each other instead of clashing.
+    target = cache.parent / "target"
+    with tempfile.TemporaryDirectory(prefix="repair-library-", dir=cache) as scratch, _build_lock(cache.parent):
+        scratch = Path(scratch)
+        archive = scratch / "source.tar.gz"
+        if not _fetch(pin["url"], pin["sha256"], archive):
+            return None
+        unpacked = _unpack(archive, scratch / "source")
+        if unpacked is None:
+            return None
+        # The library's own crate is the slow part (about ten minutes). Cargo knows a path crate by its folder, so a source
+        # unpacked into a new temporary folder each time was a new crate, compiled from nothing with no incremental state.
+        # One fixed source folder plus incremental release builds recompile only what the new pin changed.
+        source = _replace_folder(unpacked, cache.parent / "source")
+        command = [cargo, "build", "--release", "--lib", "--locked", "--offline", "--manifest-path", str(source / "Cargo.toml"),
+                   "--target-dir", str(target)]
+        _run(command, REPAIR_LIBRARY_BUILD_SECONDS, jobs=2,
+             env=INCREMENTAL_RELEASE)  # its own log line says why when it fails
+        built = target / "release" / _rust_lib_name()
+        if not built.is_file():
+            log.warning("the repair library was built without its library file")
+            return None
+        final = cache / _rust_lib_name()
+        shutil.copy2(built, cache / (_rust_lib_name() + ".new"))
+        os.replace(cache / (_rust_lib_name() + ".new"), final)
+        return final
+
+
+def _install(library: Path, package: Path, ref: str) -> bool:
+    """Put `library` where the package loads its Rust engine from. A process that has the old file mapped keeps it; one that
+    starts later loads this one."""
+    folder = package / "bin"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        arriving = folder / f"{_rust_lib_name()}.{os.getpid()}.tmp"
+        try:
+            shutil.copy2(library, arriving)
+            os.replace(arriving, folder / _rust_lib_name())
+        finally:
+            arriving.unlink(missing_ok=True)
+        (folder / REPAIR_LIBRARY_MARK).write_text(ref + "\n", encoding="ascii")
+    except OSError as error:
+        log.warning("installing the repair library failed: %s", error)
+        return False
+    return True
+
+
+def repair_library_outdated(package: Path | None = None) -> bool:
+    """Whether the pinned Rust library is not the one installed: what a restart should build before it replaces the process, so
+    the new process starts on it (built behind the app instead, it only took effect at the start after that one)."""
+    package = package or package_folder()
+    pin = repair_library_pin()
+    if package is None or pin is None:
+        return False
+    try:
+        current = (package / "bin" / REPAIR_LIBRARY_MARK).read_text(encoding="ascii").strip()
+    except OSError:
+        current = ""
+    return current != pin["ref"] or not (package / "bin" / _rust_lib_name()).is_file()
+
+
+def ensure_repair_library(package: Path | None = None) -> bool:
+    """Make the installed `decomprepair` package run its repairs on the pinned pure-Rust library. True when it does, now or already.
+
+    Nothing here is needed for correct results: without cargo, a network, or a package that can be written to, the package keeps the
+    engine it has and answers the same. It builds once per pinned ref (the file is kept under the app's data folder) and installs the
+    result atomically, so a running process is never handed half of a file."""
+    if (os.environ.get("DECOMP_NATIVE_LIBRARY") == "0" or os.environ.get("DECOMP_RUST_CORE") == "0"
+            or os.environ.get("DECOMP_BUILD_RUST") == "0"):
+        return False
+    package = package or package_folder()
+    pin = repair_library_pin()
+    if package is None or pin is None:
+        return False
+    mark = package / "bin" / REPAIR_LIBRARY_MARK
+    if (package / "bin" / _rust_lib_name()).is_file() and mark.is_file() and mark.read_text(encoding="ascii").strip() == pin["ref"]:
+        return True
+    if any(part.endswith(".app") for part in package.parts) or not os.access(package, os.W_OK):
+        return False
+    cache = _repair_library_cache(pin)
+    library = cache / _rust_lib_name()
+    if not library.is_file():
+        print("    compiling the Rust repair library (once per library update)…", flush=True)
+        library = _build_repair_library(pin, cache)
+        if library is None:
+            return False
+    return _install(library, package, pin["ref"])
+
+
+def build_pinned() -> Path | None:
+    """Build the pinned library into its cache folder, without installing it: what `uv sync` runs (build_backend.py), so the
+    app finds it ready and only copies it in. None when it couldn't (no cargo, no network); the app then builds it itself."""
+    if os.environ.get("DECOMP_BUILD_RUST") == "0":
+        return None
+    pin = repair_library_pin()
+    if pin is None:
+        return None
+    cache = _repair_library_cache(pin)
+    library = cache / _rust_lib_name()
+    return library if library.is_file() else _build_repair_library(pin, cache)
+
+
+def engine_library(package: Path | None = None) -> Path | None:
+    """The pure-Rust library file the Rust Deep Permuter loads its search engine from (`deep-permute --engine-lib`), or None.
+
+    It is the file `ensure_repair_library` built from the pinned source and marked with that ref: a library the package
+    shipped, or one built from another ref, has no search engine the gateway can rely on. DECOMP_REPAIR_ENGINE_LIB overrides it
+    (a path of the user's own build); an unset or empty value leaves the pin's."""
+    given = os.environ.get("DECOMP_REPAIR_ENGINE_LIB")
+    if given:
+        return Path(given) if Path(given).is_file() else None
+    package = package or package_folder()
+    pin = repair_library_pin()
+    if package is None or pin is None:
+        return None
+    library, mark = package / "bin" / _rust_lib_name(), package / "bin" / REPAIR_LIBRARY_MARK
+    try:
+        return library if library.is_file() and mark.read_text(encoding="ascii").strip() == pin["ref"] else None
+    except OSError:
+        return None
+
+
+class RepairLibrary:
+    """`ensure_repair_library` in the background: the app starts at once and the library is built behind it, at low priority. Processes
+    that start after it is installed (the repair proposals, permuter workers) use it; the app itself from its next start."""
+
+    def __init__(self, *, delay: float = START_AFTER_SECONDS):
+        self.delay = delay
+        self.stopping = threading.Event()
+        self.thread = None
+        self.state = ""
+
+    def start(self) -> None:
+        self.thread = threading.Thread(target=self._run, daemon=True, name="repair-library")
+        self.thread.start()
+
+    def _run(self) -> None:
+        if self.stopping.wait(self.delay):
+            return
+        self.state = "building"
+        try:
+            ok = ensure_repair_library()
+            self.state = "installed" if ok else ""
+        except Exception:  # an optional speed-up: its thread says why and ends
+            log.exception("building the Rust repair library stopped")
+            self.state = ""
+
+    def stop(self) -> None:
+        self.stopping.set()
+
+    def snapshot(self) -> dict | None:
+        if self.state != "building":
+            return None
+        return {"state": "stopping" if self.stopping.is_set() else "running",
+                "detail": "Building the Rust repair library. The app uses it from its next start."}
+
+
+repair_library = RepairLibrary()
+
+
+def ensure_kernels(package: Path | None = None) -> bool:
+    """Build the typed kernels that have no current build. True when they are all built afterwards."""
+    package = package or package_folder()
+    ensure_rust_core(package)
+    if unavailable(package):  # the app's log says why once it is open (cli.run)
+        return False
+    wanted = missing(package)
+    if not wanted:
+        return True
+    print(f"    compiling {', '.join(wanted)} (once per library update)…", flush=True)
+    _run(_command(package, "--missing"), KERNEL_SECONDS)
+    left = missing(package)
+    if left:
+        log.warning("the repair library's kernels were not built: %s", ", ".join(left))
+    return not left
+
+
+class Compiler:
+    """Builds the plain modules in the background; `snapshot` is its row in Background work."""
+
+    def __init__(self, package: Path | None = None, *, delay: float = START_AFTER_SECONDS, jobs: int | None = None):
+        self.package = package
+        self.delay = delay
+        self.jobs = jobs or max(1, min(4, (os.cpu_count() or 1) // 4))  # the machine stays the user's
+        self.stopping = threading.Event()
+        self.thread = None
+        self.total = self.done = 0
+
+    def start(self) -> None:
+        self.thread = threading.Thread(target=self._run, daemon=True, name="compile-library")
+        self.thread.start()
+
+    def _run(self) -> None:
+        if self.stopping.wait(self.delay):
+            return
+        try:
+            self.package = self.package or package_folder()
+            # without the kernels there is no working compiler, and a long run of failures helps nobody
+            if unavailable(self.package) or missing(self.package):
+                return
+            names = missing(self.package, everything=True)
+            self.total = len(names)
+            # several modules per core in each run: a run per module spent its time starting Python and waiting for
+            # the slowest, and Stop still takes effect within seconds, between runs
+            size = self.jobs * MODULES_PER_JOB
+            for start in range(0, len(names), size):
+                if self.stopping.is_set():
+                    return
+                group = names[start:start + size]
+                # object files only: linking after every batch would write the whole library each time
+                _run(_command(self.package, "--only", ",".join(group), "--missing", "--no-link"), BATCH_SECONDS,
+                     self.jobs)
+                self.done += len(group)
+            if names and not self.stopping.is_set():
+                _run(_command(self.package, "--all", "--missing"), BATCH_SECONDS, self.jobs)  # links them
+                left = missing(self.package, everything=True)
+                log.info("compiled %d of %d repair library modules", len(names) - len(left), len(names))
+        except Exception:  # an optional speed-up: its thread says why and ends
+            log.exception("compiling the repair library stopped")
+        finally:
+            self.total = self.done = 0
+
+    def stop(self) -> None:
+        self.stopping.set()
+
+    def snapshot(self) -> dict | None:
+        total, done = self.total, self.done
+        if not total:
+            return None
+        return {"state": "stopping" if self.stopping.is_set() else "running",
+                "detail": f"{done} of {total} modules compiled. The app uses them from its next start."}
+
+
+compiler = Compiler()
+
+
+def _newer_release(pin: dict, timeout: float = 5) -> str | None:
+    """The newest vX.Y.Z tag of the library when it is newer than the pin's `version`, else None (also offline, no git,
+    DECOMP_CHECK_LIBRARY=0). Only a notice: the pin moves on main (tools/pin_library.sh, run by hand),
+    never in a checkout during `uv sync`, so a sync never leaves the user's checkout with a changed tracked file."""
+    if os.environ.get("DECOMP_CHECK_LIBRARY", "").lower() in ("0", "off", "false", "no"):
+        return None
+    repository = pin.get("repository") or "RetroReversing/decomp-repair"
+    try:
+        listed = subprocess.run(["git", "ls-remote", "--tags", f"https://github.com/{repository}.git"],
+                                capture_output=True, text=True, timeout=timeout,
+                                env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if listed.returncode != 0:
+        return None
+    key = lambda version: tuple(int(part) for part in version.split("."))  # noqa: E731
+    tags = {m[1] for line in listed.stdout.splitlines()
+            if (m := re.search(r"refs/tags/v(\d+\.\d+\.\d+)$", line.strip()))}
+    if not tags:
+        return None
+    best = max(tags, key=key)
+    try:
+        return best if key(best) > key(pin.get("version") or "0.0.0") else None
+    except ValueError:
+        return best
+
+
+def sync_report() -> list[str]:
+    """What `uv sync` says about the pinned library (build_backend.py): built now, reused from the cache, or not built, and
+    whether a newer release than the pin exists. uv hides a build's output, so the backend writes these to the terminal."""
+    if os.environ.get("DECOMP_BUILD_RUST") == "0":
+        return []
+    pin = repair_library_pin()
+    if pin is None:
+        return []
+    label = f"v{pin['version']}" if pin.get("version") else pin["ref"][:12]
+    library = _repair_library_cache(pin) / _rust_lib_name()
+    cached = library.is_file()
+    built = build_pinned()
+    if cached:
+        lines = [f"decomp-repair {label}: using the cached library ({library})"]
+    elif built:
+        lines = [f"decomp-repair {label}: built ({built})"]
+    else:
+        lines = [f"decomp-repair {label}: not built now (no cargo or no network); the app builds it when it starts"]
+    if newer := _newer_release(pin):
+        lines.append(f"decomp-repair v{newer} is released (pinned: {label}); run `bash tools/pin_library.sh` "
+                     "to test it and move main's pin")
+    return lines

@@ -24,7 +24,7 @@ def run(port: int, secret: str, new_code, name: str = "decompdecomp", home: str 
     another word for why it ended otherwise (a bug in it: the app keeps running); None when this isn't a terminal
     (a service, a pipe, or no stdin or stdout at all: a Windows service, a closed fd 0) or Textual can't be
     imported, and `decomp serve` prints the address and the browser link instead. `new_code`: the TUI's `b`, one of
-    decomp serve's one-time browser links (sessions.py). `name` and `home`: which decompdecomp this is (a
+    decomp serve's one-time browser links (web_login.new_code). `name` and `home`: which decompdecomp this is (a
     development copy has its own, edition.py) and where its projects are."""
     global _running
     if not (sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty()):

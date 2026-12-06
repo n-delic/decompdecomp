@@ -13,16 +13,21 @@ import struct
 import subprocess
 import sys
 import time
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from elftools.elf.elffile import ELFFile
 
 from decompnet import consoles, toolchains
+from decompnet.app import repair_asm
 from decompnet.app.engine import RomNetwork
+from decompnet.compiler import compile_source
 from decompnet.consoles.gba import GBA, candidates, header
 from decompnet.consoles.gba import split as gba_split
+from decompnet.elfobj import _function_symbols
 from decompnet.forks import csource
+from decompnet.project import compiler_config
 from decompnet.rom import RomError
 from decompnet.rom.split import Segment, SplitResult
 
@@ -474,6 +479,21 @@ def _bodies(names: list[str]) -> dict[str, tuple[Path, str]]:
     return found
 
 
+def test_the_repair_lanes_read_the_demos_thunk_calls_by_name(gba_project):
+    net, slug = gba_project
+    proj = net.project_row(slug)
+    row = net.store.one("SELECT * FROM functions WHERE project_id=? AND name='inflateEnd'", proj["id"])
+    stored = row["asm"]
+    thunks = repair_asm.renames(net, proj, stored)
+    (old, new), = thunks.items()
+    assert old.startswith("sub_") and new == "_call_via_r2"
+    read = repair_asm.current(net, proj, stored, "int inflateEnd(void *z) { return 0; }")
+    assert f"bl {new}" in read and old not in read
+    # a draft saved before still calls the address name, and keeps it
+    assert repair_asm.current(net, proj, stored, f"void inflateEnd(void) {{ {old}(); }}") == stored
+    assert net.store.one("SELECT asm FROM functions WHERE id=?", row["id"])["asm"] == stored
+
+
 def test_splits_and_adds_fix_the_merged_and_missed_demo_functions(gba_project):
     """The same split/add/boundary calls agents and the GUI use, on the functions luvdis got wrong."""
     net, slug = gba_project
@@ -629,7 +649,356 @@ def test_the_export_rebuilds_the_demo(gba_project):
     assert not any("no longer matches" in why for _, why in result.get("fallback", []))
 
 
+@pytest.mark.skipif(MILESTONE_MISSING, reason="needs " + ", ".join(MILESTONE_MISSING))
+def test_the_compiler_comparison_finds_and_applies_the_demos_flags(tmp_path):
+    """Right C under the wrong project flags: the comparison finds the flags that match and applies them, and every
+    variant it tries is one agbcc builds with."""
+    _build_demo()
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(ROM, confirmed=True, log=lambda *_: None)
+    agent, _ = net.local_agent("gba-flags")
+    said = net.edit_context(agent, slug, "", _game_context(), "the demo's types")
+    assert said.startswith("✅"), said
+    _name_demo(net, slug)
+    net._update_cfg(slug, lambda c: c["compiler"].__setitem__("flags", ["-mthumb-interwork", "-O1"]))
+    for function in ("entity_spawn", "player_take_damage", "count_alive_entities", "game_tick"):
+        name, source = _game_function(net, slug, function)
+        matched = net.attempt(agent, name, source, slug)["matched"]
+        net.release(agent, name, "", slug)
+        if not matched:
+            break
+    assert not matched, "every sample matches at -O1 too"
+    assert "MATCHES with" in net.search_flags(agent, slug, name, source=source)
+    result = net.run_compiler_comparison(slug, log=lambda *_: None, function=name, apply_matches=True)
+    ranked = result["comparison"]["ranked"]
+    assert result["applied_count"] == 1, result
+    assert all(r["percent"] is not None for r in ranked), [r for r in ranked if r["percent"] is None]
+    assert net._function(name, slug)["status"] == "matched"
+
+
 def test_the_permuter_uses_the_gcc_weights_for_agbcc():
     from decompnet.app.permute import weight_family
 
-    assert weight_family({"compiler": {"toolchain": "agbcc"}}, None, False) == "gcc"
+    for toolchain in ("agbcc", "old_agbcc"):
+        assert weight_family({"compiler": {"toolchain": toolchain}}, None, False) == "gcc"
+
+
+def _gba_build(tmp_path, build: dict):
+    """The exported tree's build.py, loaded from a folder holding `build` as its build.json."""
+    import importlib.util
+    import shutil
+
+    from decompnet.consoles.gba import export as gba_export
+
+    (tmp_path / "build.json").write_text(json.dumps(build))
+    shutil.copyfile(Path(gba_export.__file__).with_name("export_build.py"), tmp_path / "build.py")
+    spec = importlib.util.spec_from_file_location("gba_build_under_test", tmp_path / "build.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(toolchains.installed("arm-gnu") is None, reason="needs arm-gnu")
+def test_the_export_links_code_that_reaches_into_other_pieces(tmp_path):
+    """Hand-written code loads a literal pool that lies past the next function's start (or in a "function" the split
+    saw inside the pool): its piece didn't assemble ("invalid offset, value too big"). Behind that, a `bl` to another
+    piece's label got a veneer, and names only the C used (a call under another name, a D_ pointer to Thumb code)
+    were undefined or lost the Thumb bit."""
+    original = """.syntax unified
+.thumb
+    ldr r0, pool
+    bl inner
+    bx lr
+    .align 2, 0
+    movs r0, #0
+    bx lr
+pool: .4byte 0x03000A24
+inner: bx lr
+    .align 2, 0
+    push {lr}
+    bl callee
+    ldr r0, ref
+    pop {pc}
+    .align 2, 0
+ref: .4byte 0x08000025
+    bx lr
+    .align 2, 0
+    bx lr
+    .align 2, 0
+callee = . - 4
+"""
+    pieces = {
+        "sub_08000000": "sub_08000000:\n    ldr r0, sub_0800000C @ =0x03000A24\n    bl _08000010\n    bx lr\n    .align 2, 0\n",
+        "sub_08000008": "    .global sub_08000008\nsub_08000008:\n    movs r0, #0\n    bx lr\nsub_0800000C:\n"
+                        "    .4byte 0x03000A24\n_08000010:\n    bx lr\n    .align 2, 0\n",
+        "sub_08000024": "    bx lr\n    .align 2, 0\n",
+        "_call_via_r1": "    bx lr\n    .align 2, 0\n",
+    }
+    c_object = """.syntax unified
+.thumb
+    .global sub_08000014
+    .thumb_func
+sub_08000014:
+    push {lr}
+    bl sub_08000028
+    ldr r0, ref
+    pop {pc}
+    .align 2, 0
+ref: .4byte D_08000024
+"""
+    addrs = {"sub_08000000": 0, "sub_08000008": 8, "sub_08000014": 0x14, "sub_08000024": 0x24, "_call_via_r1": 0x28}
+    module = _gba_build(tmp_path, {"image": "baserom.gba", "output": "build/game.gba", "base": header.BASE,
+                                   "symbols": {}, "functions": [
+                                       {"name": n, "addr": header.BASE + a, "size": 4, "thumb": True}
+                                       for n, a in addrs.items()]})
+    (tmp_path / "asm").mkdir()
+    (tmp_path / "build").mkdir()
+    assemble = lambda src, obj: module.run([module.arm("as"), *module.AS_FLAGS, "-o", obj, src])
+    (tmp_path / "build" / "original.s").write_text(original)
+    assemble("build/original.s", "build/original.o")
+    module.run([module.arm("ld"), "-Ttext", hex(header.BASE), "-e", hex(header.BASE), "-o", "build/original.elf",
+                "build/original.o"])
+    module.run([module.arm("objcopy"), "-O", "binary", "build/original.elf", "baserom.gba"])
+    listed = []
+    for name, body in pieces.items():
+        src, at = f"asm/{name}.s", header.BASE + addrs[name]
+        body = module.far_pool_loads(body, at, {n: header.BASE + a for n, a in addrs.items()})
+        (tmp_path / src).write_text(".syntax unified\n.text\n.thumb\n" + body)
+        assemble(src, f"asm/{name}.o")
+        listed.append({"addr": at, "src": src, "name": name, "obj": f"asm/{name}.o"})
+    (tmp_path / "asm" / "pieces.json").write_text(json.dumps(listed))
+    (tmp_path / "build" / "c.s").write_text(c_object)
+    assemble("build/c.s", "build/c.o")
+    module.setup = lambda: None
+    module.build_objects = lambda: (listed, {"sub_08000014": "build/c.o"})
+    assert module.build()
+
+
+def test_the_export_builds_each_function_with_its_own_compiler(tmp_path):
+    """The GBA export compiled every function with the game's compiler; one matched with another compiler (its
+    address range's, or its own verified profile) didn't rebuild."""
+    from decompnet.consoles.gba import export as gba_export
+
+    game = {"toolchain": "agbcc", "flags": ["-O2"]}
+    build = {"compiler": game, "compiler_ranges": [{"start": 0x08000400, "end": 0x08000500, "toolchain": "agbcc",
+                                                    "flags": ["-O1"]}],
+             "function_compilers": {"own": {"function": "own", "vram": 0x08000600, "toolchain": "agbcc", "flags": ["-O0"]}},
+             "functions": []}
+    module = _gba_build(tmp_path, build)
+    module.compiler_config = lambda root, cfg: cfg["compiler"]
+    flags = lambda name, addr: module.own_config({"name": name, "addr": addr}, {})["flags"]
+    assert flags("plain", 0x08000100) == ["-O2"]
+    assert flags("ranged", 0x08000410) == ["-O1"]
+    assert flags("own", 0x08000600) == ["-O0"]
+    # and the export writes what the build needs to know that
+    source = Path(gba_export.__file__).read_text()
+    assert '"compiler_ranges"' in source and '"function_compilers"' in source
+
+
+def test_agbcc_has_a_mac_build_from_the_same_source_agents_read():
+    """pret releases agbcc for Linux only, so a GBA project on a Mac said "agbcc has no build for this computer
+    yet": the Mac builds the pinned source instead."""
+    tc = toolchains.get("agbcc")
+    (mac,), (source,) = tc.parts_for("macos-arm64"), toolchains.get("agbcc-source").parts
+    assert mac["build"] == "agbcc"
+    assert (mac["url"], mac["sha256"]) == (source["url"], source["sha256"])
+    assert toolchains.get(tc.requires[0]).parts_for("macos-arm64")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake compiler is a shell script")
+def test_a_mac_agbcc_build_that_crashes_on_a_bad_source_is_not_installed(tmp_path):
+    fake = tmp_path / "agbcc"
+    fake.write_text('#!/bin/sh\ncase "$2" in *good.i) echo "f:" > "$4";; *) kill -SEGV $$;; esac\n')
+    fake.chmod(0o755)
+    with pytest.raises(toolchains.ToolchainError, match="compile errors"):
+        toolchains._check_agbcc(fake, tmp_path)
+
+
+@pytest.mark.skipif(bool(MILESTONE_MISSING), reason="needs " + ", ".join(MILESTONE_MISSING))
+def test_a_function_old_agbcc_built_gets_its_own_range_and_rebuilds(tmp_path):
+    """Nintendo's sound and flash code, and some early games, were built with old_agbcc. The demo is all agbcc, so a
+    copy of it gets one function's old_agbcc code in place of agbcc's: the map's survey finds it, a compiler range
+    holds it, and the export builds each side with its own compiler."""
+    _build_demo()
+    (tmp_path / "scratch").mkdir()
+    first = RomNetwork(tmp_path / "scratch" / "app.db", tmp_path / "scratch")
+    slug = first.import_rom(ROM, confirmed=True, log=lambda *_: None)
+    assert first.edit_context(first.local_agent("gba-old")[0], slug, "", _game_context(), "the demo's types").startswith("✅")
+    _name_demo(first, slug)
+    name, source = _game_function(first, slug, "checksum_save")
+    proj = first.project_row(slug)
+    row = first.store.one("SELECT * FROM functions WHERE project_id=? AND name=?", proj["id"], name)
+    old = {**proj, "config": json.dumps({**first.cfg(proj), "compiler": {"toolchain": "old_agbcc",
+                                                                         "flags": ["-mthumb-interwork", "-O2"]}})}
+    built = first._compile(old, first._context(proj["id"], row["unit"])["header"], source, row)
+    assert built.ok, built.log
+    elf = ELFFile(BytesIO(built.obj))
+    shndx, offset, size = _function_symbols(elf)[name]
+    code = elf.get_section(shndx).data()[offset & ~1:(offset & ~1) + size]
+    assert size == row["size"] and code != row["target"]  # position-independent, and the two compilers differ
+    rom = bytearray(ROM.read_bytes())
+    rom[row["vram"] - header.BASE:row["vram"] - header.BASE + size] = code
+    patched = tmp_path / "old.gba"
+    patched.write_bytes(rom)
+
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(patched, confirmed=True, log=lambda *_: None)
+    agent, _ = net.local_agent("gba-old")
+    assert net.edit_context(agent, slug, "", _game_context(), "the demo's types").startswith("✅")
+    _name_demo(net, slug)
+    name, source = _game_function(net, slug, "checksum_save")
+    assert not net.attempt(agent, name, source, slug)["matched"]
+    net.release(agent, name, "", slug)
+    assert net.try_compiler(agent, slug, name, "old_agbcc", source=source, structured=True)["exact"]
+    assert "The game builds with agbcc" in net.compiler_map_text(slug)
+    assert "score     0  -mthumb-interwork -O2" in net.search_flags(agent, slug, name, "old_agbcc", source)
+    survey = net.survey_compilers(slug, all_installed=True, function=name)
+    assert survey["confirmed"] == 1, survey
+    net.set_compiler_ranges(slug, [[row["vram"], row["vram"] + size]], "old_agbcc")
+    result = net.attempt(agent, name, source, slug)
+    assert result["matched"], result["text"]
+    assert [p["toolchain"] for p in net.compiler_answer(slug, display_only=True)["parts"]] == ["old_agbcc"]
+    exported = net.export_rom(slug, log=lambda *_: None)
+    assert exported["identical"] and exported["matched"] == 1, exported.get("log")
+
+
+def test_old_agbcc_is_agbccs_older_build_from_the_same_install():
+    old, new = toolchains.get("old_agbcc"), toolchains.get("agbcc")
+    assert old.runtime_from == "agbcc" and old.parts == new.parts and old.supported == new.supported
+    assert toolchains.path("old_agbcc") == toolchains.path("agbcc")
+    assert "{tc}/bin/old_agbcc" in old.cmd[2] and "{tc}/bin/agbcc" not in old.cmd[2]
+    assert [c.id for c in GBA.compilers] == ["agbcc", "old_agbcc", "agbcc_arm", "agbcp"]
+
+
+def test_agbcc_arm_is_agbccs_arm_compiler_from_the_same_install():
+    arm, thumb = toolchains.get("agbcc_arm"), toolchains.get("agbcc")
+    assert arm.runtime_from == "agbcc" and arm.parts == thumb.parts and arm.supported == thumb.supported
+    assert '"{tc}/bin/agbcc_arm" -quiet ' in arm.cmd[2] and "{tc}/bin/agbcc\"" not in arm.cmd[2]
+
+
+def _arm_words(*words: int) -> bytes:
+    return b"".join(w.to_bytes(4, "little") for w in words)
+
+
+def test_arm_functions_are_found_by_their_prologue_and_read_to_their_return():
+    """luvdis only reads Thumb, so ARM functions (what agbcc_arm builds) were never found."""
+    frame = _arm_words(0xE1A0C00D, 0xE92DD800, 0xE59F0008,  # mov ip, sp; stmfd {fp,ip,lr,pc}; ldr r0, [pc, #8]
+                       0xE24CB004, 0xE89B6800, 0xE12FFF1E, 0x03001234)  # sub; ldmea fp, {fp,sp,lr}; bx lr; pool
+    plain = _arm_words(0xE92D4010, 0xE3A00001, 0xE8BD4010, 0xE12FFF1E)  # push {r4,lr}; mov; pop; bx lr
+    rom = bytes(0x10) + frame + plain + bytes(0x20)
+    found = gba_split.arm_functions(rom, [])
+    assert found == [(0x10, 0x10 + len(frame)), (0x10 + len(frame), 0x10 + len(frame) + len(plain))]
+    assert gba_split.arm_functions(rom, [(0, len(rom))]) == []  # inside a Thumb function: left alone
+    # a function added by an agent: ARM when it reads as ARM, a leaf without a push included
+    leaf = bytes(0x10) + _arm_words(0xE0800001, 0xE12FFF1E)  # add r0, r0, r1; bx lr
+    added = gba_split.function_at(leaf, header.BASE + 0x10, header.BASE + len(leaf), "leaf")
+    assert not added.thumb and added.code == leaf[0x10:] and "arm_func_start leaf" in added.asm
+    # listed with labels and pool words, as m2c reads them
+    listing = gba_split.arm_asm(frame, header.BASE + 0x10, "frame")
+    assert "ldr r0, _08000028 @ =0x03001234" in listing and "_08000028: .4byte 0x03001234" in listing
+    thumb = bytes(0x10) + bytes.fromhex("10b5012010bd0000")  # push {r4, lr}; movs r0, #1; pop {r4, pc}
+    assert gba_split.function_at(thumb, header.BASE + 0x10, header.BASE + len(thumb), "t").thumb
+
+
+def test_a_split_gives_each_run_of_arm_functions_an_agbcc_arm_range():
+    def fn(vram, thumb):
+        return gba_split.GbaFunction("f", vram, 0, bytes(8), "", 2, thumb)
+
+    functions = [fn(0x100, True), fn(0x108, False), fn(0x110, False), fn(0x118, True), fn(0x120, False)]
+    ranges = GBA.initial_compiler_ranges(functions, {"toolchain": "agbcc", "flags": ["-O2"]})
+    assert [(r["start"], r["end"], r["toolchain"]) for r in ranges] == [(0x108, 0x118, "agbcc_arm"),
+                                                                       (0x120, 0x128, "agbcc_arm")]
+    assert GBA.initial_compiler_ranges(functions, {"toolchain": "own-gba", "flags": []}) == []
+
+
+_ARM_C = ("void {name}(int *out, int n)\n{{\n    int i;\n    for (i = 0; i < n; i++)\n"
+          "        out[i] = i * {factor} + 0x12345678;\n}}\n")
+
+
+@pytest.mark.skipif(bool(MILESTONE_MISSING), reason="needs " + ", ".join(MILESTONE_MISSING))
+def test_an_arm_function_is_split_matched_with_agbcc_arm_and_rebuilds(tmp_path):
+    """The demo is all Thumb, so a copy of it gets two ARM functions from agbcc_arm after its end: the split finds
+    them, agbcc can't match one and agbcc_arm does, and the export rebuilds with one in C and one still assembly."""
+    _build_demo()
+    flags = ["-mthumb-interwork", "-O2"]
+    cfg = compiler_config(tmp_path, {"compiler": {"toolchain": "agbcc_arm", "flags": flags}})
+    rom = bytearray(ROM.read_bytes())
+    rom += bytes(-len(rom) % 4)
+    at = []
+    for name, factor in (("arm_fill", 7), ("arm_other", 11)):
+        built = compile_source(cfg, "", _ARM_C.format(name=name, factor=factor), trusted=True)
+        assert built.ok, built.log
+        elf = ELFFile(BytesIO(built.obj))
+        shndx, offset, size = _function_symbols(elf)[name]
+        at.append((header.BASE + len(rom), size))
+        rom += elf.get_section(shndx).data()[offset:offset + size]
+    leaf = header.BASE + len(rom)  # add r0, r0, r1; bx lr: nothing saved, so no prologue to find it by
+    rom += _arm_words(0xE0800001, 0xE12FFF1E)
+    patched = tmp_path / "arm.gba"
+    patched.write_bytes(rom)
+
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(patched, confirmed=True, log=lambda *_: None)
+    agent, _ = net.local_agent("gba-arm")
+    proj = net.project_row(slug)
+    rows = [net.store.one("SELECT * FROM functions WHERE project_id=? AND vram=?", proj["id"], vram) for vram, _ in at]
+    assert [(r["size"], json.loads(r["meta"])["thumb"], r["status"]) for r in rows] == \
+        [(size, False, "open") for _, size in at]
+    name = rows[0]["name"]
+    source = _ARM_C.format(name=name, factor=7)
+    # agbcc only makes Thumb: the import gave the ARM functions (next to each other here) a range of their own
+    assert [(r["start"], r["end"], r["toolchain"]) for r in net.cfg(net.project_row(slug))["compiler_ranges"]] == \
+        [(at[0][0], at[1][0] + at[1][1], "agbcc_arm")]
+    assert net.try_compiler(agent, slug, name, "agbcc", source=source, structured=True)["exact"] is False
+    assert "score     0  -mthumb-interwork -O2" in net.search_flags(agent, slug, name, "agbcc_arm", source)
+    variants = net.flag_variants("agbcc_arm", flags)
+    assert [*flags, "-fomit-frame-pointer"] in variants
+    for variant in variants:  # none that agbcc_arm refuses
+        one = compiler_config(tmp_path, {"compiler": {"toolchain": "agbcc_arm", "flags": variant}})
+        built = compile_source(one, "", _ARM_C.format(name="arm_fill", factor=7), trusted=True)
+        assert built.ok, (variant, built.log)
+    assert net.redraft(slug, name, "extern int unused;").count(name) >= 1
+    result = net.attempt(agent, name, source, slug)
+    assert result["matched"], result["text"]
+    # one the split couldn't see, added by an agent: read as ARM, with a range of its own too
+    assert net.split_function(agent, slug, rows[1]["name"], hex(leaf), "arm_leaf").startswith("✅ new function")
+    assert [r["toolchain"] for r in net.cfg(net.project_row(slug))["compiler_ranges"]] == ["agbcc_arm"] * 2
+    added = net.store.one("SELECT meta,target FROM functions WHERE name='arm_leaf'")
+    assert json.loads(added["meta"]) == {"thumb": False} and added["target"] == bytes(rom[leaf - header.BASE:])
+    exported = net.export_rom(slug, log=lambda *_: None)
+    assert exported["identical"] and exported["matched"] == 1, (exported.get("log"), exported.get("fallback"))
+
+
+def test_the_gba_compiler_map_goes_by_matches_not_mips_habits():
+    from decompnet import arch, compilermap
+
+    assert arch.COMPILER_MAP in GBA.features and arch.CODE_HABITS not in GBA.features
+    game, old = ("agbcc", ("-O2",)), ("old_agbcc", ("-O2",))
+    code = bytes(range(64))
+    found = compilermap.build([(0x08000000 + n * 64, 64, code, game, n != 1, old if n == 1 else None)
+                               for n in range(3)], big_endian=False, habits=False)
+    assert not found.never and not found.contradicted
+    assert found.examples[compilermap.kind(old)] == 1 and found.examples[compilermap.kind(game)] == 2
+
+
+def test_draft_assembly_names_calls_through_a_register_by_their_thunk():
+    thunks = {0x08001000: "_call_via_r1", 0x08001004: "_call_via_r2_0000"}
+
+    def name_at(address):
+        return (thunks[address], 0) if address in thunks else ("sub_08000F00", address - 0x08000F00)
+
+    asm = ("f:\n\tldr r1, [r0, #0x20]\n\tcmp r1, #0x00\n\tbeq _0800000C\n\tbl sub_08001000\n_0800000C:\n"
+           "\tbl sub_08001004\n\tbl sub_08000F10\n")
+    assert gba_split.thunk_calls(asm, name_at) == asm.replace("sub_08001000", "_call_via_r1").replace(
+        "sub_08001004", "_call_via_r2")
+    # a pointer just loaded from the pool: m2c would resolve it and call the symbol directly, so the call stays
+    stored = ("f:\n\tldr r1, _08000010 @ =0x08009A11\n\tstr r1, [r0, #0x20]\n\tbl sub_08001000\n"
+              "_08000010: .4byte sub_08009A10\n")
+    assert consoles.get("gba").draft_call_names(stored, name_at) == stored
+    assert consoles.get("n64").draft_call_names(asm, name_at) == asm
+
+
+def test_draft_assembly_names_a_call_to_a_bare_label_as_a_function():
+    asm = ("f:\n\tbl _0801FFA4\n\tbl _08000010\n_08000010:\n\tb _08000010\n")
+    wanted = asm.replace("bl _0801FFA4", "bl sub_0801FFA4")
+    assert consoles.get("gba").draft_call_names(asm, lambda address: ("D_0", 4)) == wanted

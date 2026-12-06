@@ -46,6 +46,7 @@ class FakeNet:
     """What RangeChecks uses of the engine: a project's settings and functions, the judge (scripted: which compilers
     each function's C matches with), priorities, notes and events."""
 
+    project_store = lambda self, project:self.store
     auto_compiler = True
 
     def __init__(self, functions, matches):
@@ -53,9 +54,13 @@ class FakeNet:
             "compiler": {"toolchain": GCC[0], "flags": GCC[1]}, "compiler_ranges": [], "big_endian": False})}
         self.rows = functions
         self.matches = matches  # name -> set of toolchains its C matches with
+        self.uncompilable = set()  # (name, toolchain): its C doesn't compile with that compiler
         self.priority, self.notes, self.events, self.applied = [], [], [], []
         self.sql, self.judged = [], []  # what was read, and what the judge was asked
         self.store = self
+        from decompnet.read_cache import ReadCache
+        self.read_cache = ReadCache(bypass=lambda: True)  # this scripted store has no revision triggers
+        self.read_version = lambda *args: 0
         self.rangechecks = RangeChecks(self)
         self.rangechecks.background = False
 
@@ -101,6 +106,8 @@ class FakeNet:
 
     def _judge_with(self, proj, fn, toolchain, flags, source):
         self.judged.append((fn["name"], toolchain))
+        if (fn["name"], toolchain) in self.uncompilable:
+            return False, None, "error: syntax error before `*'"
         said = self.matches.get(fn["name"], set())  # toolchains, or (toolchain, flags) where the flags matter
         return toolchain in said or (toolchain, tuple(flags)) in said, None, ""
 
@@ -160,6 +167,44 @@ def test_neighbours_built_by_the_games_compiler_on_both_sides_make_it_a_quirk():
     assert check["status"] == "quirk" and not net.applied
     assert net.cfg(net.proj)["suggestions"][0]["status"] == "dismissed"
     assert any(fn == "f4" and "Look for C that matches with the project's compiler" in t for fn, t in net.notes)
+
+
+def test_c_that_doesnt_compile_with_the_ranges_compiler_refutes_nothing():
+    """A GBA game's C++ methods sit among C functions whose C isn't valid C++: each range agents found for a method,
+    matches included, was dismissed as a quirk because its neighbours' C "didn't match" with agbcp, when it didn't
+    even compile. That's no evidence either way: the check goes on, and the suggestion isn't dismissed."""
+    rows = functions(9)
+    for r in rows:
+        if r["name"] in ("f3", "f5"):
+            r.update(status="matched", matched_source=r["name"])
+    net = FakeNet(rows, {"f4": {CW[0]}, "f3": {GCC[0]}, "f5": {GCC[0]}})
+    net.uncompilable = {(name, CW[0]) for name in ("f3", "f5")}
+    _, check = start(net)
+    assert check["status"] in ("checking", "waiting") and not net.applied
+    assert net.cfg(net.proj)["suggestions"][0]["status"] == "open"
+    assert not any("Look for C that matches with the project's compiler" in t for _, t in net.notes)
+
+
+def test_check_again_weighs_settled_parts_again():
+    """A part judged under an older rule kept its verdict for good: a GBA game's C++ parts stayed "doubtful" after the
+    rule that made them so was fixed. Checking again now weighs every applied part from scratch."""
+    rows = functions(9)
+    for r in rows:
+        if r["name"] in ("f3", "f4", "f5"):
+            r.update(status="matched", matched_source=r["name"])
+    net = FakeNet(rows, {"f4": {CW[0]}, "f3": {GCC[0]}, "f5": {GCC[0]}})
+    f4 = net._function("f4", "game")
+    part = {"start": f4["vram"], "end": f4["vram"] + f4["size"], "toolchain": CW[0], "flags": CW[1]}
+    net._update_cfg("game", lambda cfg: cfg.__setitem__("compiler_ranges", [part]))
+    net.rangechecks.audit(net.proj)
+    (first,) = net.cfg(net.proj)["range_checks"]
+    assert first["status"] == "quirk"  # its neighbours "refute" it
+    net.uncompilable = {(name, CW[0]) for name in ("f3", "f5")}  # what the fixed rule sees: their C isn't CW's
+    net.rangechecks.audit(net.proj)
+    assert net.cfg(net.proj)["range_checks"][0]["status"] == "quirk"  # a plain look keeps a settled verdict
+    assert net.rangechecks.reweigh_audits(net.proj) == 1
+    (again,) = net.cfg(net.proj)["range_checks"]
+    assert again["status"] == "waiting" and again["id"] == first["id"]
 
 
 def test_c_that_matches_with_both_compilers_is_no_evidence():
@@ -419,3 +464,13 @@ def test_auto_adjust_is_a_setting_of_each_project(tmp_path):
     assert net.auto_adjusts(net._project("rr5")) and net.auto_adjusts(net._project("gta"))
     net.set_auto_adjust("rr5", False)
     assert not net.auto_adjusts(net._project("rr5")) and net.auto_adjusts(net._project("gta"))
+
+
+def test_waiting_explains_short_matches_without_discrediting_them():
+    claim = {"spans": [[0x1000, 0x1040]]}
+    rows = [{"vram": 0x1000, "status": "matched", "n_insns": 8},
+            {"vram": 0x1020, "status": "matched", "n_insns": 8}]
+    said = RangeChecks.waiting_reason(claim, rows)
+    assert "minimum 12" in said and "adjoining short matches" in said and "matches remain valid" in said
+    rows[0]["n_insns"] = rows[1]["n_insns"] = 20
+    assert "too short" not in RangeChecks.waiting_reason(claim, rows)

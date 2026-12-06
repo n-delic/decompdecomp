@@ -1,8 +1,9 @@
 # decompdecomp's TUI: `decomp serve` in a terminal
 
 `decomp serve` runs decompdecomp where there's no desktop to open a window on: the app itself (the server, the
-agents, the autopilot) with a text front end in its terminal, and the full GUI paired to a browser through an SSH
-tunnel. [The guide](GUIDE.md#on-a-server-decomp-serve) covers how you run it and reach it; this page says what the
+agents, the autopilot) with a text front end in its terminal, and the full GUI in a browser: here, through an SSH
+tunnel, or over Tailscale. [Run without a desktop window](FEATURES.md#run-without-a-desktop-window) covers how you
+run it and sign a browser in; this page says what the
 TUI shows and, for anyone changing it — human or agent — how it works inside.
 
 ## What you see

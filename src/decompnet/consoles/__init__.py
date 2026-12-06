@@ -50,7 +50,47 @@ class Compiler:
     name: str  # what the app shows: "KMC GCC 2.7.2"
     built: str = ""  # which games it built, for Setup: "many third-party N64 games"
     guess: str = ""  # what read_game calls it when a program looks built by it ("KMC", "EEGCC-2.95.2")
-    target: str = ""  # the processor its code is for, where a console's compilers differ ("x86", "x64"): Console.target
+    target: str = ""  # processor for compiler versions that differ within one console (PC x86 and x64)
+    automatic: bool = True  # routine comparisons; experimental profiles remain available by explicit selection
+    released: int = 0  # the year its build first existed (0: not recorded); a project that names its game's year never uses a newer one
+
+
+@dataclass(frozen=True)
+class PortRuntime:
+    """Host services for a port, with the build modes it can or is planned to support."""
+    id: str  # "wasm", what Play is asked for
+    name: str  # "libultraship"
+    summary: str  # one sentence: what it is, what it gives
+    needs: tuple = ()  # the readiness steps it waits for: "code", "compiles", "links", "assets" (port/readiness.py)
+    modes: tuple[str, ...] = ("direct",)  # Build modes offered in the runtime picker
+    built_for: tuple[str, ...] = ()  # Build modes currently supported by decompdecomp
+    native_adapter: object = None  # () -> path to the optional desktop adapter, or None when unavailable
+    compatibility_summary: str = ""  # Host services used only by the compatibility build
+
+
+@dataclass(frozen=True)
+class PortKit:
+    """The library a finished game of a console is ported to a PC with (docs/PORTING.md): libultraship and Torch
+    for the N64. What the port readiness report asks of it; a console with no kit has `port_kit = None`."""
+    name: str  # "libultraship and Torch"
+    summary: str  # one sentence on what it gives a port
+    sdk_group: object  # function name -> "replaced" (the kit or the host has it), "native" (compiles as is), "glue"
+    # (console plumbing the kit lacks: the port's own glue supplies it) or None (the game's own)
+    microcode: object = None  # the image's bytes -> [{"name", "variant", "version", "support"}], or None
+    audio: object = None  # the game's function names -> {"library", "need"}, or None
+    asset_map: object = None  # (game facts, resources from port/asset_map.py) -> {file name: text}, or None
+    boot: int = 0  # bytes at the image's start that the console's boot reads, never the game: in no resource
+    extract: object = None  # (asset map folder, image, output folder, log) -> the archive the extractor wrote
+    resources: object = None  # archive -> {resource name: the bytes it holds}, for checking each against the image
+    boot_globals: object = None  # project config -> {address: (libultra name, C type, size, value)}: what the
+    # console's boot leaves in low memory, which a port defines with those values
+    coprocessor_boot: bytes = b""  # how the coprocessor's boot microcode begins in a ROM (the N64's rspboot): it and
+    # the microcode after it are data the C only points at, which a port's renderer replaces: a placeholder
+    wasm: object = None  # the WebAssembly build's console part (port/wasm/): a folder with host.c, the host that
+    # runs the game's translated C (threads, DMA, the hardware's registers), and the library's prototypes
+    # (libultra.sigs: each a name, a return type and parameter types, tab-separated); None: no such build yet
+    runtimes: tuple = ()  # PortRuntime each, the order the Porting runtime picker offers them
+    runtime_sdk_patterns: object = None  # (owned image bytes, hosted SDK names) -> verified runtime patterns
 
 
 class Console:
@@ -77,18 +117,23 @@ class Console:
         return tuple(Compiler(c.version, c.name, "your own copy") for c in kits.compilers(self.kits)
                      if not c.like or c.like in mine)
 
+    rust_desktop_judge = False  # ordinary ROM candidates can use the native attempt worker
+    rust_deep_judge = ''  # the processor the gateway's deep judge links this console's misses for ('arm'); MIPS: rust_desktop_judge
     id = ""  # what project configs store as their platform ("n64")
     name = ""  # what the app calls it: "Nintendo 64"
     short = ""  # where space is short (the sidebar): "N64"
     aliases: tuple[str, ...] = ()  # other ids older configs or public decomps use for it ("win32" for "pc")
     status = PUBLIC  # RECOMMENDED, BETA or PUBLIC
     arch = ""  # its processor, an id in arch/ ("mips")
+    asset_argument_count = 4  # register arguments read by the processor's asset-flow adapter
+    asset_calls: dict = {}  # console-specific named transfer contracts, appended to shared libc contracts
     cpu_variant: str = ""  # a variant of it capstone can't decode, read by arch/'s own reader ("allegrex": the PSP's)
     big_endian = False
     mode = ""  # ROM, PROJECT, or "" (only public decomps)
     layout = ""  # what a game started from scratch becomes, for the GUI: "splat", "dtk-template"
     compilers: tuple[Compiler, ...] = ()  # the first is the default, unless default_compiler says another
     import_note = ""  # compiler/setup guidance before importing a project
+    donor_layout = False  # review exact same-ROM donor function spans and locally decoded overlays
     import_error = ""  # a host restriction that prevents importing on this computer
     packs: tuple[tuple[str, str], ...] = ()  # (toolchain, what it's for): more that Setup offers for it
     kits: tuple[str, ...] = ()  # the kits users bring that it takes (kits/: an SDK, a compiler only it came in)
@@ -100,16 +145,32 @@ class Console:
     demo = ""  # its homemade demo game: a folder in projects/ whose build.py makes it (tests/test_consoles.py)
     demo_tools: tuple[str, ...] = ()  # what building and importing the demo needs: toolchains, or programs on PATH
     own_features: frozenset[str] = frozenset()  # EXPORT, REBUILD_CHECK
+    port_kit: PortKit | None = None  # what a finished game is ported with (docs/PORTING.md); None: no kit yet
+    # the console's reversing emulator: a module with run(rom, vis, ...) -> its Run, as consoles/n64/emulator has, which
+    # runs the user's own ROM headless with breakpoints (app/emulator_watch.py, the watch_in_emulator tool); None: none yet
+    emulator: object = None
+    runtime_asset_script: bool = False  # ROM Explorer can observe a user-directed controller sequence
+    runtime_controller_pak: bool = False  # the observation can use an isolated empty controller pak
+    # its static recompiler: a module with TOOL, recompile(program, rom, segments, functions, out, log, stop),
+    # folder(root), load(root) and RecompError, as consoles/n64/recomp has (app/recompile.py); None: none yet
+    recompiler: object = None
     # PROJECT mode: its import recognises code that isn't the game's own (library code, an SDK, the C runtime) and
     # sets it aside, so the import asks what the project covers and create_project takes `scope` (forks/project.py)
     sets_aside = False
+    sdk_corpus = ""  # optional public binary fingerprint corpus; local SDK archives work on every console
+    # a table of library signatures the app ships, from the library rebuilt byte for byte from public source (the
+    # N64's from decompals/ultralib: tools/ultralib_signatures.py), loaded like an indexed SDK (app/sdk_builtin.py)
+    sdk_table = ""
+    # more such tables, each its own corpus: what no public source rebuilds, from the SDK's own archives as hashes
+    # and names only, like decomp-toolkit's GameCube corpus (the N64's n_audio: tools/naudio_signatures.py)
+    sdk_tables: tuple[str, ...] = ()
     # PROJECT mode: choices the import asks about besides the compiler and scope, as (id, question, ((value, text), ...))
     # with the first value the default; create_project takes each as a keyword (Xbox: ltcg)
     import_options: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = ()
     # ROM mode's export: the assembler's flags for its processor, the rebuilt image's extension, and what every
     # assembly file of the export starts with
     as_flags: tuple[str, ...] = ()
-    reference_tools: tuple[str, str, str] = ()
+    reference_tools: tuple[str, str, str] = ()  # pinned toolchain, assembler and linker for verified splat references
     # ROM mode, a program that's an ELF: the platform splat's config names, when it isn't the PS2's (splat's
     # create_config reads ELF programs as PS2 ones: rom/split.py)
     splat_platform = ""
@@ -125,13 +186,13 @@ class Console:
     def __repr__(self) -> str:
         return f"<console {self.id}>"
 
-    def generate_objdiff(self, project, config_path, config, version: str | None = None, log=print) -> bool:
-        """Generate byte-verified Splat references for consoles with pinned assembler tools."""
+    def generate_objdiff(self, project, config_path, config, log=print) -> bool:
+        """A supported splat build can acquire ROM-derived reference objects after its first verified build."""
         if not self.reference_tools:
             return False
         from ..forks.splatrefs import generate
 
-        return generate(project, config_path, config, self, version=version, log=log)
+        return generate(project, config_path, config, self, log=log)
 
     @property
     def features(self) -> frozenset[str]:
@@ -172,17 +233,35 @@ class Console:
 
     # ------------------------------------------------------------------ starting a project from the user's game
 
+    def asset_regions(self, image, *, context=None, check=lambda: None, progress=lambda _: None):
+        return []  # consoles can recognize structurally validated native asset containers
+
+    def asset_preview(self, data, asset, selection):
+        return None  # native assets can resolve validated image, audio, model or metadata selections
+
+    def asset_scene(self, image, asset, selection, assets):
+        return None  # optional linked preview, inside the original-image hash guard
+
+    def asset_decode(self, data):
+        return None  # None delegates to the common preview codecs
+
+    def fix_rom_checksum(self, image: bytes) -> bytes:
+        """Recompute any cartridge/image boot checksum after a shifted rebuild (N64 CIC CRC, etc.)."""
+        return image
+
     def sniff(self, head: bytes, file: bytes | Path) -> bool:
         """Whether the file the user picked is a game of this console (`head`: its first HEAD_BYTES)."""
         return False
 
     def import_game(self, net, file: bytes | Path, *, toolchain: str | None = None, flags: list[str] | None = None,
-                    name: str = "", log=print, scope: str | None = None, options: dict | None = None) -> str:
+                    name: str = "", log=print, scope: str | None = None, options: dict | None = None,
+                    on_new_rom=None) -> str:
         """Start a project from the user's own copy of the game; returns its slug. The mode's way by default.
         `scope`: what the project covers, where the console sets library code aside (`sets_aside`); else ignored.
         `options`: answers to `import_options` (others are ignored)."""
         if self.mode == ROM:
-            return net.import_split(self, self.read_game(file, name), toolchain=toolchain, flags=flags, log=log)
+            return net.import_split(self, self.read_game(file, name), toolchain=toolchain, flags=flags, log=log,
+                                    on_new_rom=on_new_rom)
         if self.mode == PROJECT:
             path = Path(file) if isinstance(file, (str, Path)) else net.saved_file(file, name or self.upload_name(file))
             known = toolchain if toolchain in {c.id for c in self.compilers} else None  # (a ROM console's id: not ours)
@@ -201,6 +280,10 @@ class Console:
         and its DLLs); None: not one of its games."""
         return None
 
+    def display_title(self, name: str, info: dict) -> str:
+        """A stored project's display name; consoles may resolve old serial-only names offline."""
+        return name
+
     # ROM mode
 
     def read_game(self, file: bytes | Path, name: str = "") -> Picked:
@@ -217,6 +300,11 @@ class Console:
         $gp-relative: small_gp)."""
         return list(toolchains.get(toolchain).flags)
 
+    def initial_compiler_ranges(self, functions: list, compiler: dict) -> list[dict]:
+        """The compiler ranges a split knows already, for code only another of the console's compilers builds (GBA:
+        its ARM functions). `compiler`: the one the rest of the game gets."""
+        return []
+
     # flags search_flags tries on its games beyond what its compiler family's search does ("-mminimal-toc")
     flag_extras: tuple[str, ...] = ()
 
@@ -225,10 +313,79 @@ class Console:
         whose code keeps a minimal TOC. None by default."""
         return []
 
+    def splat_create_config(self, args, workdir, log):
+        """Create the initial splat configuration for a copied image."""
+        from ..rom.split import _splat
+
+        return _splat(args, workdir, log)
+
     def add_code(self, config: Path, workdir: Path, image: str, picked: Picked, log=print) -> str:
         """Before splat splits: code its own look misses (segments loaded later, overlays), added to its config.
         Returns the image splat reads."""
         return image
+
+    def runtime_audit_candidates(self, root, cfg, image, segments, functions, log, candidates=(), checkpoint=None):
+        """Optional game-run evidence for audit leads; other consoles need a runtime adapter."""
+        return []
+
+    def executable_audit_bodies(self, image, candidates):
+        """Execution-backed audit entries safe to offer to this console's staged missed-code search."""
+        return []
+
+    def donor_text_regions(self, image: bytes) -> list:
+        """Original code regions with separate module-relative addresses."""
+        return []
+
+    def donor_candidate_review(self, code: bytes, vram: int, *, region=None, offset=None) -> str | None:
+        """Why a donor body needs manual CPU-code review, or None when independently corroborated."""
+        return 'This console has no CPU-code evidence reader for donor bodies.'
+
+    def prepare_donor_function(self, fn, region, offset, *, native=False) -> dict:
+        """Attach validated loader metadata to a recovered function, and return it for storage."""
+        return {}
+
+    def missed_functions(self, config: Path, image: bytes, log=print, known=(), *, prepare_split=None,
+                         checkpoint=None, expected_config=None, executed_bodies=(), runtime_observations=()) -> list[tuple[int, int, int]] | None:
+        """ROM mode: in a project that exists, the functions its split left as data that an import would now find,
+        written into splat's `config` as code segments and returned as (rom_start, rom_end, vram), one function each
+        (N64: consoles/n64/code.py). None when the console has no such search yet (ROADMAP.md)."""
+        return None
+
+    def observe_indirect_calls(self, image_path, image, functions, log=print):
+        """Collect console-specific runtime evidence when the console supports it."""
+        return {'observations': [], 'complete': None}
+
+    def preserve_reimport_entries(self, net, project, result, image, rows, log=print):
+        """Optionally stage old entries that a new split missed; other consoles need an adapter."""
+        return 0
+
+    def rebind_reimport_source(self, fn, source):
+        """Optionally adapt saved source to newly established loader bindings before rejudging."""
+        return source
+
+    def retry_reimport_source(self, net, project, fn, source):
+        """Optionally prove a second saved-source candidate after reimport."""
+        return None
+
+    def import_table_ranges(self, image, segments):
+        """Additional load mappings for jump-table evidence during ROM import."""
+        return ()
+
+    def import_pointer_is_data(self, image, offset):
+        """Recognise a word whose native container gives it a data role."""
+        return False
+
+    def import_coprocessor_overlays(self, image):
+        """Return proven coprocessor source and overlay spans for import evidence."""
+        return ()
+
+    def import_encoded_payload(self, image, offset, *, check=lambda: None):
+        """Return a validated encoded span and decoded bytes around a possible pointer."""
+        return None
+
+    def import_nonpointer_ranges(self, image, segments):
+        """Return proven payload ranges that cannot contain function pointers."""
+        return ()
 
     def split_game(self, workdir: Path, picked: Picked, *, symbols: list[str] | None = None, log=print):
         """ROM mode: split the program into functions and data (splat, rom/split.py); a console whose games another
@@ -265,6 +422,32 @@ class Console:
 
         return match.link(obj, name, target, symbols, read)
 
+    def export_overlay(self, target):
+        """Return the checked cartridge placement for an independently loaded function."""
+        return None
+
+    def separate_overlay_reference(self, binding, number):
+        """Return a separate source name for the same loader binding, where supported."""
+        return binding
+
+    def overlay_data_reference(self, binding, offset, number):
+        """Name a defined object at an offset within a loader binding, where supported."""
+        return None
+
+    def overlay_cartridge_placement(self, fn, cfg):
+        """Return loader metadata for a stored row with a verified placement."""
+        return None
+
+    def overlay_metadata_updates(self, image, cfg, rows):
+        """Yield fresh metadata for existing functions after checking the original loader records."""
+        return ()
+
+    def rebuild_overlays(self, image, entries):
+        """Put compiled overlay text back in the cartridge using its loader format."""
+        if entries:
+            raise ValueError('This console cannot rebuild exported overlays.')
+        return image
+
     def function_asm(self, fn) -> str:
         """ROM mode: a function's assembly, as the project stores and shows it."""
         from ..rom import split
@@ -277,11 +460,17 @@ class Console:
 
     def function_meta(self, fn) -> dict:
         """ROM mode: what a function's row must keep besides its bytes (GBA: whether it's Thumb)."""
+        if getattr(fn,'entry_aliases',None):
+            return {'asm_code': 'The closed body has an independent assembly entry inside its extent.'}
+        return {}
+
+    def function_target_meta(self, fn) -> dict:
+        """Additional target facts that require rejudging saved C when they change."""
         return {}
 
     def function_status(self, fn) -> str:
         """ROM mode: the status a just-split function starts with (GBA: hand-written helpers are 'asm')."""
-        return "open"
+        return "asm" if getattr(fn,'entry_aliases',None) else "open"
 
     def instruction_size(self, fn) -> int:
         """ROM mode: how many bytes one of a function's instructions is (MIPS 4; GBA 2 in Thumb, 4 in ARM)."""
@@ -327,7 +516,22 @@ class Console:
         """ROM mode's export: a file of spimdisasm's assembly as GNU as reads it. What it can't read as spimdisasm
         writes it (coprocessor 2's instructions), or would place elsewhere (8-byte data), becomes the raw words it is."""
         from ..arch.mips import raw_cop2, raw_doubles  # (splat's consoles are MIPS)
+        from ..arch.mips_export import backward_delay_highs, full_low_addends
 
+        # Inferred code can include link instructions whose source is also their destination.
+        # GNU as rejects them; the rebuild still needs the original bytes.
+        def link_word(match: re.Match) -> str:
+            word = int.from_bytes(bytes.fromhex(match[2]), "big" if self.big_endian else "little")
+            source = (word >> 21) & 31
+            link_branch = word >> 26 == 1 and source == 31 and ((word >> 16) & 31) in (16, 17, 18, 19)
+            self_link = (word & 0xFC1F07FF) == 9 and source == ((word >> 11) & 31)
+            if link_branch or self_link:
+                return f"{match[1]}.word 0x{word:08X}"
+            return match[0]
+
+        text = re.sub(r"^(\s*/\*\s*[0-9A-Fa-f]+\s+[0-9A-Fa-f]{8}\s+([0-9A-Fa-f]{8})\s*\*/[ \t]*)[^\n]+",
+                      link_word, text, flags=re.M)
+        text = full_low_addends(backward_delay_highs(text, self.big_endian))
         return raw_doubles(raw_cop2(text, self.big_endian), self.big_endian)
 
     def find_gp(self, image: bytes, program: bytes, segments: list) -> int:
@@ -349,6 +553,63 @@ class Console:
 
     def after_import(self, net, slug: str, *, chosen: bool, log=print) -> None:
         """Work a new project gets once (`chosen`: the user picked its compiler)."""
+
+    def profile_probes(self, facts) -> list[dict]:
+        """Per-function compiler profiles worth judging an open function's saved C under, from what its target shows
+        (app/profile_probe.py: `facts` has the profile it is judged under, its instruction words, the diff, its library
+        identity and the profiles its matched neighbours use): [{"toolchain", "flags", "family", "why"}], the likeliest
+        first, none when nothing points anywhere. Rules that depend only on the processor's flags (a MIPS GCC's `-mfp32`,
+        `-G`) are in the app; what is this console's own (which older or library compiler its games mixed in) is here."""
+        return []
+
+    def progress_image_spans(self, image: bytes) -> dict[str, list[tuple[int, int]]]:
+        """Verified data and coprocessor code ranges keyed by progress category, at ROM offsets."""
+        return {}
+
+    sdk_assembly_sizes: tuple[int, ...] = ()
+
+    def sdk_assembly_identity(self, code: bytes, big_endian: bool = True) -> dict | None:
+        """Exact self-contained handwritten SDK bodies only; no heuristic C exclusion."""
+        return None
+
+    def sdk_relocated_assembly_identity(self, code: bytes, relocations: list[tuple[int, int, int]],
+                                        machine: str) -> dict | None:
+        """A console's verified SDK shape with its reference object's validated relocations, if supported."""
+        return None
+
+    sdk_entry_stub: bool = False  # the cartridge's entry stub is SDK boot code (sdk_assembly_identity tells it by shape)
+
+    sdk_linked_sizes: tuple[int, ...] = ()
+
+    def sdk_linked_identity(self, code: bytes, image_sha1: str) -> dict | None:
+        """Exact SDK library identities bound to their linked analysis image."""
+        return None
+
+    sdk_shape_sizes: tuple[int, int] = (0, 0)  # (smallest, largest) function size sdk_shape_identity may name
+
+    def sdk_shape_identity(self, code: bytes, big_endian: bool = True) -> dict | None:
+        """A library routine told by the structures it writes, for a build no fingerprint table has (the port asks:
+        `identify(builtin=True)`; display names stay exact-match). {"name", "corpus", "evidence"} or None."""
+        return None
+
+    def sdk_without_source(self, corpora) -> bool:
+        """Whether a detected library routine (`corpora`: the signature collections that name it) is from a library
+        no public source builds, so neither a port nor anybody else can have its C from there: it's set aside as SDK
+        code on the detection alone (app/sdk_assembly._lead), not left to agents."""
+        return False
+
+    def sdk_sample_code(self, name: str) -> bool:
+        """Whether a detected routine is SDK sample code that a game builds as its own, so the port kit runs the
+        game's copy (`PortKit.sdk_group` None). It is still the SDK's code: set aside like the rest of the library
+        (app/sdk_assembly._lead), not left to agents."""
+        return False
+
+    def scan_sdk(self, net, proj, job=None) -> None:
+        """Optional binary SDK evidence, refreshed by the shared background naming task.
+
+        Store target-bound identities, not matches or names guessed from their spelling.
+        Consoles without a public fingerprint pack use the shared local archive index.
+        """
 
     def on_start(self, net, slug: str, log=print) -> None:
         """Work each of its projects gets when the app starts (what projects imported by older versions lack)."""
@@ -377,9 +638,24 @@ class Console:
         """What the game file is: {"platform", "id", "title", "sha1"}, the sha1 of what decides which game it is."""
         raise RomError(f"{self.name} projects can't be made from scratch")
 
+    def library_sha1(self, path: Path) -> str:
+        """Hash a library file in the byte order expected by this console's public projects."""
+        import hashlib
+
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha1").hexdigest()
+
+    def project_build_command(self, project, command: list[str]) -> list[str]:
+        """Point a public build at an installed tool when this console knows its compiler declaration."""
+        return command
+
+    def project_tool_paths(self, project) -> list[Path]:
+        """Installed tools available only to this project's build process (never the user's global PATH)."""
+        paths = arch.get(self.arch).build_tool_paths
+        return paths(project) if paths else []
+
     def build_env(self) -> dict[str, str]:
-        """What its projects' builds need in their environment, beyond this computer's (the PC's: where wine is, for
-        Visual C++ 2017). Set on every build step the app runs (forks/project.py, ForkProject.run)."""
+        """Extra environment for this console's project builds."""
         return {}
 
     def tool_args(self) -> list[str]:
@@ -394,25 +670,14 @@ class Console:
         """Which game a file is (a sha1), when that isn't the file's own bytes: rooms check members have the same."""
         return None
 
+    def release_key(self, rom: dict) -> str | None:
+        """What every release (region) of one game shares and other games don't, from its imported `rom` facts,
+        or None where nothing does (app/regional.py then compares the games' code)."""
+        return None
+
     def library_candidate(self, path: Path, size: int) -> bool:
         """Whether a library file is plausible before the search hashes its contents."""
         return True
-
-    def fork_game_versions(self, project) -> dict[str, str]:
-        """Original game hashes for supported versions of a public decomp."""
-        return {}
-
-    def fork_game_need(self, project, version: str | None) -> dict | None:
-        """Versioned game file required by a public decomp, if this console recognizes it."""
-        return None
-
-    def default_fork_game_version(self, project) -> str | None:
-        """Default version of a public decomp, when this console recognizes its build."""
-        return None
-
-    def match_fork_game_version(self, project, game: Path, log=print) -> str | None:
-        """Version matching a supplied game, or None when this console has no versioned build."""
-        return None
 
     def fork_game_help(self, target: str, sha1: str | None) -> str | None:
         """Console-specific guidance for supplying a game file to a public decomp, or None for its usual help."""
@@ -439,14 +704,26 @@ class Console:
         return None
 
     def target(self, fp) -> str:
-        """The processor a project's code is for, where the console's compilers make code for more than one (PC:
-        32-bit or 64-bit); "": they all make the same."""
+        """Processor target for project compilers, or empty when all compilers apply."""
         return ""
 
-    def project_compilers(self, fp) -> list[Compiler]:
-        """The compilers a project's files can be built with (Settings, try_compiler): those for its target."""
+    def project_compilers(self, fp, cfg: dict | None = None) -> list[Compiler]:
+        """Compilers able to build this project's target (and, with its settings, not newer than the game)."""
         target = self.target(fp)
-        return [c for c in self.compilers if not target or not c.target or c.target == target]
+        return [compiler for compiler in (self.compilers_for(cfg) if cfg is not None else self.enabled_compilers())
+                if not target or not compiler.target or compiler.target == target]
+
+    def compilers_for(self, cfg: dict) -> tuple[Compiler, ...]:
+        """The console's compilers a project may use: none released after the year its settings give for the game
+        (`released`, set in the project's Settings). A game built in 1998 was not built with a 2009 compiler, and a
+        6-instruction function that matches both says nothing about which one."""
+        year = released_year(cfg)
+        return tuple(c for c in self.compilers if (not year or not c.released or c.released <= year)
+                     and not toolchains.is_disabled(c.id))
+
+    def enabled_compilers(self) -> tuple[Compiler, ...]:
+        """`compilers` without the ones the user disabled in Compilers & tools."""
+        return tuple(c for c in self.compilers if not toolchains.is_disabled(c.id))
 
     def file_compiler(self, fp, source: str) -> str | None:
         """The compiler (one of `compilers`) the project builds a source file with, when its build lets each file have
@@ -572,12 +849,29 @@ class Console:
         program's functions by its processor's Arch.field_accesses, consoles/pc/rtti.py)."""
         return None
 
+    def bss_start(self, image: bytes) -> int | None:
+        """Where the program's .bss starts in RAM, read from its own code (the N64's boot stub clears it), or None.
+        Initialised data runs from the end of a code segment's text up to it (app/data_units.py)."""
+        return None
+
     # for agents
+
+    known_assembly_sizes: tuple[int, ...] = ()
+
+    def known_assembly_name(self, code: bytes) -> str | None:
+        """Descriptive name for an exact, non-SDK assembly signature."""
+        return None
 
     def asm_reason(self, code: bytes) -> str | None:
         """Why a function's code can't come from a compiler (hand-written assembly), or None."""
         reason = arch.get(self.arch).asm_reason
         return reason(code, self.big_endian, cpu=self.cpu_variant) if reason else None
+
+    def boundary_reason(self, code: bytes) -> str | None:
+        """Advisory target-extent warning where the processor has a reader."""
+        reason=arch.get(self.arch).boundary_reason
+        if not reason or self.asm_reason(code):return None
+        return reason(code,self.big_endian,cpu=self.cpu_variant)
 
     def is_padding(self, code: bytes, fn=None) -> bool:
         """Whether `code` is all this processor's alignment padding (its nop/filler), so a function trimmed
@@ -600,6 +894,12 @@ class Console:
     def m2c_target(self, compiler: str = "") -> str:
         """m2c's target for drafts of code `compiler` built, without the language; "" when m2c can't read it."""
         return self.m2c
+
+    def draft_call_names(self, asm: str, name_at) -> str:
+        """The assembly drafts and briefs read, with calls spelled as the draft decompiler knows them. `name_at`:
+        an address -> (symbol, offset into it) in this project (GBA: libgcc's call-through-a-register thunks, and calls
+        to a bare luvdis label)."""
+        return asm
 
     # Drafts of its own, where m2c can't read the code (PC: consoles/pc/drafts.py): autopilot, the background drafter
     # and redraft use these in a game started from scratch
@@ -627,6 +927,10 @@ class Console:
         reg = toolchains.registry()
         return [c.id for c in self.compilers if c.id in reg and reg[c.id].supported]
 
+    def recognizes_objdiff(self, config: dict) -> bool:
+        """Resolve ambiguous external platform identifiers using console-owned facts."""
+        return False
+
     def project_facts(self) -> dict:
         """What a project's page and its line in the project list say about its console."""
         return {"platform": self.id, "platform_name": self.name, "platform_short": self.short or self.name,
@@ -638,8 +942,7 @@ class Console:
                 "status": self.status, "arch": self.arch, "mode": self.mode, "judge": self.judge, "layout": self.layout,
                 "import_note": self.import_note, "import_error": self.import_error,
                 "features": sorted(self.features), "packs": [*(tool for tool, _ in self.packs), *self.kits],
-                "compilers": [{"id": c.id, "name": c.name, "built": c.built, "target": c.target}
-                              for c in self.compilers],
+                "compilers": [{"id": c.id, "name": c.name, "built": c.built, "target": c.target} for c in self.compilers],
                 "installable": self.installable_compilers(),
                 "default_compiler": self.default_compiler({}, "") if self.mode else "",
                 "sets_aside": self.mode == PROJECT and self.sets_aside,
@@ -733,6 +1036,23 @@ def game_in(folder: Path) -> Path:
 def compiler(compiler_id: str) -> tuple[Console, Compiler] | None:
     """The console a compiler belongs to, and its entry there."""
     return next(((c, k) for c in CONSOLES for k in c.compilers if k.id == compiler_id), None)
+
+
+def released_year(cfg: dict) -> int:
+    """The year a project's game came out (its `released` setting), 0 when it hasn't been given."""
+    try:
+        return max(0, int(cfg.get("released") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def too_new(cfg: dict, compiler_id: str) -> str:
+    """Why a project may not use a compiler (released after its game), or "" when it may."""
+    year, found = released_year(cfg), compiler(compiler_id)
+    if year and found and found[1].released > year:
+        return (f"{found[1].name} came out in {found[1].released}, after this game ({year}), so the game was not built "
+                "with it. Change the game's release year in its compiler settings if that is wrong.")
+    return ""
 
 
 def compiler_name(compiler_id: str) -> str:

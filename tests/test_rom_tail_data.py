@@ -40,6 +40,33 @@ tbl:
     .word 0x12345678
 """
 
+@pytest.fixture(autouse=True, params=["python", "rust"])
+def judge(request, monkeypatch):
+    """Every case through both ROM linkers: rom/match.py's and the gateway's (`mips_rom.rs`), which the app's attempt
+    workers use. Both must refuse the same wrong tables. The Rust one is skipped where the gateway isn't built."""
+    if request.param == "python":
+        yield
+        return
+    from decompnet.app import mcp_gateway
+    from decompnet.rom.desktop_judge import RustJudge
+
+    if not (program := mcp_gateway.built()):
+        pytest.skip("the gateway isn't built (cargo build --release in gateway/)")
+    monkeypatch.setenv("DECOMP_MCP_GATEWAY", str(program))
+    rust = RustJudge()
+
+    def linked(*args):
+        result = rust.link(*args)
+        assert result is not None, "the Rust linker declined the object"
+        return result
+    token = match.rom_linker.set(linked)
+    try:
+        yield
+    finally:
+        match.rom_linker.reset(token)
+        rust.close()
+
+
 
 def _candidate(tmp_path):
     tc = toolchains.require("gcc-2.7.2-kmc")

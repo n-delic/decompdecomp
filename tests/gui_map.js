@@ -40,8 +40,67 @@ function canvas(name) {
 }
 const page = canvas("map");
 const document = stub();
-document.createElement = (tag) => (tag === "canvas" ? canvas("base") : stub());
-const elements = new Map([["map", page]]);
+function navNode(tag) {
+  let inner = "";
+  const classes = new Set();
+  const node = {
+    tagName: tag.toUpperCase(),
+    dataset: {},
+    href: "",
+    title: "",
+    parentNode: null,
+    children: [],
+    classList: {
+      toggle(name, force) { if (force === undefined ? !classes.has(name) : force) classes.add(name); else classes.delete(name); },
+      contains(name) { return classes.has(name); },
+    },
+    get className() { return [...classes].join(" "); },
+    set className(v) { classes.clear(); for (const c of String(v).split(/\s+/).filter(Boolean)) classes.add(c); },
+    get firstElementChild() { return node.children[0] || null; },
+    get nextElementSibling() {
+      if (!node.parentNode) return null;
+      const list = node.parentNode.children;
+      const i = list.indexOf(node);
+      return i >= 0 && i + 1 < list.length ? list[i + 1] : null;
+    },
+    get innerHTML() { return inner; },
+    set innerHTML(v) {
+      inner = String(v);
+      for (const c of node.children) c.parentNode = null;
+      node.children.length = 0;
+      node._onInnerHTML?.(inner);
+    },
+    querySelectorAll() { return []; },
+    remove() {
+      if (!node.parentNode) return;
+      const list = node.parentNode.children;
+      const i = list.indexOf(node);
+      if (i >= 0) list.splice(i, 1);
+      node.parentNode = null;
+    },
+    appendChild(child) { return node.insertBefore(child, null); },
+    insertBefore(child, before) {
+      if (child.tagName === "#FRAGMENT") {
+        for (const c of [...child.children]) node.insertBefore(c, before);
+        return child;
+      }
+      child.remove();
+      child.parentNode = node;
+      const i = before ? node.children.indexOf(before) : -1;
+      if (i >= 0) node.children.splice(i, 0, child);
+      else node.children.push(child);
+      node._onMove?.(child);
+      return child;
+    },
+  };
+  return node;
+}
+document.createElement = (tag) => (tag === "canvas" ? canvas("base") : tag === "a" ? navNode("a") : stub());
+document.createDocumentFragment = () => navNode("#fragment");
+const navEvents = {};
+const navControl = (value) => ({ value, addEventListener(event, handler) { navEvents[event] = handler; } });
+const filterBox = navControl(""), sortBox = navControl("az");
+const elements = new Map([["map", page], ["navFilter", filterBox], ["navSort", sortBox]]);
 document.getElementById = (id) => { if (!elements.has(id)) elements.set(id, stub()); return elements.get(id); };
 
 const keys = ["name", "vram", "size", "insns", "unit", "status", "best", "attempts", "agent", "matched_at", "matched_by", "not_c", "polished"];
@@ -68,7 +127,7 @@ function fetch(url) {
   asked.push(url);
   const prefix = Object.keys(answers).sort((a, b) => b.length - a.length).find((p) => url.startsWith(p));
   const res = { ok: true, json: async () => (prefix ? answers[prefix](url) : {}) };
-  if (hold && url.startsWith(hold)) { hold = null; return new Promise((resolve) => held.push(() => resolve(res))); }
+  if (hold && (url.startsWith(hold) || (hold === 'annotations' && url.startsWith('/api/map?') && !url.includes('quick=1')))) { hold = null; return new Promise((resolve) => held.push(() => resolve(res))); }
   return Promise.resolve(res);
 }
 const ctx = {
@@ -81,7 +140,7 @@ const ctx = {
 ctx.window = ctx;
 vm.createContext(ctx);
 const js = process.env.GUI_JS || path.join(__dirname, "..", "src", "decompnet", "app", "static", "js");
-for (const name of ["base", "sidebar", "home", "project", "map", "agents", "function", "deep-permuter", "compiler-groups", "steering", "pages"]) {
+for (const name of ["base", "sidebar", "home", "project", "map", "agents", "function", "compiler-groups", "repository-setup", "repository-push", "steering", "pages"]) {
   vm.runInContext(fs.readFileSync(path.join(js, `${name}.js`), "utf8"), ctx, { filename: `${name}.js` });
 }
 const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r)); };
@@ -89,13 +148,23 @@ const fills = (name) => drawn[name].filter(([k]) => k === "fill").length;
 const reset = () => { drawn.base.length = 0; drawn.map.length = 0; };
 
 (async () => {
+  hold = 'annotations';
   await ctx.openProject("a");
   await settle();
-  // the first drawing: every cell once
-  assert.equal(fills("base"), FUNCTIONS);
+  assert.equal(elements.get('projectLoading').hidden, true, 'Project is usable while annotations are pending');
+  assert.equal(fills('base'), FUNCTIONS, 'Basic map paints without annotations');
+  assert.equal(held.length, 1);
+  held.shift()();
+  await settle();
+  // Saved rows paint first, then the complete annotation snapshot replaces them.
+  assert.equal(fills("base"), FUNCTIONS * 2);
+  const mapReads = asked.filter(u => u.startsWith('/api/map?'));
+  assert.ok(mapReads[0].includes('quick=1'));
+  assert.ok(!mapReads[1].includes('quick=1'));
+  assert.equal(asked.filter(u=>u.startsWith('/api/mapcolumns')).length,0,'Progress view does not request compiler analysis');
 
   // the hover tip: a function compiled with no best says so (it said "not started"), one nobody compiled is not
-  // started, and one set aside says that, as its badge does, whatever its compiles
+  // started, and one set aside says why, whatever its compiles
   const hover = (i) => {
     const { size, gap, cols } = vm.runInContext("geo", ctx);
     page.heard.mousemove({ clientX: (i % cols) * (size + gap) + 1, clientY: Math.floor(i / cols) * (size + gap) + 1 });
@@ -103,9 +172,9 @@ const reset = () => { drawn.base.length = 0; drawn.map.length = 0; };
   };
   assert.ok(hover(0).endsWith("<br>not started"), hover(0));
   assert.ok(hover(1).startsWith("<b>f1</b>") && hover(1).endsWith("<br>12 compiles, no best yet"), hover(1));
-  assert.ok(hover(2).endsWith("<br>set aside"), hover(2));
-  assert.ok(hover(3).endsWith("<br>not C"), hover(3));
-  assert.ok(hover(4).endsWith("<br>set aside"), hover(4));
+  assert.ok(hover(2).endsWith("<br>set aside: assembly"), hover(2));
+  assert.ok(hover(3).endsWith("<br>set aside by agents"), hover(3));
+  assert.ok(hover(4).endsWith("<br>set aside: assembly"), hover(4));
 
   // a poll that brings a better score for one function and a claim on another: those two cells, not all 2,000
   reset();
@@ -159,12 +228,22 @@ const reset = () => { drawn.base.length = 0; drawn.map.length = 0; };
   await settle();
   assert.equal(asked.filter((u) => u.startsWith("/api/projects")).length, 2);
 
-  // hundreds of projects: the timer asks with the list's signature, and "the same" redraws nothing
-  const nav = document.getElementById("navProjects");
-  let drawnNav = 0, navHtml = "";
-  elements.set("navProjects", new Proxy(nav, { set(t, k, v) { if (k === "innerHTML") { drawnNav++; navHtml = v; } t[k] = v; return true; } }));
+  // hundreds of projects: the timer asks with the list's signature, and "the same" redraws nothing;
+  // when one project changes, rows are reconciled in place so existing anchors stay mounted and steady
+  const nav = navNode("div");
+  let navMoves = 0, navEmptyHtml = "", rowWrites = 0;
+  nav._onMove = () => { navMoves++; };
+  nav._onInnerHTML = (html) => { navEmptyHtml = html; };
+  const origCreateElement = document.createElement;
+  document.createElement = (tag) => {
+    const el = origCreateElement(tag);
+    if (tag === "a") el._onInnerHTML = () => { rowWrites++; };
+    return el;
+  };
+  elements.set("navProjects", nav);
   const many = Array.from({ length: 300 }, (_, i) => ({ slug: `g${i}`, title: `Game ${i}`, functions: 10, matched: i % 10,
     bytes: 10, matched_bytes: i % 10, platform_short: "PS2" }));
+  many[12].title = "alpha";
   answers["/api/projects"] = (url) => (url.includes("since=s1") ? { sig: "s1", same: true } : { sig: "s1", projects: many });
   asked.length = 0;
   await ctx.loadNav();
@@ -172,16 +251,95 @@ const reset = () => { drawn.base.length = 0; drawn.map.length = 0; };
   await ctx.loadNav(true);
   assert.deepEqual(asked.filter((u) => u.startsWith("/api/projects")),
     ["/api/projects?since=", "/api/projects?since=s1", "/api/projects?since=s1"]);
-  assert.equal(drawnNav, 1);
+  assert.equal(navMoves, 300);
+  assert.equal(rowWrites, 300);
   assert.equal(vm.runInContext("S.projects.length", ctx), 300);
+  const count = document.getElementById("navCount");
+  const slugs = () => nav.children.map((c) => c.dataset.slug);
+  const navHtml = () => nav.children.length ? nav.children.map((c) => c.innerHTML).join("") : navEmptyHtml;
+  assert.equal(document.getElementById("navControls").hidden, false);
+  assert.equal(count.textContent, " (300)");
+  assert.deepEqual(slugs().slice(0, 13), ["g12", ...many.slice(0, 12).map((p) => p.slug)]);
   assert.equal(vm.runInContext("colourOf('g299')", ctx), 0);  // the oldest keeps the first colour
-  // the same list again (another page asked for it) isn't rebuilt either
-  vm.runInContext("renderNav()", ctx);
-  assert.equal(drawnNav, 1);
-  // the filter box: only the projects whose name has what's typed
-  vm.runInContext("navFilter = 'game 29'; renderNav()", ctx);
-  assert.equal(drawnNav, 2);
-  assert.equal((navHtml.match(/class="nav-proj"/g) || []).length, 11);  // Game 29, 290-299
+  navMoves = 0; rowWrites = 0;
+  vm.runInContext("renderNav()", ctx);  // the same list again (another page asked for it) touches nothing
+  assert.equal(navMoves, 0);
+  assert.equal(rowWrites, 0);
+  // a background refresh where one project progresses updates only that row and keeps every anchor mounted
+  const beforeNodes = [...nav.children];
+  const updated = many.map((p) => (p.slug === "g5" ? { ...p, matched: 9, matched_bytes: 9 } : p));
+  answers["/api/projects"] = () => ({ sig: "s2", projects: updated });
+  await ctx.loadNav(true);
+  assert.equal(navMoves, 0);
+  assert.equal(rowWrites, 1);
+  assert.equal(nav.children.length, 300);
+  for (let i = 0; i < 300; i++) assert.strictEqual(nav.children[i], beforeNodes[i]);
+  filterBox.value = "game 29";  // the filter box: only the projects whose name has what's typed
+  navEvents.input();
+  assert.equal(slugs().length, 11);  // Game 29, 290-299
+  assert.equal(count.textContent, " (11 of 300)");
+  sortBox.value = "za";
+  navEvents.change();
+  assert.equal(slugs()[0], "g299");
+  assert.equal(count.textContent, " (11 of 300)");
+  filterBox.value = "nothing matches";
+  navEvents.input();
+  assert.equal(count.textContent, " (0 of 300)");
+  assert.match(navHtml(), /No project matches/);
+  // an older server answers with the plain list
+  answers["/api/projects"] = () => many.slice(0, 2);
+  filterBox.value = "";
+  await ctx.loadNav();
+  assert.equal(vm.runInContext("S.projects.length", ctx), 2);
+
+  assert.deepEqual(slugs(), ["g1", "g0"]);  // the selected order survives a refresh
+  assert.equal(count.textContent, " (2)");
+  assert.equal(document.getElementById("navControls").hidden, false);
+  filterBox.value = "game 0";
+  navEvents.input();
+  assert.equal(count.textContent, " (1 of 2)");
+  filterBox.value = "";
+  sortBox.value = "oldest";
+  navEvents.change();
+  assert.deepEqual(slugs(), ["g1", "g0"]);
+  sortBox.value = "newest";
+  navEvents.change();
+  assert.deepEqual(slugs(), ["g0", "g1"]);
+
+  // identical titles break ties deterministically by slug regardless of backend order
+  sortBox.value = "az";
+  answers["/api/projects"] = () => [
+    { ...many[0], slug: "banjo-b", title: "Banjo-Tooie" },
+    { ...many[1], slug: "banjo-a", title: "BANJO-TOOIE" },
+  ];
+  await ctx.loadNav();
+  assert.deepEqual(slugs(), ["banjo-a", "banjo-b"]);
+  answers["/api/projects"] = () => [
+    { ...many[1], slug: "banjo-a", title: "BANJO-TOOIE" },
+    { ...many[0], slug: "banjo-b", title: "Banjo-Tooie" },
+  ];
+  await ctx.loadNav();
+  assert.deepEqual(slugs(), ["banjo-a", "banjo-b"]);
+
+  const variants = [{ project: "active-release", summary: { matched_bytes: 9 } }];
+  answers["/api/projects"] = () => [
+    {...many[0], variants},
+    {...many[1], matched_bytes: 5},
+    {...many[2], kind: "fork", ready: false},
+  ];
+  vm.runInContext('S.slug = "active-release"', ctx);
+  await ctx.loadNav();
+  sortBox.value = "progress-desc";
+  navEvents.change();
+  assert.deepEqual(slugs(), ["g0", "g1", "g2"]);
+  assert.match(navHtml(), /90\.0%/);
+  sortBox.value = "progress-asc";
+  navEvents.change();
+  assert.deepEqual(slugs(), ["g1", "g0", "g2"]);
+  filterBox.value = "game 1";
+  navEvents.input();
+  assert.deepEqual(slugs(), ["g1"]);
+  assert.equal(count.textContent, " (1 of 3)");
 
   // the stats: one ask at a time
   asked.length = 0;

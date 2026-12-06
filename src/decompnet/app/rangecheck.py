@@ -9,7 +9,8 @@ real range shows on its neighbours too.
 
 A check walks out from the function that started it, on both sides, and gives each neighbour a verdict:
 - confirmed: its C matches the game with the range's compiler and not with today's (the judge, both compilers);
-- refuted: it's matched with today's compiler and its C doesn't match with the range's, or its code shows a habit
+- refuted: it's matched with today's compiler and its C compiles with the range's but doesn't match (C that doesn't
+  compile with it says nothing about the compiler: neutral), or its code shows a habit
   the range's compiler never has (compilermap: -G0 code never reads through $gp, ...), or the judge's survey
   confirmed another compiler for it;
 - neutral: its C matches with both (too little code to tell), or it's too short to test;
@@ -52,7 +53,7 @@ VERDICTS_KEPT = 4096  # judge verdicts remembered: the same C with the same comp
 PROCESS_STARTED = time.time()
 # What a check reads of every function, once per run. Never the assembly: GTA San Andreas's is 73 MB, and reading
 # every column (`SELECT *`) for each of the 62 checks was 14 of the 17 seconds.
-ROW_COLUMNS = "id, name, vram, size, n_insns, status"
+ROW_COLUMNS = "id, name, vram, size, n_insns, status, rom_offset"
 # what the judge needs, read only for the few neighbours a check gives a verdict
 JUDGE_COLUMNS = "id, project_id, name, unit, vram, rom_offset, size, n_insns, status, target, relocs, matched_source, best_source"
 # why checks were dismissed when the suggested compiler's flags didn't count (RangeChecks.reopen)
@@ -136,8 +137,9 @@ class RangeChecks:
     # ------------------------------------------------------------------ evidence
 
     def _rows(self, proj) -> list:
-        return self.net.store.all(f"SELECT {ROW_COLUMNS} FROM functions WHERE project_id=? AND vram IS NOT NULL "
-                                  "ORDER BY vram", proj["id"])
+        return self.net.project_store(proj['id']).read_cache.get(('compiler-range-rows', proj['id']),
+            self.net.project_store(proj['id']).read_version('compiler_rows', proj['id']), lambda: self.net.project_store(proj['id']).all(
+                f"SELECT {ROW_COLUMNS} FROM functions WHERE project_id=? AND vram IS NOT NULL ORDER BY vram", proj['id']))
 
     @staticmethod
     def _at(rows, vram: int):
@@ -175,9 +177,10 @@ class RangeChecks:
         self.net._update_cfg(slug, change)
         return len(stale)
 
-    def _judged(self, proj, fn, label, source: str) -> bool:
+    def _judged(self, proj, fn, label, source: str) -> bool | None:
         """The judge's verdict on C built with a compiler, remembered by the C's hash: a recheck after every match
-        asked the same questions again, two compiles for each neighbour. A new header version asks again."""
+        asked the same questions again, two compiles for each neighbour. A new header version asks again. None: the C
+        doesn't compile with it (or the function isn't in what it made)."""
         ctx = self.net._context(proj["id"], fn["unit"])
         # shortcut: a renamed symbol can change what C links to, and a remembered verdict doesn't see it until the
         # app restarts; key verdicts by the symbols' version too if a check ever goes wrong that way
@@ -186,14 +189,15 @@ class RangeChecks:
         if key not in self._verdicts:
             if len(self._verdicts) >= VERDICTS_KEPT:
                 self._verdicts.pop(next(iter(self._verdicts)))  # the oldest
-            self._verdicts[key] = self.net._judge_with(proj, fn, label[0], list(label[1]), source)[0]
+            ok, diff, problem = self.net._judge_with(proj, fn, label[0], list(label[1]), source)
+            self._verdicts[key] = None if diff is None and problem and not ok else ok  # (a compile error: no diff)
         return self._verdicts[key]
 
     def _classify(self, proj, cfg, fn, label, cmap, survey: dict, source: str | None = None) -> str:
         """One function's verdict on "built by `label`" (see the module's docstring)."""
         if (fn["n_insns"] or 0) < MIN_INSNS:
             return "neutral"
-        own = compiler_for(cfg, fn["vram"])
+        own = compiler_for(cfg, fn["vram"], fn)
         built = (own["toolchain"], tuple(own["flags"]))  # what it's built with now (and matched with, if it is)
         kind = compilermap.kind(label)
         # the other side of the question: today's compiler, or the game's own where the range already applies. Whole
@@ -202,7 +206,7 @@ class RangeChecks:
         other = built if built != label else (cfg["compiler"]["toolchain"], tuple(cfg["compiler"]["flags"]))
         if other == label:
             return "neutral"  # the range's compiler is the game's: nothing to tell apart
-        fn = self.net.store.one(f"SELECT {JUDGE_COLUMNS} FROM functions WHERE id=?", fn["id"]) or fn
+        fn = self.net.project_store(proj['id']).one(f"SELECT {JUDGE_COLUMNS} FROM functions WHERE id=?", fn["id"]) or fn
         if cmap is not None and fn["target"] and cmap.never.get(kind) and (
                 set(cmap.never[kind]) & set(compilermap.quirks(fn["target"], bool(cfg.get("big_endian", True))))):
             return "refuted"
@@ -214,7 +218,11 @@ class RangeChecks:
             src = fn["matched_source"]
             if built == label:
                 return "neutral" if judge(other, src) else "confirmed"
-            return "neutral" if judge(label, src) else "refuted"
+            # C that doesn't compile with the range's compiler says nothing about which compiler built it: a GBA
+            # game's C neighbours of C++ methods aren't valid C++, and every range agents found for those methods was
+            # dismissed as a quirk on such "refutations", matches included
+            said = judge(label, src)
+            return "neutral" if said is None or said else "refuted"
         src = source or self.net._source_of(fn)
         if not src or not judge(label, src):
             return "unknown"
@@ -357,11 +365,23 @@ class RangeChecks:
 
     # ------------------------------------------------------------------ verdicts and tasks
 
+    @staticmethod
+    def waiting_reason(c: dict, rows) -> str:
+        """Explain why valid small matches cannot identify a compiler, without calling them mismatches."""
+        short = [r for r in rows if r["status"] == "matched" and (r["n_insns"] or 0) < MIN_INSNS
+                 and any(a <= r["vram"] < b for a, b in c["spans"])]
+        if short:
+            sizes = ", ".join(str(r["n_insns"] or 0) for r in short)
+            return (f"Matched, but too short to identify the compiler ({sizes} instructions; minimum {MIN_INSNS}). "
+                    "Small functions can match several compilers, so adjoining short matches do not confirm each other. "
+                    "Waiting for a longer neighbouring function to distinguish the compiler and flags. Your matches remain valid.")
+        return "Waiting for neighbouring functions to confirm or rule out these compiler settings."
+
     def _task(self, proj, c: dict, nxt: Step | None, rows, at) -> None:
         """Give the nearest unknown neighbour to the next agent (first in line, with a note), or wait."""
         if c.get("audit"):  # an applied range, looked at again: free evidence only, agents keep their work
             c["status"] = "waiting"
-            self._save(proj, c, "unsettled: no neighbour confirms or refutes it yet")
+            self._save(proj, c, self.waiting_reason(c, rows))
             return
         given = set(c["tasks"])
         if nxt is not None and nxt.vram in given:
@@ -377,7 +397,7 @@ class RangeChecks:
             self._wait(proj, c, f"waiting: {fn['name']} is next (first in line for an agent)")
             return
         c["status"] = "waiting"
-        self._save(proj, c, "waiting: no neighbour settled it yet; the user decides, or agents' next matches do")
+        self._save(proj, c, self.waiting_reason(c, rows))
 
     def task_text(self, c: dict, name: str) -> str:
         short = self.net._short((c["toolchain"], tuple(c["flags"])))
@@ -388,6 +408,9 @@ class RangeChecks:
                 f"Either answer helps.")
 
     def _finish(self, proj, c: dict, rows, status: str, start: int, end: int, evidence: dict, why: str = "") -> None:
+        stored = next((row for row in self.net.cfg(self.net._project(proj['slug'])).get('range_checks', []) if row['id']==c['id']), None)
+        if stored and stored.get('status')=='function_applied':
+            return  # An exact function bundle settled this check while the background job compiled.
         c["status"], c["range"], c["evidence"] = status, [start, end], evidence
         short = self.net._short((c["toolchain"], tuple(c["flags"])))
         agent, _ = self.net.local_agent("autopilot")
@@ -421,7 +444,7 @@ class RangeChecks:
             fn = self._at(rows, vram)
             if fn:
                 self.net.set_priority(proj["slug"], fn["name"], False)
-        with self.net.store.tx() as db:
+        with self.net.project_store(proj['id']).tx() as db:
             self.net._event(db, proj["id"], None, "compiler", f"range check #{c['id']} ({short}): {text}")
 
     def _wait(self, proj, c: dict, said: str) -> None:
@@ -446,6 +469,8 @@ class RangeChecks:
         c["said"] = said
         stored = next((old for old in self.net.cfg(self.net._project(proj["slug"])).get("range_checks", [])
                        if old["id"] == c["id"]), None)
+        if stored and stored.get('status')=='function_applied' and c.get('status')!='function_applied':
+            return
         if c == stored and resolve is None:
             return  # nothing new (GTA San Andreas's 60 unsettled audits were written again on every run)
 
@@ -475,7 +500,7 @@ class RangeChecks:
         for c in self._open(proj):
             if c["toolchain"] == toolchain and c["flags"] == list(flags):
                 cfg = self.net.cfg(proj)
-                own = compiler_for(cfg, fn["vram"])
+                own = compiler_for(cfg, fn["vram"], fn)
                 if not self.net._judge_with(proj, fn, own["toolchain"], list(own["flags"]), source)[0]:
                     c["evidence"][str(fn["vram"])] = "confirmed"
                     c["status"] = "checking"
@@ -510,6 +535,23 @@ class RangeChecks:
         self.recheck(proj["slug"])
         return len(added)
 
+    def reweigh_audits(self, proj) -> int:
+        """Every applied part's look weighed again from scratch, settled ones too ("Check again now"): a part judged
+        under an older rule kept its verdict for good (a GBA game's C++ parts stayed "doubtful" after the rule that
+        made them so was fixed). Free evidence only, as audits are. Returns how many."""
+        again: list[int] = []
+
+        def change(cfg):
+            for c in cfg.get("range_checks", []):
+                if c.get("audit"):
+                    c.update(status="checking", evidence={}, tasks=[], given_up=[], range=None, said="weighed again")
+                    again.append(c["id"])
+        self.net._update_cfg(proj["slug"], change)
+        if again:
+            self._verdicts.clear()  # from scratch: the judge is asked again, not what it said under the older rule
+            self.recheck(proj["slug"])
+        return len(again)
+
     def reopen(self, slug: str) -> int:
         """Once: weigh again the checks dismissed as quirks before checks told compilers apart by their flags. Their
         compiler was the game's toolchain with other flags (IDO -O1 or -framepointer on an IDO -O2 game), which counted
@@ -540,7 +582,7 @@ class RangeChecks:
                         s["status"] = "open" if s["status"] == "dismissed" else s["status"]
         self.net._update_cfg(slug, change)
         if again:
-            with self.net.store.tx() as db:
+            with self.net.project_store(proj['id']).tx() as db:
                 for c in again:
                     db.execute("DELETE FROM notes WHERE project_id=? AND text LIKE ? AND function_id IN (SELECT id FROM "
                                "functions WHERE project_id=? AND vram=?)",

@@ -15,8 +15,8 @@ from decompnet.network import NetworkError
 from .test_rom import built  # noqa: F401  (fixture that builds the demo ROM)
 
 SLUG = "demo-quest-64"
-needs_demo = pytest.mark.skipif(toolchains.installed("gcc-2.7.2-kmc") is None or not shutil.which("ld.lld"),
-                                reason="needs gcc-2.7.2-kmc and ld.lld to build the demo ROM")
+needs_demo = pytest.mark.skipif(toolchains.installed("gcc-2.7.2-kmc") is None or not shutil.which("ld.lld") or not shutil.which("llvm-objcopy"),
+                                reason="needs gcc-2.7.2-kmc, ld.lld and llvm-objcopy to build the demo ROM")
 needs_m2c = pytest.mark.skipif(toolchains.installed("m2c") is None, reason="needs m2c")
 
 
@@ -188,7 +188,8 @@ def test_every_open_function_gets_a_draft_in_the_background_and_autopilot_tries_
     monkeypatch.setattr(net, "_autopilot_one", lambda agent, proj, fid: asked.append(fid) or judge(agent, proj, fid))
     st = net.drafter.start(SLUG)
     try:
-        for _ in range(1200):
+        # Fresh drafts now include compilation and normal progress publication.
+        for _ in range(3000):
             if st.total and st.made >= st.total and not net.stale_drafts(proj):
                 break
             time.sleep(0.1)
@@ -259,7 +260,7 @@ def test_a_method_of_a_known_class_is_drafted_as_cplusplus(net, monkeypatch):
     found.by_vtable[derived] = classes.Class(derived, 8, [fn["vram"]], parent=base)
     found.by_vtable[base].fields[4] = classes.Field(4, 4, "s32", users={fn["vram"]})
     found.roles[fn["vram"]] += [(base, "slot 0"), (derived, "slot 0")]  # inherited: the base's
-    monkeypatch.setattr(net, "classes", lambda proj: found)
+    monkeypatch.setattr(net, "classes", lambda proj, function=None: found)
     header = {base: b"\0" * 8, derived: b"\0" * 8}
     monkeypatch.setattr(net, "reader", lambda proj: lambda addr, n: header.get(addr))
     draft = DRAFT.replace("func_80000400", fn["name"])
@@ -293,8 +294,8 @@ def test_a_method_draft_is_shown_only_where_the_functions_compiler_builds_cplusp
     found = classes.Classes()
     found.by_vtable[vram] = classes.Class(vram, 8, [vram])
     found.roles[vram].append((vram, "slot 0"))
-    monkeypatch.setattr(net, "classes", lambda proj: found)
-    monkeypatch.setattr(net, "reader", lambda proj: lambda addr, n: b"\0" * 8)
+    monkeypatch.setattr(net, "classes", lambda proj, function=None: found)
+    monkeypatch.setattr(net, "reader", lambda proj, function=None: lambda addr, n: b"\0" * 8)
     shown = net._draft_shown(fn, proj)
     if cplusplus:
         assert f"::{name}(s32 arg1)" in shown and "this->unk4" in shown
@@ -332,3 +333,34 @@ def test_a_rooms_first_sync_comes_before_its_drafts(built, tmp_path, monkeypatch
     finally:
         net.drafter.stop(SLUG)
         net.links.pop(SLUG, None)
+
+
+def test_a_branch_to_a_label_the_function_lacks_is_drafted_as_a_return():
+    asm = "glabel f\n  beql $s3, $s5, .L8024F95C\n   nop\n  jr $ra\n   nop\n"
+    error = "Cannot find branch target .L8024F95C"
+    cut = seeds.cut_missing_label(asm, error)
+    assert "beql $s3, $s5, .Loutside_branch" in cut and cut.endswith(".Loutside_branch:\njr $ra\nnop\n")
+    assert seeds.cut_missing_label(asm + ".L8024F95C:\n  nop\n", error) is None  # (defined: another problem)
+    assert seeds.cut_missing_label(cut, "Cannot find branch target .Loutside_branch") is None
+
+
+@needs_demo
+def test_a_draft_that_never_compiled_is_tried_again_by_a_newer_repair_library_and_comes_first(net, monkeypatch):
+    """A game's drafts that didn't compile kept that verdict after the repair for them shipped."""
+    from decompnet.app import draft_reports
+    proj = net._project(SLUG)
+    store = net.project_store(proj["id"])
+    monkeypatch.setattr(net, "_draft_plan", lambda fn, *a, **k: (fn["seed_key"], "", ""))  # (every seed is current)
+    with store.tx() as db:
+        db.execute("UPDATE functions SET seed='int x;', seed_key='k', best_score=100 WHERE project_id=? AND status='open'",
+                   (proj["id"],))
+    last = store.one("SELECT id FROM functions WHERE project_id=? AND status='open' ORDER BY n_insns DESC LIMIT 1", proj["id"])["id"]
+    with store.tx() as db:
+        db.execute("UPDATE functions SET best_score=NULL WHERE id=?", (last,))
+    draft_reports.save(net, last, {"complete": True, "repairs": "old"}, project_id=proj["id"])
+    assert net.stale_drafts(proj) == [last]
+    draft_reports.save(net, last, {"complete": True, "repairs": draft_reports.repairs()}, project_id=proj["id"])
+    assert net.stale_drafts(proj) == []
+    with store.tx() as db:  # one with a stale seed and no compiling C goes before every smaller one
+        db.execute("UPDATE functions SET seed=NULL WHERE project_id=? AND status='open'", (proj["id"],))
+    assert net.stale_drafts(proj)[0] == last

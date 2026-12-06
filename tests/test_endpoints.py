@@ -78,6 +78,23 @@ def test_sessions_spread_across_the_endpoints_within_their_limits(tmp_path):
     assert opts["endpoint"] == "e2" and opts["api_key"] == "kb" and opts["provider_name"] == "big"
 
 
+def test_openai_endpoint_can_leave_model_selection_until_launch(tmp_path):
+    path = tmp_path / "settings.json"
+    settings = Settings(path)
+    endpoint = settings.save_endpoint({"provider": "openai", "model": "", "api_key": "sk-test"})
+    settings.save()
+
+    settings = Settings(path)
+    eid = endpoint["id"]
+    assert settings.public()["endpoints"][0]["model"] == ""
+    with pytest.raises(ValueError, match="Choose an API model"):
+        spread_sessions(settings, fake_manager(), [eid], 1, {})
+    assert spread_sessions(settings, fake_manager(), [eid], 1, {"model": "chosen"}) == [(endpoint, 1)]
+
+    settings.save_endpoint({"id": eid, "model": "saved-default"})
+    assert spread_sessions(settings, fake_manager(), [eid], 1, {})[0][0]["model"] == "saved-default"
+
+
 def test_a_saved_key_never_goes_to_an_address_typed_in(tmp_path):
     s = Settings(tmp_path / "settings.json")
     s.save_endpoint({"provider": "deepseek", "api_key": "sk-deepseek"})

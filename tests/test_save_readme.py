@@ -131,3 +131,102 @@ def test_a_rom_save_updates_tagged_compiler_details_and_preserves_notes(project,
     updated = path.read_text(encoding="utf-8")
     assert "**Compiler:** another-compiler" in updated and "original-compiler" not in updated
     assert updated.endswith("\n## My research\nKeep this.\n")
+
+
+def test_large_progress_map_preserves_order_and_bounds_native_row_handoffs(project, monkeypatch):
+    net, folder = project
+    store = net.project_store(1)
+    with store.tx() as db:
+        db.execute("DELETE FROM functions")
+        for index in reversed(range(513)):
+            # Tied addresses, empty units, Unicode/HTML and a zero score exercise
+            # ordering and state precedence across packet boundaries.
+            db.execute("""INSERT INTO functions(project_id,name,vram,unit,status,best_score,meta)
+                VALUES(1,?,?,?,?,?,?)""", (f"f{index:04d}<&é", index // 8,
+                '' if index % 2 else 'unit',
+                'matched' if index % 4 == 0 else 'asm' if index % 4 == 1 else 'open',
+                0 if index % 4 == 2 else None,
+                '{"set_aside":"library"}' if index == 0 else '{}'))
+        db.execute("""INSERT INTO functions(project_id,name,status,meta)
+            VALUES(1,'gone','matched','{"gone":true}')""")
+    expected = []
+    for group in range(65):
+        indices = range(group * 8, min(group * 8 + 8, 513))
+        for index in sorted(indices, key=lambda i: (i % 2 == 0, i)):
+            state = 'aside' if index == 0 or index % 4 == 1 else (
+                'matched' if index % 4 == 0 else 'attempt' if index % 4 == 2 else 'open')
+            expected.append((f"f{index:04d}<&é", state, '' if index % 2 else 'unit', 0))
+    returned = []
+    original = store.all
+    def read(sql, *args):
+        rows = original(sql, *args)
+        if 'json_group_array(json_array(ordinal,name,state,unit,size))' in sql:
+            returned.append(len(rows))
+        return rows
+    monkeypatch.setattr(store, 'all', read)
+    captured = []
+    original_card = save_readme._card
+    def card(states, *args, **kwargs):
+        captured.extend(states)
+        return original_card(states, *args, **kwargs)
+    monkeypatch.setattr(save_readme, '_card', card)
+    folder.mkdir()
+    save_readme.update(net, net._project('p'), folder, '# Guide\n', 0)
+    assert captured == expected
+    assert max(returned) <= 5  # 513 functions fit in five bounded native packets.
+    svg = ET.fromstring((folder / save_readme.CARD).read_text())
+    assert len(svg.findall('.//{*}g/{*}g')) == 2  # 'unit' and '(unassigned)' tiles
+    assert 'gone' not in (folder / save_readme.CARD).read_text()
+
+
+def test_treemap_groups_by_directory_and_sizes_by_bytes(project):
+    net, folder = project
+    with net.store.tx() as db:
+        db.execute("DELETE FROM functions")
+        for name, unit, size, status, score in [
+            ("hud_draw", "src/round/round_hud.c", 4096, "matched", None),
+            ("hud_init", "src/round/round_hud.c", 2048, "matched", None),
+            ("turn_step", "src/round/turn.c", 3072, "open", 120),
+            ("menu_open", "src/menu/main_menu.c", 1024, "open", None),
+        ]:
+            db.execute(
+                "INSERT INTO functions(project_id,name,unit,size,n_insns,status,best_score,meta) VALUES(1,?,?,?,?,?,?,?)",
+                (name, unit, size, size // 4, status, score, "{}"),
+            )
+    saves.save(net, "p")
+    image = (folder / save_readme.CARD).read_text(encoding="utf-8")
+    svg = ET.fromstring(image)
+    assert "Project" in image
+    assert "6,144 / 10,240 bytes" in image
+    assert "src/round · 9.0 KB" in image
+    assert "src/menu" in image
+    assert "round_hud" in image
+    tiles = svg.findall(".//{*}g/{*}g")
+    assert len(tiles) == 3  # round_hud.c, turn.c, main_menu.c
+    grid = (folder / save_readme.GRID_CARD).read_text(encoding="utf-8")
+    grid_svg = ET.fromstring(grid)
+    assert "Function map: up to 1 function(s) per tile" in grid
+    assert len(grid_svg.findall(".//{*}g/{*}g")) == 4
+    readme = (folder / "README.md").read_text(encoding="utf-8")
+    assert save_readme.CARD in readme and save_readme.GRID_CARD in readme
+
+
+def test_a_rebuildable_repository_root_readme_shows_the_progress_map_and_compiler(project):
+    """The root README is what visitors see: it carries the details, counts and map of progress/ and stays current."""
+    net, folder = project
+    root = folder.parent
+    (root / "build.json").write_text("{}")
+    (root / "README.md").write_text("# Project\n\nBuild it with build.py.\n", encoding="utf-8")
+    saves.save(net, "p")
+    text = (root / "README.md").read_text(encoding="utf-8")
+    assert text.startswith("# Project\n") and "Build it with build.py." in text
+    assert "progress/decompdecomp-progress.svg" in text and "**Compiler:**" in text
+    assert "1 / 2 functions (50.0%)" in text
+    assert "## Porting progress" in text and "Compiles for a PC" in text and text.count("decompdecomp:port:start") == 1
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched' WHERE name='open<&'")
+    saves.save(net, "p")
+    updated = (root / "README.md").read_text(encoding="utf-8")
+    assert "2 / 2 functions (100.0%)" in updated and "50.0%" not in updated
+    assert updated.count("decompdecomp:port:start") == 1
+    assert updated.count("decompdecomp:visuals:start") == 1 and "Build it with build.py." in updated

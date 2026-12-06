@@ -43,6 +43,33 @@ CODE = [
 # the same load at the fixed address the `lui` names: no index is added to `$at`
 FLAT_CODE = [0x3C010000, 0x00000000, 0x8C220000, 0x03E00008, 0x00000000]
 
+@pytest.fixture(autouse=True, params=["python", "rust"])
+def judge(request, monkeypatch):
+    """Every case through both ROM linkers: rom/match.py's and the gateway's (`mips_rom.rs`), which the app's attempt
+    workers use. Both must refuse the same wrong tables. The Rust one is skipped where the gateway isn't built."""
+    if request.param == "python":
+        yield
+        return
+    from decompnet.app import mcp_gateway
+    from decompnet.rom.desktop_judge import RustJudge
+
+    if not (program := mcp_gateway.built()):
+        pytest.skip("the gateway isn't built (cargo build --release in gateway/)")
+    monkeypatch.setenv("DECOMP_MCP_GATEWAY", str(program))
+    rust = RustJudge()
+
+    def linked(*args):
+        result = rust.link(*args)
+        assert result is not None, "the Rust linker declined the object"
+        return result
+    token = match.rom_linker.set(linked)
+    try:
+        yield
+    finally:
+        match.rom_linker.reset(token)
+        rust.close()
+
+
 
 def _elf(order: str, sections: list[tuple[str, int, int, int, bytes, int, int]]) -> bytes:
     """A MIPS ELF in `order` with these sections: (name, type, flags, address, contents, link, info)."""
@@ -56,7 +83,7 @@ def _elf(order: str, sections: list[tuple[str, int, int, int, bytes, int, int]])
         body += data
         name_at += len(name) + 1
     ident = b"\x7fELF" + bytes([1, 1 if order == "<" else 2, 1]) + bytes(9)
-    header = (ident + struct.pack(order + "HHIIIIIHHHHHH", 2, 8, 1, 0x80000400, 0, len(body), 0,
+    header = (ident + struct.pack(order + "HHIIIIIHHHHHH", 1, 8, 1, 0, 0, len(body), 0,
                                   ELF_HEADER_BYTES, 32, 0, SECTION_HEADER_BYTES, len(headers), len(headers) - 1))
     return bytes(header) + bytes(body[ELF_HEADER_BYTES:]) + b"".join(headers)
 

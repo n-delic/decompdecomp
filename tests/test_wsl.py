@@ -3,6 +3,7 @@
 import shlex
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -64,6 +65,28 @@ def test_a_failed_linux_copy_is_not_cached(tool_cache, monkeypatch):
     assert len(calls) == 2 and not wsl._prepared_tools
 
 
+def test_a_toolchains_skipped_folders_stay_out_of_its_linux_copy(tool_cache):
+    """agbcc needs the Arm toolchain's preprocessor and assembler in WSL, not its 600 MB of C libraries: copying all
+    of it through the Windows drive took longer than the copy may (the first compile failed)."""
+    directories, calls = tool_cache
+    whole = wsl.prepare_tools(directories)
+    skipped = wsl.prepare_tools(directories, {directories[0].name: ["arm-none-eabi/lib", "share/"]})
+    assert skipped != whole and len(calls) == 2  # a copy without them is another cache
+    script = calls[1][-1]
+    assert f"cp -R {shlex.quote(str(directories[0]))}" not in script
+    assert "--exclude=./arm-none-eabi/lib" in script and "--exclude=./share " in script
+    assert f"cp -R {shlex.quote(str(directories[1]))}" in script  # the others are copied whole, as before
+
+
+def test_a_toolchains_prelude_names_its_own_folder(monkeypatch, tmp_path):
+    """agbcp's prelude points STLport at its headers in the toolchain's folder ({tc}), wherever that is installed."""
+    monkeypatch.setattr(toolchains.sys, "platform", "linux")
+    monkeypatch.delenv("DECOMP_WSL", raising=False)
+    monkeypatch.setattr(toolchains, "runtime_dirs", lambda tid: (tmp_path / tid, tmp_path / "arm-gnu"))
+    cfg = compiler_config(tmp_path, {"compiler": {"toolchain": "agbcp"}})
+    assert "{tc}" not in cfg.prelude and f"{tmp_path / 'agbcp'}/cpp-include" in cfg.prelude
+
+
 def test_linux_keeps_using_the_original_pinned_compiler(monkeypatch, tmp_path):
     monkeypatch.setattr(toolchains.sys, "platform", "linux")
     monkeypatch.delenv("DECOMP_WSL", raising=False)
@@ -87,3 +110,14 @@ def test_windows_compiles_headers_from_paths_with_spaces_and_unicode(tmp_path):
     plain = compile_source(cfg, '', 'int example(void) { return 7; }')
     assert result.ok and plain.ok, result.log + plain.log
     assert extract_function(result.obj, "example").code == extract_function(plain.obj, "example").code
+
+
+def test_preserved_archives_are_extracted_inside_wsl_before_publish(tool_cache):
+    directories, calls = tool_cache
+    (directories[0] / toolchains.MANIFEST).write_text('{"archive_parts":[{"archive":".archives/0.tar.gz"}]}')
+    wsl.prepare_tools(directories)
+    script = calls[0][-1]
+    helper = shlex.quote(wsl.path(Path(wsl.__file__).with_name('linuxvm_worker.py')))
+    assert f'python3 {helper} hydrate "$stage"' in script
+    assert script.index(' hydrate ') < script.index('touch "$stage/.ready"')
+    assert 'runtime-i386' in script
