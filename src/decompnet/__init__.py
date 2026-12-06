@@ -18,6 +18,32 @@ if _interval > 0:
     sys.setswitchinterval(_interval)
 
 
+def _hide_console_windows() -> None:
+    """Windows: every console program a GUI process starts (a compiler, objdiff, git, the judge's workers) opens its
+    own console window unless told not to. Verifying a project's saved functions compiles hundreds of them, and a
+    user saw about a hundred windows a minute pile up. Over a hundred places start programs, so new ones would keep
+    forgetting CREATE_NO_WINDOW: make it the default for every Popen that asks for no window flags of its own
+    (CREATE_NEW_CONSOLE, used for sign-in terminals, is left alone). DECOMP_SHOW_CONSOLES=1 turns it off."""
+    if sys.platform != "win32" or os.environ.get("DECOMP_SHOW_CONSOLES") == "1":
+        return
+    import subprocess
+    if getattr(subprocess.Popen, "_decomp_hidden", False):
+        return
+    original = subprocess.Popen.__init__
+    window_flags = subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
+
+    def __init__(self, *args, creationflags=0, **kwargs):
+        if not creationflags & window_flags:
+            creationflags |= subprocess.CREATE_NO_WINDOW
+        original(self, *args, creationflags=creationflags, **kwargs)
+
+    subprocess.Popen.__init__ = __init__
+    subprocess.Popen._decomp_hidden = True
+
+
+_hide_console_windows()
+
+
 def utf8_output() -> None:
     """Windows: output into a pipe or file is written in the ANSI code page there, where printing a "→" or a user name
     with letters outside it crashes. Write UTF-8 instead (a console window shows everything anyway)."""
