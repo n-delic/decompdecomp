@@ -77,28 +77,59 @@ ICON_PIXELS = 32
 BUS_CALL_MS = 2000  # asking D-Bus whether a tray host is there
 REGISTER_MS = 3000  # registering the icon with the tray host
 START_SECONDS = 5  # how long start() waits for the icon to show
-_D = ["..X", "XXX", "X.X", "X.X", "XXX"]  # the mark's "d", as on the website's logo
+
+
+def _png_rgba(data: bytes) -> tuple[int, int, list[bytes]]:
+    """Width, height and RGBA rows of an 8-bit RGBA, non-interlaced PNG (static/tray-icon.png), without an image library."""
+    import struct
+    import zlib
+    pos, idat, width, height = 8, b"", 0, 0
+    while pos < len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + length]
+        if kind == b"IHDR":
+            width, height, depth, colour, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            if (depth, colour, interlace) != (8, 6, 0):
+                raise ValueError("tray-icon.png must be 8-bit RGBA, not interlaced")
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + length
+    raw, stride, rows, prev = zlib.decompress(idat), width * 4, [], bytes(width * 4)
+    for y in range(height):
+        kind, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - 4] if i >= 4 else 0
+            b = prev[i]
+            c = prev[i - 4] if i >= 4 else 0
+            if kind == 1:
+                line[i] = (line[i] + a) & 255
+            elif kind == 2:
+                line[i] = (line[i] + b) & 255
+            elif kind == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif kind == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(bytes(line))
+        prev = line
+    return width, height, rows
 
 
 def icon(size: int = 32) -> bytes:
-    """The dd mark as ARGB32 (big-endian, as StatusNotifierItem wants): a light d, then a black d on the
-    highlighter's block (yellow; a development copy's is blue), scaled into `size` pixels."""
-    light, ink, yellow = (0xFF, 0xED, 0xEB, 0xE5), (0xFF, 0x1D, 0x1B, 0x14), (0xFF, *edition.HIGHLIGHT)
-    unit = size // 8
-    top = (size - 5 * unit) // 2
-    px = [[(0, 0, 0, 0)] * size for _ in range(size)]
-    for y in range(max(0, top - unit // 2), min(size, top + 5 * unit + unit // 2)):  # the yellow block, with room
-        for x in range(int(3.4 * unit), size):
-            px[y][x] = yellow
-    for left, colour in ((0, light), (4 * unit, ink)):
-        for line, row in enumerate(_D):
-            for column, cell in enumerate(row):
-                if cell == "X":
-                    for y in range(top + line * unit, top + (line + 1) * unit):
-                        for x in range(left + column * unit, left + (column + 1) * unit):
-                            if x < size:
-                                px[y][x] = colour
-    return bytes(channel for row in px for pixel in row for channel in pixel)
+    """The RetroReversing logo on its dark tile as ARGB32 (big-endian, as StatusNotifierItem wants), with a strip
+    along the bottom in the edition's colour (blue; a development copy's is yellow), scaled into `size` pixels."""
+    from pathlib import Path
+    width, height, rows = _png_rgba((Path(__file__).with_name("static") / "tray-icon.png").read_bytes())
+    strip = (0xFF, *edition.HIGHLIGHT)
+    out = bytearray()
+    for y in range(size):
+        sy = y * height // size
+        for x in range(size):
+            sx = x * width // size
+            r, g, b, a = rows[sy][sx * 4:sx * 4 + 4]
+            out += bytes(strip if a and y >= size * 7 // 8 else (a, r, g, b))
+    return bytes(out)
 
 
 def _gi():

@@ -20,8 +20,8 @@ WINDOW_CLASS = "decompdecomp-dev" if DEV else "decompdecomp"  # the desktop entr
 RELEASE_PORT, DEV_PORT = 6464, 6474
 FIRST_PORT = int(os.environ.get("DECOMP_PORT") or (DEV_PORT if DEV else RELEASE_PORT))
 
-RELEASE_HIGHLIGHT = (0xF6, 0xD4, 0x3A)  # the yellow block behind the second d of the icon
-DEV_HIGHLIGHT = (0x3A, 0xC8, 0xF6)  # a development copy's: blue
+RELEASE_HIGHLIGHT = (0x00, 0x98, 0xD7)  # the strip along the icon's bottom: the RetroReversing logo's blue
+DEV_HIGHLIGHT = (0xF6, 0xD4, 0x3A)  # a development copy's: yellow
 HIGHLIGHT = DEV_HIGHLIGHT if DEV else RELEASE_HIGHLIGHT
 
 

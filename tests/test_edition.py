@@ -24,7 +24,7 @@ def test_a_development_copy_lives_apart_from_the_installed_app(monkeypatch, tmp_
 def test_a_development_copys_icon_is_another_colour(monkeypatch):
     monkeypatch.setattr(edition, "HIGHLIGHT", edition.DEV_HIGHLIGHT)
     svg = edition.icon_svg()
-    assert "#3ac8f6" in svg and "#f6d43a" not in svg
+    assert "#f6d43a" in svg and "#0098d7" not in svg
 
 
 def test_the_apps_menu_shows_one_decompdecomp(monkeypatch, tmp_path):
@@ -146,3 +146,16 @@ def test_default_home_never_selects_or_migrates_upstream_data(monkeypatch, tmp_p
     monkeypatch.setenv('USERPROFILE', str(tmp_path))
     monkeypatch.setenv('DECOMP_HOME', '~/my-existing-fork')
     assert edition.home_dir() == tmp_path / 'my-existing-fork'
+
+
+def test_the_tray_icon_is_the_logo_with_the_editions_strip(monkeypatch):
+    """The Linux tray draws static/tray-icon.png itself (no image library), with the edition's colour along the bottom."""
+    from decompnet.app import tray
+    for colour in (edition.RELEASE_HIGHLIGHT, edition.DEV_HIGHLIGHT):
+        monkeypatch.setattr(edition, "HIGHLIGHT", colour)
+        pixels = tray.icon(32)
+        assert len(pixels) == 32 * 32 * 4
+        bottom = pixels[(31 * 32 + 16) * 4:(31 * 32 + 17) * 4]
+        assert bottom == bytes((0xFF, *colour))
+        middle = pixels[(14 * 32 + 16) * 4:(14 * 32 + 17) * 4]
+        assert middle[0] == 0xFF and bytes(middle[1:]) != bytes(colour)
