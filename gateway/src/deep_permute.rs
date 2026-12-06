@@ -25,7 +25,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -37,6 +37,14 @@ use serde_json::{json, Value};
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(100);
 const STOP_GRACE: Duration = Duration::from_millis(700);
+/// A search stuck inside one engine call (the loop that checks the budget and Stop runs on the thread that makes the call) is ended by
+/// its watchdog this long after the budget, or after Stop. An engine that takes minutes on one source (a repair family on a
+/// pathological function) no longer makes a one-minute search last four.
+const FORCE_AFTER_BUDGET: Duration = Duration::from_secs(5);
+const FORCE_AFTER_STOP: Duration = Duration::from_secs(2);
+/// Set by the process entry (`serve`): after the watchdog has said `done`, the process ends, since the stuck call cannot be
+/// interrupted. Tests and the lane process leave it off: the watchdog only says `done`.
+static EXIT_WHEN_STUCK: AtomicBool = AtomicBool::new(false);
 const STALL_STEP: f64 = 0.5; // deep_permuter.STALL_STEP / STALL_MAX
 const STALL_MAX: i64 = 4;
 
@@ -714,6 +722,8 @@ pub struct Options {
     pub engine_name: &'static str,
     /// `--trial-scope`: misses an earlier run judged in the same inputs are reported without compiling (deep_trials.rs).
     pub trials: Option<Arc<crate::deep_trials::TrialCache>>,
+    /// How long after the budget the watchdog ends a search whose loop is stuck in an engine call (after Stop: at most `FORCE_AFTER_STOP`).
+    pub force_after: Duration,
 }
 
 pub type Out = Arc<Mutex<Box<dyn Write + Send>>>;
@@ -722,6 +732,92 @@ fn emit(out: &Out, value: Value) {
     let mut out = out.lock().unwrap();
     let _ = writeln!(out, "{value}");
     let _ = out.flush();
+}
+
+/// What the loop has counted, for the watchdog to report when the loop cannot (updated at the top of every iteration).
+struct Counters {
+    tried: AtomicU64,
+    compiled: AtomicU64,
+    reused: AtomicU64,
+    best: AtomicI64, // i64::MAX: none yet
+}
+
+impl Counters {
+    fn new(best: Option<i64>) -> Counters {
+        Counters { tried: AtomicU64::new(0), compiled: AtomicU64::new(0), reused: AtomicU64::new(0), best: AtomicI64::new(best.unwrap_or(i64::MAX)) }
+    }
+
+    fn sync(&self, tried: u64, compiled: u64, reused: u64, best: Option<i64>) {
+        self.tried.store(tried, Ordering::Relaxed);
+        self.compiled.store(compiled, Ordering::Relaxed);
+        self.reused.store(reused, Ordering::Relaxed);
+        self.best.store(best.unwrap_or(i64::MAX), Ordering::Relaxed);
+    }
+
+    fn read(&self) -> (u64, u64, u64, Option<i64>) {
+        let best = self.best.load(Ordering::Relaxed);
+        (self.tried.load(Ordering::Relaxed), self.compiled.load(Ordering::Relaxed), self.reused.load(Ordering::Relaxed),
+         if best == i64::MAX { None } else { Some(best) })
+    }
+}
+
+struct Watch {
+    deadline: Instant,
+    force_after: Duration,
+    stop: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+    ending: Arc<AtomicBool>,
+    counters: Arc<Counters>,
+    judges: Vec<Arc<dyn Judge>>,
+    trials: Option<Arc<crate::deep_trials::TrialCache>>,
+    out: Out,
+}
+
+/// Ends a search whose loop is stuck inside an engine (or judge-stop) call: past the budget, or after Stop, it stops the judges, says
+/// `done` itself (once: `finished` is claimed by whoever writes it) and, in the process entry, ends the process. The loop checks the
+/// budget and Stop only between calls, so one slow `next_batch` used to outlast both.
+fn watchdog(watch: Watch) {
+    thread::spawn(move || {
+        let mut stop_seen: Option<Instant> = None;
+        loop {
+            thread::sleep(TICK);
+            if watch.finished.load(Ordering::SeqCst) {
+                return;
+            }
+            let now = Instant::now();
+            if watch.stop.load(Ordering::Relaxed) {
+                stop_seen.get_or_insert(now);
+            }
+            let over_stop = stop_seen.map_or(false, |at| now >= at + watch.force_after.min(FORCE_AFTER_STOP));
+            let over_budget = now >= watch.deadline + watch.force_after;
+            if !(over_stop || over_budget) {
+                continue;
+            }
+            if watch.finished.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                return;
+            }
+            watch.ending.store(true, Ordering::Relaxed);
+            if let Some(trials) = &watch.trials {
+                trials.flush();
+            }
+            let stoppers: Vec<_> = watch.judges.iter().map(|judge| {
+                let judge = Arc::clone(judge);
+                thread::spawn(move || judge.stop(STOP_GRACE))
+            }).collect();
+            for stopper in stoppers {
+                let _ = stopper.join();
+            }
+            let (tried, compiled, reused, best) = watch.counters.read();
+            let reason = if over_stop { "stopped" } else { "budget" };
+            emit(&watch.out, json!({"type": "done", "reason": reason, "tried": tried, "compiled": compiled, "reused": reused, "best": best,
+                                    "message": "the search engine was still working out candidates when the search had to end; the search was ended without \
+                                                waiting for it (what it had verified is saved)", "proposed": 0, "handoff": []}));
+            if EXIT_WHEN_STUCK.load(Ordering::Relaxed) {
+                std::process::exit(0);
+            }
+            return;
+        }
+    });
 }
 
 pub struct Outcome {
@@ -763,6 +859,10 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
         });
     }
     drop(result_tx);
+    let finished = Arc::new(AtomicBool::new(false)); // whoever sets it writes `done`: the loop's end below, or the watchdog
+    let counters = Arc::new(Counters::new(options.starting_best));
+    watchdog(Watch { deadline, force_after: options.force_after, stop: Arc::clone(stop), finished: Arc::clone(&finished), ending: Arc::clone(&ending),
+                     counters: Arc::clone(&counters), judges: judges.clone(), trials: options.trials.clone(), out: Arc::clone(out) });
 
     let capacity = judges.len() * 2;
     let (mut inflight, mut dispatched, mut tried, mut compiled, mut reused) = (0usize, 0u64, 0u64, 0u64, 0u64);
@@ -779,6 +879,7 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
     };
 
     'search: loop {
+        counters.sync(tried, compiled, reused, best);
         if stop.load(Ordering::Relaxed) {
             reason = "stopped";
             break;
@@ -884,8 +985,10 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
         message = format!("hand-off: {} still to run on the best source (they need a C parser)", handoff.join(", "));
     }
     let outcome = Outcome { reason, tried, compiled, reused, best, message };
-    emit(out, json!({"type": "done", "reason": outcome.reason, "tried": outcome.tried, "compiled": outcome.compiled, "reused": outcome.reused,
-                     "best": outcome.best, "message": outcome.message, "proposed": engine.stats().proposed, "handoff": handoff}));
+    if finished.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        emit(out, json!({"type": "done", "reason": outcome.reason, "tried": outcome.tried, "compiled": outcome.compiled, "reused": outcome.reused,
+                         "best": outcome.best, "message": outcome.message, "proposed": engine.stats().proposed, "handoff": handoff}));
+    }
     outcome
 }
 
@@ -1057,6 +1160,7 @@ pub fn serve(args: &[String]) -> i32 {
     let out: Out = Arc::new(Mutex::new(Box::new(std::io::stdout())));
     let stop = Arc::new(AtomicBool::new(false));
     stdin_stop(&stop);
+    EXIT_WHEN_STUCK.store(true, Ordering::Relaxed); // this process searches one function: a stuck engine call ends it
     // DECOMP_REPAIR_ENGINE_LIB is the process's default for --engine-lib (read here, not in `parse`, so a test's arguments decide alone)
     let mut args = args.to_vec();
     if !args.iter().any(|a| a == "--engine-lib") {
@@ -1210,6 +1314,7 @@ pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
         // only beside the native judge: its scores are the ones written, and the app's judge keeps its own memory
         trials: args.trial_scope.as_ref().filter(|_| args.judge.as_deref() == Some("rust"))
             .map(|scope| Arc::new(crate::deep_trials::TrialCache::new(std::path::Path::new(&args.project_db), function.id, scope))),
+        force_after: FORCE_AFTER_BUDGET,
     };
     emit(out, json!({"type": "start", "function": options.function, "function_id": options.function_id, "name": config.name, "best": options.starting_best,
                      "workers": judges.len(), "minutes": options.minutes, "max_variants": options.max_variants,
@@ -1252,7 +1357,7 @@ mod tests {
     }
 
     fn options(max: u64, minutes: f64) -> Options {
-        Options { function: "f".into(), function_id: 1, minutes, max_variants: max, profile: 1, seed: 1, starting_best: None, engine_name: "swap-stub", trials: None }
+        Options { function: "f".into(), function_id: 1, minutes, max_variants: max, profile: 1, seed: 1, starting_best: None, engine_name: "swap-stub", trials: None, force_after: FORCE_AFTER_BUDGET }
     }
 
     /// The target judge, keeping the order of the families it was asked to judge.
@@ -1593,6 +1698,86 @@ mod tests {
         assert_eq!(outcome.reason, "stopped");
         assert!(started.elapsed() < Duration::from_secs(1), "took {:?}", started.elapsed());
         assert_eq!(lines(&bytes).last().unwrap()["reason"], "stopped");
+    }
+
+    /// An engine whose `next_batch` takes far longer than the whole search (a repair family stuck on a pathological function): it
+    /// returns only when the test lets it, or after thirty seconds.
+    struct StuckEngine {
+        release: Arc<AtomicBool>,
+    }
+
+    impl SearchEngine for StuckEngine {
+        fn next_batch(&mut self, _n: usize) -> Vec<Candidate> {
+            let until = Instant::now() + Duration::from_secs(30);
+            while !self.release.load(Ordering::Relaxed) && Instant::now() < until {
+                thread::sleep(Duration::from_millis(20));
+            }
+            vec![]
+        }
+        fn report(&mut self, _: u64, _: Option<i64>, _: bool) {}
+        fn done(&self) -> bool {
+            false
+        }
+        fn best(&self) -> Option<(u64, i64)> {
+            None
+        }
+        fn stats(&self) -> Stats {
+            Stats::default()
+        }
+    }
+
+    /// Runs `search` on a thread over a stuck engine and returns when its `done` line has been written (None: not within `within`),
+    /// with how long that took. The engine is released afterwards so the thread ends.
+    fn done_line_of_a_stuck_search(minutes: f64, stop_after: Option<Duration>, within: Duration) -> Option<(Value, Duration)> {
+        let (out, bytes) = capture();
+        let release = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(after) = stop_after {
+            let flag = Arc::clone(&stop);
+            thread::spawn(move || {
+                thread::sleep(after);
+                flag.store(true, Ordering::Relaxed);
+            });
+        }
+        let started = Instant::now();
+        let (engine_release, search_stop) = (Arc::clone(&release), Arc::clone(&stop));
+        let handle = thread::spawn(move || {
+            let judges: Vec<Arc<dyn Judge>> = vec![Arc::new(TargetJudge::new("x", Duration::from_millis(10)))];
+            let options = Options { force_after: Duration::from_millis(400), ..options(100, minutes) };
+            search(&mut StuckEngine { release: engine_release }, judges, &options, &search_stop, &out)
+        });
+        let found = loop {
+            if let Some(done) = lines(&bytes).into_iter().find(|line| line["type"] == "done") {
+                break Some((done, started.elapsed()));
+            }
+            if started.elapsed() > within {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        release.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+        found.map(|(done, took)| {
+            assert_eq!(lines(&bytes).iter().filter(|line| line["type"] == "done").count(), 1, "done is said once, by whoever ends the search");
+            (done, took)
+        })
+    }
+
+    #[test]
+    fn a_search_stuck_in_one_engine_call_still_ends_at_its_budget() {
+        // 0.01 minutes is 0.6 s; the watchdog gives it 0.4 s more. Before the watchdog this never wrote `done` (the loop that checks the
+        // budget was the thread inside the call): a one-minute search of a pathological function ran for minutes.
+        let (done, took) = done_line_of_a_stuck_search(0.01, None, Duration::from_secs(4)).expect("done was never written");
+        assert_eq!(done["reason"], "budget");
+        assert!(took >= Duration::from_millis(900) && took < Duration::from_secs(3), "took {took:?}");
+        assert!(done["message"].as_str().unwrap().contains("search engine"));
+    }
+
+    #[test]
+    fn stop_reaches_a_search_stuck_in_one_engine_call() {
+        let (done, took) = done_line_of_a_stuck_search(5.0, Some(Duration::from_millis(200)), Duration::from_secs(4)).expect("done was never written");
+        assert_eq!(done["reason"], "stopped");
+        assert!(took < Duration::from_secs(2), "took {took:?}");
     }
 
     struct Failing(&'static str);
