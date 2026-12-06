@@ -60,11 +60,13 @@ the SQLite databases, read-only:
     image (`app/tool_reader.py` `_projects`: file, segments, byte order, the console's RAM). Left to the app: an address
     outside every segment (the loaded images' raw data, unbacked memory and `.bss` have their own messages), a name
     that doesn't resolve, a name or length that isn't plain ASCII or an integer, forks.
-- Not native, and why. `file_status`, `read_file`, `search_code` and `standins_for` answer forks only, which the gateway
-  never serves; for any other project the app says the tool isn't offered. `get_class` (recovering classes from every
+- Not native, and why. `file_status` and `standins_for` answer forks only: `file_status` compares the file's data sections
+  with the original's (ELF reading, `datadiff`) and reads the link states of the project's build, and `standins_for` builds
+  a harness from the original's references; neither is database or plain file reading, and neither exists in Rust.
+  For any other project the app says the tool isn't offered. `get_class` (recovering classes from every
   constructor's vtable stores: `classes.py`, 440 lines over the engine's cross-reference and bank scoping),
   `guess_struct` (`structs.py` and `arch/mips_fields.py`: loads and stores through pointers across every function that
-  shares a type, then the matched code's declarations) and `get_boundary_evidence` need MIPS decoding and those
+  shares a type, then the matched code's declarations)  shares a type, then the matched code's declarations) and `get_boundary_evidence` need MIPS decoding and those
   analyses, none of which exist in Rust yet. The other `get_function` sections (`brief`, `notes`, `declarations`,
   `compiler`, `layouts`, `all`, `candidate`, `warnings`, `work`) are cut from the full brief, which runs about thirty
   analyses (wrapper contracts, return contracts, SDK evidence, compiler preflight, neighbour profiles, source
@@ -99,7 +101,7 @@ Each reply is exactly what the app's handler gives: the same SQL, Python's numbe
   - a function named any way but its exact stored name (the app resolves claims, units, addresses and C++ names);
   - `get_assembly`'s default view when the app keeps the helper's last diff of that function (it starts at the
     first mismatch);
-  - fork projects;
+  - fork projects, except for the tools of "Forks" below;
   - `project_info(detail=true)`;
   - a missing row, or any database error.
 - `claim_function()` with nothing named (12% of all calls), from a claim the app prepared before the helper asked
@@ -115,6 +117,53 @@ Each reply is exactly what the app's handler gives: the same SQL, Python's numbe
   a focused helper, forks, rooms and functions only a retry grant opens are claimed by the app.
 - Releases and everything that compiles stay with the app. They move once projects have their slim hosted format,
   with the gateway as the only thing that claims. Two simple writes are the gateway's already, below.
+
+## Forks (project mode)
+
+A fork keeps its functions, claims, notes and scores in the same database tables as a ROM project, and its files in a
+folder. What its handlers (`app/forkengine.py`) read from those alone, the gateway answers (`native/fork.rs`,
+`Project::serves` in `native.rs`); what they read from the project's build (objects, objdiff, the link) or from the engine's
+memory stays with the app.
+
+| Tool | For a fork | Why |
+|---|---|---|
+| `read_file` | native | `ForkEngine.read_file`: the project's folder, read-only |
+| `search_code` | native | `ForkEngine.search`: the project's C/C++ sources and headers |
+| `list_functions` | native, the fork's own form (`ForkEngine.list_functions`: name, unit, size, best score, by size) | database |
+| `get_claims`, compact `project_info`, `search_notes`, `guide` | native, as for a ROM project | the handlers don't branch on the kind |
+| `get_function` | `draft`, `matched`, `history`, `summary` of a function that isn't open, `quality` and `experiment` of a function nothing was saved for: native | the same database sections; the brief and the rest need the build |
+| `add_note`, `upvote_repair_example` | native (`writes.rs`) | the same rows as for a ROM project |
+| `get_assembly` | app | `objdiff` reads the unit's target object |
+| `read_data` | app | the target objects' data symbols |
+| `resolve_addresses` | app | its lookup is built on the ROM project's symbol table, which the gateway reads; a fork's names and addresses aren't checked against it |
+| `get_context` | not offered for forks | |
+| `file_status`, `standins_for` | app | see "Not native" above |
+| `claim_function`, `release_function` | app | the prepared claim and the release hand-off are for ROM projects |
+
+The routes carry `fork_root` for a fork project (its folder), once the project's platform is saved: the engine detects and
+saves it on a fork's first use (`ForkEngine.get`), which the app does. A route without it (an older app, a project whose
+platform is still unknown) makes the gateway leave every fork tool to the app, as before. An older gateway ignores the field.
+
+`read_file` and `search_code` follow `ForkProject.safe_path`: nothing outside the folder (a path that is absolute,
+holds `..` or leaves it by a link goes to the app, as does one under `.git`), and they only read: nothing here writes a
+project file (`EDITABLE` and `FORBIDDEN_PARTS` are for `edit_file`, which stays with the app). What they leave to the app:
+- `read_file`: a path that isn't plain ASCII or doesn't exist, a file that isn't UTF-8, over 4 MB or with a NUL in its
+  first 8 KB, a folder with a name that isn't ASCII or two names that differ by case only, arguments of another type
+  (`start="2"`, `true`, a float) or besides `path`, `start`, `count`, `file_path`, `offset`, `limit`.
+- `search_code`: a pattern outside the subset where Python's `re` and Rust's `regex` agree (literals, `.`, classes, `|`, groups,
+  `* + ?` and `{m,n}` with their lazy forms, `\d \w \s \b` and escaped punctuation; an unbalanced parenthesis or an
+  unterminated class, which Python refuses, is searched as text as the app does), so no flags, lookarounds, backreferences or
+  possessive quantifiers; a line with non-ASCII text when the pattern holds `\w`, `\s`, `\d` or `\b` (Unicode's
+  classes differ); a glob other than literal names, `*`, `?` and one `**`; a link among the files it would walk; a file that
+  isn't UTF-8 or is over 16 MB.
+
+On a copy of a real fork project (a public decomp of an N64 game: 910 functions, 191 MB of source), 1,549 of 1,549 calls
+agreed byte for byte with the app: 561 `read_file` (every kind of file, ranges, folders), 60 `search_code`, 16
+`list_functions` (every status and limit, which has many equal sizes: the order of ties agrees), 900 `get_function`
+sections of 150 functions, `get_claims`, `project_info`, `guide`, `search_notes`. Medians, gateway against app, in an idle
+app: `read_file` 4.9 ms against 7.7, `search_code` 7.8 against 15.4, `list_functions` 5.1 against 8.3. The gateway
+answered 561, 32 and 16 of those, and 852 of the 900 sections. `tests/test_gateway_native_forks.py` compares them on a small
+fork fixture.
 
 ## Writes the gateway makes itself
 
@@ -155,7 +204,7 @@ hears nothing from the app about them except on its routes:
 - **Only when the app says so.** The routes carry `writers`: the helpers whose calls the app would run with nothing but
   the handler (`gateway_writes.writers`). Not a focused run, an automatic assignment, an asset, boundary, data or port
   assignment, a pending handshake or a session budget about to rotate. The usual rules for any native answer apply too: a
-  fresh route, the tool not disabled for the helper, not a fork, not a project the app is rechecking or sharing.
+  fresh route, the tool not disabled for the helper, not a fork the routes haven't described ("Forks"), not a project the app is rechecking or sharing.
 - **In order.** A helper whose earlier call is still running in the app (a release left behind) is answered by the app.
 - **What the app does for the report.** Each call goes back on standard output with a `write` entry. `apply_report`
   keeps the transcript, session budget, tool usage and activity as for any native answer, and
@@ -309,7 +358,7 @@ its CPU, all of it under the interpreter lock the background work holds, so busy
 
 ```sh
 cd gateway && cargo build --release   # a checkout finds gateway/target/release/decomp-mcp-gateway
-uv run pytest -q tests/test_mcp_gateway.py tests/test_mcp_gateway_install.py tests/test_tool_reader.py tests/test_gateway_native.py tests/test_gateway_writes.py \
+uv run pytest -q tests/test_mcp_gateway.py tests/test_mcp_gateway_install.py tests/test_tool_reader.py tests/test_gateway_native.py tests/test_gateway_native_forks.py tests/test_gateway_writes.py \
   tests/test_window_gateway.py tests/test_window_reads.py && (cd gateway && cargo test)
 ```
 

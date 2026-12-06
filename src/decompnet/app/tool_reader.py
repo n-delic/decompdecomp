@@ -339,7 +339,7 @@ def routes(net, manager, settings, jobs=None) -> dict:
 # The tools the gateway answers itself (gateway/src/native.rs TOOLS).
 GATEWAY_TOOLS = ("get_claims", "list_functions", "project_info", "get_assembly", "get_context", "guide", "claim_function",
                  "search_notes", "resolve_addresses", "get_function", "read_data", "add_note", "upvote_repair_example",
-                 "report_candidate_issue", "release_function")
+                 "report_candidate_issue", "release_function", "read_file", "search_code")
 
 
 def _hidden(net, helpers: dict) -> dict:
@@ -446,6 +446,11 @@ def _projects(net, slugs) -> dict:
             out[slug] = {"id": proj["id"], "db": str(net.project_store(proj["id"]).path),
                          "fork": cfg.get("kind") == "fork", "info_head": compact_info_head(net, proj),
                          "info_tail": tail}
+            if out[slug]["fork"] and cfg.get("platform") and Path(str(proj["root"])).is_dir():
+                # The fork's folder, for the file tools the gateway answers (read_file, search_code) and for the
+                # tools of a fork that read the database alone. Not sent while the platform is still unknown: the
+                # engine detects and saves it on a fork's first use (ForkEngine.get), which the app does.
+                out[slug]["fork_root"] = str(proj["root"])
             try:  # (guide's platform: the overview's, its console's id)
                 out[slug]["platform"] = net.console(proj).id
             except Exception:

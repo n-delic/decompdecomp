@@ -84,7 +84,7 @@ impl Writes {
             return None;
         }
         let project = routes.projects.get(&slug)?;
-        if project.fork {
+        if !project.serves(tool) {
             return None;
         }
         let plan = match tool {

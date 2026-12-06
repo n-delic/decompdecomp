@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 
 /// Routes older than this are not trusted: the app may have stalled with a change unsent.
 const STALE: Duration = Duration::from_secs(5);
-pub const TOOLS: [&str; 10] = [
+pub const TOOLS: [&str; 12] = [
     "get_claims",
     "list_functions",
     "project_info",
@@ -33,8 +33,11 @@ pub const TOOLS: [&str; 10] = [
     "resolve_addresses",
     "get_function",
     "read_data",
+    "read_file",
+    "search_code",
 ];
 
+mod fork;
 mod more;
 
 #[derive(Clone, Debug, Default)]
@@ -42,6 +45,9 @@ pub struct Project {
     pub id: i64,
     pub db: String,
     pub fork: bool,
+    /// A fork's folder, sent once the app has nothing left to settle for it (a platform it detects and saves on first
+    /// use): the fork tools the gateway answers (`serves`) read it. Absent from an older app's routes.
+    pub fork_root: Option<String>,
     /// project_info(detail=false) before and after its progress line (app/tools.py compact_info_parts).
     pub info_head: String,
     pub info_tail: String,
@@ -49,6 +55,26 @@ pub struct Project {
     pub platform: Option<String>,
     /// What read_data needs of a ROM project (app/tool_reader.py `_projects`), when the app described it.
     pub read: Option<RomRead>,
+}
+
+impl Project {
+    /// Whether the gateway may answer `tool` for this project. A ROM project: every tool but the forks' own (the app
+    /// says those aren't offered). A fork: what its handlers read from the database alone (`get_claims`, the fork
+    /// form of `list_functions`, the compact `project_info`, `search_notes`, `guide`, the database sections of
+    /// `get_function`, `add_note`, `upvote_repair_example`) and its own two file readers, once the app has sent its
+    /// folder. Everything else of a fork (`get_assembly`, `read_data`, `resolve_addresses`, `get_context`, the brief)
+    /// reads its build tree or what the engine keeps: the app answers.
+    pub fn serves(&self, tool: &str) -> bool {
+        if !self.fork {
+            return !matches!(tool, "read_file" | "search_code");
+        }
+        self.fork_root.is_some()
+            && matches!(
+                tool,
+                "get_claims" | "list_functions" | "project_info" | "search_notes" | "guide" | "get_function" | "read_file"
+                    | "search_code" | "add_note" | "upvote_repair_example"
+            )
+    }
 }
 
 /// A ROM project's original image, as the engine's reader sees it (core.py `_rom`, `reader`).
@@ -118,6 +144,7 @@ impl Routes {
                         id: p.get("id")?.as_i64()?,
                         db: p.get("db")?.as_str()?.to_string(),
                         fork: p.get("fork").and_then(Value::as_bool).unwrap_or(true),
+                        fork_root: p.get("fork_root").and_then(Value::as_str).map(String::from),
                         info_head: p.get("info_head")?.as_str()?.to_string(),
                         info_tail: p.get("info_tail")?.as_str()?.to_string(),
                         platform: p.get("platform").and_then(Value::as_str).map(String::from),
@@ -427,14 +454,17 @@ impl Native {
             return None;
         }
         let project = routes.projects.get(&slug)?;
-        if project.fork {
-            return None; // forks answer from their build tree (forkengine.py)
+        if !project.serves(tool) {
+            return None; // (a fork's other tools answer from its build tree: forkengine.py)
         }
         let db = self.connection(&project.db)?;
         let db = db.lock().unwrap();
         let text = match tool {
             "get_claims" => get_claims(&db, agent_id, &slug)?,
+            "list_functions" if project.fork => fork::list_functions(&db, project, arguments)?,
             "list_functions" => list_functions(&db, project, arguments)?,
+            "read_file" => fork::read_file(project.fork_root.as_deref()?, arguments)?,
+            "search_code" => fork::search_code(project.fork_root.as_deref()?, arguments)?,
             "project_info" => project_info(&db, project, arguments)?,
             "get_context" => get_context(&db, agent_id, &slug, project, arguments)?,
             "get_assembly" => get_assembly(&db, agent_id, &agent_name, &slug, project, &routes, arguments)?,
