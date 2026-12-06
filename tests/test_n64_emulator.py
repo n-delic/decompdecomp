@@ -3,6 +3,7 @@ a real run on the user's own ROM when the tool is installed and DECOMP_TEST_N64_
 import os
 import stat
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -395,3 +396,14 @@ time.sleep(30)
     rom = tmp_path / 'game.z64'; rom.write_bytes(bytes(64))
     run = emulator.run(rom, 101, breaks=[0x80001004], on_call=lambda *args: None, timeout=1)
     assert run.timed_out and run.vis == 120
+
+
+def test_the_suite_never_runs_the_installed_emulator_and_the_switch_can_be_lifted(monkeypatch):
+    from decompnet import toolchains
+    assert os.environ.get("DECOMP_EMULATOR") == "0" or os.environ.get("DECOMP_TEST_N64_ROM")
+    monkeypatch.setattr(toolchains, "installed", lambda tid: True)
+    monkeypatch.setattr(toolchains, "path", lambda tid: Path("/emulator"))
+    monkeypatch.setenv("DECOMP_EMULATOR", "0")
+    assert emulator.installed() is None
+    monkeypatch.delenv("DECOMP_EMULATOR")
+    assert emulator.installed() == Path("/emulator")

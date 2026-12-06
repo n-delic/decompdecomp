@@ -309,8 +309,12 @@ class _Output:
 
 
 def installed() -> Path | None:
+    """The installed emulator's folder; None when it isn't installed, or when DECOMP_EMULATOR=0 says not to run games
+    (the test suite: every N64 import there would boot its demo ROM, a dozen at once, for up to 30 minutes each)."""
     from .... import toolchains
 
+    if os.environ.get("DECOMP_EMULATOR") == "0":
+        return None
     return toolchains.path(TOOL) if toolchains.installed(TOOL) else None
 
 
