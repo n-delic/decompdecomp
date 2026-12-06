@@ -86,6 +86,18 @@ def test_the_shipped_table_names_installed_modules():
     assert len(table) > 100 and all(set(v) == {'sha256', 'route'} for v in table.values())
 
 
+def test_the_shipped_table_routes_every_twin_whatever_its_speed():
+    # a twin is listed only because its Rust equalled its Python on every recorded call; speed no longer decides
+    table = json.loads(rust_twins.TABLE.read_text())['twins']
+    assert all(v['route'] is True for v in table.values())
+
+
+def test_the_verifier_routes_by_equality_only():
+    import pathlib
+    source = (pathlib.Path(__file__).resolve().parent.parent / 'tools' / 'verify_rust_twins.py').read_text()
+    assert 'route=True' in source and '--slower' not in source
+
+
 def test_a_prefetched_answer_is_used_for_exactly_the_same_call(module, monkeypatch, tmp_path):
     pytest.importorskip('decomprepair._rust_core')
     mod, path = module
@@ -108,3 +120,13 @@ def test_prefetch_without_the_batch_entry_point_changes_nothing(monkeypatch):
     monkeypatch.setattr(rust_twins, '_many', lambda: None)
     assert rust_twins.prefetch(source='c', name='f') == 0
     assert rust_twins._ready('twin_probe', ('c', 'f', '')) is NotImplemented
+
+
+def test_keyword_only_parameters_travel_in_signature_order(module, monkeypatch, tmp_path):
+    # preheader_order_repairs and kin declare `language` and `int_bits` after `*`; the library reads them by position
+    mod, path = module
+    mod.variants = lambda source, name, header='', *, language=None, int_bits=None: [('python', source)]
+    core = Core([('rust', 'c')])
+    assert use(monkeypatch, tmp_path, path, True, core) == 1
+    assert mod.variants('c', 'f', int_bits=32) == [('rust', 'c')]
+    assert core.calls == [('twin_probe.variants', ('c', 'f', '', None, 32))]

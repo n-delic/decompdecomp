@@ -9,16 +9,18 @@ Rust twin answers in 0.07 s.
 
 `rust_twins.json` lists the twins whose Rust answer equalled the Python one on every recorded call (tools/verify_rust_twins.py
 makes it from a sample of the user's own open functions; the file keeps no game data), each with the SHA-256 of the Python file
-it was checked against, so a library bump drops the twins until they are checked again. A twin marked `route` runs in Rust
-always (its Rust was no more than 25% slower on the sample, faster overall). The others run in Rust only for the rest of the
-process once their Python family has been cut off (`rescue`, from repair_generation): one cut-off, not one per request.
-Whatever the Rust hands back (`ni`, a panic) runs in Python, as before. DECOMP_RUST_TWINS=0 turns it off.
+it was checked against, so a library bump drops the twins until they are checked again. Every listed twin is marked `route` and
+runs in Rust always: what decides is that the answer is the same, not the speed (the library's Rust is optimised on its own
+schedule; before, only twins no more than 25% slower than their Python were routed). A twin without `route` (an older table)
+runs in Rust only for the rest of the process once its Python family has been cut off (`rescue`, from repair_generation): one
+cut-off, not one per request. Whatever the Rust hands back (`ni`, a panic) runs in Python, as before.
+DECOMP_RUST_TWINS=0 turns it off.
 
 `prefetch`, at the start of each spelling of the draft pass, asks all the Rust-run twins at once (decomp-repair's
 `decomprepair_dispatch_many`, 0.6.743 and later) on the library's threads; the calls the pass then makes with the same
 arguments (98% of them on that sample) take the answer from there. It cut the 90-function sample from 33.6 s to 32.1 s.
-Routing every checked twin through it was slower (47 s): most of the library's Rust is slower per call than CPython for
-these modules, so the table, not the batch, decides what runs in Rust. With an older library it does nothing."""
+Routing every checked twin through it was slower (47 s) when the Rust was slower per call than CPython; the table now routes
+every twin that answers the same, whatever its speed. With an older library it does nothing."""
 import functools
 import hashlib
 import inspect
@@ -66,12 +68,18 @@ def _current(module, expected):
         return False
 
 
+def ordered(signature, bound):
+    """The arguments of a bound call in the signature's order, keyword-only ones included: the library's `dispatch` reads
+    its arguments by position in the order the Python `variants` declares them (`language`, `int_bits` after `header`)."""
+    return tuple(bound.arguments[name] for name in signature.parameters)
+
+
 def _wrap(name, function, route):
     try:
         signature = inspect.signature(function)
     except (TypeError, ValueError):
         return None
-    if any(p.kind not in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) for p in signature.parameters.values()):
+    if any(p.kind not in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) for p in signature.parameters.values()):
         return None
     call = f'{name}.variants'
 
@@ -84,9 +92,10 @@ def _wrap(name, function, route):
             except TypeError:
                 return function(*args, **kwargs)
             bound.apply_defaults()
-            answer = _ready(name, bound.args)
+            wire = ordered(signature, bound)
+            answer = _ready(name, wire)
             if answer is NotImplemented and core is not None:
-                answer = core.call(call, *bound.args)
+                answer = core.call(call, *wire)
             if answer is not NotImplemented:
                 return answer
         return function(*args, **kwargs)

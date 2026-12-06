@@ -1,12 +1,12 @@
 {
- "note": "decomp-repair twins whose Rust answer equalled the Python one on every recorded call (90 open functions); route: no more than 25% slower in Rust. tools/verify_rust_twins.py makes this file.",
+ "note": "decomp-repair twins whose Rust answer equalled the Python one on every recorded call (300 open functions); every one is routed to Rust. tools/verify_rust_twins.py makes this file.",
  "twins": {
   "accumulation_run_scope": {
-   "route": false,
+   "route": true,
    "sha256": "0d1483d83ef90b95ec59d1bef7212a9474786139e085482f316c4db9f8e23cdb"
   },
   "accumulator_chain_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "9ef92fa155efa831c8cbf64f8160bd8a22c37dca85b73a768ebe4b7deb7e9966"
   },
   "address_association_repairs": {
@@ -14,19 +14,19 @@
    "sha256": "db72934a61ed28a1cf64e5c0c1200c274664d9425e1679f80ef6759d22e6d5c5"
   },
   "address_param_copy_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "55f3aeb85420d12b9d6d66c97d6299c9676783806d866bf5384045eab35d8feb"
   },
   "adjacent_array_store_order": {
-   "route": false,
+   "route": true,
    "sha256": "1de5055aa762078322286e05fe2b1fbb9568361400ed5614673717ed18ea9f0a"
   },
   "affine_operand_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "bc1537921c5f08d9c9e94e3c2fd400ec758768ed008850764de9fa481bfeaa86"
   },
   "allocation_lever_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0382c5f453d77d67227b4e469f93baaaeb6ce122ee0495d5660f71059c9c6e7e"
   },
   "allocation_repairs": {
@@ -37,16 +37,24 @@
    "route": true,
    "sha256": "7cc5b7a5a75f206d159453b3b3ce1ae5553ad9fab3dab2395d93dd0b3090a2f3"
   },
+  "allocator_call_guards": {
+   "route": true,
+   "sha256": "c8eb6273d7491f63cd44a12aaccff6b6f3b494770082c0e3f6aa5a2e2bb0f4aa"
+  },
+  "allocator_shape_repairs": {
+   "route": true,
+   "sha256": "db5374571df1fa127a4ad9e81289b9d6ef0743332a330e99e35f5d209da720f9"
+  },
   "argument_loop_split": {
    "route": true,
    "sha256": "c9eb85c45f2c2ea564af14212858767ae19a4887d647973062a93fa73e5d85a2"
   },
   "argument_spill_tail": {
-   "route": false,
+   "route": true,
    "sha256": "3cb8609591ccb5132cccbbbc1d9a7826ad5cb59c89c7da95d47a7303f9d879ee"
   },
   "argument_weight_scope": {
-   "route": false,
+   "route": true,
    "sha256": "0442afff2a1a51f053611d035090ead6c9e6d9cf118c7b04beac6a6011b70dce"
   },
   "arm_increment_temp": {
@@ -54,15 +62,15 @@
    "sha256": "c615311c16a1d9f0814b0658174d76cdf30762db41572d129d3854879fada714"
   },
   "arm_label_share_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "821b022dcbfee249f1df12d5b2ba9d4584a7a44654cce69eeb12f5dc7b860334"
   },
   "arm_pointer_split_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "38ece611a3a466fc22b0ca199be0da2cd592d0ea6fc47be3754942e3b6fef578"
   },
   "arm_switch_volatile_chain": {
-   "route": false,
+   "route": true,
    "sha256": "649d058888b5d78c385ba9713e4741bdd76b56f6496856b40f0fa37102deec23"
   },
   "arm_variable_share": {
@@ -70,16 +78,24 @@
    "sha256": "5e4f07c5a9ecdfff8f0060c3fe7f386d20ee7603b6c98d62053955ee97220af4"
   },
   "assignment_guard_sink": {
-   "route": false,
+   "route": true,
    "sha256": "5081650e3023ae56391ae93adedd0fad5f37a6f72c9f9c8a974ecf83a131e381"
   },
   "assignment_tree_switch_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "9b80b6668e4548180f284ad52e9a8f746f4be6e59f88deef6bde38f49b8db9e0"
   },
   "assignment_use_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "b6c9f5c8d421ed2e337f204d7d64fceacbdc48f03507ea759ef0b7f49067514c"
+  },
+  "bit_predicate_repairs": {
+   "route": true,
+   "sha256": "7e83f84ffbcb3743a8d876096d54212539caca039abc3d62ddc43033dd8fe94b"
+  },
+  "bit_role_repairs": {
+   "route": true,
+   "sha256": "0ee59f37700dad6ca9c6d28aca8702f6147d4362b6b26abbf406ffa6732050a4"
   },
   "block_accumulator_repairs": {
    "route": true,
@@ -106,7 +122,7 @@
    "sha256": "efadb76ef4bc0a6f3939e7e5c188d9aff53b95e29298aecd7e5e24d53bd5712f"
   },
   "buffer_address_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d549842f852c29617d1af142c5d7ab861653ed41c75f5df379c273bd994cd8ab"
   },
   "busy_wait_repairs": {
@@ -122,7 +138,7 @@
    "sha256": "6c300f7c19850ae25286480e8702a26afea3550a4d3ace8380884c80f5fd4828"
   },
   "byte_increment_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d6e488df04185c53ed74b3aafe745f9a0d5de93d4b7aa1e36f011a7f3a8c9a8a"
   },
   "call_assignment_repairs": {
@@ -134,15 +150,15 @@
    "sha256": "2b10d7fe2b401b39397f8670fd6c35e8cc34d32fb6f993d9625168f54275544a"
   },
   "call_index_split_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0245d496e56e0cb5ad7bafe0f24ed2b4875ea7e93f5c5524cab2627203b19a1f"
   },
   "call_index_staging_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "f379778531caf6ffe0b7918683bf0d3210585873646900f50ef0fb2ba9ac4f7f"
   },
   "call_initialization_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "c60c3b181e106381b6c0e51b0bbb82f58f71abf6b860afc373ecbd293cdadafc"
   },
   "call_lifetime_repairs": {
@@ -154,15 +170,15 @@
    "sha256": "e755721a32f707224748f5f856413569c2ebb9c44c6d81e8c880f2fab029707b"
   },
   "call_result_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "347a345f50bee9ebb4cb472bea8c269605565284da700850457c4f864bc9177e"
   },
   "call_scope_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "c0f67748142516d769a0d84ac48d78a015bcc07aced5712e6db86bf892c30ac7"
   },
   "call_site_prototype_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "65694a6615d831a44fd375e4e3c1b81e9e620dbbc6bdb8c722afd8ceb214aadd"
   },
   "callee_prototype_repairs": {
@@ -178,7 +194,7 @@
    "sha256": "b42b4399880f4616da427f992e6c76aa9f32baa1ded4a41c69459ec377177f45"
   },
   "captured_index_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "9c9ebab8fc561ea41778e7cbb3bf7c43f2061bd1e221ff5fc364ceb7da8910b5"
   },
   "captured_repairs": {
@@ -186,39 +202,39 @@
    "sha256": "88dd029f9cc47d53cb910ddbf1a2d9c97989218cec05f2df4615c2c988b76635"
   },
   "carried_store_arms_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "4825fd21c3ddc3b962d07d39346ffa61f6d98a4878f9fb8f84b2d1d82c515b88"
   },
   "case_split_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0c89e3dd1e9f4b971d7f79afb44272b4cb5c17e6056eb4c449b6bef7aa479a25"
   },
   "case_temporary_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0a103afe035fa333cd86010733c990831828409565c2e5efdef38ce677a5cf6c"
   },
   "clamp_arm_stores": {
-   "route": false,
+   "route": true,
    "sha256": "6553bf37de6d81d49db1a9ad8d126c17f6997b13a27911160ee7ff913cfcdb91"
   },
   "clamp_barrier_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "8f38fcfd3669761a47a754e927edefffa455365fb01006808556108327bbb5c1"
   },
   "clamp_default_scope_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "049fc5601ce6943bfbfa6e09bc786e886ea7f93dfba6260eefe178473e2bd1da"
   },
   "comma_flag_condition_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "116c99c19e84da1a5b5552a5f9bb50fa32b33bcf247f79ce87aa51f20a5fe504"
   },
   "comma_temporary_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "e22da11e5a1f1f4e8dd1fb73c30961aa8521aa01174e3ec37222181c8e3dcb18"
   },
   "compare_arm_split_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d7c4ce648074d6be26ba09f31cb0837becb7610518b6e417321ffbf5bf090c92"
   },
   "compare_load_stage": {
@@ -230,7 +246,7 @@
    "sha256": "2de7688e5c7548e440a7e79ad24e7b45642581b54d98bd93e67f66765162a519"
   },
   "compare_tree_switch_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "b6d5d6a1e24e4493bceb3392c4b11b94cfe95db5767b909b5f8d5b4ec9dccf97"
   },
   "compared_load_inline_repairs": {
@@ -242,19 +258,27 @@
    "sha256": "9e3736b48657bb6b0a0953c89cb544a16a46d5008447125553f657d8d174ac07"
   },
   "compiler_phase_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "895defd36c12eb00a243205ac820740b496a11c60d4c2b93c82531eb10a637e0"
+  },
+  "compiler_shape_repairs": {
+   "route": true,
+   "sha256": "73f1b69841257510cd9b315233934ab9f37a8289d113a9be154bdeefcce0a5e7"
+  },
+  "component_index_repairs": {
+   "route": true,
+   "sha256": "e76d240458140caf45fab13954a68ee3f3d3683a1724cc8e9b25239f31df3a6a"
   },
   "compound_global_update_repairs": {
    "route": true,
    "sha256": "0c0165441bd05833e66810d88ee139713b1922732bd59fe9f226656ebf4005d4"
   },
   "condition_table_anchor": {
-   "route": false,
+   "route": true,
    "sha256": "7bbcb6259fb26e73133c3b008c17a6fc7f923371534a47633c47a821aa7359a0"
   },
   "conditional_ternary_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "9796039198a63a19cd2696a21c05bf3973d3b9f31be8f06e3198911a10e63117"
   },
   "const_read_inline": {
@@ -262,15 +286,15 @@
    "sha256": "d6f3df8a63d8404a2c9e280c680896384baf71350f8a3f1e49ba824e074fcde2"
   },
   "const_read_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d0cdb890b5629874b7d15224f85b4b2901b8054adc8737d4362310d56936028d"
   },
   "constant_exit_return_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "106680aae3f2f6ecffd336bd154a13ca5d0cd1c7c804038a297c6be50733c771"
   },
   "constant_pointer_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "7212ad9a492be1c90e91226f2bb96e0cf2fc05bb045f12fdf7ff6845884fd6a6"
   },
   "constant_store_bracket": {
@@ -286,7 +310,7 @@
    "sha256": "69099e32ae27d3ebb43147747cf2803275c63ce16a4ed3816ff12e5479ac228f"
   },
   "copy_back_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "9a94f618fcd7fa5cbfad78cb2cd65c633150511deed80ddf9439655ddabd169a"
   },
   "copy_lifetime_repairs": {
@@ -294,7 +318,7 @@
    "sha256": "6e7884ca8c8c87ecee85822e6b0235d80c65bffa37ac7aff3eedbb9ad4d35463"
   },
   "copy_sink_after_call_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "18b4e3fe94844978c8029ee592d72686e19117d41621ba6cfb34a72dede9c33b"
   },
   "count_lifetime_repairs": {
@@ -302,27 +326,27 @@
    "sha256": "8b1548e033d35cdddd83893c3ef972161d8668e832794a011f35fe6d27cb7b5e"
   },
   "countdown_guard_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "7684ec99ab92bdf2c4daa650e9fe23b66988841b3a2b7a7ffdcc5e095bc3233e"
   },
   "counted_call_loop_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "09faa6f00a5d4051a5dd2d0e75da5a41697d521a48fa73ba73853e79414333e8"
   },
   "counted_loop_shapes": {
-   "route": false,
+   "route": true,
    "sha256": "043f1e7cdb64ae7c995dda2ed279e0fa5834bd4c400ed896864a2fee4903f0bf"
   },
   "counter_append_scope_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "076fdbb0cc96380a73634be433c5299cab43698166660b1368d9dd15c3709017"
   },
   "counter_companion_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "da5a51e5699927bc256d5060aab1471ba44ced2dd736c575c2e8a62a4dd7decb"
   },
   "counter_derived_offset": {
-   "route": false,
+   "route": true,
    "sha256": "8420fad198a2bcec4bef34b379aa43edd502ce7a29bcbbef326e5aae021cc428"
   },
   "counter_loop_repairs": {
@@ -330,7 +354,7 @@
    "sha256": "2eba2f78a3159df8ea5de858f22ce112e34b739bed8498ace19d2027359e00a6"
   },
   "crossing_scope_unwrap": {
-   "route": false,
+   "route": true,
    "sha256": "864cd9cba78ab07a5ed393d225d7f320b60f47f5ac59c26206a878bab1961add"
   },
   "dead_local_constant_compare": {
@@ -338,11 +362,15 @@
    "sha256": "d9e7fdda3ea54e38f49f6787a72bba5bbda2babbbf6ad1444c736c2c5506dc26"
   },
   "dead_local_stage_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "b7bc895fc7c786724443fc3323d32d23fb81b397b9557049bc80222529b14c42"
   },
+  "debug_boundary_repairs": {
+   "route": true,
+   "sha256": "c7c5cf2f14022630efce0e605451c5f139137361a01266617276334d23e93479"
+  },
   "debug_initializer_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d2b4eda0f314ac5306d2219ea9658f59d8a2c2039084db168f9c3c3e537b10a8"
   },
   "decision_address_repairs": {
@@ -357,16 +385,20 @@
    "route": true,
    "sha256": "c5d8bd7e3a3a4497c6488d62cb1ed57358f65b2045cf34d9911ddc75a784d2a7"
   },
+  "decoded_byte_repairs": {
+   "route": true,
+   "sha256": "00787532b7d6d01d44514e163b55f5cd583ddaa0a37b16c975ec7e23e7c74f00"
+  },
   "default_arm_goto": {
-   "route": false,
+   "route": true,
    "sha256": "bd730681d4c513a409cd5d5978dc4d70c491e8af19db8e11d6bea712b9006ed9"
   },
   "default_else_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "30e8f3e6114ae01d333f62b2cd01dd0183de655afca4b786b6b95a3783c10e41"
   },
   "deferred_store_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "232da783d40be51018f23b149da8df2a010c23ffed971310762173e54596a283"
   },
   "delay_slot_duplicate_repairs": {
@@ -374,19 +406,19 @@
    "sha256": "13b5faffc9657374d9f23f9eaad34952b3f42e4dea5898ba477e38453f01c7de"
   },
   "derived_pointer_fold_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "f49328dd1029fa4bb9e6f08c5c0312b34eb053078b1f1e585b039550ca584448"
   },
   "disjoint_local_merge_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "398ea4122e9c6a428dd20fac94d1b37b8fdf540b8425920c886aa0f28d509dca"
   },
   "display_cursor_record_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "1bc9a539b937385816ee880781db091ae02208c1ee21c9382d6ead47535af061"
   },
   "display_value_stage": {
-   "route": false,
+   "route": true,
    "sha256": "cded09c4c4bb8df183e01a600c5624f4383ed052a7ab6fdb8b6e3f3e1d317559"
   },
   "duplicate_return_node_repairs": {
@@ -394,31 +426,31 @@
    "sha256": "d212a9e5811ff918b56c4fc5e08ae2a791a7f444d51fcef4d2ad08318ee3d5aa"
   },
   "element_update_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "a9734f01cf9de73ae831fd5d28498b7e3992d570b90eb90e86ffea42f40ab5bf"
   },
   "entry_base_init_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "e2832d7691d6c4f03d841a20a903dd950ba84b1f9cb7b82d41cb82d4d53d37c5"
   },
   "entry_parameter_copy_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "c5502b467a4d730058d129c678a2f6dce28b0ae423e6c109423a21e82104bd8f"
   },
   "entry_pointer_capture": {
-   "route": false,
+   "route": true,
    "sha256": "1d6b772ddaa106688351d2f6701b6833d8f26dc7db5bc545024f0efa9843236a"
   },
   "entry_scheduling_scope": {
-   "route": false,
+   "route": true,
    "sha256": "781967d89fcf3cb31a72232b21fd9e95b8632b5cbad03058d899a4f100f653e1"
   },
   "entry_scope_split": {
-   "route": false,
+   "route": true,
    "sha256": "3501aec6dbab3b0f6bd399bc9817ea9bc390ca1c46a8e12423efafb0efb1987d"
   },
   "epsilon_predicate_order": {
-   "route": false,
+   "route": true,
    "sha256": "c16aeefb40584bce7fc24c3218d0646127f97e8d48610fb146e320905c558f4f"
   },
   "equal_value_flow": {
@@ -442,7 +474,7 @@
    "sha256": "255069cfa4bd898f68f2600f3c9ee195c69f02af301486d3a00af2b1c041d913"
   },
   "field_load_hoist_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0bad161cbe1d84f5260ae13b577e9b1f70a585a1543bd1fd1ff399b20f2610c2"
   },
   "field_order_repairs": {
@@ -450,39 +482,39 @@
    "sha256": "957a11c6eab5dd8458a199305eb787336b29fa527934e79f83b64297cfb62358"
   },
   "field_scalar_stage": {
-   "route": false,
+   "route": true,
    "sha256": "37c43467b6adfdfa63d4293865dedc145e0869f3f3935e3f514a45bd49bcb9f1"
   },
   "field_struct_view_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "e7c16ab43a7d80e19ebdfc2ad03198273ef97854f3a10014652d903a43e91c04"
   },
   "field_width_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "cf6d592fea41de4c37dab19fe9a5df05586d5d118662e58113daf5737e58b2df"
   },
   "flag_returns_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "02b2c4a15ddaa3a38c86d77f61547906652eaf6cb4a45a6875d6b29d16262df5"
   },
   "flag_word_bitfield_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "34728ec4a6f69e397d27a181d1860f20fea557be6e4b5ede807d88983475a6c9"
   },
   "float_bit_argument_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "a89c093bbc7f7a5435fc6582d92064af43b0ca1c806a2c1ab670ada61c53b445"
   },
   "float_constant_loop_pin": {
-   "route": false,
+   "route": true,
    "sha256": "5874a3804e6f507851519ec8b1a151daf98a1098465d8058d05a7586a0e369ff"
   },
   "float_forwarded_argument": {
-   "route": false,
+   "route": true,
    "sha256": "4b8772394df17faaa41916c85f6de6fdd05fcb1244f65c4ffca070ce56cb60a6"
   },
   "float_hold_reuse_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "65a53531d2e9d60d7328be5b9568d18aebd026e7b848ce789dfa52d7c513857b"
   },
   "float_intermediate_repairs": {
@@ -494,43 +526,47 @@
    "sha256": "4dd107dba2ca31a1d82e570fbb969dad8bb4a5ac8c2acec1c2fa8c3d4102d622"
   },
   "float_pun_depun": {
-   "route": false,
+   "route": true,
    "sha256": "f312e322caa078cc510874323f98be3594763576d1077bc57acee0b9d120af38"
   },
   "float_record_copy_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "607d37c3e98979ed1e5a7eb00a39655baea90c6f7b666e895069934b6c710edc"
   },
   "float_register_argument_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "1e4b02649d6a849dfc52bd2b8e81a0e4be8b13dd2a8a39ecbb397ad5902c9003"
   },
   "float_zero_local_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "28d2b29e57f07ab3616cf50b9d963cd22b67b396aead51f38c7c4841b0320d3e"
   },
   "focused_lifetime_repairs": {
    "route": true,
    "sha256": "8567ecaf9895479dc82acce108bdabde0ffce45637a89b84d7d672e163700732"
   },
+  "formatter_repairs": {
+   "route": true,
+   "sha256": "873994b7e469eb0de3910aaa1f68f6603eaa051766642eecca7b509abb841a94"
+  },
   "frame_padding_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "1fed46de8c9633a71048243b20718f9b01866c0fa737eca1f418183895f31cd2"
   },
   "gbi_macro_commands": {
-   "route": false,
+   "route": true,
    "sha256": "6c47c0c6103eb063011fd9ac4470f8ad348d6252270ef28bb4f2771f70aa8f4f"
   },
   "global_array_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "8d421fec06a4aa0e29422919433579a84e45577266dc1aa6e8df57dfe3a1efb9"
   },
   "global_field_load_stage": {
-   "route": false,
+   "route": true,
    "sha256": "0bdf941155cd1bffa3ecf5e1ecd829a957bfb2b6c78eee11ad7b8d76bdd73008"
   },
   "global_identity_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "61291d6b915bedd3e36f81b1beacc7f1fd1e6b0cd58dd2dcb67f3f989c4af833"
   },
   "global_pointer_local_repairs": {
@@ -542,7 +578,7 @@
    "sha256": "9838d6a647073b28b1be1973699173b735d0eb657f69135304490ed0eb20e470"
   },
   "global_record_copy_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d5b44c0871cb29757e64c65f72710a36e12c2dca6052afa73f00dde14a936c1e"
   },
   "global_store_repairs": {
@@ -550,27 +586,27 @@
    "sha256": "770efe1abaffc43f6214f86d7e3e0052fc35221f7b2994fe65ddc086bbc803e8"
   },
   "goto_loop_invariants": {
-   "route": false,
+   "route": true,
    "sha256": "6714a0a69b1d7c96d9b6dbfe90eb38456224894c1c6d6f5bb2818fbd01b5b282"
   },
   "goto_loop_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "641730f5832a382bb8068b0f1f9d1da76986e2cb77df66d13170d82376b12781"
   },
   "goto_structure_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "b353bb22d9dfb2a624713d8b15ada1877fc5353daec10c94de7eea77dde7d6e5"
   },
   "goto_tail_order_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "8c99d96ce6484938f990dadb03f00a2bedad832b4de1e867fe329823c8e26fc4"
   },
   "guard_copy_cse_barrier": {
-   "route": false,
+   "route": true,
    "sha256": "af48bb308b74cfb41bfea1392518f33d7cc000f9321affbcbf54630d0bda3392"
   },
   "guard_inversion_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "cae7608b85850067f9889f5132d8ae13d75a93250df60f408c9aeb512ae509c9"
   },
   "guard_shape_repairs": {
@@ -578,7 +614,7 @@
    "sha256": "6045e868bba1d59a7d727a540c0d9ea5dce35de078f99021bfa977421ee85159"
   },
   "guard_temp_sink_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "aa2dd35757139e1f8b11bb5ed7c00e5210d7cd06d6ede407ab39568a44499b9b"
   },
   "guarded_call_repairs": {
@@ -586,31 +622,31 @@
    "sha256": "f022e83bc119d1256c45466ca7fa6573cba838ebd7ae315f9600f0663e70d74e"
   },
   "guarded_do_for_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "054b2a699fb05890574a9d1e10c3c5698d03e95de13a9a34d0e6f57f89935217"
   },
   "guarded_increment_sink": {
-   "route": false,
+   "route": true,
    "sha256": "fcc537619a8088fa949c037652ce8467d784a695d2ccbf3d1d538744f1132abe"
   },
   "guarded_pointer_copy": {
-   "route": false,
+   "route": true,
    "sha256": "c0a51c84fc1cabaabee2cc5059b9e12225103141c3bb9bccd7bca0fc8f5d3706"
   },
   "halfword_sign_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "3568db3597f82be5ede145cbc24fd2b2a5cea6e8ff69f0ffc0da3af730702b4d"
   },
   "hardware_operation_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "7744928c286d8e8066c6f63550fcadc8fa056d670bc66ede6df8b6424a78f050"
   },
   "hoisted_constant_loop_scope": {
-   "route": false,
+   "route": true,
    "sha256": "e276476aa174960cc072c09303e518f1a45ef61d5eeb584e1af29b37975e2cc1"
   },
   "identical_arm_collapse_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "014d39a7cd4612db56a1d5228c287c490d908fe18b967409152d6453fcd50dd7"
   },
   "identity_lifetime_repairs": {
@@ -618,7 +654,7 @@
    "sha256": "1925c0f96bf0428ae59bb667f7e73d58cc1103d0ac8992f2f58330f37cea65c1"
   },
   "if_tree_switch_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "958b507eeaa6b247771a3b2871636a2216d14b397629df8e053da6b14e772276"
   },
   "increment_expression_repairs": {
@@ -626,19 +662,19 @@
    "sha256": "7bbf09c42fdb9e96dd6502c8fd5d1f859ff09f594364487f3bb4cbb8345b9e80"
   },
   "index_shift_spelling": {
-   "route": false,
+   "route": true,
    "sha256": "82aa5b0031e573cf2cb1da968ff971581388029f41b742a96dc9aebceec9d6c9"
   },
   "indexed_record_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "ec692f48799eb6e916ce1ac87c504cdb8b6f74d60bc9222575e2d8f322bc4d68"
   },
   "inferred_layout_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "51651b11fb2a3ef16f879c1f68120bca47b253d4b14f10afb83132e0d4d23d0e"
   },
   "init_placement_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "b7d468b3fd96f9fa5f7354ba2931aee0240ada8a6c62237934373a514875f1aa"
   },
   "initializer_clusters": {
@@ -649,24 +685,28 @@
    "route": true,
    "sha256": "0830986ff309f902401d5a016801d20abcfbd92e5bbdeb0e9b5c7f82c4949602"
   },
+  "integer_constant_repairs": {
+   "route": true,
+   "sha256": "76a07e3f8391c7bc4ba875262daa2c0bb645fca39db85188917cf889ad4d10c1"
+  },
   "integer_lifetime_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "b3d7ecc3a370d54da37895545835d162841fbc964b6007d1cf230e66d02405af"
   },
   "integer_sum_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "6ca856720cf177d8c4dccd4aa0d606d7643ef0c9f905d4d117399a192c5f0faf"
   },
   "irregular_case_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d5cade84b17f3d86ade1d481f072b0f34b502f8c9d1e3916d3ca613e46ea23e2"
   },
   "join_clamp_sum_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "b8ca01234faed5ce08ab56af1ca52f19c2b33480ab197e997fbb0327fae85c08"
   },
   "join_copy_sink_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "f2f71465585938e7d8ddc5add0c9a16bb067dedf70c064d0bcf429a10722da5e"
   },
   "join_store_split_repairs": {
@@ -678,11 +718,11 @@
    "sha256": "ee7958d0d61e0a2e3b046fa8625a6efeca4dd5547ec7e94eef6062d0033df7ea"
   },
   "known_bit_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "fe81191dbb45e0895008165043cdf858341154925bddc5ded7733e230bc5d57c"
   },
   "label_entry_initializer_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "3150c47b8ca4dff308ca17c0c9fc6f8d594c9cc034e0702810d1d14265e3a0bd"
   },
   "later_local_repairs": {
@@ -690,11 +730,11 @@
    "sha256": "17802211af3255f8f4489c5314b1a8d1b024f5a51874572fb7906e1bc1e7e611"
   },
   "leading_parameter_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "9999e4bb5d2f43fb91ee069c7fd679e51f67099a2298398567f96fc4f61366c8"
   },
   "leaf_frame_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d433ed0cc770c8ca146d603215096f7048ec665bb1634ede7c171c08c9d13896"
   },
   "lifetime_repairs": {
@@ -706,11 +746,11 @@
    "sha256": "f2ee4329eb46f4318e059507460bd000e69ad8bd8226e340b510e47de7f656ab"
   },
   "live_return_address_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "b81e3a0ca13cdae75b5ec8908328cd6e15d5c41766b1a77cbbdf75b71326c0ea"
   },
   "load_pair_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "dd9ee21695c58f8df6ba81e512413857daa7bd38e223a60348ae6bd6e9c63bfb"
   },
   "load_store_order_repairs": {
@@ -722,15 +762,15 @@
    "sha256": "51a79e547b899dd34e2e130df8a7460999d3c619c23e8ae3261d9344560c5bb7"
   },
   "loaded_pointer_reuse_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "9a1c914970c124a046e963595ecfc80243c3edd8bcca313a69b3283d4e05b25f"
   },
   "loaded_search_fold": {
-   "route": false,
+   "route": true,
    "sha256": "4bf7130084cab357389caef1ca10810e2fc69c599d0199a7d3b56f19be101ab6"
   },
   "local_inline_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "541e3783b2b58dd46d5fc703d0218bc1e9c5e4ca7229c6a8a914d903fc6a0574"
   },
   "local_widening_repairs": {
@@ -750,15 +790,15 @@
    "sha256": "818303e89fad8559760aae766725a8c8e1bbee5558d9d9ee83d0c3fb595bd5e6"
   },
   "loop_counter_value_split": {
-   "route": false,
+   "route": true,
    "sha256": "5ab0dcd5939f98f928d2fe72f85a440002d814936f4653f02f24f8d40ebfe7ad"
   },
   "loop_entry_reset_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "f10f41fc56b7c5868a17f63d69a6b50bae7fc71fc2be0a1c023433162f6c6076"
   },
   "loop_exit_value_block": {
-   "route": false,
+   "route": true,
    "sha256": "f6b4c05ef42a3e83b624405bafce553de1fa7dc53154759cfe220bb830ec10f7"
   },
   "loop_global_base": {
@@ -766,15 +806,15 @@
    "sha256": "9783aa832ed48c730e2047f5fed858768c6bbdbf5b8649298719cf62e16a873f"
   },
   "loop_goto_form_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "3dd6d1fb423ea52916a583c41a01203670b0e14de2f1f3e8af80df2133c47325"
   },
   "loop_guard_storage_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "100c5fe5e6af0395055113e6abe121078e201b75b340bc602ca8a2b248ee4235"
   },
   "loop_head_giv_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "201d3524e6e0046dde79f13f5e221b21e12dd96a2c77ab091368dbc4951a822a"
   },
   "loop_index_inline_repairs": {
@@ -782,7 +822,7 @@
    "sha256": "1c2018b7f1a15cf16552f76d2bb0d2fda77991b24ed0c1d1a613b870263702d9"
   },
   "loop_limit_reassign_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "bfa733a6922932b3edff8f68a1cbd5fbcd00bebed5c7264d48363b9d79027d3e"
   },
   "loop_param_reuse_repairs": {
@@ -794,35 +834,43 @@
    "sha256": "d44bfeb146c8a4b826bcc77b91ea2e10e3c13e1f8f170422add68aa844672a82"
   },
   "loop_sentinel_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "58eedc0e757e7bd299989230783b1b722bdbef717164e6775e39af04eb2d8370"
   },
   "loop_shape_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "60b49117b06700e213130d1a6a10971fa4984198826abd058f9f9b63bb73718b"
   },
+  "loop_storage_shapes": {
+   "route": true,
+   "sha256": "1bed2d811577eca1d742074a6d0f3e3d5513b8bb4f7e4c777401ac8f82bef9ce"
+  },
   "loop_tail_update_order_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0ea3e0a7d76ee7f043e47fd590faa41ce51a83337ee43f4a78c2c948afa1517a"
   },
   "loop_top_label_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "288890b66f01601794c91f340d3dba6f250f0632e0383757ebe788481c1e9c73"
+  },
+  "loop_weight_repairs": {
+   "route": true,
+   "sha256": "a2d50cae00ec6411b2b936e19ec3166f52d2407a63bbb63da069ba289e1d745c"
   },
   "loop_weight_set_repairs": {
    "route": true,
    "sha256": "e02070b3a58e8ecf8447cf633644b3fe538b35d395d7025555ae84c96640aae8"
   },
   "m2c_spelling": {
-   "route": false,
+   "route": true,
    "sha256": "459ce8a6fdee47a4149fbdbf30193e8c357fd2de63975ced1f6a51f48942c5c4"
   },
   "macro_address_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "36a7448d9284e346876f253907c1c5addbde5625055059d1c06df929d0b1b1c9"
   },
   "macro_scope_weight": {
-   "route": false,
+   "route": true,
    "sha256": "cc41755eed13a8bc8007d66a0d166c8f033250371b51a9a0991b8db44f60f452"
   },
   "masked_byte_pair_repairs": {
@@ -830,19 +878,19 @@
    "sha256": "cdcdbed81496a0236247b2e1b571f696b5d791c97312f85cf900965f8acdeaaa"
   },
   "masked_counter_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "bce33a0e58dbefbb55b734749e0be9ab735e1f93eebef0d91bd9318a394250c6"
   },
   "masked_flag_test_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "bfb13985fb59fbc1a3b4eb8f40b1f2d26f9042f8745c23500dca2c4ff7555806"
   },
   "masked_range_equalities": {
-   "route": false,
+   "route": true,
    "sha256": "c655c6cf745d754d1166a0a1199ba5982979a8bc1c6b739948b655a7a7ae9d87"
   },
   "masked_reuse_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "234b1c2829ebbed069f37fb8bf0fd86228ee59452d0ec4c8f182aac81bb30b91"
   },
   "match_followup_repairs": {
@@ -854,7 +902,7 @@
    "sha256": "f533bd589d65c2e5498fd43189b3c76a3f3500959f52dee96a7363bd5abe7590"
   },
   "matched_prototype_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "44cf46e23c5aeae3fb44c4609afa74ca3bb64e9cf2f3bcdcc448a48c4a24f06b"
   },
   "member_alias_pair": {
@@ -862,19 +910,23 @@
    "sha256": "8faaf610702857a2c472c4a22ae3755078adccb1139758c5cddb7f1527ac1ab5"
   },
   "mips_float_local_reuse": {
-   "route": false,
+   "route": true,
    "sha256": "0fc60341c8915f639d5ef17773ee62e276d97a4782c956dd920dd733d3d4020e"
   },
   "mmio_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "a629dfde55762f9a2abdb4ac165556f9199cd88f0fa594463f0d361ddccd49d7"
   },
   "narrow_call_repairs": {
    "route": true,
    "sha256": "a7df1e4046f45e4aa5e3d75755ac7ccc13101dbb369123192f727016382f3a5d"
   },
+  "narrow_chains": {
+   "route": true,
+   "sha256": "bd4594e09b9d666cce0c49184fdf1b22ff6bde7c3630198a9bff6b96ba3b0215"
+  },
   "narrow_count_copy_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "afd69afd0e90045045f7e5a7fff0d5ee1438692ca76f8e414a9fdb8534cd2350"
   },
   "narrow_expression_repairs": {
@@ -886,7 +938,7 @@
    "sha256": "bee5fdf532d969f45d498156033d92aa562d7965440565d2b644ca257d3cccc3"
   },
   "narrow_quotient_local": {
-   "route": false,
+   "route": true,
    "sha256": "5f9949cb196054d757e3e69f497af51d0a8df841a4c6846c3ff793a5a5f8ce33"
   },
   "narrow_shift_repairs": {
@@ -894,15 +946,15 @@
    "sha256": "d2d0595c5bdd807054c3d0d05eef000b6c759ceeb7d1a5459ff0b545dcc4c45b"
   },
   "narrow_store_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "915d5d15883bd7a1592cdc105fbeca5ac0aebdb7b5f69732c70712645a4a269a"
   },
   "narrow_test_share_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "79d222af2dc438a4f40d4fcb841b3236aca84007ce75271aed4c5c6f25a87b40"
   },
   "narrow_widening_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "41607956bb9c92305f28bfd6186a76c8c64d2827121357c3bbcbb049c98ceb16"
   },
   "narrowed_call_argument_repairs": {
@@ -910,19 +962,19 @@
    "sha256": "f60f7ac8c9890aed7395bb53fd1fa220b306a4628729623bc7cca5301c174930"
   },
   "near_match_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "b4e5b3f787d9a6962ca8485e7f393362694163d8ae76f961db3bbdd3d0987486"
   },
   "near_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "65deb14b8df9bfd49fc6a40e879bf83568907d1eb881735f39eebd70ba73784e"
   },
   "nested_guard_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "1b6ebec3842c6d6245db79bf34f7de1d1800649511474e2af5b8ed9520778568"
   },
   "nested_join_hoist_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "46744baad02d3c6b94d8fb875a824a0f6970245e8b585f91a2280eaa3e2be00c"
   },
   "normalization_repairs": {
@@ -930,19 +982,19 @@
    "sha256": "83f611b0948c12736f46747e97e8216d7fe8d2e857abda8cd0bc521b8ecf91b1"
   },
   "observed_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "48480a0ceaa9d357d5387767e1deedf62c1170a27b6f61ed2d13e71042f0f2dd"
   },
   "offset_base_local_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "15fb4a8f4dcc32657a7036dfad1d79af0309c8dea35b8841acbcfeb773e326c4"
   },
   "operand_order_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0a9e45ca81938d2856ebe7747431b89971e13862b2b034756c2b3ab1325f5506"
   },
   "opposing_float_bounds_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "088ce834ce9fdf01f1c8d048256803ca02822d2bd0af62543047bcf9ba9abd41"
   },
   "or_chain_order_repairs": {
@@ -950,11 +1002,11 @@
    "sha256": "63066c4a861edf01d77d7a89f6095cf02c1bade2b1fcd4a27034be7f1d5bc497"
   },
   "or_constant_stage_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "9ccdfd89a875ea643738f29dfb1e98ed03b034ff8c39ee6856e0667dd4731ee4"
   },
   "out_of_line_guard_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "bbafd50c3cd6a8c3ad81a5de65fdf85461ab2b555d4e800ad94beb1c1b4a060e"
   },
   "outer_cursor_entry_copy_repairs": {
@@ -966,7 +1018,7 @@
    "sha256": "f5cc02eb31f9542b55cd2d790d90ad9f27a0be99ccbd70256b07c41cbb67ab85"
   },
   "param_address_local_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d24140eb42472127d0e40a69db64271471da2b7fbe52b40a96618916148d162b"
   },
   "param_loop_carrier": {
@@ -974,7 +1026,7 @@
    "sha256": "251bf30b624e4195083f26e18254ebb09836dbb6b0f7db2432845fe0a17d797a"
   },
   "param_mask_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0bd43f71987958d214dfb83678267f09720c5674d464211832af80274547b379"
   },
   "parameter_copy_drop_repairs": {
@@ -982,12 +1034,16 @@
    "sha256": "3050ce565f33665c921e447ac48681e52fd933de2ba6d80b6d62e1c309dd948b"
   },
   "parameter_mask_drop_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d50a408e6b64041a4a1e1cb10c5bc1b049f8889b15b3c868f7f9a4cecd7d9c74"
   },
   "parameter_shape_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "c92bbfbdd20b9da1fe4d0d91cad1c11c008304deef7e5be47d1fd94cf42ca47c"
+  },
+  "passthrough_argument_repairs": {
+   "route": true,
+   "sha256": "28588b85a91a1b609b4bf9b075de88569c2619e07dea342b75aea174b5763be6"
   },
   "pattern_repairs": {
    "route": true,
@@ -998,11 +1054,11 @@
    "sha256": "a9bd01fdcc0b73d1fb524c4d06419b6532d5e6f2ecb408d8c7b3fd7bdf45cc66"
   },
   "phase_storage_split_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "6550fdc1db2b47c8b4879a423d983c439162e1b105dfd567f9b37e0364400aa0"
   },
   "phase_union_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "f3bac1e49dd916dbf071adafbb3c445dbbca992607d0af79069f5092c59b8564"
   },
   "pointer_capture_repairs": {
@@ -1014,7 +1070,7 @@
    "sha256": "f009cede07a6548a0f3f4a87d725304a87ee6f87678a525a1db47b097e2eddc0"
   },
   "pointer_local_merge_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0ccf1d8ef3ada95749d6f4aaee646913ff925c2df2ab923adacf27314e3e630e"
   },
   "pointer_pair_repairs": {
@@ -1026,19 +1082,23 @@
    "sha256": "40fe67be9eb50cd5b340c14554b27cc2a8a971227c03420d3090137e841828fa"
   },
   "pointer_scale_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "2ae768af6640ee93ccdb1da292b4c1b93ce77eaf8f9de1aedfdb1f813e8933c0"
   },
   "pointer_walk_index_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "187dad2e23d25bb582ca3ef649a6110f6c2694d492a5925098d11a13a22c4587"
   },
   "post_call_capture_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "b8e74f614379737c43f98929d85abf1ac5d9900323c57e925e56c30024364cc1"
   },
+  "preheader_order_repairs": {
+   "route": true,
+   "sha256": "61bdcff83025a6655b2dcb042699456deb4996e07604bd792f24dd8d4fe94a26"
+  },
   "preheader_run_order": {
-   "route": false,
+   "route": true,
    "sha256": "94faf97d270158d9eab1bab4d657b0a65c85ddf483621831268175cd46df7af6"
   },
   "prelude_pointer_inline_repairs": {
@@ -1046,11 +1106,11 @@
    "sha256": "0b5d4d0db9c91e33e4e7fcd24803493c8a3a3e77e23cc6d9ba62d91277ee029c"
   },
   "prepared_call_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "aaeec81c2809f56fe102d33726c0e169c3a993c5308ed1bd950e101b1be50f90"
   },
   "product_operand_reuse_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "8a4859a5383703cb3d45fa6e7561a37f245c3769c301bb35f1e391db952f3d71"
   },
   "product_shift_stage_repairs": {
@@ -1058,11 +1118,11 @@
    "sha256": "e2509599e920a5f7c11f9b3b53fefc58e16471bd1584b89e1b35542f3843a4e8"
   },
   "product_temporary_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d736d26c5ee300b1a792bdc57533c274485ec6add6b06ca0d56d7c0ceae6d359"
   },
   "queue_cursor_index_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "5733a283ade13775e78f184e0d19309163103eceddbb2dcd963ebd4fcdfaf5fb"
   },
   "range_assignment_switch_repairs": {
@@ -1070,11 +1130,11 @@
    "sha256": "a750b489e3f31eecdf618a482c1a23605dab0a4f94f346a8d299210291afad7f"
   },
   "range_case_switch_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d4dd459c1de62d086a11afa12196a786d9dcb4df60792d091f2b79f10838dd0c"
   },
   "raw_address_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "8c708f1bf4bad1f7e9fb1ba41df4dfa802540d2ae33d5f34a0f58b886cf03821"
   },
   "read_before_assign_repairs": {
@@ -1098,11 +1158,11 @@
    "sha256": "6cc000b63e3c81ca3ed27b3e0e023ce3e4ac7a5854d9b6feb7aaf416f1ac59c2"
   },
   "record_store_bundles": {
-   "route": false,
+   "route": true,
    "sha256": "2b585bc8980c77cabbb407e9f11d93ecdba75b5e7ecb20b8a1389209ec26e635"
   },
   "register_carrier_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "ee83aec5873070f4d7b31e04238c41afec983f02aee70a6d51ddd1537ebb495e"
   },
   "register_repairs": {
@@ -1114,19 +1174,19 @@
    "sha256": "593ac11396ca7fc291f6d276c87ad5eb8dc4c7aadb18abc7c9bb5fd575dd08fc"
   },
   "reloaded_global_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d045d1573476c20285c08795b2e750b2769db0a48c6bd65a66d054a9eae82e35"
   },
   "result_debris_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "47e6c74359551c7d11a0b12efe1217e21cc0447352d3958cc5a96cbfb0066abc"
   },
   "retry_goto_scope_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "35400eb8eda9228a2976ea9d7db48b4a10f8c2d84f7b7c74b373c1347fd7dfe1"
   },
   "returned_flag_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "3b88e0426a8ee2cdc9b24b7da762f757d1ea7cf37e9243a0ff6de2932c1e0892"
   },
   "reused_counter_split_scope": {
@@ -1138,11 +1198,11 @@
    "sha256": "28e78d30cb3856179e3fe7d0f1e743af4f5878871484eea522430091964479ad"
   },
   "row_subscript_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "bb9900e14c3c4ad9c9403e397bba2b0e46fdb8fe525fee3c1e832be8b26b115f"
   },
   "saved_register_argument_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "43b6ef39fbe4942ed01823158da941131796b048aa022274c3ebba72d055e4da"
   },
   "scalar_normalization_scope": {
@@ -1153,6 +1213,10 @@
    "route": true,
    "sha256": "f3f64c98a0232e7cc49dd6a9197c4467112470d225d27247079d7eb828eb4197"
   },
+  "scalar_storage_reuse": {
+   "route": true,
+   "sha256": "b5fdd8dd30f71cfddc7795a5d76e47d6fbe340ad89ec4862e3ef8c55b52c52c4"
+  },
   "scaled_size_inline_repairs": {
    "route": true,
    "sha256": "e31ab47d345ddcd896ea84b4b1e6a95a7d05dc7e76d27c374b863c64d6768598"
@@ -1161,40 +1225,44 @@
    "route": true,
    "sha256": "d7f905ce85b93a8b677a094c3eb5e03a32d5d8f75873298fddf5150080599a4c"
   },
+  "scope_topology_repairs": {
+   "route": true,
+   "sha256": "e6e881602e0dce9184d92b1fbbc0fb266cfdb5d5529263eb2939367f5e06bc31"
+  },
   "sdk_io_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0992dfbedb4ae763c0a7c5e467caf02a6d9bfd66df6590d73b27ce9247adbef3"
   },
   "sdk_shape_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "e98bf1bb635c8dbe2e72d8c6280a0645557179cbe073d80aab3fec4a65ba8ddf"
   },
   "search_exit_loop_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "4009141afeece8a95873708d314cc0cb9cab137b18f89769bdc7584ad8229f0e"
   },
   "search_loop_field_reload": {
-   "route": false,
+   "route": true,
    "sha256": "a6e30874c0a3b8ca6bae7860f7f44e8f4ba9fceb21532ab92928561b0ca996cd"
   },
   "search_loop_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d15dc4cf869a8d4dad1fb22de646776385fe3221fd51c74af590d46c6aef2ac6"
   },
   "selected_argument_call_split": {
-   "route": false,
+   "route": true,
    "sha256": "f30cdca5168d02b5c1515746c1da700d6796c834f9214cca85233b9821223993"
   },
   "sentinel_local_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "8b8934afbd1c531f219fcdd096c64729f4ba62f9fb2fa1e0f89825f1414b285e"
   },
   "shared_constant_store_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "847f01d01ada896eb3cf7b6213c5df5bedbb3a3f9267a81fd733248f44dd7eea"
   },
   "shared_copy_local_split": {
-   "route": false,
+   "route": true,
    "sha256": "01dbe08d8d0ded2a75639ef46bc86a1a949d334a525063896814239f1e7fa59f"
   },
   "shared_offset_repairs": {
@@ -1202,31 +1270,31 @@
    "sha256": "a45caaf5906234885321c00ba767bb679843f0817fa43cb6f53b07c41791c401"
   },
   "shared_product_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "44bd427c462db4ecb79a21114d53729c4a5a6240482f113d450b5a7cc5d811ce"
   },
   "shared_return_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "e7f1272f22767ee561d61caa977aeb40f132a8c8645d7affec89b3c65e7ad094"
   },
   "shared_shift_zero_use": {
-   "route": false,
+   "route": true,
    "sha256": "40350f8f224fc74f1ff9a601e0911b6d28490e719e6616f17e74b7298b8dc0e6"
   },
   "shifted_byte_lifetime": {
-   "route": false,
+   "route": true,
    "sha256": "9bbf06aa5dd03d69a7bdd110e91651c4352b733e6e0bf3bf79a091c8184d11a3"
   },
   "short_counter_loop_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "e3c8cf64c5ccb4ca497e7769da459e9e3d7e76c27df307da212c32ed70208abc"
   },
   "signed_division_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "12ff9d0b8f6efa488c1ac3d2c90c6396c7f5f28a50ff1713f0b9cfa1e63b40ad"
   },
   "slot_helper_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "9ee7283001ec3404a56619d0e78fa9bdc1b4bb8c94e452c63d2bbfab4b86f0f1"
   },
   "source_variable_reuse_repairs": {
@@ -1234,39 +1302,39 @@
    "sha256": "44dad3d7550ccdaaf91cdcb6b7204cc7ce737b842adf135034f595ee0eed1aa4"
   },
   "spill_shape_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "3bd57f6e9fa37ecc1093ea7eff877fb52afc6cb49a6eeb0d541f0e3731d048cd"
   },
   "spilled_invariant_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "3b9c780871e6682831e30467afa85221845fb44980f95c351cb4fe5d2cbb1aeb"
   },
   "stack_extent_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "633b5064582bbd511d2912807b147c99023ebee980153b976e839e91ba740a24"
   },
   "stack_object_size_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "684d6a1a2a6df7bcc6cceb60e2f46f48407f15e967e0f390179f5ee84debe097"
   },
   "stack_record_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "40cae200002deeb5524969950f69a94eb6a794b436944ed0693a69aac1e10a2d"
   },
   "stack_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "782eab65ed408c73a2c2581131daf7eb41b7d10415ebbaaab43057e20c979247"
   },
   "stack_run_array_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "993e151475bb607f5ce98f64d955aa167dc708ecbe711f27705d19f1097be180"
   },
   "stack_unpack_loop_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "7e3db064f9cad12308f86caae88d0522bb5a2dab2e346ab0b8785a6e89b51056"
   },
   "staged_narrow_store_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "4f13b3e9991e466a9a6f6643f2a34d9107a2d45fc1afd5e3cfe36ddc6f59edcb"
   },
   "staged_sum_scope": {
@@ -1274,11 +1342,11 @@
    "sha256": "735bd006f6d6ea2794ebfa3d3aa03374b53d7eda1a8a6befa5003d55259738ec"
   },
   "statement_group_orders": {
-   "route": false,
+   "route": true,
    "sha256": "23be8949c0a1616792d8b64e496fe4202dd3784a5aae75978358034bb72db32f"
   },
   "storage_scope_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "5ff89a54e7d74f684faa3010bdb4e35f5cabca499f8a08687695d8441ce28b2b"
   },
   "store_address_repairs": {
@@ -1294,63 +1362,67 @@
    "sha256": "7b40ec110d4efe926287fab79525eb07fcc1c5238bdeeb42dcf7e1e721a6df5a"
   },
   "store_value_first_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "5f7f165b4f329776e33cd15ede219efa35f3f023bb454346249656cfb07a9dd9"
   },
   "stored_compare_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "76755879c852ed498d5d7fdf08729bd810ff2eeb735949cfb510fbd780a135b7"
   },
   "stored_float_zero_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "84580999b695be2d4cff304ccc8427ded2503ea6ee836db9f75dc5ec7e0a79db"
   },
   "stored_pointer_read_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "31789d27e97c6ede30da6006108956882b4927fc9e2962c1881ece99e34b6ef0"
   },
   "stored_return_value_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "21f98677d5a82659f290a8ab10e4f7857d4083a72e304203eaa7de508e0faca7"
   },
   "structure_return_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "49d920efd10d77664b513d3fcb679d71d6e714d5d27b975fb2a4b9df14f2d81d"
   },
   "switch_case_order_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "c01040e280f161a7caca6a931fa31189432bbe14fda818fd24830ee9f14b54af"
   },
+  "switch_constant_dispatch": {
+   "route": true,
+   "sha256": "cbabe1b4eb3306d65d2a83fcb6bf425c681dad06168e8b3ec7dd7751a88ef890"
+  },
   "switch_default_if_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "2f56cf78862a2d7ac110253bdde19928f6d7d28d8497412a102b66ee66aafcf2"
   },
   "switch_default_tail_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "33ccf5a65c0087e6906f86f599bbc60500220a8b7f016cb2cf12b3a745487b24"
   },
   "switch_range_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "96e7e38b7e341658dfe4f81d9e12862f0f24ac1a3f35ce8b979fcd0ed892c6d3"
   },
   "switch_variable_split_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0f26f0641130ca5d90184c01b056770f0d95e98f1cc3cb5b474bccfce95ca73e"
   },
   "symbol_base_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "fb28a7102f6f76bb82d2267331c66086bf6ab0fc7c9b9a24b1e4bb93fee718ef"
   },
   "symbol_width_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "1c7244fef53320d197e9ee10e77c3b838e84eb3d06f0ba67dcbf30da3508c672"
   },
   "tail_call_arm_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0ddc12ec004d02aa3c798916cbd704fd7261293ffe83f1a4ebbc7467f6080d7b"
   },
   "tail_shape_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "ef08bcdfcd9f5614c1e1a11b8b67b3d306b8992c5010eb822b0f57b1f5eda8f7"
   },
   "target_call_arity_repairs": {
@@ -1358,23 +1430,27 @@
    "sha256": "159b0c6b5e7a398ed23026973025a3667bb9f7433bbed884f257188f6511de7b"
   },
   "target_call_constant_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "374d939815dc864b8b74d39ce88df5f4bc07e4b5636b71c80c68ddf07406fdb3"
   },
   "target_call_order_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "5395205f2dcc76b193977656975930e8fda5f2f5269ac80c787743d9f71e26fe"
   },
   "target_constant_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "b0dee96a8947c680ea0342b956354a417231f65f30d401a2ada46f9c5574112d"
   },
+  "target_local_repairs": {
+   "route": true,
+   "sha256": "6e5b2e37e92de7e732b6c19a684a3455eef67f9773da0252415ad4b3e7307ed9"
+  },
   "target_string_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "0646b9d2cba7ccb8338a0014b79c87a2880d33b9b88a0f2ef31f3731b9f7b466"
   },
   "temporary_hoist_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "28b75130a6bba80b058f83c7ec5a101a9fe69498d1b33eed75da20fd03d50d48"
   },
   "temporary_repairs": {
@@ -1382,23 +1458,23 @@
    "sha256": "0dac82765249913980d4632b2a8cd00ca66306d99975c6358d51bf7edaed5ba2"
   },
   "terminal_guard_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "3085cb58870647373ec97549e0f743b3cf41d5c6c23afaecf15c55528dfbda68"
   },
   "ternary_argument_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "8958ace6a10d0f023b366dcb94a73e169bbbc7a639cbbdf0ae9f9bee463c23bf"
   },
   "ternary_clamp_split": {
-   "route": false,
+   "route": true,
    "sha256": "e0b80c0f6c58b546343a4f04334784128d052a91bc58ca7027520ef3dc0cf528"
   },
   "triangle_arm_calls": {
-   "route": false,
+   "route": true,
    "sha256": "6c19fff51c340dd34c665e76bc4a3b48bfb653b34983288329cd162fd364ef5f"
   },
   "unknown32_float_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "fb372f292a97bf8d9890968a3ec9de274567ef0ac1930ad4a847bf7c74956d7f"
   },
   "unknown_symbol_offset_repairs": {
@@ -1406,67 +1482,71 @@
    "sha256": "72f799ca6738a48d3eb58b9474fb4d3945513d21dcd22874dee9563b983ec07e"
   },
   "unknown_table_index_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "2097be06ae8ef7381c33ed940d4649b1400d7ed5df9ad4ce75aa8f98b33bb9c3"
   },
   "unsigned_conversion_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "4f873743e3fd2aec85b7904a73dd9aca8d54c4052a49b85a8669825a989956a6"
   },
+  "unsigned_shift_repairs": {
+   "route": true,
+   "sha256": "61b0d38875a92c130e84caa172cc8b73663fb8c995fab9acae973be8479ffa8e"
+  },
   "unsigned_switch_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "50b0e13e1e25c6c30132fc3a1f685ee35e77c6ba8475fe347cd93c5d887e9340"
   },
   "value_range_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "d54010da31376686309e86502e42a2f15c851c1d467fb1ddb7263943c63b3f9f"
   },
   "value_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "2fbedb59594bc27ea781290356403b716fc58c0ff79509182f46c77680717a4a"
   },
   "varargs_signature_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "824babda24bc0a2d6d71655dd61a3aa7bb193f2a338ad9291250faee2de3f187"
   },
   "vector_accumulator_stage": {
-   "route": false,
+   "route": true,
    "sha256": "df7d594d3be44bdb4c5524a892fd288602922d5cebd37cbea3de3edd0b334d9d"
   },
   "vector_component_order": {
-   "route": false,
+   "route": true,
    "sha256": "71982ea2ec3ac54b37df026680b3e93c2fdf027331ad657b226c7ec245c9b3fa"
   },
   "vector_output_capture": {
-   "route": false,
+   "route": true,
    "sha256": "4af17823d3a239bcec5dfc8f72abab3f348e1fa8c2a1b0ea548f2f9a35b35264"
   },
   "volatile_global_plain_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "96a713512ae59e82b4e5df65f15bc328fbbf0094e2d513657f9bfd890ee34dfe"
   },
   "volatile_local_drop_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "71d3e706015ec7f071b0c0fbe4b98bbc5e398166fb7e1042f36c85532385535c"
   },
   "volatile_read_inline_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "7ebc0c4f06e918dc118fb7bd186f6ce017ea3c5b09964372dd12de5755503b33"
   },
   "volatile_reload_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "bae20362cd2f5b7099169b3c5847421583edbb305c65fe6efd6dce9169af3632"
   },
   "volatile_slot_demotion_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "009f0bc52bdd0eb128e46def80fca4348f47b7e4ddb3f95bc7168960e82b4be2"
   },
   "walk_shape_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "02e63551aa9702095d8cc0ca07cc308a6c94562284307e8f1dc8292f781dbc47"
   },
   "widened_field_read_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "a68f27903bf7c5490c7d89a34c20ea58b76de20e09ccd522348260219f30b76f"
   },
   "width_promotion_repairs": {
@@ -1474,23 +1554,27 @@
    "sha256": "a965671059d9059604cbfbfaddee1a1e8ba039649c978608159b2927836948e2"
   },
   "word_block_copy_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "df2697fc91e9a31263438a90600ec40b6aff7fe57f9a9863d07d202b04312bdc"
   },
   "wrapped_counter_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "7a7157e0841d650e8ea1dfa34f2bff4259c1f83658cbdfc9b458db02d3a69c44"
   },
   "zero_argument_repairs": {
    "route": true,
    "sha256": "6821934076c1c5f874ca8522febbb356b543cc09ed9d1f91f5b26a1721ee2f9e"
   },
+  "zero_chain_repairs": {
+   "route": true,
+   "sha256": "c1add6323eca04c15904b892e75fad9e69199644c6eb9bbd50c1f05cde826a1f"
+  },
   "zero_exit_label_repairs": {
-   "route": false,
+   "route": true,
    "sha256": "f7b8f8955ab26862c80f349ee2d3892d461042086008ba7385d5191d4a382da1"
   },
   "zero_guard_while": {
-   "route": false,
+   "route": true,
    "sha256": "6427af120b333c52aa7ab161fec5f1518dd7f9aae90a3d3b5442d206d6d91589"
   },
   "zero_test_repairs": {
