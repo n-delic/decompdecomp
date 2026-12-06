@@ -124,6 +124,7 @@ a.ghost, a.primary { text-decoration: none; }
 .brand { display: inline-flex; align-items: center; gap: 9px; text-decoration: none; font: 750 15.5px/1 var(--sans); font-stretch: 112%; letter-spacing: -.01em; }
 .brand b { font-weight: 750; background: var(--hl); color: var(--hl-ink); padding: 1px 2px; }
 .brand svg { width: 26px; height: 20px; fill: var(--ink); }
+.brand .brand-logo { width: 32px; height: 20px; flex: none; }  /* the RetroReversing "RR" badge, cropped from docs/retroreversing-logo.png */
 .brand svg .hl { fill: var(--hl); }
 .brand svg .on-hl { fill: var(--hl-ink); }  /* the matching "d", black on the highlighter */
 .nav-close { display: none; }
