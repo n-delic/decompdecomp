@@ -749,7 +749,7 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
         "last_diff": ("A page of rows from your last compile diff; start is zero-based and limit is at most 200. "
                       "Costs no compile.", s(function=st("function", True), context=it("equal rows around each difference"), start=it("zero-based row"), limit=it("up to 200 rows"))),
         "release_function": ("Give up a function once compile_and_diff says to move "
-                             "on (before that it answers once with what to try; call again to release anyway). A "
+                             "on (before that it answers once with what to try; call it again once you've compiled it, to release anyway). A "
                              "release with no compile since you claimed it is pushed back: compile first, pass move_on "
                              "with your reasons, or end your session.",
                              s(claim_token=st("Always pass the current claim token from the claim, continuation state or get_candidate on the first release and retries; stale tokens cannot release a newer claim"), function=st("function", True), notes=st("Optional findings: remaining assembly difference, tried approach and judged result (including failures), and one untested Next step: if available. Required for move_on and not_c."),
@@ -860,8 +860,12 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                      "know goes through share_knowledge.",
                      s(text=st("note", True), function=st("function", True))),
         "search_flags": ("Build the function's C with each flag variant of its compiler, ranked: for C that looks right "
-                         "but won't match.", s(function=st("function", True), compiler=st("another compiler"),
-                                                source=st("C (default: the best attempt)"))),
+                         "but won't match. flags: only the ones you name (\"/GS- /hotpatch\", \"-O3 -G0\"), together and "
+                         "each alone; the error lists what the compiler may take. PC and Xbox games: the source file's "
+                         "flags, any Visual C++ flag that changes code (/Oy-, /O1, /Ob1, /GS-, /hotpatch, /Gy, /Oi, "
+                         "/fp:, /arch:, /Gz, ...; never /GL); one that matches stays the file's.",
+                         s(function=st("function", True), compiler=st("another compiler"),
+                           source=st("C (default: the best attempt)"), flags=st("flags to try, space-separated"))),
         "claim_readable": ("Take the next matched function that isn't readable yet.", s()),
         "polish_function": ("Apply local renames, existing type aliases and a one-line comment without shifting source lines; "
                             "kept only after an exact judge. reuse=true tests a unique verified identical-helper pattern.",

@@ -571,7 +571,7 @@ def claim_query(strategy: str) -> str:
     # functions waiting for another to match come last (WAITING); the ones they wait for, and those whose
     # wait is over, first (after what the release rules put back, before model routing's escalations)
     return (f"""SELECT f.* FROM functions f LEFT JOIN {_REGION} r ON r.region = f.vram / {REGION_BYTES}
-            WHERE f.project_id=:pid AND f.status='open' AND f.id NOT IN (SELECT value FROM json_each(:route_deferred))
+            WHERE f.project_id=:pid AND f.status='open' AND (f.size IS NULL OR f.size > 0) AND f.id NOT IN (SELECT value FROM json_each(:route_deferred))
             AND (:batch_unit IS NULL OR (f.unit=:batch_unit AND f.n_insns<=:batch_limit AND f.boost>=0
                  AND f.id NOT IN ({WAITING})))
             AND f.id NOT IN (SELECT value FROM json_each(:batch_sdk))
@@ -1027,6 +1027,16 @@ class Network:
             self._event(db, row["project_id"], row["agent_id"], "expired", row["name"])
         db.execute("DELETE FROM claims WHERE expires_at < ?", (now,))
 
+    def _drop_dead_claims(self, db, agent_id: int, alive: tuple[str, ...] = ("open",)) -> None:
+        """Drop the claims an agent holds on functions it can no longer work through them (#283): most set-aside
+        paths (Check again's notes, ROM twins, a console's set-aside, a save's restore) change the status but keep
+        the claim, and renewing it handed the agent a function it couldn't work on while keeping it from claiming
+        another. A claim is a lease on work in one of `alive`'s statuses (polishing holds matched functions), so a
+        claim outside them is dead, never a hold."""
+        marks = ",".join("?" * len(alive))
+        db.execute(f"DELETE FROM claims WHERE agent_id=? AND function_id IN "
+                   f"(SELECT id FROM functions WHERE status NOT IN ({marks}))", (agent_id, *alive))
+
     def _event(self, db, project_id, agent_id, kind, detail) -> None:
         db.execute("INSERT INTO events(project_id,agent_id,kind,detail,created_at) VALUES(?,?,?,?,?)",
                    (project_id, agent_id, kind, detail, time.time()))
@@ -1357,7 +1367,7 @@ class Network:
         held = None
         for store, _ in stores:
             held = store.one("SELECT f.name,c.claimed_at FROM claims c JOIN functions f ON f.id=c.function_id "
-                             "WHERE c.agent_id=?", agent.id)
+                             "WHERE c.agent_id=? AND f.status='open'", agent.id)
             if held is not None:
                 if store.one("SELECT 1 FROM events WHERE agent_id=? AND kind='release_pushed' AND detail=? "
                              "AND created_at>=?", agent.id, held['name'], held['claimed_at'] or 0):break
@@ -1383,21 +1393,23 @@ class Network:
         long), ones it set aside itself (which it can still take by name), or really all done. A bare "nothing left"
         sent four helpers away from a project with ten open functions."""
         now = time.time()
-        n_open = self.project_store(proj['id']).one("SELECT COUNT(*) AS n FROM functions WHERE project_id=? AND status='open'",
+        n_open = self.project_store(proj['id']).one("SELECT COUNT(*) AS n FROM functions WHERE project_id=? AND status='open' "
+                                "AND (size IS NULL OR size > 0)",
                                 proj["id"])["n"]
         if not n_open:
             return f"Nothing left to claim in {proj['slug']}: every function{scope} matches. 🎉"
         held = self.project_store(proj['id']).all(
             "SELECT f.name,c.agent_id,c.expires_at FROM claims c JOIN functions f ON f.id=c.function_id "
-            "WHERE f.project_id=? AND f.status='open' ORDER BY c.expires_at",
+            "WHERE f.project_id=? AND f.status='open' AND (f.size IS NULL OR f.size > 0) ORDER BY c.expires_at",
             proj["id"])
         from .app.project_labels import label
         held = label(self, held, {'agent':'agent_id'})
         cutoff = self._own_release_cutoff(self.project_store(proj['id']), agent.id, now, proj)
         mine = self.project_store(proj['id']).all(
             "SELECT DISTINCT f.name FROM functions f JOIN events e ON e.project_id=f.project_id AND e.detail=f.name "
-            "WHERE f.project_id=? AND f.status='open' AND e.agent_id=? AND e.kind='release' AND e.created_at > ? "
-            "AND f.id NOT IN (SELECT function_id FROM claims) ORDER BY f.name", proj["id"], agent.id, cutoff)
+            "WHERE f.project_id=? AND f.status='open' AND (f.size IS NULL OR f.size > 0) AND e.agent_id=? "
+            "AND e.kind='release' AND e.created_at > ? AND f.id NOT IN (SELECT function_id FROM claims) "
+            "ORDER BY f.name", proj["id"], agent.id, cutoff)
         waiting = self.awaiting_verdict(proj)
         yours = [name for name, said in waiting.items() if agent.name in said]
         mine = [r for r in mine if r["name"] not in yours]  # (said below: a release of its own it may take back)
@@ -1719,7 +1731,7 @@ class Network:
         NOT_C_MODELS): name -> their verdicts by agent."""
         out = {}
         for r in self.project_store(proj["id"]).all("SELECT name, meta FROM functions WHERE project_id=? AND status='open' AND "
-                                "json_extract(meta, '$.not_c') IS NOT NULL", proj["id"]):
+                                "(size IS NULL OR size > 0) AND json_extract(meta, '$.not_c') IS NOT NULL", proj["id"]):
             out[r["name"]] = json.loads(r["meta"])["not_c"]
         return out
 
@@ -1768,6 +1780,8 @@ class Network:
         # worker's claim, compile and release queued behind it. The transaction below re-checks the one function
         # picked (still open, still free) and picks again under the writer when it wasn't, so two workers never
         # hold one function.
+        with store.tx() as db:  # its own transaction: a claim by name of the set-aside function still drops it
+            self._drop_dead_claims(db, agent.id)  # #283: a function set aside while it held it isn't a hold
         plan = candidate = None
         if not function and (batch_from is not None or
                              store.one("SELECT 1 FROM claims WHERE agent_id=?", agent.id) is None):
@@ -1783,6 +1797,11 @@ class Network:
             expired = db.total_changes != changes
             held = db.execute("SELECT f.* FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id=?",
                               (agent.id,)).fetchone()
+            if held is not None and held["size"] is not None and held["size"] <= 0:
+                # #297: a claim from before the fix on a function a split gave no bytes must not keep the agent
+                # stuck on it; let it go and choose another below (or say so when it asks for this one by name).
+                db.execute("DELETE FROM claims WHERE function_id=?", (held["id"],))
+                held = None
             if batch_from is not None:
                 held = None
             elif held is not None and function:
@@ -1806,6 +1825,11 @@ class Network:
                     raise NetworkError(f"{fn['name']} is already matched; use get_function to read its source")
                 if fn["status"] == "asm":
                     raise NetworkError(f"{fn['name']} is set aside ({set_aside(fn)['set_aside']}): claim another")
+                if fn["size"] is not None and fn["size"] <= 0:
+                    # #297: nothing to compile or judge. An old split created these; never hand one to an agent.
+                    raise NetworkError(f"{fn['name']} has no bytes to decompile (its size is 0): the split gave it "
+                                       "no code. Claim another function; the project owner can set it aside or "
+                                       "reimport the game.")
                 slug = proj["slug"] if proj else db.execute("SELECT slug FROM projects WHERE id=?", (fn["project_id"],)).fetchone()["slug"]
                 if fn['id'] in (region_blocked if proj is not None else data_blocked(self,db.execute('SELECT * FROM projects WHERE id=?',(fn['project_id'],)).fetchone())):
                     raise NetworkError('This entry needs boundary/data-region review. Review it in Settings and explicitly keep/resume it before claiming.')
@@ -2403,6 +2427,8 @@ class Network:
             scratch = fn["status"] == "matched"
             if not scratch:
                 if claim is None:
+                    # #283: a claim left on a set-aside function isn't a hold (a polishing claim on a matched one is)
+                    self._drop_dead_claims(db, agent.id, ("open", "matched"))
                     held = db.execute("SELECT 1 FROM claims WHERE agent_id=?", (agent.id,)).fetchone()
                     if held:
                         from .app.claim_state import ownership_hint

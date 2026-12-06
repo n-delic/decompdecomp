@@ -214,6 +214,9 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         cfg = json.loads(row['config'])
         if cfg.get('kind') == 'fork' and not cfg.get('platform'):
             row = net.forks.get(slug)[0]
+        # #260: after a restart no check is being weighed, so one saved as "checking" waits instead of spinning
+        net.rangechecks.normalise(slug)
+        net.filecompilers.normalise(slug)
         if net.is_rom(row):
             net.rangechecks.reopen(slug)
         log("Checking optional console upgrades")

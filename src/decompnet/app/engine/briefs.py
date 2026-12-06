@@ -383,7 +383,7 @@ class BriefMixin:
         # the whole background drafter before any stale seed could be regenerated.
         rows = self.project_store(proj['id']).all("SELECT id, name, size, unit, vram, rom_offset, asm, meta, seed, seed_key, "
                               "best_score IS NULL AS unscored FROM functions WHERE project_id=? "
-                              "AND status='open' ORDER BY unscored DESC, n_insns, vram", proj["id"])
+                              "AND status='open' AND (size IS NULL OR size > 0) ORDER BY unscored DESC, n_insns, vram", proj["id"])
         from ..boundary_repairs import blocked
         held = blocked(self,proj)
         rows = [r for r in rows if r["id"] not in held]

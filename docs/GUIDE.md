@@ -114,7 +114,7 @@ An unsupported C build rule still needs project-specific setup.
 | **Editor** | Each function has an editor. Write C, push Ctrl+Enter and look at the diff. |
 | **Suggestions** | Agents can suggest a different compiler, for the full game or for address ranges. decompdecomp tests each suggestion first. You apply it with one click, or let proven suggestions apply automatically (a setting of each game). |
 | **Test installed compilers** | In Settings → Compiler, compare up to 400 existing unmatched C attempts with this console’s installed compilers. Runs locally without AI tokens or downloads. Reports exact alternative matches without changing settings, including when automatic changes are enabled. Reports every matching profile, including the current settings. Function comparisons show all tested profiles ranked by percentage; project comparisons list improvements ranked by resulting percentage, with an apply button per function. Applying revalidates the saved C and changes only that function’s compiler range. Project-wide and single-function tests use the same supported flag-search and debug variants; project-wide runs therefore take longer. No result is not proof that a compiler is wrong. An unmatched function also has **Test installed compilers & flags**, which tries its saved C with the supported optimization, small-data and other flag-search variants plus debug variants. This is not an exhaustive search of all possible flag combinations. ROM-mode MIPS projects for now. |
-| **Flag search** | `search_flags` builds a function again with each flag of its compiler changed, one at a time (up to 12 builds), and says which change gets closer. MIPS for now. |
+| **Flag search** | `search_flags` builds a function again with each flag of its compiler changed, one at a time (up to 12 builds on MIPS), and says which change gets closer; an agent can name the flags to try (`flags="-O3 -G0"`). On PC and Xbox games started from scratch it works per source file over every Visual C++ flag that changes code (the ones its version takes, the common ones first, for up to two minutes), and a file keeps flags its function matches with. |
 | **Shared header** | Structs and prototypes go into one header. decompdecomp accepts a change only if all matches stay matches. |
 | **Safe names** | Matches use addresses. A new name for a function or data cannot break a match. |
 | **Look-alikes** | `find_similar` compares instruction sequences across the full game and finds copied and inlined code. |
@@ -247,7 +247,7 @@ the game.
 | **PlayStation 4** | Beta | ✓ decrypted x86-64 Orbis ELF (Linux x86-64, including WSL 2) | Public Clang 5.0.2 (verify per game) | — | ✓ |
 | **PSP** | Beta | ✓ UMD image (ISO, CSO, CHD) with its other modules, or ELF/PRX, unencrypted or decrypted | CodeWarrior for PSP 3.0.1 · PSP SDK GCC 3.3.3 · SN pspsnc | ✓ export | ✓ |
 | **GameCube · Wii** | Beta | ✓ disc (ISO, RVZ, WBFS…) or DOL | CodeWarrior GC 1.0 – Wii 1.7 | ✓ dtk-template | ✓ |
-| **Windows PC** | Beta | ✓ program (32-bit x86 or 64-bit x64 .exe) | Visual C++ 6.0 · 7.0 · 7.1 · 2005 · 2008 · 2010 · 2017 (wine; 64-bit games too, with its 64-bit compiler); any other, from your own copy (Setup), for 32-bit games | — | ✓ |
+| **Windows PC** | Beta | ✓ program (32-bit x86 or 64-bit x64 .exe) | Visual C++ 6.0 · 7.0 · 7.1 · 2005 · 2008 · 2010 · 2017 (wine; 64-bit games too, with its 64-bit compiler); any other, from your own copy (Setup), for 32-bit and 64-bit games | — | ✓ |
 | **Nintendo DS** | Beta | ✓ ROM (.nds) | CodeWarrior for DS 1.2 – DSi 1.6 (24 versions), one per source file | ✓ ds-decomp | ✓ |
 | **Game Boy Advance** | Beta | ✓ ROM (.gba) | agbcc, old_agbcc, agbcc_arm | ✓ luvdis export | ✓ |
 | **Xbox** | Beta | ✓ default.xbe, .xiso or Redump .iso (as a Windows program; Ghidra finds the functions) | Visual C++ 7.0 · 7.1 (the XDK's); your own XDK's for early games, and to set its library code aside | ✓ (`ninja rebuild` writes your default.xbe back) | |
@@ -283,7 +283,8 @@ different build, which is planned.
   decompdecomp has, and the import says so: 2015's with 2017's (much of its code is the same), 2019 and newer with
   2017's (what their compilers generate differently can't match until they come), 2012 and 2013 with 2010's (little
   matches). 64-bit games start too, and build with Visual C++ 2017's 64-bit compiler, the only 64-bit one decompdecomp
-  has (a game built with another says so; your own copies build 32-bit games): their functions come from the program's
+  has (a game built with another says so, unless your own x64 copy has it: your own copies build 64-bit games too):
+  their functions come from the program's
   own table (.pdata), not a guess. Programs for other processors (ARM), mostly-/GL ones and protected ones aren't
   started, and the import says why. Visual C++ 2017 (32- and 64-bit) runs through wine on Linux and macOS, which you
   install. decompdecomp never removes or gets around DRM. A game that keeps code in DLLs of its own comes with them when

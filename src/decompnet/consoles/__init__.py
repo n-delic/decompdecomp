@@ -748,6 +748,8 @@ class Console:
     # an attempt that writes an unnamed function as a C++ constructor or destructor (CFoo::CFoo) gives it that real
     # name (rename_symbol), which its build pairs with the original's symbol, calls to it included
     names_structors = False
+    # its symbols may name a CodeWarrior this-adjust thunk, @N@<mangled member>, which no source spells (rename_symbol)
+    thunk_names = False
 
     def real_names(self, fp, version: str) -> dict[str, str]:
         """The report's name of a function (the original's symbol, renames_in_report False) -> the real name
@@ -764,10 +766,11 @@ class Console:
         """A regex for how source files spell `old`, which rename_symbol replaces with the new name."""
         return rf"\b{re.escape(old)}\b"
 
-    def split_source(self, fp, version: str, source: str, at: str, new: str) -> dict:
+    def split_source(self, fp, version: str, source: str, at: str, new: str, keep: set[str] = frozenset()) -> dict:
         """Divide `source` (relative to the project) at function `at` (its symbol) in the project's config: its code
-        from there on becomes `new`'s, which builds with the compiler `source` has. Returns each config file changed,
-        with what it held before (to take it back)."""
+        from there on becomes `new`'s, which builds with the compiler `source` has (and its flags, where the console
+        keeps them per file: `keep`, the matched functions, may decide them). Returns each config file changed, with
+        what it held before (to take it back)."""
         raise RomError(f"{self.name} projects divide their source files in their own way")
 
     def join_functions(self, fp, first: str, last: str, keep: set[str], log=print) -> str:
@@ -812,8 +815,10 @@ class Console:
         """Build a source file with `flags` on top of the project's; returns the file that says so (to commit)."""
         raise RomError(f"{self.name} projects set their flags in their own build")
 
-    def flag_variants(self, flags: list[str]) -> list[list[str]]:
-        """A source file's flags (first) and the variants of them search_flags tries."""
+    def flag_variants(self, flags: list[str], fp=None, source: str = "", named: str = "") -> list[list[str]]:
+        """A source file's flags (first) and the variants of them search_flags tries, for the file `source` of `fp`:
+        `named`, the flags an agent named (checked against what the file's compiler takes; NetworkError otherwise),
+        else the console's own sweep."""
         return [flags]
 
     def file_ranges(self, fp) -> dict[str, list[tuple[int, int]]]:

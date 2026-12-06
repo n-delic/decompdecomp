@@ -1104,7 +1104,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Function-end reports (`report_boundary`) | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ (2-byte boundaries) | — | ✓ (agents agree, the rebuild checks) | ✓ | — | — |
 | Agents propose setting a function aside (assembly or SDK code); you approve or dismiss it, undoable (`propose_change`) | ✓ | ✓ shared code, not yet run on a game | ✓ shared code, not yet run on a game | ✓ shared code, not yet run on a game | — | ✓ shared code, not yet run on a game | ✓ shared code, not yet run on a game | ✓ shared code, not yet run on a game | ✓ shared code, not yet run on a game | ✓ shared code, not yet run on a game | ✓ shared code, not yet run on a game | ✓ shared code, not yet run on a game |
 | Agents propose boundary changes, including stray words between two functions (`split_gap`); you approve, undoable | ✓ | ✓ shared MIPS path, not yet run on a game | ✓ shared MIPS path, not yet run on a game | — | — | ✓ shared MIPS path, not yet run on a game | — | — boundary repairs are mapped MIPS ROM only | — boundary repairs are mapped MIPS ROM only | — | — boundary repairs are mapped MIPS ROM only | — the project's build decides extents |
-| Your own compiler (Setup: another build of one it has) | ✓ | ✓ | ✓ | ✓ your SDK | — | ✓ | ✓ | — | ✓ your Visual C++, for 32-bit games (64-bit ones build with the pack's 2017) | ✓ your XDK | — | the project's own build |
+| Your own compiler (Setup: another build of one it has) | ✓ | ✓ | ✓ | ✓ your SDK | — | ✓ | ✓ | — | ✓ your Visual C++ (x86 and x64 copies): 32-bit and 64-bit games the pack's build doesn't match exactly | ✓ your XDK | — | the project's own build |
 | Compiler ranges and suggestions | ✓ | ✓ | ✓ | ✓ (ps3dev GCC, your SDK's) | — | ✓ | ✓ per function or address range (agbcc, old_agbcc, agbcc_arm) | from scratch: per source file (`try_compiler`, Settings); else the project's build | per source file (`try_compiler`, Settings) | per source file (`try_compiler`, Settings): Visual C++ 7.0 / 7.1, your XDK's own | from scratch: per source file (`try_compiler`, Settings); else the project's build | the project's build |
 | Verified cleanup of rare compiler profiles | ✓ ROM mode | ✓ ROM mode | ✓ ROM mode | — | — | ✓ ROM mode | — | — | — | — | — | — |
 | Deep Permuter detects a near-match's compiler (`profile_detection`: its saved C under every installed profile, matched neighbours, the compiler map, code habits; told and tried first) | ✓ demo; copies of three real games | ✓ shared ROM path, unchecked | ✓ shared ROM path, unchecked | ✓ judge and neighbours, unchecked (code habits: MIPS only) | — | ✓ shared ROM path, unchecked | — | — per-file compilers: planned | — per-file compilers: planned | — per-file compilers: planned | — per-file compilers: planned | — the project's build |
@@ -1112,7 +1112,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Drafts under other profiles: after the background drafts, each open function's stored draft, a fresh draft and its saved C judged under the profiles the project's matched functions use, the most used and its matched neighbours' (and the other `-mfp` flag where the target's float registers point to it), an exact pair applied for that function only, the closest kept as its closest attempt (`profile_drafts`) | ✓ demo, `-mfp32`/`-mfp64` variants | ✓ shared ROM path, unchecked (no demo compiler here) | ✓ shared ROM path, unchecked | — no machine drafts: m2c can't read its code | — the project's build | ✓ shared ROM path, unchecked | ✓ shared ROM path, unchecked | — per-file compilers: planned | — per-file compilers: planned | — per-file compilers: planned | — per-file compilers: planned | — the project's build |
 | Drafts at the neighbours' optimisation level: a function far from matching (best score ≥ 5 per instruction, or none; never one at ≤ 100), or whose draft judged at that level already beats its best, whose nearest 12 matched neighbours with its toolchain mostly (≥ 6 and ≥ 2/3, neighbours matched under the default with no profile of their own counting for neither level) share another level gets its own flags at that level judged first for its drafts and saved C, the closest repaired under that level (bounded), an exact one applied for that function only, and a brief line (`neighbour_levels`) | ✓ unit tests; shared ROM path | ✓ shared ROM path, unchecked (no demo compiler here) | ✓ shared ROM path, unchecked | — no machine drafts: m2c can't read its code | — the project's build | ✓ shared ROM path, unchecked | ✓ shared ROM path, unchecked | — per-file compilers: planned (Neighbour-level drafts in project mode) | — per-file compilers: planned (Neighbour-level drafts in project mode) | — per-file compilers: planned (Neighbour-level drafts in project mode) | — per-file compilers: planned (Neighbour-level drafts in project mode) | — the project's build |
 | Repair rules learnt from the Deep Permuter's matches (`mined_rules`): a statement-sized change that made two different matches becomes a rule, tried first on other functions (C only) | ✓ unit tests; extraction measured on saved matches | ✓ shared, unchecked | ✓ shared, unchecked | ✓ shared, unchecked | ✓ shared, unchecked | ✓ shared, unchecked | ✓ shared, unchecked | ✓ shared, unchecked | ✓ shared, unchecked | ✓ shared, unchecked | ✓ shared, unchecked | ✓ shared, unchecked |
-| Flag search (`search_flags`) | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ demo (agbcc's own list) | — (the project's flags only) | per source file (/Oy- on 32-bit, /O1, /Ob1) | per source file | — (the project's flags only) | the project's build |
+| Flag search (`search_flags`) | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ demo (agbcc's own list) | — (the project's flags only) | per source file: every Visual C++ flag that changes code, by version (`consoles/pc/clflags.py`), swept or named (`flags=`) | per source file (the PC's catalogue) | — (the project's flags only) | the project's build |
 | Installed-compiler comparison (Settings and the function page: Find better compiler settings) | ✓ ROM | ✓ ROM | ✓ ROM | ✓ ROM, unchecked | — project mode: planned | ✓ ROM, unchecked | ✓ demo | — project mode: planned | — project mode: planned | — project mode: planned | — project mode: planned | — the project's build |
 | Compiler map and the judge's survey | ✓ | ✓ | ✓ | — | — | ✓ | ✓ matches and the judge (no code habits: MIPS only) | ✓ from scratch: per source file (its own compilers, nearest first); else the project's build | ✓ per source file, Rich header | the XDK build's compiler (no Rich header: one per game) | ✓ from scratch: per source file (its own compilers, nearest first); else the project's build | — |
 | Range checks: a range applies after its neighbours confirm it | ✓ | ✓ | ✓ | — | — | ✓ | ✓ shared path, not run on real neighbours | ✓ from scratch: per source file; else the project's build | ✓ over source files | ✓ | ✓ from scratch: per source file; else the project's build | — |
@@ -1210,14 +1210,18 @@ Where to start on a gap:
 - **Windows PC**: autopilot's Ghidra drafts compile, but rarely match beyond the tiny shapes exact drafts cover:
   Ghidra drafts a delinked object without its callees' prototypes, so a method call loses `this` and a callee's
   arguments are guessed (a draft fed the project's headers, through a Ghidra script that applies them, is the next
-  step). Only games built with Visual C++ 6.0 to 2010 can match so far: Newer
-  Windows games, below, is the plan for 2012 to 2015 and 64-bit. A class's constructors are one real name
-  (`CFoo::CFoo`), so of two at two addresses (a copy constructor) only one can be written as a constructor: names.py
-  would need the mangled signature in "names". A game's own DLLs come along when its folder or .exe is given by
-  path; a dropped .exe comes alone (a browser doesn't hand over the folder), a project made before can't take its
-  DLLs in yet (Reimport analyses the programs a project has), a project restored or cloned asks only for the .exe (`ForkProject.needs` names
-  one file: the DLLs go in `orig/` by hand, as its README says), and a game whose .exe can't start (Visual C++
-  2017 and newer) can't start from its DLLs either.
+  step). Games built with Visual C++ 6.0 to 2010 and 2017 can match; 2015's and 2019 and newer's build with 2017's,
+  2012-2013's with 2010's, a 64-bit game with 2017's 64-bit compiler or, for any other build, your own x64 copy: Newer
+  Windows games, below, is the plan for the packs' own compilers. A class’s constructors are one real name
+  (`CFoo::CFoo`), so of two at two addresses (a copy constructor) only one can be written as a constructor:
+  names.py would need the mangled signature in "names". A
+  game's own DLLs come along when its folder or .exe is given by path; a dropped .exe comes alone (a browser doesn't
+  hand over the folder), a project made before can't take its DLLs in yet (Reimport analyses the programs
+  a project has), a project restored or cloned asks only for the .exe (`ForkProject.needs` names one file: the DLLs go in
+  `orig/` by hand, as its README says), and a game whose .exe can't start (for ARM, mostly /GL, protected) can't start
+  from its DLLs either. Visual C++ 2017 inlines a file's small functions into their callers, defined before them or after: a
+  project's file that holds two of the original's (about 4 KiB of functions each) needs `split_file` where the second
+  starts before its callers match (the guide says so).
 - **Windows PC debug symbols** (`consoles/pc/debuginfo.py`): Ghidra's function boundaries stay Ghidra's, though a
   PDB gives each function's size; CodeView embedded in the program (NB09, NB11: Visual C++ 4-5 with /PDB:NONE)
   and Visual C++ 4's 16-bit type records aren't read; a class's methods aren't written into its struct (C++ calls a
@@ -1547,7 +1551,9 @@ compilers have their years so far; every other console's compiler counts as unre
   per-helper prompt and tool choices take effect on new sessions; disabled tool calls are rejected immediately.
 - **64-bit Windows games (x64).** A 64-bit program (PE32+) imports like a 32-bit one and builds with Visual C++
   2017's 64-bit compiler, the packs' only one: a game built with 2015, 2019 and newer, or 2005 to 2013's 64-bit
-  compilers builds with it, and the import says how near that is. Its functions come from the program, not
+  compilers builds with it, and the import says how near that is; a build the pack doesn't have exactly reaches
+  your own x64 Visual C++ copy (kits/visualcpp.py) when you've added one, as a 32-bit game reaches your x86 copy. Its
+  functions come from the program, not
   Ghidra's guesses: the exception directory (`.pdata`) has the start and end of every function that uses the stack
   (a function's chained parts joined to it, its jump tables in it), and the leaf functions between them are read
   from the code, one after another (on the 64-bit demo Ghidra finds 7 of 18 functions; a test compares the two).
@@ -2382,8 +2388,11 @@ reuse the saved map. See [ROM Explorer](docs/ROM_EXPLORER.md) for support and li
   (constructors and destructors paired by their class) or delink.py never reached one. The template's tools have a
   version (`scratch.tools_version`, the manifest's "tools"): a project with another gets them when the app starts
   (`WindowsPC.on_start`, `scratch.write_tools`), keeping its compiler and flags, in one commit and feed line, kept
-  only when the rebuild check stays as it was and tried once per version; agents' sources are never touched. A demo
-  project made by the previous release got them with its rebuild identical.
+  only when the rebuild check stays as it was and every matched function still matches (a unit that didn't build
+  before doesn't count), and tried once per version, unless they were taken back because the project didn't build
+  without them either or objdiff couldn't measure it: then again at the next start. A DS project's tools step
+  checks its matches the same way. Agents' sources are never touched. A demo project made by the previous release
+  got them with its rebuild identical.
 - **Windows PC: `split_file`, and a compiler per source file.** A PC project's source files are runs of about 4 KiB
   of functions, so one can span two of the game's files, or two compilers (a game's Rich header often counts objects
   of Visual C++ 6.0 and 7.1). `split_file` divides one (`WindowsPC.split_source`: a unit of functions.json), kept
@@ -2624,7 +2633,9 @@ reuse the saved map. See [ROM Explorer](docs/ROM_EXPLORER.md) for support and li
 - **Better drafts**: m2c drafts every function in the background, from the header declarations its code uses, and
   again when they change; `redraft` runs m2c with an agent's own declarations; methods of known C++ classes are
   drafted as `Class::method`. On GTA San Andreas, 37 of 40 sampled drafts read the header (none did before).
-- **Flag search** (`search_flags`, MIPS): each flag of the compiler changed once, up to 12 builds.
+- **Flag search** (`search_flags`, MIPS): each flag of the compiler changed once, up to 12 builds; an agent can
+  name the ones to try (`flags=`), from that same list. PC and Xbox games started from scratch: per source file,
+  over every Visual C++ flag that changes code, by version and target (`consoles/pc/clflags.py`).
 - **PS2 debug symbols** (#3): names and sizes from the symbol table; from STABS the source files as units,
   prototypes, parameters and locals in the brief, every type and global in the header; the same from the DWARF 1
   CodeWarrior writes (.debug, .line), with the line each function starts on. Big headers: the brief
@@ -3065,21 +3076,33 @@ newer through wine). Without a copy, games built with 2017 and newer are still r
   may need RTM (decomp.me's `msvc8.0`). wibo 1.2.0 doesn't run these compilers' linkers (`lstrcmpiW`, added to wibo
   after it), which only the demo's build needs. On a Windows computer the pack is untested: there the compilers need
   their C runtime (msvcr80, msvcr90 through side-by-side manifests, msvcr100), which wibo has built in.
-- **D, 2012-2013, then 2015.** The same, per generation: SSE2 float code by default from 2012, and one toolset for
-  2015's updates.
+- **D, 2012-2013, then 2015, then 2019 and newer.** The same, per generation: SSE2 float code by default from 2012,
+  and one toolset for 2015's updates (Update 3 brought the new SSA optimizer). Until then 2015's games build with
+  2017's 14.16, 2019 and newer's too, 2012-2013's with 2010 SP1. A game linking the C runtime from DLLs builds with
+  /MD from 2015 on; older games doing so (msvcrt.dll, msvcr71...) don't yet. /MD is the whole project's, from the
+  program: a DLL of the game's built the other way (/MT where the program has /MD, or the reverse) builds as the
+  program does, and its calls into the C runtime may not match; the import says which. Giving each program its
+  own needs per-file flags that a file keeps through split_file.
+- **Files split off before split_file kept their flags.** Until #346 a file split_file made got its source's
+  compiler but not its flags, so a file split off one built with /Oy- builds without it, and its open functions
+  that keep a frame can't match. New splits get their own (`split_flags`); the files split before stay as they are
+  until an analysis step (`WindowsPC.on_start`) gives /Oy- to each file whose functions keep a frame, has no entry
+  in `file_flags.json` and no matched code, as step 6 did once.
 - **E, whole-program optimisation.** With /GL the linker generates the code for the whole program, so one file's
   object says nothing about the program's bytes. Find out whether some functions can be judged by compiling their
   file with /GL and linking it with /LTCG against stubs; until then a mostly-/GL game isn't started.
-- **Games built with Visual C++ 2017.** Lift the import's block (`scratch.LAST_IN_SCOPE`), map 2017's Rich builds
-  to the pack (`RICH_BUILDS`: 14.1 build 27027 is `14.16`; the drop's `pcPack` and `_newest_mapped` follow), 32-bit
-  games first, with a demo built by 2017 (its linker under wine). Until 64-bit games come (F), try_compiler's "all"
-  and Settings offer the 64-bit compiler to 32-bit games too, where it can't match: a compiler's target would let
-  them skip it. Under wine, /Zi with /FS fails (C1902: no mspdbsrv), which no project's build uses; on Windows the
-  pack is untested.
-- **F, 64-bit.** Read PE32+ programs and delink their relocations (nearly all relative), with the x64 calling
-  convention. A 64-bit program lists every function's start and end in its exception directory (`.pdata`), so
-  functions come from the program, not Ghidra's guess. Done when a 64-bit demo, then a real game, imports and
-  matches.
+- **Visual C++ 2017 on Windows, and /Zi under wine.** On a Windows computer the 2017 pack is untested. Under wine,
+  /Zi with /FS fails (C1902: no mspdbsrv), which no project's build uses.
+- **F, 64-bit games, what's left** (64-bit games start: Recently done). Each Visual Studio version's own 64-bit
+  compiler, with its pack (2017's builds every 64-bit game until then); your own Visual C++ copies (the `visualcpp` kit)
+  are now read for both their 32-bit and 64-bit compilers, including an x64-only copy, with distinct ids and
+  target-filtered choices (user-supplied Wine compilers get the build environment even without a downloaded pack).
+  Visual C++ 2019 and newer write a 64-bit C++ function's exception data in another form (`__CxxFrameHandler4`'s,
+  their default), which `funclets_x64` doesn't read yet: such a game's funclets stay functions of their own, which no
+  C makes. Autopilot's exact drafts of tiny shapes (`drafts.exact`) read 32-bit code only: a 64-bit game gets Ghidra's
+  drafts. PDBs and maps of 64-bit games are read as 32-bit ones are, untested on a real game's. A whole-program
+  optimised game's cold parts of functions, which `.pdata` chains to a function elsewhere, stay functions of their
+  own.
 
 ### PSP: encrypted programs, ZSO images, imported names
 Most retail PSP programs (EBOOT.BIN) are encrypted, and decrypting them takes Sony's keys: decompdecomp doesn't

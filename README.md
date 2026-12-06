@@ -774,6 +774,13 @@ your subscription bill or the allowance remaining; usage outside decompdecomp is
 keeps working as before. Named accounts refuse API-key, token and cloud-provider overrides that would select a
 different login. Removing an account stops its helpers but keeps its login files and usage history.
 
+<p align="center">
+  <img alt="decompdecomp on Demo Quest 64: the autopilot matches 20 functions for free, then a helper matches six more, each judged byte for byte." src=".github/assets/demo.webp" width="900">
+  <br>
+  <sub>The app on Demo Quest 64, the demo ROM that comes with it. To keep the recording short, the helper is a
+  stand-in for a model that hands in the demo's own C; the app compiles and judges every function for real.</sub>
+</p>
+
 ## Install
 
 decompdecomp runs on **Linux and Windows 10/11** on x86-64, and **macOS 12+** on Intel or Apple Silicon. On Linux, install it with one command. The installer also gets

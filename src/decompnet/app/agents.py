@@ -1429,7 +1429,7 @@ class Manager:
         if task == "port":
             from .port_agents import left
             return left(self.net, slug)
-        row = self.net.project_store(proj["id"]).one("SELECT COUNT(*) AS n FROM functions WHERE project_id=? AND status='open'", proj["id"])
+        row = self.net.project_store(proj["id"]).one("SELECT COUNT(*) AS n FROM functions WHERE project_id=? AND status='open' AND (size IS NULL OR size > 0)", proj["id"])
         return row["n"]
 
     def _ruled_out(self, slug: str, agent_name: str) -> int:

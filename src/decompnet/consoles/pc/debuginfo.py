@@ -36,7 +36,7 @@ REAL_NAME = re.compile(r"[A-Za-z_]\w*(?:::~?[A-Za-z_]\w*)*")
 _C_SYMBOL = re.compile(r"[_@]?([A-Za-z_$][\w$]*?)(?:@\d+)?")  # _f, _f@8 (__stdcall), @f@8 (__fastcall), f
 SOURCE_SUFFIXES = (".c", ".cpp", ".cxx", ".cc")
 ANONYMOUS = re.compile(r"<unnamed|__unnamed|<anonymous")  # the compiler's names for a type without one
-CODEVIEW, DEBUG_DIRECTORY_AT, DEBUG_ENTRY_BYTES = 2, 96 + 6 * 8, 28  # IMAGE_DEBUG_TYPE_CODEVIEW; data directory 6
+CODEVIEW, DEBUG_ENTRY_BYTES = 2, 28  # IMAGE_DEBUG_TYPE_CODEVIEW, and a debug directory entry's size
 COFF_SYMBOL_BYTES, C_EXTERNAL, C_STATIC, C_FILE, FUNCTION_TYPE = 18, 2, 3, 103, 0x20
 POINTER_BYTES = 4
 CALLS = {0x07: "__stdcall", 0x04: "__fastcall"}  # CV_call_e: what a prototype says beyond __cdecl and __thiscall
@@ -60,14 +60,14 @@ class Found:
 
 def codeview(data: bytes) -> tuple[str, bytes, int, int, str] | None:
     """The program's CodeView record: (kind "NB10" or "RSDS", GUID or b"", signature, age, the PDB's path), or None."""
-    from .scratch import OPTIONAL_HEADER_AT, _pe_header, read_pe
+    from .scratch import DEBUG, _pe_header, read_pe
 
-    at = _pe_header(data)
-    if at is None:
+    if _pe_header(data) is None:
         return None
-    opt = at + OPTIONAL_HEADER_AT
-    rva, size = struct.unpack_from("<II", data, opt + DEBUG_DIRECTORY_AT)
+    # (through the program: a 32-bit program's data directories start at 96 in its optional header, a 64-bit one's
+    # at 112, past its 8-byte image base)
     pe = read_pe(data)
+    rva, size = pe.directory(DEBUG)
     for k in range(size // DEBUG_ENTRY_BYTES if rva else 0):
         entry = pe.read(pe.image_base + rva + DEBUG_ENTRY_BYTES * k, DEBUG_ENTRY_BYTES)
         if len(entry) < DEBUG_ENTRY_BYTES or struct.unpack_from("<I", entry, 12)[0] != CODEVIEW:

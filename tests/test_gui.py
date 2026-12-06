@@ -51,6 +51,24 @@ def test_local_search_options_preserve_edits_and_focus_in_the_shared_drawer():
                    capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
 
 
+def test_a_long_target_assembly_line_scrolls_inside_its_column():
+    """#292: the target assembly column took its width from its longest line (a grid track's default minimum is its
+    content's), squishing the C beside it until it was unreadable. Both columns share the drawer's width now, and the
+    assembly scrolls sideways in its own box like the C does."""
+    static = Path(__file__).resolve().parent.parent / "src" / "decompnet" / "app" / "static"
+    css = (static / "app.css").read_text(encoding="utf-8")
+    rules = list(re.findall(r"([^{}]+)\{([^{}]*)\}", css))
+    tracks = [re.search(r"grid-template-columns\s*:\s*([^;]+)", body).group(1)
+              for selector, body in rules if ".code-cols" in selector and "grid-template-columns" in body]
+    assert tracks, "app.css sets no .code-cols columns"
+    for value in tracks:  # the two side by side, and the one on a narrow screen
+        assert all(track.startswith("minmax(0,") for track in re.findall(r"minmax\([^)]*\)|\S+", value)), value
+    item = next(body for selector, body in rules if selector.strip() == ".code-cols > *")
+    assert re.search(r"(?:^|;)\s*min-width\s*:\s*0(?:px)?\s*;", item), item
+    code = next(body for selector, body in rules if selector.strip() == ".code")
+    assert re.search(r"(?:^|;)\s*overflow(?:-x)?\s*:\s*auto\s*;", code), code
+
+
 def test_foreground_progress_covers_delayed_starts_and_clears_on_every_outcome():
     if NODE is None:
         pytest.skip("needs node to run the GUI's scripts")
@@ -81,6 +99,15 @@ def test_a_removed_compiler_range_can_be_reverted_where_it_was_listed():
                    capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
 
 
+def test_a_projects_header_shows_the_compiler_name_its_overview_gives():
+    """A PC project's header read "CodeWarrior MSVC/14.16": the chip shows the overview's compiler_label, so a PC
+    game's names its Visual C++ and a DS game's its CodeWarrior, as their consoles name them."""
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_header.js"))], check=True,
+                   capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
+
+
 def test_launcher_keeps_single_and_multiple_model_modes_for_every_provider():
     if NODE is None:
         pytest.skip("needs node to run the GUI's scripts")
@@ -92,7 +119,8 @@ def test_a_big_games_map_redraws_what_changed_and_polls_dont_pile_up():
     """A poll that brought one better score redrew all of a big game's map (28,900 cells), and every frame of the
     working functions' pulse copied the whole canvas; the project list's asks piled up behind a slow one, and the live
     poll went on in a minimised window. The compiler answer says a project without a map has none, and not that it
-    reads MIPS code only (tests/gui_map.js)."""
+    reads MIPS code only. The map's hover tip says a function compiled with no best was tried, not "not started", and
+    that one set aside is (tests/gui_map.js)."""
     if NODE is None:
         pytest.skip("needs node to run the GUI's scripts")
     subprocess.run([NODE, str(Path(__file__).with_name("gui_map.js"))], check=True,
