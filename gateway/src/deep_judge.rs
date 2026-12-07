@@ -525,6 +525,7 @@ fn compile_written(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, 
             .stderr(log.try_clone().map_err(|error| error.to_string())?)
             .spawn()
             .map_err(|error| format!("cannot start the compiler {program}: {error}"))?;
+        let mut poll_us = 200u64;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
@@ -537,7 +538,8 @@ fn compile_written(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, 
                 why_failed(job, &format!("{} after {} ms", if stopped.load(Ordering::Relaxed) { "stopped" } else { "timed out" }, started.elapsed().as_millis()));
                 return Ok(Attempt::Failed { retry: false });
             }
-            std::thread::sleep(Duration::from_millis(2));
+            std::thread::sleep(Duration::from_micros(poll_us));
+            poll_us = (poll_us * 2).min(2_000);
         };
         if !status.success() {
             why_failed(job, &format!("{status} as {name}"));
@@ -613,7 +615,9 @@ pub struct Shared {
     pub counters: Counters,
     records: Mutex<Records>,
     /// Where the records are written when this process writes them (`write_records_natively`): none, and the app's judge does.
-    native_records: Mutex<Option<NativeRecords>>,
+    native_records: Arc<Mutex<Option<NativeRecords>>>,
+    /// Background flusher for `native_records` so judge worker threads never block on SequenceMatcher diffs or SQLite `flock`.
+    record_flusher: Mutex<Option<std::sync::mpsc::SyncSender<FlushJob>>>,
     /// When set, non-matching improvements (`0 < score < best`) are committed directly in SQLite instead of waking Python.
     native_improvements: Mutex<Option<NativeImprovements>>,
     /// Symbol names extracted from `plan.project_inputs["names"]` for MIPS C++ unmangling, so `plan.project_inputs`
@@ -629,6 +633,11 @@ struct NativeRecords {
     connection: rusqlite::Connection,
     function_id: i64,
     scope: String,
+}
+
+enum FlushJob {
+    Batch { items: Vec<Value>, bases: serde_json::Map<String, Value> },
+    Sync(std::sync::mpsc::Sender<()>),
 }
 
 struct NativeImprovements {
@@ -681,7 +690,8 @@ impl Shared {
             reported: AtomicBool::new(false),
             jobs: AtomicU64::new(0),
             counters: Counters::default(),
-            native_records: Mutex::new(None),
+            native_records: Arc::new(Mutex::new(None)),
+            record_flusher: Mutex::new(None),
             native_improvements: Mutex::new(None),
             unmangle_names,
             rows: Mutex::new(HashMap::new()),
@@ -690,7 +700,7 @@ impl Shared {
         })
     }
 
-    /// The real link-and-score: `mips_rom::link_bytes` against the project's ROM, then the prepared comparison's summary.
+    /// The real link-and-score: `mips_rom::link_bytes_prepared` against the project's ROM, then `mips_diff::PreparedComparison::detailed_bytes`.
     pub fn rom_linker(plan: &Plan) -> Result<Linker, String> {
         match plan.processor.as_str() {
             "mips" => {}
@@ -700,28 +710,19 @@ impl Shared {
         }
         let project = rom_project::Project::load(plan.project_inputs.clone())?;
         let comparison = mips_diff::PreparedComparison::from_value(&plan.comparison)?.ok_or("the target cannot be compared natively")?;
-        let (target, offset, align) = (plan.target.clone(), plan.rom_offset, plan.align_branches);
+        let prepared_target = mips_rom::PreparedTarget::from_value(&plan.target)?;
+        let (offset, align) = (plan.rom_offset, plan.align_branches);
         Ok(Box::new(move |object: &[u8]| {
-            // One small single-threaded runtime per call site thread: the link is async only because its reader may be remote.
-            thread_local! {
-                static RUNTIME: tokio::runtime::Runtime = tokio::runtime::Builder::new_current_thread().build().expect("a tokio runtime");
-            }
             let mut reader = ProjectReader(project.view(Some(offset))?);
-            let linked = RUNTIME.with(|runtime| runtime.block_on(mips_rom::link_bytes(object, &target, &mut reader)))?;
-            if !linked["code"].is_string() {
+            let Some(linked) = block_on_ready(mips_rom::link_bytes_prepared(object, &prepared_target, &mut reader))? else {
                 return Err("the link produced no code".into());
-            }
-            let clean = linked["problems"].as_array().is_some_and(Vec::is_empty);
-            let summary = comparison.detailed(&linked["code"], &linked["relocs"], align, clean)?;
-            let score = summary["score"].as_i64().ok_or("the comparison produced no score")?;
-            let rows = summary["rows"]
-                .as_array()
-                .map(|rows| rows.iter().filter_map(|row| Some([row[0].as_str()?.to_string(), row[1].as_str()?.to_string(), row[2].as_str()?.to_string()])).collect())
-                .unwrap_or_default();
-            let exact = linked["exact"].as_bool().ok_or("the link has no verdict")?;
-            let problems = linked["problems"].as_array().map(|items| items.iter().filter_map(|item| item.as_str().map(String::from)).collect()).unwrap_or_default();
-            let output = format!("rs1:{}", hex(&Sha256::digest(format!("{}\n{}", linked["code"].as_str().unwrap_or(""), linked["relocs"]).as_bytes())));
-            Ok(Linked { exact, score, output, rows, problems })
+            };
+            let clean = linked.problems.is_empty();
+            let output = fingerprint_linked(&linked.code, &linked.relocs);
+            let (score, rows) = comparison
+                .detailed_bytes(&linked.code, linked.relocs, align, clean)?
+                .ok_or("the comparison produced no score")?;
+            Ok(Linked { exact: linked.exact, score, output, rows, problems: linked.problems })
         }))
     }
 
@@ -796,6 +797,33 @@ impl Shared {
     pub fn write_records_natively(&self, db_path: &Path, function_id: i64, scope: &str) -> Result<(), String> {
         let connection = crate::deep_records::open(db_path)?;
         *self.native_records.lock().unwrap() = Some(NativeRecords { connection, function_id, scope: scope.to_string() });
+        let (tx, rx) = std::sync::mpsc::sync_channel::<FlushJob>(4);
+        let native_records = Arc::clone(&self.native_records);
+        std::thread::spawn(move || {
+            for job in rx {
+                match job {
+                    FlushJob::Batch { items, bases } => {
+                        let written = match native_records.lock().unwrap().as_mut() {
+                            Some(native) => match crate::deep_records::write(&mut native.connection, native.function_id, &native.scope, &items, &bases) {
+                                Ok(written) => written,
+                                Err(error) => {
+                                    eprintln!("deep judge: the records were not written: {error}");
+                                    0
+                                }
+                            },
+                            None => 0,
+                        };
+                        if written < items.len() && std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some() {
+                            eprintln!("deep judge: {} of {} records written", written, items.len());
+                        }
+                    }
+                    FlushJob::Sync(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        *self.record_flusher.lock().unwrap() = Some(tx);
         Ok(())
     }
 
@@ -964,21 +992,40 @@ impl Shared {
 
     /// Send the pending records to the app's judge process: when a batch has built up or a second has passed, or whenever `force`.
     pub fn flush_records(&self, force: bool) {
-        let (items, bases) = {
+        let taken = {
             let mut records = self.records.lock().unwrap();
             if records.pending.is_empty() || (!force && records.pending.len() < RECORD_BATCH && records.since.elapsed() < RECORD_EVERY) {
-                return;
+                None
+            } else {
+                records.since = Instant::now();
+                let items = std::mem::take(&mut records.pending);
+                let wanted: Vec<String> = items.iter().filter_map(|item| item["base"].as_str().map(str::to_string)).collect();
+                let bases: serde_json::Map<String, Value> =
+                    wanted.iter().filter_map(|key| records.bases.get(key).map(|text| (key.clone(), Value::String(text.clone())))).collect();
+                // Evict superseded base sources now that every pending item referencing them has been taken.
+                let current = records.base.clone();
+                records.bases.retain(|key, _| key == &current);
+                Some((items, bases))
             }
-            records.since = Instant::now();
-            let items = std::mem::take(&mut records.pending);
-            let wanted: Vec<String> = items.iter().filter_map(|item| item["base"].as_str().map(str::to_string)).collect();
-            let bases: serde_json::Map<String, Value> =
-                wanted.iter().filter_map(|key| records.bases.get(key).map(|text| (key.clone(), Value::String(text.clone())))).collect();
-            // Evict superseded base sources now that every pending item referencing them has been taken.
-            let current = records.base.clone();
-            records.bases.retain(|key, _| key == &current);
-            (items, bases)
         };
+        if let Some(tx) = self.record_flusher.lock().unwrap().clone() {
+            if let Some((items, bases)) = taken {
+                if force {
+                    let _ = tx.send(FlushJob::Batch { items, bases });
+                } else if let Err(std::sync::mpsc::TrySendError::Full(FlushJob::Batch { items, bases })) = tx.try_send(FlushJob::Batch { items, bases }) {
+                    // Queue is full: fall back to blocking send so no records are dropped.
+                    let _ = tx.send(FlushJob::Batch { items, bases });
+                }
+            }
+            if force {
+                let (done_tx, done_rx) = std::sync::mpsc::channel();
+                if tx.send(FlushJob::Sync(done_tx)).is_ok() {
+                    let _ = done_rx.recv();
+                }
+            }
+            return;
+        }
+        let Some((items, bases)) = taken else { return };
         let written = match self.native_records.lock().unwrap().as_mut() {
             Some(native) => match crate::deep_records::write(&mut native.connection, native.function_id, &native.scope, &items, &bases) {
                 Ok(written) => written,
@@ -1109,6 +1156,7 @@ impl Shared {
 
     /// Release ephemeral per-turn buffers once the search ends so nothing lingers while threads wind down.
     pub fn clear_ephemeral(&self) {
+        *self.record_flusher.lock().unwrap() = None;
         {
             let mut rows = self.rows.lock().unwrap();
             rows.clear();
@@ -1183,6 +1231,70 @@ impl mips_rom::Reader for ProjectReader<'_> {
     async fn ask(&mut self, request: Value) -> Result<Value, String> {
         self.0.lookup(&request)?.ok_or_else(|| "unsupported ROM lookup".to_string())
     }
+
+    async fn read_bytes(&mut self, address: i64, size: usize) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.0.read(address, size)?.map(<[u8]>::to_vec))
+    }
+
+    async fn resolve_name(&mut self, name: &str) -> Result<Option<i64>, String> {
+        Ok(self.0.resolve(name))
+    }
+
+    async fn name_at(&mut self, address: i64) -> Result<(String, i64), String> {
+        Ok(self.0.name_at(address))
+    }
+
+    async fn label(&mut self, address: i64) -> Result<String, String> {
+        Ok(self.0.label(address))
+    }
+
+    async fn library_name(&mut self, name: &str) -> Result<bool, String> {
+        Ok(self.0.library_name(name))
+    }
+
+    async fn next_start(&mut self, address: i64) -> Result<Option<i64>, String> {
+        Ok(self.0.next_start(address))
+    }
+}
+
+/// Poll an always-ready future (like `mips_rom::link_bytes_prepared` over synchronous `ProjectReader`) without starting a Tokio runtime.
+fn block_on_ready<F: std::future::Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+    const VTABLE: RawWakerVTable = RawWakerVTable::new(|p| RawWaker::new(p, &VTABLE), |_| {}, |_| {}, |_| {});
+    let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+    let mut cx = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    match future.as_mut().poll(&mut cx) {
+        Poll::Ready(out) => out,
+        Poll::Pending => panic!("synchronous ROM reader returned Pending"),
+    }
+}
+
+/// Same `rs1:<sha256>` fingerprint as `format!("{}\n{}", hex(&code), json!(relocs))` without building intermediate JSON Values.
+fn fingerprint_linked(code: &[u8], relocs: &[mips_diff::Reloc]) -> String {
+    struct HashWriter(Sha256);
+    impl std::io::Write for HashWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.update(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hasher = HashWriter(Sha256::new());
+    let mut buf = [0u8; 64];
+    for chunk in code.chunks(32) {
+        for (i, &b) in chunk.iter().enumerate() {
+            buf[i * 2] = HEX[(b >> 4) as usize];
+            buf[i * 2 + 1] = HEX[(b & 0xf) as usize];
+        }
+        hasher.0.update(&buf[..chunk.len() * 2]);
+    }
+    hasher.0.update(b"\n");
+    let _ = serde_json::to_writer(&mut hasher, relocs);
+    format!("rs1:{}", hex(&hasher.0.finalize()))
 }
 
 
@@ -1988,5 +2100,17 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3), "stop did not abort in-process sn64 promptly");
 
         let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn fingerprint_linked_matches_legacy_json_format() {
+        let code = vec![0x3c, 0x02, 0x80, 0x00, 0x8c, 0x42, 0x12, 0x34, 0x03, 0xe0, 0x00, 0x08];
+        let relocs = vec![
+            mips_diff::Reloc(0, 5, "D_80001234".into(), 0),
+            mips_diff::Reloc(4, 6, "D_80001234".into(), 4),
+        ];
+        let legacy_relocs = json!([[0, 5, "D_80001234", 0], [4, 6, "D_80001234", 4]]);
+        let expected = format!("rs1:{}", hex(&Sha256::digest(format!("{}\n{}", mips_rom::hex(&code), legacy_relocs).as_bytes())));
+        assert_eq!(fingerprint_linked(&code, &relocs), expected);
     }
 }

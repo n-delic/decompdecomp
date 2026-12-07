@@ -354,10 +354,36 @@ fn addend(row: &Reloc, partner: i64) -> Parsed<i64> {
     }
 }
 
-pub(crate) fn evidence(elf: &Elf, name: &str, metadata: &crate::mips_ecoff::Procedures<'_>) -> Parsed<Value> {
-    let symtab = elf.section(".symtab")?;
-    let symbols = elf.symbols(symtab)?;
-    let (index, start, size) = elf.function(&symbols, name).or_else(|| metadata.get(name).copied())?;
+pub(crate) struct Prepared {
+    pub(crate) section: usize,
+    pub(crate) start: usize,
+    pub(crate) size: usize,
+    pub(crate) big_endian: bool,
+    pub(crate) relocs: Vec<Reference>,
+    pub(crate) mdebug: bool,
+}
+
+pub(crate) struct Reference {
+    pub(crate) off: usize,
+    pub(crate) kind: u8,
+    pub(crate) residual: Option<i64>,
+    pub(crate) symbol: String,
+    pub(crate) external: Option<String>,
+    pub(crate) section: usize,
+    pub(crate) section_symbol: bool,
+    pub(crate) local: bool,
+    pub(crate) section_off: Option<i64>,
+    pub(crate) named: Option<(String, i64)>,
+}
+
+pub(crate) fn evidence_typed(
+    elf: &Elf,
+    symtab: usize,
+    symbols: &[Symbol<'_>],
+    name: &str,
+    metadata: &crate::mips_ecoff::Procedures<'_>,
+) -> Parsed<Prepared> {
+    let (index, start, size) = elf.function(symbols, name).or_else(|| metadata.get(name).copied())?;
     let section = elf.sections.get(index)?;
     if section.kind == NOBITS || section.flags & 0x800 != 0 {
         // SHF_COMPRESSED
@@ -367,10 +393,10 @@ pub(crate) fn evidence(elf: &Elf, name: &str, metadata: &crate::mips_ecoff::Proc
     let code = data.get(start..data.len().min(start.checked_add(size)?))?;
     let relocs = elf.relocations(index, start, size, code)?;
     let gp = elf.gp();
-    let mut tables = HashMap::from([(symtab, symbols)]);
+    let mut extra_tables: HashMap<usize, Vec<Symbol<'_>>> = HashMap::new();
     for row in &relocs {
-        if let std::collections::hash_map::Entry::Vacant(entry) = tables.entry(row.table) {
-            entry.insert(elf.symbols(row.table)?);
+        if row.table != symtab && !extra_tables.contains_key(&row.table) {
+            extra_tables.insert(row.table, elf.symbols(row.table)?);
         }
     }
     let mut groups: HashMap<_, Vec<_>> = HashMap::new();
@@ -382,9 +408,14 @@ pub(crate) fn evidence(elf: &Elf, name: &str, metadata: &crate::mips_ecoff::Proc
                 .push((order, row.value));
         }
     }
-    let mut output = Vec::new();
+    let mut output = Vec::with_capacity(relocs.len());
     for (order, row) in relocs.iter().enumerate() {
-        let symbol = *tables.get(&row.table)?.get(row.symbol)?;
+        let table = if row.table == symtab {
+            symbols
+        } else {
+            extra_tables.get(&row.table)?.as_slice()
+        };
+        let symbol = *table.get(row.symbol)?;
         let partners = groups.get(&(row.group, row.symbol, if row.kind == 5 { 6 } else { 5 }));
         let partner = partners
             .and_then(|rows| {
@@ -415,20 +446,54 @@ pub(crate) fn evidence(elf: &Elf, name: &str, metadata: &crate::mips_ecoff::Proc
                 symbol.value + value
             }
         });
-        let named = offset.and_then(|off| named_symbol(&tables[&symtab], symbol.section, off)
-            .or_else(|| crate::mips_ecoff::symbol_at(metadata, usize::from(symbol.section), off)));
-        output.push((row.offset, json!({
-            "off": row.offset, "type": row.kind, "residual": residual, "symbol": symbol.name,
-            "external": external.then(|| canonical(symbol)), "section": symbol.section, "section_symbol": symbol.kind == 3,
-            "local": symbol.bind == 0, "section_off": offset, "named": named,
-        })));
+        let named = offset.and_then(|off| {
+            named_symbol(symbols, symbol.section, off)
+                .or_else(|| crate::mips_ecoff::symbol_at(metadata, usize::from(symbol.section), off))
+                .map(|(n, r)| (n.to_owned(), r))
+        });
+        output.push(Reference {
+            off: row.offset,
+            kind: row.kind,
+            residual,
+            symbol: symbol.name.to_owned(),
+            external: external.then(|| canonical(symbol).to_owned()),
+            section: usize::from(symbol.section),
+            section_symbol: symbol.kind == 3,
+            local: symbol.bind == 0,
+            section_off: offset,
+            named,
+        });
     }
-    output.sort_by_key(|(off, _)| *off);
-    Some(
-        json!({"section": index, "start": section.offset.checked_add(start)?, "size": code.len(),
-                "big_endian": elf.big_endian, "relocs": output.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
-                "mdebug": elf.section(".mdebug").is_some()}),
-    )
+    output.sort_by_key(|row| row.off);
+    Some(Prepared {
+        section: index,
+        start: section.offset.checked_add(start)?,
+        size: code.len(),
+        big_endian: elf.big_endian,
+        relocs: output,
+        mdebug: elf.section(".mdebug").is_some(),
+    })
+}
+
+pub(crate) fn evidence(elf: &Elf, name: &str, metadata: &crate::mips_ecoff::Procedures<'_>) -> Parsed<Value> {
+    let symtab = elf.section(".symtab")?;
+    let symbols = elf.symbols(symtab)?;
+    let prepared = evidence_typed(elf, symtab, &symbols, name, metadata)?;
+    let relocs: Vec<Value> = prepared
+        .relocs
+        .into_iter()
+        .map(|row| {
+            json!({
+                "off": row.off, "type": row.kind, "residual": row.residual, "symbol": row.symbol,
+                "external": row.external, "section": row.section, "section_symbol": row.section_symbol,
+                "local": row.local, "section_off": row.section_off, "named": row.named,
+            })
+        })
+        .collect();
+    Some(json!({
+        "section": prepared.section, "start": prepared.start, "size": prepared.size,
+        "big_endian": prepared.big_endian, "relocs": relocs, "mdebug": prepared.mdebug
+    }))
 }
 
 pub fn prepare(request: &Value) -> Result<Value, String> {

@@ -106,11 +106,11 @@ impl<'a> Matcher<'a> {
         Matcher { a, b, b2j }
     }
 
-    fn longest(&self, alo: usize, ahi: usize, blo: usize, bhi: usize) -> (usize, usize, usize) {
+    fn longest(&self, alo: usize, ahi: usize, blo: usize, bhi: usize, j2len: &mut HashMap<usize, usize>, newj2len: &mut HashMap<usize, usize>) -> (usize, usize, usize) {
         let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0usize);
-        let mut j2len: HashMap<usize, usize> = HashMap::new();
+        j2len.clear();
         for i in alo..ahi {
-            let mut newj2len: HashMap<usize, usize> = HashMap::new();
+            newj2len.clear();
             if let Some(js) = self.b2j.get(self.a[i]) {
                 for &j in js {
                     if j < blo {
@@ -128,7 +128,7 @@ impl<'a> Matcher<'a> {
                     }
                 }
             }
-            j2len = newj2len;
+            std::mem::swap(j2len, newj2len);
         }
         while besti > alo && bestj > blo && self.a[besti - 1] == self.b[bestj - 1] {
             besti -= 1;
@@ -145,8 +145,10 @@ impl<'a> Matcher<'a> {
         let (la, lb) = (self.a.len(), self.b.len());
         let mut queue = vec![(0, la, 0, lb)];
         let mut blocks: Vec<(usize, usize, usize)> = vec![];
+        let mut j2len = HashMap::new();
+        let mut newj2len = HashMap::new();
         while let Some((alo, ahi, blo, bhi)) = queue.pop() {
-            let (i, j, k) = self.longest(alo, ahi, blo, bhi);
+            let (i, j, k) = self.longest(alo, ahi, blo, bhi, &mut j2len, &mut newj2len);
             if k > 0 {
                 blocks.push((i, j, k));
                 if alo < i && blo < j {
@@ -211,25 +213,35 @@ impl<'a> Matcher<'a> {
     }
 }
 
-/// `experiment_evidence.edits`: the changed spans of `after` against `before` as `(before_start, before_end, after_start, after_end)`
-/// character offsets, at most eight.
-pub fn edits(before: &str, after: &str) -> Vec<(usize, usize, usize, usize)> {
-    let (left, right) = (splitlines(before), splitlines(after));
-    let offsets = |lines: &[&str]| -> Vec<usize> {
-        let mut at = 0;
-        std::iter::once(0).chain(lines.iter().map(|line| {
-            at += line.chars().count();
-            at
-        })).collect()
-    };
-    let (left_at, right_at) = (offsets(&left), offsets(&right));
-    Matcher::new(&left, &right)
+fn line_offsets(lines: &[&str]) -> Vec<usize> {
+    let mut at = 0;
+    let mut out = Vec::with_capacity(lines.len() + 1);
+    out.push(0);
+    for line in lines {
+        at += line.chars().count();
+        out.push(at);
+    }
+    out
+}
+
+fn edits_with_left(left: &[&str], left_at: &[usize], after: &str) -> Vec<(usize, usize, usize, usize)> {
+    let right = splitlines(after);
+    let right_at = line_offsets(&right);
+    Matcher::new(left, &right)
         .opcodes()
         .into_iter()
         .filter(|(tag, ..)| *tag != "equal")
         .map(|(_, a, b, c, d)| (left_at[a], left_at[b], right_at[c], right_at[d]))
         .take(8)
         .collect()
+}
+
+/// `experiment_evidence.edits`: the changed spans of `after` against `before` as `(before_start, before_end, after_start, after_end)`
+/// character offsets, at most eight.
+pub fn edits(before: &str, after: &str) -> Vec<(usize, usize, usize, usize)> {
+    let left = splitlines(before);
+    let left_at = line_offsets(&left);
+    edits_with_left(&left, &left_at, after)
 }
 
 /// `json.dumps(edits(..))`: `[{"before_start": 0, "before_end": 12, "after_start": 0, "after_end": 15}]`.
@@ -330,7 +342,7 @@ impl Gate {
                 if started.elapsed() > limit {
                     return Err(format!("another process kept the project's writer lock for {} s", limit.as_secs()));
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(2));
             }
         }
         #[cfg(not(unix))]
@@ -552,69 +564,56 @@ pub fn commit_improvement(connection: &mut Connection, imp: &Improvement<'_>) ->
     }
 }
 
-/// Write `items` ({source, family, base, score, baseline, output, prior, elapsed_ms}) as `deep_records.write` does, and return how
-/// many were recorded. `bases`: {sha256: text} of the sources the items were measured against; a base not given is the function's saved
-/// best source (read inside the transaction, so a best the app kept meanwhile is the one used).
-pub fn write(connection: &mut Connection, function_id: i64, scope: &str, items: &[Value], bases: &Map<String, Value>) -> Result<usize, String> {
-    if items.is_empty() {
-        return Ok(0);
-    }
-    let _gate = match connection.path() {
-        Some(path) if !path.is_empty() => Some(Gate::hold(Path::new(path))?),
-        _ => None,
-    };
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
-    let written = write_in_tx(&transaction, function_id, scope, items, bases)?;
-    transaction.commit().map_err(|error| error.to_string())?;
-    Ok(written)
+struct PreparedBatch {
+    effects: Vec<((String, String), Effect)>,
+    history_updates: Vec<[String; 3]>,
+    written: usize,
 }
 
-fn write_in_tx(transaction: &rusqlite::Transaction, function_id: i64, scope: &str, items: &[Value], bases: &Map<String, Value>) -> Result<usize, String> {
-    if items.is_empty() {
-        return Ok(0);
-    }
-    // The saved best, resolved as the app's views resolve it: plain text, or the hash of a payload in `text_payloads`.
-    let fallback: String = transaction
-        .query_row("SELECT best_source FROM functions WHERE id=?", params![function_id], |row| {
-            Ok(crate::native::stored_text(transaction, row.get_ref(0)?).flatten())
-        })
-        .optional()
-        .map_err(|error| error.to_string())?
-        .flatten()
-        .unwrap_or_default();
-    transaction.execute(SCHEMA, []).map_err(|error| error.to_string())?;
-    let fallback_hash = sha(&fallback);
+fn prepare_items(scope: &str, items: &[Value], bases: &Map<String, Value>, fallback: Option<(&str, &str)>) -> PreparedBatch {
+    let mut base_cache: HashMap<&str, (Vec<&str>, Vec<usize>)> = HashMap::new();
+    let mut scope_keys: HashMap<&str, String> = HashMap::new();
     let mut effects: Vec<((String, String), Effect)> = vec![];
-    let mut history: Option<Vec<[String; 3]>> = None; // loaded on first use
+    let mut history_updates: Vec<[String; 3]> = vec![];
     let mut written = 0;
     for item in items {
         let family = item["family"].as_str().unwrap_or("");
         let source = item["source"].as_str().unwrap_or("");
-        let base_hash = item["base"].as_str().filter(|text| !text.is_empty()).map(str::to_string).unwrap_or_else(|| fallback_hash.clone());
+        let base_hash = item["base"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| fallback.map(|(_, h)| h).unwrap_or(""));
         let digest = sha(source);
         if digest == base_hash {
             continue; // the base is measured, not tried
         }
-        let before = bases.get(&base_hash).and_then(Value::as_str).unwrap_or(&fallback);
+        let before = bases
+            .get(base_hash)
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| fallback.map(|(text, _)| text).unwrap_or(""));
         let score = item["score"].as_i64();
         let baseline = item["baseline"].as_i64().unwrap_or(NO_BASELINE);
         let output = item["output"].as_str().filter(|text| !text.is_empty());
         if score.is_some_and(|score| score > 0) {
             if let Some(output) = output {
-                if history.is_none() {
-                    history = Some(load_history(transaction, function_id, scope)?);
-                }
-                let list = history.as_mut().unwrap();
-                list.retain(|entry| entry[0] != digest);
-                list.push([digest.clone(), output.to_string(), if family.is_empty() { "manual".into() } else { family.to_string() }]);
-                if list.len() > HISTORY {
-                    list.drain(..list.len() - HISTORY);
-                }
+                history_updates.push([
+                    digest.clone(),
+                    output.to_string(),
+                    if family.is_empty() { "manual".into() } else { family.to_string() },
+                ]);
             }
         }
         if !family.is_empty() {
-            let key = sha(&format!("{scope}{base_hash}"));
-            let changes = edits(before, source);
+            let key = scope_keys
+                .entry(base_hash)
+                .or_insert_with(|| sha(&format!("{scope}{base_hash}")))
+                .clone();
+            let (left, left_at) = base_cache.entry(before).or_insert_with(|| {
+                let lines = splitlines(before);
+                let offsets = line_offsets(&lines);
+                (lines, offsets)
+            });
+            let changes = edits_with_left(left, left_at, source);
             let improved = score.is_some_and(|score| score < baseline);
             let same = match (item["prior"].as_str(), item["output"].as_str()) {
                 (Some(prior), Some(measured)) => prior == measured,
@@ -646,7 +645,12 @@ fn write_in_tx(transaction: &rusqlite::Transaction, function_id: i64, scope: &st
         }
         written += 1;
     }
-    for ((key, family), effect) in &effects {
+    PreparedBatch { effects, history_updates, written }
+}
+
+fn commit_prepared_in_tx(transaction: &rusqlite::Transaction, function_id: i64, scope: &str, batch: PreparedBatch) -> Result<usize, String> {
+    transaction.execute(SCHEMA, []).map_err(|error| error.to_string())?;
+    for ((key, family), effect) in &batch.effects {
         let [attempted, no_edit, same_output, worse, failed, improved, elapsed] = effect.counts;
         transaction
             .execute(
@@ -655,12 +659,67 @@ fn write_in_tx(transaction: &rusqlite::Transaction, function_id: i64, scope: &st
             )
             .map_err(|error| error.to_string())?;
     }
-    if let Some(list) = history {
+    if !batch.history_updates.is_empty() {
+        let mut list = load_history(transaction, function_id, scope)?;
+        for entry in batch.history_updates {
+            list.retain(|existing| existing[0] != entry[0]);
+            list.push(entry);
+            if list.len() > HISTORY {
+                list.drain(..list.len() - HISTORY);
+            }
+        }
         transaction
             .execute("INSERT OR REPLACE INTO settings VALUES(?,?)", params![history_key(function_id), history_json(scope, &list)])
             .map_err(|error| error.to_string())?;
     }
+    Ok(batch.written)
+}
+
+/// Write `items` ({source, family, base, score, baseline, output, prior, elapsed_ms}) as `deep_records.write` does, and return how
+/// many were recorded. `bases`: {sha256: text} of the sources the items were measured against; a base not given is the function's saved
+/// best source (read inside the transaction, so a best the app kept meanwhile is the one used).
+pub fn write(connection: &mut Connection, function_id: i64, scope: &str, items: &[Value], bases: &Map<String, Value>) -> Result<usize, String> {
+    if items.is_empty() {
+        return Ok(0);
+    }
+    // Precompute SequenceMatcher diffs & SHA-256 digests BEFORE acquiring the cross-process flock + SQLite write lock
+    // whenever every item's base is already in `bases` (the common case for deep_judge batches).
+    let all_bases_known = items.iter().all(|item| {
+        item["base"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .is_some_and(|key| bases.get(key).and_then(Value::as_str).is_some())
+    });
+    let prepared = all_bases_known.then(|| prepare_items(scope, items, bases, None));
+    let _gate = match connection.path() {
+        Some(path) if !path.is_empty() => Some(Gate::hold(Path::new(path))?),
+        _ => None,
+    };
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+    let written = match prepared {
+        Some(batch) => commit_prepared_in_tx(&transaction, function_id, scope, batch)?,
+        None => write_in_tx(&transaction, function_id, scope, items, bases)?,
+    };
+    transaction.commit().map_err(|error| error.to_string())?;
     Ok(written)
+}
+
+fn write_in_tx(transaction: &rusqlite::Transaction, function_id: i64, scope: &str, items: &[Value], bases: &Map<String, Value>) -> Result<usize, String> {
+    if items.is_empty() {
+        return Ok(0);
+    }
+    // The saved best, resolved as the app's views resolve it: plain text, or the hash of a payload in `text_payloads`.
+    let fallback: String = transaction
+        .query_row("SELECT best_source FROM functions WHERE id=?", params![function_id], |row| {
+            Ok(crate::native::stored_text(transaction, row.get_ref(0)?).flatten())
+        })
+        .optional()
+        .map_err(|error| error.to_string())?
+        .flatten()
+        .unwrap_or_default();
+    let fallback_hash = sha(&fallback);
+    let batch = prepare_items(scope, items, bases, Some((&fallback, &fallback_hash)));
+    commit_prepared_in_tx(transaction, function_id, scope, batch)
 }
 
 fn history_key(function_id: i64) -> String {

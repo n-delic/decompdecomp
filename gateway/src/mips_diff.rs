@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::matching_blocks::{matching_blocks, Block};
@@ -46,8 +46,8 @@ const REGISTER_MOVE: i64 = 5;
 const OPERAND_CHANGE: i64 = 10;
 const MEANING_CHANGE: i64 = 150;
 
-#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-struct Reloc(i64, i64, String, i64);
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Reloc(pub(crate) i64, pub(crate) i64, pub(crate) String, pub(crate) i64);
 
 #[derive(Deserialize)]
 struct Function {
@@ -74,7 +74,7 @@ struct Options {
     summary: bool,
 }
 
-struct Insn {
+pub(crate) struct Insn {
     offset: i64,
     encoding: Vec<u8>,
     mnemonic: String,
@@ -83,25 +83,89 @@ struct Insn {
 
 impl Insn {
     fn text(&self) -> String {
-        format!("{} {}", self.mnemonic, self.operands)
-            .trim()
-            .to_owned()
+        if self.operands.is_empty() {
+            self.mnemonic.trim().to_owned()
+        } else {
+            format!("{} {}", self.mnemonic, self.operands)
+                .trim()
+                .to_owned()
+        }
     }
 }
 
 fn number(value: &str) -> bool {
-    NUMBER.is_match(value)
+    if !value.is_ascii() {
+        return NUMBER.is_match(value);
+    }
+    let s = value.strip_prefix('-').unwrap_or(value);
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    } else {
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+    }
 }
 
 fn is_branch(mnemonic: &str) -> bool {
+    let Some(&first) = mnemonic.as_bytes().first() else {
+        return false;
+    };
+    if !matches!(first, b'j' | b'b' | b'l' | b'c' | b't') {
+        return false;
+    }
     BRANCH.is_match(mnemonic) && !NOT_BRANCH.is_match(mnemonic)
 }
 
+fn is_stack(operands: &str) -> bool {
+    (operands.contains("sp") || operands.contains("fp")) && STACK.is_match(operands)
+}
+
+fn is_register(token: &str) -> bool {
+    if let Some(rest) = token.strip_prefix('$') {
+        let bytes = rest.as_bytes();
+        match bytes {
+            b"zero" | b"at" | b"gp" | b"sp" | b"fp" | b"ra" => return true,
+            [b'v' | b'f' | b's', d] if d.is_ascii_digit() => return true,
+            [b'v' | b'f' | b's', d1, d2] if d1.is_ascii_digit() && d2.is_ascii_digit() => return true,
+            [b'a', b'0'..=b'3'] | [b't', b'0'..=b'9'] | [b'k', b'0'..=b'1'] => return true,
+            _ => {}
+        }
+    }
+    REGISTER.is_match(token)
+}
+
+fn is_token_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'$' | b'<' | b'>' | b'+' | b'@' | b'-')
+}
+
 fn tokens(operands: &str) -> Vec<&str> {
-    TOKEN
-        .find_iter(operands)
-        .map(|token| token.as_str())
-        .collect()
+    if !operands.is_ascii() {
+        return TOKEN
+            .find_iter(operands)
+            .map(|token| token.as_str())
+            .collect();
+    }
+    let bytes = operands.as_bytes();
+    let mut out = Vec::with_capacity(8);
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        if is_token_word(bytes[i]) {
+            i += 1;
+            while i < bytes.len() && is_token_word(bytes[i]) {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+        out.push(&operands[start..i]);
+    }
+    out
 }
 
 fn values(tokens: &[&str]) -> Vec<String> {
@@ -114,7 +178,7 @@ fn values(tokens: &[&str]) -> Vec<String> {
                 .is_some_and(|byte| byte.is_ascii_alphanumeric() || b"_<$-".contains(byte))
         {
             let low = token.to_ascii_lowercase();
-            if !REGISTER.is_match(&low) {
+            if !is_register(&low) {
                 result.push(low);
             }
         }
@@ -141,7 +205,7 @@ fn changes_meaning(mnemonic: &str, left: &str, right: &str, a: &[&str], b: &[&st
     if va == vb {
         return false;
     }
-    if STACK.is_match(left) && STACK.is_match(right) {
+    if is_stack(left) && is_stack(right) {
         va.retain(|value| !number(value));
         vb.retain(|value| !number(value));
         return va != vb;
@@ -156,10 +220,10 @@ fn classify(mnemonic: &str, left: &str, right: &str) -> i64 {
     let (a, b) = (tokens(left), tokens(right));
     if a.len() == b.len() {
         let changed = || a.iter().zip(&b).filter(|(x, y)| x != y);
-        if changed().all(|(x, y)| REGISTER.is_match(x) && REGISTER.is_match(y)) {
+        if changed().all(|(x, y)| is_register(x) && is_register(y)) {
             return REGISTER_MOVE;
         }
-        if STACK.is_match(left) && changed().all(|(x, y)| number(x) && number(y)) {
+        if is_stack(left) && changed().all(|(x, y)| number(x) && number(y)) {
             return STACK_MOVE;
         }
     }
@@ -209,30 +273,31 @@ fn branch_target(insn: &Insn, own: &str) -> Option<(i64, usize)> {
     ))
 }
 
+fn insn_offsets(insns: &[Insn]) -> HashMap<i64, usize> {
+    let mut offsets: HashMap<_, _> = insns
+        .iter()
+        .enumerate()
+        .map(|(i, insn)| (insn.offset, i))
+        .collect();
+    if let Some(last) = insns.last() {
+        offsets.insert(
+            last.offset + (last.encoding.len() as i64).max(1),
+            insns.len(),
+        );
+    }
+    offsets
+}
+
 struct Flow<'a> {
-    left: HashMap<i64, usize>,
+    left: &'a HashMap<i64, usize>,
     right: HashMap<i64, usize>,
     pair: Vec<Option<usize>>,
     names: (&'a str, &'a str),
 }
 
 impl<'a> Flow<'a> {
-    fn new(left: &[Insn], right: &[Insn], blocks: &[Block], names: (&'a str, &'a str)) -> Self {
-        let offsets = |insns: &[Insn]| {
-            let mut offsets: HashMap<_, _> = insns
-                .iter()
-                .enumerate()
-                .map(|(i, insn)| (insn.offset, i))
-                .collect();
-            if let Some(last) = insns.last() {
-                offsets.insert(
-                    last.offset + (last.encoding.len() as i64).max(1),
-                    insns.len(),
-                );
-            }
-            offsets
-        };
-        let mut pair = vec![None; left.len() + 1];
+    fn new(left_offsets: &'a HashMap<i64, usize>, left_len: usize, right: &[Insn], blocks: &[Block], names: (&'a str, &'a str)) -> Self {
+        let mut pair = vec![None; left_len + 1];
         let (mut a, mut b) = (0, 0);
         for block in blocks {
             // Python pairs both equal and replace ranges, but an insert/delete has nothing to pair.
@@ -245,10 +310,10 @@ impl<'a> Flow<'a> {
             a = block.a + block.size;
             b = block.b + block.size;
         }
-        pair[left.len()] = Some(right.len());
+        pair[left_len] = Some(right.len());
         Self {
-            left: offsets(left),
-            right: offsets(right),
+            left: left_offsets,
+            right: insn_offsets(right),
             pair,
             names,
         }
@@ -267,74 +332,78 @@ impl<'a> Flow<'a> {
     }
 }
 
-fn align(a: &[Insn], b: &[Insn]) -> Vec<Block> {
-    let mut ids = HashMap::new();
-    let mut encode = |side: &[Insn]| -> Vec<u32> {
-        side.iter()
-            .map(|insn| {
-                let next = ids.len() as u32;
-                *ids.entry(insn.mnemonic.clone()).or_insert(next)
-            })
-            .collect()
-    };
-    let (a, b) = (encode(a), encode(b));
-    matching_blocks(&a, &b, ids.len())
+fn align_prepared(left_mnemonics: &[u32], base_ids: &HashMap<String, u32>, right: &[Insn]) -> Vec<Block> {
+    let mut next_id = base_ids.len() as u32;
+    let mut extra_ids: HashMap<&str, u32> = HashMap::new();
+    let b: Vec<u32> = right
+        .iter()
+        .map(|insn| {
+            if let Some(&id) = base_ids.get(insn.mnemonic.as_str()) {
+                id
+            } else {
+                *extra_ids.entry(insn.mnemonic.as_str()).or_insert_with(|| {
+                    let id = next_id;
+                    next_id += 1;
+                    id
+                })
+            }
+        })
+        .collect();
+    matching_blocks(left_mnemonics, &b, next_id as usize)
 }
 
-fn compare(
-    left: &[Insn],
-    right: &[Insn],
-    options: &Options,
-    names: (&str, &str),
+struct CompareOutput {
+    score: u64,
+    max_score: u64,
+    rows: Vec<[String; 3]>,
     bytes_match: bool,
-) -> Value {
-    let blocks = align(left, right);
+    penalty: i64,
+    missing: BTreeMap<String, u64>,
+    extra: BTreeMap<String, u64>,
+}
+
+fn compare_prepared(
+    target: &PreparedComparison,
+    right: &[Insn],
+    right_name: &str,
+    options: &Options,
+    bytes_match: bool,
+) -> CompareOutput {
+    let left = &target.instructions;
+    let blocks = align_prepared(&target.left_mnemonics, &target.mnemonic_ids, right);
     let flow = options
         .align_branches
-        .then(|| Flow::new(left, right, &blocks, names));
-    let left_meanings: Vec<_> = left.iter().map(meaning).collect();
-    let right_meanings: Vec<_> = right.iter().map(meaning).collect();
-    let mut balance = HashMap::new();
-    for key in &left_meanings {
-        *balance.entry(key).or_insert(0i64) += 1;
-    }
-    for key in &right_meanings {
-        *balance.entry(key).or_insert(0i64) -= 1;
-    }
-    let mut left_unmatched: HashMap<_, _> = balance
-        .iter()
-        .filter(|(_, count)| **count > 0)
-        .map(|(&key, &count)| (key, count))
-        .collect();
-    let mut right_unmatched: HashMap<_, _> = balance
-        .iter()
-        .filter(|(_, count)| **count < 0)
-        .map(|(&key, &count)| (key, -count))
-        .collect();
+        .then(|| Flow::new(&target.left_offsets, left.len(), right, &blocks, (&target.function.name, right_name)));
+    // Lazily compute right_meanings and unmatched balance only if a MEANING_CHANGE actually occurs.
+    let mut meaning_state: Option<(Vec<Meaning>, HashMap<&Meaning, i64>, HashMap<Meaning, i64>)> = None;
     let (mut missing, mut extra) = (BTreeMap::new(), BTreeMap::new());
-    let mut rows = Vec::new();
+    let mut rows: Vec<[String; 3]> = if options.details {
+        Vec::with_capacity(left.len().max(right.len()))
+    } else {
+        Vec::new()
+    };
     let (mut a, mut b, mut penalty) = (0, 0, 0);
     for block in blocks {
-        for insn in &left[a..block.a] {
-            *missing.entry(insn.text()).or_insert(0) += 1;
+        for i in a..block.a {
+            *missing.entry(target.left_texts[i].clone()).or_insert(0) += 1;
         }
         for insn in &right[b..block.b] {
             *extra.entry(insn.text()).or_insert(0) += 1;
         }
         if options.details {
             for k in 0..(block.a - a).max(block.b - b) {
-                let l = left[a..block.a].get(k);
-                let r = right[b..block.b].get(k);
-                let mark = match (l, r) {
+                let l = (a + k < block.a).then(|| target.left_texts[a + k].clone());
+                let r = right[b..block.b].get(k).map(Insn::text);
+                let mark = match (&l, &r) {
                     (Some(_), Some(_)) => "|",
                     (Some(_), None) => "<",
                     _ => ">",
                 };
-                rows.push((
-                    mark,
-                    l.map_or_else(String::new, Insn::text),
-                    r.map_or_else(String::new, Insn::text),
-                ));
+                rows.push([
+                    mark.to_owned(),
+                    l.unwrap_or_default(),
+                    r.unwrap_or_default(),
+                ]);
             }
         }
         for k in 0..block.size {
@@ -352,10 +421,30 @@ fn compare(
                 });
             let mut cost = classify(&l.mnemonic, lop, rop);
             if cost == MEANING_CHANGE {
-                let (lt, rt) = (
-                    left_unmatched.entry(&left_meanings[i]).or_insert(0),
-                    right_unmatched.entry(&right_meanings[j]).or_insert(0),
-                );
+                let (right_meanings, left_unmatched, right_unmatched) = meaning_state.get_or_insert_with(|| {
+                    let right_meanings: Vec<_> = right.iter().map(meaning).collect();
+                    let mut balance: HashMap<&Meaning, i64> = target.left_balance.iter().map(|(k, &v)| (k, v)).collect();
+                    let mut right_only: HashMap<Meaning, i64> = HashMap::new();
+                    for key in &right_meanings {
+                        if let Some(entry) = balance.get_mut(key) {
+                            *entry -= 1;
+                        } else {
+                            *right_only.entry(key.clone()).or_insert(0) += 1;
+                        }
+                    }
+                    let mut left_unmatched: HashMap<&Meaning, i64> = HashMap::new();
+                    let mut right_unmatched: HashMap<Meaning, i64> = right_only;
+                    for (key, count) in balance {
+                        if count > 0 {
+                            left_unmatched.insert(key, count);
+                        } else if count < 0 {
+                            *right_unmatched.entry(key.clone()).or_insert(0) += -count;
+                        }
+                    }
+                    (right_meanings, left_unmatched, right_unmatched)
+                });
+                let lt = left_unmatched.entry(&target.left_meanings[i]).or_insert(0);
+                let rt = right_unmatched.entry(right_meanings[j].clone()).or_insert(0);
                 if *lt > 0 || *rt > 0 {
                     *lt -= 1;
                     *rt -= 1;
@@ -365,30 +454,35 @@ fn compare(
             }
             penalty += cost;
             if options.details {
-                let (lt, rt) = (l.text(), r.text());
+                let lt = &target.left_texts[i];
+                let rt = if cost == 0 && l.mnemonic == r.mnemonic && l.operands == r.operands {
+                    lt.clone()
+                } else {
+                    r.text()
+                };
                 let mark = match cost {
                     0 => " ",
                     STACK_MOVE => "s",
                     REGISTER_MOVE => "r",
                     _ => "i",
                 };
-                if !bytes_match && lt == rt && l.encoding != r.encoding {
+                if !bytes_match && lt == &rt && l.encoding != r.encoding {
                     let hex = crate::mips_rom::hex;
-                    rows.push((
-                        "|",
+                    rows.push([
+                        "|".to_owned(),
                         format!("{lt} [bytes {}]", hex(&l.encoding)),
                         format!("{rt} [bytes {}]", hex(&r.encoding)),
-                    ));
+                    ]);
                 } else {
-                    rows.push((mark, lt, rt));
+                    rows.push([mark.to_owned(), lt.clone(), rt]);
                 }
             }
         }
         a = block.a + block.size;
         b = block.b + block.size;
     }
+    let mut reordered = 0;
     if options.details || options.summary {
-        let mut reordered = 0;
         for (text, count) in &missing {
             reordered += (*count).min(extra.get(text).copied().unwrap_or(0));
         }
@@ -396,23 +490,31 @@ fn compare(
             let moved = |text: &str| {
                 !text.is_empty() && missing.contains_key(text) && extra.contains_key(text)
             };
-            for (mark, l, r) in &mut rows {
-                if matches!(*mark, "|" | "<" | ">") && (moved(l) || moved(r)) {
-                    *mark = "o";
+            for row in &mut rows {
+                if matches!(row[0].as_str(), "|" | "<" | ">") && (moved(&row[1]) || moved(&row[2])) {
+                    row[0].clear();
+                    row[0].push('o');
                 }
             }
         }
-        let deletions = missing.values().sum::<u64>() - reordered;
-        let insertions = extra.values().sum::<u64>() - reordered;
-        let score = if bytes_match {
-            0
-        } else {
-            (penalty as u64 + reordered * REORDER + deletions * DELETION + insertions * INSERTION)
-                .max(1)
-        };
-        return json!({"score": score, "max_score": left.len().max(1) as u64 * INSERTION, "rows": rows, "bytes_match": bytes_match});
     }
-    json!({"operand_penalty": penalty, "missing": missing, "extra": extra, "bytes_match": bytes_match})
+    let deletions = missing.values().sum::<u64>() - reordered;
+    let insertions = extra.values().sum::<u64>() - reordered;
+    let score = if bytes_match {
+        0
+    } else {
+        (penalty as u64 + reordered * REORDER + deletions * DELETION + insertions * INSERTION)
+            .max(1)
+    };
+    CompareOutput {
+        score,
+        max_score: left.len().max(1) as u64 * INSERTION,
+        rows,
+        bytes_match,
+        penalty,
+        missing,
+        extra,
+    }
 }
 
 /// `D_` and eight hex digits: the split's name for a fixed address (`rom.match.equivalent_literal_relocs`).
@@ -428,6 +530,13 @@ pub struct PreparedComparison {
     raw: Vec<u8>,
     code: Vec<u8>,
     instructions: Vec<Insn>,
+    left_texts: Vec<String>,
+    left_meanings: Vec<Meaning>,
+    left_balance: HashMap<Meaning, i64>,
+    mnemonic_ids: HashMap<String, u32>,
+    left_mnemonics: Vec<u32>,
+    left_offsets: HashMap<i64, usize>,
+    has_literal_relocs: bool,
 }
 
 impl PreparedComparison {
@@ -443,11 +552,36 @@ impl PreparedComparison {
         disasm::mask(&mut code, &function.relocs, function.big_endian);
         let instructions = disasm::decode(&function, &code)?;
         function.relocs.sort_unstable();
+        let left_texts: Vec<String> = instructions.iter().map(Insn::text).collect();
+        let left_meanings: Vec<Meaning> = instructions.iter().map(meaning).collect();
+        let mut left_balance: HashMap<Meaning, i64> = HashMap::new();
+        for key in &left_meanings {
+            *left_balance.entry(key.clone()).or_insert(0) += 1;
+        }
+        let mut mnemonic_ids: HashMap<String, u32> = HashMap::new();
+        let left_mnemonics: Vec<u32> = instructions
+            .iter()
+            .map(|insn| {
+                let next = mnemonic_ids.len() as u32;
+                *mnemonic_ids.entry(insn.mnemonic.clone()).or_insert(next)
+            })
+            .collect();
+        let left_offsets = insn_offsets(&instructions);
+        let has_literal_relocs = function.relocs.iter().any(|Reloc(offset, kind, symbol, addend)| {
+            matches!(kind, 5 | 6) && is_literal_symbol(symbol) && *addend == 0 && *offset >= 0 && *offset % 4 == 0
+        });
         Ok(Some(Self {
             function,
             raw,
             code,
             instructions,
+            left_texts,
+            left_meanings,
+            left_balance,
+            mnemonic_ids,
+            left_mnemonics,
+            left_offsets,
+            has_literal_relocs,
         }))
     }
 
@@ -460,20 +594,19 @@ impl PreparedComparison {
     /// The linked candidate with the target's `D_XXXXXXXX` %hi/%lo relocations added where its word is the target's own: a split can
     /// name a fixed address (`D_A0000000`) that the C writes as the plain constant, and those linked words are equal. The app's
     /// `rom.match.equivalent_literal_relocs` does the same; without it each such pair scored as two operand changes (+300).
-    fn equivalent_literals(&self, candidate: &mut Function) -> Result<(), String> {
-        let code = bytes(&json!(candidate.code))?;
-        if code.len() != self.raw.len() || code.len() % 4 != 0 || candidate.big_endian != self.function.big_endian {
-            return Ok(());
+    fn equivalent_literals_bytes(&self, code: &[u8], relocs: &mut Vec<Reloc>) {
+        if !self.has_literal_relocs || code.len() != self.raw.len() || code.len() % 4 != 0 {
+            return;
         }
-        let occupied: HashSet<i64> = candidate.relocs.iter().map(|reloc| reloc.0 / 4).collect();
-        let symbols: HashSet<String> = candidate.relocs.iter().map(|reloc| reloc.2.clone()).collect();
+        let occupied: HashSet<i64> = relocs.iter().map(|reloc| reloc.0 / 4).collect();
+        let symbols: HashSet<&str> = relocs.iter().map(|reloc| reloc.2.as_str()).collect();
         let mut added = Vec::new();
         for Reloc(offset, kind, symbol, addend) in &self.function.relocs {
             let off = *offset;
             if !matches!(kind, 5 | 6)
                 || !is_literal_symbol(symbol)
                 || *addend != 0
-                || symbols.contains(symbol)
+                || symbols.contains(symbol.as_str())
                 || off < 0
                 || off % 4 != 0
                 || off as usize + 4 > code.len()
@@ -486,20 +619,39 @@ impl PreparedComparison {
                 added.push(Reloc(off, *kind, symbol.clone(), *addend));
             }
         }
-        candidate.relocs.extend(added);
-        Ok(())
+        relocs.extend(added);
     }
 
-    fn compare(&self, candidate: &Self, options: &Options) -> Value {
-        let bytes_match =
-            self.code == candidate.code && self.function.relocs == candidate.function.relocs;
-        compare(
-            &self.instructions,
-            &candidate.instructions,
-            options,
-            (&self.function.name, &candidate.function.name),
-            bytes_match,
-        )
+    fn compare_parts(
+        &self,
+        mut code: Vec<u8>,
+        mut relocs: Vec<Reloc>,
+        right_name: &str,
+        options: &Options,
+        clean: bool,
+    ) -> Result<Option<CompareOutput>, String> {
+        if code.len() > MAX_CODE
+            || !right_name.is_ascii()
+            || relocs.iter().any(|reloc| !reloc.2.is_ascii())
+        {
+            return Ok(None);
+        }
+        if clean {
+            self.equivalent_literals_bytes(&code, &mut relocs);
+        }
+        disasm::mask(&mut code, &relocs, self.function.big_endian);
+        let instructions = disasm::decode_parts(self.function.big_endian, &relocs, &code)?;
+        relocs.sort_unstable();
+        let bytes_match = self.code == code && self.function.relocs == relocs;
+        Ok(Some(compare_prepared(self, &instructions, right_name, options, bytes_match)))
+    }
+
+    fn compare_to_value(&self, out: CompareOutput, options: &Options) -> Value {
+        if options.details || options.summary {
+            json!({"score": out.score, "max_score": out.max_score, "rows": out.rows, "bytes_match": out.bytes_match})
+        } else {
+            json!({"operand_penalty": out.penalty, "missing": out.missing, "extra": out.extra, "bytes_match": out.bytes_match})
+        }
     }
 
     pub fn summary(
@@ -509,62 +661,65 @@ impl PreparedComparison {
         align_branches: bool,
         clean: bool,
     ) -> Result<Value, String> {
-        let candidate = Function {
-            name: self.function.name.clone(),
-            big_endian: self.function.big_endian,
-            code: code
-                .as_str()
-                .ok_or("missing linked candidate code")?
-                .to_owned(),
-            relocs: serde_json::from_value(relocs.clone()).map_err(|e| e.to_string())?,
-        };
-        let mut candidate = candidate;
-        if clean {
-            self.equivalent_literals(&mut candidate)?;
-        }
-        let Some(candidate) = Self::new(candidate)? else {
+        let code = bytes(code)?;
+        let relocs: Vec<Reloc> = serde_json::from_value(relocs.clone()).map_err(|e| e.to_string())?;
+        let options = Options { align_branches, details: false, summary: true };
+        let Some(out) = self.compare_parts(code, relocs, &self.function.name, &options, clean)? else {
             return Ok(Value::Null);
         };
-        Ok(self.compare(
-            &candidate,
-            &Options {
-                align_branches,
-                details: false,
-                summary: true,
-            },
-        ))
+        Ok(self.compare_to_value(out, &options))
     }
-}
 
-impl PreparedComparison {
     /// `summary` with the detailed rows (`[marker, target, candidate]` per instruction: the judge's difference rows), for what ranks a
     /// search by the difference (`rows` of the result, `score` as in `summary`).
     pub fn detailed(&self, code: &Value, relocs: &Value, align_branches: bool, clean: bool) -> Result<Value, String> {
-        let candidate = Function {
-            name: self.function.name.clone(),
-            big_endian: self.function.big_endian,
-            code: code.as_str().ok_or("missing linked candidate code")?.to_owned(),
-            relocs: serde_json::from_value(relocs.clone()).map_err(|e| e.to_string())?,
+        let code = bytes(code)?;
+        let relocs: Vec<Reloc> = serde_json::from_value(relocs.clone()).map_err(|e| e.to_string())?;
+        let options = Options { align_branches, details: true, summary: true };
+        let Some(out) = self.compare_parts(code, relocs, &self.function.name, &options, clean)? else {
+            return Ok(Value::Null);
         };
-        let mut candidate = candidate;
-        if clean {
-            self.equivalent_literals(&mut candidate)?;
-        }
-        let Some(candidate) = Self::new(candidate)? else { return Ok(Value::Null) };
-        Ok(self.compare(&candidate, &Options { align_branches, details: true, summary: true }))
+        Ok(self.compare_to_value(out, &options))
+    }
+
+    /// Typed fast path for `deep_judge.rs`: avoids hex encoding/decoding and JSON serialization of relocs and rows.
+    pub(crate) fn detailed_bytes(
+        &self,
+        code: &[u8],
+        relocs: Vec<Reloc>,
+        align_branches: bool,
+        clean: bool,
+    ) -> Result<Option<(i64, Vec<[String; 3]>)>, String> {
+        let options = Options { align_branches, details: true, summary: true };
+        let Some(out) = self.compare_parts(code.to_vec(), relocs, &self.function.name, &options, clean)? else {
+            return Ok(None);
+        };
+        Ok(Some((out.score as i64, out.rows)))
     }
 }
 
 pub fn evidence(value: &Value) -> Result<Value, String> {
     let request: Request =
         serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-    let (Some(target), Some(candidate)) = (
-        PreparedComparison::new(request.target)?,
-        PreparedComparison::new(request.candidate)?,
-    ) else {
+    let Some(target) = PreparedComparison::new(request.target)? else {
         return Ok(Value::Null);
     };
-    Ok(target.compare(&candidate, &request.options))
+    let candidate = request.candidate;
+    let code = bytes(&json!(candidate.code))?;
+    if code.len() > MAX_CODE
+        || !candidate.name.is_ascii()
+        || candidate.relocs.iter().any(|reloc| !reloc.2.is_ascii())
+    {
+        return Ok(Value::Null);
+    }
+    let mut code = code;
+    let mut relocs = candidate.relocs;
+    disasm::mask(&mut code, &relocs, candidate.big_endian);
+    let instructions = disasm::decode_parts(candidate.big_endian, &relocs, &code)?;
+    relocs.sort_unstable();
+    let bytes_match = target.code == code && target.function.relocs == relocs;
+    let out = compare_prepared(&target, &instructions, &candidate.name, &request.options, bytes_match);
+    Ok(target.compare_to_value(out, &request.options))
 }
 
 #[cfg(test)]
@@ -697,5 +852,105 @@ mod tests {
         let value = evidence(&request).unwrap();
         assert_eq!(value["bytes_match"], false);
         assert_eq!(value["operand_penalty"], 300);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_detailed_diff_and_records() {
+        use std::time::Instant;
+        // Realistic 250-instruction MIPS function with stack loads/stores, register ops, branches, and relocations.
+        let pattern: [u32; 10] = [
+            0x27bd_ffe0, // addiu $sp, $sp, -32
+            0xafbf_001c, // sw $ra, 0x1c($sp)
+            0x3c02_8000, // lui $v0, 0x8000
+            0x8c42_1234, // lw $v0, 0x1234($v0)
+            0x0085_1021, // addu $v0, $a0, $a1
+            0x1440_0003, // bne $v0, $zero, +3
+            0x2403_0001, // addiu $v1, $zero, 1
+            0xac82_0004, // sw $v0, 4($a0)
+            0x8fbf_001c, // lw $ra, 0x1c($sp)
+            0x03e0_0008, // jr $ra
+        ];
+        let mut target_words = Vec::with_capacity(250);
+        let mut cand_words = Vec::with_capacity(250);
+        let mut relocs = Vec::new();
+        for block in 0..25 {
+            for (k, &w) in pattern.iter().enumerate() {
+                target_words.push(w);
+                let cw = match (block, k) {
+                    (b, 4) if b % 3 == 0 => 0x0086_1821, // reg move
+                    (b, 7) if b % 5 == 0 => 0xac82_0008, // meaning change
+                    (b, 1) if b % 4 == 0 => 0xafbf_0018, // stack move
+                    _ => w,
+                };
+                cand_words.push(cw);
+            }
+            let base_off = (block * 10) as i64 * 4;
+            relocs.push(json!([base_off + 8, 5, format!("D_8000{:04X}", block * 16), 0]));
+            relocs.push(json!([base_off + 12, 6, format!("D_8000{:04X}", block * 16), 0]));
+        }
+        let mut req = functions(&target_words, &cand_words, true);
+        req["target"]["relocs"] = Value::Array(relocs.clone());
+        let prepared = PreparedComparison::from_value(&req["target"]).unwrap().unwrap();
+        let cand_code = req["candidate"]["code"].clone();
+        let cand_relocs = Value::Array(relocs);
+
+        let iters = 500;
+        let t0 = Instant::now();
+        let mut last_score = 0;
+        for _ in 0..iters {
+            let res = prepared.detailed(&cand_code, &cand_relocs, true, true).unwrap();
+            last_score = res["score"].as_i64().unwrap();
+        }
+        let diff_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "BENCH mips_diff::detailed (250 insns, {iters} iters): total={diff_ms:.2}ms ({:.3}ms/iter, score={last_score})",
+            diff_ms / iters as f64
+        );
+
+        let raw_bytes = bytes(&cand_code).unwrap();
+        let raw_relocs: Vec<Reloc> = serde_json::from_value(cand_relocs).unwrap();
+        let t0b = Instant::now();
+        let mut last_typed_score = 0;
+        for _ in 0..iters {
+            let (s, _rows) = prepared.detailed_bytes(&raw_bytes, raw_relocs.clone(), true, true).unwrap().unwrap();
+            last_typed_score = s;
+        }
+        let typed_ms = t0b.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "BENCH mips_diff::detailed_bytes (250 insns, {iters} iters): total={typed_ms:.2}ms ({:.3}ms/iter, score={last_typed_score})",
+            typed_ms / iters as f64
+        );
+        assert_eq!(last_score, last_typed_score);
+
+        // Benchmark deep_records::write on 256 items of 200-line C source
+        let base_lines: Vec<String> = (0..200).map(|i| format!("    v{i} = a{i} + {i};\n")).collect();
+        let base_src = base_lines.join("");
+        let base_hash: String = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(base_src.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+        };
+        let mut bases = serde_json::Map::new();
+        bases.insert(base_hash.clone(), Value::String(base_src.clone()));
+        let items: Vec<Value> = (0..256).map(|i| {
+            let mut lines = base_lines.clone();
+            lines[i % 200] = format!("    v{} = a{} + {};\n", i % 200, i % 200, i + 1000);
+            let src = lines.join("");
+            json!({"source": src, "family": format!("fam_{}", i % 8), "base": base_hash, "score": 500 + i as i64, "baseline": 400, "output": format!("rs1:{i}"), "prior": "rs1:base", "elapsed_ms": 12})
+        }).collect();
+        let tmp = std::env::temp_dir().join(format!("bench-records-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let db = tmp.join("p.sqlite3");
+        {
+            let conn = crate::sql_functions::open(&db).unwrap();
+            conn.execute_batch("CREATE TABLE functions(id INTEGER PRIMARY KEY, best_source TEXT); INSERT INTO functions VALUES(1, ''); CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);").unwrap();
+        }
+        let mut conn = crate::deep_records::open(&db).unwrap();
+        let t1 = Instant::now();
+        let written = crate::deep_records::write(&mut conn, 1, "scope", &items, &bases).unwrap();
+        let rec_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("BENCH deep_records::write (256 items, 200 lines): {rec_ms:.2}ms (written={written})");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

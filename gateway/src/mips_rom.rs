@@ -6,7 +6,8 @@ use std::fmt::Write;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::mips_elf::{self, Elf, Symbol};
+use crate::mips_diff::Reloc as DiffReloc;
+use crate::mips_elf::{self, Elf, Reference, Symbol};
 use crate::mips_link::{bytes, patch};
 
 mod data;
@@ -18,6 +19,37 @@ type Read = (i64, usize, Option<String>);
 
 pub trait Reader {
     async fn ask(&mut self, request: Value) -> Result<Value, String>;
+
+    async fn read_bytes(&mut self, address: i64, size: usize) -> Result<Option<Vec<u8>>, String> {
+        let value = self.ask(json!({"read": [address, size]})).await?;
+        if value.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(bytes(&value)?))
+        }
+    }
+
+    async fn resolve_name(&mut self, name: &str) -> Result<Option<i64>, String> {
+        Ok(self.ask(json!({"resolve": name})).await?.as_i64())
+    }
+
+    async fn name_at(&mut self, address: i64) -> Result<(String, i64), String> {
+        serde_json::from_value(self.ask(json!({"name_at": address})).await?)
+            .map_err(|error| error.to_string())
+    }
+
+    async fn label(&mut self, address: i64) -> Result<String, String> {
+        let value = self.ask(json!({"label": address})).await?;
+        value.as_str().map(str::to_owned).ok_or_else(|| "missing ROM data label".into())
+    }
+
+    async fn library_name(&mut self, name: &str) -> Result<bool, String> {
+        Ok(self.ask(json!({"library_name": name})).await?.as_bool() == Some(true))
+    }
+
+    async fn next_start(&mut self, address: i64) -> Result<Option<i64>, String> {
+        Ok(self.ask(json!({"next_start": address})).await?.as_i64())
+    }
 }
 
 #[derive(Deserialize)]
@@ -30,28 +62,35 @@ struct Target {
     relocs: Vec<(i64, u8, i64)>,
 }
 
-#[derive(Deserialize)]
-struct Prepared {
-    section: usize,
-    start: usize,
-    size: usize,
-    big_endian: bool,
-    relocs: Vec<Reference>,
+pub(crate) struct PreparedTarget {
+    target: Target,
+    target_code: Vec<u8>,
+    target_at: BTreeMap<i64, (u8, i64)>,
 }
 
-#[derive(Deserialize)]
-struct Reference {
-    off: usize,
-    #[serde(rename = "type")]
-    kind: u8,
-    residual: Option<i64>,
-    symbol: String,
-    external: Option<String>,
-    section: usize,
-    section_symbol: bool,
-    local: bool,
-    section_off: Option<i64>,
-    named: Option<(String, i64)>,
+impl PreparedTarget {
+    pub(crate) fn from_value(value: &Value) -> Result<Self, String> {
+        let target: Target =
+            serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+        let target_code = bytes(&json!(target.code))?;
+        let target_at = target
+            .relocs
+            .iter()
+            .map(|&(at, kind, address)| (at, (kind, address)))
+            .collect();
+        Ok(Self {
+            target,
+            target_code,
+            target_at,
+        })
+    }
+}
+
+pub(crate) struct LinkedBytes {
+    pub(crate) code: Vec<u8>,
+    pub(crate) relocs: Vec<DiffReloc>,
+    pub(crate) exact: bool,
+    pub(crate) problems: Vec<String>,
 }
 
 struct Datum {
@@ -67,7 +106,8 @@ struct Linker<'a, R> {
     code: &'a [u8],
     function_section: usize,
     metadata: &'a crate::mips_ecoff::Procedures<'a>,
-    target_at: BTreeMap<i64, (u8, i64)>,
+    target_at: &'a BTreeMap<i64, (u8, i64)>,
+    record_required: bool,
     reader: &'a mut R,
     sections: HashMap<usize, Vec<(usize, u8, Symbol<'a>)>>,
     bindings: HashMap<String, Option<i64>>,
@@ -125,15 +165,18 @@ fn width(op: u32) -> Option<usize> {
 }
 
 impl<'a, R: Reader> Linker<'a, R> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         elf: &'a Elf<'a>,
         symbols: &'a [Symbol<'a>],
         target: &'a Target,
         target_code: &'a [u8],
+        target_at: &'a BTreeMap<i64, (u8, i64)>,
         code: &'a [u8],
         function_section: usize,
         metadata: &'a crate::mips_ecoff::Procedures<'a>,
         reader: &'a mut R,
+        record_required: bool,
     ) -> Self {
         Self {
             elf,
@@ -143,11 +186,8 @@ impl<'a, R: Reader> Linker<'a, R> {
             code,
             function_section,
             metadata,
-            target_at: target
-                .relocs
-                .iter()
-                .map(|&(at, kind, address)| (at, (kind, address)))
-                .collect(),
+            target_at,
+            record_required,
             reader,
             sections: HashMap::new(),
             bindings: HashMap::new(),
@@ -175,15 +215,10 @@ impl<'a, R: Reader> Linker<'a, R> {
         size: usize,
         required: bool,
     ) -> Result<Option<Vec<u8>>, String> {
-        let value = self.reader.ask(json!({"read": [address, size]})).await?;
-        let data = if value.is_null() {
-            None
-        } else {
-            Some(bytes(&value)?)
-        };
-        if required {
+        let data = self.reader.read_bytes(address, size).await?;
+        if required && self.record_required {
             self.required
-                .push((address, size, value.as_str().map(str::to_owned)));
+                .push((address, size, data.as_deref().map(hex)));
         }
         Ok(data)
     }
@@ -192,7 +227,7 @@ impl<'a, R: Reader> Linker<'a, R> {
         if let Some(address) = self.bindings.get(name) {
             return Ok(*address);
         }
-        let address = self.reader.ask(json!({"resolve": name})).await?.as_i64();
+        let address = self.reader.resolve_name(name).await?;
         self.bindings.insert(name.to_owned(), address);
         Ok(address)
     }
@@ -222,7 +257,7 @@ impl<'a, R: Reader> Linker<'a, R> {
     async fn vote_bases(&mut self, relocs: &[Reference]) -> Result<(), String> {
         let mut votes: HashMap<usize, HashMap<i64, usize>> = HashMap::new();
         let mut holds = HashMap::new();
-        let target = self.target_at.clone();
+        let target = self.target_at;
         for row in relocs {
             let Some(off) = row.section_off else { continue };
             if !matches!(row.kind, 5 | 6)
@@ -231,8 +266,8 @@ impl<'a, R: Reader> Linker<'a, R> {
             {
                 continue;
             }
-            if let Some((name, _)) = row.named.clone() {
-                if self.resolve(&name).await?.is_some() {
+            if let Some((name, _)) = row.named.as_ref() {
+                if self.resolve(name).await?.is_some() {
                     continue;
                 }
             }
@@ -379,13 +414,7 @@ impl<'a, R: Reader> Linker<'a, R> {
             let mut base = self.resolve(name).await?;
             if base.is_none() && row.kind == 4 {
                 if let Some(&(4, target)) = self.target_at.get(&(row.off as i64)) {
-                    if self
-                        .reader
-                        .ask(json!({"library_name": name}))
-                        .await?
-                        .as_bool()
-                        == Some(true)
-                    {
+                    if self.reader.library_name(name).await? {
                         let candidate = wrapped(target - addend);
                         let previous = *self.library.entry(name.clone()).or_insert(candidate);
                         if previous == candidate {
@@ -472,10 +501,10 @@ impl<'a, R: Reader> Linker<'a, R> {
         Ok(Some(address))
     }
 
-    async fn run(&mut self, relocs: &[Reference], prefer_base: bool) -> Result<Value, String> {
+    async fn run_core(&mut self, relocs: &[Reference], prefer_base: bool) -> Result<(Vec<u8>, Vec<DiffReloc>, bool), String> {
         self.vote_bases(relocs).await?;
         let mut linked = self.code[..self.code.len() / 4 * 4].to_vec();
-        let mut canonical = Vec::new();
+        let mut canonical = Vec::with_capacity(relocs.len());
         for (k, row) in relocs.iter().enumerate() {
             if let Some(address) = self.address(relocs, k, prefer_base).await? {
                 let start = row.off / 4 * 4;
@@ -493,16 +522,13 @@ impl<'a, R: Reader> Linker<'a, R> {
                     };
                     raw.copy_from_slice(&patched);
                 }
-                let (name, offset): (String, i64) =
-                    serde_json::from_value(self.reader.ask(json!({"name_at": address})).await?)
-                        .map_err(|error| error.to_string())?;
                 let (name, offset) = if (self.target.vram
                     ..self.target.vram + self.target_code.len() as i64)
                     .contains(&address)
                 {
                     (self.target.name.clone(), address - self.target.vram)
                 } else {
-                    (name, offset)
+                    self.reader.name_at(address).await?
                 };
                 let value = match row.kind {
                     4 => (offset >> 2) & 0x03ff_ffff,
@@ -510,14 +536,14 @@ impl<'a, R: Reader> Linker<'a, R> {
                     6 => offset & 0xffff,
                     _ => wrapped(offset),
                 };
-                canonical.push(json!([row.off, row.kind, name, value]));
+                canonical.push(DiffReloc(row.off as i64, i64::from(row.kind), name, value));
             } else {
                 let name = if row.symbol.is_empty() {
                     "local"
                 } else {
                     &row.symbol
                 };
-                canonical.push(json!([row.off, row.kind, format!("?{name}"), 0]));
+                canonical.push(DiffReloc(row.off as i64, i64::from(row.kind), format!("?{name}"), 0));
             }
         }
         self.place_pointees().await?;
@@ -525,6 +551,11 @@ impl<'a, R: Reader> Linker<'a, R> {
         for key in self.data.keys().copied().collect::<Vec<_>>() {
             self.verify_data(key, instructions_exact).await?;
         }
+        Ok((linked, canonical, instructions_exact))
+    }
+
+    async fn run(&mut self, relocs: &[Reference], prefer_base: bool) -> Result<Value, String> {
+        let (linked, canonical, instructions_exact) = self.run_core(relocs, prefer_base).await?;
         let mut placements: BTreeMap<&str, BTreeMap<i64, i64>> = BTreeMap::new();
         for (&(section, off), &address) in &self.placements {
             placements
@@ -532,8 +563,12 @@ impl<'a, R: Reader> Linker<'a, R> {
                 .or_default()
                 .insert(off, address);
         }
+        let canonical_json: Vec<Value> = canonical
+            .into_iter()
+            .map(|DiffReloc(off, kind, name, value)| json!([off, kind, name, value]))
+            .collect();
         Ok(json!({
-            "code": hex(self.code), "relocs": canonical, "exact": instructions_exact && self.problems.is_empty(),
+            "code": hex(self.code), "relocs": canonical_json, "exact": instructions_exact && self.problems.is_empty(),
             "problems": self.problems, "placements": placements, "instructions_exact": instructions_exact,
             "linked": hex(&linked), "data_mismatches": self.mismatches, "required": self.required,
         }))
@@ -544,13 +579,79 @@ pub async fn link<R: Reader>(request: &Value, reader: &mut R) -> Result<Value, S
     link_bytes(&bytes(&request["object"])?, &request["target"], reader).await
 }
 
+pub(crate) async fn link_bytes_prepared<R: Reader>(
+    object: &[u8],
+    prepared_target: &PreparedTarget,
+    reader: &mut R,
+) -> Result<Option<LinkedBytes>, String> {
+    let target = &prepared_target.target;
+    let Some(elf) = Elf::read(object) else {
+        return Ok(None);
+    };
+    if elf
+        .sections
+        .iter()
+        .any(|section| section.flags & 0x802 == 0x802)
+    {
+        return Ok(None);
+    }
+    let Some(symtab) = elf.section(".symtab") else {
+        return Ok(None);
+    };
+    let Some(symbols) = elf.symbols(symtab) else {
+        return Ok(None);
+    };
+    let metadata = crate::mips_ecoff::functions(&elf, &symbols);
+    let Some(prepared) = mips_elf::evidence_typed(&elf, symtab, &symbols, &target.name, &metadata) else {
+        return Ok(None);
+    };
+    if target.big_endian != prepared.big_endian {
+        return Err("the link produced no code".into());
+    }
+    let code = object
+        .get(prepared.start..prepared.start + prepared.size)
+        .ok_or("invalid ELF function")?;
+    let mut first: Option<(LinkedBytes, usize)> = None;
+    for prefer_base in [false, true] {
+        let mut linker = Linker::new(
+            &elf,
+            &symbols,
+            target,
+            &prepared_target.target_code,
+            &prepared_target.target_at,
+            code,
+            prepared.section,
+            &metadata,
+            reader,
+            false,
+        );
+        let (_linked, canonical, instructions_exact) = linker.run_core(&prepared.relocs, prefer_base).await?;
+        let problem_count = linker.problems.len();
+        let exact = instructions_exact && problem_count == 0;
+        let result = LinkedBytes {
+            code: code.to_vec(),
+            relocs: canonical,
+            exact,
+            problems: linker.problems,
+        };
+        if let Some((initial, count)) = first.take() {
+            return Ok(Some(if problem_count <= count { result } else { initial }));
+        }
+        if exact || linker.bases.is_empty() {
+            return Ok(Some(result));
+        }
+        first = Some((result, problem_count));
+    }
+    unreachable!("the retry returns one of the two results")
+}
+
 pub(crate) async fn link_bytes<R: Reader>(
     object: &[u8],
     target: &Value,
     reader: &mut R,
 ) -> Result<Value, String> {
-    let target: Target =
-        serde_json::from_value(target.clone()).map_err(|error| error.to_string())?;
+    let prepared_target = PreparedTarget::from_value(target)?;
+    let target = &prepared_target.target;
     let Some(elf) = Elf::read(object) else {
         return Ok(Value::Null);
     };
@@ -562,17 +663,16 @@ pub(crate) async fn link_bytes<R: Reader>(
         // Allocated SHF_COMPRESSED sections need the compatibility reader.
         return Ok(Value::Null);
     }
-    let Some(symbols) = elf
-        .section(".symtab")
-        .and_then(|section| elf.symbols(section))
-    else {
+    let Some(symtab) = elf.section(".symtab") else {
+        return Ok(Value::Null);
+    };
+    let Some(symbols) = elf.symbols(symtab) else {
         return Ok(Value::Null);
     };
     let metadata = crate::mips_ecoff::functions(&elf, &symbols);
-    let Some(prepared) = mips_elf::evidence(&elf, &target.name, &metadata) else {
+    let Some(prepared) = mips_elf::evidence_typed(&elf, symtab, &symbols, &target.name, &metadata) else {
         return Ok(Value::Null);
     };
-    let prepared: Prepared = serde_json::from_value(prepared).map_err(|error| error.to_string())?;
     if target.big_endian != prepared.big_endian {
         return Ok(
             json!({"problems": ["the compiler produced code in the wrong byte order for this game"]}),
@@ -581,18 +681,19 @@ pub(crate) async fn link_bytes<R: Reader>(
     let code = object
         .get(prepared.start..prepared.start + prepared.size)
         .ok_or("invalid ELF function")?;
-    let target_code = bytes(&json!(target.code))?;
     let mut first = None;
     for prefer_base in [false, true] {
         let mut linker = Linker::new(
             &elf,
             &symbols,
-            &target,
-            &target_code,
+            target,
+            &prepared_target.target_code,
+            &prepared_target.target_at,
             code,
             prepared.section,
             &metadata,
             reader,
+            true,
         );
         let result = linker.run(&prepared.relocs, prefer_base).await?;
         let problems = linker.problems.len();

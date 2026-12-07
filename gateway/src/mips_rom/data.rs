@@ -185,7 +185,7 @@ impl<'a, R: Reader> Linker<'a, R> {
             return Ok(mine.len());
         }
         let from = address + end as i64 + 1;
-        let next_symbol = self.reader.ask(json!({"next_start": from})).await?.as_i64();
+        let next_symbol = self.reader.next_start(from).await?;
         let next = self
             .data
             .values()
@@ -329,8 +329,7 @@ impl<'a, R: Reader> Linker<'a, R> {
             // #335: a table of addresses the code indexes, placed only by the ROM's code where the ROM stores
             // nothing, isn't .bss: skipping it let a wrong entry match. Other data with no ROM bytes is skipped.
             if run >= 8 && width.is_none() && self.unnamed.contains(&key) {
-                let label = self.reader.ask(json!({"label": address})).await?;
-                let label = label.as_str().ok_or("missing ROM data label")?;
+                let label = self.reader.label(address).await?;
                 self.problem(format!("the ROM has no bytes at {label} for your data: the ROM's code points there, but nothing is stored there to compare it with"));
             }
             return Ok(());
@@ -368,8 +367,7 @@ impl<'a, R: Reader> Linker<'a, R> {
             .next()
             .ok_or("MIPS ROM reader returned a partial datum")?;
         let last = differences.last().unwrap_or(first);
-        let label = self.reader.ask(json!({"label": address})).await?;
-        let label = label.as_str().ok_or("missing ROM data label")?;
+        let label = self.reader.label(address).await?;
         let ellipsis = if size > 24 { "…" } else { "" };
         let yours = hex_words(&compared[..compared.len().min(24)]);
         let theirs = hex_words(&rom[..rom.len().min(24)]);
@@ -463,15 +461,18 @@ pub async fn link_data<R: Reader>(request: &Value, reader: &mut R) -> Result<Val
         gp: 0,
         relocs: Vec::new(),
     };
+    let empty_target_at = BTreeMap::new();
     let mut linker = Linker::new(
         &elf,
         &symbols,
         &target,
         &[],
+        &empty_target_at,
         &[],
         usize::MAX,
         &metadata,
         reader,
+        true,
     );
     let stop = request["end"].as_i64().filter(|&end| end > address);
     let extent = address

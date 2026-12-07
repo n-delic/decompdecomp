@@ -300,7 +300,7 @@ pub struct View<'a> {
 }
 
 impl View<'_> {
-    fn read(&self, address: i64, size: usize) -> Result<Option<&[u8]>, String> {
+    pub(crate) fn read(&self, address: i64, size: usize) -> Result<Option<&[u8]>, String> {
         if let Some((data, regions)) = &self.extra {
             for region in regions {
                 if let Some(at) = address
@@ -368,6 +368,36 @@ impl View<'_> {
             }
         }
         Ok(None)
+    }
+
+    pub(crate) fn resolve(&self, name: &str) -> Option<i64> {
+        self.project.resolve(name)
+    }
+
+    pub(crate) fn name_at(&self, address: i64) -> (String, i64) {
+        self.project.name_at(address)
+    }
+
+    pub(crate) fn label(&self, address: i64) -> String {
+        let (name, offset) = self.project.name_at(address);
+        if offset == 0 {
+            name
+        } else {
+            format!("{name}+0x{offset:X}")
+        }
+    }
+
+    pub(crate) fn library_name(&self, name: &str) -> bool {
+        compiler_library_name(name)
+    }
+
+    pub(crate) fn next_start(&self, address: i64) -> Option<i64> {
+        self.project
+            .layout
+            .addresses
+            .range(address..)
+            .next()
+            .map(|(&start, _)| start)
     }
 
     pub fn lookup(&self, request: &Value) -> Result<Option<Value>, String> {

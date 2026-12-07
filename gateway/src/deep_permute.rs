@@ -966,65 +966,71 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
             reason = if dispatched >= limit.get() { "budget" } else { "exhausted" };
             break;
         }
-        match result_rx.recv_timeout(TICK) {
-            Ok((candidate, verdict)) => {
-                inflight -= 1;
-                tried += 1;
-                if let Some(why) = verdict.fatal {
-                    dead += 1;
-                    if dead >= judges.len() || !why.contains("ended") {
-                        reason = "error";
-                        message = why;
-                        break 'search;
-                    }
-                    engine.report(candidate.id, None, false); // the engine waits for every candidate it handed out
-                    continue; // one judge process ended: the others go on
-                }
-                if verdict.score.is_some() {
-                    compiled += 1;
-                }
-                // the native judge keeps rows under the source's hash, which is an engine candidate's id; a seed's id is its own
-                let key = if candidate.id >= SEED_IDS { fnv(&candidate.source) } else { candidate.id };
-                let rows = judges.iter().find_map(|judge| judge.rows_of(key));
-                let output = judges.iter().find_map(|judge| judge.output_of(key));
-                if let Some(trials) = &options.trials {
-                    trials.record(&candidate.source, verdict.score, verdict.matched);
-                }
-                engine.report_output(candidate.id, verdict.score, verdict.matched, rows, output);
-                family = candidate.family.clone();
-                if verdict.matched {
-                    best = Some(0);
-                    emit(out, json!({"type": "match", "source": candidate.source, "family": candidate.family}));
-                    reason = "match";
-                    break;
-                }
-                if let Some(score) = verdict.score {
-                    if best.map_or(true, |current| score < current) {
-                        let before = best;
-                        best = Some(score);
-                        // A verified improvement earns the budget again (`Search._grant`). Not the first score of a function that had none
-                        // (that is the baseline being measured), and not a 0 (that is a match, which ends the search).
-                        if let (Some((minutes, variants)), Some(_), true) = (options.extend, before, score != 0) {
-                            let elapsed = started.elapsed().as_millis() as u64;
-                            if let Some((new_limit, new_deadline)) = grant(limit.get(), deadline_ms.load(Ordering::Relaxed), dispatched, elapsed, minutes, variants) {
-                                limit.set(new_limit);
-                                deadline_ms.store(new_deadline, Ordering::Relaxed);
-                                extensions.set(extensions.get() + 1);
-                                emit(out, json!({"type": "extended", "extensions": extensions.get(), "best": score, "limit": new_limit,
-                                                 "extra_variants": new_limit.saturating_sub(options.max_variants),
-                                                 "budget_s": new_deadline as f64 / 1000.0, "added_s": (new_deadline.saturating_sub(elapsed)) as f64 / 1000.0}));
-                            }
-                        }
-                        progress(tried, compiled, reused, best, &family);
-                        last_progress = Instant::now();
-                    }
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
+        let first = match result_rx.recv_timeout(TICK) {
+            Ok(item) => Some(item),
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => {
                 reason = "error";
                 message = "every judge ended".into();
                 break;
+            }
+        };
+        let mut next_item = first;
+        while let Some((candidate, verdict)) = next_item.take() {
+            inflight -= 1;
+            tried += 1;
+            if let Some(why) = verdict.fatal {
+                dead += 1;
+                if dead >= judges.len() || !why.contains("ended") {
+                    reason = "error";
+                    message = why;
+                    break 'search;
+                }
+                engine.report(candidate.id, None, false); // the engine waits for every candidate it handed out
+                next_item = result_rx.try_recv().ok();
+                continue; // one judge process ended: the others go on
+            }
+            if verdict.score.is_some() {
+                compiled += 1;
+            }
+            // the native judge keeps rows under the source's hash, which is an engine candidate's id; a seed's id is its own
+            let key = if candidate.id >= SEED_IDS { fnv(&candidate.source) } else { candidate.id };
+            let rows = judges.iter().find_map(|judge| judge.rows_of(key));
+            let output = judges.iter().find_map(|judge| judge.output_of(key));
+            if let Some(trials) = &options.trials {
+                trials.record(&candidate.source, verdict.score, verdict.matched);
+            }
+            engine.report_output(candidate.id, verdict.score, verdict.matched, rows, output);
+            family = candidate.family.clone();
+            if verdict.matched {
+                best = Some(0);
+                emit(out, json!({"type": "match", "source": candidate.source, "family": candidate.family}));
+                reason = "match";
+                break 'search;
+            }
+            if let Some(score) = verdict.score {
+                if best.map_or(true, |current| score < current) {
+                    let before = best;
+                    best = Some(score);
+                    // A verified improvement earns the budget again (`Search._grant`). Not the first score of a function that had none
+                    // (that is the baseline being measured), and not a 0 (that is a match, which ends the search).
+                    if let (Some((minutes, variants)), Some(_), true) = (options.extend, before, score != 0) {
+                        let elapsed = started.elapsed().as_millis() as u64;
+                        if let Some((new_limit, new_deadline)) = grant(limit.get(), deadline_ms.load(Ordering::Relaxed), dispatched, elapsed, minutes, variants) {
+                            limit.set(new_limit);
+                            deadline_ms.store(new_deadline, Ordering::Relaxed);
+                            extensions.set(extensions.get() + 1);
+                            emit(out, json!({"type": "extended", "extensions": extensions.get(), "best": score, "limit": new_limit,
+                                             "extra_variants": new_limit.saturating_sub(options.max_variants),
+                                             "budget_s": new_deadline as f64 / 1000.0, "added_s": (new_deadline.saturating_sub(elapsed)) as f64 / 1000.0}));
+                        }
+                    }
+                    progress(tried, compiled, reused, best, &family);
+                    last_progress = Instant::now();
+                }
+            }
+            if !stop.load(Ordering::Relaxed) {
+                next_item = result_rx.try_recv().ok();
             }
         }
         if last_progress.elapsed() >= PROGRESS_EVERY {
