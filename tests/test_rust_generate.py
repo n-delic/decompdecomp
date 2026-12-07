@@ -339,19 +339,44 @@ def test_plan_and_route_diff_gated_full_and_kmc_prefix(monkeypatch):
     assert python_called == []
     assert res['value'] == [['ido_fam', 'int f(int a) { return a + 0; }']]
 
-    # 2. KMC GCC without `resolve` callback -> Rust measured_prefix, passed as `_measured_prefix_done` to Python tail.
-    kmc_req = json.dumps([[source, 'f', '', 'mips', 'gcc-2.7.2-kmc', rows, ''],
-                          {'_call': 'diff_gated_repairs.proposals', '_callbacks': ['read_data'], 'flags': ['-O2']}]).encode()
-    planned = rust_generate.plan_diff_gated(kmc_req)
-    assert planned is not None and planned[2] is False and planned[3]['name'] == 'diff_gated_repairs.measured_prefix'
-    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: {0: [['kmc_pre', 'PRE']]})
+    # 2. KMC GCC with no callbacks -> Rust kmc_library_blocks, passed as `_kmc_library_done` to Python remainder.
+    kmc_nocb = json.dumps([[source, 'f', '', 'mips', 'gcc-2.7.2-kmc', rows, ''],
+                           {'_call': 'diff_gated_repairs.proposals', '_callbacks': [], 'flags': ['-O2'], 'big_endian': True}]).encode()
+    planned = rust_generate.plan_diff_gated(kmc_nocb)
+    assert planned is not None and planned[2] is False and planned[3]['name'] == 'diff_gated_repairs.kmc_library_blocks'
+    assert planned[3]['args'][-1] is True
+    blocks = [[['kmc_pre', 'PRE']], [['kmc_e', 'E']], [['kmc_m', 'M']], [['kmc_l', 'L']]]
+    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: {0: blocks})
     seen_kwargs = []
 
     def fake_py(part):
         _args, kw = json.loads(part)
         seen_kwargs.append(kw)
+        if '_kmc_library_done' in kw:
+            flat = [item for block in kw['_kmc_library_done'] for item in block]
+            return {'value': flat + [['kmc_app', 'APP']]}
         return {'value': list(kw.get('_measured_prefix_done') or ()) + [['kmc_tail', 'TAIL']]}
 
+    res = rust_generate.route(kmc_nocb, fake_py, lambda: None)
+    assert res['value'] == [['kmc_pre', 'PRE'], ['kmc_e', 'E'], ['kmc_m', 'M'], ['kmc_l', 'L'], ['kmc_app', 'APP']]
+    assert seen_kwargs == [{**json.loads(kmc_nocb)[1], '_kmc_library_done': blocks}]
+
+    # 2b. Older library without `kmc_library_blocks` falls back to `measured_prefix`.
+    seen_kwargs.clear()
+    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: (
+        {0: [['kmc_pre', 'PRE']]} if routed[0]['name'] == 'diff_gated_repairs.measured_prefix' else {}
+    ))
+    res = rust_generate.route(kmc_nocb, fake_py, lambda: None)
+    assert res['value'] == [['kmc_pre', 'PRE'], ['kmc_tail', 'TAIL']]
+    assert seen_kwargs == [{**json.loads(kmc_nocb)[1], '_measured_prefix_done': [['kmc_pre', 'PRE']]}]
+
+    # 2c. KMC GCC with `read_data` (no `resolve`) -> Rust measured_prefix, passed as `_measured_prefix_done` to Python tail.
+    kmc_req = json.dumps([[source, 'f', '', 'mips', 'gcc-2.7.2-kmc', rows, ''],
+                          {'_call': 'diff_gated_repairs.proposals', '_callbacks': ['read_data'], 'flags': ['-O2']}]).encode()
+    planned = rust_generate.plan_diff_gated(kmc_req)
+    assert planned is not None and planned[2] is False and planned[3]['name'] == 'diff_gated_repairs.measured_prefix'
+    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: {0: [['kmc_pre', 'PRE']]})
+    seen_kwargs.clear()
     res = rust_generate.route(kmc_req, fake_py, lambda: None)
     assert res['value'] == [['kmc_pre', 'PRE'], ['kmc_tail', 'TAIL']]
     assert seen_kwargs == [{**json.loads(kmc_req)[1], '_measured_prefix_done': [['kmc_pre', 'PRE']]}]

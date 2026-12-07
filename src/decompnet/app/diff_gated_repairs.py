@@ -544,7 +544,7 @@ def _measured_prefix(source, name, header, arch, toolchain, rows, asm, flags, re
     return result
 
 
-def proposals(source, name, header, arch, toolchain, rows, asm, jump_tables=(), *, flags=(), resolve=None, big_endian=False, read_data=None, symbols=None, _measured_prefix_done=None):
+def proposals(source, name, header, arch, toolchain, rows, asm, jump_tables=(), *, flags=(), resolve=None, big_endian=False, read_data=None, symbols=None, _measured_prefix_done=None, _kmc_library_done=None):
     if arch != 'mips':
         return []
     result = targeted_switch_labels.variants(source,name,jump_tables) if jump_tables else []
@@ -554,7 +554,9 @@ def proposals(source, name, header, arch, toolchain, rows, asm, jump_tables=(), 
             if isinstance(row,(tuple,list)) and len(row)==3 and all(isinstance(field,str) for field in row)]
     if not any(marker != ' ' for marker,_,_ in rows):
         return result
-    if _measured_prefix_done is not None:
+    if _kmc_library_done is not None:
+        result += [(family, text) for family, text in _kmc_library_done[0]]
+    elif _measured_prefix_done is not None:
         result += [(family, text) for family, text in _measured_prefix_done]
     else:
         result += _measured_prefix(source, name, header, arch, toolchain, rows, asm, flags, resolve)
@@ -575,179 +577,188 @@ def proposals(source, name, header, arch, toolchain, rows, asm, jump_tables=(), 
     result += target_memory_schedule_diff_repairs.proposals(source,name,header,toolchain,rows,target,candidate,asm,
                                                              big_endian=big_endian,flags=flags)
     if toolchain.startswith('gcc-2.7.2-kmc'):
-        result += unsigned_float_bias.variants(source, name, header, rows, read_data, big_endian)
-        result += direct_relocated_call_base.variants(source, name, header, rows)
-        result += measured_teardown_pointer_order.variants(source, name, header, rows, flags, resolve)
-        result += measured_loop_count_pointer.variants(source, name, header, rows, flags, resolve)
-        result += measured_loop_key_copy.variants(source, name, header, rows, flags)
-        result += measured_child_slot_update.variants(source, name, header, rows, flags, resolve)
-        result += measured_coordinate_staging.variants(source, name, header, rows)
-        result += measured_call_slot_setup.variants(source, name, header, rows, flags, resolve)
-        result += measured_field_base_lifetimes.variants(source, name, header, rows)
-        result += measured_indexed_setup.variants(source, name, header, rows, flags, resolve)
-        result += measured_flag_count_loop.variants(source, name, header, rows, resolve)
-        result += fixed_blend_staging.variants(source, name, rows, header=header)
-        result += measured_storage_shapes.variants(source, name, header, rows, asm, big_endian=big_endian)
-        result += masked_slot_dispatch.variants(source, name, asm or '', header,
-                                                read_data=read_data, big_endian=big_endian)
-        result += switch_pointer_calls.variants(source, name, asm or '', header,
-                                                read_data=read_data, big_endian=big_endian)
-        result += short_leaf_drafts.variants(source, name, asm, header)
+        if _kmc_library_done is not None:
+            result += [(family, text) for family, text in _kmc_library_done[1]]
+        else:
+            result += unsigned_float_bias.variants(source, name, header, rows, read_data, big_endian)
+            result += direct_relocated_call_base.variants(source, name, header, rows)
+            result += measured_teardown_pointer_order.variants(source, name, header, rows, flags, resolve)
+            result += measured_loop_count_pointer.variants(source, name, header, rows, flags, resolve)
+            result += measured_loop_key_copy.variants(source, name, header, rows, flags)
+            result += measured_child_slot_update.variants(source, name, header, rows, flags, resolve)
+            result += measured_coordinate_staging.variants(source, name, header, rows)
+            result += measured_call_slot_setup.variants(source, name, header, rows, flags, resolve)
+            result += measured_field_base_lifetimes.variants(source, name, header, rows)
+            result += measured_indexed_setup.variants(source, name, header, rows, flags, resolve)
+            result += measured_flag_count_loop.variants(source, name, header, rows, resolve)
+            result += fixed_blend_staging.variants(source, name, rows, header=header)
+            result += measured_storage_shapes.variants(source, name, header, rows, asm, big_endian=big_endian)
+            result += masked_slot_dispatch.variants(source, name, asm or '', header,
+                                                    read_data=read_data, big_endian=big_endian)
+            result += switch_pointer_calls.variants(source, name, asm or '', header,
+                                                    read_data=read_data, big_endian=big_endian)
+            result += short_leaf_drafts.variants(source, name, asm, header)
         result += target_inline_storage_diff_repairs.proposals(source,name,header,rows,target,candidate,asm,
                                                              read_data=read_data,big_endian=big_endian)
         result += stack_padding_repairs.layout_candidates(source,name,header,arch,rows,symbols,flags,asm=asm)
-        if candidate_source := uncached_read_repairs.rewrite(source, name, asm or '', resolve):
-            result.append(('measured_uncached_word_read', candidate_source))
-        result += measured_control_flow.variants(source,name,rows)
-        result += measured_cursor_loop_tail.variants(source, name, rows)
-        result += measured_cursor_publish.variants(source, name, rows)
-        result += shared_return_repairs.result_copy_variants(source, name, rows)
-        result += guard_reset_scheduling.variants(source, name, header, rows)
-        result += global_pointer_local_repairs.scoped_field_reads(source, name, rows)
-        result += measured_global_rebase.variants(source, name, header, rows, resolve=resolve)
-        result += measured_two_list_allocation.variants(source, name, header, rows)
-        result += measured_list_key_search.variants(source, name, header, rows, resolve=resolve)
-        result += measured_strided_halfword_copy.variants(source, name, header, rows)
-        result += measured_saved_pointer_copy.variants(source, name, header, rows)
-        result += measured_forward_entry_pointer.variants(source, name, header, rows, asm)
-        result += measured_frameless_padding.variants(source, name, header, rows)
-        result += frame_gap_scaffold.from_rows(source, name, rows)
-        result += private_record_padding.variants(source, name, rows, header)
-        result += measured_packed_quad.variants(source, name, header, rows, flags, big_endian)
-        result += measured_indexed_allocations.variants(source, name, header, rows)
-        result += measured_byte_loop_key.variants(source, name, header, rows, flags, resolve)
-        result += measured_guarded_zero.variants(source, name, header, rows)
-        result += measured_record_pointer_update.variants(source, name, header, rows)
-        result += measured_record_ramp.variants(source, name, header, rows)
-        result += measured_region_search.variants(source, name, header, rows)
-        result += measured_loop_delta_snapshot.variants(source, name, header, rows)
-        result += measured_magnitude_conversion.variants(source, name, header, rows)
-        result += measured_command_word_schedule.variants(source, name, header, rows)
-        result += measured_parameter_clock_load.variants(source, name, header, rows)
-        result += measured_byte_search_loop.variants(source, name, header, rows)
-        result += measured_byte_signature.variants(source, name, header, rows, resolve=resolve)
-        result += measured_indexed_mode_tail.variants(source, name, header, rows)
-        result += measured_byte_fallback_return.variants(source, name, header, rows)
-        result += measured_conditional_call_stage.variants(source, name, header, rows, resolve=resolve)
-        result += measured_lookup_owner.variants(source, name, header, rows)
-        result += measured_branch_byte_stores.variants(source, name, header, rows)
-        result += measured_branch_byte_tail.variants(source, name, header, rows)
-        result += stack_vector_call_reload.variants(source, name, asm)
-        result += measured_word_byte_packing.variants(source, name, header, rows)
-        result += measured_wide_division_stride.variants(source, name, header, rows)
-        result += measured_slot_flip_copy.variants(source, name, header, rows, resolve=resolve)
-        result += measured_conditional_flag_owner.variants(source, name, header, rows, resolve=resolve)
-        result += measured_zero_record_pairs.variants(source, name, header, rows, resolve=resolve)
-        result += measured_packing_stage.variants(source, name, header, rows)
-        result += measured_loop_search_target.variants(source, name, header, rows)
-        result += measured_saved_global.variants(source, name, header, rows, resolve=resolve)
-        result += measured_memory_order.variants(source,name,rows,resolve=resolve,header=header)
-        result += measured_memory_order.staged_field_masks(source, name, rows, header)
-        result += search_exit_loop_repairs.sentinel_byte_guard_variants(source, name, rows)
-        result += loop_counter_roles_repairs.guarded_reuse_variants(source, name, rows)
-        result += measured_float_grid_stores.variants(source, name, rows)
-        result += measured_staged_float_order.variants(source, name, rows, header)
-        result += natural_pointer_spill.variants(source, name, rows, header)
-        result += native_float_spill.variants(source, name, rows, header, MAX_SOURCE_BYTES)
-        result += native_float_spill.setup_copy_variants(source, name, rows, header, MAX_SOURCE_BYTES)
-        result += native_setup_call_zeros.variants(source, name, rows, header, MAX_SOURCE_BYTES)
-        result += shared_reset_rebalance.variants(source, name, rows, header)
-        result += measured_forwarded_pointer.variants(source, name, header, asm or '')
-        result += float_intermediate_repairs.repeated_products(source, name, rows)
-        result += measured_expression_repairs.variants(source,name,header,rows)
-        result += stack_byte_init_repairs.variants(source, name, header, rows)
-        result += measured_temporary_repairs.variants(source,name,rows)
-        if candidate_source := measured_callback_loop.rewrite(source, name, asm or '', header, resolve):
-            result.append(('measured_callback_loop', candidate_source))
-        if candidate_source := measured_mmio_polling.rewrite(source, name, asm or '', header):
-            result.append(('measured_mmio_polling', candidate_source))
-        if candidate_source := likely_branch_cursor.rewrite(source, name, asm or '', header):
-            result.append(('likely_branch_cursor', candidate_source))
-        if candidate_source := relocated_byte_table.rewrite(source, name, asm or '', header, resolve):
-            result.append(('relocated_byte_table', candidate_source))
-        if candidate_source := relocated_global_update.rewrite(source, name, asm or '', header, resolve):
-            result.append(('relocated_global_update', candidate_source))
-        if any(marker != ' ' and op.startswith(('lbu ', 'sb ')) for marker, op, _ in rows):
-            if candidate_source := relocated_global_update.rewrite_branch_byte(source, name, asm or '', header, resolve):
-                result.append(('relocated_branch_byte', candidate_source))
-        if candidate_source := relocated_global_update.rewrite_countdown(source, name, asm or '', header, resolve):
-            result.append(('relocated_countdown', candidate_source))
-        if candidate_source := relocated_global_update.rewrite_increment(source, name, asm or '', header, resolve):
-            result.append(('relocated_global_increment', candidate_source))
-        if candidate_source := relocated_global_update.rewrite_hoisted_word_read(source, name, rows, asm or '', header, resolve):
-            result.append(('relocated_hoisted_word_read', candidate_source))
-        result += relocated_pointer_reloads.variants(source, name, header, rows, asm or '', resolve, flags)
-        if candidate_source := stack_fill_drafts.rewrite(source, name, asm or '', header):
-            result.append(('descending_stack_fill', candidate_source))
-        if candidate_source := stack_fill_drafts.rewrite_ascending(source, name, asm or '', header):
-            result.append(('ascending_stack_fill', candidate_source))
-        if candidate_source := stack_header_buffer.rewrite(source, name, asm or '', header):
-            result.append(('stack_header_buffer', candidate_source))
-        if candidate_source := relocated_global_update.rewrite_reload_wrapper(source, name, asm or '', header, resolve):
-            result.append(('direct_global_reload', candidate_source))
-        if candidate_source := stack_read_retry.rewrite(source, name, asm or '', header):
-            result.append(('stack_read_retry', candidate_source))
-        if candidate_source := stack_read_retry.rewrite_inline(source, name, asm or '', header):
-            result.append(('stack_read_inline_compare', candidate_source))
-        if candidate_source := float_matrix_identity.rewrite(source, name, asm or '', header):
-            result.append(('float_matrix_identity', candidate_source))
-        if candidate_source := packed_matrix_conversion.rewrite(source, name, asm or '', header):
-            result.append(('packed_matrix_conversion', candidate_source))
-        if candidate_source := byte_cursor_postincrements.rewrite(source, name, asm or '', header):
-            result.append(('byte_cursor_postincrements', candidate_source))
-        if candidate_source := aligned_allocator_request.rewrite(source, name, asm or '', header):
-            result.append(('aligned_allocator_request', candidate_source))
-        if candidate_source := indexed_field_cursor.rewrite(source, name, asm or '', header):
-            result.append(('indexed_field_cursor', candidate_source))
-        if candidate_source := split_dispatch_zero_case.rewrite(source, name, asm or '', header):
-            result.append(('split_dispatch_zero_case', candidate_source))
-        if candidate_source := field_snapshot_copies.rewrite(source, name, asm or '', header):
-            result.append(('field_snapshot_copies', candidate_source))
-        if candidate_source := ordered_halfword_updates.rewrite(source, name, asm or '', header, resolve):
-            result.append(('ordered_halfword_updates', candidate_source))
-        if candidate_source := aligned_stack_read.rewrite(source, name, asm or ''):
-            result.append(('aligned_stack_read', candidate_source))
-        if candidate_source := guard_inversion_repairs.rewrite_byte_toggle(source, name, asm or '', header):
-            result.append(('byte_flag_branch_orientation', candidate_source))
-        if candidate_source := kmc_cast_repairs.rewrite_float_table(source, name, asm or '', header):
-            result.append(('direct_float_table_load', candidate_source))
-        if candidate_source := direct_mapped_address.rewrite(source, name, asm or '', header):
-            result.append(('direct_mapped_address', candidate_source))
-        if candidate_source := global_pointer_local_repairs.rewrite_list_transfer(source, name, asm or '', header):
-            result.append(('list_node_transfer', candidate_source))
-        if candidate_source := global_pointer_local_repairs.rewrite_linked_insert(source, name, asm or '', header):
-            result.append(('linked_insert', candidate_source))
-        if candidate_source := shared_return_repairs.rewrite_global_guard(source, name, asm or ''):
-            result.append(('guarded_global_return', candidate_source))
-        if candidate_source := passthrough_argument_repairs.missing_entry_argument(source, name, asm or '', header):
-            result.append(('entry_wrapper_argument', candidate_source))
+        if _kmc_library_done is not None:
+            result += [(family, text) for family, text in _kmc_library_done[2]]
+        else:
+            if candidate_source := uncached_read_repairs.rewrite(source, name, asm or '', resolve):
+                result.append(('measured_uncached_word_read', candidate_source))
+            result += measured_control_flow.variants(source,name,rows)
+            result += measured_cursor_loop_tail.variants(source, name, rows)
+            result += measured_cursor_publish.variants(source, name, rows)
+            result += shared_return_repairs.result_copy_variants(source, name, rows)
+            result += guard_reset_scheduling.variants(source, name, header, rows)
+            result += global_pointer_local_repairs.scoped_field_reads(source, name, rows)
+            result += measured_global_rebase.variants(source, name, header, rows, resolve=resolve)
+            result += measured_two_list_allocation.variants(source, name, header, rows)
+            result += measured_list_key_search.variants(source, name, header, rows, resolve=resolve)
+            result += measured_strided_halfword_copy.variants(source, name, header, rows)
+            result += measured_saved_pointer_copy.variants(source, name, header, rows)
+            result += measured_forward_entry_pointer.variants(source, name, header, rows, asm)
+            result += measured_frameless_padding.variants(source, name, header, rows)
+            result += frame_gap_scaffold.from_rows(source, name, rows)
+            result += private_record_padding.variants(source, name, rows, header)
+            result += measured_packed_quad.variants(source, name, header, rows, flags, big_endian)
+            result += measured_indexed_allocations.variants(source, name, header, rows)
+            result += measured_byte_loop_key.variants(source, name, header, rows, flags, resolve)
+            result += measured_guarded_zero.variants(source, name, header, rows)
+            result += measured_record_pointer_update.variants(source, name, header, rows)
+            result += measured_record_ramp.variants(source, name, header, rows)
+            result += measured_region_search.variants(source, name, header, rows)
+            result += measured_loop_delta_snapshot.variants(source, name, header, rows)
+            result += measured_magnitude_conversion.variants(source, name, header, rows)
+            result += measured_command_word_schedule.variants(source, name, header, rows)
+            result += measured_parameter_clock_load.variants(source, name, header, rows)
+            result += measured_byte_search_loop.variants(source, name, header, rows)
+            result += measured_byte_signature.variants(source, name, header, rows, resolve=resolve)
+            result += measured_indexed_mode_tail.variants(source, name, header, rows)
+            result += measured_byte_fallback_return.variants(source, name, header, rows)
+            result += measured_conditional_call_stage.variants(source, name, header, rows, resolve=resolve)
+            result += measured_lookup_owner.variants(source, name, header, rows)
+            result += measured_branch_byte_stores.variants(source, name, header, rows)
+            result += measured_branch_byte_tail.variants(source, name, header, rows)
+            result += stack_vector_call_reload.variants(source, name, asm)
+            result += measured_word_byte_packing.variants(source, name, header, rows)
+            result += measured_wide_division_stride.variants(source, name, header, rows)
+            result += measured_slot_flip_copy.variants(source, name, header, rows, resolve=resolve)
+            result += measured_conditional_flag_owner.variants(source, name, header, rows, resolve=resolve)
+            result += measured_zero_record_pairs.variants(source, name, header, rows, resolve=resolve)
+            result += measured_packing_stage.variants(source, name, header, rows)
+            result += measured_loop_search_target.variants(source, name, header, rows)
+            result += measured_saved_global.variants(source, name, header, rows, resolve=resolve)
+            result += measured_memory_order.variants(source,name,rows,resolve=resolve,header=header)
+            result += measured_memory_order.staged_field_masks(source, name, rows, header)
+            result += search_exit_loop_repairs.sentinel_byte_guard_variants(source, name, rows)
+            result += loop_counter_roles_repairs.guarded_reuse_variants(source, name, rows)
+            result += measured_float_grid_stores.variants(source, name, rows)
+            result += measured_staged_float_order.variants(source, name, rows, header)
+            result += natural_pointer_spill.variants(source, name, rows, header)
+            result += native_float_spill.variants(source, name, rows, header, MAX_SOURCE_BYTES)
+            result += native_float_spill.setup_copy_variants(source, name, rows, header, MAX_SOURCE_BYTES)
+            result += native_setup_call_zeros.variants(source, name, rows, header, MAX_SOURCE_BYTES)
+            result += shared_reset_rebalance.variants(source, name, rows, header)
+            result += measured_forwarded_pointer.variants(source, name, header, asm or '')
+            result += float_intermediate_repairs.repeated_products(source, name, rows)
+            result += measured_expression_repairs.variants(source,name,header,rows)
+            result += stack_byte_init_repairs.variants(source, name, header, rows)
+            result += measured_temporary_repairs.variants(source,name,rows)
+            if candidate_source := measured_callback_loop.rewrite(source, name, asm or '', header, resolve):
+                result.append(('measured_callback_loop', candidate_source))
+            if candidate_source := measured_mmio_polling.rewrite(source, name, asm or '', header):
+                result.append(('measured_mmio_polling', candidate_source))
+            if candidate_source := likely_branch_cursor.rewrite(source, name, asm or '', header):
+                result.append(('likely_branch_cursor', candidate_source))
+            if candidate_source := relocated_byte_table.rewrite(source, name, asm or '', header, resolve):
+                result.append(('relocated_byte_table', candidate_source))
+            if candidate_source := relocated_global_update.rewrite(source, name, asm or '', header, resolve):
+                result.append(('relocated_global_update', candidate_source))
+            if any(marker != ' ' and op.startswith(('lbu ', 'sb ')) for marker, op, _ in rows):
+                if candidate_source := relocated_global_update.rewrite_branch_byte(source, name, asm or '', header, resolve):
+                    result.append(('relocated_branch_byte', candidate_source))
+            if candidate_source := relocated_global_update.rewrite_countdown(source, name, asm or '', header, resolve):
+                result.append(('relocated_countdown', candidate_source))
+            if candidate_source := relocated_global_update.rewrite_increment(source, name, asm or '', header, resolve):
+                result.append(('relocated_global_increment', candidate_source))
+            if candidate_source := relocated_global_update.rewrite_hoisted_word_read(source, name, rows, asm or '', header, resolve):
+                result.append(('relocated_hoisted_word_read', candidate_source))
+            result += relocated_pointer_reloads.variants(source, name, header, rows, asm or '', resolve, flags)
+            if candidate_source := stack_fill_drafts.rewrite(source, name, asm or '', header):
+                result.append(('descending_stack_fill', candidate_source))
+            if candidate_source := stack_fill_drafts.rewrite_ascending(source, name, asm or '', header):
+                result.append(('ascending_stack_fill', candidate_source))
+            if candidate_source := stack_header_buffer.rewrite(source, name, asm or '', header):
+                result.append(('stack_header_buffer', candidate_source))
+            if candidate_source := relocated_global_update.rewrite_reload_wrapper(source, name, asm or '', header, resolve):
+                result.append(('direct_global_reload', candidate_source))
+            if candidate_source := stack_read_retry.rewrite(source, name, asm or '', header):
+                result.append(('stack_read_retry', candidate_source))
+            if candidate_source := stack_read_retry.rewrite_inline(source, name, asm or '', header):
+                result.append(('stack_read_inline_compare', candidate_source))
+            if candidate_source := float_matrix_identity.rewrite(source, name, asm or '', header):
+                result.append(('float_matrix_identity', candidate_source))
+            if candidate_source := packed_matrix_conversion.rewrite(source, name, asm or '', header):
+                result.append(('packed_matrix_conversion', candidate_source))
+            if candidate_source := byte_cursor_postincrements.rewrite(source, name, asm or '', header):
+                result.append(('byte_cursor_postincrements', candidate_source))
+            if candidate_source := aligned_allocator_request.rewrite(source, name, asm or '', header):
+                result.append(('aligned_allocator_request', candidate_source))
+            if candidate_source := indexed_field_cursor.rewrite(source, name, asm or '', header):
+                result.append(('indexed_field_cursor', candidate_source))
+            if candidate_source := split_dispatch_zero_case.rewrite(source, name, asm or '', header):
+                result.append(('split_dispatch_zero_case', candidate_source))
+            if candidate_source := field_snapshot_copies.rewrite(source, name, asm or '', header):
+                result.append(('field_snapshot_copies', candidate_source))
+            if candidate_source := ordered_halfword_updates.rewrite(source, name, asm or '', header, resolve):
+                result.append(('ordered_halfword_updates', candidate_source))
+            if candidate_source := aligned_stack_read.rewrite(source, name, asm or ''):
+                result.append(('aligned_stack_read', candidate_source))
+            if candidate_source := guard_inversion_repairs.rewrite_byte_toggle(source, name, asm or '', header):
+                result.append(('byte_flag_branch_orientation', candidate_source))
+            if candidate_source := kmc_cast_repairs.rewrite_float_table(source, name, asm or '', header):
+                result.append(('direct_float_table_load', candidate_source))
+            if candidate_source := direct_mapped_address.rewrite(source, name, asm or '', header):
+                result.append(('direct_mapped_address', candidate_source))
+            if candidate_source := global_pointer_local_repairs.rewrite_list_transfer(source, name, asm or '', header):
+                result.append(('list_node_transfer', candidate_source))
+            if candidate_source := global_pointer_local_repairs.rewrite_linked_insert(source, name, asm or '', header):
+                result.append(('linked_insert', candidate_source))
+            if candidate_source := shared_return_repairs.rewrite_global_guard(source, name, asm or ''):
+                result.append(('guarded_global_return', candidate_source))
+            if candidate_source := passthrough_argument_repairs.missing_entry_argument(source, name, asm or '', header):
+                result.append(('entry_wrapper_argument', candidate_source))
         result += passthrough_argument_repairs.shifted_call_variants(
             source, name, header, asm or '', rows, resolve=resolve, read_data=read_data, big_endian=big_endian)
         if candidate_source := loop_storage_shapes.measured_copy_setup(source, name, asm or '', header):
             result.append(('measured_copy_loop_setup', candidate_source))
-        result += measured_callback_repairs.variants(source,name,rows)
-        if candidate_source := measured_address_repairs.rewrite_byte_offsets(source, name, asm or '', header):
-            result.append(('byte_scaled_global_offset', candidate_source))
-        result += measured_address_repairs.variants(source,name,header,rows,symbols)
-        result += measured_pointer_displacement.variants(source,name,header,rows)
-        result += measured_pointer_scale.variants(source,name,header,rows)
-        result += target_string_repairs.verified_variants(source, name, header, rows, read_data)
-        result += measured_immediate_repairs.variants(source,name,rows)
-        result += measured_case_float_sign.variants(source, name, rows)
-        result += measured_narrow_use.variants(source, name, rows)
-        result += symbol_width_repairs.signed_halfword_load_variants(source, name, rows)
-        if big_endian:
-            result += symbol_width_repairs.signed_byte_base_variants(source, name, rows, header)
-        result += measured_narrow_use.boolean_byte_carriers(source, name, rows)
-        result += measured_narrow_use.byte_backedge_variants(source, name, rows)
-        result += measured_narrow_use.shared_halfword_index_variants(source, name, rows)
-        result += kmc_cast_repairs.variants(source,name,header,rows,flags)
-        result += measured_null_iteration_store.variants(source, name, rows)
-        result += target_guard_width_diff_repairs.proposals(source,name,header,rows,target,candidate,asm,
-                                                          resolve=resolve)
-        result += target_edge_diff_repairs.proposals(source,name,header,rows,target,candidate,asm,
-                                                   resolve=resolve,big_endian=big_endian,flags=flags)
-        result += target_schedule_diff_repairs.proposals(source,name,header,rows,target,candidate,flags)
+        if _kmc_library_done is not None:
+            result += [(family, text) for family, text in _kmc_library_done[3]]
+        else:
+            result += measured_callback_repairs.variants(source,name,rows)
+            if candidate_source := measured_address_repairs.rewrite_byte_offsets(source, name, asm or '', header):
+                result.append(('byte_scaled_global_offset', candidate_source))
+            result += measured_address_repairs.variants(source,name,header,rows,symbols)
+            result += measured_pointer_displacement.variants(source,name,header,rows)
+            result += measured_pointer_scale.variants(source,name,header,rows)
+            result += target_string_repairs.verified_variants(source, name, header, rows, read_data)
+            result += measured_immediate_repairs.variants(source,name,rows)
+            result += measured_case_float_sign.variants(source, name, rows)
+            result += measured_narrow_use.variants(source, name, rows)
+            result += symbol_width_repairs.signed_halfword_load_variants(source, name, rows)
+            if big_endian:
+                result += symbol_width_repairs.signed_byte_base_variants(source, name, rows, header)
+            result += measured_narrow_use.boolean_byte_carriers(source, name, rows)
+            result += measured_narrow_use.byte_backedge_variants(source, name, rows)
+            result += measured_narrow_use.shared_halfword_index_variants(source, name, rows)
+            result += kmc_cast_repairs.variants(source,name,header,rows,flags)
+            result += measured_null_iteration_store.variants(source, name, rows)
+            result += target_guard_width_diff_repairs.proposals(source,name,header,rows,target,candidate,asm,
+                                                              resolve=resolve)
+            result += target_edge_diff_repairs.proposals(source,name,header,rows,target,candidate,asm,
+                                                       resolve=resolve,big_endian=big_endian,flags=flags)
+            result += target_schedule_diff_repairs.proposals(source,name,header,rows,target,candidate,flags)
     result += target_conversion_diff_repairs.proposals(source,name,header,toolchain,rows,target,candidate,asm,
                                                read_data=read_data,big_endian=big_endian)
     result += target_memory_diff_repairs.proposals(source,name,header,rows,asm,target,candidate,toolchain,

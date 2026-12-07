@@ -11,9 +11,12 @@ The proposal worker (deep_proposal_worker.py) runs three kinds of request that a
 2. `diff_gated_repairs.proposals`:
    - toolchains covered by the library's Rust router (IDO 7.1, EGCS, IDO 5.3) with no callbacks or jump tables are answered
      directly by Rust with no Python worker spawned;
-   - KMC GCC (`gcc-2.7.2-kmc`) without a `resolve` callback has its shared ~150-family `_measured_prefix` answered by Rust
-     (`diff_gated_repairs.measured_prefix`) and passed to the Python worker (`_measured_prefix_done`) so the worker runs only
-     the KMC tail.
+   - KMC GCC (`gcc-2.7.2-kmc`) with no callbacks (`resolve`, `read_data`, `symbols`) runs all four library blocks (its ~150-family
+     `_measured_prefix` plus the ~128-family KMC post-prefix tail including `target_guard_width_diff_repairs`,
+     `target_edge_diff_repairs`, and `target_schedule_diff_repairs`) in one Rust call (`diff_gated_repairs.kmc_library_blocks`)
+     and passes them as `_kmc_library_done` to the Python worker (falling back to `measured_prefix` on older libraries);
+   - KMC GCC with `read_data`/`symbols` but no `resolve` callback offloads `_measured_prefix` (`diff_gated_repairs.measured_prefix`)
+     and passes `_measured_prefix_done` to the Python worker.
 3. A draft pass (`draft_repairs.variants`, sent without `_call`):
    - all routed Rust twins and declared repairs (for both raw and `m2c_spelling.plain` spellings, respecting `_partition`,
      `_skip_stages`, `_generation` families and `#` directives) are answered in one shared-context batch by `rust-deep-lanes`
@@ -260,7 +263,7 @@ def plan_diff_gated(request):
         return None
     if (not isinstance(args, list) or len(args) < 7 or not isinstance(kwargs, dict)
             or kwargs.get('_call') != 'diff_gated_repairs.proposals' or kwargs.get('_generation') is not None
-            or '_measured_prefix_done' in kwargs):
+            or '_measured_prefix_done' in kwargs or '_kmc_library_done' in kwargs):
         return None
     source, name, header, arch, toolchain, rows, asm = args[:7]
     jump_tables = args[7] if len(args) > 7 else kwargs.get('jump_tables', ())
@@ -276,6 +279,10 @@ def plan_diff_gated(request):
         return None
     if not callbacks and not jump_tables and not toolchain.startswith('gcc-2.7.2-kmc'):
         return args, kwargs, True, {'kind': 'dispatch', 'name': 'diff_gated_repairs.proposals', 'args': wire_args}
+    if toolchain.startswith('gcc-2.7.2-kmc') and not callbacks:
+        from ..compiler import MAX_SOURCE_BYTES
+        block_args = wire_args + [MAX_SOURCE_BYTES, bool(kwargs.get('big_endian', False))]
+        return args, kwargs, False, {'kind': 'dispatch', 'name': 'diff_gated_repairs.kmc_library_blocks', 'args': block_args}
     if 'resolve' not in callbacks and toolchain.startswith('gcc-2.7.2-kmc'):
         return args, kwargs, False, {'kind': 'dispatch', 'name': 'diff_gated_repairs.measured_prefix', 'args': wire_args}
     return None
@@ -287,9 +294,16 @@ def _route_diff_gated(request, run, check, current):
         return None
     args, kwargs, full, rust_call = planned
     answered = _ask({0: rust_call}, check)
+    if (not answered or 0 not in answered) and rust_call['name'] == 'diff_gated_repairs.kmc_library_blocks':
+        # Older repair libraries without `kmc_library_blocks` still have `measured_prefix`.
+        rust_call = {'kind': 'dispatch', 'name': 'diff_gated_repairs.measured_prefix', 'args': rust_call['args'][:8]}
+        answered = _ask({0: rust_call}, check)
     if not answered or 0 not in answered:
         return None
     value = answered[0]
+    kw_key = '_kmc_library_done' if rust_call['name'] == 'diff_gated_repairs.kmc_library_blocks' else '_measured_prefix_done'
+    if not full and kw_key == '_kmc_library_done' and not (isinstance(value, list) and len(value) == 4):
+        return None
     _INSIDE.active = True
     try:
         if current == 'parity':
@@ -297,7 +311,7 @@ def _route_diff_gated(request, run, check, current):
             if full:
                 routed_value = value
             else:
-                augmented = json.dumps([args, {**kwargs, '_measured_prefix_done': value}], ensure_ascii=False).encode()
+                augmented = json.dumps([args, {**kwargs, kw_key: value}], ensure_ascii=False).encode()
                 routed_value = run(augmented).get('value')
             diff = int(python.get('value') != routed_value)
             _count(parity_requests=1, parity_calls=1, parity_differences=diff, diff_gated_requests=1)
@@ -307,7 +321,7 @@ def _route_diff_gated(request, run, check, current):
         _count(diff_gated_requests=1, python_calls=0 if full else 1)
         if full:
             return _result(value)
-        augmented = json.dumps([args, {**kwargs, '_measured_prefix_done': value}], ensure_ascii=False).encode()
+        augmented = json.dumps([args, {**kwargs, kw_key: value}], ensure_ascii=False).encode()
         return run(augmented)
     finally:
         _INSIDE.active = False

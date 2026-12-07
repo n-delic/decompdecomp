@@ -64,12 +64,11 @@ def test_the_rust_router_makes_the_python_routers_candidates_in_its_order(librar
 
 def test_the_paths_the_library_does_not_have_yet_are_handed_back(library):
     rows = [('i', 'addiu $sp, $sp, -40', 'addiu $sp, $sp, -32')]
-    for toolchain in ('gcc-2.7.2-kmc', 'ido-5.3'):
-        assert rust_permuter.library_call('diff_gated_repairs.proposals', 'int f(void) {}', 'f', '', 'mips', toolchain, rows, '',
-                                          []) is None
-        assert not rust_permuter.diff_gated_covers('mips', toolchain)
+    assert rust_permuter.library_call('diff_gated_repairs.proposals', 'int f(void) {}', 'f', '', 'mips', 'gcc-2.7.2-kmc', rows, '',
+                                      []) is None
+    assert not rust_permuter.diff_gated_covers('mips', 'gcc-2.7.2-kmc')
     assert rust_permuter.diff_gated_covers('mips', 'ido-7.1') and rust_permuter.diff_gated_covers('mips', 'gcc-2.8.1')
-    assert rust_permuter.diff_gated_covers('mips', 'gcc-egcs-1.1.2')
+    assert rust_permuter.diff_gated_covers('mips', 'gcc-egcs-1.1.2') and rust_permuter.diff_gated_covers('mips', 'ido-5.3')
 
 
 def test_egcs_stages_squared_terms_when_only_float_registers_differ(library, monkeypatch):
@@ -83,3 +82,29 @@ def test_egcs_stages_squared_terms_when_only_float_registers_differ(library, mon
     staged = _pairs(rust_permuter.library_call('diff_gated_repairs.proposals', source, 'f', '', 'mips', 'gcc-egcs-1.1.2',
                                                [('r', 'mul.s $f0, $f12, $f12', 'mul.s $f2, $f12, $f12')], '', []))
     assert any(family == 'staged_squared_terms' for family, _ in staged)
+
+
+def test_kmc_library_blocks_matches_python_router(library, monkeypatch):
+    from decompnet.compiler import MAX_SOURCE_BYTES
+
+    probe = rust_permuter.library_call('diff_gated_repairs.kmc_library_blocks', 'int f(void) {}', 'f', '', 'mips',
+                                       'gcc-2.7.2-kmc', [('i', 'addiu $sp, $sp, -40', 'addiu $sp, $sp, -32')], '', ['-O2'],
+                                       MAX_SOURCE_BYTES, False)
+    if probe is None:
+        pytest.skip("the repair library's engine predates diff_gated_repairs.kmc_library_blocks")
+    monkeypatch.setenv('DECOMP_RUST_CORE', '0')
+    differ, fired = [], 0
+    for case in _cases():
+        rows = [tuple(row) for row in case['rows']]
+        given = (case['source'], case['name'], case['header'], 'mips', 'gcc-2.7.2-kmc', rows, case['asm'] or '')
+        for big_endian in (False, True):
+            python = diff_gated_repairs.proposals(*given, flags=('-O2',), big_endian=big_endian)
+            raw = rust_permuter.library_call('diff_gated_repairs.kmc_library_blocks', *given, ['-O2'], MAX_SOURCE_BYTES, big_endian)
+            assert isinstance(raw, list) and len(raw) == 4, f'kmc_library_blocks handed back on {case["from"]}'
+            blocks = [_pairs(block) for block in raw]
+            fired += any(blocks)
+            routed = diff_gated_repairs.proposals(*given, flags=('-O2',), big_endian=big_endian, _kmc_library_done=blocks)
+            if [tuple(p) for p in python] != [tuple(p) for p in routed]:
+                differ.append((case['from'], big_endian))
+    assert not differ, f'{len(differ)} KMC cases differ, first {differ[:5]}'
+    assert fired > 200, 'the corpus makes candidates in kmc_library_blocks'
