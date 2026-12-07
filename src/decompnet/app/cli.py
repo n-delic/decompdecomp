@@ -34,8 +34,8 @@ SHUTDOWN_GRACE_SECONDS = 3  # a signal's stop gives requests still running this 
 READY_WAIT_SECONDS = 20
 READY_POLL_SECONDS = 0.2
 REQUEST_BODY_LIMIT = 80 * 1024 * 1024  # a game file sent by the GUI's import
-WINDOWS_BACKLOG = 64  # Windows select() caps at 512 sockets; SelectorEventLoop accepts up to backlog + 1 per tick (#348)
-LISTEN_BACKLOG = WINDOWS_BACKLOG if sys.platform == "win32" else 128
+WINDOWS_BACKLOG = 64  # Windows select() caps at 512 sockets; SelectorEventLoop accepts up to backlog + 1 per tick on Python 3.13+ (3.12 uses backlog) (#348)
+WINDOWS_CONCURRENCY = 256  # keep open HTTP connections below Windows select()'s ~512-socket limit (#361)
 
 
 def home_dir() -> Path:
@@ -128,7 +128,7 @@ def _listen(start: int, exact: bool = False) -> socket.socket:
         for _attempt in range(PORTS_TO_TRY if exact else 1):
             try:
                 sock.bind(("127.0.0.1", port))
-                sock.listen(LISTEN_BACKLOG)
+                sock.listen(128)  # asyncio resets this to config.backlog when serving starts
                 return sock
             except OSError:
                 time.sleep(READY_POLL_SECONDS if exact else 0)
@@ -335,8 +335,8 @@ def run_server(server, sockets: list[socket.socket] | None = None) -> None:
 
     CPython's Windows proactor closes the listening socket on transient AcceptEx failures such as WinError 64 when a
     queued client aborts before accept completes (#348, CPython #93821), leaving the process alive with a dead
-    listener. Paired with WINDOWS_BACKLOG in server_config, SelectorEventLoop drains resets in small batches without
-    overflowing Windows select()'s 512-socket limit.
+    listener. Paired with WINDOWS_BACKLOG and WINDOWS_CONCURRENCY in server_config, SelectorEventLoop drains resets in
+    small batches and caps open connections without overflowing Windows select()'s 512-socket limit.
     """
     if sys.platform == "win32":
         import asyncio
@@ -362,9 +362,11 @@ def server_config(app, **options):
     logging.getLogger("uvicorn").setLevel(logging.WARNING)
     defaults = {"log_config": None, "access_log": False, "timeout_graceful_shutdown": SHUTDOWN_GRACE_SECONDS}
     if sys.platform == "win32":
-        # Windows select() handles at most ~512 sockets, and SelectorEventLoop drains up to backlog + 1 per tick;
-        # uvicorn's 2048 default would raise ValueError under a burst of client resets (#348).
+        # Windows select() handles at most ~512 sockets: SelectorEventLoop drains up to backlog + 1 per tick on
+        # Python 3.13+ (3.12 uses backlog), so uvicorn's 2048 default would raise ValueError under a burst of resets
+        # (#348), and limit_concurrency keeps open HTTP connections from reaching that ~512-socket ceiling (#361).
         defaults["backlog"] = WINDOWS_BACKLOG
+        defaults["limit_concurrency"] = WINDOWS_CONCURRENCY
     defaults.update(options)
     return uvicorn.Config(app, **defaults)
 
