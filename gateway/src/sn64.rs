@@ -220,6 +220,35 @@ fn native_cpp(cpp: &Path, native: Option<&Path>) -> Option<PathBuf> {
     native_cpp_with(cpp, native, cfg!(target_os = "macos"), NATIVE_CPP_HASHES)
 }
 
+/// Hash normalized SN64 assembly output (ignoring `.file`, `.loc`, `.stab*`, standalone `#` comments, and blank lines)
+/// so candidates that produce identical `cc1n64.exe` assembly skip `wibo asn64.exe`, `psyq-obj-parser`, linking, and diffing.
+pub(crate) fn hash_normalized_asm(converted_asm: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for raw_line in converted_asm.split('\n') {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix(".file") {
+            if rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+                continue;
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix(".loc") {
+            if rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+                continue;
+            }
+        }
+        if trimmed.starts_with(".stab") {
+            continue;
+        }
+        hasher.update(line.as_bytes());
+        hasher.update(b"\n");
+    }
+    hasher.finalize().into()
+}
+
 pub fn assembler_input(text: &str) -> String {
     static RE_META: OnceLock<Regex> = OnceLock::new();
     static RE_SEC_RODATA: OnceLock<fancy_regex::Regex> = OnceLock::new();
@@ -345,7 +374,13 @@ struct StepOpts<'a> {
     stopped: Option<&'a AtomicBool>,
     log: Option<&'a File>,
     precomputed_i: Option<&'a [u8]>,
+    asm_dedup: Option<&'a dyn Fn([u8; 32]) -> bool>,
     quiet: bool,
+}
+
+enum CompileOutcome {
+    Assembled(Option<[u8; 32]>),
+    AsmDedupHit,
 }
 
 enum StepError {
@@ -471,7 +506,7 @@ fn compile_source(
     flags: &[String],
     native: Option<&Path>,
     opts: &StepOpts<'_>,
-) -> Result<(), StepError> {
+) -> Result<CompileOutcome, StepError> {
     check_tools(
         &[cc, cpp, assembler, converter, runner],
         "reinstall the SN64 toolchain and its converter in Compilers & tools.",
@@ -550,6 +585,19 @@ fn compile_source(
     let asm_bytes = fs::read(&assembly).map_err(|e| e.to_string())?;
     let asm_text = String::from_utf8_lossy(&asm_bytes);
     let converted = assembler_input(&asm_text);
+    let asm_hash = if !cxx {
+        if let Some(check) = opts.asm_dedup {
+            let hash = hash_normalized_asm(&converted);
+            if check(hash) {
+                return Ok(CompileOutcome::AsmDedupHit);
+            }
+            Some(hash)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     fs::write(&assembly, converted.as_bytes()).map_err(|e| e.to_string())?;
 
     let as_argv: Vec<OsString> = vec![
@@ -578,7 +626,7 @@ fn compile_source(
         &output,
         "The SN64 converter did not produce a big-endian ELF32 object.",
     )?;
-    Ok(())
+    Ok(CompileOutcome::Assembled(asm_hash))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -744,7 +792,7 @@ fn compile_gcc_source(
     Ok(())
 }
 
-fn dispatch(args: &CliArgs, opts: &StepOpts<'_>) -> Result<(), StepError> {
+fn dispatch(args: &CliArgs, opts: &StepOpts<'_>) -> Result<CompileOutcome, StepError> {
     if let Some(gcc) = &args.gcc {
         let (Some(assembler), Some(converter), Some(runner)) =
             (&args.assembler, &args.converter, &args.runner)
@@ -762,6 +810,7 @@ fn dispatch(args: &CliArgs, opts: &StepOpts<'_>) -> Result<(), StepError> {
             &args.flags,
             opts,
         )
+        .map(|()| CompileOutcome::Assembled(None))
     } else if args.cc.is_none() || args.cpp.is_none() || args.assembler.is_none() {
         Err(StepError::Failed("The SN64 profile needs its compiler, preprocessor and assembler.".into()))
     } else if args.native {
@@ -781,6 +830,7 @@ fn dispatch(args: &CliArgs, opts: &StepOpts<'_>) -> Result<(), StepError> {
             &args.flags,
             opts,
         )
+        .map(|()| CompileOutcome::Assembled(None))
     } else {
         let (Some(converter), Some(runner)) = (&args.converter, &args.runner) else {
             return Err(StepError::Failed("The original SN64 profile needs its converter and runner.".into()));
@@ -812,7 +862,8 @@ fn dispatch(args: &CliArgs, opts: &StepOpts<'_>) -> Result<(), StepError> {
 
 /// Outcome of running the SN64 driver directly inside `deep_judge.rs` without spawning a child `decomp-mcp-gateway sn64`.
 pub enum InProcessOutcome {
-    Ok,
+    Ok { asm_hash: Option<[u8; 32]> },
+    AsmDedupHit,
     Failed { retry: bool, message: String },
 }
 
@@ -825,7 +876,7 @@ pub fn run_in_process(
     stopped: &AtomicBool,
     log: &File,
 ) -> InProcessOutcome {
-    run_in_process_with_i(args, cwd, deadline, stopped, log, None)
+    run_in_process_with_opts(args, cwd, deadline, stopped, log, None, None)
 }
 
 /// Like `run_in_process`, optionally supplying pre-preprocessed `.sn.i` bytes to skip invoking `cpp` on C sources.
@@ -836,6 +887,20 @@ pub fn run_in_process_with_i(
     stopped: &AtomicBool,
     log: &File,
     precomputed_i: Option<&[u8]>,
+) -> InProcessOutcome {
+    run_in_process_with_opts(args, cwd, deadline, stopped, log, precomputed_i, None)
+}
+
+/// Like `run_in_process_with_i`, also allowing an optional assembly-output dedup check after `cc1n64.exe` + `assembler_input`
+/// so identical assembly skips `wibo asn64.exe` and `psyq-obj-parser`.
+pub fn run_in_process_with_opts(
+    args: &[String],
+    cwd: &Path,
+    deadline: Instant,
+    stopped: &AtomicBool,
+    log: &File,
+    precomputed_i: Option<&[u8]>,
+    asm_dedup: Option<&dyn Fn([u8; 32]) -> bool>,
 ) -> InProcessOutcome {
     let write_err = |msg: &str| {
         if let Ok(mut f) = log.try_clone() {
@@ -854,10 +919,12 @@ pub fn run_in_process_with_i(
                 stopped: Some(stopped),
                 log: Some(log),
                 precomputed_i,
+                asm_dedup,
                 quiet: false,
             };
             match dispatch(&parsed, &opts) {
-                Ok(()) => InProcessOutcome::Ok,
+                Ok(CompileOutcome::Assembled(asm_hash)) => InProcessOutcome::Ok { asm_hash },
+                Ok(CompileOutcome::AsmDedupHit) => InProcessOutcome::AsmDedupHit,
                 Err(StepError::Failed(msg)) => {
                     write_err(&msg);
                     InProcessOutcome::Failed { retry: true, message: msg }
@@ -930,6 +997,7 @@ pub(crate) fn prepare_prelude(
         stopped: Some(stopped),
         log: None,
         precomputed_i: None,
+        asm_dedup: None,
         quiet: true,
     };
 
@@ -988,7 +1056,7 @@ pub fn serve(args: &[String]) -> i32 {
             0
         }
         Ok(ParseOutcome::Run(parsed)) => match dispatch(&parsed, &StepOpts::default()) {
-            Ok(()) => 0,
+            Ok(_) => 0,
             Err(error) => {
                 eprintln!("SN64 compilation failed: {}", error.into_message());
                 1

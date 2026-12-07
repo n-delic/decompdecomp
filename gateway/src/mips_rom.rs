@@ -88,6 +88,7 @@ impl PreparedTarget {
 
 pub(crate) struct LinkedBytes {
     pub(crate) code: Vec<u8>,
+    pub(crate) linked: Vec<u8>,
     pub(crate) relocs: Vec<DiffReloc>,
     pub(crate) exact: bool,
     pub(crate) problems: Vec<String>,
@@ -102,6 +103,7 @@ struct Linker<'a, R> {
     elf: &'a Elf<'a>,
     symbols: &'a [Symbol<'a>],
     target: &'a Target,
+    symbol_name: &'a str,
     target_code: &'a [u8],
     code: &'a [u8],
     function_section: usize,
@@ -170,6 +172,7 @@ impl<'a, R: Reader> Linker<'a, R> {
         elf: &'a Elf<'a>,
         symbols: &'a [Symbol<'a>],
         target: &'a Target,
+        symbol_name: &'a str,
         target_code: &'a [u8],
         target_at: &'a BTreeMap<i64, (u8, i64)>,
         code: &'a [u8],
@@ -182,6 +185,7 @@ impl<'a, R: Reader> Linker<'a, R> {
             elf,
             symbols,
             target,
+            symbol_name,
             target_code,
             code,
             function_section,
@@ -435,7 +439,7 @@ impl<'a, R: Reader> Linker<'a, R> {
         let named = row.named.clone();
         if row.section == self.function_section {
             if let Some((name, residual)) = named {
-                if name == self.target.name {
+                if name == self.symbol_name {
                     return Ok(Some(self.target.vram + residual));
                 }
                 return Ok(self
@@ -579,12 +583,77 @@ pub async fn link<R: Reader>(request: &Value, reader: &mut R) -> Result<Value, S
     link_bytes(&bytes(&request["object"])?, &request["target"], reader).await
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn link_parsed_symbol<R: Reader>(
+    object: &[u8],
+    elf: &Elf<'_>,
+    symtab: usize,
+    symbols: &[Symbol<'_>],
+    metadata: &crate::mips_ecoff::Procedures<'_>,
+    prepared_target: &PreparedTarget,
+    symbol_name: &str,
+    reader: &mut R,
+) -> Result<Option<LinkedBytes>, String> {
+    let target = &prepared_target.target;
+    let Some(prepared) = mips_elf::evidence_typed(elf, symtab, symbols, symbol_name, metadata) else {
+        return Ok(None);
+    };
+    if target.big_endian != prepared.big_endian {
+        return Err("the link produced no code".into());
+    }
+    let code = object
+        .get(prepared.start..prepared.start + prepared.size)
+        .ok_or("invalid ELF function")?;
+    let mut first: Option<(LinkedBytes, usize)> = None;
+    for prefer_base in [false, true] {
+        let mut linker = Linker::new(
+            elf,
+            symbols,
+            target,
+            symbol_name,
+            &prepared_target.target_code,
+            &prepared_target.target_at,
+            code,
+            prepared.section,
+            metadata,
+            reader,
+            false,
+        );
+        let (linked, canonical, instructions_exact) = linker.run_core(&prepared.relocs, prefer_base).await?;
+        let problem_count = linker.problems.len();
+        let exact = instructions_exact && problem_count == 0;
+        let result = LinkedBytes {
+            code: code.to_vec(),
+            linked,
+            relocs: canonical,
+            exact,
+            problems: linker.problems,
+        };
+        if let Some((initial, count)) = first.take() {
+            return Ok(Some(if problem_count <= count { result } else { initial }));
+        }
+        if exact || linker.bases.is_empty() {
+            return Ok(Some(result));
+        }
+        first = Some((result, problem_count));
+    }
+    unreachable!("the retry returns one of the two results")
+}
+
 pub(crate) async fn link_bytes_prepared<R: Reader>(
     object: &[u8],
     prepared_target: &PreparedTarget,
     reader: &mut R,
 ) -> Result<Option<LinkedBytes>, String> {
-    let target = &prepared_target.target;
+    link_bytes_prepared_symbol(object, prepared_target, None, reader).await
+}
+
+pub(crate) async fn link_bytes_prepared_symbol<R: Reader>(
+    object: &[u8],
+    prepared_target: &PreparedTarget,
+    symbol_override: Option<&str>,
+    reader: &mut R,
+) -> Result<Option<LinkedBytes>, String> {
     let Some(elf) = Elf::read(object) else {
         return Ok(None);
     };
@@ -602,47 +671,39 @@ pub(crate) async fn link_bytes_prepared<R: Reader>(
         return Ok(None);
     };
     let metadata = crate::mips_ecoff::functions(&elf, &symbols);
-    let Some(prepared) = mips_elf::evidence_typed(&elf, symtab, &symbols, &target.name, &metadata) else {
+    let symbol_name = symbol_override.unwrap_or(&prepared_target.target.name);
+    link_parsed_symbol(object, &elf, symtab, &symbols, &metadata, prepared_target, symbol_name, reader).await
+}
+
+/// Parse one multi-function MIPS ELF object once and link each requested symbol independently against `prepared_target`.
+pub(crate) async fn link_bytes_prepared_batch<R: Reader>(
+    object: &[u8],
+    prepared_target: &PreparedTarget,
+    symbol_names: &[&str],
+    reader: &mut R,
+) -> Result<Option<Vec<Option<LinkedBytes>>>, String> {
+    let Some(elf) = Elf::read(object) else {
         return Ok(None);
     };
-    if target.big_endian != prepared.big_endian {
-        return Err("the link produced no code".into());
+    if elf
+        .sections
+        .iter()
+        .any(|section| section.flags & 0x802 == 0x802)
+    {
+        return Ok(None);
     }
-    let code = object
-        .get(prepared.start..prepared.start + prepared.size)
-        .ok_or("invalid ELF function")?;
-    let mut first: Option<(LinkedBytes, usize)> = None;
-    for prefer_base in [false, true] {
-        let mut linker = Linker::new(
-            &elf,
-            &symbols,
-            target,
-            &prepared_target.target_code,
-            &prepared_target.target_at,
-            code,
-            prepared.section,
-            &metadata,
-            reader,
-            false,
-        );
-        let (_linked, canonical, instructions_exact) = linker.run_core(&prepared.relocs, prefer_base).await?;
-        let problem_count = linker.problems.len();
-        let exact = instructions_exact && problem_count == 0;
-        let result = LinkedBytes {
-            code: code.to_vec(),
-            relocs: canonical,
-            exact,
-            problems: linker.problems,
-        };
-        if let Some((initial, count)) = first.take() {
-            return Ok(Some(if problem_count <= count { result } else { initial }));
-        }
-        if exact || linker.bases.is_empty() {
-            return Ok(Some(result));
-        }
-        first = Some((result, problem_count));
+    let Some(symtab) = elf.section(".symtab") else {
+        return Ok(None);
+    };
+    let Some(symbols) = elf.symbols(symtab) else {
+        return Ok(None);
+    };
+    let metadata = crate::mips_ecoff::functions(&elf, &symbols);
+    let mut out = Vec::with_capacity(symbol_names.len());
+    for &symbol_name in symbol_names {
+        out.push(link_parsed_symbol(object, &elf, symtab, &symbols, &metadata, prepared_target, symbol_name, reader).await?);
     }
-    unreachable!("the retry returns one of the two results")
+    Ok(Some(out))
 }
 
 pub(crate) async fn link_bytes<R: Reader>(
@@ -687,6 +748,7 @@ pub(crate) async fn link_bytes<R: Reader>(
             &elf,
             &symbols,
             target,
+            &target.name,
             &prepared_target.target_code,
             &prepared_target.target_at,
             code,

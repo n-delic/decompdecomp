@@ -489,8 +489,22 @@ pub struct Verdict {
     pub fatal: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct JudgeRequest {
+    pub source: String,
+    pub family: String,
+}
+
 pub trait Judge: Send + Sync {
     fn judge(&self, source: &str) -> Verdict;
+    /// Preferred batch size for `judge_batch` (`1`: solo judging).
+    fn preferred_batch_size(&self) -> usize {
+        1
+    }
+    /// Judge a batch of candidates, returning one `Verdict` per item in the same order.
+    fn judge_batch(&self, items: &[JudgeRequest]) -> Vec<Verdict> {
+        items.iter().map(|item| self.judge_family(&item.source, &item.family)).collect()
+    }
     /// The difference rows (`[marker, target, candidate]` per instruction) of the candidate with this id, taken once, when the judge
     /// computed them: the search engine ranks by what the difference says.
     fn rows_of(&self, _id: u64) -> Option<Vec<[String; 3]>> {
@@ -882,7 +896,8 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
     let deadline_ms = Arc::new(AtomicU64::new((options.minutes.max(0.0) * 60_000.0) as u64));
     let limit = std::cell::Cell::new(options.max_variants); // the candidates this search may dispatch: an improvement can raise it
     let extensions = std::cell::Cell::new(0u64);
-    let (task_tx, task_rx) = mpsc::channel::<Candidate>();
+    let batch_size = judges.first().map_or(1, |j| j.preferred_batch_size()).max(1);
+    let (task_tx, task_rx) = mpsc::channel::<Vec<Candidate>>();
     let task_rx = Arc::new(Mutex::new(task_rx));
     let (result_tx, result_rx) = mpsc::channel::<(Candidate, Verdict)>();
     let ending = Arc::new(AtomicBool::new(false));
@@ -894,10 +909,20 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
             }
             let task = tasks.lock().unwrap().recv_timeout(TICK);
             match task {
-                Ok(candidate) => {
-                    let verdict = judge.judge_family(&candidate.source, &candidate.family);
-                    if results.send((candidate, verdict)).is_err() {
-                        break;
+                Ok(candidates) => {
+                    let verdicts = if candidates.len() == 1 {
+                        vec![judge.judge_family(&candidates[0].source, &candidates[0].family)]
+                    } else {
+                        let reqs: Vec<JudgeRequest> = candidates
+                            .iter()
+                            .map(|c| JudgeRequest { source: c.source.clone(), family: c.family.clone() })
+                            .collect();
+                        judge.judge_batch(&reqs)
+                    };
+                    for (candidate, verdict) in candidates.into_iter().zip(verdicts) {
+                        if results.send((candidate, verdict)).is_err() {
+                            break;
+                        }
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -911,7 +936,7 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
     watchdog(Watch { started, deadline_ms: Arc::clone(&deadline_ms), force_after: options.force_after, stop: Arc::clone(stop), finished: Arc::clone(&finished), ending: Arc::clone(&ending),
                      counters: Arc::clone(&counters), judges: judges.clone(), trials: options.trials.clone(), out: Arc::clone(out) });
 
-    let capacity = judges.len() * 2;
+    let capacity = judges.len() * batch_size * 2;
     let (mut inflight, mut dispatched, mut tried, mut compiled, mut reused) = (0usize, 0u64, 0u64, 0u64, 0u64);
     let mut best = options.starting_best;
     let mut family = String::new();
@@ -939,6 +964,7 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
             reason = "budget";
             break;
         }
+        let mut pending_send = Vec::with_capacity(batch_size);
         while inflight < capacity && dispatched < limit.get() && !engine.done() {
             let want = (capacity - inflight).min((limit.get() - dispatched) as usize);
             let batch = engine.next_batch(want);
@@ -959,8 +985,14 @@ pub fn search(engine: &mut dyn SearchEngine, judges: Vec<Arc<dyn Judge>>, option
                 }
                 inflight += 1;
                 dispatched += 1;
-                let _ = task_tx.send(candidate);
+                pending_send.push(candidate);
+                if pending_send.len() >= batch_size {
+                    let _ = task_tx.send(std::mem::replace(&mut pending_send, Vec::with_capacity(batch_size)));
+                }
             }
+        }
+        if !pending_send.is_empty() {
+            let _ = task_tx.send(pending_send);
         }
         if inflight == 0 {
             reason = if dispatched >= limit.get() { "budget" } else { "exhausted" };
@@ -1285,8 +1317,8 @@ fn native_judges(args: &Args, argv: Option<&[String]>, host_judge: Option<Arc<dy
     let path = args.judge_plan.as_deref().ok_or("--judge rust needs --judge-plan <file>")?;
     let plan = crate::deep_judge::Plan::load(std::path::Path::new(path))?;
     let rom_native = plan.objdiff.is_none() && matches!(plan.processor.as_str(), "mips" | "arm");
-    let link = crate::deep_judge::Shared::rom_linker(&plan)?;
-    let shared = crate::deep_judge::Shared::new(plan, link, recorder, function.best_score);
+    let (link, batch_link) = crate::deep_judge::Shared::rom_linkers(&plan)?;
+    let shared = crate::deep_judge::Shared::new_with_batch(plan, link, batch_link, recorder, function.best_score);
     if std::env::var("DECOMP_DEEP_JUDGE_RECORDS").map_or(true, |value| value != "off") {
         if let Some(base) = function.best_source.as_deref().filter(|text| !text.trim().is_empty()) {
             shared.keep_records(base);
@@ -1376,12 +1408,13 @@ pub fn run_with_judge(args: &[String], out: &Out, stop: &Arc<AtomicBool>, host_j
             Err(why) => return fail(format!("cannot read --seed-candidates {path}: {why}")),
         },
     };
+    let batch_size = judges.first().map_or(1, |j| j.preferred_batch_size()).max(1);
     let wanted = args.engine_lib.as_ref().map(|_| crate::deep_engine::EngineOptions {
         max_candidates: args.max_variants,
         minutes_hint: args.minutes,
         stalled_passes: stalled,
         shard: args.shard,
-        window: judges.len() * 2, // the dispatcher's capacity (see `search`)
+        window: judges.len() * batch_size * 2, // the dispatcher's capacity (see `search`)
         context: args.engine_config.clone(),
         profile: args.search_profile.clone(),
     });

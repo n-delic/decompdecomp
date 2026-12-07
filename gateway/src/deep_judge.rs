@@ -34,11 +34,12 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 use serde_json::{json, Value};
 
-use crate::deep_permute::{Judge, Verdict};
+use crate::deep_permute::{Judge, JudgeRequest, Verdict};
 use crate::{mips_diff, mips_elf, mips_rom, rom_project};
 
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
 const NO_BEST: i64 = i64::MAX;
+const BATCH_SYNTH_PREFIX: &str = "__decomp_cand_";
 
 // ---- the source check (compiler.check_source) ------------------------------------------------------------------------------
 
@@ -201,7 +202,7 @@ fn unmangle_with(object: &[u8], has_name: impl Fn(&str) -> bool) -> Option<Vec<u
         let at = strings.checked_add(elf.word(&entry[..4]) as usize)?;
         let tail = object.get(at..)?;
         let name = std::str::from_utf8(&tail[..tail.iter().position(|&b| b == 0)?]).ok()?;
-        if name.is_empty() || known(name) {
+        if name.is_empty() || name.starts_with(BATCH_SYNTH_PREFIX) || known(name) {
             continue;
         }
         let dollar = name.replace('$', "_");
@@ -272,6 +273,7 @@ pub fn needs_unmangle(object: &[u8]) -> bool {
     let Some(symbols) = elf.symbols(symtab) else { return true };
     symbols
         .iter()
+        .filter(|symbol| !symbol.name.starts_with(BATCH_SYNTH_PREFIX))
         .any(|symbol| symbol.name.contains('$') || symbol.name.starts_with("_Z") || symbol.name.starts_with("__0") || MANGLED.is_match(symbol.name))
 }
 
@@ -475,6 +477,17 @@ fn env_flag_default_on(name: &str) -> bool {
     }
 }
 
+fn configured_batch_size() -> usize {
+    if !env_flag_default_on("DECOMP_RUST_BATCH_COMPILE") {
+        return 1;
+    }
+    std::env::var("DECOMP_RUST_BATCH_SIZE")
+        .ok()
+        .and_then(|val| val.trim().parse::<usize>().ok())
+        .unwrap_or(8)
+        .clamp(1, 32)
+}
+
 /// Pre-preprocessed `prelude + #include "context.h" + #line 1 "<source_name>"` cached once per `Shared` (turn),
 /// together with all `#define` macro names in scope (from `cpp -dM`) so macro-free candidates can skip `cpp`.
 /// `segments` holds `prelude.i` split at occurrences of the probe source path so each slot can splice its own
@@ -530,12 +543,14 @@ impl PreprocessedPrelude {
 }
 
 /// Per-`Shared` (per-turn) compile fast-path state: lazily initialized pre-preprocessed prelude and one-time
-/// self-verification flags for skip-`cpp` and `cc1 | as` piping.
+/// self-verification flags for skip-`cpp`, `cc1 | as` piping, and multi-candidate batch compilation.
 #[derive(Default)]
 struct CompileCache {
     prelude: OnceLock<Option<PreprocessedPrelude>>,
     /// 0 = unverified, 1 = verified byte-identical, 2 = disabled.
     pipe_cc1_as: AtomicU8,
+    /// 0 = unverified, 1 = verified byte-identical, 2 = disabled.
+    batch_verified: AtomicU8,
 }
 
 /// Parse `cpp -dM` output (`#define NAME ...` / `#define NAME(args) ...`) into the set of all macro names in scope,
@@ -693,6 +708,97 @@ fn is_direct_gcc_3step(plan: &Plan, name: &str) -> bool {
     matches!(Path::new(first_prog).file_name().and_then(|n| n.to_str()), Some("cpp" | "cccp"))
 }
 
+fn is_sn64_c_plan(plan: &Plan) -> bool {
+    if !plan.direct_steps.is_empty() || plan.objdiff.is_some() || !plan.wrap.is_empty() {
+        return false;
+    }
+    let Some((program, rest)) = plan.argv.split_first() else { return false };
+    is_in_process_sn64(plan, program, rest, &None)
+}
+
+/// Check if a comment/directive/macro-free candidate `stripped` is safe for multi-candidate batch compilation
+/// and rename its single top-level occurrence of `target_name` to `synth_name`.
+///
+/// Rejects (`None`):
+/// - any `static` identifier token at top level (brace depth 0),
+/// - missing or multiple occurrences of `target_name` (recursive calls, forward declarations, self-pointers),
+/// - unbalanced braces or unterminated string/character literals.
+pub(crate) fn prepare_batch_candidate(stripped: &str, target_name: &str, synth_name: &str) -> Option<String> {
+    if target_name.is_empty() {
+        return None;
+    }
+    let bytes = stripped.as_bytes();
+    let end = bytes.len();
+    let mut at = 0usize;
+    let mut depth: i32 = 0;
+    let mut target_span: Option<(usize, usize)> = None;
+    while at < end {
+        let b = bytes[at];
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            at += 1;
+            let mut closed = false;
+            while at < end {
+                if bytes[at] == b'\\' && at + 1 < end {
+                    at += 2;
+                    continue;
+                }
+                if bytes[at] == quote {
+                    at += 1;
+                    closed = true;
+                    break;
+                }
+                at += 1;
+            }
+            if !closed {
+                return None;
+            }
+            continue;
+        }
+        if b == b'{' {
+            depth += 1;
+            at += 1;
+            continue;
+        }
+        if b == b'}' {
+            depth -= 1;
+            if depth < 0 {
+                return None;
+            }
+            at += 1;
+            continue;
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = at;
+            at += 1;
+            while at < end && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                at += 1;
+            }
+            let ident = &stripped[start..at];
+            if depth == 0 && ident == "static" {
+                return None;
+            }
+            if ident == target_name {
+                if depth != 0 || target_span.is_some() {
+                    return None;
+                }
+                target_span = Some((start, at));
+            }
+            continue;
+        }
+        at += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    let (start, span_end) = target_span?;
+    let mut out = String::with_capacity(stripped.len() + synth_name.len());
+    out.push_str(&stripped[..start]);
+    out.push_str(synth_name);
+    out.push_str(&stripped[span_end..]);
+    Some(out)
+}
+
 /// Build piped `(cc1_argv, as_argv)` from a 3-step `direct_steps` compile where `cc1` writes to `-o -` (stdout)
 /// and `as` reads assembly from stdin (with `func_s` removed from its arguments).
 fn build_piped_cc1_as(cc1_argv: &[String], as_argv: &[String], func_s: &str) -> Option<(Vec<String>, Vec<String>)> {
@@ -798,7 +904,9 @@ fn prepare_direct_prelude(plan: &Plan, deadline: Instant, stopped: &AtomicBool) 
 // ---- compiling ---------------------------------------------------------------------------------------------------------------
 
 pub enum Compiled {
-    Object(Vec<u8>),
+    Object { bytes: Vec<u8>, asm_hash: Option<[u8; 32]> },
+    /// Solo SN64 compile matched a previously seen non-exact `.sn.s` assembly hash: skip `asn64`, `psyq-obj-parser`, link & diff.
+    AsmDedupHit(Linked),
     /// The compiler said no (or timed out, or the stop came): the candidate has no score, as in Python.
     /// `deterministic`: true when the compiler rejected the source (safe to cache); false on timeout or external stop.
     Failed { deterministic: bool },
@@ -818,7 +926,7 @@ fn why_failed(job: &Path, how: &str) {
 /// app's judge, which started a Python judge process for nearly every search of a C++-capable N64 game.
 #[cfg(test)]
 fn compile(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool) -> Result<Compiled, String> {
-    compile_with_cache(plan, source, job, stopped, None)
+    compile_with_cache(plan, source, job, stopped, None, None)
 }
 
 fn compile_with_cache(
@@ -827,26 +935,30 @@ fn compile_with_cache(
     job: &Path,
     stopped: &AtomicBool,
     cache: Option<&CompileCache>,
+    asm_cache: Option<&Mutex<HashMap<[u8; 32], Linked>>>,
 ) -> Result<Compiled, String> {
     if !job.is_dir() {
         std::fs::create_dir_all(job).map_err(|error| format!("cannot make {}: {error}", job.display()))?;
     }
-    match compile_as(plan, source, job, stopped, &plan.source_name, cache)? {
+    match compile_as(plan, source, job, stopped, &plan.source_name, cache, asm_cache)? {
         Attempt::Failed { retry: true } if plan.cplusplus_retry => {
-            let retried = compile_as(plan, source, job, stopped, "func.cpp", None)?;
+            let retried = compile_as(plan, source, job, stopped, "func.cpp", None, None)?;
             let _ = std::fs::remove_file(job.join("func.cpp"));
             match retried {
-                Attempt::Object(object) => Ok(Compiled::Object(object)),
+                Attempt::Object { bytes, asm_hash } => Ok(Compiled::Object { bytes, asm_hash }),
+                Attempt::AsmDedupHit(linked) => Ok(Compiled::AsmDedupHit(linked)),
                 Attempt::Failed { retry } => Ok(Compiled::Failed { deterministic: retry }),
             }
         }
-        Attempt::Object(object) => Ok(Compiled::Object(object)),
+        Attempt::Object { bytes, asm_hash } => Ok(Compiled::Object { bytes, asm_hash }),
+        Attempt::AsmDedupHit(linked) => Ok(Compiled::AsmDedupHit(linked)),
         Attempt::Failed { retry } => Ok(Compiled::Failed { deterministic: retry }),
     }
 }
 
 enum Attempt {
-    Object(Vec<u8>),
+    Object { bytes: Vec<u8>, asm_hash: Option<[u8; 32]> },
+    AsmDedupHit(Linked),
     /// `retry`: the compiler said no (a timeout or a stop is not retried, as in the app).
     Failed { retry: bool },
 }
@@ -858,9 +970,10 @@ fn compile_as(
     stopped: &AtomicBool,
     name: &str,
     cache: Option<&CompileCache>,
+    asm_cache: Option<&Mutex<HashMap<[u8; 32], Linked>>>,
 ) -> Result<Attempt, String> {
     let written = plan.candidate_path(job, name);
-    let result = compile_written(plan, source, job, stopped, name, &written, cache);
+    let result = compile_written(plan, source, job, stopped, name, &written, cache, asm_cache);
     if plan.objdiff.is_some() {
         let _ = std::fs::remove_file(&written); // (it sat beside the project's real source: nothing of it stays)
     }
@@ -1224,7 +1337,7 @@ fn compile_direct_gcc(
             return Ok(Attempt::Failed { retry: true });
         }
         return std::fs::read(&func_o)
-            .map(Attempt::Object)
+            .map(|bytes| Attempt::Object { bytes, asm_hash: None })
             .map_err(|error| format!("cannot read the object: {error}"));
     }
 
@@ -1287,9 +1400,82 @@ fn compile_direct_gcc(
         }
     }
 
-    Ok(Attempt::Object(ref_obj))
+    Ok(Attempt::Object { bytes: ref_obj, asm_hash: None })
 }
 
+/// Compile a concatenated batch of pre-stripped, uniquely renamed candidates (`__decomp_cand_0..K-1`)
+/// using the already-verified `PreprocessedPrelude`, producing a single `func.o` ELF object.
+fn compile_batch_preprocessed(
+    plan: &Plan,
+    pre: &PreprocessedPrelude,
+    combined_stripped: &str,
+    job: &Path,
+    stopped: &AtomicBool,
+    cache: &CompileCache,
+) -> Result<Attempt, String> {
+    if !job.is_dir() {
+        std::fs::create_dir_all(job).map_err(|error| format!("cannot make {}: {error}", job.display()))?;
+    }
+    let name = &plan.source_name;
+    let written = plan.candidate_path(job, name);
+    let func_o = job.join("func.o");
+    let _ = std::fs::remove_file(&func_o);
+    let trace = std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some();
+    let mut log_file: Option<std::fs::File> = None;
+    let started = Instant::now();
+    let deadline = started + plan.timeout;
+
+    if is_direct_gcc_3step(plan, name) {
+        let steps = plan.compile_steps(job, name);
+        let func_s = format!("{}/func.s", job.to_string_lossy());
+        let func_i = job.join("func.i");
+        std::fs::write(&func_i, pre.build_input(combined_stripped, &written))
+            .map_err(|error| format!("cannot write func.i: {error}"))?;
+        let piped_pair = if env_flag_default_on("DECOMP_RUST_PIPE_CC1_AS") && cache.pipe_cc1_as.load(Ordering::Acquire) == 1 {
+            build_piped_cc1_as(&steps[1], &steps[2], &func_s)
+        } else {
+            None
+        };
+        if let Some((cc1_piped, as_piped)) = &piped_pair {
+            if let Some(failed) = run_piped_cc1_as(cc1_piped, as_piped, job, deadline, started, stopped, trace, &mut log_file, job, name)? {
+                return Ok(failed);
+            }
+        } else {
+            let _ = std::fs::remove_file(job.join("func.s"));
+            if let Some(failed) = run_single_step(&steps[1], job, deadline, started, stopped, trace, &mut log_file, &None, job, name)? {
+                return Ok(failed);
+            }
+            if let Some(failed) = run_single_step(&steps[2], job, deadline, started, stopped, trace, &mut log_file, &None, job, name)? {
+                return Ok(failed);
+            }
+        }
+    } else if is_sn64_c_plan(plan) {
+        let argv = plan.command_for(job, name);
+        let (_, rest) = argv.split_first().ok_or("the judge plan has an empty compile command")?;
+        let log = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
+        let i_bytes = pre.build_input(combined_stripped, &written);
+        match crate::sn64::run_in_process_with_i(&rest[1..], job, deadline, stopped, &log, Some(&i_bytes)) {
+            crate::sn64::InProcessOutcome::Ok { .. } => {}
+            crate::sn64::InProcessOutcome::AsmDedupHit => {}
+            crate::sn64::InProcessOutcome::Failed { retry, message } => {
+                why_failed(job, &format!("in-process sn64 batch ({message})"));
+                return Ok(Attempt::Failed { retry });
+            }
+        }
+    } else {
+        return Err("plan is not batch-compilable".into());
+    }
+
+    if !func_o.exists() {
+        why_failed(job, "no object from batch compile");
+        return Ok(Attempt::Failed { retry: true });
+    }
+    std::fs::read(&func_o)
+        .map(|bytes| Attempt::Object { bytes, asm_hash: None })
+        .map_err(|error| format!("cannot read the object: {error}"))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn compile_written(
     plan: &Plan,
     source: &str,
@@ -1298,6 +1484,7 @@ fn compile_written(
     name: &str,
     written: &Path,
     cache: Option<&CompileCache>,
+    asm_cache: Option<&Mutex<HashMap<[u8; 32], Linked>>>,
 ) -> Result<Attempt, String> {
     if let Some(cache) = cache {
         if is_direct_gcc_3step(plan, name) {
@@ -1316,6 +1503,7 @@ fn compile_written(
     let deadline = started + plan.timeout;
     let outputs = plan.step_outputs(job, name);
     let cwd = plan.objdiff.as_ref().map(|objdiff| objdiff.compile_cwd()).unwrap_or(job);
+    let mut sn64_asm_hash: Option<[u8; 32]> = None;
     for (step, argv) in plan.compile_steps(job, name).into_iter().enumerate() {
         let (program, rest) = argv.split_first().ok_or("the judge plan has an empty compile command")?;
         let output = outputs.get(step).cloned().flatten();
@@ -1345,18 +1533,43 @@ fn compile_written(
             } else {
                 None
             };
+            let use_asm_dedup = name == plan.source_name
+                && env_flag_default_on("DECOMP_RUST_ASM_DEDUP")
+                && asm_cache.is_some()
+                && !matches!(sn64_skip, Some((_, 0, _)));
+            let hit_slot: Mutex<Option<Linked>> = Mutex::new(None);
+            let dedup_check = |hash: [u8; 32]| -> bool {
+                if let Some(cache) = asm_cache {
+                    if let Some(linked) = cache.lock().unwrap().get(&hash).cloned() {
+                        *hit_slot.lock().unwrap() = Some(linked);
+                        return true;
+                    }
+                }
+                false
+            };
+            let dedup_opt: Option<&dyn Fn([u8; 32]) -> bool> = if use_asm_dedup { Some(&dedup_check) } else { None };
             if let Some((pre, 1, stripped)) = sn64_skip {
                 let i_bytes = pre.build_input(&stripped, written);
-                match crate::sn64::run_in_process_with_i(&rest[1..], cwd, deadline, stopped, log, Some(&i_bytes)) {
-                    crate::sn64::InProcessOutcome::Ok => continue,
+                match crate::sn64::run_in_process_with_opts(&rest[1..], cwd, deadline, stopped, log, Some(&i_bytes), dedup_opt) {
+                    crate::sn64::InProcessOutcome::Ok { asm_hash } => {
+                        sn64_asm_hash = asm_hash;
+                        continue;
+                    }
+                    crate::sn64::InProcessOutcome::AsmDedupHit => {
+                        if let Some(linked) = hit_slot.lock().unwrap().take() {
+                            return Ok(Attempt::AsmDedupHit(linked));
+                        }
+                        continue;
+                    }
                     crate::sn64::InProcessOutcome::Failed { retry, message } => {
                         why_failed(job, &format!("in-process sn64 skip-cpp ({message}) as {name}"));
                         return Ok(Attempt::Failed { retry });
                     }
                 }
             }
-            match crate::sn64::run_in_process(&rest[1..], cwd, deadline, stopped, log) {
-                crate::sn64::InProcessOutcome::Ok => {
+            match crate::sn64::run_in_process_with_opts(&rest[1..], cwd, deadline, stopped, log, None, dedup_opt) {
+                crate::sn64::InProcessOutcome::Ok { asm_hash } => {
+                    sn64_asm_hash = asm_hash;
                     // One-time byte-for-byte self-verification of SN64 skip-cpp on the first compiling candidate.
                     if let Some((pre, 0, stripped)) = sn64_skip {
                         let obj_path = job.join("func.o");
@@ -1365,7 +1578,7 @@ fn compile_written(
                             let i_bytes = pre.build_input(&stripped, written);
                             let ok = matches!(
                                 crate::sn64::run_in_process_with_i(&rest[1..], cwd, deadline, stopped, log, Some(&i_bytes)),
-                                crate::sn64::InProcessOutcome::Ok
+                                crate::sn64::InProcessOutcome::Ok { .. }
                             ) && std::fs::read(&obj_path).ok().as_deref() == Some(ref_obj.as_slice());
                             if ok {
                                 let _ = pre.verified.compare_exchange(0, 1, Ordering::Release, Ordering::Relaxed);
@@ -1374,6 +1587,12 @@ fn compile_written(
                                 let _ = std::fs::write(&obj_path, &ref_obj);
                             }
                         }
+                    }
+                    continue;
+                }
+                crate::sn64::InProcessOutcome::AsmDedupHit => {
+                    if let Some(linked) = hit_slot.lock().unwrap().take() {
+                        return Ok(Attempt::AsmDedupHit(linked));
                     }
                     continue;
                 }
@@ -1399,13 +1618,17 @@ fn compile_written(
         why_failed(job, &format!("no object as {name}"));
         return Ok(Attempt::Failed { retry: true });
     }
-    std::fs::read(&object).map(Attempt::Object).map_err(|error| format!("cannot read the object: {error}"))
+    std::fs::read(&object)
+        .map(|bytes| Attempt::Object { bytes, asm_hash: sn64_asm_hash })
+        .map_err(|error| format!("cannot read the object: {error}"))
 }
 
 // ---- the judge ---------------------------------------------------------------------------------------------------------------
 
 /// What the native link-and-score step says about an object: Err means "decline, Python judges this one".
 pub type Linker = Box<dyn Fn(&[u8]) -> Result<Linked, String> + Send + Sync>;
+/// Multi-symbol link-and-score for a batch-compiled MIPS ELF object (one result per requested symbol name).
+pub type BatchLinker = Box<dyn Fn(&[u8], &[&str]) -> Vec<Result<Linked, String>> + Send + Sync>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Linked {
@@ -1422,7 +1645,7 @@ pub struct Linked {
 }
 
 /// The native path's own answer for one candidate.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Native {
     /// The source check refused it (the app's compile refuses it too).
     Rejected,
@@ -1442,11 +1665,16 @@ pub struct Counters {
     pub mismatches: AtomicU64,
     pub rejected: AtomicU64,
     pub failed: AtomicU64,
+    pub batch_compiles: AtomicU64,
+    pub batch_candidates: AtomicU64,
+    pub batch_splits: AtomicU64,
+    pub asm_dedup_hits: AtomicU64,
 }
 
 pub struct Shared {
     plan: Plan,
     link: Linker,
+    batch_link: Option<BatchLinker>,
     /// The app's own judge: judges every candidate that could be kept, and everything the native path declines.
     recorder: Arc<dyn Judge>,
     best: AtomicI64,
@@ -1456,10 +1684,12 @@ pub struct Shared {
     /// Pool of reusable compile slot directories (`stage/slots/0`, `stage/slots/1`, ...) so candidates overwrite in place instead of
     /// calling `create_dir_all` + `remove_dir_all` on every compile; the caller removes `stage` at turn end.
     slots: Mutex<Vec<PathBuf>>,
-    /// Per-turn compile fast-path cache (pre-preprocessed `prelude.i` + `cpp -dM` macros, and `cc1 | as` verification state).
+    /// Per-turn compile fast-path cache (pre-preprocessed `prelude.i` + `cpp -dM` macros, `cc1 | as` and batch verification state).
     compile_cache: CompileCache,
     /// Bounded in-turn cache of deterministic native verdicts keyed by `fnv(canonical_source)` (verified by exact source string).
     source_cache: Mutex<HashMap<u64, (String, CachedNative)>>,
+    /// Bounded in-turn cache of non-exact solo SN64 `Linked` results keyed by SHA-256 of normalized `.sn.s` assembly text.
+    asm_cache: Mutex<HashMap<[u8; 32], Linked>>,
     pub counters: Counters,
     records: Mutex<Records>,
     /// Where the records are written when this process writes them (`write_records_natively`): none, and the app's judge does.
@@ -1513,6 +1743,7 @@ const OUTPUTS_KEPT: usize = 20_000;
 const MAX_PENDING_ROWS: usize = 256;
 const MAX_PENDING_OUTPUTS: usize = 256;
 const MAX_SOURCE_CACHE: usize = 512;
+const MAX_ASM_CACHE: usize = 1024;
 
 #[derive(Clone)]
 enum CachedNative {
@@ -1548,7 +1779,17 @@ fn sha(text: &str) -> String {
 }
 
 impl Shared {
-    pub fn new(mut plan: Plan, link: Linker, recorder: Arc<dyn Judge>, best: Option<i64>) -> Arc<Shared> {
+    pub fn new(plan: Plan, link: Linker, recorder: Arc<dyn Judge>, best: Option<i64>) -> Arc<Shared> {
+        Self::new_with_batch(plan, link, None, recorder, best)
+    }
+
+    pub fn new_with_batch(
+        mut plan: Plan,
+        link: Linker,
+        batch_link: Option<BatchLinker>,
+        recorder: Arc<dyn Judge>,
+        best: Option<i64>,
+    ) -> Arc<Shared> {
         let unmangle_names = plan.project_inputs["names"]
             .as_object()
             .map(|names| names.keys().cloned().collect::<HashSet<String>>());
@@ -1558,6 +1799,7 @@ impl Shared {
         Arc::new(Shared {
             plan,
             link,
+            batch_link,
             recorder,
             best: AtomicI64::new(best.unwrap_or(NO_BEST)),
             stopped: AtomicBool::new(false),
@@ -1566,6 +1808,7 @@ impl Shared {
             slots: Mutex::new(Vec::new()),
             compile_cache: CompileCache::default(),
             source_cache: Mutex::new(HashMap::new()),
+            asm_cache: Mutex::new(HashMap::new()),
             counters: Counters::default(),
             native_records: Arc::new(Mutex::new(None)),
             record_flusher: Mutex::new(None),
@@ -1579,28 +1822,66 @@ impl Shared {
 
     /// The real link-and-score: `mips_rom::link_bytes_prepared` against the project's ROM, then `mips_diff::PreparedComparison::detailed_bytes`.
     pub fn rom_linker(plan: &Plan) -> Result<Linker, String> {
+        Self::rom_linkers(plan).map(|(linker, _)| linker)
+    }
+
+    /// Build both the single-symbol `Linker` and (for ROM-mode MIPS) the multi-symbol `BatchLinker` sharing one loaded ROM project.
+    pub fn rom_linkers(plan: &Plan) -> Result<(Linker, Option<BatchLinker>), String> {
         match plan.processor.as_str() {
             "mips" => {}
-            "arm" => return crate::deep_arm::linker(plan),
-            "objdiff" => return crate::deep_objdiff::linker(plan),
+            "arm" => return Ok((crate::deep_arm::linker(plan)?, None)),
+            "objdiff" => return Ok((crate::deep_objdiff::linker(plan)?, None)),
             other => return Err(format!("the native judge cannot link for `{other}`")),
         }
-        let project = rom_project::Project::load(plan.project_inputs.clone())?;
-        let comparison = mips_diff::PreparedComparison::from_value(&plan.comparison)?.ok_or("the target cannot be compared natively")?;
-        let prepared_target = mips_rom::PreparedTarget::from_value(&plan.target)?;
+        let project = Arc::new(rom_project::Project::load(plan.project_inputs.clone())?);
+        let comparison = Arc::new(mips_diff::PreparedComparison::from_value(&plan.comparison)?.ok_or("the target cannot be compared natively")?);
+        let prepared_target = Arc::new(mips_rom::PreparedTarget::from_value(&plan.target)?);
         let (offset, align) = (plan.rom_offset, plan.align_branches);
-        Ok(Box::new(move |object: &[u8]| {
-            let mut reader = ProjectReader(project.view(Some(offset))?);
-            let Some(linked) = block_on_ready(mips_rom::link_bytes_prepared(object, &prepared_target, &mut reader))? else {
-                return Err("the link produced no code".into());
+
+        let solo = {
+            let (project, comparison, prepared_target) = (Arc::clone(&project), Arc::clone(&comparison), Arc::clone(&prepared_target));
+            Box::new(move |object: &[u8]| {
+                let mut reader = ProjectReader(project.view(Some(offset))?);
+                let Some(linked) = block_on_ready(mips_rom::link_bytes_prepared(object, &prepared_target, &mut reader))? else {
+                    return Err("the link produced no code".into());
+                };
+                let clean = linked.problems.is_empty();
+                let output = fingerprint_linked(&linked.linked, &linked.relocs);
+                let (score, rows) = comparison
+                    .detailed_bytes(&linked.code, linked.relocs, align, clean)?
+                    .ok_or("the comparison produced no score")?;
+                Ok(Linked { exact: linked.exact, score, output, rows, problems: linked.problems })
+            }) as Linker
+        };
+
+        let batch = Box::new(move |object: &[u8], symbols: &[&str]| -> Vec<Result<Linked, String>> {
+            let view = match project.view(Some(offset)) {
+                Ok(view) => view,
+                Err(error) => return (0..symbols.len()).map(|_| Err(error.clone())).collect(),
             };
-            let clean = linked.problems.is_empty();
-            let output = fingerprint_linked(&linked.code, &linked.relocs);
-            let (score, rows) = comparison
-                .detailed_bytes(&linked.code, linked.relocs, align, clean)?
-                .ok_or("the comparison produced no score")?;
-            Ok(Linked { exact: linked.exact, score, output, rows, problems: linked.problems })
-        }))
+            let mut reader = ProjectReader(view);
+            let linked_vec = match block_on_ready(mips_rom::link_bytes_prepared_batch(object, &prepared_target, symbols, &mut reader)) {
+                Ok(Some(vec)) => vec,
+                Ok(None) => return (0..symbols.len()).map(|_| Err("the link produced no code".into())).collect(),
+                Err(error) => return (0..symbols.len()).map(|_| Err(error.clone())).collect(),
+            };
+            linked_vec
+                .into_iter()
+                .map(|entry| {
+                    let Some(linked) = entry else {
+                        return Err("the link produced no code".into());
+                    };
+                    let clean = linked.problems.is_empty();
+                    let output = fingerprint_linked(&linked.linked, &linked.relocs);
+                    let (score, rows) = comparison
+                        .detailed_bytes(&linked.code, linked.relocs, align, clean)?
+                        .ok_or("the comparison produced no score")?;
+                    Ok(Linked { exact: linked.exact, score, output, rows, problems: linked.problems })
+                })
+                .collect()
+        }) as BatchLinker;
+
+        Ok((solo, Some(batch)))
     }
 
     pub fn best(&self) -> Option<i64> {
@@ -1931,43 +2212,64 @@ impl Shared {
         Ok(SlotGuard { shared: self, dir: Some(dir) })
     }
 
-    /// What the native path alone says about a candidate, with nothing sent to the app's judge.
-    pub fn native_only(&self, source: &str) -> Native {
-        let renamed;
-        let source = if mentions_alias(source, &self.plan.aliases) {
-            let Some(name) = self.plan.target["name"].as_str() else {
-                return Native::Declined("a name the function had before".into());
-            };
-            renamed = rename_aliases(source, &self.plan.aliases, name);
-            renamed.as_str()
-        } else {
-            source
-        };
-        if check_source(source, self.plan.max_bytes).is_err() {
-            return Native::Rejected;
+    /// Whether this `Shared` plan can run multi-candidate batch compilation.
+    fn batch_capable(&self) -> bool {
+        self.batch_link.is_some()
+            && self.plan.processor == "mips"
+            && self.plan.objdiff.is_none()
+            && self.plan.wrap.is_empty()
+            && self.plan.target["name"].as_str().is_some_and(|name| !name.is_empty())
+            && (is_direct_gcc_3step(&self.plan, &self.plan.source_name) || is_sn64_c_plan(&self.plan))
+            && env_flag_default_on("DECOMP_RUST_SKIP_CPP")
+    }
+
+    pub fn preferred_batch_size(&self) -> usize {
+        if !self.batch_capable() || self.compile_cache.batch_verified.load(Ordering::Acquire) == 2 {
+            return 1;
         }
+        configured_batch_size()
+    }
+
+    fn cache_source_result(&self, source: &str, value: CachedNative) {
         let cache_key = crate::deep_permute::fnv(source);
-        if let Some(hit) = self.source_cache.lock().unwrap().get(&cache_key).and_then(|(s, v)| (s == source).then(|| v.clone())) {
-            return match hit {
-                CachedNative::Failed => Native::Failed,
-                CachedNative::Scored(linked) => Native::Scored(linked),
-            };
+        let mut cache = self.source_cache.lock().unwrap();
+        if cache.len() >= MAX_SOURCE_CACHE {
+            cache.clear();
+        }
+        cache.insert(cache_key, (source.to_string(), value));
+    }
+
+    /// Compile, link and score a canonicalized, already-`check_source`-validated candidate solo.
+    /// `use_cache`: when false (e.g. batch self-verification), always compiles fresh without reading `source_cache` or `asm_cache`.
+    fn native_only_canonical(&self, source: &str, use_cache: bool) -> Native {
+        if use_cache {
+            let cache_key = crate::deep_permute::fnv(source);
+            if let Some(hit) = self.source_cache.lock().unwrap().get(&cache_key).and_then(|(s, v)| (s == source).then(|| v.clone())) {
+                return match hit {
+                    CachedNative::Failed => Native::Failed,
+                    CachedNative::Scored(linked) => Native::Scored(linked),
+                };
+            }
         }
         let slot = match self.checkout_slot() {
             Ok(slot) => slot,
             Err(message) => return Native::Declined(message),
         };
-        let compiled = compile_with_cache(&self.plan, source, slot.path(), &self.stopped, Some(&self.compile_cache));
+        let asm_cache_opt = if use_cache { Some(&self.asm_cache) } else { None };
+        let compiled = compile_with_cache(&self.plan, source, slot.path(), &self.stopped, Some(&self.compile_cache), asm_cache_opt);
         drop(slot);
-        let object = match compiled {
-            Ok(Compiled::Object(object)) => object,
+        let (object, asm_hash) = match compiled {
+            Ok(Compiled::Object { bytes, asm_hash }) => (bytes, asm_hash),
+            Ok(Compiled::AsmDedupHit(linked)) => {
+                self.counters.asm_dedup_hits.fetch_add(1, Ordering::Relaxed);
+                if use_cache {
+                    self.cache_source_result(source, CachedNative::Scored(linked.clone()));
+                }
+                return Native::Scored(linked);
+            }
             Ok(Compiled::Failed { deterministic }) => {
-                if deterministic {
-                    let mut cache = self.source_cache.lock().unwrap();
-                    if cache.len() >= MAX_SOURCE_CACHE {
-                        cache.clear();
-                    }
-                    cache.insert(cache_key, (source.to_string(), CachedNative::Failed));
+                if deterministic && use_cache {
+                    self.cache_source_result(source, CachedNative::Failed);
                 }
                 return Native::Failed;
             }
@@ -1984,26 +2286,48 @@ impl Shared {
         };
         match (self.link)(&object) {
             Ok(linked) => {
-                let mut cache = self.source_cache.lock().unwrap();
-                if cache.len() >= MAX_SOURCE_CACHE {
-                    cache.clear();
+                if use_cache {
+                    if let Some(hash) = asm_hash {
+                        if !linked.exact {
+                            let mut asm_cache = self.asm_cache.lock().unwrap();
+                            if asm_cache.len() >= MAX_ASM_CACHE {
+                                asm_cache.clear();
+                            }
+                            asm_cache.insert(hash, linked.clone());
+                        }
+                    }
+                    self.cache_source_result(source, CachedNative::Scored(linked.clone()));
                 }
-                cache.insert(cache_key, (source.to_string(), CachedNative::Scored(linked.clone())));
                 Native::Scored(linked)
             }
             Err(message) => Native::Declined(message),
         }
     }
 
+    /// What the native path alone says about a candidate, with nothing sent to the app's judge.
+    pub fn native_only(&self, source: &str) -> Native {
+        let renamed;
+        let source = if mentions_alias(source, &self.plan.aliases) {
+            let Some(name) = self.plan.target["name"].as_str() else {
+                return Native::Declined("a name the function had before".into());
+            };
+            renamed = rename_aliases(source, &self.plan.aliases, name);
+            renamed.as_str()
+        } else {
+            source
+        };
+        if check_source(source, self.plan.max_bytes).is_err() {
+            return Native::Rejected;
+        }
+        self.native_only_canonical(source, true)
+    }
+
     pub fn judge_one(&self, source: &str) -> Verdict {
         self.judge_with(source, "")
     }
 
-    /// Judge a candidate the engine proposed under `family` (empty: no records are kept for it).
-    pub fn judge_with(&self, source: &str, family: &str) -> Verdict {
-        let started = Instant::now();
-        let baseline = self.best.load(Ordering::Relaxed);
-        match self.native_only(source) {
+    fn finish_native(&self, source: &str, family: &str, native: Native, baseline: i64, started: Instant) -> Verdict {
+        match native {
             Native::Rejected => {
                 self.counters.rejected.fetch_add(1, Ordering::Relaxed);
                 self.record(source, family, None, baseline, None, started);
@@ -2032,6 +2356,248 @@ impl Shared {
                 Verdict { score: Some(score), matched: false, fatal: None }
             }
         }
+    }
+
+    /// Judge a candidate the engine proposed under `family` (empty: no records are kept for it).
+    pub fn judge_with(&self, source: &str, family: &str) -> Verdict {
+        let started = Instant::now();
+        let baseline = self.best.load(Ordering::Relaxed);
+        let native = self.native_only(source);
+        self.finish_native(source, family, native, baseline, started)
+    }
+
+    /// Compile and link a slice of batch-eligible candidates together, binary-splitting on compile errors
+    /// and running a one-time byte-identical self-check against solo compiles on the first successful batch.
+    fn eval_batch_recursive(
+        &self,
+        pre: &PreprocessedPrelude,
+        target_name: &str,
+        slice: &[(usize, String, String)],
+    ) -> Vec<Native> {
+        if slice.is_empty() {
+            return vec![];
+        }
+        if slice.len() == 1 || self.compile_cache.batch_verified.load(Ordering::Acquire) == 2 {
+            return slice.iter().map(|(_, canonical, _)| self.native_only_canonical(canonical, true)).collect();
+        }
+        let Some(batch_link) = self.batch_link.as_ref() else {
+            return slice.iter().map(|(_, canonical, _)| self.native_only_canonical(canonical, true)).collect();
+        };
+
+        let mut synth_names = Vec::with_capacity(slice.len());
+        let mut combined = String::new();
+        for (k, (_, _, stripped)) in slice.iter().enumerate() {
+            let synth = format!("{BATCH_SYNTH_PREFIX}{k}");
+            let Some(renamed) = prepare_batch_candidate(stripped, target_name, &synth) else {
+                // Defensive fallback if somehow ineligible.
+                return slice.iter().map(|(_, canonical, _)| self.native_only_canonical(canonical, true)).collect();
+            };
+            if k > 0 {
+                combined.push('\n');
+            }
+            combined.push_str(&renamed);
+            synth_names.push(synth);
+        }
+
+        let slot = match self.checkout_slot() {
+            Ok(slot) => slot,
+            Err(message) => return vec![Native::Declined(message); slice.len()],
+        };
+        let compiled = compile_batch_preprocessed(&self.plan, pre, &combined, slot.path(), &self.stopped, &self.compile_cache);
+        drop(slot);
+
+        let object = match compiled {
+            Ok(Attempt::Object { bytes, .. }) => {
+                self.counters.batch_compiles.fetch_add(1, Ordering::Relaxed);
+                self.counters.batch_candidates.fetch_add(slice.len() as u64, Ordering::Relaxed);
+                bytes
+            }
+            Ok(Attempt::AsmDedupHit(linked)) => return vec![Native::Scored(linked); slice.len()],
+            Ok(Attempt::Failed { retry: true }) => {
+                self.counters.batch_splits.fetch_add(1, Ordering::Relaxed);
+                // Binary-split error recovery so one bad candidate never poisons valid siblings.
+                let mid = slice.len() / 2;
+                let mut left = self.eval_batch_recursive(pre, target_name, &slice[..mid]);
+                let right = self.eval_batch_recursive(pre, target_name, &slice[mid..]);
+                left.extend(right);
+                return left;
+            }
+            Ok(Attempt::Failed { retry: false }) => return vec![Native::Failed; slice.len()],
+            Err(message) => return vec![Native::Declined(message); slice.len()],
+        };
+
+        let object = if self.plan.processor == "mips" && needs_unmangle(&object) {
+            match self.unmangle_names.as_ref().and_then(|names| unmangle_set(&object, names)) {
+                Some(object) => object,
+                None => return vec![Native::Declined("names the app's unmangler may rewrite".into()); slice.len()],
+            }
+        } else {
+            object
+        };
+
+        let synth_refs: Vec<&str> = synth_names.iter().map(String::as_str).collect();
+        let linked_results = batch_link(&object, &synth_refs);
+
+        // One-time byte-identical self-verification on the first successful batch of >= 2 candidates per `Shared`.
+        if self.compile_cache.batch_verified.load(Ordering::Acquire) == 0 && linked_results.len() >= 2 {
+            if let (Ok(l0), Ok(l1)) = (&linked_results[0], &linked_results[1]) {
+                let solo0 = self.native_only_canonical(&slice[0].1, false);
+                let solo1 = self.native_only_canonical(&slice[1].1, false);
+                let ok0 = matches!(&solo0, Native::Scored(s) if s.exact == l0.exact && s.score == l0.score && s.output == l0.output);
+                let ok1 = matches!(&solo1, Native::Scored(s) if s.exact == l1.exact && s.score == l1.score && s.output == l1.output);
+                if ok0 && ok1 {
+                    let _ = self.compile_cache.batch_verified.compare_exchange(0, 1, Ordering::Release, Ordering::Relaxed);
+                } else {
+                    if std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some() {
+                        eprintln!(
+                            "deep judge: batch self-verification mismatch! ok0={ok0} ok1={ok1} batch0=({},{},{}) solo0={:?} batch1=({},{},{}) solo1={:?}",
+                            l0.exact, l0.score, l0.output, solo0, l1.exact, l1.score, l1.output, solo1
+                        );
+                    }
+                    self.compile_cache.batch_verified.store(2, Ordering::Release);
+                    let mut fallback = Vec::with_capacity(slice.len());
+                    fallback.push(solo0);
+                    fallback.push(solo1);
+                    for (_, canonical, _) in &slice[2..] {
+                        fallback.push(self.native_only_canonical(canonical, true));
+                    }
+                    return fallback;
+                }
+            }
+        }
+
+        let mut out = Vec::with_capacity(slice.len());
+        for ((_, canonical, _), res) in slice.iter().zip(linked_results) {
+            match res {
+                Ok(linked) => {
+                    self.cache_source_result(canonical, CachedNative::Scored(linked.clone()));
+                    out.push(Native::Scored(linked));
+                }
+                Err(message) => out.push(Native::Declined(message)),
+            }
+        }
+        out
+    }
+
+    /// Judge a batch of candidates, compiling eligible macro/directive/static-free MIPS candidates together in one compiler invocation.
+    pub fn judge_batch(&self, items: &[JudgeRequest]) -> Vec<Verdict> {
+        if items.is_empty() {
+            return vec![];
+        }
+        if items.len() == 1 || self.preferred_batch_size() <= 1 {
+            return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
+        }
+        // Ensure `prelude.i` skip-cpp is initialized and self-verified before attempting batch compilation.
+        let prelude_ready = self
+            .compile_cache
+            .prelude
+            .get()
+            .and_then(|opt| opt.as_ref())
+            .map(|pre| pre.verified.load(Ordering::Acquire));
+        match prelude_ready {
+            Some(1) => {}
+            Some(2) => {
+                return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
+            }
+            Some(0) | None => {
+                if self.compile_cache.prelude.get().is_some() && prelude_ready.is_none() {
+                    // Prelude probe already ran and returned None: skip-cpp unavailable.
+                    return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
+                }
+                // Warm up and self-verify prelude (and cc1|as) using the first candidate solo, then batch the rest.
+                let first = self.judge_with(&items[0].source, &items[0].family);
+                let mut rest = self.judge_batch(&items[1..]);
+                let mut all = Vec::with_capacity(items.len());
+                all.push(first);
+                all.append(&mut rest);
+                return all;
+            }
+            _ => {
+                return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
+            }
+        }
+
+        let Some(pre) = self.compile_cache.prelude.get().and_then(|opt| opt.as_ref()) else {
+            return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
+        };
+        let Some(target_name) = self.plan.target["name"].as_str() else {
+            return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
+        };
+
+        let started = Instant::now();
+        let baseline = self.best.load(Ordering::Relaxed);
+        let mut natives: Vec<Option<Native>> = vec![None; items.len()];
+        let mut dup_of: Vec<Option<usize>> = vec![None; items.len()];
+        let mut seen_in_batch: HashMap<String, usize> = HashMap::with_capacity(items.len());
+        let mut eligible: Vec<(usize, String, String)> = Vec::with_capacity(items.len());
+        let mut solo_work: Vec<(usize, String)> = Vec::new();
+
+        for (idx, item) in items.iter().enumerate() {
+            let canonical = if mentions_alias(&item.source, &self.plan.aliases) {
+                rename_aliases(&item.source, &self.plan.aliases, target_name)
+            } else {
+                item.source.clone()
+            };
+            if check_source(&canonical, self.plan.max_bytes).is_err() {
+                natives[idx] = Some(Native::Rejected);
+                continue;
+            }
+            let cache_key = crate::deep_permute::fnv(&canonical);
+            if let Some(hit) = self
+                .source_cache
+                .lock()
+                .unwrap()
+                .get(&cache_key)
+                .and_then(|(s, v)| (*s == canonical).then(|| v.clone()))
+            {
+                natives[idx] = Some(match hit {
+                    CachedNative::Failed => Native::Failed,
+                    CachedNative::Scored(linked) => Native::Scored(linked),
+                });
+                continue;
+            }
+            if let Some(&first_idx) = seen_in_batch.get(&canonical) {
+                dup_of[idx] = Some(first_idx);
+                continue;
+            }
+            seen_in_batch.insert(canonical.clone(), idx);
+
+            if let Some(stripped) = strip_comments_if_cpp_free(&canonical, &pre.macros) {
+                if prepare_batch_candidate(&stripped, target_name, "__decomp_cand_0").is_some() {
+                    eligible.push((idx, canonical, stripped));
+                    continue;
+                }
+            }
+            solo_work.push((idx, canonical));
+        }
+
+        if eligible.len() >= 2 {
+            let batch_natives = self.eval_batch_recursive(pre, target_name, &eligible);
+            for ((idx, _, _), native) in eligible.into_iter().zip(batch_natives) {
+                natives[idx] = Some(native);
+            }
+        } else if let Some((idx, canonical, _)) = eligible.into_iter().next() {
+            natives[idx] = Some(self.native_only_canonical(&canonical, true));
+        }
+
+        for (idx, canonical) in solo_work {
+            natives[idx] = Some(self.native_only_canonical(&canonical, true));
+        }
+
+        for idx in 0..items.len() {
+            if let Some(first_idx) = dup_of[idx] {
+                natives[idx] = natives[first_idx].clone();
+            }
+        }
+
+        items
+            .iter()
+            .zip(natives)
+            .map(|(item, native)| {
+                let native = native.unwrap_or(Native::Failed);
+                self.finish_native(&item.source, &item.family, native, baseline, started)
+            })
+            .collect()
     }
 
     /// Keep a candidate's difference rows until the search takes them (at most `MAX_PENDING_ROWS` are waiting at any time).
@@ -2089,6 +2655,11 @@ impl Shared {
             cache.shrink_to_fit();
         }
         {
+            let mut asm_cache = self.asm_cache.lock().unwrap();
+            asm_cache.clear();
+            asm_cache.shrink_to_fit();
+        }
+        {
             let mut records = self.records.lock().unwrap();
             records.pending.clear();
             records.pending.shrink_to_fit();
@@ -2101,8 +2672,19 @@ impl Shared {
 
     pub fn summary(&self) -> String {
         let c = &self.counters;
+        let batch_c = c.batch_compiles.load(Ordering::Relaxed);
+        let batch_n = c.batch_candidates.load(Ordering::Relaxed);
+        let batch_s = c.batch_splits.load(Ordering::Relaxed);
+        let asm_h = c.asm_dedup_hits.load(Ordering::Relaxed);
+        let mut extra = String::new();
+        if batch_c > 0 || batch_s > 0 {
+            extra.push_str(&format!(", batch {batch_n} cands in {batch_c} compiles ({batch_s} splits)"));
+        }
+        if asm_h > 0 {
+            extra.push_str(&format!(", {asm_h} asm-dedup hits"));
+        }
         format!(
-            "native {} judged here ({} improved natively), {} rejected by the source check, {} did not compile, {} judged by the app (could be kept: {}, declined: {}), {} disagreements",
+            "native {} judged here ({} improved natively), {} rejected by the source check, {} did not compile, {} judged by the app (could be kept: {}, declined: {}), {} disagreements{extra}",
             c.native.load(Ordering::Relaxed),
             c.native_improved.load(Ordering::Relaxed),
             c.rejected.load(Ordering::Relaxed),
@@ -2121,6 +2703,14 @@ pub struct NativeJudge(pub Arc<Shared>);
 impl Judge for NativeJudge {
     fn judge(&self, source: &str) -> Verdict {
         self.0.judge_one(source)
+    }
+
+    fn preferred_batch_size(&self) -> usize {
+        self.0.preferred_batch_size()
+    }
+
+    fn judge_batch(&self, items: &[JudgeRequest]) -> Vec<Verdict> {
+        self.0.judge_batch(items)
     }
 
     fn judge_family(&self, source: &str, family: &str) -> Verdict {
@@ -2231,8 +2821,8 @@ pub(crate) fn load_shared(path: &str) -> Result<Arc<Shared>, String> {
         }
     }
     let plan = Plan::load(Path::new(path))?;
-    let link = Shared::rom_linker(&plan)?;
-    Ok(Shared::new(plan, link, Arc::new(None_), None))
+    let (link, batch_link) = Shared::rom_linkers(&plan)?;
+    Ok(Shared::new_with_batch(plan, link, batch_link, Arc::new(None_), None))
 }
 
 /// One request's native verdict. With `"detail": true` a scored reply also carries the judge's difference rows and the link's problems:
@@ -2477,7 +3067,7 @@ mod tests {
         judge.objdiff = Some(crate::deep_objdiff::ObjdiffPlan::from_value(&block).unwrap());
         let job = stage.join("jobs").join("1");
         let stopped = AtomicBool::new(false);
-        let Compiled::Object(object) = compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap() else { panic!("did not compile") };
+        let Compiled::Object { bytes: object, .. } = compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap() else { panic!("did not compile") };
         let text = String::from_utf8(object).unwrap();
         assert!(text.contains("INT F(VOID) { RETURN 1; }"), "each step ran, in order, on the job's own files: {text}");
         assert!(job.join("func.o.i").is_file() && job.join("func.o.s").is_file(), "the intermediate files are the job's");
@@ -2507,7 +3097,7 @@ mod tests {
         judge.objdiff = Some(crate::deep_objdiff::ObjdiffPlan::from_value(&block).unwrap());
         let job = stage.join("jobs").join("1");
         let stopped = AtomicBool::new(false);
-        let Compiled::Object(object) = compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap() else { panic!("did not compile") };
+        let Compiled::Object { bytes: object, .. } = compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap() else { panic!("did not compile") };
         assert_eq!(String::from_utf8(object).unwrap(), "#line 1 \"src/a.c\"\nint f(void) { return 1; }\n\npass2\n");
         assert_eq!(std::fs::read_dir(project.join("src")).unwrap().count(), 0, "nothing stays beside the real source");
         let _ = std::fs::remove_dir_all(&stage);
@@ -2995,14 +3585,14 @@ mod tests {
 
         // 1. Plain C compiles in-process to a big-endian ELF32 object.
         let job1 = stage.join("jobs/1");
-        let Compiled::Object(obj) = compile(&p, "int f(void) { return 0; }", &job1, &stopped).unwrap() else {
+        let Compiled::Object { bytes: obj, .. } = compile(&p, "int f(void) { return 0; }", &job1, &stopped).unwrap() else {
             panic!("expected in-process sn64 C compile to succeed");
         };
         assert_eq!(&obj[..6], b"\x7fELF\x01\x02");
 
         // 2. C failure triggers C++ retry (`func.cpp` -> `cc1pln64.exe`) in-process.
         let job2 = stage.join("jobs/2");
-        let Compiled::Object(obj_cpp) = compile(&p, "int f(void) { CPPONLY; }", &job2, &stopped).unwrap() else {
+        let Compiled::Object { bytes: obj_cpp, .. } = compile(&p, "int f(void) { CPPONLY; }", &job2, &stopped).unwrap() else {
             panic!("expected in-process sn64 C++ retry to succeed");
         };
         assert_eq!(&obj_cpp[..6], b"\x7fELF\x01\x02");
@@ -3067,14 +3657,14 @@ mod tests {
         let stopped = AtomicBool::new(false);
 
         // 1. Primary C source runs direct_steps with {src}/{include}/{root}/{obj} expanded.
-        let Compiled::Object(obj) = compile(&p, "int f(void) { return 1; }", &job, &stopped).unwrap() else {
+        let Compiled::Object { bytes: obj, .. } = compile(&p, "int f(void) { return 1; }", &job, &stopped).unwrap() else {
             panic!("expected direct_steps compile to succeed");
         };
         let text = String::from_utf8(obj).unwrap();
         assert_eq!(text, format!("STEP1:{}/include:STEP2:STEP3", stage.display()));
 
         // 2. C failure triggers C++ retry (func.cpp), which falls back to plan.argv (driver).
-        let Compiled::Object(obj_cpp) = compile(&p, "int f(void) { CPPONLY; }", &job, &stopped).unwrap() else {
+        let Compiled::Object { bytes: obj_cpp, .. } = compile(&p, "int f(void) { CPPONLY; }", &job, &stopped).unwrap() else {
             panic!("expected C++ retry via plan.argv to succeed");
         };
         let text_cpp = String::from_utf8(obj_cpp).unwrap();
@@ -3266,7 +3856,7 @@ mod tests {
         let stopped = AtomicBool::new(false);
 
         // Candidate 1: runs reference + one-time self-verification of both skip-cpp and cc1|as.
-        let Compiled::Object(obj1) = compile_with_cache(&p, "int f(void) { return 1; }", &job, &stopped, Some(&cache)).unwrap() else {
+        let Compiled::Object { bytes: obj1, .. } = compile_with_cache(&p, "int f(void) { return 1; }", &job, &stopped, Some(&cache), None).unwrap() else {
             panic!("candidate 1 failed");
         };
         assert_eq!(cache.pipe_cc1_as.load(Ordering::Acquire), 1, "cc1|as should self-verify");
@@ -3275,14 +3865,14 @@ mod tests {
 
         // Candidate 2 (macro-free): skips cpp (count unchanged!) and pipes cc1|as (no func.s on disk!).
         let _ = std::fs::remove_file(job.join("func.s"));
-        let Compiled::Object(obj2) = compile_with_cache(&p, "int f(void) { /* hi */ return 2; }", &job, &stopped, Some(&cache)).unwrap() else {
+        let Compiled::Object { bytes: obj2, .. } = compile_with_cache(&p, "int f(void) { /* hi */ return 2; }", &job, &stopped, Some(&cache), None).unwrap() else {
             panic!("candidate 2 failed");
         };
         let count_after_2 = std::fs::read_to_string(&cpp_count).unwrap().lines().count();
         assert_eq!(count_after_2, count_after_1, "candidate 2 must skip cpp");
         assert!(!job.join("func.s").exists(), "candidate 2 must pipe cc1|as without writing func.s");
         // Verify byte-for-byte parity with uncached full compile
-        let Compiled::Object(obj2_ref) = compile_with_cache(&p, "int f(void) { return 2; }", &job, &stopped, None).unwrap() else {
+        let Compiled::Object { bytes: obj2_ref, .. } = compile_with_cache(&p, "int f(void) { return 2; }", &job, &stopped, None, None).unwrap() else {
             panic!("candidate 2 ref failed");
         };
         assert_eq!(String::from_utf8_lossy(&obj2).replace("{   return 2", "{ return 2"), String::from_utf8_lossy(&obj2_ref));
@@ -3291,7 +3881,7 @@ mod tests {
         // Candidate 3 (uses MY_CONST macro): falls back to cpp (count increments!) while still piping cc1|as.
         let _ = std::fs::remove_file(job.join("func.s"));
         let before_3 = std::fs::read_to_string(&cpp_count).unwrap().lines().count();
-        let Compiled::Object(obj3) = compile_with_cache(&p, "int f(void) { return MY_CONST; }", &job, &stopped, Some(&cache)).unwrap() else {
+        let Compiled::Object { bytes: obj3, .. } = compile_with_cache(&p, "int f(void) { return MY_CONST; }", &job, &stopped, Some(&cache), None).unwrap() else {
             panic!("candidate 3 failed");
         };
         let after_3 = std::fs::read_to_string(&cpp_count).unwrap().lines().count();
@@ -3301,7 +3891,7 @@ mod tests {
 
         // Candidate 4 (contains `#` directive): falls back to cpp.
         let before_4 = std::fs::read_to_string(&cpp_count).unwrap().lines().count();
-        let Compiled::Object(_) = compile_with_cache(&p, "#define Z 1\nint f(void) { return 1; }", &job, &stopped, Some(&cache)).unwrap() else {
+        let Compiled::Object { .. } = compile_with_cache(&p, "#define Z 1\nint f(void) { return 1; }", &job, &stopped, Some(&cache), None).unwrap() else {
             panic!("candidate 4 failed");
         };
         assert_eq!(std::fs::read_to_string(&cpp_count).unwrap().lines().count(), before_4 + 1, "# directive must run cpp");
@@ -3321,7 +3911,7 @@ mod tests {
         )
         .unwrap();
         let cache2 = CompileCache::default();
-        let Compiled::Object(_) = compile_with_cache(&p, "int f(void) { return 9; }", &job, &stopped, Some(&cache2)).unwrap() else {
+        let Compiled::Object { .. } = compile_with_cache(&p, "int f(void) { return 9; }", &job, &stopped, Some(&cache2), None).unwrap() else {
             panic!("candidate with broken -o - should still succeed via disk fallback");
         };
         assert_eq!(cache2.pipe_cc1_as.load(Ordering::Acquire), 2, "unsupported cc1 -o - must disable pipe_cc1_as");
@@ -3391,7 +3981,7 @@ mod tests {
         .unwrap();
         let _ = Command::new("chmod").args(["+x", runner.to_str().unwrap(), converter.to_str().unwrap()]).status();
 
-        let p = plan(
+        let mut p = plan(
             &stage,
             &[
                 "/nonexistent/decomp-mcp-gateway",
@@ -3412,12 +4002,13 @@ mod tests {
                 "-O2",
             ],
         );
+        p.processor = "arm".into();
         let cache = CompileCache::default();
         let job = stage.join("slots/0");
         let stopped = AtomicBool::new(false);
 
         // 1. First candidate probes + self-verifies SN64 skip-cpp.
-        let Compiled::Object(obj1) = compile_with_cache(&p, "int f(void) { return 1; }", &job, &stopped, Some(&cache)).unwrap() else {
+        let Compiled::Object { bytes: obj1, .. } = compile_with_cache(&p, "int f(void) { return 1; }", &job, &stopped, Some(&cache), None).unwrap() else {
             panic!("sn64 candidate 1 failed");
         };
         assert_eq!(&obj1[..6], b"\x7fELF\x01\x02");
@@ -3425,18 +4016,366 @@ mod tests {
         let after_1 = std::fs::read_to_string(&cpp_count).unwrap().lines().count();
 
         // 2. Second macro-free candidate skips cppn64.exe completely!
-        let Compiled::Object(obj2) = compile_with_cache(&p, "int f(void) { return 2; }", &job, &stopped, Some(&cache)).unwrap() else {
+        let Compiled::Object { bytes: obj2, .. } = compile_with_cache(&p, "int f(void) { return 2; }", &job, &stopped, Some(&cache), None).unwrap() else {
             panic!("sn64 candidate 2 failed");
         };
         assert_eq!(std::fs::read_to_string(&cpp_count).unwrap().lines().count(), after_1, "sn64 candidate 2 must skip cppn64.exe");
         assert!(obj2.windows(b"return 2; }\r\n".len()).any(|w| w == b"return 2; }\r\n"), "CRLF preserved for cc1n64");
 
         // 3. Candidate referencing SN_VAL falls back to cppn64.exe!
-        let Compiled::Object(obj3) = compile_with_cache(&p, "int f(void) { return SN_VAL; }", &job, &stopped, Some(&cache)).unwrap() else {
+        let Compiled::Object { bytes: obj3, .. } = compile_with_cache(&p, "int f(void) { return SN_VAL; }", &job, &stopped, Some(&cache), None).unwrap() else {
             panic!("sn64 candidate 3 failed");
         };
         assert_eq!(std::fs::read_to_string(&cpp_count).unwrap().lines().count(), after_1 + 1, "macro candidate must run cppn64.exe");
         assert!(obj3.windows(b"return 99;".len()).any(|w| w == b"return 99;"));
+
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn prepare_batch_candidate_renames_single_top_level_and_rejects_unsafe_shapes() {
+        // Happy path: single top-level occurrence of target name
+        let renamed = prepare_batch_candidate("int foo(int x) {\n    return x + 1;\n}", "foo", "__decomp_cand_0").unwrap();
+        assert_eq!(renamed, "int __decomp_cand_0(int x) {\n    return x + 1;\n}");
+
+        // Does not touch substring or string literal
+        let with_str = prepare_batch_candidate("int foo(void) { const char *s = \"foo\"; int foo_bar = 1; return foo_bar + s[0]; }", "foo", "__decomp_cand_1").unwrap();
+        assert!(with_str.starts_with("int __decomp_cand_1(void)"));
+        assert!(with_str.contains("\"foo\""));
+        assert!(with_str.contains("foo_bar"));
+
+        // Rejects recursive call
+        assert!(prepare_batch_candidate("int foo(int x) { return x > 0 ? foo(x - 1) : 0; }", "foo", "__decomp_cand_0").is_none());
+        // Rejects forward declaration
+        assert!(prepare_batch_candidate("int foo(int x);\nint foo(int x) { return x; }", "foo", "__decomp_cand_0").is_none());
+        // Rejects function-pointer self-reference
+        assert!(prepare_batch_candidate("void *foo(void) { return (void *)foo; }", "foo", "__decomp_cand_0").is_none());
+        // Rejects top-level static
+        assert!(prepare_batch_candidate("static int helper = 1;\nint foo(void) { return helper; }", "foo", "__decomp_cand_0").is_none());
+        assert!(prepare_batch_candidate("static int foo(void) { return 1; }", "foo", "__decomp_cand_0").is_none());
+        // Allows local static inside function body? Wait: brace depth > 0 is allowed by top-level check
+        assert!(prepare_batch_candidate("int foo(void) { static int x = 1; return x; }", "foo", "__decomp_cand_0").is_some());
+        // Rejects missing target name
+        assert!(prepare_batch_candidate("int bar(void) { return 1; }", "foo", "__decomp_cand_0").is_none());
+        // Rejects unbalanced braces
+        assert!(prepare_batch_candidate("int foo(void) { return 1;", "foo", "__decomp_cand_0").is_none());
+    }
+
+    #[test]
+    fn batch_compile_multi_symbol_linking_binary_split_and_self_verify_fallback() {
+        let stage = scratch("batch-compile-unit");
+        std::fs::create_dir_all(stage.join("include")).unwrap();
+        std::fs::write(stage.join("include/context.h"), "").unwrap();
+        let cc1_count = stage.join("cc1.count");
+        let bin = stage.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+
+        let cpp_bin = bin.join("cpp");
+        std::fs::write(
+            &cpp_bin,
+            "#!/bin/sh\n\
+             dm=0; for a in \"$@\"; do [ \"$a\" = \"-dM\" ] && dm=1; done\n\
+             eval \"out=\\$$#\"; eval \"src=\\$$(($# - 1))\"\n\
+             if [ \"$dm\" = 1 ]; then : > \"$out\"; else cat \"$src\" > \"$out\"; fi\n",
+        )
+        .unwrap();
+
+        let cc1_bin = bin.join("cc1");
+        std::fs::write(
+            &cc1_bin,
+            format!(
+                "#!/bin/sh\n\
+                 echo x >> \"{}\"\n\
+                 src=\"$1\"; shift\n\
+                 out=\"\"; prev=\"\"\n\
+                 for a in \"$@\"; do\n\
+                   if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; prev=\"\"; continue; fi\n\
+                   if [ \"$a\" = \"-o\" ]; then prev=\"-o\"; continue; fi\n\
+                 done\n\
+                 grep -q 'SYNTAX_ERR' \"$src\" && exit 1\n\
+                 if [ \"$out\" = \"-\" ]; then cat \"$src\"; else cat \"$src\" > \"$out\"; fi\n",
+                cc1_count.display()
+            ),
+        )
+        .unwrap();
+
+        // Minimal valid big-endian ELF32-MIPS object (empty .symtab) so `needs_unmangle` accepts fake test objects.
+        let elf_prefix = stage.join("elf_prefix.bin");
+        {
+            let shstrtab: &[u8] = b"\0.shstrtab\0.symtab\0.strtab\0";
+            let strtab: &[u8] = b"\0";
+            let symtab = [0u8; 16];
+            let shstr_off = 52usize;
+            let str_off = shstr_off + shstrtab.len();
+            let sym_off = (str_off + strtab.len() + 3) & !3;
+            let shoff = sym_off + symtab.len();
+            let mut elf = vec![0u8; shoff + 4 * 40];
+            elf[0..6].copy_from_slice(b"\x7fELF\x01\x02");
+            elf[6] = 1;
+            elf[16..18].copy_from_slice(&1u16.to_be_bytes()); // ET_REL
+            elf[18..20].copy_from_slice(&8u16.to_be_bytes()); // EM_MIPS
+            elf[20..24].copy_from_slice(&1u32.to_be_bytes());
+            elf[32..36].copy_from_slice(&(shoff as u32).to_be_bytes());
+            elf[40..42].copy_from_slice(&52u16.to_be_bytes());
+            elf[46..48].copy_from_slice(&40u16.to_be_bytes());
+            elf[48..50].copy_from_slice(&4u16.to_be_bytes());
+            elf[50..52].copy_from_slice(&1u16.to_be_bytes());
+            elf[shstr_off..shstr_off + shstrtab.len()].copy_from_slice(shstrtab);
+            elf[str_off..str_off + strtab.len()].copy_from_slice(strtab);
+            elf[sym_off..sym_off + symtab.len()].copy_from_slice(&symtab);
+            let mut write_sh = |idx: usize, name: u32, kind: u32, off: usize, size: usize, link: u32, stride: u32| {
+                let base = shoff + idx * 40;
+                elf[base..base + 4].copy_from_slice(&name.to_be_bytes());
+                elf[base + 4..base + 8].copy_from_slice(&kind.to_be_bytes());
+                elf[base + 16..base + 20].copy_from_slice(&(off as u32).to_be_bytes());
+                elf[base + 20..base + 24].copy_from_slice(&(size as u32).to_be_bytes());
+                elf[base + 24..base + 28].copy_from_slice(&link.to_be_bytes());
+                elf[base + 36..base + 40].copy_from_slice(&stride.to_be_bytes());
+            };
+            write_sh(1, 1, 3, shstr_off, shstrtab.len(), 0, 0); // .shstrtab
+            write_sh(2, 19, 3, str_off, strtab.len(), 0, 0); // .strtab
+            write_sh(3, 11, 2, sym_off, symtab.len(), 2, 16); // .symtab
+            std::fs::write(&elf_prefix, &elf).unwrap();
+        }
+
+        let as_bin = bin.join("as");
+        std::fs::write(
+            &as_bin,
+            format!(
+                "#!/bin/sh\n\
+                 out=\"\"; inp=\"\"; prev=\"\"\n\
+                 for a in \"$@\"; do\n\
+                   if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; prev=\"\"; continue; fi\n\
+                   if [ \"$a\" = \"-o\" ]; then prev=\"-o\"; continue; fi\n\
+                   case \"$a\" in -*) ;; *) inp=\"$a\";; esac\n\
+                 done\n\
+                 if [ -n \"$inp\" ]; then {{ cat \"{}\"; cat \"$inp\"; }} > \"$out\"; else {{ cat \"{}\"; cat; }} > \"$out\"; fi\n",
+                elf_prefix.display(),
+                elf_prefix.display()
+            ),
+        )
+        .unwrap();
+        let _ = Command::new("chmod")
+            .args(["+x", cpp_bin.to_str().unwrap(), cc1_bin.to_str().unwrap(), as_bin.to_str().unwrap()])
+            .status();
+
+        // Helper to parse `int <name>(void) { return <N>; }` out of our fake object bytes.
+        let score_of_symbol = |obj: &[u8], sym: &str| -> Result<Linked, String> {
+            let text = String::from_utf8_lossy(obj);
+            let needle = format!("int {sym}(void) {{ return ");
+            let pos = text.find(&needle).ok_or_else(|| format!("missing {sym}"))?;
+            let rest = &text[pos + needle.len()..];
+            let end = rest.find(';').ok_or("missing ;")?;
+            let val: i64 = rest[..end].trim().parse().map_err(|_| "bad int")?;
+            Ok(Linked {
+                exact: val == 0,
+                score: val * 10,
+                output: format!("rs1:{val}"),
+                rows: vec![],
+                problems: vec![],
+            })
+        };
+
+        let make_plan = || {
+            let mut p = plan(&stage, &["/bin/false"]);
+            p.target = json!({"name": "target_fn"});
+            p.direct_steps = vec![
+                vec![cpp_bin.to_string_lossy().into_owned(), "{src}".into(), "{root}/func.i".into()],
+                vec![cc1_bin.to_string_lossy().into_owned(), "{root}/func.i".into(), "-o".into(), "{root}/func.s".into()],
+                vec![as_bin.to_string_lossy().into_owned(), "-o".into(), "{obj}".into(), "{root}/func.s".into()],
+            ];
+            p
+        };
+
+        let linker: Linker = Box::new(move |obj| score_of_symbol(obj, "target_fn"));
+        let batch_linker: BatchLinker = Box::new(move |obj, syms| syms.iter().map(|s| score_of_symbol(obj, s)).collect());
+        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(Verdict::default()), batches: Mutex::new(vec![]) });
+        let shared = Shared::new_with_batch(make_plan(), linker, Some(batch_linker), recorder, Some(50));
+
+        // 1. Warm up prelude with 1 solo compile, then batch-verify with 4 candidates.
+        let v0 = shared.judge_with("int target_fn(void) { return 9; }", "fam");
+        assert_eq!(v0.score, Some(90));
+        let reqs: Vec<JudgeRequest> = [11, 12, 13, 14]
+            .iter()
+            .map(|n| JudgeRequest { source: format!("int target_fn(void) {{ return {n}; }}"), family: "fam".into() })
+            .collect();
+        let verdicts = shared.judge_batch(&reqs);
+        assert_eq!(verdicts.iter().map(|v| v.score).collect::<Vec<_>>(), vec![Some(110), Some(120), Some(130), Some(140)]);
+        assert_eq!(shared.compile_cache.batch_verified.load(Ordering::Acquire), 1, "batch should self-verify byte-identical");
+
+        // 2. Subsequent verified batch of 4 candidates compiles in EXACTLY ONE cc1 invocation!
+        let before = std::fs::read_to_string(&cc1_count).unwrap().lines().count();
+        let reqs2: Vec<JudgeRequest> = [21, 22, 23, 24]
+            .iter()
+            .map(|n| JudgeRequest { source: format!("int target_fn(void) {{ return {n}; }}"), family: "fam".into() })
+            .collect();
+        let verdicts2 = shared.judge_batch(&reqs2);
+        let after = std::fs::read_to_string(&cc1_count).unwrap().lines().count();
+        assert_eq!(verdicts2.iter().map(|v| v.score).collect::<Vec<_>>(), vec![Some(210), Some(220), Some(230), Some(240)]);
+        assert_eq!(after - before, 1, "4 eligible candidates must compile in 1 cc1 invocation");
+
+        // 3. Binary-split error recovery: 1 candidate has SYNTAX_ERR, the other 3 still compile & score cleanly!
+        let reqs3 = vec![
+            JudgeRequest { source: "int target_fn(void) { return 31; }".into(), family: "fam".into() },
+            JudgeRequest { source: "int target_fn(void) { return 32; }".into(), family: "fam".into() },
+            JudgeRequest { source: "int target_fn(void) { SYNTAX_ERR; }".into(), family: "fam".into() },
+            JudgeRequest { source: "int target_fn(void) { return 34; }".into(), family: "fam".into() },
+        ];
+        let verdicts3 = shared.judge_batch(&reqs3);
+        assert_eq!(verdicts3.iter().map(|v| v.score).collect::<Vec<_>>(), vec![Some(310), Some(320), None, Some(340)]);
+
+        // 4. Self-verification mismatch fallback: batch linker returns wrong score -> disables batching and returns solo scores!
+        let bad_batch_linker: BatchLinker = Box::new(move |obj, syms| {
+            syms.iter()
+                .map(|s| {
+                    let mut l = score_of_symbol(obj, s)?;
+                    l.score += 999; // intentional mismatch!
+                    Ok(l)
+                })
+                .collect()
+        });
+        let solo_linker: Linker = Box::new(move |obj| score_of_symbol(obj, "target_fn"));
+        let recorder2 = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(Verdict::default()), batches: Mutex::new(vec![]) });
+        let shared2 = Shared::new_with_batch(make_plan(), solo_linker, Some(bad_batch_linker), recorder2, Some(50));
+        let _ = shared2.judge_with("int target_fn(void) { return 9; }", "fam");
+        let reqs4 = vec![
+            JudgeRequest { source: "int target_fn(void) { return 41; }".into(), family: "fam".into() },
+            JudgeRequest { source: "int target_fn(void) { return 42; }".into(), family: "fam".into() },
+        ];
+        let verdicts4 = shared2.judge_batch(&reqs4);
+        assert_eq!(shared2.compile_cache.batch_verified.load(Ordering::Acquire), 2, "mismatch must disable batch compilation");
+        assert_eq!(verdicts4.iter().map(|v| v.score).collect::<Vec<_>>(), vec![Some(410), Some(420)], "must return solo scores after mismatch");
+        assert_eq!(shared2.preferred_batch_size(), 1);
+
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn sn64_asm_dedup_skips_asn64_and_converter_on_identical_normalized_asm() {
+        let stage = scratch("sn64-asm-dedup");
+        std::fs::create_dir_all(stage.join("include")).unwrap();
+        std::fs::write(stage.join("include/context.h"), "").unwrap();
+        let asn_count = stage.join("asn.count");
+        let conv_count = stage.join("conv.count");
+
+        let cc = stage.join("cc1n64.exe");
+        let cpp = stage.join("cppn64.exe");
+        let asn = stage.join("asn64.exe");
+        for p in [&cc, &cpp, &asn] {
+            std::fs::write(p, b"tool").unwrap();
+        }
+        let runner = stage.join("wibo.sh");
+        std::fs::write(
+            &runner,
+            format!(
+                "#!/bin/sh\n\
+                 tool=\"$(basename \"$1\")\"; shift\n\
+                 out=\"\"; prev=\"\"; src=\"\"; dm=0\n\
+                 for arg in \"$@\"; do\n\
+                   if [ \"$prev\" = \"-o\" ]; then out=\"$arg\"; prev=\"\"; continue; fi\n\
+                   if [ \"$arg\" = \"-o\" ]; then prev=\"-o\"; continue; fi\n\
+                   if [ \"$arg\" = \"-dM\" ]; then dm=1; continue; fi\n\
+                   case \"$arg\" in -*) ;; *) src=\"$arg\";; esac\n\
+                 done\n\
+                 case \"$tool\" in\n\
+                   cppn64.exe)\n\
+                     if [ \"$dm\" = 1 ]; then : > \"$out\"; else awk '{{printf \"%s\\r\\n\", $0}}' \"$src\" > \"$out\"; fi ;;\n\
+                   cc1n64.exe)\n\
+                     # Emit identical assembly for SAME_ASM_A and SAME_ASM_B, differing only in .file path & comment\n\
+                     if grep -q 'SAME_ASM_A' \"$src\"; then\n\
+                       printf '\\t.file\\t1 \"/tmp/slot_a/f.c\"\\n# comment a\\n\\t.text\\n\\tj $31\\n\\tli $2,42\\n' > \"$out\"\n\
+                     elif grep -q 'SAME_ASM_B' \"$src\"; then\n\
+                       printf '\\t.file\\t1 \"/tmp/slot_b/f.c\"\\n# comment b\\n\\t.text\\n\\tj $31\\n\\tli $2,42\\n' > \"$out\"\n\
+                     elif grep -q 'EXACT_A' \"$src\" || grep -q 'EXACT_B' \"$src\"; then\n\
+                       printf '\\t.text\\n\\tj $31\\n\\tli $2,0\\n' > \"$out\"\n\
+                     else\n\
+                       printf '\\t.text\\n\\tj $31\\n\\tli $2,99\\n' > \"$out\"\n\
+                     fi ;;\n\
+                   asn64.exe)\n\
+                     echo x >> \"{}\"\n\
+                     cp \"$src\" \"$out\" ;;\n\
+                   *) exit 1 ;;\n\
+                 esac\n",
+                asn_count.display()
+            ),
+        )
+        .unwrap();
+        let converter = stage.join("psyq.sh");
+        std::fs::write(
+            &converter,
+            format!(
+                "#!/bin/sh\n\
+                 echo x >> \"{}\"\n\
+                 out=\"\"; prev=\"\"; inp=\"\"\n\
+                 for arg in \"$@\"; do\n\
+                   if [ \"$prev\" = \"-o\" ]; then out=\"$arg\"; prev=\"\"; continue; fi\n\
+                   if [ \"$arg\" = \"-o\" ]; then prev=\"-o\"; continue; fi\n\
+                   case \"$arg\" in -*) ;; *) inp=\"$arg\";; esac\n\
+                 done\n\
+                 {{ printf '\\177ELF\\001\\002'; cat \"$inp\"; }} > \"$out\"\n",
+                conv_count.display()
+            ),
+        )
+        .unwrap();
+        let _ = Command::new("chmod").args(["+x", runner.to_str().unwrap(), converter.to_str().unwrap()]).status();
+
+        let mut p = plan(
+            &stage,
+            &[
+                "/nonexistent/decomp-mcp-gateway",
+                "sn64",
+                "--cc",
+                cc.to_str().unwrap(),
+                "--cpp",
+                cpp.to_str().unwrap(),
+                "--assembler",
+                asn.to_str().unwrap(),
+                "--converter",
+                converter.to_str().unwrap(),
+                "--runner",
+                runner.to_str().unwrap(),
+                "{src}",
+                "{obj}",
+                "{include}",
+                "-O2",
+            ],
+        );
+        p.processor = "arm".into();
+        let linker: Linker = Box::new(|obj: &[u8]| {
+            let text = String::from_utf8_lossy(obj);
+            let exact = text.contains("li $2,0");
+            let score = if exact { 0 } else if text.contains("li $2,42") { 420 } else { 990 };
+            Ok(Linked { exact, score, output: format!("rs1:{score}"), rows: vec![], problems: vec![] })
+        });
+        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(Verdict::default()), batches: Mutex::new(vec![]) });
+        let shared = Shared::new(p, linker, recorder, Some(1000));
+
+        // 1. Warm up skip-cpp self-verification with an unrelated candidate.
+        let Native::Scored(w) = shared.native_only("int f(void) { return 99; }") else { panic!("warmup failed") };
+        assert_eq!(w.score, 990);
+
+        // 2. First SAME_ASM_A compiles through asn64 + psyq-obj-parser and populates asm_cache.
+        let before_a = std::fs::read_to_string(&asn_count).unwrap().lines().count();
+        let Native::Scored(a) = shared.native_only("int f(void) { return SAME_ASM_A; }") else { panic!("A failed") };
+        assert_eq!(a.score, 420);
+        let after_a = std::fs::read_to_string(&asn_count).unwrap().lines().count();
+        let conv_after_a = std::fs::read_to_string(&conv_count).unwrap().lines().count();
+        assert_eq!(after_a, before_a + 1, "first occurrence must run asn64");
+
+        // 3. Second SAME_ASM_B produces identical normalized assembly (different .file & # comment):
+        //    MUST skip asn64 AND psyq-obj-parser and return the exact same Linked!
+        let Native::Scored(b) = shared.native_only("int f(void) { return SAME_ASM_B; }") else { panic!("B failed") };
+        assert_eq!(b, a);
+        assert_eq!(std::fs::read_to_string(&asn_count).unwrap().lines().count(), after_a, "identical asm must skip asn64");
+        assert_eq!(std::fs::read_to_string(&conv_count).unwrap().lines().count(), conv_after_a, "identical asm must skip psyq-obj-parser");
+
+        // 4. Exact match (exact == true) is NEVER cached in asm_cache: EXACT_B must still run asn64!
+        let Native::Scored(ex1) = shared.native_only("int f(void) { return EXACT_A; }") else { panic!("EXACT_A failed") };
+        assert!(ex1.exact);
+        let after_ex1 = std::fs::read_to_string(&asn_count).unwrap().lines().count();
+        let Native::Scored(ex2) = shared.native_only("int f(void) { return EXACT_B; }") else { panic!("EXACT_B failed") };
+        assert!(ex2.exact);
+        assert_eq!(std::fs::read_to_string(&asn_count).unwrap().lines().count(), after_ex1 + 1, "exact matches must never skip asn64");
 
         let _ = std::fs::remove_dir_all(&stage);
     }

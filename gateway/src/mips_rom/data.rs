@@ -120,7 +120,7 @@ impl<'a, R: Reader> Linker<'a, R> {
         let named = mips_elf::named_symbol(self.symbols, symbol.section, off)
             .or_else(|| crate::mips_ecoff::symbol_at(self.metadata, section, off));
         if let Some((name, residual)) = named {
-            if name == self.target.name {
+            if name == self.symbol_name {
                 return Ok((Some(self.target.vram + residual), None));
             }
             if let Some(base) = self.resolve(name).await? {
@@ -466,6 +466,7 @@ pub async fn link_data<R: Reader>(request: &Value, reader: &mut R) -> Result<Val
         &elf,
         &symbols,
         &target,
+        &target.name,
         &[],
         &empty_target_at,
         &[],
