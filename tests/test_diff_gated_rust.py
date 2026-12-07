@@ -62,13 +62,35 @@ def test_the_rust_router_makes_the_python_routers_candidates_in_its_order(librar
     assert fired > 200, 'the corpus makes candidates on both paths'
 
 
-def test_the_paths_the_library_does_not_have_yet_are_handed_back(library):
+def test_all_gated_toolchains_are_covered(library):
     rows = [('i', 'addiu $sp, $sp, -40', 'addiu $sp, $sp, -32')]
-    assert rust_permuter.library_call('diff_gated_repairs.proposals', 'int f(void) {}', 'f', '', 'mips', 'gcc-2.7.2-kmc', rows, '',
-                                      []) is None
-    assert not rust_permuter.diff_gated_covers('mips', 'gcc-2.7.2-kmc')
     assert rust_permuter.diff_gated_covers('mips', 'ido-7.1') and rust_permuter.diff_gated_covers('mips', 'gcc-2.8.1')
     assert rust_permuter.diff_gated_covers('mips', 'gcc-egcs-1.1.2') and rust_permuter.diff_gated_covers('mips', 'ido-5.3')
+    if rust_permuter.diff_gated_covers('mips', 'gcc-2.7.2-kmc'):
+        assert rust_permuter.library_call('diff_gated_repairs.proposals', 'int f(void) {}', 'f', '', 'mips',
+                                          'gcc-2.7.2-kmc', rows, '', []) is not None
+
+
+def test_kmc_full_proposals_matches_python_router(library, monkeypatch):
+    from decompnet.compiler import MAX_SOURCE_BYTES
+
+    if not rust_permuter.diff_gated_covers('mips', 'gcc-2.7.2-kmc'):
+        pytest.skip("the repair library's engine predates full KMC GCC diff_gated_repairs.proposals")
+    monkeypatch.setenv('DECOMP_RUST_CORE', '0')
+    differ, fired = [], 0
+    for case in _cases():
+        rows = [tuple(row) for row in case['rows']]
+        given = (case['source'], case['name'], case['header'], 'mips', 'gcc-2.7.2-kmc', rows, case['asm'] or '')
+        for big_endian in (False, True):
+            python = diff_gated_repairs.proposals(*given, flags=('-O2',), big_endian=big_endian)
+            raw = rust_permuter.library_call('diff_gated_repairs.proposals', *given, ['-O2'], MAX_SOURCE_BYTES, big_endian)
+            assert raw is not None, f'diff_gated_repairs.proposals handed back on {case["from"]}'
+            rust = _pairs(raw)
+            fired += bool(rust)
+            if [tuple(p) for p in python] != rust:
+                differ.append((case['from'], big_endian))
+    assert not differ, f'{len(differ)} KMC full cases differ, first {differ[:5]}'
+    assert fired > 200, 'the corpus makes candidates in full KMC GCC proposals'
 
 
 def test_egcs_stages_squared_terms_when_only_float_registers_differ(library, monkeypatch):

@@ -236,6 +236,7 @@ def diff_gated_seeds(net, proj, fn):
     are read here, up front; the router itself (`diff_gated_repairs.proposals`) is the library's Rust port of this app's
     diff_gated_repairs.proposals. Empty when the router does not cover the function's compiler (the Python passes then run)."""
     from .. import candidate_quality
+    from ..compiler import MAX_SOURCE_BYTES
     from . import best_warnings, deep_source_recovery, repair_asm, rust_permuter
     from .function_names import canonical_source
 
@@ -250,7 +251,8 @@ def diff_gated_seeds(net, proj, fn):
     def expand(source, limit, **more):
         return {'call': 'diff_gated_repairs.proposals', 'limit': limit, 'skip': skip,
                 'args': ['$source', fn['name'], header, proj['arch'], profile['toolchain'], '$rows',
-                         repair_asm.current(net, proj, fn['asm'] or '', source), list(profile['flags'])], **more}
+                         repair_asm.current(net, proj, fn['asm'] or '', source), list(profile['flags']),
+                         MAX_SOURCE_BYTES, bool(proj['big_endian'])], **more}
 
     seeds, seen = [], {canonical_source(fn, fn['best_source'])}
     store = net.project_store(proj['id'])

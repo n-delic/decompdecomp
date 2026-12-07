@@ -1054,8 +1054,10 @@ def test_the_draft_seeds_are_the_drafts_the_python_passes_would_screen_with_thei
     # the saved best, a repeat and a reported draft are not screened; four drafts (each with up to two repairs) fill the twelve trials
     assert [_returned(seed['source']) for seed in seeds] == ['2', '4', '5', '6', '9']
     assert [seed['family'] for seed in seeds] == ['rechecked_saved_attempt'] * 4 + ['machine_draft_restart']
+    from decompnet.compiler import MAX_SOURCE_BYTES
     assert seeds[0]['expand'] == {'call': 'diff_gated_repairs.proposals', 'limit': 2, 'skip': ['ab'],
-                                  'args': ['$source', 'f0', 'int g;', 'mips', 'ido-7.1', '$rows', 'asm of 2', ['-O2']]}
+                                  'args': ['$source', 'f0', 'int g;', 'mips', 'ido-7.1', '$rows', 'asm of 2', ['-O2'],
+                                           MAX_SOURCE_BYTES, bool(proj['big_endian'])]}
     assert seeds[-1]['expand']['climb'] and seeds[-1]['expand']['limit'] == deep_permuter.DRAFT_RESTART_TRIALS
     assert seeds[-1]['expand']['prefix'] == 'draft_restart:'
     monkeypatch.setattr(deep_permuter, 'compiler_for', lambda cfg, vram, fn: {'toolchain': 'gcc-2.7.2-kmc', 'flags': []})

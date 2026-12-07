@@ -9,12 +9,11 @@ The proposal worker (deep_proposal_worker.py) runs three kinds of request that a
      library for the same repairs. With `DECOMP_RUST_GENERATE_DECLARED=twins` only the declared repairs whose Python `variants` is
      itself a Rust twin or Rust-only go.
 2. `diff_gated_repairs.proposals`:
-   - toolchains covered by the library's Rust router (IDO 7.1, EGCS, IDO 5.3) with no callbacks or jump tables are answered
-     directly by Rust with no Python worker spawned;
-   - KMC GCC (`gcc-2.7.2-kmc`) with no callbacks (`resolve`, `read_data`, `symbols`) runs all four library blocks (its ~150-family
-     `_measured_prefix` plus the ~128-family KMC post-prefix tail including `target_guard_width_diff_repairs`,
-     `target_edge_diff_repairs`, and `target_schedule_diff_repairs`) in one Rust call (`diff_gated_repairs.kmc_library_blocks`)
-     and passes them as `_kmc_library_done` to the Python worker (falling back to `measured_prefix` on older libraries);
+   - all gated MIPS toolchains covered by the library's Rust router (KMC GCC `gcc-2.7.2-kmc`, IDO 7.1, EGCS, IDO 5.3)
+     with no callbacks or jump tables are answered directly by Rust (`diff_gated_repairs.proposals`) with zero Python
+     worker spawned (falling back to `kmc_library_blocks` / `measured_prefix` on older repair libraries);
+   - KMC GCC (`gcc-2.7.2-kmc`) with `jump_tables` and no callbacks (`resolve`, `read_data`, `symbols`) offloads all four
+     library blocks in one Rust call (`diff_gated_repairs.kmc_library_blocks`) and passes them as `_kmc_library_done`;
    - KMC GCC with `read_data`/`symbols` but no `resolve` callback offloads `_measured_prefix` (`diff_gated_repairs.measured_prefix`)
      and passes `_measured_prefix_done` to the Python worker.
 3. A draft pass (`draft_repairs.variants`, sent without `_call`):
@@ -277,7 +276,11 @@ def plan_diff_gated(request):
         wire_args = _jsonable([source, name, header, arch, toolchain, rows, asm or '', flags])
     except ValueError:
         return None
-    if not callbacks and not jump_tables and not toolchain.startswith('gcc-2.7.2-kmc'):
+    if not callbacks and not jump_tables:
+        if toolchain.startswith('gcc-2.7.2-kmc'):
+            from ..compiler import MAX_SOURCE_BYTES
+            full_args = wire_args + [MAX_SOURCE_BYTES, bool(kwargs.get('big_endian', False))]
+            return args, kwargs, True, {'kind': 'dispatch', 'name': 'diff_gated_repairs.proposals', 'args': full_args}
         return args, kwargs, True, {'kind': 'dispatch', 'name': 'diff_gated_repairs.proposals', 'args': wire_args}
     if toolchain.startswith('gcc-2.7.2-kmc') and not callbacks:
         from ..compiler import MAX_SOURCE_BYTES
@@ -294,6 +297,11 @@ def _route_diff_gated(request, run, check, current):
         return None
     args, kwargs, full, rust_call = planned
     answered = _ask({0: rust_call}, check)
+    if (not answered or 0 not in answered) and rust_call['name'] == 'diff_gated_repairs.proposals' and args[4].startswith('gcc-2.7.2-kmc'):
+        # Older repair libraries without full KMC GCC `proposals` still have `kmc_library_blocks`.
+        full = False
+        rust_call = {'kind': 'dispatch', 'name': 'diff_gated_repairs.kmc_library_blocks', 'args': rust_call['args']}
+        answered = _ask({0: rust_call}, check)
     if (not answered or 0 not in answered) and rust_call['name'] == 'diff_gated_repairs.kmc_library_blocks':
         # Older repair libraries without `kmc_library_blocks` still have `measured_prefix`.
         rust_call = {'kind': 'dispatch', 'name': 'diff_gated_repairs.measured_prefix', 'args': rust_call['args'][:8]}

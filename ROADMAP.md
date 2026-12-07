@@ -35,19 +35,13 @@
   (`rust_permuter.relocated_first`; `DECOMP_RUST_RELOCATED=off` keeps it in Python). Done for (c) in part: the
   saved-draft and draft-restart passes are expanding seeds where the library's Rust port of `diff_gated_repairs.proposals`
   (decomp-repair's `diff_gated_repairs`, compared with the Python router by `tests/test_diff_gated_rust.py`) covers the
-  function's compiler: IDO 7.1, EGCS, and MIPS compilers the router does not gate (KMC GCC and IDO 5.3 still run the Python router:
-  its target/candidate sub-routers, `target_*_diff_repairs`, `measured_mips_repairs`, `operand_and_edge_search`, `allocation_evidence`
-  and `stack_padding_repairs.layout_candidates`, move to the library one at a time, KMC GCC next); the draft's chain climbs in the child
+  function's compiler: all gated MIPS toolchains (KMC GCC, IDO 7.1, EGCS, IDO 5.3) and MIPS compilers the router does not gate; the draft's chain climbs in the child
   (`expand.climb`). `rust_permuter.diff_gated_first`; `DECOMP_RUST_DIFF_GATED=off` keeps them in Python. Still in Python, each needing more than the native judge's score
   (reasons in `deep_permuter._rust_or_python`): compiler preflight (needs the judge's difference rows and link
   problems back, and applies settings through the app's settings path), the other-compiler sweep and profile
   probe (misses already scored natively since #5588; an exact pair is applied by the app), the saved-baseline
   recovery (it applies a relinked C through the app's store), the relocated-source pass's unsigned-float-bias branch
-  (it reads the game's data for a symbol the repair picks), and the saved-draft and draft-restart passes for KMC GCC,
-  EGCS and IDO 5.3 (the library has their shared measured prefix, every KMC family included; what follows it reads the
-  target's and the candidate's instructions with the app-side sub-routers `target_*_diff_repairs`, `measured_mips_repairs`,
-  `operand_and_edge_search`, `allocation_evidence`/`allocation_search` and `stack_padding_repairs.layout_candidates`,
-  ~3,500 lines that move next, one sub-router at a time), the twin
+  (it reads the game's data for a symbol the repair picks), the twin
   trial (`twins.try_pair`'s donor renaming and bookkeeping) and the SDK and assembly set-asides (the app's
   classifiers). Until those move, (a2) cannot drop the Python lane for a Rust-eligible turn.
   Rooms, ranked passes and (unless `DECOMP_RUST_OBJDIFF=on`, below) imported builds stay in Python (`rust_permuter._eligible`), as does a turn whose
