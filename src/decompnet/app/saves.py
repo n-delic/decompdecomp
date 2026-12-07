@@ -1486,6 +1486,42 @@ def _file_identity(path: Path) -> tuple:
         return (None,)
     return (info.st_mtime_ns, info.st_size, info.st_mode, info.st_ctime_ns, info.st_ino)
 
+def _content_digest(path: Path) -> str | None:
+    """A file's bytes, or a folder's entry names (the app's own `.tmp` files left out), as one digest. None: missing."""
+    try:
+        if path.is_dir() and not path.is_symlink():
+            names = sorted(e.name for e in os.scandir(path) if not e.name.endswith(".tmp"))
+            return "dir:" + hashlib.sha256("\0".join(names).encode("utf-8", "surrogateescape")).hexdigest()
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "unreadable"
+
+
+def _remember_contents(folder: Path, keys, guard: dict, contents: dict) -> None:
+    """Before a verdict is weighed: the contents of each guarded file still as the guard saw it."""
+    for key in keys:
+        if key not in contents and _file_identity(folder / key) == guard.get(key, (None,)):
+            contents[key] = _content_digest(folder / key)
+
+
+def _unchanged(folder: Path, key: str, guard: dict, contents: dict) -> bool:
+    """Whether a saved file is as it was when the check began.
+
+    Its metadata first (cheap); if that moved, its contents. A sync tool (Dropbox, OneDrive, iCloud) or a second app
+    rewriting identical bytes gives the file a new modification time or inode, and a user saw a handful of functions
+    fail with "src/... changed during saved verification" every time while nothing in them had changed. The same
+    bytes are the same evidence, so the new metadata is adopted; different bytes still stop the verdict."""
+    identity = _file_identity(folder / key)
+    if identity == guard.get(key, (None,)):
+        return True
+    if key not in contents or _content_digest(folder / key) != contents[key]:
+        return False
+    guard[key] = identity
+    return True
+
+
 def _saved_current(store, project_id, name, kind):
     # Already matched entries never use C here. For an open saved source, only the
     # normal judge needs the full function; unchanged drafts compare just best C.
@@ -1610,6 +1646,7 @@ def _judge_saved(net, slug: str, folder: Path, manifest: dict, by_name: dict, sa
     current_rows = None if judge_code else {row["name"]:row for row in store.all(
         "SELECT name,status FROM functions WHERE project_id=?", pid)}
     guard = {entry[0]: entry[1:] for entry in active.signature} if active and verifying else {}
+    contents: dict[str, str | None] = {}  # the guarded files' contents, as digests, while they matched the guard
     last_update = 0
     judge_agent=None;credits={}
     checks = _saved_checks(net, proj, folder, files, by_name, by_vram, saved, judge_code, check_cancel, verifying, rejudge_best)
@@ -1662,10 +1699,13 @@ def _judge_saved(net, slug: str, folder: Path, manifest: dict, by_name: dict, sa
                             headers = manifest.get("headers") or {}
                             own_header = headers.get(unit["unit"]) if unit is not None else None
                             header_paths = {f"include/{path}" for path in (headers.get(""), own_header) if path}
-                            def check_verdict(paths=(MANIFEST, "include", f"src/{path}", f"best/{path}", *header_paths)):
+                            paths = (MANIFEST, "include", f"src/{path}", f"best/{path}", *header_paths)
+                            if guard:
+                                _remember_contents(folder, paths, guard, contents)
+                            def check_verdict(paths=paths):
                                 check_cancel()
                                 for key in paths:
-                                    if guard and _file_identity(folder / key) != guard.get(key, (None,)):
+                                    if guard and not _unchanged(folder, key, guard, contents):
                                         raise NetworkError(f"{key} changed during saved verification. Check saved progress again.")
                             author = info.get("matched_by") or info.get("best_by") or "restored"
                             try:
