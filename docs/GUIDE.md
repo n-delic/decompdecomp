@@ -147,6 +147,11 @@ of a fork. The app installs missing agents and tells you how to sign in.
 You pay your provider. In our tests, one small function cost approximately 8 cents with Claude Code. Large functions
 need many more attempts. Less expensive models often fail on register allocation in large functions.
 
+The dollar figures in the app are not charges. decompdecomp takes no payment. Each agent reports the tokens its
+sessions used, and some say what they cost at the model's prices. The app shows that figure ("≈ $14 in tokens", and
+per match) to compare models with. With an API key, your provider bills the tokens. With a subscription, the plan's
+limits apply, and the figure only says what the tokens would cost.
+
 **Local models.** Start the model with a minimum context of 16K tokens:
 
 - llama.cpp: `-c 16384`

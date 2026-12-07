@@ -353,7 +353,7 @@ class Session:
     thread: threading.Thread | None = None
     proc: subprocess.Popen | None = None
     pid_start: int | None = None
-    usd: float = 0.0  # what the agent's provider charged, as the agent reports it
+    usd: float = 0.0  # what the agent reports for its tokens, at its model's prices: an estimate, not a bill
     tokens: int = 0
     usage: dict = field(default_factory=_fresh_usage)  # this session's counts (helper_sessions)
     signed_out: bool = False  # the agent CLI isn't signed in: trying again won't help
