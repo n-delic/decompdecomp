@@ -308,6 +308,49 @@ def trailing_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tup
     return out
 
 
+def slot_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tuple[int, int, int, int, int]]:
+    """(code_rom_start, code_rom_end, rom_start, vram, vram_end) of the raw bytes right after a bank that shares a RAM
+    slot with others (an `exclusive_ram_id`), mapped at the bank's offset: the bank's own .rodata, for the bank's own
+    code only.
+
+    `trailing_data` refuses raw bytes at another segment's addresses, and every bank of a slot loads at the same
+    addresses, so a bank's data was never read: an N64 game loads its menus as raw cartridge banks into one RAM slot,
+    and a script interpreter there whose switch was exact judged 1 forever ("the ROM has no bytes at D_80127D48").
+    The other banks' bytes at those addresses are theirs, so the mapping is the bank's alone: the reader uses it only
+    for a function inside the bank (the ROM range given here). The run counts only when its end is another segment,
+    it overlaps no segment outside its slot, and the bank's switches prove it: its code reads a jump table there, and
+    every table there that its code reads jumps into the bank."""
+    raw = [s for s in cfg.get("segments", []) if isinstance(s, (dict, list))]
+
+    def start_of(seg):
+        return seg[0] if isinstance(seg, list) else seg.get("start")
+
+    entries = []
+    for i, seg in enumerate(raw):
+        start = start_of(seg)
+        nxt = next((start_of(s) for s in raw[i + 1:] if start_of(s) is not None), None)
+        if isinstance(seg, dict) and isinstance(start, int) and isinstance(nxt, int) and start < nxt <= len(rom):
+            entries.append((seg, int(start), int(nxt)))
+    codes = [(int(seg["vram"]), int(seg["vram"]) + end - start, seg.get("exclusive_ram_id") or "")
+             for seg, start, end in entries if seg.get("type") == "code" and isinstance(seg.get("vram"), int)]
+    order = "big" if big_endian else "little"
+    out = []
+    for (bank, b_start, b_end), (seg, start, end) in zip(entries, entries[1:]):
+        slot, vram = bank.get("exclusive_ram_id") or "", bank.get("vram")
+        if (bank.get("type") != "code" or not slot or not isinstance(vram, int) or b_end != start
+                or seg.get("type") != "bin" or seg.get("vram") is not None):
+            continue
+        delta = vram - b_start
+        lo, hi = start + delta, end + delta
+        if any(v < hi and lo < e and other != slot for v, e, other in codes):
+            continue
+        own = [table for table in _jump_tables(rom, b_start, b_end, big_endian) if lo <= table and table + 4 <= hi]
+        if own and all(vram <= int.from_bytes(rom[table - delta:table - delta + 4], order) < vram + b_end - b_start
+                       for table in own):
+            out.append((b_start, b_end, start, lo, hi))
+    return out
+
+
 _LO_OPS = {9, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 49, 53, 57, 61}  # addiu, loads and stores (FPU too)
 
 

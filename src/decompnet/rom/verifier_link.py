@@ -35,11 +35,25 @@ class PackReader:
             from ..app.engine.core import _load_images
 
             images = _load_images(self.net, self.project)
+            images = own_slot_data(self.net, self.project, self.function) + images
         segments = [{"exclusive_ram_id": "", **segment} for segment in cfg["segments"]]
         return {"root": str(root), "image": cfg["rom"]["file"], "image_sha1": cfg["rom"].get("sha1"),
                 "segments": segments, "images": images,
                 "names": {name: symbol.address for name, symbol in symbols.by_name.items()},
                 "addresses": {address: (symbol.name, symbol.size) for address, symbol in symbols.by_addr.items()}}
+
+
+def own_slot_data(net, project, function):
+    """The data after the RAM-slot bank that holds `function` (split.slot_data), as loaded images: the other banks of
+    the slot share those addresses, so a bank's data is read for its own functions only. The Rust reader takes it
+    from `images`, which this function's inputs alone carry."""
+    from ..app.engine.core import _slot_images
+
+    offset = function["rom_offset"] if function is not None and "rom_offset" in function.keys() else None
+    if offset is None:
+        return []
+    return [(start, vram, end) for code_start, code_end, start, vram, end in _slot_images(net, project)
+            if code_start <= offset < code_end]
 
 
 def _encode_reads(reads):

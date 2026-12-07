@@ -179,3 +179,60 @@ def test_bytes_before_an_overlay_that_the_switches_dont_prove_stay_unread():
     assert split.leading_data(cfg, rom) == []
     rom, cfg = _overlay([0x80200114, 0x80200118], other_vram=0x80200080)
     assert split.leading_data(cfg, rom) == []
+
+
+def _slot_game(table_at=0x80200140):
+    """Two cartridge banks loaded into one RAM slot (0x80200000), each code followed by its own raw `bin` data; the
+    first bank's switch reads its table 0x40 into its data."""
+    rom = bytearray(0x1600)
+    code = _dispatch(table_at)
+    rom[0x1000:0x1000 + len(code)] = code
+    for i, w in enumerate([0x80200014, 0x80200018, 0x80200014]):
+        rom[0x1140 + 4 * i:0x1144 + 4 * i] = w.to_bytes(4, "big")
+    rom[0x1200:0x1208] = b"\x03\xe0\x00\x08\x00\x00\x00\x00"  # the second bank: a return, no switch
+    rom[0x1340:0x1344] = b"\xde\xad\xbe\xef"  # its data at the same address as the first bank's table
+    cfg = {"segments": [
+        {"name": "header", "type": "header", "start": 0},
+        {"name": "bank_00", "type": "code", "start": 0x1000, "vram": 0x80200000, "exclusive_ram_id": "slot",
+         "subsegments": [[0x1000, "c", "bank_00"]]},
+        {"type": "bin", "start": 0x1100},
+        {"name": "bank_01", "type": "code", "start": 0x1200, "vram": 0x80200000, "exclusive_ram_id": "slot",
+         "subsegments": [[0x1200, "c", "bank_01"]]},
+        {"type": "bin", "start": 0x1300},
+        {"name": "resident", "type": "code", "start": 0x1500, "vram": 0x80100000,
+         "subsegments": [[0x1500, "c", "resident"]]},
+        [len(rom)]]}
+    return bytes(rom), cfg
+
+
+def test_a_ram_slot_banks_data_is_read_for_its_own_functions_only(tmp_path: Path):
+    """An N64 game loads its menus as raw cartridge banks into one RAM slot. Every bank has the same addresses, so
+    `trailing_data` mapped none of their data, and a script interpreter whose switch was exact judged 1 forever
+    ("the ROM has no bytes at D_80127D48"). The bank's switch proves its data; it is read for the bank's code alone,
+    since another bank's function at the same address means that bank's bytes."""
+    from decompnet.rom.verifier_link import own_slot_data
+
+    rom, cfg = _slot_game()
+    assert split.trailing_data(cfg, rom) == []
+    assert split.slot_data(cfg, rom) == [(0x1000, 0x1100, 0x1100, 0x80200100, 0x80200200)]
+    (tmp_path / "rom.z64").write_bytes(rom)
+    (tmp_path / "game.yaml").write_text(yaml.safe_dump(cfg))
+    segs = [vars(s) for s in split.segments_from_config_data(cfg)]
+    engine = _Engine({"segments": segs, "rom": {"file": "rom.z64", "sha1": "0" * 40}})
+    _Engine._roms = {}
+    proj = {"id": 1, "root": str(tmp_path)}
+    read = RomNetwork.reader(engine, proj, {"rom_offset": 0x1000})
+    assert read(0x80200140, 12) == rom[0x1140:0x114C]
+    other = RomNetwork.reader(engine, proj, {"rom_offset": 0x1200})
+    assert other(0x80200140, 4) != rom[0x1140:0x1144]  # never the first bank's bytes
+    assert own_slot_data(engine, proj, {"rom_offset": 0x1000}) == [(0x1100, 0x80200100, 0x80200200)]
+    assert own_slot_data(engine, proj, {"rom_offset": 0x1200}) == []
+
+
+def test_a_banks_raw_bytes_its_switches_dont_prove_stay_unread():
+    rom, cfg = _slot_game()
+    rom = rom[:0x1140] + (0x12345678).to_bytes(4, "big") + rom[0x1144:]  # a "table" entry outside the bank
+    assert split.slot_data(cfg, rom) == []
+    rom, cfg = _slot_game()
+    cfg["segments"][5]["vram"] = 0x80200100  # a resident segment at the data's addresses: not the slot's
+    assert split.slot_data(cfg, rom) == []

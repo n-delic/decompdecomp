@@ -343,12 +343,18 @@ class Core(Network):
                 observed = runtime_memory.reader(rom, evidence, function, cached[proj['id']])
 
         images = _load_images(self, proj) if rooted else []
+        # a RAM-slot bank's own data, for its own functions only (split.slot_data: other banks share the addresses)
+        banks = [bank for bank in (_slot_images(self, proj) if rooted and offset is not None else [])
+                 if bank[0] <= offset < bank[1]]
 
         def read(addr: int, n: int) -> bytes | None:
             if extra is not None and (data := extra(addr, n)) is not None:
                 return data
             if observed is not None and (data := observed(addr, n)) is not None:
                 return data
+            for _, _, start, vram, end in banks:
+                if vram <= addr and addr + n <= end:
+                    return rom[start + addr - vram:start + addr - vram + n]
             if owner is not None and owner.contains(addr, n):
                 candidates = [owner]
             else:
@@ -537,6 +543,27 @@ class Core(Network):
         self.match_library.archive_project(self.project_row(slug))
         self.__dict__.pop('_fork_slugs', None)
         return super().remove_project(slug)
+
+
+def _slot_images(net, proj) -> list[tuple[int, int, int, int, int]]:
+    """The data after each RAM-slot bank of the ROM project's splat config (split.slot_data), cached like the images."""
+    cache = net.__dict__.setdefault("_slot_images", {})
+    rom_entry = id(net._rom(proj))
+    key = proj["root"]
+    if cache.get(key, (None,))[0] != rom_entry:
+        import yaml
+        banks = []
+        for config in sorted(Path(proj["root"]).glob("*.yaml")):
+            try:
+                data = yaml.safe_load(config.read_text(encoding="utf-8"))
+            except (OSError, yaml.YAMLError):
+                continue
+            if isinstance(data, dict) and isinstance(data.get("segments"), list):
+                if (data.get("options") or {}).get("target_path") in (None, net.cfg(proj)["rom"].get("file")):
+                    banks = split.slot_data(data, net._rom(proj)[0], big_endian=bool(net.cfg(proj).get("big_endian", True)))
+                break
+        cache[key] = (rom_entry, banks)
+    return cache[key][1]
 
 
 def _load_images(net, proj) -> list[tuple[int, int, int]]:
