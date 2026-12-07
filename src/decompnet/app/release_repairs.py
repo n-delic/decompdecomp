@@ -89,11 +89,16 @@ def handoff(net, slug, fn, *, plateau=False):
                 log.parallel_claims=False  # Background handoffs never search alongside a newly acquired paid claim.
                 from ..network import NetworkError
                 try:
-                    from . import maintenance_tasks
-                    try:  # in the permuter worker's process, away from the app's interpreter lock
-                        result=maintenance_tasks.deep_run(net,slug,current['name'],1,budget,log,maximum_seconds=seconds,parallel_claims=False)
-                    except maintenance_tasks.Unavailable:
+                    from . import maintenance_tasks, permute
+                    if permute.rust_worker_eligible(net, slug):
+                        # Rust-eligible projects already run deep_permuter on the app's shared rust-deep-lanes;
+                        # routing through maintenance_tasks.deep_run would wake py-permuter-worker unnecessarily.
                         result=deep_permuter.run(net,slug,current['name'],1,budget,log)
+                    else:
+                        try:  # in the permuter worker's process, away from the app's interpreter lock
+                            result=maintenance_tasks.deep_run(net,slug,current['name'],1,budget,log,maximum_seconds=seconds,parallel_claims=False)
+                        except maintenance_tasks.Unavailable:
+                            result=deep_permuter.run(net,slug,current['name'],1,budget,log)
                 except NetworkError:
                     if net.project_store(fn['project_id']).one('SELECT 1 FROM claims WHERE function_id=? AND expires_at>?',fn['id'],time.time()):
                         return {'skipped':'Another worker claimed this function; its lease is unchanged.'}

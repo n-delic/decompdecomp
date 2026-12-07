@@ -553,3 +553,176 @@ def test_idle_python_worker_shuts_down_after_task_completes(tmp_path, monkeypatc
         assert workers.WORKERS == 2
     finally:
         worker.close()
+
+
+def test_ensure_waits_for_detached_worker_shutdown_without_overlap(tmp_path, monkeypatch):
+    """`_ensure()` never spawns a second `py-permuter-worker` while a detached one is still shutting down."""
+    monkeypatch.setenv("DECOMP_RUST_PERMUTER_WORKER", "off")
+    internal = tmp_path / ".decomp"
+    internal.mkdir(exist_ok=True)
+    net = RomNetwork(internal / "decomp.db", tmp_path)
+    tiny_game(net, functions=0)
+
+    worker = net.permuter = PermuterWorker(net)
+    draining_entered = threading.Event()
+    allow_finish = threading.Event()
+    spawns: list[int] = []
+    overlap_detected = False
+    real_popen = permuter_worker.subprocess.Popen
+    real_stop_detached = worker._stop_detached
+    live_procs: list = []
+
+    def tracking_popen(*args, **kwargs):
+        nonlocal overlap_detected
+        if any(p.poll() is None for p in live_procs):
+            overlap_detected = True
+        proc = real_popen(*args, **kwargs)
+        live_procs.append(proc)
+        spawns.append(proc.pid)
+        return proc
+
+    def gated_stop_detached(proc):
+        draining_entered.set()
+        assert allow_finish.wait(5)
+        real_stop_detached(proc)
+
+    monkeypatch.setattr(permuter_worker.subprocess, "Popen", tracking_popen)
+    try:
+        worker.configure({"permuter_seconds": 5, "worker_threads": 1})
+        worker.start("game")
+        wait_for(lambda: worker._process is not None and worker.status("game") is not None)
+        assert len(spawns) == 1
+        first_pid = spawns[0]
+
+        monkeypatch.setattr(worker, "_stop_detached", gated_stop_detached)
+        stopper = threading.Thread(target=worker._stop_process, daemon=True)
+        stopper.start()
+        assert draining_entered.wait(5)
+
+        # Concurrently request a new worker while the first is still draining.
+        starter_done = threading.Event()
+
+        def restart():
+            worker.start("game")
+            starter_done.set()
+
+        starter = threading.Thread(target=restart, daemon=True)
+        starter.start()
+        # Give starter time to hit `_ensure()` and wait on `_stopped_cond`.
+        time.sleep(0.15)
+        assert not starter_done.is_set()
+        assert len(spawns) == 1
+        assert worker._process is None
+
+        # Release the first worker's shutdown; the second must only spawn after the first exits.
+        allow_finish.set()
+        stopper.join(timeout=10)
+        assert starter_done.wait(10)
+        assert len(spawns) == 2
+        assert spawns[1] != first_pid
+        assert not overlap_detected
+        assert live_procs[0].poll() is not None
+        assert worker._process is not None and worker._process.poll() is None
+    finally:
+        allow_finish.set()
+        monkeypatch.setattr(worker, "_stop_detached", real_stop_detached)
+        worker.close()
+
+
+def test_stop_detached_force_kills_unresponsive_worker_within_timeout(tmp_path, monkeypatch):
+    """A hung `py-permuter-worker` that ignores `shutdown` and `SIGTERM` is force-killed cleanly."""
+    import os
+    import subprocess
+    import sys
+
+    internal = tmp_path / ".decomp"
+    internal.mkdir(exist_ok=True)
+    net = RomNetwork(internal / "decomp.db", tmp_path)
+    tiny_game(net, functions=0)
+    monkeypatch.setattr(permuter_worker, "STOP_SECONDS", 0.2)
+
+    # Child ignores SIGTERM and never reads stdin or exits on its own.
+    script = (
+        "import signal, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN) if hasattr(signal, 'SIGTERM') else None; "
+        "time.sleep(60)"
+    )
+    hung = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=os.name != "nt",
+    )
+    worker = net.permuter = PermuterWorker(net)
+    try:
+        worker.configure({"worker_threads": 2})
+        workers.configure(1)
+        with worker._lock:
+            worker._process = hung
+            detached = worker._detach_process()
+        started = time.monotonic()
+        worker._stop_detached(detached)
+        elapsed = time.monotonic() - started
+        assert hung.poll() is not None
+        assert elapsed < 5.0
+        assert not worker._draining
+        assert workers.WORKERS == 2
+    finally:
+        if hung.poll() is None:
+            hung.kill()
+            hung.wait()
+        worker.close()
+
+
+def test_release_repairs_handoff_skips_python_worker_when_rust_eligible(tmp_path, monkeypatch):
+    """For Rust-eligible projects, `release_repairs.handoff` runs `deep_permuter.run` directly on
+    `rust-deep-lanes` instead of waking `py-permuter-worker` via `maintenance_tasks.deep_run`."""
+    from types import SimpleNamespace
+
+    from decompnet.app import deep_permuter, maintenance_tasks, release_repairs
+
+    net, proj, store = _setup_near_miss_game(tmp_path)
+    _force_rust_eligible(monkeypatch)
+    monkeypatch.setenv("DECOMP_HANDOFF_GAP_SECONDS", "0")
+    worker = net.permuter = PermuterWorker(net)
+
+    ran_in_app = threading.Event()
+    seen = []
+
+    def fake_deep_run(call_net, slug, name, minutes, budget, log):
+        seen.append((slug, name, budget))
+        ran_in_app.set()
+        return {"matched": False, "tested": 1}
+
+    monkeypatch.setattr(deep_permuter, "run", fake_deep_run)
+    monkeypatch.setattr(
+        maintenance_tasks,
+        "deep_run",
+        lambda *a, **kw: pytest.fail("maintenance_tasks.deep_run must not wake py-permuter-worker for Rust-eligible projects"),
+    )
+
+    class _ImmediateJobs:
+        jobs: dict = {}
+
+        def start(self, label, work, **kw):
+            class _Log:
+                def progress(self, fields):
+                    pass
+
+                def check_cancel(self):
+                    pass
+
+            work(_Log())
+            return "job-1"
+
+    net.deep_sweeps = SimpleNamespace(jobs=_ImmediateJobs(), active={})
+    try:
+        fn = store.one("SELECT * FROM functions WHERE name='func_0'")
+        reply = release_repairs.handoff(net, "game", fn)
+        assert "CPU handoff queued" in reply
+        assert ran_in_app.is_set()
+        assert seen == [("game", "func_0", 6)]
+        assert worker._process is None
+    finally:
+        worker.close()

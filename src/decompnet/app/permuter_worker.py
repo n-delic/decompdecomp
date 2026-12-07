@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -19,7 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .. import permuter_claims
-from ..hostenv import NO_WINDOW
+from ..hostenv import NO_WINDOW, stop_process_tree
 from ..network import NetworkError
 from . import edition, process_names, workers
 
@@ -75,11 +77,13 @@ class PermuterWorker:
     def __init__(self, net):
         self.net = net
         self._process: subprocess.Popen | None = None
+        self._draining: set[subprocess.Popen] = set()
         self._local = None  # in-app Permuter for Rust-eligible projects (avoids spawning py-permuter-worker)
         self._local_slugs: set[str] = set()
         self._promoting: set[str] = set()
         self._idle_since: float | None = None
         self._lock = threading.RLock()
+        self._stopped_cond = threading.Condition(self._lock)
         self._update_mutex = threading.Lock()
         self._paused = False
         self._statuses: dict[str, dict] = {}
@@ -285,6 +289,10 @@ class PermuterWorker:
                 self._task_status.pop(ident, None)
 
     def _ensure(self) -> None:
+        while self._draining:
+            self._stopped_cond.wait()
+        if self._closed.is_set():
+            raise NetworkError("The permuter worker stopped.")
         if self._process is not None and self._process.poll() is None:
             return
         self._release_claims()
@@ -296,7 +304,7 @@ class PermuterWorker:
         with log_path.open("ab") as errors:
             process = subprocess.Popen([process_names.python("permuter-worker"), "-m", "decompnet.app.permuter_worker", "--child", db, home],
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
-                                       bufsize=0, creationflags=NO_WINDOW)
+                                       bufsize=0, creationflags=NO_WINDOW, start_new_session=os.name != "nt")
         self._process = process
         self._idle_since = None
         if not self._watch_started:
@@ -460,6 +468,27 @@ class PermuterWorker:
                             for slug in child_slugs:
                                 self._send("start", slug=slug)
 
+    def _detach_process(self) -> subprocess.Popen | None:
+        """Detach `self._process` under `self._lock` and mark it draining so `_ensure()` waits for it to exit."""
+        process = self._process
+        self._process = None
+        self._idle_since = None
+        if process is not None:
+            self._draining.add(process)
+        return process
+
+    def _kill_process_group(self, process: subprocess.Popen, sig: int) -> None:
+        if os.name == "nt":
+            return
+        pid = getattr(process, "pid", None)
+        if not isinstance(pid, int) or pid <= 0:
+            return
+        try:
+            if os.getpgid(pid) == pid and pid != os.getpgrp():
+                os.killpg(pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+
     def _stop_detached(self, process: subprocess.Popen | None) -> None:
         if process is None:
             return
@@ -468,25 +497,30 @@ class PermuterWorker:
                 process.stdin.write((json.dumps({"action": "shutdown"}) + "\n").encode())
                 process.stdin.flush()
             process.wait(timeout=STOP_SECONDS)
-        except (OSError, subprocess.TimeoutExpired):
+        except (OSError, ValueError, subprocess.TimeoutExpired):
             if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=STOP_SECONDS)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                self._kill_process_group(process, signal.SIGTERM)
+                stop_process_tree(process)
+                self._kill_process_group(process, signal.SIGKILL)
         finally:
+            for pipe in (getattr(process, "stdin", None), getattr(process, "stdout", None)):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except (OSError, ValueError):
+                        pass
             with self._lock:
-                self._release_claims()
-                if self._process is None:
-                    workers.configure(self._settings.get("worker_threads"))
+                try:
+                    self._draining.discard(process)
+                    self._release_claims()
+                    if self._process is None and not self._draining:
+                        workers.configure(self._settings.get("worker_threads"))
+                finally:
+                    self._stopped_cond.notify_all()
 
     def _stop_process(self) -> None:
         with self._lock:
-            process = self._process
-            self._process = None
-            self._idle_since = None
+            process = self._detach_process()
         self._stop_detached(process)
 
     def _promote_eligible(self) -> None:
@@ -521,9 +555,7 @@ class PermuterWorker:
                     return
                 remaining_child = (self._running - self._local_slugs) - set(still_eligible)
                 if not remaining_child:
-                    detached = self._process
-                    self._process = None
-                    self._idle_since = None
+                    detached = self._detach_process()
                     self._promoting.update(still_eligible)
                     to_promote = still_eligible
                 else:
@@ -579,9 +611,7 @@ class PermuterWorker:
                     return
                 if now - self._idle_since < IDLE_PROCESS_SECONDS:
                     return
-                detached = self._process
-                self._process = None
-                self._idle_since = None
+                detached = self._detach_process()
             log.info("stopping idle py-permuter-worker (no child-hosted projects or active tasks)")
             self._stop_detached(detached)
         finally:
@@ -610,8 +640,13 @@ class PermuterWorker:
 
     def close(self) -> None:
         self._closed.set()
+        with self._lock:
+            self._stopped_cond.notify_all()
         self._stop_local()
         self._stop_process()
+        with self._lock:
+            while self._draining:
+                self._stopped_cond.wait()
 
 
 def _worker_logging():

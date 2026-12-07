@@ -19,7 +19,6 @@ import logging
 import os
 import threading
 import time
-from contextlib import contextmanager
 
 from ..network import NetworkError
 
@@ -52,20 +51,6 @@ def worker_of(net):
     from .permuter_worker import PermuterWorker
     worker = getattr(net, "permuter", None)
     return worker if enabled() and isinstance(worker, PermuterWorker) else None
-
-
-@contextmanager
-def _isolated_worker(net):
-    """A dedicated PermuterWorker subprocess with its own Python GIL for one heavy search, closed when done."""
-    if worker_of(net) is None:
-        yield None
-        return
-    from .permuter_worker import PermuterWorker
-    worker = PermuterWorker(net)
-    try:
-        yield worker
-    finally:
-        worker.close()
 
 
 def job_fields(job) -> dict:
@@ -122,25 +107,21 @@ def full_pass(twins, slug: str, job):
 
 
 def cross_game(net, slug, job, log_):
-    """Run explicit donor search in its own subprocess (own GIL), keeping its progress and Stop in the app."""
+    """Run explicit donor search in the worker, keeping its progress and Stop in the app."""
     # Only the room host process has the in-memory room and peer state.
-    use_worker = not net.links and slug not in net.rooms
+    worker = worker_of(net) if not net.links and slug not in net.rooms else None
     log_('Checking eligible donor candidates. Stop at any time; verified results are saved.')
-    if use_worker:
-        with _isolated_worker(net) as worker:
-            if worker is not None:
-                try:
-                    result = _cross_game_in_worker(worker, slug, job, log_)
-                    if discovery := result.pop('discovery', None):
-                        pid, snapshot = discovery
-                        snapshot['hints'] = {int(fid): hints for fid, hints in snapshot['hints'].items()}
-                        if not hasattr(net.twins, '_shared_discovery'):
-                            net.twins._shared_discovery = {}
-                        net.twins._shared_discovery[pid] = snapshot
-                except Unavailable:
-                    result = _search_cross_game(net, slug, job)
-            else:
-                result = _search_cross_game(net, slug, job)
+    if worker is not None:
+        try:
+            result = _cross_game_in_worker(worker, slug, job, log_)
+            if discovery := result.pop('discovery', None):
+                pid, snapshot = discovery
+                snapshot['hints'] = {int(fid): hints for fid, hints in snapshot['hints'].items()}
+                if not hasattr(net.twins, '_shared_discovery'):
+                    net.twins._shared_discovery = {}
+                net.twins._shared_discovery[pid] = snapshot
+        except Unavailable:
+            result = _search_cross_game(net, slug, job)
     else:
         result = _search_cross_game(net, slug, job)
     log_.check_cancel()
@@ -202,27 +183,25 @@ def _search_cross_game(net, slug, job):
 
 
 def library_sweep(net, job, log_):
-    """library_sweep.run (identical code from other games, every game) in its own subprocess (own GIL), its
-    progress and Stop in the app; in the app when no worker can take it or a room is open."""
-    use_worker = not net.links and not net.rooms
+    """library_sweep.run (identical code from other games, every game) in the worker, its progress and Stop in the
+    app; in the app when no worker can take it or a room is open (only the app has the rooms' state)."""
+    worker = worker_of(net) if not net.links and not net.rooms else None
     log_('Trying verified code from your other games on identical functions in every game. '
          'Stop at any time; verified matches are saved.')
     result = None
-    if use_worker:
-        with _isolated_worker(net) as worker:
-            if worker is not None:
-                payload = {"workers": getattr(job, "donor_workers", 0), "maximum": getattr(job, "donor_maximum", False),
-                           "compile_slots": getattr(job, "donor_compile_slots", 0)}
-                try:
-                    result = worker.run_task("library_sweep", payload, stop=job.stop,
-                                             on_status=lambda fields: apply_fields(job, fields))
-                except Unavailable:
-                    result = None
-                except NetworkError as error:
-                    if job.stop.is_set():
-                        result = {"matched": 0, "tried": 0, "skipped": 0, "functions": 0, "games": [], "projects": 0}
-                    else:
-                        log.warning("identical-code sweep: worker failed (%s); running it in the app", error)
+    if worker is not None:
+        payload = {"workers": getattr(job, "donor_workers", 0), "maximum": getattr(job, "donor_maximum", False),
+                   "compile_slots": getattr(job, "donor_compile_slots", 0)}
+        try:
+            result = worker.run_task("library_sweep", payload, stop=job.stop,
+                                     on_status=lambda fields: apply_fields(job, fields))
+        except Unavailable:
+            result = None
+        except NetworkError as error:
+            if job.stop.is_set():
+                result = {"matched": 0, "tried": 0, "skipped": 0, "functions": 0, "games": [], "projects": 0}
+            else:
+                log.warning("identical-code sweep: worker failed (%s); running it in the app", error)
     if result is None:
         from . import library_sweep as sweep
         result = sweep.run(net, job)
