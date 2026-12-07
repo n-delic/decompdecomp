@@ -87,6 +87,7 @@ class WindowsPC(Console):
     # the whole program rebuilt from the project: like GameCube's and DS's, the project is the export
     own_features = frozenset({REBUILD_CHECK})
     reimports = True  # Ghidra again, read by the newest rules, matches kept (reimport)
+    partial_rebuild_check = True  # (check_rebuild: a source that no longer compiles keeps the object it had)
     # what a project's config holds, in its manifest's "analysis" (on_start brings one with less up, step by step):
     # 1 (or none: every project made before 2) Ghidra's functions as it found them; 2 no jump table's entries
     # relocated twice (scratch.drop_repeated_relocations), no far call relocated (drop_far_call_relocations) and
@@ -326,7 +327,8 @@ class WindowsPC(Console):
         keeps the object it had, whose functions are checked against the game's code as any)."""
         from . import scratch
 
-        fp.run(["ninja", "prepare"], log=lambda *_: None, timeout=scratch.TOOL_SECONDS)
+        # -k 0: a broken source never stops delink or the other sources from being brought up to date
+        fp.run(["ninja", "-k", "0", "prepare"], log=lambda *_: None, timeout=scratch.TOOL_SECONDS)
         return scratch.check_code(fp.root, version, log=log)
 
     def join_functions(self, fp, first: str, last: str, keep: set[str], log=print) -> str:
