@@ -250,9 +250,11 @@ thread.join()
         assert group.active == gate.active == 0
 
 
-def test_a_coordinator_serves_every_lane_from_one_child(net):
-    """Rust-searched passes: one Python child runs all lanes' turns side by side instead of a child per lane."""
+def test_a_coordinator_serves_every_lane_from_one_child(net, monkeypatch):
+    """Rust-searched passes with DECOMP_DIRECT_RUST_LANES=off: one Python child runs all lanes' turns side by side."""
+    monkeypatch.setenv('DECOMP_DIRECT_RUST_LANES', 'off')
     lanes = deep_lanes.Lanes(net, 3, 6, coordinated=True, slug='game')
+    assert not lanes.direct
     errors = []
     barrier = threading.Barrier(3)
 
@@ -284,10 +286,12 @@ def test_a_coordinator_serves_every_lane_from_one_child(net):
 
 
 def test_a_coordinator_that_cannot_start_leaves_the_turn_to_the_app(net, monkeypatch):
+    monkeypatch.setenv('DECOMP_DIRECT_RUST_LANES', 'off')
     def broken(*args, **kwargs):
         raise OSError('no processes left')
     monkeypatch.setattr(deep_lanes, 'Lane', broken)
     lanes = deep_lanes.Lanes(net, 2, 4, coordinated=True)
+    assert not lanes.direct
     with pytest.raises(deep_lanes.Unavailable):
         lanes.search('game', 'f', 1, 10, Log())
     with pytest.raises(deep_lanes.Unavailable):
@@ -324,3 +328,242 @@ def test_a_per_lane_pass_says_why_it_is_not_coordinated(net, monkeypatch):
     assert 'library' in deep_lanes.uncoordinated_reason(net, 'game')
     monkeypatch.setattr(native_library, 'engine_library', lambda: Path('lib'))
     assert deep_lanes.uncoordinated_reason(net, 'game') == ''
+
+
+def test_direct_rust_lanes_enabled_flag(monkeypatch):
+    monkeypatch.delenv('DECOMP_DIRECT_RUST_LANES', raising=False)
+    assert deep_lanes.direct_rust_lanes_enabled()
+    for value in ('0', 'off', 'false', 'no', 'OFF', ' False '):
+        monkeypatch.setenv('DECOMP_DIRECT_RUST_LANES', value)
+        assert not deep_lanes.direct_rust_lanes_enabled()
+    for value in ('1', 'on', 'true', 'yes'):
+        monkeypatch.setenv('DECOMP_DIRECT_RUST_LANES', value)
+        assert deep_lanes.direct_rust_lanes_enabled()
+
+
+def test_direct_rust_lanes_run_in_process_without_spawning_child(net, monkeypatch):
+    """Stage a2: coordinated Rust-eligible Lanes runs turns directly in-process without spawning py-deep-lanes."""
+    from decompnet.app import deep_permuter
+
+    monkeypatch.delenv('DECOMP_DIRECT_RUST_LANES', raising=False)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('py-deep-lanes subprocess must not be spawned in direct mode')
+
+    monkeypatch.setattr(deep_lanes, 'Lane', forbidden)
+    monkeypatch.setattr(deep_lanes.subprocess, 'Popen', forbidden)
+
+    calls = []
+    barrier = threading.Barrier(3)
+
+    def fake_run(call_net, slug, name, minutes, variants, log, **options):
+        assert call_net is net
+        assert net.progress.viewing  # looking(net) avoids saved-folder syncs, matching Progress.passive in the child
+        log(f'running {name}')
+        log.progress({'phase': 'searching', 'tested': 5})
+        barrier.wait(timeout=10)
+        calls.append((slug, name, minutes, variants, options, log.sweep_owns_completion))
+        return {'function': name, 'matched': False, 'tested': 5, 'best_score': 10}
+
+    monkeypatch.setattr(deep_permuter, 'run', fake_run)
+    lanes = deep_lanes.Lanes(net, 3, 6, coordinated=True, slug='game')
+    assert lanes.direct
+    results = []
+    progress_events = []
+    logs = []
+
+    def worker(idx):
+        turn_log = Log()
+        turn_log.sweep_owns_completion = True
+        turn_log.progress = lambda value: progress_events.append((idx, value))
+        result = lanes.search('game', f'fn_{idx}', 2, 50, turn_log, all_repairs=True, expanded_budget=True)
+        results.append(result)
+        logs.append(turn_log.lines)
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(3)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        assert len(results) == 3
+        assert len(calls) == 3
+        assert all(opts == {'all_repairs': True, 'expanded_budget': True} and owns for *_, opts, owns in calls)
+        assert len(progress_events) == 3
+        assert all(lines == [f'running fn_{i}'] or len(lines) == 1 for i, lines in enumerate(logs))
+        assert lanes.started == 0 and lanes.coordinator is None
+        lanes.trim()
+        lanes.trim(0)
+        assert lanes.started == 0
+    finally:
+        lanes.close()
+    assert lanes.started == 0
+
+
+def test_uncoordinated_lanes_keep_per_lane_children_even_with_direct_enabled(net, monkeypatch):
+    monkeypatch.setenv('DECOMP_DIRECT_RUST_LANES', 'on')
+    lanes = deep_lanes.Lanes(net, 2, 4, coordinated=False, slug='game')
+    assert not lanes.direct
+    try:
+        with pytest.raises(NetworkError):
+            lanes.search('game', 'no_such_function', 1, 10, Log())
+        assert lanes.started == 1
+    finally:
+        lanes.close()
+
+
+def test_direct_rust_lanes_cancellation_and_metrics_reporting(net, monkeypatch):
+    """Cancellation (before start, while waiting on a permit, and during progress) and metrics refresh work in direct mode."""
+    from types import SimpleNamespace
+
+    from decompnet.app import deep_permuter
+    from decompnet.app.deep_throughput import Metrics
+
+    monkeypatch.delenv('DECOMP_DIRECT_RUST_LANES', raising=False)
+    monkeypatch.setattr(deep_lanes, 'Lane', lambda *a, **k: (_ for _ in ()).throw(AssertionError('no child')))
+
+    metrics = Metrics()
+    refreshes = []
+
+    class Cancelled(Exception):
+        pass
+
+    # 1. Pre-turn cancellation stops before entering deep_permuter.run.
+    entered = []
+    monkeypatch.setattr(deep_permuter, 'run', lambda *a, **k: entered.append(a))
+    lanes = deep_lanes.Lanes(net, 1, 2, coordinated=True, slug='game')
+
+    class StopImmediately(Log):
+        def check_cancel(self):
+            raise Cancelled('stopped')
+
+    with pytest.raises(Cancelled):
+        lanes.search('game', 'f', 1, 10, StopImmediately())
+    assert entered == []
+
+    # 2. Mid-turn metrics updates + refresh_metrics on completion and mid-turn cancellation on progress.
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_run(call_net, slug, name, minutes, variants, log, **options):
+        assert log.compile_pool.metrics is metrics
+        metrics.add('considered', 7)
+        metrics.add('invocations', 3)
+        started.set()
+        log.progress({'phase': 'searching', 'tested': 7})
+        release.wait(timeout=10)
+        return {'matched': False, 'tested': 7}
+
+    monkeypatch.setattr(deep_permuter, 'run', slow_run)
+    turn_log = Log()
+    turn_log.compile_pool = SimpleNamespace(metrics=metrics)
+    turn_log.refresh_metrics = lambda: refreshes.append(metrics.snapshot())
+
+    holder_result = []
+    holder = threading.Thread(target=lambda: holder_result.append(lanes.search('game', 'f1', 1, 10, turn_log)))
+    holder.start()
+    assert started.wait(timeout=10)
+
+    # Second turn waiting for the single permit cancels promptly via check_cancel.
+    wait_calls = 0
+
+    class CancelWhileWaiting(Log):
+        def check_cancel(self):
+            nonlocal wait_calls
+            wait_calls += 1
+            if wait_calls >= 2:
+                raise Cancelled('cancelled while waiting')
+
+    with pytest.raises(Cancelled, match='cancelled while waiting'):
+        lanes.search('game', 'f2', 1, 10, CancelWhileWaiting())
+
+    release.set()
+    holder.join(timeout=10)
+    assert holder_result == [{'matched': False, 'tested': 7}]
+    assert len(refreshes) == 1
+    assert refreshes[0]['pool_compiler_invocations'] == 3
+
+    # 3. Cancellation raised inside progress() stops the turn and still refreshes metrics in finally.
+    def cancel_on_progress_run(call_net, slug, name, minutes, variants, log, **options):
+        log.progress({'phase': 'searching', 'tested': 1})
+        return {'matched': False, 'tested': 1}
+
+    monkeypatch.setattr(deep_permuter, 'run', cancel_on_progress_run)
+    stop_flag = {'cancelled': False}
+
+    class CancelDuringProgress(Log):
+        compile_pool = SimpleNamespace(metrics=metrics)
+        refresh_metrics = staticmethod(lambda: refreshes.append(metrics.snapshot()))
+
+        def check_cancel(self):
+            if stop_flag['cancelled']:
+                raise Cancelled('mid-turn cancel')
+
+        def progress(self, value):
+            stop_flag['cancelled'] = True
+            self.check_cancel()
+
+    with pytest.raises(Cancelled, match='mid-turn cancel'):
+        lanes.search('game', 'f3', 1, 10, CancelDuringProgress())
+    assert len(refreshes) == 2
+    lanes.close()
+
+
+def test_deep_sweep_uses_direct_rust_lanes_by_default_and_respects_opt_out(net, monkeypatch):
+    """End-to-end through Sweeps.run: coordinated Rust-eligible passes run directly without spawning py-deep-lanes."""
+    from decompnet.app import deep_permuter, deep_sweep
+    from decompnet.app.deep_sweep import Sweeps
+    from decompnet.app.support import Jobs
+
+    with net.store.tx() as db:
+        for i in range(2):
+            db.execute(
+                "INSERT INTO functions(project_id,name,status,size,vram,best_source,best_score) "
+                "VALUES(1,?,'open',16,?,?,50)",
+                (f'fn_{i}', 0x80001000 + i * 32, f'int fn_{i}(void) {{ return 1; }}'),
+            )
+
+    sweeps = Sweeps(net, Jobs())
+    net.deep_sweeps = sweeps
+    monkeypatch.setattr(deep_sweep, 'POLL_SECONDS', 0)
+    monkeypatch.setattr(deep_lanes, 'uncoordinated_reason', lambda *a, **k: '')
+    monkeypatch.setattr(deep_lanes, 'Lane', lambda *a, **k: (_ for _ in ()).throw(AssertionError('no child')))
+
+    ran = []
+
+    def fake_run(call_net, slug, name, minutes, variants, log, **options):
+        assert call_net is net
+        assert net.progress.viewing
+        ran.append(name)
+        return {'function': name, 'matched': False, 'tested': 4, 'best_score': 50}
+
+    monkeypatch.setattr(deep_permuter, 'run', fake_run)
+    monkeypatch.setenv('DECOMP_DEEP_LANES', '1')
+    monkeypatch.delenv('DECOMP_DIRECT_RUST_LANES', raising=False)
+
+    log = Log()
+    result = sweeps.run('game', 1, 10, log, threads=2, loop=False)
+    assert sorted(ran) == ['fn_0', 'fn_1']
+    assert result['functions_tested'] == 2
+    assert any('run directly in the app' in line for line in log.lines)
+
+    # With DECOMP_DIRECT_RUST_LANES=off, Lanes is constructed with direct=False (coordinator child mode).
+    monkeypatch.setenv('DECOMP_DIRECT_RUST_LANES', 'off')
+    seen_lanes = []
+    real_lanes = deep_lanes.Lanes
+
+    def capture_lanes(*args, **kwargs):
+        instance = real_lanes(*args, **kwargs)
+        seen_lanes.append(instance)
+        return instance
+
+    monkeypatch.setattr(deep_lanes, 'Lanes', capture_lanes)
+    # Mark functions pending again and abort inside Lane so we confirm it tried to spawn the coordinator child.
+    with net.store.tx() as db:
+        db.execute("DELETE FROM deep_permutation_passes")
+    monkeypatch.setattr(deep_lanes, 'Lane', lambda *a, **k: (_ for _ in ()).throw(OSError('child requested')))
+    log_off = Log()
+    sweeps.run('game', 1, 10, log_off, threads=2, loop=False)
+    assert len(seen_lanes) == 1
+    assert seen_lanes[0].coordinated and not seen_lanes[0].direct
+    assert any('share one Python coordinator process' in line for line in log_off.lines)

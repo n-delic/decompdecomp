@@ -794,8 +794,11 @@ class Sweeps:
         if why_not:
             log(f'{count} search lanes each run in a Python child of their own, not one shared coordinator: {why_not}.')
         if log.deep_lanes is not None and log.deep_lanes.coordinated:
-            log(f'{count} search lanes share one Python coordinator process; their searches run in the Rust lane process.')
-        if log.deep_lanes is not None:
+            if log.deep_lanes.direct:
+                log(f'{count} search lanes run directly in the app; their searches run in the Rust lane process.')
+            else:
+                log(f'{count} search lanes share one Python coordinator process; their searches run in the Rust lane process.')
+        if log.deep_lanes is not None and not log.deep_lanes.direct:
             compile_pool.metrics.remote_slots = compile_pool.count
         stats['activity'].publish({'cycle': cycle, 'loop': loop,
             'preparation': {'checked': 0, 'total': 0, 'eligible': 0, 'waiting': 0, 'done': False}}, force=True)

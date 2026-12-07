@@ -12,10 +12,12 @@ a cancel. A child that can't start or stops makes the pass run that turn in the 
 When the pass's searches run in Rust (`rust_permuter`'s shared `deep-lanes` process), the Python left per function is light:
 applying a winning compiler setting, set-asides, claims, the twin trial's exact-pair judge, the fingerprint checks and the
 baseline and draft passes. One child per lane then only multiplied interpreters (each with its own engine, caches and Rust
-lane process) that mostly waited. A coordinated `Lanes` starts ONE child that runs up to `count` turns at once, each on a
-thread of its own with its own compile pool (as a lane had), and its one Rust lane process searches them all. A pass whose
-searches stay in Python (no gateway engine, imported builds, a gateway too old to rank) keeps a child per lane: there the interpreter
-is the bottleneck.
+lane process) that mostly waited. With Stage a2 (`DECOMP_DIRECT_RUST_LANES`, default `on`), a coordinated `Lanes` runs
+those turns directly on the pass's worker threads in-process — reusing the app's already-loaded `RomNetwork` and its shared
+`rust-deep-lanes` `LaneServer`, spawning zero `py-deep-lanes` child processes. Setting `DECOMP_DIRECT_RUST_LANES=off` keeps
+ONE `py-deep-lanes --coordinator` child that runs up to `count` turns at once on its own threads. A pass whose searches stay
+in Python (no gateway engine, imported builds, a gateway too old to rank) keeps a child per lane: there the interpreter is
+the bottleneck.
 """
 from __future__ import annotations
 
@@ -47,6 +49,13 @@ COUNTERS = ('considered', 'generated', 'invocations', 'requests', 'execute', 'qu
 def enabled():
     """Off with DECOMP_DEEP_LANES=0: every turn then runs in the app's own interpreter, as before."""
     return os.environ.get('DECOMP_DEEP_LANES', '1') != '0'
+
+
+def direct_rust_lanes_enabled():
+    """Run Rust-eligible coordinated turns directly in-process against the app's shared `rust-deep-lanes` process,
+    retiring the duplicate `py-deep-lanes --coordinator` child (~6.4 GB RSS).
+    Off with DECOMP_DIRECT_RUST_LANES=0|off|false|no (keeps the coordinator child)."""
+    return os.environ.get('DECOMP_DIRECT_RUST_LANES', 'on').strip().lower() not in ('0', 'off', 'false', 'no')
 
 
 def uncoordinated_reason(net, slug, *, rank_candidates=False, all_repairs=False):
@@ -223,14 +232,45 @@ class RemoteSlots:
         self.emit({'kind': 'compile-release', 'lease': ticket.key})
 
 
+class _DirectLog:
+    """Per-turn log adapter for direct in-process coordinated turns: isolates per-turn attributes (such as
+    `maximum_seconds` or a fallback `compile_pool`) while forwarding lines, progress, cancellation and metrics
+    directly to the sweep without a JSON pipe."""
+
+    def __init__(self, target, compile_pool, sweep_owns_completion):
+        self._target = target
+        self.compile_pool = compile_pool
+        self.sweep_owns_completion = sweep_owns_completion
+        self._progress = getattr(target, 'progress', None)
+        self._refresh = getattr(target, 'refresh_metrics', None)
+
+    def __call__(self, line):
+        self._target(str(line))
+
+    def progress(self, value):
+        self._target.check_cancel()
+        if self._progress is not None:
+            self._progress(value)
+
+    def check_cancel(self):
+        self._target.check_cancel()
+
+    def refresh_metrics(self):
+        if self._refresh is not None:
+            self._refresh()
+
+
 class Lanes:
     """Up to `count` children, started as turns need them; each runs one turn at a time."""
 
-    def __init__(self, net, count, slots, *, maximum=False, shared_slots=None, coordinated=False, slug=None):
+    def __init__(self, net, count, slots, *, maximum=False, shared_slots=None, coordinated=False, direct=None, slug=None):
         self.net, self.count, self.maximum = net, max(1, count), maximum
         # One child for every lane (see the module's docstring): `started` then counts that one process, and `turns`
         # holds a permit per running turn so the coordinator runs at most `count` at once, as the lanes did.
+        # When `direct` is on (Stage a2, default for coordinated Rust-eligible passes), turns run directly in-process
+        # on the caller's worker threads against the app's shared `rust-deep-lanes` process, spawning zero children.
         self.coordinated, self.slug = coordinated, slug
+        self.direct = bool(coordinated and (direct_rust_lanes_enabled() if direct is None else direct))
         self.coordinator = None
         self.retired = []
         self.turns = threading.BoundedSemaphore(self.count)
@@ -348,8 +388,51 @@ class Lanes:
         return self._request(function_log, action='donors', slug=slug, function_ids=function_ids,
                              imported_since=imported_since)
 
+    def _run_direct(self, function_log, **payload):
+        """Run a Rust-eligible coordinated turn directly in-process, reusing the app's RomNetwork and shared
+        `rust-deep-lanes` LaneServer without spawning a `py-deep-lanes --coordinator` child process."""
+        while not self.turns.acquire(timeout=.1):
+            function_log.check_cancel()
+        try:
+            action = payload.get('action')
+            if action == 'search':
+                from . import deep_permuter
+                from .deep_sweep import looking
+                turn_log = _DirectLog(function_log, getattr(function_log, 'compile_pool', None),
+                                      bool(payload.get('sweep_owns_completion', False)))
+                options = {key: payload[key] for key in (
+                    'compiler_profiles', 'threads_per_function', 'expanded_budget',
+                    'rank_candidates', 'all_repairs', 'repair_preview',
+                ) if key in payload}
+                with looking(self.net):
+                    return deep_permuter.run(self.net, payload['slug'], payload['name'],
+                                             payload['minutes'], payload['variants'], turn_log, **options)
+            if action == 'donors':
+                from .similar_phase import search_partition
+                stop = threading.Event()
+                progress = getattr(function_log, 'progress', None)
+
+                def report(value):
+                    try:
+                        function_log.check_cancel()
+                    except BaseException:
+                        stop.set()
+                        raise
+                    if progress is not None:
+                        progress(value)
+
+                return search_partition(self.net, payload['slug'], payload['function_ids'], stop, report,
+                                        imported_since=payload.get('imported_since'))
+            raise RuntimeError(f'Unknown deep lane action: {action}')
+        finally:
+            if refresh := getattr(function_log, 'refresh_metrics', None):
+                refresh()
+            self.turns.release()
+
     def _request(self, function_log, **payload):
         function_log.check_cancel()
+        if self.direct:
+            return self._run_direct(function_log, **payload)
         if self.failed:
             raise Unavailable()
         lane = (self._coordinator if self.coordinated else self._take)(function_log.check_cancel)
@@ -445,6 +528,8 @@ class Lanes:
         A looping pass that waits for scored C or host claims, or runs fewer turns than it has lanes near its end, kept
         every idle lane alive, each with its proposal worker processes: about 70 idle processes in one app. A closed
         lane is started again when a turn needs it."""
+        if self.direct:
+            return
         now = time.monotonic()
         if self.coordinated:
             with self.lock:

@@ -18,13 +18,15 @@
   One frozen original 907-instruction case recovered its prior 99.8% near match
   automatically; exact completion and broader held-out effectiveness remain open.
 
-- Done (stage a of the Rust deep lanes): one long-lived `decomp-mcp-gateway deep-lanes` process per app or lane
+- Done (stage a & a2 of the Rust deep lanes): one long-lived `decomp-mcp-gateway deep-lanes` process per app or lane
   process runs every Rust deep search as a turn on its own thread and answers the Python search's frontier picks
   in-process (`app/rust_permuter.py`, `LaneServer`; `gateway/src/deep_lanes.rs`), instead of a `deep-permute`
   process per function and a `deep-frontier` process per pick. `DECOMP_RUST_LANES=off` and older gateways keep a
-  process each. Planned: (a2) the pass sends Rust-eligible turns to one shared lane process directly, without a
-  Python lane process, once the first moves (`_run(prepass_only=True)`: other compilers, saved baseline, machine
-  drafts, mined rules), SDK and twin set-asides and the twin trial no longer need the lane's Python; (b) adaptive
+  process each. Done (a2): coordinated Rust-eligible passes dispatch turns directly on the sweep's worker threads
+  in-process (`app/deep_lanes.py`, `Lanes.direct` / `direct_rust_lanes_enabled()`, default `on`; `DECOMP_DIRECT_RUST_LANES=off`
+  keeps the `py-deep-lanes --coordinator` child), reusing the app's already-loaded `RomNetwork` and its shared
+  `rust-deep-lanes` `LaneServer` with zero `py-deep-lanes` child processes (~6.4 GB RSS saved and no JSON pipe between
+  `deep_sweep` and `py-deep-lanes`); non-coordinated passes still spawn per-lane `py-deep-lanes` children. Planned: (b) adaptive
   repair weighting (`adaptive_repairs`: pooled outcomes read from SQLite every turn) kept in the lane process for a
   whole pass; (c) the rest of the first moves in Rust where equivalence can be shown. Done for (c): the learnt
   rewrites (`mined_rule_pass`) are the Rust search's first phase (`--seed-candidates`, `SeededEngine`: the same
@@ -46,7 +48,8 @@
   recovery (it applies a relinked C through the app's store), the relocated-source pass's unsigned-float-bias branch
   (it reads the game's data for a symbol the repair picks), the twin
   trial (`twins.try_pair`'s donor renaming and bookkeeping) and the SDK and assembly set-asides (the app's
-  classifiers). Until those move, (a2) cannot drop the Python lane for a Rust-eligible turn.
+  classifiers); these light prepass steps now run directly on the sweep's worker threads in-process under (a2) without
+  needing a separate `py-deep-lanes` child process.
   Rooms, ranked passes and (unless `DECOMP_RUST_OBJDIFF=on`, below) imported builds stay in Python (`rust_permuter._eligible`), as does a turn whose
   repair library is not built. A hung turn's thread cannot be killed: after four, the next search starts a
   fresh lane process.
