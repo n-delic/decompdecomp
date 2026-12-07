@@ -64,6 +64,9 @@ class Judge:
     def __init__(self, slug, name, vram=None, target_hex=None, toolchain=None, flags=None, decomp=None, home=None,
                  extra_flags=None):
         self.slug, self.name = slug, name
+        # what the caller named instead of the function's own profile: the dump tools send it so their compile is the one scored
+        self.toolchain_override = toolchain
+        self.replaced_flags = list(flags.split() if isinstance(flags, str) else flags) if flags is not None else None
         self.cmd = [find_decomp(decomp), "judge-worker"]
         self.env = dict(os.environ, DECOMP_HOME=home or os.environ.get("DECOMP_HOME") or os.path.expanduser(DEFAULT_HOME),
                         DECOMP_WINDOW="0", DECOMP_TRAY="0")
@@ -108,6 +111,16 @@ class Judge:
             raise SystemExit(reply["error"])
         return reply
 
+    def profile_request(self):
+        """The profile fields a dump request (passes, allocation) carries so its compile is the one this judge scores:
+        `flags` added to the function's own, and `toolchain` / `replace_flags` when they were named instead."""
+        request = {"flags": list(self.extra_flags)}
+        if self.toolchain_override:
+            request["toolchain"] = self.toolchain_override
+        if self.replaced_flags is not None:
+            request["replace_flags"] = list(self.replaced_flags)
+        return request
+
     def judge(self, source, diff=False, rows=None):
         """The worker's whole reply: score, detail and (with diff) the app's rows for this candidate: the first `rows`
         (default 60; ALL_ROWS for every one), then a line counting the rows left out."""
@@ -127,6 +140,29 @@ class Judge:
     def close(self):
         if self.proc:
             self.proc.kill()
+
+
+def add_profile_arguments(ap):
+    """`--toolchain`, `--replace-flags` and `--flags` on a parser, with the meaning they have for fast_judge.py (the dump
+    tools take them to dump a candidate profile)."""
+    ap.add_argument("--toolchain", help="compile with this compiler instead of the function's own (as fast_judge.py --toolchain)")
+    ap.add_argument("--replace-flags", metavar="'-G0 -mips3 -O2 ...'",
+                    help="compile with exactly these flags instead of the function's own ($DD_EXTRA_FLAGS is ignored), "
+                         "as fast_judge.py --replace-flags takes them")
+    ap.add_argument("--flags", metavar="'-mfp32 ...'",
+                    help="extra compiler flags added to the function's own, as fast_judge.py --flags takes them "
+                         "(default $DD_EXTRA_FLAGS): the dumps are of that compile")
+
+
+def judge_from_arguments(a, vram=None):
+    """The Judge for parsed `add_profile_arguments` options (and `--slug`, `--function`, `--home`); the profile line
+    goes to stderr, so the dumps say which compile they are of."""
+    replaced = a.replace_flags.split() if a.replace_flags is not None else None
+    added = a.flags.split() if a.flags is not None else ([] if replaced is not None else None)  # None: $DD_EXTRA_FLAGS
+    judge = Judge(a.slug, a.function, vram=vram, home=a.home, extra_flags=added, toolchain=a.toolchain, flags=replaced)
+    if a.toolchain or replaced is not None:
+        print(profile_line(judge, a.toolchain, replaced), file=sys.stderr, flush=True)
+    return judge
 
 
 def diff_report(reply):
@@ -160,7 +196,8 @@ def main(argv=None):
     ap.add_argument("--flags", metavar="'-fno-strength-reduce ...'",
                     help="extra compiler flags added to the function's own, to probe another profile without changing "
                          "it (default $DD_EXTRA_FLAGS; a diagnostic: the app records nothing; the function's profile is "
-                         "changed with `suggest`)")
+                         "changed with `suggest`). passes.py, explain_regs.py and dumps.py take the same three, to dump "
+                         "that compile")
     ap.add_argument("--vram", type=int, help="the address, when the name is shared by overlays")
     ap.add_argument("--home")
     a = ap.parse_args(argv)

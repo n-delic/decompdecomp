@@ -316,3 +316,86 @@ def test_a_long_sched_dump_whose_notes_come_first_still_gives_its_order(tmp_path
     monkeypatch.setattr(compiler_passes, "SKILL_EXCERPT_CHARS", 1000)
     text = hosted_judge.passes_report(net, {"slug": "game", "name": "f1", "source": "int f1(void){return 0;}", "passes": ["sched"]})["text"]
     assert "the dump was cut: the order is incomplete" in text
+
+
+SN272 = "sn-n64-272-0001"
+
+
+def test_the_requests_toolchain_and_replaced_flags_reach_the_diagnostic_compile(tmp_path, monkeypatch):
+    """A candidate profile (another compiler, other flags) is dumped without changing the function's own: passes.py and
+    explain_regs.py take fast_judge.py's --toolchain and --replace-flags."""
+    net = project(tmp_path)
+    seen = []
+    monkeypatch.setattr(compiler_passes, "diagnose", lambda *a, **k: (
+        seen.append({k_: k[k_] for k_ in ("toolchain", "replace_flags", "profile_flags") if k_ in k}) or result() | {"toolchain": SN272}, {}))
+    src = "int f1(void){return 0;}"
+    hosted_judge.passes_report(net, {"slug": "game", "name": "f1", "source": src, "toolchain": SN272, "replace_flags": ["-G0", "-O2"]})
+    hosted_judge.allocation_report(net, {"slug": "game", "name": "f1", "source": src, "toolchain": SN272, "replace_flags": "-O1", "flags": ["-mfp32"]})
+    hosted_judge.passes_report(net, {"slug": "game", "name": "f1", "source": src, "replace_flags": []})
+    hosted_judge.passes_report(net, {"slug": "game", "name": "f1", "source": src})
+    assert seen[0] == {"toolchain": SN272, "replace_flags": ("-G0", "-O2")}
+    assert seen[1] == {"profile_flags": ("-mfp32",), "toolchain": SN272, "replace_flags": ("-O1",)}  # also its -g compile
+    assert seen[2] == {"profile_flags": ("-mfp32",), "toolchain": SN272, "replace_flags": ("-O1",)}
+    assert seen[3] == {"replace_flags": ()} and seen[4] == {}
+    assert "not a compiler" in hosted_judge.passes_report(net, {"slug": "game", "name": "f1", "source": src, "toolchain": "nope"})["error"]
+    assert "replace_flags must be" in hosted_judge.passes_report(net, {"slug": "game", "name": "f1", "source": src, "replace_flags": ["x"]})["error"]
+
+
+def test_diagnose_swaps_the_profile_before_it_compiles(tmp_path, monkeypatch):
+    from decompnet.app import compiler_diagnostics
+    net = project(tmp_path)
+    profiles = []
+    monkeypatch.setattr(compiler_diagnostics, "diagnose", lambda profile, *a, **k: profiles.append(profile) or result() | {"toolchain": profile["toolchain"]})
+    proj, fn = hosted_judge.lookup(net, {"slug": "game", "name": "f1"})
+    monkeypatch.setattr(compiler_passes, "compiler_for", lambda *a: {"toolchain": "gcc-2.7.2-kmc", "flags": ["-O2", "-mfp64"], "cmd": ["x"]})
+    compiler_passes.diagnose(net, proj, fn, "int f1(void){return 0;}", ("greg",), toolchain=SN272, replace_flags=("-O1",), profile_flags=("-mfp32",))
+    compiler_passes.diagnose(net, proj, fn, "int f1(void){return 0;}", ("greg",))
+    assert profiles[0] == {"toolchain": SN272, "flags": ["-O1", "-mfp32"]}  # the old compiler's custom command is dropped
+    assert profiles[1]["flags"] == ["-O2", "-mfp64"] and profiles[1]["cmd"] == ["x"]
+
+
+PROFILE_STUB = textwrap.dedent("""\
+    #!{python}
+    import json, sys
+    for line in sys.stdin:
+        r = json.loads(line)
+        out = ({{"name": "f", "vram": 1, "target": "00", "header": "", "compiler": {{"toolchain": "gcc", "flags": ["-O2"]}}}}
+               if r["op"] == "function" else {{"text": json.dumps({{k: r.get(k) for k in ("flags", "toolchain", "replace_flags")}})}})
+        print(json.dumps(out), flush=True)
+""")
+
+
+def load_script(name):
+    sys.path.insert(0, str(SCRIPTS))
+    spec = importlib.util.spec_from_file_location(f"skill_{name}_profile", SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_passes_py_sends_toolchain_and_replaced_flags(tmp_path, monkeypatch, capsys):
+    stub = tmp_path / "decomp"
+    stub.write_text(PROFILE_STUB.format(python=sys.executable))
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("DECOMP_BIN", str(stub))
+    monkeypatch.setenv("DD_EXTRA_FLAGS", "-mfp32")
+    module = load_script("passes")
+    (tmp_path / "c.c").write_text("int f(void){return 0;}")
+    module.main([str(tmp_path / "c.c"), "--slug", "g", "--function", "f", f"--toolchain={SN272}", "--replace-flags=-G0 -O2"])
+    captured = capsys.readouterr()
+    # $DD_EXTRA_FLAGS is ignored once the flags are replaced, as for fast_judge.py
+    assert json.loads(captured.out) == {"flags": [], "toolchain": SN272, "replace_flags": ["-G0", "-O2"]}
+    assert f"judged with {SN272} -G0 -O2" in captured.err
+    module.main([str(tmp_path / "c.c"), "--slug", "g", "--function", "f", f"--toolchain={SN272}"])
+    assert json.loads(capsys.readouterr().out) == {"flags": ["-mfp32"], "toolchain": SN272, "replace_flags": None}
+
+
+@pytest.mark.skipif(not toolchains.installed(SN272) or not toolchains.installed("wibo") or not toolchains.installed("psyq-obj-parser"),
+                    reason="the SN64 compiler, wibo or the converter isn't installed")
+def test_a_real_sn272_dump_of_a_function_whose_own_compiler_is_another(tmp_path):
+    net = project(tmp_path)
+    source = "int f1(int a, int b) { int i, s = 0; for (i = 0; i < a; i++) { s += b * i; } return s; }"
+    reply = hosted_judge.passes_report(net, {"slug": "game", "name": "f1", "source": source, "save": True, "toolchain": SN272,
+                                             "replace_flags": toolchains.get(SN272).flags})
+    assert "error" not in reply and "Register allocation" in reply["text"] and {"i", "s", "greg", "sched2"} <= set(reply["files"])
+    assert SN272 in reply["text"]

@@ -19,6 +19,7 @@ registers the rows swap prints
     stray or missing argument: signatures.py), not the spelling of the code around it.
 
     explain_regs.py CAND.c --slug SLUG --function FUNC [--dumps]
+                     [--toolchain ID] [--flags='-mfp32' | --replace-flags='-O2 ...']
 
 `--dumps` also prints the greg dump's conflict and preference lines. Diagnostic only: nothing is recorded, no claim is
 needed (the judge worker, like fast_judge.py: the same `decomp` and DECOMP_HOME rules). GCC-family compilers only. A
@@ -38,7 +39,8 @@ def explain(judge, source):
     """(score, the report text, the worker's allocation reply)."""
     result, rows = judge.rows(source)
     reply = judge.ask({"op": "allocation", "slug": judge.slug, "name": judge.name, "source": source,
-                       "rows": [list(row) for row in rows], "flags": getattr(judge, "extra_flags", [])})
+                       "rows": [list(row) for row in rows],
+                       **(judge.profile_request() if hasattr(judge, "profile_request") else {})})
     return result, reply.get("text") or "", reply
 
 
@@ -49,11 +51,11 @@ def main(argv=None):
     ap.add_argument("--function", required=True)
     ap.add_argument("--dumps", action="store_true", help="also print greg's conflict and preference lines")
     ap.add_argument("--home")
-    ap.add_argument("--flags", metavar="'-mfp32 ...'", help="extra compiler flags added to the function's own, as fast_judge.py --flags takes them (default $DD_EXTRA_FLAGS): the dumps are of that compile")
+    fast_judge.add_profile_arguments(ap)
     a = ap.parse_args(argv)
     claimlost.warn()
     source = preprocess.strip_comments(Path(a.source).read_text())
-    judge = fast_judge.Judge(a.slug, a.function, home=a.home, extra_flags=a.flags.split() if a.flags is not None else None)
+    judge = fast_judge.judge_from_arguments(a)
     try:
         result, text, reply = explain(judge, source)
         print(f"score {result}" if result is not None else "score: did not compile")

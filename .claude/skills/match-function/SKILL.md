@@ -131,6 +131,11 @@ Do not grind these; say so in the note and release.
 - **Probing another profile (`fast_judge.py --flags=-mfp32`, `prove_chain.py --fp-flip`)? Dump that compile too:**
   `passes.py`, `explain_regs.py`, `dumps.py` and `alloc_roles.py` take the same `--flags` (and `$DD_EXTRA_FLAGS`). Without it they
   dump the function's own profile, and under `-mfp64` every float register they name is another compile's.
+  To read the dumps of a *candidate* profile before changing the function's (another compiler, other flags), they take
+  `fast_judge.py`'s `--toolchain ID` and `--replace-flags='-G0 -O2 ...'` too (`passes.py`, `explain_regs.py`, `dumps.py`;
+  `alloc_roles.py` takes only `--flags`): `passes.py CAND.c --slug S --function F --toolchain sn-n64-272-0001
+  --replace-flags='-G0 -mips3 -O2 -mgas -meb -mhard-float' --save DIR` runs that SN64 driver's cpp and cc1n64.exe under wibo
+  with the dump flags and prints stderr's "judged with ..." line first. No hand-run `cppn64.exe` + `cc1n64.exe` needed.
 - A long store list (over 8) needs a move-one-line hill climb, not a full grid.
 - `report_repair` categories: `mcp.py <holder> report_repair --help` prints the valid ones.
 

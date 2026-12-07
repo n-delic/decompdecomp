@@ -31,7 +31,7 @@ def report(judge, source, sched_verbose=False):
     if greg:
         out += ["", "## greg: conflicts and preferences", *greg]
     request = {"op": "passes", "slug": judge.slug, "name": judge.name, "source": source, "passes": ["sched", "sched2"],
-               "flags": getattr(judge, "extra_flags", [])}
+               **(judge.profile_request() if hasattr(judge, "profile_request") else {})}
     if sched_verbose:
         request["sched_verbose"] = True
     out += ["", "## scheduling (passes.py sched, sched2)", judge.ask(request).get("text") or ""]
@@ -45,10 +45,10 @@ def main(argv=None):
     ap.add_argument("--function", required=True)
     ap.add_argument("--sched-verbose", action="store_true", help="also the first scheduler's launch-priority notes")
     ap.add_argument("--home")
-    ap.add_argument("--flags", metavar="'-mfp32 ...'", help="extra compiler flags added to the function's own, as fast_judge.py --flags takes them (default $DD_EXTRA_FLAGS): the dumps are of that compile")
+    fast_judge.add_profile_arguments(ap)
     a = ap.parse_args(argv)
     claimlost.warn()
-    judge = fast_judge.Judge(a.slug, a.function, home=a.home, extra_flags=a.flags.split() if a.flags is not None else None)
+    judge = fast_judge.judge_from_arguments(a)
     try:
         print(report(judge, preprocess.strip_comments(Path(a.source).read_text()), a.sched_verbose))
     finally:

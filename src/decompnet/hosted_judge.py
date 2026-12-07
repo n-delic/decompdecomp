@@ -28,11 +28,12 @@ Requests:
   "entry_scope" (promoted_entry_repairs.scope), "words" ({symbol: word} of its float constants, float_literal_words.read): the context the app's draft path hands draft_repairs.variants}: everything a local search needs to judge without being told the function's bytes
   (the match-function skill's fast_judge.py).
 - {"op": "passes", "slug", "name", "source", "flags" (optional: flags added to the function's profile for this compile,
-  as the judge request's compiler flags; the skill's --flags), "passes" (optional), "save" (optional: also return every file of the compile, the preprocessed C, the final assembly and each pass dump, as "files"), "sched_verbose" (optional: the first scheduler's
+  as the judge request's compiler flags; the skill's --flags), "toolchain" and "replace_flags" (optional: another compiler,
+  and exactly these flags instead of the function's own; the skill's --toolchain and --replace-flags), "passes" (optional), "save" (optional: also return every file of the compile, the preprocessed C, the final assembly and each pass dump, as "files"), "sched_verbose" (optional: the first scheduler's
   notes too)} -> {"text"}: the compiler's allocation priority
   table, register preferences and scheduling orders for that C under the function's profile (compiler_passes.report,
   the code behind the compiler_passes tool; the skill's passes.py).
-- {"op": "allocation", "slug", "name", "source", "flags" (optional, as for passes), "rows" (optional: the judge's raw rows)} -> {"lreg", "greg"
+- {"op": "allocation", "slug", "name", "source", "flags", "toolchain", "replace_flags" (optional, as for passes), "rows" (optional: the judge's raw rows)} -> {"lreg", "greg"
   (the function's part of each dump), "allocation" (gcc_allocation's values: pseudo, hard register, C lines),
   "text" (with rows: register_explain.explain, the skill's explain_regs.py)}.
 - {"op": "neighbours", "slug", "name", "limit" (optional), "rows" (optional: the judge's raw rows for a candidate)}
@@ -215,6 +216,27 @@ def _profile_flags(request: dict):
     return tuple(flags)
 
 
+def _profile_options(request: dict):
+    """The request's profile for a dump compile as `compiler_passes.diagnose` keywords, or an error reply: `flags`
+    added to the function's own, `toolchain` another compiler, `replace_flags` exactly these flags (the skill's
+    `--flags`, `--toolchain` and `--replace-flags`, as fast_judge.py takes them)."""
+    from . import toolchains
+    flags = _profile_flags(request)
+    if isinstance(flags, dict):
+        return flags
+    options = {"profile_flags": flags} if flags else {}
+    if toolchain := request.get("toolchain"):
+        if not isinstance(toolchain, str) or toolchain not in toolchains.registry():
+            return {"error": f"{toolchain!r} is not a compiler this app knows"}
+        options["toolchain"] = toolchain
+    if (replaced := request.get("replace_flags")) is not None:
+        replaced = _profile_flags({"flags": replaced})
+        if isinstance(replaced, dict):
+            return {"error": "replace_flags must be a list of compiler options, each starting with '-'"}
+        options["replace_flags"] = replaced
+    return options
+
+
 def passes_report(net, request: dict) -> dict:
     """The compiler's own allocation, preference and scheduling output for a candidate (compiler_passes' code)."""
     from .app import compiler_passes
@@ -228,12 +250,12 @@ def passes_report(net, request: dict) -> dict:
         return {"error": "no source"}
     passes = tuple(request.get("passes") or compiler_passes.SKILL_PASSES)
     files = {} if request.get("save") else None
-    flags = _profile_flags(request)
-    if isinstance(flags, dict):
-        return flags
+    options = _profile_options(request)
+    if "error" in options:
+        return options
     try:
         text = compiler_passes.report(net, proj, fn, source, passes, sched_verbose=bool(request.get("sched_verbose")), files=files,
-                                      **({"profile_flags": flags} if flags else {}))
+                                      **options)
         return {"text": text, **({"files": files} if files is not None else {})}
     except NetworkError as error:
         return {"error": str(error)}
@@ -254,11 +276,10 @@ def allocation_report(net, request: dict) -> dict:
     source = request.get("source")
     if not isinstance(source, str) or not source.strip():
         return {"error": "no source"}
-    flags = _profile_flags(request)
-    if isinstance(flags, dict):
-        return flags
+    more = _profile_options(request)
+    if "error" in more:
+        return more
     try:
-        more = {"profile_flags": flags} if flags else {}
         result, _ = compiler_passes.diagnose(net, proj, fn, source, ("lreg", "greg"), compiler_passes.SKILL_EXCERPT_CHARS, **more)
         # The C lines come from a second compile with -g (its line notes). -g changes KMC GCC's code (a 20 became
         # 180), but not the pseudo numbers expansion hands out, so its lines are used only when it allocated the same

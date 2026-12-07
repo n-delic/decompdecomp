@@ -41,13 +41,19 @@ def run(net, agent, slug, function, revision, passes=None):
 
 
 def diagnose(net, proj, fn, source, passes, excerpt_chars=compiler_diagnostics.EXCERPT_CHARS, extra_flags=(), keep_files=False,
-             profile_flags=()):
+             profile_flags=(), toolchain=None, replace_flags=None):
     """The isolated diagnostic compile of `source` under the function's own profile (the tool's and the skill's
     passes.py share it): (result, profile). `profile_flags` are added to the profile's flags for the baseline and the
     dump compile alike (the skill's `--flags`, as fast_judge.py takes them: `-mfp32` probes a function whose profile is
-    `-mfp64` without changing it), where `extra_flags` go on the dump compile only."""
+    `-mfp64` without changing it), where `extra_flags` go on the dump compile only. `toolchain` names another compiler
+    and `replace_flags` exactly the flags to use (the skill's `--toolchain` and `--replace-flags`, with fast_judge.py's
+    meaning), so the dumps are of a candidate profile the function does not have yet."""
     header = net._context(proj['id'], fn['unit'])['header']
     profile = compiler_for(net.cfg(proj), fn['vram'], fn)
+    if toolchain:
+        profile = {k: v for k, v in profile.items() if k != 'cmd'} | {'toolchain': toolchain}  # a custom command is the old compiler's
+    if replace_flags is not None:
+        profile = dict(profile, flags=list(replace_flags))
     if profile_flags:
         profile = dict(profile, flags=[*(profile.get('flags') or []), *profile_flags])
     result = compiler_diagnostics.diagnose(profile, header, source, fn['name'], root=proj['root'], excerpts=passes,
@@ -126,7 +132,8 @@ def loop_decisions(result):
     return lines[:LOOP_NOTE_LINES] + ([f'... {len(lines) - LOOP_NOTE_LINES} more in the loop dump'] if len(lines) > LOOP_NOTE_LINES else [])
 
 
-def report(net, proj, fn, source, passes=SKILL_PASSES, sched_verbose=False, files=None, profile_flags=()):
+def report(net, proj, fn, source, passes=SKILL_PASSES, sched_verbose=False, files=None, profile_flags=(), toolchain=None,
+           replace_flags=None):
     """What the skill's passes.py prints: the allocation priority table, register preferences, scheduling orders and
     where the compiler's source is. Diagnostic only, like the tool: nothing is recorded or judged. `sched_verbose`
     makes sure the first scheduler's dump is taken and prints its notes (the launch priorities). `files`, a dict, is
@@ -135,7 +142,9 @@ def report(net, proj, fn, source, passes=SKILL_PASSES, sched_verbose=False, file
         passes = (*passes, 'sched')
     result, profile = diagnose(net, proj, fn, source, passes, SKILL_EXCERPT_CHARS,
                                **({'keep_files': True} if files is not None else {}),
-                               **({'profile_flags': tuple(profile_flags)} if profile_flags else {}))
+                               **({'profile_flags': tuple(profile_flags)} if profile_flags else {}),
+                               **({'toolchain': toolchain} if toolchain else {}),
+                               **({'replace_flags': tuple(replace_flags)} if replace_flags is not None else {}))
     if files is not None:
         files.update(result.get('files') or {})
     out = [render(result, (), 'candidate', rows=None)]

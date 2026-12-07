@@ -13,6 +13,11 @@ code behind the `compiler_passes` tool, and prints
   - the loop optimizer's own notes (hoists, induction variables, givs combined or refused) from the `loop` dump
 
     passes.py CAND.c --slug SLUG --function FUNC [--passes greg,sched,sched2] [--sched-verbose] [--save DIR]
+                     [--toolchain ID] [--flags='-mfp32' | --replace-flags='-O2 ...']
+
+`--toolchain`, `--replace-flags` and `--flags` mean what they do for fast_judge.py: dump the candidate under another
+compiler (any installed GCC-family one, SN64's drivers under wibo included) or other flags than the function's own,
+before changing its profile with `suggest`. stderr says which profile the dumps are of.
 
 `--save DIR` also keeps every file the compile left, named FUNC.<kind> in DIR: `i` (the preprocessed C), `s` (the final
 assembly), the pass dumps (`rtl jump cse loop cse2 flow combine sched lreg greg sched2 jump2 dbr`) and `report.txt` (what
@@ -53,12 +58,12 @@ def main(argv=None):
                     help="also print the first scheduler's notes (launch priorities, the set-count rule)")
     ap.add_argument("--save", metavar="DIR", help="also write the preprocessed C, the final assembly and each pass dump here")
     ap.add_argument("--home")
-    ap.add_argument("--flags", metavar="'-mfp32 ...'", help="extra compiler flags added to the function's own, as fast_judge.py --flags takes them (default $DD_EXTRA_FLAGS): the dumps are of that compile")
+    fast_judge.add_profile_arguments(ap)
     a = ap.parse_args(argv)
-    judge = fast_judge.Judge(a.slug, a.function, home=a.home, extra_flags=a.flags.split() if a.flags is not None else None)
+    judge = fast_judge.judge_from_arguments(a)
     try:
         request = {"op": "passes", "slug": a.slug, "name": a.function, "source": preprocess.strip_comments(Path(a.source).read_text()),
-                   "flags": judge.extra_flags}
+                   **judge.profile_request()}
         if a.sched_verbose:
             request["sched_verbose"] = True
         if a.passes:
