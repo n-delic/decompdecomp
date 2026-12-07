@@ -627,6 +627,7 @@ def _name_entry(root: Path, game_id: str, dol: bytes) -> bool:
 
 _OVERLAP = re.compile(r"Overlapping functions (\d+):0x([0-9A-Fa-f]+)-\d+:0x([0-9A-Fa-f]+) -> \d+:0x([0-9A-Fa-f]+)")
 _DOL_ERROR = re.compile(r"While processing object '[^']*' \(module ID 0\)")
+_DOL_LOAD_ERROR = re.compile(r"While loading object '[^']*\.dol'")
 
 
 def differing_files(root: Path, game_id: str, log_tail: str) -> list[str] | None:
@@ -653,7 +654,7 @@ def _overlap_hint(root: Path, game_id: str, log_tail: str) -> str | None:
     that ends right where A starts gets A's code too (up to B); otherwise A is declared to end where C starts.
     Returns the address it changed, or None when there's nothing left to try."""
     m = _OVERLAP.search(log_tail)
-    if not m or not _DOL_ERROR.search(log_tail):
+    if not m or not _DOL_LOAD_ERROR.search(log_tail):
         return None
     sec_idx = int(m.group(1))
     start, end, inner = int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16)

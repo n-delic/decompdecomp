@@ -107,7 +107,7 @@ def test_hand_written_code_gets_a_function_hint(tmp_path):
     from decompnet.consoles.gc_wii.scratch import _overlap_hint
 
     (tmp_path / "config" / "RMCP01").mkdir(parents=True)
-    tail = ("Failed: While processing object 'main.dol' (module ID 0)\n\nCaused by:\n"
+    tail = ("Failed: While loading object 'main.dol'\n\nCaused by:\n"
             "    Overlapping functions 3:0x800E9D34-3:0x800E9DA0 -> 3:0x800E9D44\nninja: error")
     assert _overlap_hint(tmp_path, "RMCP01", tail) == "0x800E9D34"
     assert (tmp_path / "config" / "RMCP01" / "symbols.txt").read_text() == \
@@ -143,7 +143,7 @@ def test_hand_written_code_cut_in_two_becomes_one_function(tmp_path):
                     "fn_800E941C = .text:0x800E941C; // type:function size:0x918\n"
                     "fn_800E9D34 = .text:0x800E9D34; // type:function size:0x6C\n"
                     "fn_800E9DA0 = .text:0x800E9DA0; // type:function size:0x48\n", encoding="utf-8")
-    tail = ("Failed: While processing object 'main.dol' (module ID 0)\n\nCaused by:\n"
+    tail = ("Failed: While loading object 'main.dol'\n\nCaused by:\n"
             "    Overlapping functions 3:0x800E9D34-3:0x800E9DA0 -> 3:0x800E9D44")
     assert _overlap_hint(tmp_path, "RMCP01", tail) == "0x800E941C"
     assert path.read_text(encoding="utf-8").splitlines() == [
@@ -272,7 +272,7 @@ def test_overlap_hint_uses_renamed_section_when_program_has_multiple_text_sectio
     assert _unique_sections(tmp_path, gid) == [".text3", ".rodata4"]
     assert not (config / "symbols.txt").exists()
 
-    tail = ("Failed: While processing object 'main.dol' (module ID 0)\n\nCaused by:\n"
+    tail = ("Failed: While loading object 'main.dol'\n\nCaused by:\n"
             "    Overlapping functions 3:0x80057968-3:0x8005937C -> 3:0x80057970\nninja: error")
     assert _overlap_hint(tmp_path, gid, tail) == "0x80057968"
     assert (config / "symbols.txt").read_text(encoding="utf-8") == \
@@ -395,7 +395,7 @@ def test_overlap_hint_updates_existing_symbol_replaces_label_and_ignores_rels(tm
         encoding="utf-8",
     )
     syms = config / "symbols.txt"
-    dol_tail = ("Failed: While processing object 'main.dol' (module ID 0)\n\nCaused by:\n"
+    dol_tail = ("Failed: While loading object 'main.dol'\n\nCaused by:\n"
                 "    Overlapping functions 3:0x80057968-3:0x8005937C -> 3:0x80057970\nninja: error")
 
     # Existing symbol whose size:0x80 shares the prefix "size:0x8" must still be updated to size:0x8.
@@ -410,7 +410,7 @@ def test_overlap_hint_updates_existing_symbol_replaces_label_and_ignores_rels(tm
     assert syms.read_text(encoding="utf-8") == "fn_80057968 = .text3:0x80057968; // type:function size:0x8\n"
 
     # A REL overlap must not touch main.dol's symbols.txt.
-    rel_tail = ("Failed: While processing object 'm656DLL.rel' (module ID 1)\n\nCaused by:\n"
+    rel_tail = ("Failed: While loading object 'm656DLL.rel'\n\nCaused by:\n"
                 "    Overlapping functions 1:0x00000100-1:0x00000200 -> 1:0x00000110\nninja: error")
     before = syms.read_text(encoding="utf-8")
     assert _overlap_hint(tmp_path, gid, rel_tail) is None
