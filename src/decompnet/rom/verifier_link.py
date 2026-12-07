@@ -31,14 +31,15 @@ class PackReader:
         root = Path(self.project["root"])
         cfg = self.net.cfg(self.project)
         images = []
+        slot_images = []
         if any(root.glob("*.yaml")):
             from ..app.engine.core import _load_images
 
             images = _load_images(self.net, self.project)
-            images = own_slot_data(self.net, self.project, self.function) + images
+            slot_images = own_slot_data(self.net, self.project, self.function)
         segments = [{"exclusive_ram_id": "", **segment} for segment in cfg["segments"]]
         return {"root": str(root), "image": cfg["rom"]["file"], "image_sha1": cfg["rom"].get("sha1"),
-                "segments": segments, "images": images,
+                "segments": segments, "images": images, "slot_images": slot_images,
                 "names": {name: symbol.address for name, symbol in symbols.by_name.items()},
                 "addresses": {address: (symbol.name, symbol.size) for address, symbol in symbols.by_addr.items()}}
 
@@ -46,7 +47,7 @@ class PackReader:
 def own_slot_data(net, project, function):
     """The data after the RAM-slot bank that holds `function` (split.slot_data), as loaded images: the other banks of
     the slot share those addresses, so a bank's data is read for its own functions only. The Rust reader takes it
-    from `images`, which this function's inputs alone carry."""
+    from `slot_images` (checked before segments, matching core.py), which this function's inputs alone carry."""
     from ..app.engine.core import _slot_images
 
     offset = function["rom_offset"] if function is not None and "rom_offset" in function.keys() else None

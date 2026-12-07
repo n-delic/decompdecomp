@@ -18,6 +18,8 @@ struct Layout {
     image_sha1: Option<String>,
     segments: Vec<Segment>,
     images: Vec<(i64, i64, i64)>,
+    #[serde(default)]
+    slot_images: Vec<(i64, i64, i64)>,
     names: HashMap<String, i64>,
     addresses: BTreeMap<i64, (String, i64)>,
 }
@@ -311,6 +313,17 @@ impl View<'_> {
                 }
             }
         }
+        let image = &self.project.image;
+        for &(start, vram, end) in &self.project.layout.slot_images {
+            if vram <= address && i128::from(address) + size as i128 <= i128::from(end) {
+                let offset = i128::from(start) + i128::from(address) - i128::from(vram);
+                if let Ok(at) = usize::try_from(offset) {
+                    if let Some(data) = at.checked_add(size).and_then(|end| image.get(at..end)) {
+                        return Ok(Some(data));
+                    }
+                }
+            }
+        }
         let offset = if let Some(offset) = self.owner.and_then(|owner| owner.offset(address, size))
         {
             Some(offset)
@@ -336,7 +349,6 @@ impl View<'_> {
             }
             first
         };
-        let image = &self.project.image;
         if let Some(offset) = offset {
             let start = usize::try_from(offset)
                 .map_err(|_| "negative ROM slice offset")?
@@ -426,6 +438,7 @@ mod tests {
                     segment("duplicate", 16, 20, 0x2000, ""),
                 ],
                 images: vec![(20, 0x3000, 0x3004)],
+                slot_images: vec![],
                 names: HashMap::from([("alias".into(), 0x1000), ("D_1234".into(), 0x1000)]),
                 addresses: BTreeMap::from([
                     (0x1000, ("canonical".into(), 4)),
@@ -455,6 +468,16 @@ mod tests {
         assert_eq!(unknown.read(0x3001, 3).unwrap(), Some(b"ata".as_slice()));
         assert_eq!(unknown.read(0x3001, 4).unwrap(), None);
         assert_eq!(unknown.read(0x4000, 4).unwrap(), None);
+    }
+
+    #[test]
+    fn slot_images_precede_overlapping_segments() {
+        let mut project = project();
+        // Address 0x1004 is covered by overlapping overlay segments ("other", "tail"),
+        // but this function's own RAM-slot bank has trailing .rodata at ROM offset 20 ("data").
+        project.layout.slot_images = vec![(20, 0x1004, 0x1008)];
+        let view = project.view(Some(12)).unwrap();
+        assert_eq!(view.read(0x1004, 4).unwrap(), Some(b"data".as_slice()));
     }
 
     #[test]
