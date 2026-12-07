@@ -129,8 +129,11 @@ def _volume() -> str:
 
 def _container(name: str, *, write_tools: bool = False) -> list[str]:
     mode = '' if write_tools else ',readonly'
-    command = [*_docker(), 'run', '--rm', '--pull', 'never', '--name', name, '--platform', 'linux/amd64', '--network', 'none',
-               '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '1g',
+    # A job's answer comes back on its container's stdout, which Docker's default log driver would write to a file
+    # in the VM as well: one per compile, deleted with the container. With no log driver, stdout and stderr still
+    # reach `docker run`.
+    command = [*_docker(), 'run', '--rm', '--log-driver', 'none', '--pull', 'never', '--name', name, '--platform', 'linux/amd64',
+               '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--memory', '1g',
                '--memory-swap', '1g', '--pids-limit', '128', '--tmpfs', '/tmp:rw,nosuid,nodev,size=256m',
                '--tmpfs', '/work:rw,nosuid,nodev,mode=1777,size=192m',
                '--tmpfs', '/var/tmp:rw,nosuid,nodev,mode=1777,size=128m',
