@@ -187,12 +187,14 @@ def main() -> None:
             import ltcg
 
             def compiler_of(source: str):
-                cl, includes = msvc(versions.get(source, MSVC_VERSION))
-                return cl, includes, [*CL_FLAGS, *more.get(source, [])]
+                version = versions.get(source, MSVC_VERSION)
+                cl, includes = msvc(version)
+                # (the runner too: a harness object compiles through what runs its compiler, as its plain object would)
+                return cl, includes, [*CL_FLAGS, *more.get(source, [])], runner(version)
 
             harness, harness_files = ltcg.write_rules(
                 n, units=list(units), source_of=source_of, build=BUILD, config=CONFIG, compiler_of=compiler_of, py=PY,
-                wibo=args.wibo, headers=headers)
+                headers=headers)
             objs += [(BUILD / Path(s).with_suffix(".obj")).as_posix() for s in sorted(harness)]
         # ---- end of harness mode
         for src in files("src", (".c", ".cpp")):

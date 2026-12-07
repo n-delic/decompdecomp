@@ -1,4 +1,7 @@
-"""Compile one PC unit and normalize its symbol names, without a shell parsing Windows paths or compiler flags."""
+"""Compile one PC unit and normalize its symbol names, without a shell parsing Windows paths or compiler flags.
+
+With --no-rename a file is only compiled: a harness build's (tools/ltcg.py), whose driver and stand-ins name the
+unit's functions as the sources do, and which tools/dll2coff.py finds by those names in the link's map."""
 
 import argparse
 import os
@@ -111,6 +114,44 @@ def _with_dll_dirs(env: dict, dirs: list[str], platform: str = sys.platform) -> 
     return {**env, "WINEPATH": _winepath_from_dirs(dirs, env.get("WINEPATH", ""))}
 
 
+def compile_file(compiler: str, includes: list[str], output: str, source: str, flags: list[str], wrapper: str = "",
+                 wine: bool = False) -> int:
+    """cl.exe on `source`, through `wrapper` (wibo) or `wine`, with the compiler's DLL folders where its DLLs are
+    looked for and every path in the form that runner reads: `flags` are its own switches, headers are searched in
+    the project's include/ and in `includes`. Its exit code. A harness build's files compile through here too
+    (tools/ltcg.py), as a plain unit's file does: the runner the file's version gets, and the folders its compiler
+    needs."""
+    Path(output).parent.mkdir(parents=True, exist_ok=True)
+    env, path, runner = None, str, ""
+    if wine:
+        runner, env = wine_setup()
+        keep_wine_server(runner, env)
+        path = windows_path
+    command = ([runner] if runner else [wrapper] if wrapper else []) + [
+        compiler, *flags, f"/I{path('include')}", *(f"/I{path(d)}" for d in includes), f"/Fo{path(output)}",
+        path(source)]
+    extra = _dll_dirs(compiler)
+    if extra:
+        env = _with_dll_dirs(env if env is not None else dict(os.environ), extra)
+    if not wine:
+        return subprocess.run(command, env=env, timeout=COMPILE_SECONDS, creationflags=NO_WINDOW).returncode
+    # wine's output to a file, then ours: the services the first wine program after a new server starts
+    # (services.exe, winedevice.exe, rpcss.exe...) keep what it was given for as long as the server runs, and
+    # given the build's pipe, they kept the build waiting for its end
+    with tempfile.TemporaryFile() as said:
+        try:
+            result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=said, stderr=said,
+                                    timeout=COMPILE_SECONDS, creationflags=NO_WINDOW)
+        finally:
+            said.seek(0)
+            text = said.read().decode("utf-8", "replace")
+            for name in (source, *includes, output):  # (its messages name them as given to it)
+                text = text.replace(windows_path(name), name)
+            sys.stdout.write(text)
+            sys.stdout.flush()
+    return result.returncode
+
+
 def main() -> int:
     """Keep the compiler's arguments intact, and never rename symbols after a failed compile."""
     parser = argparse.ArgumentParser()
@@ -121,40 +162,15 @@ def main() -> int:
     parser.add_argument("--wine", action="store_true")  # through wine: Visual C++ 2015+ (configure.py's WINE_FROM)
     parser.add_argument("--output", required=True)
     parser.add_argument("--source", required=True)
+    # a file of a harness build (tools/ltcg.py's ltcg_cc rule): compiled, not renamed
+    parser.add_argument("--no-rename", action="store_true")
     parser.add_argument("flags", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     flags = args.flags[1:] if args.flags[:1] == ["--"] else args.flags
-    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-    env, path, wine = None, str, ""
-    if args.wine:
-        wine, env = wine_setup()
-        keep_wine_server(wine, env)
-        path = windows_path
-    command = ([wine] if wine else [args.wrapper] if args.wrapper else []) + [
-        args.compiler, *flags, f"/I{path('include')}", *(f"/I{path(d)}" for d in args.include),
-        f"/Fo{path(args.output)}", path(args.source)]
-    extra = _dll_dirs(args.compiler)
-    if extra:
-        env = _with_dll_dirs(env if env is not None else dict(os.environ), extra)
-    if args.wine:
-        # wine's output to a file, then ours: the services the first wine program after a new server starts
-        # (services.exe, winedevice.exe, rpcss.exe...) keep what it was given for as long as the server runs, and
-        # given the build's pipe, they kept the build waiting for its end
-        with tempfile.TemporaryFile() as said:
-            try:
-                result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=said, stderr=said,
-                                        timeout=COMPILE_SECONDS, creationflags=NO_WINDOW)
-            finally:
-                said.seek(0)
-                text = said.read().decode("utf-8", "replace")
-                for name in (args.source, *args.include, args.output):  # (its messages name them as given to it)
-                    text = text.replace(windows_path(name), name)
-                sys.stdout.write(text)
-                sys.stdout.flush()
-    else:
-        result = subprocess.run(command, env=env, timeout=COMPILE_SECONDS, creationflags=NO_WINDOW)
-    if result.returncode:
-        return result.returncode
+    if code := compile_file(args.compiler, args.include, args.output, args.source, flags, args.wrapper, args.wine):
+        return code
+    if args.no_rename:
+        return 0
     return subprocess.run([sys.executable, str(Path(__file__).with_name("names.py")), args.config, args.output],
                           timeout=COMPILE_SECONDS, creationflags=NO_WINDOW).returncode
 
