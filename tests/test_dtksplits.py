@@ -107,7 +107,8 @@ def test_hand_written_code_gets_a_function_hint(tmp_path):
     from decompnet.consoles.gc_wii.scratch import _overlap_hint
 
     (tmp_path / "config" / "RMCP01").mkdir(parents=True)
-    tail = "Caused by:\n    Overlapping functions 3:0x800E9D34-3:0x800E9DA0 -> 3:0x800E9D44\nninja: error"
+    tail = ("Failed: While processing object 'main.dol' (module ID 0)\n\nCaused by:\n"
+            "    Overlapping functions 3:0x800E9D34-3:0x800E9DA0 -> 3:0x800E9D44\nninja: error")
     assert _overlap_hint(tmp_path, "RMCP01", tail) == "0x800E9D34"
     assert (tmp_path / "config" / "RMCP01" / "symbols.txt").read_text() == \
         "fn_800E9D34 = .text:0x800E9D34; // type:function size:0x10\n"
@@ -142,7 +143,8 @@ def test_hand_written_code_cut_in_two_becomes_one_function(tmp_path):
                     "fn_800E941C = .text:0x800E941C; // type:function size:0x918\n"
                     "fn_800E9D34 = .text:0x800E9D34; // type:function size:0x6C\n"
                     "fn_800E9DA0 = .text:0x800E9DA0; // type:function size:0x48\n", encoding="utf-8")
-    tail = "Overlapping functions 3:0x800E9D34-3:0x800E9DA0 -> 3:0x800E9D44"
+    tail = ("Failed: While processing object 'main.dol' (module ID 0)\n\nCaused by:\n"
+            "    Overlapping functions 3:0x800E9D34-3:0x800E9DA0 -> 3:0x800E9D44")
     assert _overlap_hint(tmp_path, "RMCP01", tail) == "0x800E941C"
     assert path.read_text(encoding="utf-8").splitlines() == [
         "fn_800E9414 = .text:0x800E9414; // type:function size:0x8",
@@ -210,20 +212,37 @@ def test_modules_that_need_a_module_the_disc_keeps_compressed_are_left_out_at_on
     assert "\n- object: files/adv00.rel" in text and "\n- object: files/ev000b.rel" not in text and "# - object: files/ev000c.rel" in text
 
 
-def _ppc_elf(section_name: str, size: int) -> bytes:
-    """A minimal big-endian PowerPC ELF object with one code section of `size` bytes."""
+def _ppc_elf(section_name: str, size: int, func: tuple[str, int] | None = None) -> bytes:
+    """A minimal big-endian PowerPC ELF object with one code section of `size` bytes (and an optional STT_FUNC symbol)."""
     ehdr_bytes, shdr_bytes = 52, 40
-    names = b"\0" + section_name.encode() + b"\0.shstrtab\0"
+    shnames = b"\0" + section_name.encode() + b"\0.shstrtab\0" + (b".strtab\0.symtab\0" if func else b"")
     data = bytes(size)
+    offset = ehdr_bytes + len(data)
+    shstr_off = offset
+    offset += len(shnames)
     shdrs = [
         bytes(shdr_bytes),
         struct.pack(">10I", 1, 1, 6, 0, ehdr_bytes, size, 0, 0, 4, 0),
-        struct.pack(">10I", 1 + len(section_name) + 1, 3, 0, 0, ehdr_bytes + size, len(names), 0, 0, 1, 0),
+        struct.pack(">10I", 1 + len(section_name) + 1, 3, 0, 0, shstr_off, len(shnames), 0, 0, 1, 0),
     ]
+    extra = b""
+    if func:
+        fn_name, st_value = func
+        strtab = b"\0" + fn_name.encode() + b"\0"
+        symtab = bytes(16) + struct.pack(">IIIBBH", 1, st_value, size, 0x12, 0, 1)
+        str_off = offset
+        sym_off = offset + len(strtab)
+        offset = sym_off + len(symtab)
+        extra = strtab + symtab
+        sh_sym_name = 1 + len(section_name) + 1 + len(b".shstrtab\0")
+        shdrs += [
+            struct.pack(">10I", sh_sym_name, 3, 0, 0, str_off, len(strtab), 0, 0, 1, 0),
+            struct.pack(">10I", sh_sym_name + len(b".strtab\0"), 2, 0, 0, sym_off, len(symtab), 3, 1, 4, 16),
+        ]
     ehdr = (b"\x7fELF" + bytes([1, 2, 1]) + bytes(9)
-            + struct.pack(">HHIIIIIHHHHHH", 1, 20, 1, 0, 0, ehdr_bytes + size + len(names), 0, ehdr_bytes, 0, 0,
+            + struct.pack(">HHIIIIIHHHHHH", 1, 20, 1, 0, 0, offset, 0, ehdr_bytes, 0, 0,
                           shdr_bytes, len(shdrs), 2))
-    return ehdr + data + names + b"".join(shdrs)
+    return ehdr + data + shnames + extra + b"".join(shdrs)
 
 
 def test_overlap_hint_uses_renamed_section_when_program_has_multiple_text_sections(tmp_path):
@@ -253,7 +272,8 @@ def test_overlap_hint_uses_renamed_section_when_program_has_multiple_text_sectio
     assert _unique_sections(tmp_path, gid) == [".text3", ".rodata4"]
     assert not (config / "symbols.txt").exists()
 
-    tail = "Caused by:\n    Overlapping functions 3:0x80057968-3:0x8005937C -> 3:0x80057970\nninja: error"
+    tail = ("Failed: While processing object 'main.dol' (module ID 0)\n\nCaused by:\n"
+            "    Overlapping functions 3:0x80057968-3:0x8005937C -> 3:0x80057970\nninja: error")
     assert _overlap_hint(tmp_path, gid, tail) == "0x80057968"
     assert (config / "symbols.txt").read_text(encoding="utf-8") == \
         "fn_80057968 = .text3:0x80057968; // type:function size:0x8\n"
@@ -341,3 +361,249 @@ def test_code_units_and_file_ranges_include_renamed_text_sections(tmp_path):
         "src/auto/text_80005E40.c": [(0x80005E40, 0x80005E80)],
         "src/auto/text_80100000.c": [(0x80100000, 0x80100020)],
     }
+
+
+def test_name_entry_recognizes_renamed_init_and_text_sections(tmp_path):
+    """#316: _name_entry renames the program's entry symbol to __start even when its section was renamed (.init0 or .text3)."""
+    from decompnet.consoles.gc_wii.scratch import DOL_ENTRY_AT, _name_entry
+
+    gid = "GABC01"
+    config = tmp_path / "config" / gid
+    config.mkdir(parents=True)
+    dol = bytearray(0x100)
+    struct.pack_into(">I", dol, DOL_ENTRY_AT, 0x80005E40)
+
+    for sec in (".init0", ".text3"):
+        syms = config / "symbols.txt"
+        syms.write_text(f"fn_80005E40 = {sec}:0x80005E40; // type:function size:0x20\n", encoding="utf-8")
+        assert _name_entry(tmp_path, gid, bytes(dol))
+        assert syms.read_text(encoding="utf-8") == f"__start = {sec}:0x80005E40; // type:function size:0x20\n"
+        assert not _name_entry(tmp_path, gid, bytes(dol))  # already named
+
+
+def test_overlap_hint_updates_existing_symbol_replaces_label_and_ignores_rels(tmp_path):
+    """#316: _overlap_hint updates an existing symbol's size without prefix false positives (size:0x80 vs size:0x8),
+    replaces a label at the overlap start, and ignores REL overlaps so main.dol's symbols.txt is untouched."""
+    from decompnet.consoles.gc_wii.scratch import _overlap_hint
+
+    gid = "GABC01"
+    config = tmp_path / "config" / gid
+    config.mkdir(parents=True)
+    (config / "splits.txt").write_text(
+        "Sections:\n\t.init       type:code align:4\n\textab       type:rodata align:4\n"
+        "\textabindex  type:rodata align:4\n\t.text3      type:code align:4\n\t.text       type:code align:4\n",
+        encoding="utf-8",
+    )
+    syms = config / "symbols.txt"
+    dol_tail = ("Failed: While processing object 'main.dol' (module ID 0)\n\nCaused by:\n"
+                "    Overlapping functions 3:0x80057968-3:0x8005937C -> 3:0x80057970\nninja: error")
+
+    # Existing symbol whose size:0x80 shares the prefix "size:0x8" must still be updated to size:0x8.
+    syms.write_text("fn_80057968 = .text3:0x80057968; // type:function size:0x80\n", encoding="utf-8")
+    assert _overlap_hint(tmp_path, gid, dol_tail) == "0x80057968"
+    assert syms.read_text(encoding="utf-8") == "fn_80057968 = .text3:0x80057968; // type:function size:0x8\n"
+    assert _overlap_hint(tmp_path, gid, dol_tail) is None
+
+    # A label at the overlap start is replaced with the function declaration.
+    syms.write_text("lbl_80057968 = .text3:0x80057968; // type:label\n", encoding="utf-8")
+    assert _overlap_hint(tmp_path, gid, dol_tail) == "0x80057968"
+    assert syms.read_text(encoding="utf-8") == "fn_80057968 = .text3:0x80057968; // type:function size:0x8\n"
+
+    # A REL overlap must not touch main.dol's symbols.txt.
+    rel_tail = ("Failed: While processing object 'm656DLL.rel' (module ID 1)\n\nCaused by:\n"
+                "    Overlapping functions 1:0x00000100-1:0x00000200 -> 1:0x00000110\nninja: error")
+    before = syms.read_text(encoding="utf-8")
+    assert _overlap_hint(tmp_path, gid, rel_tail) is None
+    assert syms.read_text(encoding="utf-8") == before
+
+
+def test_rel_with_two_code_sections_gets_distinct_source_files(tmp_path):
+    """A REL with both .text1 and .text starting at offset 0x00000000 gets distinct source paths
+    (auto/<module>/text1_00000000.c and auto/<module>/text_00000000.c) instead of colliding."""
+    import json
+
+    from decompnet.consoles.gc_wii.scratch import _code_units, _create_code_sources
+
+    gid, mod = "GABC01", "m656DLL"
+    (tmp_path / "build" / gid / mod / "obj").mkdir(parents=True)
+    (tmp_path / "build" / gid / mod / "obj" / "text1.o").write_bytes(_ppc_elf(".text1", 0x30))
+    (tmp_path / "build" / gid / mod / "obj" / "text.o").write_bytes(_ppc_elf(".text", 0x20))
+    (tmp_path / "build" / gid / "config.json").write_text(json.dumps({
+        "units": [],
+        "modules": [{
+            "name": mod,
+            "units": [
+                {"name": "auto_01_00000000_text1", "object": f"build/{gid}/{mod}/obj/text1.o"},
+                {"name": "auto_03_00000000_text", "object": f"build/{gid}/{mod}/obj/text.o"},
+            ],
+        }],
+    }), encoding="utf-8")
+    assert _code_units(tmp_path, gid) == [
+        (mod, 0x0, 0x30, ".text1"),
+        (mod, 0x0, 0x20, ".text"),
+    ]
+
+    rel_dir = tmp_path / "config" / gid / "rels" / mod
+    rel_dir.mkdir(parents=True)
+    (rel_dir / "splits.txt").write_text("Sections:\n\t.text1      type:code align:4\n\t.text       type:code align:4\n",
+                                        encoding="utf-8")
+    sources = _create_code_sources(tmp_path, gid)
+    assert sources == [f"auto/{mod}/text1_00000000.c", f"auto/{mod}/text_00000000.c"]
+    for name in sources:
+        assert (tmp_path / "src" / name).is_file()
+    splits_text = (rel_dir / "splits.txt").read_text(encoding="utf-8")
+    assert f"auto/{mod}/text1_00000000.c:\n\t.text1      start:0x00000000 end:0x00000030" in splits_text
+    assert f"auto/{mod}/text_00000000.c:\n\t.text       start:0x00000000 end:0x00000020" in splits_text
+
+
+def test_forkengine_uncovered_and_start_files_support_renamed_text_sections(tmp_path):
+    """#316: _count_uncovered, _text_extent, code_without_files, and start_files handle auto_..._textN units."""
+    import threading
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from decompnet.app.forkengine import ForkEngine
+
+    rep = {"units": [
+        {"name": "main/auto_03_80005E40_text3", "metadata": {"auto_generated": True},
+         "functions": [{"name": "fn_80005E40"}]},
+        {"name": "m656DLL/auto_01_00000000_text1", "metadata": {"auto_generated": True},
+         "functions": [{"name": "fn_rel_0"}]},
+        {"name": "main/auto_05_80100000_text", "metadata": {"auto_generated": True},
+         "functions": [{"name": "fn_80100000"}]},
+    ]}
+    assert ForkEngine._count_uncovered(rep) == {"stretches": 3, "functions": 3}
+
+    gid = "GABC01"
+    cfg_dir = tmp_path / "config" / gid
+    rel_dir = cfg_dir / "rels" / "m656DLL"
+    rel_dir.mkdir(parents=True)
+    (cfg_dir / "config.yml").write_text(
+        f"splits: config/{gid}/splits.txt\nsymbols: config/{gid}/symbols.txt\n"
+        f"modules:\n- object: files/m656DLL.rel\n  splits: config/{gid}/rels/m656DLL/splits.txt\n  "
+        f"symbols: config/{gid}/rels/m656DLL/symbols.txt\n", encoding="utf-8")
+    (cfg_dir / "splits.txt").write_text("Sections:\n\t.text3      type:code align:4\n", encoding="utf-8")
+    (cfg_dir / "symbols.txt").write_text("fn_80005E40 = .text3:0x80005E40; // type:function size:0x40\n", encoding="utf-8")
+    (rel_dir / "splits.txt").write_text("Sections:\n\t.text1      type:code align:4\n", encoding="utf-8")
+    (rel_dir / "symbols.txt").write_text("fn_rel_0 = .text1:0x00000000; // type:function size:0x20\n", encoding="utf-8")
+    (tmp_path / "configure.py").write_text(CONFIGURE, encoding="utf-8")
+
+    obj_main = tmp_path / "build" / "auto_text3.o"
+    obj_rel = tmp_path / "build" / "auto_text1.o"
+    obj_main.parent.mkdir(parents=True)
+    obj_main.write_bytes(_ppc_elf(".text3", 0x40, ("fn_80005E40", 0)))
+    obj_rel.write_bytes(_ppc_elf(".text1", 0x20, ("fn_rel_0", 0)))
+
+    u_main = SimpleNamespace(name="main/auto_03_80005E40_text3", source=None, auto=True, target=obj_main)
+    u_rel = SimpleNamespace(name="m656DLL/auto_01_00000000_text1", source=None, auto=True, target=obj_rel)
+    assert ForkEngine._text_extent(u_main, dtksplits.symbols(cfg_dir / "symbols.txt"), ".text3") == (0x80005E40, 0x80005E80)
+
+    fp = SimpleNamespace(
+        root=tmp_path,
+        kind=lambda: "dtk",
+        linkable=lambda: True,
+        versions=lambda: [gid],
+        src_dir=lambda: "src",
+        link_states=lambda: {},
+        units=lambda: [u_main, u_rel],
+        build_all=lambda: None,
+        report=lambda: rep,
+        verify=lambda: (True, ""),
+    )
+    db = SimpleNamespace(execute=lambda *args: None)
+    net = SimpleNamespace(links={}, store=SimpleNamespace(tx=lambda: nullcontext(db)), _event=lambda *args: None)
+    eng = ForkEngine.__new__(ForkEngine)
+    eng.net, eng._build_locks, eng._scores = net, {1: threading.Lock()}, {}
+    eng._tree = lambda proj: SimpleNamespace(exclusive=lambda: nullcontext())
+    eng._commit_paths = eng.sync = lambda *args, **kwargs: None
+    eng.get = lambda slug: ({"id": 1}, fp, {"platform": "gc", "version": gid})
+
+    plan = eng.code_without_files("p", rep)
+    assert plan["split"] == [
+        ("m656DLL", "REL/m656DLL/text1_00000000.c", 0x0, 0x20, 1),
+        ("main", "auto/text_80005E40.c", 0x80005E40, 0x80005E80, 1),
+    ]
+    res = eng.start_files("p", log=lambda *_: None)
+    assert res == {"created": [], "split": ["REL/m656DLL/text1_00000000.c", "auto/text_80005E40.c"], "functions": 2}
+    assert "\t.text3      start:0x80005E40 end:0x80005E80" in (cfg_dir / "splits.txt").read_text(encoding="utf-8")
+    assert "\t.text1      start:0x00000000 end:0x00000020" in (rel_dir / "splits.txt").read_text(encoding="utf-8")
+    assert (tmp_path / "src" / "auto" / "text_80005E40.c").is_file()
+    assert (tmp_path / "src" / "REL" / "m656DLL" / "text1_00000000.c").is_file()
+    conf_objs = {p for lib in dtksplits.libs((tmp_path / "configure.py").read_text(encoding="utf-8"))
+                 for p, _, _ in lib.objects}
+    assert {"auto/text_80005E40.c", "REL/m656DLL/text1_00000000.c"} <= conf_objs
+
+
+def test_forkengine_split_file_supports_renamed_text_sections(tmp_path):
+    """#316: split_file divides a source file whose code lives in .text3 (preserving .text3 in splits.txt)."""
+    import json
+    import threading
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from decompnet.app.forkengine import ForkEngine
+
+    gid = "GABC01"
+    cfg_dir = tmp_path / "config" / gid
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "config.yml").write_text(
+        f"splits: config/{gid}/splits.txt\nsymbols: config/{gid}/symbols.txt\n", encoding="utf-8")
+    (cfg_dir / "splits.txt").write_text(
+        "Sections:\n\t.text3      type:code align:4\n\n"
+        "auto/text_80005E40.c:\n\t.text3      start:0x80005E40 end:0x80005E80\n",
+        encoding="utf-8",
+    )
+    (cfg_dir / "symbols.txt").write_text(
+        "fn_80005E40 = .text3:0x80005E40; // type:function size:0x20\n"
+        "fn_80005E60 = .text3:0x80005E60; // type:function size:0x20\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "configure.py").write_text(
+        'config.libs = [\n    {\n        "lib": "main",\n        "objects": [\n'
+        '            Object(NonMatching, "auto/text_80005E40.c"),\n        ],\n    },\n]\n',
+        encoding="utf-8",
+    )
+    src_old = tmp_path / "src" / "auto" / "text_80005E40.c"
+    src_old.parent.mkdir(parents=True)
+    src_old.write_text("void fn_80005E40(void) {}\n\nvoid fn_80005E60(void) {}\n", encoding="utf-8")
+
+    rows = [
+        {"id": 1, "name": "fn_80005E40", "meta": json.dumps({"symbol": "fn_80005E40"})},
+        {"id": 2, "name": "fn_80005E60", "meta": json.dumps({"symbol": "fn_80005E60"})},
+    ]
+    u_old = SimpleNamespace(name="main/auto/text_80005E40", source="src/auto/text_80005E40.c")
+    u_new = SimpleNamespace(name="main/auto/text_80005E60", source="src/auto/text_80005E60.c")
+    fp = SimpleNamespace(
+        root=tmp_path,
+        kind=lambda: "dtk",
+        linkable=lambda: True,
+        versions=lambda: [gid],
+        src_dir=lambda: "src",
+        link_states=lambda: {"src/auto/text_80005E40.c": ("NonMatching", "")},
+        safe_path=lambda p, write=False: True,
+        units_for=lambda rel: [u_old] if rel == "src/auto/text_80005E40.c" else [u_new],
+        units=lambda: [u_old, u_new],
+        verify=lambda: (True, ""),
+        build_unit=lambda u: (True, ""),
+        diff=lambda u, sym: SimpleNamespace(unit_scores={}),
+        build_all=lambda: None,
+        report=lambda: {"units": []},
+    )
+    db = SimpleNamespace(execute=lambda *args: None)
+    net = SimpleNamespace(links={}, store=SimpleNamespace(all=lambda *args: rows, tx=lambda: nullcontext(db)),
+                          _event=lambda *args: None)
+    eng = ForkEngine.__new__(ForkEngine)
+    eng.net, eng._build_locks, eng._scores = net, {1: threading.Lock()}, {}
+    eng._tree = lambda proj: SimpleNamespace(exclusive=lambda: nullcontext())
+    eng._baseline = lambda proj, fp_, unit, text: ({}, None)
+    eng._commit_paths = eng.sync = lambda *args, **kwargs: None
+    eng.get = lambda slug: ({"id": 1}, fp, {"platform": "gc", "version": gid})
+
+    out = eng.split_file(None, "p", "src/auto/text_80005E40.c", "fn_80005E60")
+    assert out.startswith("✅") and ".text3 0x80005E60-0x80005E80" in out
+    splits_text = (cfg_dir / "splits.txt").read_text(encoding="utf-8")
+    assert "auto/text_80005E40.c:\n\t.text3      start:0x80005E40 end:0x80005E60" in splits_text
+    assert "auto/text_80005E60.c:\n\t.text3      start:0x80005E60 end:0x80005E80" in splits_text
+    assert "fn_80005E60" in (tmp_path / "src" / "auto" / "text_80005E60.c").read_text(encoding="utf-8")
+    assert "fn_80005E60" not in src_old.read_text(encoding="utf-8")
+    assert 'Object(NonMatching, "auto/text_80005E60.c")' in (tmp_path / "configure.py").read_text(encoding="utf-8")
