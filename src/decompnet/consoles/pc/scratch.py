@@ -53,7 +53,7 @@ from capstone import x86
 
 from decompnet.hostenv import NO_WINDOW
 
-from ... import kits, toolchains
+from ... import kits, toolchains, wine
 from ...arch import x86 as x86_arch
 from ...forks.project import ForkError, ForkProject
 from . import debuginfo
@@ -2723,6 +2723,42 @@ def own_versions(args: list[str]) -> set[str]:
     return {args[i + 1].split("=", 1)[0] for i, a in enumerate(args[:-1]) if a == "--own"}
 
 
+def dll_own(module: Module, compiler: str, args: list[str]) -> bool:
+    """Whether the files of one of the game's DLLs build with a compiler of the user's own: the DLL was built with
+    another Visual C++ than the program's, and the user has a copy of that one (create gives its files that one)."""
+    return module.built.pack_version != compiler and module.built.pack_version in own_versions(args)
+
+
+def wine_compilers(compiler: str, own: bool, modules: list[Module],
+                   args: list[str]) -> list[tuple[str, kits.OwnCompiler]]:
+    """The compilers of the user's own that a project builds with through wine, each with what builds with it: the
+    program's, and the game's DLLs' that build with a copy of their own (dll_own). A copy runs through wine when its
+    kit says (OwnCompiler.runner: Visual C++ 2015 and newer, and a 64-bit-hosted cl.exe), as a pack's does."""
+    # (a DLL's copy is the one describe found for it, Build.own: the user's copies aren't read again for it)
+    builds = [("this game", kits.own_compiler(compiler))] if own else []
+    builds += [("the game's DLL " + m.rel, m.built.own) for m in modules if dll_own(m, compiler, args)]
+    return [(whose, c) for whose, c in builds if c is not None and c.runner == "wine"]
+
+
+def check_wine(through: list[tuple[str, kits.OwnCompiler]], log) -> None:
+    """A project that builds with a compiler of the user's own that wine runs gets what a pack's does when it's
+    installed (toolchains._install). A copy had neither, as Setup only records its folder: without wine the import ran
+    Ghidra over the whole game for minutes and stopped at the first build's cl.exe (compile.py's wine_setup); with
+    wine and no pack that needs it, nothing had made the app's prefix, so the first build's cl.exes all started wine
+    on an empty one at once, racing wine's own first run (a slow computer: compile.py's timeout). So wine's lack is
+    said before Ghidra installs or runs, and the prefix is made once, here. `through`: what builds with each
+    (wine_compilers), for the error. Windows runs the compilers itself: nothing is checked there."""
+    if not through or not wine.needed():
+        return
+    whose, compiler = through[0]
+    if problem := wine.problem("it"):
+        raise ForkError(f"{whose} builds with {compiler.name}, which needs what this computer lacks: {problem}")
+    try:
+        wine.prepare(log=lambda line: log(line.strip()))  # (its line is indented for a pack's install log)
+    except RuntimeError as error:
+        raise ForkError(f"{whose} builds with {compiler.name}, which runs through wine, and {error}") from None
+
+
 TYPES_H = """/* Basic types for this decompilation (32-bit x86, Visual C++, written in C++). Agents add structs, classes and
  * prototypes here or in new headers next to it.
  *
@@ -3052,13 +3088,16 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     if not own and (problem := toolchains.runtime_error(pack)):  # (2017's runs through wine off Windows)
         raise ForkError(f"this game builds with Visual C++ {compiler}, which needs what this computer lacks: {problem}")
     args = args or tool_args()
-    ensure_ghidra(log)
     pe = read_pe(game.read_bytes())
     modules, left_out = find_modules(game, pe)
-    if modules or left_out:
+    if modules or left_out:  # (before check_wine: its error may name one of them)
         log(f"the game's own DLLs beside {game.name}: {', '.join(m.rel for m in modules) or 'none'}")
     for line in left_out_lines(left_out):
         log(line)
+    # (the program's and its DLLs' compilers of the user's own that wine runs: wine's lack is said and the app's
+    # prefix made before Ghidra is installed or run, as a pack's are before it's downloaded and when it's installed)
+    check_wine(wine_compilers(compiler, own, modules, args), log)
+    ensure_ghidra(log)
     log(f"analysing {game.name} with Ghidra (finds every function; a big game takes a few minutes)")
     found = ghidra.functions(game)
     if not found:
@@ -3072,7 +3111,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     log(f"{sum(map(len, groups.values()))} functions; {info['compiler_why']}: Visual C++ {compiler}")
     plan = plan(pe, [f for fns in groups.values() for f in fns]) if plan is not None else {}
     cl_flags = plan.get("cl_flags", cl_flags)
-    pes, own = {"": pe}, {}
+    pes, file_compilers = {"": pe}, {}
     debugs = [debug.info] if debug is not None else []
     real = debug_names(debug.info, [f for fns in groups.values() for f in fns]) if debug is not None else {}
     taken = {re.sub(r"^[_@]|@\d+$", "", f.name) for fns in groups.values() for f in fns} | set(real.values())
@@ -3110,8 +3149,8 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
                 named += key.startswith("func_")
         version_of = m.built.pack_version
         if version_of != compiler:  # a DLL built by another Visual C++ than the program builds with its own
-            if version_of in own_versions(args) or (toolchains.path(compiler_pack(version_of)) / version_of).is_dir():
-                own.update({f"src/auto/{u}.cpp": version_of for u in made})
+            if dll_own(m, compiler, args) or (toolchains.path(compiler_pack(version_of)) / version_of).is_dir():
+                file_compilers.update({f"src/auto/{u}.cpp": version_of for u in made})
             else:
                 log(f"{m.rel} was built with {m.built.compiler}: its files build with Visual C++ {compiler} until "
                     f"{toolchains.get(compiler_pack(version_of)).name} is installed (Setup), then with try_compiler")
@@ -3153,7 +3192,8 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
             debugs[0].functions.update(more.functions)
             debugs[0].header = debugs[0].header or more.header
         write_debug(root, version, debugs[0])
-    _write_compilers(compilers_file(root, version), own)  # (the DLLs built by another Visual C++; the rest: its own)
+    # (the DLLs built by another Visual C++; the rest: its own)
+    _write_compilers(compilers_file(root, version), file_compilers)
     _write_compilers(flags_file(root, version), {})  # (set_frame_flags below: once the thunks are functions)
     if stubs := mark_exception_stubs(root, version):
         log(f"{stubs} of them are exception-handling code Visual C++ makes from the function they belong to: set aside")

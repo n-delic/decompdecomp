@@ -1896,6 +1896,109 @@ def test_a_2017_game_without_its_sdk_or_wine_says_so_before_ghidra_runs(tmp_path
     assert not (tmp_path / "project").exists()
 
 
+RICH_2008_HOTFIX = [(0x84, 30411, 300), (0x91, 30411, 1)]  # a 2008 hotfix build: its cl.exe runs under wibo
+RICH_2019 = [(0x109, 30137, 658), (0x104, 24234, 556), (0x105, 24215, 395), (0x102, 30137, 1)]  # 2019's: wine runs it
+
+
+def _own_copy_import(tmp_path, monkeypatch, files: dict[str, bytes],
+                     *copies: tuple[str, str]) -> tuple[Path, list[str]]:
+    """A game's files made by hand (its .exe and its DLLs: name -> a program's headers) and the user's Visual C++
+    copies, set up in Setup (`copies`: c2.dll's version, where the compiler is in the copy): (its .exe, the import's
+    configure.py arguments, as the app gives them). The import is stopped where it would install Ghidra
+    (ensure_ghidra raises "Ghidra stops here"): a test sees its checks, and none of its analysis."""
+    monkeypatch.setenv("DECOMPNET_TOOLCHAINS", str(tmp_path / "toolchains"))
+    for i, (build, layout) in enumerate(copies):
+        toolchains.install("visualcpp", folder=make_vc(tmp_path / f"vc{i}", build, layout), accept_license=True,
+                           log=lambda *_: None)
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+
+    def no_ghidra(log):
+        raise ForkError("Ghidra stops here")
+
+    monkeypatch.setattr(scratch_pe, "ensure_ghidra", no_ghidra)
+    return tmp_path / "game.exe", ["--msvc", str(tmp_path / "msvc"),
+                                   *scratch_pe.own_compiler_args(kits.compilers(("visualcpp",)))]
+
+
+@pytest.mark.parametrize("machine, rich, copy, name", [
+    (0x14C, RICH_2019, ("19.29.30137.0", "VC/bin"), "your Visual C++ 19.29.30137.0"),  # 2019: wibo can't run it
+    (0x8664, [(0x84, 30729, 300), (0x91, 30729, 1)], ("15.0.30729.1", "VC/bin/amd64"),
+     "your Visual C++ 15.0.30729.1 (64-bit)")])  # 2008's, hosted by a 64-bit cl.exe, for a 64-bit game
+def test_a_game_that_builds_with_an_own_copy_through_wine_needs_wine_before_ghidra_runs(
+        tmp_path, monkeypatch, machine, rich, copy, name):
+    """A copy of the user's own had none of a pack's checks (Setup only records its folder). Without wine the import
+    ran Ghidra over the whole game for minutes, then stopped at its first cl.exe; with wine and no pack that needs it,
+    nothing had made the app's prefix, and the first build's cl.exes all started wine on an empty one at once. Now
+    wine's lack is said first, and the prefix is made once, before Ghidra is installed or run."""
+    from decompnet import wine
+
+    game, args = _own_copy_import(tmp_path, monkeypatch, {"game.exe": _windows_program(machine=machine, rich=rich)},
+                                  copy)
+    monkeypatch.setattr(wine, "needed", lambda: True)
+    monkeypatch.setattr(wine, "find", lambda: None)
+    lacks = (f"this game builds with {name}, which needs what this computer lacks: it runs through wine on Linux and "
+             "macOS, and this computer has no wine. ")
+    with pytest.raises(ForkError, match=re.escape(lacks) + "(?:On a Mac:|On Linux:)"):
+        scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=args)
+    assert not (tmp_path / "project").exists()
+    made, said = [], []
+
+    def prepare(log=print, where=None):  # (its line is indented, as a pack's install log has it)
+        made.append(where)
+        log("  preparing wine for the Windows compilers (once; up to a minute): its own prefix in /x")
+
+    monkeypatch.setattr(wine, "problem", lambda what="": None)
+    monkeypatch.setattr(wine, "prepare", prepare)
+    with pytest.raises(ForkError, match="Ghidra stops here"):
+        scratch_pe.create(tmp_path / "project", game, log=said.append, args=args)
+    assert made == [None]  # the app's prefix, once
+    assert "preparing wine for the Windows compilers (once; up to a minute): its own prefix in /x" in said  # unindented
+    # (one wine can't make stops the import with the reason, as a pack's install does, not its first build)
+    def cannot(log=print, where=None):
+        raise RuntimeError("wine couldn't prepare its prefix in /x (wineboot exited with 1): out of disk")
+
+    monkeypatch.setattr(wine, "prepare", cannot)
+    with pytest.raises(ForkError, match=re.escape(f"this game builds with {name}, which runs through wine, and wine "
+                                                  "couldn't prepare its prefix in /x (wineboot exited with 1): out of "
+                                                  "disk")):
+        scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=args)
+
+
+def test_an_own_copy_wibo_runs_needs_no_wine_and_windows_needs_none(tmp_path, monkeypatch):
+    """Only a copy that wine runs is asked for wine, and only off Windows, which runs the compilers itself."""
+    from decompnet import wine
+
+    game, args = _own_copy_import(tmp_path, monkeypatch, {"game.exe": _windows_program(rich=RICH_2008_HOTFIX)},
+                                  ("15.0.30411.1", "VC/bin"), ("19.29.30137.0", "VC/bin"))
+    monkeypatch.setattr(wine, "needed", lambda: True)
+    monkeypatch.setattr(wine, "problem", lambda what="": pytest.fail("a copy wibo runs needs no wine"))
+    monkeypatch.setattr(wine, "prepare", lambda *a, **k: pytest.fail("a copy wibo runs needs no prefix"))
+    with pytest.raises(ForkError, match="Ghidra stops here"):
+        scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=args)
+    monkeypatch.setattr(wine, "needed", lambda: False)  # Windows
+    monkeypatch.setattr(wine, "problem", lambda what="": pytest.fail("Windows runs the compilers themselves"))
+    game.write_bytes(_windows_program(rich=RICH_2019))
+    with pytest.raises(ForkError, match="Ghidra stops here"):
+        scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=args)
+
+
+def test_a_dll_that_builds_with_an_own_copy_through_wine_needs_wine_before_ghidra_runs(tmp_path, monkeypatch):
+    """The files of a game's DLL build with a copy of the user's own when the user has the Visual C++ that built the
+    DLL: one wine runs is asked for wine too, before Ghidra analyses the program or the DLL."""
+    from decompnet import wine
+
+    files = {"game.exe": _windows_program(rich=RICH_2008_HOTFIX), "engine.dll": _windows_program(rich=RICH_2019)}
+    game, args = _own_copy_import(tmp_path, monkeypatch, files, ("15.0.30411.1", "VC/bin"), ("19.29.30137.0", "VC/bin"))
+    monkeypatch.setattr(wine, "needed", lambda: True)
+    monkeypatch.setattr(wine, "find", lambda: None)
+    with pytest.raises(ForkError, match=re.escape(
+            "the game's DLL engine.dll builds with your Visual C++ 19.29.30137.0, which needs what this computer "
+            "lacks: it runs through wine on Linux and macOS, and this computer has no wine. ")):
+        scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=args)
+    assert not (tmp_path / "project").exists()
+
+
 def test_whole_program_optimisation_is_named_and_a_mostly_ltcg_game_refused():
     mostly = scratch_pe.describe(_windows_program(rich=[(0x60, 3077, 100), (0x64, 3077, 300)]))
     assert (mostly.whole_program, mostly.compiled) == (300, 400)

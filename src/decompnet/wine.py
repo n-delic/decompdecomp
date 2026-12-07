@@ -4,12 +4,14 @@
 wibo runs Visual C++ 6.0 to 2010 by itself. 2017's cl.exe calls much more of Windows: under a patched wibo a hello
 world compiled but exited 99, and `#include <windows.h>` failed without a word, where an unmodified wine 9.0 built
 both targets correctly. So these compilers run through wine, which the user installs (it's big, and their system
-keeps it updated); a pack that needs it says how to get it before it's downloaded (toolchains.runtime_error).
+keeps it updated); a pack that needs it says how to get it before it's downloaded (toolchains.runtime_error), and
+so does an import whose game builds with a copy of the user's own that wine runs, before Ghidra runs
+(consoles/pc/scratch.py, check_wine).
 
 What's here is the app's own, never the user's ~/.wine:
 - a wine prefix in decompdecomp's data folder (prefix; a development copy's of its own, so the two never stop each
-  other's wine server), created once when the pack is installed (prepare: wineboot takes a few seconds to a minute),
-  without the Mono and Gecko installers wine would offer;
+  other's wine server), created once when the pack is installed or at such an import (prepare: wineboot takes a few
+  seconds to a minute), without the Mono and Gecko installers wine would offer;
 - a wine server kept between compiles (`wineserver -p600`, started by the projects' tools/compile.py before a
   compile): a compile takes ~0.2 s instead of the ~2.7 s of starting wine each time. It leaves by itself ten
   minutes after its last compile, however the app ended, and at once when the app quits (stop). It's started with
@@ -28,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 from decompnet.hostenv import NO_WINDOW
@@ -46,6 +49,9 @@ PLACES = (*PACKAGE_BINS,
 # prefix is made (a dialog nobody answers: cl.exe needs neither)
 QUIET = {"WINEDEBUG": "-all", "WINEDLLOVERRIDES": "mscoree,mshtml="}
 PREPARE_SECONDS = 600  # wineboot on a slow computer: a minute measured in a 2-core workspace
+# one prefix made at a time (prepare): a 2017 pack's install and an import of a game that builds with a copy wine runs
+# can both reach it, and two wineboots on one empty prefix race as the first build's cl.exes did
+_PREPARING = threading.Lock()
 
 
 def needed() -> bool:
@@ -160,32 +166,35 @@ def stop(where: Path | None = None) -> None:
 
 
 def prepare(log=print, where: Path | None = None) -> Path:
-    """The prefix, made if it isn't yet (wineboot), with its server running. Raises RuntimeError if wine can't."""
+    """The prefix, made if it isn't yet (wineboot), with its server running. Raises RuntimeError if wine can't. One
+    at a time (_PREPARING): a second caller waits, then finds the prefix made."""
     if why := problem():
         raise RuntimeError(why)
     wine = find()
     where = where or prefix()
-    if not (where / "system.reg").is_file():
-        log(f"  preparing wine for the Windows compilers (once; up to a minute): its own prefix in {where}")
-        where.parent.mkdir(parents=True, exist_ok=True)
-        # its output to a file, not a pipe: the server and services wineboot starts outlive it, holding what it was
-        # given. wine writes the registry (system.reg) when its server stops: that server, started by wineboot, stops
-        # a few seconds after it, and is waited for (-w) before the one that stays starts
-        quiet = {"stdin": subprocess.DEVNULL, "creationflags": NO_WINDOW}
-        with tempfile.TemporaryFile() as said:
-            try:
-                # under the memory cap, as every heavy tool (limits.py): wineboot starts wine's services too
-                done = subprocess.run(limits.capped([wine, "wineboot", "--init"]), env=environment(where),
-                                      stdout=said, stderr=said, timeout=PREPARE_SECONDS, **quiet)
-                if (ws := server(wine)) is not None:
-                    subprocess.run([ws, "-w"], env=environment(where), stdout=said, stderr=said, timeout=60, **quiet)
-            except (OSError, subprocess.TimeoutExpired) as error:
-                raise RuntimeError(f"wine couldn't prepare its prefix in {where}: {error}") from None
-            said.seek(0)
-            tail = said.read().decode(errors="replace").strip()[-600:]
-        if done.returncode or not (where / "system.reg").is_file():
-            raise RuntimeError(f"wine couldn't prepare its prefix in {where} (wineboot exited with {done.returncode}): "
-                               f"{tail}")
+    with _PREPARING:
+        if not (where / "system.reg").is_file():
+            log(f"  preparing wine for the Windows compilers (once; up to a minute): its own prefix in {where}")
+            where.parent.mkdir(parents=True, exist_ok=True)
+            # its output to a file, not a pipe: the server and services wineboot starts outlive it, holding what it
+            # was given. wine writes the registry (system.reg) when its server stops: that server, started by
+            # wineboot, stops a few seconds after it, and is waited for (-w) before the one that stays starts
+            quiet = {"stdin": subprocess.DEVNULL, "creationflags": NO_WINDOW}
+            with tempfile.TemporaryFile() as said:
+                try:
+                    # under the memory cap, as every heavy tool (limits.py): wineboot starts wine's services too
+                    done = subprocess.run(limits.capped([wine, "wineboot", "--init"]), env=environment(where),
+                                          stdout=said, stderr=said, timeout=PREPARE_SECONDS, **quiet)
+                    if (ws := server(wine)) is not None:
+                        subprocess.run([ws, "-w"], env=environment(where), stdout=said, stderr=said, timeout=60,
+                                       **quiet)
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    raise RuntimeError(f"wine couldn't prepare its prefix in {where}: {error}") from None
+                said.seek(0)
+                tail = said.read().decode(errors="replace").strip()[-600:]
+            if done.returncode or not (where / "system.reg").is_file():
+                raise RuntimeError(f"wine couldn't prepare its prefix in {where} (wineboot exited with "
+                                   f"{done.returncode}): {tail}")
     # no server is started here: wine's idle countdown (-p600) only begins once a wine program has run and ended, so
     # a server nothing used would stay for good (measured: wine 9.0). The first compile starts it (tools/compile.py)
     return where
