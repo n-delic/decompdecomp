@@ -179,7 +179,10 @@ def mark_ninja_stale(root: Path, *inputs: Path) -> None:
         return
     newest = max((p.stat().st_mtime_ns for p in inputs if p.exists()), default=0)
     if newest and ninja_st.st_mtime_ns >= newest:
-        os.utime(ninja, ns=(ninja_st.st_atime_ns, max(0, newest - STALE_OFFSET_NS)))
+        try:
+            os.utime(ninja, ns=(ninja_st.st_atime_ns, max(0, newest - STALE_OFFSET_NS)))
+        except OSError:  # a read-only or locked build.ninja skips backdating rather than failing the write
+            pass
 
 
 def _descendants(pid: int) -> list[int]:

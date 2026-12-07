@@ -24,8 +24,8 @@ from .elfobj import FunctionObj, Reloc, extract_function
 from .project import compiler_config, compiler_for
 from .store import Store
 
-CLAIM_TTL = 30 * 60
 SECONDS_PER_MINUTE = 60
+CLAIM_TTL = 30 * 60
 # A function an agent just released goes to the back of the queue for this long, for every agent: the next one
 # starts on something fresh instead of passing the same function back and forth. Asked for by name, it comes at once.
 # For agents of the released one's model family it stays at the back until the shared header or the compiler changes

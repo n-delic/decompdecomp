@@ -134,13 +134,11 @@ def test_generated_pc_builds_quote_paths_and_only_process_successful_objects(tmp
     compilers.write_text("{}\n")
     subprocess.run([sys.executable, str(root / "tools/configure.py"), "TEST", "--msvc", str(compiler_root)],
                    check=True, capture_output=True, timeout=30)
-    compilers.write_text(json.dumps({"src/auto/sample.cpp": "7.1"}))
-    mark_ninja_stale(root, compilers)
+    scratch_pe.set_file_compiler(root, "TEST", "src/auto/sample.cpp", "MSVC/7.1", "MSVC/6.0")
     ok, output = project.run(["ninja", "all_source"], log=lambda _: None, timeout=30)
     assert ok, output
     assert "/I" + str(compiler_root / "7.1/Include") in record.read_text(encoding="utf-8-sig").splitlines()
-    compilers.write_text(json.dumps({"src/auto/sample.cpp": "9.9"}))
-    mark_ninja_stale(root, compilers)
+    scratch_pe.set_file_compiler(root, "TEST", "src/auto/sample.cpp", "MSVC/9.9", "MSVC/6.0")
     ok, output = project.run(["ninja", "all_source"], log=lambda _: None, timeout=30)
     assert not ok and "Visual C++ 9.9 isn't in" in output, output
 
@@ -171,6 +169,16 @@ def test_set_file_compiler_rebuilds_even_within_same_clock_tick(tmp_path, monkey
     os.utime(root / "build.ninja", ns=(same, same))
     mark_ninja_stale(root, compilers)
     assert (root / "build.ninja").stat().st_mtime_ns < same
+    # A read-only or locked build.ninja skips backdating rather than failing set_file_compiler.
+    future = time.time() + 2
+    os.utime(root / "build.ninja", (future, future))
+    utime_calls = []
+    def locked_utime(*args, **kwargs):
+        utime_calls.append(args)
+        raise OSError("locked")
+    monkeypatch.setattr(os, "utime", locked_utime)
+    scratch_pe.set_file_compiler(root, "TEST", "src/auto/sample.cpp", "MSVC/6.0", "MSVC/6.0")
+    assert utime_calls and json.loads(compilers.read_text(encoding="utf-8")) == {}
 
 
 def test_a_32_bit_games_project_is_offered_32_bit_compilers_only(tmp_path, monkeypatch):
@@ -302,8 +310,8 @@ def test_visual_cpp_2017_files_build_through_wine_with_windows_paths(tmp_path, m
     subprocess.run(configure, cwd=root, check=True, capture_output=True, timeout=30)
     assert "--wine" not in (root / "build.ninja").read_text().split("rule cl", 1)[0]
     project = ForkProject(root)
-    compilers.write_text(json.dumps({"src/auto/new.cpp": "14.16"}))  # (what Settings and try_compiler do)
-    mark_ninja_stale(root, compilers)
+    # what Settings and try_compiler do
+    scratch_pe.set_file_compiler(root, "TEST", "src/auto/new.cpp", "MSVC/14.16", "MSVC/6.0")
     ok, output = project.run(["ninja", "all_source"], log=lambda _: None, timeout=30)
     assert not ok and "DECOMPNET_WINE_PREFIX" in output or "has no wine" in output, output  # (no pack: no wine yet)
     for tid in ("msvc2015", "winsdk-10.0.17763"):  # the pack is installed now

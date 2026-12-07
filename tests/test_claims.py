@@ -585,6 +585,9 @@ def test_nothing_to_claim_reports_full_lease_on_coarse_and_fine_clocks(tmp_path,
     assert network.minutes_left(1800.0, 0.0) == 30
     assert network.minutes_left(1741.0, 0.0) == 30
     assert network.minutes_left(1740.0, 0.0) == 29
+    assert network.minutes_left(59.0, 0.0) == 1
+    assert network.minutes_left(1.0, 0.0) == 1
+    assert network.minutes_left(0.5, 0.0) == 0
     assert network.minutes_left(0.0, 5.0) == 0
 
 
