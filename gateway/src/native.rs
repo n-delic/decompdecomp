@@ -777,7 +777,7 @@ fn list_functions(db: &Connection, project: &Project, arguments: &Value) -> Opti
     let sql = format!(
         "SELECT f.name, f.vram, f.n_insns, f.status, f.best_score, a.name AS claimed_by FROM functions f \
          LEFT JOIN claims c ON c.function_id=f.id LEFT JOIN agents a ON a.id=c.agent_id \
-         WHERE f.project_id=?{filter} ORDER BY f.vram LIMIT ?"
+         WHERE f.project_id=? AND f.gone_mark IS NULL{filter} ORDER BY f.vram LIMIT ?"
     );
     let found = if status == "all" {
         rows(db, &sql, &[&project.id, &limit])?

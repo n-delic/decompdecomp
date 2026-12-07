@@ -1023,12 +1023,14 @@ class BriefMixin:
         if (fork := self.fork_slug(project)):
             return self.forks.list_functions(fork, status, limit)
         proj = self._project(project)
+        # Entries a boundary decision archived (gone_mark: stray words, padding) are no functions any more: they
+        # can't be claimed, so listing them as open sent agents after words nobody may work on.
         where = "" if status == "all" else " AND f.status=?"
         args = [proj["id"]] + ([] if status == "all" else [status])
         rows = self.project_store(proj['id']).all(
             f"SELECT f.name, f.vram, f.n_insns, f.status, f.best_score, a.name AS claimed_by FROM functions f "
             f"LEFT JOIN claims c ON c.function_id=f.id LEFT JOIN agents a ON a.id=c.agent_id "
-            f"WHERE f.project_id=?{where} ORDER BY f.vram LIMIT ?", *args, limit)
+            f"WHERE f.project_id=? AND f.gone_mark IS NULL{where} ORDER BY f.vram LIMIT ?", *args, limit)
         if not rows:
             return f"No {status} functions."
         return "\n".join(f"- {r['name']} @0x{r['vram']:08X}: {r['n_insns']} insns, {r['status']}"
