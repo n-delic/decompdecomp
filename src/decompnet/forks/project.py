@@ -165,6 +165,24 @@ def _said(out: list[str]) -> str:
 _NO_WORK = "ninja: no work to do."  # what ninja says when everything asked for is built
 UNIT_SECONDS = 600  # a unit's build, at most (a run of several builds them side by side: the same)
 OUTPUT_SECONDS = 30  # after a step ends, how long its output may go on
+STALE_OFFSET_NS = 1_000_000_000  # backdate build.ninja by 1 s so even 1-s FS clocks see a newer input
+
+
+def mark_ninja_stale(root: Path, *inputs: Path) -> None:
+    """Keep build.ninja strictly older than `inputs` after writing one: on Windows (15.6 ms clock) or Linux (coarse
+    FS ticks), writing file_compilers.json or configure.py right after configure ran can leave both with the same
+    mtime, so ninja's generator check (`input > build.ninja`) skips regenerating (#341)."""
+    ninja = root / "build.ninja"
+    try:
+        ninja_st = ninja.stat()
+    except OSError:
+        return
+    newest = max((p.stat().st_mtime_ns for p in inputs if p.exists()), default=0)
+    if newest and ninja_st.st_mtime_ns >= newest:
+        try:
+            os.utime(ninja, ns=(ninja_st.st_atime_ns, max(0, newest - STALE_OFFSET_NS)))
+        except OSError:  # a read-only or locked build.ninja skips backdating rather than failing the write
+            pass
 
 
 def _descendants(pid: int) -> list[int]:

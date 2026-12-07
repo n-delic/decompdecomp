@@ -55,7 +55,7 @@ from decompnet.hostenv import NO_WINDOW
 
 from ... import kits, toolchains, wine
 from ...arch import x86 as x86_arch
-from ...forks.project import ForkError, ForkProject
+from ...forks.project import ForkError, ForkProject, mark_ninja_stale
 from . import debuginfo
 
 UNIT_BYTES = 0x1000
@@ -2534,6 +2534,8 @@ def _write_compilers(path: Path, found: dict[str, str]) -> None:
     tmp = path.with_suffix(".tmp")  # a build reading it meanwhile sees the old map or the new one, never half
     tmp.write_text(json.dumps(dict(sorted(found.items())), indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
+    if len(path.parents) > 2:
+        mark_ninja_stale(path.parents[2], path)
 
 
 def set_file_compiler(root: Path, version: str, source: str, compiler: str, default: str) -> None:
@@ -2564,6 +2566,7 @@ def set_own_compiler(root: Path, manifest: dict, compiler: str, sources: list[st
     cfg = root / "tools" / "configure.py"
     cfg.write_text(re.sub(r'^MSVC_VERSION = "[^"]*"', f'MSVC_VERSION = "{new}"', cfg.read_text(encoding="utf-8"),
                           count=1, flags=re.M), encoding="utf-8")
+    mark_ninja_stale(root, path, cfg)
     (root / ".decomp.wtf.json").write_text(json.dumps({**manifest, "compiler": compiler}, indent=2), encoding="utf-8")
     return [path.relative_to(root).as_posix(), "tools/configure.py", ".decomp.wtf.json"]
 
