@@ -333,9 +333,13 @@ The gateway deduplicates pending calls by connection, tool and arguments.
   that lives until `release`; never register your own pid (`DECOMP_REPAIR_HOLDER_PID` is ignored: a claim-renewal pid
   exits at the match, and slots were taken over with modules still uncommitted). A held slot is taken over only when
   its claim is stale: older than a day, made before the last boot, its branch's PR merged or closed, or its keeper
-  gone; `warm_repair.sh list` says why. Unpushed commits and uncommitted files of the old branch are kept on
-  `stale/<branch>-<time>` in that slot; if `warm_repair.sh check "$dr" feat/<name>` fails, recover from there in a new
-  slot. Don't copy a slot's `target/` elsewhere or set `CARGO_TARGET_DIR`: the
+  gone; `warm_repair.sh list` says why. Even then a slot with uncommitted files or unpushed commits is never taken:
+  `claim` prints `refused slot N ...` with what is in it and moves on, and only a person frees it
+  (`warm_repair.sh abandon <dir>`, which keeps that work on `stale/<branch>-<time>`). `check` and `git` restart a
+  keeper that was killed. Never kill a keeper or any process by pattern (`pkill -f "sleep 86400"` killed other
+  sessions' holders): kill only a pid you started. Never `git add -A` (or `git add .`) in a slot: add the files you
+  changed by name, so another change or build output never rides along. If `warm_repair.sh check "$dr" feat/<name>`
+  fails, claim a new slot and look for your work on `stale/feat/<name>-*`. Don't copy a slot's `target/` elsewhere or set `CARGO_TARGET_DIR`: the
   incremental cache only works at the slot's own path.
 - **In the primary checkout, never `git pull`/`checkout`/`stash`, `uv sync`, or create branches**: the user's live
   app runs from its `.venv`, and a pull leaves the source ahead of it (the app's judge-worker then failed to import

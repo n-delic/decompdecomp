@@ -52,6 +52,12 @@ Brief template notes (for a Haiku or any list-based agent):
   user that the user did not state (no "as you asked" for a rule you invented); the user's preferences are: merge PRs
   right after creating them, and never restart or update their running app.
 
+- Repo-changing matchers take decomp-repair worktrees from the warm slots (`scripts/warm_repair.sh claim`, match-function
+  skill): tell them the claim starts its own keeper (never pass a pid, never kill a keeper), a slot with uncommitted
+  files or unpushed commits is never taken over (`claim` says `refused slot N` and moves on; only you or the user free
+  one with `warm_repair.sh abandon <dir>`, which keeps the work on a `stale/` branch), never `pkill` by pattern
+  (`pkill -f "sleep 86400"` killed other agents' holders), and never `git add -A` in a slot.
+
 Wording traps that cost runs: "claim exactly once" made agents refuse to release enormous functions — say "release
 and re-claim once"; telling agents to tidy before the final try wasted time — polishing does that.
 

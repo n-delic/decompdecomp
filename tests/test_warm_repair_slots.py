@@ -127,14 +127,20 @@ def test_git_and_release_refuse_a_slot_the_caller_no_longer_holds(env):
     run(env, "release", dr, "feat/b")
 
 
-def test_takeover_keeps_uncommitted_files_on_a_backup_branch(env):
+def test_stale_slot_with_work_is_refused_and_only_abandon_frees_it(env):
+    """A slot was taken over from a live holder, losing its uncommitted module: work in a slot is never taken."""
     dr = Path(run(env, "claim", "feat/a").stdout.strip())
     (dr / "a.txt").write_text("edited\n")
     (dr / "new.rs").write_text("module\n")
     (dr / "target").mkdir()
     (dr / "target" / "big").write_text("cache\n")
     env["DECOMP_REPAIR_BOOT_EPOCH"] = str(int(time.time()) + 100)
+    assert "[work: 2 uncommitted file(s)" in run(env, "list").stdout
     r = run(env, "claim", "feat/b")
+    assert "refused slot 1" in r.stderr and "still has work in it" in r.stderr
+    assert r.stdout.strip().endswith("/2/dr")
+    assert (dr / "new.rs").read_text() == "module\n" and run(env, "check", str(dr), "feat/a", check=False).returncode == 0
+    r = run(env, "abandon", str(dr))
     assert "feat/a and its uncommitted files on branch stale/feat/a-" in r.stderr
     backup = subprocess.run([*GIT, "-C", str(dr), "branch", "--list", "stale/*", "--format=%(refname:short)"],
                             capture_output=True, text=True, check=True).stdout.strip()
@@ -144,6 +150,37 @@ def test_takeover_keeps_uncommitted_files_on_a_backup_branch(env):
     shown = subprocess.run([*GIT, "-C", str(dr), "show", f"{backup}:a.txt"], capture_output=True, text=True).stdout
     assert shown == "edited\n"
     assert not (dr / "new.rs").exists() and (dr / "target" / "big").exists()
+    assert "1/dr: free" in run(env, "list").stdout
+
+
+def test_unpushed_commit_blocks_a_takeover(env):
+    dr = Path(run(env, "claim", "feat/a").stdout.strip())
+    (dr / "b.txt").write_text("b\n")
+    subprocess.run([*GIT, "-C", str(dr), "add", "b.txt"], check=True)
+    subprocess.run([*GIT, "-C", str(dr), "commit", "-qm", "work"], check=True)
+    env["DECOMP_REPAIR_BOOT_EPOCH"] = str(int(time.time()) + 100)
+    r = run(env, "claim", "feat/b")
+    assert "refused slot 1" in r.stderr and "1 unpushed commit(s)" in r.stderr
+
+
+def test_abandon_refuses_a_live_claim(env):
+    dr = run(env, "claim", "feat/a").stdout.strip()
+    r = run(env, "abandon", dr, check=False)
+    assert r.returncode == 1 and "live claim" in r.stderr
+
+
+def test_holder_working_restarts_a_killed_keeper(env):
+    dr = run(env, "claim", "feat/a").stdout.strip()
+    pid = keeper(env)
+    os.kill(pid, 9)
+    for _ in range(50):
+        if not alive(pid):
+            break
+        time.sleep(0.1)
+    r = run(env, "git", dr, "feat/a", "status", "--short")
+    assert "started a new one" in r.stderr
+    assert keeper(env) != pid and alive(keeper(env))
+    assert "[stale:" not in run(env, "list").stdout
 
 
 def test_merged_pr_makes_a_claim_stale_but_only_if_closed_after_the_claim(env):
@@ -159,13 +196,13 @@ def test_merged_pr_makes_a_claim_stale_but_only_if_closed_after_the_claim(env):
     assert "[stale:" not in run(env, "list").stdout
 
 
-def test_takeover_keeps_unpushed_commits_on_a_backup_branch(env):
+def test_abandon_keeps_unpushed_commits_on_a_backup_branch(env):
     dr = Path(run(env, "claim", "feat/a").stdout.strip())
     (dr / "work.txt").write_text("mine\n")
     subprocess.run([*GIT, "-C", str(dr), "add", "."], check=True)
     subprocess.run([*GIT, "-C", str(dr), "commit", "-qm", "work"], check=True)
     env["DECOMP_REPAIR_BOOT_EPOCH"] = str(int(time.time()) + 100)
-    r = run(env, "claim", "feat/b")
+    r = run(env, "abandon", str(dr))
     assert "kept 1 unpushed commit(s) of feat/a on branch stale/feat/a-" in r.stderr
     branches = subprocess.run(
         [*GIT, "-C", str(dr), "branch", "--list", "stale/*"], capture_output=True, text=True, check=True
