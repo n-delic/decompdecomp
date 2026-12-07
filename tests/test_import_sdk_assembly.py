@@ -499,6 +499,8 @@ def test_owned_linked_runtime_identity_and_changed_bytes():
      'b5d6c40b2bf131801c76b7b79742c00e889d4a75d2421e4170b0f9347b1c4015'),
     ('d2fb7f03a895a0c2c61de58c63af9b2db2439c75',
      'e84a336c930ad662e6d7934775bf971486654b8051a1c107e9f0aaf5aa3e99a8'),
+    ('9672fa010a06adf01074c9720ee46031f5d9e101',
+     'e02ecfdc362762324920395e3509c153a943d4ad265a6b57028051ebaea8cb34'),
 ])
 def test_other_relocated_division_builds_are_image_bound(image, digest):
     from decompnet.consoles.n64 import sdk_linked

@@ -43,6 +43,13 @@ _KNOWN = {
     'd2fb7f03a895a0c2c61de58c63af9b2db2439c75': {
         'e84a336c930ad662e6d7934775bf971486654b8051a1c107e9f0aaf5aa3e99a8': ('__udivmoddi4', 1596),
     },
+    # An N64 racing game's SN GCC 2.7.2 build (0001, -O2): rebuilt from libgcc2.c's __udivmoddi4 with SN cc1n64 and
+    # asn64, all 399 words agree apart from the unlinked jumps and clz-table addresses, and the referenced 256-byte
+    # table is the known one. Its umul_ppmm is a multu/mflo/mfhi asm (mflo before mfhi), which no C reproduces, so
+    # agents spent 240 compiles on it as C (best 4465) before it was found.
+    '9672fa010a06adf01074c9720ee46031f5d9e101': {
+        'e02ecfdc362762324920395e3509c153a943d4ad265a6b57028051ebaea8cb34': ('__udivmoddi4', 1596),
+    },
     # libgcc2.c's __umoddi3 and __divdi3 as SN GCC 2.8.1 built them, with __udivmoddi4 inlined and each body's own
     # reference to a clz table. Told by their only callers, libultra's own C: _Litob indexes its digit table with the
     # `%` of an unsigned long long through the first, and lldiv's quotient is the `/` of two long longs through the
