@@ -1138,7 +1138,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | C++ classes from the code (`get_class`) | ✓ | ✓ | ✓ | — | — | ✓ | — | — | ✓ (named by RTTI where the program has it) | ✓ (RTTI where the program has it) | — no RTTI reader for PPC64 yet | — | — |
 | Struct layouts from loads and stores (`guess_struct`) | ✓ | ✓ | ✓ | — | — | ✓ | — | — | ✓ | ✓ | — no PPC64 field reader yet | — | — |
 | The game's own debug symbols: names, types, prototypes | — | — | ✓ symbol table, STABS, DWARF 1; the compiler of each object file | names (types and prototypes: —) | — | ✓ symbol table, DWARF 1 | — | — | ✓ PDB (Visual C++ 6.0's PDB 2.0, MSF 7.00), linker map, COFF symbols (64-bit games': untested) | — (an XBE has none) | — not read yet | — | — |
-| Twins across your games | ✓ | ✓ | ✓ | ✓ | — | ✓ | — | ✓ (between project-mode games; not run on two GameCube games yet) | ✓ (between PC projects) | ✓ (as PC's; not run on two Xbox games yet) | ✓ shared, not run on a game | ✓ (between project-mode games; not run on two DS games yet) | — |
+| Twins across your games | ✓ (also under the donor's profile) | ✓ (also under the donor's profile) | ✓ (also under the donor's profile) | ✓ | — | ✓ | — | ✓ (between project-mode games; not run on two GameCube games yet; — donor's profile) | ✓ (between PC projects; — donor's profile) | ✓ (as PC's; not run on two Xbox games yet) | ✓ shared, not run on a game | ✓ (between project-mode games; not run on two DS games yet; — donor's profile) | — |
 | Cross-game C++ constructor entry replay | ✓ N64 overlays; — main ROM | — | — | — | — | — | — | — | — | — | — | — | — owned builds planned |
 | Cross-game switch-label recovery | ✓ N64 overlays; — main ROM | — | — | — | — | — | — | — | — | — | — | — | — owned builds planned |
 | Find imported donor code inside a merged function during manual search | ✓ MIPS ROM target | ✓ shared MIPS path | ✓ shared MIPS path | ✓ shared MIPS path | — separate owned build | ✓ shared MIPS path | — ARM/Thumb boundary reader planned | — separate owned build | — separate owned build | — separate owned build | — | — separate owned build | ✓ verified ELF donor to MIPS ROM |
@@ -1491,6 +1491,15 @@ and no matched-neighbours section in the brief either (`app/matched_neighbours.p
 the MIPS instruction look-alikes and, for the shape of a mismatched region, the functions' assembly text); GBA, PS3 and
 PS4 have no look-alike reader for it. Project mode would need its objects' disassembly stored per function for the
 shape search; the brief does not run the shape search yet (it has no candidate's rows when it is written).
+
+### A donor's own compiler profile across games, in project mode
+
+A ROM function whose identical match in another game misses under its own profile is judged once more under the
+donor's recorded profile (`match_library.donor_profile_trial`); an exact result becomes this function's own profile
+when the project lets compiler changes apply themselves, otherwise a note (never a range). Project mode (GameCube/Wii,
+PC, Xbox, DS) builds each source file with its own compiler and has no per-function profile to adopt, so it gets the
+own-profile trial only: — there until a per-function build adapter exists. Fresh matches are offered to the other
+active games' identical open functions in every mode (`match_library.offer`).
 
 ### Float constants written as literals beyond MIPS ROM projects
 

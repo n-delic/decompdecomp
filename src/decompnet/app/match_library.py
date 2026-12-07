@@ -73,6 +73,9 @@ class Library:
         self.path = Path(net.store.path).parent / 'match-library.sqlite3'
         from ..writer_gate import WriterGate
         self.writer_gate=WriterGate(self.path)
+        self._propagate_lock=threading.Lock()
+        self._propagate_queue=[]
+        self._propagating=False
         # No connection is shared between threads or held open by idle projects.
         with self.connect(write=True) as db:
             db.executescript(SCHEMA)
@@ -255,9 +258,85 @@ class Library:
                 def publish():
                     try:self.write([item])
                     except (sqlite3.Error, OSError):log.exception('Could not archive verified match; startup will retry')
+                    else:self.propagate(item)
                 self.net.project_store(proj['id']).after_commit(publish)
         except Exception:  # archiving must never turn a committed exact verdict into a judge failure
             log.exception('Could not snapshot verified match for the local library')
+
+    def propagate(self, item):
+        """A fresh match offered to the identical open functions of the user's other active games, in the background.
+
+        The library was only searched by a game's own full pass (when its agents start) and by the searches the
+        user starts, so a function matched in one game was never offered to a game whose agents were already
+        running: an N64 function sat at 6530 after 1257 attempts with an identical match in another game, and no
+        transfer record showed it was ever tried. Only projects in use (project_activity.active) are looked at; one
+        thread, one trial at a time, under the maintenance slot."""
+        # Only in the app, which knows which projects are in use: an engine without that policy (scripts, tests)
+        # would count every project as active.
+        if not item or item.get('fingerprint') is None or getattr(self.net, 'project_activity', None) is None:
+            return
+        key = (item['arch'], int(item['big']), item['fingerprint'], item['size'], item['game'])
+        with self._propagate_lock:
+            if key in self._propagate_queue:
+                return
+            self._propagate_queue.append(key)
+            if self._propagating:
+                return
+            self._propagating = True
+        threading.Thread(target=self._propagate_work, daemon=True, name='match-library-propagate').start()
+
+    def _propagate_work(self):
+        from .workers import lower_priority
+        lower_priority()
+        try:
+            while True:
+                with self._propagate_lock:
+                    if not self._propagate_queue:
+                        self._propagating = False
+                        return
+                    key = self._propagate_queue.pop(0)
+                try:
+                    self.offer(*key)
+                except Exception as error:  # one odd project must not stop the queue
+                    log.info('match library: offering a new match failed: %s', error)
+        finally:
+            with self._propagate_lock:
+                self._propagating = False
+
+    def offer(self, processor, big, fingerprint, size, game) -> int:
+        """Trials of one fingerprint's verified C on the identical open functions of every other active game."""
+        from . import maintenance
+        from .project_activity import active
+        from .shared_reuse import machine
+        from .twins import transfer_min_bytes
+        net = self.net
+        twins = getattr(net, 'twins', None)
+        if twins is None:
+            return 0
+        matched = 0
+        for catalog in net.store.all('SELECT id,slug FROM projects ORDER BY id'):
+            if catalog['slug'] in net.links or not active(net, catalog['slug']):
+                continue
+            proj = net.project_store(catalog['id']).one('SELECT * FROM projects WHERE id=?', catalog['id'])
+            if proj is None or self.game_key(proj) == game or not Path(proj['root']).is_dir():
+                continue
+            if machine(net, proj) != (processor, bool(big)):
+                continue
+            prints = twins.prints(proj)
+            wanted = [fid for fid, p in prints.items() if p.key == fingerprint and p.size == size and not p.asm
+                      and p.size >= transfer_min_bytes(None)]
+            if not wanted:
+                continue
+            store = net.project_store(proj['id'])
+            context = _ReuseContext(self, twins, proj, None)
+            for fid in wanted:
+                if store.one("SELECT 1 FROM functions WHERE id=? AND status='open'", fid) is None:
+                    continue
+                with maintenance.slot() as ready:
+                    if ready is False:
+                        return matched
+                    matched += context.trial(fid)
+        return matched
 
     def archive_project(self, proj, log=None, *, rows=None, progress=None, incremental=False):
         if rows is None:
@@ -699,6 +778,7 @@ class _ReuseContext:
         candidates=self.candidates(pb.key,pb.size)
         if donor_slug := (getattr(job, 'donor_slug', '') or None):
             candidates = [item for item in candidates if item['source_slug'] == donor_slug]
+        own=None
         if not self.fork:
             own=compiler_for(net.cfg(proj),b['vram'],b)
             own_flags=own['flags'].split() if isinstance(own['flags'],str) else own['flags']
@@ -720,12 +800,16 @@ class _ReuseContext:
             if header is None:
                 header=(net._context(proj['id'],b['unit']) or {'header':''})['header']
             source=_declared(item['header'],header,names,pa.name)+apply(item['source'],names)
-            key=twins._miss_key(source)
+            profile=donor_settings(item,own)
+            # A miss is remembered with the donor's profile when that is tried too: a miss cached by the own-profile
+            # try alone (or by a donor with another profile) is no reason to skip the donor's profile.
+            keyed=source if profile is None else source+'\n/* also with '+json.dumps(profile,sort_keys=True)+' */'
+            key=twins._miss_key(keyed)
             if key in tried:continue  # (the same C from another donor game: one compile says it)
             tried.add(key)
             # Misses are kept in the destination's own database; looking in the app's database found none, so
             # every search compiled every known miss again (28 candidates a function on one game).
-            if twins._missed(b['id'],source,project_id=proj['id']):
+            if twins._missed(b['id'],keyed,project_id=proj['id']):
                 count(job,cross_cached=1)
                 continue
             count(job,cross_candidates=1,cross_tried=1,**({'reuse_attempts':1} if self.bounded else {}))
@@ -737,6 +821,10 @@ class _ReuseContext:
                        donor=donor_name,donor_game=live['game'] if live else item['game'])
             outcome,why=twins._attempt_twin(self.agent,proj,{'name':donor_name},b,source,
                                           origin=' in '+item['game']+' (local match library)',theirs=self.fork)
+            if outcome=='miss' and profile is not None:
+                outcome,why=donor_profile_trial(net,self.agent,proj,b,source,profile,
+                                                donor=f"{donor_name} in {live['game'] if live else item['game']}",
+                                                own_why=why)
             with net.project_store(proj['id']).tx() as db:
                 db.execute('INSERT INTO library_transfers(project_id,function_id,source_game,source_name,source_slug,outcome,reason,created_at) VALUES(?,?,?,?,?,?,?,?)',
                            (proj['id'],b['id'],live['game'] if live else item['game'],donor_name,live['slug'] if live else '',outcome,why[:2000],time.time()))
@@ -747,3 +835,77 @@ class _ReuseContext:
                 count(job,cross_matched=1,**({'reuse_matched':1,'reuse_bytes':b['size']} if self.bounded else {}))
                 return 1
         return 0
+
+
+def donor_settings(item, own) -> dict | None:
+    """The donor's recorded profile when it differs from the function's own (ROM mode: `own` is None in project mode,
+    whose files carry their compilers and have no per-function profile to adopt)."""
+    if own is None:
+        return None
+    try:
+        theirs = json.loads(item['compiler'] or '{}')
+    except (TypeError, ValueError):
+        return None
+    flags = theirs.get('flags', [])
+    flags = flags.split() if isinstance(flags, str) else list(flags)
+    own_flags = own['flags'].split() if isinstance(own.get('flags'), str) else list(own.get('flags') or [])
+    if theirs.get('cmd') or own.get('cmd') or not theirs.get('toolchain'):
+        return None
+    if theirs['toolchain'] == own.get('toolchain') and flags == own_flags:
+        return None
+    return {'toolchain': theirs['toolchain'], 'flags': flags}
+
+
+def donor_profile_trial(net, agent, proj, fn, source, profile, *, donor, own_why=''):
+    """(match | miss, why) for the donor's C judged under the donor's own profile, after it missed under the
+    function's. An N64 KMC function sat at 6530 after 1257 attempts while another game's identical function was
+    matched: its C, renamed, scored 320 under this function's `-O2 -g` (two unfilled delay slots) and was exact
+    under the donor's `-O2`.
+
+    One compile measures it (lookalike_profiles.measure: scoped to this function, recording nothing). Exact only:
+    when the project lets proven compiler changes apply themselves (`auto_adjusts`) and the function has its place in
+    the ROM, lookalike_profiles.trial judges it again through the ordinary recorder, which publishes the profile for
+    this one function in the match's own transaction (`exact_match_inputs.publish`; the compiler panel lists it, and
+    applying the old profile there undoes it). Never a compiler range: a function with no ROM position, or a project
+    that keeps compiler changes for the user, gets a note instead. Refused while an agent holds the function."""
+    from .. import toolchains
+    from . import lookalike_profiles
+    settings = f"{profile['toolchain']} {' '.join(profile['flags'])}"
+    store = net.project_store(proj['id'])
+    current = store.one('SELECT * FROM functions WHERE id=?', fn['id'])
+    if current is None or current['status'] != 'open' or store.one('SELECT 1 FROM claims WHERE function_id=?', fn['id']):
+        return 'miss', own_why
+    if not toolchains.installed(profile['toolchain']):
+        return 'miss', own_why
+    note = f"/* identical to {donor} (matched), with its names changed by decompdecomp */\n"
+    try:
+        first = lookalike_profiles.measure(net, net.project_row(proj['slug'], sync=False), current, note + source, profile)
+    except (NetworkError, toolchains.ToolchainError) as error:
+        log.info('match library: %s under %s: %s', fn['name'], settings, error)
+        return 'miss', own_why
+    if first is None:
+        return 'miss', f'{own_why}; did not build with {settings}'[:2000]
+    if not first.exact:
+        return 'miss', f'{own_why}; score {first.score} with {settings}'[:2000]
+    fresh = net.project_row(proj['slug'], sync=False)
+    if current['rom_offset'] is not None and net.auto_adjusts(fresh):
+        outcome, why, _ = lookalike_profiles.trial(net, agent, fresh, current, note + source, profile, first=first, budget=0)
+        if outcome == 'match':
+            line = (f"Matched with {donor}'s C under its own profile, {settings} (this function only). The project "
+                    "page's compiler panel lists it; apply the old profile there to undo.")
+            try:
+                net.add_note(agent, proj['slug'], line, current['name'], score_before=current['best_score'], score_after=0)
+            except NetworkError:
+                pass
+            return 'match', ''
+        return 'miss', f'{own_why}; {why}'[:2000]
+    reason = ('it has no place in the ROM, and a profile could only be an address range'
+              if current['rom_offset'] is None else 'this project keeps compiler changes for you to apply')
+    line = (f"{donor}'s C, with its names changed, matches byte for byte under {settings} (that function's own "
+            f"profile), not under this one's. Not applied: {reason}. Setting that profile for this function alone "
+            "(the compiler panel) and judging this C again would match it.")
+    try:
+        net.add_note(agent, proj['slug'], line, current['name'], score_before=current['best_score'], score_after=0)
+    except NetworkError:
+        pass
+    return 'miss', f'{own_why}; exact with {settings}, not applied: {reason}'[:2000]

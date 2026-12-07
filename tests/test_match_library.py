@@ -686,3 +686,119 @@ def test_archive_batches_source_receipt_reads_without_loading_other_function_bod
     monkeypatch.setattr(net.store,'all',read)
     lib.archive_project(net.project_row('game1'))
     assert writes==[expected]
+
+
+def _donor_on_another_profile(net, lib, *, rom_offset=None, auto=True):
+    """game1's match archived under -O1; game2's identical function open, built with -O2."""
+    cfg = json.loads(net.project_row('game1')['config'])
+    cfg['compiler'] = {'toolchain': 'gcc', 'flags': ['-O1']}
+    with net.store.tx() as db:
+        db.execute("UPDATE projects SET config=? WHERE slug='game1'", (json.dumps(cfg),))
+    lib.archive_project(net.project_row('game1'))
+    cfg = json.loads(net.project_row('game2')['config'])
+    cfg['auto_compiler'] = auto
+    with net.store.tx() as db:
+        db.execute("UPDATE projects SET config=? WHERE slug='game2'", (json.dumps(cfg),))
+        db.execute("UPDATE functions SET status='open',rom_offset=? WHERE id=2", (rom_offset,))
+
+
+@pytest.fixture
+def donor_profile(library, monkeypatch):
+    from types import SimpleNamespace
+
+    from decompnet import toolchains
+    from decompnet.app import lookalike_profiles
+    net, lib = library
+    calls = {'own': 0, 'measured': [], 'trials': [], 'exact': True}
+    monkeypatch.setattr(toolchains, 'installed', lambda name: True)
+    def own(*args, **kwargs):
+        calls['own'] += 1
+        return 'miss', 'score 320'
+    monkeypatch.setattr(net.twins, '_attempt_twin', own)
+    def measure(net_, proj, fn, source, settings=None):
+        calls['measured'].append(settings)
+        return SimpleNamespace(exact=calls['exact'], score=0 if calls['exact'] else 40)
+    monkeypatch.setattr(lookalike_profiles, 'measure', measure)
+    def trial(net_, agent, proj, fn, source, settings=None, **kwargs):
+        calls['trials'].append((fn['id'], settings, kwargs.get('budget')))
+        return 'match', 'byte match', 1
+    monkeypatch.setattr(lookalike_profiles, 'trial', trial)
+    return net, lib, calls
+
+
+def test_donor_profile_is_tried_and_applied_for_that_function_only(donor_profile):
+    net, lib, calls = donor_profile
+    _donor_on_another_profile(net, lib, rom_offset=0x1000)
+    assert lib.reuse(net.twins, net.project_row('game2')) == 1
+    assert calls['own'] == 1
+    assert calls['measured'] == [{'toolchain': 'gcc', 'flags': ['-O1']}]
+    assert calls['trials'] == [(2, {'toolchain': 'gcc', 'flags': ['-O1']}, 0)]
+    assert 'compiler_ranges' not in net.cfg(net.project_row('game2'))
+    transfer = net.project_store(2).one('SELECT outcome FROM library_transfers WHERE function_id=2')
+    assert transfer['outcome'] == 'match'
+
+
+def test_donor_profile_without_rom_position_or_auto_changes_only_leaves_a_note(donor_profile):
+    net, lib, calls = donor_profile
+    _donor_on_another_profile(net, lib, rom_offset=None)
+    assert lib.reuse(net.twins, net.project_row('game2')) == 0
+    assert calls['trials'] == []
+    note = net.project_store(2).one("SELECT text FROM notes WHERE function_id=2 ORDER BY id DESC LIMIT 1")
+    assert '-O1' in note['text'] and 'no place in the ROM' in note['text']
+    assert 'compiler_ranges' not in net.cfg(net.project_row('game2'))
+
+
+def test_donor_profile_respects_projects_that_keep_compiler_changes(donor_profile):
+    net, lib, calls = donor_profile
+    _donor_on_another_profile(net, lib, rom_offset=0x1000, auto=False)
+    assert lib.reuse(net.twins, net.project_row('game2')) == 0
+    assert calls['trials'] == [] and calls['measured']
+
+
+def test_donor_profile_refused_while_an_agent_holds_the_function(donor_profile):
+    net, lib, calls = donor_profile
+    _donor_on_another_profile(net, lib, rom_offset=0x1000)
+    real = net.twins._attempt_twin
+    def claimed(*args, **kwargs):  # an agent claims it while the own-profile try runs
+        with net.project_store(2).tx() as db:
+            db.execute("INSERT INTO claims(function_id,agent_id,claimed_at,expires_at) VALUES(2,1,0,?)", (2e9,))
+        return real(*args, **kwargs)
+    net.twins._attempt_twin = claimed
+    assert lib.reuse(net.twins, net.project_row('game2')) == 0
+    assert calls['measured'] == [] and calls['trials'] == []
+
+
+def test_own_profile_miss_cached_earlier_does_not_hide_the_donor_profile(donor_profile):
+    """A miss remembered by its C alone (before the donor's profile was tried) no longer skips the donor."""
+    net, lib, calls = donor_profile
+    _donor_on_another_profile(net, lib, rom_offset=0x1000)
+    calls['exact'] = False
+    assert lib.reuse(net.twins, net.project_row('game2')) == 0
+    assert len(calls['measured']) == 1
+    assert lib.reuse(net.twins, net.project_row('game2')) == 0  # both profiles' miss is cached
+    assert len(calls['measured']) == 1
+    with net.project_store(2).tx() as db:
+        db.execute('DELETE FROM twin_misses')
+        db.execute("INSERT INTO twin_misses(function_id,source_hash,project_id,at,why) "
+                   "SELECT 2,?,2,?,'old' ", ('x', 1e12))
+    assert lib.reuse(net.twins, net.project_row('game2')) == 0
+    assert len(calls['measured']) == 2
+
+
+def test_a_fresh_match_is_offered_to_other_active_games(library, monkeypatch):
+    """Why the donor was missed: a match in one game was only searched for by another game's full pass, which runs
+    when its agents start. A fresh archive now offers it to the identical open functions of active games."""
+    from types import SimpleNamespace
+    net, lib = library
+    with net.store.tx() as db:db.execute("UPDATE functions SET status='open' WHERE id=2")
+    seen = []
+    monkeypatch.setattr(net.twins, '_attempt_twin', lambda *a, **k: (seen.append(a[3]['id']), ('match', ''))[1])
+    net.project_activity = SimpleNamespace(active=lambda slug: slug == 'game2')
+    item = lib.snapshot(net.project_row('game1'), 1)
+    lib.write([item])
+    assert lib.offer(item['arch'], item['big'], item['fingerprint'], item['size'], item['game']) == 1
+    assert seen == [2]
+    net.project_activity = SimpleNamespace(active=lambda slug: False)
+    with net.store.tx() as db:db.execute("UPDATE functions SET status='open' WHERE id=2")
+    assert lib.offer(item['arch'], item['big'], item['fingerprint'], item['size'], item['game']) == 0
+    assert seen == [2]
