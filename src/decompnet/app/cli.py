@@ -300,6 +300,12 @@ def _start(args,home,internal,state_file,log,restarted,headless):
                 reader = tool_reader.start(net, internal, {"secret": secret, "port": port} if window_reads else None)
                 gateway = mcp_gateway.start(port, internal / "logs" / "mcp-gateway.log", internal / "mcp-gateway.port",
                                             reader=reader, window=window_reads, window_secret=secret, executable=executable)
+                if gateway is not None and gateway.slots_port and gateway.slots_secret:
+                    from .. import compiler
+                    try:
+                        compiler.attach_slot_broker("127.0.0.1", gateway.slots_port, gateway.slots_secret)
+                    except Exception:
+                        log.warning("Could not attach Rust compile-slot broker; using local admission", exc_info=True)
         except (OSError, RuntimeError, ValueError) as error:
             if reader is not None:
                 reader.stop()
@@ -343,6 +349,8 @@ def _start(args,home,internal,state_file,log,restarted,headless):
         try:
             return _serve(app, sock, port, secret, home, net.web_login, restarted, quit_app)
         finally:
+            from .. import compiler
+            compiler.detach_slot_broker()
             if gateway is not None:
                 gateway.stop()
     try:
@@ -351,6 +359,8 @@ def _start(args,home,internal,state_file,log,restarted,headless):
         log.exception("the server stopped")
         traceback.print_exc()
     finally:
+        from .. import compiler
+        compiler.detach_slot_broker()
         if gateway is not None:
             gateway.stop()
         quit_app()

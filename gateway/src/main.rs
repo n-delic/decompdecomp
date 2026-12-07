@@ -27,6 +27,7 @@ mod scoring;
 mod twins_prints;
 mod automatic_boundaries;
 mod candidate_runner;
+mod compile_slots;
 mod deep_frontier;
 mod deep_arm;
 mod deep_engine;
@@ -118,6 +119,9 @@ struct Config {
     ack_tools: HashSet<String>,
     ack_deadline: Duration,
     journal: Option<String>,
+    /// Optional loopback TCP listener for cross-process compile-slot brokering (`compile_slots.rs`).
+    slots_listen: Option<String>,
+    slots_default: Option<usize>,
 }
 
 impl Config {
@@ -146,6 +150,8 @@ impl Config {
             ack_tools: HashSet::new(),
             ack_deadline: Duration::from_secs(3),
             journal: None,
+            slots_listen: None,
+            slots_default: None,
         };
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
@@ -195,6 +201,8 @@ impl Config {
                 }
                 "--ack-deadline" => config.ack_deadline = seconds(value()?)?,
                 "--journal" => config.journal = Some(value()?),
+                "--slots-listen" => config.slots_listen = Some(value()?),
+                "--slots-default" => config.slots_default = Some(count(value()?)?),
                 _ => return Err(format!("unknown option {flag}")),
             }
         }
@@ -329,6 +337,8 @@ struct Gateway {
     reports: AtomicU64,
     /// The app window's proxy, when it listens (window.rs).
     window: std::sync::OnceLock<Arc<window::Window>>,
+    /// Cross-process compile-slot broker, when it listens (compile_slots.rs).
+    compile_slots: std::sync::OnceLock<Arc<compile_slots::CompileSlots>>,
     /// Per helper: its calls left behind still running in the app (`ack_tools`), which its later calls to the app
     /// wait for, and the app's answers to them, given with its next reply.
     behind: Mutex<HashMap<String, Vec<(u64, watch::Receiver<Option<Value>>)>>>,
@@ -1118,6 +1128,7 @@ async fn health(State(gateway): State<Arc<Gateway>>) -> Response {
         }))).collect::<serde_json::Map<String, Value>>(),
         "left_behind": gateway.behind.lock().unwrap().values().map(Vec::len).sum::<usize>(),
         "window": gateway.window.get().map(|w| w.health()),
+        "compile_slots": gateway.compile_slots.get().map(|s| s.health()),
     }))
 }
 
@@ -1243,6 +1254,7 @@ async fn gateway_main(mut args: Vec<String>) {
         answered: AtomicU64::new(0),
         reports: AtomicU64::new(0),
         window: std::sync::OnceLock::new(),
+        compile_slots: std::sync::OnceLock::new(),
         behind: Mutex::new(HashMap::new()),
         notices: Mutex::new(HashMap::new()),
         journal: config.journal.clone().map(|path| Journal { path, lock: Mutex::new(()) }),
@@ -1323,11 +1335,38 @@ async fn gateway_main(mut args: Vec<String>) {
         });
         window_port = Some(port);
     }
-    // The app reads this line to learn the ports.
-    match window_port {
-        Some(port) => println!("LISTENING {} WINDOW {port}", address.port()),
-        None => println!("LISTENING {}", address.port()),
+    let slots_secret = std::env::var("DECOMP_GATEWAY_SLOTS_SECRET").ok().filter(|s| !s.is_empty());
+    let slots_listen = config
+        .slots_listen
+        .clone()
+        .or_else(|| slots_secret.as_ref().map(|_| "127.0.0.1:0".to_string()));
+    let mut slots_port = None;
+    if let Some(listen) = slots_listen {
+        let default_limit = config.slots_default.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get().saturating_sub(1).max(2))
+                .unwrap_or(4)
+        });
+        let broker = Arc::new(compile_slots::CompileSlots::new(default_limit, slots_secret));
+        let port = match broker.clone().bind(&listen).await {
+            Ok(port) => port,
+            Err(error) => {
+                log(format!("can't listen on {listen} for compile slots: {error}"));
+                std::process::exit(3);
+            }
+        };
+        let _ = gateway.compile_slots.set(broker);
+        slots_port = Some(port);
     }
+    // The app reads this line to learn the ports.
+    let mut listening = format!("LISTENING {}", address.port());
+    if let Some(port) = window_port {
+        listening.push_str(&format!(" WINDOW {port}"));
+    }
+    if let Some(port) = slots_port {
+        listening.push_str(&format!(" SLOTS {port}"));
+    }
+    println!("{listening}");
     let native = gateway.native.clone();
     tokio::spawn(sweep(gateway));
     let server = axum::serve(listener, app).with_graceful_shutdown(async {

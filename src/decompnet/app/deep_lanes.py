@@ -90,17 +90,27 @@ class Lane:
             argv.append('--coordinator')
         if background:
             argv.append('--background')
-        if shared_slots is not None:
-            argv.append('--shared-compiles')
+        broker_spec = shared_slots.broker_spec() if hasattr(shared_slots, 'broker_spec') else None
+        child_env = None
+        if broker_spec is not None:
+            host, port, token, group_name, group_limit = broker_spec
+            argv.extend(['--slots-broker', f'{host}:{port}', '--slots-group', group_name,
+                         '--slots-group-limit', str(group_limit)])
+            child_env = dict(os.environ, DECOMP_SLOTS_BROKER_TOKEN=token)
+            pipe_shared_slots = None
+        else:
+            if shared_slots is not None:
+                argv.append('--shared-compiles')
+            pipe_shared_slots = shared_slots
         with log_path.open('ab') as errors:
             # Buffered: unbuffered, reading lines made a system call per byte, and that one reader thread used more
             # of the app's processor than everything else together on a pass with 288 search threads.
             self.process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
-                                            creationflags=NO_WINDOW)
+                                            env=child_env, creationflags=NO_WINDOW)
         self.messages = queue.Queue()  # (messages for no subscribed turn)
         self.turns = {}  # ident -> the queue of that turn's messages (a coordinator runs several turns at once)
         self.lock = threading.Lock()
-        self.shared_slots = shared_slots
+        self.shared_slots = pipe_shared_slots
         self.retiring = False
         self.reader = threading.Thread(target=self._read, daemon=True, name='deep-lane-output')
         self.reader.start()
@@ -474,9 +484,19 @@ class _Cancelled(Exception):
     pass
 
 
-def child(db_path, workspace, background, shared_compiles=False, coordinator=False):
+def _parse_child_flag(args, flag):
+    try:
+        index = args.index(flag)
+    except ValueError:
+        return None
+    return args[index + 1] if index + 1 < len(args) else None
+
+
+def child(db_path, workspace, background, shared_compiles=False, coordinator=False, *,
+          slots_broker=None, slots_group=None, slots_group_limit=None):
     """Own one engine; run the turns the pass sends, one at a time (a coordinator: each on its own thread, side by side).
     stdout carries only JSON lines."""
+    from .. import compile_slots_client, compiler
     from . import deep_compilation, deep_permuter
     from .deep_sweep import Sweeps
     from .engine import RomNetwork
@@ -507,7 +527,20 @@ def child(db_path, workspace, background, shared_compiles=False, coordinator=Fal
             out.write(data)
             out.flush()
 
-    shared_slots = RemoteSlots(emit) if shared_compiles else None
+    shared_slots = None
+    if slots_broker:
+        host, _, port_text = slots_broker.rpartition(':')
+        token = os.environ.get('DECOMP_SLOTS_BROKER_TOKEN', '')
+        try:
+            port = int(port_text)
+            shared_slots = compile_slots_client.BrokerSlots(host, port, token,
+                                                            group=slots_group, limit=slots_group_limit)
+            compiler.attach_slot_broker(host, port, token)
+        except Exception:
+            log.warning('Could not connect to Rust compile-slot broker at %s', slots_broker, exc_info=True)
+            shared_slots = RemoteSlots(emit) if shared_compiles else None
+    elif shared_compiles:
+        shared_slots = RemoteSlots(emit)
 
     def pool_for(slots, maximum):
         """A compile pool of the lane's size for one turn: a lane's own, and in a coordinator one per running turn, so each
@@ -671,11 +704,19 @@ def child(db_path, workspace, background, shared_compiles=False, coordinator=Fal
             stop.set()
         for pool in pools.values():
             pool.close()
+        if hasattr(shared_slots, 'close'):
+            shared_slots.close()
+        compiler.detach_slot_broker()
         if sampler is not None:
             sampler.close()  # (os._exit skips atexit: write the last figures now)
         os._exit(0)  # (daemon threads and compiler sessions end with the process)
 
 
 if __name__ == '__main__' and len(sys.argv) >= 4 and sys.argv[1] == '--child':
-    child(sys.argv[2], sys.argv[3], '--background' in sys.argv[4:], '--shared-compiles' in sys.argv[4:],
-          '--coordinator' in sys.argv[4:])
+    _extra = sys.argv[4:]
+    _limit_text = _parse_child_flag(_extra, '--slots-group-limit')
+    child(sys.argv[2], sys.argv[3], '--background' in _extra, '--shared-compiles' in _extra,
+          '--coordinator' in _extra,
+          slots_broker=_parse_child_flag(_extra, '--slots-broker'),
+          slots_group=_parse_child_flag(_extra, '--slots-group'),
+          slots_group_limit=int(_limit_text) if _limit_text else None)

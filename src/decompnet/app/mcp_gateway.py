@@ -24,12 +24,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import secrets
 import subprocess
 import tempfile
 import threading
 import time
 from pathlib import Path
 
+from .. import compile_slots_client
 from . import process_names
 
 log = logging.getLogger("decompnet.gateway")
@@ -267,6 +269,8 @@ class Gateway:
         # (gateway/src/window.rs). None when there's no window, or the program is too old to have it.
         self.window = window
         self.window_port: int | None = None
+        self.slots_secret: str | None = secrets.token_urlsafe(24) if compile_slots_client.enabled() else None
+        self.slots_port: int | None = None
         # The tool lists the gateway gave, kept across restarts: a helper connecting while the app is busy or
         # starting gets its project's tools from there instead of "busy or starting" (gateway/src/main.rs).
         self.state = state
@@ -293,6 +297,10 @@ class Gateway:
     def window_address(self) -> str | None:
         return f"http://127.0.0.1:{self.window_port}/" if self.window_port else None
 
+    @property
+    def slots_address(self) -> tuple[str, int] | None:
+        return ("127.0.0.1", self.slots_port) if self.slots_port else None
+
     def _command(self, port: int, window_port: int = 0) -> list[str]:
         window = self.window
         return [process_names.rust(self.exe, "mcp-gateway"), "--listen", f"127.0.0.1:{port}", "--upstream", self.upstream,
@@ -306,7 +314,8 @@ class Gateway:
                     + (["--window-reader", window["reader"], "--window-reads", ",".join(window["reads"])]
                        if window.get("reader") else [])
                     + (["--window-reader-limit", str(window["reader_limit"])] if window.get("reader_limit") else [])
-                    if window else [])
+                    if window else []) + (
+                    ["--slots-listen", f"127.0.0.1:{self.slots_port}"] if self.slots_port else [])
 
     def _launch(self, port: int, window_port: int | None = None) -> int:
         """Start the program and return the port it listens on (it prints `LISTENING <port>` first, and
@@ -316,10 +325,13 @@ class Gateway:
         env = dict(os.environ)
         env.pop("DECOMP_GATEWAY_WINDOW_SECRET", None)
         env.pop("DECOMP_GATEWAY_STATIC_DIR", None)
+        env.pop("DECOMP_GATEWAY_SLOTS_SECRET", None)
         if self.window and self.window.get("secret"):
             env["DECOMP_GATEWAY_WINDOW_SECRET"] = str(self.window["secret"])
         if self.window and self.window.get("static_dir"):
             env["DECOMP_GATEWAY_STATIC_DIR"] = str(self.window["static_dir"])
+        if self.slots_secret:
+            env["DECOMP_GATEWAY_SLOTS_SECRET"] = self.slots_secret
         try:
             process = subprocess.Popen(self._command(port, window_port), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=errors, close_fds=True, env=env,
@@ -338,7 +350,9 @@ class Gateway:
             process.wait(timeout=5)
             raise StartError(f"the MCP gateway didn't start (exit {process.poll()}, said {line!r})", process.poll())
         words = line.split()
-        self.window_port = int(words[3]) if self.window and len(words) >= 4 and words[2] == "WINDOW" else None
+        tokens = {words[i]: words[i + 1] for i in range(2, len(words) - 1, 2)}
+        self.window_port = int(tokens["WINDOW"]) if self.window and "WINDOW" in tokens else None
+        self.slots_port = int(tokens["SLOTS"]) if "SLOTS" in tokens else None
         self.process = process
         self.guided = set()  # (a new process has none)
         threading.Thread(target=self._reports, args=(process,), daemon=True, name="gateway-reports").start()

@@ -24,7 +24,17 @@ from pathlib import Path
 
 from decompnet.hostenv import NO_WINDOW
 
-from . import compile_cache, compile_sessions, compile_timing, limits, linuxvm, spawner, stamped, wsl
+from . import (
+    compile_cache,
+    compile_sessions,
+    compile_slots_client,
+    compile_timing,
+    limits,
+    linuxvm,
+    spawner,
+    stamped,
+    wsl,
+)
 from .compile_admission import Admission
 from .request_timing import span
 
@@ -54,6 +64,18 @@ _ARTIFACT_SINK = contextvars.ContextVar("compiler_artifact_sink", default=None)
 _SHARED_SLOTS = contextvars.ContextVar("compiler_shared_slots", default=None)
 _LOCAL_SLOTS = contextvars.ContextVar('compiler_local_slots', default=None)
 _CANCEL_CHECK = contextvars.ContextVar("compiler_cancel_check", default=None)
+
+
+def attach_slot_broker(host: str, port: int, token: str) -> bool:
+    """Attach the process's shared compile-slot admission to `decomp-mcp-gateway`'s Rust broker."""
+    if isinstance(_SLOTS, Admission):
+        return _SLOTS.attach_broker(host, port, token)
+    return False
+
+
+def detach_slot_broker() -> None:
+    if isinstance(_SLOTS, Admission):
+        _SLOTS.detach_broker()
 
 
 def background_thread():
@@ -114,6 +136,8 @@ def _shared_slot(shared, check):
                     break
                 except TimeoutError:
                     check()
+                except compile_slots_client.BrokerError:
+                    break
         finally:
             if waiting:
                 compile_timing.add('waiting_shared', -1)
@@ -122,9 +146,8 @@ def _shared_slot(shared, check):
     finally:
         if shared is not None:
             shared.finish(ticket)
-        elif not ticket.cancel():
-            ticket.result()
-            _SLOTS.release()
+        else:
+            _SLOTS.finish(ticket)
 
 
 @contextmanager
