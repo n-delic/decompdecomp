@@ -72,14 +72,78 @@ def test_claim_older_than_a_day_is_stale(env):
     assert "older than a day" in run(env, "list").stdout
 
 
-def test_dead_holder_pid_is_stale_and_a_live_one_holds(env):
-    env["DECOMP_REPAIR_HOLDER_PID"] = str(os.getpid())
-    run(env, "claim", "feat/a")
-    assert "[stale:" not in run(env, "list").stdout
+def keeper(env, n=1):
+    return int((Path(env["DECOMP_REPAIR_SLOTS"]) / f"{n}/.claim/pid").read_text())
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def test_claim_starts_its_own_keeper_and_ignores_a_caller_pid(env):
+    """A renewal process registered as holder exited at the match and the slot was taken over (four times one night)."""
     dead = subprocess.Popen(["true"])
     dead.wait()
-    (Path(env["DECOMP_REPAIR_SLOTS"]) / "1/.claim/pid").write_text(str(dead.pid))
-    assert f"holder pid {dead.pid} is gone" in run(env, "list").stdout
+    env["DECOMP_REPAIR_HOLDER_PID"] = str(dead.pid)
+    dr = run(env, "claim", "feat/a").stdout.strip()
+    pid = keeper(env)
+    assert pid != dead.pid and alive(pid)
+    assert "[stale:" not in run(env, "list").stdout
+    run(env, "release", dr, "feat/a")
+    for _ in range(50):
+        if not alive(pid):
+            break
+        time.sleep(0.1)
+    assert not alive(pid)
+
+
+def test_dead_keeper_is_stale(env):
+    run(env, "claim", "feat/a")
+    pid = keeper(env)
+    os.kill(pid, 9)
+    for _ in range(50):
+        if f"holder pid {pid} is gone" in run(env, "list").stdout:
+            break
+        time.sleep(0.1)
+    assert f"holder pid {pid} is gone" in run(env, "list").stdout
+
+
+def test_git_and_release_refuse_a_slot_the_caller_no_longer_holds(env):
+    dr = run(env, "claim", "feat/a").stdout.strip()
+    assert run(env, "check", dr, "feat/a").returncode == 0
+    assert run(env, "git", dr, "feat/a", "status", "--short").returncode == 0
+    env["DECOMP_REPAIR_BOOT_EPOCH"] = str(int(time.time()) + 100)
+    assert run(env, "claim", "feat/b").stdout.strip() == dr
+    head = subprocess.run([*GIT, "-C", dr, "rev-parse", "HEAD"], capture_output=True, text=True).stdout
+    r = run(env, "git", dr, "feat/a", "reset", "--hard", "HEAD~0", check=False)
+    assert r.returncode == 1 and "not held by feat/a" in r.stderr
+    assert run(env, "release", dr, "feat/a", check=False).returncode == 1
+    assert run(env, "check", dr, "feat/b").returncode == 0
+    assert subprocess.run([*GIT, "-C", dr, "rev-parse", "HEAD"], capture_output=True, text=True).stdout == head
+    run(env, "release", dr, "feat/b")
+
+
+def test_takeover_keeps_uncommitted_files_on_a_backup_branch(env):
+    dr = Path(run(env, "claim", "feat/a").stdout.strip())
+    (dr / "a.txt").write_text("edited\n")
+    (dr / "new.rs").write_text("module\n")
+    (dr / "target").mkdir()
+    (dr / "target" / "big").write_text("cache\n")
+    env["DECOMP_REPAIR_BOOT_EPOCH"] = str(int(time.time()) + 100)
+    r = run(env, "claim", "feat/b")
+    assert "feat/a and its uncommitted files on branch stale/feat/a-" in r.stderr
+    backup = subprocess.run([*GIT, "-C", str(dr), "branch", "--list", "stale/*", "--format=%(refname:short)"],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    files = subprocess.run([*GIT, "-C", str(dr), "ls-tree", "-r", "--name-only", backup],
+                           capture_output=True, text=True, check=True).stdout.split()
+    assert "new.rs" in files and not any(f.startswith("target") for f in files)
+    shown = subprocess.run([*GIT, "-C", str(dr), "show", f"{backup}:a.txt"], capture_output=True, text=True).stdout
+    assert shown == "edited\n"
+    assert not (dr / "new.rs").exists() and (dr / "target" / "big").exists()
 
 
 def test_merged_pr_makes_a_claim_stale_but_only_if_closed_after_the_claim(env):

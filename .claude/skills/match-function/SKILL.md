@@ -326,11 +326,16 @@ The gateway deduplicates pending calls by connection, tool and arguments.
 - **A decomp-repair change starts from a warm slot, never a fresh worktree:** `dr=$(scripts/warm_repair.sh claim
   feat/<name>)` gives a worktree on that new branch from the latest origin/main whose release build is already compiled
   (incremental, so a one-module edit rebuilds in seconds of CPU; a fresh worktree compiles the whole library, ~27
-  CPU-minutes, and several at once saturate the machine). Work, build and push from `$dr`; once its PR is merged,
-  `scripts/warm_repair.sh release "$dr"`. A held slot is taken over when its claim is stale: older than a day, made
-  before the last boot, its branch's PR merged or closed, or the pid in `DECOMP_REPAIR_HOLDER_PID` (set it to your
-  long-lived process when claiming) gone; `warm_repair.sh list` says why. Unpushed commits of the old branch are kept
-  on `stale/<branch>-<time>` in that slot. Don't copy a slot's `target/` elsewhere or set `CARGO_TARGET_DIR`: the
+  CPU-minutes, and several at once saturate the machine). Edit and build in `$dr`, but run every git command there
+  through `scripts/warm_repair.sh git "$dr" feat/<name> <git args>` (commit, reset, checkout, push): it refuses once
+  the slot is no longer yours, so you never move another session's branch. Once its PR is merged,
+  `scripts/warm_repair.sh release "$dr" feat/<name>`. The slot's holder is a keeper process `claim` starts itself and
+  that lives until `release`; never register your own pid (`DECOMP_REPAIR_HOLDER_PID` is ignored: a claim-renewal pid
+  exits at the match, and slots were taken over with modules still uncommitted). A held slot is taken over only when
+  its claim is stale: older than a day, made before the last boot, its branch's PR merged or closed, or its keeper
+  gone; `warm_repair.sh list` says why. Unpushed commits and uncommitted files of the old branch are kept on
+  `stale/<branch>-<time>` in that slot; if `warm_repair.sh check "$dr" feat/<name>` fails, recover from there in a new
+  slot. Don't copy a slot's `target/` elsewhere or set `CARGO_TARGET_DIR`: the
   incremental cache only works at the slot's own path.
 - **In the primary checkout, never `git pull`/`checkout`/`stash`, `uv sync`, or create branches**: the user's live
   app runs from its `.venv`, and a pull leaves the source ahead of it (the app's judge-worker then failed to import

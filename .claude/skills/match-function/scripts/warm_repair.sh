@@ -8,16 +8,21 @@
 # worktrees themselves are reused: a pool of slots at fixed paths, each keeping its target/ between sessions.
 #
 #   warm_repair.sh claim BRANCH   take a free slot, put it on a new BRANCH from the latest origin/main, print its path
-#   warm_repair.sh release DIR    give the slot back (after its PR is merged; uncommitted work there is discarded)
-#   warm_repair.sh list           show the slots and who holds them
+#   warm_repair.sh release DIR BRANCH   give the slot back (after its PR is merged); refused unless BRANCH holds it
+#   warm_repair.sh git DIR BRANCH ARGS  run `git ARGS` in the slot, refused unless BRANCH still holds it: use it for
+#                                       every commit, reset, checkout and push, so a slot taken over is never touched
+#   warm_repair.sh check DIR BRANCH     succeed only while BRANCH holds the slot
+#   warm_repair.sh list                 show the slots and who holds them
 #
 # Slots live in $DECOMP_REPAIR_SLOTS (default ~/.cache/decomp-repair-slots), at most $DECOMP_REPAIR_SLOT_MAX (8).
 # A claim counts as abandoned (stale, and `claim` takes the slot over) when any of these holds: it is older than 24
 # hours; it was made before the machine last booted (every agent that held it died with the restart); its branch's PR
-# in $DECOMP_REPAIR_GH_REPO is merged or closed (needs `gh`; skipped silently without it); or the pid in
-# .claim/pid, recorded from $DECOMP_REPAIR_HOLDER_PID when the claimer sets it to its own long-lived process, is gone.
-# (Not the claiming shell's pid: an agent's shell exits after every command.) `list` says why a claim is stale. Before
-# a stale slot is reused, commits on its branch that origin lacks are kept on a branch stale/<branch>-<time>.
+# in $DECOMP_REPAIR_GH_REPO is merged or closed (needs `gh`; skipped silently without it); or the slot's own keeper
+# process (.claim/pid) is gone. `claim` starts that keeper itself, detached, and it lives until `release` removes the
+# claim. The holder's pid is never taken from the caller: agents registered their claim-renewal process, which exits
+# the moment the function matches, and four slots were taken over with their owners' modules still uncommitted in
+# them. $DECOMP_REPAIR_HOLDER_PID is ignored for that reason. `list` says why a claim is stale. Before a stale slot is
+# reused, its branch and any uncommitted files (as one commit on top) are kept on a branch stale/<branch>-<time>.
 # Never point two sessions at one CARGO_TARGET_DIR instead: cargo
 # locks it, so builds queue, and each build overwrites the last test binary with another session's source.
 set -euo pipefail
@@ -71,16 +76,54 @@ stale_reason() {  # $1: claim dir; prints why the claim is abandoned and succeed
   return 1
 }
 
-keep_unpushed() {  # $1: slot worktree; keep commits of its branch that origin lacks on stale/<branch>-<time>
-  local dr="$1" b n backup
+keep_unpushed() {  # $1: slot worktree; keep unpushed commits and uncommitted files of its branch on stale/<branch>-<time>
+  local dr="$1" b n head tree idx dirty="" backup
   [ -e "$dr/.git" ] || return 0
-  b="$(git -C "$dr" symbolic-ref -q --short HEAD 2>/dev/null || true)"
-  [ -n "$b" ] || return 0
-  n="$(git -C "$dr" rev-list --count "$b" --not --remotes=origin 2>/dev/null || echo 0)"
-  [ "$n" -gt 0 ] || return 0
+  b="$(git -C "$dr" symbolic-ref -q --short HEAD 2>/dev/null || echo detached)"
+  head="$(git -C "$dr" rev-parse -q --verify HEAD 2>/dev/null)" || return 0
+  n="$(git -C "$dr" rev-list --count "$head" --not --remotes=origin 2>/dev/null || echo 0)"
+  # Uncommitted work (tracked edits and new files, never target/) becomes one commit on top, through a scratch index
+  # so the worktree itself is untouched until the reset that follows.
+  idx="$(mktemp)"; rm -f "$idx"
+  GIT_INDEX_FILE="$idx" git -C "$dr" read-tree "$head"
+  GIT_INDEX_FILE="$idx" git -C "$dr" add -A -- . ':(exclude)target' ':(exclude)target/**' 2>/dev/null || true
+  tree="$(GIT_INDEX_FILE="$idx" git -C "$dr" write-tree)"
+  rm -f "$idx"
+  if [ "$tree" != "$(git -C "$dr" rev-parse "$head^{tree}")" ]; then
+    head="$(git -C "$dr" -c user.name=warm_repair -c user.email=warm_repair@localhost commit-tree "$tree" -p "$head" \
+      -m "uncommitted work of $b, kept when its slot was taken over")"
+    dirty=" and its uncommitted files"
+  fi
+  [ "$n" -gt 0 ] || [ -n "$dirty" ] || return 0
   backup="stale/$b-$(date +%Y%m%d-%H%M%S)"
-  git -C "$dr" branch -q "$backup" "$b"
-  echo "kept $n unpushed commit(s) of $b on branch $backup in $dr" >&2
+  git -C "$dr" branch -q "$backup" "$head"
+  echo "kept $n unpushed commit(s) of $b$dirty on branch $backup in $dr" >&2
+}
+
+start_keeper() {  # $1: claim dir; a detached process that lives until the claim is released; prints its pid
+  nohup bash -c 'while [ -d "$1" ]; do sleep 20; done' warm_repair_keeper "$1" </dev/null >/dev/null 2>&1 &
+  echo $!
+}
+
+slot_of() {  # $1: slot worktree; prints its absolute path, or fails when it is not a slot
+  local dr
+  dr="$(cd "$1" 2>/dev/null && pwd)" || { echo "$1 does not exist" >&2; return 1; }
+  case "$dr" in "$SLOTS"/*/dr) echo "$dr" ;; *) echo "$dr is not a slot under $SLOTS" >&2; return 1 ;; esac
+}
+
+check() {  # $1: slot worktree, $2: the caller's branch; fails unless that branch still holds the slot
+  local dr branch="${2:?give the branch you claimed the slot for}" claim held
+  dr="$(slot_of "${1:?usage: warm_repair.sh check <slot dir> <branch>}")" || return 1
+  claim="$(dirname "$dr")/.claim"
+  held="$(cut -d' ' -f1 "$claim/who" 2>/dev/null || true)"
+  if [ "$held" != "$branch" ]; then
+    echo "slot $dr is not held by $branch (held by: ${held:-nobody}); it was released or taken over. Do not commit," \
+      "reset or push there: claim a new slot, and look for your work on stale/$branch-* in $dr" >&2
+    return 1
+  fi
+  if [ "$(git -C "$dr" symbolic-ref -q --short HEAD 2>/dev/null || true)" != "$branch" ]; then
+    echo "slot $dr is held by $branch but is not on that branch; check it out with warm_repair.sh git" >&2
+  fi
 }
 
 claim() {
@@ -94,13 +137,14 @@ claim() {
     if mkdir "$slot/.claim" 2>/dev/null; then :
     elif reclaim="$(stale_reason "$slot/.claim")"; then
       echo "taking over slot $n: its claim ($(cat "$slot/.claim/who" 2>/dev/null)) is stale: $reclaim" >&2
+      kill "$(cat "$slot/.claim/pid" 2>/dev/null)" 2>/dev/null || true
       rm -f "$slot/.claim/pid"
     else
       continue
     fi
     echo "$branch $(date '+%F %T')" >"$slot/.claim/who"
     date +%s >"$slot/.claim/epoch"
-    [ -z "${DECOMP_REPAIR_HOLDER_PID:-}" ] || echo "$DECOMP_REPAIR_HOLDER_PID" >"$slot/.claim/pid"
+    start_keeper "$slot/.claim" >"$slot/.claim/pid"
     git -C "$SLOTS/repo.git" fetch -q origin
     if [ ! -e "$slot/dr/.git" ]; then
       git -C "$SLOTS/repo.git" worktree prune
@@ -119,12 +163,21 @@ claim() {
 }
 
 release() {
-  local dr="${1:?usage: warm_repair.sh release <slot dir>}"
-  dr="$(cd "$dr" && pwd)"
-  case "$dr" in "$SLOTS"/*/dr) ;; *) echo "$dr is not a slot under $SLOTS" >&2; exit 1 ;; esac
+  local dr pid
+  check "${1:-}" "${2:-}" || exit 1
+  dr="$(slot_of "$1")"
   git -C "$dr" checkout -q --detach
+  pid="$(cat "$(dirname "$dr")/.claim/pid" 2>/dev/null || true)"
   rm -rf "$(dirname "$dr")/.claim"
+  [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
   echo "released $dr"
+}
+
+slot_git() {  # $1: slot worktree, $2: the caller's branch, rest: git arguments
+  local dr="${1:-}" branch="${2:-}"
+  check "$dr" "$branch" || exit 1
+  shift 2
+  exec git -C "$(slot_of "$dr")" "$@"
 }
 
 list() {
@@ -142,7 +195,9 @@ list() {
 
 case "${1:-}" in
   claim) claim "${2:-}" ;;
-  release) release "${2:-}" ;;
+  release) release "${2:-}" "${3:-}" ;;
+  check) check "${2:-}" "${3:-}" ;;
+  git) shift; slot_git "$@" ;;
   list) list ;;
-  *) sed -n '2,24p' "$0"; exit 2 ;;
+  *) sed -n '2,27p' "$0"; exit 2 ;;
 esac
