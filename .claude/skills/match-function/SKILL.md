@@ -327,7 +327,10 @@ The gateway deduplicates pending calls by connection, tool and arguments.
   feat/<name>)` gives a worktree on that new branch from the latest origin/main whose release build is already compiled
   (incremental, so a one-module edit rebuilds in seconds of CPU; a fresh worktree compiles the whole library, ~27
   CPU-minutes, and several at once saturate the machine). Work, build and push from `$dr`; once its PR is merged,
-  `scripts/warm_repair.sh release "$dr"`. Don't copy a slot's `target/` elsewhere or set `CARGO_TARGET_DIR`: the
+  `scripts/warm_repair.sh release "$dr"`. A held slot is taken over when its claim is stale: older than a day, made
+  before the last boot, its branch's PR merged or closed, or the pid in `DECOMP_REPAIR_HOLDER_PID` (set it to your
+  long-lived process when claiming) gone; `warm_repair.sh list` says why. Unpushed commits of the old branch are kept
+  on `stale/<branch>-<time>` in that slot. Don't copy a slot's `target/` elsewhere or set `CARGO_TARGET_DIR`: the
   incremental cache only works at the slot's own path.
 - **In the primary checkout, never `git pull`/`checkout`/`stash`, `uv sync`, or create branches**: the user's live
   app runs from its `.venv`, and a pull leaves the source ahead of it (the app's judge-worker then failed to import
