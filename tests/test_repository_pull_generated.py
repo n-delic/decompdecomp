@@ -129,3 +129,35 @@ def test_verified_merge_replaces_uncommitted_generated_files(tmp_path):
     (root/'notes.c').write_text('int mine;\n')
     with pytest.raises(NetworkError, match='notes.c'):
         repository_pull._apply_tree(root, head, merged, logs.append, regenerated=True)
+
+
+def test_an_older_origin_export_is_covered_only_when_every_match_is_here(tmp_path):
+    """Origin's older export that local matches no longer install into is merged keeping the local tree only when
+    every function it builds from C is matched here at the same address."""
+    import json
+    import subprocess
+    root = tmp_path/'repo'
+    root.mkdir()
+
+    def run(*args):
+        return subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True, text=True).stdout.strip()
+    run('init', '-q', '-b', 'main')
+    run('config', 'user.email', 't@t')
+    run('config', 'user.name', 't')
+    functions = [{'name': 'a', 'vram': 0x80000000, 'c': 'src/a.c'}, {'name': 'b', 'vram': 0x80000010},
+                 {'name': 'c', 'vram': 0x80000020, 'c': 'src/c.c'}]
+    (root/'build.json').write_text(json.dumps({'functions': functions}))
+    run('add', '.')
+    run('commit', '-qm', 'origin')
+    target = run('rev-parse', 'HEAD')
+
+    class Store:
+        def __init__(self, rows): self.rows = rows
+        def all(self, sql, *args): return [{'vram': vram} for vram in self.rows]
+
+    class Net:
+        def __init__(self, rows): self.store = Store(rows)
+        def project_store(self, project): return self.store
+    proj = {'id': 1}
+    assert generated.covered(Net([0x80000000, 0x80000020, 0x80000040]), proj, root, target)
+    assert not generated.covered(Net([0x80000000]), proj, root, target)

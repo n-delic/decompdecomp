@@ -97,6 +97,23 @@ def _same_split(root, worktree):
     return mine.is_file() and mine.read_bytes() == merged.read_bytes()
 
 
+def covered(net, proj, root, target):
+    """Whether every function origin's build compiles from C is matched in this project at the same address, so
+    origin's tree holds no match this computer lacks. Another computer pushed an older export (its own build.py,
+    splat.yaml and symbol names) that a newer N64 build's matches would not install into; every one of its 1,445
+    matches was matched here, and keeping the local tree lost none of them."""
+    try:
+        manifest = json.loads(_blob(root, target, 'build.json'))
+    except (NetworkError, ValueError):
+        return False
+    wanted = {fn['vram'] for fn in manifest.get('functions') or [] if fn.get('c')}
+    if not wanted:
+        return False
+    rows = net.project_store(proj['id']).all(
+        "SELECT vram FROM functions WHERE project_id=? AND status='matched'", proj['id'])
+    return wanted <= {row['vram'] for row in rows}
+
+
 def rebuild(net, slug, root, head, target, commit, report, check):
     """Install the project's matches into the merged build and rebuild it; return a commit with the reinstalled files,
     or raise NetworkError (the checkout is untouched) when the merged game differs from the original."""
@@ -128,9 +145,20 @@ def rebuild(net, slug, root, head, target, commit, report, check):
             state = _merged_state(root, worktree, head, target)
             (worktree/repository_sync.STATE).write_text(json.dumps(state, indent=2) + '\n')
             check()
-            files = repository_pull_rebuild._verify(worktree, stage, proj, net, None, report)
-            files.setdefault(repository_sync.STATE, (worktree/repository_sync.STATE).read_bytes())
+            try:
+                files = repository_pull_rebuild._verify(worktree, stage, proj, net, None, report)
+            except NetworkError:
+                if not covered(net, proj, root, target):
+                    raise
+                files = None
+            else:
+                files.setdefault(repository_sync.STATE, (worktree/repository_sync.STATE).read_bytes())
         finally:
             git(root, 'worktree', 'remove', '--force', str(worktree))
+    if files is None:
+        report("Origin's build is an older export your matches no longer fit, and every match it holds is matched here "
+               'at the same address: keeping this computer\'s verified build and recording origin\'s history.')
+        return portable.commit_merge(root, head, target, f'{head}^{{tree}}', {}, {}, check,
+                                     message="Merge origin, keeping this computer's verified build")
     return portable.commit_merge(root, head, target, f'{commit}^{{tree}}', {}, files, check,
                                  message='Merge origin progress and verify the rebuilt game byte for byte')
