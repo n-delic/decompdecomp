@@ -181,6 +181,42 @@ def test_bytes_before_an_overlay_that_the_switches_dont_prove_stay_unread():
     assert split.leading_data(cfg, rom) == []
 
 
+def _overlay_run(table_words, *, second_vram=0x80200200):
+    """A ROM whose loaded image is split into two code segments back to back (code_80200100 at ROM 0x2100, then
+    code_80200200 at 0x2200), its .rodata in the raw `bin` before the first; only the second segment's switch reads
+    a table there, 0x40 below the first instruction."""
+    rom = bytearray(0x3000)
+    rom[0x2100:0x2108] = b"\x03\xe0\x00\x08\x00\x00\x00\x00"  # the first segment: a return, no switch
+    code = _dispatch(0x802000C0)
+    rom[0x2200:0x2200 + len(code)] = code
+    for i, w in enumerate(table_words):
+        rom[0x20C0 + 4 * i:0x20C4 + 4 * i] = w.to_bytes(4, "big")
+    segments = [{"name": "header", "type": "header", "start": 0},
+                {"name": "main", "type": "code", "start": 0x1000, "vram": 0x80000400,
+                 "subsegments": [[0x1000, "c", "main"]]},
+                {"type": "bin", "start": 0x1100},
+                {"name": "code_80200100", "type": "code", "start": 0x2100, "vram": 0x80200100,
+                 "subsegments": [[0x2100, "c", "code_80200100"]]},
+                {"name": "code_80200200", "type": "code", "start": 0x2200, "vram": second_vram,
+                 "subsegments": [[0x2200, "c", "code_80200200"]]},
+                {"type": "bin", "start": 0x2300}]
+    return bytes(rom), {"segments": [*segments, [len(rom)]]}
+
+
+def test_rodata_before_a_run_of_code_segments_is_read_for_a_later_segments_switch():
+    """An N64 racing game's HUD code, eight code segments after the raw bytes that hold its jump tables, judged 1
+    for an exact switch ("the ROM has no bytes at D_800CE058"): only the first segment's switches were looked at.
+    The segments back to back at one offset are one loaded image, so a later one's switches prove the bytes too."""
+    rom, cfg = _overlay_run([0x80200214, 0x80200218, 0x80200214])
+    assert split.leading_data(cfg, rom) == [(0x20C0, 0x802000C0, 0x80200100)]
+    # a table that jumps into another segment of the run, not its reader's, proves nothing
+    rom, cfg = _overlay_run([0x80200104, 0x80200104])
+    assert split.leading_data(cfg, rom) == []
+    # a segment at another offset is another load: its switches say nothing about these bytes
+    rom, cfg = _overlay_run([0x80300014, 0x80300018], second_vram=0x80300000)
+    assert split.leading_data(cfg, rom) == []
+
+
 def _slot_game(table_at=0x80200140):
     """Two cartridge banks loaded into one RAM slot (0x80200000), each code followed by its own raw `bin` data; the
     first bank's switch reads its table 0x40 into its data."""

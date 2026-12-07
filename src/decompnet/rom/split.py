@@ -197,7 +197,13 @@ def leading_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tupl
     no bytes at D_80222CD8 for your data" for every switch in the overlay, and a matched function there (a race-end
     screen) judged 300 instead of 0: an exact candidate could no longer be byte-identical. Only bytes the switches
     prove are mapped: every table there must be read by this code and jump into it, and no other segment may hold
-    those addresses (another overlay at the same addresses stays unread)."""
+    those addresses (another overlay at the same addresses stays unread).
+
+    "This code" is the whole run of code segments that follow the raw bytes back to back at one ROM-to-RAM offset:
+    the import splits one loaded image into a code segment per stretch it found, and an N64 racing game's HUD code,
+    eight segments after the raw bytes, read its two jump tables there (D_800CE058). Only the first segment's switches
+    were looked at, so the judge read nothing there and an exact HUD function judged 1. Each table must still jump
+    into the segment whose code reads it."""
     raw = [s for s in cfg.get("segments", []) if isinstance(s, (dict, list))]
 
     def start_of(seg):
@@ -213,19 +219,26 @@ def leading_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tupl
              if seg.get("type") == "code" and isinstance(seg.get("vram"), int)]
     order = "big" if big_endian else "little"
     out = []
-    for (before, b_start, b_end), (seg, start, end) in zip(entries, entries[1:]):
+    for i, ((before, b_start, b_end), (seg, start, end)) in enumerate(zip(entries, entries[1:])):
         vram = seg.get("vram")
         if (seg.get("type") != "code" or not isinstance(vram, int) or before.get("type") != "bin"
                 or before.get("vram") is not None or b_end != start or end > len(rom)):
             continue
         delta = vram - start
-        tables = [t for t in _jump_tables(rom, start, end, big_endian) if b_start + delta <= t and t + 4 <= vram]
+        run = [(start, end)]  # the code segments loaded with it: back to back in the ROM, at its offset
+        for other, o_start, o_end in entries[i + 2:]:
+            if (other.get("type") != "code" or other.get("vram") != o_start + delta or o_start != run[-1][1]
+                    or o_end > len(rom)):
+                break
+            run.append((o_start, o_end))
+        tables = [(t, c_start + delta, c_end + delta) for c_start, c_end in run
+                  for t in _jump_tables(rom, c_start, c_end, big_endian) if b_start + delta <= t and t + 4 <= vram]
         if not tables:
             continue
-        lo = min(tables)
+        lo = min(t for t, _, _ in tables)
         if any(v < vram and lo < e for v, e in codes):
             continue
-        if all(vram <= int.from_bytes(rom[t - delta:t - delta + 4], order) < vram + end - start for t in tables):
+        if all(v <= int.from_bytes(rom[t - delta:t - delta + 4], order) < e for t, v, e in tables):
             out.append((lo - delta, lo, vram))
     return [image for i, image in enumerate(out)
             if not any(j != i and other[1] < image[2] and image[1] < other[2] for j, other in enumerate(out))]
