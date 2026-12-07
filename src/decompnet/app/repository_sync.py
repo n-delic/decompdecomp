@@ -473,7 +473,7 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                                                 'refs/heads/' + bytematch.REPORT_BRANCH, missing=True)
             else:
                 workflow_changed, has_report = False, True
-            if workflow_changed or not has_report:
+            if workflow_changed or not has_report or (not accepted and bytematch.stale(root, manifest)):
                 # First reports and format upgrades also need a verified build.
                 log('Verifying the complete repository build before refreshing the ByteMatch report…')
                 code, text = command(stage, [hostenv.console_python(), 'build.py'], log)

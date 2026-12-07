@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 from .. import hostenv, toolchains
+from ..network import NetworkError
 from . import bytematch_classification, repository_git
 
 verified_sdk_entries = bytematch_classification.sdk_entries
@@ -253,6 +254,25 @@ def generate_report(stage: Path, command, log, *, install=False, verified_manife
         log(f'Skipping ByteMatch report generation: could not reconcile the objdiff report ({error}).')
         return None
     return json.dumps(report).encode()
+
+
+def stale(root: Path, manifest: dict) -> bool:
+    """Whether the stored report no longer describes this build: it counts fewer functions from C than the build has,
+    or names units the build no longer has. Polishing renames functions in build.json and objdiff.json without adding
+    a match, and the sync refreshed the report only for new matches: an N64 game's published report kept 1,084 of its
+    1,135 C functions, the rest under their old func_ names, for hours of polishing."""
+    local = repository_git.git(root, 'rev-parse', '--verify', '--quiet', f'refs/heads/{REPORT_BRANCH}', missing=True)
+    if not local:
+        return False
+    try:
+        report = json.loads(repository_git.git(root, 'show', f'{local}:{REPORT_FILE}'))
+    except (NetworkError, ValueError):
+        return True
+    names = {f"{fn['seg']}/{fn['name']}" for fn in manifest.get('functions') or []}
+    units = report.get('units') or []
+    complete = [unit.get('name') for unit in units if unit.get('metadata', {}).get('complete')]
+    in_c = sum(1 for fn in manifest.get('functions') or [] if fn.get('c'))
+    return len(complete) != in_c or any(name not in names for name in complete)
 
 
 def report_commit(root: Path, report_bytes: bytes) -> str:

@@ -293,3 +293,23 @@ def test_workflow_keeps_published_report_digest_until_report_changes(tmp_path):
     assert not bytematch.write_workflow(tmp_path, {}, 'demo', report=b'first')
     assert bytematch.write_workflow(tmp_path, {}, 'demo', report=b'second')
     assert workflow.read_bytes() != first
+
+
+def test_report_is_stale_after_polishing_renames(tmp_path: Path):
+    """Polishing renamed functions in the build without adding a match; the stored report kept their old names and
+    counted them unmatched, so a sync with nothing new must still refresh it."""
+    import json
+    checkout, _ = _repository_with_remote(tmp_path)
+    manifest = {'functions': [{'seg': 'main', 'name': 'drawActor', 'c': 'src/main/drawActor.c'},
+                              {'seg': 'main', 'name': 'func_80001000'}]}
+    assert not bytematch.stale(checkout, manifest)  # (no report yet: the sync's first-report path makes one)
+    old = {'units': [{'name': 'main/func_80000000', 'metadata': {'complete': True}},
+                     {'name': 'main/func_80001000', 'metadata': {'complete': False}}]}
+    bytematch.store_report_branch(checkout, json.dumps(old).encode(), lambda _: None)
+    assert bytematch.stale(checkout, manifest)
+    fresh = {'units': [{'name': 'main/drawActor', 'metadata': {'complete': True}},
+                       {'name': 'main/func_80001000', 'metadata': {'complete': False}}]}
+    bytematch.store_report_branch(checkout, json.dumps(fresh).encode(), lambda _: None)
+    assert not bytematch.stale(checkout, manifest)
+    manifest['functions'][1]['c'] = 'src/main/func_80001000.c'
+    assert bytematch.stale(checkout, manifest)
