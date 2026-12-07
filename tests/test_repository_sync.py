@@ -58,7 +58,7 @@ if (r/'fail-full').exists():sys.exit(1)
     class Store:
         def all(self,query,*args):
             if "status='matched'" in query:return rows
-            if 'FROM symbols' in query or "status='asm'" in query:return []
+            if 'FROM symbols' in query or "status='asm'" in query or 'rom_offset' in query:return []
             return [{'name':x['name'],'vram':x['vram']}for x in rows]
         def one(self,query,*args):return None if 'FROM attempts' in query else {'n':len(rows)}
     net=SimpleNamespace(project_row=lambda slug:{'id':1,'config':json.dumps(cfg)},cfg=lambda proj:cfg,
@@ -388,6 +388,34 @@ def test_commit_push_saves_all_progress_and_removes_old_owned_drafts(project, mo
     assert result['pushed']
     assert {'progress/'+name for name in snapshot} <= captured['files']
     assert 'progress/best/old.c' in captured['files']
+
+
+def test_commit_push_commits_the_progress_cards_and_root_readme_it_saved(project, monkeypatch):
+    """The save rewrites the cards and the root README's summary; leaving them out of the commit left them
+    uncommitted after every Commit and push."""
+    from decompnet.app import repository_git, save_readme, saves
+    root, net, _ = project
+    (root/'progress').mkdir()
+    for card in save_readme.CARDS:
+        (root/'progress'/card).write_text('<svg>old</svg>')
+    commit(root)
+    def render(net, slug, folder, **kwargs):
+        for card in save_readme.CARDS:
+            (folder/card).write_text('<svg>new</svg>')
+        (folder.parent/'README.md').write_text('Keep this guide.\n87 set aside\n')
+        return {'decompdecomp.json': '{}'}, {}
+    monkeypatch.setattr(saves, '_render', render)
+    monkeypatch.setattr(saves, '_read_owned', lambda folder: {})
+    monkeypatch.setattr(repository_git, 'prepare', lambda *args: ('origin', 'refs/heads/main'))
+    captured = {}
+    def finish(root, files, upstream, log):
+        captured['files'] = files
+        return {'commit': 'abc', 'pushed': True}
+    monkeypatch.setattr(repository_git, 'finish', finish)
+    sync.run(net, 'game', str(root), commit_push=True)
+    assert {'README.md', *('progress/'+card for card in save_readme.CARDS)} <= captured['files']
+    assert (root/'README.md').read_text().endswith('87 set aside\n')
+    assert (root/'progress'/save_readme.CARD).read_text() == '<svg>new</svg>'
 
 
 def test_snapshot_failure_does_not_publish_verified_sources(project, monkeypatch):
@@ -857,7 +885,7 @@ def test_automatic_sync_refreshes_old_bytematch_report_without_new_matches(proje
     workflow.write_text(bytematch.GENERATED_HEADER + '\n')
     commit(root)
 
-    def report(stage, command, log, *, install, verified_manifest, sdk_entries):
+    def report(stage, command, log, *, install, verified_manifest, sdk_entries, functions=None):
         assert (stage / verified_manifest['output']).read_bytes() == (stage / verified_manifest['image']).read_bytes()
         return b'{"version": 2}'
 

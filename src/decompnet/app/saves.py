@@ -827,7 +827,10 @@ def _manifest_from_rows(net, proj, cfg: dict, rows, folder: Path) -> tuple[dict,
         # naming it sent the port's build looking for a header the save never wrote
         "function_headers": {r["name"]: r["unit"] for r in rows if r["unit"].startswith(PRIVATE_HEADERS) and r["unit"] in units},
         "layout": [{"name": r["name"], "vram": r["vram"], "size": r["size"],
-                    "status": "asm" if r["status"] == "asm" else "open"} for r in rows if (r["size"] or 0) > 0],  # (no size recorded: not part of the layout)
+                    "status": "asm" if r["status"] == "asm" else "open",
+                    # archived (padding, a piece joined to its function): it keeps its place in the image, but the
+                    # README counts and maps leave it out, as the database's counts (IN_BUILD) and ByteMatch do
+                    **({"gone": True} if _gone(r) else {})} for r in rows if (r["size"] or 0) > 0],  # (no size recorded: not part of the layout)
         "symbols": net.layout_symbols(pid),
         # the C types given to data (Globals tab), by address: an untouched D_ name is not in `symbols`
         "global_types": [{"address": r["address"], "type": r["c_type"], "source": r["type_source"] or ""}
@@ -849,12 +852,27 @@ def _manifest_from_rows(net, proj, cfg: dict, rows, folder: Path) -> tuple[dict,
     return manifest, functions, units
 
 
+def _gone(row) -> bool:
+    """Whether a function row is archived (its meta's `gone`, the store's gone_mark)."""
+    meta = row["meta"]
+    if isinstance(meta, dict):
+        return bool(meta.get("gone"))
+    if not meta or "gone" not in meta:
+        return False
+    try:
+        return bool(json.loads(meta).get("gone"))
+    except (TypeError, ValueError, AttributeError):  # (unreadable meta: not archived)
+        return False
+
+
 def _readme_key(manifest: dict) -> tuple:
     """What the README's counts and the progress map show; unchanged means no need to rebuild either."""
     states = []
     functions = manifest.get("functions") or {}
     for entry in manifest.get("layout") or []:
         name = entry.get("name")
+        if entry.get("gone"):
+            continue  # (save_readme.update counts only IN_BUILD functions; a different count rewrote the README)
         info = functions.get(name) or {}
         if entry.get("status") == "asm":
             state = "aside"

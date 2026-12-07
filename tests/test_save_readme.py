@@ -230,3 +230,19 @@ def test_a_rebuildable_repository_root_readme_shows_the_progress_map_and_compile
     assert "2 / 2 functions (100.0%)" in updated and "50.0%" not in updated
     assert updated.count("decompdecomp:port:start") == 1
     assert updated.count("decompdecomp:visuals:start") == 1 and "Build it with build.py." in updated
+
+
+def test_archived_functions_leave_the_readme_counts_like_the_database():
+    """An archived padding entry (gone) stays in the layout but not in the README's counts: the layout counted it
+    as set aside (88) while save_readme.update's IN_BUILD query didn't (87), so the README flipped between them."""
+    import json
+
+    from decompnet.app import saves
+    layout = [{"name": "f", "status": "open"}, {"name": "asm_a", "status": "asm"},
+              {"name": "pad_1", "status": "asm", "gone": True}]
+    manifest = {"layout": layout, "functions": {"f": {"matched_by": "x"}}}
+    states = saves._readme_key(manifest)[3]
+    assert states == (("f", "matched"), ("asm_a", "aside"))
+    assert saves._gone({"meta": json.dumps({"gone": True})})
+    assert not saves._gone({"meta": json.dumps({"asm_code": "gone missing"})})
+    assert not saves._gone({"meta": None}) and not saves._gone({"meta": "not json gone"})

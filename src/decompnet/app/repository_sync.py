@@ -516,6 +516,11 @@ def run(net, slug, folder, log=print, *, commit_push=False, automatic=False):
                 previous_save = saves._read_owned(inside(root, 'progress'))
                 saves._publish(destination, snapshot, previous_save, chosen=True)
                 files.update('progress/' + name for name in snapshot.keys() | previous_save.keys())
+                # The save also rewrote the progress cards and the root README's summary (save_readme.update). Left
+                # out of the commit, the live copies the app keeps current stayed uncommitted after every push.
+                from . import save_readme
+                files.update(name for name in ('README.md', *('progress/' + card for card in save_readme.CARDS))
+                             if inside(stage, name).is_file())
             # Recheck before writing: never overwrite work made while the long build ran.
             checkout(root, blocking=blocking)
             if saving:
