@@ -39,6 +39,7 @@ from ..elfobj import (
     symbol_at,
     unmangle,
 )
+from ..network import NetworkError
 from .link import DataMismatch, LinkResult, significant  # (re-exported: callers still ask match.LinkResult)
 from .split import RomFunction
 from .symbols import AUTO_NAME, SymbolTable
@@ -561,15 +562,26 @@ class _Linker:
             entry = any(at == off and rtype == R_MIPS_32 and symbol["st_shndx"] == self.fn_shndx
                         for at, rtype, symbol in self._relocs_in(shndx))
             if entry:
-                word = self.read((base + off) & 0xFFFFFFFF, 4)
+                word = self._probe((base + off) & 0xFFFFFFFF, 4)
                 at = int.from_bytes(word, self.target.order) | 0x80000000 if word and len(word) == 4 else 0
                 start = self.target.vram | 0x80000000  # some games store the words without the KSEG0 bit
                 cache[key] = start <= at < start + len(self.target.code)
             elif not mine or relocated:
                 cache[key] = True
             else:
-                cache[key] = self.read((base + off) & 0xFFFFFFFF, len(mine)) == mine
+                cache[key] = self._probe((base + off) & 0xFFFFFFFF, len(mine)) == mine
         return cache[key]
+
+    def _probe(self, addr: int, size: int) -> bytes | None:
+        """A read for a base that is only being voted on. Where several ROM overlays share the address the reader
+        refuses to pick one (NetworkError); for a vote that means only "this base can't be shown to hold the
+        datum", not a failed judge. A 842-instruction N64 scene switch had every candidate refused because a
+        `lui/addiu` of an overlay address shared by two overlays was tried as a base for the switch's own table.
+        `verify_data` still reads the place the datum is finally put with the strict reader."""
+        try:
+            return self.read(addr, size)
+        except NetworkError:
+            return None
 
     def section_place(self, shndx: int, off: int, rtype: int) -> int | None:
         """The ROM address of `off` in one of the candidate's own sections by its voted base, when the target

@@ -197,3 +197,43 @@ def test_missing_required_data_is_distinct_from_a_failed_placement_probe(tmp_pat
     wrong = match.link(data, 'entry', target, SymbolTable(),
                        lambda address, n: bytes.fromhex('00000002') if (address, n) == (0x80002000, 4) else None)
     assert not wrong.exact and any('differs from the ROM' in p for p in wrong.problems)
+
+
+def test_an_ambiguous_overlay_read_rejects_a_voted_base_instead_of_failing_the_judge(tmp_path):
+    """A base tried only in the vote may fall where two overlays share the address: the reader refuses to pick one,
+    which must reject that base, not the whole candidate (an N64 scene switch had every candidate refused). The place
+    the datum is finally put is still read strictly."""
+    import subprocess
+
+    from decompnet import toolchains
+    from decompnet.network import NetworkError
+    from decompnet.rom import match
+    from decompnet.rom.symbols import SymbolTable
+
+    if toolchains.installed('binutils-mips') is None:
+        pytest.skip('needs pinned MIPS assembler')
+    assembler = next(toolchains.path('binutils-mips').glob('*-as'))
+    source = tmp_path/'entry.s'
+    source.write_text('.set noreorder\n.text\n.globl entry\n.type entry,@function\nentry:\n'
+                      'lui $v0,%hi(value)\nlw $v0,%lo(value)($v0)\njr $ra\nnop\n'
+                      '.size entry,.-entry\n.section .rodata\nvalue: .word 1\n')
+    obj = tmp_path/'entry.o'
+    subprocess.run([str(assembler), '-EB', '-mips3', '-o', str(obj), str(source)], check=True, capture_output=True)
+    data = obj.read_bytes()
+    target = match.RomTarget('entry', 0x80001000, bytes.fromhex('3c0280008c42200003e0000800000000'),
+                             [(0, 5, 0x80002000), (4, 6, 0x80002000)])
+
+    def read(address, n):
+        if address == 0x80120C10:
+            raise NetworkError('Cannot verify bytes at 0x80120C10: multiple ROM overlays cover this address')
+        return bytes.fromhex('00000001') if (address, n) == (0x80002000, 4) else None
+
+    linker = match._Linker(data, 'entry', target, SymbolTable(), read)
+    fn = linker.function()
+    linker.fn_shndx = fn[0]
+    rodata = next(i for i, sec in enumerate(linker.elf.iter_sections()) if sec.name == '.rodata')
+    assert not linker.holds_own_word(rodata, 0, 0x80120C10)
+    assert match.link(data, 'entry', target, SymbolTable(), read).exact
+    with pytest.raises(NetworkError):
+        match.link(data, 'entry', target, SymbolTable(),
+                   lambda address, n: (_ for _ in ()).throw(NetworkError('ambiguous')) if address == 0x80002000 else None)
