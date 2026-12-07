@@ -88,6 +88,9 @@ class Worker:
         return error
 
     def run(self, request, check, handlers=None):
+        from . import rust_generate  # (opt-in, DECOMP_RUST_GENERATE: library calls the Rust lane process answers)
+        if (routed := rust_generate.route(request, lambda part: self.run(part, check, handlers), check)) is not None:
+            return routed
         write_errors = []
         self.input_lock = threading.Lock()
 

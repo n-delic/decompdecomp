@@ -12,11 +12,14 @@
 //!           {"cmd":"frontier","ident":N,"request":{select_frontier JSON}}  pick the beam (deep_frontier.rs), answered at once
 //!           {"cmd":"weights","ident":N,"db":..,"profile":..,"focus":..}   the adaptive repair weights (adaptive.rs), answered at once
 //!           {"cmd":"adaptive_record","db":..,"profile":..,"focus":..,"family":..,"counts":[5]}   a trial's outcome, no answer
+//!           {"cmd":"generate","ident":N,"request":{"calls":[..]}}         proposal calls on decomp-repair's Rust (deep_generate.rs),
+//!                                                                          answered on their own thread
 //!           {"cmd":"shutdown"}  (or end of input)                          stop every search, wait for them, exit
 //!   stdout  every line a turn's search writes (deep-permute's protocol), with "ident" added
 //!           {"type":"ended","ident":N,"code":C}                           the turn's thread finished (always after its `done`)
 //!           {"type":"frontier","ident":N,"selected_indices":[..]} or {"type":"frontier","ident":N,"error":"..."}
 //!           {"type":"weights","ident":N,"factors":{family: factor}} or {"type":"weights","ident":N,"error":"..."}
+//!           {"type":"generate","ident":N,"results":[{"value":[..]} | {"unsupported":".."}],"ms":T} or {"type":"generate","ident":N,"unsupported":".."}
 //! A turn is exactly `deep-permute` with those arguments (same engine, judges, records and saves): only the process is shared.
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -29,7 +32,7 @@ use std::time::{Duration, Instant};
 use crate::deep_permute::Out;
 
 const USAGE: &str = "usage: decomp-mcp-gateway deep-lanes   (stdin: {\"cmd\":\"turn\",\"ident\":N,\"args\":[deep-permute arguments]} | \
-{\"cmd\":\"stop\",\"ident\":N} | {\"cmd\":\"frontier\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"weights\",..} | {\"cmd\":\"adaptive_record\",..} | {\"cmd\":\"shutdown\"}; stdout: deep-permute's events with \"ident\", \
+{\"cmd\":\"stop\",\"ident\":N} | {\"cmd\":\"frontier\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"weights\",..} | {\"cmd\":\"generate\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"adaptive_record\",..} | {\"cmd\":\"shutdown\"}; stdout: deep-permute's events with \"ident\", \
 {\"type\":\"ended\"}, {\"type\":\"frontier\"})";
 /// How long a shutdown waits for searches to save and say `done` before the process exits anyway.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
@@ -127,6 +130,20 @@ fn frontier(out: &Out, ident: u64, request: &Value) {
     write_line(out, &reply);
 }
 
+/// A `generate` request, answered on its own thread so a long one holds up neither the turns nor the other commands.
+fn generate(out: &Out, ident: u64, request: Value) {
+    let shared = Arc::clone(out);
+    let answer = move || {
+        let mut reply = crate::deep_generate::answer(&request);
+        reply["type"] = json!("generate");
+        reply["ident"] = json!(ident);
+        write_line(&shared, &reply);
+    };
+    if let Err(error) = thread::Builder::new().name(format!("deep-generate-{ident}")).spawn(answer) {
+        write_line(out, &json!({"type": "generate", "ident": ident, "unsupported": format!("no thread for the request: {error}")}));
+    }
+}
+
 /// Read commands from `input` until shutdown or its end, then stop every turn and wait (up to the grace) for them.
 pub fn serve_on(input: impl BufRead, out: &Out) -> i32 {
     let turns = Arc::new(Mutex::new(Turns::default()));
@@ -148,6 +165,7 @@ pub fn serve_on(input: impl BufRead, out: &Out) -> i32 {
             Some("frontier") => frontier(out, ident, &command["request"]),
             Some("weights") => write_line(out, &adaptive.answer(&command)),
             Some("adaptive_record") => adaptive.record(&command),
+            Some("generate") => generate(out, ident, command["request"].clone()),
             Some("shutdown") => break,
             _ => {}
         }

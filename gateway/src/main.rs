@@ -30,6 +30,7 @@ mod candidate_runner;
 mod deep_frontier;
 mod deep_arm;
 mod deep_engine;
+mod deep_generate;
 mod deep_judge;
 mod deep_objdiff;
 mod deep_records;

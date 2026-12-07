@@ -708,6 +708,31 @@ def adaptive_server():
     return server
 
 
+def _generate_supported(exe):
+    """Whether this gateway's `deep-lanes` answers proposal calls (gateway/src/deep_generate.rs): an older one ignores them."""
+    key = str(exe) + '#generate'
+    _probe_expired(key)
+    if key not in _PROBED:
+        try:
+            reply = subprocess.run([str(exe), LANES_SUBCOMMAND, '--help'], capture_output=True, text=True, timeout=PROBE_SECONDS,
+                                   check=False, creationflags=NO_WINDOW)
+            _PROBED[key] = reply.returncode == 0 and '"generate"' in reply.stdout
+        except (OSError, subprocess.SubprocessError):
+            _PROBED[key] = False
+            _probe_failed(key)
+    return _PROBED[key]
+
+
+def generate_server():
+    """The lane process (started on demand) when its gateway answers proposal calls, else None (app/rust_generate.py)."""
+    server = lane_server()
+    if server is None:
+        return None
+    with _SERVER_LOCK:
+        exe = _SERVER.get('exe')
+    return server if exe and _generate_supported(exe) else None
+
+
 class LaneServer:
     """One long-lived `decomp-mcp-gateway deep-lanes` per app or lane process (gateway/src/deep_lanes.rs). Each Rust search is a
     turn on its own thread there and each frontier pick of the Python search a request answered in-process, instead of a new
@@ -724,6 +749,7 @@ class LaneServer:
         self.turns = {}
         self.frontiers = {}
         self.weight_requests = {}
+        self.generations = {}
         self.errors = deque(maxlen=12)
         self.closed = False
         threading.Thread(target=self._out, daemon=True, name='rust-lanes-out').start()
@@ -737,9 +763,10 @@ class LaneServer:
                 self.errors.append(line.strip()[:300])
                 continue
             ident = event.get('ident')
-            if event.get('type') in ('frontier', 'weights'):
+            if event.get('type') in ('frontier', 'weights', 'generate'):
                 with self.lock:
-                    waiting = (self.frontiers if event['type'] == 'frontier' else self.weight_requests).pop(ident, None)
+                    waiting = {'frontier': self.frontiers, 'weights': self.weight_requests,
+                               'generate': self.generations}[event['type']].pop(ident, None)
                 if waiting is not None:
                     waiting[1] = event
                     waiting[0].set()
@@ -761,8 +788,8 @@ class LaneServer:
         with self.lock:
             turns, self.turns = list(self.turns.values()), {}
             frontiers, self.frontiers = list(self.frontiers.values()), {}
-            frontiers += list(self.weight_requests.values())
-            self.weight_requests = {}
+            frontiers += list(self.weight_requests.values()) + list(self.generations.values())
+            self.weight_requests, self.generations = {}, {}
         for turn in turns:
             turn.code = self.process.poll() if self.process.poll() is not None else -1
             turn.ended.set()
@@ -841,6 +868,28 @@ class LaneServer:
             return None
         factors = (waiting[1] or {}).get('factors')
         return factors if isinstance(factors, dict) else None
+
+    def generate(self, request, check=None, timeout=300.0):
+        """The lane process's answer to a `generate` request (gateway/src/deep_generate.rs, app/rust_generate.py), or None when
+        it is not running or did not answer within `timeout`. `check` is called while waiting and may raise to stop."""
+        ident = self._next()
+        waiting = [threading.Event(), None]
+        with self.lock:
+            self.generations[ident] = waiting
+        try:
+            self.send({'cmd': 'generate', 'ident': ident, 'request': request})
+            deadline = time.monotonic() + timeout
+            while not waiting[0].wait(.05):
+                if check is not None:
+                    check()
+                if time.monotonic() >= deadline:
+                    return None
+        except Unavailable:
+            return None
+        finally:
+            with self.lock:
+                self.generations.pop(ident, None)
+        return waiting[1]
 
     def adaptive_record(self, db, profile, focus, family, counts):
         """A trial's counts (`POLICY_COLUMNS`), added to the lane process's tables; nothing is answered."""
