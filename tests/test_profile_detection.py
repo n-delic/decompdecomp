@@ -31,6 +31,9 @@ SN_ZERO = words(0x27BDFFE8, 0x00002821, 0x00A03021, 0xAFBF0010, 0x0C000000, 0x00
 KMC_LITERAL = words(0x3C013FC0, 0x44810000, 0x00000000, 0x46006302)  # lui $at; mtc1 $at,$f0
 SN_LITERAL = words(0x3C010000, 0xC4200000, 0x46006302)  # lui $at; lwc1 $f0,0($at)
 KMC_GLOBAL = words(0x3C030000, 0x8C630004, 0x3C020000, 0x8C420000, 0x03E00008, 0x00621021)  # lui $v1; lw $v1,($v1)
+# the s_index probe: KMC's assembler takes the loaded register as its temporary, SN64 2.7.2's takes $at
+KMC_INDEX = words(0x3C020000, 0x00441021, 0x90420000, 0x00052880, 0x3C030000, 0x00651821, 0x8C630000, 0x03E00008)
+SN_INDEX = words(0x3C010000, 0x00240821, 0x90220000, 0x00052880, 0x3C010000, 0x00250821, 0x8C230000, 0x03E00008)
 SN_GLOBAL = words(0x3C020000, 0x3C030000, 0x8C440004, 0x8C620000, 0x03E00008, 0x00821021)  # lui $v0; lw $a0,($v0)
 
 
@@ -41,6 +44,10 @@ def test_the_three_gcc_habits_are_read_from_the_code():
     assert cf.gcc_signals(SN_LITERAL) == {'float literals loaded from memory': True}
     assert cf.gcc_signals(KMC_GLOBAL) == {'address register kept for the load': True}
     assert cf.gcc_signals(SN_GLOBAL) == {'address register kept for the load': False}
+    assert cf.gcc_signals(KMC_INDEX) == {'indexed loads through $at': False}
+    assert cf.gcc_signals(SN_INDEX) == {'indexed loads through $at': True}
+    # a load into its own index register takes $at under every assembler: no evidence
+    assert cf.gcc_signals(words(0x3C010000, 0x00220821, 0x90220000, 0x03E00008, 0)) == {}
     # one load through its own register says nothing (SN does that too when nothing else is loaded)
     assert cf.gcc_signals(words(0x3C020000, 0x8C420000, 0x03E00008, 0)) == {}
     # and the whole reading carries them
@@ -200,3 +207,13 @@ def test_the_best_other_toolchain_is_tried_with_the_32_bit_isa_too(monkeypatch):
     search = deep_permuter.Search(net, 1, 50, Log(), fn)
     assert SWEEP(search, AGENT, proj, fn, fn['best_source']) is True
     assert seen[-1] == mips2
+
+
+def test_the_indexed_load_probe_tells_sn64_272_from_kmc():
+    """A display-list builder was 15 off under KMC GCC 2.7.2 for one `$at` temporary and exact under SN64 2.7.2."""
+    for toolchain, flags, through_at in (('gcc-2.7.2-kmc', ['-G0', '-mips3', '-mgp32', '-mfp32', '-O1'], False),
+                                         ('sn-n64-272-0001', ['-G0', '-mips3', '-O1', '-mgas', '-meb', '-mhard-float'], True)):
+        if not toolchains.installed(toolchain):
+            pytest.skip(f'{toolchain} not installed')
+        found = cf.profile_traits(toolchain, flags)
+        assert found is not None and found.get('indexed loads through $at') is through_at

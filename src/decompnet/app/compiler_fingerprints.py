@@ -17,12 +17,17 @@ habits are read from the target, each also read from what every installed profil
   gap: a build with scheduling off (`-fno-schedule-insns -fno-schedule-insns2`, as libraries were often built)
   keeps the C's order, where a scheduled build never leaves that. A leaf with no frame shows no other habit, so this alone told a library strcmp built that way from its game's
   scheduled code (its saved C was 130 off under the game's settings and exact, as plain C, with scheduling off);
-- three that tell one GCC of a game from another (an N64 game built with KMC GCC 2.7.2 had eight near-matches stuck
+- four that tell one GCC of a game from another (an N64 game built with KMC GCC 2.7.2 had eight near-matches stuck
   at score 10 that were SN GCC 2.8.1 code; under it their saved C was exact or one edit away):
   - a zero argument copied from a register just zeroed (`move $a1,$zero; move $a2,$a1`) or each set from `$zero`;
   - a float literal loaded from memory (`lui $at; lwc1`) or built in a register (`lui $at; mtc1 $at`);
   - a global's word loaded through its own address register (`lui $v1; lw $v1,%lo($v1)`) or into another one
-    (`lui $v0; lw $v1,%lo($v0)`).
+    (`lui $v0; lw $v1,%lo($v0)`);
+  - an indexed global (`table[i]`) loaded through `$at` (`lui $at; addu $at,$at,$v0; lbu $a1,%lo($at)`) or through
+    the loaded register (`lui $a1; addu $a1,$a1,$v0; lbu $a1,%lo($a1)`). This is the assembler's habit, not the
+    compiler's: GCC writes `lbu $a1,table($v0)` and the assembler picks the temporary. SN64 2.7.2's assembler always
+    takes `$at`, KMC's and GNU as take the destination. A display-list builder of 411 instructions, written from its
+    target as plain C, was 15 off under KMC GCC 2.7.2 for that one temporary alone and exact under SN64 2.7.2 (0001).
   Each is read from a probe function of its own, so the habits above keep the probes they always had.
 
 A habit the target doesn't show (no call, no division) counts neither way. Ranking only orders the profiles the
@@ -58,10 +63,12 @@ int s_global(void) { return q_table[1] + q_word; }
 extern void k(int, int, int, int);
 void s_zero(int a) { k(a, 0, 0, 0); }
 float s_literal(float x) { return x * 1.5f + 0.25f; }
+extern unsigned char q_bytes[]; extern int q_words[];
+int s_index(int i, int j) { return q_bytes[i] + q_words[j]; }
 """
-# the probe function each of the three GCC-telling habits is read from (the other habits never read these)
+# the probe function each of the GCC- and assembler-telling habits is read from (the other habits never read these)
 SIGNAL_PROBES = {'s_global': 'address register kept for the load', 's_zero': 'zero copied between registers',
-                 's_literal': 'float literals loaded from memory'}
+                 's_literal': 'float literals loaded from memory', 's_index': 'indexed loads through $at'}
 
 _seen: dict[tuple[str, tuple[str, ...], bool], dict | None] = {}
 _lock = threading.Lock()
@@ -145,7 +152,7 @@ def _zeroes(w: int) -> int:
 
 
 def gcc_signals(words: list[int]) -> dict:
-    """The three habits that tell one GCC of a game from another (the module's docstring); one absent when the code
+    """The habits that tell one GCC (or its assembler) of a game from another (the module's docstring); one absent when the code
     shows it neither way, or both ways."""
     out: dict = {}
     # a zero copied from a register just zeroed, or several registers each set from $zero
@@ -198,6 +205,26 @@ def gcc_signals(words: list[int]) -> dict:
         out['address register kept for the load'] = False
     elif same >= 2 and not other:
         out['address register kept for the load'] = True
+    # an indexed global: `lui rB; addu rB,rB,rX; load rD,%lo(rB)`, rB the assembler's temporary ($at, or rD itself).
+    # (when rD is the index, every assembler needs $at: that says nothing)
+    through_at = through_dest = 0
+    for k, w in enumerate(words[:-2]):
+        if w >> 26 != 0xF or (w >> 21) & 31:
+            continue
+        base, add, load = (w >> 16) & 31, words[k + 1], words[k + 2]
+        if not (add >> 26 == 0 and add & 63 == 0x21 and (add >> 11) & 31 == base and base in ((add >> 21) & 31, (add >> 16) & 31)):
+            continue
+        index = (add >> 16) & 31 if (add >> 21) & 31 == base else (add >> 21) & 31
+        if load >> 26 not in LOADS or (load >> 21) & 31 != base or (dest := (load >> 16) & 31) in (index, 0):
+            continue
+        if base == 1:
+            through_at += 1
+        elif base == dest:
+            through_dest += 1
+    if through_at and not through_dest:
+        out['indexed loads through $at'] = True
+    elif through_dest and not through_at:
+        out['indexed loads through $at'] = False
     return out
 
 
