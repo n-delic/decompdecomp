@@ -847,6 +847,29 @@ def sha1(path: Path) -> str:
     return hashlib.sha1(path.read_bytes()).hexdigest()
 
 
+EXTRACTED = "asm/.extracted-from"  # the digest of the splat inputs asm/ was extracted from
+
+
+def extraction_inputs() -> str:
+    """A digest of what splat extracts asm/ from: its configuration and the symbols that name and bound functions."""
+    digest = hashlib.sha256()
+    for name in ("splat.yaml", "symbol_addrs.txt", "reloc_addrs.txt"):
+        path = ROOT / name
+        digest.update(name.encode() + b"\0" + (path.read_bytes() if path.exists() else b"") + b"\0")
+    return digest.hexdigest()
+
+
+def stale_extraction() -> bool:
+    """Whether asm/ was extracted for other function boundaries than build.json's. Only asm/nonmatchings/ was
+    checked before, so a checkout extracted before a function was split kept its old assembly, and the build failed
+    on the new function's missing file. An extraction from before the record was kept counts as stale only when a
+    function's assembly is missing, so a sync's copy of such a checkout isn't extracted again every time."""
+    record = ROOT / EXTRACTED
+    if record.exists():
+        return record.read_text(encoding="utf-8").strip() != extraction_inputs()
+    return any(not (ROOT / fn["asm"]).exists() for fn in B["functions"])
+
+
 def setup() -> None:
     # Stage shared inputs inside this variant so remote/Windows compiler sandboxes see
     # the same files as native compilers, without sharing any generated build outputs.
@@ -863,6 +886,12 @@ def setup() -> None:
         fail(f"put your own copy of the game here as {B['image']} (see README.md)")
     if sha1(base) != B["sha1"]:
         fail(f"{B['image']} isn't the version this project decompiles (its SHA-1 differs)")
+    if (ROOT / "asm" / "nonmatchings").exists() and stale_extraction():
+        # The functions' boundaries changed since splat extracted asm/ (a function split, trimmed or renamed, and
+        # the new build.json pulled or synced in): its assembly no longer says where each function is.
+        print("the function boundaries changed since the assembly was extracted: extracting it again")
+        import shutil
+        shutil.rmtree(ROOT / "asm")
     if not (ROOT / "asm" / "nonmatchings").exists():
         print("extracting the assembly and data from your copy (splat)")
         try:
@@ -876,6 +905,7 @@ def setup() -> None:
             text = path.read_text(encoding="utf-8")
             if (raw := export_asm(text)) != text:
                 path.write_text(raw, encoding="utf-8")
+        (ROOT / EXTRACTED).write_text(extraction_inputs() + "\n", encoding="utf-8")
     remove_shadowed_bss(ROOT, B['functions'])
     for seg in B["segments"]:
         if seg.get("incbin"):

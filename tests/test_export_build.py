@@ -295,3 +295,24 @@ def test_an_ordinary_link_error_is_reported_at_once(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         module.link(['build/src/f.o'])
     assert len(ran) == 1
+
+
+def test_assembly_extracted_before_a_boundary_change_is_extracted_again(tmp_path, monkeypatch):
+    """A function split after asm/ was extracted (an N64 game's function cut in two, the new build.json synced in):
+    the build failed on the new function's missing assembly, because only asm/nonmatchings/ itself was checked."""
+    functions = [{'name': 'func_80001000', 'seg': 'main', 'vram': 0x80001000, 'rom': 0x1000,
+                  'asm': 'asm/nonmatchings/main/func_80001000.s'},
+                 {'name': 'func_80001040', 'seg': 'main', 'vram': 0x80001040, 'rom': 0x1040,
+                  'asm': 'asm/nonmatchings/main/func_80001040.s'}]
+    module = builder(tmp_path, functions, monkeypatch)
+    (tmp_path/'splat.yaml').write_text('old\n')
+    old = tmp_path/'asm'/'nonmatchings'/'main'
+    old.mkdir(parents=True)
+    (old/'func_80001000.s').write_text('glabel func_80001000\n')  # (the function before its split)
+    assert module.stale_extraction()  # extracted before the record existed, with a function's file missing
+    (old/'func_80001040.s').write_text('glabel func_80001040\n')
+    assert not module.stale_extraction()  # such a checkout isn't extracted again on every build
+    (tmp_path/module.EXTRACTED).write_text(module.extraction_inputs() + '\n')
+    assert not module.stale_extraction()
+    (tmp_path/'splat.yaml').write_text('new boundaries\n')
+    assert module.stale_extraction()  # the recorded extraction no longer matches splat's inputs
