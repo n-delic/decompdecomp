@@ -1,6 +1,6 @@
 [project]
 name = "decompnet"
-version = "1.0.11-alpha.1"
+version = "1.0.14+rr.1"
 description = "A desktop app where AI agents decompile the games you own into C that rebuilds them byte for byte. Runs locally."
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -11,12 +11,21 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "textual>=8.0,<9",  # decomp serve's terminal front end; a new major version is checked first (tests/test_tui.py)
     "capstone>=5.0.9",
     "mcp>=2.3.0",
     "pyelftools>=0.33",
     "splat64[mips]>=0.50.1",
     "spimdisasm>=1.42.4",
     "rabbitizer>=1.16.2",
+    # the repair families, RetroReversing/decomp-repair: a tagged archive, so installing needs no git
+    "decomprepair @ https://github.com/RetroReversing/decomp-repair/archive/refs/tags/v0.6.716.tar.gz",
+    # the asset recognisers (N64 textures, sound banks, models, fonts; RNC), RetroReversing/decomp-assets
+    "decompassets @ https://github.com/RetroReversing/decomp-assets/archive/refs/tags/v0.448.0.tar.gz",
+    # compile decomprepair on this machine (app/native_library.py)
+    "cython>=3.1",
+    "setuptools>=75",
+    "certifi>=2024.8.30",
     "httpx>=0.28",
     "uvicorn>=0.30",
     "ninja>=1.11",  # builds GameCube/Wii (dtk) and other ninja-based decomp projects
@@ -25,23 +34,35 @@ dependencies = [
     "pyobjc-framework-Cocoa>=11.0; sys_platform == 'darwin'",  # native macOS window, dialogs, and Finder launcher
     "pyobjc-framework-WebKit>=11.0; sys_platform == 'darwin'",  # WKWebView with the private window user agent
     "tzdata>=2025.2; sys_platform == 'win32'",  # Windows has no IANA timezone database for helpers' reset times
-    "textual>=8.0,<9",  # decomp serve's terminal front end; a new major version is checked first (tests/test_tui.py)
 ]
 
 [project.urls]
-Homepage = "https://github.com/n-delic/decompdecomp"
-Source = "https://github.com/n-delic/decompdecomp"
+Homepage = "https://github.com/RetroReversing/decompdecomp"
+Source = "https://github.com/RetroReversing/decompdecomp"
 
 [project.scripts]
 decomp = "decompnet.app.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.12.18,<0.14.0"]
-build-backend = "uv_build"
+build-backend = "build_backend"
+backend-path = ["."]
+
+[tool.uv]
+cache-keys = [
+    {file = "pyproject.toml"}, {file = "build_backend.py"}, {file = "gateway/Cargo.*"},
+    {file = "gateway/THIRD_PARTY_LICENSES.txt"}, {file = "gateway/src/**/*.rs"}, {env = "DECOMP_BUILD_GATEWAY"},
+    {file = "src/decompnet/repair_library.toml"}, {env = "DECOMP_BUILD_RUST"},
+]
+
+[tool.uv.build-backend]
+source-include = ["build_backend.py"]
 
 [dependency-groups]
 dev = [
     "pytest>=9.1.1",
+    "pytest-xdist>=3.6",
+    "pytest-timeout>=2.3",
     "ruff==0.14.0",
 ]
 
@@ -56,9 +77,18 @@ extend-exclude = ["site", "src/decompnet/consoles/*/project_template/tools/ninja
 select = ["F", "I", "E9", "B006", "B008", "B023"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["decompnet"]
+# decomprepair and decompassets are dependencies now, kept with decompnet so its imports stay grouped as they were written
+known-first-party = ["decompnet", "decomprepair", "decompassets"]
 
 [tool.pytest.ini_options]
+# ~10,000 tests: run them in parallel. loadscope keeps a module's tests on one worker, so its
+# module-scoped fixtures are built once instead of once per worker. Override with `-n 0` for a
+# single process when debugging a test that needs it.
+addopts = "-n auto --dist loadscope --timeout 1200"
+# A cap on a stuck test (deadlocked Event.wait, hung tool). 1200 s leaves room for the demo builds
+# that already pass timeout=900 to build.py; tighten it once those are marked and given their own cap.
+markers = ["slow: needs a real toolchain, a demo build or a long wait (CI installs the tools)",
+           "tools: needs a compiler or decompiler installed on this machine"]
 # the room tests drive the room server through Starlette's TestClient, which warns about the timeouts real clients use.
 # A background thread that raises fails its test: pytest only warned when a project's indexing thread called a
 # test's stand-in with an argument it didn't take (PR #139)

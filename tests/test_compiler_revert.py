@@ -97,3 +97,24 @@ def test_a_project_files_compiler_removed_and_reverted_through_the_api_comes_bac
     assert reverted.status_code == 200, reverted.text
     assert GAMECUBE.file_compiler(ForkProject(root), source) == "GC/1.2.5"
     assert GAMECUBE.file_compiler(ForkProject(root), "src/auto/text_80004000.c") == "GC/1.3.2"
+
+
+def test_apply_to_function_retries_when_a_background_save_moved_progress(tmp_path, monkeypatch):
+    """A comparison's match applied with "Apply to function" is not refused because a background save landed while
+    it compiled: the route waits the save out and applies it again."""
+    from decompnet.app.progress import ProgressMoved
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = "apply-retry"
+    tiny_game(net, slug, functions=1)
+    calls = []
+
+    def apply(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise ProgressMoved("Progress changed while this attempt compiled.")
+        return {"applied": True}
+    monkeypatch.setattr(net, "apply_function_compiler", apply)
+    response = _client(tmp_path, net).post("/api/compiler", headers={"X-Decomp": "1"}, json={
+        "slug": slug, "function": "func_0", "toolchain": "gcc-2.7.2-kmc", "flags": ["-O1"]})
+    assert response.status_code == 200, response.text
+    assert response.json()["applied"] is True and len(calls) == 2

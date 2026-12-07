@@ -56,7 +56,7 @@ def _headless() -> Path:
 
 
 def _run_script(binary: Path, script: str, timeout: float, *, analyse: bool = True,
-                said: list[str] | None = None) -> list[dict]:
+                said: list[str] | None = None, extra: tuple[str, ...] = ()) -> list[dict]:
     """Import `binary` into a throwaway Ghidra project, run one of our post-scripts on it and return the JSON objects
     it wrote, one per line ([] when it took longer than `timeout`). A Ghidra that didn't get to run the script says
     why (ForkError): that was "found no functions" before, which sent the user after packers and DRM. `said`, when
@@ -70,7 +70,7 @@ def _run_script(binary: Path, script: str, timeout: float, *, analyse: bool = Tr
         target = Path(tmp) / binary.name
         shutil.copyfile(binary, target)
         argv = [str(_headless()), tmp, "decompwtf", "-import", str(target), "-scriptPath", str(scripts),
-                "-postScript", script, str(out), "-deleteProject", *([] if analyse else ["-noanalysis"])]
+                "-postScript", script, str(out), *extra, "-deleteProject", *([] if analyse else ["-noanalysis"])]
         try:
             # (stop_all: a decompiler process killed at the cap is Ghidra's to replace, not the end of the analysis)
             res = subprocess.run(capped(argv, stop_all=False), capture_output=True, text=True, timeout=timeout, env=_env(),
@@ -109,9 +109,17 @@ _RUNS = threading.Semaphore(2)
 _OBJECTS: dict[str, threading.Lock] = defaultdict(threading.Lock)
 
 
-def decompile_object(obj: Path, cache_dir: Path, timeout: float = 900) -> dict[str, str]:
-    """name -> decompiled C for every function in an object file (cached by the object's content)."""
-    key = hashlib.sha1(obj.read_bytes()).hexdigest()[:16]
+def decompile_object(obj: Path, cache_dir: Path, timeout: float = 900,
+                     types: tuple[str, dict[str, str]] | None = None, packing: int = 1) -> dict[str, str]:
+    """name -> decompiled C for every function in an object file (cached by the object's content, and the types).
+    `types`: (a C header of the project's types, {symbol: type}) given to Ghidra first (DecompWtfExport), so the C
+    reads those symbols' fields by name; a type is a name, a pointer to it ("T *") or an array of it ("T[14]").
+    `packing`: the structures' packing, 1 (#pragma pack(1), as Watcom's games have it) or 0 (each field at its natural
+    alignment, as Visual C++ lays it out)."""
+    digest = hashlib.sha1(obj.read_bytes())
+    if types:
+        digest.update(json.dumps([types[0], sorted(types[1].items())] + ([packing] if packing != 1 else [])).encode())
+    key = digest.hexdigest()[:16]
     cache = cache_dir / f"{obj.stem}-{key}.json"
     with _OBJECTS[str(cache)]:
         if cache.exists():
@@ -119,8 +127,14 @@ def decompile_object(obj: Path, cache_dir: Path, timeout: float = 900) -> dict[s
         if not available():
             return {}
         try:
-            with _RUNS:
-                result = {row["name"]: row["c"] for row in _run_script(obj, "DecompWtfExport.java", timeout)}
+            with _RUNS, tempfile.TemporaryDirectory(prefix="decompwtf-types-") as given:
+                extra: tuple[str, ...] = ()
+                if types:
+                    header, data = Path(given) / "types.h", Path(given) / "data.tsv"
+                    header.write_text(types[0], encoding="utf-8")
+                    data.write_text("".join(f"{sym}\t{t}\n" for sym, t in sorted(types[1].items())), encoding="utf-8")
+                    extra = (str(header), str(data), str(packing))
+                result = {row["name"]: row["c"] for row in _run_script(obj, "DecompWtfExport.java", timeout, extra=extra)}
         except ForkError:  # a draft is optional: none this time, and nothing cached, so it's tried again
             return {}
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -132,14 +146,20 @@ def decompile_object(obj: Path, cache_dir: Path, timeout: float = 900) -> dict[s
 _NO_DECOMPILER = ("decompile does not exist", "decompile.exe does not exist", "Decompiler executable may not be compatible")
 
 
-def functions(program: Path, timeout: float = 3600) -> list[dict]:
+def functions(program: Path, timeout: float = 3600, *, require_conventions: bool = True) -> list[dict]:
     """Every function Ghidra's analysis finds in a whole program (a Windows .exe: Ghidra reads its imports, exports and
     the C runtime's functions too): {"entry", "end", "name", "source", "purge", "convention", "params", "thunk"}.
 
     Ghidra tells functions' calling conventions with its decompiler, a native program. Without it the analysis goes
     on, and every function's convention is "unknown": a Mac's Ghidra had none, and every __fastcall and __thiscall
     function of its games was imported as __cdecl. A decompiler that is missing or won't start stops the import
-    (ForkError) instead. One that can't be run at all says nothing: no function with a convention says it then."""
+    (ForkError) instead. One that can't be run at all says nothing: no function with a convention says it then.
+
+    `require_conventions` (default True) keeps that "no function got a calling convention" stop for the processors
+    that need it. Pass False for a fixed-ABI processor (the Xbox 360's PowerPC): Ghidra doesn't decorate its names
+    with a convention there, so "unknown" is expected and harmless. The explicit "decompiler didn't run" signal is
+    still fatal even then: it means the decompiler binary failed (on PPC64 it can also mean Ghidra has no decompiler
+    for that language -- callers there should fall back to a function map rather than rely on this guard)."""
     if not available():  # (an import and a reimport install it first: scratch.ensure_ghidra)
         raise ForkError("Ghidra isn't installed, or not all of it (its decompiler is missing, or the JDK it needs): "
                         "import the game again, and decompdecomp installs it (on a Mac that builds its decompiler, "
@@ -148,7 +168,8 @@ def functions(program: Path, timeout: float = 3600) -> list[dict]:
     rows = _run_script(program, "DecompWtfFunctions.java", timeout, said=said)
     why = next((ln.strip() for ln in said if any(s in ln for s in _NO_DECOMPILER)), None)
     found = [r for r in rows if not r.get("thunk")]
-    if why is None and found and all(r.get("convention") in ("unknown", "null", None) for r in found):
+    if require_conventions and why is None and found and all(
+            r.get("convention") in ("unknown", "null", None) for r in found):
         why = "no function it found got a calling convention"
     if why is not None:
         raise ForkError(f"Ghidra's decompiler didn't run ({why}), and without it Ghidra can't tell the functions' "

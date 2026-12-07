@@ -9,7 +9,8 @@ function element() {
   return {
     disabled: false, hidden: false, value: "", textContent: "", innerHTML: "", _html: null, dataset: {}, attrs: {},
     setAttribute(key, value) { this.attrs[key] = value; },
-    addEventListener() {}, querySelector: () => null, querySelectorAll: () => [],
+    // what our fork's compiler panel also calls on its elements (steering.js)
+    querySelector: () => null, querySelectorAll: () => [], replaceChildren() {}, addEventListener() {},
   };
 }
 async function main() {
@@ -27,9 +28,9 @@ async function main() {
   vm.createContext(ctx);
   const base = read("base");
   vm.runInContext(base.slice(base.indexOf("const setHtml"), base.indexOf("/* The map's still")), ctx);
-  vm.runInContext(read("compiler-groups"), ctx);
-  get("compilerGroup").value = "settings";  // the parts list groups ranges by compiler profile (#242)
   const source = read("steering");
+  vm.runInContext(read("compiler-groups"), ctx);  // how the parts list groups ranges (compilerPartGroups)
+  // PART_STATE through renderCompilerAnswer: the parts list, its grouping state and its Revert rows
   vm.runInContext(source.slice(source.indexOf("const PART_STATE"), source.indexOf("function renderCompilerWaiting")), ctx);
   const marker = '$("compilerParts").onclick = async (e) => {';
   const start = source.indexOf(marker) + marker.length;
@@ -90,5 +91,20 @@ async function main() {
   assert.doesNotMatch(parts.innerHTML, /data-revert/);
   assert.match(notes[1], /built with EE-GCC 2.96 again/);
   assert.match(notes[1], /function it had reopened stays open/);
+
+  const assignment = {start: 0x1000, end: 0x1000, function_only: true, compiler: "EE-GCC 2.96",
+    family: "gcc", flags: "-O0", functions: 1, function_list: [{name: "func_a"}]};
+  ctx.renderCompilerAnswer({...answer(), parts: [], function_parts: [assignment]});
+  assert.equal(get("compilerViewControls").hidden, false);
+  assert.match(parts.innerHTML, /-O0/);
+  assert.match(parts.innerHTML, /1 function/);
+  assert.doesNotMatch(parts.innerHTML, /data-unrange/);
+  get("compilerGroup").value = "family";
+  get("compilerGroup").onchange();
+  assert.match(parts.innerHTML, /<b>GCC<\/b>/);
+  get("compilerGroup").value = "range";
+  get("compilerGroup").onchange();
+  assert.match(parts.innerHTML, /data-compiler-function="func_a"/);
+
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

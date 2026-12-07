@@ -80,3 +80,53 @@ def test_each_compilers_vtable_layout_is_read():
         assert (cls.header, cls.stride) == (header, stride)
         assert cls.slots == ([BDTOR, DDTOR, BGET, DNEW] if stride == 4 else [BDTOR, BGET, DNEW])
         assert f"2 (+0x{header + 2 * stride:X}): " in classes.describe(cls, classes.Classes({BASE_VT: cls}), hex)
+
+
+def test_rom_class_recovery_uses_the_function_bank(tmp_path):
+    import json
+
+    from decompnet.app.engine import RomNetwork
+
+    root = tmp_path/'game'
+    root.mkdir()
+    image = bytearray(0x2000)
+    struct.pack_into('>4I', image, 0x400, 0, 0, 0x80002000, 0x80002004)
+    struct.pack_into('>3I', image, 0x410, 0, 0, 0x80001000)
+    (root/'game.z64').write_bytes(image)
+    net = RomNetwork(tmp_path/'app.db', tmp_path)
+    segments = [dict(name='a', rom_start=0x100, rom_end=0x200, vram=0x80001000, exclusive_ram_id='slot'),
+                dict(name='b', rom_start=0x200, rom_end=0x300, vram=0x80001000, exclusive_ram_id='slot'),
+                dict(name='shared', rom_start=0x300, rom_end=0x400, vram=0x80002000, exclusive_ram_id=''),
+                dict(name='data', rom_start=0x400, rom_end=0x2000, vram=0x80003000, exclusive_ram_id='')]
+    cfg = dict(kind='rom', platform='n64', big_endian=True, segments=segments,
+               rom=dict(file='game.z64', sha1='test'))
+    ctor = struct.pack('>5I', i(0x0F,0,T0,0x8000), i(0x09,T0,T0,0x3000), i(0x2B,A0,T0,0), JR_RA, NOP)
+    leaf = struct.pack('>2I', JR_RA, NOP)
+    with net.store.tx() as db:
+        pid = db.execute('INSERT INTO projects(slug,name,root,arch,config) VALUES(?,?,?,?,?)',
+                         ('game','Game',str(root),'mips',json.dumps(cfg))).lastrowid
+        for name, addr, offset, body, relocs in [
+            ('ctor_a',0x80001000,0x100,ctor,[[4,LO16,0x80003000]]),
+            ('leaf_b',0x80001000,0x200,leaf,[]),
+            ('virtual_one',0x80002000,0x300,leaf,[]),
+            ('virtual_two',0x80002004,0x304,leaf,[]),
+            ('resident_ctor',0x80002010,0x310,ctor,[[4,LO16,0x80003010]]),
+        ]:
+            db.execute('INSERT INTO functions(project_id,name,unit,vram,rom_offset,size,n_insns,target,relocs,status) '
+                       'VALUES(?,?,?,?,?,?,?,?,?,?)',
+                       (pid,name,name,addr,offset,len(body),len(body)//4,body,json.dumps(relocs),'open'))
+    proj = net.project_row('game')
+    a, b = net._function('ctor_a','game'), net._function('leaf_b','game')
+    assert 0x80003000 in net.classes(proj,a).by_vtable
+    assert not net.classes(proj,b).by_vtable
+    assert net._class_brief(a,proj)
+    assert not net._class_brief(b,proj)
+    assert 0x80003000 in net.classes(proj,a).by_vtable  # distinct cached banks
+    assert 'constructor' in net.get_class('game', 'ctor_a')
+    assert 'No C++ classes found' in net.get_class('game', 'leaf_b')
+    assert 'ask by its function name' in net.get_class('game')
+    import pytest
+
+    from decompnet.network import NetworkError
+    with pytest.raises(NetworkError, match='multiple ROM banks'):
+        net.get_class('game', '0x80001000')

@@ -26,6 +26,7 @@ def agy_settings() -> Path:
 
 
 class Antigravity(Agent):
+    alias_model_compatible = False
     id = "antigravity"
     name = "Antigravity CLI"
     command = "agy"
@@ -47,6 +48,18 @@ class Antigravity(Agent):
         """`agy models`: "<slug>\\t<name>" per model."""
         rows = [r.split("\t", 1) for r in lines if re.fullmatch(r"[\w.:-]+\t.+", r)]
         return [{"id": slug, "name": name.strip(), "note": slug.split("-", 1)[0]} for slug, name in rows]
+
+    def limit_scope(self, model: str) -> tuple[str, ...]:
+        """Separate Antigravity's independent model-family quota pools (e.g. Claude vs Gemini)
+        so exhausting one bucket does not pause helpers running on another."""
+        m = (model or "").strip().lower()
+        if not m:
+            return ()
+        if any(k in m for k in ("claude", "opus", "sonnet", "haiku")):
+            return ("claude",)
+        if any(k in m for k in ("gemini", "hydrogen", "neon", "argon", "flash")):
+            return ("gemini",)
+        return (m.split("-", 1)[0],)
 
     def config_model(self) -> str | None:
         return read_json(agy_settings()).get("model") or None

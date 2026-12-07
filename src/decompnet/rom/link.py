@@ -11,6 +11,14 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 
+@dataclass(frozen=True)
+class DataMismatch:
+    address: int
+    target: bytes
+    candidate: bytes
+    code_pointer_offsets: frozenset[int]
+
+
 @dataclass
 class LinkResult:
     candidate: Any | None  # canonical form, for the diff
@@ -18,6 +26,14 @@ class LinkResult:
     problems: list[str] = field(default_factory=list)
     # data the candidate defines itself, as placed at the game's copy: section name -> {offset: address}
     placements: dict[str, dict[int, int]] = field(default_factory=dict)
+    instructions_exact: bool | None = None
+    linked_code: bytes | None = None  # fully relocated compiler instructions; diagnostics and rejudged matching-only entry exports
+    data_mismatches: list[DataMismatch] = field(default_factory=list)
+    # Required reads that the image could not supply; speculative placement probes are excluded.
+    missing_data_reads: list[tuple[int, int]] = field(default_factory=list)
+    required_data_reads: list[tuple[int, int, bytes | None]] = field(default_factory=list)
+    # Calls resolved from this function's target may differ in another overlay.
+    inferred_library_calls: dict[str, int] = field(default_factory=dict)
 
 
 def _text(data: bytes) -> bool:

@@ -1,0 +1,1552 @@
+//! The native judge of `deep-permute --judge rust`: compile a candidate, link it at the function's real address, compare it with
+//! the target and score it, all inside the gateway process, so judging runs on every core instead of behind Python's interpreter lock.
+//!
+//! What is native, per candidate: the source check the app's compiler front end makes (`compiler.check_source`), the compile with
+//! the project's own command, the ROM link (`mips_rom::link_bytes`, the code `desktop-judge` runs for the app) and the score
+//! (`mips_diff::PreparedComparison::summary`, the numbers `RustJudge._summary` reads). Python prepares one *plan* per function
+//! (`app/deep_judge_plan.py`: the compile command with its staged headers, the target, the comparison and the project's ROM inputs),
+//! so what runs here is exactly the command and the inputs the app's own judge would use.
+//!
+//! A Game Boy Advance plan (`processor: arm`) links and scores with deep_arm.rs instead, and answers only misses.
+//!
+//! What stays Python's, always, for anything that could be kept: a candidate that matches or beats the best is judged again by
+//! the app's judge (`--judge-argv`, `deep_judge_worker.py` -> `Search._score`), which writes the attempt, the best source, the
+//! diff rows and the match, and whose verdict is the one the search sees. The native score only ever ranks candidates that are not
+//! kept, so it can never make a function match. A candidate the native path cannot judge the way Python does (a name the
+//! function was renamed from, C++ names in the object, a link the project reader declines) is handed to the same Python judge.
+//!
+//! Records: a candidate judged here still leaves what `Search._score` leaves behind it (the trial counted under its repair family in
+//! `repair_input_effects`, its measured output in the function's saved output history). It is kept in memory (`Shared::record`: the
+//! family, the base it was measured against, the best at the time, a fingerprint of what it linked to) and sent in batches to the
+//! app's judge process, which writes them with the app's own functions (`app/deep_records.py`): one request for a full batch or a
+//! second of them, never one per candidate. `DECOMP_DEEP_JUDGE_RECORDS=off` keeps none. The fingerprint is the one difference from
+//! the app's own (it hashes the unlinked object, this the linked code and relocations); see deep_records.py. Not kept: what only
+//! the app's process can hold in memory (the search's evidence pool and the last diff rows an agent's brief reads).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use regex::Regex;
+use sha2::{Digest, Sha256};
+use serde_json::{json, Value};
+
+use crate::deep_permute::{Judge, Verdict};
+use crate::{mips_diff, mips_elf, mips_rom, rom_project};
+
+const MAX_SOURCE_BYTES: usize = 256 * 1024;
+const NO_BEST: i64 = i64::MAX;
+
+// ---- the source check (compiler.check_source) ------------------------------------------------------------------------------
+
+static COMMENTS_AND_STRINGS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?s)//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"#).unwrap());
+static INCLUDE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"#\s*include\s*"([^"]+)""#).unwrap());
+static FORBIDDEN: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    [
+        (r"\b(__)?asm(__)?\b", "inline assembly is not allowed: matches must come from C"),
+        (r"\b(GLOBAL_ASM|INCLUDE_ASM|INCLUDE_RODATA|NON_MATCHING)\b", "asm-include macros are not allowed"),
+        (r"\.incbin\b", ".incbin is not allowed"),
+        (r"__attribute__\s*\(\(\s*(section|naked)\b", "section/naked attributes are not allowed"),
+        (r"(#\s*pragma|\b_Pragma)\b", "pragmas are not allowed (ask the project admin to whitelist one)"),
+        (r"#\s*include\s*<", "system includes are not allowed; everything you need is in context.h"),
+    ]
+    .into_iter()
+    .map(|(pattern, why)| (Regex::new(pattern).unwrap(), why))
+    .collect()
+});
+// A C object's symbols that `elfobj.unmangle` could rewrite (C++ and GCC 2.9x names): the native path leaves those to Python.
+static MANGLED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z_]\w*?__(?:[FQCtH]|\d)").unwrap());
+
+/// `compiler.check_source`: C that could match without being C, or reach outside the sandbox, is refused (the candidate fails).
+/// Whether `source` names one of `aliases` (what the function was called before) as an identifier token outside a comment, a string or a
+/// character constant: what `function_names.rename_identifiers` replaces, so what the app's judge must rename before it compiles.
+/// `func_80028380` inside `func_80028380_overlay_001` is another identifier and is not renamed, so the plain substring test this
+/// replaces sent every candidate of an overlay function to the app. The scan follows the app's token pattern
+/// (`//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_]\w*`) at each position; whatever it cannot tell (an unterminated
+/// comment or string) is read as the pattern would, a character that starts no token.
+pub fn mentions_alias(source: &str, aliases: &[String]) -> bool {
+    !alias_spans(source, aliases, true).is_empty()
+}
+
+/// `source` with every alias token (as `mentions_alias` finds them) written as `name`: `function_names.canonical_source`, so a
+/// candidate saved before a rename is judged here as the app judges it instead of being handed to the app.
+pub fn rename_aliases(source: &str, aliases: &[String], name: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut last = 0;
+    for (start, end) in alias_spans(source, aliases, false) {
+        out.push_str(&source[last..start]);
+        out.push_str(name);
+        last = end;
+    }
+    out.push_str(&source[last..]);
+    out
+}
+
+/// Where `source` names one of `aliases` as an identifier token (the scan `mentions_alias` describes); `first`: stop at one.
+fn alias_spans(source: &str, aliases: &[String], first: bool) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    if !aliases.iter().any(|alias| source.contains(alias.as_str())) {
+        return spans;
+    }
+    let bytes = source.as_bytes();
+    let (mut at, end) = (0, bytes.len());
+    while at < end {
+        let byte = bytes[at];
+        if byte == b'/' && at + 1 < end && bytes[at + 1] == b'/' {
+            while at < end && bytes[at] != b'\n' {
+                at += 1;
+            }
+            continue;
+        }
+        if byte == b'/' && at + 1 < end && bytes[at + 1] == b'*' {
+            if let Some(close) = source[at + 2..].find("*/") {
+                at += 2 + close + 2;
+                continue;
+            }
+        }
+        if byte == b'"' || byte == b'\'' {
+            let mut look = at + 1;
+            let mut closed = false;
+            while look < end {
+                if bytes[look] == b'\\' && look + 1 < end {
+                    look += 2;
+                } else if bytes[look] == byte {
+                    closed = true;
+                    break;
+                } else {
+                    look += 1;
+                }
+            }
+            if closed {
+                at = look + 1;
+                continue;
+            }
+        }
+        if byte.is_ascii_alphabetic() || byte == b'_' {
+            let start = at;
+            while at < end && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_' || bytes[at] >= 0x80) {
+                at += 1;
+            }
+            let token = &source[start..at];
+            if aliases.iter().any(|alias| alias == token) {
+                spans.push((start, at));
+                if first {
+                    return spans;
+                }
+            }
+            continue;
+        }
+        at += 1;
+    }
+    spans
+}
+
+pub fn check_source(source: &str, max_bytes: usize) -> Result<(), &'static str> {
+    if source.len() > max_bytes {
+        return Err("source too large");
+    }
+    for found in INCLUDE.captures_iter(source) {
+        let path = &found[1];
+        if path.starts_with('/') || path.split('/').any(|part| part == "..") {
+            return Err("include path not allowed");
+        }
+    }
+    let code = COMMENTS_AND_STRINGS.replace_all(source, " ");
+    for (pattern, why) in FORBIDDEN.iter() {
+        if pattern.is_match(&code) {
+            return Err(why);
+        }
+    }
+    Ok(())
+}
+
+// `elfobj._GCC2_MANGLED`, `_SNC_LENGTHS` and `rom.symbols.AUTO_NAME`: what `unmangle` reads and which names are the game's own.
+static GCC2_MANGLED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z_]\w*?)__(?:[FQCtH]|\d)").unwrap());
+const SNC_LENGTHS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+static AUTO_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:func|D|B|jtbl|L|RO|STR|FLT|DBL|bss|data|sub|gUnknown|unk|off|dword|word|byte|loc)_([0-9A-Fa-f]{1,8})(?:_(?:overlay_[0-9]{3}|ovl_[0-9]{2,3}))?$").unwrap()
+});
+
+/// `elfobj.unmangle` with the app's ROM link's `known` (`rom.match`: a name of the game's symbols, or an automatic one): the object
+/// with each C++ name that stands for one of the game's written as that name. `None`: the object cannot be read here, so the app
+/// judges it. Until this, any `$` or `__` name (a GCC local label, a libgcc helper) sent the candidate to the app.
+pub fn unmangle(object: &[u8], names: &serde_json::Map<String, Value>) -> Option<Vec<u8>> {
+    let has = |needle: &[u8]| object.windows(needle.len()).any(|window| window == needle);
+    if !has(b"__") && !has(b"_Z") && !has(b"$") {
+        return Some(object.to_vec());
+    }
+    let known = |name: &str| names.contains_key(name) || AUTO_NAME.is_match(name);
+    let elf = mips_elf::Elf::read(object)?;
+    let symtab = elf.section(".symtab")?;
+    let section = elf.sections.get(symtab)?;
+    if section.stride != 16 || section.size % 16 != 0 {
+        return None;
+    }
+    let strings = elf.sections.get(section.link)?.offset;
+    let entries = object.get(section.offset..section.offset.checked_add(section.size)?)?;
+    let mut out: Option<Vec<u8>> = None;
+    for entry in entries.chunks_exact(16) {
+        let at = strings.checked_add(elf.word(&entry[..4]) as usize)?;
+        let tail = object.get(at..)?;
+        let name = std::str::from_utf8(&tail[..tail.iter().position(|&b| b == 0)?]).ok()?;
+        if name.is_empty() || known(name) {
+            continue;
+        }
+        let dollar = name.replace('$', "_");
+        let new: Option<&str> = if name.contains('$') && known(&dollar) {
+            Some(&dollar)
+        } else if let Some(found) = GCC2_MANGLED.captures(name).filter(|found| known(&found[1])) {
+            Some(found.get(1).unwrap().as_str())
+        } else if let Some(rest) = name.strip_prefix("_Z") {
+            itanium_name(rest, &known)
+        } else if name.starts_with("__0") {
+            snc_name(name, &known)
+        } else {
+            None
+        };
+        if let Some(new) = new {
+            let out = out.get_or_insert_with(|| object.to_vec());
+            out[at..at + new.len()].copy_from_slice(new.as_bytes());
+            out[at + new.len()] = 0;
+        }
+    }
+    Some(out.unwrap_or_else(|| object.to_vec()))
+}
+
+/// The first `<length><identifier>` in an Itanium name (after `_Z`) that is one of the game's names (`elfobj.unmangle`).
+fn itanium_name<'a>(rest: &'a str, known: &impl Fn(&str) -> bool) -> Option<&'a str> {
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let digits = bytes[i..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 {
+            i += 1;
+            continue;
+        }
+        let n: usize = rest[i..i + digits].parse().ok()?;
+        i += digits;
+        let candidate = rest.get(i..(i + n).min(rest.len()))?;
+        if known(candidate) {
+            return Some(candidate);
+        }
+        i += n;
+    }
+    None
+}
+
+/// SNC's `__0` names: a length letter, then the identifier (`elfobj.unmangle`).
+fn snc_name<'a>(name: &'a str, known: &impl Fn(&str) -> bool) -> Option<&'a str> {
+    let bytes = name.as_bytes();
+    let mut i = 4;
+    while i < bytes.len() {
+        let n = SNC_LENGTHS.find(bytes[i] as char).map(|n| n as i64).unwrap_or(-1);
+        if n > 0 {
+            let n = n as usize;
+            if let Some(candidate) = name.get(i + 1..(i + 1 + n).min(name.len())) {
+                if known(candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        i += 1 + n.max(0) as usize;
+    }
+    None
+}
+
+/// Whether the object holds a name `elfobj.unmangle` might change, or cannot be read here: Python judges it.
+pub fn needs_unmangle(object: &[u8]) -> bool {
+    let Some(elf) = mips_elf::Elf::read(object) else { return true };
+    let Some(symtab) = elf.section(".symtab") else { return true };
+    let Some(symbols) = elf.symbols(symtab) else { return true };
+    symbols
+        .iter()
+        .any(|symbol| symbol.name.contains('$') || symbol.name.starts_with("_Z") || symbol.name.starts_with("__0") || MANGLED.is_match(symbol.name))
+}
+
+// ---- the plan ----------------------------------------------------------------------------------------------------------------
+
+/// What Python prepared for one function (see `app/deep_judge_plan.py`).
+#[derive(Debug)]
+pub struct Plan {
+    /// A folder this process owns for the run: the staged `include/` (with `context.h`) and one folder per compile.
+    pub stage: PathBuf,
+    pub include: String,
+    /// The compile command with `{src}`, `{obj}` and `{include}` still in it, and the launcher words that come before it.
+    pub argv: Vec<String>,
+    pub wrap: Vec<String>,
+    /// Text before `#include "context.h"` (the toolchain's prelude and intrinsics).
+    pub prelude: String,
+    pub source_name: String,
+    pub timeout: Duration,
+    /// Names the function was called before: a candidate that mentions one is renamed by Python (`canonical_source`).
+    pub aliases: Vec<String>,
+    pub target: Value,
+    pub comparison: Value,
+    pub align_branches: bool,
+    pub rom_offset: i64,
+    pub project_inputs: Value,
+    pub max_bytes: usize,
+    /// A C source the compiler cannot compile is retried by the app as C++ (a toolchain that compiles C++ too, `compiler.build`): the
+    /// native path keeps what compiles as C (the app's result, unchanged) and hands every failure of the C compile to the app.
+    pub cplusplus_retry: bool,
+    /// The processor this plan's target is linked for: `mips` (the default), `arm` (deep_arm.rs) or `objdiff` (deep_objdiff.rs: a
+    /// project-mode function, compared with objdiff instead of linked at a ROM address).
+    pub processor: String,
+    /// The project-mode plan's own block (`processor: "objdiff"`).
+    pub objdiff: Option<crate::deep_objdiff::ObjdiffPlan>,
+}
+
+impl Plan {
+    pub fn load(path: &Path) -> Result<Plan, String> {
+        let text = std::fs::read_to_string(path).map_err(|error| format!("cannot read --judge-plan {}: {error}", path.display()))?;
+        let value: Value = serde_json::from_str(&text).map_err(|error| format!("--judge-plan is not JSON: {error}"))?;
+        Plan::from_value(&value)
+    }
+
+    pub fn from_value(value: &Value) -> Result<Plan, String> {
+        if value["version"].as_u64() != Some(1) {
+            return Err("unsupported judge plan version".into());
+        }
+        let text = |key: &str| value[key].as_str().map(str::to_string).ok_or_else(|| format!("the judge plan has no `{key}`"));
+        let words = |key: &str| -> Result<Vec<String>, String> {
+            value[key]
+                .as_array()
+                .ok_or_else(|| format!("the judge plan has no `{key}`"))?
+                .iter()
+                .map(|word| word.as_str().map(str::to_string).ok_or_else(|| format!("`{key}` holds a non-string")))
+                .collect()
+        };
+        Ok(Plan {
+            stage: PathBuf::from(text("stage")?),
+            include: text("include")?,
+            argv: words("argv")?,
+            wrap: words("wrap")?,
+            prelude: text("prelude")?,
+            source_name: text("source_name")?,
+            timeout: Duration::from_millis(value["timeout_ms"].as_u64().unwrap_or(15_000).max(1)),
+            aliases: words("aliases")?,
+            target: value["target"].clone(),
+            comparison: value["comparison"].clone(),
+            align_branches: value["align_branches"].as_bool().unwrap_or(false),
+            rom_offset: value["rom_offset"].as_i64().ok_or("the judge plan has no `rom_offset`")?,
+            project_inputs: value["project_inputs"].clone(),
+            max_bytes: value["max_bytes"].as_u64().map(|n| n as usize).unwrap_or(MAX_SOURCE_BYTES),
+            cplusplus_retry: value["cplusplus_retry"].as_bool().unwrap_or(false),
+            processor: value["processor"].as_str().unwrap_or("mips").to_string(),
+            objdiff: match value.get("objdiff") {
+                Some(block) if block.is_object() => Some(crate::deep_objdiff::ObjdiffPlan::from_value(block)?),
+                _ => None,
+            },
+        })
+    }
+
+    /// The file the compiler reads for `source`: the ROM plans' prelude, header and `#line`, or a project's unit file with the
+    /// candidate spliced in. `Err`: the candidate is not one this plan can place, and the app's judge judges it.
+    fn candidate_file(&self, source: &str, name: &str) -> Result<String, String> {
+        match &self.objdiff {
+            Some(objdiff) => objdiff.splice(source),
+            None => Ok(self.file_as(source, name)),
+        }
+    }
+
+    /// Where the compiler finds the candidate for the job folder `job`.
+    fn candidate_path(&self, job: &Path, name: &str) -> PathBuf {
+        match &self.objdiff {
+            Some(objdiff) => objdiff.temp_source(job),
+            None => job.join(name),
+        }
+    }
+
+    /// The compile command for one job folder, `{src}`/`{obj}`/`{include}` filled in as `compiler._compile_as` does.
+    pub fn command(&self, job: &Path) -> Vec<String> {
+        self.command_for(job, &self.source_name)
+    }
+
+    /// The compile command for the candidate saved as `name` (the plan's own, or `func.cpp` for the C++ retry).
+    pub fn command_for(&self, job: &Path, name: &str) -> Vec<String> {
+        let root = job.to_string_lossy();
+        let source = self.candidate_path(job, name).to_string_lossy().into_owned();
+        let object = format!("{root}/func.o");
+        let mut argv: Vec<String> = self.wrap.clone();
+        argv.extend(self.fill(&self.argv, &source, &object));
+        argv
+    }
+
+    /// `words` with `{src}`, `{obj}` and `{include}` filled in; `{obj}` also inside a word (`-o={obj}`, `{obj}.s`: an objdiff plan's
+    /// object flag and the object's intermediate files).
+    fn fill(&self, words: &[String], source: &str, object: &str) -> Vec<String> {
+        words
+            .iter()
+            .map(|word| match word.as_str() {
+                "{src}" => source.to_string(),
+                "{include}" => self.include.clone(),
+                other => other.replace("{obj}", object).replace("{include}", &self.include),
+            })
+            .collect()
+    }
+
+    /// The commands an objdiff plan's compile runs after the compiler, filled in for the job folder `job`.
+    pub fn post_commands(&self, job: &Path, name: &str) -> Vec<Vec<String>> {
+        let Some(objdiff) = &self.objdiff else { return vec![] };
+        let source = self.candidate_path(job, name).to_string_lossy().into_owned();
+        let object = format!("{}/func.o", job.to_string_lossy());
+        objdiff.post.iter().map(|step| self.fill(step, &source, &object)).collect()
+    }
+
+    /// Where each step of an objdiff plan's compile writes its standard output (`None`: the compile log), filled in for `job`.
+    pub fn step_outputs(&self, job: &Path, name: &str) -> Vec<Option<String>> {
+        let Some(objdiff) = &self.objdiff else { return vec![] };
+        let source = self.candidate_path(job, name).to_string_lossy().into_owned();
+        let object = format!("{}/func.o", job.to_string_lossy());
+        objdiff.stdout.iter().map(|path| path.as_ref().map(|path| self.fill(std::slice::from_ref(path), &source, &object).remove(0))).collect()
+    }
+
+    /// The file the compiler reads: the prelude, the staged header and the candidate's lines numbered from 1.
+    pub fn file(&self, source: &str) -> String {
+        self.file_as(source, &self.source_name)
+    }
+
+    fn file_as(&self, source: &str, name: &str) -> String {
+        format!("{}#include \"context.h\"\n#line 1 \"{name}\"\n{source}\n", self.prelude)
+    }
+}
+
+// ---- compiling ---------------------------------------------------------------------------------------------------------------
+
+pub enum Compiled {
+    Object(Vec<u8>),
+    /// The compiler said no (or timed out, or the stop came): the candidate has no score, as in Python.
+    Failed,
+}
+
+/// With `DECOMP_DEEP_JUDGE_TRACE`, say why a candidate did not compile (the compiler's own words, which the folder's removal would lose).
+fn why_failed(job: &Path, how: &str) {
+    if std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some() {
+        let log = std::fs::read_to_string(job.join("compile.log")).unwrap_or_default();
+        eprintln!("deep judge: did not compile ({how}): {}", log.trim().chars().take(240).collect::<String>().replace('\n', " | "));
+    }
+}
+
+/// Compile a candidate as the app's `compiler.build` does: as the plan says, and, for a toolchain that compiles C++ too, a C source
+/// that fails (not a timeout or a stop) once more as `func.cpp` with the same command. Either failure is "did not compile", as in
+/// the app (which keeps the C++ log only for its message), so the retry needs no Python: before, every such failure went to the
+/// app's judge, which started a Python judge process for nearly every search of a C++-capable N64 game.
+fn compile(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool) -> Result<Compiled, String> {
+    std::fs::create_dir_all(job).map_err(|error| format!("cannot make {}: {error}", job.display()))?;
+    match compile_as(plan, source, job, stopped, &plan.source_name)? {
+        Attempt::Failed { retry: true } if plan.cplusplus_retry => match compile_as(plan, source, job, stopped, "func.cpp")? {
+            Attempt::Object(object) => Ok(Compiled::Object(object)),
+            Attempt::Failed { .. } => Ok(Compiled::Failed),
+        },
+        Attempt::Object(object) => Ok(Compiled::Object(object)),
+        Attempt::Failed { .. } => Ok(Compiled::Failed),
+    }
+}
+
+enum Attempt {
+    Object(Vec<u8>),
+    /// `retry`: the compiler said no (a timeout or a stop is not retried, as in the app).
+    Failed { retry: bool },
+}
+
+fn compile_as(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name: &str) -> Result<Attempt, String> {
+    let written = plan.candidate_path(job, name);
+    let result = compile_written(plan, source, job, stopped, name, &written);
+    if plan.objdiff.is_some() {
+        let _ = std::fs::remove_file(&written); // (it sat beside the project's real source: nothing of it stays)
+    }
+    result
+}
+
+fn compile_written(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name: &str, written: &Path) -> Result<Attempt, String> {
+    std::fs::write(written, plan.candidate_file(source, name)?).map_err(|error| format!("cannot write the candidate: {error}"))?;
+    let _ = std::fs::remove_file(job.join("func.o"));
+    let log = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
+    let started = Instant::now();
+    let outputs = plan.step_outputs(job, name);
+    for (step, argv) in std::iter::once(plan.command_for(job, name)).chain(plan.post_commands(job, name)).enumerate() {
+        let (program, rest) = argv.split_first().ok_or("the judge plan has an empty compile command")?;
+        let output = outputs.get(step).cloned().flatten();
+        let stdout = match &output {
+            Some(path) => std::fs::File::create(path).map_err(|error| format!("cannot write {path}: {error}"))?,
+            None => log.try_clone().map_err(|error| error.to_string())?,
+        };
+        let mut child = Command::new(program)
+            .args(rest)
+            .current_dir(plan.objdiff.as_ref().map(|objdiff| objdiff.compile_cwd()).unwrap_or(job))
+            .stdin(Stdio::null())
+            .stdout(stdout)
+            .stderr(log.try_clone().map_err(|error| error.to_string())?)
+            .spawn()
+            .map_err(|error| format!("cannot start the compiler {program}: {error}"))?;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {}
+                Err(error) => return Err(format!("waiting for the compiler failed: {error}")),
+            }
+            if started.elapsed() >= plan.timeout || stopped.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                why_failed(job, &format!("{} after {} ms", if stopped.load(Ordering::Relaxed) { "stopped" } else { "timed out" }, started.elapsed().as_millis()));
+                return Ok(Attempt::Failed { retry: false });
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        if !status.success() {
+            why_failed(job, &format!("{status} as {name}"));
+            return Ok(Attempt::Failed { retry: true });
+        }
+        if let (Some(path), Some(objdiff)) = (&output, &plan.objdiff) {
+            if objdiff.asm_processor {
+                let text = std::fs::read(path).map_err(|error| format!("cannot read {path}: {error}"))?;
+                let fixed = crate::deep_objdiff::as_the_trees(&text, &written.to_string_lossy(), &objdiff.source_token);
+                std::fs::write(path, fixed).map_err(|error| format!("cannot write {path}: {error}"))?;
+            }
+        }
+    }
+    let object = job.join("func.o");
+    if !object.exists() {
+        why_failed(job, &format!("no object as {name}"));
+        return Ok(Attempt::Failed { retry: true });
+    }
+    std::fs::read(&object).map(Attempt::Object).map_err(|error| format!("cannot read the object: {error}"))
+}
+
+// ---- the judge ---------------------------------------------------------------------------------------------------------------
+
+/// What the native link-and-score step says about an object: Err means "decline, Python judges this one".
+pub type Linker = Box<dyn Fn(&[u8]) -> Result<Linked, String> + Send + Sync>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Linked {
+    pub exact: bool,
+    pub score: i64,
+    /// What the linked function is, for telling whether two candidates came out the same: `rs1:` and the SHA-256 of the linked code
+    /// and its relocations (app/deep_records.py says how this differs from the app's own fingerprint of the unlinked object).
+    pub output: String,
+    /// The judge's difference rows of the candidate (`[marker, target, candidate]`), for the search to rank by; empty when not computed.
+    pub rows: Vec<[String; 3]>,
+    /// The link's problems (`\`name\` is not a known symbol...`, the same sentences the app's ROM link writes), for the compiler
+    /// preflight's relocation and helper-call checks; empty when it linked cleanly.
+    pub problems: Vec<String>,
+}
+
+/// The native path's own answer for one candidate.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Native {
+    /// The source check refused it (the app's compile refuses it too).
+    Rejected,
+    /// It did not compile (or timed out, or the search was stopped).
+    Failed,
+    /// The native path cannot judge it as Python does: the app's judge must.
+    Declined(String),
+    Scored(Linked),
+}
+
+#[derive(Default)]
+pub struct Counters {
+    pub native: AtomicU64,
+    pub delegated: AtomicU64,
+    pub authoritative: AtomicU64,
+    pub mismatches: AtomicU64,
+    pub rejected: AtomicU64,
+    pub failed: AtomicU64,
+}
+
+pub struct Shared {
+    plan: Plan,
+    link: Linker,
+    /// The app's own judge: judges every candidate that could be kept, and everything the native path declines.
+    recorder: Arc<dyn Judge>,
+    best: AtomicI64,
+    stopped: AtomicBool,
+    reported: AtomicBool,
+    jobs: AtomicU64,
+    pub counters: Counters,
+    records: Mutex<Records>,
+    /// Where the records are written when this process writes them (`write_records_natively`): none, and the app's judge does.
+    native_records: Mutex<Option<NativeRecords>>,
+    /// The difference rows of the candidates judged natively, by the candidate's id (the search takes them with the verdict).
+    rows: Mutex<HashMap<u64, Vec<[String; 3]>>>,
+    /// What the candidates judged natively linked to (`Linked::output`), by the candidate's id, for the engine's output feedback.
+    outputs: Mutex<HashMap<u64, String>>,
+}
+
+struct NativeRecords {
+    connection: rusqlite::Connection,
+    function_id: i64,
+    scope: String,
+}
+
+/// What the app's records of a search need from the candidates judged here (see `record`): kept in memory, sent in batches.
+struct Records {
+    on: bool,
+    /// The source every candidate is measured against (the function's saved best, which moves when the app keeps an improvement).
+    base: String,
+    /// The texts of the bases the pending items refer to, by SHA-256.
+    bases: HashMap<String, String>,
+    /// The fingerprint of what a source linked to, for the sources judged here: a candidate's `prior` is its base's.
+    outputs: HashMap<String, String>,
+    pending: Vec<Value>,
+    since: Instant,
+}
+
+const RECORD_BATCH: usize = 256;
+const RECORD_EVERY: Duration = Duration::from_secs(1);
+const OUTPUTS_KEPT: usize = 20_000;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn sha(text: &str) -> String {
+    hex(&Sha256::digest(text.as_bytes()))
+}
+
+impl Shared {
+    pub fn new(plan: Plan, link: Linker, recorder: Arc<dyn Judge>, best: Option<i64>) -> Arc<Shared> {
+        Arc::new(Shared {
+            plan,
+            link,
+            recorder,
+            best: AtomicI64::new(best.unwrap_or(NO_BEST)),
+            stopped: AtomicBool::new(false),
+            reported: AtomicBool::new(false),
+            jobs: AtomicU64::new(0),
+            counters: Counters::default(),
+            native_records: Mutex::new(None),
+            rows: Mutex::new(HashMap::new()),
+            outputs: Mutex::new(HashMap::new()),
+            records: Mutex::new(Records { on: false, base: String::new(), bases: HashMap::new(), outputs: HashMap::new(), pending: vec![], since: Instant::now() }),
+        })
+    }
+
+    /// The real link-and-score: `mips_rom::link_bytes` against the project's ROM, then the prepared comparison's summary.
+    pub fn rom_linker(plan: &Plan) -> Result<Linker, String> {
+        match plan.processor.as_str() {
+            "mips" => {}
+            "arm" => return crate::deep_arm::linker(plan),
+            "objdiff" => return crate::deep_objdiff::linker(plan),
+            other => return Err(format!("the native judge cannot link for `{other}`")),
+        }
+        let project = rom_project::Project::load(plan.project_inputs.clone())?;
+        let comparison = mips_diff::PreparedComparison::from_value(&plan.comparison)?.ok_or("the target cannot be compared natively")?;
+        let (target, offset, align) = (plan.target.clone(), plan.rom_offset, plan.align_branches);
+        Ok(Box::new(move |object: &[u8]| {
+            // One small single-threaded runtime per call site thread: the link is async only because its reader may be remote.
+            thread_local! {
+                static RUNTIME: tokio::runtime::Runtime = tokio::runtime::Builder::new_current_thread().build().expect("a tokio runtime");
+            }
+            let mut reader = ProjectReader(project.view(Some(offset))?);
+            let linked = RUNTIME.with(|runtime| runtime.block_on(mips_rom::link_bytes(object, &target, &mut reader)))?;
+            if !linked["code"].is_string() {
+                return Err("the link produced no code".into());
+            }
+            let clean = linked["problems"].as_array().is_some_and(Vec::is_empty);
+            let summary = comparison.detailed(&linked["code"], &linked["relocs"], align, clean)?;
+            let score = summary["score"].as_i64().ok_or("the comparison produced no score")?;
+            let rows = summary["rows"]
+                .as_array()
+                .map(|rows| rows.iter().filter_map(|row| Some([row[0].as_str()?.to_string(), row[1].as_str()?.to_string(), row[2].as_str()?.to_string()])).collect())
+                .unwrap_or_default();
+            let exact = linked["exact"].as_bool().ok_or("the link has no verdict")?;
+            let problems = linked["problems"].as_array().map(|items| items.iter().filter_map(|item| item.as_str().map(String::from)).collect()).unwrap_or_default();
+            let output = format!("rs1:{}", hex(&Sha256::digest(format!("{}\n{}", linked["code"].as_str().unwrap_or(""), linked["relocs"]).as_bytes())));
+            Ok(Linked { exact, score, output, rows, problems })
+        }))
+    }
+
+    pub fn best(&self) -> Option<i64> {
+        Some(self.best.load(Ordering::Relaxed)).filter(|best| *best != NO_BEST)
+    }
+
+    #[cfg(test)]
+    fn authoritative(&self, source: &str, native: Option<Linked>) -> Verdict {
+        self.authoritative_for(source, native, "")
+    }
+
+    fn authoritative_for(&self, source: &str, native: Option<Linked>, family: &str) -> Verdict {
+        self.counters.authoritative.fetch_add(1, Ordering::Relaxed);
+        let before = self.best.load(Ordering::Relaxed);
+        let verdict = self.recorder.judge_family(source, family);
+        if let Some(score) = verdict.score {
+            self.best.fetch_min(score, Ordering::Relaxed);
+        }
+        if verdict.score.is_some_and(|score| score < before) {
+            self.new_base(source, native.as_ref().map(|native| native.output.clone()));
+        }
+        if let Some(native) = native {
+            let said = if native.exact { 0 } else { native.score.max(1) };
+            if verdict.fatal.is_none() {
+                self.recorder.parity(source, said, verdict.score);
+            }
+            if verdict.score != Some(said) {
+                self.counters.mismatches.fetch_add(1, Ordering::Relaxed);
+                eprintln!("deep judge: native score {said} but the app's judge says {:?} (the app's is kept)", verdict.score);
+            }
+        }
+        verdict
+    }
+
+    fn delegate(&self, source: &str, why: &str, family: &str) -> Verdict {
+        self.counters.delegated.fetch_add(1, Ordering::Relaxed);
+        if std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some() {
+            eprintln!("deep judge: delegated to the app's judge: {why}");
+        }
+        let before = self.best.load(Ordering::Relaxed);
+        let verdict = self.recorder.judge_family(source, family);
+        if let Some(score) = verdict.score {
+            self.best.fetch_min(score, Ordering::Relaxed);
+            if score < before {
+                self.new_base(source, None);
+            }
+        }
+        verdict
+    }
+
+    // ---- the records a natively judged candidate leaves (app/deep_records.py writes them) -------------------------------
+
+    /// Keep records: measure every candidate against `base`, the function's saved best source, whose own fingerprint is taken now.
+    pub fn keep_records(&self, base: &str) {
+        let output = match self.native_only(base) {
+            Native::Scored(linked) => Some(linked.output),
+            _ => None,
+        };
+        let mut records = self.records.lock().unwrap();
+        records.on = true;
+        records.base = sha(base);
+        let key = records.base.clone();
+        records.bases.insert(key, base.to_string());
+        if let Some(output) = output {
+            let key = records.base.clone();
+            records.outputs.insert(key, output);
+        }
+    }
+
+    /// Write the records here, in the project's database, instead of through the app's judge process (deep_records.rs).
+    pub fn write_records_natively(&self, db_path: &Path, function_id: i64, scope: &str) -> Result<(), String> {
+        let connection = crate::deep_records::open(db_path)?;
+        *self.native_records.lock().unwrap() = Some(NativeRecords { connection, function_id, scope: scope.to_string() });
+        Ok(())
+    }
+
+    /// The app kept `source` as the function's best: later candidates are measured against it.
+    fn new_base(&self, source: &str, output: Option<String>) {
+        if !self.records.lock().unwrap().on {
+            return;
+        }
+        let output = output.or_else(|| match self.native_only(source) {
+            Native::Scored(linked) => Some(linked.output),
+            _ => None,
+        });
+        let mut records = self.records.lock().unwrap();
+        records.base = sha(source);
+        let key = records.base.clone();
+        records.bases.insert(key, source.to_string());
+        if let Some(output) = output {
+            let key = records.base.clone();
+            records.outputs.insert(key, output);
+        }
+    }
+
+    /// One natively judged candidate's record: the score (None: it did not compile), the best at the time, what it linked to.
+    fn record(&self, source: &str, family: &str, score: Option<i64>, baseline: i64, output: Option<String>, started: Instant) {
+        if family.is_empty() {
+            return;
+        }
+        {
+            let mut records = self.records.lock().unwrap();
+            if !records.on {
+                return;
+            }
+            let digest = sha(source);
+            let prior = records.outputs.get(&records.base).cloned();
+            if let Some(output) = &output {
+                if records.outputs.len() >= OUTPUTS_KEPT {
+                    let base = records.base.clone();
+                    let kept = records.outputs.get(&base).cloned();
+                    records.outputs.clear();
+                    if let Some(kept) = kept {
+                        records.outputs.insert(base, kept);
+                    }
+                }
+                records.outputs.insert(digest, output.clone());
+            }
+            let item = json!({"source": source, "family": family, "base": records.base, "score": score,
+                              "baseline": baseline.min(1_000_000_000), "output": output, "prior": prior,
+                              "elapsed_ms": started.elapsed().as_millis() as u64});
+            records.pending.push(item);
+        }
+        self.flush_records(false);
+    }
+
+    /// Send the pending records to the app's judge process: when a batch has built up or a second has passed, or whenever `force`.
+    pub fn flush_records(&self, force: bool) {
+        let (items, bases) = {
+            let mut records = self.records.lock().unwrap();
+            if records.pending.is_empty() || (!force && records.pending.len() < RECORD_BATCH && records.since.elapsed() < RECORD_EVERY) {
+                return;
+            }
+            records.since = Instant::now();
+            let items = std::mem::take(&mut records.pending);
+            let wanted: Vec<String> = items.iter().filter_map(|item| item["base"].as_str().map(str::to_string)).collect();
+            let bases: serde_json::Map<String, Value> =
+                wanted.iter().filter_map(|key| records.bases.get(key).map(|text| (key.clone(), Value::String(text.clone())))).collect();
+            (items, bases)
+        };
+        let written = match self.native_records.lock().unwrap().as_mut() {
+            Some(native) => match crate::deep_records::write(&mut native.connection, native.function_id, &native.scope, &items, &bases) {
+                Ok(written) => written,
+                Err(error) => {
+                    eprintln!("deep judge: the records were not written: {error}");
+                    0
+                }
+            },
+            None => self.recorder.records(&items, &bases),
+        };
+        if written < items.len() && std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some() {
+            eprintln!("deep judge: {} of {} records written", written, items.len());
+        }
+    }
+
+    /// What the native path alone says about a candidate, with nothing sent to the app's judge.
+    pub fn native_only(&self, source: &str) -> Native {
+        let renamed;
+        let source = if mentions_alias(source, &self.plan.aliases) {
+            let Some(name) = self.plan.target["name"].as_str() else {
+                return Native::Declined("a name the function had before".into());
+            };
+            renamed = rename_aliases(source, &self.plan.aliases, name);
+            renamed.as_str()
+        } else {
+            source
+        };
+        if check_source(source, self.plan.max_bytes).is_err() {
+            return Native::Rejected;
+        }
+        let job = self.plan.stage.join("jobs").join(self.jobs.fetch_add(1, Ordering::Relaxed).to_string());
+        let compiled = compile(&self.plan, source, &job, &self.stopped);
+        let _ = std::fs::remove_dir_all(&job);
+        let object = match compiled {
+            Ok(Compiled::Object(object)) => object,
+            Ok(Compiled::Failed) => return Native::Failed,
+            Err(message) => return Native::Declined(message),
+        };
+        // (the app's ARM link reads the object's names as they are)
+        let object = if self.plan.processor == "mips" && needs_unmangle(&object) {
+            match self.plan.project_inputs["names"].as_object().and_then(|names| unmangle(&object, names)) {
+                Some(object) => object,
+                None => return Native::Declined("names the app's unmangler may rewrite".into()),
+            }
+        } else {
+            object
+        };
+        match (self.link)(&object) {
+            Ok(linked) => Native::Scored(linked),
+            Err(message) => Native::Declined(message),
+        }
+    }
+
+    pub fn judge_one(&self, source: &str) -> Verdict {
+        self.judge_with(source, "")
+    }
+
+    /// Judge a candidate the engine proposed under `family` (empty: no records are kept for it).
+    pub fn judge_with(&self, source: &str, family: &str) -> Verdict {
+        let started = Instant::now();
+        let baseline = self.best.load(Ordering::Relaxed);
+        match self.native_only(source) {
+            Native::Rejected => {
+                self.counters.rejected.fetch_add(1, Ordering::Relaxed);
+                self.record(source, family, None, baseline, None, started);
+                Verdict::default()
+            }
+            Native::Failed => {
+                self.counters.failed.fetch_add(1, Ordering::Relaxed);
+                self.record(source, family, None, baseline, None, started);
+                Verdict::default()
+            }
+            Native::Declined(why) => self.delegate(source, &why, family),
+            Native::Scored(linked) => {
+                self.counters.native.fetch_add(1, Ordering::Relaxed);
+                self.keep_rows(source, &linked.rows);
+                self.keep_output(source, &linked.output);
+                let score = if linked.exact { 0 } else { linked.score.max(1) };
+                if linked.exact || score < self.best.load(Ordering::Relaxed) {
+                    return self.authoritative_for(source, Some(linked), family);
+                }
+                self.record(source, family, Some(score), baseline, Some(linked.output), started);
+                Verdict { score: Some(score), matched: false, fatal: None }
+            }
+        }
+    }
+
+    /// Keep a candidate's difference rows until the search takes them (at most a few hundred are waiting at any time).
+    fn keep_rows(&self, source: &str, rows: &[[String; 3]]) {
+        if rows.is_empty() {
+            return;
+        }
+        let mut kept = self.rows.lock().unwrap();
+        if kept.len() >= 1024 {
+            kept.clear();
+        }
+        kept.insert(crate::deep_permute::fnv(source), rows.to_vec());
+    }
+
+    /// Take the difference rows kept for the candidate with this id.
+    pub fn take_rows(&self, id: u64) -> Option<Vec<[String; 3]>> {
+        self.rows.lock().unwrap().remove(&id)
+    }
+
+    /// Keep what a candidate linked to until the search takes it with the verdict (at most a few hundred are waiting at any time).
+    fn keep_output(&self, source: &str, output: &str) {
+        if output.is_empty() {
+            return;
+        }
+        let mut kept = self.outputs.lock().unwrap();
+        if kept.len() >= 1024 {
+            kept.clear();
+        }
+        kept.insert(crate::deep_permute::fnv(source), output.to_string());
+    }
+
+    /// Take the output token kept for the candidate with this id.
+    pub fn take_output(&self, id: u64) -> Option<String> {
+        self.outputs.lock().unwrap().remove(&id)
+    }
+
+    pub fn summary(&self) -> String {
+        let c = &self.counters;
+        format!(
+            "native {} judged here, {} rejected by the source check, {} did not compile, {} judged by the app (could be kept: {}, declined: {}), {} disagreements",
+            c.native.load(Ordering::Relaxed),
+            c.rejected.load(Ordering::Relaxed),
+            c.failed.load(Ordering::Relaxed),
+            c.authoritative.load(Ordering::Relaxed) + c.delegated.load(Ordering::Relaxed),
+            c.authoritative.load(Ordering::Relaxed),
+            c.delegated.load(Ordering::Relaxed),
+            c.mismatches.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// One worker's handle on the shared judge.
+pub struct NativeJudge(pub Arc<Shared>);
+
+impl Judge for NativeJudge {
+    fn judge(&self, source: &str) -> Verdict {
+        self.0.judge_one(source)
+    }
+
+    fn judge_family(&self, source: &str, family: &str) -> Verdict {
+        self.0.judge_with(source, family)
+    }
+
+    fn rows_of(&self, id: u64) -> Option<Vec<[String; 3]>> {
+        self.0.take_rows(id)
+    }
+
+    fn output_of(&self, id: u64) -> Option<String> {
+        self.0.take_output(id)
+    }
+
+    fn stop(&self, grace: Duration) {
+        self.0.stopped.store(true, Ordering::Relaxed);
+        self.0.flush_records(true); // before the app's judge ends: the records of the last second are written too
+        self.0.recorder.stop(grace);
+        if !self.0.reported.swap(true, Ordering::Relaxed) {
+            eprintln!("deep judge: {}", self.0.summary());
+        }
+    }
+}
+
+struct ProjectReader<'a>(rom_project::View<'a>);
+
+impl mips_rom::Reader for ProjectReader<'_> {
+    async fn ask(&mut self, request: Value) -> Result<Value, String> {
+        self.0.lookup(&request)?.ok_or_else(|| "unsupported ROM lookup".to_string())
+    }
+}
+
+
+/// The usage `deep-judge-score --help` prints. `--plan-per-line` in it is what the app probes for before it asks this process to
+/// score its pre-search profile checks (app/native_profile_judge.py).
+pub const SCORE_USAGE: &str = "usage: decomp-mcp-gateway deep-judge-score --judge-plan <file>\n       decomp-mcp-gateway deep-judge-score --plan-per-line\n\nReads {\"source\": ...} lines (with --plan-per-line, {\"plan\": <file>, \"source\": ...}) on stdin and prints one native verdict per line.\nA request with \"detail\": true also gets the miss's rows and link problems (--detail).";
+
+fn load_shared(path: &str) -> Result<Arc<Shared>, String> {
+    struct None_;
+    impl Judge for None_ {
+        fn judge(&self, _source: &str) -> Verdict {
+            Verdict::default()
+        }
+    }
+    let plan = Plan::load(Path::new(path))?;
+    let link = Shared::rom_linker(&plan)?;
+    Ok(Shared::new(plan, link, Arc::new(None_), None))
+}
+
+/// One request's native verdict. With `"detail": true` a scored reply also carries the judge's difference rows and the link's problems:
+/// the compiler preflight (app/matching_preflight.py) reads both from a miss to choose its next profiles, so a lane need not compile
+/// and score the saved C again in Python.
+fn verdict_json(shared: &Shared, source: &str, detail: bool) -> Value {
+    match shared.native_only(source) {
+        Native::Scored(linked) if detail => json!({"result": "scored", "score": if linked.exact { 0 } else { linked.score.max(1) }, "exact": linked.exact, "output": linked.output, "rows": linked.rows, "problems": linked.problems}),
+        Native::Scored(linked) => json!({"result": "scored", "score": if linked.exact { 0 } else { linked.score.max(1) }, "exact": linked.exact, "output": linked.output}),
+        Native::Rejected => json!({"result": "rejected"}),
+        Native::Failed => json!({"result": "failed"}),
+        Native::Declined(why) => json!({"result": "declined", "why": why}),
+    }
+}
+
+/// `decomp-mcp-gateway deep-judge-score --judge-plan <file>`: reads `{"source": ...}` lines on stdin and prints what the native
+/// path alone says (`{"result": "scored", "score", "exact"}`, `"rejected"`, `"failed"` or `{"result": "declined", "why"}`), without
+/// any app judge behind it. The differential test (tests/test_deep_judge_plan.py) compares it with the app's own score.
+///
+/// `--plan-per-line`: each line names its plan too (`{"plan": <file>, "source": ...}`; plans are loaded once per file). The deep
+/// permuter's pre-search profile checks (the other compiler profiles, the profile probe, the optimisation climb) score their misses
+/// here when the Rust search takes the function, one plan per compiler profile, so the Python lane waits instead of linking and
+/// scoring each compile itself. A plan that cannot be loaded answers `{"result": "declined"}` and the app judges that request.
+pub fn score_serve(args: &[String]) -> i32 {
+    use std::collections::HashMap;
+    use std::io::{BufRead, Write};
+    let fixed = match args {
+        [flag] if flag == "--help" || flag == "-h" => {
+            println!("{SCORE_USAGE}");
+            return 0;
+        }
+        [flag] if flag == "--plan-per-line" => None,
+        [flag, path] if flag == "--judge-plan" => match load_shared(path) {
+            Ok(shared) => Some(shared),
+            Err(message) => {
+                eprintln!("{message}");
+                return 1;
+            }
+        },
+        _ => {
+            eprintln!("{SCORE_USAGE}");
+            return 2;
+        }
+    };
+    let mut plans: HashMap<String, Result<Arc<Shared>, String>> = HashMap::new();
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { return 1 };
+        let Ok(request) = serde_json::from_str::<Value>(&line) else { continue };
+        let source = request["source"].as_str().unwrap_or("");
+        let detail = request["detail"].as_bool().unwrap_or(false);
+        let reply = match &fixed {
+            Some(shared) => verdict_json(shared, source, detail),
+            None => {
+                let path = request["plan"].as_str().unwrap_or("").to_string();
+                match plans.entry(path.clone()).or_insert_with(|| load_shared(&path)) {
+                    Ok(shared) => verdict_json(shared, source, detail),
+                    Err(why) => json!({"result": "declined", "why": why.clone()}),
+                }
+            }
+        };
+        if writeln!(out, "{reply}").and_then(|_| out.flush()).is_err() {
+            return 1;
+        }
+    }
+    0
+}
+
+/// `decomp-mcp-gateway deep-judge-batch [--workers N]`: judges `{"id", "plan": <file>, "source"}` lines on stdin natively, many at once on
+/// its own worker threads, and prints `{"id", "result", ...}` for each as it finishes (not in order). A plan is loaded once and shared by
+/// every job that names it. `deep-judge-score --plan-per-line` answers the same requests one at a time: the first moves of a deep search
+/// (one C under every compiler profile, a climb's children) ask for dozens at once, and waiting on one compile after another was most of
+/// their time. Like it, the native path alone answers (no app judge behind it).
+pub fn batch_serve(args: &[String]) -> i32 {
+    use std::io::{BufRead, Write};
+    use std::sync::mpsc;
+    let mut workers = std::thread::available_parallelism().map(|n| n.get().min(4)).unwrap_or(2);
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        match (flag.as_str(), rest.next().map(|text| text.parse::<usize>())) {
+            ("--workers", Some(Ok(count))) if count >= 1 => workers = count.min(64),
+            ("--help", _) | ("-h", _) => {
+                println!("usage: decomp-mcp-gateway deep-judge-batch [--workers N]  (stdin: {{\"id\", \"plan\", \"source\"}} lines; stdout: {{\"id\", \"result\"}} lines)");
+                return 0;
+            }
+            _ => {
+                eprintln!("usage: decomp-mcp-gateway deep-judge-batch [--workers N]");
+                return 2;
+            }
+        }
+    }
+    type Plans = Mutex<HashMap<String, Result<Arc<Shared>, String>>>;
+    fn shared_for(plans: &Plans, path: &str) -> Result<Arc<Shared>, String> {
+        plans.lock().unwrap().entry(path.to_string()).or_insert_with(|| load_shared(path)).clone()
+    }
+    let plans: Arc<Plans> = Arc::new(Mutex::new(HashMap::new()));
+    let (send, receive) = mpsc::channel::<Value>();
+    let receive = Arc::new(Mutex::new(receive));
+    let out = Arc::new(Mutex::new(std::io::stdout()));
+    let handles: Vec<_> = (0..workers)
+        .map(|_| {
+            let (plans, receive, out) = (Arc::clone(&plans), Arc::clone(&receive), Arc::clone(&out));
+            std::thread::spawn(move || loop {
+                let job = match receive.lock().unwrap().recv() {
+                    Ok(job) => job,
+                    Err(_) => break,
+                };
+                let mut reply = match job["plan"].as_str().map(|path| shared_for(&plans, path)) {
+                    Some(Ok(shared)) => verdict_json(&shared, job["source"].as_str().unwrap_or(""), job["detail"].as_bool().unwrap_or(false)),
+                    Some(Err(message)) => json!({"result": "declined", "why": message}),
+                    None => json!({"result": "declined", "why": "the job names no plan"}),
+                };
+                reply["id"] = job["id"].clone();
+                let mut out = out.lock().unwrap();
+                if writeln!(out, "{reply}").and_then(|_| out.flush()).is_err() {
+                    break;
+                }
+            })
+        })
+        .collect();
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        if let Ok(job) = serde_json::from_str::<Value>(&line) {
+            if send.send(job).is_err() {
+                break;
+            }
+        }
+    }
+    drop(send);
+    for handle in handles {
+        let _ = handle.join();
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[test]
+    fn the_score_usage_names_the_flag_the_app_probes_for() {
+        assert!(SCORE_USAGE.contains("--plan-per-line"));
+        assert!(SCORE_USAGE.contains("--detail"));
+        assert_eq!(score_serve(&["--help".to_string()]), 0);
+        assert_eq!(score_serve(&["--nonsense".to_string()]), 2);
+    }
+
+    #[test]
+    fn the_source_check_refuses_what_the_apps_compiler_front_end_refuses() {
+        assert!(check_source("int f(void) { return 1; }", 1000).is_ok());
+        for (source, why) in [
+            ("int f(void) { __asm__(\"nop\"); }", "inline assembly"),
+            ("int f(void) { asm(\"nop\"); }", "inline assembly"),
+            ("INCLUDE_ASM(f);", "asm-include"),
+            ("#pragma once\nint f;", "pragmas"),
+            ("#include <stdio.h>\n", "system includes"),
+            ("#include \"/etc/passwd\"\n", "include path"),
+            ("#include \"../x.h\"\n", "include path"),
+            ("__attribute__((section(\".text\"))) int f;", "section"),
+            (".incbin \"x\"", ".incbin"),
+        ] {
+            let error = check_source(source, 1000).unwrap_err();
+            assert!(error.contains(why.split_whitespace().next().unwrap()), "{source}: {error}");
+        }
+        // inside a comment or a string it is only text
+        assert!(check_source("/* asm */ char *s = \"#pragma\"; // __asm__", 1000).is_ok());
+        assert!(check_source("int f;", 3).is_err());
+        assert!(check_source("#include \"context.h\"\n#include \"sub/dir.h\"", 1000).is_ok());
+    }
+
+    fn plan(stage: &Path, argv: &[&str]) -> Plan {
+        Plan {
+            stage: stage.to_path_buf(),
+            include: format!("{}/include", stage.display()),
+            argv: argv.iter().map(|s| s.to_string()).collect(),
+            wrap: vec![],
+            prelude: "/*p*/\n".into(),
+            source_name: "func.c".into(),
+            timeout: Duration::from_secs(5),
+            aliases: vec!["old_name".into()],
+            target: Value::Null,
+            comparison: Value::Null,
+            align_branches: false,
+            rom_offset: 0,
+            project_inputs: Value::Null,
+            max_bytes: 1000,
+            cplusplus_retry: false,
+            processor: "mips".into(),
+            objdiff: None,
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("deep-judge-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_command_and_the_compiled_file_are_the_apps() {
+        let stage = scratch("command");
+        let mut plan = plan(&stage, &["cc", "-I", "{include}", "-c", "{src}", "-o", "{obj}", "-I{include}/x"]);
+        plan.wrap = vec!["prlimit".into(), "--".into()];
+        let job = stage.join("jobs/0");
+        let command = plan.command(&job);
+        assert_eq!(command[..3], ["prlimit", "--", "cc"]);
+        assert_eq!(command[command.len() - 1], format!("-I{}/include/x", stage.display()));
+        assert!(command.contains(&format!("{}/func.c", job.display())) && command.contains(&format!("{}/func.o", job.display())));
+        assert_eq!(plan.file("int f;"), "/*p*/\n#include \"context.h\"\n#line 1 \"func.c\"\nint f;\n");
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn a_plan_loads_and_a_bad_one_says_what_is_missing() {
+        let value = json!({"version": 1, "stage": "/s", "include": "/s/include", "argv": ["cc"], "wrap": [], "prelude": "", "source_name": "func.c",
+            "timeout_ms": 1500, "aliases": ["a"], "target": {}, "comparison": {}, "align_branches": true, "rom_offset": 4096, "project_inputs": {}});
+        let plan = Plan::from_value(&value).unwrap();
+        assert_eq!((plan.timeout, plan.rom_offset, plan.align_branches, plan.max_bytes), (Duration::from_millis(1500), 4096, true, MAX_SOURCE_BYTES));
+        let mut bad = value.clone();
+        bad["version"] = json!(2);
+        assert!(Plan::from_value(&bad).is_err());
+        let mut bad = value;
+        bad.as_object_mut().unwrap().remove("argv");
+        assert!(Plan::from_value(&bad).unwrap_err().contains("argv"));
+    }
+
+    #[test]
+    fn an_objdiff_plans_later_steps_run_on_the_private_object_and_its_intermediate_files() {
+        let stage = scratch("post");
+        let project = stage.join("project");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        let mut judge = plan(&stage, &["/bin/sh", "-c", "cp \"$0\" \"$1\"", "{src}", "{obj}.i"]);
+        let block = json!({"cwd": project, "source_dir": project.join("src"), "source_token": "src/a.c", "extension": ".c",
+            "before": "int f(void) { return 0; }\n", "start": 0, "end": 25, "function_names": ["f"], "target": "/t.o", "exe": "/x",
+            "options": [], "symbol": "f", "n_insns": 1, "protected": [], "cheat": "INCLUDE_ASM",
+            "post": [["/bin/sh", "-c", "tr a-z A-Z < \"$0\" > \"$1\"", "{obj}.i", "{obj}.s"], ["/bin/sh", "-c", "cp \"$0\" \"$1\"", "{obj}.s", "{obj}"]]});
+        judge.objdiff = Some(crate::deep_objdiff::ObjdiffPlan::from_value(&block).unwrap());
+        let job = stage.join("jobs").join("1");
+        let stopped = AtomicBool::new(false);
+        let Compiled::Object(object) = compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap() else { panic!("did not compile") };
+        let text = String::from_utf8(object).unwrap();
+        assert!(text.contains("INT F(VOID) { RETURN 1; }"), "each step ran, in order, on the job's own files: {text}");
+        assert!(job.join("func.o.i").is_file() && job.join("func.o.s").is_file(), "the intermediate files are the job's");
+        assert_eq!(std::fs::read_dir(project.join("src")).unwrap().count(), 0, "nothing stays beside the real source");
+        // a later step that fails is a compile failure
+        let mut failing = block.clone();
+        failing["post"] = json!([["/bin/sh", "-c", "exit 1"]]);
+        judge.objdiff = Some(crate::deep_objdiff::ObjdiffPlan::from_value(&failing).unwrap());
+        assert!(matches!(compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap(), Compiled::Failed));
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn an_asm_processor_compile_reads_its_first_pass_and_names_the_trees_file() {
+        // asm-processor's first pass prints `#line 1 "<the file it read>"` and the file; the compile reads that output; the second
+        // pass works on the object. The plan's `#line` is left out and the private file's name becomes the tree's.
+        let stage = scratch("asmproc");
+        let project = stage.join("project");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        let first = "printf '#line 1 \"%s\"\n' \"$0\"; cat \"$0\"";
+        let mut judge = plan(&stage, &["/bin/sh", "-c", first, "{src}"]);
+        let block = json!({"cwd": project, "source_dir": project.join("src"), "source_token": "src/a.c", "extension": ".c",
+            "before": "int f(void) { return 0; }\n", "start": 0, "end": 25, "function_names": ["f"], "target": "/t.o", "exe": "/x",
+            "options": [], "symbol": "f", "n_insns": 1, "protected": [], "cheat": "INCLUDE_ASM", "asm_processor": true,
+            "post": [["/bin/sh", "-c", "cp \"$0\" \"$1\" && echo pass2 >> \"$1\"", "{obj}.asmproc.c", "{obj}"]],
+            "stdout": ["{obj}.asmproc.c", null]});
+        judge.objdiff = Some(crate::deep_objdiff::ObjdiffPlan::from_value(&block).unwrap());
+        let job = stage.join("jobs").join("1");
+        let stopped = AtomicBool::new(false);
+        let Compiled::Object(object) = compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap() else { panic!("did not compile") };
+        assert_eq!(String::from_utf8(object).unwrap(), "#line 1 \"src/a.c\"\nint f(void) { return 1; }\n\npass2\n");
+        assert_eq!(std::fs::read_dir(project.join("src")).unwrap().count(), 0, "nothing stays beside the real source");
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    struct Recorded {
+        seen: Mutex<Vec<String>>,
+        answer: Mutex<Verdict>,
+        batches: Mutex<Vec<(Vec<Value>, serde_json::Map<String, Value>)>>,
+    }
+
+    impl Judge for Recorded {
+        fn judge(&self, source: &str) -> Verdict {
+            self.seen.lock().unwrap().push(source.to_string());
+            self.answer.lock().unwrap().clone()
+        }
+
+        fn records(&self, items: &[Value], bases: &serde_json::Map<String, Value>) -> usize {
+            self.batches.lock().unwrap().push((items.to_vec(), bases.clone()));
+            items.len()
+        }
+    }
+
+    /// A compiler that is a shell script: it "compiles" by copying the candidate (after the header lines) to the object, or fails
+    /// when the candidate says FAIL.
+    fn fake(stage: &Path, linker: Linker, answer: Verdict, best: Option<i64>) -> (Arc<Shared>, Arc<Recorded>) {
+        fake_with(stage, linker, answer, best, false)
+    }
+
+    fn fake_with(stage: &Path, linker: Linker, answer: Verdict, best: Option<i64>, cplusplus_retry: bool) -> (Arc<Shared>, Arc<Recorded>) {
+        let script = stage.join("cc.sh");
+        // CPPONLY compiles only from a .cpp file (a class's method, `new`): the C++ retry's case
+        std::fs::write(&script, "#!/bin/sh\ngrep -q FAIL \"$1\" && exit 1\ncase \"$1\" in *.c) grep -q CPPONLY \"$1\" && exit 1;; esac\ncp \"$1\" \"$2\"\n").unwrap();
+        let _ = Command::new("chmod").arg("+x").arg(&script).status();
+        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(answer), batches: Mutex::new(vec![]) });
+        let mut judge = plan(stage, &["/bin/sh", script.to_str().unwrap(), "{src}", "{obj}"]);
+        judge.cplusplus_retry = cplusplus_retry;
+        (Shared::new(judge, linker, recorder.clone(), best), recorder)
+    }
+
+    // The fake "object" is the candidate's text, which is not an ELF file: `needs_unmangle` declines it, so these tests drive the
+    // pieces they can without a real object (the real objects are judged by tests/test_deep_judge_plan.py against the app).
+    #[test]
+    fn the_output_of_a_natively_judged_candidate_is_kept_until_the_search_takes_it() {
+        let stage = scratch("output");
+        let (shared, _) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        shared.keep_output("int f(void) { return 1; }", "rs1:aa");
+        shared.keep_output("int g(void) { return 2; }", ""); // nothing to say, nothing kept
+        let judge = NativeJudge(shared);
+        let id = crate::deep_permute::fnv("int f(void) { return 1; }");
+        assert_eq!(judge.output_of(id), Some("rs1:aa".to_string()));
+        assert_eq!(judge.output_of(id), None, "taken once");
+        assert_eq!(judge.output_of(crate::deep_permute::fnv("int g(void) { return 2; }")), None);
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn the_rows_of_a_natively_judged_candidate_are_kept_until_the_search_takes_them() {
+        let stage = scratch("rows");
+        let (shared, _) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        let rows = vec![["r".to_string(), "addu $s0, $a0, $a1".to_string(), "addu $s1, $a0, $a1".to_string()]];
+        shared.keep_rows("int f(void) { return 1; }", &rows);
+        shared.keep_rows("int g(void) { return 2; }", &[]); // no rows, nothing kept
+        let judge = NativeJudge(shared);
+        let id = crate::deep_permute::fnv("int f(void) { return 1; }");
+        assert_eq!(judge.rows_of(id), Some(rows));
+        assert_eq!(judge.rows_of(id), None, "taken once");
+        assert_eq!(judge.rows_of(crate::deep_permute::fnv("int g(void) { return 2; }")), None);
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn refused_and_failing_candidates_have_no_score_and_never_reach_the_app() {
+        let stage = scratch("refused");
+        let (shared, recorder) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        assert_eq!(shared.judge_one("int f(void) { asm(\"nop\"); }"), Verdict::default());
+        assert_eq!(shared.judge_one("FAIL"), Verdict::default());
+        assert!(recorder.seen.lock().unwrap().is_empty());
+        assert_eq!((shared.counters.rejected.load(Ordering::Relaxed), shared.counters.failed.load(Ordering::Relaxed)), (1, 1));
+        assert!(!stage.join("jobs/1").exists(), "a compile folder is removed");
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn a_candidate_mentions_an_old_name_only_as_an_identifier_outside_comments_and_strings_as_the_app_renames_it() {
+        let golden: Value = serde_json::from_str(include_str!("../../tests/golden/alias_mentions.json")).unwrap();
+        let aliases: Vec<String> = golden["aliases"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+        let cases = golden["cases"].as_array().unwrap();
+        assert!(cases.len() >= 10);
+        for case in cases {
+            let source = case["source"].as_str().unwrap();
+            assert_eq!(mentions_alias(source, &aliases), case["mentions"].as_bool().unwrap(), "{source:?}");
+            let name = golden["name"].as_str().unwrap();
+            assert_eq!(rename_aliases(source, &aliases, name), case["renamed"].as_str().unwrap(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn a_c_source_that_does_not_compile_is_retried_as_cplusplus_here_as_the_app_does() {
+        let stage = scratch("cplusplus");
+        let answer = Verdict { score: Some(7), matched: false, fatal: None };
+        let (shared, recorder) = fake_with(&stage, Box::new(|_| Err("no".into())), answer.clone(), Some(100), true);
+        // fails as C and as C++: no score, and the app's judge is never asked (before, every such failure started it)
+        assert_eq!(shared.judge_one("FAIL"), Verdict::default());
+        assert!(recorder.seen.lock().unwrap().is_empty());
+        assert_eq!((shared.counters.failed.load(Ordering::Relaxed), shared.counters.delegated.load(Ordering::Relaxed)), (1, 0));
+        // compiles only as C++: the retry's object goes on (here, a fake object the link declines, so the app judges it)
+        assert_eq!(shared.judge_one("int f(void) { CPPONLY; }"), answer);
+        assert_eq!(shared.counters.failed.load(Ordering::Relaxed), 1, "the C++ compile succeeded");
+        // a toolchain that does not compile C++ never retries
+        let other = scratch("cplusplus-off");
+        let (shared, recorder) = fake_with(&other, Box::new(|_| Err("no".into())), answer, Some(100), false);
+        assert_eq!(shared.judge_one("int f(void) { CPPONLY; }"), Verdict::default());
+        assert!(recorder.seen.lock().unwrap().is_empty());
+        assert_eq!(shared.counters.failed.load(Ordering::Relaxed), 1);
+        let _ = std::fs::remove_dir_all(&stage);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[test]
+    fn a_renamed_function_and_a_declined_object_are_the_apps_to_judge() {
+        let stage = scratch("declined");
+        let answer = Verdict { score: Some(12), matched: false, fatal: None };
+        let (shared, recorder) = fake(&stage, Box::new(|_| Err("no".into())), answer.clone(), Some(100));
+        assert_eq!(shared.judge_one("int old_name(void) { return 1; }"), answer);
+        assert_eq!(shared.judge_one("int f(void) { return 2; }"), answer); // the object is not an ELF: declined
+        assert_eq!(recorder.seen.lock().unwrap().len(), 2);
+        assert_eq!(shared.best(), Some(12), "the app's verdict lowers the best");
+        assert_eq!(shared.counters.delegated.load(Ordering::Relaxed), 2);
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn an_improvement_or_a_match_is_judged_again_by_the_app_and_its_verdict_wins() {
+        let stage = scratch("improving");
+        let answer = Verdict { score: Some(0), matched: true, fatal: None };
+        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: true, score: 0, output: String::new(), rows: vec![], problems: vec![] })), answer.clone(), Some(50));
+        // inject the objects the real path would see: bypass the compile by calling the decision directly
+        let verdict = {
+            let linked = Linked { exact: true, score: 0, output: String::new(), rows: vec![], problems: vec![] };
+            if linked.exact || 7 < shared.best().unwrap() { shared.authoritative("x", Some(linked)) } else { unreachable!() }
+        };
+        assert_eq!(verdict, answer);
+        assert_eq!(recorder.seen.lock().unwrap().as_slice(), ["x"]);
+        assert_eq!(shared.best(), Some(0));
+        assert_eq!(shared.counters.mismatches.load(Ordering::Relaxed), 0);
+        // a native score the app disagrees with is counted, and the app's answer is the one returned
+        *recorder.answer.lock().unwrap() = Verdict { score: Some(9), matched: false, fatal: None };
+        let verdict = shared.authoritative("y", Some(Linked { exact: false, score: 4, output: String::new(), rows: vec![], problems: vec![] }));
+        assert_eq!(verdict.score, Some(9));
+        assert_eq!(shared.counters.mismatches.load(Ordering::Relaxed), 1);
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn stop_ends_a_compile_and_the_app_judge_together() {
+        let stage = scratch("stop");
+        let mut slow = plan(&stage, &["/bin/sleep", "30"]);
+        slow.timeout = Duration::from_secs(60);
+        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(Verdict::default()), batches: Mutex::new(vec![]) });
+        let shared = Shared::new(slow, Box::new(|_| Err("no".into())), recorder, None);
+        let worker = {
+            let shared = shared.clone();
+            std::thread::spawn(move || shared.judge_one("int f;"))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        NativeJudge(shared).stop(Duration::from_millis(300));
+        assert_eq!(worker.join().unwrap(), Verdict::default());
+        assert!(started.elapsed() < Duration::from_secs(2), "a stop does not wait for the compiler");
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn a_natively_judged_miss_leaves_a_record_sent_in_one_batch_with_the_base_it_was_measured_against() {
+        let stage = scratch("records");
+        let (shared, recorder) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        shared.keep_records("int f(void) { return 0; }");
+        let base = sha("int f(void) { return 0; }");
+        // compile failures and source-check refusals are records too: `Search._score` counts them as failed trials
+        shared.judge_with("FAIL", "reorder");
+        shared.judge_with("int f(void) { asm(\"nop\"); }", "swap");
+        // a scored miss (the fake object is not an ELF, so this is what `judge_with` does after the link)
+        shared.record("int f(void) { return 1; }", "reorder", Some(30), 100, Some("rs1:aa".into()), Instant::now());
+        // no family: nothing is counted for it
+        shared.judge_with("FAIL FAIL", "");
+        assert!(recorder.batches.lock().unwrap().is_empty(), "records wait for a batch or a second");
+        shared.flush_records(true);
+        let batches = recorder.batches.lock().unwrap();
+        assert_eq!(batches.len(), 1);
+        let (items, bases) = &batches[0];
+        assert_eq!(items.len(), 3);
+        assert_eq!((items[0]["family"].as_str(), items[0]["score"].clone(), items[0]["output"].clone()), (Some("reorder"), Value::Null, Value::Null));
+        assert_eq!(items[1]["family"], "swap");
+        assert_eq!(items[2]["score"], 30);
+        assert_eq!((items[2]["baseline"].clone(), items[2]["output"].as_str()), (json!(100), Some("rs1:aa")));
+        assert!(items.iter().all(|item| item["base"] == base.as_str()));
+        assert_eq!(bases.get(&base).and_then(Value::as_str), Some("int f(void) { return 0; }"));
+        drop(batches);
+        shared.flush_records(true);
+        assert_eq!(recorder.batches.lock().unwrap().len(), 1, "nothing pending, nothing sent");
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn natively_written_records_land_in_the_database_and_never_reach_the_apps_judge() {
+        let stage = scratch("native-records");
+        let (shared, recorder) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        let db = stage.join("project.sqlite3");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL; CREATE TABLE functions(id INTEGER PRIMARY KEY, best_source TEXT); CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO functions VALUES(7,'int f(void) { return 0; }');",
+            )
+            .unwrap();
+        }
+        shared.keep_records("int f(void) { return 0; }");
+        shared.write_records_natively(&db, 7, "scope-1").unwrap();
+        shared.judge_with("FAIL", "reorder");
+        shared.record("int f(void) { return 1; }", "reorder", Some(130), 100, Some("rs1:aa".into()), Instant::now());
+        shared.flush_records(true);
+        assert!(recorder.batches.lock().unwrap().is_empty(), "the app's judge is not asked to write them");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let (attempted, failed, worse): (i64, i64, i64) =
+            conn.query_row("SELECT attempted,failed,worse FROM repair_input_effects WHERE family='reorder'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+        assert_eq!((attempted, failed, worse), (2, 1, 1));
+        let saved: String = conn.query_row("SELECT value FROM settings WHERE key='agent-output-history:7'", [], |row| row.get(0)).unwrap();
+        assert!(saved.contains("rs1:aa") && saved.contains("scope-1"));
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn a_kept_improvement_becomes_the_base_and_its_output_the_prior_of_what_follows() {
+        let stage = scratch("rebase");
+        let answer = Verdict { score: Some(40), matched: false, fatal: None };
+        let (shared, recorder) = fake(&stage, Box::new(|_| Ok(Linked { exact: false, score: 40, output: "rs1:new".into(), rows: vec![], problems: vec![] })), answer, Some(100));
+        shared.keep_records("int f(void) { return 0; }");
+        // the app keeps a candidate that beat the best: it is what later candidates are measured against
+        let verdict = shared.authoritative_for("int f(void) { return 5; }", Some(Linked { exact: false, score: 40, output: "rs1:new".into(), rows: vec![], problems: vec![] }), "reorder");
+        assert_eq!(verdict.score, Some(40));
+        shared.record("int f(void) { return 6; }", "swap", Some(60), 40, Some("rs1:other".into()), Instant::now());
+        shared.flush_records(true);
+        let batches = recorder.batches.lock().unwrap();
+        let item = &batches[0].0[0];
+        assert_eq!(item["base"], sha("int f(void) { return 5; }").as_str());
+        assert_eq!((item["prior"].as_str(), item["baseline"].clone()), (Some("rs1:new"), json!(40)));
+        assert_eq!(batches[0].1.get(&sha("int f(void) { return 5; }")).and_then(Value::as_str), Some("int f(void) { return 5; }"));
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn records_flush_on_a_full_batch_and_when_the_search_stops_and_not_when_switched_off() {
+        let stage = scratch("flush");
+        let (shared, recorder) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        shared.keep_records("int f;");
+        for index in 0..RECORD_BATCH {
+            shared.record(&format!("int f{index};"), "swap", Some(50), 100, None, Instant::now());
+        }
+        assert_eq!(recorder.batches.lock().unwrap().len(), 1, "a full batch goes by itself");
+        assert_eq!(recorder.batches.lock().unwrap()[0].0.len(), RECORD_BATCH);
+        shared.record("int g;", "swap", Some(50), 100, None, Instant::now());
+        NativeJudge(shared).stop(Duration::from_millis(50));
+        assert_eq!(recorder.batches.lock().unwrap().len(), 2, "stopping writes the rest");
+        let _ = std::fs::remove_dir_all(&stage);
+
+        let stage = scratch("off");
+        let (shared, recorder) = fake(&stage, Box::new(|_| Err("no".into())), Verdict::default(), Some(100));
+        shared.judge_with("FAIL", "swap"); // keep_records was never called
+        shared.flush_records(true);
+        assert!(recorder.batches.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn names_the_unmangler_rewrites_are_recognised_and_unreadable_objects_are_declined() {
+        assert!(needs_unmangle(b"not an elf"));
+        // nothing a mangled name could be in: the object as it is (elfobj.unmangle's first test)
+        let names: serde_json::Map<String, Value> = serde_json::from_value(json!({"func_00123456": 1})).unwrap();
+        assert_eq!(unmangle(b"plain", &names).as_deref(), Some(&b"plain"[..]));
+        assert_eq!(unmangle(b"x__4CPedi", &names), None, "an object that may hold one and cannot be read is the app's");
+        let known = |name: &str| names.contains_key(name) || AUTO_NAME.is_match(name);
+        assert_eq!(itanium_name("N4CPed13func_00123456Ei", &known), Some("func_00123456"));
+        assert_eq!(snc_name("__0fECPedNfunc_00123456i", &known), Some("func_00123456"));
+        assert_eq!(GCC2_MANGLED.captures("func_00123456__4CPedi").map(|m| m[1].to_string()).as_deref(), Some("func_00123456"));
+        assert!(known("D_80012340") && known("func_80028380_overlay_001") && !known("$LC0") && !known("_LC0"));
+        assert!(MANGLED.is_match("func_00123456__4CPedi") && !MANGLED.is_match("__gnu_compiled_c") && !MANGLED.is_match("func_00123456"));
+    }
+}

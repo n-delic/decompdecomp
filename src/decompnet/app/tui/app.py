@@ -1,6 +1,6 @@
 """The Textual App: the three screens (projects.py, mapview.py, agents.py), the keys that work everywhere, and the
 colours. It holds one Client of the app it runs beside (cli.py started both) and decomp serve's one-time links
-(sessions.py): `b` shows a fresh one for the browser.
+(web_login.new_code): `b` shows a fresh one for the browser.
 """
 
 from __future__ import annotations
@@ -123,7 +123,7 @@ class AskStop(ModalScreen):
 
 
 class BrowserLink(ModalScreen):
-    """`b`: a fresh one-time link for the browser, from decomp serve itself (sessions.py). Select it with the mouse to
+    """`b`: a fresh one-time link for the browser, from decomp serve itself (web_login.new_code). Select it with the mouse to
     copy it, as anywhere in the terminal (the TUI leaves the mouse to it: tui.run). `c` copies it too, for a terminal
     that takes OSC 52 (the clipboard of the computer the terminal is on, over SSH too; tmux passes it on when set to,
     GNU screen doesn't)."""

@@ -28,8 +28,15 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
+# Compiler output from ad hoc builds
+/*.ll
+/*.o
+/src/decompnet/port/wasm/web/*.o
+
 # DecompNet
 decompnet.db*
+/match-library.sqlite3
+/match-library.sqlite3.writer.lock
 projects/*/target/*.o
 export/
 .pytest_cache/
@@ -46,3 +53,18 @@ scripts/
 
 # Local development launcher
 launch-dev.ps1
+
+# the MCP gateway's cargo build (gateway/)
+/gateway/target/
+/src/decompnet/bin/decomp-mcp-gateway
+/src/decompnet/bin/decomp-mcp-gateway.exe
+
+# the skills' own helper scripts are source, not generated output
+!.claude/skills/*/scripts/
+!.claude/skills/*/scripts/**
+# ...but not what Python generates beside them (the re-include above would otherwise let `git add -A` stage it)
+.claude/skills/*/scripts/**/__pycache__/
+.claude/skills/*/scripts/**/*.py[oc]
+
+/src/decompnet/bin/decomp-alignment.*
+/src/decompnet/bin/decomp_fastelf.*

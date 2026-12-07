@@ -14,6 +14,8 @@ import pytest
 from decompnet import arch, consoles, structs, toolchains
 from decompnet.app.engine import RomNetwork
 from decompnet.arch import mips_fields
+from decompnet.network import NetworkError
+from decompnet.port.wasm import inspector
 
 ZERO, V0, V1, A0, A1, S0, GP, SP, RA = 0, 2, 3, 4, 5, 16, 28, 29, 31
 LW, LH, LHU, LB, SB, SW, SH, LWC1, ADDIU, LUI, BNE = 0x23, 0x21, 0x25, 0x20, 0x28, 0x2B, 0x29, 0x31, 0x09, 0x0F, 0x05
@@ -244,6 +246,46 @@ def test_the_guess_for_a_demos_struct_is_the_struct_its_source_has(demo_game):
     assert f"Matched code already calls it Entity ({name} arg0), defined in its own source" in text, text
 
 
+def test_the_inspector_editors_struct_picker_reads_the_same_layout(demo_game):
+    """The Porting tab's watch-list editor takes a struct's fields from guess_struct's layout (engine.struct_fields):
+    a function's pointer, and the global the same type is found at."""
+    net, slug, symbols = demo_game
+    name = _name(net, slug, symbols, "entity_update_physics")
+    got = net.struct_fields(slug, "arg0", name)
+    assert {f["offset"] for f in got["fields"]} == set(ENTITY) and got["size"] >= max(ENTITY)
+    assert all(f["type"] in inspector.TYPES for f in got["fields"])
+    with pytest.raises(NetworkError, match="no loads or stores"):
+        net.struct_fields(slug, "arg0", _name(net, slug, symbols, "abs_s32"))
+
+
+def _picker_engine(found):
+    """The engine's struct_fields on hand-assembled code: the real method and key parser, with the project, symbols and
+    recovered types stubbed, so it needs neither the demo game nor a compiler (CI has neither)."""
+    from types import SimpleNamespace
+
+    from decompnet.app.engine.layouts import LayoutMixin
+
+    syms = SimpleNamespace(resolve=lambda name: None, name_at=lambda a: ("", 0), label=lambda a: f"g_{a:X}")
+    net = SimpleNamespace(_project=lambda slug: {"id": 1, "slug": "p"}, symbols=lambda pid: syms,
+                          _function=lambda name, slug: {"vram": READ, "name": name},
+                          structs=lambda proj, fn=None: found)
+    net._struct_key = lambda fn, argument, s: LayoutMixin._struct_key(net, fn, argument, s)
+    return net, lambda *args: LayoutMixin.struct_fields(net, *args)
+
+
+def test_the_inspector_pickers_fields_come_from_the_layout_without_a_compiler():
+    """The same path as the demo-based test above (engine.struct_fields), on the hand-assembled READ and CALLER: its
+    word, float and pointer fields are watchable, a followed pointer gives the struct behind it, and a pointer nothing
+    is loaded through is refused."""
+    net, picker = _picker_engine(recover(FUNCTIONS[:1]))
+    got = picker("p", "arg0", "READ")
+    assert [(f["offset"], f["type"]) for f in got["fields"]] == [(4, "s32"), (0x10, "f32"), (0x14, "ptr")]
+    assert got["size"] >= 0x14 and all(f["type"] in inspector.TYPES for f in got["fields"])
+    assert [(f["offset"], f["type"]) for f in picker("p", "arg0+0x14", "READ")["fields"]] == [(8, "s16")]
+    with pytest.raises(NetworkError, match="no loads or stores"):
+        picker("p", "arg1", "READ")
+
+
 @pytest.mark.skipif(toolchains.installed("ee-gcc-2.96") is None or toolchains.installed("binutils-mips") is None,
                     reason="needs ee-gcc-2.96 and binutils-mips to build the PS2 demo")
 def test_a_game_with_debug_information_gets_its_real_type(tmp_path):
@@ -253,3 +295,51 @@ def test_a_game_with_debug_information_gets_its_real_type(tmp_path):
     text = net.guess_struct(slug, "entity_update_physics", "arg0")
     assert "`Entity *`: the real type" in text and "struct Entity {" in text, text
     assert "### Likely struct layouts" not in net.get_function("entity_update_physics", slug)
+
+
+def test_rom_layouts_keep_overlapping_banks_separate(tmp_path):
+    """Two loaded banks at one address must not lend fields or names to each other."""
+    root = tmp_path / 'game'
+    root.mkdir()
+    net = RomNetwork(tmp_path / 'app.db', tmp_path)
+    segments = [dict(name='a', rom_start=0x100, rom_end=0x200, vram=0x80001000, exclusive_ram_id='slot'),
+                dict(name='b', rom_start=0x200, rom_end=0x300, vram=0x80001000, exclusive_ram_id='slot')]
+    cfg = {'kind': 'rom', 'platform': 'n64', 'big_endian': False, 'segments': segments,
+           'rom': {'file': 'game.z64', 'sha1': 'test'}}
+    with net.store.tx() as db:
+        pid = db.execute('INSERT INTO projects(slug,name,root,arch,config) VALUES(?,?,?,?,?)',
+                         ('game', 'Game', str(root), 'mips', json.dumps(cfg))).lastrowid
+        for name, offset, body in [('bank_a', 0x100, code(JR_RA, NOP)),
+                                   ('bank_b', 0x200, code(i(LW, A0, V0, 0x14), JR_RA, NOP))]:
+            db.execute('INSERT INTO functions(project_id,name,unit,vram,rom_offset,size,n_insns,target,relocs,status) '
+                       'VALUES(?,?,?,?,?,?,?,?,?,?)',
+                       (pid, name, name, 0x80001000, offset, len(body), len(body)//4, body, '[]', 'open'))
+    # Resident code can call the slot with different occupants loaded; its
+    # argument evidence must not be attributed to either particular bank.
+    caller = code(i(LW, A0, V0, 8), jal(0x80001000), NOP, JR_RA, NOP)
+    with net.store.tx() as db:
+        db.execute('INSERT INTO functions(project_id,name,unit,vram,rom_offset,size,n_insns,target,relocs,status) '
+                   'VALUES(?,?,?,?,?,?,?,?,?,?)',
+                   (pid, 'resident', 'resident', 0x80002000, 0x400, len(caller), len(caller)//4,
+                    caller, json.dumps([[4, mips_fields.R_MIPS_26, 0x80001000]]), 'open'))
+    assert 'No loads or stores' in net.guess_struct('game', 'bank_a')
+    text = net.guess_struct('game', 'bank_b')
+    assert 'S_bank_b_arg0' in text and '/* 0x14 */ s32' in text
+    assert 'No loads or stores' in net.guess_struct('game', 'bank_a')  # caches are bank-specific
+    # A disjoint segment with the same slot and ROM-to-RAM delta belongs to
+    # the same bank, so its call into bank_a is safe to use.
+    cfg['segments'].append(dict(name='a_tail', rom_start=0x300, rom_end=0x400,
+                                vram=0x80001200, exclusive_ram_id='slot'))
+    sibling = code(i(LW, A0, V0, 0x10), jal(0x80001000), NOP, JR_RA, NOP)
+    with net.store.tx() as db:
+        db.execute('UPDATE projects SET config=? WHERE id=?', (json.dumps(cfg), pid))
+        body = code(i(LW, A0, V0, 4), JR_RA, NOP)
+        db.execute('UPDATE functions SET target=?, size=?, n_insns=? WHERE project_id=? AND name=?',
+                   (body, len(body), len(body)//4, pid, 'bank_a'))
+        db.execute('INSERT INTO functions(project_id,name,unit,vram,rom_offset,size,n_insns,target,relocs,status) '
+                   'VALUES(?,?,?,?,?,?,?,?,?,?)',
+                   (pid, 'bank_a_tail', 'a_tail', 0x80001200, 0x300, len(sibling), len(sibling)//4,
+                    sibling, json.dumps([[4, mips_fields.R_MIPS_26, 0x80001000]]), 'open'))
+    net._xrefs.clear()
+    assert '/* 0x10 */ s32' in net.guess_struct('game', 'bank_a')
+    assert '/* 0x10 */' not in net.guess_struct('game', 'bank_b')

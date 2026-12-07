@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import copy
 from collections import Counter
+from concurrent.futures import as_completed
 
 from .. import toolchains
 from ..network import NetworkError
-from ..project import compiler_for
+from ..project import compiler_for, function_compiler_key
 
 
 def profile(config):
@@ -25,53 +26,195 @@ def replace_range(config, start, end, target):
     config['compiler_ranges'] = sorted(kept, key=lambda item: item['start'])
 
 
-def cleanup(net, slug, log=print, source_profile=None):
-    net._rom_only(slug, 'compiler profile cleanup')
-    if source_profile is None:
-        raise NetworkError('Choose a compiler profile to compare with the project default.')
+def move_function(config, fn, end, target):
+    """Give one function `target`. Its own saved setting wins over any range, so that is what changes
+    when it has one (dropped when the range or default underneath already says `target`)."""
+    profiles = config.get('function_compilers') or {}
+    row = dict(fn)
+    offset, address = row.get('rom_offset'), row['vram']
+    keys = [function_compiler_key(row), str(offset)] if offset is not None else [
+        key for key, value in profiles.items() if value.get('function') == row.get('name')]
+    keys = [key for key in keys if key in profiles and profiles[key].get('vram') == address]
+    if not keys:
+        replace_range(config, address, end, target)
+        return
+    rest = {key: value for key, value in profiles.items() if key not in keys}
+    if profile(compiler_for({**config, 'function_compilers': rest}, address, row)) != target:
+        rest[keys[0]] = {**profiles[keys[0]], 'toolchain': target[0], 'flags': list(target[1])}
+    config['function_compilers'] = rest
+
+
+def _chosen(selected):
+    if (not isinstance(selected, dict) or not isinstance(selected.get('toolchain'), str)
+            or not isinstance(selected.get('flags'), list) or not all(isinstance(flag, str) for flag in selected['flags'])):
+        raise NetworkError('Choose a compiler profile from the current list.')
+    return profile(selected)
+
+
+def _pair(config, counts, source_profile, target_profile):
+    """The profile to move matches from and the one to move them to (none given: the project default)."""
+    source = _chosen(source_profile)
+    target = profile(config['compiler']) if target_profile is None else _chosen(target_profile)
+    if source == profile(config['compiler']) or source not in counts:
+        raise NetworkError('That non-default compiler profile is no longer in use. Refresh the list.')
+    if source == target:
+        raise NetworkError('Choose a different compiler profile to compare against.')
+    if toolchains.installed(target[0]) is None:
+        raise NetworkError('Install the project default compiler before comparing this profile.' if target_profile is None
+                           else 'Install the compiler you are comparing against first.')
+    return source, target
+
+
+def compare(net, slug, source_profile, target_profile=None, log=print):
+    """Read-only: which of one profile's matches are also byte-identical with another profile."""
+    net._rom_only(slug, 'comparing compiler profiles')
     check_cancel = getattr(log, 'check_cancel', lambda: None)
-    # Check saved matches before changing their compiler settings.
+    report = getattr(log, 'progress', lambda value: None)
+    report({'phase': 'Reading project metadata'})
+    with net.progress.view():
+        proj = net._project(slug)
+    config = net.cfg(proj)
+    store = net.project_store(proj['id'])
+    rows = store.all('SELECT * FROM functions WHERE project_id=? AND vram IS NOT NULL ORDER BY vram', proj['id'])
+    addresses = Counter(fn['vram'] for fn in rows)
+    current = {fn['id']: profile(compiler_for(config, fn['vram'], fn)) for fn in rows}
+    source, target = _pair(config, set(current.values()), source_profile, target_profile)
+    group = [fn for fn in rows if current[fn['id']] == source and fn['status'] == 'matched']
+    claimed = {r['function_id'] for r in store.all('SELECT function_id FROM claims')}
+    state = {'total': len(group), 'checked': 0, 'passed': 0, 'failed': 0, 'matches': [], 'failures': []}
+
+    def publish(phase='Comparing matches'):
+        report({**state, 'matches': list(state['matches']), 'failures': list(state['failures']), 'phase': phase})
+
+    def record(name, reason='', category=None):
+        state['function'] = name
+        state['checked'] += 1
+        state['failed' if reason else 'passed'] += 1
+        if reason:
+            state['failures'].append({'function': name, 'reason': reason, **({'category': category} if category else {})})
+        else:
+            state['matches'].append(name)
+        publish()
+        if state['checked'] % 25 == 0 or state['checked'] == state['total']:
+            log(f"{state['checked']}/{state['total']} checked: {state['passed']} can move, {state['failed']} cannot.")
+
+    def check(fn):
+        check_cancel()
+        try:
+            ok, diff, _ = net._judge_with(proj, fn, target[0], list(target[1]), fn['matched_source'])
+        except (NetworkError, toolchains.ToolchainError, OSError) as error:
+            return fn, str(error)[:300]
+        return fn, '' if ok else 'Does not compile or compare.' if diff is None else f'Different bytes (score {diff.score}).'
+
+    publish()
+    log(f"Comparing {len(group)} matches against {target[0]} {' '.join(target[1])}. No settings will change.")
+    with net._pool.group('Compiler profile comparison', slug) as pool:
+        pending = []
+        try:
+            for fn in group:
+                if not fn['matched_source']:
+                    record(fn['name'], 'No saved C is available.', 'no_source')
+                elif addresses[fn['vram']] != 1:
+                    record(fn['name'], 'Shares its address with another overlay.', 'overlay')
+                elif fn['id'] in claimed:
+                    record(fn['name'], 'Claimed right now.', 'busy')
+                else:
+                    pending.append(pool.submit(check, fn))
+            for future in as_completed(pending):
+                check_cancel()
+                fn, reason = future.result()
+                record(fn['name'], reason)
+        finally:
+            for future in pending:
+                future.cancel()
+    log('Comparison finished. Settings and matches are unchanged.')
+    return state
+
+
+def cleanup(net, slug, log=print, source_profile=None, target_profile=None):
+    """Find the fewest compiler profiles that keep every match byte-identical.
+
+    Fewest profiles is a set-cover problem, so this is a greedy search: profiles are tried for
+    elimination from the least used up. A profile goes only when *every* function that uses it
+    can move to a profile that stays, and each moved match is judged byte for byte on its own C.
+    Partly emptying a profile saves no bucket, so it is never done (except for one profile the
+    user picked, where each function moves on its own, to the default or to the profile they chose)."""
+    net._rom_only(slug, 'compiler profile cleanup')
+    check_cancel = getattr(log, 'check_cancel', lambda: None)
+    # Serialize with drafts and progress imports; read-only UI remains responsive.
     with net.progress.judging(slug):
         proj = net._project(slug)
         config = net.cfg(proj)
         proposed = copy.deepcopy(config)
-        rows = net.store.all('SELECT * FROM functions WHERE project_id=? AND vram IS NOT NULL ORDER BY vram', proj['id'])
+        rows = net.project_store(proj['id']).all('SELECT * FROM functions WHERE project_id=? AND vram IS NOT NULL ORDER BY vram', proj['id'])
         addresses = Counter(fn['vram'] for fn in rows)
         starts = sorted(addresses)
-        counts = Counter(profile(compiler_for(config, fn['vram'])) for fn in rows)
+        current = {fn['id']: profile(compiler_for(config, fn['vram'], fn)) for fn in rows}
+        counts = Counter(current.values())
         default = profile(config['compiler'])
-        if not isinstance(source_profile, dict) or not isinstance(source_profile.get('toolchain'), str) or not isinstance(source_profile.get('flags'), list) or not all(isinstance(flag, str) for flag in source_profile['flags']):
-            raise NetworkError('Choose a compiler profile from the current list.')
-        selected = profile(source_profile)
-        if selected == default or selected not in counts:
-            raise NetworkError('That non-default compiler profile is no longer in use. Refresh the list.')
-        if toolchains.installed(default[0]) is None:
-            raise NetworkError('Install the project default compiler before comparing this profile.')
-        common = [default]
-        candidates = [fn for fn in rows if fn['status'] == 'matched' and fn['matched_source']
-                      and profile(compiler_for(config, fn['vram'])) != profile(config['compiler'])
-                      and profile(compiler_for(config, fn['vram'])) == selected]
-        changed, tested, skipped = [], 0, 0
-        log(f'Checking all {len(candidates)} matched functions from the selected profile against the project default only.')
-        for index, fn in enumerate(candidates, 1):
-            check_cancel()
-            if addresses[fn['vram']] > 1 or net.store.one('SELECT 1 FROM claims WHERE function_id=?', fn['id']):
-                skipped += 1
-                log(f'{index}/{len(candidates)}: {fn["name"]} is busy or shares an overlay address; skipped.')
-                continue
-            own = profile(compiler_for(config, fn['vram']))
-            for target in common:
-                if target == own:
-                    continue
+        partial = source_profile is not None
+        if partial:
+            selected, destination = _pair(config, counts, source_profile, target_profile)
+            sources = [selected]
+            members = sum(1 for fn in rows if current[fn['id']] == selected and fn['status'] == 'matched')
+        else:
+            sources = sorted((p for p in counts if p != default), key=lambda p: (counts[p], p))
+        changed, tested, skipped, proven = [], 0, 0, {}
+        skipped_ids = set()
+
+        def movable(fn):
+            return (fn['status'] == 'matched' and fn['matched_source'] and addresses[fn['vram']] == 1
+                    and not net.project_store(proj['id']).one('SELECT 1 FROM claims WHERE function_id=?', fn['id']))
+
+        def fits(fn, target):
+            nonlocal tested
+            key = (fn['id'], target)
+            if key not in proven:
                 check_cancel()
-                log(f'{index}/{len(candidates)}: {fn["name"]} — {target[0]} {" ".join(target[1])}')
-                ok, _, _ = net._judge_with(proj, fn, target[0], list(target[1]), fn['matched_source'])
+                log(f'{fn["name"]} — {target[0]} {" ".join(target[1])}')
+                proven[key] = bool(net._judge_with(proj, fn, target[0], list(target[1]), fn['matched_source'])[0])
                 tested += 1
-                if ok:
-                    end = min([fn['vram'] + max(1, fn['size'])] + [v for v in starts if v > fn['vram']])
-                    replace_range(proposed, fn['vram'], end, target)
-                    changed.append({'function': fn['name'], 'from': list(own), 'to': list(target)})
+            return proven[key]
+
+        def move(fn, target):
+            end = min([fn['vram'] + max(1, fn['size'])] + [v for v in starts if v > fn['vram']])
+            move_function(proposed, fn, end, target)
+            changed.append({'function': fn['name'], 'from': list(current[fn['id']]), 'to': list(target)})
+            current[fn['id']] = target
+
+        log(f'Looking for the fewest compiler profiles: {len(sources)} non-default profiles to try removing, least used first.')
+        for number, source in enumerate(sources, 1):
+            check_cancel()
+            group = [fn for fn in rows if current[fn['id']] == source]
+            if not group:
+                continue
+            live = Counter(current.values())
+            targets = [destination] if partial else [default] + sorted((p for p in live if p not in (source, default)), key=lambda p: (-live[p], p))
+            targets = [t for t in targets if toolchains.installed(t[0]) is not None]
+            label = f'{source[0]} {" ".join(source[1])}'
+            blocked = [fn for fn in group if not movable(fn)]
+            skipped_ids.update(fn['id'] for fn in blocked)
+            if blocked and not partial:
+                log(f'Profile {number}/{len(sources)} ({label}) stays: {len(blocked)} of its {len(group)} functions are unmatched, busy or share an overlay address.')
+                continue
+            plan = []
+            for fn in group:
+                if fn in blocked:
+                    continue
+                target = next((t for t in targets if fits(fn, t)), None)
+                if target is None and not partial:
+                    plan = None
                     break
+                if target is not None:
+                    plan.append((fn, target))
+            if plan is None:
+                log(f'Profile {number}/{len(sources)} ({label}) stays: one of its matches needs it.')
+                continue
+            for fn, target in plan:
+                move(fn, target)
+            if plan:
+                log(f'Profile {number}/{len(sources)} ({label}) removed: {len(plan)} functions moved.')
+        skipped = len(skipped_ids)
         check_cancel()
         # Redundant default overrides and adjoining identical ranges need no code change.
         compact = []
@@ -85,94 +228,12 @@ def cleanup(net, slug, log=print, source_profile=None):
         proposed['compiler_ranges'] = compact
         if changed or proposed.get('compiler_ranges', []) != config.get('compiler_ranges', []):
             # Recheck every affected match and reject concurrent changes before the atomic commit.
-            commit_config(net, proj, proposed, log)
-            with net.store.tx() as db:
-                net._event(db, proj['id'], None, 'compiler', f'Compiler cleanup moved {len(changed)} functions to more common settings; all affected matches verified.')
-        after = {profile(compiler_for(proposed, fn['vram'])) for fn in rows}
+            net._apply_compiler_config(proj, proposed, log=log)
+            with net.project_store(proj['id']).tx() as db:
+                net._event(db, proj['id'], None, 'compiler', f'Compiler cleanup moved {len(changed)} functions so fewer compiler profiles are needed; all affected matches verified.')
+        after = {profile(compiler_for(proposed, fn['vram'], fn)) for fn in rows}
         log(f'Cleanup complete: {len(changed)} functions moved; {len(counts)} → {len(after)} used profiles. Other functions keep their settings.')
+        unchanged = (members - len(changed) - skipped if partial else
+                     sum(1 for fn in rows if fn['status'] == 'matched' and profile(compiler_for(config, fn['vram'], fn)) != default) - len(changed) - skipped)
         return {'changed': changed, 'tested': tested, 'skipped': skipped, 'profiles_before': len(counts), 'profiles_after': len(after), 'ranges_before': len(config.get('compiler_ranges', [])),
-                'ranges_after': len(proposed.get('compiler_ranges', [])), 'unchanged': len(candidates) - len(changed) - skipped}
-
-
-def commit_config(net, proj, proposed, log=print):
-    """Verify affected functions against private settings before an atomic guarded commit."""
-    import json
-    import re
-
-    before = net.cfg(proj)
-    rows = net.store.all('SELECT * FROM functions WHERE project_id=? ORDER BY id', proj['id'])
-    affected = [f for f in rows if compiler_for(before, f['vram']) != compiler_for(proposed, f['vram'])]
-    trial = dict(proj) | {'config': json.dumps(proposed)}
-    # A function compiles with its own unit's header or, without one, the project-wide header (unit '', network's
-    # _context): a ROM import's functions carry units like 'main' but use the '' header, so that one is always watched.
-    units = {fn['unit'] or '' for fn in affected} | {''}
-    contexts = [tuple(r) for r in net.store.all('SELECT unit,version FROM context_versions WHERE project_id=? ORDER BY version', proj['id'])
-                if r['unit'] in units]
-    sources = [f['matched_source'] if f['status'] == 'matched' else net._source_of(f) for f in affected]
-    referenced = set().union(*(set(re.findall(r'\b[A-Za-z_]\w*\b', source or '')) for source in sources))
-    ranges = [(f['vram'], f['vram'] + (f['size'] or 0)) for f in affected if f['vram'] is not None]
-    relevant = lambda row: row['name'] in referenced or any(start <= row['address'] < end for start, end in ranges)
-    symbols = [tuple(r) for r in net.store.all('SELECT * FROM symbols WHERE project_id=? ORDER BY name', proj['id']) if relevant(r)]
-    check_cancel = getattr(log, 'check_cancel', lambda: None)
-    report = getattr(log, 'progress', lambda value: None)
-    scores = {}
-    for index, fn in enumerate(affected, 1):
-        check_cancel()
-        own = compiler_for(proposed, fn['vram'])
-        source = fn['matched_source'] if fn['status'] == 'matched' else net._source_of(fn)
-        ok, diff, _ = net._judge_with(trial, fn, own['toolchain'], list(own['flags']), source) if source else (False, None, '')
-        if fn['status'] == 'matched' and not ok:
-            raise NetworkError(f"{fn['name']} would no longer match. Keep its compiler settings and retry.")
-        if fn['status'] == 'open':
-            scores[fn['id']] = diff.score if diff is not None else None
-        report({'done': index, 'total': len(affected), 'phase': 'Verifying compiler settings', 'function': fn['name']})
-    check_cancel()
-    with net.progress._project_lock(proj['slug']), net.store.tx() as db:
-        current = json.loads(db.execute('SELECT config FROM projects WHERE id=?', (proj['id'],)).fetchone()['config'])
-        latest = [db.execute('SELECT * FROM functions WHERE id=?', (fn['id'],)).fetchone() for fn in affected]
-        headers = [tuple(r) for r in db.execute('SELECT unit,version FROM context_versions WHERE project_id=? ORDER BY version', (proj['id'],))
-                   if r['unit'] in units]
-        current_symbols = [tuple(r) for r in db.execute('SELECT * FROM symbols WHERE project_id=? ORDER BY name', (proj['id'],)) if relevant(r)]
-        if (any(current.get(k) != before.get(k) for k in ('compiler', 'compiler_ranges', 'gp', 'big_endian', 'rom', 'platform'))
-                or any(now is None or tuple(now) != tuple(fn) for fn, now in zip(affected, latest)) or headers != contexts
-                or current_symbols != symbols):
-            raise NetworkError('Code or settings changed during verification. Retry after the other work finishes.')
-        for fn in affected:
-            if fn['status'] == 'open' and db.execute('SELECT 1 FROM claims WHERE function_id=?', (fn['id'],)).fetchone():
-                raise NetworkError(f"An agent is working on {fn['name']}. Retry after it finishes.")
-        current['compiler'] = proposed['compiler']
-        current['compiler_ranges'] = proposed.get('compiler_ranges', [])
-        db.execute('UPDATE projects SET config=? WHERE id=?', (json.dumps(current), proj['id']))
-        for fid, score in scores.items():
-            db.execute('UPDATE functions SET best_score=?,seed=NULL WHERE id=?', (score, fid))
-        net._event(db, proj['id'], None, 'compiler', 'Verified compiler profile changes saved')
-    net.bump_generation(proj['id'])
-    net.progress.sync(proj['slug'], force=True)
-
-
-def saved_attempts(net, function_ids):
-    """What commit_config overwrites for an open function (its score under the old compiler, its seed), kept so a
-    failed apply can put it back with the old range."""
-    rows = (net.store.one('SELECT id,best_score,seed FROM functions WHERE id=?', fid) for fid in function_ids)
-    return {row['id']: (row['best_score'], row['seed']) for row in rows if row}
-
-
-def restore_config(net, proj, previous, applied, attempts=None):
-    """Undo our compiler range after a failed match without rejecting a new claim. `attempts` (saved_attempts) puts
-    back the scores and seeds commit_config replaced: a score from a compiler the function no longer uses misleads
-    agents, and the seed is their draft."""
-    import json
-
-    keys = ('compiler', 'compiler_ranges')
-    with net.progress._project_lock(proj['slug']), net.store.tx() as db:
-        row = db.execute('SELECT config FROM projects WHERE id=?', (proj['id'],)).fetchone()
-        current = json.loads(row['config']) if row else None
-        if current is None or any(current.get(key) != applied.get(key) for key in keys):
-            raise NetworkError('Compiler settings changed during application. Review this function before retrying.')
-        current.update({key: previous.get(key, [] if key == 'compiler_ranges' else None) for key in keys})
-        db.execute('UPDATE projects SET config=? WHERE id=?', (json.dumps(current), proj['id']))
-        for fid, (score, seed) in (attempts or {}).items():
-            # a function the apply matched after all keeps its new state
-            db.execute("UPDATE functions SET best_score=?,seed=? WHERE id=? AND status='open'", (score, seed, fid))
-    net.bump_generation(proj['id'])
-    net.progress.sync(proj['slug'], force=True)
+                'ranges_after': len(proposed.get('compiler_ranges', [])), 'unchanged': max(0, unchanged)}

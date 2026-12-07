@@ -16,19 +16,22 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
+import sqlite3
 import struct
 import subprocess
+import tempfile
 import threading
 import time
-from bisect import bisect_left
 from collections import defaultdict
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import arch, classes, coffobj, consoles, similarity, structs, toolchains
+from .. import agent_notes, arch, classes, coffobj, consoles, similarity, structs, toolchains
 from ..forks import (
+    compiler_info,
     convention,
     csource,
     datadiff,
@@ -42,14 +45,23 @@ from ..forks import (
     unresolved,
 )
 from ..forks.objdiff import MappingConflict, ObjdiffError
-from ..forks.project import EDITABLE, GAME, PROGRAM, SCOPES, STATE, ForkError, ForkProject, project_macro
+from ..forks.project import (
+    EDITABLE,
+    GAME,
+    PROGRAM,
+    SCOPES,
+    STATE,
+    ForkError,
+    ForkProject,
+    project_macro,
+    write_manifest,
+)
+from ..forks.reference_cache import Cache
 from ..hostenv import NO_WINDOW
 from ..network import (
     GAME_CODE,
-    IN_BUILD,
     NOT_C_AGENTS,
     NOT_C_MODELS,
-    PROGRESS_COLUMNS,
     Agent,
     Network,
     NetworkError,
@@ -59,9 +71,14 @@ from ..network import (
     state_text,
     tried_brief,
 )
+from ..release_receipts import operation as release_operation
+from ..repair_feedback import without_capture
+from ..request_timing import build as timed_build
 from ..rom import RomError
 from ..scoring import percent_text
 from ..textedit import replace_once
+from ..writer_gate import WriterGate
+from . import profile_attempts, trial_journal
 
 _REPO = re.compile(r"^(https://(github\.com|gitlab\.com|codeberg\.org|git\.[\w.-]+)/[\w.-]+/[\w.-]+?)(\.git)?/?$")
 # A match has to come from C/C++: no inline assembly, asm functions, asm includes or embedded binaries.
@@ -94,25 +111,29 @@ def _strip_comments(code: str) -> str:
 
 
 def _rewrite(path: Path, text: str) -> None:
-    """`path.write_text(text, encoding="utf-8")`, the same bytes, writing only from the first 4 KB block that differs.
-    A compile writes the agent's version of a unit's source and an undo writes the original back: a dtk unit can be
-    a megabyte, and only the part from the changed function on is new. An unchanged file is only touched, so a build
-    still sees it as new."""
+    """`path.write_text(text, encoding="utf-8")`, the same bytes, written whole and swapped in at once (a temporary
+    file beside it, then os.replace). A compile writes the agent's version of a unit's source and an undo writes the
+    original back. Written in place from the first 4 KB block that differed (seek, write, truncate), two writers of
+    one file at once (an attempt and a trial's restore) left a run of NUL bytes where one truncated the file and the
+    other then wrote past its new end: on a DOS game, ten files in an hour, each then not building and every
+    function in it reopened. Now a reader sees the whole old file or the whole new one. An unchanged file is only
+    touched, so a build still sees it as new."""
     data = text.replace("\n", os.linesep).encode("utf-8")  # as text mode writes it
     try:
-        with open(path, "r+b") as f:
-            old = f.read()
-            if old == data:
-                os.utime(path)
-                return
-            at = 0
-            while old[at:at + 4096] == data[at:at + 4096]:
-                at += 4096
-            f.seek(at)
-            f.write(data[at:])
-            f.truncate()
+        if path.read_bytes() == data:
+            os.utime(path)
+            return
+        mode = path.stat().st_mode & 0o7777
     except FileNotFoundError:
-        path.write_bytes(data)
+        mode = None
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_bytes(data)
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _config_stamp(root: Path, globs: tuple[str, ...]) -> tuple | None:
@@ -151,16 +172,93 @@ def scaled(fuzzy: float | None, n_insns: int) -> int:
     return 0 if fuzzy >= 100 else max(1, round((1 - fuzzy / 100) * n_insns * 100))
 
 
+class _KeyedLocks(dict):
+    """Thread-safe lazy mapping from lock key to a cross-process lock instance."""
+
+    def __init__(self, factory):
+        super().__init__()
+        self._factory = factory
+        self._guard = threading.Lock()
+
+    def __missing__(self, key):
+        with self._guard:
+            if key in self:
+                return self[key]
+            lock = self._factory(key)
+            self[key] = lock
+            return lock
+
+
+class _CrossProcessLock:
+    """Reentrant in-process and cross-process advisory lock backed by WriterGate."""
+
+    def __init__(self, path: Path | None):
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._gate = WriterGate(path)
+        else:
+            self._gate = WriterGate(":memory:")
+        self._local = threading.local()
+
+    def hold(self, wait=None):
+        return self._gate.hold(wait=wait)
+
+    def __enter__(self):
+        ctx = self.hold()
+        ctx.__enter__()
+        stack = getattr(self._local, "stack", None)
+        if stack is None:
+            stack = self._local.stack = []
+        stack.append(ctx)
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        ctx = self._local.stack.pop()
+        return ctx.__exit__(exc_type, exc_val, exc_tb)
+
+
 class _TreeLock:
     """Work on different source files runs side by side; a change any file may depend on (a header) runs alone.
     A thread that holds it exclusively may take it again either way."""
 
-    def __init__(self):
+    def __init__(self, path=None):
+        self._path = path
         self._cond = threading.Condition()
         self._readers = 0
         self._writer: int | None = None
         self._waiting = 0
         self._mine = threading.local()
+
+    @contextmanager
+    def _process_lock(self, *, exclusive=False, check_cancel=None, waiting=None):
+        if self._path is None:
+            yield
+            return
+        # An empty SQLite sidecar provides shared readers and an exclusive writer on every host.
+        # It holds no application data and uses the default rollback journal locking protocol.
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self._path, timeout=.05)) as db:
+            statement = 'BEGIN EXCLUSIVE' if exclusive else 'BEGIN'
+            announced = False
+            while True:
+                if check_cancel:
+                    check_cancel()
+                try:
+                    db.execute(statement)
+                    if not exclusive:
+                        # BEGIN is deferred. Reading the schema actually acquires the shared lock.
+                        db.execute('SELECT count(*) FROM sqlite_master').fetchone()
+                    break
+                except sqlite3.OperationalError as error:
+                    db.rollback()
+                    if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                        raise
+                    if waiting and not announced:
+                        waiting()
+                        announced = True
+            if check_cancel:
+                check_cancel()
+            yield
 
     @contextmanager
     def shared(self):
@@ -179,7 +277,8 @@ class _TreeLock:
             self._readers += 1
         self._mine.depth = 1
         try:
-            yield
+            with self._process_lock():
+                yield
         finally:
             self._mine.depth = 0
             with self._cond:
@@ -187,7 +286,7 @@ class _TreeLock:
                 self._cond.notify_all()
 
     @contextmanager
-    def exclusive(self):
+    def exclusive(self, check_cancel=None, waiting=None):
         me = threading.get_ident()
         if self._writer == me:
             yield
@@ -196,16 +295,56 @@ class _TreeLock:
             raise RuntimeError("a shared holder can't take the tree exclusively")
         with self._cond:
             self._waiting += 1
-            while self._writer is not None or self._readers:
-                self._cond.wait()
-            self._waiting -= 1
-            self._writer = me
+            try:
+                announced = False
+                while self._writer is not None or self._readers:
+                    if check_cancel:
+                        check_cancel()
+                    if waiting and not announced:
+                        waiting()
+                        announced = True
+                    self._cond.wait(.2 if check_cancel else None)
+                if check_cancel:
+                    check_cancel()
+                self._writer = me
+            finally:
+                self._waiting -= 1
+                self._cond.notify_all()
         try:
-            yield
+            with self._process_lock(exclusive=True, check_cancel=check_cancel, waiting=None if announced else waiting):
+                yield
         finally:
             with self._cond:
                 self._writer = None
                 self._cond.notify_all()
+
+
+@contextmanager
+def _queued_lock(lock, log):
+    """Wait for a project build lock while reporting progress and respecting Stop."""
+    check_cancel = getattr(log, 'check_cancel', lambda:None)
+    progress = getattr(log, 'progress', lambda _:None)
+    announced = False
+    def wait():
+        nonlocal announced
+        check_cancel()
+        if not announced:
+            progress({'phase':'Waiting for the project build'})
+            log('Waiting for the project build to finish')
+            announced = True
+
+    if isinstance(lock, _CrossProcessLock):
+        with lock.hold(wait=wait):
+            check_cancel()
+            yield
+        return
+    while not lock.acquire(timeout=.2):
+        wait()
+    try:
+        check_cancel()
+        yield
+    finally:
+        lock.release()
 
 
 BATCH_UNITS = 16  # units one run of a project's build takes at most
@@ -348,7 +487,7 @@ _INCLUDE_LINE = re.compile(r'^#\s*include\s*"[^"]+"\s*$')
 _ASM_KEYS = ("asm_twin", "asm_code")  # meta saying a function is hand-written assembly (kept by sync)
 # kept by sync too: the agents' verdicts that no C makes it (red in the map), and the user giving it back to them
 # (or the next check would set it aside again)
-_KEPT_KEYS = (*_ASM_KEYS, "not_c", "reopened")
+_KEPT_KEYS = (*_ASM_KEYS, "not_c", "reopened", "sdk_identity")
 _ASM_DEF = re.compile(r"\s*(?:(?:static|inline|extern)\s+)*asm\b")
 _MSVC_C = re.compile(r"[_@]([A-Za-z_]\w*?)(?:@\d+)?")  # how MSVC decorates a C function's name (PC, Xbox)
 _OLD_SYMBOL = re.compile(r"@?[A-Za-z_]\w*(?:@\d+)?")  # rename_symbol's old name (a PC report's @f@8 too)
@@ -422,24 +561,34 @@ def _headers_defining(fp: ForkProject, rel: str, include_lines: list[str], names
     return out
 
 
-def _module(unit: str) -> str:
-    """The module a unit's file belongs to: its name's first folder ("game/text_10001000": a PC game's DLL; a
-    GameCube REL's), none for the program's own (a PC program's "text_00401000"), so a split moves its functions."""
-    return unit.split("/", 1)[0] if "/" in unit else ""
+_DATA_SYMBOLS = Cache()
 
 
 def _data_symbols(target: Path | None) -> set[str]:
-    """The data symbols of a target object: objdiff's report counts data in a code section as a function (a DS
-    program's BuildInfo, the SDK's build information with its RSA text, sits in .text), and agents tried to write it
-    as one. Empty when it can't be read (a COFF object: PC, Xbox)."""
+    """Data symbols objdiff must not count as functions; tolerate non-ELF objects."""
+    from io import BytesIO
+
     from elftools.common.exceptions import ELFError
     from elftools.elf.elffile import ELFFile
 
+    from ..forks.reference_cache import ChangedDuringRead, read
+
+    if target is None:
+        return set()
     try:
-        with open(target, "rb") as f:
-            symtab = ELFFile(f).get_section_by_name(".symtab")
-            return {s.name for s in symtab.iter_symbols() if s["st_info"]["type"] == "STT_OBJECT"} if symtab else set()
-    except (OSError, TypeError, ELFError):
+        path = Path(target)
+        if path.stat().st_size > 8 * 1024 * 1024:
+            # Avoid retaining a large object in memory just to cache its symbol names.
+            with path.open('rb') as source:
+                symtab = ELFFile(source).get_section_by_name('.symtab')
+                return {s.name for s in symtab.iter_symbols() if s['st_info']['type'] == 'STT_OBJECT'} if symtab else set()
+        raw = read(path)
+        digest = hashlib.sha256(raw).digest()
+        def parse():
+            symtab = ELFFile(BytesIO(raw)).get_section_by_name('.symtab')
+            return frozenset(s.name for s in symtab.iter_symbols() if s['st_info']['type'] == 'STT_OBJECT') if symtab else frozenset()
+        return set(_DATA_SYMBOLS.get(digest, parse))
+    except (OSError, TypeError, ELFError, ChangedDuringRead):
         return set()
 
 
@@ -554,11 +703,22 @@ def _renamed_note(d) -> str:
 class ForkEngine:
     def __init__(self, net):
         self.net = net
-        self._trees: dict[int, _TreeLock] = defaultdict(_TreeLock)  # project id -> its source tree's lock
-        self._unit_locks: dict[tuple[int, str], threading.RLock] = defaultdict(threading.RLock)
-        self._build_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)  # one build at a time per tree
+        self._stale_checked: dict[int, dict[str, tuple[int, int]]] = {}  # project id -> file -> (mtime, size) seen building
+        self._trees: dict[int, _TreeLock] = _KeyedLocks(
+            lambda pid: _TreeLock(self._lock_path(pid, "tree.sqlite3")))
+        self._unit_locks: dict[tuple[int, str], _CrossProcessLock] = _KeyedLocks(
+            lambda key: _CrossProcessLock(
+                self._lock_path(key[0], f"unit-{hashlib.sha256(key[1].encode('utf-8')).hexdigest()}")
+            )
+        )
+        self._build_locks: dict[int, _CrossProcessLock] = _KeyedLocks(
+            lambda pid: _CrossProcessLock(self._lock_path(pid, "build"))
+        )  # one build at a time per tree
+        self.recover_trials()
         self._unit_builds: dict[int, _UnitBuilds] = defaultdict(_UnitBuilds)  # project id -> its units' builds
-        self._git_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
+        self._git_locks: dict[int, _CrossProcessLock] = _KeyedLocks(
+            lambda pid: _CrossProcessLock(self._lock_path(pid, "git"))
+        )
         self._mlock = threading.Lock()
         # (project id, unit) -> (sha1 of its source, base object mtime, {function: match %}): what objdiff said
         # the last time it measured the unit, so a compile doesn't need a second objdiff run to know the baseline
@@ -574,6 +734,7 @@ class ForkEngine:
         self._preflight_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
         self._preflighted: set[int] = set()  # projects checked since the app started (overview's check)
         self._parts: dict[Path, tuple] = {}  # project root -> (its config files' stat, _file_parts' answer)
+        self._direct_cmds: dict[tuple[str, str], tuple[int, list[str] | None]] = {}
 
     # ------------------------------------------------------------------ pre-flight
 
@@ -619,13 +780,18 @@ class ForkEngine:
 
     # ------------------------------------------------------------------ locks, builds, baselines
 
-    def _tree(self, proj) -> _TreeLock:
-        with self._mlock:
-            return self._trees[proj["id"]]
+    def _lock_path(self, proj_id: int, name: str) -> Path | None:
+        store = getattr(self.net, "store", None)
+        db_path = getattr(store, "path", None)
+        if not db_path or str(db_path) == ":memory:":
+            return None
+        return Path(db_path).resolve().parent / "locks" / f"project-{proj_id}" / name
 
-    def _unit_lock(self, proj, unit: str) -> threading.RLock:
-        with self._mlock:
-            return self._unit_locks[(proj["id"], unit)]
+    def _tree(self, proj) -> _TreeLock:
+        return self._trees[proj["id"]]
+
+    def _unit_lock(self, proj, unit: str) -> _CrossProcessLock:
+        return self._unit_locks[(proj["id"], unit)]
 
     @contextmanager
     def _units_locked(self, proj, names: list[str]):
@@ -634,6 +800,7 @@ class ForkEngine:
                 stack.enter_context(self._unit_lock(proj, n))
             yield
 
+    @timed_build
     def _build_unit(self, proj, fp: ForkProject, unit) -> tuple[bool, str]:
         """Build one unit's object. Builds share the tree's build files (ninja's log), so they take turns: together
         with the others asked for meanwhile, in one run of the build (_UnitBuilds)."""
@@ -642,8 +809,18 @@ class ForkEngine:
         return builds.build(unit, lambda units: self._build_units(proj, fp, units))
 
     def _build_units(self, proj, fp: ForkProject, units: list) -> list[tuple[bool, str]]:
-        with self._build_locks[proj["id"]]:  # (and nothing changes the build's files meanwhile)
-            return fp.build_units(units)
+        from ..compiler import _slot
+        from . import attempt_workers
+
+        with self._build_locks[proj["id"]], _slot():  # (and nothing changes the build's files meanwhile)
+            return attempt_workers.run("project-build", (fp.root, units), lambda: fp.build_units(units),
+                                       build=fp._execute)
+
+    @staticmethod
+    def _attempt_diff(fp, unit, symbol):
+        from . import attempt_workers
+
+        return attempt_workers.run("project-diff", (fp.root, unit, symbol), lambda: fp.diff(unit, symbol))
 
     def _build_all(self, proj, fp: ForkProject, failed: list[str] | None = None) -> tuple[bool, str]:
         with self._build_locks[proj["id"]]:
@@ -662,7 +839,7 @@ class ForkEngine:
         except ForkError:
             yield
             return
-        if unit.complete and fp.linkable():
+        if fp.source_is_linked(unit):
             yield
             return
         key = (proj["id"], unit_name)
@@ -687,6 +864,12 @@ class ForkEngine:
     def _baseline(self, proj, fp: ForkProject, unit, text: str) -> tuple[dict | None, bool]:
         """({function: match %} for the unit as its source file is now, whether that builds). Scores are None when
         the file doesn't build or objdiff can't measure it."""
+        if fp.objdiff_config().get('rom_reference_manifest'):
+            # Each ROM-backed score is compiled from a fresh snapshot; no object mtime proves it.
+            try:
+                return self._attempt_diff(fp, unit, None).unit_scores, True
+            except (ObjdiffError, ForkError):
+                return None, False
         hit = self._scores.get((proj["id"], unit.name))
         if (hit and unit.base is not None and unit.base.exists() and hit[0] == hashlib.sha1(text.encode()).hexdigest()
                 and (hit[1] == unit.base.stat().st_mtime_ns or self._trials.get((proj["id"], unit.name)))):
@@ -695,7 +878,7 @@ class ForkEngine:
         if not ok or unit.base is None or not unit.base.exists():
             return None, False
         try:
-            d = fp.diff(unit, None)
+            d = self._attempt_diff(fp, unit, None)
         except (ObjdiffError, ForkError):
             return None, True
         self._keep_scores(proj, unit, text, d.unit_scores)
@@ -717,11 +900,15 @@ class ForkEngine:
         proj = self.net._project(slug)
         if not self.is_fork(proj):
             raise NetworkError(f"{slug} isn't a fork")
-        cfg = json.loads(proj["config"])
-        return proj, ForkProject(Path(proj["root"]), cfg.get("platform") or ""), cfg
+        fp, cfg = ForkProject(Path(proj["root"])), json.loads(proj["config"])
+        if not cfg.get("platform") and (platform := fp.detect_platform()):
+            cfg["platform"] = platform
+            self._save_cfg(proj, cfg)
+            proj = self.net._project(slug)
+        return proj, fp, cfg
 
     def _save_cfg(self, proj, cfg: dict) -> None:
-        with self.net.store.tx() as db:
+        with self.net.project_store(proj['id']).tx() as db:
             db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(cfg), proj["id"]))
 
     @staticmethod
@@ -770,7 +957,7 @@ class ForkEngine:
         if not shutil.which("git"):
             raise NetworkError("forking needs git: install it from https://git-scm.com")
         url = _REPO.match(repo).group(1) if _REPO.match(repo) else str(local.resolve())
-        for p in self.net.store.all("SELECT slug, config FROM projects"):
+        for p in self.net.project_rows():
             if json.loads(p["config"]).get("repo_url") == url:
                 log(f"already forked as {p['slug']}")
                 return p["slug"]
@@ -791,11 +978,74 @@ class ForkEngine:
         kind = fp.kind()
         versions = fp.versions()
         version = version if version in versions else (versions[0] if versions else version)
-        cfg = {"kind": "fork", "repo_url": url, "platform": platform, "version": version, "fork_kind": kind,
+        cfg = {"kind": "fork", "repo_url": url, "platform": platform or fp.detect_platform(), "version": version, "fork_kind": kind,
                "ready": False, "legal": {"basis": "personal-copy", "license": "the project's own license"}}
         self._register(slug, name or url.rstrip("/").split("/")[-1], f"fork of {url}", dest, cfg, f"cloned {url}")
         log(f"cloned into {dest} ({kind} project)")
         return slug
+
+    def _local_roots(self) -> dict:
+        """A project's analysis tree may live inside its checkout; recognise that checkout too."""
+        roots = {}
+        for project in self.net.project_rows():
+            repo = json.loads(project["config"]).get("repo_url")
+            if repo and Path(repo).is_absolute():
+                roots[str(Path(repo).resolve())] = project["slug"]
+            root = Path(project["root"]).resolve()
+            roots[str(root)] = project["slug"]
+            for parent in (root, *root.parents):
+                if (parent / ".git").exists():
+                    roots[str(parent)] = project["slug"]
+                    break
+        return roots
+
+    def scan_local(self, folder: Path) -> dict:
+        """Preview a collection of checkouts, including projects registered under another name or symlink."""
+        from ..forks import local
+
+        result = local.scan(folder)
+        roots = self._local_roots()
+        for project in result["projects"]:
+            project["existing"] = roots.get(project["path"])
+        return result
+
+    def import_local(self, folder: Path, paths: list[str], *, copies: bool = True, log=print) -> dict:
+        """Import selected checkouts individually; a failed one never discards the rest of a collection.
+
+        Registration alone runs no setup scripts, builds or agents, and does not change an existing branch.
+        Existing checkouts keep ignored game files and toolchains; copies use the established cloning flow.
+        """
+        from ..forks import local
+
+        folder = folder.expanduser().resolve()
+        imported, errors = [], []
+        for value in dict.fromkeys(paths):
+            try:
+                root = Path(value).expanduser().resolve()
+                if root != folder and folder not in root.parents:
+                    raise ValueError("The project is outside the folder you selected.")
+                info = local.describe(root)
+                old = self._local_roots().get(str(root))
+                if old:
+                    imported.append({"path": str(root), "slug": old, "existing": True})
+                    log(f"Already imported: {root.name}")
+                    continue
+                if copies:
+                    slug = self.clone(str(root), log=log)
+                else:
+                    slug = self._free_slug(_slug(root.name))
+                    project = ForkProject(root, create_state=False)
+                    cfg = {"kind": "fork", "origin": "local", "repo_url": str(root), "platform": "",
+                           "version": next(iter(info["versions"]), None), "fork_kind": info["kind"], "ready": False,
+                           "legal": {"basis": "personal-copy", "license": "the project's own license"}}
+                    cfg["platform"] = project.detect_platform()
+                    self._register(slug, root.name, f"local checkout at {root}", root, cfg, "imported local checkout")
+                    log(f"Imported {root.name}; open it to check its setup and measure progress.")
+                imported.append({"path": str(root), "slug": slug, "existing": False})
+            except (OSError, ValueError, NetworkError, subprocess.TimeoutExpired) as error:
+                errors.append({"path": value, "error": str(error)})
+                log(f"Could not import {value}: {error}")
+        return {"imported": imported, "errors": errors}
 
     def _free_slug(self, base: str) -> str:
         slug, n = base, 2
@@ -804,9 +1054,8 @@ class ForkEngine:
         return slug
 
     def _register(self, slug: str, title: str, description: str, root: Path, cfg: dict, event: str) -> None:
-        with self.net.store.tx() as db:
-            pid = db.execute("INSERT INTO projects(slug,name,description,arch,big_endian,root,config) VALUES(?,?,?,?,?,?,?)",
-                             (slug, title, description, "", 0, str(root), json.dumps(cfg))).lastrowid
+        with self.net.project_registration(slug=slug,name=title,description=description,
+                arch="",big_endian=False,root=root,config=cfg) as (db,pid):
             db.execute("INSERT INTO context_versions(project_id,version,header,agent_id,message,created_at,unit) "
                        "VALUES(?,?,?,?,?,?,?)", (pid, 1, "", None, "projects keep their headers in the tree", time.time(), ""))
             self.net._event(db, pid, None, "fork", event)
@@ -823,7 +1072,7 @@ class ForkEngine:
         scoped = {"scope": scope or GAME} if console.sets_aside else {}
         info = console.game_info(game)
         sha1 = info["sha1"]
-        for p in self.net.store.all("SELECT slug, config FROM projects"):
+        for p in self.net.project_rows():
             if json.loads(p["config"]).get("program_sha1") == sha1:
                 log(f"already set up as {p['slug']}")
                 return p["slug"]
@@ -850,12 +1099,152 @@ class ForkEngine:
     def needs(self, slug: str) -> dict:
         _, fp, cfg = self.get(slug)
         return fp.needs(cfg.get("version")) | {"kind": fp.kind(), "versions": fp.versions(),
-                                                "version": cfg.get("version") or fp.default_game_version(),
-                                                "readme": fp.readme()}
+                                                "version": cfg.get("version") or fp.splat_default_version(),
+                                                "readme": fp.readme(),
+                                                "rom_reference_available": bool(cfg.get('game_sha1') and not cfg.get('ready')
+                                                    and not cfg.get('rom_reference') and consoles.get(cfg.get('platform')).arch == 'mips'),
+                                                "rom_reference_pending": bool((cfg.get('rom_reference') or cfg.get('rom_reference_staging'))
+                                                                              and not cfg.get('ready'))}
+
+    def adopt_rom_reference(self, slug: str, exported: Path, log=print) -> dict:
+        """Set up an empty public import from a separately exported, owned ROM analysis."""
+        from . import rom_reference_setup
+
+        proj, _, cfg = self.get(slug)
+        if cfg.get('ready') or cfg.get('rom_reference'):
+            raise NetworkError('This project is already set up; its current work was kept.')
+        if slug in self.net.links or slug in self.net.rooms:
+            raise NetworkError('Leave the shared room before setting up a ROM-backed analysis.')
+        if any(cfg.get(key) for key in ('progress_folder', 'save_folder', 'auto_commit_folder',
+                                        'repository_sync_folder', 'export', 'auto_push')):
+            raise NetworkError('This project has saved-folder or push settings; keep its current setup and review those first.')
+        if consoles.get(cfg.get('platform')).arch != 'mips':
+            raise NetworkError('ROM-backed imported analysis currently needs a MIPS project.')
+        old_root = Path(proj['root']).resolve()
+        expected_cfg = proj['config']
+        staging = cfg.get('rom_reference_staging')
+        if staging and (not isinstance(staging, dict) or staging.get('checkout') != str(old_root)
+                        or staging.get('game_sha1') != cfg.get('game_sha1')
+                        or staging.get('platform') != cfg.get('platform')
+                        or staging.get('export') != str(exported.expanduser().resolve())):
+            raise NetworkError('The saved setup checkpoint does not match this project or export.')
+        stage = Path(staging['stage']) if staging and isinstance(staging.get('stage'), str) else None
+        if staging and stage is None:
+            raise NetworkError('The saved setup checkpoint is invalid.')
+        store = self.net.project_store(proj['id'])
+        check_cancel = getattr(log, 'check_cancel', lambda:None)
+        def waiting():
+            getattr(log, 'progress', lambda _:None)({'phase':'Waiting for the project tree'})
+            log('Waiting for the project tree to become available')
+        with self._tree(proj).exclusive(check_cancel=check_cancel, waiting=waiting), _queued_lock(self._build_locks[proj['id']], log):
+            if store.one('SELECT 1 FROM functions WHERE project_id=? LIMIT 1', proj['id']):
+                raise NetworkError('This project already has function work; its current setup was kept.')
+            def checkpoint(path):
+                nonlocal expected_cfg, stage
+                with store.tx() as db:
+                    current = db.execute('SELECT root,config FROM projects WHERE id=?', (proj['id'],)).fetchone()
+                    if (current is None or Path(current['root']).resolve() != old_root or current['config'] != expected_cfg
+                            or db.execute('SELECT 1 FROM functions WHERE project_id=? LIMIT 1', (proj['id'],)).fetchone()):
+                        raise NetworkError('The project changed during setup; its existing work was kept. Try again.')
+                    new_cfg = json.loads(current['config'])
+                    new_cfg['rom_reference_staging'] = {'stage':str(path), 'checkout':str(old_root),
+                        'game_sha1':cfg['game_sha1'], 'platform':cfg['platform'],
+                        'export':str(exported.expanduser().resolve())}
+                    expected_cfg = json.dumps(new_cfg)
+                    db.execute('UPDATE projects SET config=? WHERE id=?', (expected_cfg, proj['id']))
+                stage = path
+            try:
+                workspace = rom_reference_setup.prepare(old_root, exported, cfg.get('game_sha1') or '',
+                                                        cfg.get('platform') or '', log=log,
+                                                        checkpoint=checkpoint, resume_stage=stage)
+            except ForkError as error:
+                raise NetworkError(str(error)) from error
+            adopted = False
+            try:
+                getattr(log, 'check_cancel', lambda:None)()
+                with store.tx() as db:
+                    current = db.execute('SELECT root,config FROM projects WHERE id=?', (proj['id'],)).fetchone()
+                    if (current is None or Path(current['root']).resolve() != old_root or current['config'] != expected_cfg
+                            or db.execute('SELECT 1 FROM functions WHERE project_id=? LIMIT 1', (proj['id'],)).fetchone()):
+                        raise NetworkError('The project changed during setup; its existing work was kept. Try again.')
+                    new_cfg = json.loads(current['config'])
+                    new_cfg.pop('rom_reference_staging', None)
+                    new_cfg['rom_reference'] = {'checkout':str(old_root), 'game_sha1':cfg['game_sha1']}
+                    new_cfg['fork_kind'] = 'ROM-backed analysis'
+                    new_cfg['ready'] = False
+                    db.execute('UPDATE projects SET root=?,config=? WHERE id=?',
+                               (str(workspace), json.dumps(new_cfg), proj['id']))
+                adopted = True
+                if stage is not None:
+                    shutil.rmtree(stage, ignore_errors=True)
+                # Persist the workspace before the potentially long measurement.
+                # A stopped or interrupted job can resume without repeating the
+                # export copy and target preparation; scores are always rechecked.
+                log('Checking every source-backed function against the original game')
+                rep = ForkProject(workspace, create_state=False).report(log=log)
+                check_cancel()
+                self.sync(slug, log=log, rep=rep)
+                with store.tx() as db:
+                    current = json.loads(db.execute('SELECT config FROM projects WHERE id=?', (proj['id'],)).fetchone()['config'])
+                    current['ready'] = True
+                    db.execute('UPDATE projects SET config=? WHERE id=?', (json.dumps(current), proj['id']))
+                self.start_indexing(slug)
+                return {'slug':slug, 'path':str(workspace), 'reference_checkout':str(old_root)}
+            except BaseException:
+                if not adopted:
+                    shutil.rmtree(workspace, ignore_errors=True)
+                else:
+                    log('The prepared analysis was kept. Resume ROM-backed setup to finish checking it.')
+                raise
+
+    def resume_rom_reference(self, slug: str, log=print) -> dict:
+        """Finish a previously staged ROM-backed analysis after an interrupted handoff."""
+        proj, fp, cfg = self.get(slug)
+        staging = cfg.get('rom_reference_staging')
+        if staging and not cfg.get('rom_reference') and not cfg.get('ready'):
+            if not isinstance(staging, dict) or not isinstance(staging.get('export'), str):
+                raise NetworkError('The saved setup checkpoint is invalid.')
+            return self.adopt_rom_reference(slug, Path(staging['export']), log=log)
+        if not cfg.get('rom_reference') or cfg.get('ready'):
+            raise NetworkError('There is no unfinished ROM-backed setup for this project.')
+        check_cancel = getattr(log, 'check_cancel', lambda:None)
+        def waiting():
+            getattr(log, 'progress', lambda _:None)({'phase':'Waiting for the project tree'})
+            log('Waiting for the project tree to become available')
+        with self._tree(proj).exclusive(check_cancel=check_cancel, waiting=waiting), _queued_lock(self._build_locks[proj['id']], log):
+            rep = fp.report(log=log)
+            check_cancel()
+            self.sync(slug, log=log, rep=rep)
+            store = self.net.project_store(proj['id'])
+            with store.tx() as db:
+                current = json.loads(db.execute('SELECT config FROM projects WHERE id=?', (proj['id'],)).fetchone()['config'])
+                current['ready'] = True
+                db.execute('UPDATE projects SET config=? WHERE id=?', (json.dumps(current), proj['id']))
+            self.start_indexing(slug)
+            return {'slug':slug, 'path':proj['root'], 'reference_checkout':cfg['rom_reference']['checkout']}
 
     def setup(self, slug: str, game: bytes | Path | None, filename: str = "", log=print, move: bool = False) -> dict:
         """Add the user's game (bytes, or a file on disk) and run the project's setup, then measure it."""
         proj, fp, cfg = self.get(slug)
+        saved = fp.progress_save()
+        if saved:
+            if self.net.project_store(slug).one("SELECT 1 FROM functions WHERE project_id=? LIMIT 1", proj["id"]):
+                raise NetworkError("This import already has function work. Open its progress folder as a saved project instead.")
+            from . import saves
+            if not isinstance(game, Path):
+                if game is not None:
+                    raise NetworkError("Choose your game file on disk to restore this saved project.")
+                game = fp.root / "baserom.z64"
+            if not game.is_file():
+                raise NetworkError("Choose your own copy of the game to restore the bundled progress.")
+            log("Restoring bundled decompdecomp progress and verifying its saved functions…")
+            result = saves.restore(self.net, str(saved[0]), game, log=log)
+            if cfg.get("repo_url"):
+                self.net._update_cfg(result["slug"], lambda c: c.__setitem__("repo_url", cfg["repo_url"]))
+            # Keep the checkout: the restored ROM project is linked to its progress folder.
+            if result["slug"] != slug:
+                self.net.remove_project(slug)
+            return result
         if game is not None:
             if isinstance(game, (bytes, bytearray)):
                 tmp = fp.root / STATE / "upload.tmp"
@@ -870,25 +1259,60 @@ class ForkEngine:
                     self._save_cfg(proj, cfg)
                 except (OSError, ForkError):
                     pass
-            dest = fp.place_game(Path(game), filename or Path(game).name, cfg.get("version"), move=move)
+            dest = fp.place_game(Path(game), filename or Path(game).name, cfg.get("version"), move=move, log=log)
             log(f"your copy of the game is at {dest.relative_to(fp.root)}")
+        if game is None and fp.kind() == "splat" and cfg.get("version") is None:
+            # Older imports may already have accepted a non-default edition without saving its version.
+            # Recover only an unambiguous existing ROM; _match_version rechecks its actual hash.
+            existing = [fp.root / f"baserom.{v}.z64" for v in fp.splat_baseroms()
+                        if (fp.root / f"baserom.{v}.z64").is_file()]
+            if len(existing) == 1:
+                self._match_version(proj, fp, cfg, existing[0], log)
         if not fp.needs(cfg.get("version"))["auto"]:
             raise NetworkError("this project has its own setup: follow its README, then click Check again")
         fp.setup(cfg.get("version"), log=log)
         return self.check(slug, log=log)
 
     def _match_version(self, proj, fp: ForkProject, cfg: dict, game: Path, log) -> None:
-        """Select a public project's supported version from the supplied game."""
-        from .. import consoles
+        """A GameCube/Wii disc names its version (GP6E01, GP6P01...): use the project's matching version, or say
+        which ones the project has, instead of failing deep in the build."""
+        originals = fp.rom_originals()
+        if originals:
+            from ..consoles.n64.rom import file_hashes
 
-        version = consoles.get(fp.detect_platform()).match_fork_game_version(fp, game, log=log)
-        if version is not None:
+            hashes = file_hashes(game)
+            if game.stat().st_size == 0:
+                raise NetworkError("That ROM file is empty (0 bytes). Select a complete copy of the game.\n"
+                                   + hashes.describe())
+            digest = hashes.normalized_sha1 or hashes.source_sha1
+            byte_order = hashes.byte_order
+            version = next((v for v, sha1 in originals.items() if sha1 == digest), None)
+            if version is None:
+                raise NetworkError("that ROM's SHA-1 doesn't match an original ROM supported by this project: "
+                                   + ", ".join(f"{v}: {sha1}" for v, sha1 in originals.items())
+                                   + "\n" + hashes.describe())
+            if byte_order in ("n64", "v64"):
+                log(f"your {byte_order} ROM matches after conversion to z64 byte order")
             if version != cfg.get("version"):
                 log(f"your ROM matches the project's {version} version")
                 cfg["version"] = version
                 self._save_cfg(proj, cfg)
             return
-        # A GameCube/Wii disc names its version (GP6E01, GP6P01...).
+        if md5s := {v: m for v, (_, m) in fp.md5_roms().items()}:  # (a project that names its originals by MD5: the Zelda decomps)
+            from ..consoles.n64.rom import z64_file_md5
+
+            digest = z64_file_md5(game)
+            version = next((v for v, found in md5s.items() if digest in found), None) if digest else None
+            if version is None:
+                if digest:
+                    raise NetworkError("that ROM isn't a version this project can be built from: its MD5 is not in the "
+                                       f"project's checksum files (versions: {', '.join(md5s)}).\nMD5: {digest}")
+                return
+            if version != cfg.get("version"):
+                log(f"your ROM matches the project's {version} version")
+                cfg["version"] = version
+                self._save_cfg(proj, cfg)
+            return
         if fp.kind() != "dtk":
             return
         versions = fp.versions()
@@ -916,7 +1340,7 @@ class ForkEngine:
         with self._build_locks[proj["id"]]:  # not while an agent's compile builds in the same tree
             result = console.check_rebuild(fp, manifest["version"], log=log)
         manifest["rebuild"] = result | {"t": time.time()}
-        (fp.root / ".decomp.wtf.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        write_manifest(fp.root, manifest)
         return result
 
     def set_scope(self, slug: str, scope: str, log=print) -> dict:
@@ -932,7 +1356,7 @@ class ForkEngine:
             raise NetworkError("this project has no decompdecomp manifest, so it has no set-aside code to choose for")
         if fp.scope != scope:
             fp.update_manifest(scope=scope)
-            with self.net.store.tx() as db:
+            with self.net.project_store(slug).tx() as db:
                 self.net._event(db, proj["id"], None, "scope", "this project covers the whole program now"
                                 if scope != GAME else "this project covers the game's own code now")
         if scope == PROGRAM and self._unanalysed(fp, cfg) and self.analyse_unanalysed(slug, log=log) is not None:
@@ -987,8 +1411,37 @@ class ForkEngine:
                       if key[0] not in broken_before and (key[0] in broken or scores.get(key, 0) < 100))
         return lost, rep, broken
 
+    @staticmethod
+    def _keep_going(cmd: list[str]) -> list[str]:
+        """A ninja setup step that goes on past a source that doesn't compile (-k 0), so every failure is named."""
+        return [*cmd, "-k", "0"] if cmd and Path(cmd[0]).name.startswith("ninja") and "-k" not in cmd else cmd
+
+    @staticmethod
+    def _source_digests(fp) -> dict[str, str]:
+        """{source file (relative): its SHA-1}, for every file under src/."""
+        src = fp.root / "src"
+        return {f.relative_to(fp.root).as_posix(): hashlib.sha1(f.read_bytes()).hexdigest()
+                for f in src.rglob("*") if f.is_file()} if src.is_dir() else {}
+
+    def _already_broken(self, fp, failed: list[str], sources: dict[str, str]) -> list[str]:
+        """The sources behind `failed`, when every failed target is a unit's own object compiled from a source that
+        was there before (`sources`) and is unchanged: then the failures are those files', not a new analysis's.
+        Empty when anything else failed (a delinked target, a link, a new source), or nothing was named."""
+        if not failed:
+            return []
+        units = {fp._target(u.base): u for u in fp.units() if u.base is not None}
+        now = self._source_digests(fp)
+        stale = []
+        for target in failed:
+            unit = units.get(os.path.normpath(target))
+            source = unit.source if unit is not None else None
+            if not source or source not in sources or now.get(source) != sources[source]:
+                return []
+            stale.append(source)
+        return sorted(set(stale))
+
     def reanalyse(self, slug: str, step, paths=("config",), fix=False, log=print, matches=False,
-                  again: list[str] | None = None) -> str | None:
+                  again: list[str] | None = None, after=None) -> str | None:
         """A console's improved analysis of its games, applied to a project made before it (Console.on_start): `step`
         changes the project's `paths` (its config, its build tools; its source files keep their ranges, so the work in
         them stays) and may add files (source files for code it found), and says what it found, as a sentence, or None
@@ -999,6 +1452,9 @@ class ForkEngine:
         no longer matches takes the change back too. The rebuild check never looks at matches, and the sync after it
         would reopen them, so agents would start rewriting C that was right. A unit that didn't build before the
         change either doesn't count against it (_lost_matches).
+        `after(fp, restored)`: what the console does once the project is set up again (an Xbox 360 project renames
+        the callees its C named by offset); it notes each file's text in `restored` before it writes it, so taking
+        the change back puts those files back too. It returns a note for the sentence, or None.
         `again`: a change taken back for a reason that isn't its own is said there (the project didn't build without
         it either, or objdiff couldn't measure it with it), so the caller can try it again later rather than count it
         as tried; it stays empty when the change was kept or the change itself was the reason.
@@ -1009,12 +1465,34 @@ class ForkEngine:
         version = (fp.manifest or {}).get("version") or cfg.get("version")
         checks = cfg.get("origin") == "scratch" and consoles.REBUILD_CHECK in console.features
         paths = [p for p in paths if (fp.root / p).exists()]  # git refuses a path the project hasn't
+        # Without a git repository (an Xbox 360 project made from scratch has none) `git checkout` takes nothing back:
+        # a reimport whose build failed said "taken back" and left its new config and 1,327 new source files behind,
+        # with the project's database still on the old functions. Such a project is snapshotted here instead.
+        versioned = fp.git("rev-parse", "--is-inside-work-tree")[0]
+        watched = sorted({*paths, "src"})
+
+        def files() -> set[Path]:
+            return {f for d in watched if (fp.root / d).is_dir() for f in (fp.root / d).rglob("*") if f.is_file()}
+
         def untracked() -> set[str]:
+            if not versioned:
+                return {str(f.relative_to(fp.root)) for f in files()}
             ok, out = fp.git("ls-files", "-z", "--others", "--exclude-standard")
             return set(out.split("\0")) - {""} if ok else set()
 
+        snapshot = {} if versioned else {f: f.read_bytes() for d in paths for f in (fp.root / d).rglob("*") if f.is_file()}
+
+        restored: dict = {}  # source files `after` changed: {path: their text before}
+
         def undo() -> None:  # the files the step added go too (agents can't add any: the tree is the step's)
-            fp.git("checkout", "HEAD", "--", *paths)
+            for path, text in restored.items():
+                path.write_text(text, encoding="utf-8")
+            if versioned:
+                fp.git("checkout", "HEAD", "--", *paths)
+            else:
+                for f, data in snapshot.items():
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_bytes(data)
             for rel in untracked() - there:
                 (fp.root / rel).unlink(missing_ok=True)
 
@@ -1029,6 +1507,7 @@ class ForkEngine:
                 fp.build_all(log=log, failed=failed)
                 broken_before = fp.failed_units(failed)
             there = untracked()
+            sources = self._source_digests(fp)
             try:
                 said = step(fp)
             except (ForkError, NetworkError, OSError) as e:
@@ -1037,11 +1516,30 @@ class ForkEngine:
             else:
                 if said is None:
                     return None
-                setup = [fp.run(cmd, log=log)[0] for cmd in fp.setup_commands(version)]
-                after = console.check_rebuild(fp, version, log=log) if checks and all(setup) else {"identical": None}
+                failed: list[str] = []
+                commands = fp.setup_commands(version)
+                setup = [fp.run(self._keep_going(cmd), log=log, failed=failed)[0] for cmd in commands]
+                only_ninja = all(ok or (cmd and Path(cmd[0]).name.startswith("ninja")) for ok, cmd in zip(setup, commands))
+                if not all(setup) and only_ninja and (stale := self._already_broken(fp, failed, sources)):
+                    # Agents' work in progress that didn't compile before and still doesn't: not the analysis's
+                    # doing (it changes no source). Five such files of 3,511 took one game's reimport back.
+                    setup = [True]
+                    said += (f"; {len(stale)} source file{'s' if len(stale) != 1 else ''} that didn't compile before "
+                             f"still don't: {', '.join(stale[:5])}")
+                if after is not None and all(setup):
+                    # what the console does once the project is set up again (an Xbox 360 project renames the
+                    # callees its C named by offset); the files it changes come back if the change is taken back
+                    try:  # (it notes each file's text in `restored` before it writes it: an error midway is put back)
+                        note = after(fp, restored)
+                    except (ForkError, NetworkError, OSError) as e:
+                        note, setup = None, [False]
+                        log(f"after the new analysis: {e}")
+                    if note:
+                        said += f"; {note}"
+                rebuilt = console.check_rebuild(fp, version, log=log) if checks and all(setup) else {"identical": None}
                 # the config says more about the same bytes: a rebuild that differs where it didn't is its doing
-                kept = all(setup) and (not checks or after.get("identical") or not before.get("identical") and (
-                    fix or after.get("detail") == before.get("detail")))
+                kept = all(setup) and (not checks or rebuilt.get("identical") or not before.get("identical") and (
+                    fix or rebuilt.get("detail") == before.get("detail")))
                 lost, unmeasured = [], None
                 if kept and matched:
                     try:
@@ -1051,7 +1549,7 @@ class ForkEngine:
                     kept = not lost and unmeasured is None
                 if not kept:
                     undo()
-                    restored = [fp.run(cmd, log=log)[0] for cmd in fp.setup_commands(version)]
+                    set_up_again = [fp.run(cmd, log=log)[0] for cmd in fp.setup_commands(version)]
                     if lost or unmeasured is not None:  # (the objects go back to what the old ones made)
                         fp.build_all(log=log)
                     if unmeasured is not None:
@@ -1064,7 +1562,7 @@ class ForkEngine:
                                                                if len(lost) > LOST_SHOWN else "")
                         said = (f"a new analysis of the game ({said}) was taken back: {len(lost)} matched "
                                 f"function{'s' * (len(lost) != 1)} no longer matched with it ({shown})")
-                    elif not all(setup) and not all(restored):  # (a source that doesn't compile stops the build)
+                    elif not all(setup) and not all(set_up_again):  # (a source that doesn't compile stops the build)
                         said = (f"a new analysis of the game ({said}) was taken back{later}: the game doesn't build "
                                 "with it, and doesn't without it either, so that isn't its doing")
                         if again is not None:
@@ -1075,13 +1573,13 @@ class ForkEngine:
                 else:
                     if checks:  # what the project shows (check_rom)
                         manifest = json.loads((fp.root / ".decomp.wtf.json").read_text(encoding="utf-8"))
-                        manifest["rebuild"] = after | {"t": time.time()}
-                        (fp.root / ".decomp.wtf.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+                        manifest["rebuild"] = rebuilt | {"t": time.time()}
+                        write_manifest(fp.root, manifest)
                     if added := paths + sorted(untracked() - there):  # (none: `git commit --` takes what's staged)
                         self._commit_paths(proj, fp, added, f"Analyse the game again: {said}\n\nBy decompdecomp.")
         if kept:
             self.sync(slug, log=log, rep=measured, broken=broken)
-        with self.net.store.tx() as db:
+        with self.net.project_store(slug).tx() as db:
             self.net._event(db, proj["id"], None, "analysis", said)
         log(said)
         return said if kept else None
@@ -1093,7 +1591,7 @@ class ForkEngine:
         if cfg.get("origin") != "scratch" or not consoles.get(cfg.get("platform")).reimports:
             raise NetworkError("this project's own build sets its functions: it can't be reimported")
         said = consoles.get(cfg.get("platform")).reimport(self.net, slug, game, log=log)
-        agg = self.net.store.one("SELECT COUNT(*) AS n, COALESCE(SUM(status='matched'), 0) AS m FROM functions WHERE "
+        agg = self.net.project_store(slug).one("SELECT COUNT(*) AS n, COALESCE(SUM(status='matched'), 0) AS m FROM functions WHERE "
                                  "project_id=?", proj["id"])
         return {"slug": slug, "functions": agg["n"], "matched": agg["m"],
                 "said": said or "the new analysis changed nothing (or was taken back: the project's feed says why)"}
@@ -1104,17 +1602,46 @@ class ForkEngine:
         rollback, an editor) are measured as they are; a measure reads build/ as it is, and a rolled-back Xbox game
         measured its broken build again and again."""
         proj, fp, cfg = self.get(slug)
+        if (cfg.get('rom_reference') or cfg.get('rom_reference_staging')) and not cfg.get('ready'):
+            raise NetworkError('Resume ROM-backed setup before re-measuring the project.')
         if not (fp.root / "objdiff.json").exists():
-            raise NetworkError("no objdiff.json yet. The project's build creates it (often `python configure.py` "
-                               "or `make`); see its README")
+            log("Preparing the project's missing objdiff configuration from verified original code")
+            if build:
+                # A manual build may already have succeeded. Retry reference generation through the
+                # same path as import, rather than requiring the user to select their ROM again.
+                with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
+                    fp.generate_objdiff(version=cfg.get("version"), log=log)
+            else:
+                fp.generate_objdiff(version=cfg.get("version"), log=log)
+            if not (fp.root / "objdiff.json").exists():
+                raise NetworkError("This project still has no objdiff.json. Automatic reference generation needs "
+                                   "a supported Splat layout and its original game image; finish its README setup "
+                                   "and click Check again.")
         cfg["ready"] = True
         self._save_cfg(proj, cfg)
         if build:
             log("building what changed since the last build")
             failed: list[str] = []
-            with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
-                fp.build_all(log=log, failed=failed)
-                rep = fp.report()
+            reference = bool(fp.objdiff_config().get('rom_reference_manifest'))
+            check_cancel = getattr(log, 'check_cancel', lambda:None)
+            def waiting():
+                getattr(log, 'progress', lambda _:None)({'phase':'Waiting for the project tree'})
+                log('Waiting for the project tree to become available')
+            tree = (self._tree(proj).exclusive(check_cancel=check_cancel, waiting=waiting)
+                    if reference else self._tree(proj).exclusive())
+            build_lock = _queued_lock(self._build_locks[proj['id']], log) if reference else self._build_locks[proj['id']]
+            with tree, build_lock:
+                if reference:
+                    # The ROM report compiles each real source from a fresh snapshot.
+                    # A preceding build would repeat every compile and produce no
+                    # reusable candidate objects for this judge.
+                    rep = fp.report(log=log)
+                else:
+                    ok, output = fp.build_all(log=log, failed=failed)
+                    if not ok and not failed:
+                        raise NetworkError("The project build failed without identifying which objects failed, so its "
+                                           f"previous objects cannot be measured safely. Fix the build and try again:\n{_tail(output)}")
+                    rep = fp.report()
             # a unit whose source doesn't build keeps its last object: what it matched then doesn't count now
             measures = self.sync(slug, log=log, rep=rep, broken=fp.failed_units(failed))
         else:
@@ -1122,6 +1649,48 @@ class ForkEngine:
         if fp.linkable():
             self.link_soon(slug)  # files that are finished but not linked yet (in the project as it came, too)
         return measures
+
+    JUDGE_FROM = 90.0  # objdiff's raw score from which a function with matched C is judged again (_judged_matches)
+
+    def _judged_matches(self, proj, fp, units, rows, all_rows, broken) -> set[tuple[str, str]]:
+        """(unit, symbol) of the functions the app's judge calls matched though objdiff's raw report says under 100%.
+
+        A match is judged per function (ForkProject.diff: a resolved address and the symbol that names it are one
+        operand, a signed displacement and the half it names are one value), while the report's percent comes from
+        objdiff's own rows. Measuring the whole project from the report reopened every match whose only difference
+        was such an operand: on one Xbox 360 game a Check again took 7 matches, and earlier ones 25 more, that the
+        judge still confirms. Only functions that are matched, or were (their matched C kept), and that the report
+        puts at JUDGE_FROM or more are judged again, so a measure stays one diff per such function at most."""
+        prior = {}
+        for r in all_rows:
+            prior.setdefault((r["unit"], self._meta(r).get("symbol")), r)
+        keys = all_rows[0].keys() if all_rows else ()
+        recheck = []
+        for uname, f in rows:
+            raw = f.get("fuzzy_match_percent")
+            old = prior.get((uname, f["name"]))
+            # matched, or was, or has C of its own written: on one Xbox 360 game 231 functions whose C the judge
+            # calls identical read 95-99% in objdiff's raw rows (a relocation's spelling), and were never counted
+            written = old is not None and (old["status"] == "matched" or any(
+                k in keys and old[k] for k in ("matched_source", "best_source")))
+            if (raw is None or not self.JUDGE_FROM <= raw < 100 or uname in broken or not written
+                    or self._meta(old).get("reopened")):  # given back on purpose: not matched again by a measure
+                continue
+            recheck.append((uname, f["name"]))
+        confirmed: set[tuple[str, str]] = set()
+        if not recheck:
+            return confirmed
+        with self._tree(proj).exclusive():  # never read an object while a build writes it
+            for uname, sym in recheck:
+                unit = units.get(uname)
+                if unit is None:
+                    continue
+                try:
+                    if fp.diff(unit, sym).matched:
+                        confirmed.add((uname, sym))
+                except (ObjdiffError, ForkError):
+                    pass
+        return confirmed
 
     def sync(self, slug: str, log=print, rep: dict | None = None, broken: set[str] = frozenset(),
              agent: Agent | None = None) -> dict:
@@ -1133,12 +1702,15 @@ class ForkEngine:
             log("measuring progress with objdiff")
             try:
                 with self._tree(proj).exclusive():  # never read an object while a build writes it
-                    rep = fp.report()
+                    rep = fp.report(log=log) if fp.objdiff_config().get('rom_reference_manifest') else fp.report()
             except (ObjdiffError, ForkError) as e:
                 raise NetworkError(f"objdiff couldn't measure the project: {e}") from None
         units = {u.name: u for u in fp.units()}
         addresses = consoles.get(cfg.get("platform")).function_addresses(fp)
-        data = {n: _data_symbols(u.target) for n, u in units.items()}
+        # Reports can contain thousands of data-only assets. Only units with reported functions can
+        # contribute a misclassified data symbol, so opening the others cannot change the result.
+        function_units = {u["name"] for u in rep.get("units", []) if u.get("functions")}
+        data = {n: _data_symbols(u.target) for n, u in units.items() if n in function_units}
         rows = [(u["name"], f) for u in rep.get("units", []) for f in u.get("functions", [])
                 if f["name"] not in data.get(u["name"], ())]
         listed = _set_aside(fp)
@@ -1150,8 +1722,24 @@ class ForkEngine:
         counts: dict[str, int] = defaultdict(int)
         for _, f in rows:
             counts[f["name"]] += 1
-        all_rows = self.net.store.all("SELECT * FROM functions WHERE project_id=?", proj["id"])
+        # Complete relocation-free SDK bodies can be identified in reference objects too.
+        # Read only units with a plausible size and leave COFF and unknown bodies unchanged.
+        from ..forks.sdk_evidence import identities as sdk_identities
+        sdk_sizes = set(console.sdk_assembly_sizes)
+        sdk_units = {uname for uname, f in rows if int(f.get('size', 0)) in sdk_sizes
+                     and (f.get('fuzzy_match_percent') or 0) < 100}
+        sdk_evidence = {uname: sdk_identities(console, fp.root, units[uname].target)
+                        for uname in sdk_units if uname in units}
+        # Reference-only dispatch tables have no C source; check their complete object
+        # bodies before candidate preparation, and recompute on every measurement.
+        from ..forks.assembly_evidence import dispatches
+        assembly_units = {uname for uname, f in rows if int(f.get('size', 0)) in (8, 12)
+                          and (f.get('fuzzy_match_percent') or 0) < 100}
+        assembly_evidence = {uname: dispatches(console, fp.root, units[uname].target)
+                             for uname in assembly_units if uname in units}
+        all_rows = self.net.project_store(slug).all("SELECT * FROM functions WHERE project_id=?", proj["id"])
         existing = {(r["unit"], self._meta(r).get("symbol"), self._meta(r).get("nth", 0)): r for r in all_rows}
+        confirmed = self._judged_matches(proj, fp, units, rows, all_rows, broken)
         used = {r["name"] for r in all_rows}
         nth: dict[tuple[str, str], int] = defaultdict(int)  # a unit can hold two functions of the same name
         held = {u: self._held(proj, u) for u in {r["unit"] for r in all_rows if '"held"' in (r["meta"] or "")}}
@@ -1165,8 +1753,24 @@ class ForkEngine:
         moved: dict[tuple[str, str], list] = defaultdict(list)  # (module, symbol) -> rows no unit has any more
         for key, r in existing.items():
             if key not in here and key[0]:
-                moved[(_module(key[0]), key[1])].append(r)
-        with self.net.store.tx() as db:
+                moved[(key[0].split("/", 1)[0], key[1])].append(r)
+        by_symbol: dict[str, list] = defaultdict(list)  # symbol -> the moved keys holding it
+        for key in moved:
+            by_symbol[key[1]].append(key)
+        with self.net.project_store(slug).tx() as db:
+            claimed = ({r['function_id'] for r in db.execute(
+                'SELECT c.function_id FROM claims c JOIN functions f ON f.id=c.function_id WHERE f.project_id=?',
+                (proj['id'],))} if any(sdk_evidence.values()) or any(assembly_evidence.values()) else set())
+            if fp.scope == GAME:
+                for uname, f in rows:
+                    sym = f['name']
+                    proof = sdk_evidence.get(uname, {}).get(sym)
+                    old = existing.get((uname, sym, 0))
+                    if (counts[sym] == 1 and proof and proof['bytes'] == int(f.get('size', 0))
+                            and (f.get('fuzzy_match_percent') or 0) < 100
+                            and not (old is not None and (old['id'] in claimed or old['status'] == 'matched'
+                                                       or self._meta(old).get('reopened')))):
+                        aside.setdefault(sym, 'Verified SDK assembly; excluded from C matching.')
             for uname, f in rows:
                 sym = f["name"]
                 k = nth[(uname, sym)]
@@ -1182,14 +1786,23 @@ class ForkEngine:
                 if real := reals.get(sym):
                     meta["real"] = real
                 old = existing.get((uname, sym, k))
-                if old is None and moved.get((_module(uname), sym)):
-                    old = moved[(_module(uname), sym)].pop(0)
+                mkey = (uname.split("/", 1)[0], sym)
+                if old is None and not moved.get(mkey) and counts[sym] == 1 and len(by_symbol[sym]) == 1 \
+                        and moved.get(by_symbol[sym][0]):
+                    # moved to another file of no module (an Xbox 360 game's files are all top level): one function
+                    # of that symbol, and one row that lost its file. A reimport moved 22 such out of the way of
+                    # matched code, and they were marked gone with their history instead of following
+                    mkey = by_symbol[sym][0]
+                if old is None and moved.get(mkey):
+                    old = moved[mkey].pop(0)
                     name = sym if counts[sym] == 1 else f"{sym}@{uname}" + (f"#{k + 1}" if k else "")
                     used.discard(old["name"])
                     while name in used:
                         name += "'"
                     used.add(name)
                     db.execute("UPDATE functions SET unit=?, name=? WHERE id=?", (uname, name, old["id"]))
+                if old is not None and "naming" in self._meta(old):
+                    meta["naming"] = self._meta(old)["naming"]
                 if old is not None and "held" in self._meta(old):
                     meta["held"] = self._meta(old)["held"]
                     if sym in held.get(uname, ()):
@@ -1197,14 +1810,41 @@ class ForkEngine:
                 if old is not None:  # its code grew (pieces joined to it): why it was set aside was about a piece
                     was = self._meta(old)
                     kept = _KEPT_KEYS if old["size"] == size else ("reopened",)
+                    previous_proof = was.get('verified_assembly')
+                    fork_proof = isinstance(previous_proof, dict) and previous_proof.get('verification_method') == 'fork-sdk-digest'
                     meta.update({k: v for k, v in was.items() if k in kept
-                                 and not (k == "asm_code" and was.get("set_aside"))})  # (set aside: decided below)
+                                 and not (k == "asm_code" and (was.get("set_aside") or was.get("fork_dispatch")))
+                                 and not (k == 'sdk_identity' and fork_proof)})  # (set aside: decided below)
                 if sym in generated and not meta.get("reopened"):  # set aside as assembly is, whatever the scope
                     meta["asm_code"] = generated[sym]
                 if sym in aside:  # code the project says isn't the game's own (library code, middleware)
                     meta["asm_code"] = aside[sym]
                     meta["set_aside"] = True  # and progress takes it off, as no C code is (network.SET_ASIDE)
-                status = "matched" if fuzzy is not None and fuzzy >= 100 else "open" if u and u.source else "nosource"
+                writable = u and u.source and Path(u.source).suffix.lower() not in ('.s', '.asm')
+                # the judge's 100%, not objdiff's raw rows (a held function stays under 100, as above)
+                judged = fuzzy is not None and (uname, sym) in confirmed and sym not in held.get(uname, ())
+                if judged:
+                    fuzzy = 100.0
+                status = "matched" if fuzzy is not None and fuzzy >= 100 else "open" if writable else "nosource"
+                proof = sdk_evidence.get(uname, {}).get(sym)
+                if (status != 'matched' and counts[sym] == 1 and proof and proof['bytes'] == size
+                        and not meta.get('reopened') and not (old is not None and
+                            (old['id'] in claimed or old['status'] == 'matched'))):
+                    meta.pop('not_c', None)
+                    meta.pop('asm_twin', None)
+                    meta['verified_assembly'] = proof
+                    meta['sdk_identity'] = proof['name']
+                    meta['sdk_display'] = {'name': proof['name'], 'names': proof['names'], 'corpora': [proof['corpus']]}
+                    meta['asm_code'] = 'Verified SDK assembly; excluded from C matching.'
+                    meta['set_aside'] = True
+                    status = 'asm'
+                dispatch = assembly_evidence.get(uname, {}).get(sym)
+                if (status not in ('matched', 'asm') and counts[sym] == 1 and dispatch and dispatch['bytes'] == size
+                        and not meta.get('reopened') and not (old is not None and
+                            (old['id'] in claimed or old['status'] == 'matched' or old['best_source']))):
+                    meta['fork_dispatch'] = dispatch
+                    meta['asm_code'] = dispatch['reason']
+                    status = 'asm'
                 if status == "open" and any(meta.get(k) for k in _ASM_KEYS):
                     status = "asm"  # hand-written assembly (here or in its twin elsewhere): not for agents
                 score = None if fuzzy is None else scaled(fuzzy, n)
@@ -1253,13 +1893,15 @@ class ForkEngine:
                         db.execute("UPDATE functions SET status='nosource', meta=json_set(COALESCE(meta, '{}'), "
                                    "'$.gone', 1) WHERE id=?", (fid,))  # (network.IN_BUILD)
                     else:
-                        for table in ("claims", "notes", "compiler_tests"):
+                        for table in ("claims", "notes"):
                             db.execute(f"DELETE FROM {table} WHERE function_id=?", (fid,))
                         db.execute("DELETE FROM functions WHERE id=?", (fid,))
             m = objdiff.game_measures(rep, set(aside))  # % of the game's own code: set-aside code doesn't count
             self.net._event(db, proj["id"], None, "sync", f"{float(m.get('matched_code_percent', 0)):.2f}% of code matches")
         log(f"{m.get('matched_functions', 0)}/{m.get('total_functions', 0)} functions match, "
             f"{float(m.get('matched_code_percent', 0)):.2f}% of code")
+        from ..forks.linkedimages import populations
+        cfg["progress_populations"] = populations(fp.root, rep, set(aside))
         cfg["measures"] = m
         cfg["uncovered"] = self._count_uncovered(rep)
         # what the project's set-aside list names, whatever its scope: the Settings panel's choice says how many
@@ -1285,12 +1927,21 @@ class ForkEngine:
     def link_candidates(self, proj, fp: ForkProject, rep: dict) -> list[str]:
         """Source files not linked yet whose every unit matches in code and data (and loads the original's constants)."""
         states = fp.link_states()
+        known_link_failed: set[str] = set()
+        try:
+            cfg = self.net.config(proj) or {}
+            lf = cfg.get("link_failed")
+            if isinstance(lf, dict):
+                known_link_failed = set(lf.keys())
+        except Exception:
+            pass
         units: dict[str, list[dict]] = defaultdict(list)
         for u in rep.get("units", []):
             src = (u.get("metadata") or {}).get("source_path")
             if src:
                 units[src].append(u)
         return sorted(src for src, us in units.items() if states.get(src, ("",))[0] == "NonMatching"
+                      and src not in known_link_failed
                       and all(self._finished(u) and not self._held(proj, u["name"]) for u in us))
 
     def link(self, slug: str, log=print, agent: Agent | None = None) -> dict:
@@ -1340,7 +1991,7 @@ class ForkEngine:
             who = f"\n\nLinked by decompdecomp after {agent.name}'s match." if agent else "\n\nLinked by decompdecomp."
             self._commit(proj, fp, "configure.py", f"Link {names}\n\nEvery function and all data match, and the game "
                                                    f"still builds byte for byte from the C.{who}")
-            with self.net.store.tx() as db:
+            with self.net.project_store(slug).tx() as db:
                 for src in linked:
                     self.net._event(db, proj["id"], agent.id if agent else None, "link", src)
             self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
@@ -1349,8 +2000,10 @@ class ForkEngine:
         return {"linked": linked, "failed": failed}
 
     def _verify(self, proj, fp: ForkProject) -> tuple[bool, str]:
+        from . import attempt_workers
+
         with self._build_locks[proj["id"]]:
-            return fp.verify()
+            return attempt_workers.run("project-verify", (fp.root,), fp.verify, build=fp._execute)
 
     def _file_done(self, slug: str, proj, fp: ForkProject, unit, scores: dict, agent: Agent | None) -> str:
         """When every function of a file matches: link it (in the background), or say what its data still needs."""
@@ -1392,7 +2045,7 @@ class ForkEngine:
                      else f"not linked yet ({state or 'not in configure.py'})" if fp.linkable()
                      else "this project has no link step decompdecomp knows")
         for u in units:
-            rows = self.net.store.all("SELECT name, status, n_insns FROM functions WHERE project_id=? AND unit=? "
+            rows = self.net.project_store(slug).all("SELECT name, status, n_insns FROM functions WHERE project_id=? AND unit=? "
                                       "ORDER BY vram, name", proj["id"], u.name)
             left = [r for r in rows if r["status"] != "matched"]
             lines.append(f"unit {u.name}: " + ("no functions (data only)" if not rows else
@@ -1419,7 +2072,7 @@ class ForkEngine:
         return "\n".join(lines)
 
     def _remember_link_failures(self, proj, linked: list[str], failed: dict[str, str]) -> None:
-        cfg = json.loads(self.net.store.one("SELECT config FROM projects WHERE id=?", proj["id"])["config"])
+        cfg = json.loads(self.net.project_store(proj['id']).one("SELECT config FROM projects WHERE id=?", proj["id"])["config"])
         known = cfg.get("link_failed") or {}
         for src in linked:
             known.pop(src, None)
@@ -1588,7 +2241,7 @@ class ForkEngine:
                                "the game still builds byte for byte.\n\nSplit by decompdecomp.")
             self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
             self.sync(slug, log=lambda *_: None, rep=rep)
-            with self.net.store.tx() as db:
+            with self.net.project_store(slug).tx() as db:
                 self.net._event(db, proj["id"], agent.id if agent else None, "files",
                                 f"{len(made)} new source files for {n} functions")
         log(f"{len(made)} new source files; {n} more functions can be decompiled")
@@ -1670,7 +2323,7 @@ class ForkEngine:
         old_path, new_path = fp.root / src / name, fp.root / src / new
         conf = fp.root / "configure.py"
         unit = fp.units_for(rel)[0]
-        rows = self.net.store.all("SELECT id, name, meta FROM functions WHERE project_id=? AND unit=?", proj["id"], unit.name)
+        rows = self.net.project_store(slug).all("SELECT id, name, meta FROM functions WHERE project_id=? AND unit=?", proj["id"], unit.name)
         with self._tree(proj).exclusive():  # no other build runs meanwhile
             text = old_path.read_text(errors="replace", encoding="utf-8") if old_path.exists() else ""
             going = self._going_symbols(rows, syms, addr, hi)
@@ -1725,7 +2378,7 @@ class ForkEngine:
                                "byte for byte.")
             self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
             self.sync(slug, log=lambda *_: None, rep=rep)
-            with self.net.store.tx() as db:
+            with self.net.project_store(slug).tx() as db:
                 self.net._event(db, proj["id"], agent.id if agent else None, "split", f"{rel} → {src}/{new}")
         moved_text = ", ".join(f"{k} 0x{a:X}-0x{b:X}" for k, (a, b) in moved_sections.items())
         return (f"✅ {rel} is divided: {src}/{new} now holds {moved_text} ({moved} function definitions moved with "
@@ -1796,7 +2449,7 @@ class ForkEngine:
         if sym not in order or order.index(sym) == 0:
             raise NetworkError(f"{fn['name']} is {rel}'s first function (or not in it): split at one after it")
         going = set(order[order.index(sym):])
-        rows = [r for r in self.net.store.all("SELECT id, name, meta FROM functions WHERE project_id=? AND unit=? AND "
+        rows = [r for r in self.net.project_store(slug).all("SELECT id, name, meta FROM functions WHERE project_id=? AND unit=? AND "
                                               "status != 'nosource'", proj["id"], unit.name)]
         stem = re.sub(r"_[0-9A-Fa-f]{8,16}$", "", Path(rel).stem)
         # (a PC function: @func_0041B470@8; a 64-bit one's address has 9 digits or more, func_140001000)
@@ -1847,7 +2500,7 @@ class ForkEngine:
                                "it did and every match still matches.")
         self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
         self.sync(slug, log=lambda *_: None)
-        with self.net.store.tx() as db:
+        with self.net.project_store(slug).tx() as db:
             self.net._event(db, proj["id"], agent.id if agent else None, "split", f"{rel} → {new}")
         flags = {s: console.file_flags(fp, s) for s in (rel, new)}
         differ = ""
@@ -1871,6 +2524,8 @@ class ForkEngine:
         is the function's real name (Console.real_names), how its source spells it. A project whose compiler names a
         this-adjust thunk (`@48@<mangled override>`) has no C body for it: only the game's symbols take its name
         (#300)."""
+        from .function_names import check_rename
+        check_rename(old.strip(), new.strip())
         # (`old` as the report gives a PC function: _func_0041B470@8, @func_0041B470@8)
         # #300: MWCC emits a class's this-adjust thunks as local/weak symbols named @N@<mangled override>; no C
         # compiles to a bare tail `b`, so the only way to match the game's thunk is to give its symbol that name.
@@ -1879,6 +2534,9 @@ class ForkEngine:
             raise NetworkError("rename_symbol takes two different C names (or, for a CodeWarrior this-adjust thunk, "
                                "@N@<mangled member name>): old and new")
         proj, fp, cfg = self.get(slug)
+        renamed_ids = [r["id"] for r in self.net.project_store(slug).all(
+            "SELECT id FROM functions WHERE project_id=? AND (name=? OR json_extract(meta, '$.symbol')=?)",
+            proj["id"], old, old)]
         if slug in self.net.links:
             raise NetworkError("in a room, the host's project is the one to rename in: say it in a note")
         console = consoles.get(cfg.get("platform"))
@@ -1895,10 +2553,11 @@ class ForkEngine:
             texts = {p: p.read_text(errors="replace", encoding="utf-8") for p in files}
             if not thunk and any(taken.search(t) for t in texts.values()):
                 raise NetworkError(f"{new} is used in the project already: pick another name")
-            matched = {self._meta(r).get("symbol") or r["name"] for r in self.net.store.all(
+            matched = {self._meta(r).get("symbol") or r["name"] for r in self.net.project_store(slug).all(
                 "SELECT name, meta FROM functions WHERE project_id=? AND status='matched'", proj["id"])}
             before = (fp.manifest or {}).get("rebuild") or {}
             saved: dict[Path, str] = {}
+            setup_started = False
             try:
                 saved.update(console.rename_symbol(fp, version, old, new))
                 if not thunk:  # (no source spells a thunk's name: only the game's symbols change)
@@ -1907,6 +2566,7 @@ class ForkEngine:
                             saved[p] = t
                             p.write_text(word.sub(new, t), encoding="utf-8")
                 for cmd in fp.setup_commands(version):
+                    setup_started = True
                     ok, out = fp.run(cmd, log=lambda *_: None)
                     if not ok:
                         raise ForkError(f"the project didn't build with the new name:\n{_tail(out)}")
@@ -1919,12 +2579,13 @@ class ForkEngine:
                 if lost := sorted(n for n in matched if (renamed if n == old else n) not in now):
                     raise ForkError(f"these functions would stop matching: {', '.join(lost[:8])}")
             except (ForkError, RomError, ObjdiffError, OSError, ValueError) as e:
-                for p, t in saved.items():
-                    p.write_text(t, encoding="utf-8")
-                for cmd in fp.setup_commands(version):
-                    fp.run(cmd, log=lambda *_: None)
+                if saved or setup_started:
+                    for p, t in saved.items():
+                        p.write_text(t, encoding="utf-8")
+                    for cmd in fp.setup_commands(version):
+                        fp.run(cmd, log=lambda *_: None)
                 raise NetworkError(f"not renamed, nothing changed: {e}") from None
-            with self.net.store.tx() as db:  # the function keeps its row, its matches and notes, under its new name
+            with self.net.project_store(slug).tx() as db:  # the function keeps its row, its matches and notes, under its new name
                 if console.renames_in_report:  # (else sync gives it its real name, from the console's config)
                     db.execute("UPDATE functions SET name=?, meta=json_set(COALESCE(meta, '{}'), '$.symbol', ?) WHERE "
                                "project_id=? AND (name=? OR json_extract(meta, '$.symbol')=?)",
@@ -1934,7 +2595,13 @@ class ForkEngine:
                                f"Rename {old} to {new}\n\n{message.strip() or 'Named'} by "
                                f"{agent.name if agent else 'decompdecomp'} with decompdecomp; the game still builds as it "
                                "did and every match still matches.")
-        self.sync(slug, log=lambda *_: None, rep=rep)
+            # Publishing the report and naming history is part of the rename. Another rename's
+            # sync could otherwise read old metadata, then overwrite history recorded meanwhile.
+            self.sync(slug, log=lambda *_: None, rep=rep)
+            from .function_names import record
+            with self.net.project_store(slug).tx() as db:
+                for fid in renamed_ids:
+                    record(db, fid, old, new)
         return f"✅ {old} is {new} now, in the game's symbols and in {len(saved)} file(s); every match still matches."
 
     def _commit_paths(self, proj, fp: ForkProject, paths: list[str], message: str) -> None:
@@ -2006,7 +2673,7 @@ class ForkEngine:
         hit = idx.get(unit.name)
         if hit and hit.get("mtime") == unit.target.stat().st_mtime:
             return hit
-        row = self.net.store.one("SELECT meta FROM functions WHERE project_id=? AND unit=? LIMIT 1", proj["id"], unit.name)
+        row = self.net.project_store(proj['id']).one("SELECT meta FROM functions WHERE project_id=? AND unit=? LIMIT 1", proj["id"], unit.name)
         if row is None:
             return None
         try:
@@ -2028,7 +2695,7 @@ class ForkEngine:
         def run():
             try:
                 for n, unit in enumerate(fp.units()):
-                    if self.net.store.one("SELECT 1 FROM projects WHERE id=?", proj["id"]) is None:
+                    if self.net.project_store(slug).one("SELECT 1 FROM projects WHERE id=?", proj["id"]) is None:
                         return
                     self._unit_index(proj, fp, unit, save=False)
                     if n % 50 == 49:
@@ -2054,9 +2721,8 @@ class ForkEngine:
                 if (uname, sym) != (fn["unit"], meta.get("symbol")):
                     cands[f"{uname}\0{sym}"] = ops
         out = []
-        rows = {(r["unit"], self._meta(r).get("symbol")): r for r in self.net.store.all(
-            "SELECT id, name, unit, status, best_score, attempts, meta, n_insns FROM functions WHERE project_id=?",
-            proj["id"])}
+        rows = {(r["unit"], self._meta(r).get("symbol")): r for r in self.net.project_store(proj['id']).all(
+            "SELECT id, name, unit, status, best_score, attempts, meta, n_insns FROM functions WHERE project_id=?", proj["id"])}
         for key, sim in similarity.rank(target, cands, top=top * 2):
             uname, sym = key.split("\0", 1)
             if (uname, sym) in rows:
@@ -2075,8 +2741,7 @@ class ForkEngine:
             return f"No look-alikes found for {fn['name']} {note}."
         lines = [f"Functions that look like {fn['name']} {note}:"]
         for r, sim in hits:
-            lines.append(f"- {r['name']}  {sim * 100:.0f}% similar  {state_text(r)}  "
-                         f"({r['unit']}, {r['n_insns']} insns)")
+            lines.append(f"- {r['name']}  {sim * 100:.0f}% similar  {state_text(r)}  ({r['unit']}, {r['n_insns']} insns)")
         best = next((r for r, _ in hits if r["status"] == "matched"), None)
         if best is not None:
             src = self._current_source(fp, best)
@@ -2087,11 +2752,12 @@ class ForkEngine:
     def _current_source(self, fp: ForkProject, fn, comment: bool = False) -> str | None:
         """fn's definition as its file has it now, also when the file gets it by including another source file.
         `comment`: with the comment right above it (polishing's brief shows it)."""
-        unit = fp.unit(fn["unit"])
-        if not unit.source or not (fp.root / unit.source).exists():
+        from ..forks.source_paths import readable
+        path = readable(fp.root, fp.unit(fn["unit"]))
+        if path is None:
             return None
         names = self._names(self._meta(fn), fn)
-        todo, seen = [fp.root / unit.source], set()
+        todo, seen = [path], set()
         while todo and len(seen) < 6:
             path = todo.pop(0)
             if path in seen:
@@ -2258,18 +2924,22 @@ class ForkEngine:
         src = self._current_source(ForkProject(Path(proj["root"])), fn)
         return bool(src and _ASM_DEF.match(src))
 
-    def mark_asm(self, fn, twin_name: str | None = None, reason: str | None = None) -> None:
+    def mark_asm(self, fn, twin_name: str | None = None, reason: str | None = None) -> bool:
         """fn's code is a matched assembly function's (runtime helpers each module links its own copy of), or code
         no compiler makes (`reason`: Console.asm_reason, arch/): agents can't write it in C, so it's out of their way."""
         meta = self._meta(fn)
         if meta.get("reopened"):  # the user gave it back to the agents (Network.reopen)
-            return
+            return False
         if twin_name:
             meta["asm_twin"] = twin_name
         if reason:
             meta["asm_code"] = reason
-        with self.net.store.tx() as db:
-            db.execute("UPDATE functions SET status='asm', meta=? WHERE id=? AND status='open'", (json.dumps(meta), fn["id"]))
+        with self.net.project_store(fn['project_id']).tx() as db:
+            if not db.execute("UPDATE functions SET status='asm', meta=? WHERE id=? AND status='open' AND meta IS ?",
+                              (json.dumps(meta), fn["id"], fn["meta"])).rowcount:
+                return False
+            db.execute("DELETE FROM claims WHERE function_id=?", (fn["id"],))
+        return True
 
     # ------------------------------------------------------------------ for agents
 
@@ -2280,9 +2950,8 @@ class ForkEngine:
         scratch = next((u.scratch for u in units if u.scratch), None) or {}
         platform = consoles.name(cfg.get("platform")) or "unknown platform"
         console = consoles.get(cfg.get("platform"))
-        # the project's own compilers (review of #138: a 32-bit PC game's session was told of MSVC/14.16-x64 too)
         per_file = (f"each source file can have its own compiler (try_compiler switches it, \"all\" tries each); "
-                    f"this project's: {', '.join(c.id for c in console.project_compilers(fp))}\n"
+                    f"this platform's: {', '.join(c.id for c in console.compilers_for(cfg))}\n"
                     if console.file_compiler(fp, "") else "")
         what = ("started from scratch from your copy of the game" if cfg.get("origin") == "scratch"
                 else f"a fork of {cfg['repo_url']}")
@@ -2371,7 +3040,7 @@ class ForkEngine:
     def _held(self, proj, unit: str, text: str | None = None) -> set[str]:
         """Functions of a unit whose source is still the very text judged to load the wrong constants: objdiff's
         progress rules count them, decompdecomp doesn't (see forks/literals.py)."""
-        rows = self.net.store.all("SELECT name, meta FROM functions WHERE project_id=? AND unit=? AND meta LIKE ?",
+        rows = self.net.project_store(proj['id']).all("SELECT name, meta FROM functions WHERE project_id=? AND unit=? AND meta LIKE ?",
                                   proj["id"], unit, '%"held"%')
         if not rows:
             return set()
@@ -2398,7 +3067,7 @@ class ForkEngine:
             meta.pop("held", None)
         else:
             meta["held"] = _digest(code)
-        with self.net.store.tx() as db:
+        with self.net.project_store(fn['project_id']).tx() as db:
             db.execute("UPDATE functions SET meta=? WHERE id=?", (json.dumps(meta), fn["id"]))
 
     def _reopened(self, db, proj, r, via: str, pct: float | None, held: bool = False) -> None:
@@ -2563,13 +3232,23 @@ class ForkEngine:
         that matches now is a match like any other, whichever change made it: `agent` (whose edit it was) is
         credited, and `text` (the unit's source) gives the matching code. `via` says which measure it was, for the
         reopen events."""
-        rows = self.net.store.all("SELECT id, name, status, n_insns, best_score, best_source, meta FROM functions "
+        rows = self.net.project_store(proj['id']).all("SELECT id, name, status, n_insns, best_score, best_source, meta FROM functions "
                                   "WHERE project_id=? AND unit=?", proj["id"], unit)
         held = self._held(proj, unit, text)
-        with self.net.store.tx() as db:
+        stubs = objdiff.stub_symbols(text, scores) if text else set()
+        # A match the judge confirms stays one whatever objdiff's raw percent says (as in sync: _judged_matches),
+        # or every compile beside it reopened it and the next Check again matched it back (one Xbox 360 function
+        # at 99.83% raw flipped three times in an hour). Judged before the write, outside the transaction.
+        judged = {self._meta(r).get("symbol") for r in rows
+                  if r["status"] == "matched" and r["id"] != skip and not self._meta(r).get("reopened")
+                  and (sym := self._meta(r).get("symbol")) not in held and scores.get(sym) is not None
+                  and self.JUDGE_FROM <= scores[sym] < 100}
+        judged = self._judge(proj, unit, judged) if judged else set()
+        with self.net.project_store(proj['id']).tx() as db:
             for r in rows:
                 sym = self._meta(r).get("symbol")
-                if r["id"] == skip or sym not in scores or r["status"] == "nosource":
+                if (r["id"] == skip or sym not in scores or sym in stubs or r["status"] in ("nosource", "asm")
+                        or sym in judged):
                     continue
                 pct = scores[sym]
                 if pct is not None and pct >= 100 and sym not in held:
@@ -2589,16 +3268,39 @@ class ForkEngine:
                                "last_improved=CASE WHEN ? THEN ? ELSE last_improved END WHERE id=?",
                                (score, improved, time.time(), r["id"]))
 
+    def _judge(self, proj, unit: str, symbols: set[str]) -> set[str]:
+        """The `symbols` of `unit` the app's judge (ForkProject.diff) calls matched, read under the shared tree lock
+        (re-entrant: the callers that build hold it already)."""
+        try:
+            _, fp, _ = self.get(proj["slug"])
+            found = next((u for u in fp.units() if u.name == unit), None)
+        except (NetworkError, ForkError):
+            return set()
+        if found is None:
+            return set()
+        confirmed = set()
+        with self._tree(proj).shared():
+            for sym in symbols:
+                try:
+                    if fp.diff(found, sym).matched:
+                        confirmed.add(sym)
+                except (ObjdiffError, ForkError):
+                    pass
+        return confirmed
+
     def _matched(self, db, proj, r, agent: Agent | None, text: str | None) -> None:
         """Record a function that matches now (outside compile_and_diff, which records its own)."""
         source = None
         if text:
             _, span = self._find(text, self._names(self._meta(r), r))
             source = text[span[0]:span[1]] if span else None
+        original = db.execute('SELECT * FROM functions WHERE id=?', (r['id'],)).fetchone()
+        self.net.repair_feedback.capture(db, original, source or original['best_source'],
+                                        agent.id if agent else None, 'unit diff', 0)
         db.execute("UPDATE functions SET status='matched', best_score=0, matched_at=?, matched_agent_id=?, "
                    "matched_source=COALESCE(?, matched_source, best_source) WHERE id=?",
                    (time.time(), agent.id if agent else None, source, r["id"]))
-        db.execute("DELETE FROM claims WHERE function_id=?", (r["id"],))
+        self.net._release_matched_claim(db,r["id"],agent.id if agent else None)
         self.net._event(db, proj["id"], agent.id if agent else None, "match", r["name"])
         self.net.on_match(proj, r["id"], agent)
 
@@ -2651,7 +3353,7 @@ class ForkEngine:
         if not refs:
             return []
         marks = ",".join("?" * len(refs))
-        funcs = {r["name"] for r in self.net.store.all(
+        funcs = {r["name"] for r in self.net.project_store(proj['id']).all(
             f"SELECT name FROM functions WHERE project_id=? AND name IN ({marks})", proj["id"], *refs)}
         out = []
         for name in [r for r in refs if r not in funcs][:self.DATA_LISTED]:
@@ -2670,14 +3372,25 @@ class ForkEngine:
                 "says more."]
 
     def brief(self, fn, agent: Agent | None, header: str) -> str:
-        proj = self.net.store.one("SELECT * FROM projects WHERE id=?", fn["project_id"])
+        from . import claim_state
+        if header == "CLAIMED" and agent and claim_state.fast():
+            return claim_state.brief(self.net,fn,agent,header)
+        proj = self.net.project_store(fn['project_id']).one("SELECT * FROM projects WHERE id=?", fn["project_id"])
         _, fp, cfg = self.get(proj["slug"])
         meta = self._meta(fn)
         unit = fp.unit(fn["unit"])
         lines = [f"## {header}: {fn['name']}  ({proj['name']})", f"unit {unit.name}, {fn['size']} bytes"]
+        from .sdk_evidence import brief as sdk_brief
+        lines += sdk_brief(self.net, proj, fn)
+        if agent:
+            from ..release_receipts import current
+            if lease := current(self.net,fn,agent):
+                lines.append('claim_token: '+lease)
+        from .. import candidate_quality
         if fn["status"] != "matched":
-            lines.append(move_on_brief(fn))
-            lines += tried_brief(fn)
+            kept = self.net._last_diffs.get((agent.id, fn["id"])) if agent else None
+            lines.append(move_on_brief(fn, self.net.agent_stall_budget(fn, agent), kept[0] if kept else None))
+            lines += self.net.tried_at_best(fn)
         if meta.get("demangled"):
             lines.append(f"C++ name: {meta['demangled']}")
         if unit.scratch:
@@ -2692,12 +3405,16 @@ class ForkEngine:
             src_text = p.read_text(errors="replace", encoding="utf-8") if p.exists() else None
         else:
             lines.append("this unit has no source file yet, so it can't be decompiled from here")
+        knowledge_rows = []
         try:
             d = fp.diff(unit, meta.get("symbol") or fn["name"])
             pct = ("not in your build yet" if d.match_percent is None else
                    d.why_not() if d.literals else
                    f"{percent_text(d.match_percent)} match")
             asm = d.target_asm().splitlines()
+            compact = header == 'CLAIMED' and fn['best_source'] and d.match_percent is not None and d.match_percent >= 95 and not d.matched
+            if compact and len(asm) > 40:
+                asm = asm[:40] + ['... use get_assembly(start,limit) or get_function(section=full) for full evidence']
             if len(asm) > 500:
                 asm = asm[:500] + [f"... ({len(asm) - 500} more instructions)"]
             lines += [f"current state: {pct}", "", "### Target assembly", "```asm", *asm, "```"]
@@ -2708,6 +3425,7 @@ class ForkEngine:
             elif d.match_percent is not None and not d.matched:
                 d.rows = with_constant_values(d.rows, consoles.get(cfg.get("platform")), fp)
                 lines += ["", "### Diff against the current build", d.render()]
+                knowledge_rows = d.rows
         except (ObjdiffError, ForkError) as e:
             lines.append(f"(objdiff couldn't diff this function: {e})")
         _, span = self._find(src_text, self._names(meta, fn)) if src_text else (None, None)
@@ -2719,6 +3437,7 @@ class ForkEngine:
                              "sees it, without that copy; kept, the function is visible from then on.")
         else:
             lines += ["", f"### Not in {unit.source or 'the source'} yet: compile_and_diff adds it at the end."]
+        lines += tried_brief(fn)
         if fn["best_source"] and fn["status"] != "matched":
             lines += ["", f"### Best attempt so far (score {fn['best_score']})", "```c", fn["best_source"].strip(), "```"]
         elif fn["status"] != "matched" and (span is None or csource.is_stub(src_text[span[0]:span[1]])):
@@ -2731,8 +3450,12 @@ class ForkEngine:
             elif seed:
                 lines += ["", "### Machine draft: a starting point, often wrong in types and details", "```c",
                           self._method_draft(fp, cfg, fn, seed).strip(), "```"]
+        lines += profile_attempts.brief_lines(self.net, proj, fn)
         lines += self._class_brief(fp, cfg, fn) + self._struct_brief(fp, cfg, fn)
         lines += self._debug_brief(fp, cfg, fn)
+        from .knowledge import service
+        if tips := service(self.net).relevant(fn, knowledge_rows):
+            lines += ['', *tips]
         lines += self._ltcg_brief(fp, meta, fn, unit)
         lines += self._method_brief(fp, cfg, meta, fn)
         if found := self._unresolved_lines(fp, meta, fn, unit, src_text[span[0]:span[1]] if span else None):
@@ -2747,11 +3470,13 @@ class ForkEngine:
             r, sim = alike[0]
             src = self._current_source(fp, r)
             lines += ["", f"### Looks like {r['name']} ({sim * 100:.0f}% similar, already matched)"]
+            from .donor_structure import brief as donor_brief
+            if hint := donor_brief(src_text[span[0]:span[1]] if span else '', src, sim):lines.append(hint)
             if src and len(src) < 3000:
                 lines += ["```c", src.strip(), "```"]
             if len(alike) > 1:
                 lines.append("also similar and matched: " + ", ".join(f"{x['name']} ({s * 100:.0f}%)" for x, s in alike[1:]))
-        done = self.net.store.all("SELECT name FROM functions WHERE project_id=? AND unit=? AND status='matched' "
+        done = self.net.project_store(fn['project_id']).all("SELECT name FROM functions WHERE project_id=? AND unit=? AND status='matched' "
                                   "AND id != ? ORDER BY n_insns DESC LIMIT 12", fn["project_id"], fn["unit"], fn["id"])
         if done:
             lines += ["", "Already matched in this file (read them for the codebase's style): "
@@ -2769,6 +3494,14 @@ class ForkEngine:
         lines += ["", "Send compile_and_diff the complete function definition (same name and signature as the original), "
                       "with any #include \"...\", prototypes or #pragma lines it needs. Structs, globals and helper "
                       "functions go in with edit_file."]
+        if fn['status'] != 'matched':
+            cross = self.net.twins.suggestions(proj['slug'],fn['name'],limit=3)
+            if cross:
+                from .matched_context import reference_lines
+                lines += ['', '### Other games and local SDK signatures (unverified leads)']
+                lines += [f"- {h['name']} in {h['game']} ({h['kind']}, {h['score'] * 100:.0f}% similarity)" for h in cross]
+                lines += reference_lines(cross)
+        lines += candidate_quality.brief(self.net,fn)
         return "\n".join(lines)
 
     def _twin_brief(self, proj, fn) -> list[str]:
@@ -2780,14 +3513,14 @@ class ForkEngine:
             return []
         if twin_id is None:
             return []
-        a = self.net.store.one("SELECT * FROM functions WHERE id=?", twin_id)
+        a = self.net.project_store(proj['id']).one("SELECT * FROM functions WHERE id=?", twin_id)
         try:
             source = self.net.twins.source_for(proj, a, fn, includes=True)
         except (NetworkError, ForkError, OSError, ValueError):
             source = None
         out = ["", f"### Identical code: {a['name']} ({a['unit']}) is the same machine code and already matches"]
         if source and len(source) < 6000:
-            why = self.net.twins.miss_why(fn["id"])
+            why = self.net.twins.miss_why(fn["id"], project_id=fn["project_id"])
             out += ["Its code with this function's names: start from it. "
                     + (f"decompdecomp tried it as is: {why}. Fix that (this file lacks something the other one has: a "
                        "type, a declaration, an include, or declares a callee differently)." if why else
@@ -2802,68 +3535,104 @@ class ForkEngine:
                         "```c", src.strip(), "```"]
         return out
 
+    @staticmethod
+    def _draft_compiler(fp: ForkProject, cfg: dict, unit) -> str:
+        if cfg.get('rom_reference'):
+            from ..forks.rom_judge import compiler_for_unit
+            return compiler_for_unit(fp, unit)
+        return (unit.scratch or {}).get('compiler', '') or compiler_info.describe(fp, cfg.get('version')).get('name', '')
+
     def _draft(self, proj, fp: ForkProject, cfg: dict, fn, unit) -> str | None:
         """m2c draft from the project's assembly for this function (Ghidra's from its target object where m2c can't
         read the code), cached in the database. A console with drafts of its own (Ghidra's: PC) keys it by the unit's
         target object: a join, a split or a repair of the analysis changes that, and the draft is made again."""
-        key = self._draft_key(cfg, unit)
+        key = self._draft_key(cfg, unit, fp.root, project=fp)
         if fn["seed"] is not None and fn["seed_key"] == key:
             return fn["seed"] or None
-        hint = (unit.scratch or {}).get("compiler", "") or json.dumps(fp.needs(cfg.get("version")))
+        # A new object fallback only changes failed drafts. Keep existing useful
+        # seeds and migrate their key without regenerating them.
+        legacy = self._draft_key(cfg, unit, fp.root, object_revision=False, project=fp)
+        if fn["seed"] and fn["seed_key"] == legacy:
+            with self.net.project_store(proj['id']).tx() as db:
+                db.execute("UPDATE functions SET seed_key=? WHERE id=? AND seed_key=? AND seed=?",
+                           (key, fn["id"], legacy, fn["seed"]))
+            return fn["seed"]
         meta = self._meta(fn)
         try:
+            hint = self._draft_compiler(fp, cfg, unit)
             text = drafts.draft(fp.root, cfg.get("platform") or "", unit.name, meta.get("symbol") or fn["name"],
                                 unit.source, compiler_hint=hint)
             text = text and "/* m2c */\n" + text
             if not text and unit.target is not None and unit.target.exists() and ghidra.available():
-                found = ghidra.decompile_object(unit.target, fp.root / STATE / "ghidra")
+                console = consoles.get(cfg.get("platform") or "")
+                typed = console.draft_types(fp)  # (the project's own types for Ghidra: field names, not offsets)
+                found = ghidra.decompile_object(unit.target, fp.root / STATE / "ghidra",
+                                                types=(typed["header"], typed["data"]) if typed else None,
+                                                packing=(typed or {}).get("packing", 1))
                 names = [meta.get("symbol") or fn["name"], *self._names(meta, fn)]
                 body = next((found[n] for n in names if n in found), None)
-                text = body and "/* Ghidra */\n" + consoles.get(cfg.get("platform") or "").adapt_draft(body.strip())
-        except OSError:
+                text = body and console.adapt_draft(body.strip())
+                for symbol, alias in ((typed or {}).get("names") or {}).items():
+                    text = text and re.sub(rf"\b{re.escape(symbol)}\b", alias, text)
+                text = text and "/* Ghidra */\n" + text
+        except (OSError, ForkError):
             text = None
-        with self.net.store.tx() as db:
+        with self.net.project_store(proj['id']).tx() as db:
             db.execute("UPDATE functions SET seed=?, seed_key=? WHERE id=?", (text or "", key, fn["id"]))
         return text
 
     @staticmethod
-    def _draft_key(cfg: dict, unit) -> str | None:
-        """What a function's machine draft is made from, where that changes (Console.own_drafts: its unit's target
-        object, which Ghidra drafts): None elsewhere, a draft made once."""
-        if not consoles.get(cfg.get("platform")).own_drafts or unit.target is None:
-            return None
-        try:
-            return hashlib.sha1(unit.target.read_bytes()).hexdigest()[:16]
-        except OSError:
-            return None
+    def _draft_key(cfg: dict, unit, root=None, *, object_revision=True, project=None) -> str:
+        """Target/header/source inputs for a unit, including an explicit regeneration request."""
+        inputs = [cfg.get('draft_generation',0),cfg.get('version'),unit.scratch]
+        if root is not None and cfg.get('rom_reference'):
+            try:
+                from ..forks.rom_judge import compiler_for_unit
+                inputs.append(('rom-compiler', compiler_for_unit(project or ForkProject(root, create_state=False), unit)))
+            except (ForkError, OSError, ValueError):
+                inputs.append(('rom-compiler', None))
+        if (object_revision and unit.target is not None
+                and arch.get(consoles.get(cfg.get('platform')).arch).object_draft_assembly):
+            inputs.append(('object-draft', drafts.OBJECT_DRAFT_REVISION))
+        if unit.target is not None:
+            try:inputs.append(hashlib.sha256(unit.target.read_bytes()).hexdigest())
+            except OSError:inputs.append(None)
+        if root is not None:
+            for path in [*sorted((root/'include').rglob('*.h')), *([root/unit.source] if unit.source else [])]:
+                try:inputs.append((str(path.relative_to(root)),hashlib.sha256(path.read_bytes()).hexdigest()))
+                except OSError:inputs.append(None)
+        if root is not None:
+            from ..candidate_scope import digest
+            inputs.extend((name,digest(root/name)) for name in ('Makefile','build.ninja','objdiff.json','configure.py'))
+        return hashlib.sha1(repr(inputs).encode()).hexdigest()[:16]
 
     # ------------------------------------------------------------------ drafts in the background (app/drafts.py)
 
     def can_draft(self, proj) -> bool:
-        """Whether the background drafter makes this project's drafts: a game started from scratch on a console with
-        drafts of its own (PC), with Ghidra installed (its exact drafts need nothing, and are made as autopilot
-        tries them)."""
-        cfg = json.loads(proj["config"])
-        return (cfg.get("origin") == "scratch" and bool(cfg.get("ready"))
-                and consoles.get(cfg.get("platform")).own_drafts and ghidra.available())
+        """Scratch and ROM-reference projects can draft from their verified targets."""
+        from .. import seeds
+        cfg = json.loads(proj['config'])
+        console = consoles.get(cfg.get('platform'))
+        return ((cfg.get('origin') == 'scratch' or cfg.get('rom_reference')) and bool(cfg.get('ready'))
+                and ((console.own_drafts and ghidra.available()) or (drafts.supported(console.id) and seeds.available())))
 
     def stale_drafts(self, proj) -> list[int]:
         """Open functions whose machine draft is missing or was made from another target object, a unit after
         another (Ghidra drafts a whole unit at once); then the open ones autopilot tried, whose drafts the headers
         may have changed (each is tried again only if its draft did: autopilot_one skips what it judged)."""
         _, fp, cfg = self.get(proj["slug"])
-        rows = self.net.store.all("SELECT id, unit, seed, seed_key FROM functions WHERE project_id=? AND "
+        rows = self.net.project_store(proj['id']).all("SELECT id, unit, seed, seed_key FROM functions WHERE project_id=? AND "
                                   "status='open' ORDER BY unit, n_insns", proj["id"])
         keys = {}
         for r in rows:
             if r["unit"] not in keys:
                 try:
-                    keys[r["unit"]] = self._draft_key(cfg, fp.unit(r["unit"]))
+                    keys[r["unit"]] = self._draft_key(cfg, fp.unit(r["unit"]), fp.root, project=fp)
                 except (ForkError, KeyError):
                     keys[r["unit"]] = None
         stale = [r["id"] for r in rows if r["seed"] is None or r["seed_key"] != keys[r["unit"]]]
         agent, _ = self.net.local_agent("autopilot")
-        tried = {r["function_id"] for r in self.net.store.all(
+        tried = {r["function_id"] for r in self.net.project_store(proj['id']).all(
             "SELECT DISTINCT a.function_id FROM attempts a JOIN functions f ON f.id=a.function_id WHERE "
             "f.project_id=? AND f.status='open' AND a.agent_id=?", proj["id"], agent.id)}
         return stale + [r["id"] for r in rows if r["id"] in tried and r["id"] not in set(stale)]
@@ -2872,8 +3641,9 @@ class ForkEngine:
         """What drafts are made from, summed up: the headers (declarations, classes) and functions.json (names, the
         analysis) as they are on disk."""
         root = Path(proj["root"])
-        files = [*sorted((root / "include").rglob("*.h")), *sorted((root / "config").rglob("functions.json"))]
-        return tuple((p.name, p.stat().st_mtime_ns) for p in files if p.is_file())
+        files = [*sorted((root / "include").rglob("*.h")), *sorted((root / "config").rglob("functions.json")),
+                 *(root/name for name in ('Makefile','build.ninja','objdiff.json','configure.py'))]
+        return (self.net.cfg(proj).get('draft_generation',0), tuple((p.name, p.stat().st_mtime_ns) for p in files if p.is_file()))
 
     def background_draft(self, proj, fn) -> str | None:
         """One function's machine draft, made for the background drafter (and cached, as when a brief asks)."""
@@ -2886,6 +3656,32 @@ class ForkEngine:
         agent's declarations (a class that declares the function, a callee's prototype, a global's type) on top of the
         project's headers. Recorded nowhere."""
         proj, fp, cfg = self.get(slug)
+        if cfg.get('rom_reference'):
+            from .. import seeds
+            if not seeds.available():
+                raise NetworkError('redraft needs m2c, the draft decompiler: install it in Setup.')
+            mine = seeds.declarations(seeds.c_only(context))
+            if not mine:
+                raise NetworkError('Pass declarations to draft with in context (a struct, a prototype, or an extern).')
+            fn = self._fn(slug, function)
+            unit = fp.unit(fn['unit'])
+            declared = set().union(*(d.names for d in mine))
+            known = seeds.declarations(seeds.c_only(self._known(fp, unit)))
+            theirs = [d.text for d in known if not (d.names and d.names <= declared)]
+            symbol = self._meta(fn).get('symbol') or fn['name']
+            try:
+                text = drafts.draft(fp.root, cfg.get('platform') or '', unit.name, symbol, unit.source,
+                                    compiler_hint=self._draft_compiler(fp, cfg, unit),
+                                    context_header='\n'.join(theirs + [d.text for d in mine]), strict=True)
+            except seeds.DraftError as error:
+                raise NetworkError(f"m2c couldn't make the draft with your declarations: {error}") from None
+            except ForkError as error:
+                raise NetworkError(str(error)) from None
+            if not text:
+                raise NetworkError(f"m2c made no draft of {fn['name']}.")
+            return (f"m2c's draft of {fn['name']} with your declarations. Recorded nowhere: try it with "
+                    'compile_and_diff, and add useful declarations to the project headers.\n```c\n'
+                    + text.strip() + '\n```')
         if not consoles.get(cfg.get("platform")).own_drafts:
             raise NetworkError("redraft makes the machine drafts of ROM projects (m2c) and PC games (Ghidra's): in "
                                "this project, write from the brief's draft")
@@ -3040,7 +3836,7 @@ class ForkEngine:
     def claim(self, agent: Agent, slug: str, function: str | None = None, strategy: str = "easiest") -> str:
         if (link := self.net.links.get(slug)) is not None:
             return self._claim_in_room(link, agent, slug, function, strategy)
-        still = self.net.still_holding(agent, function)
+        still = self.net.still_holding(agent, function, project=slug)
         fn = self.net.claim_row(agent, slug, function, strategy)
         if fn is not None and still:
             return still + self.brief(fn, agent, "CLAIMED")
@@ -3058,10 +3854,10 @@ class ForkEngine:
         if name is None:  # (the host's word: what's left and why, as its own agents hear it)
             return why or "Nothing left to claim in this room: every function with a source file matches or someone is on it. 🎉"
         try:
-            fn = self.net.claim_row(agent, slug, name, strategy)
+            fn = self.net._room_claim_row(agent, slug, name, strategy)
         except NetworkError:  # the host has a newer tree (new files, a split): follow it, then claim here
             link.sync()
-            fn = self.net.claim_row(agent, slug, name, strategy)
+            fn = self.net._room_claim_row(agent, slug, name, strategy)
         return self.brief(fn, agent, "CLAIMED")
 
     def get_function(self, agent: Agent | None, slug: str, function: str) -> str:
@@ -3072,39 +3868,156 @@ class ForkEngine:
         where = {"open": "status='open'", "matched": "status='matched'", "all": "1"}.get(status)
         if where is None:
             raise NetworkError("status must be open, matched or all")
-        rows = self.net.store.all(f"SELECT name, unit, n_insns, status, best_score FROM functions WHERE project_id=? "
+        rows = self.net.project_store(slug).all(f"SELECT name, unit, n_insns, status, best_score FROM functions WHERE project_id=? "
                                   f"AND {where} ORDER BY n_insns LIMIT ?", proj["id"], max(1, min(int(limit), 200)))
         out = [f"{r['name']:<40} {r['unit']:<36} {r['n_insns']:>5} insns  "
                f"{'matched' if r['status'] == 'matched' else 'best ' + str(r['best_score']) if r['best_score'] is not None else 'new'}"
                for r in rows]
         return "\n".join(out) or "none"
 
+    STALE_SECONDS = 30 * 60  # a file left not building this long, untouched, is put back (repair_stale_files)
+    STALE_CHECK_SECONDS = 15 * 60
+
+    def repair_stale_files(self, slug: str) -> list[str]:
+        """Put back the last commit of a source file that hasn't built for STALE_SECONDS, unchanged all that time,
+        where that commit builds. Returns the files put back.
+
+        A file left not building stops every function in it: each try reports "the file didn't build before your
+        change either". On one DOS game, a process stopped mid-trial (twice) and two writers at once (once) left
+        eleven, ten and four files like that, found by hand after one to two hours each time. The broken text is
+        kept under the home's .decomp/repaired/<project>/, with a line in its list.txt; nothing that matched is
+        lost (a match is committed). A file found building isn't built again until it changes."""
+        proj = self.net._project(slug)
+        if not self.is_fork(proj):
+            return []
+        fp = ForkProject(Path(proj["root"]))
+        checked = self._stale_checked.setdefault(proj["id"], {})
+        now, put_back = time.time(), []
+        for unit in fp.units():
+            if not unit.source:
+                continue
+            path = fp.root / unit.source
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            seen = (stat.st_mtime_ns, stat.st_size)
+            if checked.get(unit.source) == seen or now - stat.st_mtime < self.STALE_SECONDS:
+                continue
+            head = subprocess.run(["git", "show", f"HEAD:{unit.source}"], cwd=fp.root, capture_output=True,
+                                  creationflags=NO_WINDOW)
+            if head.returncode != 0:
+                checked[unit.source] = seen
+                continue
+            committed = head.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
+            with self._tree(proj).exclusive():
+                try:
+                    if (path.stat().st_mtime_ns, path.stat().st_size) != seen:
+                        continue  # (changed while this waited: looked at again next time)
+                    current = path.read_text(errors="replace", encoding="utf-8")
+                except OSError:
+                    continue
+                if current == committed:
+                    checked[unit.source] = seen
+                    continue
+                os.utime(path)  # compiled again, not taken as built: a later object can be newer than its text
+                if self._build_unit(proj, fp, unit)[0]:
+                    st = path.stat()
+                    checked[unit.source] = (st.st_mtime_ns, st.st_size)
+                    continue
+                _rewrite(path, committed)
+                if not self._build_unit(proj, fp, unit)[0]:
+                    _rewrite(path, current)  # the commit doesn't build either: an agent's to fix
+                    self._build_unit(proj, fp, unit)
+                    st = path.stat()
+                    checked[unit.source] = (st.st_mtime_ns, st.st_size)
+                    continue
+            kept = Path(self.net.workspace) / ".decomp" / "repaired" / slug
+            kept.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            (kept / f"{Path(unit.source).name}.{stamp}").write_text(current, encoding="utf-8")
+            with (kept / "list.txt").open("a", encoding="utf-8") as listing:
+                listing.write(f"{stamp} {unit.source}: hadn't built for {int((now - stat.st_mtime) // 60)} minutes; "
+                              f"its last commit, which builds, put back\n")
+            logging.getLogger("decompdecomp").warning(
+                "%s: %s hadn't built for %d minutes, unchanged: put back its last commit, which builds (the broken "
+                "text is in .decomp/repaired)", slug, unit.source, (now - stat.st_mtime) // 60)
+            put_back.append(unit.source)
+        return put_back
+
+    def watch_stale_files(self, stop: threading.Event) -> None:
+        """repair_stale_files for every fork project, every STALE_CHECK_SECONDS, until `stop`."""
+        while not stop.wait(self.STALE_CHECK_SECONDS):
+            for row in self.net.store.all("SELECT slug FROM projects"):
+                if stop.is_set():
+                    return
+                try:
+                    self.repair_stale_files(row["slug"])
+                except Exception:  # noqa: BLE001  one project's trouble never stops the others' checks
+                    logging.getLogger("decompdecomp").exception("stale file check failed for %s", row["slug"])
+
+    def _trials_folder(self) -> Path | None:
+        workspace = getattr(self.net, "workspace", None)
+        return Path(workspace) / ".decomp" / "trials" if workspace is not None else None
+
+    def _note_trial(self, path: Path, before: str, after: str) -> None:
+        """A trial's text is in `path` until its call puts `before` back or keeps it (trial_journal)."""
+        if (folder := self._trials_folder()) is not None and before != after:
+            trial_journal.note(folder, path, before, after)
+
+    def recover_trials(self) -> list[Path]:
+        """Put back the files a process stopped mid-trial left with its trial in them (trial_journal.recover)."""
+        if (folder := self._trials_folder()) is None or not folder.is_dir():
+            return []
+        try:
+            return trial_journal.recover(folder, _rewrite)
+        except Exception:  # noqa: BLE001  recovery never stops the engine starting
+            logging.getLogger("decompdecomp").exception("trial journal recovery failed")
+            return []
+
+    @trial_journal.journaled
     def attempt(self, agent: Agent, slug: str, function: str, source: str, keep: bool = True, prelude: str = "",
-                quiet: int | None = None, comment: bool = False) -> dict:
+                quiet: int | None = None, comment: bool = False, *, background: bool = False) -> dict:
+        if background and (keep or slug in self.net.links):
+            raise NetworkError("Concurrent trials must restore unfinished source and run on the host project.")
+        from . import attempt_workers
+
+        with self.net.attempt_turn(agent, self._fn(slug, function)), attempt_workers.attempt(self.net):
+            result = self._attempt_and_share(agent, slug, function, source, keep, prelude, quiet, comment,
+                                           **({"background": True} if background else {}))
+            for key in ('exact','new_match','adopted'):result.setdefault(key,False)
+            return result
+
+    def _attempt_and_share(self, agent: Agent, slug: str, function: str, source: str, keep: bool = True, prelude: str = "",
+                           quiet: int | None = None, comment: bool = False, *, background: bool = False) -> dict:
         """`keep`: whether a version that doesn't match stays in the source file (an agent's work in progress) or
         is undone and kept only as the function's best attempt (autopilot's drafts). `prelude`: (decompdecomp's own
         tries) type definitions the code needs, placed after the file's includes. `quiet`: (the permuter's
         variants) recorded only when better than this score. A try that isn't kept holds the function only while
         it builds (twins' tries come unclaimed: a 30-minute claim each kept agents off them, then counted as given up).
         `comment`: (polishing) the comment right above the definition goes into the file, in place of the file's."""
-        held = None if keep else self._hold_for_try(slug, function, agent)
+        self.net.check_attempt_limit(agent, self._fn(slug, function))
+        held = None if keep or background else self._hold_for_try(slug, function, agent)
         try:
-            res = self._attempt(agent, slug, function, source, keep, prelude, quiet, comment)
+            res = self._attempt(agent, slug, function, source, keep, prelude, quiet, comment,
+                                **({"background": True} if background else {}))
         finally:
             if held is not None:
-                with self.net.store.tx() as db:
+                with self.net.project_store(slug).tx() as db:
                     db.execute("DELETE FROM claims WHERE function_id=? AND agent_id=?", (held, agent.id))
         link = self.net.links.get(slug)
         if link is None or res["score"] is None:
             return res
         name = self._fn(slug, function)["name"]
         if res["matched"]:  # the host builds it in its own tree, against its own copy, and commits it for everyone
+            res['host_confirmed'] = False
             try:
                 verdict = link.attempt(agent, name, source)
             except NetworkError as e:
                 res["text"] += f"\n⚠️ Not shared with the room yet: {e}"
                 return res
             if verdict.get("matched"):
+                res['host_confirmed'] = True
                 res["text"] += "\nShared with the room: the host confirmed the match."
                 threading.Thread(target=self._follow, args=(link,), daemon=True).start()
             else:
@@ -3120,9 +4033,13 @@ class ForkEngine:
         """Claim an open function nobody holds for one quick try; its id, or None (held already, or matched)."""
         fn = self._fn(slug, function)
         now = time.time()
-        with self.net.store.tx() as db:
-            self.net._expire_claims(db)
-            if fn["status"] != "open" or db.execute("SELECT 1 FROM claims WHERE function_id=?", (fn["id"],)).fetchone():
+        from .local_claims import expiry_ids
+        store = self.net.project_store(slug)
+        identities = expiry_ids(self.net, store)
+        with store.tx() as db:
+            self.net._expire_claims(db, **identities)
+            current = db.execute("SELECT status FROM functions WHERE id=?", (fn["id"],)).fetchone()
+            if current is None or current["status"] != "open" or db.execute("SELECT 1 FROM claims WHERE function_id=?", (fn["id"],)).fetchone():
                 return None
             db.execute("INSERT INTO claims VALUES(?,?,?,?)", (fn["id"], agent.id, now, now + 300))
         return fn["id"]
@@ -3141,10 +4058,50 @@ class ForkEngine:
         except NetworkError:
             pass
 
+    _SYM_RENAME_CACHE: dict[str, tuple[int, int, dict[str, str]]] = {}
+    _SYM_RENAME_RE = re.compile(r"\b(?:fn|lbl)_[0-9A-Fa-f]{8}\b")
+    _SYM_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\S+:0x([0-9A-Fa-f]{8});")
+
+    @classmethod
+    def _rewrite_stale_renamed_symbols(cls, fp: ForkProject, source: str) -> str:
+        """Rewrite stale pre-rename fn_/lbl_XXXXXXXX placeholders using config/*/symbols.txt (mtime-cached)."""
+        if not source or ("fn_" not in source and "lbl_" not in source):
+            return source
+        try:
+            cfg_dir = fp.root / "config"
+            if not cfg_dir.is_dir():
+                return source
+            sym_file = next(cfg_dir.glob("*/symbols.txt"), None)
+            if not sym_file or not sym_file.is_file():
+                return source
+            st = sym_file.stat()
+            key = str(sym_file)
+            cached = cls._SYM_RENAME_CACHE.get(key)
+            if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                rmap = cached[2]
+            else:
+                rmap = {}
+                for line in sym_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    m = cls._SYM_LINE_RE.match(line)
+                    if not m:
+                        continue
+                    name, addr = m.group(1), m.group(2).upper()
+                    if name.startswith(("fn_", "lbl_")):
+                        continue
+                    rmap[f"fn_{addr}"] = name
+                    rmap[f"lbl_{addr}"] = name
+                cls._SYM_RENAME_CACHE[key] = (st.st_mtime_ns, st.st_size, rmap)
+            if not rmap:
+                return source
+            return cls._SYM_RENAME_RE.sub(lambda m: rmap.get(m.group(0), m.group(0)), source)
+        except OSError:
+            return source
+
     def _place(self, proj, fp: ForkProject, unit, fn, source: str, names: list[str], comment: bool = False,
                prelude: str = "") -> tuple[str, str, Path, str]:
         """`source`'s definition written into its unit's source file as it is now: (the code, the file after,
         the file, the file before)."""
+        source = self._rewrite_stale_renamed_symbols(fp, source)
         _, span = self._find(source, names)
         if span is None:
             raise NetworkError(f"send the complete definition of {names[0]} (with its body)")
@@ -3202,8 +4159,114 @@ class ForkEngine:
         after = _with_includes(after, includes, prelude)
         return code, after, path, before
 
+    def _direct_compile_cmd(self, fp: ForkProject, unit) -> list[str] | None:
+        """Cached direct MWCC compiler command for lock-free temp-file trials (ninja -t commands)."""
+        if unit.base is None or not unit.source:
+            return None
+        build_ninja = fp.root / "build.ninja"
+        if not build_ninja.exists():
+            return None
+        try:
+            mtime = build_ninja.stat().st_mtime_ns
+        except OSError:
+            return None
+        rel_base = os.path.normpath(os.path.relpath(unit.base, fp.root))
+        cache_key = (str(fp.root), rel_base)
+        with self._mlock:
+            hit = self._direct_cmds.get(cache_key)
+        if hit is not None and hit[0] == mtime:
+            return hit[1]
+        argv: list[str] | None = None
+        try:
+            code, lines, _ = fp._execute(["ninja", "-t", "commands", rel_base], lambda *_: None, 15, None)
+            if code == 0:
+                mwcc_lines = [ln.strip() for ln in lines if "mwcceppc.exe" in ln]
+                if mwcc_lines:
+                    compile_part = mwcc_lines[-1].split("&&")[0].strip()
+                    parsed = shlex.split(compile_part)
+                    if ("-c" in parsed and "-o" in parsed
+                            and parsed[parsed.index("-c") + 1:parsed.index("-c") + 2] == [unit.source]):
+                        argv = parsed
+        except (OSError, subprocess.SubprocessError, ValueError):
+            argv = None
+        with self._mlock:
+            self._direct_cmds[cache_key] = (mtime, argv)
+        return argv
+
+    def _direct_trial_attempt(self, agent, fp, console, unit, fn, symbol, source, names, code, after, path,
+                              protected, quiet, diagnostic):
+        """Try a private object under the ordinary source and unit locks, without changing the project files."""
+        from ..compiler import _slot
+
+        template = self._direct_compile_cmd(fp, unit)
+        if template is None or unit.target is None:
+            return None
+        with tempfile.TemporaryDirectory(prefix="decomp-trial-") as td:
+            td_path = Path(td)
+            tmp_src = td_path / path.name
+            tmp_src.write_text(after, encoding="utf-8")
+            argv: list[str] = []
+            i = 0
+            while i < len(template):
+                tok = template[i]
+                if tok == "-MMD":
+                    i += 1
+                elif tok == "-c" and i + 1 < len(template):
+                    argv += ["-i", str((fp.root / template[i + 1]).parent), "-c", str(tmp_src)]
+                    i += 2
+                elif tok == "-o" and i + 1 < len(template):
+                    argv += ["-o", str(td_path)]
+                    i += 2
+                else:
+                    argv.append(tok)
+                    i += 1
+            tmp_obj = td_path / f"{path.stem}.o"
+            with _slot():
+                ok, _ = fp.run(argv, log=lambda *_: None, timeout=120)
+            if not ok or not tmp_obj.is_file():
+                return None  # Only the normal project build can report a definitive failure.
+            try:
+                d = objdiff.diff(unit.target, tmp_obj, symbol, cwd=fp.root, options=fp.diff_options(unit))
+            except (ObjdiffError, ForkError):
+                return None
+            if (d.matched and not diagnostic) or any((d.unit_scores.get(n) or 0) < 100 for n in protected if n):
+                return None  # Repeat through the normal judge for commits or protected-function failures.
+            if quiet is None:
+                d.rows = with_constant_values(d.rows, console, fp)
+                self.net.keep_diff(agent.id, fn["id"], d.rows, objdiff.LEGEND)
+            from decomprepair import repair_localisation
+
+            from ..source_lines import annotate, mismatches, render_candidate
+            from . import imported_output
+
+            _, span = self._find(after, names)
+            mapped_source = after[span[0]:span[1]] if span else ''
+            mapped = (mismatches(tmp_obj.read_bytes(), symbol, d.rows, mapped_source, filename=tmp_src.name,
+                                 first_line=after[:span[0]].count('\n') + 1)
+                      if span else annotate(d.rows, [], [], mapped_source))
+            line_note = render_candidate(mapped, mapped_source, source)
+            compiled_output = imported_output.read(tmp_obj, symbol)
+            evidence = {"compiled_output": compiled_output, "exact": bool(d.matched), "new_match": False,
+                        "adopted": False}
+            locations = repair_localisation.rebase(source, mapped_source, mapped)
+            if locations:
+                evidence["repair_locations"] = locations
+            pct = d.match_percent if d.match_percent is not None else 0.0
+            score = max(1, len(d.literals)) if d.literals else scaled(pct, fn["n_insns"])
+            if diagnostic:
+                return {**evidence,
+                        "text": ("MATCH! diagnostic only" if d.matched else f"score {score} ({pct:.1f}%)")
+                                + "; source restored.",
+                        "score": score, "matched": d.matched, "percent": pct, "rows": d.rows, "line_note": line_note}
+            if quiet is None or score < quiet:
+                handoff = agent_notes.project_inputs(fp, unit, fn) if quiet is None else None
+                self.net._record(fn, agent, score, code, 0, compiled=True, mismatch_rows=d.rows, handoff_inputs=handoff)
+            return {**evidence, "text": f"{percent_text(pct)} match (score {score}); not kept in {unit.source}",
+                    "score": score, "matched": False, "percent": pct}
+
     def _attempt(self, agent: Agent, slug: str, function: str, source: str, keep: bool = True, prelude: str = "",
-                 quiet: int | None = None, comment: bool = False) -> dict:
+                 quiet: int | None = None, comment: bool = False, diagnostic: bool = False, *,
+                 background: bool = False, exact_only: bool = False) -> dict:
         proj, fp, cfg = self.get(slug)
         fn = self._fn(slug, function)
         meta = self._meta(fn)
@@ -3231,21 +4294,30 @@ class ForkEngine:
         if not unit.source:
             raise NetworkError(f"unit {unit.name} has no source file, so there's nowhere to write it")
         symbol = meta.get("symbol") or fn["name"]
-        linked = unit.complete and fp.linkable()  # the game is built from this file: changes must keep it identical
+        linked = fp.source_is_linked(unit)  # the game is built from this file: changes must keep it identical
         with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), self._unit_lock(proj, unit.name):
+            fn = self._fn(slug, function)
+            previous = self._current_source(fp, fn, comment=True) if fn['status'] == 'matched' else None
+            if exact_only and (fn['status'] != 'open' or source != fn['best_source']):
+                return {"matched": False, "score": None}
+            if not keep and not diagnostic and fn['status'] == 'matched':
+                return {"text": f"{fn['name']} is already matched.", "matched": False, "score": None}
             code, after, path, before = self._place(proj, fp, unit, fn, source, names, comment, prelude)
-            with self.net.store.tx() as db:  # claim bookkeeping, as for ROM projects
-                self.net._expire_claims(db)
+            from .local_claims import expiry_ids
+            store = self.net.project_store(slug)
+            identities = expiry_ids(self.net, store)
+            with store.tx() as db:  # claim bookkeeping, as for ROM projects
+                self.net._expire_claims(db, **identities)
                 claim = db.execute("SELECT agent_id FROM claims WHERE function_id=?", (fn["id"],)).fetchone()
-                if claim is not None and claim["agent_id"] != agent.id:
+                if not background and claim is not None and claim["agent_id"] != agent.id:
                     raise NetworkError(f"{fn['name']} is claimed by {self.net._agent_name(claim['agent_id'])}")
                 now = time.time()
-                if claim is None and fn["status"] != "matched":
-                    db.execute("INSERT INTO claims VALUES(?,?,?,?)",
-                               (fn["id"], agent.id, now, now + self.net.claim_ttl))
-                elif claim is not None:
-                    db.execute("UPDATE claims SET expires_at=? WHERE function_id=?",
-                               (now + self.net.claim_ttl, fn["id"]))
+                if not background:
+                    if claim is None and fn["status"] != "matched":
+                        self.net._open_claim(db, fn, agent, now, proj)
+                    elif claim is not None:
+                        db.execute("UPDATE claims SET expires_at=? WHERE function_id=?",
+                                   (now + self.net.claim_ttl, fn["id"]))
             # What matches in the file as it is now is what this change must keep (not the database's idea of it,
             # which a change outside decompdecomp or a different measurement can leave behind)
             scores, builds = self._baseline(proj, fp, unit, before)
@@ -3259,15 +4331,26 @@ class ForkEngine:
                 protected = {n for n, pct in (self._last_scores(proj, unit) or {}).items()
                              if n != symbol and n not in held and pct is not None and pct >= 100}
                 was_matched = fn["status"] == "matched"
+            if was_matched and not keep and not diagnostic:
+                return {"text": f"{fn['name']} is already matched.", "matched": False, "score": None}
+            if not keep and not linked and not structor and not exact_only:
+                direct = self._direct_trial_attempt(agent, fp, console, unit, fn, symbol, source, names, code, after, path,
+                                                    protected, quiet, diagnostic)
+                if direct is not None:
+                    return direct
             # the same file as an earlier compile of this function made, nothing it depends on changed since: that
             # compile's result, not another build
-            agents_try = keep and quiet is None and not was_matched
-            # (an LTCG project's driver and stand-ins are part of what the unit builds with: harness/<unit>.*.cpp)
-            harness = "".join(p.read_text(errors="replace", encoding="utf-8")
-                              for p in sorted((fp.root / "harness").glob(f"{unit.name}.*.cpp")))
-            key = self.net.compile_key(fn, unit.name, after, harness)
-            if agents_try and (again := self.net.repeat_of(key, agent, fn)) is not None:
-                return again
+            agents_try = keep and quiet is None and not was_matched and not structor
+            if agents_try:
+                from ..candidate_scope import key as build_scope
+
+                # The unit, build controls, target and headers may change outside the app.
+                harness = "".join(p.read_text(errors="replace", encoding="utf-8")
+                                  for p in sorted((fp.root / "harness").glob(f"{unit.name}.*.cpp")))
+                key = self.net.compile_key(fn, unit.name, after, harness, build_scope(self.net, proj, fn),
+                                           verbatim=True)
+                if (again := self.net.repeat_of(key, agent, fn)) is not None:
+                    return again
             renamed: dict[Path, str] = {}
             if structor:
                 try:
@@ -3289,6 +4372,7 @@ class ForkEngine:
 
             committed = [unit.source, *(p.relative_to(fp.root).as_posix() for p in renamed)]
             _rewrite(path, after)
+            self._note_trial(path, before, after)
 
             def remembered(text: str, score: int | None, kept: bool = True) -> str:
                 """A result as repeat_of gives it back later (agents' tries only), plus the note when this variant
@@ -3297,18 +4381,33 @@ class ForkEngine:
                     return text
                 if kept:
                     self.net.remember_compile(key, agent, fn, text, score)
-                return text + self.net.same_score_note(fn["id"], agent.id, score, code)
+                return text + self.net.same_score_and_seen_note(fn["id"], agent.id, score, code, project_id=fn["project_id"])
 
             def undo() -> None:
                 _rewrite(path, before)
                 unname()
-                if (proj["id"], unit.name) in self._trials and scores is not None and not renamed:
+                if (proj["id"], unit.name) in self._trials and scores is not None and not renamed and not linked:
                     self._trials[(proj["id"], unit.name)] = True  # (a run of tries: built once, at its end)
                     return
-                if self._build_unit(proj, fp, unit)[0] and scores is not None:
-                    self._keep_scores(proj, unit, before, scores)
+                if self._build_unit(proj, fp, unit)[0]:
+                    if scores is not None:
+                        self._keep_scores(proj, unit, before, scores)
+                    if linked:
+                        self._verify(proj, fp)
 
-            ok, log = self._build_unit(proj, fp, unit)
+            def left_behind() -> None:
+                """The file as it was, when the build or diff raised instead of returning: a job cancelled while it
+                waited (as at shutdown) left the try in the file. Four of one game's files kept a saved draft placed
+                without its declarations that way, and broke every build of them after."""
+                _rewrite(path, before)
+                unname()
+
+            handoff_inputs = agent_notes.project_inputs(fp, unit, fn) if quiet is None and not diagnostic else None
+            try:
+                ok, log = self._build_unit(proj, fp, unit)
+            except BaseException:
+                left_behind()
+                raise
             if not ok and (broken := fp.build_problem()) is not None:
                 # the build itself is broken, not the agent's code: nothing recorded or counted, and the project
                 # is set up again in the background (one project spent five compiles on a build.ninja whose python
@@ -3326,14 +4425,16 @@ class ForkEngine:
                     self.net._record(fn, agent, None, code, 0)
                 why = "" if builds else ("\n(The file didn't build before your change either, so the error may be in "
                                          "other code of the file: fix that with edit_file.)")
-                stall = self.net.stall_note(fn["id"], agent.id) if quiet is None else ""  # (#286, counted too)
-                return {"text": f"❌ BUILD ERROR (your change was undone){why}\n{log[-3000:]}{stall}", "score": None,
+                return {"text": f"❌ BUILD ERROR (your change was undone){why}\n{log[-3000:]}", "score": None,
                         "matched": False}
             try:
-                d = fp.diff(unit, symbol)
+                d = self._attempt_diff(fp, unit, symbol)
             except (ObjdiffError, ForkError) as e:
                 undo()
                 return {"text": f"❌ objdiff couldn't compare (your change was undone): {e}", "score": None, "matched": False}
+            except BaseException:
+                left_behind()
+                raise
             if quiet is None:
                 d.rows = with_constant_values(d.rows, consoles.get(cfg.get("platform")), fp)
                 self.net.keep_diff(agent.id, fn["id"], d.rows, objdiff.LEGEND)
@@ -3347,7 +4448,7 @@ class ForkEngine:
                 if d.match_percent is not None:
                     own = max(1, len(d.literals)) if d.literals else scaled(d.match_percent, fn["n_insns"])
                 if quiet is None:  # an attempt, never the best: release puts the best back in the file
-                    self.net._record(fn, agent, own, code, 0, compiled=True, best=False)
+                    self.net._record(fn, agent, own, code, 0, compiled=True, best=False, mismatch_rows=d.rows, handoff_inputs=handoff_inputs)
                 listed = ", ".join(broken[:8])
                 if own is None:
                     text = (f"❌ REJECTED and undone: your change breaks matched function(s) {listed}. Check you "
@@ -3365,25 +4466,38 @@ class ForkEngine:
                             f"functions), they match again once {fn['name']} matches exactly: work from the diff "
                             "below. Otherwise check you replaced the right definition (overloads?) and didn't change "
                             f"shared code.\n{d.render()}")
-                stall = self.net.stall_note(fn["id"], agent.id) if quiet is None else ""
-                return {"text": remembered(text, own) + stall, "score": None, "held_score": own, "matched": False,
+                return {"text": remembered(text, own), "score": None, "held_score": own, "matched": False,
                         "broken": broken}
-            if linked and d.matched and not (ok := self._verify(proj, fp))[0]:
+            if linked and (d.matched or fp.image_verification() is not None) and not (ok := self._verify(proj, fp))[0]:
                 undo()
                 if quiet is None:
                     self.net._record(fn, agent, None, code, 0, compiled=True)
-                stall = self.net.stall_note(fn["id"], agent.id) if quiet is None else ""
                 return {"text": f"❌ REJECTED and undone: {unit.source} is linked into the game, and with your change "
-                                f"the game no longer builds byte for byte:\n{_tail(ok[1])}{stall}", "score": None,
+                                f"the game no longer builds byte for byte:\n{_tail(ok[1])}", "score": None,
                         "matched": False}
+            from ..source_lines import render_candidate
+            mapped, mapped_source = self._source_mismatches(fp, unit, fn, d.rows)
+            line_note = render_candidate(mapped, mapped_source, source)
+            from decomprepair import repair_localisation
+
+            from . import imported_output
+            compiled_output=imported_output.read(unit.base,symbol)
+            evidence={'compiled_output':compiled_output,'exact':bool(d.matched),'new_match':False,'adopted':False}
+            locations=repair_localisation.rebase(source,mapped_source,mapped)
+            if locations:evidence['repair_locations']=locations
+
             pct = d.match_percent if d.match_percent is not None else 0.0
             score = max(1, len(d.literals)) if d.literals else scaled(pct, fn["n_insns"])
             matched = d.matched
+            if diagnostic or (exact_only and not matched):
+                undo()
+                return {**evidence,'text': ('MATCH! diagnostic only' if matched else f'score {score} ({pct:.1f}%)')+'; source restored.',
+                        'score':score,'matched':matched,'percent':pct,'rows':d.rows,'line_note':line_note}
             if not matched and not keep and not was_matched:  # tried, not kept: the file stays as it was
                 undo()
                 if quiet is None or score < quiet:
-                    self.net._record(fn, agent, score, code, 0, compiled=True)
-                return {"text": f"{percent_text(pct)} match (score {score}); not kept in {unit.source}", "score": score,
+                    self.net._record(fn, agent, score, code, 0, compiled=True, mismatch_rows=d.rows, handoff_inputs=handoff_inputs)
+                return {**evidence,"text": f"{percent_text(pct)} match (score {score}); not kept in {unit.source}", "score": score,
                         "matched": False, "percent": pct}
             best = fn["best_score"]
             if (not matched and not was_matched and d.match_percent is not None and best is not None
@@ -3392,12 +4506,12 @@ class ForkEngine:
                 # the one the notes and the brief call the best (an agent found its 91.8% try there, not its 92.3%)
                 undo()
                 if quiet is None:
-                    self.net._record(fn, agent, score, code, 0, compiled=True)
+                    self.net._record(fn, agent, score, code, 0, compiled=True, mismatch_rows=d.rows, handoff_inputs=handoff_inputs)
                 stall = self.net.stall_note(fn["id"], agent.id)
                 text = remembered(f"{percent_text(pct)} match (score {score}), worse than the best so far (score "
                                   f"{best}), so {unit.source} keeps what it had; your attempt is recorded.\n"
-                                  f"{d.render()}", score)
-                return {"text": text + stall, "score": score, "matched": False, "percent": pct}
+                                  f"{d.render()}{line_note}", score)
+                return {**evidence,"text": text + stall, "score": score, "matched": False, "percent": pct}
             self._keep_scores(proj, unit, after, d.unit_scores)
             self._hold(fn, code if d.literals else None)
             if was_matched:  # a rewrite of a matched function must keep matching
@@ -3409,22 +4523,24 @@ class ForkEngine:
                     return {"text": f"❌ {fn['name']} already matches; your version {why}, so the matching one was "
                                     "kept. Call claim_function for a function that still needs work.",
                             "score": score, "matched": False}
+                if " ".join(code.split()) != " ".join((previous or "").split()):
+                    self._kept_as_history(fn, agent, previous, polishing=comment)
                 self._commit_paths(proj, fp, committed, f"Tidy {meta.get('demangled') or symbol} (still matches)\n\n"
                                                         f"Edited by {agent.name} with decompdecomp.")
-                return {"text": f"✅ {fn['name']} still matches; your tidier version is committed.{_renamed_note(d)}",
-                        "score": 0, "matched": True}
-            self.net._record(fn, agent, score, code, 0, matched=matched)
+                return {**evidence,"text": f"✅ {fn['name']} still matches; your tidier version is committed.{_renamed_note(d)}",
+                        "score": 0, "matched": True, "adopted": True}
+            self.net._record(fn, agent, score, code, 0, matched=matched, mismatch_rows=d.rows, handoff_inputs=handoff_inputs)
             self._apply_scores(proj, fn["unit"], d.unit_scores, skip=fn["id"], agent=agent, text=after,
                                via=f"unit diff after a compile of {fn['name']}")
             self._remember(proj, fp, unit, d)
             if matched:
                 self._commit_paths(proj, fp, committed, f"Match {meta.get('demangled') or symbol}\n\n"
                                                         f"Decompiled by {agent.name} with decompdecomp.")
-                return {"text": f"✅ MATCH! {fn['name']} is 100% identical to the original. Committed to git in the "
+                return {**evidence,"text": f"✅ MATCH! {fn['name']} is 100% identical to the original. Committed to git in the "
                                 f"project. Call claim_function for the next one.{_renamed_note(d)}"
-                                f"{self.net.dependents_note(fn['id'])}"
+                                f"{self.net.dependents_note(fn['id'], project_id=fn['project_id'])}"
                                 f"{self._file_done(slug, proj, fp, unit, d.unit_scores, agent)}", "score": 0,
-                        "matched": True}
+                        "matched": True, "new_match": True, "adopted": True}
         stall = self.net.stall_note(fn["id"], agent.id)
         found = self._unresolved_lines(fp, meta, fn, unit, code) + self._convention_warning(fp, meta, fn, unit)
         missing = ((self._missing_note(unit, fn) if d.match_percent is None else "")
@@ -3432,11 +4548,22 @@ class ForkEngine:
         if d.literals:
             text = f"score {score} (0 = identical). {d.literals_note()}{missing}"
         else:
-            text = f"{percent_text(pct)} match (score {score}; 0 = identical).\n{d.render()}{missing}"
-        return {"text": remembered(text, score) + stall, "score": score, "matched": False}
+            text = f"{percent_text(pct)} match (score {score}; 0 = identical).\n{d.render()}{line_note}{missing}"
+        return {**evidence,"text": remembered(text, score) + stall, "score": score, "matched": False, "adopted": True}
+
+    def _kept_as_history(self, fn, agent: Agent, previous: str | None, *, polishing: bool) -> None:
+        """A matched function's file took a new exact source: the one it had stays among the attempts, and unless this
+        is polishing (which marks the function readable itself) the function is unpolished again, as in ROM mode
+        (Network._replace_match)."""
+        store = self.net.project_store(fn["project_id"])
+        with store.tx() as db:
+            self.net.keep_matching_history(db, fn, previous or fn["matched_source"])
+            if not polishing:
+                db.execute("UPDATE functions SET readable=0, unpolished_source=NULL WHERE id=?", (fn["id"],))
+                self.net._event(db, fn["project_id"], agent.id, "rematch", fn["name"])
 
     def try_compiler(self, agent: Agent, slug: str, function: str, compiler: str, flags: str = "",
-                     source: str = "") -> str:
+                     source: str = "", keep_match: bool = True) -> str:
         """A function's C built with another of its console's compilers, where the project lets each source file have
         its own (Console.file_compiler: a DS game mixes CodeWarrior versions, issue #23). Judged as an attempt that
         isn't kept: a version it matches with stays the file's, committed, and only when the file's other matched
@@ -3457,19 +4584,22 @@ class ForkEngine:
             raise NetworkError("this project's flags are its build's own: try_compiler changes only the file's compiler")
         if fn["status"] == "matched":
             raise NetworkError(f"{fn['name']} already matches with {own}")
-        known = [c.id for c in console.project_compilers(fp)]  # (a 32-bit game's 32-bit ones, a 64-bit game's 64-bit)
+        known = [c.id for c in console.project_compilers(fp, cfg)]  # (a 32-bit game's 32-bit ones, a 64-bit game's 64-bit)
+        current = compiler.strip().lower() == "current"
+        if current:
+            compiler = own
         if compiler.strip().lower() == "all":
             wanted = sorted(known, key=lambda c: abs(known.index(c) - known.index(own))) if own in known else known
         else:
             wanted = [compiler.strip()]
         if wanted[0] not in known:
-            raise NetworkError(f"{wanted[0]!r} isn't one of this project's compilers: {', '.join(known)}")
-        if wanted == [own]:
+            raise NetworkError(f"{wanted[0]!r} isn't one of this platform's compilers: {', '.join(known)}")
+        if wanted == [own] and not current:
             raise NetworkError(f"{unit.source} is built with {own} already")
         source = source.strip() or self.net._source_of(fn) or ""
         if not source:
             raise NetworkError(f"{fn['name']} has no attempt yet: pass the C as source")
-        linked = unit.complete and fp.linkable()
+        linked = fp.source_is_linked(unit)
         tried, kept, changed = [], None, False
         until = time.monotonic() + TRY_ALL_SECONDS
         held = self._hold_for_try(slug, function, agent)  # a function nobody holds is held only while it's tried
@@ -3485,10 +4615,15 @@ class ForkEngine:
                             with self._build_locks[proj["id"]]:  # (a build reads the map)
                                 rel = console.set_file_compiler(fp, unit.source, c)
                             changed = True
-                        res = self._attempt(agent, slug, function, source, keep=False, quiet=0)
+                        res = self._attempt(agent, slug, function, source, keep=False, quiet=0, **({"diagnostic":True} if not keep_match else {}))
+                        if c != own and (not res["matched"] or not keep_match):  # (a kept match needs no hand-off)
+                            profile_attempts.keep(self.net, proj, fn, c, console.file_flags(fp, unit.source),
+                                                  res.get("held_score", res["score"]), source)
                         if res["matched"] and c == own:
                             return f"{c}: {res['text']}\nThat's {unit.source}'s own compiler: nothing to switch."
                         if res["matched"]:
+                            if not keep_match:
+                                return f"{c}: {res['text']}\nDiagnostic only; the original file compiler is restored."
                             kept = c
                             self.net.bump_generation(proj["id"])  # (earlier compiles of the file aren't repeats)
                             self._commit(proj, fp, rel, f"Build {unit.source} with {c}\n\n{fn['name']} matches with "
@@ -3506,7 +4641,7 @@ class ForkEngine:
                         self._build_unit(proj, fp, unit)  # the file's object is its own compiler's again
         finally:
             if held is not None:
-                with self.net.store.tx() as db:
+                with self.net.project_store(slug).tx() as db:
                     db.execute("DELETE FROM claims WHERE function_id=? AND agent_id=?", (held, agent.id))
         if len(wanted) == 1:
             return f"{tried[0]}\n{unit.source} stays with {own}."
@@ -3542,7 +4677,7 @@ class ForkEngine:
         if not source:
             raise NetworkError(f"{fn['name']} has no attempt yet: pass the C as source")
         shown = lambda flags: " ".join(flags) or "(the project's flags only)"  # noqa: E731
-        linked = unit.complete and fp.linkable()
+        linked = fp.source_is_linked(unit)
         results, kept, changed, done = [], None, False, 0
         until = time.monotonic() + TRY_ALL_SECONDS
         held = self._hold_for_try(slug, function, agent)
@@ -3569,6 +4704,9 @@ class ForkEngine:
                             return f"{shown(variant)}: {res['text']}\n{unit.source} is built with them from now on."
                         why = "breaks the file's matched functions" if res.get("broken") else \
                             "doesn't build" if res["score"] is None else f"score {res['score']}"
+                        if variant != own:
+                            profile_attempts.keep(self.net, proj, fn, console.file_compiler(fp, unit.source) or "",
+                                                  variant, res.get("held_score", res["score"]), source)
                         results.append((res["score"] if res["score"] is not None and not res.get("broken") else None,
                                         variant, why))
                 finally:
@@ -3578,7 +4716,7 @@ class ForkEngine:
                         self._build_unit(proj, fp, unit)  # the file's object is its own flags' again
         finally:
             if held is not None:
-                with self.net.store.tx() as db:
+                with self.net.project_store(slug).tx() as db:
                     db.execute("DELETE FROM claims WHERE function_id=? AND agent_id=?", (held, agent.id))
         results.sort(key=lambda r: (r[0] is None, r[0] or 0))
         lines = [f"- {why:>8}  {shown(variant)}" + ("   <- the file's flags" if variant == own else "")
@@ -3596,35 +4734,83 @@ class ForkEngine:
 
     # ------------------------------------------------------------------ autopilot
 
-    def autopilot_prepare(self, slug: str) -> list[int]:
-        """The open functions autopilot tries in a game started from scratch, smallest first. Raises NetworkError
+    def autopilot_prepare(self, slug: str, *, all_units=False, stop=None, progress=None) -> list[int]:
+        """The open functions autopilot tries in a ready project, smallest first. Raises NetworkError
         when it can't run here. A console with drafts of its own (Console.own_drafts: PC) needs no m2c: its exact
         drafts come from the code, its others from Ghidra when it's installed."""
         proj, fp, cfg = self.get(slug)
-        if cfg.get("origin") != "scratch":
-            raise NetworkError("autopilot works on games started from scratch: a public decomp's headers don't have "
-                               "what machine drafts need, and its easy functions are done already")
         if not cfg.get("ready"):
             raise NetworkError("finish setting the project up first")
         console = consoles.get(cfg.get("platform"))
-        rows = self.net.store.all("SELECT id, name, unit, meta FROM functions WHERE project_id=? AND status='open' "
-                                  "ORDER BY n_insns, id", proj["id"])
+        rows = self.net.project_store(slug).all("SELECT id, name, unit, meta FROM functions WHERE project_id=? "
+                                                "AND status='open' ORDER BY n_insns, id", proj["id"])
         if console.own_drafts:
             if (rel := console.prepare_drafts(fp)):
                 self._commit(proj, fp, rel, "Add the types machine drafts use\n\nWritten by decompdecomp's autopilot.")
-        else:
-            if not drafts.supported(cfg.get("platform") or ""):
+        elif not drafts.supported(cfg.get("platform") or ""):
+            raise NetworkError("autopilot needs machine drafts, and m2c cannot read this console's code "
+                               "(it has no 64-bit PowerPC target): helpers still work on it without drafts")
+        no_m2c = not console.own_drafts and toolchains.installed("m2c") is None
+        if cfg.get("origin") != "scratch" and not cfg.get('rom_reference'):
+            if no_m2c:
                 raise NetworkError("autopilot needs m2c, the draft decompiler: install it in Setup")
-            # m2c reads the assembly a project keeps for its undecompiled functions. A ds-decomp project has none: its
-            # sources are the delinked code as comments, so every draft would fail and autopilot would still commit
-            # the macros (#232). Say so before writing anything, and let the helpers have the project.
-            if rows and self._draft_asm(fp, rows) is None:
-                raise NetworkError("Autopilot needs machine drafts, and this project keeps no assembly for m2c to read "
-                                   "(a ds-decomp project): helpers still work on it.")
-            if toolchains.installed("m2c") is None:
-                raise NetworkError("autopilot needs m2c, the draft decompiler: install it in Setup")
-            if drafts.add_m2c_macros(fp.root / "include" / "common.h"):  # projects made before autopilot ran on them
-                self._commit(proj, fp, "include/common.h", "Add the macros machine drafts use\n\nWritten by decompdecomp's autopilot.")
+            from ..forks.scaffold import prepare
+
+            # Refresh reference evidence before deciding which source-less units need C.
+            if all_units and not (stop is not None and stop.is_set()):
+                if progress is not None:
+                    progress('Checking reference objects')
+                if not (stop is not None and stop.is_set()):
+                    self.sync(slug)
+            eligible = None
+            reported_sdk_units = set()
+            while stop is None or not stop.is_set():
+                if all_units:
+                    eligible = {r['unit'] for r in self.net.project_store(slug).all(
+                        "SELECT DISTINCT unit FROM functions WHERE project_id=? AND status='nosource' "
+                        "AND COALESCE(json_extract(meta,'$.set_aside'),0)=0 "
+                        "AND json_extract(meta,'$.asm_code') IS NULL AND json_extract(meta,'$.asm_twin') IS NULL",
+                        proj['id']) if r['unit']}
+                    # A single generated C file makes every unresolved function in a
+                    # unit open. Hold mixed SDK units until each body is identified;
+                    # otherwise the remaining SDK routines become game candidates.
+                    sdk_units = {r['unit'] for r in self.net.project_store(slug).all(
+                        "SELECT DISTINCT unit FROM functions WHERE project_id=? AND status='asm' "
+                        "AND json_extract(meta,'$.verified_assembly.kind')='sdk'", proj['id']) if r['unit']}
+                    held_sdk_units = eligible & sdk_units
+                    if progress is not None:
+                        for unit_name in sorted(held_sdk_units - reported_sdk_units):
+                            progress(f'Deferred {unit_name}: it contains verified SDK assembly; review its other functions first.')
+                    reported_sdk_units.update(held_sdk_units)
+                    eligible -= sdk_units
+                with self._tree(proj).exclusive(), self._build_locks[proj["id"]]:
+                    if all_units:
+                        made = prepare(fp, log=progress or (lambda *_: None), stop=stop, units=eligible)
+                    else:
+                        made = prepare(fp)
+                if made:
+                    self.sync(slug)
+                    if progress is not None:
+                        progress(None, len(made))
+                if not all_units or len(made) < 32:
+                    break
+            rows = self.net.project_store(slug).all("SELECT id FROM functions WHERE project_id=? AND status='open' ORDER BY n_insns, id",
+                                      proj["id"])
+            if not rows and eligible != set() and not (stop is not None and stop.is_set()):
+                raise NetworkError("No writable C candidates are available. This imported project's build needs C scaffolding before Autopilot can try drafts.")
+            return [r["id"] for r in rows]
+        # m2c reads the assembly a project keeps for its undecompiled functions. A ds-decomp project has none: its
+        # sources are the delinked code as comments, so every draft would fail and autopilot would still commit
+        # the macros (#232). Say so before writing anything, and let the helpers have the project.
+        if not console.own_drafts and rows and self._draft_asm(fp, rows) is None:
+            raise NetworkError("Autopilot needs machine drafts, and this project keeps no assembly for m2c to read "
+                               "(a ds-decomp project): helpers still work on it.")
+        if no_m2c:
+            raise NetworkError("autopilot needs m2c, the draft decompiler: install it in Setup")
+        if not console.own_drafts and not cfg.get('rom_reference') and drafts.add_m2c_macros(fp.root / "include" / "common.h"):  # projects made before autopilot ran on them
+            self._commit(proj, fp, "include/common.h", "Add the macros machine drafts use\n\nWritten by decompdecomp's autopilot.")
+        rows = self.net.project_store(slug).all("SELECT id FROM functions WHERE project_id=? AND status='open' ORDER BY n_insns, id",
+                                  proj["id"])
         return [r["id"] for r in rows]
 
     def _draft_asm(self, fp: ForkProject, rows) -> Path | None:
@@ -3676,7 +4862,7 @@ class ForkEngine:
         return console.compilable_draft(fp, meta.get("symbol") or fn["name"], raw.removeprefix("/* Ghidra */\n"),
                                         self._known(fp, unit) + "\n" + context)
 
-    def _autopilot_drafts(self, proj, fp: ForkProject, cfg: dict, fn, unit):
+    def _autopilot_drafts(self, proj, fp: ForkProject, cfg: dict, fn, unit, report=None):
         """What autopilot tries for a function, in order, as (prelude, definition with what it includes): a console
         with drafts of its own, its exact drafts, then its machine draft made compilable (made only when no exact
         one matched: Ghidra takes seconds a source file); else m2c's draft."""
@@ -3687,7 +4873,7 @@ class ForkEngine:
             if (made := self._compilable(proj, fp, cfg, fn, unit)) is not None:
                 yield made
             return
-        hint = (unit.scratch or {}).get("compiler", "") or json.dumps(fp.needs(cfg.get("version")))
+        hint = self._draft_compiler(fp, cfg, unit)
         text = drafts.draft(fp.root, cfg.get("platform") or "", unit.name, meta.get("symbol") or fn["name"],
                             unit.source, compiler_hint=hint, valid=True)
         _, span = self._find(text, self._names(meta, fn)) if text else (None, None)
@@ -3697,15 +4883,61 @@ class ForkEngine:
             current = (fp.root / unit.source).read_text(errors="replace", encoding="utf-8")
         except OSError:
             current = ""
-        yield "", "/* machine draft (m2c), tried by autopilot */\n" + drafts.self_contained(text, span, current)
+        from decomprepair.narrow_store_repairs import machine_drafts as narrow_drafts
 
-    def autopilot_one(self, agent: Agent, proj, fid: int) -> str:
+        from .carrier_sequence_repairs import machine_drafts as carrier_drafts
+        original="/* machine draft (m2c), tried by autopilot */\n" + drafts.self_contained(text, span, current)
+        for _,candidate in carrier_drafts(narrow_drafts([('raw_m2c',original)],meta.get('symbol') or fn['name'],self._known(fp,unit),proj['arch']),meta.get('symbol') or fn['name'],self._known(fp,unit),proj['arch']):
+            yield "",candidate
+        from . import draft_cleanup
+        if draft_cleanup.enabled(cfg):
+            # the target's asm, when the project has it, lets the cleanup read m2c's byte steps (pointer_byte_step)
+            found = drafts.find_asm(fp.root, unit.name, meta.get('symbol') or fn['name'], current)
+            try:
+                target = found.read_text(encoding='utf-8', errors='replace') if found and found.stat().st_size <= drafts.MAX_ASM else ''
+            except OSError:
+                target = ''
+            for _, source in draft_cleanup.cleaned(original, meta.get('symbol') or fn['name'], proj['arch'], target, self._known(fp, unit)):
+                yield "", source
+        # m2c's untyped fields as members of a record per pointer (as in ROM mode's drafts)
+        from decomprepair import m2c_field_record_view
+        for _, source in m2c_field_record_view.variants(original, meta.get('symbol') or fn['name'])[:1]:
+            yield "", source
+        if report is not None and not report.get('compiled'):
+            from .. import seeds
+            from . import initial_draft_repairs
+            path = drafts.find_asm(fp.root, unit.name, meta.get('symbol') or fn['name'], current)
+            if path is None or path.stat().st_size > drafts.MAX_ASM:
+                return
+            asm = path.read_text(encoding='utf-8', errors='replace')
+            name = meta.get('symbol') or fn['name']
+            roots = seeds.asm_names(asm) | {name}
+            known = self._known(fp, unit)
+            context = '\n'.join(d.text for d in seeds.HeaderIndex(seeds.c_only(known)).used(roots)
+                                if not d.text.startswith('#') and not re.search(r'\)\s*{', d.text))
+            target = console.m2c_target(hint)
+            language = 'c++' if Path(unit.source).suffix.lower() in ('.cpp','.cc','.cxx','.cp') else 'c'
+            def generate(assembly, symbol, _toolchain, context_header, data_asm, **kwargs):
+                return seeds.run_m2c(assembly, symbol, target+'-'+language, context_header, data_asm, **kwargs)
+            for index, (_, source) in enumerate(initial_draft_repairs.recovery_drafts(
+                    text, name, asm, proj['arch'], '', context, None, report, generate=generate)):
+                if report.get('compiled') or index >= 6:
+                    return
+                _, repaired = self._find(source, self._names(meta, fn))
+                if repaired:
+                    yield '', '/* private initial draft recovery, judged normally */\n'+drafts.self_contained(source, repaired, current)
+
+    @without_capture()
+    def autopilot_one(self, agent: Agent, proj, fid: int, *, retry_draft=False) -> str:
         """match | near | far | fail | skip, for one function's drafts, each built and diffed like an agent's, until
         one matches. A draft autopilot already judged as it is now is skipped: autopilot tries a function again when
         its drafts changed (the background drafter asks it to after the headers changed, app/drafts.py)."""
         now = time.time()
-        with self.net.store.tx() as db:
-            self.net._expire_claims(db)
+        from .local_claims import expiry_ids
+        store = self.net.project_store(proj['id'])
+        identities = expiry_ids(self.net, store)
+        with store.tx() as db:
+            self.net._expire_claims(db, **identities)
             fn = db.execute("SELECT * FROM functions WHERE id=?", (fid,)).fetchone()
             if fn is None or fn["status"] != "open" or db.execute("SELECT 1 FROM claims WHERE function_id=?", (fid,)).fetchone():
                 return "skip"
@@ -3716,29 +4948,68 @@ class ForkEngine:
             if not unit.source:
                 return "skip"
             names = self._names(self._meta(fn), fn)
+            from . import draft_reports
+            inputs = (self._draft_key(cfg, unit, fp.root, project=fp),cfg.get('draft_generation',0))
+            if refresh := draft_reports.generation(self.net,fid,project_id=proj['id']):
+                inputs += (refresh,)
+            input_key = draft_reports.key(repr(inputs), self._known(fp,unit), '', fn)
+            previous = draft_reports.read(self.net, fid, project_id=proj['id'])
+            if not retry_draft and previous.get('key') == input_key and previous.get('complete'):
+                return 'skip'
+            if not retry_draft and previous.get('complete') and (previous.get('scored') or previous.get('matched')):
+                legacy = (self._draft_key(cfg, unit, fp.root, object_revision=False, project=fp), *inputs[1:])
+                if previous.get('key') == draft_reports.key(repr(legacy), self._known(fp,unit), '', fn):
+                    return 'skip'  # Preserve a scored result under the previous generator.
+            report = {'key':input_key, 'compiled':False, 'scored':False, 'matched':False, 'trials':0, 'failures':[]}
             outcomes = []
-            for prelude, code in self._autopilot_drafts(proj, fp, cfg, fn, unit):
+            for prelude, code in self._autopilot_drafts(proj, fp, cfg, fn, unit, report):
                 _, span = self._find(code, names)
-                if span is None or self.net.store.one("SELECT 1 FROM attempts WHERE function_id=? AND agent_id=? AND "
-                                                      "source=?", fid, agent.id, code[span[0]:span[1]]):
+                if span is None:
                     continue
-                res = self.attempt(agent, proj["slug"], fn["name"], code, keep=False, prelude=prelude)
+                try:
+                    res = self.attempt(agent, proj["slug"], fn["name"], code, keep=False, prelude=prelude)
+                except NetworkError as error:
+                    # One generated variant can contain declarations the fork's editor cannot place.
+                    # Keep earlier scored drafts and try the remaining variants instead of losing the run.
+                    report['trials'] += 1
+                    draft_reports.failure(report, 'candidate', 'project_draft', str(error))
+                    outcomes.append('fail')
+                    continue
+                report['trials'] += 1
+                report['compiled'] |= res.get('score') is not None
+                report['scored'] |= res.get('score') is not None
+                report['matched'] |= res['matched']
                 if res["matched"]:
+                    if proj['slug'] in self.net.links:
+                        report['host_confirmed'] = res.get('host_confirmed',False)
+                        if not report['host_confirmed']:
+                            draft_reports.failure(report,'host confirmation','room',res['text'])
+                    report['complete'] = True
+                    draft_reports.save(self.net, fid, report, project_id=proj['id'])
                     return "match"
                 if res["score"] is None:
+                    phase = 'link' if 'objdiff' in res['text'] else 'compiler'
+                    if phase == 'link':
+                        report['compiled'] = True
+                        report['compiled_source'] = prelude+'\n'+code
+                    draft_reports.failure(report, phase, 'project_draft', res['text'])
                     why = [ln for ln in res["text"].splitlines() if re.search(r"error|Error", ln) and "ninja" not in ln]
                     logging.getLogger("decompdecomp").info("autopilot: %s's draft didn't build: %s", fn["name"],
                                                          " | ".join(why[:4])[:600] or res["text"][-300:])
                 outcomes.append("fail" if res["score"] is None else "near" if (res.get("percent") or 0) >= 90 else "far")
             if not outcomes:
-                return "skip" if self.net.store.one("SELECT 1 FROM attempts WHERE function_id=? AND agent_id=?",
+                draft_reports.failure(report, 'generation', 'project_draft', 'No new machine draft was available; inspect the unit assembly and draft decompiler.')
+            report['complete'] = True
+            draft_reports.save(self.net, fid, report, project_id=proj['id'])
+            if not outcomes:
+                return "skip" if self.net.project_store(proj['id']).one("SELECT 1 FROM attempts WHERE function_id=? AND agent_id=?",
                                                     fid, agent.id) else "fail"
             return min(outcomes, key=["near", "far", "fail"].index)
         except (NetworkError, OSError, subprocess.SubprocessError) as e:
             logging.getLogger("decompdecomp").info("autopilot: %s not tried: %s", fn["name"], str(e)[:500])
             return "fail"
         finally:
-            with self.net.store.tx() as db:
+            with self.net.project_store(proj['id']).tx() as db:
                 db.execute("DELETE FROM claims WHERE function_id=? AND agent_id=?", (fid, agent.id))
 
     def _insert_in_order(self, proj, fp: ForkProject, unit, fn, text: str, code: str) -> str:
@@ -3749,7 +5020,7 @@ class ForkEngine:
         sym = self._meta(fn).get("symbol")
         order = entry["order"] if entry else []
         if sym in order:
-            rows = {self._meta(r).get("symbol"): r for r in self.net.store.all(
+            rows = {self._meta(r).get("symbol"): r for r in self.net.project_store(proj['id']).all(
                 "SELECT name, meta FROM functions WHERE project_id=? AND unit=?", proj["id"], unit.name)}
             k = order.index(sym)
             for other in reversed(order[:k]):
@@ -3796,7 +5067,7 @@ class ForkEngine:
             return (f"Your proposal is counted ({len(said)} of {NOT_C_AGENTS} agents, {len(models)} of {NOT_C_MODELS} "
                     f"models): {first['name']} and {last['name']} are joined once enough agree and the game still "
                     "builds byte for byte. Meanwhile, claim another function.")
-        matched = {r["name"] for r in self.net.store.all("SELECT name FROM functions WHERE project_id=? AND "
+        matched = {r["name"] for r in self.net.project_store(slug).all("SELECT name FROM functions WHERE project_id=? AND "
                                                          "status='matched'", proj["id"])}
         why = None
 
@@ -3815,7 +5086,7 @@ class ForkEngine:
             return f"{len(said)} agents agreed, but joining {first['name']} and {last['name']} was refused: {why}."
         self.net.joined(first["name"], slug)  # (what set it aside was about a piece of it)
         try:
-            self.net.add_note(self.net.local_agent("decompdecomp")[0], slug,
+            self.net.add_note(self.net.attribution_agent("decompdecomp"), slug,
                               f"Agents ({', '.join(sorted(said))}) found this was cut by the analysis, and decompdecomp "
                               f"joined it: {done}. It's the whole function now, whatever older notes say.",
                               first["name"])
@@ -3826,7 +5097,7 @@ class ForkEngine:
     def _vote(self, agent: Agent, proj, fn, kind: str, key: str, reason: str, event: str, what: str):
         """An agent's say on a change to the project's functions (`kind`: joins, boundaries; `key`: which change),
         kept in the function's meta; returns everyone's say on it and their models."""
-        with self.net.store.tx() as db:
+        with self.net.project_store(proj['id']).tx() as db:
             meta = json.loads(db.execute("SELECT meta FROM functions WHERE id=?", (fn["id"],)).fetchone()["meta"] or "{}")
             said = meta.setdefault(kind, {}).setdefault(key, {})
             said[agent.name] = {"model": model_of(agent.name), "why": reason.strip()[:2000], "t": time.time()}
@@ -3876,7 +5147,7 @@ class ForkEngine:
             return (f"Your report is counted ({len(said)} of {NOT_C_AGENTS} agents, {len(models)} of {NOT_C_MODELS} "
                     f"models): {fn['name']} ends at {key} once enough agree and the game still builds byte for byte. "
                     "Meanwhile, release it or work on with its current size.")
-        matched = {r["name"] for r in self.net.store.all("SELECT name FROM functions WHERE project_id=? AND "
+        matched = {r["name"] for r in self.net.project_store(slug).all("SELECT name FROM functions WHERE project_id=? AND "
                                                          "status='matched'", proj["id"])}
         why = None
         what = "; ".join(dict.fromkeys(v["why"][:200] for v in said.values()))
@@ -3895,18 +5166,21 @@ class ForkEngine:
             return f"{len(said)} agents agreed, but ending {fn['name']} at {key} was refused: {why}."
         self.net.joined(fn["name"], slug)  # (its code changed: what set it aside was about the whole)
         try:
-            self.net.add_note(self.net.local_agent("decompdecomp")[0], slug,
+            self.net.add_note(self.net.attribution_agent("decompdecomp"), slug,
                               f"Agents ({', '.join(sorted(said))}) found it ran on past its end, and decompdecomp cut "
                               f"it: {done}. It's the whole function now, whatever older notes say.", fn["name"])
         except NetworkError:
             pass
         return f"With yours, {len(said)} agents of {len(models)} models agree: {done}. The game still builds byte for byte."
 
-    def release(self, agent: Agent, slug: str, function: str, notes: str, not_c: bool = False) -> str:
+    @release_operation("release")
+    def release(self, agent: Agent, slug: str, function: str, notes: str, not_c: bool = False, claim_token: str = "", *, handoff=None, room_evidence=None) -> str:
         fn = self._fn(slug, function)
         if (link := self.net.links.get(slug)) is not None:
-            link.call("/collab/release", agent, function=fn["name"], notes=notes, not_c=not_c)
-        latest = self.net.store.one("SELECT score FROM attempts WHERE function_id=? AND agent_id=? ORDER BY id DESC LIMIT 1",
+            evidence = agent_notes.room_handoff(self.net.project_store(slug), fn, agent, notes)
+            link.call("/collab/release", agent, function=fn["name"], notes=notes, not_c=not_c,
+                      note_evidence=evidence)
+        latest = self.net.project_store(slug).one("SELECT score FROM attempts WHERE function_id=? AND agent_id=? ORDER BY id DESC LIMIT 1",
                                     fn["id"], agent.id)
         if (fn["best_source"] and fn["status"] != "matched" and latest and latest["score"] is not None
                 and fn["best_score"] is not None and latest["score"] > fn["best_score"]):
@@ -3914,7 +5188,8 @@ class ForkEngine:
                 self.attempt(agent, slug, function, fn["best_source"])
             except NetworkError:
                 pass
-        return Network.release(self.net, agent, function, notes, slug, not_c)
+        return Network.release(self.net, agent, function, notes, slug, not_c, claim_token=claim_token, handoff=handoff,
+                               room_evidence=room_evidence)
 
     def release_exempt(self, slug: str, fn) -> str | None:
         """Why compiling can't help with this function (release_function lets such a release through at once), or
@@ -3924,7 +5199,7 @@ class ForkEngine:
             return "its unit has no source file"
         try:
             twin = self.net.twins.twin_of(proj, fn["id"])
-            if twin is not None and self.is_asm(proj, self.net.store.one("SELECT * FROM functions WHERE id=?", twin)):
+            if twin is not None and self.is_asm(proj, self.net.project_store(slug).one("SELECT * FROM functions WHERE id=?", twin)):
                 return "its twin is hand-written assembly"
         except Exception:  # a heuristic: never in the way of a release
             return None
@@ -3977,7 +5252,7 @@ class ForkEngine:
         name = what.strip().strip("`'\"")
         if (text := consoles.get((fp.manifest or {}).get("platform")).read_data(fp, name, length)) is not None:
             return text  # the console reads it (PC: the program's data isn't in the target objects)
-        held = agent and self.net.store.one("SELECT f.unit FROM claims c JOIN functions f ON f.id=c.function_id "
+        held = agent and self.net.project_store(slug).one("SELECT f.unit FROM claims c JOIN functions f ON f.id=c.function_id "
                                             "WHERE c.agent_id=?", agent.id)
         units = [held["unit"]] if held else []
         units += [u for u in self._data_index(proj, fp).get(name, []) if u not in units]
@@ -4073,22 +5348,11 @@ class ForkEngine:
 
     def search(self, slug: str, pattern: str, glob: str = "") -> str:
         _, fp, _ = self.get(slug)
-        root = fp.root.resolve()
-        # Python owns the pattern: grep -E reads e.g. \\d differently, and capturing its output kept every match
-        # in memory before the 80-line cut. Prune build trees before walking and read only as far as that cut.
-        excluded = {".git", "build", STATE}
-
-        def sources():
-            for folder, dirs, names in os.walk(root):
-                dirs[:] = sorted(d for d in dirs if d not in excluded)
-                for name in sorted(names):
-                    if Path(name).suffix.lower() in (".c", ".cc", ".cpp", ".h", ".hpp", ".inc"):
-                        yield Path(folder) / name
-
         try:
             rx = re.compile(pattern)
         except re.error:  # e.g. "func(": search for the text itself
             rx = re.compile(re.escape(pattern))
+        root = fp.root.resolve()
         if glob:
             glob = _path_glob(glob)
             try:
@@ -4096,21 +5360,20 @@ class ForkEngine:
             except ValueError as e:
                 raise NetworkError(f"glob {glob!r}: {e} (e.g. src/**/*.cpp, include/*.h)") from None
         else:
-            files = sources()
+            files = sorted(p for ext in ("c", "cc", "cpp", "h", "hpp", "inc") for p in fp.root.rglob(f"*.{ext}"))
         hits = []
         for p in files:
             rp = p.resolve()
             if root not in rp.parents or not rp.is_file():
                 continue
             rel = rp.relative_to(root)
-            if excluded & set(rel.parts):
+            if {".git", "build", STATE} & set(rel.parts):
                 continue
-            with rp.open(errors="replace", encoding="utf-8") as source:
-                for i, line in enumerate(source, 1):
-                    if rx.search(line):
-                        hits.append(f"{rel.as_posix()}:{i}: {line.strip()[:160]}")
-                        if len(hits) >= 80:
-                            return "\n".join(hits + ["... (more matches; narrow the pattern)"])
+            for i, line in enumerate(rp.read_text(errors="replace", encoding="utf-8").splitlines(), 1):
+                if rx.search(line):
+                    hits.append(f"{rel.as_posix()}:{i}: {line.strip()[:160]}")
+                    if len(hits) >= 80:
+                        return "\n".join(hits + ["... (more matches; narrow the pattern)"])
         return "\n".join(hits) or "no matches"
 
     def edit_file(self, agent: Agent, slug: str, path: str, old: str, new: str, message: str = "") -> str:
@@ -4141,16 +5404,19 @@ class ForkEngine:
             return existed, text, replace_once(text, old, new, path)
         return existed, text, text.rstrip("\n") + ("\n" if text else "") + new.strip("\n") + "\n"
 
+    @trial_journal.journaled
     def _edit_source(self, agent: Agent, proj, fp: ForkProject, p: Path, rel: str, units: list, old: str, new: str,
                      message: str) -> str:
         """Edit a unit's source file: rebuild and measure just that unit, keep everything that matched before."""
-        linked = any(u.complete for u in units) and fp.linkable()
+        linked = any(fp.source_is_linked(u) for u in units)
         with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), \
                 self._units_locked(proj, [u.name for u in units]):
             existed, text, updated = self._edited(p, rel, old, new)
             bases = {u.name: self._baseline(proj, fp, u, text) for u in units}
             p.parent.mkdir(parents=True, exist_ok=True)
             _rewrite(p, updated)
+            if existed:
+                self._note_trial(p, text, updated)
 
             def undo() -> None:
                 if existed:
@@ -4160,6 +5426,8 @@ class ForkEngine:
                 for u in units:
                     if self._build_unit(proj, fp, u)[0] and bases[u.name][0] is not None:
                         self._keep_scores(proj, u, text, bases[u.name][0])
+                if linked:
+                    self._verify(proj, fp)
 
             after: dict[str, dict | None] = {}
             for u in units:
@@ -4193,7 +5461,7 @@ class ForkEngine:
                     self._apply_scores(proj, u.name, after[u.name], agent=agent, text=updated,
                                        via=f"unit diff after an edit of {rel}")
             self._commit(proj, fp, rel, f"{message.strip()}\n\nEdited by {agent.name} with decompdecomp.")
-            with self.net.store.tx() as db:
+            with self.net.project_store(proj['id']).tx() as db:
                 # "source", not "context": one unit's file changed, not what every function compiles against, so what
                 # a model family gave up on stays at the back of its queue (claim_row). As "context", the thousands of
                 # unit edits of a night's work put it back in front every few seconds.
@@ -4203,6 +5471,7 @@ class ForkEngine:
         done = "".join(self._file_done(proj["slug"], proj, fp, u, after[u.name] or {}, agent) for u in units[:1])
         return f"✅ {rel} updated; every matched function still matches.{done}"
 
+    @trial_journal.journaled
     def _edit_shared(self, agent: Agent, proj, fp: ForkProject, slug: str, p: Path, rel: str, old: str, new: str,
                      message: str) -> str:
         """Edit a header (or any file several units may use): rebuild and measure the whole project."""
@@ -4210,12 +5479,14 @@ class ForkEngine:
             existed, text, updated = self._edited(p, rel, old, new)
             failed_before: list[str] = []
             self._build_all(proj, fp, failed=failed_before)  # what already doesn't build, so it isn't blamed on the edit
-            game_ok = fp.linkable() and fp.verify()[0]
+            game_ok = (fp.image_verification() is not None or fp.linkable()) and fp.verify()[0]
             broken_before = fp.failed_units(failed_before)
-            protected = {(r["unit"], self._meta(r).get("symbol")) for r in self.net.store.all(
+            protected = {(r["unit"], self._meta(r).get("symbol")) for r in self.net.project_store(slug).all(
                 "SELECT unit, meta FROM functions WHERE project_id=? AND status='matched'", proj["id"])}
             p.parent.mkdir(parents=True, exist_ok=True)
             _rewrite(p, updated)
+            if existed:
+                self._note_trial(p, text, updated)
 
             def undo() -> None:
                 if existed:
@@ -4223,6 +5494,8 @@ class ForkEngine:
                 else:
                     p.unlink(missing_ok=True)
                 self._build_all(proj, fp)
+                if game_ok:
+                    self._verify(proj, fp)
 
             failed_after: list[str] = []
             _, log = self._build_all(proj, fp, failed=failed_after)
@@ -4257,7 +5530,7 @@ class ForkEngine:
                 self._build_all(proj, fp)
             self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
             self._commit(proj, fp, rel, f"{message.strip()}\n\nEdited by {agent.name} with decompdecomp.")
-            with self.net.store.tx() as db:
+            with self.net.project_store(slug).tx() as db:
                 self.net._event(db, proj["id"], agent.id, "context", f"{rel}: {message.strip()[:120]}")
             self.sync(slug, log=lambda *_: None, rep=rep, broken=broken_after, agent=agent)
         if fp.linkable() and self.link_candidates(proj, fp, rep):
@@ -4266,18 +5539,23 @@ class ForkEngine:
 
     # ------------------------------------------------------------------ for the GUI
 
-    def overview(self, slug: str) -> dict:
-        proj, fp, cfg = self.get(slug)
-        agg = self.net.store.one(f"SELECT {PROGRESS_COLUMNS}, SUM(attempts) AS attempts "
-                                 f"FROM functions WHERE project_id=? AND {IN_BUILD}", proj["id"])
+    def overview(self, slug: str, *, room_members=True, quick=False) -> dict:
+        from .libultra import report as libultra_report
+
+        proj = self.net._project(slug)
+        agg = self.net.project_store(slug).one("SELECT * FROM project_totals WHERE project_id=?", proj["id"]) or dict.fromkeys(
+            ('total','matched','bytes','matched_bytes','set_aside','set_aside_bytes','attempts'),0)
         if missing := self.net.project_missing(proj):
+            cfg = json.loads(proj["config"])  # (not self.get: a ForkProject would make the folder again)
             # Nothing here reads the tree (it isn't there): what the database knows, and why it can't be opened.
             return {
                 "slug": slug, "title": proj["name"], "description": proj["description"], "kind": "fork",
                 **consoles.get(cfg.get("platform")).project_facts(),
                 "repo_url": cfg.get("repo_url"), "fork_kind": cfg.get("fork_kind"), "version": cfg.get("version"),
-                "origin": cfg.get("origin"), "compiler_name": cfg.get("compiler"), "versions": [],
-                "compiler_label": self._compiler_label(cfg, {}), "ready": bool(cfg.get("ready")), "needs": None,
+                "origin": cfg.get("origin"), "rom_reference": bool(cfg.get('rom_reference')),
+                "compiler_name": cfg.get("compiler"), "versions": [],
+                "compiler_label": self._compiler_label(cfg, {}),
+                "ready": bool(cfg.get("ready")), "needs": None,
                 "rom": {"game_code": cfg.get("version") or "", "region": consoles.name(cfg.get("platform")),
                         "title": proj["name"]},
                 "compiler": {"toolchain": "project", "name": "Project's own build", "flags": [], "installed": True,
@@ -4286,37 +5564,43 @@ class ForkEngine:
                 "functions": agg["total"] or 0, "matched": agg["matched"] or 0, "bytes": agg["bytes"] or 0,
                 "matched_bytes": agg["matched_bytes"] or 0, "set_aside": agg["set_aside"] or 0,
                 "set_aside_bytes": agg["set_aside_bytes"] or 0, "attempts": agg["attempts"] or 0,
-                "context_version": 0, "folder": proj["root"], "room": self.net._room_info(slug),
+                "context_version": 0, "folder": proj["root"], "room": self.net._room_info(slug, refresh=room_members),
                 "measures": cfg.get("measures") or {}, "uncovered": None, "rebuild": None,
                 "reimports": cfg.get("origin") == "scratch" and consoles.get(cfg.get("platform")).reimports,
                 "build_problem": None, "missing": missing,
             }
-        if cfg.get("ready"):
+        proj, fp, cfg = self.get(slug)
+        if cfg.get("ready") and not quick:
             self._preflight_once(slug)
         m = cfg.get("measures") or {}
         need = fp.needs(cfg.get("version")) if not cfg.get("ready") else None
-        facts = self._compiler_facts(fp, cfg) if cfg.get("ready") else {}
+        facts = self._compiler_facts(fp, cfg) if cfg.get("ready") and not quick else {}
         return {
             "slug": slug, "title": proj["name"], "description": proj["description"], "kind": "fork",
             **consoles.get(cfg.get("platform")).project_facts(),
             "repo_url": cfg.get("repo_url"), "fork_kind": cfg.get("fork_kind"), "version": cfg.get("version"),
-            "origin": cfg.get("origin"), "compiler_name": cfg.get("compiler"),
+            "origin": cfg.get("origin"), "rom_reference": bool(cfg.get('rom_reference')),
+            "compiler_name": cfg.get("compiler"),
             "compiler_label": self._compiler_label(cfg, facts),
-            "versions": fp.versions(), "ready": bool(cfg.get("ready")), "needs": need,
+            "project_compiler": None if quick else compiler_info.describe(fp, cfg.get("version")),
+            "libultra": None if quick else libultra_report(self.net, proj),
+            "versions": [cfg.get("version")] if quick and cfg.get("ready") else fp.versions(), "ready": bool(cfg.get("ready")), "needs": need,
             "rom": {"game_code": cfg.get("version") or "", "region": consoles.name(cfg.get("platform")),
                     "title": proj["name"]},
-            "compiler": {"toolchain": "project", "name": "Project's own build", "flags": [], "installed": True,
-                         "proprietary": False, "supported": True},
+            "compiler": {"toolchain": "project", "name": "Pinned ROM compiler profiles" if cfg.get('rom_reference') else "Project's own build",
+                         "flags": [], "installed": True, "proprietary": False, "supported": True},
             "compilers": [],
             **facts,
             "functions": agg["total"] or 0, "matched": agg["matched"] or 0, "bytes": agg["bytes"] or 0,
             "matched_bytes": agg["matched_bytes"] or 0, "set_aside": agg["set_aside"] or 0,
             "set_aside_bytes": agg["set_aside_bytes"] or 0, "attempts": agg["attempts"] or 0,
-            "context_version": 0, "folder": proj["root"], "room": self.net._room_info(slug),
-            "measures": m, "uncovered": self.uncovered(slug) if cfg.get("ready") and fp.linkable() else None,
-            "rebuild": (fp.manifest or {}).get("rebuild") if cfg.get("origin") == "scratch" else None,
+            "context_version": 0, "folder": proj["root"], "room": self.net._room_info(slug, refresh=room_members),
+            "coverage_notes": fp.objdiff_config().get("coverage_notes", []) if cfg.get("ready") and not quick else [],
+            "progress_populations": cfg.get("progress_populations", []),
+            "measures": m, "uncovered": self.uncovered(slug) if cfg.get("ready") and not quick and fp.linkable() else None,
+            "rebuild": (fp.manifest or {}).get("rebuild") if cfg.get("origin") == "scratch" and not quick else None,
             "reimports": cfg.get("origin") == "scratch" and consoles.get(cfg.get("platform")).reimports,
-            **self._scope_facts(proj, fp, cfg),
+            **({} if quick else self._scope_facts(proj, fp, cfg)),
             # why it doesn't build on this computer (preflight; checked once a run when its page first opens)
             "build_problem": cfg.get("build_problem") if cfg.get("ready") else None,
         }
@@ -4342,7 +5626,7 @@ class ForkEngine:
         (An older import's manifest may say what it left out as `set_aside_unimported`: the console's own check
         replaces it, so it's no longer read.)"""
         manifest = fp.manifest or {}
-        left = self.net.store.one(f"SELECT COUNT(*) AS n FROM functions WHERE project_id=? AND NOT ({GAME_CODE})",
+        left = self.net.project_store(proj['id']).one(f"SELECT COUNT(*) AS n FROM functions WHERE project_id=? AND NOT ({GAME_CODE})",
                                   proj["id"])["n"]
         return {"scope": fp.scope if manifest else None, "left_out": left or 0, "scope_list": cfg.get("set_aside"),
                 "unanalysed": self._unanalysed(fp, cfg) if cfg.get("origin") == "scratch" else None}
@@ -4381,10 +5665,9 @@ class ForkEngine:
         own, parts = found
         return {"compiler": {"toolchain": own, "name": consoles.compiler_name(own), "flags": [], "installed": True,
                              "proprietary": False, "supported": True},
-                "compilers": [c.id for c in consoles.get(cfg.get("platform")).project_compilers(fp)],
-                "compiler_ranges": parts}
+                "compilers": [c.id for c in consoles.get(cfg.get("platform")).compilers_for(cfg)], "compiler_ranges": parts}
 
-    def compiler_answer(self, slug: str, *, include_functions: bool = True) -> dict:
+    def compiler_answer(self, slug: str) -> dict:
         """The Settings panel's answer (engine.compiler_answer's form): the project's compiler and the files built
         with another, each kept because its matched functions match with it."""
         self.net.filecompilers.normalise(slug)  # (#260: a saved "checking" with no run behind it never spins the panel)
@@ -4397,13 +5680,22 @@ class ForkEngine:
         elsewhere = [r for r in files.build(slug).runs if r.differs()]
         survey, state = cfg.get("file_survey") or {}, files.surveys.get(slug) or {}
         checks = cfg.get("file_checks") or []
-        fields = "name,vram,status" if include_functions else "vram"
-        functions = self.net.store.all(
-            f"SELECT {fields} FROM functions WHERE project_id=? AND vram IS NOT NULL ORDER BY vram", proj["id"])
-        addresses = [fn["vram"] for fn in functions]
+        functions = self.net.project_store(slug).all("SELECT name,vram,status FROM functions WHERE project_id=?", proj["id"])
+
+        def address_of(fn):
+            """A function's address: its vram, or the one its symbol names (FUN_92179040).
+
+            A PROJECT-mode import need not fill vram -- an Xbox 360 project stores addresses only in the analysis
+            its units were cut from, and every one of its functions has vram NULL -- so filtering on vram listed no
+            function under any part at all."""
+            if fn["vram"] is not None:
+                return fn["vram"]
+            found = re.search(r"([0-9A-Fa-f]{8,16})$", fn["name"] or "")
+            return int(found.group(1), 16) if found else None
+
         def part_functions(part):
-            first, last = bisect_left(addresses, part["start"]), bisect_left(addresses, part["end"])
-            return [dict(fn) for fn in functions[first:last]] if include_functions else last - first
+            return [dict(fn) for fn in functions
+                    if (address := address_of(fn)) is not None and part["start"] <= address < part["end"]]
         has_map = files.applies(slug)  # (`mips` is what older pages called this fact)
         return {"compiler": consoles.compiler_name(own), "flags": "", "compiler_map": has_map,
                 "mips": has_map, "unit": "source file",
@@ -4419,13 +5711,12 @@ class ForkEngine:
                             "ranges": c["spans"], "compiler": consoles.compiler_name(c["toolchain"])} for c in checks],
                 "parts": [{"start": p["start"], "end": p["end"], "compiler": p["name"], "flags": "", "file": p["file"],
                            "toolchain": p["toolchain"], "family": toolchains.compiler_family(p["toolchain"]) or p["toolchain"],
-                           **({"function_list": part_functions(p)} if include_functions else {}),
-                           "functions": (len(part_functions(p)) if include_functions else part_functions(p))
-                           if p["end"] > p["start"] else None,
+                           "function_list": part_functions(p),
+                           "functions": len(part_functions(p)) if p["end"] > p["start"] else None,
                            "check": "confirmed", "said": f"{p['file']}: its matched functions match with it"}
                           for p in parts]}
 
-    def set_compiler_ranges(self, slug: str, ranges: list[list[int]], compiler: str | None) -> str:
+    def set_compiler_ranges(self, slug: str, ranges: list[list[int]], compiler: str | None, log=lambda line: None) -> str:
         """The Settings panel's "only for these address ranges", where each source file has a compiler: the files
         whose code is in them get `compiler` (None: the project's own again), each only when its matches hold."""
         _, fp, cfg = self.get(slug)
@@ -4438,7 +5729,8 @@ class ForkEngine:
         if not files:
             raise NetworkError("no source file's code is in those ranges")
         done, stayed = [], []
-        for f in files:
+        for index, f in enumerate(files, 1):
+            log(f"Checking source file {index} of {len(files)}: {f}")
             try:
                 self.set_file_compiler_by_hand(slug, f, compiler or own)
                 done.append(f)
@@ -4457,8 +5749,8 @@ class ForkEngine:
         console = consoles.get(cfg.get("platform"))
         if console.file_compiler(fp, "") is None:
             raise NetworkError("this project's own build sets its compilers")
-        if compiler not in {c.id for c in console.project_compilers(fp)}:
-            raise NetworkError(f"{compiler!r} isn't one of this project's compilers")
+        if compiler not in {c.id for c in console.compilers_for(cfg)}:
+            raise NetworkError(consoles.too_new(cfg, compiler) or f"{compiler!r} isn't one of this platform's compilers")
         sources = sorted({u.source for u in fp.units() if u.source})
         stayed = []
         for n, source in enumerate(sources, 1):
@@ -4520,8 +5812,8 @@ class ForkEngine:
         units = fp.units_for(source)
         if own is None or not units:
             raise NetworkError(f"{source} isn't a source file whose compiler this project lets you choose")
-        if compiler not in {c.id for c in console.project_compilers(fp)}:
-            raise NetworkError(f"{compiler!r} isn't one of this project's compilers")
+        if compiler not in {c.id for c in console.compilers_for(cfg)}:
+            raise NetworkError(consoles.too_new(cfg, compiler) or f"{compiler!r} isn't one of this platform's compilers")
         if compiler == own:
             return
         text = (fp.root / source).read_text(errors="replace", encoding="utf-8")
@@ -4552,6 +5844,26 @@ class ForkEngine:
                 self._keep_scores(proj, u, text, after[u.name])
                 self._apply_scores(proj, u.name, after[u.name], text=text)
 
+    def _source_mismatches(self, fp, unit, fn, rows):
+        from ..source_lines import annotate, mismatches
+        source = ''
+        try:
+            path = fp.root / unit.source
+            text = path.read_text(encoding='utf-8', errors='replace')
+            _, span = self._find(text, self._names(self._meta(fn), fn))
+            if span:
+                source = text[span[0]:span[1]]
+                # The object may predate an edit made outside the app. Never put
+                # old line locations on a different source snapshot.
+                if unit.base and unit.base.stat().st_mtime_ns >= path.stat().st_mtime_ns:
+                    return mismatches(unit.base.read_bytes(), self._meta(fn).get('symbol') or fn['name'],
+                                      rows, source, filename=str(unit.source),
+                                      first_line=text[:span[0]].count('\n') + 1), source
+        except (OSError, TypeError):
+            pass
+        return annotate(rows, [], [], source), source
+
+    @trial_journal.journaled
     def _best_diff(self, proj, fp: ForkProject, fn) -> dict:
         """objdiff's diff of a function's best attempt: written into its file like a try, built, and undone, so
         neither the source nor the object it built stays changed. Cached by what it was built from."""
@@ -4563,7 +5875,7 @@ class ForkEngine:
         if span:  # the definition alone: a polishing comment above it isn't placed again
             source = source[span[0]:span[1]]
         symbol = meta.get("symbol") or fn["name"]
-        linked = unit.complete and fp.linkable()
+        linked = fp.source_is_linked(unit)
         try:
             with self._tree(proj).exclusive() if linked else self._tree(proj).shared(), \
                     self._unit_lock(proj, unit.name):
@@ -4574,6 +5886,7 @@ class ForkEngine:
                 if key in self._best_diffs:
                     return dict(self._best_diffs[key])
                 _rewrite(path, after)
+                self._note_trial(path, before, after)
                 try:
                     ok, log = self._build_unit(proj, fp, unit)
                     if not ok:
@@ -4624,12 +5937,16 @@ class ForkEngine:
         problems = [f"{'a reference differs' if isinstance(m, MappingConflict) else 'a loaded constant differs'}: "
                     f"{m.describe()}" for m in d.literals]
         problems += [f"refers to `{mine}` where the original refers to `{orig}`" for orig, mine in d.renamed]
-        return {"kind": "matched" if fn["status"] == "matched" else "latest", "rows": [list(r) for r in d.rows],
+        from ..diff_summary import text as summary_text
+        mapped, source = self._source_mismatches(fp, fp.unit(fn["unit"]), fn, d.rows)
+        return {"source_map":mapped, "source":source,
+                "kind": "matched" if fn["status"] == "matched" else "latest", "rows": [list(r) for r in d.rows],
+                "mismatch_summary": summary_text(d.rows),
                 "score": None, "percent": _floor_pct(d.match_percent, d.matched), "problems": problems}
 
-    def function_detail(self, slug: str, name: str) -> dict:
+    def function_detail(self, slug: str, name: str, *, include_hints=True, function=None) -> dict:
         proj, fp, cfg = self.get(slug)
-        fn = self._fn(slug, name)
+        fn = function if function is not None else self._fn(slug, name)
         meta = self._meta(fn)
         unit = fp.unit(fn["unit"])
         asm, current, pct = "", None, None
@@ -4642,16 +5959,15 @@ class ForkEngine:
             text = (fp.root / unit.source).read_text(errors="replace", encoding="utf-8")
             _, span = self._find(text, self._names(meta, fn))
             current = text[span[0]:span[1]] if span else None
-        attempts = self.net.store.all("SELECT t.score, t.created_at, a.name AS agent FROM attempts t LEFT JOIN agents a "
-                                      "ON a.id=t.agent_id WHERE t.function_id=? ORDER BY t.id", fn["id"])
-        notes = self.net.store.all("SELECT n.text, n.created_at, a.name AS agent FROM notes n LEFT JOIN agents a "
-                                   "ON a.id=n.agent_id WHERE n.function_id=? ORDER BY n.id DESC LIMIT 10", fn["id"])
+        from .function_history import history
+        saved_history = history(self.net.project_store(slug), fn, net=self.net)
         best_source = fn["best_source"]
         best_code = best_source
         if best_source:
             _, span = self._find(best_source, self._names(meta, fn))
             if span:
                 best_code = best_source[span[0]:span[1]]
+        # (#254: the latest/best switch is offered when the best attempt isn't what the file has now)
         best_differs = (fn["status"] != "matched" and bool(best_source)
                         and (current is None or _digest(current) != _digest(best_code)))
         return {"name": fn["name"], "vram": fn["vram"] or 0, "rom_offset": 0, "size": fn["size"], "insns": fn["n_insns"],
@@ -4659,5 +5975,5 @@ class ForkEngine:
                 "unit": fn["unit"], **set_aside(fn),
                 "source": current or best_source, "source_kind": "matched" if fn["status"] == "matched" else
                 ("latest" if current else "best" if best_source else None),
-                "match_percent": pct, "scores": [{"score": a["score"], "t": a["created_at"], "agent": a["agent"]} for a in attempts],
-                "notes": [dict(n) for n in notes], "calls": [], "called_by": []}
+                "match_percent": pct, **saved_history, "calls": [], "called_by": [],
+                "cross_game_hints": self.net.twins.suggestions(slug, fn["name"]) if include_hints else []}

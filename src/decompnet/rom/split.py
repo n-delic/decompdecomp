@@ -10,16 +10,24 @@ from __future__ import annotations
 import re
 import struct
 import subprocess
+import time
 from dataclasses import dataclass, field
+from importlib import metadata
 from pathlib import Path
 
 import rabbitizer
 
 from ..hostenv import NO_WINDOW, console_python, stop_process_tree
-from . import Picked, RomError
+from . import DisassemblyTimeout, Picked, RomError
 
 _INSN = re.compile(r"^\s*/\* ([0-9A-F]+) ([0-9A-F]{8}) ([0-9A-F]{8}) \*/\s+(\S+)\s*(.*?)\s*$")
-_LABEL = re.compile(r"^\s*(?:jlabel\s+)?(\.?L[0-9A-F]{8}):?\s*$")
+# A label may carry the name of the overlay or slot it lives in (`_overlay_001`, `_ovl_01`, `_raw_slot_03`,
+# `_packed_program_02`, `_dma_overlay_01`): any lower-case word suffix, so a new kind of slot needs no change here.
+_LOCAL_NAME = r"\.?L([0-9A-F]{8})(?:_[a-z][a-z0-9]*(?:_[A-Za-z0-9]+)*)?"  # (`_code_80115DF0_DFF10`: hex words too)
+_LOCAL_REF = re.compile(r"(?<![\w.$])" + _LOCAL_NAME + r"(?![\w.$])")
+_BRANCH = re.compile(r"(?:b(?!\w*al)\w*|j)$")  # branches and jumps, not calls (jal, jalr, bal and the other linking branches)
+_FUNC_REF = re.compile(r"(?<![\w.$])func_([0-9A-Fa-f]{8})(?:_[a-z][a-z0-9_]*)?(?![\w.$])")
+_LABEL = re.compile(r"^\s*(?:jlabel\s+)?(" + _LOCAL_NAME + r"):?\s*$")
 _DATA = re.compile(r"^\s*/\* ([0-9A-F]+ )?([0-9A-F]{8})(?: [0-9A-F]+)? \*/\s+\.(\w+)\s*(.*?)\s*$")
 _DLABEL = re.compile(r"^\s*dlabel\s+(\S+)")
 _GLABEL = re.compile(r"^\s*glabel\s+(\S+)")
@@ -45,6 +53,7 @@ class RomFunction:
     asm_path: Path
     labels: set[int] = field(default_factory=set)
     piece: bool = False  # splat filed a switch's case on its own (merge_switch_cases puts it back)
+    entry_aliases: dict[int, str] = field(default_factory=dict)
 
     @property
     def size(self) -> int:
@@ -57,9 +66,11 @@ def split_function(fn: RomFunction, at: int, new_name: str) -> tuple[RomFunction
     if not fn.vram < at < fn.vram + fn.size or (at - fn.vram) % 4:
         raise ValueError(f"0x{at:08X} is not an instruction boundary inside {fn.name}")
     k = (at - fn.vram) // 4
-    head = RomFunction(fn.name, fn.vram, fn.rom, fn.segment, fn.lines[:k], fn.asm_path, {a for a in fn.labels if a < at})
+    head = RomFunction(fn.name, fn.vram, fn.rom, fn.segment, fn.lines[:k], fn.asm_path, {a for a in fn.labels if a < at},
+                       entry_aliases={a:n for a,n in fn.entry_aliases.items() if a < at})
     _trim_padding(head.lines)
-    tail = RomFunction(new_name, at, fn.lines[k].rom, fn.segment, fn.lines[k:], fn.asm_path, {a for a in fn.labels if a >= at})
+    tail = RomFunction(new_name, at, fn.lines[k].rom, fn.segment, fn.lines[k:], fn.asm_path, {a for a in fn.labels if a >= at},
+                       entry_aliases={a:n for a,n in fn.entry_aliases.items() if a >= at and n != new_name})
     return head, tail
 
 
@@ -71,6 +82,7 @@ class DataSymbol:
     size: int
     kind: str  # data | string | jtbl | bss
     preview: str = ""
+    boundary_proven: bool = False  # Reclassified as data by an evidence-backed boundary repair.
 
 
 @dataclass
@@ -79,9 +91,28 @@ class Segment:
     rom_start: int
     rom_end: int
     vram: int
+    exclusive_ram_id: str = ""
 
     def contains(self, address: int, length: int = 1) -> bool:
         return self.vram <= address and address + length <= self.vram + (self.rom_end - self.rom_start)
+
+
+def write_config_atomic(path: Path, text: str) -> None:
+    """Replace a split configuration without exposing a partially written file."""
+    import os
+    import tempfile
+
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
+                                         prefix='.decomp-split-', delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(text)
+        os.chmod(temporary, path.stat().st_mode & 0o777)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 @dataclass
@@ -96,13 +127,24 @@ class SplitResult:
     platform: str = "n64"
     gp: int = 0  # value of $gp for $gp-relative data (PlayStation), 0 if unused
     image: str = ""  # the flat image splat reads (the ROM itself, or one made from an ELF)
+    coverage_notes: list[str] = field(default_factory=list)
+    analysis_base: str = ""
+    analysis_banks: dict[str, int] = field(default_factory=dict)
+    retained_join_archives: set[str] = field(default_factory=set)
+    retained_join_heads: set[str] = field(default_factory=set)
+    runtime_memory: dict | None = None
+    boundary_excluded: list[tuple[int, int, int]] = field(default_factory=list)
 
 
 def segments_from_config(path: Path) -> list[Segment]:
     """Code segments (ROM range + load address) from a splat config."""
     import yaml
 
-    cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return segments_from_config_data(yaml.safe_load(path.read_text(encoding="utf-8")))
+
+
+def segments_from_config_data(cfg: dict) -> list[Segment]:
+    """The same validated code-parent mappings from a staged split configuration."""
     raw = cfg.get("segments", [])
 
     def start_of(seg):
@@ -117,8 +159,259 @@ def segments_from_config(path: Path) -> list[Segment]:
         nxt = next((start_of(s) for s in raw[i + 1:] if start_of(s) is not None), None)
         if nxt is None:
             continue
-        out.append(Segment(seg.get("name", f"{seg['start']:X}"), int(seg["start"]), int(nxt), int(seg["vram"])))
+        out.append(Segment(seg.get("name", f"{seg['start']:X}"), int(seg["start"]), int(nxt), int(seg["vram"]),
+                           seg.get("exclusive_ram_id") or ""))
     return out
+
+
+def load_images(cfg: dict, rom: bytes | None = None, *, big_endian: bool = True) -> list[tuple[int, int, int]]:
+    """(rom_start, vram, vram_end) of each loaded image a splat config describes: a code segment whose BSS has an
+    address loads everything from its start to its BSS at one offset, its data included. The judge reads a
+    candidate's own data (jump tables, strings, constants) from these when no code segment holds the address: the
+    code segments alone stop where the code does, and a matched function's wrong jump table went unchecked.
+
+    With the ROM, the data after code the import found later (`trailing_data`) is added too."""
+    out = []
+    for seg in cfg.get("segments", []):
+        if not isinstance(seg, dict) or seg.get("type") != "code" or "vram" not in seg or "start" not in seg:
+            continue
+        bss = [sub["vram"] for sub in seg.get("subsegments", []) if isinstance(sub, dict) and sub.get("type") == "bss"
+               and isinstance(sub.get("vram"), int)]
+        if bss and bss[0] > seg["vram"]:
+            out.append((int(seg["start"]), int(seg["vram"]), int(bss[0])))
+    if rom is not None:
+        out += [image for image in trailing_data(cfg, rom, big_endian=big_endian)
+                if not any(v < image[2] and image[1] < e for _, v, e in out)]
+        out += [image for image in leading_data(cfg, rom, big_endian=big_endian)
+                if not any(v < image[2] and image[1] < e for _, v, e in out)]
+    return out
+
+
+def leading_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tuple[int, int, int]]:
+    """(rom_start, vram, vram_end) of an overlay's .rodata linked ahead of its code: the raw `bin` bytes right before
+    a code segment, mapped at that segment's offset, from the lowest jump table its switches read there up to its
+    code.
+
+    An N64 racing game's menu overlay keeps its jump tables in the 0x88 bytes before its first function, which the
+    import leaves in the `bin` segment before it with no address. The judge read nothing there, reported "the ROM has
+    no bytes at D_80222CD8 for your data" for every switch in the overlay, and a matched function there (a race-end
+    screen) judged 300 instead of 0: an exact candidate could no longer be byte-identical. Only bytes the switches
+    prove are mapped: every table there must be read by this code and jump into it, and no other segment may hold
+    those addresses (another overlay at the same addresses stays unread).
+
+    "This code" is the whole run of code segments that follow the raw bytes back to back at one ROM-to-RAM offset:
+    the import splits one loaded image into a code segment per stretch it found, and an N64 racing game's HUD code,
+    eight segments after the raw bytes, read its two jump tables there (D_800CE058). Only the first segment's switches
+    were looked at, so the judge read nothing there and an exact HUD function judged 1. Each table must still jump
+    into the segment whose code reads it."""
+    raw = [s for s in cfg.get("segments", []) if isinstance(s, (dict, list))]
+
+    def start_of(seg):
+        return seg[0] if isinstance(seg, list) else seg.get("start")
+
+    entries = []
+    for i, seg in enumerate(raw):
+        start = start_of(seg)
+        nxt = next((start_of(s) for s in raw[i + 1:] if start_of(s) is not None), None)
+        if isinstance(seg, dict) and isinstance(start, int) and isinstance(nxt, int) and start < nxt:
+            entries.append((seg, int(start), int(nxt)))
+    codes = [(int(seg["vram"]), int(seg["vram"]) + end - start) for seg, start, end in entries
+             if seg.get("type") == "code" and isinstance(seg.get("vram"), int)]
+    order = "big" if big_endian else "little"
+    out = []
+    for i, ((before, b_start, b_end), (seg, start, end)) in enumerate(zip(entries, entries[1:])):
+        vram = seg.get("vram")
+        if (seg.get("type") != "code" or not isinstance(vram, int) or before.get("type") != "bin"
+                or before.get("vram") is not None or b_end != start or end > len(rom)):
+            continue
+        delta = vram - start
+        run = [(start, end)]  # the code segments loaded with it: back to back in the ROM, at its offset
+        for other, o_start, o_end in entries[i + 2:]:
+            if (other.get("type") != "code" or other.get("vram") != o_start + delta or o_start != run[-1][1]
+                    or o_end > len(rom)):
+                break
+            run.append((o_start, o_end))
+        tables = [(t, c_start + delta, c_end + delta) for c_start, c_end in run
+                  for t in _jump_tables(rom, c_start, c_end, big_endian) if b_start + delta <= t and t + 4 <= vram]
+        if not tables:
+            continue
+        lo = min(t for t, _, _ in tables)
+        if any(v < vram and lo < e for v, e in codes):
+            continue
+        if all(v <= int.from_bytes(rom[t - delta:t - delta + 4], order) < e for t, v, e in tables):
+            out.append((lo - delta, lo, vram))
+    return [image for i, image in enumerate(out)
+            if not any(j != i and other[1] < image[2] and image[1] < other[2] for j, other in enumerate(out))]
+
+
+def trailing_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tuple[int, int, int]]:
+    """(rom_start, vram, vram_end) of the raw bytes right after a run of code segments that share one ROM-to-RAM
+    offset, mapped at that offset: the run's own .rodata and .data (jump tables, strings, constants).
+
+    The import writes the code it finds the game loads later (insert_segments) as code segments of their own, each
+    followed by a `bin` segment up to the next one, with no vram and no BSS: nothing said those bytes are loaded with
+    the code before them. An N64 racing game's 113 KB of data after 1 MB of code was unreadable: two switches'
+    jump tables "not in a loaded part of the ROM", their drafts without their cases, and the judge skipped checking
+    every table there. A raw run counts only when its end is another segment (not the ROM's tail, where the assets
+    are), it overlaps no segment's and no other run's addresses, and the switches prove it: the run's code has a jump
+    table in it, and every table in it (whoever's code reads it) holds an address in that code's own segment. Raw
+    bytes that are packed, or another overlay's at the same addresses, fail that and stay unread.
+
+    A raw run with code at the same offset on both sides is inside one linear load, so any code's switches prove it:
+    the run's own need not have a table. An N64 game's first code had no switch and its main code's 32 KB of .rodata
+    sat between the two (eight jump tables, the float constants): unread, so the judge accepted any float literal a
+    candidate wrote for one of them, and `float_literal_global` had no words to propose."""
+    raw =[s for s in cfg.get("segments", []) if isinstance(s, (dict, list))]
+
+    def start_of(seg):
+        return seg[0] if isinstance(seg, list) else seg.get("start")
+
+    entries = []
+    for i, seg in enumerate(raw):
+        start = start_of(seg)
+        nxt = next((start_of(s) for s in raw[i + 1:] if start_of(s) is not None), None)
+        if isinstance(seg, dict) and isinstance(start, int) and isinstance(nxt, int) and start < nxt:
+            entries.append((seg, int(start), int(nxt), any(start_of(s) is not None for s in raw[i + 1:]
+                                                            if isinstance(s, dict))))
+    # (every segment's addresses, those past the end of this ROM included: an unpacked program's)
+    codes = [(int(seg["vram"]), int(seg["vram"]) + end - start) for seg, start, end, _ in entries
+             if seg.get("type") == "code" and isinstance(seg.get("vram"), int)]
+    entries = [entry for entry in entries if entry[2] <= len(rom)]
+    found = []  # (rom_start, vram, vram_end, the run's code as (rom_start, rom_end))
+    between = set()  # rom_start of the runs whose next segment is code at the same offset
+    run = None  # (delta, rom end, code ranges)
+    for seg, start, end, bounded in entries:
+        vram = seg.get("vram")
+        if seg.get("type") == "code" and isinstance(vram, int):
+            if run is not None and run[1] == start and run[0] == vram - start:
+                run = (run[0], end, run[2] + [(start, end)])
+            else:
+                run = (vram - start, end, [(start, end)])
+        elif seg.get("type") == "bin" and vram is None and run is not None and run[1] == start:
+            if bounded:
+                found.append((start, start + run[0], end + run[0], run[2]))
+                if any(other.get("type") == "code" and begin == end and other.get("vram") == begin + run[0]
+                       for other, begin, _, _ in entries):
+                    between.add(start)
+            elif (last := _referenced_end(rom, start, end, run[0], run[2], big_endian)) is not None:
+                # The ROM's tail: the code's .rodata, then its assets. Only as far as the code's own references
+                # reach (a shooter's last code had its jump tables and floats in the tail, so the judge
+                # could never check a switch there and every exact switch scored 1).
+                found.append((start, start + run[0], last + run[0], run[2]))
+            run = (run[0], end, run[2])
+        else:
+            run = None
+    tables = [(table, vram, vram + end - start, (start, end)) for seg, start, end, _ in entries
+              if seg.get("type") == "code" and isinstance(vram := seg.get("vram"), int)
+              for table in _jump_tables(rom, start, end, big_endian)]
+    order = "big" if big_endian else "little"
+    out = []
+    for i, (start, lo, hi, code) in enumerate(found):
+        if any(v < hi and lo < e for v, e in codes):
+            continue
+        if any(j != i and other[1] < hi and lo < other[2] for j, other in enumerate(found)):
+            continue
+        inside = [(table, v, e, where in code) for table, v, e, where in tables if lo <= table and table + 4 <= hi]
+        # Every switch whose table lies here, the run's own and any other code's, must jump into its own segment:
+        # the bytes of another overlay at these addresses, or packed data, fail that and the run stays unread.
+        if inside and (start in between or any(own for *_, own in inside)) and all(
+                v <= int.from_bytes(rom[start + table - lo:start + table - lo + 4], order) < e
+                for table, v, e, _ in inside):
+            out.append((start, lo, hi))
+    return out
+
+
+def slot_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tuple[int, int, int, int, int]]:
+    """(code_rom_start, code_rom_end, rom_start, vram, vram_end) of the raw bytes right after a bank that shares a RAM
+    slot with others (an `exclusive_ram_id`), mapped at the bank's offset: the bank's own .rodata, for the bank's own
+    code only.
+
+    `trailing_data` refuses raw bytes at another segment's addresses, and every bank of a slot loads at the same
+    addresses, so a bank's data was never read: an N64 game loads its menus as raw cartridge banks into one RAM slot,
+    and a script interpreter there whose switch was exact judged 1 forever ("the ROM has no bytes at D_80127D48").
+    The other banks' bytes at those addresses are theirs, so the mapping is the bank's alone: the reader uses it only
+    for a function inside the bank (the ROM range given here). The run counts only when its end is another segment,
+    it overlaps no segment outside its slot, and the bank's switches prove it: its code reads a jump table there, and
+    every table there that its code reads jumps into the bank."""
+    raw = [s for s in cfg.get("segments", []) if isinstance(s, (dict, list))]
+
+    def start_of(seg):
+        return seg[0] if isinstance(seg, list) else seg.get("start")
+
+    entries = []
+    for i, seg in enumerate(raw):
+        start = start_of(seg)
+        nxt = next((start_of(s) for s in raw[i + 1:] if start_of(s) is not None), None)
+        if isinstance(seg, dict) and isinstance(start, int) and isinstance(nxt, int) and start < nxt <= len(rom):
+            entries.append((seg, int(start), int(nxt)))
+    codes = [(int(seg["vram"]), int(seg["vram"]) + end - start, seg.get("exclusive_ram_id") or "")
+             for seg, start, end in entries if seg.get("type") == "code" and isinstance(seg.get("vram"), int)]
+    order = "big" if big_endian else "little"
+    out = []
+    for (bank, b_start, b_end), (seg, start, end) in zip(entries, entries[1:]):
+        slot, vram = bank.get("exclusive_ram_id") or "", bank.get("vram")
+        if (bank.get("type") != "code" or not slot or not isinstance(vram, int) or b_end != start
+                or seg.get("type") != "bin" or seg.get("vram") is not None):
+            continue
+        delta = vram - b_start
+        lo, hi = start + delta, end + delta
+        if any(v < hi and lo < e and other != slot for v, e, other in codes):
+            continue
+        own = [table for table in _jump_tables(rom, b_start, b_end, big_endian) if lo <= table and table + 4 <= hi]
+        if own and all(vram <= int.from_bytes(rom[table - delta:table - delta + 4], order) < vram + b_end - b_start
+                       for table in own):
+            out.append((b_start, b_end, start, lo, hi))
+    return out
+
+
+_LO_OPS = {9, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 49, 53, 57, 61}  # addiu, loads and stores (FPU too)
+
+
+def _referenced_end(rom: bytes, start: int, end: int, delta: int, code: list[tuple[int, int]],
+                    big_endian: bool) -> int | None:
+    """The ROM end of the raw bytes rom[start:end] that the code before them reaches with a `lui` and `%lo` pair
+    (a datum's widest access, 8 bytes; a jump table, every entry that jumps into that code), or None when nothing
+    there is referenced. The ROM's tail holds the code's .rodata and then its assets: only the first is the code's."""
+    order = ">" if big_endian else "<"
+    lo, hi = start + delta, end + delta
+    reached = []
+    for begin, finish in code:
+        uppers = {}
+        for i, w in enumerate(struct.unpack_from(f"{order}{(finish - begin) // 4}I", rom, begin)):
+            op, rs, rt = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+            if op == 15 and rt:
+                uppers[rt] = ((w & 0xffff) << 16, i)
+            elif op in _LO_OPS and (upper := uppers.get(rs)) and i - upper[1] <= 12:
+                address = (upper[0] + (((w & 0xffff) ^ 0x8000) - 0x8000)) & 0xffffffff
+                if lo <= address < hi:
+                    reached.append(address)
+    if not reached:
+        return None
+    last = max(reached) - delta + 8
+    words = "big" if big_endian else "little"
+    for begin, finish in code:
+        for table in _jump_tables(rom, begin, finish, big_endian):
+            at = table - delta
+            while start <= at and at + 4 <= end and any(
+                    b + delta <= int.from_bytes(rom[at:at + 4], words) < f + delta for b, f in code):
+                at += 4
+            last = max(last, at)
+    return min(end, last + -last % 4)
+
+
+def _jump_tables(rom: bytes, start: int, end: int, big_endian: bool):
+    """The addresses of the jump tables the code in rom[start:end] dispatches through: a `lui` of the table's upper
+    half, a `lw` of the case's entry through it (`%lo`), and a `jr` to what it loaded, a few instructions apart."""
+    order = ">" if big_endian else "<"
+    uppers, loaded = {}, {}
+    for i, w in enumerate(struct.unpack_from(f"{order}{(end - start) // 4}I", rom, start)):
+        op, rs, rt = w >> 26, (w >> 21) & 31, (w >> 16) & 31
+        if op == 15 and rt:
+            uppers[rt] = ((w & 0xffff) << 16, i)
+        elif op == 35 and (upper := uppers.get(rs)) and i - upper[1] <= 12:
+            loaded[rt] = ((upper[0] + (((w & 0xffff) ^ 0x8000) - 0x8000)) & 0xffffffff, i)
+        elif w & 0xfc1fffff == 8 and rs != 31 and (table := loaded.get(rs)) and i - table[1] <= 8:
+            yield table[0]
 
 
 def code_ranges(path: Path) -> list[tuple[int, int, int]]:
@@ -139,6 +432,24 @@ def code_ranges(path: Path) -> list[tuple[int, int, int]]:
             if len(sub) > 1 and sub[1] in ("c", "asm", "hasm"):
                 end = next((int(t[0]) for t in subs[i + 1:]), seg.rom_end)
                 out.append((int(sub[0]), end, seg.vram + int(sub[0]) - seg.rom_start))
+    return out
+
+
+def source_units(path: Path) -> list[tuple[int, int, int, str]]:
+    """Named C subsegments with their ROM and RAM bounds, for functions recovered inside an existing parent."""
+    import yaml
+
+    cfg = yaml.safe_load(path.read_text(encoding='utf-8'))
+    out = []
+    for seg in segments_from_config_data(cfg):
+        raw = next(s for s in cfg['segments'] if isinstance(s, dict) and s.get('type') == 'code'
+                   and s.get('start') == seg.rom_start)
+        subs = [s for s in raw.get('subsegments', []) or [] if isinstance(s, list) and s]
+        for i, sub in enumerate(subs):
+            if len(sub) < 3 or sub[1] != 'c' or not isinstance(sub[2], str):
+                continue
+            end = int(subs[i+1][0]) if i+1 < len(subs) else seg.rom_end
+            out.append((int(sub[0]), end, seg.vram + int(sub[0]) - seg.rom_start, sub[2]))
     return out
 
 
@@ -171,13 +482,33 @@ def _add_symbols(path: Path, lines: list[str]) -> None:
     path.write_text(text.rstrip("\n") + "\n" + "".join(f"{line}\n" for line in keep), encoding="utf-8")
 
 
-def _splat(args: list[str], cwd: Path, log=print) -> str:
+MIN_SPLAT_VERSION = (0, 50, 1)
+
+
+def _check_splat_runtime():
+    """A pulled checkout can still be running an older, incompatible environment."""
+    try:
+        installed = metadata.version('splat64')
+    except metadata.PackageNotFoundError:
+        installed = 'not installed'
+    parsed = re.match(r'^(\d+)\.(\d+)\.(\d+)', installed)
+    if parsed is None or tuple(map(int, parsed.groups())) < MIN_SPLAT_VERSION:
+        raise RomError(f'Installed Splat is {installed}; decompdecomp requires 0.50.1 or newer. '
+                       'Close the app, update its dependencies (run uv sync in a development checkout), '
+                       'then reopen it and retry. For a packaged app, use an updated app build.')
+
+
+def _splat(args: list[str], cwd: Path, log=print, *, timeout: float | None = None, module: str = 'splat') -> str:
+    _check_splat_runtime()
     check_cancel = getattr(log, "check_cancel", lambda: None)
-    proc = subprocess.Popen([console_python(), "-m", "splat", *args], cwd=cwd, stdout=subprocess.PIPE,
+    from ..limits import capped
+    deadline=time.monotonic()+timeout if timeout is not None else None
+    proc = subprocess.Popen(capped([console_python(), "-m", module, *args]), cwd=cwd, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
     try:
         while True:
             check_cancel()
+            if deadline is not None and time.monotonic()>=deadline:raise DisassemblyTimeout('Staged disassembly exceeded its time limit; no reviewed changes were published.')
             try:
                 stdout, stderr = proc.communicate(timeout=0.2)
                 break
@@ -437,7 +768,7 @@ def parse_function(path: Path, segment: str, big_endian: bool = True) -> RomFunc
             continue
         m = _LABEL.match(raw)
         if m:
-            labels.add(int(m.group(1).lstrip(".L"), 16))
+            labels.add(int(m.group(2), 16))
     if name is None or not lines:
         return None
     _trim_padding(lines)
@@ -448,26 +779,118 @@ def function_asm(fn: RomFunction) -> str:
     """A function's stored assembly, as the project keeps and shows it (spimdisasm's lines with their words)."""
     out = [f"glabel {fn.name}"]
     for ln in fn.lines:
-        if ln.vram in fn.labels and ln.vram != fn.vram:
+        if alias := fn.entry_aliases.get(ln.vram):
+            out.append(f'glabel {alias}')
+        if ln.vram in fn.labels:
             out.append(f".L{ln.vram:08X}:")
-        out.append(f"/* {ln.rom:X} {ln.vram:08X} {ln.word:08X} */  {ln.mnemonic:<10} {ln.operands}".rstrip())
+        # Overlay labels carry a suffix in splat's input. Keep their references consistent
+        # with the address labels we emit, including jump-table case entries.
+        operands = _LOCAL_REF.sub(lambda m: f".L{m[1]}" if int(m[1], 16) in fn.labels else m[0], ln.operands)
+        out.append(f"/* {ln.rom:X} {ln.vram:08X} {ln.word:08X} */  {ln.mnemonic:<10} {operands}".rstrip())
     out.append(f"endlabel {fn.name}")
     return "\n".join(out)
 
 
+def draft_asm(text: str, name: str, vram: int | None = None, data_asm: str = '') -> str:
+    """Recover labels lost by older imports without changing an instruction or extending a target.
+
+    Only recorded instruction addresses can define missing local labels. An outgoing
+    branch remains unresolved: inventing its code would hide a boundary problem.
+    The row owns this assembly, so its entry name also follows subsequent renames.
+    """
+    lines = text.splitlines()
+    instructions = [(i, _INSN.match(line)) for i, line in enumerate(lines)]
+    instructions = [(i, m) for i, m in instructions if m]
+    if not instructions or (vram is not None and int(instructions[0][1][2], 16) != vram):
+        return text
+    if vram is None:
+        entries = [m[1] for line in lines if (m := _GLABEL.match(line))]
+        if entries != [name]:
+            return text  # a project-mode file can contain several functions; do not rename its first one
+    entry = next((m for line in lines[:instructions[0][0]] if (m := _GLABEL.match(line))), None)
+    if entry and entry[1] != name:
+        text = re.sub(r"(?<![\w.])" + re.escape(entry[1]) + r"(?!\w)", lambda _: name, text)
+        lines = text.splitlines()
+    defined = {m[1] for line in lines if (m := _LABEL.match(line))}
+    # Case targets can occur only in the supplied jump table, not in an instruction.
+    missing = {m[0]: int(m[1], 16) for m in _LOCAL_REF.finditer(text + '\n' + data_asm) if m[0] not in defined}
+    by_address: dict[int, list[str]] = {}
+    for label, address in missing.items():
+        by_address.setdefault(address, []).append(label)
+    # A branch inside the function to an address that is also named like a function (`func_80105044`): the
+    # importer had a symbol there (a shared tail another entry jumps into) and left no label, so m2c reported
+    # "Cannot find branch target" (it only takes `.L` names as local labels). Only a branch or jump (never a call)
+    # to an instruction of this very function: its operand becomes the local label, which is defined there.
+    own = {int(m[2], 16) for _, m in instructions}
+    entry_names = {name} | {m[1] for line in lines if (m := _GLABEL.match(line))}
+    for index, m in instructions:
+        if not _BRANCH.match(m[4]):
+            continue
+
+        def local(ref):
+            address = int(ref[1], 16)
+            if ref[0] in entry_names or address not in own:
+                return ref[0]
+            label = f".L{address:08X}"
+            if label not in defined and label not in by_address.setdefault(address, []):
+                by_address[address].append(label)
+            return label
+        operands = _FUNC_REF.sub(local, m[5])
+        if operands != m[5]:
+            lines[index] = lines[index][:lines[index].rindex(m[5])] + operands
+    out = []
+    for line in lines:
+        if m := _INSN.match(line):
+            out.extend(f"{label}:" for label in sorted(by_address.pop(int(m[2], 16), [])))
+        out.append(line)
+    return "\n".join(out) + ("\n" if text.endswith("\n") else "")
+
+
 def function_from_text(name: str, text: str, segment: str) -> RomFunction:
     """A function from the assembly a project stored (function_asm's form): its lines, labels and words."""
-    lines, labels = [], set()
+    lines, labels, aliases = [], set(), {}
+    alias = None
     for raw in text.splitlines():
+        label = _GLABEL.match(raw)
+        if label and label[1] != name:
+            alias = label[1]
         m = _INSN.match(raw)
         if m:
             rom, vram, word, mnem, ops = m.groups()
             lines.append(AsmLine(int(rom, 16), int(vram, 16), int(word, 16), mnem, ops))
+            if alias:
+                aliases[int(vram,16)] = alias
+                alias = None
             continue
         m = _LABEL.match(raw)
         if m:
-            labels.add(int(m.group(1).lstrip(".L"), 16))
-    return RomFunction(name, lines[0].vram, lines[0].rom, segment, lines, Path(), labels)
+            labels.add(int(m.group(2), 16))
+    return RomFunction(name, lines[0].vram, lines[0].rom, segment, lines, Path(), labels, entry_aliases=aliases)
+
+
+def function_from_bytes(name: str, raw: bytes, rom: int, vram: int, segment: str,
+                        big_endian: bool = True) -> RomFunction:
+    """A function disassembled from its bytes (raw), at `rom` and `vram`: what spimdisasm would write, its branches
+    and jumps inside it labelled. For code found after the split (missed_functions)."""
+    order = "big" if big_endian else "little"
+    lines, labels = [], set()
+    end = vram + len(raw)
+    for i in range(0, len(raw) - len(raw) % 4, 4):
+        word = int.from_bytes(raw[i:i + 4], order)
+        insn = rabbitizer.Instruction(word, vram + i)
+        target = None
+        if insn.isBranch():
+            target = insn.getBranchVramGeneric()
+        elif insn.isJumpWithAddress() and not insn.isFunctionCall():
+            target = insn.getInstrIndexAsVram()
+        if target is not None and vram <= target < end:
+            labels.add(target)
+            text = insn.disassemble(immOverride=f".L{target:08X}")
+        else:
+            text = insn.disassemble()
+        parts = text.split(None, 1)
+        lines.append(AsmLine(rom + i, vram + i, word, parts[0] if parts else "nop", parts[1] if len(parts) > 1 else ""))
+    return RomFunction(name, vram, rom, segment, lines, Path(), labels)
 
 
 def _trim_padding(lines: list[AsmLine]) -> None:
@@ -489,8 +912,35 @@ def _complete_delay_slot(fn: RomFunction, rom: bytes, big_endian: bool = True) -
                             if " " in insn.disassemble().strip() else ""))
 
 
+def unlisted_table_targets(name: str, fn: RomFunction, image: bytes, segments: list[Segment],
+                           big_endian: bool) -> set[int]:
+    """Where a jump table points when no splat segment lists the table (a boot image that keeps its data after its
+    code, so `jtbl_800C28A8` is only an undefined symbol). Its bytes are at some segment's own ROM-to-address offset:
+    the one whose words, read from the table's address, are 4-aligned addresses inside the function's own segment is
+    the table. Words stored without the KSEG0 bit (`0x0042_0018` for `0x8042_0018`) count as the address with it. Three
+    such words in a row are taken as the table, and the run ends at the first word that is not one."""
+    own = next((s for s in segments if s.contains(fn.vram)), None)
+    if own is None:
+        return set()
+    address, fmt = int(name[-8:], 16), ">I" if big_endian else "<I"
+    low, high = own.vram, own.vram + (own.rom_end - own.rom_start)
+    for delta in dict.fromkeys(s.rom_start - s.vram for s in segments):
+        found: set[int] = set()
+        at = address + delta
+        while 0 <= at and at + 4 <= len(image):
+            word = struct.unpack_from(fmt, image, at)[0]
+            word |= 0x80000000 if word and not word & 0x80000000 else 0
+            if word % 4 or not low <= word < high:
+                break
+            found.add(word)
+            at += 4
+        if len(found) >= 3 and sum(1 for w in found if w > fn.vram) >= 3:
+            return {w for w in found if w > fn.vram}
+    return set()
+
+
 def merge_switch_cases(functions: list[RomFunction], data: list[DataSymbol], image: bytes,
-                       big_endian: bool) -> list[RomFunction]:
+                       big_endian: bool, segments: list[Segment] | None = None) -> list[RomFunction]:
     """spimdisasm can end a function with a switch at its first return and make each later case a function of its
     own: it does with EE-GCC 3.2, which loads the jump table with `addiu %lo(jtbl)` and then `lw 0(reg)`. A function
     or piece right after one whose jump table points at it is a case of that switch: put it back. Pieces nothing
@@ -514,6 +964,8 @@ def merge_switch_cases(functions: list[RomFunction], data: list[DataSymbol], ima
             if t is not None:
                 raw = image[t.rom:t.rom + t.size]
                 targets |= {w for (w,) in struct.iter_unpack(fmt, raw[:len(raw) // 4 * 4]) if w > fn.vram}
+            elif segments and not any(d.name == name for d in data):
+                targets |= unlisted_table_targets(name, fn, image, segments, big_endian)
     return out
 
 
@@ -559,6 +1011,25 @@ def parse_data(path: Path) -> list[DataSymbol]:
     return [s for s in syms if s.vram]
 
 
+def describes_data(path: Path, name: str, rom: int, vram: int, size: int) -> bool:
+    """Check a split's data-only labels cover the reported entry at both addresses."""
+    text = path.read_text(encoding="utf-8")
+    for line in text.splitlines():
+        instruction = _INSN.match(line)
+        if _GLABEL.match(line) or _JLABEL.match(line) or (instruction and not _DATA.match(line)):
+            return False
+    end = rom
+    for symbol in parse_data(path):
+        if symbol.rom is None or symbol.rom != end or symbol.vram - vram != end - rom:
+            continue
+        if end == rom and symbol.name != name:
+            continue
+        end += symbol.size
+        if end >= rom + size:
+            return size > 0
+    return False
+
+
 def split_rom(workdir: Path, rom_name: str = "rom.z64", console=None, picked: Picked | None = None, log=print,
               symbols: list[str] | None = None) -> SplitResult:
     """Run splat on workdir/rom_name and return every function and data symbol it found. `console` (the one splat
@@ -581,7 +1052,7 @@ def split_rom(workdir: Path, rom_name: str = "rom.z64", console=None, picked: Pi
     platform = console.splat_platform if console is not None else ""
     original = _readable_for_splat(workdir / rom_name, as_ps2=bool(platform)) if objcopy else None
     try:
-        out = _splat(args, workdir, log)
+        out = console.splat_create_config(args, workdir, log) if console is not None else _splat(args, workdir, log)
     finally:
         if original is not None:  # the user's program, as it was
             (workdir / rom_name).write_bytes(original)
@@ -601,22 +1072,40 @@ def split_rom(workdir: Path, rom_name: str = "rom.z64", console=None, picked: Pi
     if symbols:
         _add_symbols(workdir / "symbol_addrs.txt", symbols)
     image = console.add_code(config, workdir, image, picked or Picked(console.id, b"", rom_name, {}, big_endian), log)
+    return _finish_split(workdir, rom_name, config, image, console, compiler, gp, out, symbols, log)
+
+
+def _function_assembly(workdir):
+    """Read both Splat output trees, including assembly paired with existing source."""
+    for root in (workdir / "asm" / "nonmatchings", workdir / "asm" / "matchings"):
+        for pattern, depth in (("*/*.s", 1), ("*/*/*.s", 2)):
+            for path in sorted(root.glob(pattern)):
+                yield path, path.parent.name if depth == 1 else path.parent.parent.name
+
+
+def _finish_split(workdir, rom_name, config, image, console, compiler, gp, out, symbols, log):
+    """Disassemble a prepared config and build the usual repaired split result."""
+    big_endian = console.big_endian
     log("disassembling every function")
     out += "\n" + _splat(["split", config.name], workdir, log)
 
+    from . import mixed_code
+
+    out += mixed_code.run(config, workdir, image, console, log)
+
     functions = []
-    for path in sorted((workdir / "asm" / "nonmatchings").glob("*/*.s")):
-        fn = parse_function(path, path.parent.name, big_endian)
+    inline_data = set()
+    for path, segment in _function_assembly(workdir):
+        fn = parse_function(path, segment, big_endian)
         if fn is not None:
             functions.append(fn)
-    for path in sorted((workdir / "asm" / "nonmatchings").glob("*/*/*.s")):  # per-file subfolders
-        fn = parse_function(path, path.parent.parent.name, big_endian)
-        if fn is not None:
-            functions.append(fn)
+        else:
+            inline_data.update((item.rom, item.vram) for item in parse_data(path)
+                               if item.rom is not None and item.size)
     seen: dict[str, int] = {}  # name -> where it is in the image
     unique = []
     rom = (workdir / image).read_bytes()
-    for fn in sorted(functions, key=lambda f: f.vram):
+    for fn in sorted(functions, key=lambda f: (f.segment, f.vram)):
         if fn.name in seen:  # overlays loaded at the same address: the same name in another overlay
             if seen[fn.name] == fn.rom:
                 continue
@@ -629,13 +1118,64 @@ def split_rom(workdir: Path, rom_name: str = "rom.z64", console=None, picked: Pi
     data = []
     for path in sorted((workdir / "asm" / "data").glob("**/*.s")):
         data += parse_data(path)
-    unique = merge_switch_cases(unique, data, rom, big_endian)
+    from .automatic_boundaries import repair
+
+    segments = segments_from_config(config)
+    excluded = []
+    unique = repair(unique, data, rom, console, segments, symbols=symbols or (), log=log, inline_data=inline_data,
+                    excluded=excluded)
+    unique = merge_switch_cases(unique, data, rom, big_endian, segments)
+    # A repair pass can recover identically-named entries in distinct overlay segments.
+    from collections import Counter
+
+    name_counts = Counter(fn.name for fn in unique)
+    if any(count > 1 for count in name_counts.values()):
+        reseen: dict[str, int] = {}
+        deduped = []
+        for fn in unique:
+            if name_counts[fn.name] > 1:
+                fn.name = f"{fn.segment}_{fn.name}"
+            if fn.name in reseen:
+                if reseen[fn.name] == fn.rom:
+                    continue
+                fn.name = f"{fn.name}_{fn.rom:X}"
+            reseen[fn.name] = fn.rom
+            deduped.append(fn)
+        unique = deduped
+    # A later repair can recover code over a former gap; only retain exclusions
+    # that remain outside every function in the same ROM-to-RAM mapping.
+    excluded = [(lo, vram, size) for lo, vram, size in excluded if not any(
+        fn.rom is not None and fn.vram-fn.rom == vram-lo and fn.rom < lo+size and lo < fn.rom+fn.size
+        for fn in unique)]
     if not unique:
         raise RomError("splat found no functions; the code may be compressed or use an unusual boot layout")
     segments = segments_from_config(config)
     gp = gp or console.find_gp(rom, (workdir / rom_name).read_bytes(), segments)
     log(f"found {len(unique)} functions and {len(data)} data symbols")
-    return SplitResult(unique, data, segments, named_symbols(workdir), config, compiler, out, console.id, gp, image)
+    import json
+
+    coverage = workdir / 'analysis-coverage.json'
+    notes = json.loads(coverage.read_text(encoding='utf-8')) if coverage.is_file() else []
+    return SplitResult(unique, data, segments, named_symbols(workdir), config, compiler, out, console.id, gp, image,
+                       notes, boundary_excluded=excluded)
+
+
+def resplit_prepared(workdir: Path, rom_name: str, console, previous: SplitResult, *, symbols=None, log=print):
+    """Re-read an import's verified config without recreating it or rediscovering its code segments."""
+    from .generated_cleanup import clear_generated
+
+    # Splat may leave files for functions removed by a new boundary. The import workdir is private.
+    clear_generated(workdir / 'asm', log)
+    return _finish_split(workdir, rom_name, previous.config_path, previous.image, console,
+                         previous.compiler, previous.gp, previous.log, symbols, log)
+
+
+def _left_out_filler(lines: dict, address: int) -> bool:
+    """One alignment word as automatic_boundaries.alignment_fill drops it: at an address ending in 4 or C, right after
+    a `jr $ra` and its delay slot, right before the next stored piece."""
+    previous = lines.get(address - 8)
+    return (address % 8 == 4 and previous is not None and previous.word == 0x03E00008
+            and address - 4 in lines and address + 4 in lines)
 
 
 def join_saved_functions(parts: list[RomFunction], start: int, end: int, read) -> RomFunction:
@@ -651,11 +1191,21 @@ def join_saved_functions(parts: list[RomFunction], start: int, end: int, read) -
     if missing:
         for address in sorted(missing):
             # split_function trims padding from the head; undoing that split must put its original NOPs back.
-            if read(address, 4) != b"\0\0\0\0":
-                raise ValueError("the saved layout crosses a gap in this analysis")
+            data = read(address, 4)
             previous = lines[max(at for at in lines if at < address)]
-            lines[address] = AsmLine(previous.rom + address - previous.vram, address, 0, "nop", "")
+            rom = previous.rom + address - previous.vram
+            if data == b"\0\0\0\0":
+                lines[address] = AsmLine(rom, address, 0, "nop", "")
+            elif _left_out_filler(lines, address):
+                # automatic_boundaries leaves non-zero alignment filler out of the functions; a layout saved before
+                # that kept it inside one, so it goes back as the game's own word.
+                order = "big" if read(address - 8, 4) == (0x03E00008).to_bytes(4, "big") else "little"
+                word = int.from_bytes(data, order)
+                lines[address] = AsmLine(rom, address, word, ".word", f"0x{word:08X}")
+            else:
+                raise ValueError("the saved layout crosses a gap in this analysis")
     if sorted(lines) != list(range(start, end, 4)):
         raise ValueError("the saved layout crosses a gap in this analysis")
     return replace(parts[0], lines=[lines[address] for address in sorted(lines)],
-                   labels=set().union(*(part.labels for part in parts)))
+                   labels=set().union(*(part.labels for part in parts)),
+                   entry_aliases={a:n for part in parts for a,n in part.entry_aliases.items() if start <= a < end})

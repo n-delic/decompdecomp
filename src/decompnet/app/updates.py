@@ -26,9 +26,10 @@ from pathlib import Path
 from decompnet.hostenv import NO_WINDOW, find_uv
 
 from .. import __version__, toolchains
-from . import edition, window
+from ..network import NetworkError
+from . import edition, source_checkout, window
 
-REPO = "n-delic/decompdecomp"
+REPO = "RetroReversing/decompdecomp"
 RECHECK = {"release": 3 * 3600, "branch": 15 * 60}  # GitHub allows 60 unauthenticated API calls an hour
 
 
@@ -45,19 +46,24 @@ def installed() -> dict:
         data = {}
     if not isinstance(data, dict) or data.get("channel") not in ("release", "branch"):
         data = {"channel": "release"}
-    if data["channel"] == "branch" and data.get("branch") in ("", None, "main"):
+    if data["channel"] == "branch" and data.get("branch") in ("", None, "main") and not data.get("track_branch"):
         # main is the release line: installed from a checkout of it, every commit (a website edit too) was offered
         # as an update; it updates on releases, as an install from the installer does
         data = {**data, "channel": "release", "branch": "", "commit": ""}
-    data.setdefault("repo", REPO)
+    if data["channel"] == "release" or not data.get("repo"):
+        # The record lives in the per-user data folder that upstream decompdecomp shares with this fork (same
+        # internal names). A Windows user who had upstream installed got its record, repo n-delic/decompdecomp:
+        # this copy then fetched the MCP gateway (404) and its updates from upstream's releases. Releases always
+        # come from this fork's repository; only a branch the user chose (configure_source) keeps its own.
+        data = {**data, "repo": REPO}
     data["version"] = __version__
     return data
 
 
-def record(channel: str, branch: str = "", commit: str = "", repo: str = REPO) -> dict:
+def record(channel: str, branch: str = "", commit: str = "", repo: str = REPO, *, track_branch: bool = False) -> dict:
     """Write how this copy was installed, for the next update check."""
     data = {"channel": channel if channel in ("release", "branch") else "release", "repo": repo or REPO,
-            "branch": branch, "commit": commit, "version": __version__, "t": time.time()}
+            "branch": branch, "commit": commit, "track_branch": track_branch, "version": __version__, "t": time.time()}
     if data["channel"] == "release":
         data.update(branch="", commit="")
     info_file().parent.mkdir(parents=True, exist_ok=True)
@@ -65,14 +71,42 @@ def record(channel: str, branch: str = "", commit: str = "", repo: str = REPO) -
     return data
 
 
+def repository(value: str) -> str:
+    """Only public GitHub repository identifiers; never credentials, arbitrary hosts or git arguments."""
+    value = value.strip().rstrip('/')
+    if value.startswith('https://github.com/'):
+        value = value[len('https://github.com/'):]
+    value = value.removesuffix('.git')
+    if not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+', value) or value.split('/')[1] in ('.', '..'):
+        raise ValueError('Enter a GitHub repository URL such as https://github.com/RetroReversing/decompdecomp.')
+    return value
+
+
+def configure_source(repo: str, branch: str = 'main') -> dict:
+    repo = repository(repo)
+    branch = branch.strip()
+    if not BRANCH_NAME.fullmatch(branch) or '..' in branch or branch.startswith(('-', '/')):
+        raise ValueError('Enter a valid branch name, for example main.')
+    # Validate before replacing a working source; do not install or restart merely to save a preference.
+    target = {**installed(), 'repo': repo, 'channel': 'branch', 'branch': branch, 'commit': ''}
+    try:
+        _check_branch(target)
+    except (OSError, KeyError, ValueError) as e:
+        raise ValueError(f'Could not check {repo} branch {branch}: {e}. The update source was not changed.') from None
+    return record('branch', branch, repo=repo, track_branch=True)
+
+
 def version_key(v: str) -> tuple[int, ...]:
     """(major, minor, patch, stage, n), so a pre-release comes before its release: 1.0.0-alpha (or 1.0.0a0, as
     Python spells it) < 1.0.0-beta.2 < 1.0.0rc1 < 1.0.0. Comparing only the numbers, an alpha never updated to its
-    release."""
+    release. Fork revisions (-rr.N or Python's +rr.N) follow their base release."""
     m = re.match(r"\D*(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)", v.strip())
     if not m:
         return (0,)
     nums = tuple(int(x or 0) for x in m.group(1, 2, 3))
+    fork = re.fullmatch(r"[-+]rr[.](\d+)", m.group(4).strip().lower())
+    if fork:
+        return nums + (3, int(fork.group(1)))
     pre = re.match(r"[-._]?(alpha|beta|rc|a|b|c)[-._]?(\d*)", m.group(4).strip().lower())
     stage = {"alpha": 0, "a": 0, "beta": 1, "b": 1, "rc": 2, "c": 2}[pre.group(1)] if pre else 3
     return nums + (stage, int(pre.group(2) or 0) if pre else 0)
@@ -81,7 +115,9 @@ def version_key(v: str) -> tuple[int, ...]:
 def _get(url: str, timeout: float = 15) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": f"decompdecomp/{__version__} (update check)",
                                                "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    from ..https import ssl_context
+
+    with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as r:
         return r.read()
 
 
@@ -93,7 +129,36 @@ def _first_line(message: str) -> str:
     return (message or "").strip().splitlines()[0][:140] if (message or "").strip() else ""
 
 
+DATED_TAG = re.compile(r"v\d{4}-[A-Za-z]{3}-\d{1,2}(?:st|nd|rd|th)?")
+
+
+def _dated_release(cur: dict) -> dict | None:
+    """The newest release when it is a dated snapshot of main (v2026-Dec-6th), which carries no new version number:
+    it is an update when its commit is ahead of what is installed (the commit an earlier update recorded, else this
+    version's tag). None when the newest release is a version release, or GitHub can't say."""
+    repo = cur["repo"]
+    try:
+        tag = _json(f"https://api.github.com/repos/{repo}/releases/latest").get("tag_name") or ""
+        if not DATED_TAG.fullmatch(tag):
+            return None
+        head = _json(f"https://api.github.com/repos/{repo}/commits/{tag}")
+        sha = head["sha"]
+        base = cur.get("commit") or f"v{cur['version']}"
+        newer = sha != cur.get("commit") and _json(
+            f"https://api.github.com/repos/{repo}/compare/{base}...{sha}").get("status") == "ahead"
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None
+    return {"available": newer, "latest": {"version": tag, "commit": sha,
+                                           "date": head.get("commit", {}).get("committer", {}).get("date")},
+            "notes": [_first_line(head.get("commit", {}).get("message", ""))] if newer else [],
+            "link": f"https://github.com/{repo}/releases/tag/{tag}",
+            "spec": f"decompnet @ https://github.com/{repo}/archive/refs/tags/{tag}.tar.gz"}
+
+
 def _check_release(cur: dict) -> dict:
+    dated = _dated_release(cur)
+    if dated is not None:
+        return dated
     text = _get(f"https://raw.githubusercontent.com/{cur['repo']}/main/site/public/install.sh").decode("utf-8", "replace")
     m = re.search(r'^VERSION="([^"]+)"', text, re.M)
     if not m:
@@ -109,7 +174,7 @@ def _branch_version(repo: str, sha: str) -> str:
     try:
         text = _get(f"https://raw.githubusercontent.com/{repo}/{sha}/pyproject.toml").decode("utf-8", "replace")
         m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
-        return m.group(1) if m else ""
+        return m.group(1).replace("+rr.", "-rr.") if m else ""
     except (OSError, ValueError):
         return ""
 
@@ -225,7 +290,7 @@ def install(found: dict, log=print) -> dict:
     log("getting the tools this version needs")
     _stream([*decomp, "setup"], log, "setting up the new version's tools failed")
     data = {"channel": cur["channel"], "repo": cur.get("repo") or REPO, "branch": cur.get("branch") or "",
-            "commit": found["latest"].get("commit") or "", "version": found["latest"].get("version") or "",
+            "commit": found["latest"].get("commit") or "", "track_branch": cur.get("track_branch", False), "version": found["latest"].get("version") or "",
             "t": time.time()}
     info_file().parent.mkdir(parents=True, exist_ok=True)
     info_file().write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -245,32 +310,51 @@ def _stream(cmd: list[str], log, failure: str) -> None:
         raise RuntimeError(f"{failure} (exit code {proc.returncode}): {' / '.join(tail[-3:])}")
 
 
-def restart(port: int, secret: str, window: bool, serve: bool = False) -> None:
-    """Become the newly installed version: same process, same port and secret, the window again when it was open
-    (the old one closes as this process is replaced), and `serve` again when this was `decomp serve`. Never returns."""
+# Set by `decomp serve` (cli._serve): run just before the process is replaced, to give the terminal back from the
+# TUI (tui.release). (The restarted process is `decomp serve` again: cli.run put DECOMP_SERVE in the environment.)
+BEFORE_EXEC = None
+
+
+def restart(port: int, secret: str, window: bool, *, home=None) -> None:
+    """Become the newly installed version: same process, same port and secret, and the window again when it was
+    open (the old one closes as this process is replaced). Never returns."""
     env = dict(os.environ, DECOMP_RESTART=json.dumps({"port": port, "secret": secret, "window": window}))
+    if home is not None:
+        env['DECOMP_HOME'] = str(home)
+        state = json.loads(env['DECOMP_RESTART']);state['switch_home'] = True
+        env['DECOMP_RESTART'] = json.dumps(state)
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
         except (OSError, ValueError, AttributeError):
             pass
-    argv = [sys.executable, "-m", "decompnet.app.cli", "--port", str(port), *(["serve"] if serve else [])]
+    if BEFORE_EXEC is not None:
+        BEFORE_EXEC()
+    argv = [sys.executable, "-m", "decompnet.app.cli", "--port", str(port)]
     if not Path(sys.executable).exists():  # the environment moved: its decomp command starts the same way
         bindir = subprocess.run([uv() or "uv", "tool", "dir", "--bin"], capture_output=True, text=True, creationflags=NO_WINDOW).stdout.strip()
-        argv = [str(Path(bindir) / ("decomp.exe" if sys.platform == "win32" else "decomp")), "--port", str(port),
-                *(["serve"] if serve else [])]
+        argv = [str(Path(bindir) / ("decomp.exe" if sys.platform == "win32" else "decomp")), "--port", str(port)]
     os.execve(argv[0], argv, env)
 
 
 class Updater:
     """The app's update state: the last check (cached) and an update being installed."""
 
-    def __init__(self, before_restart, port: int, secret: str, serve: bool = False, restart_failed=None):
-        self.before_restart, self.port, self.secret, self.serve = before_restart, port, secret, serve
-        self.restart_failed = restart_failed  # (`decomp serve`: its TUI closed for a restart that didn't happen)
+    def __init__(self, before_restart, port: int, secret: str, restart_failed=None):
+        self.before_restart, self.port, self.secret = before_restart, port, secret
+        self.restart_failed = restart_failed  # `decomp serve`: the TUI was closed for a restart that didn't come
         self.last: dict | None = None
         self.job = {"state": "idle", "log": [], "error": None}
         self._lock = threading.Lock()
+        self.checkout = source_checkout.Checkout()
+
+    def set_source(self, repo: str, branch: str) -> dict:
+        with self._lock:
+            if self.job['state'] in ('installing', 'restarting', 'switching-directory'):
+                raise ValueError('Wait for the current update to finish before changing its source.')
+            source = configure_source(repo, branch)
+            self.last = None
+            return source
 
     def status(self, refresh: bool = False) -> dict:
         cur = self.last
@@ -283,7 +367,7 @@ class Updater:
         """Install the update in the background, then restart into it. `channel` (and `branch`): another source
         instead, from then on followed by updates (switch_to)."""
         with self._lock:
-            if self.job["state"] in ("installing", "restarting"):
+            if self.job["state"] in ("installing", "restarting", "switching-directory"):
                 return
             # never the cached check: on a branch that moved since, it names an older commit than the newest
             found = self.last = switch_to(channel, branch) if channel else check()
@@ -303,16 +387,46 @@ class Updater:
             except (OSError, RuntimeError, subprocess.SubprocessError) as e:
                 self.job.update(state="error", error=str(e))
                 return
-            self.job["state"] = "restarting"
-            log("restarting decompdecomp")
-            time.sleep(1)  # the page sees "restarting" before the server goes away
-            try:
-                self.before_restart()
-                restart(self.port, self.secret, window.is_open(), self.serve)
-            except Exception as e:  # still the old version (execve's OSError, mostly): say so (`decomp` starts the new)
-                self.job.update(state="error", error=f"the update is installed, but restarting failed ({e}): "
-                                                       "quit decompdecomp and start it again")
-                if self.restart_failed is not None:
-                    self.restart_failed()
+            self._relaunch()
 
         threading.Thread(target=run, daemon=True, name="update").start()
+
+    def _relaunch(self, installed: bool = True) -> None:
+        """Become the version on disk (a thread of its own calls this): preserve work, then replace this process."""
+        self.job["state"] = "restarting"
+        self.job["log"].append("restarting decompdecomp")
+        time.sleep(1)  # the page sees "restarting" before the server goes away
+        self._build_repair_library()
+        try:
+            self.before_restart()
+            restart(self.port, self.secret, window.is_open())
+        except (OSError, NetworkError) as e:  # still the old version: say so (`decomp` starts the new one)
+            if self.restart_failed is not None:
+                self.restart_failed()
+            self.job.update(state="error", error=f"{'the update is installed, but ' if installed else ''}restarting failed ({e}): "
+                                                   "quit decompdecomp and start it again")
+
+    def _build_repair_library(self) -> None:
+        """Build the pinned Rust repair library before anything stops, while the app keeps working, so the process the restart
+        starts loads it. Built behind the new process instead, it took a second restart to use. A failed build only costs speed:
+        the restart goes on, and the new process builds it behind itself as before."""
+        from . import native_library
+        try:
+            if not native_library.repair_library_outdated():
+                return
+            self.job["log"].append("building the Rust repair library for this version first (a few minutes; work goes on meanwhile)")
+            built = native_library.ensure_repair_library()
+            self.job["log"].append("the Rust repair library is ready" if built else
+                                   "the Rust repair library could not be built now; the app builds it after it starts")
+        except Exception as error:  # noqa: BLE001 - an optional speed-up must never stop a restart
+            self.job["log"].append(f"the Rust repair library could not be built now ({error}); the app builds it after it starts")
+
+    def restart_now(self) -> bool:
+        """Restart into the code on disk without installing anything (a checkout after `git pull`/`uv sync`).
+        False when an update or restart is already under way."""
+        with self._lock:
+            if self.job["state"] in ("installing", "restarting", "switching-directory"):
+                return False
+            self.job = {"state": "restarting", "log": [], "error": None}
+        threading.Thread(target=self._relaunch, args=(False,), daemon=True, name="restart").start()
+        return True

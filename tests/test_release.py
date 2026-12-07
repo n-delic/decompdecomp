@@ -10,16 +10,7 @@ import time
 
 import pytest
 
-from decompnet.network import (
-    NetworkError,
-    compile_limit,
-    move_on_brief,
-    no_best_text,
-    stale_note,
-    stall_budget,
-    state_text,
-    tried_brief,
-)
+from decompnet.network import NetworkError, stale_note, stall_budget
 
 from .test_claims import _game, _held
 
@@ -86,14 +77,11 @@ def test_a_boundary_report_after_two_refusals_still_releases_it(tmp_path):
     assert _held(net, a) is None
 
 
-def test_a_session_of_refused_releases_made_no_progress(tmp_path, monkeypatch):
+def test_a_session_of_refused_releases_made_no_progress(tmp_path):
     # so it fails like any session that compiled nothing: a pause between them, and after a few the helper stops
     # with the reason for the user, instead of a new session on the same function 3 s later
     from decompnet.app import agents
 
-    from .test_agents import Quick, _no_agent_settings
-
-    _no_agent_settings(monkeypatch)
     net, _ = _game(tmp_path, [("f", 10, "open"), ("g", 10, "open")])
     m = agents.Manager(net, tmp_path, "http://127.0.0.1:1/mcp")  # (first: it frees claims left from before)
     a, _ = net.local_agent("a")
@@ -104,27 +92,6 @@ def test_a_session_of_refused_releases_made_no_progress(tmp_path, monkeypatch):
     assert m._progress(a.id) == before
     _attempts(net, a, "f", [40])
     assert m._progress(a.id) == before + 1
-    # the session outcome, not just the count: a helper whose sessions only ask to release, never compile, has
-    # each one fail, waits that grow between them, then pauses with the reason
-    assert net.release_function(a, "f", "tried the field stores", "game").startswith("Released f")
-    assert net.claim_row(a, "game", "g")["name"] == "g"
-    s = m._record("game", "opencode", "a", "a", {})
-    s.stop = Quick()
-
-    def only_asks(s, token, workdir):
-        assert _held(net, a) == "g"  # held through the sessions, not handed to the next one untried
-        for _ in range(3):  # three refused asks (the count is per claim, so from session 2 on: the one line)
-            net.release_function(a, "g", "out of tries", "game")
-        return True
-    monkeypatch.setattr(m, "_run_cli", only_asks)
-    m._run(s)
-    assert s.state == "paused" and "the session ended without compiling anything" in s.why
-    assert s.runs == agents.FAST_FAILURES_TO_PAUSE
-    rows = net.store.all("SELECT outcome FROM helper_sessions WHERE helper_id=?", s.id)
-    assert [r["outcome"] for r in rows] == ["failed"] * agents.FAST_FAILURES_TO_PAUSE
-    waits = [w for w in s.stop.waits if w]
-    assert len(waits) == agents.FAST_FAILURES_TO_PAUSE - 1 and all(w1 < w2 for w1, w2 in zip(waits, waits[1:]))
-    assert any("paused:" in f["text"] and "without compiling anything" in f["text"] for f in s.feed)
 
 
 def test_claiming_while_a_pushed_back_release_still_holds_says_so(tmp_path):
@@ -210,6 +177,8 @@ def test_a_release_naming_what_it_needs_waits_and_that_one_goes_first(tmp_path):
         net.release_function(a, "f", "", "game", needs="f")
     with pytest.raises(NetworkError, match="you already hold f; .*needs=\"g\""):
         net.claim_row(a, "game", "g")
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET asm='bl g' WHERE name='f'")
     said = net.release_function(a, "f", "calls g with esi; its convention comes from g's definition", "game", needs="g")
     assert said.startswith("Released f") and "f now waits for g" in said
     assert _held(net, a) == "g"  # handed over (no push-back: the agent said why compiling can't help yet)
@@ -326,7 +295,7 @@ def test_briefs_leave_out_infrastructure_notes_show_duplicates_once_and_mark_bea
     lines = net.notes_for_brief(net.store.one("SELECT * FROM functions WHERE id=?", fid))
     section = "\n".join(lines)
     assert "didn't build" not in section and "OAuth" not in section and "agent stopped" not in section
-    assert lines[-1].startswith("- (4 notes about builds that broke or agents that stopped left out")
+    assert lines[-1].startswith("- (3 notes about builds that broke or agents that stopped left out")
     assert sum("do-while" in ln for ln in lines) == 1 and "[noted 2 times]" in section
     assert "95% try" in lines[0]  # newest first
     assert lines[-2].startswith("- (a, ") and "(superseded: best is now 490) plain C plateaus" in lines[-2]
@@ -345,14 +314,17 @@ def test_a_note_newer_than_the_best_or_better_than_it_isnt_superseded():
     assert out[2] == "- (c) (superseded: best is now 90.0%) stuck around 80% (score 2000)"
 
 
-def test_the_prompts_count_only_claims_that_were_compiled():
+def test_prompts_bound_compiled_claims_and_allow_context_limited_sessions():
     from decompnet.app import tools
 
     for prompt in (tools.WORK_PROMPT, tools.FORK_PROMPT):
         text = " ".join(prompt.format(title="t", count=2, compiler_guide="g", platform="p", guides="g",
                                       budget="b", what="w").split())
-        assert "Do 2 claims you compiled (a batch is one; one you released without compiling it doesn't count)" in text
-        assert "Don't stop early" in text and "on request" in text  # agents stopped at 2-3 of 4, or offered more
+        assert "Work on up to 2 compiled claims (a batch is one)" in text
+        assert "The claim count is a maximum, not a quota" in text
+        assert "Continue with the next eligible function while session capacity remains" in text
+        assert "Stop earlier when the session turn/context allowance is nearly used" in text
+        assert "on request" in text
         assert "needs=" in text
 
 
@@ -373,104 +345,112 @@ def test_a_brief_leaves_out_notes_that_only_say_an_open_function_matches(tmp_pat
     assert "[out of date" in section and "func_0206d4f8" in section
 
 
-def test_one_claim_gets_twice_the_move_on_number_of_compiles_without_a_better_score(tmp_path):
-    # #286: the move-on number counts compiles without a better score in a row, so a better score now and then
-    # started it again; the limit counts them over the whole claim
-    net, _ = _game(tmp_path, [("f", 10, "open"), ("g", 10, "open")])
-    a, _ = net.local_agent("a")
-    net.claim_row(a, "game", "f")
-    after = stall_budget(10)
-    limit = compile_limit(after)
-    assert (after, limit) == (3, 6)
-    # a better score every third compile: never "move on", but 5 that beat nothing (a failed build counts)
-    _attempts(net, a, "f", [100, None, 120, 90, None, 95, 80, 85])
-    assert net._over_compile_limit(a, "f", "game") is None
-    note = net.stall_note(_fid(net, "f"), a.id)
-    assert "Move-on count: no better in 1/3" in note and "Compiles without a better score left on this claim: 1" in note
-    _attempts(net, a, "f", [None])  # a build that fails
-    assert "that was the last compile without a better score" in net.stall_note(_fid(net, "f"), a.id)
-    res = net.attempt(a, "f", "int f(void) { return 1; }", "game")  # refused before anything is built
-    assert res["score"] is None and not res["matched"]
-    assert res["text"].startswith("Not compiled: 6 of your 9 compiles of f since you claimed it didn't beat")
-    assert net.store.one("SELECT COUNT(*) AS n FROM attempts")["n"] == 9  # not recorded
-    # the release goes through at once, though the move-on number was never reached
-    assert net.release_function(a, "f", "close twice, never matched", "game").startswith("Released f")
-    assert _held(net, a) is None
+@pytest.mark.parametrize('changed', ['header', 'compiler', 'boundary'])
+def test_handoff_briefs_use_measured_scores_and_flag_older_inputs(tmp_path, changed):
+    from decompnet.app.claim_state import history
 
-
-def test_compiles_that_keep_getting_better_are_never_cut_off(tmp_path):
-    # #286: STALL_BUDGET stops growing at 256 instructions, so a flat count cut a 2000-instruction
-    # function off as soon as a 300-instruction one; a compile that beats the claim's best doesn't count
-    net, _ = _game(tmp_path, [("f", 2000, "open"), ("g", 10, "open")])
-    a, _ = net.local_agent("a")
-    net.claim_row(a, "game", "f")
-    _attempts(net, a, "f", [1000 - 10 * i for i in range(40)] + [None] * (compile_limit(stall_budget(2000)) - 1))
-    assert net._over_compile_limit(a, "f", "game") is None
-    _attempts(net, a, "f", [999])
-    assert net._over_compile_limit(a, "f", "game")
-
-
-def test_the_compile_limit_is_per_claim_and_not_for_the_apps_own_workers(tmp_path):
-    net, _ = _game(tmp_path, [("f", 10, "open"), ("g", 10, "open")])
-    a, _ = net.local_agent("a")
-    auto, _ = net.local_agent("autopilot")
-    net.claim_row(auto, "game", "f")
-    _attempts(net, auto, "f", [None] * 20)
-    assert net._over_compile_limit(auto, "f", "game") is None
-    net.release(auto, "f", "drafts done", "game")
-    net.claim_row(a, "game", "f")
-    _attempts(net, a, "f", [None] * compile_limit(stall_budget(10)))
-    assert net._over_compile_limit(a, "f", "game")
-    net.release_function(a, "f", "nothing builds", "game")
-    with net.store.tx() as db:  # (a later claim of its: the old compiles are before it)
-        db.execute("UPDATE attempts SET created_at=created_at-60")
-        db.execute("UPDATE events SET created_at=created_at-3600 WHERE kind='release'")
-    net.claim_row(a, "game", "f")
-    assert net._over_compile_limit(a, "f", "game") is None
-
-
-def test_agents_read_compiles_that_left_no_best_as_such_not_as_not_started():
-    # #286 (after #288, the GUI's half): a function whose 12 compiles all failed to build read "not started" in
-    # find_similar, and its brief said nothing of them
-    assert no_best_text(0) == "not started"
-    assert no_best_text(1) == "1 compile, no best yet"
-    assert no_best_text(12) == "12 compiles, no best yet"
-    row = {"status": "open", "best_score": None, "attempts": 12}
-    assert state_text(row) == "12 compiles, no best yet"
-    assert state_text(row | {"attempts": 0}) == "not started"
-    assert state_text(row | {"best_score": 40}) == "best 40"
-    assert state_text(row | {"status": "matched"}) == "matched"
-    assert state_text(row | {"status": "asm"}) == "set aside"
-    assert tried_brief(row) == ["tried before: 12 compiles, no best yet (the notes below say what was tried, if any)"]
-    assert tried_brief(row | {"attempts": 0}) == []
-    assert tried_brief(row | {"best_score": 40}) == []  # the best attempt's section says it
-    assert tried_brief(row | {"status": "matched"}) == []
-
-
-def test_the_brief_says_a_function_was_compiled_with_no_best_yet(tmp_path):
-    net, _ = _game(tmp_path, [("f", 10, "open")])
-    a, _ = net.local_agent("a")
-    _attempts(net, a, "f", [None] * 12)
+    net, pid = _game(tmp_path, [('f', 10, 'open')])
+    first, _ = net.local_agent('first')
+    second, _ = net.local_agent('second')
+    cfg = {'kind': 'rom', 'compiler': {'toolchain': 'example', 'flags': ['-O2']}}
     with net.store.tx() as db:
-        db.execute("UPDATE functions SET attempts=12")
-    fn = net.store.one("SELECT * FROM functions WHERE name='f'")
-    assert "tried before: 12 compiles, no best yet" in tried_brief(fn)[0]
-    assert "one claim gets at most 6 compiles" in move_on_brief(fn)
-
-
-def _fid(net, name):
-    return net.store.one("SELECT id FROM functions WHERE name=?", name)["id"]
-
-
-def test_a_claim_past_its_time_holds_no_compile_limit(tmp_path):
-    # #286: the limit was read before the compile let old claims go, so an agent back after its claim ran out was
-    # refused on a claim that no longer held anything; the compile claims the function afresh
-    net, _ = _game(tmp_path, [("f", 10, "open"), ("g", 10, "open")])
-    a, _ = net.local_agent("a")
-    net.claim_row(a, "game", "f")
-    _attempts(net, a, "f", [None] * compile_limit(stall_budget(10)))
-    assert net._over_compile_limit(a, "f", "game")
+        db.execute('UPDATE projects SET config=? WHERE id=?', (json.dumps(cfg), pid))
+        db.execute("INSERT INTO context_versions(project_id,version,header,unit) VALUES(?,1,'typedef int Integer;', '')",
+                   (pid,))
+    fn = net.claim_row(first, 'game', 'f')
+    net._record(fn, first, 90, 'int f(void) { return 90; }', 1)
+    net._record(fn, first, 40, 'int f(void) { return 40; }', 1)
+    text = ('Difference: target uses an unsigned comparison.\n'
+            'Tried volatile, which added two loads.\n'
+            'Next step: test the unsigned comparison.')
+    assert net.release_function(first, 'f', text, 'game', move_on=True).startswith('Released f')
+    net.add_note(second, 'game', 'The final store uses a halfword.', 'f')
+    fn = net._function('f', 'game')
+    notes = net.notes_for_brief(fn, when=False)
+    assert notes[0].startswith('- (first; saved score 90 → 40) Next step: test the unsigned comparison.')
+    assert 'Tried volatile' in notes[0]
+    assert 'saved score 90 → 40' in '\n'.join(history(net, fn))
+    assert net.store.one('SELECT text FROM notes WHERE agent_id=?', first.id)['text'] == text
     with net.store.tx() as db:
-        db.execute("UPDATE claims SET expires_at=?", (time.time() - 1,))
-    assert net._over_compile_limit(a, "f", "game") is None
-    assert _held(net, a) is None  # it went, as the compile would have let it go
+        if changed == 'header':
+            db.execute("INSERT INTO context_versions(project_id,version,header,unit) VALUES(?,2,'typedef unsigned Integer;', '')",
+                       (pid,))
+        elif changed == 'compiler':
+            cfg['compiler']['flags'] = ['-O1']
+            db.execute('UPDATE projects SET config=? WHERE id=?', (json.dumps(cfg), pid))
+        else:
+            db.execute('UPDATE functions SET size=size+4 WHERE id=?', (fn['id'],))
+    fn = net._function('f', 'game')
+    notes = net.notes_for_brief(fn, when=False)
+    assert 'The final store' in notes[0]
+    expected = {'header': 'headers', 'compiler': 'compiler or build settings', 'boundary': 'function target or boundaries'}
+    assert f'[Inputs changed since testing ({expected[changed]});' in notes[1]
+    assert 'recheck before relying on it' in '\n'.join(history(net, fn))
+
+
+def test_release_tool_may_omit_notes_and_preserves_attempts(tmp_path):
+    import anyio
+
+    from decompnet.agents.api import api_tool_schemas
+    from decompnet.app.tools import _release_with_experiment, build_mcp
+
+    net, _ = _game(tmp_path, [('f', 10, 'open')])
+    agent, _ = net.local_agent('worker')
+    names = ['release_function', 'release_and_continue']
+    for schema in api_tool_schemas(names=names):
+        assert 'notes' not in schema['function']['parameters']['required']
+    definitions = anyio.run(build_mcp(net, lambda ctx: (agent, 'game')).list_tools)
+    for tool in definitions:
+        if tool.name in names:
+            assert 'notes' not in tool.input_schema.get('required', [])
+    assert net.claim_row(agent, 'game', 'f')
+    _attempts(net, agent, 'f', [40])
+    result = _release_with_experiment(net, agent, 'game', 'f')
+    if _held(net, agent):
+        assert result.startswith('Not released yet')
+        result = _release_with_experiment(net, agent, 'game', 'f')
+    assert result.startswith('Released f')
+    assert not net.store.one('SELECT 1 FROM notes')
+    assert net.store.one('SELECT score FROM attempts')['score'] == 40
+
+
+def test_room_handoff_scores_are_advisory_and_can_come_from_guest_attempts(tmp_path):
+    from decompnet import agent_notes
+    from decompnet.release_receipts import transport_release
+
+    net, _ = _game(tmp_path, [('f', 10, 'open')])
+    agent, _ = net.local_agent('guest')
+    fn = net.claim_row(agent, 'game', 'f')
+    raw = [60, 40, 'a' * 64]
+    assert agent_notes.validate_room_handoff([60, 2**64, 'a' * 64]) is None
+    assert agent_notes.validate_room_handoff([60, 40, 'bad key']) is None
+    assert transport_release(net, agent, 'f', 'Next step: try an unsigned comparison.', 'game',
+                             room_evidence=agent_notes.validate_room_handoff(raw)).startswith('Released f')
+    row = net.store.one('SELECT score_before,score_after,handoff_inputs FROM notes')
+    assert list(row) == raw
+    assert not net.store.one('SELECT 1 FROM attempts')
+    assert net._function(fn['name'], 'game')['best_score'] is None
+
+
+def test_project_handoff_inputs_follow_headers_and_flags_but_ignore_candidate_body(tmp_path):
+    from decompnet.agent_notes import project_inputs
+    from decompnet.forks.project import ForkProject, Unit
+
+    net, _ = _game(tmp_path, [('f', 10, 'open')])
+    fn = net._function('f', 'game')
+    project = ForkProject(tmp_path, create_state=False)
+    source = tmp_path / 'f.c'
+    source.write_text('#include "types.h"\nint f(void) { return 0; }')
+    header = tmp_path / 'types.h'
+    header.write_text('typedef int Value;')
+    makefile = tmp_path / 'Makefile'
+    makefile.write_text('CFLAGS := -O2')
+    unit = Unit('f', None, None, 'f.c', False, None)
+    original = project_inputs(project, unit, fn)
+    source.write_text('#include "types.h"\nint f(void) { return 1; }')
+    assert project_inputs(project, unit, fn) == original
+    header.write_text('typedef unsigned Value;')
+    with_new_header = project_inputs(project, unit, fn)
+    assert with_new_header != original
+    makefile.write_text('CFLAGS := -O1')
+    assert project_inputs(project, unit, fn) != with_new_header

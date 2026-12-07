@@ -65,11 +65,15 @@ function renderDeepSearch() {
   $("deepGain").textContent = gain == null ? "" : gain > 0 ? `+${gain.toFixed(2)} percentage points` : active ? "No improvement yet" : "No improvement this run";
   $("deepTested").textContent = tested.toLocaleString();
   $("deepLimit").textContent = (p.variant_limit ? `of ${p.variant_limit.toLocaleString()} allowed` : "")
+    + (p.extensions ? ` · budget renewed ${p.extensions}× (still improving)` : "")
     + (p.skipped ? ` · ${p.skipped.toLocaleString()} repeats skipped` : "");
   $("deepTiming").textContent = p.elapsed == null ? "" : `${deepDuration(p.elapsed)} elapsed${active && p.seconds_left != null ? ` · ${deepDuration(p.seconds_left)} left` : ""}`;
   if (active && p.variant_limit == null) $("deepProgress").removeAttribute("value");
   else $("deepProgress").value = p.variant_limit ? Math.min(100, tested / p.variant_limit * 100) : 0;
   $("deepLog").textContent = (job.log || []).join("\n");
+  const degraded = result.randomizer === false || (result.randomizer == null && p.randomizer === false);
+  $("deepNotice").hidden = !degraded;
+  $("deepNotice").textContent = degraded ? (result.notice || "decomp-permuter is not installed, so this search can only use the simple built-in rewrites. Install it from Compilers & tools; searches made without it are repeated once it is there.") : "";
   $("deepError").hidden = !job.error || job.state === "cancelled";
   $("deepError").textContent = job.error || "";
   $("deepViewDiff").disabled = best == null;

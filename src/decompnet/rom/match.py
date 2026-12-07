@@ -18,8 +18,9 @@ from __future__ import annotations
 
 import re
 import struct
-from dataclasses import dataclass
-from io import BytesIO
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Callable
 
 from elftools.elf.elffile import ELFFile
@@ -27,14 +28,32 @@ from elftools.elf.relocation import RelocationSection
 
 from .. import scoring
 from ..arch import mips
-from ..elfobj import MASKS_BY_ARCH, FunctionObj, Reloc, canonical_symbol, section_target, symbol_at, unmangle
-from .link import LinkResult, significant  # (re-exported: callers still ask match.LinkResult)
+from ..candidate_work import elf as candidate_elf
+from ..elfobj import (
+    MASKS_BY_ARCH,
+    FunctionObj,
+    MipsRelocationPairs,
+    Reloc,
+    canonical_symbol,
+    section_target,
+    symbol_at,
+    unmangle,
+)
+from .link import DataMismatch, LinkResult, significant  # (re-exported: callers still ask match.LinkResult)
 from .split import RomFunction
 from .symbols import AUTO_NAME, SymbolTable
 
 R_MIPS_32, R_MIPS_26, R_MIPS_HI16, R_MIPS_LO16, R_MIPS_GPREL16 = 2, 4, 5, 6, 7
+R_MIPS_LITERAL = 8
 _REF = re.compile(r"%(hi|lo|gp_rel)\(\s*([A-Za-z_.$][\w.$]*)\s*(?:([+-])\s*(0x[0-9A-Fa-f]+|\d+))?\s*\)")
+_MASKED_LOW = re.compile(r"%(lo)\(\s*([A-Za-z_.$][\w.$]*)\s*([+-])\s*\(\s*"
+                         r"(0x[0-9A-Fa-f]+|\d+)\s*&\s*(?:0x[fF]{4}|65535)\s*\)\s*\)")
 _KIND = {"hi": 5, "lo": 6, "gp_rel": 7}
+# splat names a datum in a named segment with that segment as a suffix: `D_8022874C_code_80222D60`. The project's symbol
+# table knows the address as `D_8022874C` or a chosen name, never by the suffixed spelling, so such a reference used to
+# leave no relocation in the target and the diff charged every symbolic access of the candidate as a wrong address
+# (a 98-instruction HUD setter: the right `table[i].field` form scored 630 against 335 for integer literals).
+_SEGMENT_SUFFIXED = re.compile(r"^(?:func|D|B|jtbl|RO|STR|FLT|DBL|bss|data)_([0-9A-Fa-f]{8})_[A-Za-z0-9_]+$")
 _JUMPS = {"jal", "j"}
 # Bytes a load or store moves, by opcode (lwl/lwr/swl/swr read parts of words, so they don't say)
 _WIDTH = {0x20: 1, 0x24: 1, 0x28: 1, 0x21: 2, 0x25: 2, 0x29: 2, 0x23: 4, 0x27: 4, 0x2B: 4, 0x31: 4, 0x39: 4, 0x32: 4,
@@ -45,6 +64,10 @@ _ADDI = {0x08, 0x09, 0x18, 0x19}  # addi/addiu/daddi/daddiu
 _LUI = 0x0F
 
 ReadFn = Callable[[int, int], "bytes | None"]
+# Only the hosted worker's per-request protocol can install this routine; ordinary attempts stay in-process.
+instruction_linker: ContextVar[Callable[..., tuple[bytes, bool]] | None] = ContextVar("instruction_linker", default=None)
+elf_preparer: ContextVar[Callable[[bytes, str], dict | None] | None] = ContextVar("elf_preparer", default=None)
+rom_linker: ContextVar[Callable[..., LinkResult | None] | None] = ContextVar("rom_linker", default=None)
 
 
 @dataclass
@@ -100,15 +123,28 @@ def target_from_split(fn: RomFunction, resolve: Callable[[str], int | None], big
     """The function's bytes from the ROM plus the address behind every annotated reference."""
     code = b"".join(ln.word.to_bytes(4, "big" if big_endian else "little") for ln in fn.lines)
     relocs: list[tuple[int, int, int]] = []
-    for ln in fn.lines:
+    for index, ln in enumerate(fn.lines):
         off = ln.vram - fn.vram
         m = _REF.search(ln.operands)
+        masked = _MASKED_LOW.search(ln.operands) if m is None else None
+        m = m or masked
         if m:
             kind, sym, sign, num = m.groups()
             base = resolve(sym)
+            if base is None:
+                base = _segment_suffixed(sym, kind, ln.word, num, sign)
             if base is not None:
                 addend = (int(num, 0) if num else 0) * (-1 if sign == "-" else 1)
-                relocs.append((off, _KIND[kind], (base + addend) & 0xFFFFFFFF))
+                address = (base + addend) & 0xffffffff
+                if masked:
+                    # A masked low addend alone names several possible full addresses. The
+                    # preceding annotated high and actual instruction pair must select this one.
+                    if not index or (off - 4, R_MIPS_HI16, address) not in relocs:
+                        continue
+                    previous = fn.lines[index - 1]
+                    if previous.vram + 4 != ln.vram or _adjacent_low_address(previous.word, ln.word) != address:
+                        continue
+                relocs.append((off, _KIND[kind], address))
             continue
         if ln.mnemonic in _JUMPS:
             op = ln.operands.strip()
@@ -122,9 +158,57 @@ def target_from_split(fn: RomFunction, resolve: Callable[[str], int | None], big
     return RomTarget(fn.name, fn.vram, code, relocs, big_endian, gp)
 
 
+def _segment_suffixed(sym: str, kind: str, word: int, num: str | None, sign: str | None) -> int | None:
+    """The address a segment-suffixed automatic name spells, when the instruction's own immediate agrees with it.
+
+    The name alone could be a user's (`D_80012340_backup`), so the half the instruction holds has to say the same
+    address: a `%hi` its rounded upper half, a `%lo` its lower half. Masked low addends are proven later, as for
+    every other name."""
+    m = _SEGMENT_SUFFIXED.match(sym)
+    if m is None:
+        return None
+    base = int(m[1], 16)
+    address = (base + (int(num, 0) if num else 0) * (-1 if sign == "-" else 1)) & 0xFFFFFFFF
+    if kind == "hi":
+        return base if word & 0xFFFF == ((address + 0x8000) >> 16) & 0xFFFF else None
+    if kind == "lo":
+        return base if word & 0xFFFF == address & 0xFFFF else None
+    return None
+
+
+def _adjacent_low_address(high: int, low: int) -> int | None:
+    register = (high >> 16) & 31
+    opcode = low >> 26
+    if high >> 26 != 15 or not register or (low >> 21) & 31 != register:
+        return None
+    if opcode != 9 and opcode not in _WIDTH:
+        return None
+    immediate = low & 0xffff
+    signed = immediate - 0x10000 if immediate & 0x8000 else immediate
+    return (((high & 0xffff) << 16) + signed) & 0xffffffff
+
+
+def _display_relocs(t: RomTarget):
+    """Complete an older split's omitted low annotation without changing the linked target.
+
+    Masked constant addends were once missed by the assembly reader. Only infer the adjacent
+    low instruction when its actual register flow and raw bytes prove the annotated address.
+    """
+    result = list(t.relocs)
+    occupied = {off for off, _, _ in result}
+    for off, kind, addr in t.relocs:
+        if kind != R_MIPS_HI16 or off < 0 or off % 4 or off + 8 > len(t.code) or off + 4 in occupied:
+            continue
+        high = int.from_bytes(t.code[off:off+4], t.order)
+        low = int.from_bytes(t.code[off+4:off+8], t.order)
+        if _adjacent_low_address(high, low) == addr:
+            result.append((off + 4, R_MIPS_LO16, addr))
+    return sorted(result)
+
+
 def canonical_target(t: RomTarget, symbols: SymbolTable) -> FunctionObj:
     relocs = []
-    for off, rtype, addr in t.relocs:
+    for off, rtype, addr in _display_relocs(t):
         name, residual = symbols.name_at(addr)
         if t.vram <= addr < t.vram + len(t.code):
             name, residual = t.name, addr - t.vram
@@ -153,30 +237,59 @@ def raw_relocs(elf: ELFFile, shndx: int, start: int, size: int, code: bytes) -> 
                 at = off - start + delta
                 value = int.from_bytes(code[at:at + length], order) & mask
             raw.append({"off": off - start, "type": rtype, "symidx": rel["r_info_sym"], "rela": rel.is_RELA(),
-                        "value": value, "symtab": symtab})
+                        "value": value, "symtab": symtab, "order": len(raw)})
     raw.sort(key=lambda r: r["off"])
     return raw
 
 
+# Names a compiler writes into code the programmer never named: the C library's math and string routines it calls
+# for a builtin, libgcc's helpers (__divdi3), and the assembler-level helpers older compilers reference (MULT_HI).
+_LIBRARY_CALLS = frozenset("sqrt sqrtf sin sinf cos cosf tan tanf fabs fabsf memcpy memmove memset memcmp strlen "
+                           "bcopy bzero bcmp".split())
+
+
+def compiler_library_name(name: str) -> bool:
+    if AUTO_NAME.match(name):  # D_80012340 names its own address
+        return False
+    return name in _LIBRARY_CALLS or name.startswith("__") or bool(re.fullmatch(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+", name))
+
+
 class _Linker:
-    def __init__(self, obj: bytes, name: str, target: RomTarget, symbols: SymbolTable, read: ReadFn):
-        self.elf = ELFFile(BytesIO(obj))
+    def __init__(self, obj: bytes, name: str, target: RomTarget, symbols: SymbolTable, read: ReadFn, *,
+                 prefer_base: bool = False, prepared: dict | None = None):
+        self.prefer_base = prefer_base  # place own unnamed data by the voted base even where the target refers elsewhere
+        self.obj, self.prepared = obj, prepared
         self.name, self.target, self.symbols, self.read = name, target, symbols, read
-        self.symtab = self.elf.get_section_by_name(".symtab")
         self.problems: list[str] = []
+        self.library_names: dict[str, int] = {}  # compiler-emitted library call -> the address the game's call has
+        self.data_mismatches: list[DataMismatch] = []
+        self.missing_data_reads: list[tuple[int, int]] = []
+        self.required_data_reads: list[tuple[int, int, bytes | None]] = []
         self.local_map: dict[tuple[int, int], int] = {}  # (section index, offset) -> ROM address
         self.target_at = {off: (rtype, addr) for off, rtype, addr in target.relocs}
         self.data: dict[tuple[int, int], int] = {}  # every datum of its own the candidate uses -> ROM address
         self.widths: dict[tuple[int, int], int | None] = {}  # bytes the code loads from it (None: its address is used)
         self.unnamed: set[tuple[int, int]] = set()  # data placed where only the ROM's code says it is (#335)
         self._data_relocs: dict[int, list] = {}
+        self._holds: dict[tuple[int, int, int], bool] = {}  # holds_own_word's answers
         self.words: list[int] = []
         self.fn_shndx = None
+
+    @cached_property
+    def elf(self):
+        return candidate_elf(self.obj, ELFFile)
+
+    @cached_property
+    def symtab(self):
+        return self.elf.get_section_by_name(".symtab")
+
+    @cached_property
+    def gp0(self):
         # the $gp the assembler assumed (.reginfo's ri_gp_value): a $gp-relative reference to the object's own data
         # holds its offset less this (EE-GCC: -0x4000 for the first small datum)
         reginfo = self.elf.get_section_by_name(".reginfo")
         raw = reginfo.data() if reginfo is not None else b""
-        self.gp0 = struct.unpack_from("<i" if self.elf.little_endian else ">i", raw, 20)[0] if len(raw) >= 24 else 0
+        return struct.unpack_from("<i" if self.elf.little_endian else ">i", raw, 20)[0] if len(raw) >= 24 else 0
 
     def problem(self, text: str) -> None:
         if text not in self.problems:
@@ -195,59 +308,66 @@ class _Linker:
                          f"func_80001234), or give that address this name first with rename_symbol.")
         return addr
 
-    def _target_word(self, off: int) -> int | None:
-        """The ROM's instruction word at `off` in the function, or None outside it."""
-        if off < 0 or off % 4 or off + 4 > len(self.target.code):
+    def library_call(self, name: str, r: dict, residual: int) -> int | None:
+        """The address a compiler-emitted library call (`sqrtf`, a libgcc helper) names, from the game's own call.
+        The game's code reaches that routine under its automatic name (func_80055B40), so `sqrtf` is no symbol of
+        the table and a rename to it is refused (a builtin's spelling changes how the compiler calls it). The
+        target has a `jal` at this very place: its address is what the name means here, and the judge still compares
+        the linked bytes. A name already in the table, or one two calls place differently, is left to resolve_name."""
+        if r["type"] != R_MIPS_26 or self.symbols.resolve(name) is not None or not compiler_library_name(name):
             return None
-        return int.from_bytes(self.target.code[off:off + 4], self.target.order)
+        want = self.target_at.get(r["off"])
+        if want is None or want[0] != R_MIPS_26:
+            return None
+        base = (want[1] - residual) & 0xFFFFFFFF
+        if self.library_names.setdefault(name, base) != base:
+            self.problem(f"`{name}` is called at two different ROM addresses (0x{self.library_names[name]:08X} and "
+                         f"0x{base:08X}); the game's code reaches them by their own names")
+            return None
+        return base
 
-    def _raw_ref(self, raw: list[dict], k: int) -> tuple[int, int] | None:
-        """(reloc type, address) for a hi/lo pair the disassembler left as plain numbers (#312).
-
-        A jump table that is tail data of an overlay has no symbol, so spimdisasm emits its `lui`/`lw` as raw
-        immediates and `target_from_split` records no relocation for them. The candidate's relocations tell us
-        which two instructions are the pair; the ROM's words still hold the address they encode (the hi carries
-        bit 15's carry, the lo is signed). Recovering it only where the candidate actually has a pair keeps the
-        judge from inventing relocations for the many `lui`/`addiu` pairs that are plain 32-bit constants.
-        """
+    def address(self, raw: list[dict], k: int, fn_shndx: int, fn_start: int, *,
+                pairs: MipsRelocationPairs | None = None) -> int | None:
         r = raw[k]
-        if r["type"] not in (R_MIPS_HI16, R_MIPS_LO16):
+        if r['type'] == R_MIPS_LITERAL:
+            if not self.target.gp:
+                self.problem('R_MIPS_LITERAL (8) needs the target $gp, which is not configured. Check actual target '
+                             '$gp use and compiler small-data settings (-G0 avoids generated $gp-relative literals); '
+                             'do not guess $gp or literal placement.')
+            else:
+                self.problem('R_MIPS_LITERAL (8) literal-pool linking is not supported here yet, even with a known '
+                             'target $gp. Do not guess literal placement.')
             return None
-        same = [x for x in raw if x["symidx"] == r["symidx"] and x["symtab"] is r["symtab"]]
-        if r["type"] == R_MIPS_HI16:
-            mate = next((x for x in same if x["off"] > r["off"] and x["type"] == R_MIPS_LO16), None)
-        else:
-            mate = next((x for x in reversed(same) if x["off"] < r["off"] and x["type"] == R_MIPS_HI16), None)
-        if mate is None:
-            return None
-        hi_off, lo_off = (r["off"], mate["off"]) if r["type"] == R_MIPS_HI16 else (mate["off"], r["off"])
-        hi, lo = self._target_word(hi_off), self._target_word(lo_off)
-        if hi is None or lo is None or (hi >> 26) != mips.LUI:
-            return None
-        addr = (((hi & 0xFFFF) << 16) + mips.signed_immediate(lo)) & 0xFFFFFFFF
-        return r["type"], addr
-
-    def address(self, raw: list[dict], k: int, fn_shndx: int, fn_start: int) -> int | None:
-        r = raw[k]
-        if r["type"] == R_MIPS_GPREL16:
+        if self.prepared is not None:
+            residual = r["residual"]
+        elif r["type"] == R_MIPS_GPREL16:
             residual = r["value"] - 0x10000 if r["value"] & 0x8000 else r["value"]
         else:
-            residual = section_target("mips", raw, k)
+            residual = section_target("mips", raw, k, pairs=pairs)
         if residual is None:
             self.problem(f"relocation type {r['type']} is not supported here")
             return None
         if r["type"] == R_MIPS_GPREL16 and not self.target.gp:
             self.problem("your code uses $gp-relative data, but this game doesn't: compile with -G0")
             return None
-        sym = r["symtab"].get_symbol(r["symidx"])
-        shndx = sym["st_shndx"]
-        if r["type"] == R_MIPS_GPREL16 and sym["st_info"]["bind"] == "STB_LOCAL":
-            residual += self.gp0  # (a C static, or C++'s definitions: global data a C file only declares)
-        if shndx in ("SHN_UNDEF", "SHN_COMMON") or shndx in (0xFF03, 0xFF04):  # + MIPS small common / small undefined
-            base = self.resolve_name(canonical_symbol(sym.name, sym["st_info"]["bind"]))
+        if self.prepared is None:
+            sym = r["symtab"].get_symbol(r["symidx"])
+            shndx = sym["st_shndx"]
+            local = sym["st_info"]["bind"] == "STB_LOCAL"
+            section_symbol = sym["st_info"]["type"] == "STT_SECTION"
+            if r["type"] == R_MIPS_GPREL16 and local:
+                residual += self.gp0
+            external = canonical_symbol(sym.name, sym["st_info"]["bind"]) if shndx in (
+                "SHN_UNDEF", "SHN_COMMON", 0xFF03, 0xFF04) else None
+            off = residual if section_symbol else sym["st_value"] + residual
+            named = symbol_at(self.symtab, shndx, off) if external is None else None
+        else:
+            shndx, local, section_symbol = r["section"], r["local"], r["section_symbol"]
+            external, off, named = r["external"], r["section_off"], self.prepared_name(r)
+        if external is not None:
+            if (base := self.library_call(external, r, residual)) is None:
+                base = self.resolve_name(external)
             return None if base is None else (base + residual) & 0xFFFFFFFF
-        off = residual if sym["st_info"]["type"] == "STT_SECTION" else sym["st_value"] + residual
-        named = symbol_at(self.symtab, shndx, off)
         if shndx == fn_shndx:
             if named and named[0] == self.name:
                 return self.target.vram + named[1]
@@ -260,10 +380,13 @@ class _Linker:
         base = self.symbols.resolve(named[0]) if named else None
         if base is not None:
             addr = base + named[1]
-            if sym["st_info"]["type"] == "STT_SECTION" or sym["st_info"]["bind"] == "STB_LOCAL":
+            if section_symbol or local:
                 self.local_map.setdefault((shndx, off), addr)  # g++'s `.sdata+4`: the export places the section
         else:
             want = self.target_at.get(r["off"])
+            if (self.prefer_base or want is None or want[0] != r["type"]) and (
+                    placed := self.section_place(shndx, off, r["type"])):
+                want = (r["type"], placed)
             if want is None or want[0] != r["type"]:
                 want = self._raw_ref(raw, k)
             if want is None or want[0] != r["type"]:
@@ -286,34 +409,67 @@ class _Linker:
             self.widths[(shndx, off)] = None if width is None or prev_width is None else max(prev_width, width)
         return addr
 
+    @staticmethod
+    def _same_symbol(a: dict, b: dict) -> bool:
+        """Whether two relocations name one symbol: by index in a table read here, by name in a prepared object's rows
+        (the gateway reads those, with no symbol table to point into)."""
+        if "symtab" in a:
+            return a["symidx"] == b["symidx"] and a["symtab"] is b["symtab"]
+        return (a["symbol"], a["section"]) == (b["symbol"], b["section"])
+
+    def _target_word(self, off: int) -> int | None:
+        """The ROM's instruction word at `off` in the function, or None outside it."""
+        if off < 0 or off % 4 or off + 4 > len(self.target.code):
+            return None
+        return int.from_bytes(self.target.code[off:off + 4], self.target.order)
+
+    def _raw_ref(self, raw: list[dict], k: int) -> tuple[int, int] | None:
+        """(reloc type, address) for a hi/lo pair the disassembler left as plain numbers (#312).
+
+        A jump table that is tail data of an overlay has no symbol, so spimdisasm emits its `lui`/`lw` as raw
+        immediates and `target_from_split` records no relocation for them. The candidate's relocations say which two
+        instructions are the pair; the ROM's words still hold the address they encode (the hi carries bit 15's carry,
+        the lo is signed). Recovering it only where the candidate has such a pair keeps the judge from inventing
+        relocations for the many `lui`/`addiu` pairs that are plain 32-bit constants."""
+        r = raw[k]
+        if r["type"] not in (R_MIPS_HI16, R_MIPS_LO16):
+            return None
+        same = [x for x in raw if self._same_symbol(x, r)]
+        if r["type"] == R_MIPS_HI16:
+            mate = next((x for x in same if x["off"] > r["off"] and x["type"] == R_MIPS_LO16), None)
+        else:
+            mate = next((x for x in reversed(same) if x["off"] < r["off"] and x["type"] == R_MIPS_HI16), None)
+        if mate is None:
+            return None
+        hi_off, lo_off = (r["off"], mate["off"]) if r["type"] == R_MIPS_HI16 else (mate["off"], r["off"])
+        hi, lo = self._target_word(hi_off), self._target_word(lo_off)
+        if hi is None or lo is None or (hi >> 26) != mips.LUI:
+            return None
+        return r["type"], (((hi & 0xFFFF) << 16) + mips.signed_immediate(lo)) & 0xFFFFFFFF
+
     def _indexed(self, raw: list[dict], k: int) -> bool:
         """Whether the code adds an index to the datum's address before the load this relocation completes (#335).
 
         A switch's jump table is loaded as `lui $at,%hi(tbl); addu $at,$at,$idx; lw $t,%lo(tbl)($at)`: the `lw`
-        reads four bytes, but which four depends on a register that only exists at run time, so its width says
-        nothing about how much of the table must match. A plain `lui $at,%hi(x); lw $t,%lo(x)($at)` loads `x`
-        itself, at the fixed address the `lui` names, and its width stands. (An `addiu` that forms the address
-        carries the `%lo` itself and has no width at all: `_WIDTH` knows only loads and stores.) Anything the pair
-        doesn't explain (no `lui` of its own, a base that isn't that `lui`'s register) is treated as computed,
-        which compares more.
-        """
+        reads four bytes, but which four depends on a register only known at run time, so its width says nothing
+        about how much of the table must match. A plain `lui $at,%hi(x); lw $t,%lo(x)($at)` loads `x` itself, and its
+        width stands. Anything the pair doesn't explain (no `lui` of its own, a base that isn't that `lui`'s
+        register) is treated as indexed, which compares more."""
         r = raw[k]
         if r["off"] // 4 >= len(self.words):
             return True
-        hi = next((x for x in reversed(raw[:k]) if x["type"] == R_MIPS_HI16 and x["symidx"] == r["symidx"]), None)
-        word = self.words[r["off"] // 4]
+        hi = next((x for x in reversed(raw[:k]) if x["type"] == R_MIPS_HI16 and self._same_symbol(x, r)), None)
         if hi is None or hi["off"] // 4 >= len(self.words):
             return True
-        lui = self.words[hi["off"] // 4]
+        word, lui = self.words[r["off"] // 4], self.words[hi["off"] // 4]
         base = (word >> 21) & 0x1F  # a load's or store's base register
         if lui >> 26 != _LUI or (lui >> 16) & 0x1F != base:
             return True
         return any(self._adds(self.words[i], base) for i in range(hi["off"] // 4 + 1, r["off"] // 4))
 
     def _gp_indexed(self, r: dict) -> bool:
-        """Whether a `$gp`-relative load reads an indexed entry (#335): a small table in .sdata is loaded as
-        `addu $at,$idx,$gp; lb $t,%gp_rel(tbl)($at)`, from a base that isn't `$gp` itself. `lw $t,%gp_rel(x)($gp)`
-        loads `x` at its fixed address, and its width stands."""
+        """Whether a `$gp`-relative load reads an indexed entry (#335): `addu $at,$idx,$gp; lb $t,%gp_rel(tbl)($at)`
+        loads from a base that isn't `$gp` itself; `lw $t,%gp_rel(x)($gp)` loads `x`, and its width stands."""
         if r["off"] // 4 >= len(self.words):
             return True
         return (self.words[r["off"] // 4] >> 21) & 0x1F != 28
@@ -325,7 +481,104 @@ class _Linker:
             return (word >> 11) & 0x1F == reg and (word & 0x3F) in _ADDS
         return word >> 26 in _ADDI and (word >> 16) & 0x1F == reg
 
+    def prepared_name(self, row):
+        if (row["named"] is None and row["section_off"] is not None and self.prepared["mdebug"]):
+            # IDO can leave private procedures only in ECOFF metadata.
+            return symbol_at(self.symtab, row["section"], row["section_off"])
+        return row["named"]
+
     # ------------------------------------------------------------------ the candidate's own data
+
+    # How far (in bytes) from a reference of ours the target's references may be to vote for where our section sits.
+    BASE_WINDOW = 0x200
+
+    def section_bases(self, raw: list[dict], fn_shndx: int, pairs: MipsRelocationPairs | None) -> None:
+        """Where each of the candidate's own unnamed data sections (an assembler's float literal pool, a jump table)
+        sits in the ROM, voted by the target's references near each of ours: (ROM address - offset) counted over
+        every pair of a reference of ours and one of the target's of the same type within BASE_WINDOW.
+
+        A literal pool is laid out in the order the code uses it, so one base places all of it; the target's
+        reference at the very same instruction (what `address` asks first) is only there while the code above is
+        aligned. A 1,389-instruction state machine whose source used the game's literals (`li.s`, 40 of them) scored
+        26102 with each misplaced one charged as an unknown address, against 19121 for the same code with the pool
+        declared as `extern f32 D_...`, a form that can never match (the target loads them through `$at`). Only a
+        base that wins at least two votes counts, and `section_place` only places an offset the target really
+        refers to; `verify_data` still compares the data with the ROM, so a match is decided as before."""
+        self.bases: dict[int, int] = {}
+        votes: dict[int, dict[int, int]] = {}
+        by_type: dict[int, list[tuple[int, int]]] = {}
+        for off, (rtype, addr) in self.target_at.items():
+            by_type.setdefault(rtype, []).append((off, addr))
+        for k, r in enumerate(raw):
+            if r["type"] not in (R_MIPS_HI16, R_MIPS_LO16):
+                continue
+            if self.prepared is None:
+                sym = r["symtab"].get_symbol(r["symidx"])
+                shndx = sym["st_shndx"]
+                if not isinstance(shndx, int) or shndx == fn_shndx or shndx >= 0xFF00:
+                    continue
+                residual = section_target("mips", raw, k, pairs=pairs)
+                if residual is None:
+                    continue
+                off = residual if sym["st_info"]["type"] == "STT_SECTION" else sym["st_value"] + residual
+                named = symbol_at(self.symtab, shndx, off)
+            else:
+                shndx, off = r["section"], r["section_off"]
+                if off is None or shndx == fn_shndx or shndx >= 0xFF00:
+                    continue
+                named = self.prepared_name(r)
+            if named and self.symbols.resolve(named[0]) is not None:
+                continue
+            tally = votes.setdefault(shndx, {})
+            for toff, taddr in by_type.get(r["type"], ()):
+                if abs(toff - r["off"]) <= self.BASE_WINDOW:
+                    base = (taddr - off) & 0xFFFFFFFF
+                    if self.holds_own_word(shndx, off, base):
+                        tally[base] = tally.get(base, 0) + 1
+        for shndx, tally in votes.items():
+            ranked = sorted(tally.items(), key=lambda kv: -kv[1])
+            if ranked and ranked[0][1] >= 2 and (len(ranked) == 1 or ranked[0][1] > ranked[1][1]):
+                self.bases[shndx] = ranked[0][0]
+
+    def holds_own_word(self, shndx: int, off: int, base: int) -> bool:
+        """Can the ROM keep the candidate's datum at `off` at `base + off`: the ROM's bytes there are the datum's
+        (its first word, or less when the section ends sooner). A word with a relocation in it and a section with
+        no bytes (.bss) can: their bytes are only known after linking. A jump table's entry is the exception: it
+        is relocated against this function's own code, so the ROM's word there must be an address inside the
+        target function. A switch whose table was voted onto a record array the function indexes more often than
+        its table showed two wrong `%hi`/`%lo` rows (300 points) that the source did not have.
+
+        A 72-instruction SN function with one `li.s` literal had it voted to a global pointer's address, because
+        that global's %lo appears three times within BASE_WINDOW and the pool's own address only once per half
+        (score 70 before the vote, 365 after, for the same source). The pointer's address is .bss: no ROM bytes,
+        so no literal can sit there."""
+        cache = self._holds
+        key = (shndx, off, base)
+        if key not in cache:
+            sec = self.elf.get_section(shndx)
+            mine = b"" if sec["sh_type"] == "SHT_NOBITS" else sec.data()[off:off + 4]
+            relocated = any(off - 4 < at < off + 4 for at, _, _ in self._relocs_in(shndx))
+            entry = any(at == off and rtype == R_MIPS_32 and symbol["st_shndx"] == self.fn_shndx
+                        for at, rtype, symbol in self._relocs_in(shndx))
+            if entry:
+                word = self.read((base + off) & 0xFFFFFFFF, 4)
+                at = int.from_bytes(word, self.target.order) | 0x80000000 if word and len(word) == 4 else 0
+                start = self.target.vram | 0x80000000  # some games store the words without the KSEG0 bit
+                cache[key] = start <= at < start + len(self.target.code)
+            elif not mine or relocated:
+                cache[key] = True
+            else:
+                cache[key] = self.read((base + off) & 0xFFFFFFFF, len(mine)) == mine
+        return cache[key]
+
+    def section_place(self, shndx: int, off: int, rtype: int) -> int | None:
+        """The ROM address of `off` in one of the candidate's own sections by its voted base, when the target
+        refers to that address with a reference of the same type somewhere in the function."""
+        base = getattr(self, "bases", {}).get(shndx)
+        if base is None:
+            return None
+        addr = (base + off) & 0xFFFFFFFF
+        return addr if any(t == rtype and a == addr for t, a in self.target_at.values()) else None
 
     def _relocs_in(self, shndx: int):
         """(offset, type, symbol) of relocations inside one of the candidate's data sections."""
@@ -343,6 +596,19 @@ class _Linker:
         """Whether no symbol of the object names the datum at `off` (a switch's `.L` table, a string literal)."""
         return not any(s["st_shndx"] == shndx and s["st_value"] == off
                        and s["st_info"]["type"] not in ("STT_SECTION", "STT_FILE") for s in self.symtab.iter_symbols())
+
+    def _address_run(self, shndx: int, off: int, length: int) -> int:
+        """How many bytes from the datum's start are addresses, one after another (a jump table, a table of
+        pointers): all of them must match, not just the first (#335). Every entry gets an R_MIPS_32 relocation, and
+        the indexed `lw` that reads one says four bytes while any entry can be the one that runs: comparing only the
+        first let a candidate whose table sends a case to the wrong body match, since the bodies stay in source
+        order and only the table's words move. The run also ends a table with no symbol of its own at its last
+        entry, not at whatever the object keeps after it (verify_data)."""
+        at = {a for a, rtype, _ in self._relocs_in(shndx) if rtype == R_MIPS_32}
+        run = 0
+        while run + 4 <= length and off + run in at:
+            run += 4
+        return run
 
     def extent(self, shndx: int, off: int) -> int:
         """Length of the datum at `off`: up to the next symbol or the next place this candidate uses (period
@@ -387,7 +653,11 @@ class _Linker:
                 if rtype != R_MIPS_32 or not off <= at <= off + length - 4:
                     continue
                 _, own = self._pointee(s, int.from_bytes(data[at:at + 4], self.target.order))
-                if own is None or own in self.data or (rom := self.read(addr + at - off, 4)) is None:
+                if own is None or own in self.data:
+                    continue
+                pointer = addr + at - off
+                rom = self.required_read(pointer, 4)
+                if rom is None:
                     continue
                 self.local_map[own] = self.data[own] = int.from_bytes(rom, self.target.order)
                 self.widths[own] = None
@@ -398,24 +668,31 @@ class _Linker:
         return significant(mine, addr, width, lambda lo: min(
             [a for a in (self.symbols.next_after(lo - 1), *starts) if a is not None and a >= lo], default=None))
 
-    def _address_run(self, shndx: int, off: int, length: int) -> int:
-        """How many bytes from the datum's start are addresses, one after another (a jump table, a table of
-        pointers): all of them must match, not just the first (#335).
+    def switch_extent(self, address, offsets):
+        if not 2 <= len(offsets) <= 256 or offsets != set(range(0,len(offsets)*4,4)):
+            return None
+        from ..arch.mips_indirect import jump_table
 
-        Every entry of such a table gets an R_MIPS_32 relocation (it points at code, or at more data), and the
-        load that reads it is `lw $t,%lo(tbl)($at)` after an index was added to `$at`: the width says four bytes,
-        but any entry can be the one that runs. Comparing only the first entry let a candidate whose table sends
-        a case to the wrong body match, because the bodies stay in source order and only the table's words move.
-        The run also says where a table with no symbol of its own ends (a switch's `.L` table has none): at its
-        last entry, not at whatever the object keeps after it (verify_data).
-        """
-        at = {a for a, rtype, _ in self._relocs_in(shndx) if rtype == R_MIPS_32}
-        run = 0
-        while run + 4 <= length and off + run in at:
-            run += 4
-        return run
+        code = self.target.code
+        order = self.target.order
+        for at in range(24,len(code)-7,4):
+            instruction = int.from_bytes(code[at:at+4],order)
+            if instruction & 0xfc1fffff != 8 or instruction >> 21 & 31 == 31:
+                continue
+            witness = jump_table(code,0,len(code),self.target.vram,at,order,reader=self.required_read)
+            if (witness and witness['state']=='validated' and witness['table_address']==address
+                    and witness['entry_count']==len(offsets)):
+                return witness['entry_count']*4
+        return None
 
-    def verify_data(self, shndx: int, off: int, addr: int) -> None:
+    def required_read(self, addr: int, size: int) -> bytes | None:
+        data = self.read(addr, size)
+        self.required_data_reads.append((addr, size, data))
+        if data is None:
+            self.missing_data_reads.append((addr, size))
+        return data
+
+    def verify_data(self, shndx: int, off: int, addr: int, *, instructions_exact: bool = False) -> None:
         """Data the candidate defines must be identical to the ROM data it stands for."""
         sec = self.elf.get_section(shndx)
         if sec["sh_type"] == "SHT_NOBITS":
@@ -424,6 +701,7 @@ class _Linker:
         if length <= 0:
             return
         mine = bytearray(sec.data()[off:off + length])
+        code_pointers = set()
         for at, rtype, s in self._relocs_in(shndx):  # relocated words inside the data, e.g. jump tables
             at -= off
             if rtype != R_MIPS_32 or not 0 <= at <= length - 4:
@@ -435,74 +713,171 @@ class _Linker:
                 self.problem(f"can't place a pointer inside your data at {sec.name}+0x{off + at:X}")
                 return
             mine[at:at + 4] = (dest & 0xFFFFFFFF).to_bytes(4, self.target.order)
+            if self.target.vram <= dest < self.target.vram + len(self.target.code):
+                code_pointers.add(at)
         run = self._address_run(shndx, off, length)
         if run and self._anonymous(shndx, off):
-            # a switch's table has no symbol, so its extent runs on to the next thing the object names: it ends
-            # at its last address, and what the object keeps after it isn't placed here (a named table keeps its
-            # extent, NULL entries and all; never fewer bytes than a load of it reads)
+            # a switch's table has no symbol, so its extent runs on to the next thing the object names: it ends at
+            # its last address (a named table keeps its extent, NULL entries and all; never fewer bytes than a load
+            # of it reads)
             del mine[max(run, self.widths.get((shndx, off)) or 0):]
-        width = None if run else self.widths.get((shndx, off))
-        n = self.significant(bytes(mine), addr, width)
-        rom = self.read(addr, n)
+        n = self.significant(bytes(mine), addr, None if run else self.widths.get((shndx, off)))
+        if instructions_exact and n < 4*len(code_pointers):
+            # Indexed LW resembles a scalar word load in the relocation
+            # stream. Prove the dispatch extent before checking the rest.
+            if extent := self.switch_extent(addr, code_pointers):
+                n = extent
+        rom = self.required_read(addr, n)
         if rom is None:
-            # #335: a table of addresses the candidate's code indexes, reached only through an address in the ROM's
-            # code where the ROM stores nothing, was skipped unverified: a wrong entry could match that way (a
-            # switch's jump table is never .bss). Other data with no ROM bytes is still skipped, as before: a value,
-            # or a pointer, the game keeps in .bss (an initialized static the candidate wrote for it).
-            indexed = self.widths.get((shndx, off), 0) is None
-            if run >= 8 and indexed and (shndx, off) in self.unnamed:
+            # Normal judging allows a datum in BSS (a value or pointer the game keeps there, written as an
+            # initialized static). #335: not a table of addresses the code indexes, reached only through an address
+            # in the ROM's code where the ROM stores nothing: a switch's jump table is never .bss, and skipping it
+            # let a wrong entry match.
+            if run >= 8 and self.widths.get((shndx, off), 0) is None and (shndx, off) in self.unnamed:
                 self.problem(f"the ROM has no bytes at {self.symbols.label(addr)} for your data: the ROM's code "
                              f"points there, but nothing is stored there to compare it with")
             return
         if bytes(mine[:n]) != rom:
+            # The switch diagnostic needs the actual relocated words, not an
+            # interpretation of the abbreviated comparison message.
+            if code_pointers and len(self.data_mismatches) < 8:
+                # An indexed LW can look like a single scalar read to the
+                # linker. Read the relocated pointer extent for the report;
+                # the switch diagnosis independently verifies its bounds.
+                extent = max(code_pointers)+4
+                table = self.read(addr, extent) if extent <= 1024 and extent <= length else None
+                if table is not None and len(table) == extent:
+                    self.data_mismatches.append(DataMismatch(addr, table, bytes(mine[:extent]), frozenset(code_pointers)))
             where = self.symbols.label(addr)
+            first=next(i for i,(a,b) in enumerate(zip(mine[:n],rom)) if a!=b)
+            last=max(i for i,(a,b) in enumerate(zip(mine[:n],rom)) if a!=b)
             self.problem(f"your data for {where} differs from the ROM: yours {bytes(mine[:min(n, 24)]).hex(' ')}"
-                         f"{'…' if n > 24 else ''}, ROM {rom[:24].hex(' ')}{'…' if n > 24 else ''}")
+                         f"{'…' if n > 24 else ''}, ROM {rom[:24].hex(' ')}{'…' if n > 24 else ''}; differing range 0x{addr+first:X}-0x{addr+last+1:X} (end exclusive)")
 
     def run(self) -> LinkResult:
-        fsym = self.function()
-        if fsym is None:
-            return LinkResult(None, False, [f"the object has no function named `{self.name}`"])
-        shndx, start, size = fsym
+        if self.prepared is None:
+            fsym = self.function()
+            if fsym is None:
+                return LinkResult(None, False, [f"the object has no function named `{self.name}`"])
+            shndx, start, size = fsym
+            code = self.elf.get_section(shndx).data()[start:start + size]
+            raw = raw_relocs(self.elf, shndx, start, size, code)
+            big_endian = not self.elf.little_endian
+            pairs = MipsRelocationPairs(raw)
+        else:
+            shndx, start, size = (self.prepared[key] for key in ("section", "start", "size"))
+            code = self.obj[start:start + size]
+            raw = self.prepared["relocs"]
+            big_endian, pairs = self.prepared["big_endian"], None
         self.fn_shndx = shndx
-        code = self.elf.get_section(shndx).data()[start:start + size]
-        raw = raw_relocs(self.elf, shndx, start, size, code)
-        if self.elf.little_endian == self.target.big_endian:
+        if big_endian != self.target.big_endian:
             return LinkResult(None, False, ["the compiler produced code in the wrong byte order for this game"])
         fmt = (">" if self.target.big_endian else "<") + f"{len(code) // 4}I"
         words = list(struct.unpack(fmt, code[:len(code) // 4 * 4]))
         self.words = list(words)
         relocs: list[Reloc] = []
+        self.section_bases(raw, shndx, pairs)
+        link_instructions = instruction_linker.get()
+        patches = []
         for k, r in enumerate(raw):
-            addr = self.address(raw, k, shndx, start)
+            addr = self.address(raw, k, shndx, start, pairs=pairs)
             if addr is None:
-                sym = r["symtab"].get_symbol(r["symidx"])
-                relocs.append(Reloc(r["off"], r["type"], f"?{sym.name or 'local'}", 0))
+                symbol = r["symtab"].get_symbol(r["symidx"]).name if self.prepared is None else r["symbol"]
+                relocs.append(Reloc(r["off"], r["type"], f"?{symbol or 'local'}", 0))
                 continue
             i = r["off"] // 4
             if i < len(words):
-                words[i] = _patch(words[i], r["type"], addr, self.target.gp)
+                if link_instructions is None:
+                    words[i] = _patch(words[i], r["type"], addr, self.target.gp)
+                else:
+                    patches.append((r["off"], r["type"], addr & 0xFFFFFFFF))
             name, residual = self.symbols.name_at(addr)
             if self.target.vram <= addr < self.target.vram + len(self.target.code):
                 name, residual = self.name, addr - self.target.vram
             relocs.append(Reloc(r["off"], r["type"], name, encode(r["type"], residual)))
         # every place is known before any datum is measured: a datum runs to the next one, whatever the code's order
         self.place_pointees()
+        if link_instructions is None:
+            linked = struct.pack(fmt[0] + f"{len(words)}I", *words)
+            instructions_exact = linked == self.target.code
+        else:
+            linked, instructions_exact = link_instructions(code, self.target, patches)
         for (dshndx, off), addr in sorted(self.data.items()):
-            self.verify_data(dshndx, off, addr)
-        linked = struct.pack(fmt[0] + f"{len(words)}I", *words)
-        exact = not self.problems and linked == self.target.code
+            self.verify_data(dshndx, off, addr, instructions_exact=instructions_exact)
+        exact = not self.problems and instructions_exact
         placements: dict[str, dict[int, int]] = {}
         for (dshndx, off), addr in self.local_map.items():
             placements.setdefault(self.elf.get_section(dshndx).name, {})[off] = addr
         return LinkResult(FunctionObj(self.name, "mips", self.target.big_endian, code, relocs), exact, self.problems,
-                          placements)
+                          placements, instructions_exact, linked, self.data_mismatches, self.missing_data_reads,
+                          self.required_data_reads, dict(self.library_names))
+
+
+
+def equivalent_literal_relocs(target: FunctionObj, candidate: FunctionObj) -> FunctionObj:
+    """Show an identical linked literal with the target's automatic symbol.
+
+    A split can annotate a numeric constant as D_80000014 even when the
+    compiler writes the same immediate without a relocation.  Only a fixed
+    ROM target can prove those encodings equal.  Keep actual candidate relocs
+    untouched, and require identical fixed-width instructions at the same
+    position so a shifted instruction cannot inherit an unrelated annotation.
+    """
+    if (target.arch != 'mips' or candidate.arch != 'mips' or target.big_endian != candidate.big_endian
+            or len(target.code) != len(candidate.code) or len(target.code) % 4):
+        return candidate
+    occupied = {r.offset // 4 for r in candidate.relocs}
+    existing_symbols = {r.symbol for r in candidate.relocs}
+    added = []
+    for r in target.relocs:
+        off = r.offset
+        if (r.type not in (R_MIPS_HI16, R_MIPS_LO16) or not re.fullmatch(r'D_[0-9A-Fa-f]{8}', r.symbol)
+                or r.addend or r.symbol in existing_symbols or off < 0 or off % 4
+                or off + 4 > len(target.code) or off // 4 in occupied):
+            continue
+        if target.code[off:off + 4] == candidate.code[off:off + 4]:
+            added.append(r)
+    if not added:
+        return candidate
+    return replace(candidate, relocs=sorted([*candidate.relocs, *added], key=lambda r: r.offset))
+
+
+def _show_linked_literals(result: LinkResult, target: RomTarget, symbols: SymbolTable) -> LinkResult:
+    candidate = result.candidate
+    if candidate is None or result.problems or len(target.code) != len(candidate.code):
+        return result
+    # Most candidates have no such literal. Avoid constructing a canonical
+    # target in that common search path.
+    occupied = {r.offset // 4 for r in candidate.relocs}
+    if any(kind in (R_MIPS_HI16, R_MIPS_LO16) and off >= 0 and off % 4 == 0
+           and off + 4 <= len(target.code) and off // 4 not in occupied
+           and target.code[off:off + 4] == candidate.code[off:off + 4]
+           for off, kind, _ in target.relocs):
+        result.candidate = equivalent_literal_relocs(canonical_target(target, symbols), candidate)
+    return result
 
 
 def link(obj: bytes, name: str, target: RomTarget, symbols: SymbolTable, read: ReadFn) -> LinkResult:
     """Link a compiled candidate at the target's address and compare it with the ROM."""
     obj = unmangle(obj, lambda n: n in symbols.by_name or bool(AUTO_NAME.match(n)))  # C++ names: the game's
-    return _Linker(obj, name, target, symbols, read).run()
+    native = rom_linker.get()
+    if native is not None:
+        result = native(obj, target, symbols, read)
+        if result is not None:
+            return _show_linked_literals(result, target, symbols)
+    prepare = elf_preparer.get()
+    prepared = prepare(obj, name) if prepare else None
+    first = _Linker(obj, name, target, symbols, read, prepared=prepared)
+    result = first.run()
+    if result.exact or not getattr(first, "bases", None):
+        return _show_linked_literals(result, target, symbols)
+    # Not a match: once the code above a literal is a word off, the target's reference at the same instruction is
+    # some other datum (a global's %hi), so the first link names the wrong address. Link again placing the own
+    # data by its voted base everywhere, and keep whichever has fewer problems (a pool the ROM keeps in pieces
+    # gets data mismatches by the base and keeps the first). Only the diff changes: a match was decided above.
+    again = _Linker(obj, name, target, symbols, read, prefer_base=True, prepared=prepared).run()
+    chosen = again if len(again.problems) <= len(result.problems) else result
+    return _show_linked_literals(chosen, target, symbols)
 
 
 def diff(target: FunctionObj, result: LinkResult) -> scoring.DiffResult:

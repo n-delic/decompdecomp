@@ -5,23 +5,41 @@ score == 0 means a byte-for-byte (relocation-normalized) match. Lower is better.
 
 from __future__ import annotations
 
-import difflib
 import math
+import os
 import re
-from collections import Counter
+import threading
+from collections import Counter, OrderedDict
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import cache
+from importlib.metadata import PackageNotFoundError, version
+from typing import Callable
 
 import capstone
 
-from . import arch
+from . import arch, compile_sessions, instruction_alignment
 from .elfobj import FunctionObj, mask_relocs
 
 PENALTY_STACKDIFF = 1
 PENALTY_REGALLOC = 5
-PENALTY_OPERAND = 10
+PENALTY_OPERAND = 10  # an operand that differs and changes nothing the program means (a register, a branch label)
+# a memory access at another offset or symbol, another constant, a call to another function: a different program, so
+# it costs more than a reorder (60). At 10, a saved best that wrote one field twice and never wrote the next outscored
+# every correct source still one reorder away (COMPILER_MATCHING_LEARNINGS.md, "meaning-breaking saved bests").
+PENALTY_MEANING = 150
 PENALTY_REORDER = 60
 PENALTY_INSERTION = 100
 PENALTY_DELETION = 100
+# Bumped whenever the penalties change, so scores saved under older ones aren't compared with new ones as equals
+# (functions.score_version; network.Network._refresh_stale_best rescores a stale best before it can block one).
+# 3: a branch whose target is the instruction its counterpart's target aligns with costs nothing (_aligned_branch).
+# 4: the judge places a candidate's own float literals where the ROM holds those bytes (#3563, #3566, #3640): bests
+# saved before were thousands off either way (one saved at 9660 judged 11530, another at 9846 judged 7616).
+# 5: a fixed ROM literal with identical linked bytes no longer pays for an automatic symbol spelling.
+SCORE_VERSION = 5
+# Off, the score is version 2's: tests and the measurement of the change read both from the same pair of objects.
+ALIGN_BRANCH_TARGETS = True
 
 _CS = arch.capstone_modes()  # (arch, big-endian) -> capstone's (architecture, mode), from arch/
 
@@ -31,7 +49,12 @@ _REG = re.compile(
     r"|cr\d|lr|pc|ip|sb|sl|d\d+|s\d+)$"  # ppc / arm
 )
 _NUM = re.compile(r"^-?(0x[0-9a-f]+|\d+)$", re.I)
-_STACK = re.compile(r"\b(rsp|rbp|esp|ebp|\$?sp|\$?fp|r1)\b")
+# The registers that hold a frame, per processor: `r1` is PowerPC's stack pointer but an ordinary register on ARM, so
+# an ARM `[r1, #0x10]` is a field of whatever r1 points to, not a spill slot (ARM's `sp`, MIPS's `$sp`, x86's esp and
+# ebp are named as they print).
+_STACK = re.compile(r"\b(rsp|rbp|esp|ebp|\$?sp|\$?fp)\b")
+_STACK_PPC = re.compile(r"\b(rsp|rbp|esp|ebp|\$?sp|\$?fp|r1)\b")
+_STACK_BY_ARCH = {"ppc": _STACK_PPC, "ppc64": _STACK_PPC}
 _TOKEN = re.compile(r"[\w.$<>+@-]+|\S")
 
 
@@ -41,6 +64,7 @@ class Insn:
     mnemonic: str
     operands: str
     text: str  # normalized "mnemonic operands" with reloc targets symbolized
+    encoding: bytes = b""  # relocation-masked bytes; aliases can hide different machine instructions
 
 
 def percent_text(p: float | None) -> str:
@@ -55,7 +79,34 @@ def percent_text(p: float | None) -> str:
 VARIANT_INSN_BYTES = 4  # what a variant's own reader decodes (arch.Arch.variants): fixed-width words
 
 
+_decoders = threading.local()
+
+
 def disassemble(fn: FunctionObj, cpu: str | None = None) -> list[Insn]:
+    key = (_comparison_key(fn), cpu)
+    cache = getattr(_decoders, "instructions", None)
+    if cache is None:
+        cache = _decoders.instructions = OrderedDict()
+    if key in cache:
+        cache.move_to_end(key)
+        return [Insn(*values) for values in cache[key]]
+    result = _disassemble(fn, cpu)
+    if len(fn.code) <= 32768:
+        cache[key] = tuple((ins.offset, ins.mnemonic, ins.operands, ins.text, ins.encoding) for ins in result)
+        while len(cache) > 8:
+            cache.popitem(last=False)
+    return result
+
+
+def _relative_jump(target: str, address: int) -> str:
+    """A branch inside its function by how far it goes from itself (".L1c", ".L-18"), not by the address it was
+    linked at. Two objects can place the same function at different offsets (a delinked target puts each function
+    in its own section, a compiled one may keep them together), and then every branch would look different although
+    the code is identical -- a real 100% function showed "99.8%: 15 of 17, score 2" for exactly this."""
+    return f".L{int(target, 16) - address:x}"
+
+
+def _disassemble(fn: FunctionObj, cpu: str | None = None) -> list[Insn]:
     """A function's instructions, with relocated fields masked and named after their symbols, so the target and a
     candidate compare by what they do, not by where they were linked. `cpu`: the processor's variant (fn.cpu by
     default); one capstone can't decode (the PSP's Allegrex) is read by its processor's own reader (arch/)."""
@@ -65,14 +116,25 @@ def disassemble(fn: FunctionObj, cpu: str | None = None) -> list[Insn]:
         lines = [(at, VARIANT_INSN_BYTES, name, ops, None) for at, name, ops in own(code, fn.big_endian)]
     else:
         cs_arch, mode = _CS[(fn.arch, fn.big_endian)]
-        md = capstone.Cs(cs_arch, mode)
-        md.detail = True
-        md.skipdata = True
+        decoders = getattr(_decoders, "values", None)
+        if decoders is None:
+            decoders = _decoders.values = {}
+        md = decoders.get((cs_arch, mode))
+        if md is None:
+            md = decoders[cs_arch, mode] = capstone.Cs(cs_arch, mode)
+            md.detail = True
+            md.skipdata = True
         lines = [(ins.address, ins.size, ins.mnemonic, ins.op_str, ins) for ins in md.disasm(code, 0)]
     mips_names = _mips_reloc_names(fn.relocs) if fn.arch == "mips" else {}
+    # Preserve original relocation precedence, including duplicate offsets.
+    relocation_order = {id(r): index for index, r in reversed(list(enumerate(fn.relocs)))}
+    relocations = {}
+    for relocation in fn.relocs:
+        relocations.setdefault(relocation.offset, relocation)
     out: list[Insn] = []
     for address, size, mnemonic, ops, ins in lines:
-        rel = next((r for r in fn.relocs if address <= r.offset < address + size), None)
+        nearby = [relocations[offset] for offset in range(address, address + size) if offset in relocations]
+        rel = min(nearby, key=lambda r: relocation_order[id(r)]) if nearby else None
         if rel is not None and rel.offset in mips_names:
             ops = _mips_symbolize(ops, mips_names[rel.offset])
         elif rel is not None:
@@ -83,8 +145,8 @@ def disassemble(fn: FunctionObj, cpu: str | None = None) -> list[Insn]:
             target = f"<{rel.symbol}{f'{off:+#x}' if off else ''}>"
             ops = _symbolize(ins, ops, rel.offset - address, target, fn.arch)
         elif ins is not None and ins.id and ins.group(capstone.CS_GRP_JUMP) and _NUM.match(ops.strip()):
-            ops = f".L{int(ops, 16):x}"  # intra-function branch: keep it position-relative
-        out.append(Insn(address, mnemonic, ops, f"{mnemonic} {ops}".strip()))
+            ops = _relative_jump(ops.strip(), address)
+        out.append(Insn(address, mnemonic, ops, f"{mnemonic} {ops}".strip(), code[address:address + size]))
     return out
 
 
@@ -99,7 +161,10 @@ def _mips_reloc_names(relocs) -> dict[int, str]:
     out: dict[int, str] = {}
     for k, r in enumerate(relocs):
         if r.type == 4:  # R_MIPS_26
-            out[r.offset] = r.symbol
+            # REL jump addends are instruction words, not bytes. Keeping the symbol alone hid
+            # jumps to different labels within the same function even though the exact judge failed.
+            off = r.addend << 2
+            out[r.offset] = f"{r.symbol}{f'{off:+#x}' if off else ''}"
         elif r.type in (5, 6):  # R_MIPS_HI16 / R_MIPS_LO16
             if r.type == 5:
                 pair = next((x for x in relocs[k + 1:] if x.type == 6 and x.symbol == r.symbol), None)
@@ -144,7 +209,8 @@ def asm_text(fn: FunctionObj) -> str:
     return "\n".join(f"{i.offset:5x}:  {i.text}" for i in disassemble(fn))
 
 
-def _classify(a: Insn, b: Insn) -> tuple[int, str]:
+def _classify(a: Insn, b: Insn, arch: str | None = None) -> tuple[int, str]:
+    stack = _STACK_BY_ARCH.get(arch, _STACK)
     if a.text == b.text:
         return 0, " "
     ta, tb = _TOKEN.findall(a.operands), _TOKEN.findall(b.operands)
@@ -152,9 +218,106 @@ def _classify(a: Insn, b: Insn) -> tuple[int, str]:
         diffs = [(x, y) for x, y in zip(ta, tb) if x != y]
         if all(_REG.match(x) and _REG.match(y) for x, y in diffs):
             return PENALTY_REGALLOC, "r"
-        if all(_NUM.match(x) and _NUM.match(y) for x, y in diffs) and _STACK.search(a.operands):
+        if all(_NUM.match(x) and _NUM.match(y) for x, y in diffs) and stack.search(a.operands):
             return PENALTY_STACKDIFF, "s"
+    if _changes_meaning(a, ta, b, tb, stack):
+        return PENALTY_MEANING, "i"  # (the row keeps the operand mark its readers know)
     return PENALTY_OPERAND, "i"
+
+
+def _values(tokens: list[str]) -> Counter[str]:
+    """The operand words that say what an instruction does rather than where it keeps it: numbers, symbols and
+    relocation names, keywords like x86's `dword`. Registers, punctuation and branch labels (`.L40`) are left out."""
+    return Counter(t.lower() for t in tokens
+                   if (t[0].isalnum() or t[0] in "_<$-") and not _REG.match(t.lower()) and not t.startswith(".L"))
+
+
+def _meaning_key(ins: Insn) -> tuple:
+    """An instruction as what it computes: its opcode and its values (_values), whatever registers hold them."""
+    return ins.mnemonic.lower(), tuple(sorted(_values(_TOKEN.findall(ins.operands)).elements()))
+
+
+def _changes_meaning(a: Insn, ta: list[str], b: Insn, tb: list[str], stack=_STACK) -> bool:
+    """Whether two instructions with the same opcode differ in what they compute, not only in where: another offset
+    or symbol in a load or store, another constant, another call. A branch's target moves with the code before it,
+    and a stack slot's offset with the frame's layout, so neither counts."""
+    mnemonic = a.mnemonic.lower()
+    va, vb = _values(ta), _values(tb)
+    if _BRANCH.match(mnemonic) and not _NOT_BRANCH.match(mnemonic):
+        # its target, a number, moves with the code before it; a symbol (a call, a tail call) is another function
+        va, vb = (Counter({t: n for t, n in v.items() if not _NUM.match(t.lstrip("#"))}) for v in (va, vb))
+    if va == vb:
+        return False
+    if stack.search(a.operands) and stack.search(b.operands) and all(
+            _NUM.match(t) for t in (va - vb) + (vb - va)):
+        return False  # a spill slot moved: the frame's layout, not the program's
+    return True
+
+
+# a relative branch's last operand: ARM's `#0x20`, MIPS and PowerPC's `0x20`, a bare number, x86's `.L20` (disassemble)
+_TARGET = re.compile(r"(?:^|[\s,])(?P<token>#?(?:\.L(?P<label>[0-9a-fA-F]+)|(?P<number>0x[0-9a-fA-F]+|\d+)))$")
+_SELF_TARGET = re.compile(r"(?P<name>.+?)(?:(?P<sign>[+-])(?P<offset>0x[0-9a-fA-F]+|\d+))?")
+_TARGET_MARK = ".Lbranch"
+
+
+def _branch_target(ins: Insn, own: str = "") -> tuple[int, int] | None:
+    """(the offset a position-relative branch goes to, where its operand starts in `ins.operands`), or None: not a
+    branch, or its target is a symbol (a call, a tail call), which names another function and is compared as it is.
+    A jump the assembler relocated against the function's own symbol (`j f+0x50c`, x86's `<f+0x1c>`) goes to an offset
+    in it as well: `own` is the function's name."""
+    mnemonic = ins.mnemonic.lower()
+    if not _BRANCH.match(mnemonic) or _NOT_BRANCH.match(mnemonic):
+        return None
+    operands = ins.operands.strip()
+    found = _TARGET.search(operands)
+    if found is not None:
+        return (int(found["label"], 16) if found["label"] else int(found["number"], 0)), found.start("token")
+    last = re.split(r"[\s,]+", operands)[-1] if own else ""
+    itself = _SELF_TARGET.fullmatch(last.strip("<>")) if last else None
+    if itself is None or itself["name"] != own:
+        return None
+    offset = int(itself["offset"], 0) if itself["offset"] else 0
+    return (-offset if itself["sign"] == "-" else offset), operands.rindex(last)
+
+
+class _Alignment:
+    """Where each target instruction's counterpart sits in the candidate: the pairs the alignment shows as rows, equal
+    or different (an inserted or deleted instruction has none).
+
+    One instruction added or removed shifts every later branch's offset, so on a large function dozens of rows differed
+    only in a branch's number and the score swung with the function's length instead of with its flow: a candidate
+    that fixed a whole loop scored 2,175 against a saved best of 340 because one instruction elsewhere moved every later
+    branch. A branch whose target is the instruction its counterpart's target pairs with goes the same place, whatever
+    the offsets say. Only the comparison of a branch with its counterpart changes: a match is still byte-identical."""
+
+    def __init__(self, t_ins, c_ins, alignment, names=("", "")):
+        self.names = names
+        self.t_at = self._offsets(t_ins)
+        self.c_at = self._offsets(c_ins)
+        self.pair = {}
+        for op, a0, a1, b0, b1 in alignment:
+            if op in ("equal", "replace"):
+                self.pair.update(zip(range(a0, a1), range(b0, b1)))
+        self.pair[len(t_ins)] = len(c_ins)  # a branch to the end of the function
+
+    @staticmethod
+    def _offsets(insns):
+        at = {ins.offset: index for index, ins in enumerate(insns)}
+        if insns:
+            at[insns[-1].offset + max(1, len(insns[-1].encoding))] = len(insns)
+        return at
+
+    def same_flow(self, a: Insn, b: Insn):
+        """(a, b) with both targets replaced by one mark when they go to counterparts, else None."""
+        ta, tb = _branch_target(a, self.names[0]), _branch_target(b, self.names[1])
+        if ta is None or tb is None:
+            return None
+        ia, ib = self.t_at.get(ta[0]), self.c_at.get(tb[0])
+        if ia is None or ib is None or self.pair.get(ia) != ib:
+            return None
+        return tuple(Insn(ins.offset, ins.mnemonic, f"{ins.operands[:start]}{_TARGET_MARK}",
+                          f"{ins.mnemonic} {ins.operands[:start]}{_TARGET_MARK}".strip(), ins.encoding)
+                     for ins, (_, start) in ((a, ta), (b, tb)))
 
 
 @dataclass
@@ -170,11 +333,22 @@ class DiffResult:
             return 100.0
         return max(0.0, 100.0 * (1 - self.score / self.max_score)) if self.max_score else 0.0
 
-    def render(self, context: int = 2, max_rows: int = 60) -> str:
+    def render(self, context: int = 2, max_rows: int = 60, more_hint: bool = True) -> str:
         """Compact side-by-side diff: a count of each kind of mismatch, then only mismatches with a little context.
         Long runs of missing or extra instructions are shortened (a half-written function would otherwise spend
         every row on code that isn't there yet), so each compile costs the agent little context."""
-        return render_rows(self.rows, context, max_rows)
+        from .diff_summary import text
+        return text(self.rows)+"\n"+render_rows(self.rows, context, max_rows, more_hint=more_hint)
+
+
+@dataclass
+class ScoreEvidence:
+    """The aligned instruction differences consumed by the verifier's Rust scorer."""
+
+    operand_penalty: int
+    missing: dict[str, int]
+    extra: dict[str, int]
+    bytes_match: bool
 
 
 def first_mismatch(rows: list[tuple[str, str, str]]) -> tuple[int, int, tuple[str, str, str] | None]:
@@ -353,39 +527,249 @@ def compact_asm(text: str) -> str:
     return "\n".join(out)
 
 
-def diff(target: FunctionObj, candidate: FunctionObj) -> DiffResult:
+def _prepared_target(target):
+    session = compile_sessions.current()
+    if session is None or len(target.code) > 65536:
+        return disassemble(target), target.fingerprint()
+    # Key all fields actually used by disassembly/fingerprinting, including relocation
+    # symbol names and CPU variants. Never cache candidate instructions as target state.
+    key = (target.name, target.arch, target.big_endian, target.cpu, bytes(target.code),
+           tuple(r.key() for r in target.relocs))
+    if key not in session.instructions:
+        session.instructions[key] = (disassemble(target), target.fingerprint())
+        while len(session.instructions) > 8:session.instructions.popitem(last=False)
+    return session.instructions[key]
+
+
+def _comparison_key(fn):
+    return (fn.name, fn.arch, fn.big_endian, fn.cpu, bytes(fn.code), tuple(r.key() for r in fn.relocs))
+
+
+def score(target: FunctionObj, candidate: FunctionObj, *, native=True) -> DiffResult:
+    """Identical scoring without allocating diagnostic rows for ordinary misses."""
+    return _cached_comparison(target, candidate, details=False, native=native)
+
+
+def _candidate_diff(target, candidate, *, details=True, native=True):
+    if native and getattr(target, "native_judge", False) and native_mips_comparison(target, candidate):
+        from .rom.desktop_judge import direct_diff
+
+        result = direct_diff(target, candidate, details=details)
+        if result is not None:
+            return result
+    return _diff(target, candidate, details=details)
+
+
+def diff(target: FunctionObj, candidate: FunctionObj, *, native=True) -> DiffResult:
+    return _cached_comparison(target, candidate, details=True, native=native)
+
+
+def _cached_comparison(target, candidate, *, details, native):
+    # Advisory instruction comparisons only. Link verdicts and source locations are
+    # computed by callers for the actual object, even when two C variants emit alike.
+    session = compile_sessions.current()
+    key = None
+    if session is not None and len(target.code) + len(candidate.code) <= 32768:
+        key = (details, native, _comparison_key(target), _comparison_key(candidate))
+        cached = session.comparisons.get(key)
+        if cached is not None:
+            session.comparisons.move_to_end(key)
+            from .compile_timing import add
+            add('comparison_hits', 1)
+            return DiffResult(cached.score, cached.max_score, list(cached.rows), cached.bytes_match)
+    result = _candidate_diff(target, candidate, details=details, native=native)
+    if key is not None and result.score > 0 and not result.bytes_match:
+        # Bound both retained machine bytes and potentially large diagnostic rows.
+        size = len(repr((key, result)).encode())
+        if size <= 1024 * 1024:
+            session.comparisons[key] = DiffResult(result.score, result.max_score, list(result.rows), result.bytes_match)
+            session.comparison_bytes += size
+            session.comparison_sizes[key] = size
+            while len(session.comparisons) > 128 or session.comparison_bytes > 8 * 1024 * 1024:
+                old, _ = session.comparisons.popitem(last=False)
+                session.comparison_bytes -= session.comparison_sizes.pop(old)
+    return result
+
+
+mips_comparer: ContextVar[Callable[[FunctionObj, FunctionObj, bool], dict | None] | None] = ContextVar(
+    "queued_mips_comparer", default=None)
+
+
+@cache
+def _native_mips_decoder_compatible():
+    # The Python module's __version__ can lag the bundled C library in the wheel.
+    try:
+        return not os.environ.get("LIBCAPSTONE_PATH") and version("capstone") == "5.0.9"
+    except PackageNotFoundError:
+        return False
+
+
+# gateway/src/mips_diff.rs MAX_CODE: a longer function has no native comparison (the gateway answers null, and a deep judge plan
+# for it made the gateway exit: a 9,500-instruction N64 function).
+NATIVE_MIPS_MAX_CODE = 8192 * 4
+
+
+def native_mips_comparison(target: FunctionObj, candidate: FunctionObj) -> bool:
+    return (target.arch == candidate.arch == "mips" and _native_mips_decoder_compatible()
+            and max(len(target.code), len(candidate.code)) <= NATIVE_MIPS_MAX_CODE
+            and target.cpu not in arch.get("mips").variants
+            and all(fn.name.isascii() and all(r.symbol.isascii() for r in fn.relocs) for fn in (target, candidate)))
+
+
+def score_evidence(target: FunctionObj, candidate: FunctionObj) -> ScoreEvidence:
+    native = mips_comparer.get()
+    if native is None and getattr(target, "native_judge", False):
+        from .rom.desktop_judge import direct_evidence
+
+        native = direct_evidence
+    if native is not None and native_mips_comparison(target, candidate):
+        result = native(target, candidate, ALIGN_BRANCH_TARGETS)
+        if result is not None:
+            return ScoreEvidence(**result)
+    return _diff(target, candidate, details=False, evidence=True)
+
+
+def _diff_rust(
+    t_ins: list[Insn],
+    c_ins: list[Insn],
+    target: FunctionObj,
+    candidate: FunctionObj,
+    bytes_match: bool,
+    *,
+    details: bool = True,
+    evidence: bool = False,
+) -> DiffResult | ScoreEvidence | None:
+    """Run `decomp-mcp-gateway scoring-diff` when available; return None on missing binary or error."""
+    import json
+    import subprocess
+
+    from .app import mcp_gateway
+
+    exe = mcp_gateway.program()
+    if exe is None:
+        return None
+    payload = {
+        "arch": target.arch,
+        "target_name": target.name,
+        "candidate_name": candidate.name,
+        "target": [
+            {
+                "offset": i.offset,
+                "mnemonic": i.mnemonic,
+                "operands": i.operands,
+                "text": i.text,
+                "encoding_hex": i.encoding.hex(),
+            }
+            for i in t_ins
+        ],
+        "candidate": [
+            {
+                "offset": i.offset,
+                "mnemonic": i.mnemonic,
+                "operands": i.operands,
+                "text": i.text,
+                "encoding_hex": i.encoding.hex(),
+            }
+            for i in c_ins
+        ],
+        "bytes_match": bool(bytes_match),
+        "align_branches": bool(ALIGN_BRANCH_TARGETS),
+        "details": bool(details),
+        "evidence": bool(evidence),
+    }
+    try:
+        proc = subprocess.run(
+            [str(exe), "scoring-diff"],
+            input=json.dumps(payload),
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        raw = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    if evidence:
+        return ScoreEvidence(
+            operand_penalty=int(raw["operand_penalty"]),
+            missing={str(k): int(v) for k, v in raw["missing"].items()},
+            extra={str(k): int(v) for k, v in raw["extra"].items()},
+            bytes_match=bool(raw["bytes_match"]),
+        )
+    return DiffResult(
+        score=int(raw["score"]),
+        max_score=int(raw["max_score"]),
+        rows=[(str(m), str(t), str(c)) for m, t, c in raw["rows"]],
+        bytes_match=bool(raw["bytes_match"]),
+    )
+
+
+def _diff(target: FunctionObj, candidate: FunctionObj, *, details=True, evidence=False):
     """Compare a candidate with the target instruction by instruction: a score (0 is a match, lower is closer), the
     rows to show, and what's missing or extra. Equal bytes are a match whatever the score."""
-    t_ins, c_ins = disassemble(target), disassemble(candidate, target.cpu)  # (a candidate is the target's processor)
+    t_ins, target_fingerprint = _prepared_target(target)
+    c_ins = disassemble(candidate, target.cpu)  # a candidate is the target's processor
     max_score = max(1, len(t_ins)) * PENALTY_INSERTION
-    bytes_match = target.fingerprint() == candidate.fingerprint()
+    bytes_match = target_fingerprint == candidate.fingerprint()
+    rust = _diff_rust(t_ins, c_ins, target, candidate, bytes_match, details=details, evidence=evidence)
+    if rust is not None:
+        return rust
 
-    sm = difflib.SequenceMatcher(a=[i.mnemonic for i in t_ins], b=[i.mnemonic for i in c_ins], autojunk=False)
+    alignment = instruction_alignment.opcodes([i.mnemonic for i in t_ins], [i.mnemonic for i in c_ins])
     rows: list[tuple[str, str, str]] = []
     score = 0
+    # What each side computes that the other doesn't (registers set aside): a paired row that differs in an offset or
+    # constant costs PENALTY_MEANING only when its instruction is one of these. Two stores in another order pair up
+    # with each other's offsets, and that is a schedule, not another program: it stays an operand difference.
+    t_keys, c_keys = Counter(map(_meaning_key, t_ins)), Counter(map(_meaning_key, c_ins))
+    unmatched_t, unmatched_c = t_keys - c_keys, c_keys - t_keys
     missing: Counter[str] = Counter()
     extra: Counter[str] = Counter()
-    for op, a0, a1, b0, b1 in sm.get_opcodes():
+    flow = _Alignment(t_ins, c_ins, alignment, (target.name, candidate.name)) if ALIGN_BRANCH_TARGETS else None
+    for op, a0, a1, b0, b1 in alignment:
         if op == "equal":
             for a, b in zip(t_ins[a0:a1], c_ins[b0:b1]):
-                pen, mark = _classify(a, b)
+                same = flow.same_flow(a, b) if flow is not None and a.text != b.text else None
+                pen, mark = _classify(*same, target.arch) if same else _classify(a, b, target.arch)
+                if pen == PENALTY_MEANING:
+                    ka, kb = _meaning_key(a), _meaning_key(b)
+                    if unmatched_t[ka] > 0 or unmatched_c[kb] > 0:
+                        unmatched_t[ka] -= 1
+                        unmatched_c[kb] -= 1
+                    else:
+                        pen = PENALTY_OPERAND
                 score += pen
-                rows.append((mark, a.text, b.text))
+                if not details:
+                    continue
+                if not bytes_match and a.text == b.text and a.encoding != b.encoding:
+                    # e.g. 32-bit addu and 64-bit daddu both disassemble as "move".
+                    # Keep the existing score; make the strict judge's byte disagreement visible.
+                    rows.append(("|", f"{a.text} [bytes {a.encoding.hex()}]",
+                                 f"{b.text} [bytes {b.encoding.hex()}]"))
+                else:
+                    rows.append((mark, a.text, b.text))
             continue
         ta, cb = t_ins[a0:a1], c_ins[b0:b1]
         for k in range(max(len(ta), len(cb))):
             a = ta[k] if k < len(ta) else None
             b = cb[k] if k < len(cb) else None
             if a and b:
-                rows.append(("|", a.text, b.text))
+                if details:rows.append(("|", a.text, b.text))
                 missing[a.text] += 1
                 extra[b.text] += 1
             elif a:
-                rows.append(("<", a.text, ""))
+                if details:rows.append(("<", a.text, ""))
                 missing[a.text] += 1
             else:
-                rows.append((">", "", b.text))
+                if details:rows.append((">", "", b.text))
                 extra[b.text] += 1
+    if evidence:
+        return ScoreEvidence(score, dict(missing), dict(extra), bytes_match)
+
     # instructions that are merely in the wrong place are cheaper than real insert/delete
     reordered = sum((missing & extra).values())
     score += reordered * PENALTY_REORDER

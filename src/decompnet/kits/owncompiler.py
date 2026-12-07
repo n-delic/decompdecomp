@@ -36,7 +36,7 @@ def packs(platform: str) -> dict[str, tuple[str, str, str, tuple[str, ...]]]:
     pinned = tomllib.loads(resources.files("decompnet").joinpath("toolchains.toml").read_text(encoding="utf-8"))
     out = {}
     for tid, spec in pinned.items():
-        if spec.get("kind", "compiler") != "compiler" or spec.get("platform") != platform:
+        if spec.get("kind", "compiler") != "compiler" or spec.get("platform") != platform or spec.get("own_copy") is False:
             continue
         program = next((m for m in _PROGRAM.findall(" ".join([*spec.get("cc", []), *spec.get("cmd", [])]))
                         if m != "include"), None)
@@ -44,6 +44,14 @@ def packs(platform: str) -> dict[str, tuple[str, str, str, tuple[str, ...]]]:
             out[tid] = (program, spec.get("name", tid), repr((spec.get("cc"), spec.get("cmd"), spec.get("requires"))),
                         tuple(spec.get("flags", ())))
     return out
+
+
+@functools.cache
+def _paths(platform: str) -> dict[str, tuple[str, ...]]:
+    """Every path in its folder a pinned compiler's cc and cmd name: which pack a folder holding two programs is."""
+    pinned = tomllib.loads(resources.files("decompnet").joinpath("toolchains.toml").read_text(encoding="utf-8"))
+    return {tid: tuple(dict.fromkeys(_PROGRAM.findall(" ".join([*spec.get("cc", []), *spec.get("cmd", [])]))))
+            for tid, spec in pinned.items() if spec.get("platform") == platform}
 
 
 class OwnCompilers(Kit):
@@ -89,8 +97,26 @@ class OwnCompilers(Kit):
         # the kinds whose version the folder names; none named: the first. (A PSP GCC 1.3.1 also holds psp/bin/gcc,
         # which 1.7.1 runs: named nowhere, it isn't offered.)
         named = [(exe, k) for exe, (*_, ks) in read.items() for k in ks]
-        if not named and by_program:
-            exe, kinds = next(iter(by_program.items()))
+        # An installed pack's exact compiler binary identifies its build even when the executable has no
+        # dotted version string (SN N64's 2.72 and 2.81 both call theirs cc1n64.exe).
+        from .. import toolchains
+
+        for exe, kinds in by_program.items():
+            exact = []
+            for kind in kinds:
+                tid = kind[0]
+                if toolchains.installed(tid) is None:
+                    continue
+                bundled = toolchains.path(tid) / packs(self.platform)[tid][0]
+                if bundled.is_file() and bundled.stat().st_size == exe.stat().st_size \
+                        and hashlib.sha256(bundled.read_bytes()).hexdigest()[:8] == read[exe][0]:
+                    exact.append((exe, kind))
+            if exact:
+                named = [(candidate, kind) for candidate, kind in named if candidate != exe] + exact
+        if not named and by_program:  # (an agbcp folder holds bin/agbcc too: the pack more of whose files it has)
+            have = _paths(self.platform)
+            exe, kinds = max(by_program.items(), key=lambda ek: sum(
+                (folder / q).exists() for q in have.get(ek[1][0][0], ())))
             named = [(exe, kinds[0])]
         alike = {runs: (exe, tid, name) for exe, (tid, name, runs) in reversed(named)}  # (the first of those alike)
         out = []

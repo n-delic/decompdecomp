@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import json
+import logging
 import os
 import posixpath
 import secrets
@@ -24,6 +26,10 @@ import threading
 import time
 from pathlib import Path, PureWindowsPath
 
+log = logging.getLogger("decompnet.wsl")
+# The first copy of a compiler and its dependencies into WSL reads every file from a Windows drive: agbcc brings the
+# whole Arm toolchain, which took longer than the two minutes this once had and failed the first saved project opened.
+COPY_SECONDS = 1800
 INSTALL = "In PowerShell as administrator: wsl --install (then restart Windows and open Ubuntu once to finish)"
 _lock = threading.Lock()
 _status: tuple[bool, str, float] | None = None
@@ -136,17 +142,23 @@ def stage_dir() -> str:
     return f"/tmp/decompnet-{secrets.token_hex(8)}"
 
 
-def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
+def prepare_tools(directories: tuple[Path, ...], skip: dict[str, list[str]] | None = None) -> tuple[str, ...]:
     """Keep a Linux-side copy of the pinned compiler and its dependencies, keyed by their install manifests.
 
     EE-GCC's 32-bit access() cannot find its compiler passes on a Windows drive, even when the source is staged
     in Linux. Copying the toolchain too fixes that. The complete tree is published by rename, so parallel starts
     never see half a compiler; a fresh install gets a fresh cache without modifying another app's copy.
+    `skip`: folders of a toolchain (by its folder's name) a compile never reads, left out of the copy: agbcc needs
+    the Arm GNU Toolchain's preprocessor and assembler, not the 600 MB of C libraries beside them.
     """
-    digest = hashlib.sha256(b"tool-cache-v1")
+    helper = Path(__file__).with_name("linuxvm_worker.py")
+    digest = hashlib.sha256(b"tool-cache-v2" + helper.read_bytes())
+    skip = skip or {}
     for directory in directories:
         digest.update(str(directory.resolve()).encode("utf-8"))
         digest.update((directory / ".decompnet-toolchain.json").read_bytes())
+        if skip.get(directory.name):
+            digest.update(repr(sorted(skip[directory.name])).encode("utf-8"))
     cache = f"{_cache_directory()}/{digest.hexdigest()[:24]}"
     result = tuple(f"{cache}/{directory.name}" for directory in directories)
     q = shlex.quote
@@ -156,11 +168,28 @@ def prepare_tools(directories: tuple[Path, ...]) -> tuple[str, ...]:
         lines = [f"mkdir -p {q(_cache_directory())} || exit 1", f"if [ ! -f {q(cache + '/.ready')} ]; then",
                  f"  stage=$(mktemp -d {q(cache + '.XXXXXX')}) || exit 1",
                  "  trap 'rm -rf \"$stage\"' EXIT"]
-        lines += [f'  cp -R {q(path(directory))} "$stage"/{q(directory.name)} || exit 1' for directory in directories]
+        for directory in directories:
+            left_out = skip.get(directory.name) or []
+            if not left_out:
+                lines.append(f'  cp -R {q(path(directory))} "$stage"/{q(directory.name)} || exit 1')
+                continue
+            excludes = " ".join(f"--exclude={q('./' + p.strip('/'))}" for p in left_out)
+            lines += [f'  mkdir -p "$stage"/{q(directory.name)} || exit 1',
+                      f'  tar -C {q(path(directory))} {excludes} -cf - . | tar -C "$stage"/{q(directory.name)} -xf - '
+                      "|| exit 1"]
+        if any(json.loads((directory / '.decompnet-toolchain.json').read_text()).get('archive_parts') for directory in directories):
+            runtime = 'runtime-i386' if any(directory.name == 'runtime-i386' for directory in directories) else ''
+            lines += [f'  python3 {q(path(helper))} hydrate "$stage" {q(cache)} {q(runtime)} || exit 1']
         lines += ['  touch "$stage/.ready" || exit 1',
                   f'  mv -T "$stage" {q(cache)} 2>/dev/null || [ -f {q(cache + "/.ready")} ] || exit 1', "fi"]
+        log.info("Copying %s into WSL (only on first use; this can take several minutes)",
+                 ", ".join(directory.name for directory in directories))
         with tempfile.TemporaryDirectory(prefix="decomp-wsl-tools-") as work:
-            copied = run(["sh", "-c", "\n".join(lines)], Path(work), 120)
+            try:
+                copied = run(["sh", "-c", "\n".join(lines)], Path(work), COPY_SECONDS)
+            except subprocess.TimeoutExpired:
+                raise OSError(f"WSL didn't finish copying the compiler within {COPY_SECONDS // 60} minutes. Check that "
+                              "WSL starts (PowerShell: wsl -e true), run `wsl --shutdown`, then try again") from None
         if copied.returncode:
             raise OSError(f"WSL couldn't copy the compiler to its Linux filesystem: {copied.stderr[-400:]}")
         _prepared_tools.add(cache)

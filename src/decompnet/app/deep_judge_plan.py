@@ -1,0 +1,169 @@
+"""The plan the Rust deep-permute process judges a function's candidates by (`decomp-mcp-gateway deep-permute --judge rust`).
+
+The gateway compiles, links and scores each candidate itself (gateway/src/deep_judge.rs), so Python's interpreter lock no longer
+sits between a search and its compiler. What it needs is what the app's own judge would use, worked out once here: the compile
+command with its headers staged on disk (`compiler._compile_here`'s setup), the target and comparison the ROM link scores
+against (`rom/desktop_judge.py`'s batch request) and the project's ROM inputs. A function this cannot describe exactly gets
+`None`, and the search keeps judging it through the app (`deep_judge_worker.py`), as before.
+
+What makes a function eligible is what the native path reproduces: a ROM-mode function of a console the gateway links
+(MIPS: `rust_desktop_judge`; ARM and Thumb: `rust_deep_judge`, whose misses alone are native), compiled by a plain command with no sandbox wrapper, WSL or VM, in a project that is not a room or an import.
+The plan's compile is the driver's command; the app may run the same compile as the compiler's own steps (`direct_gcc.py`), which a
+probe proved to give the same object.
+
+A toolchain that compiles C++ too retries a C source that does not compile as C++ (`compiler.build`). The plan says so
+(`cplusplus_retry`), and the gateway retries a failed C compile as `func.cpp` with the same command itself, exactly as the app does:
+before, every such failure went to the app's judge, which kept a Python judge process busy in nearly every search of such a game. (On 27 of 3,788 open functions of one N64 game this was the only reason the native judge was not used.)"""
+import importlib
+import json
+import logging
+import shutil
+import tempfile
+import threading
+from dataclasses import asdict
+from pathlib import Path
+
+log = logging.getLogger('decompdecomp')
+VERSION = 1
+
+
+_LAST = threading.local()
+
+
+def _declined(why):
+    log.info('deep judge: the native judge is not used (%s)', why)
+    _LAST.why = why
+    return None
+
+
+def prepare_explained(net, slug, name, profile=None):
+    """`(prepare(...), why)`: `why` is '' when there is a plan, else the sentence for why the app's judge keeps this function."""
+    _LAST.why = ''
+    return prepare(net, slug, name, profile), getattr(_LAST, 'why', '')
+
+
+def _unnative_invocation(mode, invocation):
+    """Why the gateway cannot run this compiler invocation itself, or ''. Each cause is named: the log once said "a none sandbox"
+    when the real cause was WSL, a Linux VM or a C++ retry. (A C++ retry no longer is one: the plan carries `cplusplus_retry`.)"""
+    if mode != 'none':
+        return f'the compiler runs in a {mode} sandbox'
+    if getattr(invocation, 'wsl', False):
+        return 'the compiler runs through WSL'
+    if getattr(invocation, 'linux_vm', False):
+        return 'the compiler runs in a Linux VM'
+    return ''
+
+
+def processor_of(console, proj):
+    """'mips' or 'arm' when the gateway's deep judge links this project's functions itself, else ''."""
+    if proj['arch'] == 'mips':
+        return 'mips' if getattr(console, 'rust_desktop_judge', False) else ''
+    return getattr(console, 'rust_deep_judge', '')
+
+
+def prepare(net, slug, name, profile=None):
+    """(plan dict, stage folder) for `name` in `slug`, or None when the app's own judge must judge it. The caller removes the
+    stage folder when the search is over.
+
+    `profile` ({'toolchain', 'flags'}): the plan compiles with those settings instead of the function's own, the invocation
+    `_judge_with` builds for them (engine/judging.py), so the pre-search profile checks can be scored natively
+    (native_profile_judge.py)."""
+    from .. import compiler, scoring
+    from ..network import Network
+    from ..rom import match
+    from ..rom.verifier_link import PackReader, comparison_input
+
+    proj = net.project_row(slug)
+    fn = net._function(name, slug)
+    if net.fork_slug(slug) and slug not in getattr(net, 'links', ()):
+        if profile is not None:
+            return _declined('a project-mode game has no profile checks here')
+        from . import deep_objdiff_plan
+        return deep_objdiff_plan.prepare(net, slug, name)  # (a project is judged by objdiff, not linked: gateway/src/deep_objdiff.rs)
+    if slug in getattr(net, 'links', ()) or net.fork_slug(slug) or not net.is_rom(proj):
+        return _declined('rooms, imports and project-mode games are judged by the app')
+    console = net.console(proj)
+    processor = processor_of(console, proj)
+    if not processor or 'rom_offset' not in fn.keys():
+        return _declined(f'{console.name}: the gateway does not link this console natively')
+    target = net._rom_target(fn)
+    canonical = net._target_obj(fn, proj)
+    if processor == 'mips':
+        if type(target) is not match.RomTarget:
+            return _declined('an overlay or special target')
+        if not scoring.native_mips_comparison(canonical, canonical):
+            return _declined('the comparison is not native')
+    try:
+        if profile is None:
+            cfg, invocation = Network._invocation(proj, fn)
+        else:  # (what `_judge_with` compiles with: the profile alone, at its timeout)
+            from ..project import compiler_config
+            invocation = compiler_config(Path(proj['root']), {'compiler': {'toolchain': profile['toolchain'],
+                                                                           'flags': list(profile['flags']), 'timeout': 20}})
+    except Exception as error:  # noqa: BLE001 - a setup problem is the app's to report when it judges
+        return _declined(f'the compiler is not set up ({error})')
+    mode = compiler._sandbox_mode(invocation)
+    reason = _unnative_invocation(mode, invocation)
+    if reason:
+        return _declined(reason)
+    header = net._context(proj['id'], fn['unit'])['header']
+    if header.startswith(compiler.DONOR_UNIT_HEADER):
+        return _declined('a donor unit')
+    symbols = net.symbols(proj['id'])
+    try:
+        if processor == 'mips':
+            inputs = PackReader(net, proj, fn).inputs(symbols)
+        else:  # (the ARM link only resolves names: it never reads the ROM, gateway/src/deep_arm.rs)
+            inputs = {'names': {name: symbol.address for name, symbol in symbols.by_name.items()}}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return _declined(f'the project inputs cannot be read ({error})')
+    stage = Path(tempfile.mkdtemp(prefix='deep-judge-'))
+    try:
+        include = stage / 'include'
+        include.mkdir()
+        for folder in invocation.include_dirs:
+            shutil.copytree(folder, include, dirs_exist_ok=True)
+        for item in include.rglob('*'):
+            if item.is_file() and item.suffix.lower() in ('.h', '.hpp', '.hxx', '.inc', '.inl'):
+                data = item.read_bytes()
+                if b'\r\n' in data:  # old GCCs don't continue a macro before CRLF, even in copied headers
+                    item.write_bytes(data.replace(b'\r\n', b'\n'))
+        (include / 'context.h').write_text(header, encoding='utf-8', newline='\n')
+        intrinsics = importlib.import_module(invocation.intrinsics).header() if invocation.intrinsics else ''
+        marker = '\0argv'
+        wrapped = compiler._wrap(invocation, stage, [marker])
+        meta = json.loads(dict(fn).get('meta') or '{}')
+        naming = meta.get('naming') or {}
+        aliases = {naming.get('original_name'), naming.get('previous_name')}
+        if fn['vram'] is not None:
+            aliases.add(f"func_{fn['vram']:08X}")
+        aliases.discard(None)
+        aliases.discard(fn['name'])
+        plan_target = {**asdict(target), 'code': target.code.hex()}
+        plan = {
+            'version': VERSION,
+            'processor': processor,
+            'stage': str(stage),
+            'include': str(include),
+            'argv': list(invocation.cmd),
+            'wrap': wrapped[:wrapped.index(marker)],
+            'prelude': invocation.prelude + intrinsics,
+            'source_name': f'func.{invocation.source_extension}',
+            'timeout_ms': max(1, int(min(invocation.timeout, compiler.limits.compiler_time_limit()) * 1000)),
+            'aliases': sorted(aliases),
+            'target': plan_target,
+            'comparison': comparison_input(canonical) if processor == 'mips' else None,
+            'align_branches': bool(scoring.ALIGN_BRANCH_TARGETS),
+            'rom_offset': fn['rom_offset'],
+            'project_inputs': inputs,
+            'max_bytes': compiler.MAX_SOURCE_BYTES,
+            # the toolchain compiles C++ too: a C source that fails to compile is retried as C++ by the app (compiler.build)
+            'cplusplus_retry': bool(invocation.cplusplus and invocation.source_extension == 'c'),
+        }
+        path = stage / 'plan.json'
+        path.write_text(json.dumps(plan), encoding='utf-8')
+        return str(path), stage
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
+

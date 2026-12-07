@@ -21,7 +21,9 @@ from ..agents import kind_id
 from ..agents.api import API_PRESETS, endpoint_entry
 from ..network import NetworkError
 from ..rom import RomError
+from . import workers
 from .agents import PER_SESSION
+from .progress import RECHECK_MINUTES
 
 MAX_DISC = 16 * 1024 * 1024 * 1024  # dual-layer DVD and then some
 
@@ -30,8 +32,23 @@ LOG_BYTES, LOG_BACKUPS = 5 << 20, 4
 TOOL_SAID_CHARS = 400  # the end of what a failed tool said, in its job's error
 DETAILS_CHARS, TRACE_CHARS = 6000, 4000  # what a failed job keeps of a tool's output and of the Python trace
 JOB_ID_CHARS = 12
+# A job's log is sent whole on every poll. A long-running pass logs one line per function, forever: one reached 1.6
+# million lines (200 MB), so each poll took seconds and the window's progress bars froze. The file log keeps everything.
+JOB_LOG_LINES = 5000
 MIN_CONTEXT_TOKENS = 2048  # an endpoint's context is at least this: the work prompt alone needs about that
 MAX_SESSIONS = 32  # helpers on one endpoint at once, at most
+
+
+def recent_log(path, *, lines=30, chars=6000):
+    """A bounded local diagnostic tail; never read a growing log in its entirety."""
+    if path is None:return ''
+    try:
+        with Path(path).open('rb') as stream:
+            stream.seek(0,2)
+            size=stream.tell();stream.seek(max(0,size-65536))
+            tail=stream.read(65536).decode('utf-8',errors='replace')
+        return '\n'.join(tail.splitlines()[-lines:])[-chars:]
+    except OSError:return ''
 
 
 def file_log(path: Path) -> logging.Logger:
@@ -90,6 +107,26 @@ def job_error(e: BaseException, log_path: Path | None = None) -> str:
             f"the log{where}")
 
 
+class JobLock:
+    """Track the registry owner so a stalled request can report its stack."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self.owner = None
+        self._depth = 0
+
+    def __enter__(self):
+        self._lock.acquire()
+        self.owner = threading.get_ident()
+        self._depth += 1
+
+    def __exit__(self, *exc):
+        self._depth -= 1
+        if not self._depth:
+            self.owner = None
+        self._lock.release()
+
+
 class Jobs:
     """Background work the GUI can follow: imports and installs. A job always ends: done, or an error that says why
     (never `running` forever because of an error nobody caught). Everything goes to the log file too."""
@@ -97,34 +134,70 @@ class Jobs:
     def __init__(self, log_path: Path | None = None):
         self.jobs: dict[str, dict] = {}
         self.cancel_events: dict[str, threading.Event] = {}
-        self._lock = threading.Lock()
+        self.foreground_events: dict[str, threading.Event] = {}
+        self._lock = JobLock()  # Reservations may reenter through start(). Keep this lock free of I/O.
         self.log_path = log_path
         self.logger = file_log(log_path) if log_path else logging.getLogger("decompdecomp")
 
-    def start(self, kind: str, fn) -> str:
-        jid = uuid.uuid4().hex[:JOB_ID_CHARS]
-        job = {"id": jid, "kind": kind, "state": "running", "log": [], "result": None, "error": None,
-               "progress": None, "t": time.time()}
-        cancel = self.cancel_events[jid] = threading.Event()
-        self.jobs[jid] = job
+    def active(self, kinds, project=None):
+        """Small server-owned snapshot for a returning panel; never include large logs/results. With `project`, only
+        that project's job (one started for it, `start(project=...)`)."""
+        with self._lock:
+            job=next((j for j in reversed(self.jobs.values())
+                      if j['kind'] in kinds and j['state']=='running'
+                      and (project is None or j.get('activity_project')==project)),None)
+            if job is None:return None
+            return {key:job[key] for key in ('id','kind','state','progress') if key in job}
+
+    def check_start(self) -> None:
+        """Reject work before receiving a large upload when a source update is taking over."""
+        with self._lock:
+            if getattr(self, 'closing', False):
+                raise ValueError('decompdecomp is shutting down. Reopen the app before starting work.')
+            if getattr(self, 'source_update_pending', False):
+                raise ValueError('A source update is queued. Wait for restart or cancel it before starting another job.')
+
+    def shutdown(self):
+        """Stop job admission and signal all jobs before any slow cleanup."""
+        self.closing=True
+        for cancel in list(self.cancel_events.values()):cancel.set()
+
+    def start(self, kind: str, fn, *, foreground=True, project=None, include_recent_log=True, cleanup=None, cancel_message="Opening the saved project was cancelled.") -> str:
+        """Start a user job immediately; automatic callers opt into background scheduling."""
+        with self._lock:
+            self.check_start()
+            jid = uuid.uuid4().hex[:JOB_ID_CHARS]
+            job = {"id": jid, "kind": kind, "state": "running", "log": [], "result": None, "error": None, "t": time.time()}
+            from .project_activity import current_project
+            job['activity_project'] = project or current_project.get()
+            interactive=self.foreground_events[jid]=threading.Event()
+            if foreground:interactive.set()
+            job["foreground"]=foreground
+            cancel = self.cancel_events[jid] = threading.Event()
+            self.jobs[jid] = job
+            if getattr(self, "closing", False):cancel.set()  # admission may have closed during reservation
         logger = self.logger
-        logger.info("job %s %s started", kind, jid)
 
         def log(line: str) -> None:
             check_cancel()
-            job["log"].append(str(line))
+            lines = job["log"]
+            lines.append(str(line))
+            if len(lines) > JOB_LOG_LINES * 2:
+                del lines[:-JOB_LOG_LINES]  # trim in batches, so a busy job doesn't pay for it on every line
             logger.info("[%s %s] %s", kind, jid[:6], line)
 
         def check_cancel() -> None:
             if cancel.is_set():
-                raise RuntimeError("opening the saved project was cancelled")
+                raise RuntimeError(cancel_message)
 
         def progress(value: dict) -> None:
             check_cancel()
+            # Replace the snapshot so polling never sees a partially updated set of counters.
             job["progress"] = dict(value)
 
         log.progress = progress
         log.check_cancel = check_cancel
+        log.cancel_event = cancel
 
         def progress(values: dict) -> None:
             job["progress"] = dict(values)
@@ -132,8 +205,20 @@ class Jobs:
         log.progress = progress
 
         def run():
+            job["thread_id"] = threading.get_native_id()
             try:
-                result = fn(log)
+                logger.info("job %s %s started", kind, jid)
+                try:
+                    check_cancel()
+                    from ..compiler import background_thread
+                    if not interactive.is_set():background_thread()
+                    from . import maintenance
+                    from .purpose_work import owner
+                    with maintenance.foreground(interactive), owner(job.get('activity_project'), lambda:self.cancel(jid), check_cancel):
+                        result = fn(log)
+                finally:
+                    if cleanup is not None:
+                        cleanup(cancel.is_set())
                 with self._lock:
                     check_cancel()
                     job["result"] = result
@@ -141,7 +226,7 @@ class Jobs:
                 logger.info("job %s %s done in %.0fs", kind, jid, time.time() - job["t"])
             except BaseException as e:  # noqa: BLE001  a job must end, whatever went wrong
                 if cancel.is_set():
-                    job["error"] = "Opening the saved project was cancelled."
+                    job["error"] = cancel_message
                     job["state"] = "cancelled"
                     logger.info("job %s %s cancelled", kind, jid)
                     return
@@ -150,12 +235,28 @@ class Jobs:
                 elif not isinstance(e, (NetworkError, RomError, ValueError)):
                     job["trace"] = traceback.format_exc()[-TRACE_CHARS:]
                 job["error"] = job_error(e, self.log_path)
-                job["state"] = "error"  # last: whoever sees the state sees the rest
                 logger.error("job %s %s failed: %s\n%s", kind, jid, job["error"], traceback.format_exc())
+                tail=recent_log(self.log_path) if include_recent_log else ""
+                details=job.get('trace','')
+                if details and details.strip() not in tail:
+                    job['log'].extend(['Failure details:',*details.splitlines()])
+                if tail:job['log'].extend(['Recent application log:',*tail.splitlines()])
+                job['state']='error'  # Publish only after diagnostic lines are ready for the UI.
                 if isinstance(e, (KeyboardInterrupt, SystemExit)):
                     raise
         threading.Thread(target=run, daemon=True, name=f"job-{kind}").start()
         return jid
+
+    def promote(self, jid: str) -> bool:
+        """A deliberate action wakes an existing automatic job without duplicating it."""
+        with self._lock:
+            job=self.jobs.get(jid)
+            if not job or job['state']!='running':return False
+            if not job.get('foreground'):
+                job['log'].append('User requested this action; starting without background maintenance delays.')
+            job['foreground']=True
+            self.foreground_events[jid].set()
+            return True
 
     def cancel(self, jid: str) -> bool:
         with self._lock:
@@ -266,8 +367,11 @@ class Settings:
                     raise ValueError("the context size is a number of tokens, like 16384" if k == "context_tokens"
                                      else "the session limit is a number, like 1") from None
         current = self.endpoint(str(data.get("id") or ""))
-        preset = API_PRESETS.get(str(data.get("provider") or (current or {}).get("provider") or "custom"), {})
+        provider = str(data.get("provider") or (current or {}).get("provider") or "custom")
+        preset = API_PRESETS.get(provider, {})
         for k in ("base_url", "model"):  # "Add" on an empty form added an endpoint that failed only when started
+            if k == "model" and provider == "openai":
+                continue
             if k in data and not str(data[k] or "").strip() and not preset.get(k):
                 raise ValueError("Give the endpoint's API address and model, like https://api.deepseek.com/v1 and "
                                  "deepseek-chat.")
@@ -297,6 +401,10 @@ class Settings:
     def remove_endpoint(self, eid: str) -> None:
         self.data["endpoints"] = [e for e in self.endpoints() if e["id"] != eid]
 
+    @property
+    def auto_compiler(self) -> bool:
+        return bool(self.data.get("auto_compiler", True))
+
     def public(self) -> dict:
         def masked(e: dict) -> dict:
             out = {k: v for k, v in e.items() if k != "api_key"}
@@ -308,9 +416,26 @@ class Settings:
         return {"agent_accounts": [a | {"signin": agent_kind(a["kind"]).account_signin(a["config_dir"])}
                                     for a in self.accounts()], "endpoints": eps, "api": eps[0] if eps else {},
                 "per_session": self.data.get("per_session", PER_SESSION), "last_project": self.data.get("last_project"),
+                "agent_local_enabled":bool(self.data.get('agent_local_enabled',True)),
+                "agent_local_trials":self.data.get('agent_local_trials',3),
+                "agent_local_seconds":self.data.get('agent_local_seconds',5),
+                "reuse_auto": self.data.get("reuse_auto", True), "reuse_seconds": self.data.get("reuse_seconds", 120),
+                "reuse_attempts": self.data.get("reuse_attempts", 128),
+                "permuter_max_insns": self.data.get("permuter_max_insns", 400),
+                "permuter_seconds": self.data.get("permuter_seconds", 60),
+                "permuter_max_turns": self.data.get("permuter_max_turns", 4),
+                "maintenance_cpu_percent": self.data.get("maintenance_cpu_percent", 0),
+                "saved_recheck_minutes": self.data.get("saved_recheck_minutes", RECHECK_MINUTES),
+                "saved_match_rechecks_paused": self.data.get("saved_match_rechecks_paused", False),
+                "worker_threads": self.data.get("worker_threads", 0), "worker_threads_default": workers.default_workers(),
+                "iterative_enabled": self.data.get("iterative_enabled", False),
+                "iterative_seconds": self.data.get("iterative_seconds", 120),
+                "iterative_attempts": self.data.get("iterative_attempts", 128),
+                "iterative_threads": self.data.get("iterative_threads", 0),
                 "autopilot": self.data.get("autopilot", True), "budget_usd": self.data.get("budget_usd") or 0,
-                "auto_update": bool(self.data.get("auto_update")), "check_updates": self.data.get("check_updates", True) is not False,
-                "auto_compiler": bool(self.data.get("auto_compiler")),
+                "auto_update": bool(self.data.get("auto_update")),
+                "auto_restart_on_code_change": bool(self.data.get("auto_restart_on_code_change")), "check_updates": self.data.get("check_updates", True) is not False,
+                "auto_compiler": self.auto_compiler,
                 "rom_library": str(self.data.get("rom_library") or ""),
                 "bridges_removed_seen": bool(self.data.get("bridges_removed_seen")),
                 "launcher": _launcher(self.data.get("launcher") or {}), "recent_models": self.data.get("recent_models") or {}}
@@ -334,12 +459,16 @@ def spread_sessions(settings: Settings, manager, picked: list[str], count: int, 
         entry = endpoint_entry(first | typed)
         if first and entry["base_url"].rstrip("/") != first["base_url"].rstrip("/"):
             entry.pop("api_key", None)
-        if not entry.get("base_url") or not entry.get("model"):
+        if not entry.get("base_url"):
             raise ValueError("add an API endpoint first (Agents & models): its address and model")
+        if not entry["model"]:
+            raise ValueError("Choose an API model before starting an agent.")
         return [(entry, count)]
     eps = [settings.endpoint(e) for e in picked]
     if any(e is None for e in eps):
         raise ValueError("an endpoint you picked isn't saved any more: pick again")
+    if not str(given.get("model") or "").strip() and any(not e["model"] for e in eps):
+        raise ValueError("Choose an API model before starting an agent.")
     busy = {e["id"]: sum(1 for x in manager.sessions.values() if x.options.get("endpoint") == e["id"]
                          and x.state in ("starting", "working", "waiting") and not x.stop.is_set()) for e in eps}
     plan = {e["id"]: 0 for e in eps}

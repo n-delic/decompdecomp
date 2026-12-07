@@ -13,9 +13,9 @@ def test_a_development_copy_lives_apart_from_the_installed_app(monkeypatch, tmp_
     monkeypatch.delenv("DECOMP_HOME", raising=False)
     monkeypatch.setattr(edition.Path, "home", lambda: tmp_path)
     monkeypatch.setattr(edition, "DEV", True)
-    assert edition.home_dir() == tmp_path / "Decomp-dev"
+    assert edition.home_dir() == tmp_path / "Decomp-RetroReversing-dev"
     monkeypatch.setattr(edition, "DEV", False)
-    assert edition.home_dir() == tmp_path / "Decomp"
+    assert edition.home_dir() == tmp_path / "Decomp-RetroReversing"
     monkeypatch.setenv("DECOMP_HOME", str(tmp_path / "elsewhere"))
     assert edition.home_dir() == tmp_path / "elsewhere"
     assert edition.DEV_PORT != edition.RELEASE_PORT and edition.DEV_HIGHLIGHT != edition.RELEASE_HIGHLIGHT
@@ -24,7 +24,7 @@ def test_a_development_copy_lives_apart_from_the_installed_app(monkeypatch, tmp_
 def test_a_development_copys_icon_is_another_colour(monkeypatch):
     monkeypatch.setattr(edition, "HIGHLIGHT", edition.DEV_HIGHLIGHT)
     svg = edition.icon_svg()
-    assert "#3ac8f6" in svg and "#f6d43a" not in svg
+    assert "#f6d43a" in svg and "#0098d7" not in svg
 
 
 def test_the_apps_menu_shows_one_decompdecomp(monkeypatch, tmp_path):
@@ -124,3 +124,38 @@ def test_the_packages_menu_entry_runs_the_packages_own_decomp():
     entry = subprocess.run(["sed", command.group(1), str(packaging / "decompdecomp.desktop")],
                            capture_output=True, text=True, check=True).stdout
     assert "Exec=/usr/bin/decomp\n" in entry
+
+
+@pytest.mark.parametrize('dev', [False, True])
+def test_default_home_never_selects_or_migrates_upstream_data(monkeypatch, tmp_path, dev):
+    monkeypatch.delenv('DECOMP_HOME', raising=False)
+    monkeypatch.setattr(edition.Path, 'home', lambda: tmp_path)
+    monkeypatch.setattr(edition, 'DEV', dev)
+    for name in ('Decomp', 'Decomp-dev'):
+        internal = tmp_path / name / '.decomp'
+        internal.mkdir(parents=True)
+        (internal / 'decomp.db').write_bytes(b'upstream database must remain untouched')
+        (internal / 'server.json').write_text('upstream instance')
+    selected = edition.home_dir()
+    assert selected.name == ('Decomp-RetroReversing-dev' if dev else 'Decomp-RetroReversing')
+    assert not selected.exists()
+    for name in ('Decomp', 'Decomp-dev'):
+        assert (tmp_path / name / '.decomp/decomp.db').read_bytes() == b'upstream database must remain untouched'
+        assert (tmp_path / name / '.decomp/server.json').read_text() == 'upstream instance'
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
+    monkeypatch.setenv('DECOMP_HOME', '~/my-existing-fork')
+    assert edition.home_dir() == tmp_path / 'my-existing-fork'
+
+
+def test_the_tray_icon_is_the_logo_with_the_editions_strip(monkeypatch):
+    """The Linux tray draws static/tray-icon.png itself (no image library), with the edition's colour along the bottom."""
+    from decompnet.app import tray
+    for colour in (edition.RELEASE_HIGHLIGHT, edition.DEV_HIGHLIGHT):
+        monkeypatch.setattr(edition, "HIGHLIGHT", colour)
+        pixels = tray.icon(32)
+        assert len(pixels) == 32 * 32 * 4
+        bottom = pixels[(31 * 32 + 16) * 4:(31 * 32 + 17) * 4]
+        assert bottom == bytes((0xFF, *colour))
+        middle = pixels[(14 * 32 + 16) * 4:(14 * 32 + 17) * 4]
+        assert middle[0] == 0xFF and bytes(middle[1:]) != bytes(colour)

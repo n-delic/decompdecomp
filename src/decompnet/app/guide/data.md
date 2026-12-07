@@ -10,6 +10,9 @@ Names
 
 Look at the bytes
 - `read_data("D_80012340", 64)` shows a hex dump, text, words that look like pointers, and floats.
+- `search_rom("3C02???? 2442????", kind="bytes")` finds a byte pattern anywhere in the ROM (`?` is any digit), data and
+  jump tables included; each hit says where the game loads it and which function it lies in. With the default
+  `kind="instructions"` it finds a sequence of instructions in every function instead (`lui .*; addiu .*, 0x5478`).
 - `.bss` (uninitialized) data has no bytes in the ROM; only its address and size are known.
 
 Data you define yourself
@@ -22,3 +25,13 @@ Data you define yourself
 Floats
 - `lui $at, 0x3F80` + `mtc1 $at, $f0` is the constant 1.0f built in registers; a `lwc1` from
   `D_...` is a constant stored in .rodata. `read_data` shows it "as f32".
+
+The game's data as C (ROM projects; for ports, docs/PORTING.md)
+- `get_data_unit("D_80012340")` shows one data symbol: its address, how far it runs (to the next place the game
+  names or its code refers to), its bytes, who uses it.
+- Data agents (Start agents → Write data as C) take units with `claim_data()` and give back one they can't write
+  with `release_data(name, note)`; the note is what the next try reads first.
+- `compile_data(name, source)` judges one definition, kept only when it holds the game's bytes there: all of the
+  datum (half a table doesn't count), pointers written by name (`void (*D_x[2])(void) = {func_a, func_b};`,
+  `&D_80012340`), strings it points at brought along. Zeros the game keeps in initialised data need `= {0}`;
+  `.bss` takes no initialiser. Define one datum per call; type it as the code uses it.

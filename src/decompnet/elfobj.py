@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import hashlib
 import re
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
-from io import BytesIO
 
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
 from elftools.elf.sections import SymbolTableSection
 
 from . import arch
+from .candidate_work import current, remember
+from .candidate_work import elf as candidate_elf
+from .candidate_work import symbols as candidate_symbols
 
 # e_machine -> arch key used throughout decompnet
 MACHINES = {"EM_X86_64": "x86_64", "EM_386": "x86", "EM_MIPS": "mips", "EM_PPC": "ppc", "EM_PPC64": "ppc64",
@@ -54,6 +57,10 @@ class FunctionObj:
     code: bytes
     relocs: list[Reloc] = field(default_factory=list)
     cpu: str = ""  # its processor's variant when capstone can't read it (Console.cpu_variant: "allegrex"), else ""
+
+    linker_relocs: list[Reloc] = field(default_factory=list)  # fields a pre-relocation overlay linker can resolve
+
+    native_judge: bool = field(default=False, compare=False, repr=False)
 
     def normalized(self) -> bytes:
         return mask_relocs(self.code, self.relocs, self.arch, self.big_endian)
@@ -115,7 +122,33 @@ def _sext16(v: int) -> int:
     return v - 0x10000 if v & 0x8000 else v
 
 
-def section_target(arch: str, raw: list[dict], k: int) -> int | None:
+class MipsRelocationPairs:
+    """One object's HI16/LO16 lookup, in ELF table order even after scheduling."""
+    def __init__(self, raw):
+        self.groups = {}
+        for row in raw:
+            if row['type'] in (5, 6):
+                key = (id(row['symtab']), row['symidx'], row['type'])
+                positions, values = self.groups.setdefault(key, ([], []))
+                positions.append(row.get('order', row['off']))
+                values.append(row['value'])
+        for key, (positions, values) in self.groups.items():
+            indices = sorted(range(len(positions)), key=positions.__getitem__)
+            self.groups[key] = ([positions[i] for i in indices], [values[i] for i in indices])
+
+    def partner(self, row):
+        kind = row['type']
+        key = (id(row['symtab']), row['symidx'], 6 if kind == 5 else 5)
+        positions, values = self.groups.get(key, ((), ()))
+        order = row.get('order', row['off'])
+        if kind == 5:
+            after = bisect_right(positions, order)
+            return values[after] if after < len(values) else 0
+        before = bisect_left(positions, order)
+        return values[before - 1] if before else 0
+
+
+def section_target(arch: str, raw: list[dict], k: int, *, pairs: MipsRelocationPairs | None = None) -> int | None:
     """Offset inside the referenced section that a section-relative relocation points at."""
     r = raw[k]
     if r["rela"]:
@@ -129,36 +162,75 @@ def section_target(arch: str, raw: list[dict], k: int) -> int | None:
         return v << 2
     if t == 2:  # R_MIPS_32
         return v
+    if pairs is not None:
+        if t == 5:
+            return (v << 16) + _sext16(pairs.partner(r))
+        if t == 6:
+            return (pairs.partner(r) << 16) + _sext16(v)
+        return None
     same = [x for x in raw if x["symidx"] == r["symidx"] and x["symtab"] is r["symtab"]]
-    if t == 5:  # HI16: combine with the next LO16 of the same symbol
-        lo = next((x for x in same if x["off"] > r["off"] and x["type"] == 6), None)
+    # ELF relocation order encodes HI16/LO16 pairing. Instruction scheduling can move a
+    # LUI past another pair (even reusing the same register on separate branches), so
+    # sorting by instruction offset before pairing invents conflicting data placements.
+    position = r.get("order", r["off"])
+    same.sort(key=lambda x: x.get("order", x["off"]))
+    if t == 5:  # HI16: combine with the next LO16 in relocation-table order
+        lo = next((x for x in same if x.get("order", x["off"]) > position and x["type"] == 6), None)
         return (v << 16) + _sext16(lo["value"]) if lo else v << 16
-    if t == 6:  # LO16: combine with the previous HI16 of the same symbol
-        hi = next((x for x in reversed(same) if x["off"] < r["off"] and x["type"] == 5), None)
+    if t == 6:  # LO16: combine with the previous HI16 in relocation-table order
+        hi = next((x for x in reversed(same) if x.get("order", x["off"]) < position and x["type"] == 5), None)
         return ((hi["value"] << 16) if hi else 0) + _sext16(v)
     return None
+
+
+def _named_by_section(symtab: SymbolTableSection) -> dict[int, list[tuple]]:
+    """The symbols `symbol_at` may answer with, grouped by section, built once per symbol table. A candidate
+    object has a reference per relocation, and reading every symbol through pyelftools for each one was most of
+    the time spent parsing an object. Each entry is (start, size, rank without the exact-start bit, name, bind);
+    a size of 0 (period assemblers record none) is already resolved to run to the next symbol."""
+    cached = getattr(symtab, '_decomp_named', None)
+    if cached is not None:
+        return cached
+    raw: dict[int, list[tuple]] = {}
+    for s in symtab.iter_symbols():
+        name = s.name
+        kind = s["st_info"]["type"]
+        if (not name or name[0] in ".$" or kind in ("STT_SECTION", "STT_FILE") or name.endswith(".")
+                or name.startswith("__gnu_compiled")):  # markers like gcc2_compiled.
+            continue
+        raw.setdefault(s["st_shndx"], []).append(
+            (s["st_value"], s["st_size"], {"STT_FUNC": 2, "STT_OBJECT": 1}.get(kind, 0),
+             s["st_info"]["bind"] == "STB_GLOBAL", name, s["st_info"]["bind"]))
+    out: dict[int, list[tuple]] = {}
+    for shndx, entries in raw.items():
+        starts = sorted({e[0] for e in entries})
+        rows = []
+        for lo, size, kind, is_global, name, bind in entries:
+            if size == 0:  # the symbol runs to the next one
+                size = next((x for x in starts if x > lo), 1 << 32) - lo
+            rows.append((lo, size, kind, is_global, name, bind))
+        out[shndx] = rows
+    try:
+        symtab._decomp_named = out
+    except AttributeError:
+        pass
+    return out
 
 
 def symbol_at(symtab: SymbolTableSection, shndx: int, offset: int) -> tuple[str, int] | None:
     """(name, offset into it) of the named symbol covering `offset` in a section, preferring exact starts,
     global symbols, and functions/objects over plain labels."""
     best = None
-    named = [s for s in symtab.iter_symbols()
-             if s["st_shndx"] == shndx and s.name and s.name[0] not in ".$"
-             and s["st_info"]["type"] not in ("STT_SECTION", "STT_FILE")
-             and not s.name.endswith(".") and not s.name.startswith("__gnu_compiled")]  # markers like gcc2_compiled.
-    starts = sorted({s["st_value"] for s in named})
-    for s in named:
-        lo, size = s["st_value"], s["st_size"]
-        if size == 0:  # period assemblers record no sizes: the symbol runs to the next one
-            size = next((x for x in starts if x > lo), 1 << 32) - lo
+    for lo, size, kind, is_global, name, bind in _named_by_section(symtab).get(shndx, ()):
         if not (lo == offset or lo <= offset < lo + size):
             continue
-        kind = {"STT_FUNC": 2, "STT_OBJECT": 1}.get(s["st_info"]["type"], 0)
-        rank = (lo == offset, kind, s["st_info"]["bind"] == "STB_GLOBAL")
+        rank = (lo == offset, kind, is_global)
         if best is None or rank > best[0]:
-            best = (rank, canonical_symbol(s.name, s["st_info"]["bind"]), offset - lo)
-    return (best[1], best[2]) if best else None
+            best = (rank, canonical_symbol(name, bind), offset - lo)
+    if best:return best[1],best[2]
+    hits=[(name,offset-start) for name,(sx,start,size) in metadata_functions(symtab.elffile).items()
+          if sx==shndx and start<=offset<start+size]
+    return hits[0] if len(hits)==1 else None
 
 
 def _encode(arch: str, r: dict, residual: int) -> int:
@@ -178,7 +250,24 @@ def _encode(arch: str, r: dict, residual: int) -> int:
 _MARKERS = ("gcc2_compiled.", "__gnu_compiled_c", "__gnu_compiled_cplusplus")
 
 
+def metadata_functions(elf):
+    reader=arch.get(MACHINES.get(elf['e_machine'],'')).object_functions
+    return reader(elf) if reader else {}
+
+
+def metadata_placeholders(elf):
+    reader=arch.get(MACHINES.get(elf['e_machine'],'')).object_placeholders
+    return reader(elf) if reader else {}
+
+
 def _function_symbols(elf) -> dict[str, tuple[int, int, int]]:
+    work = current()
+    if work is not None and any(parsed is elf for parsed in work.objects.values()):
+        return dict(remember(('elf-functions', elf), lambda: _read_function_symbols(elf)))
+    return _read_function_symbols(elf)
+
+
+def _read_function_symbols(elf) -> dict[str, tuple[int, int, int]]:
     """name -> (section index, offset, size) of every function defined in the object.
 
     Modern assemblers mark functions (STT_FUNC, with a size). Period ones, like the binutils 2.6 that PSY-Q-era
@@ -189,14 +278,14 @@ def _function_symbols(elf) -> dict[str, tuple[int, int, int]]:
         return {}
     out: dict[str, tuple[int, int, int]] = {}
     loose: dict[int, list[tuple[int, str]]] = {}
-    for s in symtab.iter_symbols():
+    for s in candidate_symbols(elf, symtab):
         shndx = s["st_shndx"]
         if not s.name or not isinstance(shndx, int) or s["st_info"]["type"] in ("STT_SECTION", "STT_FILE"):
             continue
         if s["st_info"]["type"] == "STT_FUNC" and s["st_size"] > 0:
             out[s.name] = (shndx, s["st_value"], s["st_size"])
         elif s["st_size"] == 0 and s.name not in _MARKERS and s.name[0] not in ".$" \
-                and elf.get_section(shndx)["sh_flags"] & 0x4:  # SHF_EXECINSTR
+                and 0 <= shndx < elf.num_sections() and elf.get_section(shndx)["sh_flags"] & 0x4:  # SHF_EXECINSTR
             loose.setdefault(shndx, []).append((s["st_value"], s.name))
     for shndx, syms in loose.items():
         section = elf.get_section(shndx)
@@ -216,17 +305,73 @@ def _function_symbols(elf) -> dict[str, tuple[int, int, int]]:
                     end += 4
             if end > off:
                 out[name] = (shndx, off, end - off)
-    return out
+    return {**metadata_functions(elf),**out}
+
+
+def _rust_elf_extract(action: str, data: bytes, *, name: str = "", masks: dict[str, list[int]] | None = None) -> dict | None:
+    """Run `decomp-mcp-gateway elf-extract` when available; return None on missing binary, fallback, or error."""
+    import json
+    import subprocess
+
+    from .app import mcp_gateway
+
+    exe = mcp_gateway.program()
+    if exe is None:
+        return None
+    payload: dict = {"action": action, "data_hex": data.hex()}
+    if name:
+        payload["name"] = name
+    if masks is not None:
+        payload["masks"] = masks
+    try:
+        proc = subprocess.run(
+            [str(exe), "elf-extract"],
+            input=json.dumps(payload),
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        raw = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    if not isinstance(raw, dict) or raw.get("fallback"):
+        return None
+    return raw
 
 
 def list_functions(data: bytes) -> list[str]:
-    return list(_function_symbols(ELFFile(BytesIO(data))))
+    rust = _rust_elf_extract("list_functions", data)
+    if rust is not None and isinstance(rust.get("functions"), list):
+        return [str(n) for n in rust["functions"]]
+    return list(_function_symbols(candidate_elf(data, ELFFile)))
 
 
 def extract_function(data: bytes, name: str) -> FunctionObj | None:
     """One function of an object file: its code, its relocations (with what each refers to) and the processor; None
     when the object has no function of that name."""
-    elf = ELFFile(BytesIO(data))
+    masks: dict[str, list[int]] = {}
+    if len(data) >= 20 and data[:4] == b"\x7fELF" and data[5] in (1, 2):
+        machine = int.from_bytes(data[18:20], "big" if data[5] == 2 else "little")
+        arch_key = {62: "x86_64", 3: "x86", 8: "mips", 20: "ppc", 21: "ppc64", 40: "arm"}.get(machine)
+        if arch_key:
+            masks = {str(rtype): [d, ln, m] for (a, rtype), (d, ln, m) in MASKS_BY_ARCH.items() if a == arch_key}
+    rust = _rust_elf_extract("extract_function", data, name=name, masks=masks)
+    if rust is not None:
+        if not rust.get("found"):
+            return None
+        return FunctionObj(
+            name=name,
+            arch=str(rust["arch"]),
+            big_endian=bool(rust["big_endian"]),
+            code=bytes.fromhex(str(rust["code_hex"])),
+            relocs=[Reloc(int(o), int(t), str(s), int(a)) for o, t, s, a in rust["relocs"]],
+        )
+    elf = candidate_elf(data, ELFFile)
     arch, big_endian = _arch_of(elf)
     found = _function_symbols(elf).get(name)
     if found is None:
@@ -254,7 +399,7 @@ def extract_function(data: bytes, name: str) -> FunctionObj | None:
                 field_at = off - start + delta
                 value = int.from_bytes(code[field_at : field_at + length], "big" if big_endian else "little") & mask
             raw.append({"off": off - start, "type": rtype, "symidx": rel["r_info_sym"], "rela": rel.is_RELA(),
-                        "value": value, "symtab": rsymtab})
+                        "value": value, "symtab": rsymtab, "order": len(raw)})
     raw.sort(key=lambda r: r["off"])
 
     relocs: list[Reloc] = []
@@ -292,13 +437,13 @@ def unmangle(data: bytes, known) -> bytes:
     (_$_4CPed, a destructor; _vt$4CPed, a vtable) are the game's with _ for $ (consoles/ps2/symtab.py), as long."""
     if b"__" not in data and b"_Z" not in data and b"$" not in data:
         return data
-    elf = ELFFile(BytesIO(data))
+    elf = candidate_elf(data, ELFFile)
     symtab = elf.get_section_by_name(".symtab")
     if not isinstance(symtab, SymbolTableSection):
         return data
     base = elf.get_section(symtab["sh_link"])["sh_offset"]
-    out = bytearray(data)
-    for sym in symtab.iter_symbols():
+    out = None
+    for sym in candidate_symbols(elf, symtab):
         name = sym.name
         if not name or known(name):
             continue
@@ -327,6 +472,8 @@ def unmangle(data: bytes, known) -> bytes:
                     new = name[i + 1:i + 1 + n]
                 i += 1 + max(n, 0)
         if new:
+            if out is None:
+                out = bytearray(data)
             at = base + sym["st_name"]
             out[at:at + len(new) + 1] = new.encode() + b"\0"
-    return bytes(out)
+    return bytes(out) if out is not None else data

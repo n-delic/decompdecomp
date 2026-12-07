@@ -1,0 +1,15 @@
+CREATE TABLE payload_links(owner TEXT NOT NULL,record_id INTEGER NOT NULL,hash TEXT NOT NULL,PRIMARY KEY(owner,record_id));
+CREATE TABLE payload_sizes(identity INTEGER PRIMARY KEY,hash TEXT UNIQUE NOT NULL,raw_bytes INTEGER NOT NULL,stored_bytes INTEGER NOT NULL);
+CREATE TABLE reuse_trials(
+  function_id INTEGER NOT NULL, signature TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL, feedback TEXT NOT NULL DEFAULT '{}',
+  PRIMARY KEY(function_id, signature));
+CREATE TABLE text_payloads(hash TEXT PRIMARY KEY,payload BLOB NOT NULL,raw_bytes INTEGER NOT NULL);
+CREATE INDEX idx_payload_links_hash ON payload_links(hash);
+CREATE TRIGGER large_reuse_trials_feedback_insert AFTER INSERT ON reuse_trials WHEN typeof(NEW.feedback)='text' AND length(CAST(NEW.feedback AS BLOB))>=512 BEGIN INSERT OR IGNORE INTO text_payloads SELECT payload_digest(NEW.feedback),payload_pack(NEW.feedback),length(CAST(NEW.feedback AS BLOB)) WHERE NOT EXISTS(SELECT 1 FROM text_payloads WHERE hash=payload_digest(NEW.feedback));UPDATE reuse_trials SET feedback=unhex(payload_digest(NEW.feedback)) WHERE rowid=NEW.rowid; END;
+CREATE TRIGGER large_reuse_trials_feedback_update AFTER UPDATE OF feedback ON reuse_trials WHEN typeof(NEW.feedback)='text' AND length(CAST(NEW.feedback AS BLOB))>=512 BEGIN INSERT OR IGNORE INTO text_payloads SELECT payload_digest(NEW.feedback),payload_pack(NEW.feedback),length(CAST(NEW.feedback AS BLOB)) WHERE NOT EXISTS(SELECT 1 FROM text_payloads WHERE hash=payload_digest(NEW.feedback));UPDATE reuse_trials SET feedback=unhex(payload_digest(NEW.feedback)) WHERE rowid=NEW.rowid; END;
+CREATE TRIGGER payload_link_reuse_trials_feedback_delete AFTER DELETE ON reuse_trials BEGIN DELETE FROM payload_links WHERE owner='reuse_trials.feedback' AND record_id=OLD.rowid; END;
+CREATE TRIGGER payload_link_reuse_trials_feedback_insert AFTER INSERT ON reuse_trials BEGIN DELETE FROM payload_links WHERE owner='reuse_trials.feedback' AND record_id=NEW.rowid; INSERT INTO payload_links SELECT 'reuse_trials.feedback',NEW.rowid,lower(hex(feedback)) FROM reuse_trials WHERE rowid=NEW.rowid AND typeof(feedback)='blob'; END;
+CREATE TRIGGER payload_link_reuse_trials_feedback_update AFTER UPDATE OF feedback,rowid,function_id ON reuse_trials BEGIN DELETE FROM payload_links WHERE owner='reuse_trials.feedback' AND record_id IN (NEW.rowid,OLD.rowid); INSERT INTO payload_links SELECT 'reuse_trials.feedback',NEW.rowid,lower(hex(feedback)) FROM reuse_trials WHERE rowid=NEW.rowid AND typeof(feedback)='blob'; END;
+CREATE TRIGGER payload_sizes_delete AFTER DELETE ON text_payloads BEGIN DELETE FROM payload_sizes WHERE identity=OLD.rowid; END;
+CREATE TRIGGER payload_sizes_insert AFTER INSERT ON text_payloads BEGIN INSERT OR REPLACE INTO payload_sizes VALUES(NEW.rowid,NEW.hash,NEW.raw_bytes,length(NEW.payload)); END;
+CREATE TRIGGER payload_sizes_update AFTER UPDATE ON text_payloads BEGIN DELETE FROM payload_sizes WHERE identity=OLD.rowid; INSERT OR REPLACE INTO payload_sizes VALUES(NEW.rowid,NEW.hash,NEW.raw_bytes,length(NEW.payload)); END;

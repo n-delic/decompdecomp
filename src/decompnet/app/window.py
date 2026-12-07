@@ -5,8 +5,11 @@ Cocoa/WebKit through the app's Python on macOS. The app starts it, talks to it o
 the app asking (it crashed, or the page couldn't answer a close), the app quits, unless helpers or a job are still
 working; then they carry on in the background, the tray icon or `decomp` opens the window again.
 
-No browser is involved: the page is served only to a window whose user agent carries the per-launch secret. The one
-exception is `decomp serve` (sessions.py), which pairs a browser once through a link shown in its terminal.
+No browser is involved: the page is served only to a window whose user agent carries the per-launch secret.
+
+The window loads the page through the MCP gateway's window listener when it answers (mcp_gateway.Gateway.window_url):
+the gateway forwards every request to the app and has a few read-only pages answered by the reader process, outside
+this process's interpreter lock (docs/MCP_GATEWAY.md). Otherwise it loads the app's own address.
 """
 
 from __future__ import annotations
@@ -61,6 +64,17 @@ def _distro_family() -> str | None:
     return None
 
 
+def _unblock(folder: Path) -> None:
+    """Remove the "downloaded from the internet" mark from the portable ZIP's own libraries. Explorer gives it to
+    every file it extracts, and .NET Framework refuses to load a marked assembly, so the window's check failed with
+    both runtimes installed."""
+    for library in folder.rglob("*.dll"):
+        try:
+            os.remove(f"{library}:Zone.Identifier")
+        except OSError:  # not marked (the usual case), or a folder we can't write to: the check reports it
+            pass
+
+
 @functools.cache
 def missing() -> str | None:
     """Why the window can't open here (what to install, and how), or None when it can."""
@@ -68,7 +82,10 @@ def missing() -> str | None:
         if importlib.util.find_spec("webview") is None:
             return ("decompdecomp's Windows window needs pywebview and the Microsoft Edge WebView2 Runtime. "
                     "Install the app's dependencies again, then start decompdecomp.")
-        packages = repr(str(Path(__file__).resolve().parents[2]))
+        folder = Path(__file__).resolve().parents[2]
+        if os.environ.get("DECOMP_PORTABLE") == "1":
+            _unblock(folder)
+        packages = repr(str(folder))
         probe = (f'import site; site.addsitedir({packages}); '
                  'import os, clr; from webview.util import interop_dll_path; '
                  'os.environ["PATH"] += os.pathsep + interop_dll_path("win-x64"); '
@@ -76,14 +93,19 @@ def missing() -> str | None:
                  'from Microsoft.Web.WebView2.Core import CoreWebView2Environment; '
                  'CoreWebView2Environment.GetAvailableBrowserVersionString()')
         try:
-            ready = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, timeout=CHECK_SECONDS,
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            ready = False
+            done = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, timeout=CHECK_SECONDS,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            ready = done.returncode == 0
+            lines = (getattr(done, "stderr", None) or b"").decode("utf-8", "replace").strip().splitlines()
+            why = "" if ready else lines[-1][-300:] if lines else f"exit code {done.returncode}"
+        except (OSError, subprocess.TimeoutExpired) as error:
+            ready, why = False, str(error)[-300:]
         if not ready:
+            # The runtimes may well be installed: say what actually failed, so it can be reported.
             return ("decompdecomp needs the Microsoft Edge WebView2 Runtime and .NET Framework 4.8. "
                     "Install WebView2 from https://developer.microsoft.com/microsoft-edge/webview2/ "
-                    "and any Windows updates, then start decompdecomp again.")
+                    "and any Windows updates, then start decompdecomp again.\n\n"
+                    f"If both are installed, the check failed with: {why}")
         return None
     if IS_MACOS:
         if any(importlib.util.find_spec(name) is None for name in ("AppKit", "WebKit")):
@@ -91,8 +113,7 @@ def missing() -> str | None:
         return None
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):  # over ssh, or a text console
         return ("decompdecomp opens its own window, and there's no desktop here to show it on. "
-                "Start decompdecomp from a terminal in your desktop session (or from the apps menu), or run "
-                "`decomp serve` to use it from a browser through an SSH tunnel.")
+                "Start decompdecomp from a terminal in your desktop session (or from the apps menu).")
     probe = 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("WebKit2", "4.1")'
     try:
         ok = subprocess.run([SYSTEM_PYTHON, "-I", "-c", probe], capture_output=True, timeout=CHECK_SECONDS).returncode == 0
@@ -154,11 +175,24 @@ class Window:
 
     def __init__(self, internal: Path, url: str, secret: str, on_close: Callable[[], None]):
         self.internal, self.url, self.secret, self.on_close = internal, url, secret, on_close
+        # () -> the gateway's address for the window while it answers, else None (server.build sets it)
+        self.through: Callable[[], str | None] | None = None
         self.proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
 
     def is_open(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
+
+    def page_url(self) -> str:
+        """The gateway's window address when it answers, else the app's own: a missing or failed gateway never
+        keeps the window from opening."""
+        if self.through is not None:
+            try:
+                if (address := self.through()):
+                    return address
+            except Exception:
+                log.exception("the gateway's window address failed; using the app's")
+        return self.url
 
     def open(self) -> bool:
         """True when the window is open (just opened, or already open and now in front)."""
@@ -171,15 +205,17 @@ class Window:
             icon = self.internal / "window-icon.svg"
             icon.write_text(edition.icon_svg(), encoding="utf-8")
             win_icon = Path(__file__).with_name("static") / ("favicon-dev.ico" if edition.DEV else "favicon.ico")
+            page = self.page_url()
+            log.info("window: loading %s", page)
             if IS_WINDOWS or IS_MACOS:
-                url = self.url
+                url = page
                 if os.environ.get("DECOMP_THEME") in ("light", "dark"):
                     url += ("&" if "?" in url else "?") + "system-theme=" + os.environ["DECOMP_THEME"]
                 program = WIN_WINDOW_PROGRAM if IS_WINDOWS else MAC_WINDOW_PROGRAM
                 argv = [sys.executable, "-I", str(program), "--url", url, "--title", edition.NAME,
                         "--window-class", edition.WINDOW_CLASS, "--icon", str(win_icon)] + (["--dev"] if edition.DEV else [])
             else:
-                url = self.url
+                url = page
                 if os.environ.get("DECOMP_THEME") in ("light", "dark"):
                     url += ("&" if "?" in url else "?") + "system-theme=" + os.environ["DECOMP_THEME"]
                 argv = [SYSTEM_PYTHON, "-I", str(WINDOW_PROGRAM), "--url", url, "--title", edition.NAME,
@@ -232,6 +268,28 @@ class Window:
             self.on_close()
 
 
+def open_page(url: str, title: str, size: tuple[int, int] = (1440, 920)) -> subprocess.Popen | None:
+    """Another page in a window of its own, with the app window's program: a game the app plays (port/wasm/play.py).
+    None when no window can open here (tests, a missing package): the caller opens the page in the browser."""
+    missing.cache_clear()
+    if not wanted() or missing():
+        return None
+    win_icon = Path(__file__).with_name("static") / ("favicon-dev.ico" if edition.DEV else "favicon.ico")
+    if IS_WINDOWS or IS_MACOS:
+        program, python, icon = (WIN_WINDOW_PROGRAM if IS_WINDOWS else MAC_WINDOW_PROGRAM), sys.executable, win_icon
+    else:
+        program, python, icon = WINDOW_PROGRAM, SYSTEM_PYTHON, ""
+    argv = [python, "-I", str(program), "--url", url, "--title", title, "--window-class", edition.WINDOW_CLASS + "-game",
+            "--icon", str(icon), "--size", f"{size[0]}x{size[1]}"]
+    try:
+        return subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WINDOWS else 0,
+                                env=window_env(""))
+    except OSError:
+        log.exception("the game's window didn't start")
+        return None
+
+
 def window_env(secret: str) -> dict[str, str]:
     """The window program's environment. On NVIDIA's driver WebKitGTK's DMA-BUF renderer kills the window at once
     under Wayland ("Error 71 (Protocol error) dispatching to Wayland display", the app quits with it), so there it
@@ -267,6 +325,5 @@ def token_of(user_agent: str) -> str:
 
 
 def request_token(request) -> str:
-    """The window secret a request's user agent carries; URLs and cookies must not grant access to the app — the one
-    exception is `decomp serve`, where a one-time link's cookie is all a browser can carry (sessions.py, cli.py)."""
+    """The window secret a request's user agent carries; URLs and cookies must not grant access to the app."""
     return token_of(request.headers.get("user-agent", ""))

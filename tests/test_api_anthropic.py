@@ -141,6 +141,7 @@ def test_the_helper_loop_runs_through_the_messages_api(tmp_path, monkeypatch):
     from tests.test_agents import _game
     net = _game(tmp_path)
     manager = agents.Manager(net, tmp_path, "http://127.0.0.1:9/mcp")
+    monkeypatch.setattr(manager, "prepare_session", lambda *a, **kw: None)
     monkeypatch.setattr(manager, "prompt", lambda s: "match a function")
     monkeypatch.setattr(manager, "app_instructions", lambda s: "rules")
     s = agents.Session("api-a", "api", "Anthropic #1", "game", "api-a", {
@@ -297,6 +298,7 @@ def run_loop(tmp_path, monkeypatch, answers):
     from tests.test_agents import _game
     net = _game(tmp_path)
     manager = agents.Manager(net, tmp_path, "http://127.0.0.1:9/mcp")
+    monkeypatch.setattr(manager, "prepare_session", lambda *a, **kw: None)
     monkeypatch.setattr(manager, "prompt", lambda s: "match a function")
     monkeypatch.setattr(manager, "app_instructions", lambda s: "rules")
     monkeypatch.setattr(tools, "call", lambda *args: "measured facts")
@@ -329,3 +331,23 @@ def test_an_answer_that_is_no_message_names_the_messages_address(tmp_path, monke
             ok, s = run_loop(home, m, [page])
         assert ok is False and "https://api.anthropic.com/v1/messages answered" in s.error
         assert "LM Studio" not in s.error and "chat/completions" not in s.error
+
+
+@pytest.mark.parametrize("last", [
+    sse(events(REFUSED)), sse(events(answer({"type": "text", "text": "Best score 40, tried"}, stop="max_tokens"))),
+    sse(events(answer({"type": "text", "text": "Best"}, stop="end_turn"), end=False))],
+    ids=["declined", "cut off", "broken stream"])
+def test_a_compaction_that_failed_keeps_the_history(last):
+    """Its text ("The model declined this request", half a summary) would replace everything the helper had done."""
+    from types import SimpleNamespace
+    work = [native.reply(WORK)["choices"][0]["message"], {"role": "tool", "tool_call_id": "toolu_1", "content": "facts"}]
+    messages = [{"role": "system", "content": "rules"}, {"role": "user", "content": "go"}, *work * 4]
+    before = json.loads(json.dumps(messages))
+    session = SimpleNamespace(record=None, push=lambda *a: None)
+    manager = SimpleNamespace(account=lambda *a: None)
+    for reply, done in ((last, False), (sse(events(answer({"type": "text", "text": "Best score 40."}, stop="end_turn"))), True)):
+        with httpx.Client(transport=httpx.MockTransport(lambda r, reply=reply: reply)) as client:
+            assert api.compact_focus(client, "https://api.anthropic.com/v1", {}, "claude-opus-5-5", messages, 10000,
+                                     manager, session, native=True) is done
+        assert (messages == before) is not done
+    assert "Best score 40." in messages[2]["content"]

@@ -1,0 +1,275 @@
+{
+ "functions": [
+  {
+   "arg": {
+    "t": "null"
+   },
+   "fn": "payload_digest",
+   "result": {
+    "t": "null"
+   }
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": ""
+   },
+   "fn": "payload_digest",
+   "result": {
+    "t": "text",
+    "v": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   }
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "abc"
+   },
+   "fn": "payload_digest",
+   "result": {
+    "t": "text",
+    "v": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+   }
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "h\u00e9llo \u2713"
+   },
+   "fn": "payload_digest",
+   "result": {
+    "t": "text",
+    "v": "5657cdef8a85a584e0e961e6f8247cf5d3f8ed21496ed6fdbcfd43a761e94245"
+   }
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "fn": "payload_digest",
+   "result": {
+    "t": "text",
+    "v": "5130b33e6b87fbf5316ed9049e98924eb110800bcbaaad8050f642fba6df37c9"
+   }
+  },
+  {
+   "arg": {
+    "t": "blob",
+    "v": "6162"
+   },
+   "error": true,
+   "fn": "payload_digest"
+  },
+  {
+   "arg": {
+    "t": "int",
+    "v": 5
+   },
+   "error": true,
+   "fn": "payload_digest"
+  },
+  {
+   "arg": {
+    "t": "real",
+    "v": 1.5
+   },
+   "error": true,
+   "fn": "payload_digest"
+  },
+  {
+   "arg": {
+    "t": "null"
+   },
+   "error": true,
+   "fn": "payload_pack"
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": ""
+   },
+   "fn": "payload_pack",
+   "inflates_to": ""
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "abc"
+   },
+   "fn": "payload_pack",
+   "inflates_to": "abc"
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "h\u00e9llo \u2713"
+   },
+   "fn": "payload_pack",
+   "inflates_to": "h\u00e9llo \u2713"
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "fn": "payload_pack",
+   "inflates_to": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "arg": {
+    "t": "blob",
+    "v": "6162"
+   },
+   "error": true,
+   "fn": "payload_pack"
+  },
+  {
+   "arg": {
+    "t": "int",
+    "v": 5
+   },
+   "error": true,
+   "fn": "payload_pack"
+  },
+  {
+   "arg": {
+    "t": "real",
+    "v": 1.5
+   },
+   "error": true,
+   "fn": "payload_pack"
+  },
+  {
+   "arg": {
+    "t": "null"
+   },
+   "fn": "unhex",
+   "result": {
+    "t": "null"
+   }
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": ""
+   },
+   "fn": "unhex",
+   "result": {
+    "t": "blob",
+    "v": ""
+   }
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "00ff"
+   },
+   "fn": "unhex",
+   "result": {
+    "t": "blob",
+    "v": "00ff"
+   }
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "00FF"
+   },
+   "fn": "unhex",
+   "result": {
+    "t": "blob",
+    "v": "00ff"
+   }
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": " 00"
+   },
+   "fn": "unhex",
+   "result": {
+    "t": "blob",
+    "v": "00"
+   }
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "00 ff"
+   },
+   "fn": "unhex",
+   "result": {
+    "t": "blob",
+    "v": "00ff"
+   }
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "0 0 f f"
+   },
+   "error": true,
+   "fn": "unhex"
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "abc"
+   },
+   "error": true,
+   "fn": "unhex"
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "zz"
+   },
+   "error": true,
+   "fn": "unhex"
+  },
+  {
+   "arg": {
+    "t": "text",
+    "v": "0f\n0f"
+   },
+   "fn": "unhex",
+   "result": {
+    "t": "blob",
+    "v": "0f0f"
+   }
+  },
+  {
+   "arg": {
+    "t": "blob",
+    "v": "3066"
+   },
+   "error": true,
+   "fn": "unhex"
+  },
+  {
+   "arg": {
+    "t": "int",
+    "v": 3
+   },
+   "error": true,
+   "fn": "unhex"
+  }
+ ],
+ "registered": [
+  "payload_digest",
+  "payload_pack",
+  "unhex"
+ ],
+ "trigger": {
+  "feedback_in": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "feedback_stored_hex": "5130b33e6b87fbf5316ed9049e98924eb110800bcbaaad8050f642fba6df37c9",
+  "payloads": [
+   {
+    "hash": "5130b33e6b87fbf5316ed9049e98924eb110800bcbaaad8050f642fba6df37c9",
+    "raw_bytes": 600,
+    "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ]
+ }
+}

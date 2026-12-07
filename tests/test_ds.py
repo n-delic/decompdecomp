@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from decompnet import consoles, toolchains
+from decompnet.app import profile_attempts
 from decompnet.app.engine import RomNetwork
 from decompnet.consoles import Compiler
 from decompnet.consoles.n64 import N64
@@ -166,6 +167,9 @@ def test_a_compiler_that_doesnt_match_leaves_the_file_as_it_was(per_file):
     rows = {r["name"]: r for r in net.function_map(slug)}
     assert rows["lerp"]["status"] == "open" and rows["clamp_s32"]["status"] == "matched"
     assert net.store.one("SELECT COUNT(*) AS n FROM attempts")["n"] == 0  # tried, recorded nowhere
+    kept = profile_attempts.kept(net, net._function("lerp", slug))  # but handed to the next worker
+    assert kept["toolchain"] == BAD and kept["source"] == lerp and kept["score"] > 0
+    assert BAD in net.get_function("lerp", slug, agent)
     with pytest.raises(NetworkError, match="already"):
         net.try_compiler(agent, slug, "lerp", GOOD, source=lerp)
     with pytest.raises(NetworkError, match="flags"):
@@ -654,6 +658,34 @@ def test_a_project_is_analysed_again_and_says_so(per_file):
     assert not (root / "src" / "half.c").exists()
 
 
+
+def test_a_project_without_git_is_still_put_back(per_file, monkeypatch):
+    """Taking a change back was `git checkout`, which does nothing in a project without a repository (an Xbox 360
+    project made from scratch has none): a reimport whose build failed said "taken back" and left its new config and
+    1,327 new source files behind, the project's database still on the old functions."""
+    net, slug, agent, root, state, lerp = per_file
+    shutil.rmtree(root / ".git")
+    config = root / "tools" / "reference" / "game.c"  # (this demo keeps what an analysis changes in tools/)
+    before = config.read_bytes()
+
+    def refused(fp):
+        config.write_bytes(b"a new analysis")
+        (fp.root / "src" / "half.c").write_text("/* half */\n")
+        raise ForkError("dsd refused it")
+    assert net.forks.reanalyse(slug, refused, paths=("tools",), log=lambda *_: None) is None
+    assert config.read_bytes() == before and not (root / "src" / "half.c").exists()
+
+    def found(fp):
+        config.write_bytes(b"a new analysis")
+        (fp.root / "src" / "auto").mkdir(parents=True, exist_ok=True)
+        (fp.root / "src" / "auto" / "new.c").write_text("/* new */\n")
+        return "more functions"
+    monkeypatch.setattr(ForkProject, "run", lambda self, cmd, **kw: (False, "the build failed"))
+    assert net.forks.reanalyse(slug, found, paths=("tools",), log=lambda *_: None) is None  # its build failed: back
+    assert config.read_bytes() == before and not (root / "src" / "auto" / "new.c").exists()
+    said = net.store.all("SELECT detail FROM events WHERE kind='analysis' ORDER BY id")[-1]["detail"]
+    assert "taken back" in said
+
 def test_an_older_projects_build_tools_get_the_fixes_and_keep_its_settings(tmp_path):
     """Its tools/ came from the template when it was made: dead stripping in its link dropped every overlay holding
     only data (nothing points at one: the game loads it by number), so the overlays after it moved and the rebuild
@@ -952,6 +984,44 @@ def test_a_symbol_of_the_game_is_renamed_in_its_config(tmp_path):
     assert (gc / "symbols.txt").read_text() == "OSInit = .text:0x80003100; // type:function size:0x40\n"
 
 
+def test_diagnostic_profile_restores_even_an_exact_match(per_file):
+    net,slug,agent,root,state,lerp=per_file
+    N64.set_file_compiler(None,'src/game.c',BAD)
+    before=(root/'src/game.c').read_bytes()
+    head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root)
+    result=net.try_compiler(agent,slug,'lerp',GOOD,source=lerp,keep_match=False)
+    assert 'MATCH' in result and state['compiler']==BAD
+    assert (root/'src/game.c').read_bytes()==before
+    assert subprocess.check_output(['git','rev-parse','HEAD'],cwd=root)==head
+    assert net._function('lerp',slug)['status']=='open'
+    assert net.store.one('SELECT COUNT(*) AS n FROM attempts')['n']==0
+
+
+def test_imported_baseline_evidence_is_cached_without_applying_matches(per_file):
+    from decompnet.app import agent_evidence
+    net,slug,agent,root,state,lerp=per_file
+    fn=net._function('lerp',slug)
+    before=(root/'src/game.c').read_bytes()
+    first=agent_evidence.baseline(net,agent,slug,fn,lerp)
+    second=agent_evidence.baseline(net,agent,slug,fn,lerp)
+    assert first is second and first['rows'] is not None and first['exact']
+    assert (root/'src/game.c').read_bytes()==before
+    assert net._function('lerp',slug)['status']=='open'
+    assert net.store.one('SELECT COUNT(*) AS n FROM attempts')['n']==0
+
+
+def test_current_profile_alias_diagnoses_own_compiler_without_switching(per_file):
+    net,slug,agent,root,state,lerp=per_file
+    before=(root/'src/game.c').read_bytes()
+    head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=root)
+    result=net.try_compiler(agent,slug,'lerp','current',source=lerp,keep_match=False)
+    assert 'nothing to switch' in result and state['sets']==[]
+    assert state['compiler']==GOOD and (root/'src/game.c').read_bytes()==before
+    assert subprocess.check_output(['git','rev-parse','HEAD'],cwd=root)==head
+    assert net._function('lerp',slug)['status']=='open'
+    assert net.store.one('SELECT COUNT(*) n FROM attempts')['n']==0
+
+
 # ---------------------------------------------------------------------------------------------- autopilot
 
 DEMO_DS = ROOT / "projects" / "demo-ds"
@@ -1042,3 +1112,110 @@ def test_autopilot_with_assembly_still_returns_the_open_functions(tmp_path, monk
     ids = net.forks.autopilot_prepare("p")
     assert ids == [net.store.one("SELECT id FROM functions WHERE project_id=1")["id"]]
     assert "M2C_DEFINES" in (root / "include" / "common.h").read_text() and len(commits) == 1
+
+
+def test_source_files_changed_after_a_reimport_come_back_with_it(per_file, monkeypatch):
+    """What a console does once the project is set up again (an Xbox 360 project renames its C's callees) is
+    taken back with the new analysis: its files come back too."""
+    net, slug, agent, root, state, lerp = per_file
+    config = root / "tools" / "reference" / "game.c"
+    fp = net.forks.get(slug)[1]
+    unit = next(u for u in fp.units() if u.source and (root / u.source).exists())
+    source = root / unit.source
+    original = source.read_text()
+
+    def renamed(fp, before):
+        before[source] = original
+        source.write_text(original + "/* renamed */\n")
+        return "1 callee name renamed"
+
+    monkeypatch.setattr(ForkProject, "setup_commands", lambda self, version=None: [["ninja", "prepare"]])
+    monkeypatch.setattr(ForkProject, "run", lambda self, cmd, log=print, failed=None, **kw: (True, ""))
+    checks = []
+    monkeypatch.setattr(net.forks, "sync", lambda *a, **k: checks.append(1) or {})
+
+    def found(fp):
+        config.write_bytes(b"a new analysis")
+        return "more functions"
+    said = net.forks.reanalyse(slug, found, paths=("tools",), log=lambda *_: None, after=renamed)
+    assert said and "1 callee name renamed" in said and source.read_text().endswith("/* renamed */\n")
+    source.write_text(original)
+    committed = config.read_bytes()  # (the kept analysis is committed: what a take-back returns to)
+
+    def renamed_then_fails(fp, before):
+        before[source] = original
+        source.write_text(original + "/* renamed */\n")
+        raise OSError("couldn't judge")
+
+    def again(fp):
+        config.write_bytes(b"another analysis")
+        return "more functions again"
+    assert net.forks.reanalyse(slug, again, paths=("tools",), log=lambda *_: None, after=renamed_then_fails) is None
+    assert config.read_bytes() == committed and source.read_text() == original, "taken back, the C too"
+
+
+@pytest.mark.parametrize("stage", ["build", "diff"])
+def test_a_try_cancelled_while_it_waits_leaves_the_file_as_it_was(per_file, monkeypatch, stage):
+    """A job cancelled while its try built (as at shutdown) let the exception out before the file was put back:
+    four of one game's files kept a saved draft placed without its declarations, and broke every build after."""
+    from decompnet.app.forkengine import ForkEngine
+
+    net, slug, agent, root, state, lerp = per_file
+    before = (root / "src" / "game.c").read_text()
+
+    class Cancelled(BaseException):
+        pass
+
+    real = ForkEngine._build_unit if stage == "build" else ForkProject.diff
+
+    def stop(*a, **k):  # cancelled once the try is in the file (the baseline before it builds as usual)
+        if "/* a try */" in (root / "src" / "game.c").read_text():
+            raise Cancelled
+        return real(*a, **k)
+    if stage == "build":
+        monkeypatch.setattr(ForkEngine, "_build_unit", stop)
+    else:
+        monkeypatch.setattr(ForkProject, "diff", stop)
+    with pytest.raises(Cancelled):
+        net.forks._attempt(agent, slug, "lerp", lerp.replace("return", "/* a try */ return", 1))
+    assert (root / "src" / "game.c").read_text() == before
+
+
+def test_a_reimport_isnt_taken_back_for_sources_that_didnt_compile_before(per_file, monkeypatch):
+    """A reimport changes no source, but the project's work in progress always holds a few that don't compile: five
+    of an Xbox 360 game's 3,511 took its reimport back. Failures in sources that were there before and are unchanged
+    don't count against it; any other failure still does."""
+    net, slug, agent, root, state, lerp = per_file
+    config = root / "tools" / "reference" / "game.c"
+    before = config.read_bytes()
+    fp = net.forks.get(slug)[1]
+    unit = next(u for u in fp.units() if u.base is not None and u.source and (root / u.source).exists())
+    target = fp._target(unit.base)
+    monkeypatch.setattr(ForkProject, "setup_commands", lambda self, version=None: [["ninja", "prepare"]])
+    ran = []
+
+    def run(self, cmd, log=print, failed=None, **kw):
+        ran.append(cmd)
+        if failed is not None:
+            failed.extend(failing)
+        return not failing, "FAILED"
+    monkeypatch.setattr(ForkProject, "run", run)
+
+    def found(fp, touch=None):
+        config.write_bytes(b"a new analysis")
+        if touch:
+            (fp.root / touch).write_text("int broken(;\n")
+        return "more functions"
+
+    failing = ["build/somewhere/target.o"]  # not a source's object (a delinked target, a link): taken back
+    assert net.forks.reanalyse(slug, found, paths=("tools",), log=lambda *_: None) is None
+    assert config.read_bytes() == before and ran[0][-2:] == ["-k", "0"], "every failure is named"
+    failing = [target]  # the object of a source that didn't compile before either: kept
+    said = net.forks.reanalyse(slug, found, paths=("tools",), log=lambda *_: None)
+    assert said and "didn't compile before" in said and unit.source in said
+    assert config.read_bytes() == b"a new analysis"
+    config.write_bytes(before)
+    original = (root / unit.source).read_text()
+    # the same object, but its source changed with the analysis: its failure may be the analysis's doing
+    assert net.forks.reanalyse(slug, lambda fp: found(fp, unit.source), paths=("tools",), log=lambda *_: None) is None
+    (root / unit.source).write_text(original)

@@ -15,6 +15,7 @@ const ctx = {
   $: get, S: { roomSig: "" }, platformStatus: () => "stable", codePct: () => 0, pctNum: (n) => `${n}%`,
   cFunctions: (ov) => ov.functions, linkedText: () => "", plural: (n, word) => `${n} ${word}s`,
   workingAgents: () => ({ n: 0, running: [] }), renderRoomCover() {}, retintFeed() {},
+  renderQuietProgressSync() {}, renderVariantSelector() {}, refreshMap() {}, toast() {}, api: async () => ({}),
 };
 vm.createContext(ctx);
 const base = read("base");

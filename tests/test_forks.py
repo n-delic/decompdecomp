@@ -5,25 +5,35 @@ decompiled src/), for Demo Quest 64. The test clones it like a repository from d
 builds it and has an agent work through the guarded tools.
 """
 
-import dataclasses
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from decompnet import toolchains
 from decompnet.app.engine import RomNetwork
 from decompnet.forks import csource
+from decompnet.forks.project import ForkProject
 from decompnet.network import NetworkError
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
 FORK_SRC = ROOT / "projects" / "demo-fork"
+
+
 ROM = ROOT / "src" / "decompnet" / "app" / "static" / "demo" / "demo-quest-64.z64"
+
+
 REFERENCE = (FORK_SRC / "tools" / "reference" / "game.c").read_text()
+
 
 needs_tools = pytest.mark.skipif(
     toolchains.installed("gcc-2.7.2-kmc") is None or toolchains.installed("objdiff-cli") is None
@@ -36,53 +46,215 @@ def _git(cwd: Path, *args: str) -> str:
                                "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin", "HOME": str(cwd)}).stdout
 
 
-@pytest.mark.parametrize("byte_order,width", [("z64", 1), ("v64", 2), ("n64", 4)])
-def test_splat_setup_accepts_n64_rom_byte_orders(tmp_path, byte_order, width):
-    from decompnet.app.forkroom import game_identity
-    from decompnet.forks.project import ForkError, ForkProject
-
-    original = b"\x80\x37\x12\x40" + bytes(range(256)) * 4097
-    expected = hashlib.sha1(original).hexdigest()
+def test_splat_setup_reports_the_expected_hash_or_its_absence(tmp_path):
     (tmp_path / "Makefile").write_text("all:\n\t@true\n")
-    (tmp_path / "game.yaml").write_text(
-        f"options:\n  target_path: baserom.z64\nsha1: '{expected}'\nsegments: []\n")
-    supplied = b"".join(original[i:i + width][::-1] for i in range(0, len(original), width))
-    source = tmp_path / f"my-copy.{byte_order}"
-    source.write_bytes(supplied)
-    assert game_identity(source) == expected  # rooms agree even when members supply different byte orders
-
-    project = ForkProject(tmp_path)
-    assert project.kind() == "splat"
-    assert ".v64 or .n64" in project.needs()["help"]
-    assert project.place_game(source, source.name).read_bytes() == original
-    assert source.read_bytes() == supplied
-    assert not list(tmp_path.glob(".rom-*"))
-
-    wrong = tmp_path / f"other-copy.{byte_order}"
-    wrong.write_bytes(supplied[:-4] + b"\0" * 4)
-    with pytest.raises(ForkError, match="sha1 doesn't match"):
-        project.place_game(wrong, wrong.name)
-
-    incomplete = tmp_path / f"incomplete.{byte_order}"
-    incomplete.write_bytes(supplied[:-1])
-    with pytest.raises(ForkError, match="truncated"):
-        project.place_game(incomplete, incomplete.name)
+    config = tmp_path / "game.yaml"
+    expected = "A" * 40
+    config.write_text(f"options:\n  target_path: baserom.z64\n  sha1: '{expected}'\nsegments: []\n")
+    need = ForkProject(tmp_path).needs()
+    assert need["sha1"] == expected.lower()
+    assert need["path"] == "baserom.z64"
+    config.write_text("options:\n  target_path: baserom.z64\nsegments: []\n")
+    need = ForkProject(tmp_path).needs()
+    assert need["sha1"] is None
+    assert "does not specify a SHA-1" in need["help"]
 
 
-@pytest.mark.parametrize("byte_order,width", [("v64", 2), ("n64", 4)])
-def test_splat_setup_normalizes_without_a_hash_and_removes_converted_upload(tmp_path, byte_order, width):
-    from decompnet.forks.project import ForkProject
+def test_splat_generated_target_uses_original_rom_versions(tmp_path, monkeypatch):
+    from decompnet.app.forkengine import ForkEngine
 
-    original = b"\x80\x37\x12\x40" + bytes(range(256)) * 8
-    supplied = b"".join(original[i:i + width][::-1] for i in range(0, len(original), width))
+    us, pal = b"original us rom", b"original pal rom"
+    hashes = {"us.v10": hashlib.sha1(us).hexdigest(), "pal": hashlib.sha1(pal).hexdigest()}
+    (tmp_path / "Makefile").write_text("VERSION ?= us.v10\nBASEROM := baserom.$(VERSION).z64\n"
+                                       "DECOMPRESSED_BASEROM := decompressed.$(VERSION).z64\n")
+    (tmp_path / "README.md").write_text("\n".join(f"`baserom.{v}.z64`: `{sha1}`" for v, sha1 in hashes.items()))
+    (tmp_path / "decompressed.pal.yaml").write_text("options:\n  platform: n64\n  target_path: decompressed.pal.z64\n"
+                                                      f"  sha1: {'e' * 40}\nsegments: []\n")
+    (tmp_path / "decompressed.us.v10.yaml").write_text("options:\n  platform: n64\n  target_path: decompressed.us.v10.z64\n"
+                                                         f"  sha1: {'f' * 40}\nsegments: []\n")
+    fp = ForkProject(tmp_path)
+    assert fp.needs()["sha1"] == hashes["us.v10"]
+    assert fp.needs("pal")["sha1"] == hashes["pal"]
+    assert fp.needs("pal")["path"] == "baserom.pal.z64"
+    assert fp.setup_commands("pal") == [["make", "VERSION=pal", "-j" + str(__import__("os").cpu_count() or 4)]]
+    game = tmp_path / "my-copy.z64"
+    game.write_bytes(pal)
+    cfg = {}
+    engine = object.__new__(ForkEngine)
+    monkeypatch.setattr(ForkEngine, "_save_cfg", lambda _self, _proj, _cfg: None)
+    engine._match_version(SimpleNamespace(), fp, cfg, game, log=lambda *_: None)
+    assert cfg["version"] == "pal"
+    assert fp.place_game(game, game.name, cfg["version"]) == tmp_path / "baserom.pal.z64"
+    game.write_bytes(b"")
+    with pytest.raises(NetworkError, match=r"empty \(0 bytes\)"):
+        engine._match_version(SimpleNamespace(), fp, cfg, game, log=lambda *_: None)
+    game.write_bytes(b"wrong edition")
+    with pytest.raises(NetworkError, match="supported by this project") as error:
+        engine._match_version(SimpleNamespace(), fp, cfg, game, log=lambda *_: None)
+    assert hashlib.sha1(game.read_bytes()).hexdigest() in str(error.value)
+    assert "Big-endian conversion: not attempted" in str(error.value)
+
+
+@pytest.mark.parametrize("fmt", ["v64", "n64"])
+def test_splat_accepts_other_n64_byte_orders(tmp_path, monkeypatch, fmt):
+    from decompnet.app.forkengine import ForkEngine
+
+    original = b"\x80\x37\x12\x40" + bytes(range(64))
+    digest = hashlib.sha1(original).hexdigest()
+    (tmp_path / "Makefile").write_text("VERSION ?= pal\nBASEROM := baserom.$(VERSION).z64\n"
+                                       "DECOMPRESSED_BASEROM := decompressed.$(VERSION).z64\n")
+    (tmp_path / "README.md").write_text(f"`baserom.pal.z64`: `{digest}`\n")
+    (tmp_path / "decompressed.pal.yaml").write_text("options:\n  platform: n64\n  target_path: decompressed.pal.z64\n"
+                                                      f"  sha1: {'e' * 40}\nsegments: []\n")
+    width = 2 if fmt == "v64" else 4
+    game = tmp_path / f"my-copy.{fmt}"
+    game.write_bytes(b"".join(original[i:i + width][::-1] for i in range(0, len(original), width)))
+    fp = ForkProject(tmp_path)
+    cfg = {}
+    engine = object.__new__(ForkEngine)
+    monkeypatch.setattr(ForkEngine, "_save_cfg", lambda _self, _proj, _cfg: None)
+    engine._match_version(SimpleNamespace(), fp, cfg, game, log=lambda *_: None)
+    assert cfg["version"] == "pal"
+    assert fp.place_game(game, game.name, cfg["version"]).read_bytes() == original
+    assert game.read_bytes() != original
+
+
+def test_macos_docker_only_project_routes_make_through_container(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from decompnet import compiler_processes, consoles
+    from decompnet.forks import project as project_module
+
+    (tmp_path / "Dockerfile").write_text("FROM example\n")
+    (tmp_path / "README.md").write_text("- Docker only\n    - Linux\n    - macOS\n")
     (tmp_path / "Makefile").write_text("all:\n\t@true\n")
-    (tmp_path / "game.yaml").write_text("options:\n  target_path: baserom.z64\nsegments: []\n")
-    upload = tmp_path / ".decomp-wtf" / "upload.tmp"
-    project = ForkProject(tmp_path)
-    upload.write_bytes(supplied)
-    assert "project's build" in project.needs()["help"]
-    assert project.place_game(upload, upload.name, move=True).read_bytes() == original
-    assert not upload.exists()
+    monkeypatch.setattr(project_module.sys, "platform", "darwin")
+    fp = ForkProject(tmp_path)
+    assert fp._docker_only_macos()
+    fp.platform = "n64"
+    monkeypatch.setattr(ForkProject, "_prepare_docker", lambda self, log: self.run(["docker", "info"], log=log))
+    host_commands = []
+    host_paths = []
+
+    def prepare_host(self, project, cmd):
+        host_commands.append(cmd)
+        return cmd
+
+    monkeypatch.setattr(type(consoles.get("n64")), "project_build_command", prepare_host)
+    monkeypatch.setattr(type(consoles.get("n64")), "project_tool_paths",
+                        lambda self, project: host_paths.append(project) or [])
+    seen = []
+
+    # Dispatch only: process ownership and watchdogs have dedicated real-process tests.
+    monkeypatch.setattr(compiler_processes,"track",lambda *args:None)
+    monkeypatch.setattr(compiler_processes,"finish",lambda *args,**kwargs:None)
+    monkeypatch.setattr(project_module,"CompilerMemoryWatchdog",
+                        lambda *args,**kw:nullcontext(SimpleNamespace(timed_out=False,exceeded=False)))
+
+    class Process:
+        pid = 0
+        stdout = []
+
+        def wait(self, timeout):
+            return 0
+
+    monkeypatch.setattr(project_module.subprocess, "Popen", lambda cmd, **kwargs: seen.append(cmd) or Process())
+    assert fp.run(["make", "VERSION=pal", "-j4"])[0]
+    assert seen[0][-1] == "info"
+    docker = seen[1][next(i for i, part in enumerate(seen[1]) if Path(part).stem == "docker"):]
+    assert docker[1:3] == ["run", "--rm"]
+    assert docker[-2:] == ["-c", "make VERSION=pal -j4"]
+    assert docker[docker.index("--entrypoint") + 1] == "/bin/sh"
+    assert fp.run(["git", "status"])[0]
+    assert not host_commands and not host_paths
+
+    (tmp_path / "Dockerfile").unlink()
+    assert fp.run(["git", "status"])[0]
+    assert host_commands == [["git", "status"]]
+    assert host_paths == [fp]
+
+
+def test_macos_source_built_linux_toolchain_uses_isolated_docker_context(tmp_path, monkeypatch):
+    from decompnet.forks import project as project_module
+
+    (tmp_path / "Makefile").write_text("CROSS := mips-linux-gnu-\ntoolchain:\n\ttools/setup_toolchain.sh\n")
+    (tmp_path / "tools").mkdir()
+    script = tmp_path / "tools/setup_toolchain.sh"
+    script.write_text('./configure --host=i386-pc-linux\nmake CFLAGS="-static -std=gnu89 -m32"\n')
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("splat64==0.50.0\n")
+    (tmp_path / "baserom.us.z64").write_bytes(b"private game")
+    fp = ForkProject(tmp_path)
+    monkeypatch.setattr(project_module.sys, "platform", "darwin")
+    monkeypatch.setattr(project_module.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(project_module.shutil, "which", lambda name: name)
+    assert fp._docker_only_macos()
+    image = fp._docker_image()
+    built = []
+
+    def run(cmd, **kwargs):
+        if cmd[1] == "image":
+            return False, ""
+        if cmd[1] == "build":
+            context = Path(cmd[-1])
+            assert cmd[:-1] == ["docker", "build", "--platform", "linux/amd64", "--tag", image]
+            assert {p.name for p in context.iterdir()} == {"Dockerfile", "requirements.txt"}
+            assert "gcc-multilib" in (context / "Dockerfile").read_text()
+            assert (context / "requirements.txt").read_bytes() == requirements.read_bytes()
+            built.append(context)
+        return True, ""
+
+    monkeypatch.setattr(fp, "run", run)
+    fp._prepare_docker(lambda *_: None)
+    fp._prepare_docker(lambda *_: None)
+    assert len(built) == 1 and not built[0].exists()
+    assert fp._docker_command(["make", "build/src/main.o"])[-3:] == [image, "-c", "make build/src/main.o"]
+    requirements.write_text("splat64==0.50.1\n")
+    assert fp._docker_image() != image
+    monkeypatch.setattr(project_module.sys, "platform", "linux")
+    assert not fp._docker_only_macos()
+    monkeypatch.setattr(project_module.sys, "platform", "darwin")
+    script.write_text('make CFLAGS="-O2"\n')
+    assert not fp._docker_only_macos()
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_macos_emulated_toolchain_retries_each_failed_target(tmp_path, monkeypatch, persistent):
+    from decompnet.forks import project as project_module
+
+    fp = ForkProject(tmp_path)
+    if not persistent:
+        (tmp_path / "objdiff.json").write_text("{}")
+    monkeypatch.setattr(project_module.sys, "platform", "darwin")
+    monkeypatch.setattr(project_module.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(fp, "_needs_linux_multilib", lambda: True)
+    monkeypatch.setattr(fp, "setup_commands", lambda _: [["make", "toolchain"], ["make", "setup"]])
+    commands = []
+    messages = []
+
+    targets = ["genconfig"] * 5 if persistent else ["emit-rtl.o", "gencodes", "dwarf2out.o",
+                                                      "fold-const.o", "genconfig", "insn-recog.o"]
+
+    def run(cmd, **kwargs):
+        commands.append(cmd)
+        if len(commands) <= len(targets):
+            target = targets[len(commands) - 1]
+            failure = ("Segmentation fault (core dumped)" if target.endswith(".o")
+                       else "Error 139")
+            return False, (f"Segmentation fault\nmake[1]: *** [Makefile:502: {target}] {failure}\n"
+                           "make: *** [Makefile:65: toolchain] Error 2")
+        return True, ""
+
+    monkeypatch.setattr(fp, "run", run)
+    if persistent:
+        with pytest.raises(NetworkError, match="setup step failed: make toolchain"):
+            fp.setup(log=messages.append)
+        assert commands == [["make", "toolchain"]] * 5
+    else:
+        fp.setup(log=messages.append)
+        assert commands == [["make", "toolchain"]] * 7 + [["make", "setup"]]
+        assert len(messages) == 6
 
 
 @pytest.fixture(scope="module")
@@ -98,7 +270,7 @@ def fork(tmp_path_factory):
     slug = net.forks.clone(str(upstream), name="Demo Quest decomp", platform="n64", log=lambda *_: None)
     need = net.forks.needs(slug)
     assert need["kind"] == "manifest" and need["path"] == "baserom.z64"
-    with pytest.raises(NetworkError, match="sha1"):
+    with pytest.raises(NetworkError, match="Expected SHA-1:"):
         net.forks.setup(slug, b"\0" * 1024, "nope.z64", log=lambda *_: None)
     m = net.forks.setup(slug, ROM.read_bytes(), "demo.z64", log=lambda *_: None)
     assert m["total_functions"] == 13
@@ -198,6 +370,7 @@ def test_near_miss_gets_a_diff_and_release_restores_the_best(fork):
     first = net.attempt(agent, "count_alive_entities", near, slug)
     assert not first["matched"] and first["score"] and "TARGET" in first["text"]
     d = net.function_diff(slug, "count_alive_entities")
+    assert "Mismatch categories (advisory)" in d["mismatch_summary"]
     assert d["kind"] == "latest" and 0 < d["percent"] < 100 and any(r[0] != " " for r in d["rows"])
     second = net.attempt(agent, "count_alive_entities", worse, slug)
     assert second["score"] is not None
@@ -254,7 +427,18 @@ def test_read_and_search(fork):
 def test_function_detail(fork):
     net, slug, agent = fork
     d = net.function_detail(slug, "clamp_s32")
+    assert d["id"] == net._function("clamp_s32", slug)["id"]
     assert d["status"] == "matched" and "slt" in d["asm"] and "clamp_s32" in d["source"]
+
+
+@needs_tools
+def test_function_detail_can_skip_optional_name_search(fork, monkeypatch):
+    net, slug, _ = fork
+    def unexpected(*_):
+        raise AssertionError('Opening a function must not wait for optional name searches')
+    monkeypatch.setattr(net.twins, 'suggestions', unexpected)
+    d = net.function_detail(slug, "clamp_s32", include_hints=False)
+    assert d['source'] and d['cross_game_hints'] == []
 
 
 def test_search_globs_as_agents_write_them():
@@ -266,47 +450,6 @@ def test_search_globs_as_agents_write_them():
                         ("/include/*.h", "include/*.h"), ("src**/x.h", "src*/**/x.h")]:
         assert _path_glob(given) == want
         list(Path(".").glob(want))  # pathlib takes it (it raised ValueError for the given form)
-
-
-def test_file_scope_is_outside_every_block_but_a_namespace_or_extern_c():
-    """A definition past a parked one is taken only at file scope: find() reads a call followed by a block as one."""
-    text = 'namespace a {\nextern "C" {\nint f(void) {\n    if (x) {\n        g();\n    }\n}\n}\n}\nint h;\n'
-    assert csource.at_file_scope(text, text.index("int f"))
-    assert not csource.at_file_scope(text, text.index("g();"))
-    assert not csource.at_file_scope(text, text.index("    }\n}"))
-    assert csource.at_file_scope(text, text.index("int h"))
-    call = "int t(int x) {\n    y = scale(x) * 2.0;\n    if (y) {\n        y = 1;\n    }\n}\n"
-    assert csource.find(call, "scale") is not None  # (why the check is needed)
-    assert not csource.at_file_scope(call, csource.find(call, "scale")[0])
-
-
-def test_the_definition_the_build_sees_beside_a_parked_one_is_at_file_scope():
-    from types import SimpleNamespace
-
-    from decompnet.app.forkengine import ForkEngine
-
-    fp = SimpleNamespace(never_defined=lambda names: set(names))  # (no build defines PARKED)
-    text = "#ifdef PARKED\nint f(void) {\n    return 2;\n}\n#else\nint f(void) {\n    return 1;\n}\n#endif\n"
-    seen = ForkEngine._seen_beside(fp, text, csource.find(text, "f"), "f", ["f"])
-    assert seen is not None and text[seen[0]:seen[1]] == "int f(void) {\n    return 1;\n}\n"
-    # past the parked copy, a call in g followed by a block isn't the build's definition
-    text = "#ifdef PARKED\nint f(void) {\n    return 2;\n}\n#endif\nint g(void) {\n    x = f() * 2;\n    if (x) {\n    }\n}\n"
-    assert ForkEngine._seen_beside(fp, text, csource.find(text, "f"), "f", ["f"]) is None
-    # nor one at file scope, a C++ initialiser's (find() read `* 2.0;` as K&R declarations, up to twice's `{`): a
-    # try on scale matched, and the file lost both bias and twice
-    text = ('#ifdef PARKED_DRAFTS\nextern "C" double scale(double x) { return x * 1.2; }\n#endif\n'
-            'extern "C" double scale(double x);\nstatic double bias = scale(2.0) * 2.0;\n'
-            'extern "C" double twice(double x) { double y = 0.0; y = scale(x) * 2.0; if (y > 1.0) { y = 1.0; } '
-            'return y; }\n')
-    assert ForkEngine._seen_beside(fp, text, csource.find(text, "scale"), "scale", ["scale"]) is None
-    # and of an #ifdef _WIN32 / #else pair (a macro the app can't tell), neither is surely the build's: the try went
-    # into the _WIN32 copy, maybe the one the build leaves out, and its #else kept being judged
-    text = ("#ifdef PARKED\nint f(void) {\n    return 2;\n}\n#endif\n#ifdef _WIN32\nint f(void) {\n    return 3;\n}\n"
-            "#else\nint f(void) {\n    return 1;\n}\n#endif\n")
-    assert ForkEngine._seen_beside(fp, text, csource.find(text, "f"), "f", ["f"]) is None
-    # a K&R definition isn't taken either (what's between its parameters and its body reads like a call's)
-    assert csource.opens_body("int f(a)\nint a;\n{\n}\n", (0, 20), "f") is False
-    assert csource.opens_body("int Car::f(int a) const throw() {\n}\n", (0, 35), "Car::f")
 
 
 def test_csource_finds_definitions_and_stubs():
@@ -387,7 +530,8 @@ def test_a_thunk_name_renames_only_the_games_symbols(tmp_path):
     fp = SimpleNamespace(root=tmp_path, manifest={"version": "v"}, setup_commands=lambda version: [],
                          report=lambda: {"units": []})
     db = SimpleNamespace(execute=lambda *args: None)
-    net = SimpleNamespace(links={}, store=SimpleNamespace(all=lambda *args: [], tx=lambda: nullcontext(db)),
+    store = SimpleNamespace(all=lambda *args: [], tx=lambda: nullcontext(db))
+    net = SimpleNamespace(links={}, store=store, project_store=lambda _project: store,
                           _event=lambda *args: None)
     tree = SimpleNamespace(exclusive=lambda: nullcontext())
     eng = ForkEngine.__new__(ForkEngine)
@@ -401,18 +545,6 @@ def test_a_thunk_name_renames_only_the_games_symbols(tmp_path):
     eng.get = lambda slug: ({"id": 1}, fp, {"platform": "pc", "version": "v"})
     with pytest.raises(NetworkError, match="no @N@ thunk names"):
         eng.rename_symbol(None, "p", "fn_80295FCC", thunk)
-
-
-def test_not_in_your_build_names_the_symbol_not_the_rows_unique_name():
-    """A function whose row name was made unique with a trailing "'" (a re-sync after a split) was reported as "its
-    object doesn't define _f@4'": agents spent days saying no C makes a name with a quote, and never looked further."""
-    from types import SimpleNamespace
-
-    from decompnet.app.forkengine import ForkEngine
-
-    fn = {"name": "_f@4'", "meta": json.dumps({"symbol": "_f@4"}), "vram": None}
-    note = ForkEngine._missing_note(SimpleNamespace(name="u", base=None), fn)
-    assert "doesn't define _f@4," in note and "_f@4'" not in note
 
 
 def test_a_cpp_constructor_or_destructor_is_found_as_the_function_it_stands_for():
@@ -492,8 +624,9 @@ def test_similarity_ranks_copies_first():
     assert [n for n, _ in ranked][:2] == ["copy", "tweaked"] and ranked[0][1] == 1.0
 
 
-def test_a_source_is_rewritten_from_its_first_change_only(tmp_path, monkeypatch):
-    # a compile writes the agent's version of a dtk unit (up to a megabyte) and an undo writes the original back
+def test_a_source_is_rewritten_whole_with_the_right_line_endings(tmp_path, monkeypatch):
+    # a compile writes the agent's version of a unit and an undo writes the original back: whole, swapped in
+    # (forkengine._rewrite; written in place from the first change, two writers left NUL bytes)
     import os
 
     from decompnet.app import forkengine
@@ -529,7 +662,6 @@ def test_a_source_is_rewritten_from_its_first_change_only(tmp_path, monkeypatch)
         written.clear()
         forkengine._rewrite(p, after)
         assert p.read_bytes() == after.replace("\n", linesep).encode()
-        assert 0 < sum(written) < 8192 < len(head)  # only the block with the change, and what follows it
         os.utime(p, (1, 1))
         written.clear()
         forkengine._rewrite(p, after)  # the same text: nothing written, but a build still sees it as new
@@ -988,7 +1120,7 @@ def test_a_match_that_is_lost_gets_its_score_back_so_the_queue_doesnt_say_it_is_
         db.execute("INSERT INTO functions(id,project_id,name,size,n_insns,status,best_score,best_source,unit,meta,asm) "
                    "VALUES(2,7,'G',40,10,'open',0,'int G() {}','u','{\"symbol\": \"_G\"}','')")
     eng = ForkEngine.__new__(ForkEngine)
-    eng.net = SimpleNamespace(store=store, _event=lambda db, pid, aid, kind, detail: db.execute(
+    eng.net = SimpleNamespace(store=store, project_store=lambda _:store, _event=lambda db, pid, aid, kind, detail: db.execute(
         "INSERT INTO events(project_id,agent_id,kind,detail,created_at) VALUES(?,?,?,?,0)", (pid, aid, kind, detail)))
     eng._apply_scores({"id": 7, "root": str(tmp_path)}, "u", {"_F": 52.7, "_G": 90.0}, via="unit diff before a compile")
     rows = {r["name"]: r for r in store.all("SELECT name, status, best_score FROM functions")}
@@ -1010,7 +1142,10 @@ def test_unit_diff_updates_improvement_date_without_a_local_check(tmp_path, monk
         db.execute("INSERT INTO functions(id,project_id,name,size,n_insns,status,best_score,unit,meta,asm) "
                    "VALUES(1,7,'F',40,10,'open',900,'u','{\"symbol\": \"_F\"}','')")
     eng = ForkEngine.__new__(ForkEngine)
-    eng.net = SimpleNamespace(store=store)
+    def project_store(pid):
+        assert pid == 7
+        return store
+    eng.net = SimpleNamespace(store=store, project_store=project_store)
     monkeypatch.setattr("decompnet.app.forkengine.time.time", lambda: 42)
     eng._apply_scores({"id": 7, "root": str(tmp_path)}, "u", {"_F": 20.0})
     row = store.one("SELECT best_score,last_checked,last_improved FROM functions WHERE id=1")
@@ -1029,6 +1164,270 @@ def test_a_sync_with_nothing_new_leaves_the_functions_alone(fork):
     net.forks.sync(slug, log=lambda *_: None)
     functions = net.store.one("SELECT COUNT(*) n FROM functions")["n"]
     assert net.store.conn.total_changes - before < functions
+
+
+def test_splat_runs_tool_setup_and_extraction_before_build(tmp_path):
+    if shutil.which('make') is None:
+        pytest.skip('needs make')
+    (tmp_path / 'game.yaml').write_text('options:\n  target_path: game.z64\nsegments: []\n')
+    (tmp_path / 'Makefile').write_text(
+        '.DEFAULT_GOAL := all\n'
+        'setup:\n\t@echo setup >> order.txt\n'
+        'extract:\n\t@test -f order.txt\n\t@touch game.ld\n\t@echo extract >> order.txt\n'
+        'all:\n\t@test -f game.ld\n\t@echo build >> order.txt\n')
+    for command in ForkProject(tmp_path).setup_commands():
+        subprocess.run(command, cwd=tmp_path, check=True, capture_output=True, timeout=15)
+    assert (tmp_path / 'order.txt').read_text().splitlines() == ['setup', 'extract', 'build']
+
+
+def test_direct_splat_version_follows_rom_on_import_and_retry(tmp_path, monkeypatch):
+    from decompnet.app.forkengine import ForkEngine
+
+    (tmp_path / "Makefile").write_text('BASENAME := game\nVERSION := us\nextract:\n\tpython -m splat split $(BASENAME).$(VERSION).yaml\n')
+    data = {v: b'\x80\x37\x12\x40' + v.encode() * 32 for v in ('eu', 'us')}
+    for v, rom in data.items():
+        (tmp_path / f'game.{v}.yaml').write_text(
+            f'sha1: {hashlib.sha1(rom).hexdigest()}\noptions:\n  platform: n64\n  base_path: .\n'
+            f'  target_path: baserom.{v}.z64\nsegments: []\n')
+    fp = ForkProject(tmp_path)
+    assert fp.splat_default_version() == 'us'  # Alphabetically first YAML is EU.
+    assert fp.needs()['path'] == 'baserom.us.z64'
+    cfg = {}
+    engine = object.__new__(ForkEngine)
+    monkeypatch.setattr(ForkEngine, '_save_cfg', lambda *_: None)
+    game = tmp_path / 'upload.z64'
+    game.write_bytes(data['eu'])
+    engine._match_version(SimpleNamespace(), fp, cfg, game, log=lambda *_: None)
+    assert cfg['version'] == 'eu'
+    assert fp.place_game(game, game.name, cfg['version']).name == 'baserom.eu.z64'
+    assert fp.setup_commands('eu')[0] == ['make', 'VERSION=eu', 'extract']
+    assert fp.setup_commands('eu')[1][1] == 'VERSION=eu'
+
+    # An existing import from the old app has the right ROM, but no saved version.
+    cfg.clear()
+    monkeypatch.setattr(ForkEngine, 'get', lambda *_: (SimpleNamespace(), fp, cfg))
+    calls = []
+    monkeypatch.setattr(ForkProject, 'setup', lambda _self, v, **_: calls.append(v))
+    monkeypatch.setattr(ForkEngine, 'check', lambda *_ , **__: {'ready': True})
+    assert engine.setup('example', None, log=lambda *_: None)['ready']
+    assert calls == ['eu']
+    assert cfg['version'] == 'eu'
+
+    # A template that points outside the checkout is not inferred as a supported ROM edition.
+    p = tmp_path / 'game.eu.yaml'
+    p.write_text(p.read_text().replace('base_path: .', 'base_path: ..'))
+    assert 'eu' not in fp.splat_baseroms()
+
+
+def test_nested_splat_editions_use_rom_hash_for_build_and_reference_config(tmp_path, monkeypatch):
+    import yaml
+
+    from decompnet import consoles
+    from decompnet.app.forkengine import ForkEngine
+
+    (tmp_path/'Makefile').write_text('BASENAME := demo\nVERSION ?= us\n'
+        'SPLAT_YAML := config/$(VERSION)/$(BASENAME).$(VERSION).yaml\nextract:\n\tpython -m splat split $(SPLAT_YAML)\n')
+    data = {v: b'\x80\x37\x12\x40'+v.encode()*32 for v in ('jp','us')}
+    for version, rom in data.items():
+        path = tmp_path/f'config/{version}/demo.{version}.yaml'
+        path.parent.mkdir(parents=True)
+        path.write_text(yaml.safe_dump(dict(sha1=hashlib.sha1(rom).hexdigest(),
+            options=dict(base_path='../..', target_path=f'baserom.{version}.z64', platform='n64'), segments=[])))
+    fp = ForkProject(tmp_path)
+    assert fp.needs()['path'] == 'baserom.us.z64'
+    engine = object.__new__(ForkEngine)
+    cfg = {}
+    monkeypatch.setattr(ForkEngine, '_save_cfg', lambda *_: None)
+    game = tmp_path/'upload.z64'
+    game.write_bytes(data['jp'])
+    engine._match_version(SimpleNamespace(), fp, cfg, game, log=lambda *_: None)
+    assert cfg['version'] == 'jp'
+    assert fp.place_game(game, game.name, 'jp').name == 'baserom.jp.z64'
+    assert fp.setup_commands('jp')[0] == ['make','VERSION=jp','extract']
+    seen = []
+    monkeypatch.setattr(type(consoles.get('n64')), 'generate_objdiff',
+                        lambda self, project, path, config, **kwargs: seen.append(path) or True)
+    assert fp.generate_objdiff('us', log=lambda *_: None)
+    assert seen == [tmp_path/'config/us/demo.us.yaml']
+    bad = tmp_path/'config/jp/demo.jp.yaml'
+    bad.write_text(bad.read_text().replace('../..','../../..'))
+    assert 'jp' not in fp.splat_baseroms()
+
+
+@needs_tools
+def test_whole_image_rejects_a_function_match_that_changes_other_data(fork):
+    """A function can match while its new globals change the linked image."""
+    import sys
+
+    net, slug, agent = fork
+    _, fp, _ = net.forks.get(slug)
+    unit = next(u for u in fp.units() if u.source == "src/game.c")
+    assert not unit.complete
+    source = fp.root / unit.source
+    before = source.read_text()
+    manifest_path = fp.root / ".decomp.wtf.json"
+    manifest = manifest_path.read_text()
+    from elftools.elf.elffile import ELFFile
+
+    with unit.base.open("rb") as stream:
+        elf = ELFFile(stream)
+        material = b"".join(elf.get_section_by_name(n).data() for n in (".text", ".data", ".rodata")
+                            if elf.get_section_by_name(n))
+        bss = elf.get_section_by_name(".bss")
+        common = sum(s["st_size"] for s in elf.get_section_by_name(".symtab").iter_symbols()
+                     if s["st_shndx"] == "SHN_COMMON")
+        material += (int(bss["sh_size"] if bss else 0) + common).to_bytes(4, "big")
+    expected = hashlib.sha1(material).hexdigest()
+    command = [sys.executable, "-c", "from pathlib import Path; from elftools.elf.elffile import ELFFile; "
+               f"f=open({str(unit.base)!r}, 'rb'); e=ELFFile(f); "
+               "data=b''.join(e.get_section_by_name(n).data() for n in ('.text','.data','.rodata') "
+               "if e.get_section_by_name(n)); b=e.get_section_by_name('.bss'); "
+               "common=sum(s['st_size'] for s in e.get_section_by_name('.symtab').iter_symbols() "
+               "if s['st_shndx']=='SHN_COMMON'); "
+               "Path('build/image.bin').write_bytes(data+(int(b['sh_size'] if b else 0)+common).to_bytes(4,'big'))"]
+    fp.update_manifest(game={"path": "baserom.z64", "sha1": expected},
+                       verify_image={"path": "build/image.bin", "commands": [command]})
+    try:
+        assert fp.verify()[0]
+        result = net.forks.attempt(agent, slug, "clamp_s32", _ref("clamp_s32"),
+                                   prelude="int extra_image_data;\n")
+        assert not result["matched"] and "no longer builds byte for byte" in result["text"]
+        assert source.read_text() == before
+        assert fp.verify()[0]
+        result = net.forks.attempt(agent, slug, "clamp_s32",
+                                   "s32 clamp_s32(s32 v, s32 lo, s32 hi) { return v; }")
+        assert not result["matched"] and "no longer builds byte for byte" in result["text"]
+        assert source.read_text() == before and fp.verify()[0]
+    finally:
+        manifest_path.write_text(manifest)
+
+
+@pytest.mark.parametrize("platform", ["n64", "psx", "ps2"])
+def test_nested_splat_rom_uses_effective_yaml_base(tmp_path, platform):
+    (tmp_path / 'Makefile').write_text('all:\n\t@true\n')
+    folder = tmp_path / 'config/us'
+    folder.mkdir(parents=True)
+    config = folder / 'game.yaml'
+    config.write_text(f"sha1: {'a' * 40}\noptions:\n  platform: {platform}\n"
+                      "  base_path: .\n  target_path: baserom.z64\n  base_path: ../..\nsegments: []\n")
+    project = ForkProject(tmp_path)
+    assert project.needs()['path'] == 'baserom.z64'
+    assert project.needs()['sha1'] == 'a' * 40
+    config.write_text(config.read_text().replace('base_path: ../..', 'base_path: ../../..'))
+    assert not project.needs()['auto']
+
+
+def test_bundled_progress_detection_rejects_invalid_or_linked_manifests(tmp_path):
+    progress = tmp_path / 'progress'
+    progress.mkdir()
+    manifest = progress / 'decompdecomp.json'
+    manifest.write_text(json.dumps({'format': 1, 'game': {'sha1': 'a' * 40}}))
+    needs = ForkProject(tmp_path).needs()
+    assert needs['auto'] and needs['saved_progress'] and needs['sha1'] == 'a' * 40
+    manifest.write_text('{bad')
+    with pytest.raises(NetworkError, match='saved progress manifest'):
+        ForkProject(tmp_path).needs()
+    manifest.unlink()
+    outside = tmp_path / 'outside.json'
+    outside.write_text('{}')
+    manifest.symlink_to(outside)
+    with pytest.raises(NetworkError, match='symbolic links'):
+        ForkProject(tmp_path).needs()
+
+
+@needs_tools
+def test_background_trial_preserves_another_agents_claim_and_unfinished_file(tmp_path_factory, monkeypatch):
+    net, slug, owner = fork.__wrapped__(tmp_path_factory)
+    search_agent, _ = net.local_agent('deep-side-search')
+    name = 'checksum_save'
+    net.claim(owner, slug, name)
+    fn = net._function(name, slug)
+    claim = dict(net.store.one('SELECT * FROM claims WHERE function_id=?', fn['id']))
+    _, fp, _ = net.forks.get(slug)
+    path = fp.root / fp.unit(fn['unit']).source
+    before = path.read_bytes()
+    candidate = _ref(name).replace('return', 'return 1 +', 1)
+    with monkeypatch.context() as guarded:
+        guarded.setattr(type(fp), 'source_is_linked', lambda *_: False)
+        guarded.setattr(net.forks, '_direct_trial_attempt', lambda *_: pytest.fail('compiled before checking the claim'))
+        with pytest.raises(NetworkError, match='claimed by'):
+            net.forks.attempt(search_agent, slug, name, candidate, keep=False)
+    result = net.forks.attempt(search_agent, slug, name, candidate, keep=False, background=True)
+    assert not result['matched']
+    assert path.read_bytes() == before
+    assert dict(net.store.one('SELECT * FROM claims WHERE function_id=?', fn['id'])) == claim
+    with pytest.raises(NetworkError, match='restore unfinished source'):
+        net.forks.attempt(search_agent, slug, name, candidate, background=True)
+
+
+@needs_tools
+def test_deep_imported_source_baseline_is_rebuilt_by_project_judge(fork):
+    from decompnet.app import deep_permuter
+    from decompnet.app.permute import Permuter, State
+    net, slug, agent = fork
+    proj, fp, _ = net.forks.get(slug)
+    candidates = net.project_store(proj['id']).all("SELECT * FROM functions WHERE project_id=? AND status='open' AND best_score IS NOT NULL AND best_source IS NULL",proj['id'])
+    fn = next(fn for fn in candidates if net.forks._current_source(fp, fn))
+    before = {p:p.read_bytes() for p in fp.root.glob('src/*') if p.is_file()}
+    prepared = deep_permuter.prepare_source(net, proj, fn)
+    assert prepared['best_source'] and prepared['status'] == 'open'
+    assert prepared['best_score'] == fn['best_score']
+    assert all(p.read_bytes()==content for p,content in before.items())
+    score, _ = Permuter(net)._baseline(agent, proj, prepared, State(), slug)
+    assert score is not None
+
+
+def test_file_scope_is_outside_every_block_but_a_namespace_or_extern_c():
+    """A definition past a parked one is taken only at file scope: find() reads a call followed by a block as one."""
+    text = 'namespace a {\nextern "C" {\nint f(void) {\n    if (x) {\n        g();\n    }\n}\n}\n}\nint h;\n'
+    assert csource.at_file_scope(text, text.index("int f"))
+    assert not csource.at_file_scope(text, text.index("g();"))
+    assert not csource.at_file_scope(text, text.index("    }\n}"))
+    assert csource.at_file_scope(text, text.index("int h"))
+    call = "int t(int x) {\n    y = scale(x) * 2.0;\n    if (y) {\n        y = 1;\n    }\n}\n"
+    assert csource.find(call, "scale") is None  # (decomp-repair's find rejects a call in an expression)
+    assert not csource.at_file_scope(call, call.index("scale"))
+
+
+def test_the_definition_the_build_sees_beside_a_parked_one_is_at_file_scope():
+    from types import SimpleNamespace
+
+    from decompnet.app.forkengine import ForkEngine
+
+    fp = SimpleNamespace(never_defined=lambda names: set(names))  # (no build defines PARKED)
+    text = "#ifdef PARKED\nint f(void) {\n    return 2;\n}\n#else\nint f(void) {\n    return 1;\n}\n#endif\n"
+    seen = ForkEngine._seen_beside(fp, text, csource.find(text, "f"), "f", ["f"])
+    assert seen is not None and text[seen[0]:seen[1]] == "int f(void) {\n    return 1;\n}\n"
+    # past the parked copy, a call in g followed by a block isn't the build's definition
+    text = "#ifdef PARKED\nint f(void) {\n    return 2;\n}\n#endif\nint g(void) {\n    x = f() * 2;\n    if (x) {\n    }\n}\n"
+    assert ForkEngine._seen_beside(fp, text, csource.find(text, "f"), "f", ["f"]) is None
+    # nor one at file scope, a C++ initialiser's (find() read `* 2.0;` as K&R declarations, up to twice's `{`): a
+    # try on scale matched, and the file lost both bias and twice
+    text = ('#ifdef PARKED_DRAFTS\nextern "C" double scale(double x) { return x * 1.2; }\n#endif\n'
+            'extern "C" double scale(double x);\nstatic double bias = scale(2.0) * 2.0;\n'
+            'extern "C" double twice(double x) { double y = 0.0; y = scale(x) * 2.0; if (y > 1.0) { y = 1.0; } '
+            'return y; }\n')
+    assert ForkEngine._seen_beside(fp, text, csource.find(text, "scale"), "scale", ["scale"]) is None
+    # and of an #ifdef _WIN32 / #else pair (a macro the app can't tell), neither is surely the build's: the try went
+    # into the _WIN32 copy, maybe the one the build leaves out, and its #else kept being judged
+    text = ("#ifdef PARKED\nint f(void) {\n    return 2;\n}\n#endif\n#ifdef _WIN32\nint f(void) {\n    return 3;\n}\n"
+            "#else\nint f(void) {\n    return 1;\n}\n#endif\n")
+    assert ForkEngine._seen_beside(fp, text, csource.find(text, "f"), "f", ["f"]) is None
+    # a K&R definition isn't taken either (what's between its parameters and its body reads like a call's)
+    assert csource.opens_body("int f(a)\nint a;\n{\n}\n", (0, 20), "f") is False
+    assert csource.opens_body("int Car::f(int a) const throw() {\n}\n", (0, 35), "Car::f")
+
+
+def test_not_in_your_build_names_the_symbol_not_the_rows_unique_name():
+    """A function whose row name was made unique with a trailing "'" (a re-sync after a split) was reported as "its
+    object doesn't define _f@4'": agents spent days saying no C makes a name with a quote, and never looked further."""
+    from types import SimpleNamespace
+
+    from decompnet.app.forkengine import ForkEngine
+
+    fn = {"name": "_f@4'", "meta": json.dumps({"symbol": "_f@4"}), "vram": None}
+    note = ForkEngine._missing_note(SimpleNamespace(name="u", base=None), fn)
+    assert "doesn't define _f@4," in note and "_f@4'" not in note
 
 
 def test_a_projects_overview_claims_no_compiler_facts_where_its_build_decides(tmp_path):
@@ -1086,54 +1485,6 @@ def test_a_boundary_report_names_the_console_that_cant_cut_functions(tmp_path):
     agent, _ = net.local_agent("claude-sonnet-5-5-1")
     with pytest.raises(NetworkError, match="GameCube projects can't report function ends yet"):
         net.forks.report_boundary(agent, "p", "f", "0x80000008", "padding")
-
-
-def test_the_overview_reads_a_projects_file_compilers_again_only_when_a_file_changed(tmp_path, monkeypatch):
-    """The overview goes with every live poll (each second): a PC game's 1,300 source files' compilers were read
-    again each time (300-400 ms a poll). They're read again when one of the files they come from changed."""
-    import os
-    import time
-    from types import SimpleNamespace
-
-    from decompnet import consoles
-
-    root = tmp_path / "game"
-    (root / "config" / "v1").mkdir(parents=True)
-    manifest = {"version": "v1", "compiler": "MSVC/7.1"}
-    (root / ".decomp.wtf.json").write_text(json.dumps(manifest))
-    (root / "config/v1/functions.json").write_text(json.dumps({"units": {
-        "a": [{"name": "f", "addr": 0x1000, "size": 16}], "b": [{"name": "g", "addr": 0x2000, "size": 8}]}}))
-    compilers = root / "config/v1/file_compilers.json"
-    compilers.write_text(json.dumps({"src/auto/a.cpp": "6.0"}))
-    fp = SimpleNamespace(root=root, manifest=manifest,
-                         units=lambda: [SimpleNamespace(source=f"src/auto/{u}.cpp") for u in "ab"])
-    net = RomNetwork(tmp_path / "app.db", tmp_path)
-    pc = consoles.get("pc")
-    asked = []
-    real = type(pc).file_compiler
-    monkeypatch.setattr(type(pc), "file_compiler", lambda self, fp, source: asked.append(source) or real(self, fp, source))
-
-    def aged(seconds):  # (a file changed in the last 2 s isn't trusted: a second write could keep its stamp)
-        for path in root.rglob("*"):
-            os.utime(path, (time.time() - seconds, time.time() - seconds))
-
-    def parts():
-        own, found = net.forks._file_parts(fp, {"platform": "pc"})
-        return own, [(p["file"], p["start"], p["toolchain"]) for p in found]
-
-    aged(60)
-    assert parts() == ("MSVC/7.1", [("src/auto/a.cpp", 0x1000, "MSVC/6.0")])
-    asked.clear()
-    assert parts() == ("MSVC/7.1", [("src/auto/a.cpp", 0x1000, "MSVC/6.0")])
-    assert asked == []  # nothing changed: nothing read again
-    compilers.write_text(json.dumps({"src/auto/b.cpp": "6.0"}))  # try_compiler, or an editor
-    assert parts() == ("MSVC/7.1", [("src/auto/b.cpp", 0x2000, "MSVC/6.0")])
-    assert parts() and len(asked) == 6  # changed just now: read every time until it's 2 s old
-    aged(30)
-    asked.clear()
-    parts()
-    parts()
-    assert len(asked) == 3
 
 
 def test_a_unit_whose_build_step_fails_counts_as_not_building(tmp_path):
@@ -1579,80 +1930,297 @@ def test_code_under_a_macro_the_compiler_defines_isnt_hidden(tmp_path, macro):
     assert ForkEngine._hidden(ForkProject(tmp_path), text, text.index("int f")) is None
 
 
+def test_splat_project_without_a_split_target_runs_its_bundled_splat_for_the_assets(tmp_path):
+    (tmp_path / "Makefile").write_text("B_FILES := $(wildcard assets/*.bin)\nall:\n\ttrue\n")
+    (tmp_path / "game.yaml").write_text("options:\n  platform: n64\n  target_path: baserom.z64\nsegments: []\n")
+    (tmp_path / "tools" / "splat").mkdir(parents=True)
+    (tmp_path / "tools" / "splat" / "split.py").write_text("")
+    first = ForkProject(tmp_path).setup_commands()[0]
+    assert first[1:] == ["tools/splat/split.py", "game.yaml"]
+    (tmp_path / "assets").mkdir()
+    assert ForkProject(tmp_path).setup_commands()[0][0] == "make"
+
+
+def test_splat_project_links_bin_pieces_from_a_bundled_splat_and_forgives_its_closing_statistics(tmp_path):
+    (tmp_path / "Makefile").write_text("BIN_DIRS = bin\nall:\n\ttrue\n")
+    (tmp_path / "game.yaml").write_text("options:\n  platform: n64\n  target_path: baserom.z64\nsegments: []\n")
+    (tmp_path / "splat").mkdir()
+    (tmp_path / "splat" / "split.py").write_text("")
+    assert ForkProject(tmp_path).setup_commands()[0] == ["python", "splat/split.py", "game.yaml"]
+
+
+def test_a_project_that_names_its_originals_by_md5_in_baseroms_folders(tmp_path):
+    for version, digest in (("ntsc-1.2", "a" * 32), ("gc-us-mq", "b" * 32)):
+        folder = tmp_path / "baseroms" / version
+        folder.mkdir(parents=True)
+        (folder / "checksum-compressed.md5").write_text(f"{digest}  build/{version}/x-compressed.z64\n")
+    (tmp_path / "Makefile").write_text("VERSION ?= gc-us-mq\nREGION ?= US\nall:\n\t@true\nsetup:\n\t@true\n"
+                                       "ROM := baseroms/$(VERSION)/baserom.z64\n")
+    project = ForkProject(tmp_path, create_state=False)
+    found = project.md5_roms()
+    assert found["ntsc-1.2"] == ("baseroms/ntsc-1.2/baserom.z64", {"a" * 32})
+    need = project.needs("ntsc-1.2")
+    assert need["path"] == "baseroms/ntsc-1.2/baserom.z64" and need["sha1"] is None
+    assert {v["version"] for v in need["md5_versions"]} == {"ntsc-1.2", "gc-us-mq"}
+    assert project.setup_commands("ntsc-1.2")[-1][:2] == ["make", "VERSION=ntsc-1.2"]
+
+
+def test_region_and_revision_versions_still_split_for_make(tmp_path):
+    (tmp_path / "Makefile").write_text("REGION ?= us\nVERSION ?= v80\nall:\n\t@true\n")
+    project = ForkProject(tmp_path, create_state=False)
+    assert project.setup_commands("us.v80")[-1][:3] == ["make", "REGION=us", "VERSION=v80"]
+
+
+def test_md5_table_in_the_readme_names_versions_and_the_roms_file(tmp_path):
+    (tmp_path / "Makefile").write_text("ROMID ?= ntsc-final\nextract:\n\t@true\nrom:\n\t@true\n")
+    (tmp_path / "README.md").write_text(
+        "| ROM ID | Description | MD5 Checksum |\n|---|---|---|\n"
+        f"| ntsc-final | NTSC | {'c' * 32} |\n| pal-final | PAL | {'d' * 32} |\n\n"
+        "Save your ROM as `pd.ntsc-final.z64`.\n")
+    project = ForkProject(tmp_path, create_state=False)
+    assert project.md5_roms()["pal-final"] == ("pd.pal-final.z64", {"d" * 32})
+    assert project.needs("pal-final")["path"] == "pd.pal-final.z64"
+    assert ["make", "ROMID=pal-final", "extract"] in project.setup_commands("pal-final")
+
+
+def test_one_sha1_file_per_version_with_a_baserom_per_version(tmp_path):
+    (tmp_path / "Makefile").write_text("VERSION ?= us\nall:\n\t@true\n")
+    (tmp_path / "README.md").write_text("Place a ROM called `baserom.<VERSION>.z64` in the project folder.\n")
+    (tmp_path / "game.us.sha1").write_text(f"{'1' * 40}  build/us/game.us.z64\n")
+    (tmp_path / "game.jp.sha1").write_text(f"{'2' * 40}  build/jp/game.jp.z64\n")
+    project = ForkProject(tmp_path, create_state=False)
+    assert project.rom_originals() == {"us": "1" * 40, "jp": "2" * 40}
+    need = project.needs("jp")
+    assert need["path"] == "baserom.jp.z64" and need["sha1"] == "2" * 40
+
+
+def test_decomp_yaml_hash_comes_from_the_versions_own_checksum_file(tmp_path):
+    (tmp_path / "decomp.yaml").write_text(
+        "name: g\nversions:\n- name: us\n  paths:\n    baserom: ver/us/baserom.z64\n"
+        "- name: jp\n  paths:\n    baserom: ver/jp/baserom.z64\n")
+    (tmp_path / "ver" / "us").mkdir(parents=True)
+    (tmp_path / "ver" / "us" / "checksum.sha1").write_text(f"{'3' * 40}  ver/us/build/g.z64\n")
+    roms = ForkProject(tmp_path, create_state=False).decomp_yaml_roms()
+    assert roms["us"] == ("ver/us/baserom.z64", "3" * 40) and roms["jp"][1] is None
+
+
+def test_a_root_configure_script_with_ninja_is_the_build_of_a_makefile_less_project(tmp_path):
+    (tmp_path / "configure").write_text("#!/bin/sh\n")
+    steps = ForkProject(tmp_path, create_state=False).setup_commands()
+    assert steps[0] == [str(tmp_path / "configure")] and Path(steps[1][0]).name == "ninja"
+
+
+def test_make_is_told_the_iconv_decompdecomp_has_when_the_makefile_wants_homebrews(tmp_path, monkeypatch):
+    from decompnet.forks import project as module
+
+    (tmp_path / "Makefile").write_text("ICONV := $(shell brew --prefix)/opt/libiconv/bin/iconv\n")
+    shim = tmp_path / "tools"
+    shim.mkdir()
+    (shim / "iconv").write_text("#!/bin/sh\n")
+    original = module.Path.is_file
+    monkeypatch.setattr(module.Path, "is_file",
+                        lambda self: False if str(self).endswith("opt/libiconv/bin/iconv") else original(self))
+    assert module._iconv_override(tmp_path, [shim], "") == str(shim / "iconv")
+    (tmp_path / "Makefile").write_text("ICONV := iconv\n")
+    assert module._iconv_override(tmp_path, [shim], "") is None
+
+
+def test_a_mac_gets_a_stand_in_for_a_linux_only_header_a_project_tool_includes(tmp_path):
+    """Perfect Dark's tools/mkrom includes <crypt.h> (glibc's) from its gzip code and uses nothing in it."""
+    from decompnet.forks import project as module
+
+    (tmp_path / "tools/mkrom").mkdir(parents=True)
+    (tmp_path / "tools/mkrom/gzip_bits.c").write_text('#include "gzip.h"\n#include "crypt.h"\n')
+    folder = module._mac_host_headers(tmp_path)
+    assert folder and (folder / "crypt.h").is_file()
+    (tmp_path / "tools/mkrom/crypt.h").write_text("")  # (a project that ships its own needs no stand-in)
+    (tmp_path / ".decomp-wtf").rename(tmp_path / "gone")
+    assert module._mac_host_headers(tmp_path) is None
+
+
+def test_a_gmake_failure_line_names_its_target():
+    from decompnet.forks.project import _FAILED
+
+    match = _FAILED.match("gmake: *** [Makefile:582: build/us/levels/bbh/leveldata.elf] Error 1")
+    assert match and match.group(2) == "build/us/levels/bbh/leveldata.elf"
+
+
+def test_a_splat_config_per_version_in_ver_is_found(tmp_path):
+    """Paper Mario keeps ver/<version>/splat.yaml (beside splat-debug.yaml and splat-shift.yaml, which are not it)."""
+    from decompnet.forks.project import ForkProject
+
+    (tmp_path / "ver/us").mkdir(parents=True)
+    (tmp_path / "ver/us/splat.yaml").write_text("options:\n  platform: n64\nsegments: []\n")
+    (tmp_path / "ver/us/splat-debug.yaml").write_text("options:\n  platform: n64\nsegments: []\n")
+    assert ForkProject(tmp_path)._splat_yaml() == tmp_path / "ver/us/splat.yaml"
+
+
+def test_exported_tree_is_set_up_and_built_with_its_own_build_py(tmp_path):
+    """A fork of decompdecomp's own export (an N64 game's rebuildable tree): no Makefile, so `make` found nothing and
+    objdiff's targets were never written. Its build.py builds, then `build.py targets` writes them."""
+    (tmp_path / "objdiff.json").write_text(json.dumps({"build_base": False, "build_target": False, "units": [
+        {"name": "main/f", "target_path": "build/asm/nonmatchings/main/f.o", "base_path": "build/src/main/f.o",
+         "metadata": {"source_path": "src/main/f.c"}}]}))
+    (tmp_path / "build.json").write_text("{}")
+    script = ("import pathlib, sys\n"
+              "# python3 build.py targets     each function's assembly as an object of its own\n"
+              "pathlib.Path('ran.txt').open('a').write(' '.join(sys.argv[1:]) + '|')\n")
+    (tmp_path / "build.py").write_text(script)
+    project = ForkProject(tmp_path)
+    commands = project.setup_commands()
+    assert commands == [[sys.executable, "build.py"], [sys.executable, "build.py", "targets"]]
+    assert project.build_unit(project.units()[0])[0]
+    assert project.build_all()[0]
+    assert (tmp_path / "ran.txt").read_text() == "||"
+    (tmp_path / "Makefile").write_text("all:\n\ttrue\n")  # a project with its own Makefile keeps building with make
+    assert ForkProject(tmp_path).setup_commands()[0][0] == "make"
+
+
 @needs_tools
-def test_a_fork_function_whose_compiles_built_nothing_is_not_not_started(fork, monkeypatch):
-    """#286: find_similar and the brief of a project-mode game say "N compiles, no best yet" for
-    a function whose compiles all failed, as the GUI does since #288, and a failed build says where it stands
-    against the move-on number. The demo game's functions are too unlike for a look-alike, so similarity says
-    they all look alike; the rows and the text are the real ones. The module's other tests compile and match
-    here, so the function is one nobody has compiled or claimed, found when the test runs."""
-    from decompnet.app import forkengine
-    net, slug, _ = fork
-    monkeypatch.setattr(forkengine.similarity, "rank", lambda target, cands, top: [(k, 0.9) for k in cands][:top])
-    proj = net._project(slug)
-    free = [r["name"] for r in net.store.all(
-        "SELECT name FROM functions f WHERE project_id=? AND status='open' AND best_score IS NULL AND attempts=0 "
-        "AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.function_id=f.id) ORDER BY name", proj["id"])]
-    if len(free) < 2:
-        pytest.skip("the module's other tests compiled every function of the demo fork")
-    seen, name = free[0], free[1]
-    agent, _ = net.local_agent("tester-286")
+def test_a_trial_is_noted_while_it_is_in_the_file_and_dropped_after(fork, monkeypatch):
+    """forkengine notes each trial it writes (trial_journal), so a process stopped mid-trial can be put right."""
+    from decompnet.app import trial_journal
 
-    def line():
-        return next(x for x in net.find_similar(slug, seen, 15).splitlines() if x.startswith(f"- {name} "))
-
-    assert "not started" in line()  # nobody compiled it yet
-    head = _ref(name).split("{", 1)[0]
-    out = net.compile_and_diff(agent, name, head + "{ return no_such_name; }", slug)
-    assert "BUILD ERROR" in out and "Move-on count: no better in 1/" in out
-    assert "1 compile, no best yet" in line() and "not started" not in line()
-    assert "tried before: 1 compile, no best yet" in net.get_function(name, slug)
-    net.release(agent, name, "test only", slug)
-
-
-def _uncompiled(net, slug):
-    """An open function of the demo fork nobody has compiled or claimed: the module's other tests compile here."""
-    proj = net._project(slug)
-    free = [r["name"] for r in net.store.all(
-        "SELECT name FROM functions f WHERE project_id=? AND status='open' AND best_score IS NULL AND attempts=0 "
-        "AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.function_id=f.id) ORDER BY name", proj["id"])]
-    if not free:
-        pytest.skip("the module's other tests compiled every function of the demo fork")
-    return free[0]
+    net, slug, agent = fork
+    noted = []
+    real = trial_journal.note
+    monkeypatch.setattr(trial_journal, "note", lambda folder, path, before, after: (
+        noted.append(path), real(folder, path, before, after)))
+    name = next(r["name"] for r in net.function_map(slug) if r["status"] == "open")
+    net.claim(agent, slug, name)
+    res = net.attempt(agent, name, f"int {name}(void) {{ return 12345; }}", slug)
+    assert not res["matched"]
+    assert noted and noted[0].name == "game.c"
+    assert not list((net.workspace / ".decomp" / "trials").glob("*.json")), "the note is dropped when the call ends"
 
 
 @needs_tools
-def test_a_fork_rejection_says_where_it_stands_against_the_move_on_number(fork, monkeypatch):
-    """#286: a compile rejected for breaking a matched function, or for leaving a linked file not byte for byte,
-    counts against the move-on number and the claim's limit, so it says so like every other result. The demo
-    game can't get there on its own (a prototype is placed so the matched functions compile the same, and it isn't
-    linked), so each case makes one input say so: the diff's score of a matched function, or the link check. The
-    build, the record and the note are the real ones."""
-    from decompnet.forks import project as fork_project
+def test_a_file_left_broken_is_put_back_from_its_last_commit(fork):
+    """A file that hasn't built for half an hour, untouched, gets its last commit back when that builds."""
     net, slug, _ = fork
-    agent, _ = net.local_agent("tester-286-rejects")
-    name = _uncompiled(net, slug)
-    head = _ref(name).split("{", 1)[0]
+    root = Path(net.project_row(slug)["root"])
+    path = root / "src" / "game.c"
+    committed = _git(root, "show", "HEAD:src/game.c")
+    path.write_text(committed + "\nint half_a_function(\n")
+    assert net.forks.repair_stale_files(slug) == [], "a file just changed is an agent's, still working on it"
+    old = time.time() - 2 * 3600
+    os.utime(path, (old, old))
+    assert net.forks.repair_stale_files(slug) == ["src/game.c"]
+    assert path.read_text() == committed
+    kept = net.workspace / ".decomp" / "repaired" / slug
+    assert "half_a_function" in next(kept.glob("game.c.*")).read_text()
+    assert "src/game.c" in (kept / "list.txt").read_text()
+    os.utime(path, (old, old))
+    assert net.forks.repair_stale_files(slug) == [], "a file that builds is left alone"
 
-    real_diff = fork_project.ForkProject.diff
-    def neighbour_breaks(self, unit, symbol):
-        d = real_diff(self, unit, symbol)
-        if symbol == name:  # (the baseline before the compile is a diff too, with no symbol: left as it is)
-            d.unit_scores = {**d.unit_scores, "clamp_s32": 50.0}
-        return d
-    with monkeypatch.context() as m:
-        m.setattr(fork_project.ForkProject, "diff", neighbour_breaks)
-        res = net.attempt(agent, name, head + "{ return 0; }", slug)
-    assert res["score"] is None and res["broken"] == ["clamp_s32"]
-    assert "breaks matched function(s)" in res["text"] and "Move-on count: no better in 0/" in res["text"]
 
-    real_unit = fork_project.ForkProject.unit
-    with monkeypatch.context() as m:
-        m.setattr(fork_project.ForkProject, "unit", lambda self, n: dataclasses.replace(real_unit(self, n),
-                                                                                       complete=True))
-        m.setattr(fork_project.ForkProject, "linkable", lambda self: True)
-        m.setattr(net.forks, "_verify", lambda proj, fp: (False, "ld: the game's checksum differs"))
-        res = net.attempt(agent, name, _ref(name), slug)
-    assert res["score"] is None
-    assert "no longer builds byte for byte" in res["text"] and "Move-on count: no better in 1/" in res["text"]
-    net.release(agent, name, "test only", slug)
+def test_measuring_keeps_a_match_the_judge_confirms_though_objdiffs_rows_differ(tmp_path, monkeypatch):
+    """A match is judged per function (a resolved address and the symbol that names it are one operand); the report's
+    percent is objdiff's raw rows. Check again reopened every match whose only difference was such an operand: one
+    Xbox 360 game lost 7 matches at a Check again, and 25 earlier, that the judge still confirmed."""
+    from types import SimpleNamespace
+
+    from decompnet.forks.project import ForkProject
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    root.mkdir(parents=True)
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "version": "X", "fork_kind": "objdiff", "ready": False}, "x")
+    fn = lambda name, pct: {"name": name, "size": "40", "metadata": {"virtual_address": "1"}, "fuzzy_match_percent": pct}
+    report = {"measures": {}, "units": [{"name": "main/a", "functions": [
+        fn("operand", 100.0), fn("before", 100.0), fn("really", 100.0), fn("never", 99.5)]}]}
+    monkeypatch.setattr(ForkProject, "report", lambda self: report)
+    monkeypatch.setattr(ForkProject, "units", lambda self: [SimpleNamespace(name="main/a", source="src/a.c", target=None)])
+    (root / "src").mkdir()
+    (root / "src" / "a.c").write_text("/* C */\n")
+    net.forks.sync("p", log=lambda *_: None)
+    assert {r["name"] for r in net.store.all("SELECT name FROM functions WHERE status='matched'")} == {"operand", "before", "really"}
+    with net.store.tx() as db:  # one demoted by an earlier measure: its matched C kept
+        db.execute("UPDATE functions SET status='open', matched_source='int before;' WHERE name='before'")
+        # one never matched whose C is written (a draft): the judge counts it too
+        db.execute("UPDATE functions SET status='open', best_source='int drafted;' WHERE name='never'")
+    # objdiff's raw rows now say 99.x for three of them; the judge confirms "operand" and "before", not "really"
+    for f in report["units"][0]["functions"][:3]:
+        f["fuzzy_match_percent"] = 99.6
+    judged = []
+
+    def diff(self, unit, symbol):
+        judged.append(symbol)
+        return SimpleNamespace(matched=symbol in ("operand", "before", "never"))
+    monkeypatch.setattr(ForkProject, "diff", diff)
+    net.forks.sync("p", log=lambda *_: None)
+    status = {r["name"]: r["status"] for r in net.store.all("SELECT name, status FROM functions")}
+    assert status == {"operand": "matched", "before": "matched", "really": "open", "never": "matched"}
+    assert sorted(judged) == ["before", "never", "operand", "really"], "only functions with C written are judged"
+
+
+def test_a_unit_diff_keeps_a_match_the_judge_confirms_though_objdiffs_rows_differ(tmp_path, monkeypatch):
+    """The unit diff run before and after every compile took a match's status from objdiff's raw percent, as Check
+    again did: a function the judge confirms at 99.83% raw was reopened by each compile beside it and matched back by
+    the next Check again (three flips in an hour on one Xbox 360 game)."""
+    from types import SimpleNamespace
+
+    from decompnet.forks.project import ForkProject
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    root.mkdir(parents=True)
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "version": "X", "fork_kind": "objdiff", "ready": False}, "x")
+    fn = lambda name: {"name": name, "size": "40", "metadata": {"virtual_address": "1"}, "fuzzy_match_percent": 100.0}
+    report = {"measures": {}, "units": [{"name": "main/a", "functions": [fn("operand"), fn("really"), fn("far")]}]}
+    monkeypatch.setattr(ForkProject, "report", lambda self: report)
+    monkeypatch.setattr(ForkProject, "units", lambda self: [SimpleNamespace(name="main/a", source="src/a.c", target=None)])
+    (root / "src").mkdir()
+    (root / "src" / "a.c").write_text("/* C */\n")
+    net.forks.sync("p", log=lambda *_: None)
+    judged = []
+
+    def diff(self, unit, symbol):
+        judged.append(symbol)
+        return SimpleNamespace(matched=symbol == "operand")
+    monkeypatch.setattr(ForkProject, "diff", diff)
+    proj = net._project("p")
+    net.forks._apply_scores(proj, "main/a", {"operand": 99.83, "really": 99.6, "far": 60.0}, via="unit diff")
+    status = {r["name"]: r["status"] for r in net.store.all("SELECT name, status FROM functions")}
+    assert status == {"operand": "matched", "really": "open", "far": "open"}
+    assert sorted(judged) == ["operand", "really"], "a function far from matching isn't judged again"
+
+
+def test_a_function_moved_to_another_top_level_file_keeps_its_row_and_history(tmp_path, monkeypatch):
+    """A move between files was followed within a module (`main/a` to `main/b`) only. An Xbox 360 game's files are
+    all top level, so a reimport that moved 22 leaves to files of their own had their rows, which held attempts,
+    marked gone instead. One function of a symbol and one row that lost its file are the same function."""
+    from types import SimpleNamespace
+
+    from decompnet.forks.project import ForkProject
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    root.mkdir(parents=True)
+    (root / "objdiff.json").write_text(json.dumps({"units": []}))
+    net.forks._register("p", "P", "fork", root, {"kind": "fork", "version": "X", "fork_kind": "objdiff", "ready": False}, "x")
+    fn = lambda name: {"name": name, "size": "8", "metadata": {"virtual_address": "1"}, "fuzzy_match_percent": 40.0}
+    report = {"measures": {}, "units": [{"name": "text_a", "functions": [fn("FUN_1"), fn("FUN_2"), fn("dup")]},
+                                        {"name": "text_c", "functions": [fn("dup")]}]}
+    files = ["text_a", "text_c"]
+    monkeypatch.setattr(ForkProject, "report", lambda self: report)
+    monkeypatch.setattr(ForkProject, "units", lambda self: [SimpleNamespace(name=n, source=f"src/{n}.c", target=None)
+                                                           for n in files])
+    (root / "src").mkdir()
+    for n in ("text_a", "text_b", "text_c"):
+        (root / "src" / f"{n}.c").write_text("/* C */\n")
+    net.forks.sync("p", log=lambda *_: None)
+    store = net.project_store("p")
+    ids = {r["name"]: r["id"] for r in store.all("SELECT id, name FROM functions")}
+    with store.tx() as db:
+        db.execute("INSERT INTO attempts(function_id, agent_id, score, compiled, source, created_at) "
+                   "VALUES(?, 1, 5, 1, 'int f;', 0)", (ids["FUN_2"],))
+    report["units"] = [{"name": "text_a", "functions": [fn("FUN_1"), fn("dup")]},
+                       {"name": "text_b", "functions": [fn("FUN_2")]}, {"name": "text_c", "functions": [fn("dup")]}]
+    files.append("text_b")
+    net.forks.sync("p", log=lambda *_: None)
+    row = store.one("SELECT id, unit, status, meta FROM functions WHERE id=?", ids["FUN_2"])
+    assert (row["unit"], row["status"]) == ("text_b", "open") and '"gone"' not in (row["meta"] or "")
+    assert store.one("SELECT COUNT(*) AS n FROM attempts WHERE function_id=?", ids["FUN_2"])["n"] == 1

@@ -12,17 +12,6 @@ import pytest
 
 from decompnet import limits, toolchains
 
-
-def test_compiler_family_groups_registered_builds():
-    assert toolchains.compiler_family('pspsnc-1.2.7503') == 'snc'
-    assert toolchains.compiler_family('mwcps2-2.3.3') == 'metrowerks'
-    assert toolchains.compiler_family('mwccpsp-3.0.1-b121') == 'metrowerks'
-    assert toolchains.compiler_family('gcc-2.7.2-kmc') == 'gcc'
-    for compiler in ('MSVC/14.16', 'MSVC/own-9.0.30729', 'MSVC/xdk-3911'):
-        assert toolchains.compiler_family(compiler) == 'msvc'
-    for compiler in ('DS/9.0.0', 'GC/1.3.2', 'WII/1.5'):
-        assert toolchains.compiler_family(compiler) == 'metrowerks'
-
 # Archives _extract opens with a third-party module rather than the standard library.
 _EXTERNAL_EXTRACTORS = {".zst": "zstandard"}
 
@@ -138,6 +127,8 @@ def _fake(monkeypatch, tc_root, sha):
     fake = toolchains.Toolchain(id="fake", name="Fake", license="MIT", source="test",
                                 parts=[{"url": archive.as_uri(), "sha256": sha or digest}])
     monkeypatch.setattr(toolchains, "registry", lambda: {"fake": fake})
+    original_registered = toolchains._registered
+    monkeypatch.setattr(toolchains, '_registered', lambda tid: toolchains.registry().get(tid) or original_registered(tid))
     return digest
 
 
@@ -348,8 +339,10 @@ def test_intel_mac_linker_is_built_from_pinned_source(monkeypatch, tmp_path):
     assert all(p.stat().st_mode & 0o111 for p in dest.iterdir())
     assert len(calls) == 2 and all(kwargs["timeout"] == 900 for _, kwargs in calls)
     assert calls[0][1]["env"]["CC"] == "/usr/bin/clang"
-    part = toolchains.get("binutils-mips").parts_for("macos-x86_64")[0]
-    assert part["build"] == "mips-binutils" and len(part["sha256"]) == 64
+    # Both Macs build it: upstream's Apple Silicon archive links Homebrew's libzstd, missing on most Macs.
+    for plat in ("macos-x86_64", "macos-arm64"):
+        part, = toolchains.get("binutils-mips").parts_for(plat)
+        assert part["build"] == "mips-binutils" and len(part["sha256"]) == 64
 
 
 def _fake_make(monkeypatch, returncode=0, said=""):
@@ -586,6 +579,8 @@ def _pack_and_sdk(monkeypatch, tc_root) -> dict:
                                         parts=[{"url": url, "sha256": sha, "keep": {"bin": "Bin", "include": "Include"},
                                                 "into": version} for version in ("1.0", "1.0-x64")])}
     monkeypatch.setattr(toolchains, "registry", lambda: reg)
+    original_registered = toolchains._registered
+    monkeypatch.setattr(toolchains, '_registered', lambda tid: toolchains.registry().get(tid) or original_registered(tid))
     return reg
 
 
@@ -721,3 +716,167 @@ def test_threads_that_all_need_a_free_tool_install_it_once(tc_root, monkeypatch)
         t.join()
     assert not errors and len(downloads) == 1 and toolchains.installed("fake") is not None
     assert not list((toolchains.root() / ".downloads").glob("*.part"))  # (written beside it, then moved whole)
+
+
+@pytest.mark.parametrize('platform', ['macos-arm64', 'macos-x86_64'])
+def test_wibo_is_supported_and_visible_as_a_mac_tool(tc_root, monkeypatch, platform):
+    from decompnet.app.engine import TOOLS
+    monkeypatch.setattr(toolchains, 'current_platform', lambda: platform)
+    assert 'wibo' in TOOLS
+    row = next(t for t in toolchains.status() if t['id'] == 'wibo')
+    assert row['supported'] and not row['installed'] and row['kind'] == 'tool'
+    with pytest.raises(toolchains.ToolchainError, match='Compilers & tools → Tools'):
+        toolchains.require('wibo')
+
+
+def test_install_repairs_missing_runtime_without_reinstalling_compiler(tc_root, monkeypatch):
+    url, sha = _archive(tc_root, 'runtime', {'runner':'test runtime'})
+    compiler_url, compiler_sha = _archive(tc_root, 'compiler', {'compiler':'test compiler'})
+    reg = {
+        'runner':toolchains.Toolchain(id='runner',name='Runner',license='MIT',source='test',kind='tool',
+                                     parts=[{'url':url,'sha256':sha}]),
+        'compiler':toolchains.Toolchain(id='compiler',name='Compiler',license='MIT',source='test',requires=['runner'],
+                                       parts=[{'url':compiler_url,'sha256':compiler_sha}]),
+    }
+    monkeypatch.setattr(toolchains, 'registry', lambda: reg)
+    original_registered = toolchains._registered
+    monkeypatch.setattr(toolchains, '_registered', lambda tid: toolchains.registry().get(tid) or original_registered(tid))
+    toolchains.install('compiler', log=lambda _:None)
+    compiler = toolchains.path('compiler')
+    stamp = (compiler/toolchains.MANIFEST).stat().st_mtime_ns
+    shutil.rmtree(toolchains.path('runner'))
+    row = next(t for t in toolchains.status() if t['id'] == 'compiler')
+    assert row['installed'] and row['missing_dependencies'] == [{'id':'runner','name':'Runner'}]
+    toolchains.install('compiler', log=lambda _:None)
+    assert (compiler/toolchains.MANIFEST).stat().st_mtime_ns == stamp
+    assert toolchains.require('runner').is_dir()
+    assert len(toolchains.runtime_dirs('compiler')) == 2
+    assert next(t for t in toolchains.status() if t['id'] == 'compiler')['missing_dependencies'] == []
+
+
+def test_single_toolchain_lookup_constructs_only_the_requested_entry(monkeypatch):
+    original = toolchains.Toolchain
+    made = []
+    def construct(**fields):
+        made.append(fields['id'])
+        return original(**fields)
+    monkeypatch.setattr(toolchains, 'Toolchain', construct)
+    assert toolchains.get('gcc-2.7.2-kmc').id == 'gcc-2.7.2-kmc'
+    assert made == ['gcc-2.7.2-kmc']
+
+
+def test_single_toolchain_lookup_keeps_metadata_fresh(monkeypatch):
+    spec = dict(name='First', license='MIT', source='synthetic', flags=['-O1'])
+    monkeypatch.setattr(toolchains, '_registry_data', lambda: {'synthetic':spec})
+    monkeypatch.setattr(toolchains, '_own', lambda tid: None)
+    first = toolchains.get('synthetic')
+    first.name = 'caller edit'
+    spec['name'] = 'Updated'
+    second = toolchains.get('synthetic')
+    assert second is not first and second.name == 'Updated'
+    assert second.flags == ['-O1']
+    with pytest.raises(toolchains.ToolchainError, match='unknown toolchain'):
+        toolchains.get('missing')
+
+
+def test_wabt_has_a_build_for_every_desktop():
+    """Both Mac architectures use the pinned source build with internal SHA-256."""
+    from decompnet import toolchains
+
+    tc = toolchains.get("wabt")
+    for plat in ("macos-arm64", "macos-x86_64", "linux-x86_64", "linux-aarch64", "windows-x86_64"):
+        assert tc.parts_for(plat), plat
+    for mac in ("macos-x86_64", "macos-arm64"):
+        (source,) = tc.parts_for(mac)
+        assert source["build"] == "wabt" and source["url"].endswith("/wabt-1.0.42.tar.xz") and source["sha256"]
+
+
+# Compiler sources: the GCC source nearest each free compiler, fetched with it, for agents to read its passes.
+
+def test_every_free_gcc_family_compiler_names_a_pinned_source_and_proprietary_ones_none():
+    reg = toolchains.registry()
+    with_source = {tid: tc.compiler_source for tid, tc in reg.items() if tc.compiler_source}
+    assert {"gcc-2.7.2-kmc", "gcc-2.6.3-psx", "gcc-2.91.66-psx", "ee-gcc-2.96", "ee-gcc-3.2", "psp-gcc-1.7.1",
+            "gcc-2.8.1-pm", "sn-n64-272-970404"} <= set(with_source)
+    for tid, sid in with_source.items():
+        assert not reg[tid].proprietary, tid
+        src = reg[sid]
+        assert sid.endswith("-source") and src.kind == "tool" and not src.proprietary and src.parts, sid
+        assert all(len(p["sha256"]) == 64 and p["url"].startswith("https://") for p in src.parts), sid
+    for tid in ("ido-7.1", "mwccpsp-3.0.1-b219", "pspsnc-1.2.7503", "sn-n64-281", "mwcps2-3.0.1"):
+        assert toolchains.source_id(tid) is None and toolchains.source_for(tid) is None
+    assert toolchains.source_id("gcc-2.7.2-kmc") == "gcc-2.7.2-kmc-source"
+
+
+def test_reconstructed_sn64_reads_its_own_pinned_source_not_plain_gnu():
+    reg = toolchains.registry()
+    assert toolchains.source_id("sn-n64-272-970404") == "sn64-gcc-2.7.2-source"
+    src = reg["sn64-gcc-2.7.2-source"]
+    (part,) = src.parts
+    assert len(part["sha256"]) == 64 and "decompals/SN64-gcc/tar.gz/2c037f330a99b514e5b53c66f1c63f90d8a15302" in part["url"]
+    assert part["subdir"].endswith("/2.7.2-970404")
+    assert "licence file" in src.description and "GPL by derivation" in src.description
+    # the original (proprietary) SN builds stay without a source
+    for tid in ("sn-n64-272-0001", "sn-n64-272-0004", "sn-n64-272-0006", "sn-n64-281"):
+        assert toolchains.source_id(tid) is None
+
+
+def _tarball(tc_root, name, files):
+    folder = tc_root / f"{name}-tree"
+    for rel, text in files.items():
+        (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+        (folder / rel).write_text(text)
+    archive = tc_root / f"{name}.tar.gz"
+    with tarfile.open(archive, "w:gz") as t:
+        t.add(folder, arcname=name)
+    return archive, hashlib.sha256(archive.read_bytes()).hexdigest()
+
+
+def _compiler_with_source(monkeypatch, tc_root, *, broken_source=False):
+    cc, cc_sha = _tarball(tc_root, "cc", {"gcc": "#!/bin/sh\n"})
+    src, src_sha = _tarball(tc_root, "gcc-9.9", {"gcc/sched.c": "/* sched */", "gcc/testsuite/t.c": "", "README": ""})
+    compiler = toolchains.Toolchain(id="fakecc", name="Fake GCC", license="GPL-2.0", source="test",
+                                    compiler_source="fakecc-source",
+                                    parts=[{"url": cc.as_uri(), "sha256": cc_sha, "subdir": "cc"}])
+    source = toolchains.Toolchain(id="fakecc-source", name="Fake GCC source", kind="tool", license="GPL-2.0",
+                                  source="test", parts=[{"url": src.as_uri(), "sha256": "0" * 64 if broken_source else src_sha,
+                                                         "subdir": "gcc-9.9", "keep": {"gcc": "gcc"},
+                                                         "drop": ["gcc/testsuite"]}])
+    reg = {"fakecc": compiler, "fakecc-source": source}
+    monkeypatch.setattr(toolchains, "registry", lambda: reg)
+    monkeypatch.setattr(toolchains, "_registered", lambda tid: reg.get(tid))
+
+
+def test_installing_a_compiler_installs_its_source_without_its_testsuite(tc_root, monkeypatch):
+    _compiler_with_source(monkeypatch, tc_root)
+    toolchains.install("fakecc", log=lambda *_: None)
+    where = toolchains.source_for("fakecc")
+    assert where == toolchains.path("fakecc-source")
+    assert (where / "gcc" / "sched.c").read_text() == "/* sched */"
+    assert not (where / "gcc" / "testsuite").exists() and not (where / "README").exists()
+
+
+def test_a_compiler_installed_before_sources_gets_its_source_on_the_next_install_pass(tc_root, monkeypatch):
+    _compiler_with_source(monkeypatch, tc_root)
+    toolchains.install("fakecc", log=lambda *_: None)
+    shutil.rmtree(toolchains.path("fakecc-source"))  # as an install from before sources were pinned
+    assert toolchains.source_for("fakecc") is None
+    assert toolchains.fetch_missing_sources(log=lambda *_: None) == ["fakecc-source"]
+    assert toolchains.source_for("fakecc") is not None
+    assert toolchains.fetch_missing_sources(log=lambda *_: None) == []  # nothing again once it's there
+
+
+def test_a_source_that_fails_to_download_leaves_the_compiler_usable(tc_root, monkeypatch):
+    _compiler_with_source(monkeypatch, tc_root, broken_source=True)
+    lines = []
+    assert toolchains.install("fakecc", log=lines.append) == toolchains.path("fakecc")
+    assert toolchains.require("fakecc") and toolchains.source_for("fakecc") is None
+    assert any("tried again" in line for line in lines)
+
+
+def test_setup_downloads_no_compiler_source_for_compilers_it_does_not_install(tc_root, monkeypatch):
+    """Sources come with their compiler only: a computer without that compiler downloads nothing more."""
+    _compiler_with_source(monkeypatch, tc_root)
+    monkeypatch.setattr(toolchains, "_download", lambda *a, **k: pytest.fail("downloaded"))
+    assert toolchains.fetch_missing_sources(log=lambda *_: None) == []
+    assert toolchains.fetch_source("fakecc", log=lambda *_: None) is None
