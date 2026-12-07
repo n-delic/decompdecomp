@@ -49,6 +49,11 @@ _REF = re.compile(r"%(hi|lo|gp_rel)\(\s*([A-Za-z_.$][\w.$]*)\s*(?:([+-])\s*(0x[0
 _MASKED_LOW = re.compile(r"%(lo)\(\s*([A-Za-z_.$][\w.$]*)\s*([+-])\s*\(\s*"
                          r"(0x[0-9A-Fa-f]+|\d+)\s*&\s*(?:0x[fF]{4}|65535)\s*\)\s*\)")
 _KIND = {"hi": 5, "lo": 6, "gp_rel": 7}
+# splat names a datum in a named segment with that segment as a suffix: `D_8022874C_code_80222D60`. The project's symbol
+# table knows the address as `D_8022874C` or a chosen name, never by the suffixed spelling, so such a reference used to
+# leave no relocation in the target and the diff charged every symbolic access of the candidate as a wrong address
+# (a 98-instruction HUD setter: the right `table[i].field` form scored 630 against 335 for integer literals).
+_SEGMENT_SUFFIXED = re.compile(r"^(?:func|D|B|jtbl|RO|STR|FLT|DBL|bss|data)_([0-9A-Fa-f]{8})_[A-Za-z0-9_]+$")
 _JUMPS = {"jal", "j"}
 # Bytes a load or store moves, by opcode (lwl/lwr/swl/swr read parts of words, so they don't say)
 _WIDTH = {0x20: 1, 0x24: 1, 0x28: 1, 0x21: 2, 0x25: 2, 0x29: 2, 0x23: 4, 0x27: 4, 0x2B: 4, 0x31: 4, 0x39: 4, 0x32: 4,
@@ -126,6 +131,8 @@ def target_from_split(fn: RomFunction, resolve: Callable[[str], int | None], big
         if m:
             kind, sym, sign, num = m.groups()
             base = resolve(sym)
+            if base is None:
+                base = _segment_suffixed(sym, kind, ln.word, num, sign)
             if base is not None:
                 addend = (int(num, 0) if num else 0) * (-1 if sign == "-" else 1)
                 address = (base + addend) & 0xffffffff
@@ -149,6 +156,24 @@ def target_from_split(fn: RomFunction, resolve: Callable[[str], int | None], big
                     addr = ((ln.vram + 4) & 0xF0000000) | ((ln.word & 0x03FFFFFF) << 2)
             relocs.append((off, R_MIPS_26, addr))
     return RomTarget(fn.name, fn.vram, code, relocs, big_endian, gp)
+
+
+def _segment_suffixed(sym: str, kind: str, word: int, num: str | None, sign: str | None) -> int | None:
+    """The address a segment-suffixed automatic name spells, when the instruction's own immediate agrees with it.
+
+    The name alone could be a user's (`D_80012340_backup`), so the half the instruction holds has to say the same
+    address: a `%hi` its rounded upper half, a `%lo` its lower half. Masked low addends are proven later, as for
+    every other name."""
+    m = _SEGMENT_SUFFIXED.match(sym)
+    if m is None:
+        return None
+    base = int(m[1], 16)
+    address = (base + (int(num, 0) if num else 0) * (-1 if sign == "-" else 1)) & 0xFFFFFFFF
+    if kind == "hi":
+        return base if word & 0xFFFF == ((address + 0x8000) >> 16) & 0xFFFF else None
+    if kind == "lo":
+        return base if word & 0xFFFF == address & 0xFFFF else None
+    return None
 
 
 def _adjacent_low_address(high: int, low: int) -> int | None:

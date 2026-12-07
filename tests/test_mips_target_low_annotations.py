@@ -123,3 +123,32 @@ nop
         assert before.linked_code == after.linked_code == code
         assert target.relocs == [(0, 5, ADDRESS)]
         assert target.code == words
+
+
+SUFFIXED = 0x8022874C  # lui $at, 0x8023; lw $a2, -0x78b4($at)
+
+
+def suffixed_function(name='D_8022874C_code_80222D60', words=(0x3c018023, 0x8c26874c)):
+    lines = [split.AsmLine(0, 0x80001000, words[0], 'lui', f'$at, %hi({name})'),
+             split.AsmLine(4, 0x80001004, words[1], 'lw', f'$a2, %lo({name})($at)')]
+    return split.RomFunction('example', 0x80001000, 0, 'code', lines, Path('example.s'))
+
+
+def test_segment_suffixed_automatic_name_gives_the_target_its_relocations():
+    """splat's `D_8022874C_code_80222D60` (a datum of a named segment) is no name of the symbol table; the reference
+    still has to be a relocation, or every symbolic access of a candidate is charged as a wrong address."""
+    target = match.target_from_split(suffixed_function(), {}.get)
+    assert target.relocs == [(0, 5, SUFFIXED), (4, 6, SUFFIXED)]
+    symbols = SymbolTable([Symbol('setupEntries', SUFFIXED - 0x18, 0x180)])
+    shown = match.canonical_target(target, symbols).relocs
+    assert [(r.symbol, r.type) for r in shown] == [('setupEntries', 5), ('setupEntries', 6)]
+
+
+@pytest.mark.parametrize('name,words,relocs', [
+    # the name says another address than the low half holds (the shared upper half can't tell them apart)
+    ('D_80228750_code_80222D60', (0x3c018023, 0x8c26874c), [(0, 5, 0x80228750)]),
+    ('D_8022874C_code_80222D60', (0x3c018024, 0x8c26874c), [(4, 6, SUFFIXED)]),  # a wrong upper half
+    ('D_8022874C', (0x3c018023, 0x8c26874c), []),  # unsuffixed names are the symbol table's to resolve
+])
+def test_segment_suffixed_name_needs_the_instruction_to_agree(name, words, relocs):
+    assert match.target_from_split(suffixed_function(name, words), {}.get).relocs == relocs
