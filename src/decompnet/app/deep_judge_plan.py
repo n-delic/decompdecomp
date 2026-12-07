@@ -231,11 +231,13 @@ def _project_inputs(net, proj, fn, processor: str, symbols) -> tuple[dict, str]:
 
 def clear_caches():
     """Drop in-memory caches (for tests); keeps on-disk dirs until process exit so active turns are unaffected."""
+    from . import context_trim
     with _INCLUDE_LOCK:
         _BASE_INCLUDE_CACHE.clear()
         _INCLUDE_CACHE.clear()
     with _INPUTS_LOCK:
         _INPUTS_CACHE.clear()
+    context_trim.clear_cache()
 
 
 def _declined(why):
@@ -323,19 +325,32 @@ def prepare(net, slug, name, profile=None):
         _inputs, inputs_json = _project_inputs(net, proj, fn, processor, symbols)
     except (OSError, ValueError, KeyError, TypeError) as error:
         return _declined(f'the project inputs cannot be read ({error})')
+    from . import context_trim
+    fn_dict = dict(fn)
+    meta = json.loads(fn_dict.get('meta') or '{}')
+    naming = meta.get('naming') or {}
+    aliases = {naming.get('original_name'), naming.get('previous_name')}
+    if fn['vram'] is not None:
+        aliases.add(f"func_{fn['vram']:08X}")
+    aliases.discard(None)
+    aliases.discard(fn['name'])
+    staged_header = context_trim.verified_header(
+        invocation,
+        header,
+        project_id=proj['id'],
+        fn_id=fn['id'],
+        fn_name=fn['name'],
+        best_source=fn_dict.get('best_source') or '',
+        asm=fn_dict.get('asm') or '',
+        aliases=aliases,
+        extra_texts=(fn_dict.get('relocs') or '', fn_dict.get('seed') or ''),
+    )
     stage = Path(tempfile.mkdtemp(prefix='deep-judge-'))
     try:
-        include = _staged_include_dir(invocation.include_dirs, header)
+        include = _staged_include_dir(invocation.include_dirs, staged_header)
         intrinsics = importlib.import_module(invocation.intrinsics).header() if invocation.intrinsics else ''
         marker = '\0argv'
         wrapped = compiler._wrap(invocation, stage, [marker])
-        meta = json.loads(dict(fn).get('meta') or '{}')
-        naming = meta.get('naming') or {}
-        aliases = {naming.get('original_name'), naming.get('previous_name')}
-        if fn['vram'] is not None:
-            aliases.add(f"func_{fn['vram']:08X}")
-        aliases.discard(None)
-        aliases.discard(fn['name'])
         plan_target = {**asdict(target), 'code': target.code.hex()}
         direct_steps = None
         if mode == 'none' and invocation.source_extension == 'c':
