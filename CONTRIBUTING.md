@@ -278,7 +278,7 @@ records the folder, and reads it there. Nothing of it is copied, downloaded or p
    **Several copies.** Setup records any number of copies of a kit (a manifest's `folders`; `Remove` forgets one, the
    files stay), each checked when added, so a user with two XDKs or a Visual C++ 6.0 and a 2008 has both. Nothing
    in a part may assume one copy: `compilers(folder)` reads that copy only, and its `version` name must be unique
-   per copy (`xdk-3911`, `own-9.0.30729`: configure.py `--own` takes any name, and a project stores
+   per copy (`xdk-3911`, `own-15.0.30729`: configure.py `--own` takes any name, and a project stores
    `MSVC/<name>`). `kits.folders(id)` lists the copies, `kits.compilers(ids)` the compilers of all of them.
 3. **Register it** in `_registry` at the end of `kits/__init__.py`. It shows in Setup as a toolchain of kind
    "local" (`toolchains.registry` adds it); it needs no entry in `toolchains.toml`.
