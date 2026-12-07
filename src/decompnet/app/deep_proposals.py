@@ -143,7 +143,8 @@ class Worker:
                 how=self.how_it_ended()
                 log.warning('Proposal worker %s stopped during a request (%s)',self.process.pid,how)
                 raise self.stopped(how)
-            result = json.loads(line)
+            from .proposal_wire import expand
+            result = expand(json.loads(line))
             if 'error' in result:
                 raise NetworkError('Local proposal generation failed: '+result['error'])
             from .repair_generation import report_cut_off

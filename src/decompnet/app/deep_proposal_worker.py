@@ -16,7 +16,7 @@ def ask(op, *args):
 def main():
     from decompnet import compile_timing, thread_cpu
     thread_cpu.start_worker('proposal')  # where the repair library's CPU goes: logs/thread-cpu-proposal-<pid>.log
-    from decompnet.app import draft_repairs, rules_signature  # noqa: F401  (the cheaper rules.signature)
+    from decompnet.app import draft_repairs, proposal_wire, rules_signature  # noqa: F401  (the cheaper rules.signature)
     from decompnet.app.repair_generation import PARTITION, SKIP_STAGES, cut_off, session
     cache_owner = SimpleNamespace()
     background = False
@@ -62,9 +62,13 @@ def main():
                 SKIP_STAGES.reset(skipped)
             thread_cpu.count('calls' if call else 'proposal_requests')
             thread_cpu.count('candidates', len(choices))
-            result = {'candidates':[(source,labels.get(source,'')) for source in choices],'timings':counts.values,'cut_off':cut_off()}
             aliases = [(source, labels.names(source)) for source in choices if source in labels]
-            result['aliases'] = [(source, families) for source, families in aliases if len(families) > 1]
+            # the request's source once and each candidate as a splice of it (proposal_wire.py): Worker.run expands them
+            base = args[0] if args and isinstance(args[0], str) else ''
+            with thread_cpu.timed('pack'):
+                result = proposal_wire.encode(base, [(source,labels.get(source,'')) for source in choices],
+                                              [(source, families) for source, families in aliases if len(families) > 1])
+            result.update(timings=counts.values, cut_off=cut_off())
             if call:
                 result['value'] = value
             if state is not None:

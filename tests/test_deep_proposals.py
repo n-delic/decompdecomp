@@ -315,6 +315,21 @@ def test_the_child_skips_a_stage_it_was_told_to_and_says_which_stage_it_is_in(mo
     os.close(rg._MARKER[0])
 
 
+def test_a_stage_marked_in_memory_is_in_the_file_after_the_child_is_killed(tmp_path):
+    """The stage file is a shared mapping, not written with a system call: a SIGKILL (the memory cap) must not lose it."""
+    import os
+    import signal
+    import subprocess
+    import sys
+    marker = tmp_path / 'stage'
+    marker.write_bytes(b'')
+    code = ('import os,signal;from decompnet.app import repair_generation as rg;'
+            'rg._mark(["outer.stage","inner.stage"]);rg._mark(["outer.stage","inner.stage"]);os.kill(os.getpid(),signal.SIGKILL)')
+    done = subprocess.run([sys.executable, '-c', code], env={**os.environ, 'DECOMP_PROPOSAL_STAGE_FILE': str(marker)})
+    assert done.returncode == -signal.SIGKILL
+    assert marker.read_bytes().strip(b'\0') == b'inner.stage'
+
+
 def test_crashes_skip_a_stage_only_when_it_is_blamed_twice_and_give_up_empty():
     from decompnet.app import proposal_crashes as pc
     pc.KNOWN.clear()
@@ -364,14 +379,14 @@ def test_the_worker_times_decoding_generation_and_encoding_of_a_request(tmp_path
     script = Path(deep_proposals.__file__).with_name('deep_proposal_worker.py')
     done = subprocess.run([sys.executable, str(script)], input=json.dumps([args, kwargs]).encode() + b'\n', env=env,
                           capture_output=True, timeout=60)
-    assert done.returncode == 0 and json.loads(done.stdout)['candidates']
+    assert done.returncode == 0 and json.loads(done.stdout)['edits']
     reports = list((tmp_path / '.decomp' / 'logs').glob('thread-cpu-proposal-*.json'))
     if not reports:
         pytest.skip('no per-thread CPU reader on this system')
     counts = json.loads(reports[0].read_text())['counts']
     assert counts['requests'] == 1 and counts['proposal_requests'] == 1 and counts['candidates'] >= 1
     assert counts['request_bytes'] > 0 and counts['result_bytes'] > counts['request_bytes']
-    assert all(counts[name] >= 0 for name in ('decode_us', 'generate_us', 'encode_us', 'write_us'))
+    assert all(counts[name] >= 0 for name in ('decode_us', 'generate_us', 'pack_us', 'encode_us', 'write_us'))
     assert counts['generate_us'] > 0
 
 
