@@ -58,8 +58,22 @@ def test_plan_routes_only_what_the_worker_runs_in_rust(monkeypatch):
     assert rust_generate.plan(json.dumps([[source, 'f', 'mips', '', []], {}]).encode()) is None
 
 
-def test_route_merges_the_python_remainder_in_order(monkeypatch):
+def test_mode_defaults_to_on_and_supports_opt_out_and_parity(monkeypatch):
+    monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)
+    assert rust_generate.mode() == 'on'
+    monkeypatch.setenv('DECOMP_RUST_GENERATE', '')
+    assert rust_generate.mode() == 'on'
     monkeypatch.setenv('DECOMP_RUST_GENERATE', 'on')
+    assert rust_generate.mode() == 'on'
+    monkeypatch.setenv('DECOMP_RUST_GENERATE', 'parity')
+    assert rust_generate.mode() == 'parity'
+    for disabled in ('off', 'OFF', '0', 'false', 'False', 'no', ' NO '):
+        monkeypatch.setenv('DECOMP_RUST_GENERATE', disabled)
+        assert rust_generate.mode() == ''
+
+
+def test_route_merges_the_python_remainder_in_order(monkeypatch):
+    monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)  # on by default
     request = _batch([('a', (), {}), ('b', (), {}), ('c', (), {})])
     monkeypatch.setattr(rust_generate, 'plan', lambda _request: (
         [['a', [], {}], ['b', [], {}], ['c', [], {}]], {'_call': 'batch'}, False, {0: {}, 2: {}}))
@@ -80,8 +94,150 @@ def test_route_merges_the_python_remainder_in_order(monkeypatch):
     assert asked == [['a', 'b', 'c']]  # parity: the whole request in Python, and its answer returned
     assert result['value'][0] == [['fa', 'A']]
     assert rust_generate.stats().get('parity_differences', 0) == before
-    monkeypatch.delenv('DECOMP_RUST_GENERATE')
-    assert rust_generate.route(request, python, lambda: None) is None  # off by default
+    monkeypatch.setenv('DECOMP_RUST_GENERATE', 'off')
+    assert rust_generate.route(request, python, lambda: None) is None
+
+
+def test_pool_work_and_worker_batch_do_not_spawn_python_worker_when_rust_answers_all(monkeypatch):
+    import threading
+
+    from decompnet.app import deep_proposals
+    monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)
+    monkeypatch.setattr(draft_repairs, '_IDLE_WORKERS', [])
+    spawned = []
+
+    class FakeWorker:
+        def __init__(self):
+            self.closed = threading.Event()
+            spawned.append(self)
+
+        def run(self, payload, check, handlers=None):
+            args, _kwargs = json.loads(payload)
+            return {'value': [[['py_' + item[0], item[0].upper()]] for item in args]}
+
+        def close(self):
+            self.closed.set()
+
+    monkeypatch.setattr(deep_proposals, 'Worker', FakeWorker)
+    request = _batch([('a', (), {}), ('b', (), {})])
+    monkeypatch.setattr(rust_generate, 'plan', lambda _request: (
+        [['a', [], {}], ['b', [], {}]], {'_call': 'batch'}, False, {0: {}, 1: {}}))
+    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: {0: [['ra', 'A']], 1: [['rb', 'B']]})
+
+    pool = deep_proposals.Pool(2)
+    try:
+        assert pool.work(request, lambda: None)['value'] == [[['ra', 'A']], [['rb', 'B']]]
+        assert spawned == [] and pool.workers == []
+    finally:
+        pool.close()
+
+    assert draft_repairs._worker_batch(request, lambda: None)['value'] == [[['ra', 'A']], [['rb', 'B']]]
+    assert spawned == []
+
+    # Partial Rust answer: lazily spawns a single Python worker only for the remainder and merges in order.
+    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: {0: [['ra', 'A']]})
+    pool = deep_proposals.Pool(2)
+    try:
+        assert pool.work(request, lambda: None)['value'] == [[['ra', 'A']], [['py_b', 'B']]]
+        assert len(spawned) == 1
+    finally:
+        pool.close()
+
+    spawned.clear()
+    monkeypatch.setattr(draft_repairs, '_IDLE_WORKERS', [])
+    assert draft_repairs._worker_batch(request, lambda: None)['value'] == [[['ra', 'A']], [['py_b', 'B']]]
+    assert len(spawned) == 1
+    for worker in draft_repairs._IDLE_WORKERS:
+        worker.close()
+    draft_repairs._IDLE_WORKERS.clear()
+
+
+def test_fallbacks_cancellation_recursion_and_fast_path(monkeypatch):
+    import threading
+
+    from decompnet.app import deep_proposals, rust_permuter
+    monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)
+
+    # Fast-path: draft passes and non-_call payloads skip json.loads completely.
+    monkeypatch.setattr(rust_generate.json, 'loads', lambda _raw: (_ for _ in ()).throw(AssertionError('should not parse')))
+    assert rust_generate.plan(b'[["int f(){}", "f", "mips", "", []], {}]') is None
+    assert rust_generate.plan(b'{}') is None
+    assert rust_generate.plan(b'Ppickled-offload') is None
+    monkeypatch.undo()
+    monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)
+
+    request = _batch([('a', (), {})])
+    plan_calls = []
+
+    def fake_plan(_request):
+        plan_calls.append(1)
+        return ([['a', [], {}]], {'_call': 'batch'}, False, {0: {'kind': 'run', 'module': 'm', 'context': {}}})
+
+    monkeypatch.setattr(rust_generate, 'plan', fake_plan)
+
+    # 1. Missing library -> clean fallback to Python without double-routing.
+    monkeypatch.setattr(rust_generate, '_library', lambda: None)
+    assert rust_generate._ask({0: {}}, lambda: None) is None
+
+    # 2. Unavailable generate_server -> clean fallback to Python (single plan call, not repeated in Worker.run).
+    monkeypatch.setattr(rust_generate, '_library', lambda: '/fake/lib.so')
+    monkeypatch.setattr(rust_permuter, 'generate_server', lambda: None)
+    spawned = []
+
+    class FakeWorker:
+        def __init__(self):
+            self.closed = threading.Event()
+            spawned.append(self)
+
+        def run(self, payload, check, handlers=None):
+            return {'value': [[['py', 'A']]]}
+
+        def close(self):
+            self.closed.set()
+
+    monkeypatch.setattr(deep_proposals, 'Worker', FakeWorker)
+    plan_calls.clear()
+    pool = deep_proposals.Pool(1)
+    try:
+        assert pool.work(request, lambda: None)['value'] == [[['py', 'A']]]
+        assert len(spawned) == 1 and len(plan_calls) == 1
+    finally:
+        pool.close()
+
+    # 3. All calls answered unsupported -> clean fallback to Python.
+    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: {})
+    assert rust_generate.route(request, lambda _part: {'value': []}, lambda: None) is None
+
+    # 4. Cancellation during Rust generation propagates without spawning a Python worker.
+    spawned.clear()
+
+    def cancelled_ask(routed, check):
+        check()
+        return {0: []}
+
+    monkeypatch.setattr(rust_generate, '_ask', cancelled_ask)
+    pool = deep_proposals.Pool(1)
+    try:
+        with pytest.raises(RuntimeError, match='stop now'):
+            pool.work(request, lambda: (_ for _ in ()).throw(RuntimeError('stop now')))
+        assert spawned == []
+    finally:
+        pool.close()
+
+    # 5. Recursion guard (_INSIDE.active) prevents re-routing and resets after exception.
+    rust_generate._INSIDE.active = True
+    try:
+        assert rust_generate.route(request, lambda _part: {'value': []}, lambda: None) is None
+    finally:
+        rust_generate._INSIDE.active = False
+
+    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: {0: [['ra', 'A']]})
+    monkeypatch.setattr(rust_generate, 'plan', lambda _request: (
+        [['a', [], {}], ['b', [], {}]], {'_call': 'batch'}, False, {0: {}}))
+    with pytest.raises(RuntimeError, match='boom'):
+        rust_generate.route(_batch([('a', (), {}), ('b', (), {})]),
+                            lambda _part: (_ for _ in ()).throw(RuntimeError('boom')), lambda: None)
+    assert getattr(rust_generate._INSIDE, 'active', False) is False
 
 
 @pytest.fixture
@@ -114,7 +270,7 @@ def _rust_ready():
 def test_rust_answers_equal_the_python_worker_on_demo_functions(demo, arch, monkeypatch, lanes):
     """Every call the lane process answers gives exactly the candidate list (families, sources, order) the Python worker gives."""
     _rust_ready()
-    monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)
+    monkeypatch.setenv('DECOMP_RUST_GENERATE', 'off')
     source, names = _functions(demo)
     answered = children = 0
     for name in names:
@@ -134,13 +290,13 @@ def test_rust_answers_equal_the_python_worker_on_demo_functions(demo, arch, monk
 
 
 def test_generation_calls_library_is_unchanged_when_routed(monkeypatch, lanes):
-    """The Deep Permuter's local lane gets the same answer with the routing on as with it off."""
+    """The Deep Permuter's local lane gets the same answer with the default routing as with it off."""
     _rust_ready()
     source, names = _functions('demo-n64')
     calls = _calls(source, names[0], 'mips')
-    monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)
+    monkeypatch.setenv('DECOMP_RUST_GENERATE', 'off')
     plain = generation_calls.library(calls)
-    monkeypatch.setenv('DECOMP_RUST_GENERATE', 'on')
+    monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)
     before = rust_generate.stats().get('rust_calls', 0)
     assert generation_calls.library(calls) == plain
     assert rust_generate.stats().get('rust_calls', 0) > before

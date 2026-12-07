@@ -88,9 +88,6 @@ class Worker:
         return error
 
     def run(self, request, check, handlers=None):
-        from . import rust_generate  # (opt-in, DECOMP_RUST_GENERATE: library calls the Rust lane process answers)
-        if (routed := rust_generate.route(request, lambda part: self.run(part, check, handlers), check)) is not None:
-            return routed
         write_errors = []
         self.input_lock = threading.Lock()
 
@@ -199,34 +196,42 @@ class Pool:
                 check_owner()
                 if self.stop.is_set():raise RuntimeError('Proposal generation stopped')
                 check()
-            crashes = Crashes(request)
-            while True:
-                # A worker per *thread* leaked: the executor lends its threads back after a few idle seconds and
-                # borrows others, so every new thread started a process (~50 MB each) and the old ones stayed up
-                # until the pool closed: hundreds of them, tens of GB, in half an hour of a deep search.
-                with self.lock:
-                    worker = None
-                    while self.idle and worker is None:
-                        worker = self.idle.pop()
-                        if worker.closed.is_set():worker = None
-                if worker is None:
-                    worker = Worker()
+
+            def run_python(part):
+                crashes = Crashes(part)
+                while True:
+                    # A worker per *thread* leaked: the executor lends its threads back after a few idle seconds and
+                    # borrows others, so every new thread started a process (~50 MB each) and the old ones stayed up
+                    # until the pool closed: hundreds of them, tens of GB, in half an hour of a deep search.
                     with self.lock:
-                        self.workers = [w for w in self.workers if not w.closed.is_set()]+[worker]
-                try:
-                    result = worker.run(crashes.request(),checkpoint)
-                except WorkerStopped as error:  # (run closed it: the next try starts a fresh one)
-                    if not crashes.crashed(error):return crashes.empty()
-                    log.info('Asking a fresh proposal worker again (%d lost)',crashes.lost)
-                    continue
-                with self.lock:
-                    if not self.stop.is_set() and not worker.closed.is_set():
-                        worker.idle_since=time.monotonic()
-                        self.idle.append(worker)
-                        self._watch_idle()
-                        return result
-                worker.close()
-                return result
+                        worker = None
+                        while self.idle and worker is None:
+                            worker = self.idle.pop()
+                            if worker.closed.is_set():worker = None
+                    if worker is None:
+                        worker = Worker()
+                        with self.lock:
+                            self.workers = [w for w in self.workers if not w.closed.is_set()]+[worker]
+                    try:
+                        result = worker.run(crashes.request(),checkpoint)
+                    except WorkerStopped as error:  # (run closed it: the next try starts a fresh one)
+                        if not crashes.crashed(error):return crashes.empty()
+                        log.info('Asking a fresh proposal worker again (%d lost)',crashes.lost)
+                        continue
+                    with self.lock:
+                        if not self.stop.is_set() and not worker.closed.is_set():
+                            worker.idle_since=time.monotonic()
+                            self.idle.append(worker)
+                            self._watch_idle()
+                            return result
+                    worker.close()
+                    return result
+
+            checkpoint()
+            from . import rust_generate
+            if (routed := rust_generate.route(request, run_python, checkpoint)) is not None:
+                return routed
+            return run_python(request)
         finally:
             with self.lock:self.running -= 1
 

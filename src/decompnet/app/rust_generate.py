@@ -1,4 +1,4 @@
-"""Proposal calls answered by the Rust lane process instead of the Python proposal worker (opt-in, `DECOMP_RUST_GENERATE`).
+"""Proposal calls answered by the Rust lane process instead of the Python proposal worker (default on, `DECOMP_RUST_GENERATE`).
 
 The proposal worker (deep_proposal_worker.py) runs two kinds of request: a draft pass (`draft_repairs.variants`, hundreds of
 hand-ordered families, some of them still app-side Python) and a list of library calls (`generation_calls.library`: the Deep
@@ -12,8 +12,8 @@ is routed here, and only its calls that the worker itself would answer with deco
 Everything else (app-side families, callbacks to the project, a draft pass) stays with the Python worker, which is also asked
 for any call the Rust answered `unsupported`; the answers are merged back in the request's order.
 
-`DECOMP_RUST_GENERATE`: `off` (default), `on` (route), `parity` (route and also run the whole request in Python, return the
-Python answer, and count and log every call whose answers differ: `stats()`)."""
+`DECOMP_RUST_GENERATE`: `on` (default), `off` (`0`/`false`/`no`: keep in Python), `parity` (route and also run the whole request
+in Python, return the Python answer, and count and log every call whose answers differ: `stats()`)."""
 import json
 import logging
 import os
@@ -22,7 +22,7 @@ from collections import Counter
 from importlib import import_module
 
 log = logging.getLogger('decompdecomp')
-MODES = ('on', 'parity')
+DISABLED = ('0', 'off', 'false', 'no')
 TIMEOUT = float(os.environ.get('DECOMP_RUST_GENERATE_SECONDS') or 300)
 STATS = Counter()
 _LOCK = threading.Lock()
@@ -31,7 +31,9 @@ _INSIDE = threading.local()  # set while the Python remainder of a routed reques
 
 def mode():
     value = os.environ.get('DECOMP_RUST_GENERATE', '').strip().lower()
-    return value if value in MODES else ''
+    if value in DISABLED:
+        return ''
+    return 'parity' if value == 'parity' else 'on'
 
 
 def stats():
@@ -109,17 +111,29 @@ def resolve(name, args, kwargs):
 
 def plan(request):
     """(calls, kwargs, single, {index: Rust call}) of a worker request (its JSON bytes), or None when nothing in it is routed."""
+    if isinstance(request, (bytes, bytearray)):
+        if b'"_call"' not in request:
+            return None
+    elif isinstance(request, str):
+        if '"_call"' not in request:
+            return None
+    else:
+        return None
     try:
         args, kwargs = json.loads(request)
     except (ValueError, TypeError):
+        return None
+    if not isinstance(kwargs, dict):
         return None
     call = kwargs.get('_call')
     if not call or kwargs.get('_generation') is not None:
         return None
     single = call != 'batch'
-    calls = [[call, args, {key: value for key, value in kwargs.items() if not key.startswith('_') or key == '_callbacks'}]] if single \
-        else [list(item) + [{}] * (3 - len(item)) for item in args]
+    if not single and not isinstance(args, list):
+        return None
     try:
+        calls = [[call, args, {key: value for key, value in kwargs.items() if not key.startswith('_') or key == '_callbacks'}]] if single \
+            else [list(item) + [{}] * (3 - len(item)) for item in args]
         from . import draft_repairs  # noqa: F401  (installs the Rust twins as the worker does)
         routed = {index: rust for index, (name, call_args, call_kwargs) in enumerate(calls)
                   if (rust := resolve(name, list(call_args), dict(call_kwargs))) is not None}
@@ -133,7 +147,7 @@ def _library():
     try:
         from decomprepair import _rust_core
         path = _rust_core._find_library()
-    except ImportError:
+    except (ImportError, AttributeError, OSError):
         return None
     return str(path) if path else None
 
@@ -165,7 +179,8 @@ def _result(value):
 def route(request, run, check):
     """The worker's answer to `request` with its Rust calls answered by the lane process, or None (the caller asks the worker as
     always). `run(request)` asks the Python worker (for what is left over, or the whole request in parity mode)."""
-    if not mode() or getattr(_INSIDE, 'active', False):
+    current = mode()
+    if not current or getattr(_INSIDE, 'active', False):
         return None
     planned = plan(request)
     if planned is None:
@@ -176,7 +191,7 @@ def route(request, run, check):
         return None
     _INSIDE.active = True
     try:
-        if mode() == 'parity':
+        if current == 'parity':
             python = run(request)
             values = [python.get('value')] if single else list(python.get('value') or ())
             differences = [index for index, value in answered.items() if index >= len(values) or values[index] != value]

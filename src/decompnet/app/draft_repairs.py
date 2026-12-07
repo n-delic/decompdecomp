@@ -507,47 +507,53 @@ def pairs(texts, labels):
 def _worker_batch(request, check, handlers=None):
     import time
 
-    from . import library_skew
+    from . import library_skew, rust_generate
     from .deep_proposals import Worker, WorkerStopped, log
     from .proposal_crashes import Crashes
 
     library_skew.ensure()
     check()
-    while not _WORKER_SLOTS.acquire(timeout=0.05):
-        check()
-    try:
-        now = time.monotonic()
-        with _IDLE_LOCK:
-            stale = [worker for worker in _IDLE_WORKERS
-                     if now - worker.idle_since > IDLE_WORKER_SECONDS or getattr(worker, 'epoch', 0) != library_skew.EPOCH]
-            _IDLE_WORKERS[:] = [worker for worker in _IDLE_WORKERS if worker not in stale]
-            worker = _IDLE_WORKERS.pop() if _IDLE_WORKERS else None
-        for expired in stale:
-            expired.close()
-        if worker is None or worker.closed.is_set():
-            worker = Worker()
-            worker.epoch = library_skew.EPOCH
-        crashes = Crashes(request)
-        while True:
-            try:
-                result = worker.run(crashes.request(), check, handlers)
-                break
-            except WorkerStopped as error:  # it ended mid-request (generation is pure): ask a fresh one, skipping
-                # the repair that kept killing it (proposal_crashes.py); a request that still can't be answered is empty
-                if not crashes.crashed(error):
-                    return crashes.empty()
-                log.info('Asking a fresh proposal worker again (%d lost)', crashes.lost)
+
+    def run_python(part):
+        while not _WORKER_SLOTS.acquire(timeout=0.05):
+            check()
+        try:
+            now = time.monotonic()
+            with _IDLE_LOCK:
+                stale = [worker for worker in _IDLE_WORKERS
+                         if now - worker.idle_since > IDLE_WORKER_SECONDS or getattr(worker, 'epoch', 0) != library_skew.EPOCH]
+                _IDLE_WORKERS[:] = [worker for worker in _IDLE_WORKERS if worker not in stale]
+                worker = _IDLE_WORKERS.pop() if _IDLE_WORKERS else None
+            for expired in stale:
+                expired.close()
+            if worker is None or worker.closed.is_set():
                 worker = Worker()
                 worker.epoch = library_skew.EPOCH
-        with _IDLE_LOCK:
-            worker.idle_since = time.monotonic()
-            if getattr(worker, 'epoch', 0) == library_skew.EPOCH:
-                _IDLE_WORKERS.append(worker)
-            else:
-                worker.close()  # started before the library was reloaded
-        return result
-    finally:
-        _WORKER_SLOTS.release()
+            crashes = Crashes(part)
+            while True:
+                try:
+                    result = worker.run(crashes.request(), check, handlers)
+                    break
+                except WorkerStopped as error:  # it ended mid-request (generation is pure): ask a fresh one, skipping
+                    # the repair that kept killing it (proposal_crashes.py); a request that still can't be answered is empty
+                    if not crashes.crashed(error):
+                        return crashes.empty()
+                    log.info('Asking a fresh proposal worker again (%d lost)', crashes.lost)
+                    worker = Worker()
+                    worker.epoch = library_skew.EPOCH
+            with _IDLE_LOCK:
+                worker.idle_since = time.monotonic()
+                if getattr(worker, 'epoch', 0) == library_skew.EPOCH:
+                    _IDLE_WORKERS.append(worker)
+                else:
+                    worker.close()  # started before the library was reloaded
+            return result
+        finally:
+            _WORKER_SLOTS.release()
+
+    if (routed := rust_generate.route(request, run_python, check)) is not None:
+        return routed
+    return run_python(request)
 
 
 def _in_worker(source, name, arch, asm, flags, labels, kwargs):
