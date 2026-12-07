@@ -187,6 +187,42 @@ def test_linked_report_uses_verified_c_and_counts_one_function_per_export_entry(
     assert [fn['name'] for fn in assembly['functions']] == ['assembly']
 
 
+def test_linked_report_counts_what_the_app_counts_not_the_exports_stale_extents():
+    """A complete N64 game's report said 82.8%: the export's build.json still listed padding archived since, a
+    matched function under the extent that held its trimmed padding, a match whose C the standalone check kept out
+    and assembly set aside. The report now takes the app's live functions, names and verdicts."""
+    import sqlite3
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    db.execute('CREATE TABLE functions(project_id, name, rom_offset, size, status, gone_mark, aside_mark)')
+    db.executemany('INSERT INTO functions VALUES (1,?,?,?,?,?,?)', [
+        ('func_100', 0x100, 0xC, 'open', 1, None),         # padding archived (gone)
+        ('drawFrame', 0x10C, 0x44, 'matched', None, None),  # matched after its padding was trimmed off
+        ('kept_asm', 0x200, 0x20, 'matched', None, None),   # matched, export kept its assembly
+        ('osSdk', 0x300, 0x40, 'asm', None, None),          # proven SDK, set aside
+        ('libOpen', 0x400, 0x10, 'open', None, 'library'),  # library set aside, not done: off the total
+    ])
+
+    class Store:
+        def all(self, sql, *args):
+            return db.execute(sql, args).fetchall()
+
+    functions = bytematch.app_functions(Store(), {'id': 1})
+    entries = [('func_100', 0x100, 0x50, None), ('kept_asm', 0x200, 0x20, None), ('osSdk', 0x300, 0x40, None),
+               ('libOpen', 0x400, 0x10, None), ('data_500', 0x500, 0x30, None)]
+    manifest = {'functions': [{'seg': 'main', 'name': n, 'rom': r, 'vram': r, **({'c': c} if c else {})}
+                              for n, r, _, c in entries]}
+    report = {'units': [{'name': f'main/{n}', 'functions': [{'name': n, 'size': str(s)}]} for n, _, s, _ in entries]}
+    result = bytematch.linked_report(report, manifest, kinds={}, functions=functions)
+
+    assert result['measures']['total_functions'] == result['measures']['matched_functions'] == 3
+    assert result['measures']['matched_functions_percent'] == 100.0
+    assert result['measures']['total_code'] == str(0x44 + 0x20 + 0x40)
+    assert [[fn['name'] for fn in unit['functions']] for unit in result['units']] == [
+        ['drawFrame'], ['kept_asm'], ['osSdk']]
+    assert all(unit['metadata']['complete'] for unit in result['units'])
+
+
 def test_sdk_category_requires_exact_export_identity_and_assembly():
     functions = [
         {'seg': 'game', 'name': 'matched', 'vram': 100, 'rom': 10, 'c': 'src/matched.c'},

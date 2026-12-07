@@ -136,8 +136,31 @@ def _code_measures(measures: dict, units: list[dict]) -> None:
     )
 
 
-def linked_report(report: dict, manifest: dict, sdk_entries=None, *, kinds=None) -> dict:
-    """Use verified linked C and the export's function boundaries for its per-entry objdiff units."""
+def app_functions(store, proj) -> list[dict]:
+    """The project's functions as the app counts them, for `linked_report`: each one's ROM extent, current name and
+    whether it is done. The export's build.json keeps the extents it was made with, so on its own the report counted
+    padding and data archived since (gone), the padding a boundary review trimmed off a matched function, and
+    functions whose C the standalone build check kept out, while the app called the game complete."""
+    from ..network import GAME_CODE, IN_BUILD
+    rows = store.all(f"""SELECT name, rom_offset, size, status, {GAME_CODE} AS game FROM functions
+        WHERE project_id=? AND {IN_BUILD} AND rom_offset IS NOT NULL AND size > 0""", proj['id'])
+    # Matched, or set aside as assembly (proven SDK, hand-written, the agents' verdict): its bytes are the original's,
+    # and the app's completion no longer waits on it. Library code set aside but not done is off the app's total.
+    return [{'name': row['name'], 'rom': row['rom_offset'], 'size': row['size'],
+             'state': 'complete' if row['status'] in ('matched', 'asm') else 'open' if row['game'] else 'excluded'}
+            for row in rows]
+
+
+def _app_extents(unit_rom: int, size: int, functions) -> list[dict]:
+    return [fn for fn in functions if unit_rom <= fn['rom'] < unit_rom + size]
+
+
+def linked_report(report: dict, manifest: dict, sdk_entries=None, *, kinds=None, functions=None) -> dict:
+    """Use verified linked C and the export's function boundaries for its per-entry objdiff units.
+
+    `functions` (`app_functions`) makes the report agree with the app: a unit holds the app's live functions that
+    start inside it, under their current names and sizes, done as the app judges them; a unit with none (archived
+    padding or data, a stale extent) is dropped."""
     entries = {f"{fn['seg']}/{fn['name']}": fn for fn in manifest['functions']}
     units = report.get('units', [])
     changed = False
@@ -152,6 +175,14 @@ def linked_report(report: dict, manifest: dict, sdk_entries=None, *, kinds=None)
         category = (kinds or {}).get(unit['name'])
         if complete and category != 'sdk':
             category = None
+        app = None
+        if functions is not None and entry and len(primary) == 1 and entry.get('rom') is not None:
+            app = [fn for fn in _app_extents(entry['rom'], int(primary[0]['size']), functions)
+                   if fn['state'] != 'excluded']
+            if not app:
+                changed = True
+                continue
+            category = None if category == 'data' else category
         if category == 'data':
             changed = True
             continue
@@ -169,6 +200,25 @@ def linked_report(report: dict, manifest: dict, sdk_entries=None, *, kinds=None)
             ] + [category]
             unit['metadata'] = metadata
         if len(primary) != 1:
+            continue
+        if app is not None:
+            done = [fn for fn in app if fn['state'] == 'complete']
+            complete = len(done) == len(app)
+            unit['functions'] = [{**primary[0], 'name': fn['name'], 'size': str(fn['size']),
+                                  'address': str(fn['rom'] - entry['rom']),
+                                  'fuzzy_match_percent': 100.0 if fn['state'] == 'complete' else 0.0} for fn in app]
+            metadata = unit.setdefault('metadata', {})
+            metadata['complete'] = complete
+            if entry.get('c'):
+                metadata['source_path'] = entry['c']
+            total = sum(fn['size'] for fn in app)
+            matched = sum(fn['size'] for fn in done)
+            _code_measures(unit.setdefault('measures', {}), [{
+                'total_code': total, 'matched_code': matched, 'complete_code': total if complete else 0,
+                'total_functions': len(app), 'matched_functions': len(done), 'total_units': 1,
+                'complete_units': int(complete), 'fuzzy_match_percent': 100.0 * matched / total,
+            }])
+            changed = True
             continue
         fn = primary[0]
         size = int(fn['size'])
@@ -215,7 +265,8 @@ def linked_report(report: dict, manifest: dict, sdk_entries=None, *, kinds=None)
     return report
 
 
-def generate_report(stage: Path, command, log, *, install=False, verified_manifest=None, sdk_entries=None) -> bytes | None:
+def generate_report(stage: Path, command, log, *, install=False, verified_manifest=None, sdk_entries=None,
+                    functions=None) -> bytes | None:
     """Build objdiff targets and run ``objdiff-cli report generate`` in ``stage``.
 
     Returns the generated ``report.json`` bytes, or ``None`` if ``objdiff-cli`` is
@@ -249,7 +300,7 @@ def generate_report(stage: Path, command, log, *, install=False, verified_manife
     try:
         report = json.loads(output.read_bytes())
         kinds = bytematch_classification.classify(stage, verified_manifest, report.get('units', []), sdk_entries or {})
-        report = linked_report(report, verified_manifest, kinds=kinds)
+        report = linked_report(report, verified_manifest, kinds=kinds, functions=functions)
     except (KeyError, TypeError, ValueError) as error:
         log(f'Skipping ByteMatch report generation: could not reconcile the objdiff report ({error}).')
         return None
