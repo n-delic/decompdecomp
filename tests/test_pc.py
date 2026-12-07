@@ -3737,6 +3737,79 @@ def test_the_games_own_dlls_are_found_and_the_others_left_out_with_why(tmp_path)
     assert scratch_pe.rebase(logic.data, 0x10000000) == (top / "data" / "logic.dll").read_bytes()
     # the names it exports, as C names them
     assert scratch_pe.exports(found[0].pe) == {0x10001000: "Engine_Init", 0x10001010: "Engine_Data"}
+    # its base relocation table lists the same fields, at the address the project gives it (rebase moves what they
+    # hold, not where in the image they are): the DLL's functions refer to each other at that address
+    assert found[0].pe.base_relocations == {0x10001001, 0x10001011}
+    assert logic.base_relocations == {0x10011001, 0x10011011}
+    rows = [_row(0x10011000, 0x10011006), _row(0x10011010, 0x10011016)]
+    assert [f.relocs for f in scratch_pe.analyse(logic, rows)] == [
+        [(1, scratch_pe.DIR32, "_func_10011010", 0)], [(1, scratch_pe.DIR32, "_func_10011000", 0)]]
+
+
+# a function at 0x401000 that reads the word at 0x403000, compares eax with the number 0x00402000 (in the image),
+# masks with 0x403000's address, and returns the address of a byte inside the function at 0x401020; its base
+# relocation table lists the first, third and fourth of these fields (BY_TABLE_RELOCS: offsets in .text)
+BY_TABLE = (bytes.fromhex("a100304000") + bytes.fromhex("3d00204000") + bytes.fromhex("2500304000")
+            + bytes.fromhex("b821104000c3"))
+BY_TABLE_RELOCS = (0x1, 0xB, 0x10)
+BY_TABLE_ROWS = [_row(0x401000, 0x401015), _row(0x401020, 0x401023)]
+
+
+def test_a_program_with_base_relocations_relocates_what_they_list_and_nothing_else(tmp_path):
+    """Every DLL and most programs from Visual C++ 2010 on carry a base relocation table, the exact place of every
+    absolute address in the image: a displacement or immediate gets a relocation exactly where the table lists it. A
+    number that happens to fall in the image (cmp eax, 0x00402000) isn't one any more, so C that writes the number
+    matches; an address the guess left out (a mask's, one inside another function's code) is one. Without a table (most
+    games before then) the guess from the image's range stays. The game still rebuilds byte for byte."""
+    pe = scratch_pe.read_pe(_tiny_program(BY_TABLE.ljust(0x20, b"\x90") + bytes.fromhex("33c0c3"), 0x400000,
+                                          dll=False, relocs=BY_TABLE_RELOCS))
+    assert pe.base_relocations == {0x401001, 0x40100B, 0x401010}
+    found = scratch_pe.analyse(pe, BY_TABLE_ROWS)
+    assert found[0].relocs == [(1, scratch_pe.DIR32, "_D_00403000", 0), (0xB, scratch_pe.DIR32, "_D_00403000", 0),
+                               (0x10, scratch_pe.DIR32, "_D_00401021", 0)]
+    guessed = scratch_pe.read_pe(_tiny_program(BY_TABLE.ljust(0x20, b"\x90") + bytes.fromhex("33c0c3"), 0x400000, dll=False))
+    assert guessed.base_relocations is None
+    assert scratch_pe.analyse(guessed, BY_TABLE_ROWS)[0].relocs == [(1, scratch_pe.DIR32, "_D_00403000", 0),
+                                                                   (6, scratch_pe.DIR32, "_D_00402000", 0)]
+    # a program that says it has no relocations though its table is there (/FIXED): the guess again
+    stripped = _tiny_program(BY_TABLE.ljust(0x20, b"\x90") + bytes.fromhex("33c0c3"), 0x400000, dll=False,
+                             relocs=BY_TABLE_RELOCS, stripped=True)
+    assert scratch_pe.read_pe(stripped).base_relocations is None
+    # the project of it: rebuilt from its objects, identical to the user's copy
+    root = _project(tmp_path, BY_TABLE.ljust(0x20, b"\x90") + bytes.fromhex("33c0c3"), BY_TABLE_ROWS)
+    (root / "orig" / "game.exe").write_bytes(pe.data)
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    info.update(sha1=hashlib.sha1(pe.data).hexdigest(),
+                units={f"text_{f.addr:08X}": [scratch_pe._entry(pe, f)] for f in found})
+    (root / "config" / "game" / "functions.json").write_text(json.dumps(info))
+    _delink(root)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
+def test_a_project_made_before_gets_its_base_relocations_at_reimport(tmp_path):
+    """A project made before decompdecomp read base relocation tables has the guessed relocations: Ghidra's functions
+    are where they were, but Reimport gives each one that isn't matched the table's, and says so. A matched function
+    keeps the ones its C matches with."""
+    code = BY_TABLE.ljust(0x20, b"\x90") + bytes.fromhex("33c0c3")
+    root = _project(tmp_path, code, BY_TABLE_ROWS)
+    pe = scratch_pe.read_pe(_tiny_program(code, 0x400000, dll=False, relocs=BY_TABLE_RELOCS))
+    guessed = scratch_pe.read_pe(_tiny_program(code, 0x400000, dll=False))
+    (root / "orig" / "game.exe").write_bytes(pe.data)
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    info.update(sha1=hashlib.sha1(pe.data).hexdigest(), units={f"text_{f.addr:08X}": [scratch_pe._entry(pe, f)]
+                                                               for f in scratch_pe.analyse(guessed, BY_TABLE_ROWS)})
+    path.write_text(json.dumps(info))
+    said = scratch_pe.reanalyse_program(root, "game", {"": BY_TABLE_ROWS})
+    assert said is not None and "1 with other relocations" in said
+    relocs = json.loads(path.read_text())["units"]["text_00401000"][0]["relocs"]
+    assert [tuple(r) for r in relocs] == scratch_pe.analyse(pe, BY_TABLE_ROWS)[0].relocs
+    # matched: the same project again, the guess kept
+    path.write_text(json.dumps(info))
+    name = info["units"]["text_00401000"][0]["name"]
+    assert scratch_pe.reanalyse_program(root, "game", {"": BY_TABLE_ROWS}, keep={name}) is None
+    was = info["units"]["text_00401000"][0]["relocs"]
+    assert json.loads(path.read_text())["units"]["text_00401000"][0]["relocs"] == was
 
 
 CUT_SHORT_SAYS = "decompdecomp can't start this program: its headers say more than the file holds"
@@ -4372,6 +4445,27 @@ def test_a_64_bit_dll_is_moved_by_its_64_bit_base_relocations():
     pe = scratch_pe.read_pe(moved)
     assert pe.image_base == X64_BASE + 0x10000
     assert struct.unpack("<Q", pe.read(pe.image_base + 0x2000, 8))[0] == X64_BASE + 0x10000 + 0x2100
+
+
+def test_a_64_bit_programs_absolute_addresses_are_its_base_relocations():
+    """A 64-bit program's 64-bit absolute addresses (ADDR64) are where its base relocation table lists them (DIR64):
+    one that is only a number in the image's range isn't relocated, so C that writes the number matches. Without a
+    table the guess from the image's range stays."""
+    code = b"".join(b"\x48\xb8" + struct.pack("<Q", value) for value in (X64_BASE + 0x2000, X64_BASE + 0x2008)) + b"\xc3"
+    data = bytearray(0x200)
+    struct.pack_into("<IIHH", data, 0, 0x1000, 12, 0xA002, 0)  # DIR64 at 0x1002 (and padding)
+    pe = scratch_pe.read_pe(_tiny_exe64(code, bytes(data), {scratch_pe.BASE_RELOCATIONS: (0x2000, 12)}))
+    assert pe.base_relocations == {X64_BASE + 0x1002}
+    assert scratch_pe.analyse(pe, [])[0].relocs == [(2, scratch_pe.ADDR64, "D_140002000", 0)]
+    # a block that says it runs past the table's size is broken: nothing past the table is read
+    cut = bytearray(data)
+    struct.pack_into("<IIHHHH", cut, 0, 0x1000, 16, 0xA002, 0xA00A, 0, 0)
+    broken = scratch_pe.read_pe(_tiny_exe64(code, bytes(cut), {scratch_pe.BASE_RELOCATIONS: (0x2000, 12)}))
+    assert broken.base_relocations == frozenset()
+    guessed = scratch_pe.read_pe(_tiny_exe64(code))
+    assert guessed.base_relocations is None
+    assert scratch_pe.analyse(guessed, [])[0].relocs == [(2, scratch_pe.ADDR64, "D_140002000", 0),
+                                                        (0xC, scratch_pe.ADDR64, "D_140002008", 0)]
 
 
 def test_a_64_bit_programs_classes_come_from_its_rtti_and_code():

@@ -173,6 +173,38 @@ class PE:
         return struct.unpack_from("<II", self.data, at) \
             if self.directories and at + DIRECTORY_BYTES <= len(self.data) else (0, 0)
 
+    @property
+    def fixed(self) -> bool:
+        """Linked /FIXED: its header says it has no base relocations (IMAGE_FILE_RELOCS_STRIPPED), so it can't move,
+        and a table it still has isn't read."""
+        return bool(struct.unpack_from("<H", self.data, _pe_header(self.data) + 4 + CHARACTERISTICS_AT)[0]
+                    & RELOCS_STRIPPED)
+
+    @functools.cached_property
+    def base_relocations(self) -> frozenset[int] | None:
+        """Where the program's base relocation table says an absolute address is: the address of each 32-bit field it
+        moves with the program (HIGHLOW) and of each 64-bit one (DIR64), which every DLL has, and most programs from
+        Visual C++ 2010 on (it made /DYNAMICBASE the default; 2008 turned it on for new projects), and _relocations
+        reads a function's code by. None: no table (a program built without relocations, as most games before then
+        were, or one that says it has none: fixed), so there an address in the code is only guessed to be one. Read
+        once per program: a big one's has hundreds of thousands of entries."""
+        rva, size = self.directory(BASE_RELOCATIONS)
+        at = self.offset(self.image_base + rva) if size else None
+        if at is None or self.fixed:
+            return None
+        end = min(at + size, len(self.data))  # (its blocks stay inside the size its directory gives, and the file)
+        fields: set[int] = set()
+        while at + RELOC_BLOCK_BYTES <= end:
+            page, length = struct.unpack_from("<II", self.data, at)
+            if length < RELOC_BLOCK_BYTES or at + length > end:  # (a broken table stops here)
+                break
+            count = (length - RELOC_BLOCK_BYTES) // 2
+            for entry in struct.unpack_from(f"<{count}H", self.data, at + RELOC_BLOCK_BYTES):
+                if entry >> 12 in (HIGHLOW, DIR64):
+                    fields.add(self.image_base + page + (entry & 0xFFF))
+            at += length
+        return frozenset(fields)
+
     def section_at(self, addr: int) -> Section | None:
         return next((s for s in self.sections if s.va <= addr < s.va + max(s.vsize, s.size)), None)
 
@@ -208,6 +240,9 @@ DIRECTORIES_AT = {PE32_MAGIC: 96, PE32_PLUS_MAGIC: 112}
 DIRECTORY_BYTES = 8  # (address, size)
 EXPORTS, IMPORTS, EXCEPTIONS, BASE_RELOCATIONS = 0, 1, 3, 5  # the data directories this reads (EXCEPTIONS: .pdata)
 DEBUG = 6  # the debug directory, which debuginfo.codeview reads for the program's CodeView record
+# the base relocation table: blocks of a page's address relative to the image base, its size, and 16-bit entries (the
+# type in the top 4 bits, the offset in the page in the rest): HIGHLOW a 32-bit address, DIR64 a 64-bit one
+RELOC_BLOCK_BYTES, HIGHLOW, DIR64 = 8, 3, 10
 SECTION_HEADER_BYTES, SECTION_FLAGS_AT = 40, 36
 CODE_AND_EXECUTABLE = 0x20000020  # IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE
 PE_PROBE_BYTES, PE_HEADERS_BYTES = 0x1000, 0x200  # is_pe reads this much of a file, or the PE header and this much more
@@ -877,9 +912,7 @@ def find_modules(game: Path, main: PE) -> tuple[list[Module], list[tuple[str, st
         while (hit := _overlaps(base, pe.image_size, taken)) is not None:
             base = -(-hit[1] // DLL_GRANULARITY) * DLL_GRANULARITY
         if base != preferred:
-            flags = struct.unpack_from("<H", data, _pe_header(data) + 4 + CHARACTERISTICS_AT)[0]
-            relocations = pe.directory(BASE_RELOCATIONS)
-            if flags & RELOCS_STRIPPED or not relocations[1]:
+            if pe.fixed or not pe.directory(BASE_RELOCATIONS)[1]:
                 left_out.append((rel.as_posix(), NO_ROOM))
                 continue
             pe = read_pe(rebase(data, base))
@@ -1635,13 +1668,23 @@ def _missed(md, at: int, rest: bytes) -> dict:
     return {"entry": at, "end": at + body, "name": "", "source": "DEFAULT", "purge": 0, "convention": "__cdecl"}
 
 
+def _address(pe: PE, table: frozenset[int] | None, field: int, value: int) -> bool:
+    """Whether the 4 bytes of a program's code at `field` hold `value` as an address: its base relocation table says
+    so (PE.base_relocations: exactly the fields it lists, so a constant that happens to fall in the image isn't one
+    and an address a mask or another function's code holds is); a program built without relocations has none (None),
+    and there a value inside the image is taken for one."""
+    return field in table if table is not None else pe.contains(value)
+
+
 def _relocations(md, pe: PE, start: int, code_end: int, end: int, entries: list[int],
                  names: dict[int, str]) -> list[tuple[int, int, str | None, int]]:
     """The relocations of the function from `start` to `end` (its code up to `code_end`, then its jump tables, whose
     entries are at `entries`): what its code says about addresses outside it, by the symbols `names` gives
-    functions' addresses."""
+    functions' addresses. An operand's absolute address is one where the program's base relocation table lists it
+    (every DLL, and most programs from Visual C++ 2010 on); without a table it's guessed from the image's range."""
     if pe.x64:
         return _relocations_x64(md, pe, start, code_end, end, entries, names)
+    table = pe.base_relocations
 
     def symbol(addr: int) -> tuple[str | None, int]:
         if start <= addr < end:
@@ -1664,11 +1707,15 @@ def _relocations(md, pe: PE, start: int, code_end: int, end: int, entries: list[
                 relocs.append((at + ins.size - 4, REL32, name, 0))
             continue
         for op in ins.operands:
-            if op.type == x86.X86_OP_MEM and ins.disp_size == 4 and pe.contains(op.mem.disp & 0xFFFFFFFF):
+            if op.type == x86.X86_OP_MEM and ins.disp_size == 4 and \
+                    _address(pe, table, ins.address + ins.disp_offset, op.mem.disp & 0xFFFFFFFF):
                 name, addend = symbol(op.mem.disp & 0xFFFFFFFF)
                 relocs.append((at + ins.disp_offset, DIR32, name, addend))
-            elif op.type == x86.X86_OP_IMM and ins.imm_size == 4 and pe.contains(op.imm & 0xFFFFFFFF) \
-                    and ins.id not in _MASKS and not _mid_code(pe, op.imm & 0xFFFFFFFF, names, start, end):
+            elif op.type == x86.X86_OP_IMM and ins.imm_size == 4 and \
+                    _address(pe, table, ins.address + ins.imm_offset, op.imm & 0xFFFFFFFF) and \
+                    (table is not None or ins.id not in _MASKS and not _mid_code(pe, op.imm & 0xFFFFFFFF, names, start, end)):
+                # (guessed addresses only: a mask's immediate is a number even when it equals one, and so is one
+                # inside another function's code; the table needs no such guess)
                 name, addend = symbol(op.imm & 0xFFFFFFFF)
                 relocs.append((at + ins.imm_offset, DIR32, name, addend))
     for off in sorted(set(entries)):  # a table two jumps go through is found twice (an x86 game has such switches)
@@ -1682,6 +1729,7 @@ def _relocations_x64(md, pe: PE, start: int, code_end: int, end: int, entries: l
     REL32_1 to REL32_5 when an immediate follows), addresses relative to the image base read through __ImageBase
     (ADDR32NB: a jump table, an array), 64-bit and 32-bit absolute addresses (ADDR64, ADDR32), and its jump tables'
     entries (ADDR32NB, to its own code)."""
+    table = pe.base_relocations
 
     def symbol(addr: int) -> tuple[str | None, int]:
         if start <= addr < end:
@@ -1712,10 +1760,11 @@ def _relocations_x64(md, pe: PE, start: int, code_end: int, end: int, entries: l
                 name, addend = symbol(pe.image_base + (op.mem.disp & 0xFFFFFFFF))
                 relocs.append((at + ins.disp_offset, ADDR32NB, name, addend))
             elif op.type == x86.X86_OP_MEM and not op.mem.base and ins.disp_size == 4 and \
-                    pe.contains(op.mem.disp & 0xFFFFFFFF):  # (an image below 4 GB: absolute addresses)
-                name, addend = symbol(op.mem.disp & 0xFFFFFFFF)
+                    _address(pe, table, ins.address + ins.disp_offset, op.mem.disp & 0xFFFFFFFF):
+                name, addend = symbol(op.mem.disp & 0xFFFFFFFF)  # (an image below 4 GB: absolute addresses)
                 relocs.append((at + ins.disp_offset, ADDR32, name, addend))
-            elif op.type == x86.X86_OP_IMM and ins.imm_size in (4, 8) and pe.contains(op.imm & 0xFFFFFFFFFFFFFFFF):
+            elif op.type == x86.X86_OP_IMM and ins.imm_size in (4, 8) and \
+                    _address(pe, table, ins.address + ins.imm_offset, op.imm & 0xFFFFFFFFFFFFFFFF):
                 name, addend = symbol(op.imm & 0xFFFFFFFFFFFFFFFF)
                 relocs.append((at + ins.imm_offset, ADDR64 if ins.imm_size == 8 else ADDR32, name, addend))
         _image_base_registers(ins, pe, held)  # (after its operands: they read the registers as they were)
@@ -2354,7 +2403,8 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
         new += fresh
     new = sorted([f for f in new if not any(f.addr < k.addr + k.size and k.addr < f.addr + f.size for k in kept)]
                  + kept, key=lambda f: f.addr)
-    if [(f.addr, f.size, f.name) for f in new] == [(f.addr, f.size, f.name) for f in old]:
+    # (relocations too: the same extents can be read with other relocations, as by the base relocation table)
+    if [(f.addr, f.size, f.name, f.relocs) for f in new] == [(f.addr, f.size, f.name, f.relocs) for f in old]:
         return None
     spans = [(fns[0]["addr"], fns[-1]["addr"] + fns[-1]["size"], unit) for unit, fns in info["units"].items() if fns]
     stay = {id(f) for f in kept}
@@ -2380,9 +2430,11 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
     _save_functions(path, info, pes, new)
     mark_exception_stubs(root, version)
     name_import_thunks(root, version, keep)
-    before = {(f.addr, f.size) for f in old}
+    before = {(f.addr, f.size): f.relocs for f in old}
     changed = sum((f.addr, f.size) not in before for f in new)
+    relocated = sum(before.get((f.addr, f.size), f.relocs) != f.relocs for f in new)
     return (f"{len(new):,} functions (it had {len(old):,}), {changed:,} of them new or with another extent"
+            + (f", {relocated:,} with other relocations" if relocated else "")
             + (f", {len(added)} new source files" if added else "")
             + f"; its {sum(f.name in keep for f in kept)} matched functions kept")
 
