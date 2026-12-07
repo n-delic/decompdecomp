@@ -116,3 +116,32 @@ def test_a_byte_unpacker_without_moves_gets_an_ido_probe():
     # the same bytes built with KMC itself add nothing
     gcc_fn = {**fn, 'target': words(0x03E00008, 0)}
     assert [p for p in deep_profiles.selected(net, {'big_endian': 1}, 1, gcc_fn) if p['toolchain'].startswith('ido')] == []
+
+
+def test_a_kept_condition_copy_is_read_from_the_code():
+    SLTU_T6_V1, BEQZ_T6, MOVE_V1_T6, BEQL_V1 = 0x0003702B, 0x11C00009, 0x01C01825, 0x50600009
+    SLTU_V1_V1 = 0x0003182B
+    # sltu t6,zero,v1; beqz t6; move v1,t6: IDO 5.3's `a && b`
+    assert move_fingerprints.kept_condition_copies(words(SLTU_T6_V1, BEQZ_T6, MOVE_V1_T6), True) == 1
+    # IDO 7.1's sltu v1,zero,v1; beql v1, and a slot that copies something else
+    assert move_fingerprints.kept_condition_copies(words(SLTU_V1_V1, BEQL_V1, 0), True) == 0
+    assert move_fingerprints.kept_condition_copies(words(SLTU_T6_V1, BEQZ_T6, 0), True) == 0
+    assert move_fingerprints.kept_condition_copies(b'', True) == 0
+
+
+def test_an_ido53_accessor_in_an_ido71_game_gets_an_ido53_probe():
+    from decompnet import consoles
+    if not (toolchains.installed('ido-7.1') and toolchains.installed('ido-5.3')):
+        pytest.skip('Pinned IDO compilers are not installed; never download them here.')
+    ido71 = {'platform': 'n64', 'compiler': {'toolchain': 'ido-7.1', 'flags': []}}
+    own = list(consoles.default_flags(ido71, 'ido-7.1'))
+    cfg = {'platform': 'n64', 'compiler': {'toolchain': 'ido-7.1', 'flags': own}}
+    assert move_fingerprints.compiler_keeps_condition('ido-7.1', own) is False
+    # homemade C built with IDO 5.3: a flag tested and a check called, the kept copy in the slot
+    code = _ido_code('extern int g(void *);\nunsigned char f(unsigned char *p) { return p[0x10] && g(p + 0x20); }\n')
+    assert move_fingerprints.kept_condition_copies(code, True) == 1
+    net = SimpleNamespace(cfg=lambda p: cfg, compiler_profile_usage=lambda p: [])
+    fn = {'name': 'f', 'vram': 0x80000100, 'rom_offset': 10, 'target': code}
+    chosen = deep_profiles.selected(net, {'big_endian': 1}, 1, fn)
+    assert chosen[0] == {'toolchain': 'ido-7.1', 'flags': own}
+    assert any(p['toolchain'] == 'ido-5.3' for p in chosen[1:])

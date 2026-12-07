@@ -19,6 +19,8 @@ from .. import compilermap
 
 PROBE = 'extern int g(int, int);\nint f(int a, int b) { return g(b, a) + a; }\n'
 EXTRACT_PROBE = 'int f(unsigned char *p) { return (p[1] >> 3) & 0x1F; }\n'
+CONDITION_PROBE = 'extern int g(unsigned char *);\nunsigned char f(unsigned char *p) { return p[0] && g(p + 4); }\n'
+_condition_seen: dict[tuple[str, tuple[str, ...]], bool | None] = {}
 _seen: dict[tuple[str, tuple[str, ...]], str | None] = {}
 _extract_seen: dict[tuple[str, tuple[str, ...]], bool | None] = {}
 WINDOW = 4  # instructions between the load and its shift that still count (a scheduler moves work between them)
@@ -61,6 +63,55 @@ def shifted_loads(code: bytes, big_endian: bool) -> int:
                 break  # loaded again or overwritten by an immediate op or load
             if op == 0 and fn not in (0x08, 0x0D) and rd == loaded:
                 break  # overwritten by a register op
+    return found
+
+
+def kept_condition_copies(code: bytes, big_endian: bool) -> int:
+    """How many times the code tests a `!= 0` result and copies it in the branch's delay slot.
+
+    `sltu t, $zero, x; beqz t, L; move v, t` (v not t): `a && b` whose value is used, with the first test's result
+    kept in its own register and copied into the result in the slot. IDO 5.3 writes it; IDO 7.1 propagates the copy
+    away (`sltu v, $zero, x; beql v, $zero, L`): nine look-alike accessors of an N64 game set to IDO 7.1 stood at 15
+    for weeks, and were exact under IDO 5.3 one library rewrite (`copy_back_set`) away."""
+    import struct
+    words = struct.unpack((">" if big_endian else "<") + f"{len(code) // 4}I", code[:len(code) // 4 * 4])
+    found = 0
+    for k in range(len(words) - 2):
+        w, br, slot = words[k], words[k + 1], words[k + 2]
+        if w >> 26 != 0 or w & 63 != 0x2B or (w >> 21) & 31 != 0:  # sltu t, $zero, x
+            continue
+        test = (w >> 11) & 31
+        if not test or br >> 26 not in (0x04, 0x05) or (br >> 21) & 31 != test or (br >> 16) & 31 != 0:
+            continue  # beqz/bnez t
+        if (slot >> 26 == 0 and slot & 63 in (0x21, 0x25) and (slot >> 21) & 31 == test
+                and (slot >> 16) & 31 == 0 and (slot >> 11) & 31 not in (0, test)):
+            found += 1  # move v, t in the slot
+    return found
+
+
+def compiler_keeps_condition(toolchain: str, flags: list[str]) -> bool | None:
+    """Whether this compiler keeps the copy of a tested `!= 0` (kept_condition_copies), from its code for
+    CONDITION_PROBE; None when it can't be told (or doesn't build)."""
+    key = (toolchain, tuple(flags))
+    with _lock:
+        if key in _condition_seen:
+            return _condition_seen[key]
+    found = None
+    try:
+        from elftools.elf.elffile import ELFFile
+
+        from ..compiler import compile_source
+        from ..project import compiler_config
+        with tempfile.TemporaryDirectory() as work:
+            cfg = compiler_config(Path(work), {'compiler': {'toolchain': toolchain, 'flags': list(flags)}})
+            result = compile_source(cfg, '', CONDITION_PROBE)
+            if result.ok:
+                text = ELFFile(io.BytesIO(result.obj)).get_section_by_name('.text')
+                found = kept_condition_copies(text.data(), True) > 0 if text is not None else None
+    except Exception:  # noqa: BLE001 - a profile that can't be read is simply not suggested
+        found = None
+    with _lock:
+        _condition_seen[key] = found
     return found
 
 
@@ -134,7 +185,7 @@ def _neighbours(net, proj, fn, big_endian: bool, reach: int = 8) -> str | None:
 
 def profiles(net, proj, cfg: dict, fn, own: dict, limit: int = 2) -> list[dict]:
     """Installed profiles of this console that agree with the function's code where its own compiler doesn't: in how
-    it writes a move, and in whether it shifts a loaded byte with `sra`."""
+    it writes a move, in whether it shifts a loaded byte with `sra`, and in whether it keeps a tested condition's copy."""
     code = fn['target'] if 'target' in fn.keys() else None
     if not code:
         return []
@@ -146,7 +197,9 @@ def profiles(net, proj, cfg: dict, fn, own: dict, limit: int = 2) -> list[dict]:
     # (a signal only counts against the function's own compiler when that compiler can be read: unreadable is silent)
     move_clash = mine is not None and compiler_moves(own['toolchain'], own['flags'], big_endian) not in (None, mine)
     sra_clash = sra and compiler_extracts(own['toolchain'], own['flags']) is False
-    if not (move_clash or sra_clash):
+    kept = kept_condition_copies(bytes(code), big_endian) > 0
+    kept_clash = kept and compiler_keeps_condition(own['toolchain'], own['flags']) is False
+    if not (move_clash or sra_clash or kept_clash):
         return []
     from .. import consoles, toolchains
     found = []
@@ -157,6 +210,8 @@ def profiles(net, proj, cfg: dict, fn, own: dict, limit: int = 2) -> list[dict]:
         if mine is not None and compiler_moves(compiler.id, flags, big_endian) != mine:
             continue
         if sra and compiler_extracts(compiler.id, flags) is not True:
+            continue
+        if kept and compiler_keeps_condition(compiler.id, flags) is not True:
             continue
         found.append({'toolchain': compiler.id, 'flags': flags})
         if len(found) >= limit:
