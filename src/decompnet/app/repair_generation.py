@@ -3,6 +3,7 @@ import contextvars
 import hashlib
 import json
 import logging
+import mmap
 import os
 import signal
 import sys
@@ -165,19 +166,36 @@ def call(function, *args, **kwargs):
 
 
 _STAGES = threading.local()  # the stages running on this thread, innermost last
-_MARKER = []  # [file descriptor] of the file the parent reads the running stage from, opened on first use
+_MARKER = []  # [file descriptor, its memory map or None, the last name written] of the file the parent reads the running stage from, opened on first use
 
 
 def _mark(stages):
-    """Tell the parent which stage is running (proposal_crashes.py): if this process is killed, it skips that stage."""
+    """Tell the parent which stage is running (proposal_crashes.py): if this process is killed, it skips that stage.
+
+    The file is mapped into memory, so a mark is a copy of 256 bytes and no system call: a worker marks twice per stage
+    (about 4,000 times per function), and as `pwrite` calls they cost 3.6 s of a worker's 28.6 s of CPU in 181 s
+    (logs/thread-cpu-proposal). A platform that can't map it falls back to `pwrite`."""
     if not _MARKER:
         path = os.environ.get('DECOMP_PROPOSAL_STAGE_FILE')
-        try:_MARKER.append(os.open(path, os.O_WRONLY) if path else None)
-        except OSError:_MARKER.append(None)
-    if _MARKER[0] is None:return
+        handle = mapped = None
+        try:
+            if path:
+                handle = os.open(path, os.O_RDWR)
+                try:
+                    if os.fstat(handle).st_size < 256:os.ftruncate(handle, 256)
+                    mapped = mmap.mmap(handle, 256)
+                except (OSError, ValueError):mapped = None
+        except OSError:handle = None
+        _MARKER.extend((handle, mapped, b''))
+    handle, mapped, last = _MARKER
+    if handle is None:return
     name = (stages[-1] if stages else '').encode()[:240].ljust(256, b'\0')
-    try:os.pwrite(_MARKER[0], name, 0)
-    except OSError:_MARKER[0] = None
+    if name == last:return
+    try:
+        if mapped is not None:mapped[:] = name
+        else:os.pwrite(handle, name, 0)
+        _MARKER[2] = name
+    except (OSError, ValueError):_MARKER[:] = [None, None, b'']
 
 
 def _call(function,*args,**kwargs):

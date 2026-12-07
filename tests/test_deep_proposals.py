@@ -373,3 +373,34 @@ def test_the_worker_times_decoding_generation_and_encoding_of_a_request(tmp_path
     assert counts['request_bytes'] > 0 and counts['result_bytes'] > counts['request_bytes']
     assert all(counts[name] >= 0 for name in ('decode_us', 'generate_us', 'encode_us', 'write_us'))
     assert counts['generate_us'] > 0
+
+
+def test_the_stage_mark_reaches_the_parent_through_a_memory_map(tmp_path, monkeypatch):
+    """The worker marks twice per stage; a mark is a memory copy (3.6 s of one worker's 28.6 s of CPU were `pwrite`s), and
+    the parent still reads the running stage from the file, which is empty again between stages."""
+    from decompnet.app import repair_generation
+    marker = tmp_path / 'stage'
+    marker.write_bytes(b'')
+    monkeypatch.setenv('DECOMP_PROPOSAL_STAGE_FILE', str(marker))
+    monkeypatch.setattr(repair_generation, '_MARKER', [])
+    repair_generation._mark(['pkg.stage_one'])
+    assert marker.read_text().strip('\0 \n') == 'pkg.stage_one'
+    repair_generation._mark(['pkg.stage_one', 'pkg.inner'])
+    assert marker.read_text().strip('\0 \n') == 'pkg.inner'
+    repair_generation._mark([])
+    assert marker.read_text().strip('\0 \n') == ''
+    assert repair_generation._MARKER[1] is not None  # mapped, not written with pwrite
+
+
+def test_the_stage_mark_falls_back_to_pwrite_when_the_file_cannot_be_mapped(tmp_path, monkeypatch):
+    import mmap
+
+    from decompnet.app import repair_generation
+    marker = tmp_path / 'stage'
+    marker.write_bytes(b'')
+    monkeypatch.setenv('DECOMP_PROPOSAL_STAGE_FILE', str(marker))
+    monkeypatch.setattr(repair_generation, '_MARKER', [])
+    monkeypatch.setattr(mmap, 'mmap', lambda *a, **k: (_ for _ in ()).throw(OSError('no map')))
+    repair_generation._mark(['pkg.stage_one'])
+    assert marker.read_text().strip('\0 \n') == 'pkg.stage_one'
+    assert repair_generation._MARKER[1] is None
