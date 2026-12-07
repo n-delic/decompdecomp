@@ -39,7 +39,10 @@
   (`expand.climb`). `rust_permuter.diff_gated_first`; `DECOMP_RUST_DIFF_GATED=off` keeps them in Python. Still in Python, each needing more than the native judge's score
   (reasons in `deep_permuter._rust_or_python`): compiler preflight (needs the judge's difference rows and link
   problems back, and applies settings through the app's settings path), the other-compiler sweep and profile
-  probe (misses already scored natively since #5588; an exact pair is applied by the app), the saved-baseline
+  probe (misses already scored natively since #5588; an exact pair is applied by the app; `profile_climb`'s
+  `explore_level` proposals now run natively via `rust_generate.draft_proposals` on `rust-deep-lanes` without
+  spawning `py-deep-proposals`, and `prepass_only=True` skips `function_diff`/`candidate_order` and screens the
+  saved baseline via `native_profile_judge.score`), the saved-baseline
   recovery (it applies a relinked C through the app's store), the relocated-source pass's unsigned-float-bias branch
   (it reads the game's data for a symbol the repair picks), the twin
   trial (`twins.try_pair`'s donor renaming and bookkeeping) and the SDK and assembly set-asides (the app's

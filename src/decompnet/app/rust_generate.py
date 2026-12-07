@@ -529,6 +529,64 @@ def _route_draft(request, run, check, current):
         _INSIDE.active = False
 
 
+def draft_proposals(args, kwargs, check):
+    """Answer a `draft_repairs.variants` request directly from `rust-deep-lanes` (declared repairs + Rust twins, both
+    raw and `m2c_spelling.plain` spellings) without spawning a `py-deep-proposals` Python worker.
+
+    Used by `profile_climb` during `prepass_only=True` so alternate-profile climbs do not spin up a pool of Python
+    proposal workers in `py-deep-lanes`. Returns `(choices, labels)` or `None` when disabled (`DECOMP_RUST_GENERATE=off`
+    / `parity`, or `DECOMP_RUST_PROFILE_CLIMB_PROPOSALS=off`) or when `rust-deep-lanes` cannot answer."""
+    if mode() != 'on' or getattr(_INSIDE, 'active', False):
+        return None
+    if os.environ.get('DECOMP_RUST_PROFILE_CLIMB_PROPOSALS', '').strip().lower() in DISABLED:
+        return None
+    try:
+        request = json.dumps([list(args), dict(kwargs)], ensure_ascii=False).encode()
+    except (TypeError, ValueError):
+        return None
+    planned = plan_draft(request)
+    if planned is None:
+        return None
+    parsed_args, parsed_kwargs, routed, meta = planned
+    answered = _ask(routed, check)
+    if not answered:
+        return None
+    raw_source = parsed_args[0]
+    seen = {raw_source}
+    for _src_hash, src, _kind, _name in meta.values():
+        if src != raw_source:
+            seen.add(src)
+    choices, labels = [], {}
+    for index in sorted(answered):
+        _src_hash, _src, kind, name = meta[index]
+        items = answered[index]
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if kind == 'declared':
+                if not (isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], str)):
+                    continue
+                family, text = item[0], item[1]
+            elif isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], str):
+                family, text = item[0], item[1]
+            elif isinstance(item, str):
+                family, text = name, item
+            else:
+                continue
+            if text in seen:
+                continue
+            seen.add(text)
+            choices.append(text)
+            labels[text] = family
+    from . import draft_repairs
+    limit = parsed_kwargs.get('limit', draft_repairs.LIMIT)
+    if limit is not None:
+        choices = choices[:limit]
+        labels = {text: labels[text] for text in choices}
+    _count(draft_requests=1, python_calls=0)
+    return choices, labels
+
+
 def route(request, run, check):
     """The worker's answer to `request` with its Rust calls answered by the lane process, or None (the caller asks the worker as
     always). `run(request)` asks the Python worker (for what is left over, or the whole request in parity mode)."""

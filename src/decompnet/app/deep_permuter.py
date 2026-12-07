@@ -2893,6 +2893,24 @@ def _rust_or_parallel(net, slug, name, minutes, variants, log, compiler_profiles
     return parallel(net, slug, name, minutes, variants, log, compiler_profiles, threads, **order)
 
 
+def _prepass_baseline(search, agent, proj, fn, state, fork):
+    """Score the saved baseline through the open native judge session in `prepass_only`, skipping Python
+    compile/link/Capstone for the common miss case. Exact matches, improvements, compile/link failures,
+    relinked-baseline recoveries, or an unavailable native judge fall through to `search._baseline`."""
+    recovery = getattr(search, 'relinked_baseline', None)
+    if (not fork and fn['best_source'] and fn['best_score'] is not None and fn['best_score'] > 0
+            and not (recovery and recovery.get('baseline') == fn['best_source'])):
+        from . import native_profile_judge
+        profile = compiler_for(search.net.cfg(proj), fn['vram'], fn)
+        score = native_profile_judge.score(search.net, fn, profile, fn['best_source'])
+        if score is not None and score >= fn['best_score']:
+            search.tested += 1
+            state.add(variants=1, repairs=1)
+            return score, True
+    baseline, _ = search._baseline(agent, proj, fn, state, fork)
+    return baseline, False
+
+
 @without_capture()
 @deep_throughput.search
 @deep_compilation.shared
@@ -2920,11 +2938,12 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
     search.all_repairs = all_repairs
     search.compile_pool = getattr(log, 'compile_pool', None)
     search.escalate(stalled_passes(net, proj, fn))
-    if rank_candidates:
-        from .deep_candidate_order import for_function
-        search.candidate_order = for_function(proj, fn, log)
-    from . import deep_line_order
-    search.candidate_order = deep_line_order.for_function(net, proj, fn, log, then=search.candidate_order if rank_candidates else None)
+    if not prepass_only:
+        if rank_candidates:
+            from .deep_candidate_order import for_function
+            search.candidate_order = for_function(proj, fn, log)
+        from . import deep_line_order
+        search.candidate_order = deep_line_order.for_function(net, proj, fn, log, then=search.candidate_order if rank_candidates else None)
     if lane is not None:
         search.deadline = lane.deadline
         search.extendable = lane.extendable
@@ -2964,7 +2983,7 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
     source = _candidate_source(fn, fn['best_score'])
     for hint in hints(source, name, fn['asm'], proj['arch'], repair_ranking.evidence(net, fn['id'], agent.id)):
         log('Source check (advisory): '+hint)
-    if lane is None or lane.index == 0:
+    if not prepass_only and (lane is None or lane.index == 0):
         try:  # the saved best's register swaps, explained by the compiler's own allocation priorities
             from .allocation_priority import hints as allocation_hints
             best_diff = net.function_diff(slug, name, 'best')
@@ -3043,7 +3062,11 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
                     fork = net.fork_slug(slug)
                     # Fresh baseline evidence also diagnoses obsolete candidate-owned prototypes.
                     search.phase = 'checking baseline'
-                    baseline, _ = search._baseline(agent, proj, fn, state, fork)
+                    native_baseline = False
+                    if prepass_only:
+                        baseline, native_baseline = _prepass_baseline(search, agent, proj, fn, state, fork)
+                    else:
+                        baseline, _ = search._baseline(agent, proj, fn, state, fork)
                     if baseline is None:
                         raise NetworkError('The saved C does not compile in the current context; fix its declarations before deep search.')
                     fn = net._function(name, slug)
@@ -3070,6 +3093,11 @@ def _run(net, slug, name, minutes, max_variants, log, compiler_profiles=1, *, la
                         return {'prepass': True, 'tested': search.tested, 'seconds': time.monotonic() - search.started_at,
                                 'best_score': net._function(name, slug)['best_score'], 'seconds_left': seconds_left,
                                 'variants_left': variants_left, 'extensions': search.extensions}
+                    if native_baseline and baseline != 0:
+                        baseline, _ = search._baseline(agent, proj, fn, state, fork)
+                        if baseline is None:
+                            raise NetworkError('The saved C does not compile in the current context; fix its declarations before deep search.')
+                        fn = net._function(name, slug)
                     measured_baseline = baseline
                     relabel = baseline and not fork and search.can_relabel_switch(fn)
                     if baseline and not relabel and (lane is None or lane.index == 0):

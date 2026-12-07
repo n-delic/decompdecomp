@@ -289,6 +289,25 @@ def _fp_first(options):
     return interleave_by_family(fp) + interleave_by_family(rest)
 
 
+def _proposals(search, args, options, check):
+    """Proposals for `repair_chain` / `climb`: answered directly by `rust-deep-lanes` when available so an
+    alternate-profile climb during `prepass_only` never spawns `py-deep-proposals` Python workers; otherwise
+    falls back to the compile pool's proposal pool or in-process `draft_repairs.variants`."""
+    from . import draft_repairs, rust_generate
+    if (rust := rust_generate.draft_proposals(args, options, check)) is not None:
+        return rust
+    pool = getattr(search, 'compile_pool', None)
+    if pool is not None:
+        texts, labels, _ = pool.proposal_pool().generate(args, options, check)
+        return texts, labels
+    labels = {}
+    try:
+        texts = draft_repairs.variants(*args, labels, **options)
+    except Exception:  # noqa: BLE001 - a family's bug on an edited source must not end the search
+        texts = []
+    return texts, labels
+
+
 def repair_chain(search, agent, proj, fn, source, score, profile, budget, check, header, key):
     """Best-child greedy chain of the registered repair families, judged under `profile` (the flipped floating-point
     profile): what prove_chain does from a saved best, inside the climb. A match under the flipped profile alone is
@@ -299,24 +318,16 @@ def repair_chain(search, agent, proj, fn, source, score, profile, budget, check,
     Each step judges the children (in batches of CHAIN_CHILDREN, FP families first) and keeps the best one that beats the
     current score, up to CHAIN_STEPS steps and `budget` compiles. Returns (best source, best score, compiles spent).
     The profile is only the judging profile of this search: nothing here changes the function's settings."""
-    from . import draft_repairs, repair_asm
+    from . import repair_asm
     from .prove_chain import chain
     spent = [0]
     known = {source: score}
-    pool = getattr(search, 'compile_pool', None)
     args_for = lambda text: (text, fn['name'], proj['arch'],  # noqa: E731
                              repair_asm.current(search.net, proj, fn['asm'] or '', text), profile['flags'])
 
     def generate(text):
         options = proposal_options(search, proj, fn, text, header)
-        labels = {}
-        if pool is not None:
-            texts, labels, _ = pool.proposal_pool().generate(args_for(text), options, check)
-        else:
-            try:
-                texts = draft_repairs.variants(*args_for(text), labels, **options)
-            except Exception:  # noqa: BLE001 - a family's bug on an edited source must not end the search
-                texts = []
+        texts, labels = _proposals(search, args_for(text), options, check)
         return _fp_first([(labels.get(child, 'unlabelled'), child) for child in texts])
 
     def judge(sources):
@@ -355,7 +366,7 @@ def climb(search, agent, proj, fn, source, profile, score, seed=0, *, require_cl
     to deep_profiles.probe; else the best score reached under the profile (its C kept in search.profile_bests)."""
     from decomprepair.permuter import mutate
 
-    from . import deep_profiles, draft_repairs, repair_asm
+    from . import deep_profiles, repair_asm
     check = check or search.check
     if score == 0:
         # (the current C already matches under it: recheck and suggest the pair the ordinary way)
@@ -384,20 +395,10 @@ def climb(search, agent, proj, fn, source, profile, score, seed=0, *, require_cl
             return 0
     while spent < budget:
         improved = False
-        labels = {}
         args = (best_source, fn['name'], proj['arch'], repair_asm.current(search.net, proj, fn['asm'] or '', best_source),
                 profile['flags'])
-        pool = getattr(search, 'compile_pool', None)
         options = proposal_options(search, proj, fn, best_source, header)
-        if pool is not None:
-            # A broad generation on a worker thread can run past the shared
-            # deadline. The proposal pool can interrupt its child process.
-            proposals, labels, _ = pool.proposal_pool().generate(args, options, check)
-        else:
-            try:
-                proposals = draft_repairs.variants(*args, labels, **options)
-            except Exception:  # noqa: BLE001 - standalone probes can still try random rewrites
-                proposals = []
+        proposals, labels = _proposals(search, args, options, check)
         proposals = [child for _, child in _fp_first(
             [(labels.get(child, f'unlabelled_{idx}'), child) for idx, child in enumerate(proposals)]
         )]

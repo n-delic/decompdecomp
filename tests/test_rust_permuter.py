@@ -1271,3 +1271,101 @@ def test_a_probe_that_timed_out_is_asked_again(monkeypatch):
     assert rust_permuter._lanes_supported('gw') is True and len(calls) == 2
     clock[0] += 1000
     assert rust_permuter._lanes_supported('gw') is True and len(calls) == 2  # an answer is kept
+
+
+@pytest.mark.parametrize('toolchain', ['ido-5.3', 'gcc-2.7.2-kmc'])
+def test_diff_gated_first_skips_python_draft_passes_for_ido53_and_kmc(net, child, monkeypatch, tmp_path, toolchain):
+    _diff_gated_child(net, monkeypatch, tmp_path, covers=True)
+    assert rust_permuter.diff_gated_first(net, 'game') is True
+    assert rust_permuter.diff_gated_covers('mips', toolchain) is True
+    monkeypatch.setattr(deep_permuter, 'compiler_for', lambda cfg, vram, fn: {'toolchain': toolchain, 'flags': ['-O2']})
+    stores = []
+    stub_net = types.SimpleNamespace(cfg=lambda proj: {}, _judge_with=None,
+                                     project_store=lambda pid: stores.append(pid) or types.SimpleNamespace(),
+                                     _context=lambda *a: (_ for _ in ()).throw(AssertionError('draft pass ran')))
+    search = types.SimpleNamespace(limit=100, tested=0, net=stub_net, log=lambda *a: None)
+    fn = {'id': 1, 'best_source': 'int f(void) { return 1; }', 'vram': 0, 'name': 'f', 'seed': 'x', 'unit': 'u',
+          'status': 'open', 'abandons': 99}
+    token = deep_permuter._DIFF_GATED_IN_RUST.set(True)
+    try:
+        assert deep_permuter.Search.repair_saved_drafts(search, None, {'arch': 'mips', 'id': 1}, fn, None, 40) == 40
+        assert deep_permuter.Search.draft_restart_pass(search, None, {'arch': 'mips', 'id': 1}, fn, None, 40) == 40
+        assert stores == []
+    finally:
+        deep_permuter._DIFF_GATED_IN_RUST.reset(token)
+
+
+def test_prepass_baseline_uses_native_judge_for_misses_and_falls_back_otherwise(monkeypatch):
+    from decompnet.app import native_profile_judge
+
+    monkeypatch.setattr(deep_permuter, 'compiler_for', lambda cfg, vram, fn: {'toolchain': 'ido-5.3', 'flags': ['-O2']})
+    py_calls = []
+
+    class StubSearch:
+        def __init__(self, relinked=None):
+            self.tested = 0
+            self.net = types.SimpleNamespace(cfg=lambda proj: {})
+            self.relinked_baseline = relinked
+
+        def _baseline(self, agent, proj, fn, state, fork):
+            py_calls.append(fn['name'])
+            return 120, 1
+
+    class StubState:
+        def __init__(self):
+            self.added = 0
+
+        def add(self, **kw):
+            self.added += kw.get('variants', 0)
+
+    proj = {'arch': 'mips', 'slug': 'game'}
+    fn = {'name': 'f0', 'vram': 0x80001000, 'best_source': 'int f0(void) { return 1; }', 'best_score': 100}
+
+    # Miss >= best_score: answered natively, skips Python _baseline.
+    monkeypatch.setattr(native_profile_judge, 'score', lambda net, fn_, prof, src: 100)
+    search, state = StubSearch(), StubState()
+    score, native = deep_permuter._prepass_baseline(search, None, proj, fn, state, None)
+    assert (score, native) == (100, True) and search.tested == 1 and state.added == 1 and py_calls == []
+
+    # Improvement (< best_score): falls back to Python _baseline so improvement recording runs.
+    monkeypatch.setattr(native_profile_judge, 'score', lambda net, fn_, prof, src: 80)
+    search, state = StubSearch(), StubState()
+    score, native = deep_permuter._prepass_baseline(search, None, proj, fn, state, None)
+    assert (score, native) == (120, False) and py_calls == ['f0']
+
+    # Native returns None (exact match, compile failure, or no session): falls back to Python _baseline.
+    monkeypatch.setattr(native_profile_judge, 'score', lambda net, fn_, prof, src: None)
+    search, state = StubSearch(), StubState()
+    score, native = deep_permuter._prepass_baseline(search, None, proj, fn, state, None)
+    assert (score, native) == (120, False) and py_calls == ['f0', 'f0']
+
+    # Relinked baseline recovery pending: falls back to Python _baseline.
+    monkeypatch.setattr(native_profile_judge, 'score', lambda net, fn_, prof, src: 100)
+    search, state = StubSearch(relinked={'baseline': fn['best_source']}), StubState()
+    score, native = deep_permuter._prepass_baseline(search, None, proj, fn, state, None)
+    assert (score, native) == (120, False) and py_calls == ['f0', 'f0', 'f0']
+
+
+def test_prepass_only_skips_function_diff_and_candidate_order(net, monkeypatch):
+    from decompnet.app import deep_line_order, deep_profile_sweep, native_profile_judge, profile_probe
+
+    monkeypatch.setattr(net, 'cfg', lambda proj: {'compiler': {'toolchain': 'ido-5.3', 'flags': ['-O2']}})
+
+    monkeypatch.setattr(net, 'function_diff',
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError('function_diff ran in prepass_only')))
+    monkeypatch.setattr(deep_line_order, 'for_function',
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError('deep_line_order ran in prepass_only')))
+    monkeypatch.setattr(deep_permuter.Search, '_compiler_preflight', lambda self, proj, fn, state, deadline: {'tested': 0})
+    monkeypatch.setattr(deep_profile_sweep, 'run', lambda *a, **k: False)
+    monkeypatch.setattr(profile_probe, 'run', lambda *a, **k: False)
+    monkeypatch.setattr(deep_permuter.Search, '_baseline',
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError('Python _baseline ran on native miss')))
+    monkeypatch.setattr(native_profile_judge, 'score', lambda net_, fn_, prof, src: fn_['best_score'])
+    monkeypatch.setattr(deep_permuter.Search, 'repair_relocated_source', lambda self, a, p, f, s, b: b)
+    monkeypatch.setattr(deep_permuter.Search, 'better_saved_baseline', lambda self, a, p, f, s, b: b)
+    monkeypatch.setattr(deep_permuter.Search, 'repair_saved_drafts', lambda self, a, p, f, s, b: b)
+    monkeypatch.setattr(deep_permuter.Search, 'draft_restart_pass', lambda self, a, p, f, s, b: b)
+    monkeypatch.setattr(deep_permuter.Search, 'mined_rule_pass', lambda self, a, p, f, b, fk: b)
+
+    result = deep_permuter._run(net, 'game', 'f0', 2, 100, Log(), 1, prepass_only=True)
+    assert result['prepass'] is True and result['tested'] == 1

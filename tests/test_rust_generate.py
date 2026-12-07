@@ -596,3 +596,62 @@ def test_plan_draft_aligns_twin_args_skips_plain_and_avoids_sigalrm(monkeypatch)
                                    overrides=draft_repairs.DRAFT_TWIN_OVERRIDES,
                                    **draft_repairs.draft_twin_context(source, 'sw', header, 'mips', asm, flags, callees, entry_scope)):
             assert repair_generation._bounded(draft_repairs.const_read_repairs.variants, (source, 'sw', asm), {}) == [('fam', 'hit')]
+
+
+def test_draft_proposals_answers_from_rust_without_spawning_python_workers(monkeypatch):
+    from decompnet.app import rust_generate
+
+    source = 'int f(void) { return 1; }'
+    child_a = 'int f(void) { return 2; }'
+    child_b = 'int f(void) { return 3; }'
+    child_c = 'int f(void) { return 4; }'
+    meta = {
+        0: ('h0', source, 'declared', 'decl_mod'),
+        1: ('h0', source, 'twin', 'twin_a'),
+        2: ('h0', source, 'twin', 'twin_b'),
+    }
+    routed = {0: {'kind': 'run'}, 1: {'kind': 'dispatch'}, 2: {'kind': 'dispatch'}}
+    monkeypatch.setattr(rust_generate, 'plan_draft',
+                        lambda req: ([source, 'f', 'mips'], {'limit': 2}, routed, meta))
+    monkeypatch.setattr(rust_generate, '_ask', lambda calls, check: {
+        0: [['decl_fam', source], ['decl_fam', child_a]],
+        1: [child_a, ['twin_fam', child_b]],
+        2: [child_c],
+    })
+    monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)
+    monkeypatch.delenv('DECOMP_RUST_PROFILE_CLIMB_PROPOSALS', raising=False)
+
+    result = rust_generate.draft_proposals((source, 'f', 'mips', '', ()), {'limit': 2}, lambda: None)
+    assert result == ([child_a, child_b], {child_a: 'decl_fam', child_b: 'twin_fam'})
+
+    monkeypatch.setenv('DECOMP_RUST_PROFILE_CLIMB_PROPOSALS', 'off')
+    assert rust_generate.draft_proposals((source, 'f', 'mips', '', ()), {'limit': 2}, lambda: None) is None
+
+    monkeypatch.delenv('DECOMP_RUST_PROFILE_CLIMB_PROPOSALS', raising=False)
+    monkeypatch.setenv('DECOMP_RUST_GENERATE', 'parity')
+    assert rust_generate.draft_proposals((source, 'f', 'mips', '', ()), {'limit': 2}, lambda: None) is None
+
+
+def test_profile_climb_uses_rust_draft_proposals_without_opening_proposal_pool(monkeypatch):
+    import types
+
+    from decompnet.app import profile_climb, rust_generate
+
+    opened = []
+
+    class Pool:
+        def proposal_pool(self):
+            opened.append(True)
+            return types.SimpleNamespace(generate=lambda args, opts, check: (['py_child'], {'py_child': 'py_fam'}, None))
+
+    search = types.SimpleNamespace(compile_pool=Pool())
+    monkeypatch.setattr(rust_generate, 'draft_proposals',
+                        lambda args, opts, check: (['rust_child'], {'rust_child': 'rust_fam'}))
+    assert profile_climb._proposals(search, ('src', 'f', 'mips', '', ()), {}, lambda: None) == (
+        ['rust_child'], {'rust_child': 'rust_fam'})
+    assert opened == []
+
+    monkeypatch.setattr(rust_generate, 'draft_proposals', lambda args, opts, check: None)
+    assert profile_climb._proposals(search, ('src', 'f', 'mips', '', ()), {}, lambda: None) == (
+        ['py_child'], {'py_child': 'py_fam'})
+    assert opened == [True]
