@@ -182,7 +182,53 @@ def load_images(cfg: dict, rom: bytes | None = None, *, big_endian: bool = True)
     if rom is not None:
         out += [image for image in trailing_data(cfg, rom, big_endian=big_endian)
                 if not any(v < image[2] and image[1] < e for _, v, e in out)]
+        out += [image for image in leading_data(cfg, rom, big_endian=big_endian)
+                if not any(v < image[2] and image[1] < e for _, v, e in out)]
     return out
+
+
+def leading_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tuple[int, int, int]]:
+    """(rom_start, vram, vram_end) of an overlay's .rodata linked ahead of its code: the raw `bin` bytes right before
+    a code segment, mapped at that segment's offset, from the lowest jump table its switches read there up to its
+    code.
+
+    An N64 racing game's menu overlay keeps its jump tables in the 0x88 bytes before its first function, which the
+    import leaves in the `bin` segment before it with no address. The judge read nothing there, reported "the ROM has
+    no bytes at D_80222CD8 for your data" for every switch in the overlay, and a matched function there (a race-end
+    screen) judged 300 instead of 0: an exact candidate could no longer be byte-identical. Only bytes the switches
+    prove are mapped: every table there must be read by this code and jump into it, and no other segment may hold
+    those addresses (another overlay at the same addresses stays unread)."""
+    raw = [s for s in cfg.get("segments", []) if isinstance(s, (dict, list))]
+
+    def start_of(seg):
+        return seg[0] if isinstance(seg, list) else seg.get("start")
+
+    entries = []
+    for i, seg in enumerate(raw):
+        start = start_of(seg)
+        nxt = next((start_of(s) for s in raw[i + 1:] if start_of(s) is not None), None)
+        if isinstance(seg, dict) and isinstance(start, int) and isinstance(nxt, int) and start < nxt:
+            entries.append((seg, int(start), int(nxt)))
+    codes = [(int(seg["vram"]), int(seg["vram"]) + end - start) for seg, start, end in entries
+             if seg.get("type") == "code" and isinstance(seg.get("vram"), int)]
+    order = "big" if big_endian else "little"
+    out = []
+    for (before, b_start, b_end), (seg, start, end) in zip(entries, entries[1:]):
+        vram = seg.get("vram")
+        if (seg.get("type") != "code" or not isinstance(vram, int) or before.get("type") != "bin"
+                or before.get("vram") is not None or b_end != start or end > len(rom)):
+            continue
+        delta = vram - start
+        tables = [t for t in _jump_tables(rom, start, end, big_endian) if b_start + delta <= t and t + 4 <= vram]
+        if not tables:
+            continue
+        lo = min(tables)
+        if any(v < vram and lo < e for v, e in codes):
+            continue
+        if all(vram <= int.from_bytes(rom[t - delta:t - delta + 4], order) < vram + end - start for t in tables):
+            out.append((lo - delta, lo, vram))
+    return [image for i, image in enumerate(out)
+            if not any(j != i and other[1] < image[2] and image[1] < other[2] for j, other in enumerate(out))]
 
 
 def trailing_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tuple[int, int, int]]:

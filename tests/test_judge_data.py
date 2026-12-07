@@ -133,3 +133,49 @@ def test_the_roms_tail_is_read_only_as_far_as_its_code_reaches():
     prove the tail is the code's; it is mapped up to the end of what the code references, never the assets."""
     rom, cfg = _game([0x80200014, 0x80200018, 0x80200014], tail=False)
     assert split.trailing_data(cfg, rom) == [(0x1100, 0x80200100, 0x8020014C)]
+
+
+def _overlay(table_words, *, other_vram=None):
+    """A ROM whose overlay (code_80200100, ROM 0x2100) keeps its jump table in the raw `bin` bytes right before its
+    code, 0x40 below its first instruction, the way an N64 menu overlay links its .rodata ahead of its .text."""
+    rom = bytearray(0x3000)
+    code = _dispatch(0x802000C0)
+    rom[0x2100:0x2100 + len(code)] = code
+    for i, w in enumerate(table_words):
+        rom[0x20C0 + 4 * i:0x20C4 + 4 * i] = w.to_bytes(4, "big")
+    segments = [{"name": "header", "type": "header", "start": 0},
+                {"name": "main", "type": "code", "start": 0x1000, "vram": 0x80000400,
+                 "subsegments": [[0x1000, "c", "main"]]},
+                {"type": "bin", "start": 0x1100},
+                {"name": "code_80200100", "type": "code", "start": 0x2100, "vram": 0x80200100,
+                 "subsegments": [[0x2100, "c", "code_80200100"]]},
+                {"type": "bin", "start": 0x2200}]
+    if other_vram is not None:  # another overlay loaded at the same addresses
+        segments[2:2] = [{"name": "other", "type": "code", "start": 0x1100, "vram": other_vram,
+                          "subsegments": [[0x1100, "c", "other"]]}, {"type": "bin", "start": 0x1180}]
+    return bytes(rom), {"segments": [*segments, [len(rom)]]}
+
+
+def test_an_overlays_rodata_before_its_code_is_read_at_its_offset(tmp_path: Path):
+    """An N64 racing game's menu overlay keeps its jump tables in the bytes before its first function: the judge read
+    nothing there, reported "the ROM has no bytes" for every switch, and a matched function in that overlay judged
+    300 instead of 0. The switches prove those bytes are the overlay's: they are read from the lowest table up."""
+    cases = [0x80200114, 0x80200118, 0x80200114]
+    rom, cfg = _overlay(cases)
+    assert split.leading_data(cfg, rom) == [(0x20C0, 0x802000C0, 0x80200100)]
+    (tmp_path / "rom.z64").write_bytes(rom)
+    (tmp_path / "game.yaml").write_text(yaml.safe_dump(cfg))
+    segs = [vars(s) for s in split.segments_from_config_data(cfg)]
+    engine = _Engine({"segments": segs, "rom": {"file": "rom.z64"}})
+    _Engine._roms = {}
+    read = RomNetwork.reader(engine, {"id": 1, "root": str(tmp_path)})
+    assert read(0x802000C0, 12) == b"".join(w.to_bytes(4, "big") for w in cases)
+    assert read(0x80200080, 4) is None  # below the lowest table: not proven, unread
+
+
+def test_bytes_before_an_overlay_that_the_switches_dont_prove_stay_unread():
+    """A table whose entries don't jump into the overlay, or one at addresses another overlay holds, is never read."""
+    rom, cfg = _overlay([0x12345678, 0x9ABCDEF0])
+    assert split.leading_data(cfg, rom) == []
+    rom, cfg = _overlay([0x80200114, 0x80200118], other_vram=0x80200080)
+    assert split.leading_data(cfg, rom) == []
