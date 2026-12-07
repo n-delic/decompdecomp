@@ -67,11 +67,32 @@ def mode():
 
 
 _PROBED = {}
+PROBE_RETRY_SECONDS = 30.0  # a probe that could not run (timeout, a gateway still being replaced) is asked again after this long
+_PROBE_FAILED = {}  # key -> when its probe last failed to run (not: answered "no")
+
+
+def _probe_failed(key):
+    """Remember that the probe for `key` could not run, so the answer stored for it is a guess that expires."""
+    _PROBE_FAILED[key] = time.monotonic()
+
+
+def _probe_expired(key):
+    """Forget `key`'s answers when its probe failed to run and the retry delay has passed: a gateway that took longer than
+    PROBE_SECONDS to answer once (a busy machine at start) must not look unsupported until the app restarts, which made a
+    Rust-searched pass start a Python child per lane instead of one coordinator."""
+    failed = _PROBE_FAILED.get(key)
+    if failed is None or time.monotonic() - failed < PROBE_RETRY_SECONDS:
+        return
+    _PROBE_FAILED.pop(key, None)
+    for name in [name for name in _PROBED if name == key or name.startswith(key + '#')]:
+        del _PROBED[name]
 
 
 def _supports(exe):
-    """Whether this gateway build has `deep-permute`: asked once per program, without starting a search."""
+    """Whether this gateway build has `deep-permute`: asked once per program, without starting a search (again after
+    PROBE_RETRY_SECONDS when the probe could not run)."""
     key = str(exe)
+    _probe_expired(key)
     if key not in _PROBED:
         try:
             reply = subprocess.run([key, SUBCOMMAND, '--help'], capture_output=True, text=True, timeout=PROBE_SECONDS, check=False,
@@ -93,6 +114,7 @@ def _supports(exe):
             _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = _PROBED[key + '#records'] = False
             _PROBED[key + '#seeds'] = _PROBED[key + '#arm'] = _PROBED[key + '#expand'] = _PROBED[key + '#rank'] = False
             _PROBED[key + '#trials'] = _PROBED[key + '#climb'] = _PROBED[key + '#objdiff'] = _PROBED[key + '#extend'] = False
+            _probe_failed(key)
     return _PROBED[key]
 
 
@@ -642,6 +664,7 @@ def lanes_enabled():
 def _lanes_supported(exe):
     """Whether this gateway has `deep-lanes` (asked once per program with `--help`, like `deep-permute`)."""
     key = str(exe) + '#lanes'
+    _probe_expired(key)
     if key not in _PROBED:
         try:
             reply = subprocess.run([str(exe), LANES_SUBCOMMAND, '--help'], capture_output=True, text=True, timeout=PROBE_SECONDS,
@@ -649,12 +672,14 @@ def _lanes_supported(exe):
             _PROBED[key] = reply.returncode == 0 and '"turn"' in reply.stdout and '"frontier"' in reply.stdout
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = False
+            _probe_failed(key)
     return _PROBED[key]
 
 
 def _adaptive_supported(exe):
     """Whether this gateway's `deep-lanes` answers adaptive repair weights (gateway/src/adaptive.rs): an older one does not."""
     key = str(exe) + '#adaptive'
+    _probe_expired(key)
     if key not in _PROBED:
         try:
             reply = subprocess.run([str(exe), LANES_SUBCOMMAND, '--help'], capture_output=True, text=True, timeout=PROBE_SECONDS,
@@ -662,6 +687,7 @@ def _adaptive_supported(exe):
             _PROBED[key] = reply.returncode == 0 and '"weights"' in reply.stdout and '"adaptive_record"' in reply.stdout
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = False
+            _probe_failed(key)
     return _PROBED[key]
 
 

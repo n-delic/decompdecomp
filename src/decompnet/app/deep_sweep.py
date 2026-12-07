@@ -784,12 +784,15 @@ class Sweeps:
         use_lanes = count > 1 and slug not in self.net.links and deep_lanes.enabled()
         lane_cfg = self.config(slug) if use_lanes else {}
         # Searches that run in Rust leave each lane little Python: one coordinator child serves every lane (deep_lanes.py).
+        why_not = deep_lanes.uncoordinated_reason(
+            self.net, slug, rank_candidates=bool(lane_cfg.get('rank_candidates', False)),
+            all_repairs=bool(lane_cfg.get('all_repairs', False))) if use_lanes else ''
         log.deep_lanes = (deep_lanes.Lanes(self.net, count, lane_slots, maximum=maximum,
                                          shared_slots=getattr(compile_pool, 'shared_slots', None), slug=slug,
-                                         coordinated=deep_lanes.coordinated(
-                                             self.net, slug, rank_candidates=bool(lane_cfg.get('rank_candidates', False)),
-                                             all_repairs=bool(lane_cfg.get('all_repairs', False))))
+                                         coordinated=not why_not)
                           if use_lanes else None)
+        if why_not:
+            log(f'{count} search lanes each run in a Python child of their own, not one shared coordinator: {why_not}.')
         if log.deep_lanes is not None and log.deep_lanes.coordinated:
             log(f'{count} search lanes share one Python coordinator process; their searches run in the Rust lane process.')
         if log.deep_lanes is not None:

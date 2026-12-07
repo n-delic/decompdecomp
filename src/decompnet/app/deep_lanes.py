@@ -49,23 +49,31 @@ def enabled():
     return os.environ.get('DECOMP_DEEP_LANES', '1') != '0'
 
 
-def coordinated(net, slug, *, rank_candidates=False, all_repairs=False):
-    """Whether one coordinator child can serve every lane of this pass: its searches run in the Rust lane process (a gateway
-    with `deep-lanes`, the library's engine, nothing in the function's mode that keeps it in Python). Off with
-    DECOMP_DEEP_COORDINATOR=0 (a child per lane, as before)."""
+def uncoordinated_reason(net, slug, *, rank_candidates=False, all_repairs=False):
+    """Why one coordinator child cannot serve every lane of this pass, as a sentence, or '' when it can: its searches run in the
+    Rust lane process (a gateway with `deep-lanes`, the library's engine, nothing in the function's mode that keeps it in
+    Python). Off with DECOMP_DEEP_COORDINATOR=0 (a child per lane, as before)."""
     if os.environ.get('DECOMP_DEEP_COORDINATOR', '1').strip().lower() in ('0', 'off', 'false', 'no'):
-        return False
+        return 'DECOMP_DEEP_COORDINATOR=0'
     try:
         from . import native_library, rust_permuter
-        if not rust_permuter.lanes_enabled() or not rust_permuter.wants(net, slug, rank_candidates=rank_candidates,
-                                                                          all_repairs=all_repairs):
-            return False
+        if not rust_permuter.lanes_enabled():
+            return 'DECOMP_RUST_LANES is off'
+        if not rust_permuter.wants(net, slug, rank_candidates=rank_candidates, all_repairs=all_repairs):
+            return rust_permuter.why_python(net, slug, rank_candidates=rank_candidates, all_repairs=all_repairs) or 'the Rust search would not take it'
         if not rust_permuter._lanes_supported(rust_permuter.program()):
-            return False
-        return native_library.engine_library() is not None
-    except Exception:  # (whatever cannot be told: a child per lane is always correct)
+            return 'this gateway did not answer `deep-lanes --help` (it is asked again in a few seconds)'
+        if native_library.engine_library() is None:
+            return "the decomp-repair engine library for the pinned release is not installed yet (it is built in the background)"
+        return ''
+    except Exception as error:  # (whatever cannot be told: a child per lane is always correct)
         log.debug('Could not tell whether the deep lanes can share one process', exc_info=True)
-        return False
+        return f'it could not be told ({error})'
+
+
+def coordinated(net, slug, *, rank_candidates=False, all_repairs=False):
+    """Whether one coordinator child can serve every lane of this pass (see `uncoordinated_reason`)."""
+    return not uncoordinated_reason(net, slug, rank_candidates=rank_candidates, all_repairs=all_repairs)
 
 
 class Unavailable(Exception):

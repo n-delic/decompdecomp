@@ -1243,3 +1243,29 @@ def test_what_is_left_after_the_first_moves_must_be_worth_a_child():
     assert deep_permuter.prepass_budget_left(48.0, 300) and deep_permuter.prepass_budget_left(10.0, 1)
     assert not deep_permuter.prepass_budget_left(9.9, 300) and not deep_permuter.prepass_budget_left(-3.0, 300)
     assert not deep_permuter.prepass_budget_left(60.0, 0) and not deep_permuter.prepass_budget_left(60.0, -5)
+
+
+def test_a_probe_that_timed_out_is_asked_again(monkeypatch):
+    """A busy machine at start made `deep-lanes --help` miss its 3 seconds once; the gateway then looked unsupported until the
+    app restarted, and a Rust-searched pass started a Python child per lane. A probe that could not run expires; an answer stays."""
+    import subprocess
+    monkeypatch.setattr(rust_permuter, '_PROBED', {})
+    monkeypatch.setattr(rust_permuter, '_PROBE_FAILED', {})
+    clock = [100.0]
+    monkeypatch.setattr(rust_permuter.time, 'monotonic', lambda: clock[0])
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(argv, 3)
+        return subprocess.CompletedProcess(argv, 0, stdout='"turn" "frontier"', stderr='')
+
+    monkeypatch.setattr(rust_permuter.subprocess, 'run', run)
+    assert rust_permuter._lanes_supported('gw') is False
+    clock[0] += 5
+    assert rust_permuter._lanes_supported('gw') is False and len(calls) == 1  # not asked again at once
+    clock[0] += rust_permuter.PROBE_RETRY_SECONDS
+    assert rust_permuter._lanes_supported('gw') is True and len(calls) == 2
+    clock[0] += 1000
+    assert rust_permuter._lanes_supported('gw') is True and len(calls) == 2  # an answer is kept

@@ -310,3 +310,17 @@ def test_python_searched_passes_keep_a_child_per_lane(net, monkeypatch):
     assert deep_lanes.coordinated(net, 'game')
     monkeypatch.setattr(native_library, 'engine_library', lambda: None)
     assert not deep_lanes.coordinated(net, 'game')
+
+
+def test_a_per_lane_pass_says_why_it_is_not_coordinated(net, monkeypatch):
+    from decompnet.app import native_library, rust_permuter
+    monkeypatch.setattr(rust_permuter, 'wants', lambda *a, **k: True)
+    monkeypatch.setattr(rust_permuter, 'program', lambda: 'gateway')
+    monkeypatch.setattr(native_library, 'engine_library', lambda: Path('lib'))
+    monkeypatch.setattr(rust_permuter, '_lanes_supported', lambda exe: False)
+    assert 'deep-lanes' in deep_lanes.uncoordinated_reason(net, 'game')
+    monkeypatch.setattr(rust_permuter, '_lanes_supported', lambda exe: True)
+    monkeypatch.setattr(native_library, 'engine_library', lambda: None)
+    assert 'library' in deep_lanes.uncoordinated_reason(net, 'game')
+    monkeypatch.setattr(native_library, 'engine_library', lambda: Path('lib'))
+    assert deep_lanes.uncoordinated_reason(net, 'game') == ''
