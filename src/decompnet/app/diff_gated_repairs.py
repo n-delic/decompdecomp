@@ -733,7 +733,7 @@ def proposals(source, name, header, arch, toolchain, rows, asm, jump_tables=(), 
             source, name, header, asm or '', rows, resolve=resolve, read_data=read_data, big_endian=big_endian)
         if candidate_source := loop_storage_shapes.measured_copy_setup(source, name, asm or '', header):
             result.append(('measured_copy_loop_setup', candidate_source))
-        if _kmc_library_done is not None:
+        if _kmc_library_done is not None and _kmc_library_done[3] is not None:
             result += [(family, text) for family, text in _kmc_library_done[3]]
         else:
             result += measured_callback_repairs.variants(source,name,rows)

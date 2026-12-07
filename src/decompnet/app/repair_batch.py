@@ -127,6 +127,8 @@ class Served:
     """A stage whose answer the library already computed. It has the module and name of the repair's own function, so the stage
     checks and the cache key in `repair_generation` treat it as that function."""
 
+    _prefetched_instant = True
+
     def __init__(self, function, children):
         self.__module__ = function.__module__
         self.__qualname__ = function.__qualname__

@@ -362,7 +362,7 @@ def test_plan_and_route_diff_gated_full_and_kmc_prefix(monkeypatch):
         _args, kw = json.loads(part)
         seen_kwargs.append(kw)
         if '_kmc_library_done' in kw:
-            flat = [item for block in kw['_kmc_library_done'] for item in block]
+            flat = [item for block in kw['_kmc_library_done'] if block is not None for item in block]
             return {'value': flat + [['kmc_app', 'APP']]}
         return {'value': list(kw.get('_measured_prefix_done') or ()) + [['kmc_tail', 'TAIL']]}
 
@@ -379,11 +379,39 @@ def test_plan_and_route_diff_gated_full_and_kmc_prefix(monkeypatch):
     assert res['value'] == [['kmc_pre', 'PRE'], ['kmc_tail', 'TAIL']]
     assert seen_kwargs == [{**json.loads(kmc_nocb)[1], '_measured_prefix_done': [['kmc_pre', 'PRE']]}]
 
-    # 2b2. KMC GCC with jump_tables (no callbacks) -> `kmc_library_blocks` directly.
+    # 2b2. KMC GCC and IDO 7.1 with jump_tables (no callbacks) -> full Rust dispatch + in-process targeted_switch_labels, zero Python worker.
+    from decomprepair import targeted_switch_labels
+    monkeypatch.setattr(targeted_switch_labels, 'variants', lambda _s, _n, jt: [('switch_lbl', f'JT:{len(jt)}')])
     kmc_jt = json.dumps([[source, 'f', '', 'mips', 'gcc-2.7.2-kmc', rows, '', [['jtbl', 4]]],
                          {'_call': 'diff_gated_repairs.proposals', '_callbacks': [], 'flags': ['-O2'], 'big_endian': True}]).encode()
     planned = rust_generate.plan_diff_gated(kmc_jt)
+    assert planned is not None and planned[2] is True and planned[3]['name'] == 'diff_gated_repairs.proposals'
+    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: {0: [['kmc_full', 'FULL']]})
+    python_called.clear()
+    res = rust_generate.route(kmc_jt, lambda part: (python_called.append(part), {'value': []})[1], lambda: None)
+    assert python_called == []
+    assert res['value'] == [['switch_lbl', 'JT:1'], ['kmc_full', 'FULL']]
+
+    ido_jt = json.dumps([[source, 'f', '', 'mips', 'ido-7.1', rows, '', [['jtbl', 4]]],
+                         {'_call': 'diff_gated_repairs.proposals', '_callbacks': [], 'flags': ['-O2']}]).encode()
+    planned = rust_generate.plan_diff_gated(ido_jt)
+    assert planned is not None and planned[2] is True and planned[3]['name'] == 'diff_gated_repairs.proposals'
+    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: {0: [['ido_full', 'IDO']]})
+    python_called.clear()
+    res = rust_generate.route(ido_jt, lambda part: (python_called.append(part), {'value': []})[1], lambda: None)
+    assert python_called == []
+    assert res['value'] == [['switch_lbl', 'JT:1'], ['ido_full', 'IDO']]
+
+    # 2b3. KMC GCC with `symbols` only (no `resolve`/`read_data`) -> `kmc_library_blocks` offloading blocks 0-2 (`[b0, b1, b2, None]`).
+    kmc_sym = json.dumps([[source, 'f', '', 'mips', 'gcc-2.7.2-kmc', rows, ''],
+                          {'_call': 'diff_gated_repairs.proposals', '_callbacks': ['symbols'], 'flags': ['-O2'], 'big_endian': True}]).encode()
+    planned = rust_generate.plan_diff_gated(kmc_sym)
     assert planned is not None and planned[2] is False and planned[3]['name'] == 'diff_gated_repairs.kmc_library_blocks'
+    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: {0: blocks})
+    seen_kwargs.clear()
+    res = rust_generate.route(kmc_sym, fake_py, lambda: None)
+    assert seen_kwargs == [{**json.loads(kmc_sym)[1], '_kmc_library_done': [blocks[0], blocks[1], blocks[2], None]}]
+    assert res['value'] == [['kmc_pre', 'PRE'], ['kmc_e', 'E'], ['kmc_m', 'M'], ['kmc_app', 'APP']]
 
     # 2c. KMC GCC with `read_data` (no `resolve`) -> Rust measured_prefix, passed as `_measured_prefix_done` to Python tail.
     kmc_req = json.dumps([[source, 'f', '', 'mips', 'gcc-2.7.2-kmc', rows, ''],
@@ -498,3 +526,73 @@ def test_diff_gated_kmc_prefix_and_ido_full_routed_equal_python_worker(monkeypat
         routed = generation_calls.generate('diff_gated_repairs.proposals', args, kwargs)
         assert routed == plain, f'{toolchain} {case["from"]}'
         assert rust_generate.stats().get('diff_gated_requests', 0) > before
+
+
+def test_plan_draft_aligns_twin_args_skips_plain_and_avoids_sigalrm(monkeypatch):
+    """Realistic draft passes hit every direct Rust twin prefetch, reuse `plain` spelling, and skip SIGALRM for prefetched stages."""
+    import signal
+
+    from decompnet.app import repair_batch, repair_generation
+    from decomprepair import m2c_spelling
+
+    source = (
+        'int sw(int x) {\n'
+        '    switch (x) {\n'
+        '        case 0: return 1;\n'
+        '        case 1: return 2;\n'
+        '        case 2: return 3;\n'
+        '        default: return 0;\n'
+        '    }\n'
+        '}\n'
+    )
+    header = 'typedef int s32;\nextern s32 g_val;\n'
+    asm = 'glabel sw\n/* 00000000 80000000 03E00008 */ jr $ra\n/* 00000004 80000004 00000000 */ nop\n'
+    callees = 'void helper(int a) { return; }\n'
+    flags = ['-O2', '-g2']
+    entry_scope = {'language': 'c', 'int_bits': 32}
+
+    # 1. Switch function includes phantom_local_repairs with limit=400; non-switch skips it.
+    req = json.dumps([[source, 'sw', 'mips', asm, flags],
+                      {'limit': None, 'header': header, 'callees': callees, 'entry_scope': entry_scope}]).encode()
+    planned = rust_generate.plan_draft(req)
+    assert planned is not None
+    _args, _kwargs, routed, meta = planned
+    twin_calls = {name: routed[idx]['args'] for idx, (_h, _s, kind, name) in meta.items() if kind == 'twin'}
+    if 'phantom_local_repairs' in rust_twins._signatures:
+        assert twin_calls['phantom_local_repairs'][-1] == 400
+    assert not draft_repairs.DRAFT_UNCALLED_TWINS.intersection(twin_calls)
+
+    plain_req = json.dumps([['int f(int x) { return x; }\n', 'f', 'mips', '', []], {'limit': 20}]).encode()
+    plain_planned = rust_generate.plan_draft(plain_req)
+    assert plain_planned is not None
+    assert 'phantom_local_repairs' not in {name for _h, _s, kind, name in plain_planned[3].values() if kind == 'twin'}
+
+    # 2. Direct twin calls in _variants have zero prefetch misses (only nested sub-calls with custom args may miss).
+    by_source = rust_generate._pack_draft_answers({idx: [] for idx in routed}, meta, source=source, plain=None)
+    assert by_source['plain'] is None
+    misses = []
+    orig_ready = rust_twins._ready
+
+    def spy_ready(twin_name, wire):
+        ans = orig_ready(twin_name, wire)
+        if ans is NotImplemented:
+            misses.append(twin_name)
+        return ans
+
+    monkeypatch.setattr(rust_twins, '_ready', spy_ready)
+    monkeypatch.setattr(m2c_spelling, 'plain', lambda _s: (_ for _ in ()).throw(AssertionError('should reuse by_source["plain"]')))
+    with draft_repairs.use_rust_draft(by_source):
+        draft_repairs._variants(source, 'sw', 'mips', asm, flags, limit=None,
+                                header=header, callees=callees, entry_scope=entry_scope)
+    nested_only = {'compiler_shape_repairs', 'loop_weight_repairs'}
+    assert set(misses) - nested_only == set(), f'unexpected direct twin misses: {sorted(set(misses) - nested_only)}'
+
+    # 3. repair_generation._bounded skips SIGALRM syscalls for prefetched Served and rust_twins hits.
+    monkeypatch.setattr(signal, 'setitimer', lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError('setitimer called')))
+    served = repair_batch.Served(lambda: [], [('fam', 'code')])
+    assert repair_generation._bounded(served, (), {}) == [('fam', 'code')]
+    if 'const_read_repairs' in rust_twins._signatures:
+        with rust_twins.prefetched({'const_read_repairs': [('fam', 'hit')]},
+                                   overrides=draft_repairs.DRAFT_TWIN_OVERRIDES,
+                                   **draft_repairs.draft_twin_context(source, 'sw', header, 'mips', asm, flags, callees, entry_scope)):
+            assert repair_generation._bounded(draft_repairs.const_read_repairs.variants, (source, 'sw', asm), {}) == [('fam', 'hit')]

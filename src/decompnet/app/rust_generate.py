@@ -10,25 +10,28 @@ The proposal worker (deep_proposal_worker.py) runs three kinds of request that a
      itself a Rust twin or Rust-only go.
 2. `diff_gated_repairs.proposals`:
    - all gated MIPS toolchains covered by the library's Rust router (KMC GCC `gcc-2.7.2-kmc`, IDO 7.1, EGCS, IDO 5.3)
-     with no callbacks or jump tables are answered directly by Rust (`diff_gated_repairs.proposals`) with zero Python
-     worker spawned (falling back to `kmc_library_blocks` / `measured_prefix` on older repair libraries);
-   - KMC GCC (`gcc-2.7.2-kmc`) with `jump_tables` and no callbacks (`resolve`, `read_data`, `symbols`) offloads all four
-     library blocks in one Rust call (`diff_gated_repairs.kmc_library_blocks`) and passes them as `_kmc_library_done`;
-   - KMC GCC with `read_data`/`symbols` but no `resolve` callback offloads `_measured_prefix` (`diff_gated_repairs.measured_prefix`)
+     with no callbacks (with or without `jump_tables`) are answered directly by Rust (`diff_gated_repairs.proposals`,
+     prepending `targeted_switch_labels.variants` in-process when `jump_tables` is set) with zero Python worker spawned
+     (falling back to `kmc_library_blocks` / `measured_prefix` on older repair libraries);
+   - KMC GCC (`gcc-2.7.2-kmc`) with `symbols` only (no `resolve`/`read_data`) offloads blocks 0-2 in one Rust call
+     (`diff_gated_repairs.kmc_library_blocks`) and passes `[b0, b1, b2, None]` as `_kmc_library_done`;
+   - KMC GCC with `read_data` (and no `resolve` callback) offloads `_measured_prefix` (`diff_gated_repairs.measured_prefix`)
      and passes `_measured_prefix_done` to the Python worker.
 3. A draft pass (`draft_repairs.variants`, sent without `_call`):
    - all routed Rust twins and declared repairs (for both raw and `m2c_spelling.plain` spellings, respecting `_partition`,
-     `_skip_stages`, `_generation` families and `#` directives) are answered in one shared-context batch by `rust-deep-lanes`
-     and passed to the Python worker (`_rust_draft`, splice-encoded), eliminating `ctypes` FFI calls and thread spawning inside
-     `py-deep-proposals` workers while keeping exact ordering, labels, aliases, timings and Python-only stages.
+     `_skip_stages`, `_generation` families, `callees`, `entry_scope`, `DRAFT_TWIN_OVERRIDES` and `#` directives) are
+     answered in one shared-context batch by `rust-deep-lanes` and passed to the Python worker (`_rust_draft`,
+     splice-encoded, including the `m2c_spelling.plain` splice), eliminating `ctypes` FFI calls, `SIGALRM` syscalls on
+     prefetched lookups, and thread spawning inside `py-deep-proposals` workers while keeping exact ordering, labels,
+     aliases, timings and Python-only stages.
 
 `DECOMP_RUST_GENERATE`: `on` (default), `off` (`0`/`false`/`no`: keep in Python), `parity` (route and also run the whole request
 in Python, return the Python answer, and count and log every difference: `stats()`)."""
 import hashlib
-import inspect
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -265,7 +268,6 @@ def plan_diff_gated(request):
             or '_measured_prefix_done' in kwargs or '_kmc_library_done' in kwargs):
         return None
     source, name, header, arch, toolchain, rows, asm = args[:7]
-    jump_tables = args[7] if len(args) > 7 else kwargs.get('jump_tables', ())
     if (arch != 'mips' or not isinstance(toolchain, str)
             or not toolchain.startswith(('gcc-2.7.2-kmc', 'gcc-egcs', 'ido-5.3', 'ido-7.1'))
             or not isinstance(rows, list) or not rows):
@@ -276,13 +278,13 @@ def plan_diff_gated(request):
         wire_args = _jsonable([source, name, header, arch, toolchain, rows, asm or '', flags])
     except ValueError:
         return None
-    if not callbacks and not jump_tables:
+    if not callbacks:
         if toolchain.startswith('gcc-2.7.2-kmc'):
             from ..compiler import MAX_SOURCE_BYTES
             full_args = wire_args + [MAX_SOURCE_BYTES, bool(kwargs.get('big_endian', False))]
             return args, kwargs, True, {'kind': 'dispatch', 'name': 'diff_gated_repairs.proposals', 'args': full_args}
         return args, kwargs, True, {'kind': 'dispatch', 'name': 'diff_gated_repairs.proposals', 'args': wire_args}
-    if toolchain.startswith('gcc-2.7.2-kmc') and not callbacks:
+    if toolchain.startswith('gcc-2.7.2-kmc') and callbacks == {'symbols'}:
         from ..compiler import MAX_SOURCE_BYTES
         block_args = wire_args + [MAX_SOURCE_BYTES, bool(kwargs.get('big_endian', False))]
         return args, kwargs, False, {'kind': 'dispatch', 'name': 'diff_gated_repairs.kmc_library_blocks', 'args': block_args}
@@ -310,8 +312,17 @@ def _route_diff_gated(request, run, check, current):
         return None
     value = answered[0]
     kw_key = '_kmc_library_done' if rust_call['name'] == 'diff_gated_repairs.kmc_library_blocks' else '_measured_prefix_done'
-    if not full and kw_key == '_kmc_library_done' and not (isinstance(value, list) and len(value) == 4):
-        return None
+    if not full and kw_key == '_kmc_library_done':
+        if not (isinstance(value, list) and len(value) == 4):
+            return None
+        if 'symbols' in (kwargs.get('_callbacks') or ()):
+            value = [value[0], value[1], value[2], None]
+    if full:
+        jump_tables = args[7] if len(args) > 7 else kwargs.get('jump_tables', ())
+        if jump_tables:
+            from decomprepair import targeted_switch_labels
+            prefix = [[family, text] for family, text in targeted_switch_labels.variants(args[0], args[1], tuple(jump_tables))]
+            value = prefix + value
     _INSIDE.active = True
     try:
         if current == 'parity':
@@ -376,6 +387,7 @@ def plan_draft(request):
         header = kwargs.get('header', '')
         tables = kwargs.get('tables', ())
         callees = kwargs.get('callees', '')
+        entry_scope = kwargs.get('entry_scope', None)
         words = kwargs.get('words', None)
         spellings = [source]
         try:
@@ -400,6 +412,7 @@ def plan_draft(request):
             if opening < 0:
                 continue
             has_directives = '#' in clean[opening:end]
+            has_switch_cases = arch == 'mips' and len(re.findall(r'\bcase\b', clean[start:end])) >= 3
             src_hash = hashlib.sha256(src.encode()).hexdigest()
             context = library_registry.draft_context(src, name, header, arch, asm, flags, words, callees, tables)
             for repair in library_registry.runnable('draft', arch, unlimited=limit is None, directives=has_directives):
@@ -422,9 +435,13 @@ def plan_draft(request):
                 meta[next_index] = (src_hash, src, 'declared', repair.module)
                 next_index += 1
             if twins_enabled:
-                twin_ctx = dict(source=src, name=name, header=header, arch=arch, asm=asm, flags=flags)
+                twin_ctx = draft_repairs.draft_twin_context(src, name, header, arch, asm, flags, callees, entry_scope)
                 for twin_name, signature in list(rust_twins._signatures.items()):
                     if not twin_table.get(twin_name, {}).get('route'):
+                        continue
+                    if twin_name in draft_repairs.DRAFT_UNCALLED_TWINS:
+                        continue
+                    if twin_name == 'phantom_local_repairs' and not has_switch_cases:
                         continue
                     stage = f'{rust_twins.PREFIX}{twin_name}.variants'
                     if not _partition_keeps(partition, stage) or stage in skip_stages:
@@ -433,22 +450,16 @@ def plan_draft(request):
                         mod_families = getattr(sys.modules.get(f'{rust_twins.PREFIX}{twin_name}'), 'FAMILIES', ())
                         if mod_families and not gen_families.intersection(mod_families):
                             continue
-                    bound_args = []
-                    for parameter in signature.parameters.values():
-                        if parameter.name in twin_ctx:
-                            bound_args.append(twin_ctx[parameter.name])
-                        elif parameter.default is not inspect.Parameter.empty:
-                            bound_args.append(parameter.default)
-                        else:
-                            break
-                    else:
-                        try:
-                            wire = _jsonable(bound_args)
-                        except ValueError:
-                            continue
-                        routed[next_index] = {'kind': 'dispatch', 'name': f'{twin_name}.variants', 'args': wire}
-                        meta[next_index] = (src_hash, src, 'twin', twin_name)
-                        next_index += 1
+                    bound_args = rust_twins.bind_context(signature, twin_ctx, draft_repairs.DRAFT_TWIN_OVERRIDES.get(twin_name))
+                    if bound_args is None:
+                        continue
+                    try:
+                        wire = _jsonable(bound_args)
+                    except ValueError:
+                        continue
+                    routed[next_index] = {'kind': 'dispatch', 'name': f'{twin_name}.variants', 'args': wire}
+                    meta[next_index] = (src_hash, src, 'twin', twin_name)
+                    next_index += 1
     except Exception as error:  # noqa: BLE001 (routing is optional: the worker answers as before)
         log.info('Rust draft routing skipped a request: %s', error)
         return None
@@ -468,7 +479,7 @@ def _encode_twin_hit(base, items):
     return out
 
 
-def _pack_draft_answers(answered, meta):
+def _pack_draft_answers(answered, meta, source=None, plain=None):
     from . import proposal_wire
     by_source = {}
     for index, value in answered.items():
@@ -484,6 +495,8 @@ def _pack_draft_answers(answered, meta):
                 entry['declared_empty'].append(name)
             else:
                 entry['declared_hits'][name] = [[family, proposal_wire.splice(src, text)] for family, text in value]
+    if source is not None:
+        by_source['plain'] = None if (plain is None or plain == source) else proposal_wire.splice(source, plain)
     return by_source
 
 
@@ -495,7 +508,9 @@ def _route_draft(request, run, check, current):
     answered = _ask(routed, check)
     if not answered:
         return None
-    by_source = _pack_draft_answers(answered, meta)
+    raw_source = args[0]
+    plain = next((src for _h, src, _k, _n in meta.values() if src != raw_source), None)
+    by_source = _pack_draft_answers(answered, meta, source=raw_source, plain=plain)
     augmented = json.dumps([args, {**kwargs, '_rust_draft': by_source}], ensure_ascii=False).encode()
     _INSIDE.active = True
     try:

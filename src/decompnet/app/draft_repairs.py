@@ -465,6 +465,76 @@ _WORKER_SLOTS = threading.BoundedSemaphore(4)
 IDLE_WORKER_SECONDS = 300  # a kept worker unused this long is closed at the next request (bounded either way)
 _RUST_DRAFT = threading.local()
 
+# Per-twin parameter overrides so `rust_generate.plan_draft` and `rust_twins.prefetched` bind the exact arguments
+# `_spelled_body` passes (e.g. explicit `limit=400`, `require_evidence=True`, or omitting optional `header`/`asm`).
+DRAFT_TWIN_OVERRIDES = {
+    'debug_boundary_repairs': {'limit': None},
+    'phantom_local_repairs': {'limit': 400},
+    'passthrough_argument_repairs': {'require_evidence': True},
+    'const_read_inline': {'asm': ''},
+    'float_constant_loop_pin': {'asm': None},
+    'retry_goto_scope_repairs': {'asm': '', 'header': ''},
+    'temporary_hoist_repairs': {'int_bits': None},
+    'reassociation_repairs': {'int_bits': None},
+    **{module: {'header': ''} for module in (
+        'accumulation_run_scope',
+        'constant_store_bracket',
+        'counter_append_scope_repairs',
+        'dead_local_constant_compare',
+        'display_cursor_record_repairs',
+        'display_value_stage',
+        'entry_base_init_repairs',
+        'gbi_macro_commands',
+        'goto_loop_invariants',
+        'identical_arm_collapse_repairs',
+        'loaded_pointer_reuse_repairs',
+        'loop_limit_reassign_repairs',
+        'masked_range_equalities',
+        'outer_cursor_entry_copy_repairs',
+        'parameter_copy_drop_repairs',
+        'pointer_local_merge_repairs',
+        'queue_cursor_index_repairs',
+        'volatile_global_plain_repairs',
+        'walk_shape_repairs',
+    )},
+}
+
+# Twins in `rust_twins._signatures` that `_spelled_body` never calls directly (they run via `registry` or diff-gated).
+DRAFT_UNCALLED_TWINS = frozenset({
+    'allocator_call_guards',
+    'balanced_float_predicate_return',
+    'balanced_predicate_projection',
+    'byte_cursor_retype',
+    'call_result_repairs',
+    'clamp_return_local',
+    'constant_store_scope',
+    'expression_locals',
+    'loop_counter_roles_repairs',
+    'loop_repairs',
+    'narrow_chains',
+    'scalar_normalization_scope',
+    'temporary_repairs',
+    'value_repairs',
+})
+
+
+def draft_twin_context(source, name, header, arch, asm, flags, callees='', entry_scope=None):
+    """Parameter context shared by `rust_generate.plan_draft` and `_spelled` for exact Rust twin prefetching."""
+    ctx = dict(
+        source=source,
+        name=name,
+        header=header,
+        arch=arch,
+        asm=asm,
+        assembly=asm,
+        flags=flags,
+        callees=callees,
+        debug_lines=any(re.fullmatch(r'-g[1-3]?', flag) for flag in flags),
+    )
+    if entry_scope:
+        ctx.update(entry_scope)
+    return ctx
+
 
 @contextmanager
 def use_rust_draft(by_source):
@@ -690,10 +760,15 @@ def _variants(source: str, name: str, arch: str, asm: str = '', flags=(), labels
     labels = {} if labels is None else labels
     kwargs = dict(header=header, tables=tables, callees=callees, entry_scope=entry_scope, words=words)
     raw = _spelled(source, name, arch, asm, flags, labels, limit=limit, **kwargs)
-    try:
-        written = m2c_spelling.plain(source)
-    except Exception:  # noqa: BLE001 - a draft the expansion can't read keeps its own proposals
-        written = source
+    by_source = getattr(_RUST_DRAFT, 'by_source', None)
+    if isinstance(by_source, dict) and 'plain' in by_source:
+        plain_edit = by_source['plain']
+        written = source if plain_edit is None else _unsplice(source, plain_edit)
+    else:
+        try:
+            written = m2c_spelling.plain(source)
+        except Exception:  # noqa: BLE001 - a draft the expansion can't read keeps its own proposals
+            written = source
     if written == source:
         return raw
     plain_labels = Labels()
@@ -727,7 +802,8 @@ def _spelled(source: str, name: str, arch: str, asm: str = '', flags=(), labels=
     entry = by_source.get(hashlib.sha256(source.encode()).hexdigest()) if by_source else None
     if entry is not None:
         twins, declared = _decode_rust_draft_entry(source, entry)
-        with (_rust_twins.prefetched(twins, source=source, name=name, header=header, arch=arch, asm=asm, flags=flags),
+        with (_rust_twins.prefetched(twins, overrides=DRAFT_TWIN_OVERRIDES,
+                                     **draft_twin_context(source, name, header, arch, asm, flags, callees, entry_scope)),
               repair_batch.prefetched(declared)):
             return _spelled_body(source, name, arch, asm, flags, labels, start, end, clean, opening,
                                  limit=limit, header=header, tables=tables, callees=callees, entry_scope=entry_scope, words=words)

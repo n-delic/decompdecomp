@@ -54,6 +54,14 @@ def _bounded(function, args, kwargs):
         if maximum <= 0 or remaining < maximum:
             maximum = remaining
             request_limited = True
+    # Answers already prefetched from rust-deep-lanes are in-memory lookups: skip SIGALRM syscalls.
+    if getattr(function, '_prefetched_instant', False):
+        return function(*args, **kwargs)
+    prefetched_hit = getattr(function, '_prefetched_hit', None)
+    if prefetched_hit is not None:
+        hit = prefetched_hit(*args, **kwargs)
+        if hit is not NotImplemented:
+            return hit
     # An outer timer already running (pytest-timeout's, a caller's) is paused for the family's window and given back
     # what it had left after it, firing at once if that ran out meanwhile. (The cut-off used to stand aside for any
     # outer timer, so under pytest-timeout a slow family ran on until the test's own 20-minute limit: four tests did

@@ -83,6 +83,21 @@ def ordered(signature, bound):
     return tuple(bound.arguments[name] for name in signature.parameters)
 
 
+def bind_context(signature, context, overrides=None):
+    """Bind `signature` from `context` (with per-twin `overrides` taking precedence), or return None if a required arg is missing."""
+    args = []
+    for parameter in signature.parameters.values():
+        if overrides and parameter.name in overrides:
+            args.append(overrides[parameter.name])
+        elif parameter.name in context:
+            args.append(context[parameter.name])
+        elif parameter.default is not inspect.Parameter.empty:
+            args.append(parameter.default)
+        else:
+            return None
+    return args
+
+
 def _wrap(name, function, route):
     try:
         signature = inspect.signature(function)
@@ -92,9 +107,30 @@ def _wrap(name, function, route):
         return None
     call = f'{name}.variants'
 
+    def _prefetched_hit(*args, **kwargs):
+        if not (route or name in _rescued):
+            return NotImplemented
+        by_name = getattr(_prefetched, 'by_name', None)
+        if by_name and name in by_name:
+            expected, answer = by_name[name]
+            if not kwargs and len(args) == len(expected) and (args == expected or _norm_wire(args) == expected):
+                return answer
+            try:
+                bound = signature.bind(*args, **kwargs)
+            except TypeError:
+                return NotImplemented
+            bound.apply_defaults()
+            wire = ordered(signature, bound)
+            if wire == expected or _norm_wire(wire) == expected:
+                return answer
+        return NotImplemented
+
     @functools.wraps(function)
     def variants(*args, **kwargs):
         if route or name in _rescued:
+            hit = _prefetched_hit(*args, **kwargs)
+            if hit is not NotImplemented:
+                return hit
             core = _core()
             try:
                 bound = signature.bind(*args, **kwargs)
@@ -110,6 +146,7 @@ def _wrap(name, function, route):
         return function(*args, **kwargs)
 
     variants.rust_twin = name
+    variants._prefetched_hit = _prefetched_hit
     _signatures[name] = signature
     return variants
 
@@ -170,7 +207,7 @@ def _ready(name, args):
 
 
 @contextmanager
-def prefetched(answers_by_name, **context):
+def prefetched(answers_by_name, overrides=None, **context):
     """Temporarily serve prefetched twin answers (from rust-deep-lanes) for `context`, restoring prior state on exit."""
     previous_answers = getattr(_prefetched, 'answers', None)
     previous_by_name = getattr(_prefetched, 'by_name', None)
@@ -179,15 +216,8 @@ def prefetched(answers_by_name, **context):
         signature = _signatures.get(name)
         if signature is None:
             continue
-        args = []
-        for parameter in signature.parameters.values():
-            if parameter.name in context:
-                args.append(context[parameter.name])
-            elif parameter.default is not inspect.Parameter.empty:
-                args.append(parameter.default)
-            else:
-                break
-        else:
+        args = bind_context(signature, context, overrides.get(name) if overrides else None)
+        if args is not None:
             by_name[name] = (_norm_wire(args), value)
     _prefetched.answers = {}
     _prefetched.by_name = by_name
