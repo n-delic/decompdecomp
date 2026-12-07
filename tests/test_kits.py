@@ -482,6 +482,8 @@ def test_your_copy_of_a_packs_compiler_builds_the_same_object_from_your_folder(t
 
     if toolchains.installed(pack) is None:
         pytest.skip(f"needs the {pack} pack")
+    if toolchains.get(pack).via_vm:  # (a Mac's copy of a Linux pack is its archives, unpacked in the VM: no program)
+        pytest.skip(f"{pack} runs in the local Linux VM here: its folder holds no compiler to copy")
     real = toolchains.require(pack).parent
     scratch = tmp_path / "toolchains"
     scratch.mkdir()
@@ -528,8 +530,8 @@ def test_each_installed_pack_is_known_as_itself():
     checked = 0
     for kit in owncompiler.OWN_COMPILERS:
         for pack in owncompiler.packs(kit.platform):
-            if toolchains.installed(pack) is None:
-                continue
+            if toolchains.installed(pack) is None or toolchains.get(pack).via_vm:
+                continue  # (a pack run in the local Linux VM keeps only its archives here: no program to read)
             got = [c.like for c in kit.compilers(toolchains.require(pack))]
             assert got == [pack] or (pack in both and set(got) == both), (pack, got)
             checked += 1
