@@ -405,3 +405,151 @@ def test_rust_permuter_worker_stop_and_code_update_cancel_in_flight_turn(tmp_pat
         assert worker._process is None
     finally:
         worker.close()
+
+
+def test_startup_race_promotes_child_project_to_rust_and_stops_python_worker(tmp_path, monkeypatch):
+    """A project that started in `py-permuter-worker` while `libdecomprepair_core` was still building
+    automatically promotes to `self._local` and shuts down `py-permuter-worker` once eligible."""
+    from decompnet.app import matching_preflight, native_library, permute, rust_permuter, source_preparation
+
+    net, proj, store = _setup_near_miss_game(tmp_path)
+    _force_rust_eligible(monkeypatch)
+    ready = [False]
+    monkeypatch.setattr(native_library, "engine_library", lambda: "/fake/libdecomprepair_core.so" if ready[0] else None)
+    monkeypatch.setattr(permuter_worker, "POLL_SECONDS", 0.05)
+    monkeypatch.setattr(source_preparation, "run", lambda *a, **kw: {"tested": 0})
+    monkeypatch.setattr(permute.Permuter, "_repair_round", lambda *a, **kw: None)
+    monkeypatch.setattr(matching_preflight, "run", lambda *a, **kw: {"tested": 0})
+
+    rust_ran = threading.Event()
+
+    def fake_rust_run(call_net, slug, name, minutes, max_variants, function_log, compiler_profiles=1, **kw):
+        rust_ran.set()
+        with store.tx() as db:
+            db.execute("UPDATE functions SET status='matched', best_score=0 WHERE name=?", (name,))
+        return {"function": name, "reason": "Matched", "tested": 4, "improvements": 1, "matched": True}
+
+    monkeypatch.setattr(rust_permuter, "run", fake_rust_run)
+    worker = net.permuter = PermuterWorker(net)
+    try:
+        worker.configure({"permuter_seconds": 15, "permuter_max_turns": 2, "worker_threads": 2})
+        worker.start("game")
+        # Starts in py-permuter-worker because libdecomprepair_core is not built yet.
+        assert worker._process is not None
+        assert "game" not in worker._local_slugs
+        assert "game" in worker.explicit
+        assert worker.parent_threads(2) == 1
+
+        # Simulate background build finishing: engine_library() is now present.
+        ready[0] = True
+        wait_for(lambda: worker._process is None and "game" in worker._local_slugs)
+        assert rust_ran.wait(5)
+        wait_for(lambda: worker.status("game") and worker.status("game")["matched"] == 1)
+        assert "game" in worker.explicit
+        assert worker.parent_threads(2) == 2
+        assert workers.WORKERS == 2
+    finally:
+        worker.close()
+
+
+def test_mixed_projects_promote_only_eligible_and_keep_python_worker(tmp_path, monkeypatch):
+    """When one child-hosted project becomes Rust-eligible and another stays non-eligible, only the
+    eligible project promotes to `self._local` while `py-permuter-worker` stays alive for the other."""
+    from decompnet.app import matching_preflight, permute, rust_permuter, source_preparation
+
+    internal = tmp_path / ".decomp"
+    internal.mkdir(exist_ok=True)
+    net = RomNetwork(internal / "decomp.db", tmp_path)
+    tiny_game(net, slug="game_a", functions=0)
+    tiny_game(net, slug="game_b", functions=0)
+    _force_rust_eligible(monkeypatch)
+    eligible_slugs: set[str] = set()
+    monkeypatch.setattr(rust_permuter, "wants", lambda call_net, slug, **kw: slug in eligible_slugs)
+    monkeypatch.setattr(permuter_worker, "POLL_SECONDS", 0.05)
+    monkeypatch.setattr(source_preparation, "run", lambda *a, **kw: {"tested": 0})
+    monkeypatch.setattr(permute.Permuter, "_repair_round", lambda *a, **kw: None)
+    monkeypatch.setattr(matching_preflight, "run", lambda *a, **kw: {"tested": 0})
+
+    worker = net.permuter = PermuterWorker(net)
+    try:
+        worker.configure({"permuter_seconds": 10, "worker_threads": 1})
+        worker.start("game_a")
+        worker.start("game_b")
+        wait_for(lambda: worker.status("game_a") and worker.status("game_b") and worker._process is not None)
+        child_pid = worker._process.pid
+
+        # Only game_a becomes Rust-eligible.
+        eligible_slugs.add("game_a")
+        wait_for(lambda: "game_a" in worker._local_slugs)
+        assert "game_b" not in worker._local_slugs
+        assert worker._process is not None and worker._process.poll() is None
+        assert worker._process.pid == child_pid
+        assert worker.status("game_a") is not None
+        assert worker.status("game_b") is not None and worker.status("game_b")["state"] == "running"
+    finally:
+        worker.close()
+
+
+def test_promotion_waits_for_in_flight_run_task(tmp_path, monkeypatch):
+    """Promotion does not interrupt an in-flight `run_task` (`self._replies` non-empty); once the
+    task finishes, the eligible project promotes and `py-permuter-worker` shuts down."""
+    import queue
+
+    from decompnet.app import matching_preflight, native_library, permute, source_preparation
+
+    internal = tmp_path / ".decomp"
+    internal.mkdir(exist_ok=True)
+    net = RomNetwork(internal / "decomp.db", tmp_path)
+    tiny_game(net, functions=0)
+    _force_rust_eligible(monkeypatch)
+    ready = [False]
+    monkeypatch.setattr(native_library, "engine_library", lambda: "/fake/libdecomprepair_core.so" if ready[0] else None)
+    monkeypatch.setattr(permuter_worker, "POLL_SECONDS", 0.05)
+    monkeypatch.setattr(source_preparation, "run", lambda *a, **kw: {"tested": 0})
+    monkeypatch.setattr(permute.Permuter, "_repair_round", lambda *a, **kw: None)
+    monkeypatch.setattr(matching_preflight, "run", lambda *a, **kw: {"tested": 0})
+
+    worker = net.permuter = PermuterWorker(net)
+    try:
+        worker.configure({"permuter_seconds": 10, "worker_threads": 1})
+        worker.start("game")
+        wait_for(lambda: worker._process is not None and worker.status("game") is not None)
+        child_pid = worker._process.pid
+
+        # Simulate an in-flight run_task / repair_pass holding a reply slot.
+        with worker._lock:
+            worker._replies[999] = queue.Queue(maxsize=1)
+        ready[0] = True
+        # Give several poll cycles: must NOT promote or shut down while _replies is non-empty.
+        time.sleep(0.25)
+        assert worker._process is not None and worker._process.pid == child_pid
+        assert "game" not in worker._local_slugs
+
+        # Once the task completes, promotion proceeds and py-permuter-worker exits.
+        with worker._lock:
+            worker._replies.pop(999, None)
+        wait_for(lambda: worker._process is None and "game" in worker._local_slugs)
+    finally:
+        worker.close()
+
+
+def test_idle_python_worker_shuts_down_after_task_completes(tmp_path, monkeypatch):
+    """A `py-permuter-worker` spawned only for a maintenance task shuts down once idle for
+    `IDLE_PROCESS_SECONDS`, freeing memory and restoring parent worker threads."""
+    internal = tmp_path / ".decomp"
+    internal.mkdir(exist_ok=True)
+    net = RomNetwork(internal / "decomp.db", tmp_path)
+    tiny_game(net, functions=0)
+    monkeypatch.setattr(permuter_worker, "POLL_SECONDS", 0.05)
+    monkeypatch.setattr(permuter_worker, "IDLE_PROCESS_SECONDS", 0.15)
+
+    worker = net.permuter = PermuterWorker(net)
+    try:
+        worker.configure({"worker_threads": 2})
+        assert worker.repair_pass("game", threading.Event()).matched == 0
+        assert worker._process is not None
+        wait_for(lambda: worker._process is None and workers.WORKERS == 2)
+        assert worker.parent_threads(2) == 2
+        assert workers.WORKERS == 2
+    finally:
+        worker.close()

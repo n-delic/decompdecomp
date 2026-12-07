@@ -39,6 +39,7 @@ WATCHED = ("read_cache.py", "metadata_rows.py", "function_rows.py", "candidate_s
            "app/target_conversion_diff_repairs.py", "app/target_conversion_order_repairs.py", "passthrough_argument_repairs.py", "permuter_gen.py", "permuter_capture.py", "permuter_formatting.py", "app/maintenance_tasks.py", "app/library_sweep.py", "app/rust_permuter.py")
 POLL_SECONDS = 1
 STOP_SECONDS = 5
+IDLE_PROCESS_SECONDS = 30
 
 
 def empty_status(state):
@@ -76,6 +77,8 @@ class PermuterWorker:
         self._process: subprocess.Popen | None = None
         self._local = None  # in-app Permuter for Rust-eligible projects (avoids spawning py-permuter-worker)
         self._local_slugs: set[str] = set()
+        self._promoting: set[str] = set()
+        self._idle_since: float | None = None
         self._lock = threading.RLock()
         self._update_mutex = threading.Lock()
         self._paused = False
@@ -158,6 +161,11 @@ class PermuterWorker:
                 self.jobs[slug] = SimpleNamespace(state="update_wait")
                 return self.jobs[slug]
             if self._use_rust_in_app(slug):
+                if slug not in self._local_slugs and self._process is not None and self._process.poll() is None:
+                    try:
+                        self._send("stop", slug=slug)
+                    except NetworkError:
+                        pass
                 local = self._ensure_local()
                 self._local_slugs.add(slug)
                 self._statuses.pop(slug, None)
@@ -166,6 +174,7 @@ class PermuterWorker:
                     self.jobs[slug] = st
                 return st
             self._local_slugs.discard(slug)
+            self._idle_since = None
             self._ensure()
             self._statuses.setdefault(slug, empty_status("running"))
             self.jobs[slug] = SimpleNamespace(state="running")
@@ -176,10 +185,16 @@ class PermuterWorker:
         with self._lock:
             self._running.discard(slug)
             self.explicit.discard(slug)
+            self._promoting.discard(slug)
             if slug in self._local_slugs and self._local is not None:
                 self._local.stop(slug)
             if self._process is not None and self._process.poll() is None:
                 self._send("stop", slug=slug)
+            elif slug not in self._local_slugs:
+                if slug in self._statuses:
+                    self._statuses[slug]["state"] = "stopped"
+                if slug in self.jobs:
+                    self.jobs[slug].state = "stopped"
 
     def repair_pass(self, slug: str, stop: threading.Event):
         """The cross-game pass waits for its result, while cancellation remains responsive."""
@@ -191,6 +206,7 @@ class PermuterWorker:
             if self._closed.is_set():
                 raise NetworkError("The permuter worker stopped. Run cross-game checks again.")
         with self._lock:
+            self._idle_since = None
             self._ensure()
             self._next_id += 1
             ident = self._next_id
@@ -229,6 +245,7 @@ class PermuterWorker:
         with self._lock:
             if self._paused or self._closed.is_set():
                 raise Unavailable("the permuter worker is paused")
+            self._idle_since = None
             try:
                 self._ensure()
             except (OSError, NetworkError) as error:
@@ -281,7 +298,8 @@ class PermuterWorker:
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                                        bufsize=0, creationflags=NO_WINDOW)
         self._process = process
-        if edition.DEV and not self._watch_started:
+        self._idle_since = None
+        if not self._watch_started:
             self._watch_started = True
             threading.Thread(target=self._watch, daemon=True, name="permuter-code-watch").start()
         threading.Thread(target=self._read, args=(process,), daemon=True, name="permuter-worker-output").start()
@@ -345,10 +363,28 @@ class PermuterWorker:
     def _release_claims(self) -> None:
         # An interrupted child cannot run Permuter._let_go. Only its local
         # permuter identity is cleared; agent and other background claims remain.
+        # Skip projects currently running in-app on `self._local` so stopping or
+        # restarting the child never drops an active Rust-lane claim.
         agent = self.net.store.one("SELECT id FROM agents WHERE name='permuter' AND origin='local'")
-        if agent:
-            for store, _ in self.net.project_stores():
-                with store.tx() as db:
+        if not agent:
+            return
+        local_pids = set()
+        for slug in self._local_slugs & self._running:
+            row = self.net.store.one("SELECT id FROM projects WHERE slug=?", slug)
+            if row:
+                local_pids.add(row["id"])
+        for store, pids in self.net.project_stores():
+            if pids and all(pid in local_pids for pid in pids):
+                continue
+            with store.tx() as db:
+                if local_pids:
+                    db.execute(
+                        "DELETE FROM claims WHERE agent_id=? AND function_id NOT IN "
+                        "(SELECT id FROM functions WHERE project_id IN ("
+                        + ",".join("?" for _ in local_pids) + "))",
+                        (agent["id"], *local_pids),
+                    )
+                else:
                     db.execute("DELETE FROM claims WHERE agent_id=?", (agent["id"],))
 
     def _stop_local(self) -> None:
@@ -424,15 +460,15 @@ class PermuterWorker:
                             for slug in child_slugs:
                                 self._send("start", slug=slug)
 
-    def _stop_process(self) -> None:
-        with self._lock:
-            process = self._process
+    def _stop_detached(self, process: subprocess.Popen | None) -> None:
         if process is None:
             return
         try:
-            self._send("shutdown")
+            if process.poll() is None and process.stdin is not None:
+                process.stdin.write((json.dumps({"action": "shutdown"}) + "\n").encode())
+                process.stdin.flush()
             process.wait(timeout=STOP_SECONDS)
-        except (OSError, subprocess.TimeoutExpired, NetworkError):
+        except (OSError, subprocess.TimeoutExpired):
             if process.poll() is None:
                 process.terminate()
                 try:
@@ -442,18 +478,124 @@ class PermuterWorker:
                     process.wait()
         finally:
             with self._lock:
-                self._process = None
                 self._release_claims()
-            workers.configure(self._settings.get("worker_threads"))
+                if self._process is None:
+                    workers.configure(self._settings.get("worker_threads"))
+
+    def _stop_process(self) -> None:
+        with self._lock:
+            process = self._process
+            self._process = None
+            self._idle_since = None
+        self._stop_detached(process)
+
+    def _promote_eligible(self) -> None:
+        """Move child-hosted projects to the in-app Rust scheduler once `rust_worker_eligible` turns true.
+
+        At startup `libdecomprepair_core` may still be building in the background (`native_library.repair_library`),
+        so projects that started early land in `py-permuter-worker`. Once the library is ready, promote them to
+        `self._local` and shut down `py-permuter-worker` if nothing else needs it.
+        """
+        if not self._update_mutex.acquire(blocking=False):
+            return
+        try:
+            with self._lock:
+                if self._process is None or self._paused or self._closed.is_set() or self._replies:
+                    return
+                child_slugs = sorted(self._running - self._local_slugs)
+            if not child_slugs:
+                return
+            eligible = [slug for slug in child_slugs
+                        if slug not in self.net.links and self._use_rust_in_app(slug)]
+            if not eligible:
+                return
+            detached = None
+            to_promote = []
+            with self._lock:
+                if self._process is None or self._paused or self._closed.is_set() or self._replies:
+                    return
+                still_eligible = [slug for slug in eligible
+                                  if slug in self._running and slug not in self._local_slugs
+                                  and slug not in self.net.links]
+                if not still_eligible:
+                    return
+                remaining_child = (self._running - self._local_slugs) - set(still_eligible)
+                if not remaining_child:
+                    detached = self._process
+                    self._process = None
+                    self._idle_since = None
+                    self._promoting.update(still_eligible)
+                    to_promote = still_eligible
+                else:
+                    local = self._ensure_local()
+                    for slug in still_eligible:
+                        try:
+                            self._send("stop", slug=slug)
+                        except NetworkError:
+                            pass
+                        self._local_slugs.add(slug)
+                        self._statuses.pop(slug, None)
+                        st = local.start(slug, automatic=slug not in self.explicit)
+                        if st is not None:
+                            self.jobs[slug] = st
+                    log.info("promoted %s from py-permuter-worker to rust-deep-lanes", ", ".join(still_eligible))
+                    return
+            self._stop_detached(detached)
+            with self._lock:
+                ready = [slug for slug in to_promote if slug in self._promoting and slug not in self.net.links]
+                self._promoting.difference_update(to_promote)
+                if ready and not self._closed.is_set() and not self._paused:
+                    local = self._ensure_local()
+                    for slug in ready:
+                        self._running.add(slug)
+                        self._local_slugs.add(slug)
+                        self._statuses.pop(slug, None)
+                        st = local.start(slug, automatic=slug not in self.explicit)
+                        if st is not None:
+                            self.jobs[slug] = st
+                    log.info("promoted %s from py-permuter-worker to rust-deep-lanes and stopped py-permuter-worker",
+                             ", ".join(ready))
+        finally:
+            self._update_mutex.release()
+
+    def _maybe_stop_idle(self) -> None:
+        """Shut down `py-permuter-worker` once it has been idle (no child-hosted projects and no in-flight tasks)
+        for `IDLE_PROCESS_SECONDS`, freeing its RSS and restoring the parent's worker thread budget."""
+        if not self._update_mutex.acquire(blocking=False):
+            return
+        try:
+            detached = None
+            with self._lock:
+                if self._process is None or self._paused or self._closed.is_set():
+                    self._idle_since = None
+                    return
+                busy = bool(self._replies) or bool(self._running - self._local_slugs) or bool(self._promoting)
+                if busy:
+                    self._idle_since = None
+                    return
+                now = time.monotonic()
+                if self._idle_since is None:
+                    self._idle_since = now
+                    return
+                if now - self._idle_since < IDLE_PROCESS_SECONDS:
+                    return
+                detached = self._process
+                self._process = None
+                self._idle_since = None
+            log.info("stopping idle py-permuter-worker (no child-hosted projects or active tasks)")
+            self._stop_detached(detached)
+        finally:
+            self._update_mutex.release()
 
     def _watch(self) -> None:
         last_links = None
         while not self._closed.wait(POLL_SECONDS):
-            current = revision()
-            if current != self._revision:
-                log.info("permuter code changed; replacing only its worker")
-                self._restart()
-                self._revision = revision()
+            if edition.DEV:
+                current = revision()
+                if current != self._revision:
+                    log.info("permuter code changed; replacing only its worker")
+                    self._restart()
+                    self._revision = revision()
             links = tuple(sorted(self.net.links))
             if links != last_links:
                 last_links = links
@@ -463,6 +605,8 @@ class PermuterWorker:
                             self._send("links", slugs=links)
                         except NetworkError:
                             pass
+            self._promote_eligible()
+            self._maybe_stop_idle()
 
     def close(self) -> None:
         self._closed.set()
