@@ -40,6 +40,42 @@ def meaningful(name):
             and not re.match(r'(?:FUN_|sub_|nullsub_|thunk_|loc_)[0-9A-Fa-f]+$',name))
 
 
+def their_compiler(net, agent, proj, b, other, a, source, label):
+    """The donor's C once more with the compiler settings the donor game builds it with, when they differ (ROM to
+    ROM only). A GSM audio decoder two N64 games share was built with IDO 7.1 in both while the destination's
+    neighbours are KMC GCC: the same-name trial scored 99634 under KMC on every pass, and the donor's C, its callee
+    renamed, was byte-identical under the donor's IDO profile. On a match the settings become this function's only
+    (regional._with_their_compiler); a miss is remembered per source and settings, so it is tried once."""
+    if net.fork_slug(proj['slug']) or net.fork_slug(other['slug']):
+        return None
+    from . import regional
+    theirs = compiler_for(net.cfg(other), a['vram'], a)
+    current = net.project_store(proj['id']).one("SELECT * FROM functions WHERE id=? AND status='open'", b['id'])
+    if current is None:
+        return None
+    mine = compiler_for(net.cfg(net.project_row(proj['slug'])), current['vram'], current)
+    if (theirs['toolchain'], list(theirs['flags'])) == (mine['toolchain'], list(mine['flags'])):
+        return None
+    key = 'named-donor-their-compiler-v1:' + hashlib.sha256(json.dumps(
+        [source, theirs['toolchain'], list(theirs['flags']), current['target'].hex() if current['target'] else ''],
+        ).encode()).hexdigest()
+    store = net.project_store(proj['id'])
+    if store.one('SELECT 1 FROM reuse_trials WHERE function_id=? AND signature=?', b['id'], key):
+        return None
+    origin = f" in {other['name']}, a same-name donor ({label})"
+    outcome = regional._with_their_compiler(net, agent, net.project_row(proj['slug']), other, a, current, source,
+                                            origin, 1.0)
+    if outcome == 'skip':
+        return outcome  # (unsure: tried again next pass)
+    outcome = outcome or 'miss'
+    reason = f"same-name donor; {label}; with the donor's compiler {theirs['toolchain']}"
+    with store.tx() as db:
+        db.execute('INSERT OR REPLACE INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(?,?,?,?,?)',
+                   (b['id'], key, outcome, reason, json.dumps({})))
+    record(net, proj, current, other, a, outcome, reason)
+    return outcome
+
+
 def targets(net, proj, only=None, *, manual=False):
     # Keep payloads out of discovery. Read a function body only once it has a donor.
     store = net.project_store(proj['id'])
@@ -256,6 +292,10 @@ def run(twins,slug,job=None,*,only=None):
                             queue.extend((labels.get(s,'local_repair'),s) for s in variants[:MAX_REPAIRS])
                 finally:
                     worker._let_go(agent,b)
+                if exhausted() or found:break
+                if their_compiler(net,agent,proj,b,other,a,comment+source,label)=='match':
+                    found+=1;count(job,cross_matched=1,reuse_matched=1,reuse_bytes=b['size'] or 0)
+                    break
             if not store.one("SELECT 1 FROM functions WHERE id=? AND status='open'", b['id']):break
         return found
 

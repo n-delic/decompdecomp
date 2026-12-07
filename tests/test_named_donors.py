@@ -199,3 +199,37 @@ def test_manual_search_checks_named_targets_past_the_automatic_window(same, monk
     assert named.run(same.twins, 'destination', manual) == 1
     assert len(calls) == 2 and 'secondCompute' in calls[1][0]
     assert not same.store.one('SELECT 1 FROM claims WHERE function_id=4')
+
+
+def test_a_miss_tries_the_donor_games_own_compiler_once(same,monkeypatch):
+    # A GSM decoder two N64 games share was IDO-built in both while the destination's neighbours were KMC GCC:
+    # the donor's C missed under KMC on every pass and was exact under the donor's own settings.
+    calls=[]
+    monkeypatch.setattr(named.source_preparation,'attempt',judge(same,calls))
+    def settings(cfg,vram,fn=None):
+        return {'toolchain':'ido-7.1' if fn is not None and fn['id']==1 else 'gcc-2.7.2-kmc','flags':['-O2']}
+    monkeypatch.setattr(named,'compiler_for',settings)
+    from decompnet.app import regional
+    tried=[]
+    def theirs(net,agent,proj,donor,a,b,source,origin,score):
+        tried.append(source)
+        return None
+    monkeypatch.setattr(regional,'_with_their_compiler',theirs)
+    assert named.run(same.twins,'destination',Job())==0
+    assert len(tried)==1 and 'sdkCompute' in tried[0]
+    named.run(same.twins,'destination',Job())
+    assert len(tried)==1  # a miss with those settings is remembered
+    monkeypatch.setattr(regional,'_with_their_compiler',lambda *a:'match')
+    with same.store.tx() as db:db.execute("UPDATE functions SET target=? WHERE id=2",(b'other bytes',))
+    job=Job()
+    assert named.run(same.twins,'destination',job)==1
+    assert job.cross_matched==1
+
+
+def test_same_settings_never_retry_with_the_donors_compiler(same,monkeypatch):
+    calls=[]
+    monkeypatch.setattr(named.source_preparation,'attempt',judge(same,calls))
+    from decompnet.app import regional
+    monkeypatch.setattr(regional,'_with_their_compiler',lambda *a:pytest.fail('same settings'))
+    named.run(same.twins,'destination',Job())
+    assert len(calls)==1
