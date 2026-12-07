@@ -174,3 +174,122 @@ def test_stopping_an_exited_process_never_targets_its_pid_again(monkeypatch):
     monkeypatch.setattr(helpers.subprocess, "run", lambda *args, **kwargs: commands.append(args))
     helpers._terminate(SimpleNamespace(pid=2**31 - 1, poll=lambda: 0))
     assert commands == []
+
+
+def _fake_kernel32(entries: list[tuple[int, int]]):
+    """Minimal kernel32 stand-in feeding `CreateToolhelp32Snapshot` entries and recording terminated PIDs."""
+    import ctypes
+    from types import SimpleNamespace
+
+    from decompnet.winprocess import PROCESSENTRY32W
+
+    terminated: list[int] = []
+    open_handles: set[int] = set()
+    snapshot_calls: list[tuple[int, int]] = []
+    next_handle = 100
+    snapshot_handle = 1
+    handle_to_pid: dict[int, int] = {}
+    cursor = -1
+
+    def create_snapshot(flags: int, pid: int) -> int:
+        snapshot_calls.append((flags, pid))
+        return snapshot_handle
+
+    def write_entry(entry_ptr, index: int) -> bool:
+        if index >= len(entries):
+            return False
+        entry = ctypes.cast(entry_ptr, ctypes.POINTER(PROCESSENTRY32W)).contents
+        entry.th32ProcessID, entry.th32ParentProcessID = entries[index]
+        return True
+
+    def process_first(snapshot: int, entry_ptr) -> bool:
+        nonlocal cursor
+        assert snapshot == snapshot_handle
+        cursor = 0
+        return write_entry(entry_ptr, cursor)
+
+    def process_next(snapshot: int, entry_ptr) -> bool:
+        nonlocal cursor
+        assert snapshot == snapshot_handle
+        cursor += 1
+        return write_entry(entry_ptr, cursor)
+
+    def open_process(access: int, inherit: bool, pid: int) -> int:
+        nonlocal next_handle
+        next_handle += 1
+        handle = next_handle
+        open_handles.add(handle)
+        handle_to_pid[handle] = pid
+        return handle
+
+    def terminate_process(handle: int, code: int) -> int:
+        terminated.append(handle_to_pid[handle])
+        return 1
+
+    def close_handle(handle: int) -> int:
+        if handle == snapshot_handle:
+            snapshot_calls.append((-1, handle))
+        else:
+            open_handles.discard(handle)
+        return 1
+
+    kernel = SimpleNamespace(
+        CreateToolhelp32Snapshot=create_snapshot,
+        Process32FirstW=process_first,
+        Process32NextW=process_next,
+        OpenProcess=open_process,
+        TerminateProcess=terminate_process,
+        CloseHandle=close_handle,
+    )
+    return kernel, terminated, open_handles, snapshot_calls
+
+
+def test_terminate_tree_handles_pid_reuse_cycles_and_skips_own_process(monkeypatch):
+    """#319: Windows PID reuse and self-parenting can form cycles in `CreateToolhelp32Snapshot`."""
+    import ctypes
+
+    from decompnet.winprocess import terminate_tree
+
+    own_pid = os.getpid()
+    entries = [
+        (0, 0),            # System Idle Process (self-parenting)
+        (100, 50),         # target root
+        (200, 100),        # child
+        (300, 200),        # grandchild
+        (200, 300),        # cycle: 200 -> 300 -> 200
+        (100, 300),        # cycle back to root: 100 -> 200 -> 300 -> 100
+        (201, 100),        # sibling child
+        (201, 200),        # diamond edge
+        (own_pid, 100),    # reused PID pointing at our own process
+        (9001, own_pid),   # child of our own process: must stay untouched
+        (400, 50),         # unrelated sibling tree
+        (401, 400),
+        (4500, 4500),      # self-parented root
+    ]
+    kernel, terminated, open_handles, snapshot_calls = _fake_kernel32(entries)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: kernel, raising=False)
+
+    terminate_tree(100)
+    assert terminated == [100, 300, 201, 200]
+    assert not open_handles
+    assert (-1, 1) in snapshot_calls
+
+    terminated.clear()
+    terminate_tree(4500)
+    assert terminated == [4500]
+    assert not open_handles
+
+
+def test_terminate_tree_ignores_non_positive_and_own_pids(monkeypatch):
+    import ctypes
+
+    from decompnet.winprocess import terminate_tree
+
+    kernel, terminated, open_handles, snapshot_calls = _fake_kernel32([(0, 0), (os.getpid(), 1)])
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *args, **kwargs: kernel, raising=False)
+
+    for pid in (0, -1, os.getpid()):
+        terminate_tree(pid)
+    assert snapshot_calls == []
+    assert terminated == []
+    assert not open_handles
