@@ -603,7 +603,7 @@ def claim_size_cap(limit):
         CLAIM_SIZE_CAP.reset(token)
 
 
-def claim_query(strategy: str) -> str:
+def claim_query(strategy: str, *, deep_pass_filter: str = "") -> str:
     """The automatic claim's query for one order (STRATEGIES): open functions nobody holds, the release rules'
     exclusions and preferences first, then the order. Named arguments: Network._claim_plan."""
     # not what this agent released lately (see SELF_RELEASE_WINDOW), nor what it said no C makes (its verdict is
@@ -623,6 +623,7 @@ def claim_query(strategy: str) -> str:
                  WHERE a.function_id=f.id AND a.agent_id=:agent) < :tries)
             AND ({int(strategy != 'no_compiling_c')} OR (f.best_score IS NULL AND NOT EXISTS (
                  SELECT 1 FROM attempts compiled_attempt WHERE compiled_attempt.function_id=f.id AND compiled_attempt.compiled=1)))
+            {deep_pass_filter}
             AND f.id NOT IN (SELECT function_id FROM claims)
             AND f.id NOT IN (SELECT value FROM json_each(:stalled))
             AND f.id NOT IN (SELECT value FROM json_each(:model_tried))
@@ -1464,10 +1465,21 @@ class Network:
         selection_note = (f" Work selection: {policy.get('strategy') or 'automatic'}"
                           + (f", below {policy['match_below']:g}% match" if policy.get("match_below") is not None else "")
                           + (f", max {policy['max_tries']} tries per function" if policy.get("max_tries") else "")
+                          + (", only after Deep Permuter" if policy.get("only_after_deep_permuter") else "")
                           + ". No eligible free function is available; do not repeatedly claim. Change the filter or wait."
                           if any(v is not None and v != "" for v in policy.values()) else "")
         lines = [f"Nothing to claim in {proj['slug']} right now: {n_open} function{'s' * (n_open != 1)} "
                  f"{'are' if n_open != 1 else 'is'} open, but none is free for you.{selection_note}"]
+        if policy.get("only_after_deep_permuter"):
+            store = self.project_store(proj["id"])
+            completed = (store.one(
+                "SELECT COUNT(*) AS n FROM functions f JOIN deep_permutation_passes d ON d.function_id=f.id "
+                "WHERE f.project_id=? AND f.status='open' AND (f.size IS NULL OR f.size > 0) AND d.state='completed'",
+                proj["id"])["n"] if self._has_deep_passes_table(store) else 0)
+            if not completed:
+                lines.append("No open functions have finished the Deep Permuter yet. Wait for the Deep Permuter to complete a pass, or disable the Deep Permuter filter in Work settings.")
+            elif completed < n_open:
+                lines.append(f"{completed} of {n_open} open functions have finished the Deep Permuter (the rest are still waiting on it).")
         from . import claim_stalls
         paused = claim_stalls.blocked(self,proj,agent)
         from .app.data_regions import blocked as data_blocked
@@ -1538,6 +1550,10 @@ class Network:
             if not isinstance(policy['model_untried'], bool):
                 raise NetworkError('Never tried by model must be true or false.')
             result['model_untried'] = policy['model_untried']
+        if 'only_after_deep_permuter' in policy:
+            if not isinstance(policy['only_after_deep_permuter'], bool):
+                raise NetworkError('Only functions after Deep Permuter must be true or false.')
+            result['only_after_deep_permuter'] = policy['only_after_deep_permuter']
         size = policy.get("max_insns")
         if size is not None and size != "":
             try:
@@ -1575,6 +1591,18 @@ class Network:
                 raise NetworkError('Unchanged-output compiles must be a whole number from 0 to 1000')
             result['unchanged_compiles']=int(value)
         return result
+
+    @staticmethod
+    def _has_deep_passes_table(store) -> bool:
+        return bool(store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deep_permutation_passes'"))
+
+    @classmethod
+    def _deep_pass_filter(cls, store, policy: dict) -> str:
+        if not policy.get("only_after_deep_permuter"):
+            return ""
+        if cls._has_deep_passes_table(store):
+            return " AND EXISTS (SELECT 1 FROM deep_permutation_passes d WHERE d.function_id=f.id AND d.state='completed')"
+        return " AND 0"
 
     @staticmethod
     def _selection_size(policy, strategy=None):
@@ -1671,7 +1699,9 @@ class Network:
         unavailable = set(paused) | self._selection_cooling(proj, agent)
         from .app.data_regions import blocked as data_blocked
         excluded.update(data_blocked(self, proj))
-        row = self.project_store(project).one(
+        store = self.project_store(project)
+        deep_filter = self._deep_pass_filter(store, policy)
+        row = store.one(
             "SELECT COUNT(*) selected, "
             "COALESCE(SUM(f.id NOT IN (SELECT value FROM json_each(?))),0) eligible, "
             "COALESCE(SUM(f.id NOT IN (SELECT value FROM json_each(?)) AND "
@@ -1681,7 +1711,8 @@ class Network:
             "AND f.status='open' AND (? IS NULL OR f.n_insns<=?) "
             "AND (?=0 OR (f.best_score>0 AND f.n_insns>0)) AND (? IS NULL OR f.best_score IS NULL OR "
             "MAX(0.0, 100.0 * (1.0 - CAST(f.best_score AS REAL) / MAX(1, f.n_insns * 100))) < ?) "
-            "AND (? IS NULL OR (SELECT COUNT(*) FROM attempts a WHERE a.function_id=f.id AND a.agent_id=?) < ?)",
+            "AND (? IS NULL OR (SELECT COUNT(*) FROM attempts a WHERE a.function_id=f.id AND a.agent_id=?) < ?)"
+            + deep_filter,
             json.dumps(list(paused)), json.dumps(list(unavailable)), time.time(), project, json.dumps(list(excluded)),
             cap, cap, policy.get("strategy") == "finishing", policy.get('match_below'), policy.get('match_below'), policy.get('max_tries'), agent.id, policy.get('max_tries'))
         return dict(row)
@@ -1716,14 +1747,17 @@ class Network:
         excluded.update(data_blocked(self,self._project(project)))
         if available_only:
             excluded.update(self._selection_cooling(self._project(project), agent))
-        return self.project_store(project).one(
+        store = self.project_store(project)
+        deep_filter = self._deep_pass_filter(store, policy)
+        return store.one(
             "SELECT COUNT(*) AS n FROM functions f JOIN projects p ON p.id=f.project_id WHERE p.slug=? "
             "AND f.id NOT IN (SELECT value FROM json_each(?)) "
             "AND (?=0 OR f.id NOT IN (SELECT function_id FROM claims WHERE expires_at>?)) "
             "AND f.status='open' AND (? IS NULL OR f.n_insns<=?) "
             "AND (?=0 OR (f.best_score>0 AND f.n_insns>0)) AND (? IS NULL OR f.best_score IS NULL OR "
             "MAX(0.0, 100.0 * (1.0 - CAST(f.best_score AS REAL) / MAX(1, f.n_insns * 100))) < ?) "
-            "AND (? IS NULL OR (SELECT COUNT(*) FROM attempts a WHERE a.function_id=f.id AND a.agent_id=?) < ?)",
+            "AND (? IS NULL OR (SELECT COUNT(*) FROM attempts a WHERE a.function_id=f.id AND a.agent_id=?) < ?)"
+            + deep_filter,
             project, json.dumps(list(excluded)), available_only, time.time(), cap, cap, policy.get("strategy") == "finishing", policy.get("match_below"), policy.get("match_below"), policy.get("max_tries"), agent.id,
             policy.get("max_tries"))["n"]
 
@@ -1740,6 +1774,8 @@ class Network:
             facts.append(f"Finishing queue takes scored candidates up to {self._selection_size(policy)} instructions")
         elif cap := self._selection_size(policy):
             facts.append(f"Automatic assignments are capped at {cap} instructions")
+        if policy.get('only_after_deep_permuter'):
+            facts.append("Waiting for open functions to finish the Deep Permuter")
         from .app.boundary_repairs import blocked as boundary_blocked
         review_ids=boundary_blocked(self,self._project(project))
         review_count=self.project_store(project).one("SELECT COUNT(*) n FROM functions WHERE status='open' AND gone_mark IS NULL AND id IN (SELECT value FROM json_each(?))",json.dumps(list(review_ids)))['n']
@@ -1909,6 +1945,13 @@ class Network:
                     from .model_checks import tried
                     if fn['id'] in tried(self, slug, agent):
                         raise NetworkError('This function has already been checked by this model; claim another.')
+                if selected.get('only_after_deep_permuter'):
+                    has_table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deep_permutation_passes'").fetchone()
+                    done = has_table and db.execute(
+                        "SELECT 1 FROM deep_permutation_passes WHERE function_id=? AND state='completed'", (fn['id'],)
+                    ).fetchone()
+                    if not done:
+                        raise NetworkError(f"{fn['name']} has not finished the Deep Permuter yet; claim another.")
                 below = selected.get("match_below")
                 if below is not None and fn["best_score"] is not None:
                     percent = max(0.0, 100.0 * (1.0 - fn["best_score"] / max(1, fn["n_insns"] * 100)))
@@ -2010,7 +2053,7 @@ class Network:
                 "below": policy.get("match_below"), "tries": policy.get("max_tries"),
                 "max_insns": min(caps, default=None),
                 "machine_pending": json.dumps(self._machine_pending(proj, agent))}
-        return claim_query(strategy), args
+        return claim_query(strategy, deep_pass_filter=self._deep_pass_filter(store, policy)), args
 
     def _machine_pending(self, proj, agent: Agent) -> list[int]:
         """The functions autopilot's running pass will still try (a machine draft through the judge, or a

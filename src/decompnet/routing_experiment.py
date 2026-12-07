@@ -42,7 +42,7 @@ def plan(store, proj, preferred, deferred, policy):
     if not arms:
         return {}
     budget_key = json.dumps({key: policy.get(key) for key in (
-        'max_tries', 'stall_compiles', 'unchanged_compiles', 'match_below', 'model_untried'
+        'max_tries', 'stall_compiles', 'unchanged_compiles', 'match_below', 'model_untried', 'only_after_deep_permuter'
     )}, sort_keys=True)
     return {'run': run, 'arms': arms, 'budget_key': budget_key,
             'normal_preferred': json.dumps(preferred), 'normal_deferred': json.dumps(deferred)}

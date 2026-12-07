@@ -16,8 +16,15 @@ vm.runInContext(source.slice(source.indexOf('const QUEUE_STRATEGIES'),source.ind
 const fields={'[data-selection-strategy]':{value:'oldest_checked'},'[data-selection-below]':{value:''},'[data-selection-tries]':{value:''},'[data-selection-stall]':{value:''},'[data-selection-model-untried]':{checked:true}};
 assert(c.selectionFields({model_untried:true}).includes('checked'));
 assert(c.selectionFields().includes('Oldest checked first'));
+assert(c.selectionFields().includes('Only functions after Deep Permuter'));
+assert(c.selectionFields({only_after_deep_permuter:true}).includes('data-selection-after-deep-permuter type="checkbox" checked'));
 const policy=c.readSelection({querySelector:s=>fields[s]});
 assert.equal(policy.strategy,'oldest_checked');assert.equal(policy.model_untried,true);
+assert.equal(policy.only_after_deep_permuter,undefined);
+fields['[data-selection-after-deep-permuter]']={checked:true};
+assert.equal(c.readSelection({querySelector:s=>fields[s]}).only_after_deep_permuter,true);
+fields['[data-selection-after-deep-permuter]']={checked:false};
+assert.equal(c.readSelection({querySelector:s=>fields[s]}).only_after_deep_permuter,undefined);
 
 assert(c.assemblySetting({assembly_metadata:false}).includes('data-assembly-metadata'));
 assert(!c.assemblySetting({assembly_metadata:false}).includes('checked'));

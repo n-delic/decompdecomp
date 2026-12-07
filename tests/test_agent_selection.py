@@ -323,7 +323,7 @@ def test_startup_counts_equal_live_selection_and_recompute_after_claim(net):
     assert net.selection_counts('game', a)['available'] == counts['available'] - 1
 
 
-@pytest.mark.parametrize('policy', [{}, {'match_below':50}, {'max_tries':1}, {'model_untried':True}])
+@pytest.mark.parametrize('policy', [{}, {'match_below':50}, {'max_tries':1}, {'model_untried':True}, {'only_after_deep_permuter':True}])
 def test_combined_startup_selection_preserves_filters(net, monkeypatch, policy):
     from decompnet import claim_stalls
     a, _ = net.local_agent('combined-startup')
@@ -430,3 +430,76 @@ def test_empty_one_off_size_filter_does_not_put_worker_to_sleep(net, monkeypatch
     result = tools.call(net, agent, 'game', 'claim_function', {'max_insns': 1})
     assert 'Nothing to claim' in result and 'Work availability:' not in result
     assert tools.call(net, agent, 'game', 'claim_function', {'strategy': 'hardest'}) == 'large'
+
+
+def test_only_after_deep_permuter_validation_and_fresh_db(net):
+    a, _ = net.local_agent('deep-waiter')
+    assert not net.selection('game', a.name).get('only_after_deep_permuter', False)
+    for bad in ('yes', 1, 0, None):
+        with pytest.raises(NetworkError, match='Deep Permuter'):
+            net.validate_selection({'only_after_deep_permuter': bad})
+    # Without the filter, claims work even when deep_permutation_passes does not exist.
+    assert net.claim_row(a, 'game')['name'] == 'small'
+    with net.store.tx() as db:
+        db.execute('DELETE FROM claims')
+
+    # With the filter enabled on a fresh DB (no deep_permutation_passes table), nothing crashes or claims.
+    net.set_selection('game', a.name, {'only_after_deep_permuter': True})
+    assert net.selection('game', a.name)['only_after_deep_permuter'] is True
+    assert net.selection_counts('game', a) == {'selected': 0, 'eligible': 0, 'available': 0}
+    assert net.selection_remaining('game', a) == 0
+    assert net.claim_row(a, 'game') is None
+    msg = net.claim(a, 'game')
+    assert 'No open functions have finished the Deep Permuter yet' in msg
+    why, _ = net.selection_wait_reason('game', a)
+    assert 'Deep Permuter' in why
+    with pytest.raises(NetworkError, match='not finished the Deep Permuter'):
+        net.claim_row(a, 'game', function='small')
+
+
+@pytest.mark.parametrize('kind', ['rom', 'fork'])
+def test_only_after_deep_permuter_filters_by_completed_state(tmp_path, kind):
+    from decompnet.app.deep_sweep import SCHEMA as DEEP_SCHEMA
+
+    net, _ = _game(tmp_path, [
+        ('no_row', 10, 'open'),
+        ('is_pending', 20, 'open'),
+        ('is_error', 30, 'open'),
+        ('is_rotated', 40, 'open'),
+        ('is_completed', 50, 'open'),
+    ])
+    with net.store.tx() as db:
+        db.execute('UPDATE projects SET config=?', (json.dumps({'kind': kind}),))
+        db.execute(DEEP_SCHEMA)
+        ids = {r['name']: r['id'] for r in db.execute('SELECT id, name FROM functions').fetchall()}
+        for name, state in [
+            ('is_pending', 'pending'),
+            ('is_error', 'error'),
+            ('is_rotated', 'rotated'),
+            ('is_completed', 'completed'),
+        ]:
+            db.execute(
+                'INSERT INTO deep_permutation_passes(function_id,scope,state,minutes,max_variants) VALUES(?,?,?,?,?)',
+                (ids[name], 'saved', state, 1, 100),
+            )
+
+    # Flag off: claims smallest open function regardless of deep_permutation_passes.
+    off_agent, _ = net.local_agent('flag-off')
+    net.set_selection('game', off_agent.name, {'only_after_deep_permuter': False})
+    assert net.claim_row(off_agent, 'game')['name'] == 'no_row'
+    with net.store.tx() as db:
+        db.execute('DELETE FROM claims')
+
+    # Flag on: skips no_row, pending, error, rotated and claims only completed.
+    on_agent, _ = net.local_agent('flag-on')
+    net.set_selection('game', on_agent.name, {'only_after_deep_permuter': True})
+    assert net.selection_counts('game', on_agent) == {'selected': 1, 'eligible': 1, 'available': 1}
+    assert net.selection_remaining('game', on_agent) == 1
+    with pytest.raises(NetworkError, match='not finished the Deep Permuter'):
+        net.claim_row(on_agent, 'game', function='is_pending')
+    assert net.claim_row(on_agent, 'game')['name'] == 'is_completed'
+    # Once the only completed function is held, another filtered worker gets None.
+    other, _ = net.local_agent('flag-on-2')
+    net.set_selection('game', other.name, {'only_after_deep_permuter': True})
+    assert net.claim_row(other, 'game') is None
+    assert '1 of 5 open functions have finished the Deep Permuter' in net.claim(other, 'game')

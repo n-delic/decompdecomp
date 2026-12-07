@@ -1664,6 +1664,7 @@ class Manager:
                            'This helper retries automatically when local metadata is ready.')
                 continue
             if (counts is not None and not self.net._selection_size(policy)
+                    and not policy.get("only_after_deep_permuter")
                     and (policy.get("match_below") is not None or policy.get("max_tries") or policy.get("model_untried"))):
                 if not counts["selected"] and not self.net.project_store(s.slug).one(
                         "SELECT 1 FROM claims WHERE agent_id=?", agent.id):

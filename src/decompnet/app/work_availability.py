@@ -12,7 +12,9 @@ def version(net, agent, slug):
     pauses=pause_records(net,pid)
     regions=net.project_store(pid).all('SELECT key,value FROM settings WHERE key LIKE ? ORDER BY key',f'data-region:{pid}:%')
     link=net.links.get(slug)
-    return hashlib.sha256(repr((net.project_store(pid).read_version('inputs',pid),net.selection(slug,agent.name),
+    policy=net.selection(slug,agent.name)
+    passes=net.project_store(pid).read_version('passes',pid) if policy.get('only_after_deep_permuter') else 0
+    return hashlib.sha256(repr((net.project_store(pid).read_version('inputs',pid),passes,policy,
                                [tuple(r) for r in pauses],[tuple(r) for r in regions],repr(claim_stalls.repair_rules()),
                                [tuple(r) for r in claims],repr(link.claims) if link else '')).encode()).hexdigest()[:20]
 

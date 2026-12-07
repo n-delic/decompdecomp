@@ -1835,6 +1835,15 @@ def test_work_selection_route_edits_only_the_named_worker(tmp_path, monkeypatch)
         "id": sid, "selection": {"match_below": 101}})
     assert invalid.status_code == 400
     assert manager.sessions[sid].snapshot()["selection"]["match_below"] == 70
+    assert not manager.sessions[sid].snapshot()["selection"].get("only_after_deep_permuter", False)
+    deep_ok = client.post("/api/agents/selection", headers={"X-Decomp": "1"}, json={
+        "id": sid, "selection": {"strategy": "untried", "only_after_deep_permuter": True}})
+    assert deep_ok.status_code == 200, deep_ok.text
+    assert manager.sessions[sid].snapshot()["selection"]["only_after_deep_permuter"] is True
+    deep_bad = client.post("/api/agents/selection", headers={"X-Decomp": "1"}, json={
+        "id": sid, "selection": {"only_after_deep_permuter": "yes"}})
+    assert deep_bad.status_code == 400
+    assert manager.sessions[sid].snapshot()["selection"]["only_after_deep_permuter"] is True
 
 
 def test_iterative_settings_opt_in_and_separate_limits(app):
