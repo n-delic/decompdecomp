@@ -7,8 +7,9 @@
 //! this once per process and sends it turns over a pipe.
 //!
 //! Protocol, one JSON object per line.
-//!   stdin   {"cmd":"turn","ident":N,"args":[the deep-permute arguments]}   start a search on its own thread
+//!   stdin   {"cmd":"turn","ident":N,"args":[the deep-permute arguments][,"host_judge":true]}   start a search on its own thread
 //!           {"cmd":"stop","ident":N}                                       stop that search (it saves what it verified, says done)
+//!           {"cmd":"judge_reply","ident":N,"req_id":R,"reply":{..}}        the host's answer to a turn's `judge` or `records` request
 //!           {"cmd":"frontier","ident":N,"request":{select_frontier JSON}}  pick the beam (deep_frontier.rs), answered at once
 //!           {"cmd":"weights","ident":N,"db":..,"profile":..,"focus":..}   the adaptive repair weights (adaptive.rs), answered at once
 //!           {"cmd":"adaptive_record","db":..,"profile":..,"focus":..,"family":..,"counts":[5]}   a trial's outcome, no answer
@@ -16,24 +17,28 @@
 //!                                                                          answered on their own thread
 //!           {"cmd":"shutdown"}  (or end of input)                          stop every search, wait for them, exit
 //!   stdout  every line a turn's search writes (deep-permute's protocol), with "ident" added
+//!           {"type":"judge","ident":N,"req_id":R,"source":".."[,"family":".."]}    ask the host to judge one candidate (answered by `judge_reply`)
+//!           {"type":"records","ident":N,"req_id":R,"items":[..],"bases":{..}}      ask the host to write a batch of records (answered by `judge_reply`)
+//!           {"type":"parity","ident":N,"source":"..","native":S,"app":A|null}      advisory parity note (no reply)
 //!           {"type":"ended","ident":N,"code":C}                           the turn's thread finished (always after its `done`)
 //!           {"type":"frontier","ident":N,"selected_indices":[..]} or {"type":"frontier","ident":N,"error":"..."}
 //!           {"type":"weights","ident":N,"factors":{family: factor}} or {"type":"weights","ident":N,"error":"..."}
 //!           {"type":"generate","ident":N,"results":[{"value":[..]} | {"unsupported":".."}],"ms":T} or {"type":"generate","ident":N,"unsupported":".."}
 //! A turn is exactly `deep-permute` with those arguments (same engine, judges, records and saves): only the process is shared.
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::deep_permute::Out;
+use crate::deep_permute::{Judge, Out, Verdict};
 
 const USAGE: &str = "usage: decomp-mcp-gateway deep-lanes   (stdin: {\"cmd\":\"turn\",\"ident\":N,\"args\":[deep-permute arguments]} | \
-{\"cmd\":\"stop\",\"ident\":N} | {\"cmd\":\"frontier\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"weights\",..} | {\"cmd\":\"generate\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"adaptive_record\",..} | {\"cmd\":\"shutdown\"}; stdout: deep-permute's events with \"ident\", \
-{\"type\":\"ended\"}, {\"type\":\"frontier\"})";
+{\"cmd\":\"stop\",\"ident\":N} | {\"cmd\":\"judge_reply\",\"ident\":N,\"req_id\":R,\"reply\":{..}} | {\"cmd\":\"frontier\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"weights\",..} | {\"cmd\":\"generate\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"adaptive_record\",..} | {\"cmd\":\"shutdown\"}; stdout: deep-permute's events with \"ident\", \
+{\"type\":\"judge\"}, {\"type\":\"records\"}, {\"type\":\"parity\"}, {\"type\":\"ended\"}, {\"type\":\"frontier\"})";
 /// How long a shutdown waits for searches to save and say `done` before the process exits anyway.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
@@ -84,6 +89,132 @@ struct Turns {
     threads: Vec<thread::JoinHandle<()>>,
 }
 
+/// Pending host-judge replies across all turns, keyed by `(turn ident, req_id)`.
+#[derive(Default)]
+struct HostReplies {
+    closed: bool,
+    stopped_turns: HashSet<u64>,
+    pending: HashMap<(u64, u64), mpsc::Sender<Value>>,
+}
+
+impl HostReplies {
+    fn register(&mut self, ident: u64, req_id: u64) -> Option<mpsc::Receiver<Value>> {
+        if self.closed || self.stopped_turns.contains(&ident) {
+            return None;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.pending.insert((ident, req_id), tx);
+        Some(rx)
+    }
+
+    fn deliver(&mut self, ident: u64, req_id: u64, reply: Value) {
+        if let Some(tx) = self.pending.remove(&(ident, req_id)) {
+            let _ = tx.send(reply);
+        }
+    }
+
+    fn stop_turn(&mut self, ident: u64) {
+        self.stopped_turns.insert(ident);
+        self.pending.retain(|(id, _), _| *id != ident);
+    }
+
+    fn finish_turn(&mut self, ident: u64) {
+        self.stopped_turns.remove(&ident);
+        self.pending.retain(|(id, _), _| *id != ident);
+    }
+
+    fn close_all(&mut self) {
+        self.closed = true;
+        self.pending.clear();
+    }
+}
+
+/// A `Judge` that routes authoritative/declined judge, records and parity calls back over the `deep-lanes` stdio pipe
+/// to the Python host (which already has `RomNetwork` loaded in memory), avoiding per-function `deep_judge_worker`
+/// Python processes.
+struct HostJudge {
+    ident: u64,
+    out: Out,
+    replies: Arc<Mutex<HostReplies>>,
+    next_req: AtomicU64,
+}
+
+impl HostJudge {
+    fn new(ident: u64, out: Out, replies: Arc<Mutex<HostReplies>>) -> HostJudge {
+        HostJudge { ident, out, replies, next_req: AtomicU64::new(0) }
+    }
+
+    fn ask(&self, source: &str, family: Option<&str>) -> Verdict {
+        let req_id = self.next_req.fetch_add(1, Ordering::Relaxed) + 1;
+        let rx = {
+            let mut guard = self.replies.lock().unwrap();
+            guard.register(self.ident, req_id)
+        };
+        let Some(rx) = rx else {
+            return Verdict { score: None, matched: false, fatal: Some("the judge was stopped".into()) };
+        };
+        let mut msg = json!({"type": "judge", "ident": self.ident, "req_id": req_id, "source": source});
+        if let Some(family) = family.filter(|f| !f.is_empty()) {
+            msg["family"] = json!(family);
+        }
+        write_line(&self.out, &msg);
+        match rx.recv() {
+            Ok(reply) => Verdict {
+                score: reply["score"].as_i64(),
+                matched: reply["matched"].as_bool().unwrap_or(false),
+                fatal: reply["fatal"].as_str().map(str::to_string),
+            },
+            Err(_) => Verdict { score: None, matched: false, fatal: Some("the judge process ended".into()) },
+        }
+    }
+}
+
+impl Judge for HostJudge {
+    fn judge(&self, source: &str) -> Verdict {
+        self.ask(source, None)
+    }
+
+    fn judge_family(&self, source: &str, family: &str) -> Verdict {
+        self.ask(source, Some(family))
+    }
+
+    fn parity(&self, source: &str, native: i64, app: Option<i64>) {
+        let stopped = {
+            let guard = self.replies.lock().unwrap();
+            guard.closed || guard.stopped_turns.contains(&self.ident)
+        };
+        if !stopped {
+            write_line(&self.out, &json!({"type": "parity", "ident": self.ident, "source": source, "native": native, "app": app}));
+        }
+    }
+
+    fn records(&self, items: &[Value], bases: &serde_json::Map<String, Value>) -> usize {
+        if items.is_empty() {
+            return 0;
+        }
+        let req_id = self.next_req.fetch_add(1, Ordering::Relaxed) + 1;
+        let rx = {
+            let mut guard = self.replies.lock().unwrap();
+            guard.register(self.ident, req_id)
+        };
+        let Some(rx) = rx else { return 0 };
+        write_line(&self.out, &json!({"type": "records", "ident": self.ident, "req_id": req_id, "items": items, "bases": bases}));
+        match rx.recv() {
+            Ok(reply) => {
+                if let Some(error) = reply["error"].as_str() {
+                    eprintln!("deep judge: the records were not written: {error}");
+                }
+                reply["written"].as_u64().unwrap_or(0) as usize
+            }
+            Err(_) => 0,
+        }
+    }
+
+    fn stop(&self, _grace: Duration) {
+        self.replies.lock().unwrap().stop_turn(self.ident);
+    }
+}
+
 /// What the process's default engine library is (`deep-permute`'s serve reads it the same way).
 fn with_engine_default(mut args: Vec<String>) -> Vec<String> {
     if !args.iter().any(|a| a == "--engine-lib") {
@@ -94,15 +225,22 @@ fn with_engine_default(mut args: Vec<String>) -> Vec<String> {
     args
 }
 
-fn start_turn(turns: &Arc<Mutex<Turns>>, out: &Out, ident: u64, args: Vec<String>) {
+fn start_turn(turns: &Arc<Mutex<Turns>>, replies: &Arc<Mutex<HostReplies>>, out: &Out, ident: u64, args: Vec<String>, host_judge: bool) {
     let stop = Arc::new(AtomicBool::new(false));
     let tagged: Out = Arc::new(Mutex::new(Box::new(Tagged { ident, shared: Arc::clone(out), pending: Vec::new() })));
     let shared = Arc::clone(out);
     let registry = Arc::clone(turns);
+    let replies_for_thread = Arc::clone(replies);
     let flag = Arc::clone(&stop);
+    let judge: Option<Arc<dyn Judge>> = if host_judge {
+        Some(Arc::new(HostJudge::new(ident, Arc::clone(out), Arc::clone(replies))))
+    } else {
+        None
+    };
     let handle = thread::Builder::new().name(format!("deep-lane-{ident}")).spawn(move || {
-        let code = crate::deep_permute::run(&with_engine_default(args), &tagged, &flag);
+        let code = crate::deep_permute::run_with_judge(&with_engine_default(args), &tagged, &flag, judge);
         let _ = tagged.lock().unwrap().flush();
+        replies_for_thread.lock().unwrap().finish_turn(ident);
         registry.lock().unwrap().stops.remove(&ident);
         write_line(&shared, &json!({"type": "ended", "ident": ident, "code": code}));
     });
@@ -147,6 +285,7 @@ fn generate(out: &Out, ident: u64, request: Value) {
 /// Read commands from `input` until shutdown or its end, then stop every turn and wait (up to the grace) for them.
 pub fn serve_on(input: impl BufRead, out: &Out) -> i32 {
     let turns = Arc::new(Mutex::new(Turns::default()));
+    let replies = Arc::new(Mutex::new(HostReplies::default()));
     let adaptive = crate::adaptive::Store::default();
     for line in input.lines() {
         let Ok(line) = line else { break };
@@ -155,11 +294,17 @@ pub fn serve_on(input: impl BufRead, out: &Out) -> i32 {
         match command["cmd"].as_str() {
             Some("turn") => {
                 let args = command["args"].as_array().map(|items| items.iter().filter_map(|a| a.as_str().map(str::to_string)).collect()).unwrap_or_default();
-                start_turn(&turns, out, ident, args);
+                let host_judge = command["host_judge"].as_bool().unwrap_or(false);
+                start_turn(&turns, &replies, out, ident, args, host_judge);
             }
             Some("stop") => {
                 if let Some(stop) = turns.lock().unwrap().stops.get(&ident) {
                     stop.store(true, Ordering::Relaxed);
+                }
+            }
+            Some("judge_reply") => {
+                if let Some(req_id) = command["req_id"].as_u64() {
+                    replies.lock().unwrap().deliver(ident, req_id, command["reply"].clone());
                 }
             }
             Some("frontier") => frontier(out, ident, &command["request"]),
@@ -170,6 +315,7 @@ pub fn serve_on(input: impl BufRead, out: &Out) -> i32 {
             _ => {}
         }
     }
+    replies.lock().unwrap().close_all();
     let threads = {
         let mut guard = turns.lock().unwrap();
         for stop in guard.stops.values() {
@@ -276,7 +422,7 @@ mod tests {
 
     #[test]
     fn help_names_the_turn_command_so_the_app_can_probe_for_it() {
-        assert!(USAGE.contains("\"turn\"") && USAGE.contains("\"frontier\"") && USAGE.contains("\"weights\""));
+        assert!(USAGE.contains("\"turn\"") && USAGE.contains("\"frontier\"") && USAGE.contains("\"weights\"") && USAGE.contains("\"judge_reply\""));
     }
 
     #[test]
@@ -333,5 +479,145 @@ mod tests {
         assert!(events.iter().any(|e| e["type"] == "done" && e["ident"] == 3 && e["reason"] == "error"));
         assert!(events.iter().any(|e| e["type"] == "ended" && e["ident"] == 3 && e["code"] == 1));
         assert!(events.iter().any(|e| e["type"] == "frontier" && e["ident"] == 4 && e["error"].is_string()));
+    }
+
+    #[test]
+    fn parallel_host_judge_turns_match_without_spawning_judge_subprocesses() {
+        let (db, _) = project("host-judge-parallel");
+        let (out, bytes) = capture();
+        let (sender, receiver) = std::sync::mpsc::channel::<String>();
+        let server = live(receiver, &out);
+        // Deliberately pass a bogus --judge-argv (and no --judge-target): if Rust tried to spawn a subprocess it would fail.
+        let bogus_argv = json!(["/nonexistent/py-deep-judge"]).to_string();
+        for ident in [10u64, 11u64] {
+            let cmd = json!({
+                "cmd": "turn", "ident": ident, "host_judge": true,
+                "args": ["--project-db", db, "--function", "1", "--minutes", "1", "--max-variants", "50",
+                         "--profile", "1", "--workers", "2", "--judge-argv", bogus_argv]
+            });
+            sender.send(cmd.to_string()).unwrap();
+        }
+        // Pump judge requests from `bytes` and reply over `sender` until both turns end.
+        let mut seen = 0usize;
+        let mut judged = 0usize;
+        let asked = Instant::now();
+        let target_lines: Vec<&str> = TARGET.split('\n').collect();
+        loop {
+            let all = lines(&bytes);
+            while seen < all.len() {
+                let event = &all[seen];
+                seen += 1;
+                if event["type"] == "judge" {
+                    judged += 1;
+                    let src = event["source"].as_str().unwrap_or("");
+                    let src_lines: Vec<&str> = src.split('\n').collect();
+                    let longest = src_lines.len().max(target_lines.len());
+                    let diff = (0..longest).filter(|i| src_lines.get(*i) != target_lines.get(*i)).count();
+                    let reply = json!({
+                        "cmd": "judge_reply",
+                        "ident": event["ident"],
+                        "req_id": event["req_id"],
+                        "reply": {"score": (diff as i64) * 10, "matched": diff == 0}
+                    });
+                    sender.send(reply.to_string()).unwrap();
+                }
+            }
+            let done_10 = all.iter().any(|e| e["type"] == "ended" && e["ident"] == 10);
+            let done_11 = all.iter().any(|e| e["type"] == "ended" && e["ident"] == 11);
+            if done_10 && done_11 {
+                break;
+            }
+            assert!(asked.elapsed() < Duration::from_secs(10), "host judge turns did not finish");
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(sender);
+        server.join().unwrap();
+        assert!(judged >= 2, "expected host judge requests");
+        let events = lines(&bytes);
+        for ident in [10, 11] {
+            let own: Vec<&Value> = events.iter().filter(|e| e["ident"] == ident).collect();
+            let done = own.iter().find(|e| e["type"] == "done").expect("a done");
+            assert_eq!(done["reason"], "match", "{own:?}");
+        }
+    }
+
+    #[test]
+    fn host_judge_fatal_ends_turn_and_shutdown_unblocks_waiting_judge() {
+        let (db, _) = project("host-judge-fatal");
+        let (out, bytes) = capture();
+        let (sender, receiver) = std::sync::mpsc::channel::<String>();
+        let server = live(receiver, &out);
+        let cmd = json!({
+            "cmd": "turn", "ident": 20, "host_judge": true,
+            "args": ["--project-db", db, "--function", "1", "--minutes", "1", "--max-variants", "50", "--profile", "1", "--workers", "1"]
+        });
+        sender.send(cmd.to_string()).unwrap();
+        // Wait for the first judge request and reply with fatal.
+        let asked = Instant::now();
+        loop {
+            let all = lines(&bytes);
+            if let Some(req) = all.iter().find(|e| e["type"] == "judge" && e["ident"] == 20) {
+                let reply = json!({
+                    "cmd": "judge_reply", "ident": 20, "req_id": req["req_id"],
+                    "reply": {"score": Value::Null, "matched": false, "fatal": "f is matched, not open any more"}
+                });
+                sender.send(reply.to_string()).unwrap();
+                break;
+            }
+            assert!(asked.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(5));
+        }
+        wait_for(&bytes, 20);
+        let events = lines(&bytes);
+        assert!(events.iter().any(|e| e["type"] == "done" && e["ident"] == 20 && e["reason"] == "error"
+            && e["message"].as_str().unwrap_or("").contains("not open")));
+        assert!(events.iter().any(|e| e["type"] == "ended" && e["ident"] == 20 && e["code"] == 1));
+
+        // Now start a second turn whose judge request is NEVER answered, then send shutdown: must unblock promptly.
+        let cmd2 = json!({
+            "cmd": "turn", "ident": 21, "host_judge": true,
+            "args": ["--project-db", db, "--function", "1", "--minutes", "1", "--max-variants", "50", "--profile", "1", "--workers", "1"]
+        });
+        sender.send(cmd2.to_string()).unwrap();
+        let asked = Instant::now();
+        while !lines(&bytes).iter().any(|e| e["type"] == "judge" && e["ident"] == 21) {
+            assert!(asked.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(5));
+        }
+        let closing = Instant::now();
+        sender.send(json!({"cmd": "shutdown"}).to_string()).unwrap();
+        drop(sender);
+        server.join().unwrap();
+        assert!(closing.elapsed() < Duration::from_secs(3), "shutdown waited too long on blocked host judge");
+    }
+
+    #[test]
+    fn host_judge_records_and_parity_round_trip() {
+        let (out, bytes) = capture();
+        let replies = Arc::new(Mutex::new(HostReplies::default()));
+        let judge = HostJudge::new(42, Arc::clone(&out), Arc::clone(&replies));
+        judge.parity("int f() {}", 10, Some(10));
+        let replies_bg = Arc::clone(&replies);
+        let bytes_bg = Arc::clone(&bytes);
+        let responder = thread::spawn(move || {
+            let asked = Instant::now();
+            loop {
+                let all = lines(&bytes_bg);
+                if let Some(req) = all.iter().find(|e| e["type"] == "records" && e["ident"] == 42) {
+                    let req_id = req["req_id"].as_u64().unwrap();
+                    replies_bg.lock().unwrap().deliver(42, req_id, json!({"cmd": "records", "written": 2}));
+                    return;
+                }
+                assert!(asked.elapsed() < Duration::from_secs(5));
+                thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let items = vec![json!({"source": "a"}), json!({"source": "b"})];
+        let mut bases = serde_json::Map::new();
+        bases.insert("k".into(), json!("base"));
+        assert_eq!(judge.records(&items, &bases), 2);
+        responder.join().unwrap();
+        let all = lines(&bytes);
+        assert!(all.iter().any(|e| e["type"] == "parity" && e["ident"] == 42 && e["native"] == 10 && e["app"] == 10));
     }
 }

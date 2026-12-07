@@ -117,3 +117,91 @@ def test_the_python_frontier_asks_the_lane_process_before_starting_deep_frontier
     frontier.offer('only', 4, rows, arch='mips', baseline=rows, baseline_score=4)
     assert asked and asked[0]['op'] == 'select_frontier'
     assert [n['source'] for n in frontier.nodes] == ['only']
+
+
+def test_parallel_turns_use_in_process_host_judge_without_spawning_judge_subprocesses(gateway, tmp_path):
+    """Multiple concurrent turns in deep-lanes route judge calls back to LaneServer's lazy per-turn worker thread."""
+    import json
+
+    assert rust_permuter._host_judge_supported(gateway)
+    db, _ = _project(tmp_path)
+    server = rust_permuter.lane_server(gateway)
+    target_lines = TARGET.split('\n')
+    calls = []
+
+    def make_judge(tag):
+        def judge(source, family=None):
+            calls.append((tag, family))
+            src_lines = source.split('\n')
+            longest = max(len(src_lines), len(target_lines))
+            diff = sum(1 for i in range(longest)
+                       if (src_lines[i] if i < len(src_lines) else None) != (target_lines[i] if i < len(target_lines) else None))
+            return {'score': diff * 10, 'matched': diff == 0}
+        return judge
+
+    # Bogus --judge-argv proves deep-lanes never spawns a py-deep-judge subprocess when host_judge is enabled.
+    args = ['--project-db', db, '--function', '1', '--minutes', '1', '--max-variants', '50', '--profile', '1',
+            '--workers', '2', '--judge-argv', json.dumps(['/nonexistent/py-deep-judge'])]
+    turns = [server.turn(args, judge=lambda i=i: make_judge(i)) for i in range(3)]
+    # Frontier requests keep working concurrently while host-judged turns are in flight (no deadlock).
+    assert server.frontier({'op': 'select_frontier', 'width': 2, 'nodes': []}) == []
+    for turn in turns:
+        events = _drain(turn)
+        assert [e for e in events if e['type'] == 'done'][0]['reason'] == 'match'
+        assert turn.wait() == 0
+    assert {tag for tag, _ in calls} == {0, 1, 2}
+    assert any(family for _, family in calls)
+
+
+def test_host_judge_fatal_ends_only_that_turn_and_records_parity_dispatch(gateway, tmp_path):
+    db, _ = _project(tmp_path)
+    server = rust_permuter.lane_server(gateway)
+    args = ['--project-db', db, '--function', '1', '--minutes', '1', '--max-variants', '50', '--profile', '1', '--workers', '1']
+
+    def fatal_judge():
+        def judge(source, family=None):
+            return {'score': None, 'matched': False, 'fatal': 'f is matched, not open any more'}
+        return judge
+
+    turn = server.turn(args, judge=fatal_judge)
+    events = _drain(turn)
+    done = [e for e in events if e['type'] == 'done'][0]
+    assert done['reason'] == 'error' and 'not open' in done['message']
+    assert turn.wait() == 1
+
+    # Verify _LaneTurn's judge worker handles records and parity events cleanly.
+    recorded = {'records': [], 'parity': []}
+
+    class FakeJudge:
+        def __call__(self, source, family=None):
+            return {'score': 10, 'matched': False}
+
+        def records(self, items, bases):
+            recorded['records'].append((items, bases))
+            return len(items)
+
+        def parity(self, source, native, app):
+            recorded['parity'].append((source, native, app))
+
+    sent = []
+
+    class DummyServer:
+        errors = []
+
+        def send(self, message):
+            sent.append(message)
+
+    dummy_turn = rust_permuter._LaneTurn(DummyServer(), 99, judge_factory=FakeJudge)
+    dummy_turn.handle_judge_event({'type': 'parity', 'ident': 99, 'source': 'int f(){}', 'native': 10, 'app': 10})
+    dummy_turn.handle_judge_event({'type': 'records', 'ident': 99, 'req_id': 7, 'items': [{'a': 1}], 'bases': {'k': 'v'}})
+    dummy_turn.close_judge(wait=True)
+    assert recorded['parity'] == [('int f(){}', 10, 10)]
+    assert recorded['records'] == [([{'a': 1}], {'k': 'v'})]
+    assert sent == [{'cmd': 'judge_reply', 'ident': 99, 'req_id': 7, 'reply': {'cmd': 'records', 'written': 1}}]
+
+
+def test_host_judge_toggle_disables_host_routing(monkeypatch):
+    monkeypatch.setenv('DECOMP_RUST_HOST_JUDGE', 'off')
+    assert not rust_permuter.host_judge_enabled()
+    monkeypatch.delenv('DECOMP_RUST_HOST_JUDGE')
+    assert rust_permuter.host_judge_enabled()

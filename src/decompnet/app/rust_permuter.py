@@ -723,6 +723,27 @@ def _generate_supported(exe):
     return _PROBED[key]
 
 
+def host_judge_enabled():
+    """`DECOMP_RUST_HOST_JUDGE=off` keeps per-function `deep_judge_worker` child processes inside `deep-lanes`."""
+    return os.environ.get('DECOMP_RUST_HOST_JUDGE', '').strip().lower() not in DISABLED
+
+
+def _host_judge_supported(exe):
+    """Whether this gateway's `deep-lanes` routes judge/records/parity requests back over stdio (`judge_reply`), avoiding
+    per-function `deep_judge_worker` Python processes."""
+    key = str(exe) + '#host_judge'
+    _probe_expired(key)
+    if key not in _PROBED:
+        try:
+            reply = subprocess.run([str(exe), LANES_SUBCOMMAND, '--help'], capture_output=True, text=True, timeout=PROBE_SECONDS,
+                                   check=False, creationflags=NO_WINDOW)
+            _PROBED[key] = reply.returncode == 0 and '"judge_reply"' in reply.stdout
+        except (OSError, subprocess.SubprocessError):
+            _PROBED[key] = False
+            _probe_failed(key)
+    return _PROBED[key]
+
+
 def generate_server():
     """The lane process (started on demand) when its gateway answers proposal calls, else None (app/rust_generate.py)."""
     server = lane_server()
@@ -775,10 +796,13 @@ class LaneServer:
                 turn = self.turns.get(ident)
             if turn is None:
                 continue
-            if event.get('type') == 'ended':
+            if event.get('type') in ('judge', 'records', 'parity'):
+                turn.handle_judge_event(event)
+            elif event.get('type') == 'ended':
                 turn.code = int(event.get('code') or 0)
                 with self.lock:
                     self.turns.pop(ident, None)
+                turn.close_judge(wait=False)
                 turn.ended.set()
                 turn.events.put(None)  # (after its `done`; without one the caller reports the turn as stopped unexpectedly)
             else:
@@ -791,6 +815,7 @@ class LaneServer:
             frontiers += list(self.weight_requests.values()) + list(self.generations.values())
             self.weight_requests, self.generations = {}, {}
         for turn in turns:
+            turn.close_judge(wait=False)
             turn.code = self.process.poll() if self.process.poll() is not None else -1
             turn.ended.set()
             turn.events.put(None)
@@ -817,13 +842,16 @@ class LaneServer:
             self.ident += 1
             return self.ident
 
-    def turn(self, args):
+    def turn(self, args, *, judge=None, net=None):
         ident = self._next()
-        turn = _LaneTurn(self, ident)
+        turn = _LaneTurn(self, ident, judge_factory=judge, net=net)
         with self.lock:
             self.turns[ident] = turn
+        message = {'cmd': 'turn', 'ident': ident, 'args': [str(arg) for arg in args]}
+        if judge is not None:
+            message['host_judge'] = True
         try:
-            self.send({'cmd': 'turn', 'ident': ident, 'args': [str(arg) for arg in args]})
+            self.send(message)
         except Unavailable:
             with self.lock:
                 self.turns.pop(ident, None)
@@ -913,13 +941,113 @@ class LaneServer:
 
 
 class _LaneTurn:
-    """One search in the shared lane process, shaped like `_Child` for `_loop`."""
+    """One search in the shared lane process, shaped like `_Child` for `_loop`.
 
-    def __init__(self, server, ident):
+    When `judge_factory` is given (`host_judge: true`), authoritative/declined judge, records and parity requests from Rust are
+    handled lazily on a dedicated per-turn worker thread inside this process (reusing the already-loaded `RomNetwork`), so
+    `deep-lanes` spawns zero per-function `deep_judge_worker` Python processes."""
+
+    def __init__(self, server, ident, judge_factory=None, net=None):
         self.server, self.ident = server, ident
         self.events, self.errors = queue.Queue(), server.errors
         self.ended = threading.Event()
         self.code = None
+        self._judge_factory = judge_factory
+        self._judge_net = net
+        self._judge_lock = threading.Lock()
+        self._judge_queue = None
+        self._judge_thread = None
+        self._judge_closed = False
+
+    def handle_judge_event(self, event):
+        """Queue a `judge`, `records`, or `parity` request onto this turn's lazy worker thread (never blocks `_out`)."""
+        with self._judge_lock:
+            if self._judge_closed or self._judge_factory is None:
+                return
+            if self._judge_queue is None:
+                self._judge_queue = queue.Queue()
+                self._judge_thread = threading.Thread(target=self._run_judge, daemon=True, name=f'rust-lane-judge-{self.ident}')
+                self._judge_thread.start()
+            self._judge_queue.put(event)
+
+    def close_judge(self, wait=False):
+        with self._judge_lock:
+            self._judge_closed = True
+            q, thread = self._judge_queue, self._judge_thread
+            if q is not None:
+                q.put(None)
+        if wait and thread is not None and thread is not threading.current_thread():
+            thread.join(STOP_SECONDS)
+
+    def _send_judge_reply(self, req_id, reply):
+        if req_id is None:
+            return
+        try:
+            self.server.send({'cmd': 'judge_reply', 'ident': self.ident, 'req_id': req_id, 'reply': reply})
+        except Unavailable:
+            pass  # (the lane process already exited)
+
+    def _run_judge(self):
+        import inspect
+        from contextlib import nullcontext
+
+        from . import trial_bookkeeping
+        from .deep_sweep import looking
+
+        judge = None
+        families = False
+        init_error = None
+        view_ctx = looking(self._judge_net) if self._judge_net is not None else nullcontext()
+        with view_ctx, trial_bookkeeping.scope():
+            while True:
+                event = self._judge_queue.get()
+                if event is None:
+                    break
+                kind = event.get('type')
+                if judge is None and init_error is None:
+                    try:
+                        judge = self._judge_factory()
+                        try:
+                            parameters = inspect.signature(judge).parameters
+                            families = 'family' in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+                        except (TypeError, ValueError):
+                            families = False
+                    except Exception as error:  # noqa: BLE001
+                        log.exception('host deep judge: failed to initialize for turn %s', self.ident)
+                        init_error = f'{type(error).__name__}: {error}'
+                if kind == 'parity':
+                    if judge is not None and hasattr(judge, 'parity'):
+                        try:
+                            judge.parity(event.get('source') or '', event.get('native'), event.get('app'))
+                        except Exception:  # noqa: BLE001 - advisory
+                            log.debug('host deep judge: parity record failed', exc_info=True)
+                    continue
+                req_id = event.get('req_id')
+                if kind == 'records':
+                    reply = {'cmd': 'records', 'written': 0}
+                    if init_error is not None:
+                        reply['error'] = init_error
+                    else:
+                        try:
+                            reply['written'] = judge.records(event.get('items') or [], event.get('bases') or {})
+                        except Exception as error:  # noqa: BLE001 - lost advisory rows never end a search
+                            log.exception('host deep judge: writing %d records failed', len(event.get('items') or []))
+                            reply['error'] = f'{type(error).__name__}: {error}'
+                    self._send_judge_reply(req_id, reply)
+                    continue
+                if kind == 'judge':
+                    reply = {'score': None, 'matched': False}
+                    if init_error is not None:
+                        reply['fatal'] = init_error
+                    else:
+                        try:
+                            source = event.get('source') or ''
+                            family = event.get('family')
+                            reply.update(judge(source, family=family) if families and family else judge(source))
+                        except Exception as error:  # noqa: BLE001 - one candidate's failure never ends the search
+                            log.exception('host deep judge: candidate %s failed', req_id)
+                            reply['error'] = f'{type(error).__name__}: {error}'
+                    self._send_judge_reply(req_id, reply)
 
     def stop(self):
         try:
@@ -929,18 +1057,19 @@ class _LaneTurn:
 
     def wait(self):
         self.ended.wait()
+        self.close_judge(wait=True)
         return self.code
 
     def end(self):
-        if self.ended.is_set():
-            return
-        self.stop()
-        if not self.ended.wait(STOP_SECONDS * 2):
-            # A thread cannot be killed: the turn keeps its thread until it ends or the lane process is restarted (`_server`
-            # restarts it once it holds too many such turns). The function's claims are cleared by the caller as before.
-            log.warning('A Rust lane turn did not stop within %.0f s; it is left to finish in the lane process.', STOP_SECONDS * 2)
-            with _SERVER_LOCK:
-                _SERVER['abandoned'] = _SERVER.get('abandoned', 0) + 1
+        if not self.ended.is_set():
+            self.stop()
+            if not self.ended.wait(STOP_SECONDS * 2):
+                # A thread cannot be killed: the turn keeps its thread until it ends or the lane process is restarted (`_server`
+                # restarts it once it holds too many such turns). The function's claims are cleared by the caller as before.
+                log.warning('A Rust lane turn did not stop within %.0f s; it is left to finish in the lane process.', STOP_SECONDS * 2)
+                with _SERVER_LOCK:
+                    _SERVER['abandoned'] = _SERVER.get('abandoned', 0) + 1
+        self.close_judge(wait=True)
 
 
 _SERVER = {}
@@ -992,12 +1121,13 @@ def frontier(request):
     return server.frontier(request)
 
 
-def _start(exe, command, environment):
+def _start(exe, command, environment, *, judge=None, net=None):
     """The search as a turn of the shared lane process, else in a process of its own."""
     server = lane_server(exe)
     if server is not None:
+        use_host = judge is not None and host_judge_enabled() and _host_judge_supported(exe)
         try:
-            return server.turn(command[2:])  # (command[0:2]: the program and `deep-permute`)
+            return server.turn(command[2:], judge=judge if use_host else None, net=net if use_host else None)  # (command[0:2]: the program and `deep-permute`)
         except Unavailable as error:
             log.warning('The Rust lane process could not take a search (%s); it runs in its own process.', error)
     return _Child(command, environment)
@@ -1133,6 +1263,7 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
             # a project-mode function is searched here only with its native objdiff judge: with the app's judge alone the Rust loop would
             # only queue its candidates for the one build of the project's tree, one at a time
             raise Unavailable(getattr(_native_judge, 'why', '') or 'its objdiff judge cannot be planned')
+        shared_history = False
         if native is not None:  # the child judges on its own threads; the app's judge above still records whatever could be kept
             command += ['--judge', 'rust', '--judge-plan', native[0]]
             if fork:
@@ -1143,6 +1274,7 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
                 if scope:
                     command += ['--records-scope', scope]
                     judge_argv.append('--shared-history')  # the child writes records too: this judge keeps no stale copy of the history
+                    shared_history = True
                 if trial_scope := _trial_scope(exe, net, fn):
                     command += ['--trial-scope', trial_scope]
         state['judge'] = 'native' if native is not None else 'app'
@@ -1172,7 +1304,11 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
             path = Path(seeds_folder) / 'seed-candidates.json'
             path.write_text(json.dumps(seeds))
             command += ['--seed-candidates', str(path)]
-        process = _start(exe, command, environment)
+        def make_judge():
+            from .deep_judge_worker import NetJudge
+            return NetJudge(net, slug, name, shared_history=shared_history)
+
+        process = _start(exe, command, environment, judge=make_judge, net=net)
         _loop(process, process.events, process.errors, state, function_log, minutes, max_variants, started)
         result = _result(net, slug, name, fn, state, function_log, started)
         _room_note(net, slug, name, fn, result, function_log)

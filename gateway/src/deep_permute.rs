@@ -1253,12 +1253,17 @@ pub fn serve(args: &[String]) -> i32 {
 }
 
 /// `--judge rust`: one shared native judge (compile, link, score here) with the app's judge behind it for what could be kept.
-fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -> Result<Vec<Arc<dyn Judge>>, String> {
-    let argv = argv.ok_or("--judge rust needs --judge-argv too: the app's judge records what could be kept")?;
+fn native_judges(args: &Args, argv: Option<&[String]>, host_judge: Option<Arc<dyn Judge>>, function: &FunctionRow) -> Result<Vec<Arc<dyn Judge>>, String> {
+    let recorder: Arc<dyn Judge> = match host_judge {
+        Some(judge) => judge,
+        None => {
+            let argv = argv.ok_or("--judge rust needs --judge-argv too: the app's judge records what could be kept")?;
+            Arc::new(LazyJudge::new(argv.to_vec())) // started by the first candidate that could be kept
+        }
+    };
     let path = args.judge_plan.as_deref().ok_or("--judge rust needs --judge-plan <file>")?;
     let plan = crate::deep_judge::Plan::load(std::path::Path::new(path))?;
     let link = crate::deep_judge::Shared::rom_linker(&plan)?;
-    let recorder: Arc<dyn Judge> = Arc::new(LazyJudge::new(argv.to_vec())); // started by the first candidate that could be kept
     let shared = crate::deep_judge::Shared::new(plan, link, recorder, function.best_score);
     if std::env::var("DECOMP_DEEP_JUDGE_RECORDS").map_or(true, |value| value != "off") {
         if let Some(base) = function.best_source.as_deref().filter(|text| !text.trim().is_empty()) {
@@ -1278,6 +1283,10 @@ fn native_judges(args: &Args, argv: Option<&[String]>, function: &FunctionRow) -
 const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--extend-minutes F --extend-variants N] [--seed-candidates <JSON file of {family, source, expand?}> (expand: {call, args, limit, climb?, skip?, prefix?})] [--rank-immediates <0x..,0x..>] [--draft-source <file: the function's current definition, for a project-mode function>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>] [--trial-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm, objdiff";
 
 pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
+    run_with_judge(args, out, stop, None)
+}
+
+pub fn run_with_judge(args: &[String], out: &Out, stop: &Arc<AtomicBool>, host_judge: Option<Arc<dyn Judge>>) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
         return 0;
@@ -1307,13 +1316,14 @@ pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     let Some(source) = given.or_else(|| function.best_source.clone()).filter(|text| !text.trim().is_empty()) else {
         return fail(format!("{} has no draft to search from", function.name));
     };
-    let judges: Result<Vec<Arc<dyn Judge>>, String> = match (&args.judge_argv, &args.judge_target) {
-        (argv, _) if args.judge.as_deref() == Some("rust") => native_judges(&args, argv.as_deref(), &function),
-        (Some(argv), _) => (0..args.workers).map(|_| ProcJudge::spawn(argv).map(|judge| Arc::new(judge) as Arc<dyn Judge>)).collect(),
-        (None, Some(path)) => std::fs::read_to_string(path)
+    let judges: Result<Vec<Arc<dyn Judge>>, String> = match (&args.judge_argv, &args.judge_target, host_judge) {
+        (argv, _, host) if args.judge.as_deref() == Some("rust") => native_judges(&args, argv.as_deref(), host, &function),
+        (_, Some(path), _) => std::fs::read_to_string(path)
             .map(|target| (0..args.workers).map(|_| Arc::new(TargetJudge::new(&target, Duration::from_millis(args.judge_delay_ms))) as Arc<dyn Judge>).collect())
             .map_err(|error| format!("cannot read --judge-target {path}: {error}")),
-        (None, None) => Err("a judge is required: --judge-argv '<JSON array>' (the app's is app/deep_judge_worker.py)".into()),
+        (_, None, Some(host)) => Ok((0..args.workers).map(|_| Arc::clone(&host)).collect()),
+        (Some(argv), None, None) => (0..args.workers).map(|_| ProcJudge::spawn(argv).map(|judge| Arc::new(judge) as Arc<dyn Judge>)).collect(),
+        (None, None, None) => Err("a judge is required: --judge-argv '<JSON array>' (the app's is app/deep_judge_worker.py)".into()),
     };
     let judges = match judges {
         Ok(judges) => judges,
