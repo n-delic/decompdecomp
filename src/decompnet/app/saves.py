@@ -1845,6 +1845,12 @@ def _join_saved_layout(net, proj, layout: list[dict], report=None) -> None:
         except ValueError:
             raise NetworkError("The saved layout crosses a gap in this analysis. Reimport the game before continuing.") from None
         target = net._make_target(proj, joined, net.symbols(pid))
+        from .boundary_repairs import joined_pairs
+        found = {start + off: (rtype, address, bytes(target.code[off:off + 4])) for off, rtype, address in target.relocs
+                 if rtype != 4}
+        target.relocs = sorted({*map(tuple, target.relocs),
+                                *((at - start, rtype, address) for at, (rtype, address, _)
+                                  in joined_pairs(proj, target.code, start, found).items() if at not in found)})
         plans.append((head, tails, joined, target))
     if not plans:
         return

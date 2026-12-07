@@ -201,11 +201,23 @@ def unrecorded_pairs(raw: bytes, known: set[int], big_endian: bool) -> list[tupl
     """MIPS code's address pairs the split left out of the relocations: [(offset, type)], types 5 (the `lui`'s HI16)
     and 6 (the instruction that adds the low half). A segment the game loads at run time can come without them
     (the same libultra routine as the game's boot copy, one with its `%hi/%lo` pairs recorded and one without), and
-    the two then fingerprint differently though every instruction but those addresses is the same. A pair counts
-    when it forms an address in the console's RAM and nothing rewrote the register between its halves."""
+    the two then fingerprint differently though every instruction but those addresses is the same."""
+    return [(off, rtype) for off, rtype, _ in address_pairs(raw, known, big_endian)]
+
+
+def address_pairs(raw: bytes, known: set[int], big_endian: bool) -> list[tuple[int, int, int]]:
+    """unrecorded_pairs with the address each pair forms: [(offset, type, address)]. A pair counts when it forms an
+    address in the console's RAM and nothing rewrote the register between its halves. A join uses it too: pieces of
+    one function cut apart (a `lui` at the end of one, its `lw` at the start of the next), or recovered from a slot
+    the split never symbolised, carry no `%hi/%lo` for these, and the joined target must."""
     order = "big" if big_endian else "little"
     words = [int.from_bytes(raw[i:i + 4], order) for i in range(0, len(raw) - 3, 4)]
     found = []
+
+    def address(hi, lo):
+        low = lo & 0xFFFF
+        return (hi & 0xFFFF) << 16 | low if low < 0x8000 else ((hi & 0xFFFF) << 16) - (0x10000 - low)
+
     for i, word in enumerate(words):
         if word >> 26 != 0x0F or not 0x8000 <= word & 0xFFFF < _RAM_END >> 16 or i * 4 in known:
             continue
@@ -214,19 +226,17 @@ def unrecorded_pairs(raw: bytes, known: set[int], big_endian: bool) -> list[tupl
             use = words[j]
             op = use >> 26
             if op in _LO_USERS and use >> 21 & 31 == reg and j * 4 not in known:
-                low = use & 0xFFFF
-                address = (word & 0xFFFF) << 16 | low if low < 0x8000 else ((word & 0xFFFF) << 16) - (0x10000 - low)
-                if 0x80000000 <= address < _RAM_END:
-                    found += [(i * 4, 5), (j * 4, 6)]
+                at = address(word, use)
+                if 0x80000000 <= at < _RAM_END:
+                    found += [(i * 4, 5, at), (j * 4, 6, at)]
                 break
             if op in (0x04, 0x05, 0x06, 0x07, 0x01, 0x02, 0x03) or (op == 0 and use & 0x3F in (8, 9)):
                 # a branch or jump: only its delay slot, which runs with it, can still complete the pair
                 slot = words[j + 1] if j + 1 < len(words) else 0
-                low = slot & 0xFFFF
                 if slot >> 26 in _LO_USERS and slot >> 21 & 31 == reg and (j + 1) * 4 not in known:
-                    address = (word & 0xFFFF) << 16 | low if low < 0x8000 else ((word & 0xFFFF) << 16) - (0x10000 - low)
-                    if 0x80000000 <= address < _RAM_END:
-                        found += [(i * 4, 5), ((j + 1) * 4, 6)]
+                    at = address(word, slot)
+                    if 0x80000000 <= at < _RAM_END:
+                        found += [(i * 4, 5, at), ((j + 1) * 4, 6, at)]
                 break
             written = use >> 11 & 31 if op == 0 else use >> 16 & 31
             if written == reg and op not in (0x2B, 0x29, 0x28):

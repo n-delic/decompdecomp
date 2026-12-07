@@ -370,6 +370,22 @@ def _carried(found, vram, code, relocs):
     return sorted(out)
 
 
+def joined_pairs(proj, raw, vram, found):
+    """`found` ({address: (type, address, word)}, _data_relocs) with the MIPS `%hi/%lo` pairs of a joined extent that
+    no piece recorded: a `lui` at the end of one piece with its `lw` at the start of the next, which the split could
+    not pair across the cut, or every pair of a slot the split never symbolised. Without them a joined function's
+    target named raw immediates, so a candidate's own data could not link where the game's does and a correct C
+    could not score 0 (an N64 game's three-piece task function)."""
+    if not str(proj['arch'] or '').startswith('mips'):
+        return found
+    from .twins import address_pairs
+    raw = bytes(raw)
+    out = dict(found)
+    for off, rtype, address in address_pairs(raw, {at - vram for at in found}, proj['big_endian']):
+        out.setdefault(vram + off, (rtype, address, raw[off:off + 4]))
+    return out
+
+
 def _rebuilt(net, proj, name, vram, rom, unit, raw, found):
     """(target, assembly text, line count) of an extent rebuilt from its words with the data references `found`."""
     symbols = net.symbols(proj['id'])
@@ -526,6 +542,7 @@ def _commit(net, proj, plan, name, action, revision, image_hash, note, automatic
             # Rebuild relocation/assembly targets through the same console adapter as import, keeping the split's
             # data references (_lines).
             carried=_data_relocs(rows)
+            if len(rows)>1:carried=joined_pairs(proj,plan['raw'],head['vram'],carried)
             target,asm,count=_rebuilt(net,proj,head['name'],head['vram'],head['rom_offset'],head['unit'],plan['raw'],carried)
             db.execute("UPDATE functions SET size=?,n_insns=?,target=?,relocs=?,asm=?,status='open',meta=?,best_score=NULL,seed=NULL,seed_key=NULL WHERE id=?",
                        (len(plan['raw']),count,target.code,json.dumps(target.to_json()),asm,json.dumps(meta),head['id']))

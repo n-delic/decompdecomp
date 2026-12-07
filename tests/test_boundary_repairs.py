@@ -111,6 +111,7 @@ def test_rebuilt_lines_carry_the_split_annotations(tmp_path,monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(repair,'_ANNOTATION',{})
         m.setattr(repair,'_carried',lambda found,vram,code,relocs:relocs)  # a decision saved before the fix
+        m.setattr(repair,'joined_pairs',lambda proj,raw,vram,found:found)
         result=decide(net,'tail','join_previous')
     head=net._function('head','game')
     assert '%hi' not in head['asm'] and not [r for r in json.loads(head['relocs']) if r[1]!=4]
@@ -121,6 +122,19 @@ def test_rebuilt_lines_carry_the_split_annotations(tmp_path,monkeypatch):
     assert repair.restore_relocs(net,net.project_row('game'))==0
     repair.undo(net,'game',result['key'])
     assert net._function('head','game')['size']==4
+
+
+def test_join_pairs_the_hi_lo_the_pieces_never_recorded(tmp_path,monkeypatch):
+    """A function cut with its `lui` in one piece and the `lw` in the next (or recovered from a slot the split never
+    symbolised): neither piece has the pair, and the joined target must, or a correct C can't score 0."""
+    net,_=layout(tmp_path,monkeypatch,[('head',[0x27BDFFE8,0x3C028011],'open'),
+                                       ('tail',[0x8C427824,0x3C048012,0x2484FD88,0x03E00008,0x27BD0018],'open')])
+    decide(net,'tail','join_previous')
+    head=net._function('head','game')
+    relocs=json.loads(head['relocs'])
+    assert [4,5,0x80117824] in relocs and [8,6,0x80117824] in relocs
+    assert [12,5,0x8011FD88] in relocs and [16,6,0x8011FD88] in relocs
+    assert '%hi(' in head['asm'] and '%lo(' in head['asm']
 
 
 def test_join_preserves_ids_and_undo(game):

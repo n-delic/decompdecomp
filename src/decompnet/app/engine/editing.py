@@ -572,6 +572,11 @@ class EditMixin:
         for f in pieces:
             offset = f["rom_offset"] - head["rom_offset"]
             relocations.update((r[0] + offset, *r[1:]) for r in json.loads(f["relocs"]))
+        from ..boundary_repairs import joined_pairs
+        found = {head["vram"] + r[0]: (r[1], r[2], raw[r[0]:r[0] + 4]) for r in relocations if r[1] != 4}
+        relocations.update((at - head["vram"], rtype, address)
+                           for at, (rtype, address, _) in joined_pairs(proj, raw, head["vram"], found).items()
+                           if at not in found)
         relocs = sorted(relocations)
         meta = {k: v for k, v in json.loads(head["meta"] or "{}").items()
                 if k not in ("asm_code", "asm_twin", "not_c", "set_aside")}
