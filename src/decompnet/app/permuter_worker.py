@@ -36,7 +36,7 @@ WATCHED = ("read_cache.py", "metadata_rows.py", "function_rows.py", "candidate_s
            "app/target_guard_width_diff_repairs.py", "app/target_guard_width_repairs.py",
            "app/target_edge_diff_repairs.py", "app/target_edge_repairs.py",
            "app/target_schedule_diff_repairs.py", "app/target_schedule_repairs.py",
-           "app/target_conversion_diff_repairs.py", "app/target_conversion_order_repairs.py", "passthrough_argument_repairs.py", "permuter_gen.py", "permuter_capture.py", "permuter_formatting.py", "app/maintenance_tasks.py", "app/library_sweep.py")
+           "app/target_conversion_diff_repairs.py", "app/target_conversion_order_repairs.py", "passthrough_argument_repairs.py", "permuter_gen.py", "permuter_capture.py", "permuter_formatting.py", "app/maintenance_tasks.py", "app/library_sweep.py", "app/rust_permuter.py")
 POLL_SECONDS = 1
 STOP_SECONDS = 5
 
@@ -74,6 +74,8 @@ class PermuterWorker:
     def __init__(self, net):
         self.net = net
         self._process: subprocess.Popen | None = None
+        self._local = None  # in-app Permuter for Rust-eligible projects (avoids spawning py-permuter-worker)
+        self._local_slugs: set[str] = set()
         self._lock = threading.RLock()
         self._update_mutex = threading.Lock()
         self._paused = False
@@ -92,12 +94,25 @@ class PermuterWorker:
         self._closed = threading.Event()
         self._watch_started = False
 
+    def _ensure_local(self):
+        if self._local is None:
+            from .permute import Permuter
+            self._local = Permuter(self.net)
+            self._local.configure(self._settings)
+        return self._local
+
+    def _use_rust_in_app(self, slug: str) -> bool:
+        from .permute import rust_worker_eligible
+        return rust_worker_eligible(self.net, slug)
+
     def configure(self, settings: dict) -> None:
         self._settings = dict(settings)
         self.max_insns = max(1, min(100000, int(settings.get("permuter_max_insns", 400))))
         self.seconds = max(1, min(3600, int(settings.get("permuter_seconds", 60))))
         self.max_turns = max(1, min(1000, int(settings.get("permuter_max_turns", 4))))
         with self._lock:
+            if self._local is not None:
+                self._local.configure(self._settings)
             if self._process is not None:
                 self._send("configure", settings=self._settings)
 
@@ -116,6 +131,12 @@ class PermuterWorker:
 
     def status(self, slug: str) -> dict | None:
         with self._lock:
+            if slug in self._local_slugs and self._local is not None:
+                st = self._local.status(slug)
+                if st is not None:
+                    if self._paused and slug in self._running:
+                        return dict(st) | {"state": "update_wait"}
+                    return st
             if slug in self._statuses:
                 return dict(self._statuses[slug])
             if slug in self.jobs:
@@ -130,11 +151,21 @@ class PermuterWorker:
             return None  # A room member receives its host's matches.
         with self._lock:
             self._running.add(slug)
-            if not automatic:self.explicit.add(slug)
+            if not automatic:
+                self.explicit.add(slug)
             if self._paused:
                 self._statuses[slug] = empty_status("update_wait")
                 self.jobs[slug] = SimpleNamespace(state="update_wait")
                 return self.jobs[slug]
+            if self._use_rust_in_app(slug):
+                local = self._ensure_local()
+                self._local_slugs.add(slug)
+                self._statuses.pop(slug, None)
+                st = local.start(slug, automatic=automatic)
+                if st is not None:
+                    self.jobs[slug] = st
+                return st
+            self._local_slugs.discard(slug)
             self._ensure()
             self._statuses.setdefault(slug, empty_status("running"))
             self.jobs[slug] = SimpleNamespace(state="running")
@@ -145,6 +176,8 @@ class PermuterWorker:
         with self._lock:
             self._running.discard(slug)
             self.explicit.discard(slug)
+            if slug in self._local_slugs and self._local is not None:
+                self._local.stop(slug)
             if self._process is not None and self._process.poll() is None:
                 self._send("stop", slug=slug)
 
@@ -277,11 +310,17 @@ class PermuterWorker:
                     if process is not self._process:
                         return
                     if message.get("kind") == "status":
-                        self._statuses = message["jobs"]
-                        self.jobs = {slug: SimpleNamespace(state=value["state"])
-                                     for slug, value in self._statuses.items()}
-                        self._running = {slug for slug, state in self._statuses.items()
+                        self._statuses = {slug: value for slug, value in message["jobs"].items() if slug not in self._local_slugs}
+                        child_jobs = {slug: SimpleNamespace(state=value["state"])
+                                      for slug, value in self._statuses.items()}
+                        local_jobs = {slug: self._local.jobs[slug] for slug in self._local_slugs
+                                      if self._local is not None and slug in self._local.jobs}
+                        self.jobs = {**child_jobs, **local_jobs}
+                        child_running = {slug for slug, state in self._statuses.items()
                                          if state["state"] in ("running", "update_wait")}
+                        local_running = {slug for slug, st in local_jobs.items()
+                                         if st.state in ("running", "update_wait")}
+                        self._running = child_running | local_running
                     elif message.get("kind") == "reply":
                         reply = self._replies.get(message.get("ident"))
                         if reply is not None:
@@ -298,7 +337,7 @@ class PermuterWorker:
                 if process is self._process:
                     self._process = None
                     self._release_claims()
-                    for slug in self._running:
+                    for slug in self._running - self._local_slugs:
                         self._statuses.setdefault(slug, {})["state"] = "stopped"
                         self.jobs.setdefault(slug, SimpleNamespace()).state = "stopped"
                     workers.configure(self._settings.get("worker_threads"))
@@ -312,16 +351,30 @@ class PermuterWorker:
                 with store.tx() as db:
                     db.execute("DELETE FROM claims WHERE agent_id=?", (agent["id"],))
 
+    def _stop_local(self) -> None:
+        with self._lock:
+            local = self._local
+        if local is None:
+            return
+        for slug in list(local.jobs):
+            local.stop(slug)
+        for state in list(local.jobs.values()):
+            thread = getattr(state, "thread", None)
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=STOP_SECONDS)
+
     def _restart(self) -> None:
         with self._update_mutex:
             with self._lock:
                 if self._paused or self._closed.is_set() or revision() == self._revision:
                     return
-                running = set(self._running)
+                running = set(self._running) - self._local_slugs
             self._stop_process()
             with self._lock:
                 self._statuses.clear()
-                self.jobs.clear()
+                for slug in list(self.jobs):
+                    if slug not in self._local_slugs:
+                        self.jobs.pop(slug, None)
                 if running:
                     self._ensure()
                     for slug in running:
@@ -337,9 +390,14 @@ class PermuterWorker:
                     raise NetworkError("A cross-game repair pass is using the permuter. Try the update again shortly.")
                 self._paused = True
                 for slug in self._running:
-                    self._statuses.setdefault(slug, {})["state"] = "update_wait"
+                    if slug not in self._local_slugs:
+                        self._statuses.setdefault(slug, {})["state"] = "update_wait"
                     self.jobs.setdefault(slug, SimpleNamespace()).state = "update_wait"
             try:
+                self._stop_local()
+                with self._lock:
+                    for slug in self._running & self._local_slugs:
+                        self.jobs[slug] = SimpleNamespace(state="update_wait")
                 self._stop_process()
                 yield
             finally:
@@ -347,9 +405,23 @@ class PermuterWorker:
                     self._revision = revision()
                     self._paused = False
                     if self._running and not self._closed.is_set():
-                        self._ensure()
-                        for slug in self._running:
-                            if slug not in self.net.links:
+                        child_slugs = []
+                        for slug in list(self._running):
+                            if slug in self.net.links:
+                                continue
+                            if self._use_rust_in_app(slug):
+                                local = self._ensure_local()
+                                self._local_slugs.add(slug)
+                                self._statuses.pop(slug, None)
+                                st = local.start(slug, automatic=slug not in self.explicit)
+                                if st is not None:
+                                    self.jobs[slug] = st
+                            else:
+                                self._local_slugs.discard(slug)
+                                child_slugs.append(slug)
+                        if child_slugs:
+                            self._ensure()
+                            for slug in child_slugs:
                                 self._send("start", slug=slug)
 
     def _stop_process(self) -> None:
@@ -394,6 +466,7 @@ class PermuterWorker:
 
     def close(self) -> None:
         self._closed.set()
+        self._stop_local()
         self._stop_process()
 
 

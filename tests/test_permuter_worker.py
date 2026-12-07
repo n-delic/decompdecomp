@@ -81,6 +81,7 @@ def test_child_configuration_applies_saved_match_recheck_pause(tmp_path, monkeyp
 
 
 def test_permuter_restarts_without_replacing_the_app_engine(tmp_path, monkeypatch):
+    monkeypatch.setenv("DECOMP_RUST_PERMUTER_WORKER", "off")
     internal = tmp_path / ".decomp"
     internal.mkdir()
     net = RomNetwork(internal / "decomp.db", tmp_path)
@@ -194,3 +195,213 @@ def test_child_shutdown_waits_for_owned_compiler_workspace_cleanup(tmp_path, mon
         finally:release.set()
         pending.result(timeout=3)
     assert paths and not paths[0].exists()
+
+
+def _setup_near_miss_game(tmp_path):
+    internal = tmp_path / ".decomp"
+    internal.mkdir(exist_ok=True)
+    net = RomNetwork(internal / "decomp.db", tmp_path)
+    tiny_game(net, functions=1)
+    proj = net.project_row("game", sync=False)
+    store = net.project_store(proj["id"])
+    with store.tx() as db:
+        db.execute(
+            "UPDATE functions SET status='open', best_source='int func_0(void) { return 1; }', "
+            "best_score=10, n_insns=10, permuted=0 WHERE project_id=?",
+            (proj["id"],),
+        )
+    return net, proj, store
+
+
+def _force_rust_eligible(monkeypatch):
+    from decompnet.app import native_library, rust_permuter
+
+    monkeypatch.delenv("DECOMP_RUST_PERMUTER_WORKER", raising=False)
+    monkeypatch.setattr(rust_permuter, "lanes_enabled", lambda: True)
+    monkeypatch.setattr(rust_permuter, "wants", lambda net, slug, **kw: True)
+    monkeypatch.setattr(rust_permuter, "program", lambda: "/fake/decomp-mcp-gateway")
+    monkeypatch.setattr(rust_permuter, "_lanes_supported", lambda exe: True)
+    monkeypatch.setattr(native_library, "engine_library", lambda: "/fake/libdecomprepair_core.so")
+
+
+def test_rust_permuter_worker_delegates_without_spawning_python_child(tmp_path, monkeypatch):
+    """A Rust-eligible project runs in-app via `rust_permuter.run` without spawning `py-permuter-worker`,
+    updates status counters live and at completion, and releases its claim."""
+    from decompnet.app import matching_preflight, permute, rust_permuter, source_preparation
+
+    net, proj, store = _setup_near_miss_game(tmp_path)
+    _force_rust_eligible(monkeypatch)
+    monkeypatch.setattr(source_preparation, "run", lambda *a, **kw: {"tested": 0})
+    monkeypatch.setattr(permute.Permuter, "_repair_round", lambda *a, **kw: None)
+    monkeypatch.setattr(matching_preflight, "run", lambda *a, **kw: {"tested": 0})
+
+    calls = []
+    seen_current = []
+    release_turn = threading.Event()
+    in_turn = threading.Event()
+
+    def fake_rust_run(call_net, slug, name, minutes, max_variants, function_log, compiler_profiles=1, **kw):
+        calls.append((slug, name, minutes, max_variants, compiler_profiles))
+        function_log.progress({"tested": 5, "improvements": 1})
+        in_turn.set()
+        assert release_turn.wait(5)
+        with store.tx() as db:
+            db.execute("UPDATE functions SET status='matched', best_score=0 WHERE name=?", (name,))
+        return {"function": name, "reason": "Matched", "tested": 12, "improvements": 1, "matched": True}
+
+    monkeypatch.setattr(rust_permuter, "run", fake_rust_run)
+    worker = net.permuter = PermuterWorker(net)
+    try:
+        worker.configure({"permuter_seconds": 30, "permuter_max_turns": 2, "worker_threads": 2})
+        worker.start("game")
+        assert worker._process is None  # py-permuter-worker was never spawned
+        assert in_turn.wait(5)
+        live = worker.status("game")
+        assert live is not None
+        seen_current.append(live["current"])
+        assert live["tried"] == 1
+        assert live["variants"] >= 5
+        assert live["improved"] >= 1
+        assert "func_0" in live["current"]
+        release_turn.set()
+        wait_for(lambda: worker.status("game")["matched"] == 1 and worker.status("game")["current"] == "")
+        final = worker.status("game")
+        assert final["tried"] == 1
+        assert final["variants"] == 12
+        assert final["improved"] == 1
+        assert final["matched"] == 1
+        assert worker._process is None
+        assert len(calls) == 1 and calls[0][0] == "game" and calls[0][1] == "func_0"
+        assert store.one("SELECT COUNT(*) AS n FROM claims")["n"] == 0
+    finally:
+        release_turn.set()
+        worker.close()
+
+
+def test_rust_permuter_unavailable_falls_back_to_python_permuter(tmp_path, monkeypatch):
+    """When `rust_permuter.run` raises `Unavailable`, `Permuter._permute` falls back cleanly to Python."""
+    from decompnet.app import matching_preflight, permute, rust_permuter
+
+    net, proj, store = _setup_near_miss_game(tmp_path)
+    _force_rust_eligible(monkeypatch)
+    monkeypatch.setattr(matching_preflight, "run", lambda *a, **kw: {"tested": 0})
+    monkeypatch.setattr(permute, "available", lambda: False)
+    monkeypatch.setattr(permute, "ensure_available", lambda *a, **kw: False)
+
+    rust_calls = []
+
+    def fail_rust(*a, **kw):
+        rust_calls.append(a[2])
+        raise rust_permuter.Unavailable("gateway busy", tested=3, seconds=0.5)
+
+    monkeypatch.setattr(rust_permuter, "run", fail_rust)
+    python_mutated = []
+
+    def fake_mutate(source, rng, focus, header=""):
+        python_mutated.append(source)
+        return "int func_0(void) { return 2; }" if len(python_mutated) == 1 else None
+
+    monkeypatch.setattr(permute, "mutate", fake_mutate)
+
+    p = permute.Permuter(net)
+    p.seconds = 5
+    scored = []
+    monkeypatch.setattr(p, "_baseline", lambda *a, **kw: (10, 0))
+    monkeypatch.setattr(p, "_local_order", lambda agent, pr, fn, st, fork, dl, best, src: (best, src))
+
+    def fake_score(agent, pr, fn, source, best, fork):
+        scored.append(source)
+        return 0 if "return 2" in source else 10
+
+    monkeypatch.setattr(p, "_score", fake_score)
+    st = permute.State()
+    agent = net.attribution_agent("permuter")
+    fn = store.one("SELECT * FROM functions WHERE name='func_0'")
+    p._permute(agent, proj, fn, st)
+
+    assert rust_calls == ["func_0"]
+    assert python_mutated
+    assert any("return 2" in s for s in scored)
+    assert st.tried == 1
+    assert st.variants >= 4  # 3 from Unavailable + 1 Python variant
+    assert st.matched == 1
+    assert st.current == ""
+    assert store.one("SELECT COUNT(*) AS n FROM claims")["n"] == 0
+
+
+def test_rust_permuter_worker_opt_out_keeps_python_permuter(tmp_path, monkeypatch):
+    """`DECOMP_RUST_PERMUTER_WORKER=off` keeps the `py-permuter-worker` child and skips Rust turns."""
+    from decompnet.app import permute, rust_permuter
+
+    net, proj, _ = _setup_near_miss_game(tmp_path)
+    _force_rust_eligible(monkeypatch)
+    monkeypatch.setenv("DECOMP_RUST_PERMUTER_WORKER", "off")
+    assert not permute.rust_worker_enabled()
+    assert not permute.rust_worker_eligible(net, "game")
+
+    monkeypatch.setattr(rust_permuter, "run", lambda *a, **kw: pytest.fail("rust_permuter.run must not be called when opted out"))
+    worker = net.permuter = PermuterWorker(net)
+    try:
+        worker.configure({"permuter_seconds": 5, "worker_threads": 1})
+        worker.start("game")
+        assert worker._process is not None
+    finally:
+        worker.close()
+
+
+def test_rust_permuter_worker_stop_and_code_update_cancel_in_flight_turn(tmp_path, monkeypatch):
+    """`stop(slug)` and `code_update()` cancel an in-flight Rust turn cleanly via `check_cancel` and release claims."""
+    from decompnet.app import matching_preflight, permute, rust_permuter, source_preparation
+
+    net, proj, store = _setup_near_miss_game(tmp_path)
+    _force_rust_eligible(monkeypatch)
+    monkeypatch.setattr(source_preparation, "run", lambda *a, **kw: {"tested": 0})
+    monkeypatch.setattr(permute.Permuter, "_repair_round", lambda *a, **kw: None)
+    monkeypatch.setattr(matching_preflight, "run", lambda *a, **kw: {"tested": 0})
+
+    entered = threading.Event()
+    cancelled = threading.Event()
+    turn_count = [0]
+
+    def blocking_rust_run(call_net, slug, name, minutes, max_variants, function_log, compiler_profiles=1, **kw):
+        turn_count[0] += 1
+        entered.set()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                function_log.check_cancel()
+            except BaseException:
+                cancelled.set()
+                raise
+            time.sleep(0.02)
+        return {"function": name, "reason": "Time or candidate limit reached", "tested": 1, "improvements": 0, "matched": False}
+
+    monkeypatch.setattr(rust_permuter, "run", blocking_rust_run)
+    worker = net.permuter = PermuterWorker(net)
+    try:
+        worker.configure({"permuter_seconds": 30, "permuter_max_turns": 10, "worker_threads": 1})
+        worker.start("game")
+        assert worker._process is None
+        assert entered.wait(5)
+
+        # Pause/resume via code_update cancels the in-flight Rust turn and resumes cleanly.
+        with worker.code_update():
+            assert cancelled.is_set()
+            assert worker.status("game")["state"] == "update_wait"
+            assert store.one("SELECT COUNT(*) AS n FROM claims")["n"] == 0
+            entered.clear()
+            cancelled.clear()
+
+        # Resumed automatically after code_update
+        assert entered.wait(5)
+        assert turn_count[0] >= 2
+
+        # Explicit stop cancels cleanly and releases claims
+        worker.stop("game")
+        assert cancelled.wait(5)
+        wait_for(lambda: worker.status("game")["state"] == "stopped")
+        assert worker.status("game")["current"] == ""
+        assert store.one("SELECT COUNT(*) AS n FROM claims")["n"] == 0
+        assert worker._process is None
+    finally:
+        worker.close()

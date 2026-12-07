@@ -191,6 +191,62 @@ class GenerationStopped(Exception):
     """The current generation stream no longer has a search budget."""
 
 
+class _RustTurnStopped(Exception):
+    """The background permuter turn was stopped or paused."""
+
+
+class _RustTurnLog:
+    """Adapter between `rust_permuter.run` and a background permuter's `State`."""
+
+    def __init__(self, st: State, fn_name: str):
+        self.st = st
+        self.fn_name = fn_name
+        self.maximum_seconds = None
+        self._tested = 0
+        self._improvements = 0
+
+    def __call__(self, message: str) -> None:
+        log.debug("permuter (rust): %s: %s", self.fn_name, message)
+
+    def check_cancel(self) -> None:
+        if self.st.stop.is_set():
+            raise _RustTurnStopped()
+
+    def progress(self, fields: dict) -> None:
+        tested = int(fields.get("tested") or 0)
+        if tested > self._tested:
+            self.st.add(variants=tested - self._tested)
+            self._tested = tested
+        improvements = int(fields.get("improvements") or 0)
+        if improvements > self._improvements:
+            self.st.add(improved=improvements - self._improvements)
+            self._improvements = improvements
+
+
+def rust_worker_enabled() -> bool:
+    """Whether the ordinary background permuter routes eligible projects/turns onto `rust-deep-lanes`
+    instead of running Python permutation in `py-permuter-worker`. `DECOMP_RUST_PERMUTER_WORKER=off` opts out."""
+    from . import rust_permuter
+
+    return os.environ.get("DECOMP_RUST_PERMUTER_WORKER", "").strip().lower() not in rust_permuter.DISABLED
+
+
+def rust_worker_eligible(net, slug: str) -> bool:
+    """Whether `slug` can run its ordinary background permutation turns on `rust-deep-lanes`."""
+    if not rust_worker_enabled():
+        return False
+    if not (hasattr(net, "fork_slug") and hasattr(net, "_function") and hasattr(net, "project_store")):
+        return False
+    from . import native_library, rust_permuter
+
+    if not rust_permuter.lanes_enabled() or not rust_permuter.wants(net, slug):
+        return False
+    exe = rust_permuter.program()
+    if exe is None or not rust_permuter._lanes_supported(exe):
+        return False
+    return native_library.engine_library() is not None
+
+
 class Generator:
     """The generator (permuter_gen.py) for one turn, in decomp-permuter's environment. It stays up for the turn, so
     it parses the header once per C it starts from: that takes a second for a header of 300 KB (debug symbols give a
@@ -722,6 +778,48 @@ class Permuter:
     def _random_budget_available(self):
         return True
 
+    def _use_rust_turn(self, proj) -> bool:
+        """Only the ordinary `Permuter` delegates turns here; subclasses (`deep_permuter.Search`, test doubles)
+        manage their own Rust routing or scripted Python scoring."""
+        return type(self) is Permuter and rust_worker_eligible(self.net, proj["slug"])
+
+    def _permute_rust(self, agent, proj, fn, st: State, seconds: float) -> float | None:
+        """Run one background permutation turn on `rust-deep-lanes`. Returns remaining seconds to fall back
+        to Python on `rust_permuter.Unavailable`, or `None` when the turn finished or was stopped."""
+        from . import rust_permuter
+
+        turn_log = _RustTurnLog(st, fn["name"])
+        max_variants = max(1000, int(seconds * 200))
+        try:
+            result = rust_permuter.run(
+                self.net,
+                proj["slug"],
+                fn["name"],
+                max(1e-3, seconds / 60.0),
+                max_variants,
+                turn_log,
+                compiler_profiles=1,
+            )
+        except _RustTurnStopped:
+            return None
+        except rust_permuter.Unavailable as error:
+            if error.tested > turn_log._tested:
+                st.add(variants=error.tested - turn_log._tested)
+            (log.debug if error.quiet else log.info)(
+                "permuter: %s: Rust turn unavailable (%s); falling back to Python", fn["name"], error
+            )
+            return max(0.0, seconds - float(error.seconds or 0.0))
+        final_tested = int(result.get("tested") or 0)
+        if final_tested > turn_log._tested:
+            st.add(variants=final_tested - turn_log._tested)
+        final_improved = int(result.get("improvements") or 0)
+        if final_improved > turn_log._improvements:
+            st.add(improved=final_improved - turn_log._improvements)
+        if result.get("matched"):
+            st.add(matched=1)
+            log.info("permuter: %s matched (rust)", fn["name"])
+        return None
+
     def _permute(self, agent, proj, fn, st: State) -> None:
         seconds = self.seconds
         preflight_deadline = time.monotonic() + seconds
@@ -755,6 +853,11 @@ class Permuter:
         held = ExitStack()
         try:
             random_safety.checkpoint(self.net,fn)
+            if self._use_rust_turn(proj):
+                remaining = self._permute_rust(agent, proj, fn, st, seconds)
+                if remaining is None or remaining <= 0 or st.stop.is_set():
+                    return
+                seconds = remaining
             if fork:  # its unit is held for the turn and built once at its end, not after every variant (trial_run)
                 held.enter_context(self._trial_run(proj, fn, fork))
                 # (waiting for another turn on the unit can take most of the hold: it's counted from here, and a hold
