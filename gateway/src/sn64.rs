@@ -344,6 +344,8 @@ struct StepOpts<'a> {
     deadline: Option<Instant>,
     stopped: Option<&'a AtomicBool>,
     log: Option<&'a File>,
+    precomputed_i: Option<&'a [u8]>,
+    quiet: bool,
 }
 
 enum StepError {
@@ -393,6 +395,8 @@ fn run_step(argv: &[OsString], timeout: Duration, opts: &StepOpts<'_>) -> Result
         let out = log.try_clone().map_err(|e| StepError::Failed(e.to_string()))?;
         let err = log.try_clone().map_err(|e| StepError::Failed(e.to_string()))?;
         cmd.stdin(Stdio::null()).stdout(out).stderr(err);
+    } else if opts.quiet {
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     }
 
     let mut child = cmd
@@ -443,7 +447,7 @@ fn run_step(argv: &[OsString], timeout: Duration, opts: &StepOpts<'_>) -> Result
     }
 }
 
-fn lf_to_crlf_bytes(data: &[u8]) -> Vec<u8> {
+pub(crate) fn lf_to_crlf_bytes(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len() + data.len() / 16);
     for &b in data {
         if b == b'\n' {
@@ -489,42 +493,46 @@ fn compile_source(
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.eq_ignore_ascii_case("cc1pln64.exe"));
 
-    let mut arguments: Vec<OsString> = Vec::with_capacity(12 + defines.len());
-    arguments.push("-P".into());
-    arguments.push("-undef".into());
-    arguments.push("-nostdinc".into());
-    if cxx {
-        arguments.push("-D_LANGUAGE_C_PLUS_PLUS".into());
-        arguments.push("-D__cplusplus=1".into());
+    if let (false, Some(precomputed)) = (cxx, opts.precomputed_i) {
+        fs::write(&preprocessed, precomputed).map_err(|e| e.to_string())?;
     } else {
-        arguments.push("-D_LANGUAGE_C".into());
-    }
-    arguments.push("-D__GNUC__=2".into());
-    let mut inc_flag = OsString::from("-I");
-    inc_flag.push(include.as_os_str());
-    arguments.push(inc_flag);
-    for d in &defines {
-        arguments.push(OsString::from(d.as_str()));
-    }
-    arguments.push(source.as_os_str().to_os_string());
-    arguments.push("-o".into());
-    arguments.push(preprocessed.as_os_str().to_os_string());
+        let mut arguments: Vec<OsString> = Vec::with_capacity(12 + defines.len());
+        arguments.push("-P".into());
+        arguments.push("-undef".into());
+        arguments.push("-nostdinc".into());
+        if cxx {
+            arguments.push("-D_LANGUAGE_C_PLUS_PLUS".into());
+            arguments.push("-D__cplusplus=1".into());
+        } else {
+            arguments.push("-D_LANGUAGE_C".into());
+        }
+        arguments.push("-D__GNUC__=2".into());
+        let mut inc_flag = OsString::from("-I");
+        inc_flag.push(include.as_os_str());
+        arguments.push(inc_flag);
+        for d in &defines {
+            arguments.push(OsString::from(d.as_str()));
+        }
+        arguments.push(source.as_os_str().to_os_string());
+        arguments.push("-o".into());
+        arguments.push(preprocessed.as_os_str().to_os_string());
 
-    // The native replacement was validated on C inputs, not C++; retain the original preprocessor for C++.
-    if let Some(native_bin) = native_cpp(cpp, if cxx { None } else { native }) {
-        let mut argv = Vec::with_capacity(1 + arguments.len());
-        argv.push(native_bin.into_os_string());
-        argv.extend(arguments);
-        run_step(&argv, STEP_TIMEOUT, opts)?;
-        // cc1n64 reads what cppn64.exe would have written, line ends included.
-        let data = fs::read(&preprocessed).map_err(|e| e.to_string())?;
-        fs::write(&preprocessed, lf_to_crlf_bytes(&data)).map_err(|e| e.to_string())?;
-    } else {
-        let mut argv = Vec::with_capacity(2 + arguments.len());
-        argv.push(runner.as_os_str().to_os_string());
-        argv.push(cpp.as_os_str().to_os_string());
-        argv.extend(arguments);
-        run_step(&argv, STEP_TIMEOUT, opts)?;
+        // The native replacement was validated on C inputs, not C++; retain the original preprocessor for C++.
+        if let Some(native_bin) = native_cpp(cpp, if cxx { None } else { native }) {
+            let mut argv = Vec::with_capacity(1 + arguments.len());
+            argv.push(native_bin.into_os_string());
+            argv.extend(arguments);
+            run_step(&argv, STEP_TIMEOUT, opts)?;
+            // cc1n64 reads what cppn64.exe would have written, line ends included.
+            let data = fs::read(&preprocessed).map_err(|e| e.to_string())?;
+            fs::write(&preprocessed, lf_to_crlf_bytes(&data)).map_err(|e| e.to_string())?;
+        } else {
+            let mut argv = Vec::with_capacity(2 + arguments.len());
+            argv.push(runner.as_os_str().to_os_string());
+            argv.push(cpp.as_os_str().to_os_string());
+            argv.extend(arguments);
+            run_step(&argv, STEP_TIMEOUT, opts)?;
+        }
     }
 
     let mut cc_argv: Vec<OsString> = Vec::with_capacity(6 + compiler_flags.len());
@@ -598,21 +606,25 @@ fn compile_native_source(
     let mut inc_flag = OsString::from("-I");
     inc_flag.push(include.as_os_str());
 
-    let mut cpp_argv: Vec<OsString> = Vec::with_capacity(11 + defines.len());
-    cpp_argv.push(cpp.as_os_str().to_os_string());
-    cpp_argv.push("-P".into());
-    cpp_argv.push("-undef".into());
-    cpp_argv.push("-nostdinc".into());
-    cpp_argv.push("-D_LANGUAGE_C".into());
-    cpp_argv.push("-D__GNUC__=2".into());
-    cpp_argv.push(inc_flag.clone());
-    for d in &defines {
-        cpp_argv.push(OsString::from(d.as_str()));
+    if let Some(precomputed) = opts.precomputed_i {
+        fs::write(&preprocessed, precomputed).map_err(|e| e.to_string())?;
+    } else {
+        let mut cpp_argv: Vec<OsString> = Vec::with_capacity(11 + defines.len());
+        cpp_argv.push(cpp.as_os_str().to_os_string());
+        cpp_argv.push("-P".into());
+        cpp_argv.push("-undef".into());
+        cpp_argv.push("-nostdinc".into());
+        cpp_argv.push("-D_LANGUAGE_C".into());
+        cpp_argv.push("-D__GNUC__=2".into());
+        cpp_argv.push(inc_flag.clone());
+        for d in &defines {
+            cpp_argv.push(OsString::from(d.as_str()));
+        }
+        cpp_argv.push(source.as_os_str().to_os_string());
+        cpp_argv.push("-o".into());
+        cpp_argv.push(preprocessed.as_os_str().to_os_string());
+        run_step(&cpp_argv, STEP_TIMEOUT, opts)?;
     }
-    cpp_argv.push(source.as_os_str().to_os_string());
-    cpp_argv.push("-o".into());
-    cpp_argv.push(preprocessed.as_os_str().to_os_string());
-    run_step(&cpp_argv, STEP_TIMEOUT, opts)?;
 
     let mut cc_argv: Vec<OsString> = Vec::with_capacity(5 + compiler_flags.len());
     cc_argv.push(cc.as_os_str().to_os_string());
@@ -813,6 +825,18 @@ pub fn run_in_process(
     stopped: &AtomicBool,
     log: &File,
 ) -> InProcessOutcome {
+    run_in_process_with_i(args, cwd, deadline, stopped, log, None)
+}
+
+/// Like `run_in_process`, optionally supplying pre-preprocessed `.sn.i` bytes to skip invoking `cpp` on C sources.
+pub fn run_in_process_with_i(
+    args: &[String],
+    cwd: &Path,
+    deadline: Instant,
+    stopped: &AtomicBool,
+    log: &File,
+    precomputed_i: Option<&[u8]>,
+) -> InProcessOutcome {
     let write_err = |msg: &str| {
         if let Ok(mut f) = log.try_clone() {
             let _ = writeln!(f, "SN64 compilation failed: {msg}");
@@ -829,6 +853,8 @@ pub fn run_in_process(
                 deadline: Some(deadline),
                 stopped: Some(stopped),
                 log: Some(log),
+                precomputed_i,
+                quiet: false,
             };
             match dispatch(&parsed, &opts) {
                 Ok(()) => InProcessOutcome::Ok,
@@ -847,6 +873,112 @@ pub fn run_in_process(
             InProcessOutcome::Failed { retry: true, message: msg }
         }
     }
+}
+
+/// Pre-preprocess `prelude_source` (`plan.prelude + #include "context.h" + #line ...`) once per turn for in-process SN64 C compiles,
+/// and collect all `#define` macro names in scope via `cpp -dM`. Returns `None` if this SN64 mode is ineligible or probing fails.
+pub(crate) fn prepare_prelude(
+    args: &[String],
+    prelude_source: &str,
+    cwd: &Path,
+    probe_dir: &Path,
+    deadline: Instant,
+    stopped: &AtomicBool,
+) -> Option<crate::deep_judge::PreprocessedPrelude> {
+    let Ok(ParseOutcome::Run(parsed)) = parse_args(args) else {
+        return None;
+    };
+    if parsed.gcc.is_some() || is_cpp_source(&parsed.source) {
+        return None;
+    }
+    let cpp = parsed.cpp.as_deref()?;
+    if !cpp.is_file() {
+        return None;
+    }
+    let include = resolve_path(&parsed.include, Some(cwd)).ok()?;
+    fs::create_dir_all(probe_dir).ok()?;
+    struct Cleanup<'a>(&'a Path);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(self.0);
+        }
+    }
+    let _cleanup = Cleanup(probe_dir);
+
+    let probe_src = resolve_path(&probe_dir.join("prelude.c"), Some(cwd)).ok()?;
+    let probe_i = resolve_path(&probe_dir.join("prelude.sn.i"), Some(cwd)).ok()?;
+    let probe_dm = resolve_path(&probe_dir.join("macros.txt"), Some(cwd)).ok()?;
+    fs::write(&probe_src, prelude_source).ok()?;
+
+    let (defines, _) = split_flags(&parsed.flags);
+    let mut base_args: Vec<OsString> = Vec::with_capacity(12 + defines.len());
+    base_args.push("-P".into());
+    base_args.push("-undef".into());
+    base_args.push("-nostdinc".into());
+    base_args.push("-D_LANGUAGE_C".into());
+    base_args.push("-D__GNUC__=2".into());
+    let mut inc_flag = OsString::from("-I");
+    inc_flag.push(include.as_os_str());
+    base_args.push(inc_flag);
+    for d in &defines {
+        base_args.push(OsString::from(d.as_str()));
+    }
+
+    let opts = StepOpts {
+        cwd: Some(cwd),
+        deadline: Some(deadline),
+        stopped: Some(stopped),
+        log: None,
+        precomputed_i: None,
+        quiet: true,
+    };
+
+    let build_argv = |extra: Option<&str>, out_path: &Path| -> Option<(Vec<OsString>, bool)> {
+        let mut arguments = Vec::with_capacity(base_args.len() + 4);
+        if let Some(flag) = extra {
+            arguments.push(flag.into());
+        }
+        arguments.extend(base_args.iter().cloned());
+        arguments.push(probe_src.as_os_str().to_os_string());
+        arguments.push("-o".into());
+        arguments.push(out_path.as_os_str().to_os_string());
+
+        if parsed.native {
+            let mut argv = Vec::with_capacity(1 + arguments.len());
+            argv.push(cpp.as_os_str().to_os_string());
+            argv.extend(arguments);
+            Some((argv, false))
+        } else if let Some(native_bin) = native_cpp(cpp, parsed.native_cpp.as_deref()) {
+            let mut argv = Vec::with_capacity(1 + arguments.len());
+            argv.push(native_bin.into_os_string());
+            argv.extend(arguments);
+            Some((argv, true))
+        } else {
+            let runner = parsed.runner.as_deref()?;
+            if !runner.is_file() {
+                return None;
+            }
+            let mut argv = Vec::with_capacity(2 + arguments.len());
+            argv.push(runner.as_os_str().to_os_string());
+            argv.push(cpp.as_os_str().to_os_string());
+            argv.extend(arguments);
+            Some((argv, false))
+        }
+    };
+
+    // 1. Preprocess prelude -> prelude.sn.i
+    let (pre_argv, needs_crlf_fix) = build_argv(None, &probe_i)?;
+    run_step(&pre_argv, STEP_TIMEOUT, &opts).ok()?;
+    let raw_i = fs::read(&probe_i).ok()?;
+    let prelude_bytes = if needs_crlf_fix { lf_to_crlf_bytes(&raw_i) } else { raw_i };
+
+    // 2. Collect all defined macro names via `-dM`
+    let (dm_argv, _) = build_argv(Some("-dM"), &probe_dm)?;
+    run_step(&dm_argv, STEP_TIMEOUT, &opts).ok()?;
+    let dm_bytes = fs::read(&probe_dm).ok()?;
+    let macros = crate::deep_judge::parse_defined_macros(&dm_bytes);
+
+    Some(crate::deep_judge::PreprocessedPrelude::new(prelude_bytes, None, macros, !parsed.native))
 }
 
 pub fn serve(args: &[String]) -> i32 {

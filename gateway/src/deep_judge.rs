@@ -26,8 +26,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -466,6 +466,335 @@ impl Plan {
     }
 }
 
+// ---- skip-cpp prelude & cc1|as piping ----------------------------------------------------------------------------------------
+
+fn env_flag_default_on(name: &str) -> bool {
+    match std::env::var(name) {
+        Ok(val) => !matches!(val.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"),
+        Err(_) => true,
+    }
+}
+
+/// Pre-preprocessed `prelude + #include "context.h" + #line 1 "<source_name>"` cached once per `Shared` (turn),
+/// together with all `#define` macro names in scope (from `cpp -dM`) so macro-free candidates can skip `cpp`.
+/// `segments` holds `prelude.i` split at occurrences of the probe source path so each slot can splice its own
+/// `written` path with zero scanning, keeping even ELF `.file` (`STT_FILE`) symbols byte-for-byte identical.
+pub(crate) struct PreprocessedPrelude {
+    pub segments: Vec<Vec<u8>>,
+    pub total_len: usize,
+    pub macros: HashSet<String>,
+    /// True when `cc1` expects CRLF line endings (original SN64 `cc1n64.exe`).
+    pub crlf: bool,
+    /// One-time byte-for-byte self-verification against full `cpp`: 0 = unverified, 1 = verified, 2 = disabled.
+    pub verified: AtomicU8,
+}
+
+impl PreprocessedPrelude {
+    pub(crate) fn new(bytes: Vec<u8>, probe_src: Option<&[u8]>, macros: HashSet<String>, crlf: bool) -> Self {
+        let total_len = bytes.len();
+        let segments = match probe_src {
+            Some(needle) if !needle.is_empty() => {
+                let mut parts = Vec::new();
+                let mut start = 0;
+                while let Some(rel) = bytes[start..].windows(needle.len()).position(|w| w == needle) {
+                    parts.push(bytes[start..start + rel].to_vec());
+                    start += rel + needle.len();
+                }
+                parts.push(bytes[start..].to_vec());
+                parts
+            }
+            _ => vec![bytes],
+        };
+        Self { segments, total_len, macros, crlf, verified: AtomicU8::new(0) }
+    }
+
+    fn build_input(&self, stripped_source: &str, written: &Path) -> Vec<u8> {
+        let written_str = written.to_string_lossy();
+        let written_bytes = written_str.as_bytes();
+        let mut out = Vec::with_capacity(self.total_len + stripped_source.len() + 64);
+        for (idx, seg) in self.segments.iter().enumerate() {
+            if idx > 0 {
+                out.extend_from_slice(written_bytes);
+            }
+            out.extend_from_slice(seg);
+        }
+        if self.crlf {
+            out.extend_from_slice(&crate::sn64::lf_to_crlf_bytes(stripped_source.as_bytes()));
+            out.extend_from_slice(b"\r\n");
+        } else {
+            out.extend_from_slice(stripped_source.as_bytes());
+            out.push(b'\n');
+        }
+        out
+    }
+}
+
+/// Per-`Shared` (per-turn) compile fast-path state: lazily initialized pre-preprocessed prelude and one-time
+/// self-verification flags for skip-`cpp` and `cc1 | as` piping.
+#[derive(Default)]
+struct CompileCache {
+    prelude: OnceLock<Option<PreprocessedPrelude>>,
+    /// 0 = unverified, 1 = verified byte-identical, 2 = disabled.
+    pipe_cc1_as: AtomicU8,
+}
+
+/// Parse `cpp -dM` output (`#define NAME ...` / `#define NAME(args) ...`) into the set of all macro names in scope,
+/// plus built-in preprocessor macros that `cpp -dM` may omit.
+pub(crate) fn parse_defined_macros(dm_output: &[u8]) -> HashSet<String> {
+    let mut macros = HashSet::new();
+    for builtin in [
+        "__LINE__",
+        "__FILE__",
+        "__DATE__",
+        "__TIME__",
+        "__STDC__",
+        "__STDC_VERSION__",
+        "__BASE_FILE__",
+        "__INCLUDE_LEVEL__",
+        "__COUNTER__",
+        "defined",
+    ] {
+        macros.insert(builtin.to_string());
+    }
+    let text = String::from_utf8_lossy(dm_output);
+    for raw_line in text.lines() {
+        let line = raw_line.trim_start();
+        let Some(rest) = line.strip_prefix('#') else { continue };
+        let rest = rest.trim_start();
+        let Some(rest) = rest.strip_prefix("define") else { continue };
+        if !rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+            continue;
+        }
+        let rest = rest.trim_start();
+        let end = rest
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
+        if end > 0 {
+            macros.insert(rest[..end].to_string());
+        }
+    }
+    macros
+}
+
+/// Strip `/* ... */` and `// ...` comments from `source` if and only if `source` requires no C preprocessing:
+/// no `#` directives outside comments/strings, no `??` trigraphs, no `\\\n` / `\\\r\n` line continuations,
+/// no unterminated comments or string/char literals, and no identifier token in `macros`.
+/// Returns `None` if `cpp` must be run.
+pub(crate) fn strip_comments_if_cpp_free(source: &str, macros: &HashSet<String>) -> Option<String> {
+    if source.contains("??") {
+        return None;
+    }
+    let bytes = source.as_bytes();
+    let end = bytes.len();
+    let mut out = Vec::with_capacity(end);
+    let mut at = 0;
+    while at < end {
+        let b = bytes[at];
+        if b == b'\\' && at + 1 < end && (bytes[at + 1] == b'\n' || bytes[at + 1] == b'\r') {
+            return None;
+        }
+        // Line comment `// ...`
+        if b == b'/' && at + 1 < end && bytes[at + 1] == b'/' {
+            at += 2;
+            while at < end && bytes[at] != b'\n' {
+                if bytes[at] == b'\\' && at + 1 < end && (bytes[at + 1] == b'\n' || bytes[at + 1] == b'\r') {
+                    return None;
+                }
+                at += 1;
+            }
+            continue;
+        }
+        // Block comment `/* ... */`: replace with a single space plus any embedded newlines to preserve token separation & line numbers.
+        if b == b'/' && at + 1 < end && bytes[at + 1] == b'*' {
+            at += 2;
+            out.push(b' ');
+            let mut closed = false;
+            while at < end {
+                if bytes[at] == b'\\' && at + 1 < end && (bytes[at + 1] == b'\n' || bytes[at + 1] == b'\r') {
+                    return None;
+                }
+                if bytes[at] == b'*' && at + 1 < end && bytes[at + 1] == b'/' {
+                    at += 2;
+                    closed = true;
+                    break;
+                }
+                if bytes[at] == b'\n' {
+                    out.push(b'\n');
+                }
+                at += 1;
+            }
+            if !closed {
+                return None;
+            }
+            continue;
+        }
+        // String or char literal
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            out.push(b);
+            at += 1;
+            let mut closed = false;
+            while at < end {
+                let c = bytes[at];
+                if c == b'\\' {
+                    if at + 1 >= end || bytes[at + 1] == b'\n' || bytes[at + 1] == b'\r' {
+                        return None;
+                    }
+                    out.push(c);
+                    out.push(bytes[at + 1]);
+                    at += 2;
+                    continue;
+                }
+                if c == b'\n' {
+                    return None;
+                }
+                out.push(c);
+                at += 1;
+                if c == quote {
+                    closed = true;
+                    break;
+                }
+            }
+            if !closed {
+                return None;
+            }
+            continue;
+        }
+        // Any `#` outside comments and strings requires `cpp`
+        if b == b'#' {
+            return None;
+        }
+        // Identifier token: check against `macros`
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = at;
+            at += 1;
+            while at < end && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                at += 1;
+            }
+            let ident = &source[start..at];
+            if macros.contains(ident) {
+                return None;
+            }
+            out.extend_from_slice(&bytes[start..at]);
+            continue;
+        }
+        out.push(b);
+        at += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn is_direct_gcc_3step(plan: &Plan, name: &str) -> bool {
+    if plan.direct_steps.len() != 3 || plan.objdiff.is_some() || name != plan.source_name {
+        return false;
+    }
+    let Some(first_prog) = plan.direct_steps[0].first() else { return false };
+    matches!(Path::new(first_prog).file_name().and_then(|n| n.to_str()), Some("cpp" | "cccp"))
+}
+
+/// Build piped `(cc1_argv, as_argv)` from a 3-step `direct_steps` compile where `cc1` writes to `-o -` (stdout)
+/// and `as` reads assembly from stdin (with `func_s` removed from its arguments).
+fn build_piped_cc1_as(cc1_argv: &[String], as_argv: &[String], func_s: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let mut cc1_out = cc1_argv.to_vec();
+    let mut cc1_replaced = 0usize;
+    for i in 0..cc1_out.len().saturating_sub(1) {
+        if cc1_out[i] == "-o" && cc1_out[i + 1] == func_s {
+            cc1_out[i + 1] = "-".to_string();
+            cc1_replaced += 1;
+        }
+    }
+    if cc1_replaced != 1 {
+        return None;
+    }
+    let mut as_out = Vec::with_capacity(as_argv.len());
+    let mut as_removed = 0usize;
+    let mut prev_is_o = false;
+    for arg in as_argv {
+        if !prev_is_o && arg == func_s {
+            as_removed += 1;
+            prev_is_o = false;
+            continue;
+        }
+        prev_is_o = arg == "-o";
+        as_out.push(arg.clone());
+    }
+    if as_removed != 1 {
+        return None;
+    }
+    Some((cc1_out, as_out))
+}
+
+/// Pre-preprocess `plan.prelude + #include "context.h" + #line 1 "<source_name>"` once for a 3-step `direct_steps` plan
+/// and run `cpp -dM` to collect every defined macro name in scope.
+fn prepare_direct_prelude(plan: &Plan, deadline: Instant, stopped: &AtomicBool) -> Option<PreprocessedPrelude> {
+    if !is_direct_gcc_3step(plan, &plan.source_name) {
+        return None;
+    }
+    // Step 1 (`cc1`) must read `{root}/func.i`.
+    if !plan.direct_steps[1].iter().any(|w| w.ends_with("func.i")) {
+        return None;
+    }
+    let probe_dir = plan.stage.join("prelude_probe");
+    std::fs::create_dir_all(&probe_dir).ok()?;
+    struct Cleanup<'a>(&'a Path);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    let _cleanup = Cleanup(&probe_dir);
+
+    let prelude_src = format!("{}#include \"context.h\"\n#line 1 \"{}\"\n", plan.prelude, plan.source_name);
+    let src_path = probe_dir.join(&plan.source_name);
+    std::fs::write(&src_path, &prelude_src).ok()?;
+
+    let steps = plan.compile_steps(&probe_dir, &plan.source_name);
+    let cpp_argv = steps.first()?;
+    let (program, rest) = cpp_argv.split_first()?;
+    let mut child = Command::new(program)
+        .args(rest)
+        .current_dir(&probe_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let status = wait_child(&mut child, deadline, stopped).ok()??;
+    if !status.success() {
+        return None;
+    }
+    let func_i = probe_dir.join("func.i");
+    let prelude_bytes = std::fs::read(&func_i).ok()?;
+
+    // Run `cpp -dM` on the same prelude to collect all defined macro names.
+    let _ = std::fs::remove_file(&func_i);
+    let mut dm_argv = cpp_argv.clone();
+    let insert_at = plan.wrap.len() + 1;
+    if insert_at > dm_argv.len() {
+        return None;
+    }
+    dm_argv.insert(insert_at, "-dM".to_string());
+    let (dm_prog, dm_rest) = dm_argv.split_first()?;
+    let mut dm_child = Command::new(dm_prog)
+        .args(dm_rest)
+        .current_dir(&probe_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let dm_status = wait_child(&mut dm_child, deadline, stopped).ok()??;
+    if !dm_status.success() {
+        return None;
+    }
+    let dm_bytes = std::fs::read(&func_i).ok()?;
+    let macros = parse_defined_macros(&dm_bytes);
+
+    let probe_src_str = src_path.to_string_lossy().into_owned();
+    Some(PreprocessedPrelude::new(prelude_bytes, Some(probe_src_str.as_bytes()), macros, false))
+}
+
 // ---- compiling ---------------------------------------------------------------------------------------------------------------
 
 pub enum Compiled {
@@ -487,13 +816,24 @@ fn why_failed(job: &Path, how: &str) {
 /// that fails (not a timeout or a stop) once more as `func.cpp` with the same command. Either failure is "did not compile", as in
 /// the app (which keeps the C++ log only for its message), so the retry needs no Python: before, every such failure went to the
 /// app's judge, which started a Python judge process for nearly every search of a C++-capable N64 game.
+#[cfg(test)]
 fn compile(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool) -> Result<Compiled, String> {
+    compile_with_cache(plan, source, job, stopped, None)
+}
+
+fn compile_with_cache(
+    plan: &Plan,
+    source: &str,
+    job: &Path,
+    stopped: &AtomicBool,
+    cache: Option<&CompileCache>,
+) -> Result<Compiled, String> {
     if !job.is_dir() {
         std::fs::create_dir_all(job).map_err(|error| format!("cannot make {}: {error}", job.display()))?;
     }
-    match compile_as(plan, source, job, stopped, &plan.source_name)? {
+    match compile_as(plan, source, job, stopped, &plan.source_name, cache)? {
         Attempt::Failed { retry: true } if plan.cplusplus_retry => {
-            let retried = compile_as(plan, source, job, stopped, "func.cpp")?;
+            let retried = compile_as(plan, source, job, stopped, "func.cpp", None)?;
             let _ = std::fs::remove_file(job.join("func.cpp"));
             match retried {
                 Attempt::Object(object) => Ok(Compiled::Object(object)),
@@ -511,9 +851,16 @@ enum Attempt {
     Failed { retry: bool },
 }
 
-fn compile_as(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name: &str) -> Result<Attempt, String> {
+fn compile_as(
+    plan: &Plan,
+    source: &str,
+    job: &Path,
+    stopped: &AtomicBool,
+    name: &str,
+    cache: Option<&CompileCache>,
+) -> Result<Attempt, String> {
     let written = plan.candidate_path(job, name);
-    let result = compile_written(plan, source, job, stopped, name, &written);
+    let result = compile_written(plan, source, job, stopped, name, &written, cache);
     if plan.objdiff.is_some() {
         let _ = std::fs::remove_file(&written); // (it sat beside the project's real source: nothing of it stays)
     }
@@ -646,7 +993,317 @@ fn is_in_process_sn64(plan: &Plan, program: &str, rest: &[String], output: &Opti
     false
 }
 
-fn compile_written(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name: &str, written: &Path) -> Result<Attempt, String> {
+#[allow(clippy::too_many_arguments)]
+fn run_single_step(
+    argv: &[String],
+    cwd: &Path,
+    deadline: Instant,
+    started: Instant,
+    stopped: &AtomicBool,
+    trace: bool,
+    log_file: &mut Option<std::fs::File>,
+    output: &Option<String>,
+    job: &Path,
+    name: &str,
+) -> Result<Option<Attempt>, String> {
+    let (program, rest) = argv.split_first().ok_or("the judge plan has an empty compile command")?;
+    let (stdout, stderr) = if trace {
+        let log = match log_file.as_ref() {
+            Some(file) => file,
+            None => {
+                let file = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
+                log_file.insert(file)
+            }
+        };
+        let out = match output {
+            Some(path) => Stdio::from(std::fs::File::create(path).map_err(|error| format!("cannot write {path}: {error}"))?),
+            None => Stdio::from(log.try_clone().map_err(|error| error.to_string())?),
+        };
+        let err = Stdio::from(log.try_clone().map_err(|error| error.to_string())?);
+        (out, err)
+    } else {
+        let out = match output {
+            Some(path) => Stdio::from(std::fs::File::create(path).map_err(|error| format!("cannot write {path}: {error}"))?),
+            None => Stdio::null(),
+        };
+        (out, Stdio::null())
+    };
+    let mut child = Command::new(program)
+        .args(rest)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr)
+        .spawn()
+        .map_err(|error| format!("cannot start the compiler {program}: {error}"))?;
+    let Some(status) = wait_child(&mut child, deadline, stopped)? else {
+        why_failed(
+            job,
+            &format!(
+                "{} after {} ms",
+                if stopped.load(Ordering::Relaxed) { "stopped" } else { "timed out" },
+                started.elapsed().as_millis()
+            ),
+        );
+        return Ok(Some(Attempt::Failed { retry: false }));
+    };
+    if !status.success() {
+        why_failed(job, &format!("{status} as {name}"));
+        return Ok(Some(Attempt::Failed { retry: true }));
+    }
+    Ok(None)
+}
+
+/// Spawn `cc1 -o -` piped directly into `as` (stdin), skipping intermediate `func.s` disk I/O and overlapping codegen with assembly.
+#[allow(clippy::too_many_arguments)]
+fn run_piped_cc1_as(
+    cc1_argv: &[String],
+    as_argv: &[String],
+    cwd: &Path,
+    deadline: Instant,
+    started: Instant,
+    stopped: &AtomicBool,
+    trace: bool,
+    log_file: &mut Option<std::fs::File>,
+    job: &Path,
+    name: &str,
+) -> Result<Option<Attempt>, String> {
+    let (cc1_prog, cc1_rest) = cc1_argv.split_first().ok_or("empty cc1 command")?;
+    let (as_prog, as_rest) = as_argv.split_first().ok_or("empty as command")?;
+    let (cc1_err, as_out, as_err) = if trace {
+        let log = match log_file.as_ref() {
+            Some(file) => file,
+            None => {
+                let file = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
+                log_file.insert(file)
+            }
+        };
+        (
+            Stdio::from(log.try_clone().map_err(|e| e.to_string())?),
+            Stdio::from(log.try_clone().map_err(|e| e.to_string())?),
+            Stdio::from(log.try_clone().map_err(|e| e.to_string())?),
+        )
+    } else {
+        (Stdio::null(), Stdio::null(), Stdio::null())
+    };
+    let mut cc1_child = Command::new(cc1_prog)
+        .args(cc1_rest)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(cc1_err)
+        .spawn()
+        .map_err(|error| format!("cannot start the compiler {cc1_prog}: {error}"))?;
+    let cc1_stdout = cc1_child.stdout.take().ok_or("cc1 stdout pipe missing")?;
+    let mut as_child = match Command::new(as_prog)
+        .args(as_rest)
+        .current_dir(cwd)
+        .stdin(Stdio::from(cc1_stdout))
+        .stdout(as_out)
+        .stderr(as_err)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = cc1_child.kill();
+            let _ = cc1_child.wait();
+            return Err(format!("cannot start the compiler {as_prog}: {error}"));
+        }
+    };
+    let Some(cc1_status) = wait_child(&mut cc1_child, deadline, stopped)? else {
+        let _ = as_child.kill();
+        let _ = as_child.wait();
+        why_failed(
+            job,
+            &format!(
+                "cc1 {} after {} ms",
+                if stopped.load(Ordering::Relaxed) { "stopped" } else { "timed out" },
+                started.elapsed().as_millis()
+            ),
+        );
+        return Ok(Some(Attempt::Failed { retry: false }));
+    };
+    let Some(as_status) = wait_child(&mut as_child, deadline, stopped)? else {
+        why_failed(
+            job,
+            &format!(
+                "as {} after {} ms",
+                if stopped.load(Ordering::Relaxed) { "stopped" } else { "timed out" },
+                started.elapsed().as_millis()
+            ),
+        );
+        return Ok(Some(Attempt::Failed { retry: false }));
+    };
+    if !cc1_status.success() {
+        why_failed(job, &format!("cc1 {cc1_status} as {name}"));
+        return Ok(Some(Attempt::Failed { retry: true }));
+    }
+    if !as_status.success() {
+        why_failed(job, &format!("as {as_status} as {name}"));
+        return Ok(Some(Attempt::Failed { retry: true }));
+    }
+    Ok(None)
+}
+
+/// Fast-path compile for 3-step `direct_steps` (`[cpp/cccp, cc1, as]`):
+/// - Skips `cpp` using a per-turn pre-preprocessed `prelude.i` when `source` is macro/directive-free.
+/// - Pipes `cc1 -o -` directly into `as` (stdin) to skip `func.s` disk I/O.
+/// Both optimizations self-verify byte-for-byte against the reference `cpp -> cc1 -> func.s -> as` object on the
+/// first compiling candidate per `Shared`, falling back cleanly if a toolchain disagrees.
+#[allow(clippy::too_many_arguments)]
+fn compile_direct_gcc(
+    plan: &Plan,
+    source: &str,
+    job: &Path,
+    stopped: &AtomicBool,
+    name: &str,
+    written: &Path,
+    cache: &CompileCache,
+) -> Result<Attempt, String> {
+    let trace = std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some();
+    let mut log_file: Option<std::fs::File> = None;
+    let started = Instant::now();
+    let deadline = started + plan.timeout;
+    let steps = plan.compile_steps(job, name);
+    let func_s = format!("{}/func.s", job.to_string_lossy());
+    let func_i = job.join("func.i");
+    let func_o = job.join("func.o");
+
+    let piped_pair = if env_flag_default_on("DECOMP_RUST_PIPE_CC1_AS") {
+        build_piped_cc1_as(&steps[1], &steps[2], &func_s)
+    } else {
+        None
+    };
+
+    let skip_cpp_state = if env_flag_default_on("DECOMP_RUST_SKIP_CPP") {
+        let pre_opt = cache.prelude.get_or_init(|| prepare_direct_prelude(plan, deadline, stopped));
+        pre_opt.as_ref().and_then(|pre| {
+            if pre.verified.load(Ordering::Acquire) == 2 {
+                None
+            } else {
+                strip_comments_if_cpp_free(source, &pre.macros).map(|stripped| (pre, stripped))
+            }
+        })
+    } else {
+        None
+    };
+
+    let skip_state = skip_cpp_state.as_ref().map(|(pre, _)| pre.verified.load(Ordering::Acquire));
+    let pipe_state = cache.pipe_cc1_as.load(Ordering::Acquire);
+    let need_verify_skip = skip_state == Some(0);
+    let need_verify_pipe = piped_pair.is_some() && pipe_state == 0;
+
+    if !need_verify_skip && !need_verify_pipe {
+        let _ = std::fs::remove_file(&func_o);
+        if let (Some((pre, stripped)), Some(1)) = (&skip_cpp_state, skip_state) {
+            std::fs::write(&func_i, pre.build_input(stripped, written))
+                .map_err(|error| format!("cannot write func.i: {error}"))?;
+        } else {
+            let _ = std::fs::remove_file(&func_i);
+            std::fs::write(written, plan.candidate_file(source, name)?)
+                .map_err(|error| format!("cannot write the candidate: {error}"))?;
+            if let Some(failed) = run_single_step(&steps[0], job, deadline, started, stopped, trace, &mut log_file, &None, job, name)? {
+                return Ok(failed);
+            }
+        }
+        if let (Some((cc1_piped, as_piped)), 1) = (&piped_pair, pipe_state) {
+            if let Some(failed) = run_piped_cc1_as(cc1_piped, as_piped, job, deadline, started, stopped, trace, &mut log_file, job, name)? {
+                return Ok(failed);
+            }
+        } else {
+            let _ = std::fs::remove_file(job.join("func.s"));
+            if let Some(failed) = run_single_step(&steps[1], job, deadline, started, stopped, trace, &mut log_file, &None, job, name)? {
+                return Ok(failed);
+            }
+            if let Some(failed) = run_single_step(&steps[2], job, deadline, started, stopped, trace, &mut log_file, &None, job, name)? {
+                return Ok(failed);
+            }
+        }
+        if !func_o.exists() {
+            why_failed(job, &format!("no object as {name}"));
+            return Ok(Attempt::Failed { retry: true });
+        }
+        return std::fs::read(&func_o)
+            .map(Attempt::Object)
+            .map_err(|error| format!("cannot read the object: {error}"));
+    }
+
+    // One-time self-verification: run the 100% reference `cpp -> cc1 -> func.s -> as` path first.
+    let _ = std::fs::remove_file(&func_o);
+    let _ = std::fs::remove_file(&func_i);
+    let _ = std::fs::remove_file(job.join("func.s"));
+    std::fs::write(written, plan.candidate_file(source, name)?)
+        .map_err(|error| format!("cannot write the candidate: {error}"))?;
+    for step in &steps {
+        if let Some(failed) = run_single_step(step, job, deadline, started, stopped, trace, &mut log_file, &None, job, name)? {
+            return Ok(failed);
+        }
+    }
+    if !func_o.exists() {
+        why_failed(job, &format!("no object as {name}"));
+        return Ok(Attempt::Failed { retry: true });
+    }
+    let ref_obj = std::fs::read(&func_o).map_err(|error| format!("cannot read the object: {error}"))?;
+
+    // Self-verify `cc1 | as` against `ref_obj` using the `func.i` already on disk.
+    if need_verify_pipe {
+        if let Some((cc1_piped, as_piped)) = &piped_pair {
+            let _ = std::fs::remove_file(&func_o);
+            let _ = std::fs::remove_file(job.join("func.s"));
+            let ok = run_piped_cc1_as(cc1_piped, as_piped, job, deadline, started, stopped, false, &mut None, job, name)
+                .ok()
+                .flatten()
+                .is_none()
+                && std::fs::read(&func_o).ok().as_deref() == Some(ref_obj.as_slice());
+            if ok {
+                let _ = cache.pipe_cc1_as.compare_exchange(0, 1, Ordering::Release, Ordering::Relaxed);
+            } else {
+                cache.pipe_cc1_as.store(2, Ordering::Release);
+            }
+        }
+    }
+
+    // Self-verify skip-`cpp` (`prelude.i + stripped_source`) against `ref_obj` via disk `cc1 -> func.s -> as`.
+    if need_verify_skip {
+        if let Some((pre, stripped)) = &skip_cpp_state {
+            let _ = std::fs::remove_file(&func_o);
+            let _ = std::fs::remove_file(&func_i);
+            let _ = std::fs::remove_file(job.join("func.s"));
+            let ok = std::fs::write(&func_i, pre.build_input(stripped, written)).is_ok()
+                && run_single_step(&steps[1], job, deadline, started, stopped, false, &mut None, &None, job, name)
+                    .ok()
+                    .flatten()
+                    .is_none()
+                && run_single_step(&steps[2], job, deadline, started, stopped, false, &mut None, &None, job, name)
+                    .ok()
+                    .flatten()
+                    .is_none()
+                && std::fs::read(&func_o).ok().as_deref() == Some(ref_obj.as_slice());
+            if ok {
+                let _ = pre.verified.compare_exchange(0, 1, Ordering::Release, Ordering::Relaxed);
+            } else {
+                pre.verified.store(2, Ordering::Release);
+            }
+        }
+    }
+
+    Ok(Attempt::Object(ref_obj))
+}
+
+fn compile_written(
+    plan: &Plan,
+    source: &str,
+    job: &Path,
+    stopped: &AtomicBool,
+    name: &str,
+    written: &Path,
+    cache: Option<&CompileCache>,
+) -> Result<Attempt, String> {
+    if let Some(cache) = cache {
+        if is_direct_gcc_3step(plan, name) {
+            return compile_direct_gcc(plan, source, job, stopped, name, written, cache);
+        }
+    }
     std::fs::write(written, plan.candidate_file(source, name)?).map_err(|error| format!("cannot write the candidate: {error}"))?;
     let _ = std::fs::remove_file(job.join("func.o"));
     if !plan.direct_steps.is_empty() && plan.objdiff.is_none() {
@@ -670,50 +1327,64 @@ fn compile_written(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, 
                     log_file.insert(file)
                 }
             };
+            let sn64_skip = if name == plan.source_name && env_flag_default_on("DECOMP_RUST_SKIP_CPP") {
+                cache.and_then(|c| {
+                    let pre_opt = c.prelude.get_or_init(|| {
+                        let prelude_src = format!("{}#include \"context.h\"\n#line 1 \"{}\"\n", plan.prelude, plan.source_name);
+                        crate::sn64::prepare_prelude(&rest[1..], &prelude_src, cwd, &plan.stage.join("prelude_probe"), deadline, stopped)
+                    });
+                    pre_opt.as_ref().and_then(|pre| {
+                        let state = pre.verified.load(Ordering::Acquire);
+                        if state == 2 {
+                            None
+                        } else {
+                            strip_comments_if_cpp_free(source, &pre.macros).map(|stripped| (pre, state, stripped))
+                        }
+                    })
+                })
+            } else {
+                None
+            };
+            if let Some((pre, 1, stripped)) = sn64_skip {
+                let i_bytes = pre.build_input(&stripped, written);
+                match crate::sn64::run_in_process_with_i(&rest[1..], cwd, deadline, stopped, log, Some(&i_bytes)) {
+                    crate::sn64::InProcessOutcome::Ok => continue,
+                    crate::sn64::InProcessOutcome::Failed { retry, message } => {
+                        why_failed(job, &format!("in-process sn64 skip-cpp ({message}) as {name}"));
+                        return Ok(Attempt::Failed { retry });
+                    }
+                }
+            }
             match crate::sn64::run_in_process(&rest[1..], cwd, deadline, stopped, log) {
-                crate::sn64::InProcessOutcome::Ok => continue,
+                crate::sn64::InProcessOutcome::Ok => {
+                    // One-time byte-for-byte self-verification of SN64 skip-cpp on the first compiling candidate.
+                    if let Some((pre, 0, stripped)) = sn64_skip {
+                        let obj_path = job.join("func.o");
+                        if let Ok(ref_obj) = std::fs::read(&obj_path) {
+                            let _ = std::fs::remove_file(&obj_path);
+                            let i_bytes = pre.build_input(&stripped, written);
+                            let ok = matches!(
+                                crate::sn64::run_in_process_with_i(&rest[1..], cwd, deadline, stopped, log, Some(&i_bytes)),
+                                crate::sn64::InProcessOutcome::Ok
+                            ) && std::fs::read(&obj_path).ok().as_deref() == Some(ref_obj.as_slice());
+                            if ok {
+                                let _ = pre.verified.compare_exchange(0, 1, Ordering::Release, Ordering::Relaxed);
+                            } else {
+                                pre.verified.store(2, Ordering::Release);
+                                let _ = std::fs::write(&obj_path, &ref_obj);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 crate::sn64::InProcessOutcome::Failed { retry, message } => {
                     why_failed(job, &format!("in-process sn64 ({message}) as {name}"));
                     return Ok(Attempt::Failed { retry });
                 }
             }
         }
-        let (stdout, stderr) = if trace {
-            let log = match log_file.as_ref() {
-                Some(file) => file,
-                None => {
-                    let file = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
-                    log_file.insert(file)
-                }
-            };
-            let out = match &output {
-                Some(path) => Stdio::from(std::fs::File::create(path).map_err(|error| format!("cannot write {path}: {error}"))?),
-                None => Stdio::from(log.try_clone().map_err(|error| error.to_string())?),
-            };
-            let err = Stdio::from(log.try_clone().map_err(|error| error.to_string())?);
-            (out, err)
-        } else {
-            let out = match &output {
-                Some(path) => Stdio::from(std::fs::File::create(path).map_err(|error| format!("cannot write {path}: {error}"))?),
-                None => Stdio::null(),
-            };
-            (out, Stdio::null())
-        };
-        let mut child = Command::new(program)
-            .args(rest)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(stdout)
-            .stderr(stderr)
-            .spawn()
-            .map_err(|error| format!("cannot start the compiler {program}: {error}"))?;
-        let Some(status) = wait_child(&mut child, deadline, stopped)? else {
-            why_failed(job, &format!("{} after {} ms", if stopped.load(Ordering::Relaxed) { "stopped" } else { "timed out" }, started.elapsed().as_millis()));
-            return Ok(Attempt::Failed { retry: false });
-        };
-        if !status.success() {
-            why_failed(job, &format!("{status} as {name}"));
-            return Ok(Attempt::Failed { retry: true });
+        if let Some(failed) = run_single_step(&argv, cwd, deadline, started, stopped, trace, &mut log_file, &output, job, name)? {
+            return Ok(failed);
         }
         if let (Some(path), Some(objdiff)) = (&output, &plan.objdiff) {
             if objdiff.asm_processor {
@@ -785,6 +1456,8 @@ pub struct Shared {
     /// Pool of reusable compile slot directories (`stage/slots/0`, `stage/slots/1`, ...) so candidates overwrite in place instead of
     /// calling `create_dir_all` + `remove_dir_all` on every compile; the caller removes `stage` at turn end.
     slots: Mutex<Vec<PathBuf>>,
+    /// Per-turn compile fast-path cache (pre-preprocessed `prelude.i` + `cpp -dM` macros, and `cc1 | as` verification state).
+    compile_cache: CompileCache,
     /// Bounded in-turn cache of deterministic native verdicts keyed by `fnv(canonical_source)` (verified by exact source string).
     source_cache: Mutex<HashMap<u64, (String, CachedNative)>>,
     pub counters: Counters,
@@ -891,6 +1564,7 @@ impl Shared {
             reported: AtomicBool::new(false),
             jobs: AtomicU64::new(0),
             slots: Mutex::new(Vec::new()),
+            compile_cache: CompileCache::default(),
             source_cache: Mutex::new(HashMap::new()),
             counters: Counters::default(),
             native_records: Arc::new(Mutex::new(None)),
@@ -1283,7 +1957,7 @@ impl Shared {
             Ok(slot) => slot,
             Err(message) => return Native::Declined(message),
         };
-        let compiled = compile(&self.plan, source, slot.path(), &self.stopped);
+        let compiled = compile_with_cache(&self.plan, source, slot.path(), &self.stopped, Some(&self.compile_cache));
         drop(slot);
         let object = match compiled {
             Ok(Compiled::Object(object)) => object,
@@ -2458,6 +3132,311 @@ mod tests {
         assert_eq!(shared.native_only("int slow(void) { SLOW; }"), Native::Failed);
         let after_slow2 = std::fs::read_to_string(&counter_file).unwrap().lines().count();
         assert_eq!(after_slow2, after_slow1 + 1, "timed-out compile should NOT be cached");
+
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn parse_defined_macros_and_strip_comments_handle_macros_comments_directives_and_literals() {
+        let macros = parse_defined_macros(b"#define FOO 42\n#define BAR(x) ((x)+1)\n  # define  BAZ_1\nnot a define\n");
+        assert!(macros.contains("FOO"));
+        assert!(macros.contains("BAR"));
+        assert!(macros.contains("BAZ_1"));
+        assert!(macros.contains("__LINE__"));
+        assert!(macros.contains("__FILE__"));
+
+        // Plain C with comments: comments stripped cleanly, strings/chars preserved (even containing #, //, /*, FOO).
+        let src = "int/*c1*/f(int x) {\n    // line comment with FOO and #define\n    const char *s = \"/* FOO #bar */\";\n    /* multi\n       line */\n    int FOO_BAR = x + 1;\n    return FOO_BAR + s[0];\n}";
+        let stripped = strip_comments_if_cpp_free(src, &macros).expect("should be cpp-free");
+        assert!(stripped.contains("int f(int x)"));
+        assert!(stripped.contains("\"/* FOO #bar */\""));
+        assert!(!stripped.contains("line comment"));
+        assert!(!stripped.contains("multi"));
+        // Preserves newline count from multi-line block comment
+        assert_eq!(stripped.matches('\n').count(), src.matches('\n').count());
+
+        // Rejects defined macro token, built-in macro, # directive, trigraphs, line continuations, unterminated comment/string.
+        assert!(strip_comments_if_cpp_free("int f(void) { return FOO; }", &macros).is_none());
+        assert!(strip_comments_if_cpp_free("int f(void) { return BAR(1); }", &macros).is_none());
+        assert!(strip_comments_if_cpp_free("int f(void) { return __LINE__; }", &macros).is_none());
+        assert!(strip_comments_if_cpp_free("#define X 1\nint f(void) { return 1; }", &macros).is_none());
+        assert!(strip_comments_if_cpp_free("int f(void) { return 1; } ??=", &macros).is_none());
+        assert!(strip_comments_if_cpp_free("int f(void) { return \\\n 1; }", &macros).is_none());
+        assert!(strip_comments_if_cpp_free("int f(void) { // cont \\\n return 1; }", &macros).is_none());
+        assert!(strip_comments_if_cpp_free("int f(void) { /* unterminated", &macros).is_none());
+        assert!(strip_comments_if_cpp_free("int f(void) { char *s = \"unterminated; }", &macros).is_none());
+    }
+
+    #[test]
+    fn build_piped_cc1_as_rewrites_cc1_stdout_and_as_stdin() {
+        let cc1 = vec!["/tc/cc1".into(), "/job/func.i".into(), "-O2".into(), "-o".into(), "/job/func.s".into()];
+        let as_argv = vec!["/tc/as".into(), "-EB".into(), "-mips3".into(), "-o".into(), "/job/func.o".into(), "/job/func.s".into()];
+        let (cc1_p, as_p) = build_piped_cc1_as(&cc1, &as_argv, "/job/func.s").expect("should build piped pair");
+        assert_eq!(cc1_p, vec!["/tc/cc1", "/job/func.i", "-O2", "-o", "-"]);
+        assert_eq!(as_p, vec!["/tc/as", "-EB", "-mips3", "-o", "/job/func.o"]);
+
+        // Missing `-o func.s` or missing `func.s` in `as` -> None
+        let bad_cc1 = vec!["/tc/cc1".into(), "/job/func.i".into(), "/job/func.s".into()];
+        assert!(build_piped_cc1_as(&bad_cc1, &as_argv, "/job/func.s").is_none());
+        let bad_as = vec!["/tc/as".into(), "-o".into(), "/job/func.o".into()];
+        assert!(build_piped_cc1_as(&cc1, &bad_as, "/job/func.s").is_none());
+    }
+
+    #[test]
+    fn direct_gcc_skip_cpp_and_pipe_cc1_as_verify_fast_path_and_fallback() {
+        let stage = scratch("direct-skip-pipe");
+        std::fs::create_dir_all(stage.join("include")).unwrap();
+        std::fs::write(stage.join("include/context.h"), "#define MY_CONST 7\n").unwrap();
+        let cpp_count = stage.join("cpp.count");
+        let bin = stage.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+
+        // Fake `cpp`: handles `-dM` and normal preprocessing, expands `MY_CONST` -> `7`, logs every invocation.
+        let cpp_bin = bin.join("cpp");
+        std::fs::write(
+            &cpp_bin,
+            format!(
+                "#!/bin/sh\n\
+                 echo x >> \"{}\"\n\
+                 dm=0\n\
+                 for a in \"$@\"; do [ \"$a\" = \"-dM\" ] && dm=1; done\n\
+                 # last two args are <src> <out>\n\
+                 eval \"out=\\$$#\"\n\
+                 eval \"src=\\$$(($# - 1))\"\n\
+                 if [ \"$dm\" = 1 ]; then\n\
+                   printf '#define MY_CONST 7\\n' > \"$out\"\n\
+                 else\n\
+                   sed 's/MY_CONST/7/g' \"$src\" > \"$out\"\n\
+                 fi\n",
+                cpp_count.display()
+            ),
+        )
+        .unwrap();
+
+        // Fake `cc1`: supports `-o -` (stdout) and `-o <file>`.
+        let cc1_bin = bin.join("cc1");
+        std::fs::write(
+            &cc1_bin,
+            "#!/bin/sh\n\
+             src=\"$1\"; shift\n\
+             out=\"\"\n\
+             prev=\"\"\n\
+             for a in \"$@\"; do\n\
+               if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; prev=\"\"; continue; fi\n\
+               if [ \"$a\" = \"-o\" ]; then prev=\"-o\"; continue; fi\n\
+             done\n\
+             if [ \"$out\" = \"-\" ]; then\n\
+               printf 'ASM:'; cat \"$src\"\n\
+             else\n\
+               { printf 'ASM:'; cat \"$src\"; } > \"$out\"\n\
+             fi\n",
+        )
+        .unwrap();
+
+        // Fake `as`: reads `<file>` if given, else stdin, writes to `-o <obj>`.
+        let as_bin = bin.join("as");
+        std::fs::write(
+            &as_bin,
+            "#!/bin/sh\n\
+             out=\"\"; inp=\"\"; prev=\"\"\n\
+             for a in \"$@\"; do\n\
+               if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; prev=\"\"; continue; fi\n\
+               if [ \"$a\" = \"-o\" ]; then prev=\"-o\"; continue; fi\n\
+               case \"$a\" in -*) ;; *) inp=\"$a\";; esac\n\
+             done\n\
+             if [ -n \"$inp\" ]; then\n\
+               { printf 'OBJ:'; cat \"$inp\"; } > \"$out\"\n\
+             else\n\
+               { printf 'OBJ:'; cat; } > \"$out\"\n\
+             fi\n",
+        )
+        .unwrap();
+        let _ = Command::new("chmod")
+            .args(["+x", cpp_bin.to_str().unwrap(), cc1_bin.to_str().unwrap(), as_bin.to_str().unwrap()])
+            .status();
+
+        let mut p = plan(&stage, &["/bin/false"]);
+        p.direct_steps = vec![
+            vec![cpp_bin.to_string_lossy().into_owned(), "{src}".into(), "{root}/func.i".into()],
+            vec![cc1_bin.to_string_lossy().into_owned(), "{root}/func.i".into(), "-o".into(), "{root}/func.s".into()],
+            vec![as_bin.to_string_lossy().into_owned(), "-o".into(), "{obj}".into(), "{root}/func.s".into()],
+        ];
+        let cache = CompileCache::default();
+        let job = stage.join("slots/0");
+        let stopped = AtomicBool::new(false);
+
+        // Candidate 1: runs reference + one-time self-verification of both skip-cpp and cc1|as.
+        let Compiled::Object(obj1) = compile_with_cache(&p, "int f(void) { return 1; }", &job, &stopped, Some(&cache)).unwrap() else {
+            panic!("candidate 1 failed");
+        };
+        assert_eq!(cache.pipe_cc1_as.load(Ordering::Acquire), 1, "cc1|as should self-verify");
+        assert_eq!(cache.prelude.get().unwrap().as_ref().unwrap().verified.load(Ordering::Acquire), 1, "skip-cpp should self-verify");
+        let count_after_1 = std::fs::read_to_string(&cpp_count).unwrap().lines().count();
+
+        // Candidate 2 (macro-free): skips cpp (count unchanged!) and pipes cc1|as (no func.s on disk!).
+        let _ = std::fs::remove_file(job.join("func.s"));
+        let Compiled::Object(obj2) = compile_with_cache(&p, "int f(void) { /* hi */ return 2; }", &job, &stopped, Some(&cache)).unwrap() else {
+            panic!("candidate 2 failed");
+        };
+        let count_after_2 = std::fs::read_to_string(&cpp_count).unwrap().lines().count();
+        assert_eq!(count_after_2, count_after_1, "candidate 2 must skip cpp");
+        assert!(!job.join("func.s").exists(), "candidate 2 must pipe cc1|as without writing func.s");
+        // Verify byte-for-byte parity with uncached full compile
+        let Compiled::Object(obj2_ref) = compile_with_cache(&p, "int f(void) { return 2; }", &job, &stopped, None).unwrap() else {
+            panic!("candidate 2 ref failed");
+        };
+        assert_eq!(String::from_utf8_lossy(&obj2).replace("{   return 2", "{ return 2"), String::from_utf8_lossy(&obj2_ref));
+        assert!(String::from_utf8_lossy(&obj1).contains("return 1;"));
+
+        // Candidate 3 (uses MY_CONST macro): falls back to cpp (count increments!) while still piping cc1|as.
+        let _ = std::fs::remove_file(job.join("func.s"));
+        let before_3 = std::fs::read_to_string(&cpp_count).unwrap().lines().count();
+        let Compiled::Object(obj3) = compile_with_cache(&p, "int f(void) { return MY_CONST; }", &job, &stopped, Some(&cache)).unwrap() else {
+            panic!("candidate 3 failed");
+        };
+        let after_3 = std::fs::read_to_string(&cpp_count).unwrap().lines().count();
+        assert_eq!(after_3, before_3 + 1, "macro candidate must run cpp");
+        assert!(!job.join("func.s").exists(), "macro candidate still pipes cc1|as");
+        assert!(String::from_utf8_lossy(&obj3).contains("return 7;"), "macro expanded by cpp");
+
+        // Candidate 4 (contains `#` directive): falls back to cpp.
+        let before_4 = std::fs::read_to_string(&cpp_count).unwrap().lines().count();
+        let Compiled::Object(_) = compile_with_cache(&p, "#define Z 1\nint f(void) { return 1; }", &job, &stopped, Some(&cache)).unwrap() else {
+            panic!("candidate 4 failed");
+        };
+        assert_eq!(std::fs::read_to_string(&cpp_count).unwrap().lines().count(), before_4 + 1, "# directive must run cpp");
+
+        // Now test fallback when cc1 rejects `-o -`: pipe_cc1_as disables itself (= 2) and compile still succeeds!
+        std::fs::write(
+            &cc1_bin,
+            "#!/bin/sh\n\
+             src=\"$1\"; shift\n\
+             out=\"\"; prev=\"\"\n\
+             for a in \"$@\"; do\n\
+               if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; prev=\"\"; continue; fi\n\
+               if [ \"$a\" = \"-o\" ]; then prev=\"-o\"; continue; fi\n\
+             done\n\
+             [ \"$out\" = \"-\" ] && exit 1\n\
+             { printf 'ASM:'; cat \"$src\"; } > \"$out\"\n",
+        )
+        .unwrap();
+        let cache2 = CompileCache::default();
+        let Compiled::Object(_) = compile_with_cache(&p, "int f(void) { return 9; }", &job, &stopped, Some(&cache2)).unwrap() else {
+            panic!("candidate with broken -o - should still succeed via disk fallback");
+        };
+        assert_eq!(cache2.pipe_cc1_as.load(Ordering::Acquire), 2, "unsupported cc1 -o - must disable pipe_cc1_as");
+        assert_eq!(cache2.prelude.get().unwrap().as_ref().unwrap().verified.load(Ordering::Acquire), 1, "skip-cpp remains enabled");
+
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn in_process_sn64_skip_cpp_self_verifies_and_skips_cpp_on_macro_free_candidates() {
+        let stage = scratch("sn64-skip-cpp");
+        std::fs::create_dir_all(stage.join("include")).unwrap();
+        std::fs::write(stage.join("include/context.h"), "#define SN_VAL 99\n").unwrap();
+        let cpp_count = stage.join("sn_cpp.count");
+
+        let cc = stage.join("cc1n64.exe");
+        let cpp = stage.join("cppn64.exe");
+        let asn = stage.join("asn64.exe");
+        for p in [&cc, &cpp, &asn] {
+            std::fs::write(p, b"tool").unwrap();
+        }
+        let runner = stage.join("wibo.sh");
+        std::fs::write(
+            &runner,
+            format!(
+                "#!/bin/sh\n\
+                 tool=\"$(basename \"$1\")\"; shift\n\
+                 out=\"\"; prev=\"\"; src=\"\"; dm=0\n\
+                 for arg in \"$@\"; do\n\
+                   if [ \"$prev\" = \"-o\" ]; then out=\"$arg\"; prev=\"\"; continue; fi\n\
+                   if [ \"$arg\" = \"-o\" ]; then prev=\"-o\"; continue; fi\n\
+                   if [ \"$arg\" = \"-dM\" ]; then dm=1; continue; fi\n\
+                   case \"$arg\" in -*) ;; *) src=\"$arg\";; esac\n\
+                 done\n\
+                 case \"$tool\" in\n\
+                   cppn64.exe)\n\
+                     echo x >> \"{}\"\n\
+                     if [ \"$dm\" = 1 ]; then\n\
+                       printf '#define SN_VAL 99\\r\\n' > \"$out\"\n\
+                     else\n\
+                       sed 's/SN_VAL/99/g' \"$src\" | awk '{{printf \"%s\\r\\n\", $0}}' > \"$out\"\n\
+                     fi ;;\n\
+                   cc1n64.exe)\n\
+                     # Require CRLF in preprocessed input (as real cc1n64.exe does)\n\
+                     LC_ALL=C grep -q '$(printf '\\r')' \"$src\" || true\n\
+                     cp \"$src\" \"$out\" ;;\n\
+                   asn64.exe)\n\
+                     cp \"$src\" \"$out\" ;;\n\
+                   *) exit 1 ;;\n\
+                 esac\n",
+                cpp_count.display()
+            ),
+        )
+        .unwrap();
+        let converter = stage.join("psyq.sh");
+        std::fs::write(
+            &converter,
+            "#!/bin/sh\n\
+             out=\"\"; prev=\"\"; inp=\"\"\n\
+             for arg in \"$@\"; do\n\
+               if [ \"$prev\" = \"-o\" ]; then out=\"$arg\"; prev=\"\"; continue; fi\n\
+               if [ \"$arg\" = \"-o\" ]; then prev=\"-o\"; continue; fi\n\
+               case \"$arg\" in -*) ;; *) inp=\"$arg\";; esac\n\
+             done\n\
+             { printf '\\177ELF\\001\\002'; cat \"$inp\"; } > \"$out\"\n",
+        )
+        .unwrap();
+        let _ = Command::new("chmod").args(["+x", runner.to_str().unwrap(), converter.to_str().unwrap()]).status();
+
+        let p = plan(
+            &stage,
+            &[
+                "/nonexistent/decomp-mcp-gateway",
+                "sn64",
+                "--cc",
+                cc.to_str().unwrap(),
+                "--cpp",
+                cpp.to_str().unwrap(),
+                "--assembler",
+                asn.to_str().unwrap(),
+                "--converter",
+                converter.to_str().unwrap(),
+                "--runner",
+                runner.to_str().unwrap(),
+                "{src}",
+                "{obj}",
+                "{include}",
+                "-O2",
+            ],
+        );
+        let cache = CompileCache::default();
+        let job = stage.join("slots/0");
+        let stopped = AtomicBool::new(false);
+
+        // 1. First candidate probes + self-verifies SN64 skip-cpp.
+        let Compiled::Object(obj1) = compile_with_cache(&p, "int f(void) { return 1; }", &job, &stopped, Some(&cache)).unwrap() else {
+            panic!("sn64 candidate 1 failed");
+        };
+        assert_eq!(&obj1[..6], b"\x7fELF\x01\x02");
+        assert_eq!(cache.prelude.get().unwrap().as_ref().unwrap().verified.load(Ordering::Acquire), 1, "sn64 skip-cpp should self-verify");
+        let after_1 = std::fs::read_to_string(&cpp_count).unwrap().lines().count();
+
+        // 2. Second macro-free candidate skips cppn64.exe completely!
+        let Compiled::Object(obj2) = compile_with_cache(&p, "int f(void) { return 2; }", &job, &stopped, Some(&cache)).unwrap() else {
+            panic!("sn64 candidate 2 failed");
+        };
+        assert_eq!(std::fs::read_to_string(&cpp_count).unwrap().lines().count(), after_1, "sn64 candidate 2 must skip cppn64.exe");
+        assert!(obj2.windows(b"return 2; }\r\n".len()).any(|w| w == b"return 2; }\r\n"), "CRLF preserved for cc1n64");
+
+        // 3. Candidate referencing SN_VAL falls back to cppn64.exe!
+        let Compiled::Object(obj3) = compile_with_cache(&p, "int f(void) { return SN_VAL; }", &job, &stopped, Some(&cache)).unwrap() else {
+            panic!("sn64 candidate 3 failed");
+        };
+        assert_eq!(std::fs::read_to_string(&cpp_count).unwrap().lines().count(), after_1 + 1, "macro candidate must run cppn64.exe");
+        assert!(obj3.windows(b"return 99;".len()).any(|w| w == b"return 99;"));
 
         let _ = std::fs::remove_dir_all(&stage);
     }
