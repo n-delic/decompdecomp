@@ -12,6 +12,7 @@ import time
 from types import SimpleNamespace
 
 import httpx
+import pytest
 import uvicorn
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
@@ -147,10 +148,9 @@ def test_server_survives_a_burst_of_client_resets():
     assert not errors
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows select() ~512-socket limit")
 def test_server_stays_alive_when_open_connections_exceed_select_limit():
-    """Windows `server_config` caps open HTTP connections so >512 concurrent requests cannot overflow select()."""
-    if sys.platform != "win32":
-        return
+    """Windows `server_config` caps active HTTP connections so >512 concurrent requests cannot overflow select()."""
     app = _live_app()
     config = cli.server_config(app, timeout_graceful_shutdown=0.1)
     assert config.limit_concurrency == cli.WINDOWS_CONCURRENCY

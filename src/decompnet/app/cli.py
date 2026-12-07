@@ -35,7 +35,7 @@ READY_WAIT_SECONDS = 20
 READY_POLL_SECONDS = 0.2
 REQUEST_BODY_LIMIT = 80 * 1024 * 1024  # a game file sent by the GUI's import
 WINDOWS_BACKLOG = 64  # Windows select() caps at 512 sockets; SelectorEventLoop accepts up to backlog + 1 per tick on Python 3.13+ (3.12 uses backlog) (#348)
-WINDOWS_CONCURRENCY = 256  # keep open HTTP connections below Windows select()'s ~512-socket limit (#361)
+WINDOWS_CONCURRENCY = 256  # caps connections with requests in progress below Windows select()'s ~512-socket limit (#361)
 
 
 def home_dir() -> Path:
@@ -336,7 +336,8 @@ def run_server(server, sockets: list[socket.socket] | None = None) -> None:
     CPython's Windows proactor closes the listening socket on transient AcceptEx failures such as WinError 64 when a
     queued client aborts before accept completes (#348, CPython #93821), leaving the process alive with a dead
     listener. Paired with WINDOWS_BACKLOG and WINDOWS_CONCURRENCY in server_config, SelectorEventLoop drains resets in
-    small batches and caps open connections without overflowing Windows select()'s 512-socket limit.
+    small batches and limits connections with requests in progress without overflowing Windows select()'s 512-socket
+    limit (idle sockets that never send a request rely on serve_room()'s crash logging and cleanup).
     """
     if sys.platform == "win32":
         import asyncio
@@ -364,7 +365,8 @@ def server_config(app, **options):
     if sys.platform == "win32":
         # Windows select() handles at most ~512 sockets: SelectorEventLoop drains up to backlog + 1 per tick on
         # Python 3.13+ (3.12 uses backlog), so uvicorn's 2048 default would raise ValueError under a burst of resets
-        # (#348), and limit_concurrency keeps open HTTP connections from reaching that ~512-socket ceiling (#361).
+        # (#348). limit_concurrency limits connections once an HTTP request arrives (#361); idle connections that
+        # never send anything still count toward select() and are handled by serve_room()'s logging and cleanup.
         defaults["backlog"] = WINDOWS_BACKLOG
         defaults["limit_concurrency"] = WINDOWS_CONCURRENCY
     defaults.update(options)
