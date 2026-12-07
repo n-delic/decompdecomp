@@ -942,12 +942,128 @@ def test_a_broken_source_excuses_a_change_only_where_the_build_says_so(tmp_path,
     assert again == ["the project doesn't build"] and names.read_text() == "old\n"
     assert why == ["the game doesn't build with it, and doesn't without it either, so that isn't its doing"]
     assert "taken back for now" in _last_feed(net)
-    # configure crashes without the change (HEAD's tools), and with it only w fails: kept, w left aside
+    # configure crashes without the change (HEAD's tools), and with it only w fails: kept, w left aside, and the
+    # feed doesn't say w failed before (that build never got that far)
     state["broken"], state["head"] = {"w"}, "crashes\n"
     names.write_text("crashes\n")
     assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None) == (
-        "its build has the fixes" + LEFT_ASIDE)
+        "its build has the fixes; 1 source file doesn't build with it (src/auto/w.cpp): left aside, as the "
+        "project's setup failed without it")
     assert names.read_text() == "keeps\n"
+
+
+def test_a_build_stopped_without_the_change_excuses_nothing(tmp_path, monkeypatch):
+    """A build without the change that was stopped for time or memory named only what it got to, so it can't say
+    what failed before: a change whose build fails is taken back for now, to be tried again, never kept with what it
+    broke called "left aside" (a busy machine's slow build excused tools that broke u and reopened u's match)."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["setup"], state["head"] = "sources", "hangs\n"
+    for matches in (False, True):
+        names.write_text("hangs\n")
+        why: list[str] = []
+        again: list[str] = []
+        assert net.forks.reanalyse("p", tools("breaks u\n"), paths=("tools",), log=lambda *_: None, matches=matches,
+                                   again=again, why=why) is None
+        assert why == ["the game's build without it was stopped before its end (out of time or memory), so what "
+                       "fails with it can't be told apart from what failed before"]
+        assert again == ["the project's build was stopped"] and names.read_text() == "hangs\n"
+        assert "taken back for now" in _last_feed(net)
+        assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "matched"}
+
+
+def test_new_tools_that_mend_a_crashed_setup_still_keep_their_matches(tmp_path, monkeypatch):
+    """A setup that crashed without the change excuses the units that fail with it, so a change that mends it can be
+    kept; but a matched function it no longer builds is still counted: the match guard isn't excused by the crash."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["setup"], state["head"] = "sources", "crashes\n"
+    names.write_text("crashes\n")
+    why: list[str] = []
+    assert net.forks.reanalyse("p", tools("breaks u\n"), paths=("tools",), log=lambda *_: None, matches=True,
+                               why=why) is None
+    assert why == ["1 matched function no longer matched with it (_func_00401000)"]
+    assert names.read_text() == "crashes\n"
+    assert _statuses(net) == {"_func_00401000": "matched", "_func_00402000": "matched"}
+
+
+def test_a_rebuild_check_that_needs_every_source_waits_for_a_broken_one(tmp_path, monkeypatch):
+    """A console whose rebuild check links the whole game (DS's `ninja rom`, GameCube's checksum) fails it while any
+    source doesn't compile. A change whose build failed only where it did without it was then blamed for that ("no
+    longer rebuilt byte for byte") and not tried again; now it's taken back for now, the reason said, and the
+    rebuild the project shows stays what it was."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    pc = type(consoles.get("pc"))
+    monkeypatch.setattr(pc, "partial_rebuild_check", False)
+    monkeypatch.setattr(pc, "check_rebuild", lambda self, fp, version, log=print: (
+        {"identical": not state["broken"], "detail": "identical" if not state["broken"] else "w.cpp:1: error"}))
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None) is not None
+    shown_before = json.loads((names.parents[1] / ".decomp.wtf.json").read_text())["rebuild"]
+    names.write_text("old\n")
+    state["broken"], state["setup"] = {"w"}, "sources"
+    why: list[str] = []
+    again: list[str] = []
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None, why=why,
+                               again=again) is None
+    assert why == ["its rebuild can't be checked while src/auto/w.cpp doesn't build (as without it), so that isn't "
+                   "its doing"]
+    assert again == ["the project doesn't build"] and names.read_text() == "old\n"
+    assert "taken back for now" in _last_feed(net)
+    assert json.loads((names.parents[1] / ".decomp.wtf.json").read_text())["rebuild"] == shown_before
+    # PC's check works with a broken source (it keeps the object it had): the same change is kept there
+    monkeypatch.setattr(pc, "partial_rebuild_check", True)
+    monkeypatch.setattr(pc, "check_rebuild", lambda self, fp, version, log=print: {"identical": True})
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None) == (
+        "its build has the fixes" + LEFT_ASIDE)
+
+
+def test_a_change_whose_second_build_is_stopped_is_taken_back(tmp_path, monkeypatch):
+    """When the build with the change fails only where it did without it, the change is put back and built again
+    for the checks; that build stopped out of time left the checks looking at a half-built project, and the change
+    was kept on the first build's word."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["broken"], state["setup"] = {"w"}, "sources"
+    run, ninjas = ForkProject.run, []
+
+    def stops_the_second(self, cmd, log=print, failed=None, stopped=None, **kw):
+        if cmd[:1] == ["ninja"] and names.read_text() == "keeps\n":
+            ninjas.append(cmd)
+            if len(ninjas) == 2:
+                if stopped is not None:
+                    stopped.append(True)
+                return False, "stopped: the build didn't finish"
+        return run(self, cmd, log=log, failed=failed, stopped=stopped, **kw)
+
+    monkeypatch.setattr(ForkProject, "run", stops_the_second)
+    assert net.forks.reanalyse("p", tools("keeps\n"), paths=("tools",), log=lambda *_: None) is None
+    assert len(ninjas) == 2 and names.read_text() == "old\n"
+    assert _last_feed(net).endswith("taken back: the game no longer built with it")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a file's mode bits are POSIX's")
+def test_a_change_put_back_after_the_build_without_it_keeps_its_files_modes(tmp_path, monkeypatch):
+    """The step's files are taken away for the build without the change and put back after: git's checkout gives
+    them HEAD's mode, so a tool the step made runnable came back without its x bit."""
+    net, names, state, tools = _tools_project(tmp_path, monkeypatch)
+    state["broken"], state["setup"] = {"w"}, "sources"
+    names.chmod(0o644)
+    git = ForkProject.git
+
+    def checkout_gives_heads_mode(self, *args):
+        out = git(self, *args)
+        if args[:2] == ("checkout", "HEAD"):
+            names.chmod(0o644)
+        return out
+
+    monkeypatch.setattr(ForkProject, "git", checkout_gives_heads_mode)
+    step = tools("keeps\n")
+
+    def runnable(fp):
+        said = step(fp)
+        names.chmod(0o755)
+        return said
+
+    assert net.forks.reanalyse("p", runnable, paths=("tools",), log=lambda *_: None) == (
+        "its build has the fixes" + LEFT_ASIDE)
+    assert names.read_text() == "keeps\n" and names.stat().st_mode & 0o777 == 0o755
 
 
 def test_keep_going_adds_flag_for_ninja_and_make():
@@ -962,6 +1078,28 @@ def test_keep_going_adds_flag_for_ninja_and_make():
     assert keep_going(["mingw32-make", "-j8"]) == ["mingw32-make", "-k", "-j8"]
     assert keep_going(["make.exe", "-k", "all"]) == ["make.exe", "-k", "all"]
     assert keep_going(["python", "configure.py"]) == ["python", "configure.py"] and keep_going([]) == []
+    # (a flag already there, however it's spelled, isn't given twice)
+    assert keep_going(["ninja", "-k0", "prepare"]) == ["ninja", "-k0", "prepare"]
+    assert keep_going(["gmake", "--keep-going", "all"]) == ["gmake", "--keep-going", "all"]
+
+
+def test_build_all_keeps_going_for_ninja_without_all_source_too(tmp_path, monkeypatch):
+    """build_all says it goes on past sources that don't compile: a ninja project without dtk-template's all_source
+    and a make.exe one did not (only `make`, `gmake` and `mingw32-make` by their exact name got -k)."""
+    ran: list[list[str]] = []
+
+    def run(self, cmd, log=print, failed=None, **kw):
+        ran.append(cmd)
+        return True, ""
+
+    monkeypatch.setattr(ForkProject, "run", run)
+    monkeypatch.setattr(ForkProject, "_all_source", lambda self: False)
+    for make, want in (("ninja", ["-k", "0"]), ("make.exe", ["-k"])):
+        monkeypatch.setattr(ForkProject, "objdiff_config",
+                            lambda self, m=make: {"custom_make": m, "custom_args": ["x"]})
+        ran.clear()
+        ForkProject(tmp_path).build_all()
+        assert ran[0][1:] == [*want, "x"], ran
 
 
 @pytest.mark.parametrize(("reasons", "recorded"), [([], "new"), (["objdiff couldn't measure the project"], "old")])
@@ -1287,6 +1425,7 @@ def test_reanalyse_keeps_a_tools_change_when_an_unrelated_source_fails_to_compil
     broken.write_text("short D_00500000;\nchar D_00500000[1];\n", encoding="utf-8")
     names = root / "tools" / "names.py"
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True).stdout
+    manifest = (root / ".decomp.wtf.json").read_bytes()  # (its rebuild record: the change's check writes it)
     try:
         def step(fp):
             text = names.read_text(encoding="utf-8")
@@ -1303,6 +1442,7 @@ def test_reanalyse_keeps_a_tools_change_when_an_unrelated_source_fails_to_compil
         broken.unlink(missing_ok=True)
         subprocess.run(["git", "reset", "-q", "--soft", head.strip()], cwd=root, check=True)
         subprocess.run(["git", "checkout", "-q", head.strip(), "--", "tools/names.py"], cwd=root, check=True)
+        (root / ".decomp.wtf.json").write_bytes(manifest)
         ForkProject(root).run([sys.executable, "tools/configure.py", "demoquest", *scratch_pe.tool_args()],
                               log=lambda *_: None)
 

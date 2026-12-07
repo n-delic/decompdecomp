@@ -429,6 +429,9 @@ class Console:
         raise RomError(f"{self.name} projects can't be reimported yet: their own build sets their functions")
 
     reimports = False  # reimport is its own (Settings shows Reimport for its projects)
+    # check_rebuild works while a source doesn't compile (PC: such a source keeps the object it had); a check that
+    # links the whole game (DS's `ninja rom`, GameCube's checksum) fails then, whatever a change did (reanalyse)
+    partial_rebuild_check = False
 
     def check_rebuild(self, fp, version: str, log=print) -> dict:
         """Build the project and compare what it makes with the user's copy: {"identical", "detail"}."""

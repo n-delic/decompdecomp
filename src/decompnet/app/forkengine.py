@@ -212,6 +212,18 @@ BATCH_UNITS = 16  # units one run of a project's build takes at most
 LOST_SHOWN = 10  # matched functions a build tools change that was taken back names in the project's feed
 
 
+@dataclass(frozen=True)
+class _Built:
+    """A project set up and built without a change (forkengine.reanalyse): the units that didn't build, the other
+    targets that failed, whether a setup command failed without naming all it failed (`crashed`: it crashed or didn't
+    start; `stopped` too when it was stopped for time or memory before its end), and whether no unit built at all."""
+    unbuilt: frozenset[str] = frozenset()
+    loose: frozenset[str] = frozenset()
+    crashed: bool = False
+    stopped: bool = False
+    nothing: bool = False
+
+
 class _UnitBuilds:
     """One project's unit builds, which take turns (ninja's log is the tree's): the builds asked for while one runs
     go together in the next run (ForkProject.build_units), as many as BATCH_UNITS. The four permuter workers and the
@@ -1003,7 +1015,10 @@ class ForkEngine:
         checks, and the feed says those sources were left aside. A command that fails without naming what failed (a
         configure step that crashed, a tool that didn't start or was stopped for time or memory) is never excused, nor
         a build where no unit builds (the checks would look at nothing): taken back, and "for now" when the project
-        doesn't build without it either.
+        doesn't build without it either. A build without it stopped for time or memory named only what it got to:
+        what the change broke can't be told then, so it's taken back for now. A console whose rebuild check needs
+        every source (Console.partial_rebuild_check) can't check one while a source doesn't compile: taken back for
+        now, said so.
         `matches` (a change to its build tools): every function that matched before is measured again, and one that
         no longer matches takes the change back too. The rebuild check never looks at matches, and the sync after it
         would reopen them, so agents would start rewriting C that was right. A unit that didn't build before the
@@ -1037,10 +1052,11 @@ class ForkEngine:
                 more = f" and {len(names) - LOST_SHOWN} more" if len(names) > LOST_SHOWN else ""
                 return ", ".join(names[:LOST_SHOWN]) + more
 
-            def build() -> tuple[bool, list[str], bool]:
+            def build() -> tuple[bool, list[str], bool, bool]:
                 """Run the project's setup commands, going on past sources that don't compile (project.keep_going):
                 (whether every command succeeded, the targets the build reports as failed, whether a command failed
-                without naming them all: it crashed, didn't start, or was stopped for time or memory before its end)."""
+                without naming them all: it crashed, didn't start, or was stopped before its end, and whether it was
+                stopped, for time or memory: the targets it named are only the ones it got to)."""
                 failed: list[str] = []
                 for cmd in fp.setup_commands(version):
                     named: list[str] = []
@@ -1048,33 +1064,37 @@ class ForkEngine:
                     if not fp.run(keep_going(cmd), log=log, failed=named, stopped=stopped)[0]:
                         failed.extend(named)
                         if not named or stopped:
-                            return False, failed, True
-                return not failed, failed, False
+                            return False, failed, True, bool(stopped)
+                return not failed, failed, False, False
 
-            def without_it() -> tuple[set[str], set[str], bool, bool]:
-                """The project set up and built as it is without the change: (the units that didn't build, the other
-                targets that failed, whether its setup failed without naming them all, whether no unit built). With
-                `matched`, every unit is built too: a project's setup may not compile all of all_source."""
-                _, failed, crashed = build()
+            def without_it() -> _Built:
+                """The project set up and built as it is without the change. With `matched`, every unit is built too:
+                a project's setup may not compile all of all_source."""
+                _, failed, crashed, stopped = build()
                 if matched:
                     fp.build_all(log=log, failed=failed)
                 units = {u.name for u in fp.units()}
                 unbuilt = fp.failed_units(failed)
-                return unbuilt, set(fp.loose_targets(failed)), crashed, bool(units) and unbuilt >= units
+                return _Built(frozenset(unbuilt), frozenset(fp.loose_targets(failed)), crashed, stopped,
+                              bool(units) and unbuilt >= units)
 
-            def held_files() -> dict[str, bytes | None]:
-                """The files the step changed or added, as it left them (None: it deleted it), to put back."""
+            def held_files() -> dict[str, tuple[bytes, int] | None]:
+                """The files the step changed or added, as it left them, with their mode (None: it deleted it), to
+                put back: git's checkout gives a file HEAD's mode, and a tool the step made runnable must stay so."""
                 ok, out = fp.git("diff", "--name-only", "-z", "HEAD", "--", *paths) if paths else (False, "")
                 names = (set(out.split("\0")) - {""} if ok else set()) | (untracked() - there)
-                return {n: (fp.root / n).read_bytes() if (fp.root / n).is_file() else None for n in names}
+                return {n: ((fp.root / n).read_bytes(), (fp.root / n).stat().st_mode & 0o7777)
+                        if (fp.root / n).is_file() else None for n in names}
 
-            def put_back(files: dict[str, bytes | None]) -> None:
-                for rel, data in files.items():
-                    if data is None:
-                        (fp.root / rel).unlink(missing_ok=True)
+            def put_back(files: dict[str, tuple[bytes, int] | None]) -> None:
+                for rel, kept_as in files.items():
+                    path = fp.root / rel
+                    if kept_as is None:
+                        path.unlink(missing_ok=True)
                     else:
-                        (fp.root / rel).parent.mkdir(parents=True, exist_ok=True)
-                        (fp.root / rel).write_bytes(data)
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(kept_as[0])
+                        os.chmod(path, kept_as[1])
 
             # a change to the build tools is measured against every match, so the project without it is built first;
             # anything else is built without it only when the build with it fails (a project that builds costs one)
@@ -1088,35 +1108,44 @@ class ForkEngine:
             else:
                 if said is None:
                     return None
-                built, failed, crashed = build()
+                built, failed, crashed, _ = build()
                 sources = {u.name: u.source or u.name for u in fp.units()}
                 unbuilt, loose = fp.failed_units(failed), set(fp.loose_targets(failed))
                 nothing = bool(sources) and unbuilt >= set(sources)  # (no unit builds: no check would look at any)
 
-                def blame() -> tuple[list[str], list[str], set[str]]:
-                    """What fails with the change and didn't without it (`known`): (units, other targets), and the
-                    units that didn't build without it. A setup that failed without the change before naming what
-                    failed can't tell that apart: what fails with it isn't counted against it then."""
-                    broken_before, loose_before, crashed_before, _ = known or (set(), set(), False, False)
-                    if crashed_before:
-                        broken_before, loose_before = broken_before | unbuilt, loose_before | loose
-                    return sorted(unbuilt - broken_before), sorted(loose - loose_before), broken_before
+                def blame() -> tuple[list[str], list[str], set[str], bool]:
+                    """What fails with the change and didn't without it (`known`): (units, other targets), the units
+                    that didn't build without it, and whether that can't be told (`unknown`). A setup without the
+                    change that crashed before naming what failed can't tell it apart: what fails with it isn't
+                    counted against it then (the change may be what mends the setup). One stopped for time or memory
+                    named only what it got to, and a slow build says nothing of the change: unknown, tried again."""
+                    b = known or _Built()
+                    excused, excused_loose = set(b.unbuilt), set(b.loose)
+                    if b.crashed and not b.stopped:
+                        excused, excused_loose = excused | unbuilt, excused_loose | loose
+                    unknown = b.stopped and not built
+                    return sorted(unbuilt - excused), sorted(loose - excused_loose), set(b.unbuilt), unknown
 
                 held = None  # the step's files while the project is built without them
                 if not built and not crashed and known is None:
                     held = held_files()
                     undo()
                     known = without_it()
-                broke, new_failed, broken_before = blame()
+                broke, new_failed, broken_before, unknown = blame()
                 # a build that fails only where it did without the change isn't its doing; a command that fails
                 # without naming what failed (configure crashed, a tool didn't run or was stopped) is never excused,
                 # nor a build where no unit builds at all (the checks below would look at nothing)
-                as_before = not built and not crashed and not broke and not new_failed and not nothing
-                usable = built or as_before
+                as_before = (not built and not crashed and not unknown and not broke and not new_failed
+                             and not nothing)
+                # a console whose rebuild check links the whole game (DS's `ninja rom`, GameCube's checksum) can't
+                # check one while a source doesn't compile: its failure there would be blamed on the change
+                unchecked = as_before and checks and not console.partial_rebuild_check
+                usable = built or as_before and not unchecked
                 if held is not None and usable:  # (the rest of the checks look at the project with it)
                     put_back(held)
-                    build()
                     held = None
+                    if build()[2]:  # (crashed or stopped this time: what the checks would look at isn't built)
+                        crashed, usable = True, False
                 after = console.check_rebuild(fp, version, log=log) if checks and usable else {"identical": None}
                 # the config says more about the same bytes: a rebuild that differs where it didn't is its doing
                 kept = usable and (not checks or after.get("identical") or not before.get("identical") and (
@@ -1133,12 +1162,12 @@ class ForkEngine:
                         undo()
                         if known is None:  # (what fails without it too: a crash with it says nothing of that)
                             known = without_it()
-                            broke, new_failed, broken_before = blame()
+                            broke, new_failed, broken_before, unknown = blame()
                         else:
                             build()
                     if lost or unmeasured is not None:  # (the objects go back to what the old ones made)
                         fp.build_all(log=log)
-                    either = known is not None and (known[2] or known[3])  # (without it: a crash, or no unit built)
+                    either = known is not None and (known.crashed or known.nothing)  # (without it: a crash, no unit)
                     retry = False
                     if unmeasured is not None:
                         reason = (f"objdiff couldn't measure the project with it, so its matches couldn't be checked "
@@ -1149,6 +1178,20 @@ class ForkEngine:
                     elif lost:
                         reason = (f"{len(lost)} matched function{'s' * (len(lost) != 1)} no longer matched with it "
                                   f"({shown(lost)})")
+                    elif unknown:
+                        reason = ("the game's build without it was stopped before its end (out of time or memory), so "
+                                  "what fails with it can't be told apart from what failed before")
+                        retry = True
+                        if again is not None:
+                            again.append("the project's build was stopped")
+                    elif unchecked:
+                        left = sorted(sources.get(u, u) for u in unbuilt) + sorted(loose)
+                        verb = "doesn't" if len(left) == 1 else "don't"
+                        reason = (f"its rebuild can't be checked while {shown(left)} {verb} build (as without it), so "
+                                  "that isn't its doing")
+                        retry = True
+                        if again is not None:
+                            again.append("the project doesn't build")
                     elif broke:
                         names = shown([sources.get(u, u) for u in broke])
                         verb = "compiles" if len(broke) == 1 else "compile"
@@ -1178,7 +1221,11 @@ class ForkEngine:
                         kinds = " and ".join(f"{n} {kind}{'s' * (n != 1)}" for n, kind in
                                              ((len(unbuilt), "source file"), (len(loose), "build target")) if n)
                         verb = "doesn't" if len(left) == 1 else "don't"
-                        said += f"; {kinds} that didn't build before it still {verb} ({shown(left)}): left aside"
+                        if known is not None and known.crashed:  # (what failed without it isn't known: it crashed)
+                            said += (f"; {kinds} {verb} build with it ({shown(left)}): left aside, as the project's "
+                                     "setup failed without it")
+                        else:
+                            said += f"; {kinds} that didn't build before it still {verb} ({shown(left)}): left aside"
                     if added := paths + sorted(untracked() - there):  # (none: `git commit --` takes what's staged)
                         self._commit_paths(proj, fp, added, f"Analyse the game again: {said}\n\nBy decompdecomp.")
                     broken = broken or unbuilt

@@ -87,6 +87,7 @@ class WindowsPC(Console):
     # the whole program rebuilt from the project: like GameCube's and DS's, the project is the export
     own_features = frozenset({REBUILD_CHECK})
     reimports = True  # Ghidra again, read by the newest rules, matches kept (reimport)
+    partial_rebuild_check = True  # (check_rebuild: a source that no longer compiles keeps the object it had)
     # what a project's config holds, in its manifest's "analysis" (on_start brings one with less up, step by step):
     # 1 (or none: every project made before 2) Ghidra's functions as it found them; 2 no jump table's entries
     # relocated twice (scratch.drop_repeated_relocations), no far call relocated (drop_far_call_relocations) and

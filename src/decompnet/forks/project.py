@@ -285,13 +285,14 @@ def project_macro(name: str) -> bool:
 
 def keep_going(cmd: list[str]) -> list[str]:
     """A build command told to go on past sources that don't compile: ninja's -k 0, make's -k. Left as it is when it
-    already has one, or isn't ninja or make."""
+    already has one (`-k 0`, `-k0`, `--keep-going`), or isn't ninja or make."""
     if not cmd:
         return cmd
     stem = Path(cmd[0]).stem.lower()
-    if stem.startswith("ninja") and "-k" not in cmd:
+    has = any(a.startswith("-k") or a.startswith("--keep-going") for a in cmd[1:])
+    if stem.startswith("ninja") and not has:
         return [cmd[0], "-k", "0", *cmd[1:]]
-    if stem in ("make", "gmake", "mingw32-make") and "-k" not in cmd and "--keep-going" not in cmd:
+    if stem in ("make", "gmake", "mingw32-make") and not has:
         return [cmd[0], "-k", *cmd[1:]]
     return cmd
 
@@ -1068,8 +1069,7 @@ class ForkProject:
             # -k 0: keep going past work in progress that doesn't compile yet
             return self.run([_tool(make) or make, *cfg.get("custom_args", []), "-k", "0", "all_source"], log=log,
                             failed=failed)
-        keep_going = ["-k"] if Path(make).name in ("make", "gmake", "mingw32-make") else []
-        return self.run([_tool(make) or make, *cfg.get("custom_args", []), *keep_going], log=log, failed=failed)
+        return self.run(keep_going([_tool(make) or make, *cfg.get("custom_args", [])]), log=log, failed=failed)
 
     def report(self) -> dict:
         return objdiff.report(self.root, self.root / STATE / "report.json")
