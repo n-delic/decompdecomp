@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import threading
+from contextlib import contextmanager
 
 from . import repair_generation
 
@@ -24,6 +25,18 @@ MINIMUM = 4  # fewer repairs than this are not worth the JSON round trip
 
 _LOCK = threading.Lock()
 _STATE = {}
+_PREFETCHED = threading.local()
+
+
+@contextmanager
+def prefetched(answers_by_module):
+    """Temporarily serve pre-computed declared repair answers (from rust-deep-lanes); None restores normal batching."""
+    previous = getattr(_PREFETCHED, 'answers', None)
+    _PREFETCHED.answers = answers_by_module
+    try:
+        yield
+    finally:
+        _PREFETCHED.answers = previous
 
 
 def _library():
@@ -125,6 +138,10 @@ class Served:
 
 def serve(repairs, context):
     """{module: stage} for the `repairs` the library answered for `context`. Missing modules are run by the caller as before."""
+    pre = getattr(_PREFETCHED, 'answers', None)
+    if pre is not None:
+        return {repair.module: Served(repair.function(), pre[repair.module])
+                for repair in repairs if repair.module in pre}
     if len(repairs) < MINIMUM or not available():
         return {}
     pending, requests = [], []

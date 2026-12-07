@@ -1,23 +1,35 @@
 """Proposal calls answered by the Rust lane process instead of the Python proposal worker (default on, `DECOMP_RUST_GENERATE`).
 
-The proposal worker (deep_proposal_worker.py) runs two kinds of request: a draft pass (`draft_repairs.variants`, hundreds of
-hand-ordered families, some of them still app-side Python) and a list of library calls (`generation_calls.library`: the Deep
-Permuter's local lane, `decomprepair.<module>.<function>` and `decomprepair.registry.run` of every declared repair). Only the second
-is routed here, and only its calls that the worker itself would answer with decomp-repair's Rust core:
-- a hand-wired module whose `variants` is a checked Rust twin (rust_twins.py, `route`): sent with its arguments bound the way the
-  twin's wrapper binds them, so the library gets the very call the worker would make;
-- `registry.run` of a declared repair (not a JSON rule): the request the draft pass's `repair_batch.serve` already sends the library
-  for the same repairs. With `DECOMP_RUST_GENERATE_DECLARED=twins` only the declared repairs whose Python `variants` is itself a
-  Rust twin or Rust-only go (the worker runs the rest in Python, so their answers may differ where a twin was never checked).
-Everything else (app-side families, callbacks to the project, a draft pass) stays with the Python worker, which is also asked
-for any call the Rust answered `unsupported`; the answers are merged back in the request's order.
+The proposal worker (deep_proposal_worker.py) runs three kinds of request that are routed here:
+1. A list of library calls (`generation_calls.library`: the Deep Permuter's local lane, `decomprepair.<module>.<function>` and
+   `decomprepair.registry.run` of every declared repair):
+   - a hand-wired module whose `variants` is a checked Rust twin (rust_twins.py, `route`): sent with its arguments bound the way
+     the twin's wrapper binds them, so the library gets the very call the worker would make;
+   - `registry.run` of a declared repair (not a JSON rule): the request the draft pass's `repair_batch.serve` already sends the
+     library for the same repairs. With `DECOMP_RUST_GENERATE_DECLARED=twins` only the declared repairs whose Python `variants` is
+     itself a Rust twin or Rust-only go.
+2. `diff_gated_repairs.proposals`:
+   - toolchains covered by the library's Rust router (IDO 7.1, EGCS, IDO 5.3) with no callbacks or jump tables are answered
+     directly by Rust with no Python worker spawned;
+   - KMC GCC (`gcc-2.7.2-kmc`) without a `resolve` callback has its shared ~150-family `_measured_prefix` answered by Rust
+     (`diff_gated_repairs.measured_prefix`) and passed to the Python worker (`_measured_prefix_done`) so the worker runs only
+     the KMC tail.
+3. A draft pass (`draft_repairs.variants`, sent without `_call`):
+   - all routed Rust twins and declared repairs (for both raw and `m2c_spelling.plain` spellings, respecting `_partition`,
+     `_skip_stages`, `_generation` families and `#` directives) are answered in one shared-context batch by `rust-deep-lanes`
+     and passed to the Python worker (`_rust_draft`, splice-encoded), eliminating `ctypes` FFI calls and thread spawning inside
+     `py-deep-proposals` workers while keeping exact ordering, labels, aliases, timings and Python-only stages.
 
 `DECOMP_RUST_GENERATE`: `on` (default), `off` (`0`/`false`/`no`: keep in Python), `parity` (route and also run the whole request
-in Python, return the Python answer, and count and log every call whose answers differ: `stats()`)."""
+in Python, return the Python answer, and count and log every difference: `stats()`)."""
+import hashlib
+import inspect
 import json
 import logging
 import os
+import sys
 import threading
+import time
 from collections import Counter
 from importlib import import_module
 
@@ -145,11 +157,59 @@ def plan(request):
 
 def _library():
     try:
+        from . import native_library
+        path = native_library.engine_library()
+        if path:
+            return str(path)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         from decomprepair import _rust_core
         path = _rust_core._find_library()
     except (ImportError, AttributeError, OSError):
         return None
     return str(path) if path else None
+
+
+def _compact_payload(calls, library):
+    """Deduplicate repeated `run` contexts and large `dispatch` argument values into shared tables for `deep_generate.rs`."""
+    if len(calls) < 2:
+        return {'calls': calls, 'lib': library}
+    contexts, ctx_index = [], {}
+    values, val_index = [], {}
+    out = []
+    for call in calls:
+        kind = call.get('kind')
+        if kind == 'run' and isinstance(call.get('context'), dict):
+            ctx = call['context']
+            key = tuple(sorted((k, ('s', id(v)) if isinstance(v, str) else ('j', json.dumps(v, sort_keys=True)))
+                               for k, v in ctx.items()))
+            at = ctx_index.get(key)
+            if at is None:
+                at = ctx_index[key] = len(contexts)
+                contexts.append(ctx)
+            out.append({'kind': 'run', 'module': call['module'], 'context': at})
+        elif kind == 'dispatch' and isinstance(call.get('args'), list):
+            compacted_args = []
+            for arg in call['args']:
+                if isinstance(arg, str) and len(arg) >= 64:
+                    vkey = ('s', id(arg))
+                    at = val_index.get(vkey)
+                    if at is None:
+                        at = val_index[vkey] = len(values)
+                        values.append(arg)
+                    compacted_args.append({'$ref': at})
+                else:
+                    compacted_args.append(arg)
+            out.append({'kind': 'dispatch', 'name': call['name'], 'args': compacted_args})
+        else:
+            out.append(call)
+    payload = {'calls': out, 'lib': library}
+    if contexts:
+        payload['contexts'] = contexts
+    if values:
+        payload['values'] = values
+    return payload
 
 
 def _ask(routed, check):
@@ -160,7 +220,8 @@ def _ask(routed, check):
     if server is None:
         return None
     indices = list(routed)
-    reply = server.generate({'calls': [routed[index] for index in indices], 'lib': library}, check, TIMEOUT)
+    payload = _compact_payload([routed[index] for index in indices], library)
+    reply = server.generate(payload, check, TIMEOUT)
     results = (reply or {}).get('results')
     if not isinstance(results, list) or len(results) != len(indices):
         if reply and reply.get('unsupported'):
@@ -176,6 +237,261 @@ def _result(value):
     return {'candidates': [], 'timings': {}, 'aliases': [], 'value': value}
 
 
+def _partition_keeps(partition, stage):
+    if not partition:
+        return True
+    index, count = partition
+    return int.from_bytes(hashlib.sha256(stage.encode()).digest()[:4], 'big') % count == index
+
+
+def plan_diff_gated(request):
+    """(args, kwargs, full, rust_call) for a `diff_gated_repairs.proposals` request, or None when it cannot be routed."""
+    if isinstance(request, (bytes, bytearray)):
+        if b'"diff_gated_repairs.proposals"' not in request:
+            return None
+    elif isinstance(request, str):
+        if '"diff_gated_repairs.proposals"' not in request:
+            return None
+    else:
+        return None
+    try:
+        args, kwargs = json.loads(request)
+    except (ValueError, TypeError):
+        return None
+    if (not isinstance(args, list) or len(args) < 7 or not isinstance(kwargs, dict)
+            or kwargs.get('_call') != 'diff_gated_repairs.proposals' or kwargs.get('_generation') is not None
+            or '_measured_prefix_done' in kwargs):
+        return None
+    source, name, header, arch, toolchain, rows, asm = args[:7]
+    jump_tables = args[7] if len(args) > 7 else kwargs.get('jump_tables', ())
+    if (arch != 'mips' or not isinstance(toolchain, str)
+            or not toolchain.startswith(('gcc-2.7.2-kmc', 'gcc-egcs', 'ido-5.3', 'ido-7.1'))
+            or not isinstance(rows, list) or not rows):
+        return None
+    callbacks = set(kwargs.get('_callbacks') or ())
+    flags = list(kwargs.get('flags') or ())
+    try:
+        wire_args = _jsonable([source, name, header, arch, toolchain, rows, asm or '', flags])
+    except ValueError:
+        return None
+    if not callbacks and not jump_tables and not toolchain.startswith('gcc-2.7.2-kmc'):
+        return args, kwargs, True, {'kind': 'dispatch', 'name': 'diff_gated_repairs.proposals', 'args': wire_args}
+    if 'resolve' not in callbacks and toolchain.startswith('gcc-2.7.2-kmc'):
+        return args, kwargs, False, {'kind': 'dispatch', 'name': 'diff_gated_repairs.measured_prefix', 'args': wire_args}
+    return None
+
+
+def _route_diff_gated(request, run, check, current):
+    planned = plan_diff_gated(request)
+    if planned is None:
+        return None
+    args, kwargs, full, rust_call = planned
+    answered = _ask({0: rust_call}, check)
+    if not answered or 0 not in answered:
+        return None
+    value = answered[0]
+    _INSIDE.active = True
+    try:
+        if current == 'parity':
+            python = run(request)
+            if full:
+                routed_value = value
+            else:
+                augmented = json.dumps([args, {**kwargs, '_measured_prefix_done': value}], ensure_ascii=False).encode()
+                routed_value = run(augmented).get('value')
+            diff = int(python.get('value') != routed_value)
+            _count(parity_requests=1, parity_calls=1, parity_differences=diff, diff_gated_requests=1)
+            if diff:
+                log.warning('Rust diff_gated_repairs (%s) differs from the Python worker', rust_call['name'])
+            return python
+        _count(diff_gated_requests=1, python_calls=0 if full else 1)
+        if full:
+            return _result(value)
+        augmented = json.dumps([args, {**kwargs, '_measured_prefix_done': value}], ensure_ascii=False).encode()
+        return run(augmented)
+    finally:
+        _INSIDE.active = False
+
+
+def plan_draft(request):
+    """(args, kwargs, {call_idx: rust_call}, {call_idx: (src_hash, src, kind, name)}) for a `draft_repairs.variants` request,
+    or None when nothing in it can be offloaded to Rust."""
+    if isinstance(request, (bytes, bytearray)):
+        if request.startswith(b'P') or b'"_call"' in request or b'"_rust_draft"' in request:
+            return None
+    elif isinstance(request, str):
+        if request.startswith('P') or '"_call"' in request or '"_rust_draft"' in request:
+            return None
+    else:
+        return None
+    try:
+        args, kwargs = json.loads(request)
+    except (ValueError, TypeError):
+        return None
+    if (not isinstance(args, list) or len(args) < 3 or not isinstance(kwargs, dict)
+            or '_call' in kwargs or '_rust_draft' in kwargs):
+        return None
+    source, name, arch = args[0], args[1], args[2]
+    if not (isinstance(source, str) and isinstance(name, str) and isinstance(arch, str)):
+        return None
+    asm = args[3] if len(args) > 3 else kwargs.get('asm', '')
+    flags = tuple(args[4]) if len(args) > 4 else tuple(kwargs.get('flags', ()))
+    if not isinstance(asm, str):
+        return None
+    generation = kwargs.get('_generation')
+    if isinstance(generation, dict) and generation.get('deadline') is not None and time.monotonic() >= generation['deadline']:
+        return None
+    gen_families = set(generation['families']) if isinstance(generation, dict) and 'families' in generation else None
+    partition = kwargs.get('_partition')
+    skip_stages = frozenset(kwargs.get('_skip_stages') or ())
+    try:
+        from decomprepair import m2c_spelling
+
+        from ..forks.csource import _blank, find
+        from . import draft_repairs, library_registry, rust_twins
+
+        limit = kwargs.get('limit', draft_repairs.LIMIT)
+        header = kwargs.get('header', '')
+        tables = kwargs.get('tables', ())
+        callees = kwargs.get('callees', '')
+        words = kwargs.get('words', None)
+        spellings = [source]
+        try:
+            written = m2c_spelling.plain(source)
+        except Exception:  # noqa: BLE001
+            written = source
+        if written != source:
+            spellings.append(written)
+        routed = {}
+        meta = {}
+        next_index = 0
+        declared_all = _declared_all()
+        twins_enabled = os.environ.get('DECOMP_RUST_TWINS') != '0' and rust_twins._core() is not None
+        twin_table = rust_twins._table() if twins_enabled else {}
+        for src in spellings:
+            span = find(src, name)
+            if span is None:
+                continue
+            start, end = span
+            clean = _blank(src)
+            opening = clean.find('{', start, end)
+            if opening < 0:
+                continue
+            has_directives = '#' in clean[opening:end]
+            src_hash = hashlib.sha256(src.encode()).hexdigest()
+            context = library_registry.draft_context(src, name, header, arch, asm, flags, words, callees, tables)
+            for repair in library_registry.runnable('draft', arch, unlimited=limit is None, directives=has_directives):
+                if getattr(repair, 'rule', False):
+                    continue
+                if gen_families is not None and repair.families and not gen_families.intersection(repair.families):
+                    continue
+                function = repair.function()
+                stage = function.__module__ + '.' + function.__qualname__
+                if not _partition_keeps(partition, stage) or stage in skip_stages:
+                    continue
+                if not declared_all and not (getattr(function, 'rust_twin', None) or getattr(repair, 'rust_only', False)):
+                    continue
+                arguments = repair.arguments(context)
+                try:
+                    ctx_json = {key: value if key == 'words' else _jsonable(value) for key, value in arguments.items()}
+                except ValueError:
+                    continue
+                routed[next_index] = {'kind': 'run', 'module': repair.module, 'context': ctx_json}
+                meta[next_index] = (src_hash, src, 'declared', repair.module)
+                next_index += 1
+            if twins_enabled:
+                twin_ctx = dict(source=src, name=name, header=header, arch=arch, asm=asm, flags=flags)
+                for twin_name, signature in list(rust_twins._signatures.items()):
+                    if not twin_table.get(twin_name, {}).get('route'):
+                        continue
+                    stage = f'{rust_twins.PREFIX}{twin_name}.variants'
+                    if not _partition_keeps(partition, stage) or stage in skip_stages:
+                        continue
+                    if gen_families is not None:
+                        mod_families = getattr(sys.modules.get(f'{rust_twins.PREFIX}{twin_name}'), 'FAMILIES', ())
+                        if mod_families and not gen_families.intersection(mod_families):
+                            continue
+                    bound_args = []
+                    for parameter in signature.parameters.values():
+                        if parameter.name in twin_ctx:
+                            bound_args.append(twin_ctx[parameter.name])
+                        elif parameter.default is not inspect.Parameter.empty:
+                            bound_args.append(parameter.default)
+                        else:
+                            break
+                    else:
+                        try:
+                            wire = _jsonable(bound_args)
+                        except ValueError:
+                            continue
+                        routed[next_index] = {'kind': 'dispatch', 'name': f'{twin_name}.variants', 'args': wire}
+                        meta[next_index] = (src_hash, src, 'twin', twin_name)
+                        next_index += 1
+    except Exception as error:  # noqa: BLE001 (routing is optional: the worker answers as before)
+        log.info('Rust draft routing skipped a request: %s', error)
+        return None
+    return (args, kwargs, routed, meta) if routed else None
+
+
+def _encode_twin_hit(base, items):
+    from . import proposal_wire
+    out = []
+    for item in items:
+        if isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], str):
+            out.append([item[0], proposal_wire.splice(base, item[1])])
+        elif isinstance(item, str):
+            out.append(proposal_wire.splice(base, item))
+        else:
+            out.append(item)
+    return out
+
+
+def _pack_draft_answers(answered, meta):
+    from . import proposal_wire
+    by_source = {}
+    for index, value in answered.items():
+        src_hash, src, kind, name = meta[index]
+        entry = by_source.setdefault(src_hash, {'twins_empty': [], 'twins_hits': {}, 'declared_empty': [], 'declared_hits': {}})
+        if kind == 'twin':
+            if not value:
+                entry['twins_empty'].append(name)
+            else:
+                entry['twins_hits'][name] = _encode_twin_hit(src, value)
+        else:
+            if not value:
+                entry['declared_empty'].append(name)
+            else:
+                entry['declared_hits'][name] = [[family, proposal_wire.splice(src, text)] for family, text in value]
+    return by_source
+
+
+def _route_draft(request, run, check, current):
+    planned = plan_draft(request)
+    if planned is None:
+        return None
+    args, kwargs, routed, meta = planned
+    answered = _ask(routed, check)
+    if not answered:
+        return None
+    by_source = _pack_draft_answers(answered, meta)
+    augmented = json.dumps([args, {**kwargs, '_rust_draft': by_source}], ensure_ascii=False).encode()
+    _INSIDE.active = True
+    try:
+        if current == 'parity':
+            python = run(request)
+            routed_result = run(augmented)
+            diff = int(python.get('candidates') != routed_result.get('candidates'))
+            _count(parity_requests=1, parity_calls=len(answered), parity_differences=diff, draft_requests=1)
+            if diff:
+                log.warning('Rust draft pass for %s differs from the Python worker (%d vs %d candidates)',
+                            args[1], len(routed_result.get('candidates') or ()), len(python.get('candidates') or ()))
+            return python
+        _count(draft_requests=1)
+        return run(augmented)
+    finally:
+        _INSIDE.active = False
+
+
 def route(request, run, check):
     """The worker's answer to `request` with its Rust calls answered by the lane process, or None (the caller asks the worker as
     always). `run(request)` asks the Python worker (for what is left over, or the whole request in parity mode)."""
@@ -184,7 +500,9 @@ def route(request, run, check):
         return None
     planned = plan(request)
     if planned is None:
-        return None
+        if (diff_gated := _route_diff_gated(request, run, check, current)) is not None:
+            return diff_gated
+        return _route_draft(request, run, check, current)
     calls, kwargs, single, routed = planned
     answered = _ask(routed, check)
     if not answered:

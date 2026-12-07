@@ -5,8 +5,10 @@ one. Work targets the requested definition and its candidate-owned declarations;
 preprocessor lines are opaque.
 """
 
+import hashlib
 import re
 import threading
+from contextlib import contextmanager
 
 from decomprepair import (
     accumulation_run_scope,
@@ -461,6 +463,41 @@ _IDLE_WORKERS = []
 _IDLE_LOCK = threading.Lock()
 _WORKER_SLOTS = threading.BoundedSemaphore(4)
 IDLE_WORKER_SECONDS = 300  # a kept worker unused this long is closed at the next request (bounded either way)
+_RUST_DRAFT = threading.local()
+
+
+@contextmanager
+def use_rust_draft(by_source):
+    """Install pre-computed rust-deep-lanes twin and declared-repair answers for this thread's draft pass."""
+    previous = getattr(_RUST_DRAFT, 'by_source', None)
+    _RUST_DRAFT.by_source = by_source
+    try:
+        yield
+    finally:
+        _RUST_DRAFT.by_source = previous
+
+
+def _unsplice(base, edit):
+    prefix, suffix, middle = edit
+    return base[:prefix] + middle + base[len(base) - suffix:]
+
+
+def _decode_rust_draft_entry(source, entry):
+    twins = {name: [] for name in entry.get('twins_empty') or ()}
+    for name, items in (entry.get('twins_hits') or {}).items():
+        decoded = []
+        for item in items:
+            if isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) and isinstance(item[1], list) and len(item[1]) == 3:
+                decoded.append((item[0], _unsplice(source, item[1])))
+            elif isinstance(item, list) and len(item) == 3 and isinstance(item[0], int) and isinstance(item[1], int) and isinstance(item[2], str):
+                decoded.append(_unsplice(source, item))
+            else:
+                decoded.append(tuple(item) if isinstance(item, list) else item)
+        twins[name] = decoded
+    declared = {module: [] for module in entry.get('declared_empty') or ()}
+    for module, items in (entry.get('declared_hits') or {}).items():
+        declared[module] = [(family, _unsplice(source, edit)) for family, edit in items]
+    return twins, declared
 
 
 class _ProposalDeadline(TimeoutError):
@@ -686,8 +723,22 @@ def _spelled(source: str, name: str, arch: str, asm: str = '', flags=(), labels=
     opening = clean.find('{', start, end)
     if opening < 0:
         return []
-    # One library call answers every Rust-run twin for this spelling on its own threads; the calls below then find them ready.
-    _rust_twins.prefetch(source=source, name=name, header=header, arch=arch, asm=asm, flags=flags)
+    by_source = getattr(_RUST_DRAFT, 'by_source', None)
+    entry = by_source.get(hashlib.sha256(source.encode()).hexdigest()) if by_source else None
+    if entry is not None:
+        twins, declared = _decode_rust_draft_entry(source, entry)
+        with (_rust_twins.prefetched(twins, source=source, name=name, header=header, arch=arch, asm=asm, flags=flags),
+              repair_batch.prefetched(declared)):
+            return _spelled_body(source, name, arch, asm, flags, labels, start, end, clean, opening,
+                                 limit=limit, header=header, tables=tables, callees=callees, entry_scope=entry_scope, words=words)
+    with repair_batch.prefetched(None):
+        # One library call answers every Rust-run twin for this spelling on its own threads; the calls below then find them ready.
+        _rust_twins.prefetch(source=source, name=name, header=header, arch=arch, asm=asm, flags=flags)
+        return _spelled_body(source, name, arch, asm, flags, labels, start, end, clean, opening,
+                             limit=limit, header=header, tables=tables, callees=callees, entry_scope=entry_scope, words=words)
+
+
+def _spelled_body(source: str, name: str, arch: str, asm: str, flags, labels, start: int, end: int, clean: str, opening: int, *, limit=LIMIT, header='', tables=(), callees='', entry_scope=None, words=None) -> list[str]:
     # The dedicated path preserves directives and never rewrites their bodies.
     semantic=(_generated(snapshot_branch_repairs.variants,source,name,header,arch)
               + _generated(known_bit_repairs.variants,source,name,header,arch)

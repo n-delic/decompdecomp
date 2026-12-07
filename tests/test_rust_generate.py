@@ -300,3 +300,161 @@ def test_generation_calls_library_is_unchanged_when_routed(monkeypatch, lanes):
     before = rust_generate.stats().get('rust_calls', 0)
     assert generation_calls.library(calls) == plain
     assert rust_generate.stats().get('rust_calls', 0) > before
+
+
+def test_compact_payload_deduplicates_contexts_and_values():
+    big = 'int f(int a) {\n' + '    a += 1;\n' * 10 + '    return a;\n}\n'
+    ctx = {'source': big, 'name': 'f'}
+    calls = [
+        {'kind': 'run', 'module': 'm1', 'context': ctx},
+        {'kind': 'run', 'module': 'm2', 'context': ctx},
+        {'kind': 'dispatch', 'name': 't1.variants', 'args': [big, 'f']},
+        {'kind': 'dispatch', 'name': 't2.variants', 'args': [big, 'f']},
+    ]
+    payload = rust_generate._compact_payload(calls, '/lib.so')
+    assert payload['contexts'] == [ctx]
+    assert payload['values'] == [big]
+    assert payload['calls'][0] == {'kind': 'run', 'module': 'm1', 'context': 0}
+    assert payload['calls'][1] == {'kind': 'run', 'module': 'm2', 'context': 0}
+    assert payload['calls'][2] == {'kind': 'dispatch', 'name': 't1.variants', 'args': [{'$ref': 0}, 'f']}
+    assert payload['calls'][3] == {'kind': 'dispatch', 'name': 't2.variants', 'args': [{'$ref': 0}, 'f']}
+    # Single-call payload stays inline.
+    single = rust_generate._compact_payload([calls[0]], '/lib.so')
+    assert 'contexts' not in single and 'values' not in single
+
+
+def test_plan_and_route_diff_gated_full_and_kmc_prefix(monkeypatch):
+    monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)
+    source = 'int f(int a) {\n    return a;\n}\n'
+    rows = [['i', 'addiu $sp, $sp, -40', 'addiu $sp, $sp, -32']]
+
+    # 1. IDO 7.1 with no callbacks or jump_tables -> full Rust dispatch, zero Python worker.
+    ido_req = json.dumps([[source, 'f', '', 'mips', 'ido-7.1', rows, ''],
+                          {'_call': 'diff_gated_repairs.proposals', '_callbacks': [], 'flags': ['-O2']}]).encode()
+    planned = rust_generate.plan_diff_gated(ido_req)
+    assert planned is not None and planned[2] is True and planned[3]['name'] == 'diff_gated_repairs.proposals'
+    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: {0: [['ido_fam', 'int f(int a) { return a + 0; }']]})
+    python_called = []
+    res = rust_generate.route(ido_req, lambda part: (python_called.append(part), {'value': []})[1], lambda: None)
+    assert python_called == []
+    assert res['value'] == [['ido_fam', 'int f(int a) { return a + 0; }']]
+
+    # 2. KMC GCC without `resolve` callback -> Rust measured_prefix, passed as `_measured_prefix_done` to Python tail.
+    kmc_req = json.dumps([[source, 'f', '', 'mips', 'gcc-2.7.2-kmc', rows, ''],
+                          {'_call': 'diff_gated_repairs.proposals', '_callbacks': ['read_data'], 'flags': ['-O2']}]).encode()
+    planned = rust_generate.plan_diff_gated(kmc_req)
+    assert planned is not None and planned[2] is False and planned[3]['name'] == 'diff_gated_repairs.measured_prefix'
+    monkeypatch.setattr(rust_generate, '_ask', lambda routed, check: {0: [['kmc_pre', 'PRE']]})
+    seen_kwargs = []
+
+    def fake_py(part):
+        _args, kw = json.loads(part)
+        seen_kwargs.append(kw)
+        return {'value': list(kw.get('_measured_prefix_done') or ()) + [['kmc_tail', 'TAIL']]}
+
+    res = rust_generate.route(kmc_req, fake_py, lambda: None)
+    assert res['value'] == [['kmc_pre', 'PRE'], ['kmc_tail', 'TAIL']]
+    assert seen_kwargs == [{**json.loads(kmc_req)[1], '_measured_prefix_done': [['kmc_pre', 'PRE']]}]
+
+    # 3. KMC GCC with `resolve` callback -> not routed (stays in Python).
+    kmc_resolve = json.dumps([[source, 'f', '', 'mips', 'gcc-2.7.2-kmc', rows, ''],
+                              {'_call': 'diff_gated_repairs.proposals', '_callbacks': ['resolve'], 'flags': ['-O2']}]).encode()
+    assert rust_generate.plan_diff_gated(kmc_resolve) is None
+
+    # 4. Parity mode runs both and returns Python answer.
+    monkeypatch.setenv('DECOMP_RUST_GENERATE', 'parity')
+    seen_kwargs.clear()
+    before = rust_generate.stats().get('parity_differences', 0)
+    res = rust_generate.route(kmc_req, lambda part: {'value': [['kmc_pre', 'PRE'], ['kmc_tail', 'TAIL']]}, lambda: None)
+    assert res['value'] == [['kmc_pre', 'PRE'], ['kmc_tail', 'TAIL']]
+    assert rust_generate.stats().get('parity_differences', 0) == before
+
+    # 5. Off mode opts out.
+    monkeypatch.setenv('DECOMP_RUST_GENERATE', 'off')
+    assert rust_generate.route(kmc_req, fake_py, lambda: None) is None
+
+
+def test_plan_and_route_draft_pass_prefetch_and_parity(monkeypatch):
+    monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)
+    source = 'int f(int a) {\n    if (a < 0) return -a;\n    return a;\n}\n'
+    req = json.dumps([[source, 'f', 'mips', '', ['-O2']], {'limit': 20, 'header': ''}]).encode()
+    planned = rust_generate.plan_draft(req)
+    assert planned is not None
+    _args, _kwargs, routed, meta = planned
+    assert any(kind == 'declared' for _, _, kind, _ in meta.values())
+
+    # Partitioning reduces the number of planned Rust stages.
+    part_req = json.dumps([[source, 'f', 'mips', '', ['-O2']], {'limit': 20, '_partition': [0, 4]}]).encode()
+    part_planned = rust_generate.plan_draft(part_req)
+    assert part_planned is not None and len(part_planned[2]) < len(routed)
+
+    # Routing passes `_rust_draft` to Python worker with compact empty/hits entries.
+    first_idx = next(iter(routed))
+    src_hash, _src, kind, name = meta[first_idx]
+    monkeypatch.setattr(rust_generate, '_ask', lambda r, check: {first_idx: []})
+    seen = []
+
+    def fake_py(part):
+        _a, kw = json.loads(part)
+        seen.append(kw)
+        return {'candidates': [(source, 'fam')], 'timings': {}, 'aliases': []}
+
+    res = rust_generate.route(req, fake_py, lambda: None)
+    assert res['candidates'] == [(source, 'fam')]
+    assert len(seen) == 1 and '_rust_draft' in seen[0]
+    entry = seen[0]['_rust_draft'][src_hash]
+    assert (name in entry['twins_empty']) if kind == 'twin' else (name in entry['declared_empty'])
+
+    # Parity mode compares unrouted vs routed candidates and returns the Python worker's answer.
+    monkeypatch.setenv('DECOMP_RUST_GENERATE', 'parity')
+    seen.clear()
+    before = rust_generate.stats().get('parity_differences', 0)
+    res = rust_generate.route(req, fake_py, lambda: None)
+    assert len(seen) == 2 and '_rust_draft' not in seen[0] and '_rust_draft' in seen[1]
+    assert rust_generate.stats().get('parity_differences', 0) == before
+
+    # Off mode skips draft routing.
+    monkeypatch.setenv('DECOMP_RUST_GENERATE', 'off')
+    assert rust_generate.route(req, fake_py, lambda: None) is None
+
+
+def test_draft_pass_routed_equals_python_worker_on_demo_functions(monkeypatch, lanes):
+    """Full draft passes (and partitioned passes) produce identical candidates, labels, and aliases when Rust stages run in rust-deep-lanes."""
+    _rust_ready()
+    source, names = _functions('demo-n64')
+    for name in names[:3]:
+        for extra in ({'limit': 20}, {'limit': None, '_partition': [0, 4]}):
+            req = json.dumps([[source, name, 'mips', '', []], extra]).encode()
+            monkeypatch.setenv('DECOMP_RUST_GENERATE', 'off')
+            python = draft_repairs._worker_batch(req, lambda: None)
+            monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)
+            before = rust_generate.stats().get('draft_requests', 0)
+            routed = draft_repairs._worker_batch(req, lambda: None)
+            assert rust_generate.stats().get('draft_requests', 0) > before
+            assert routed['candidates'] == python['candidates'], f'{name} {extra}'
+            assert routed.get('aliases') == python.get('aliases'), f'{name} {extra}'
+
+
+def test_diff_gated_kmc_prefix_and_ido_full_routed_equal_python_worker(monkeypatch, lanes):
+    """KMC GCC measured_prefix and IDO 7.1 full diff_gated_repairs.proposals match Python worker output identically."""
+    import gzip
+
+    from decompnet.app import rust_permuter
+    _rust_ready()
+    if rust_permuter.library_call('diff_gated_repairs.covers', 'mips', 'ido-7.1') is not True:
+        pytest.skip('the repair library has no diff_gated_repairs router')
+    cases_path = Path(__file__).parent / 'golden' / 'diff_gated_router_cases.json.gz'
+    cases = json.loads(gzip.decompress(cases_path.read_bytes()))
+    kmc_case = next(c for c in cases if 'measured_kmc_flow' in c['from'])
+    ido_case = next(c for c in cases if 'measured_ido_byte_cursor' in c['from'])
+
+    for case, toolchain in ((kmc_case, 'gcc-2.7.2-kmc'), (ido_case, 'ido-7.1')):
+        args = (case['source'], case['name'], case['header'], 'mips', toolchain, [list(r) for r in case['rows']], case['asm'])
+        kwargs = {'flags': ['-O2'], 'big_endian': True}
+        monkeypatch.setenv('DECOMP_RUST_GENERATE', 'off')
+        plain = generation_calls.generate('diff_gated_repairs.proposals', args, kwargs)
+        monkeypatch.delenv('DECOMP_RUST_GENERATE', raising=False)
+        before = rust_generate.stats().get('diff_gated_requests', 0)
+        routed = generation_calls.generate('diff_gated_repairs.proposals', args, kwargs)
+        assert routed == plain, f'{toolchain} {case["from"]}'
+        assert rust_generate.stats().get('diff_gated_requests', 0) > before

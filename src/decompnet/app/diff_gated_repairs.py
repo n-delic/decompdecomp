@@ -544,7 +544,7 @@ def _measured_prefix(source, name, header, arch, toolchain, rows, asm, flags, re
     return result
 
 
-def proposals(source, name, header, arch, toolchain, rows, asm, jump_tables=(), *, flags=(), resolve=None, big_endian=False, read_data=None, symbols=None):
+def proposals(source, name, header, arch, toolchain, rows, asm, jump_tables=(), *, flags=(), resolve=None, big_endian=False, read_data=None, symbols=None, _measured_prefix_done=None):
     if arch != 'mips':
         return []
     result = targeted_switch_labels.variants(source,name,jump_tables) if jump_tables else []
@@ -554,7 +554,10 @@ def proposals(source, name, header, arch, toolchain, rows, asm, jump_tables=(), 
             if isinstance(row,(tuple,list)) and len(row)==3 and all(isinstance(field,str) for field in row)]
     if not any(marker != ' ' for marker,_,_ in rows):
         return result
-    result += _measured_prefix(source, name, header, arch, toolchain, rows, asm, flags, resolve)
+    if _measured_prefix_done is not None:
+        result += [(family, text) for family, text in _measured_prefix_done]
+    else:
+        result += _measured_prefix(source, name, header, arch, toolchain, rows, asm, flags, resolve)
     if toolchain.startswith('ido-7.1'):
         result += measured_ido_byte_cursor.variants(source, name, header, rows)
         result += measured_ido_index_update.variants(source, name, header, rows)

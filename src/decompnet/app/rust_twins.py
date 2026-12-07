@@ -37,6 +37,7 @@ import logging
 import os
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -147,8 +148,17 @@ def rescue(module_name):
     return False
 
 
+def _norm_wire(args):
+    return tuple(tuple(value) if isinstance(value, list) else value for value in args)
+
+
 def _ready(name, args):
     """The answer `prefetch` already has for this exact call, or NotImplemented."""
+    by_name = getattr(_prefetched, 'by_name', None)
+    if by_name and name in by_name:
+        expected, answer = by_name[name]
+        if args == expected or _norm_wire(args) == expected:
+            return answer
     answers = getattr(_prefetched, 'answers', None)
     if not answers:
         return NotImplemented
@@ -157,6 +167,35 @@ def _ready(name, args):
     except TypeError:
         return NotImplemented
     return answers.get(key, NotImplemented)
+
+
+@contextmanager
+def prefetched(answers_by_name, **context):
+    """Temporarily serve prefetched twin answers (from rust-deep-lanes) for `context`, restoring prior state on exit."""
+    previous_answers = getattr(_prefetched, 'answers', None)
+    previous_by_name = getattr(_prefetched, 'by_name', None)
+    by_name = {}
+    for name, value in (answers_by_name or {}).items():
+        signature = _signatures.get(name)
+        if signature is None:
+            continue
+        args = []
+        for parameter in signature.parameters.values():
+            if parameter.name in context:
+                args.append(context[parameter.name])
+            elif parameter.default is not inspect.Parameter.empty:
+                args.append(parameter.default)
+            else:
+                break
+        else:
+            by_name[name] = (_norm_wire(args), value)
+    _prefetched.answers = {}
+    _prefetched.by_name = by_name
+    try:
+        yield len(by_name)
+    finally:
+        _prefetched.answers = previous_answers
+        _prefetched.by_name = previous_by_name
 
 
 def _encode(args):
@@ -252,3 +291,4 @@ def prefetch(**context):
 def forget():
     """Drop this thread's prefetched answers (they belong to one source)."""
     _prefetched.answers = {}
+    _prefetched.by_name = None

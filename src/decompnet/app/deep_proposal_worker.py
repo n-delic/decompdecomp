@@ -46,11 +46,13 @@ def main():
             counts = compile_timing.Counts()
             partition=kwargs.pop('_partition',None)
             generation = kwargs.pop('_generation',None)
+            rust_draft = kwargs.pop('_rust_draft',None)
             context = session(cache_owner, **generation) if generation is not None else nullcontext()
+            draft_context = draft_repairs.use_rust_draft(rust_draft) if rust_draft is not None else nullcontext()
             token=PARTITION.set(partition)
             skipped=SKIP_STAGES.set(frozenset(kwargs.pop('_skip_stages',())))
             try:
-                with compile_timing.collect(counts), context as state, thread_cpu.timed('generate'):
+                with compile_timing.collect(counts), context as state, draft_context, thread_cpu.timed('generate'):
                     if call:
                         from decompnet.app import generation_calls
                         value = generation_calls.serve(call, args, kwargs, ask)

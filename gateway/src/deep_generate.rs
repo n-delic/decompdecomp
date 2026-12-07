@@ -182,8 +182,17 @@ pub fn decode(raw: &str, top: bool) -> Option<Value> {
     None
 }
 
-fn dispatch(library: &Library, name: &str, args: &[Value]) -> Value {
-    let wire = args.iter().map(crate::deep_engine::encode).collect::<Vec<_>>().join("\t");
+fn wire_arg(arg: &Value, encoded_values: &[String]) -> String {
+    if let Some(index) = arg.as_object().and_then(|map| if map.len() == 1 { map.get("$ref")?.as_u64() } else { None }) {
+        if let Some(encoded) = encoded_values.get(index as usize) {
+            return encoded.clone();
+        }
+    }
+    crate::deep_engine::encode(arg)
+}
+
+fn dispatch(library: &Library, name: &str, args: &[Value], encoded_values: &[String]) -> Value {
+    let wire = args.iter().map(|arg| wire_arg(arg, encoded_values)).collect::<Vec<_>>().join("\t");
     let mut length = 0usize;
     // SAFETY: both buffers are valid for their lengths.
     let pointer = unsafe { (library.dispatch)(name.as_ptr(), name.len(), wire.as_ptr(), wire.len(), &mut length) };
@@ -203,18 +212,53 @@ fn dispatch(library: &Library, name: &str, args: &[Value]) -> Value {
     }
 }
 
-/// The declared repairs' answers in one `decomprepair_run_many_json` call, in order (`registry.run`'s `[(family, source)]`).
-fn run_many(library: &Library, calls: &[(usize, &Value)]) -> Vec<Value> {
-    let Some(run) = library.run_many else {
-        return calls.iter().map(|_| json!({"unsupported": "the library has no decomprepair_run_many_json"})).collect();
-    };
-    let requests: Vec<Value> = calls.iter().map(|(_, call)| json!({"module": call["module"], "context": call["context"]})).collect();
-    let body = Value::Array(requests).to_string();
+fn call_run_many(library: &Library, run: RunManyFn, body: &str) -> Option<Vec<Value>> {
     let mut length = 0usize;
     // SAFETY: the body is valid for its length.
     let pointer = unsafe { run(body.as_ptr(), body.len(), THREADS, &mut length) };
-    let answers = owned(library, pointer, length).and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    let answers = answers.as_ref().and_then(Value::as_array).filter(|items| items.len() == calls.len());
+    let value = owned(library, pointer, length).and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())?;
+    match value {
+        Value::Array(items) => Some(items),
+        _ => None,
+    }
+}
+
+/// The declared repairs' answers in one `decomprepair_run_many_json` call, in order (`registry.run`'s `[(family, source)]`).
+/// Sends the library's shared-context form (`{"contexts": [...], "requests": [...]}`) so repeated source/header/asm strings
+/// are serialized and parsed once; falls back to the plain array form for an older library that does not accept it.
+fn run_many(library: &Library, shared_contexts: &[Value], calls: &[(usize, &Value)]) -> Vec<Value> {
+    let Some(run) = library.run_many else {
+        return calls.iter().map(|_| json!({"unsupported": "the library has no decomprepair_run_many_json"})).collect();
+    };
+    let mut contexts: Vec<Value> = shared_contexts.to_vec();
+    let mut indexed_requests: Vec<Value> = Vec::with_capacity(calls.len());
+    let mut valid_indices: Vec<usize> = Vec::with_capacity(calls.len());
+    for (_, call) in calls {
+        let ctx_index = if let Some(idx) = call["context"].as_u64() {
+            let idx = idx as usize;
+            if idx < contexts.len() && contexts[idx].is_object() {
+                idx
+            } else {
+                contexts.push(json!({}));
+                contexts.len() - 1
+            }
+        } else {
+            contexts.push(call["context"].clone());
+            contexts.len() - 1
+        };
+        valid_indices.push(ctx_index);
+        indexed_requests.push(json!({"module": call["module"], "context": ctx_index}));
+    }
+    let shared_body = json!({"contexts": contexts, "requests": indexed_requests}).to_string();
+    let answers = call_run_many(library, run, &shared_body)
+        .filter(|items| items.len() == calls.len())
+        .or_else(|| {
+            let plain: Vec<Value> = calls.iter().zip(&valid_indices)
+                .map(|((_, call), &idx)| json!({"module": call["module"], "context": &contexts[idx]}))
+                .collect();
+            call_run_many(library, run, &Value::Array(plain).to_string())
+                .filter(|items| items.len() == calls.len())
+        });
     let Some(answers) = answers else {
         return calls.iter().map(|_| json!({"unsupported": "the library did not answer the declared repairs"})).collect();
     };
@@ -249,18 +293,26 @@ pub fn answer(request: &Value) -> Value {
         Ok(library) => library,
         Err(error) => return json!({"unsupported": error}),
     };
+    let shared_contexts = request["contexts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let encoded_values: Vec<String> = request["values"].as_array()
+        .map(|items| items.iter().map(crate::deep_engine::encode).collect())
+        .unwrap_or_default();
     let mut results: Vec<Value> = vec![Value::Null; calls.len()];
     let mut runs = Vec::new();
     let mut dispatches = Vec::new();
     for (index, call) in calls.iter().enumerate() {
         match call["kind"].as_str() {
-            Some("run") if call["module"].is_string() && call["context"].is_object() => runs.push((index, call)),
+            Some("run") if call["module"].is_string()
+                && (call["context"].is_object()
+                    || call["context"].as_u64().is_some_and(|i| shared_contexts.get(i as usize).is_some_and(Value::is_object))) => {
+                runs.push((index, call));
+            }
             Some("dispatch") if call["name"].is_string() && call["args"].is_array() => dispatches.push((index, call)),
             _ => results[index] = json!({"unsupported": "not a call this process runs"}),
         }
     }
     if !runs.is_empty() {
-        for ((index, _), result) in runs.iter().zip(run_many(&library, &runs)) {
+        for ((index, _), result) in runs.iter().zip(run_many(&library, shared_contexts, &runs)) {
             results[*index] = result;
         }
     }
@@ -271,12 +323,12 @@ pub fn answer(request: &Value) -> Value {
             let workers = THREADS.min(dispatches.len());
             let mut spawned = 0;
             for _ in 0..workers {
-                let (next, done, dispatches, library) = (&next, &done, &dispatches, &library);
+                let (next, done, dispatches, library, encoded_values) = (&next, &done, &dispatches, &library, &encoded_values);
                 let worker = std::thread::Builder::new().name("deep-generate".into()).stack_size(STACK).spawn_scoped(scope, move || loop {
                     let at = next.fetch_add(1, Ordering::Relaxed);
                     let Some((index, call)) = dispatches.get(at) else { break };
                     let args = call["args"].as_array().cloned().unwrap_or_default();
-                    let value = dispatch(library, call["name"].as_str().unwrap_or(""), &args);
+                    let value = dispatch(library, call["name"].as_str().unwrap_or(""), &args, encoded_values);
                     done.lock().unwrap().push((*index, value));
                 });
                 spawned += worker.is_ok() as usize;
@@ -284,7 +336,7 @@ pub fn answer(request: &Value) -> Value {
             if spawned == 0 {
                 for (index, call) in &dispatches {
                     let args = call["args"].as_array().cloned().unwrap_or_default();
-                    done.lock().unwrap().push((*index, dispatch(&library, call["name"].as_str().unwrap_or(""), &args)));
+                    done.lock().unwrap().push((*index, dispatch(&library, call["name"].as_str().unwrap_or(""), &args, &encoded_values)));
                 }
             }
         });
@@ -315,5 +367,14 @@ mod tests {
         assert!(answer(&json!({})).get("unsupported").is_some());
         let missing = answer(&json!({"calls": [], "lib": "/nonexistent/libdecomprepair_core.so"}));
         assert!(missing["unsupported"].as_str().unwrap().contains("cannot load"), "{missing}");
+    }
+
+    #[test]
+    fn wire_arg_resolves_shared_value_refs_and_keeps_inline_values() {
+        let encoded = vec![crate::deep_engine::encode(&json!("int f(void) { return 0; }")), crate::deep_engine::encode(&json!(["-O2"]))];
+        assert_eq!(wire_arg(&json!({"$ref": 0}), &encoded), encoded[0]);
+        assert_eq!(wire_arg(&json!({"$ref": 1}), &encoded), encoded[1]);
+        assert_eq!(wire_arg(&json!("f"), &encoded), crate::deep_engine::encode(&json!("f")));
+        assert_eq!(wire_arg(&json!({"$ref": 99}), &encoded), crate::deep_engine::encode(&json!({"$ref": 99})));
     }
 }
