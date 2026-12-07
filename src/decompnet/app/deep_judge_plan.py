@@ -337,6 +337,25 @@ def prepare(net, slug, name, profile=None):
         aliases.discard(None)
         aliases.discard(fn['name'])
         plan_target = {**asdict(target), 'code': target.code.hex()}
+        direct_steps = None
+        if mode == 'none' and invocation.source_extension == 'c':
+            from .. import direct_gcc
+            probe_root = direct_gcc.ROOT
+            subst = {'{src}': f'{probe_root}/func.c', '{obj}': f'{probe_root}/func.o', '{include}': f'{probe_root}/include'}
+            probe_argv = [subst.get(a, a).replace('{include}', subst['{include}']) for a in invocation.cmd]
+            learned = direct_gcc.plan(probe_argv, probe_root, mode)
+            if learned:
+                direct_steps = [
+                    [
+                        word
+                        .replace(f'{direct_gcc.ROOT}/include', '{include}')
+                        .replace(f'{direct_gcc.ROOT}/func.c', '{src}')
+                        .replace(f'{direct_gcc.ROOT}/func.o', '{obj}')
+                        .replace(direct_gcc.ROOT, '{root}')
+                        for word in step
+                    ]
+                    for step in learned
+                ]
         plan = {
             'version': VERSION,
             'processor': processor,
@@ -357,6 +376,8 @@ def prepare(net, slug, name, profile=None):
             'cplusplus_retry': bool(invocation.cplusplus and invocation.source_extension == 'c'),
             'context_version': int(ctx['version']) if ctx and ctx['version'] is not None else 0,
         }
+        if direct_steps:
+            plan['direct_steps'] = direct_steps
         path = stage / 'plan.json'
         plan_head = json.dumps(plan)[:-1]
         path.write_text(f'{plan_head}, "project_inputs": {inputs_json}}}', encoding='utf-8')

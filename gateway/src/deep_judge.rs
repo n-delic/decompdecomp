@@ -285,6 +285,9 @@ pub struct Plan {
     pub include: String,
     /// The compile command with `{src}`, `{obj}` and `{include}` still in it, and the launcher words that come before it.
     pub argv: Vec<String>,
+    /// Optional direct compiler steps (`cpp -> cc1 -> as` from `direct_gcc.py`) with `{src}`, `{obj}`, `{include}`, `{root}` placeholders.
+    /// Used instead of `argv` for `source_name` (non-objdiff); C++ retries (`func.cpp`) fall back to `argv`.
+    pub direct_steps: Vec<Vec<String>>,
     pub wrap: Vec<String>,
     /// Text before `#include "context.h"` (the toolchain's prelude and intrinsics).
     pub prelude: String,
@@ -330,10 +333,24 @@ impl Plan {
                 .map(|word| word.as_str().map(str::to_string).ok_or_else(|| format!("`{key}` holds a non-string")))
                 .collect()
         };
+        let direct_steps = match value.get("direct_steps") {
+            Some(Value::Array(steps)) => steps
+                .iter()
+                .map(|step| {
+                    step.as_array()
+                        .ok_or_else(|| "`direct_steps` holds a non-array".to_string())?
+                        .iter()
+                        .map(|word| word.as_str().map(str::to_string).ok_or_else(|| "`direct_steps` holds a non-string".to_string()))
+                        .collect::<Result<Vec<String>, String>>()
+                })
+                .collect::<Result<Vec<Vec<String>>, String>>()?,
+            _ => vec![],
+        };
         Ok(Plan {
             stage: PathBuf::from(text("stage")?),
             include: text("include")?,
             argv: words("argv")?,
+            direct_steps,
             wrap: words("wrap")?,
             prelude: text("prelude")?,
             source_name: text("source_name")?,
@@ -383,19 +400,40 @@ impl Plan {
         let source = self.candidate_path(job, name).to_string_lossy().into_owned();
         let object = format!("{root}/func.o");
         let mut argv: Vec<String> = self.wrap.clone();
-        argv.extend(self.fill(&self.argv, &source, &object));
+        argv.extend(self.fill(&self.argv, &root, &source, &object));
         argv
     }
 
-    /// `words` with `{src}`, `{obj}` and `{include}` filled in; `{obj}` also inside a word (`-o={obj}`, `{obj}.s`: an objdiff plan's
-    /// object flag and the object's intermediate files).
-    fn fill(&self, words: &[String], source: &str, object: &str) -> Vec<String> {
+    /// The compile steps for `name`: `direct_steps` (skipping the `gcc` driver) when present for the primary C source of a ROM plan,
+    /// otherwise `command_for` followed by any `post_commands`.
+    pub fn compile_steps(&self, job: &Path, name: &str) -> Vec<Vec<String>> {
+        if !self.direct_steps.is_empty() && self.objdiff.is_none() && name == self.source_name {
+            let root = job.to_string_lossy();
+            let source = self.candidate_path(job, name).to_string_lossy().into_owned();
+            let object = format!("{root}/func.o");
+            return self
+                .direct_steps
+                .iter()
+                .map(|step| {
+                    let mut argv = self.wrap.clone();
+                    argv.extend(self.fill(step, &root, &source, &object));
+                    argv
+                })
+                .collect();
+        }
+        std::iter::once(self.command_for(job, name)).chain(self.post_commands(job, name)).collect()
+    }
+
+    /// `words` with `{src}`, `{obj}`, `{include}` and `{root}` filled in; `{obj}` also inside a word (`-o={obj}`, `{obj}.s`: an objdiff
+    /// plan's object flag and the object's intermediate files).
+    fn fill(&self, words: &[String], root: &str, source: &str, object: &str) -> Vec<String> {
         words
             .iter()
             .map(|word| match word.as_str() {
                 "{src}" => source.to_string(),
                 "{include}" => self.include.clone(),
-                other => other.replace("{obj}", object).replace("{include}", &self.include),
+                "{root}" => root.to_string(),
+                other => other.replace("{obj}", object).replace("{include}", &self.include).replace("{root}", root),
             })
             .collect()
     }
@@ -403,17 +441,19 @@ impl Plan {
     /// The commands an objdiff plan's compile runs after the compiler, filled in for the job folder `job`.
     pub fn post_commands(&self, job: &Path, name: &str) -> Vec<Vec<String>> {
         let Some(objdiff) = &self.objdiff else { return vec![] };
+        let root = job.to_string_lossy();
         let source = self.candidate_path(job, name).to_string_lossy().into_owned();
-        let object = format!("{}/func.o", job.to_string_lossy());
-        objdiff.post.iter().map(|step| self.fill(step, &source, &object)).collect()
+        let object = format!("{root}/func.o");
+        objdiff.post.iter().map(|step| self.fill(step, &root, &source, &object)).collect()
     }
 
     /// Where each step of an objdiff plan's compile writes its standard output (`None`: the compile log), filled in for `job`.
     pub fn step_outputs(&self, job: &Path, name: &str) -> Vec<Option<String>> {
         let Some(objdiff) = &self.objdiff else { return vec![] };
+        let root = job.to_string_lossy();
         let source = self.candidate_path(job, name).to_string_lossy().into_owned();
-        let object = format!("{}/func.o", job.to_string_lossy());
-        objdiff.stdout.iter().map(|path| path.as_ref().map(|path| self.fill(std::slice::from_ref(path), &source, &object).remove(0))).collect()
+        let object = format!("{root}/func.o");
+        objdiff.stdout.iter().map(|path| path.as_ref().map(|path| self.fill(std::slice::from_ref(path), &root, &source, &object).remove(0))).collect()
     }
 
     /// The file the compiler reads: the prelude, the staged header and the candidate's lines numbered from 1.
@@ -431,7 +471,8 @@ impl Plan {
 pub enum Compiled {
     Object(Vec<u8>),
     /// The compiler said no (or timed out, or the stop came): the candidate has no score, as in Python.
-    Failed,
+    /// `deterministic`: true when the compiler rejected the source (safe to cache); false on timeout or external stop.
+    Failed { deterministic: bool },
 }
 
 /// With `DECOMP_DEEP_JUDGE_TRACE`, say why a candidate did not compile (the compiler's own words, which the folder's removal would lose).
@@ -447,14 +488,20 @@ fn why_failed(job: &Path, how: &str) {
 /// the app (which keeps the C++ log only for its message), so the retry needs no Python: before, every such failure went to the
 /// app's judge, which started a Python judge process for nearly every search of a C++-capable N64 game.
 fn compile(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool) -> Result<Compiled, String> {
-    std::fs::create_dir_all(job).map_err(|error| format!("cannot make {}: {error}", job.display()))?;
+    if !job.is_dir() {
+        std::fs::create_dir_all(job).map_err(|error| format!("cannot make {}: {error}", job.display()))?;
+    }
     match compile_as(plan, source, job, stopped, &plan.source_name)? {
-        Attempt::Failed { retry: true } if plan.cplusplus_retry => match compile_as(plan, source, job, stopped, "func.cpp")? {
-            Attempt::Object(object) => Ok(Compiled::Object(object)),
-            Attempt::Failed { .. } => Ok(Compiled::Failed),
-        },
+        Attempt::Failed { retry: true } if plan.cplusplus_retry => {
+            let retried = compile_as(plan, source, job, stopped, "func.cpp")?;
+            let _ = std::fs::remove_file(job.join("func.cpp"));
+            match retried {
+                Attempt::Object(object) => Ok(Compiled::Object(object)),
+                Attempt::Failed { retry } => Ok(Compiled::Failed { deterministic: retry }),
+            }
+        }
         Attempt::Object(object) => Ok(Compiled::Object(object)),
-        Attempt::Failed { .. } => Ok(Compiled::Failed),
+        Attempt::Failed { retry } => Ok(Compiled::Failed { deterministic: retry }),
     }
 }
 
@@ -471,6 +518,111 @@ fn compile_as(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name:
         let _ = std::fs::remove_file(&written); // (it sat beside the project's real source: nothing of it stays)
     }
     result
+}
+
+/// Wait for `child` to exit without polling lag, while still enforcing `deadline` and `stopped`.
+/// On macOS, uses a thread-local `kqueue` with `EVFILT_PROC | NOTE_EXIT` (50 ms check window for `stopped`, instant wakeup on exit).
+#[cfg(target_os = "macos")]
+fn wait_child(child: &mut std::process::Child, deadline: Instant, stopped: &AtomicBool) -> Result<Option<std::process::ExitStatus>, String> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct KEvent {
+        ident: usize,
+        filter: i16,
+        flags: u16,
+        fflags: u32,
+        data: isize,
+        udata: *mut c_void,
+    }
+    #[repr(C)]
+    struct Timespec {
+        tv_sec: isize,
+        tv_nsec: isize,
+    }
+    extern "C" {
+        fn kqueue() -> i32;
+        fn kevent(kq: i32, changelist: *const KEvent, nchanges: i32, eventlist: *mut KEvent, nevents: i32, timeout: *const Timespec) -> i32;
+        fn close(fd: i32) -> i32;
+    }
+    const EVFILT_PROC: i16 = -5;
+    const EV_ADD: u16 = 0x0001;
+    const EV_ONESHOT: u16 = 0x0010;
+    const NOTE_EXIT: u32 = 0x8000_0000;
+
+    struct KqFd(i32);
+    impl Drop for KqFd {
+        fn drop(&mut self) {
+            if self.0 >= 0 {
+                unsafe { close(self.0); }
+            }
+        }
+    }
+    thread_local! {
+        static KQ: KqFd = KqFd(unsafe { kqueue() });
+    }
+
+    if let Some(status) = child.try_wait().map_err(|error| format!("waiting for the compiler failed: {error}"))? {
+        return Ok(Some(status));
+    }
+    let pid = child.id() as usize;
+    let kq = KQ.with(|k| k.0);
+    if kq < 0 {
+        return wait_child_poll(child, deadline, stopped);
+    }
+    let mut registered = false;
+    loop {
+        let now = Instant::now();
+        if now >= deadline || stopped.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        let slice = (deadline - now).min(Duration::from_millis(50));
+        let ts = Timespec { tv_sec: slice.as_secs() as isize, tv_nsec: slice.subsec_nanos() as isize };
+        let change = KEvent {
+            ident: pid,
+            filter: EVFILT_PROC,
+            flags: EV_ADD | EV_ONESHOT,
+            fflags: NOTE_EXIT,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        let mut out = KEvent { ident: 0, filter: 0, flags: 0, fflags: 0, data: 0, udata: std::ptr::null_mut() };
+        let (chg_ptr, nchg) = if registered { (std::ptr::null(), 0) } else { (&change as *const KEvent, 1) };
+        let n = unsafe { kevent(kq, chg_ptr, nchg, &mut out as *mut KEvent, 1, &ts as *const Timespec) };
+        registered = true;
+        if let Some(status) = child.try_wait().map_err(|error| format!("waiting for the compiler failed: {error}"))? {
+            return Ok(Some(status));
+        }
+        if n > 0 {
+            // NOTE_EXIT or EV_ERROR (e.g. ESRCH because child already exited) fired: try_wait above or next iteration catches it.
+            registered = false;
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn wait_child(child: &mut std::process::Child, deadline: Instant, stopped: &AtomicBool) -> Result<Option<std::process::ExitStatus>, String> {
+    wait_child_poll(child, deadline, stopped)
+}
+
+fn wait_child_poll(child: &mut std::process::Child, deadline: Instant, stopped: &AtomicBool) -> Result<Option<std::process::ExitStatus>, String> {
+    let mut poll_us = 100u64;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {}
+            Err(error) => return Err(format!("waiting for the compiler failed: {error}")),
+        }
+        if Instant::now() >= deadline || stopped.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_micros(poll_us));
+        poll_us = (poll_us * 2).min(1_000);
+    }
 }
 
 fn is_in_process_sn64(plan: &Plan, program: &str, rest: &[String], output: &Option<String>) -> bool {
@@ -497,15 +649,28 @@ fn is_in_process_sn64(plan: &Plan, program: &str, rest: &[String], output: &Opti
 fn compile_written(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name: &str, written: &Path) -> Result<Attempt, String> {
     std::fs::write(written, plan.candidate_file(source, name)?).map_err(|error| format!("cannot write the candidate: {error}"))?;
     let _ = std::fs::remove_file(job.join("func.o"));
-    let log = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
+    if !plan.direct_steps.is_empty() && plan.objdiff.is_none() {
+        let _ = std::fs::remove_file(job.join("func.i"));
+        let _ = std::fs::remove_file(job.join("func.s"));
+    }
+    let trace = std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some();
+    let mut log_file: Option<std::fs::File> = None;
     let started = Instant::now();
+    let deadline = started + plan.timeout;
     let outputs = plan.step_outputs(job, name);
     let cwd = plan.objdiff.as_ref().map(|objdiff| objdiff.compile_cwd()).unwrap_or(job);
-    for (step, argv) in std::iter::once(plan.command_for(job, name)).chain(plan.post_commands(job, name)).enumerate() {
+    for (step, argv) in plan.compile_steps(job, name).into_iter().enumerate() {
         let (program, rest) = argv.split_first().ok_or("the judge plan has an empty compile command")?;
         let output = outputs.get(step).cloned().flatten();
         if is_in_process_sn64(plan, program, rest, &output) {
-            match crate::sn64::run_in_process(&rest[1..], cwd, started + plan.timeout, stopped, &log) {
+            let log = match log_file.as_ref() {
+                Some(file) => file,
+                None => {
+                    let file = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
+                    log_file.insert(file)
+                }
+            };
+            match crate::sn64::run_in_process(&rest[1..], cwd, deadline, stopped, log) {
                 crate::sn64::InProcessOutcome::Ok => continue,
                 crate::sn64::InProcessOutcome::Failed { retry, message } => {
                     why_failed(job, &format!("in-process sn64 ({message}) as {name}"));
@@ -513,33 +678,38 @@ fn compile_written(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, 
                 }
             }
         }
-        let stdout = match &output {
-            Some(path) => std::fs::File::create(path).map_err(|error| format!("cannot write {path}: {error}"))?,
-            None => log.try_clone().map_err(|error| error.to_string())?,
+        let (stdout, stderr) = if trace {
+            let log = match log_file.as_ref() {
+                Some(file) => file,
+                None => {
+                    let file = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
+                    log_file.insert(file)
+                }
+            };
+            let out = match &output {
+                Some(path) => Stdio::from(std::fs::File::create(path).map_err(|error| format!("cannot write {path}: {error}"))?),
+                None => Stdio::from(log.try_clone().map_err(|error| error.to_string())?),
+            };
+            let err = Stdio::from(log.try_clone().map_err(|error| error.to_string())?);
+            (out, err)
+        } else {
+            let out = match &output {
+                Some(path) => Stdio::from(std::fs::File::create(path).map_err(|error| format!("cannot write {path}: {error}"))?),
+                None => Stdio::null(),
+            };
+            (out, Stdio::null())
         };
         let mut child = Command::new(program)
             .args(rest)
             .current_dir(cwd)
             .stdin(Stdio::null())
             .stdout(stdout)
-            .stderr(log.try_clone().map_err(|error| error.to_string())?)
+            .stderr(stderr)
             .spawn()
             .map_err(|error| format!("cannot start the compiler {program}: {error}"))?;
-        let mut poll_us = 200u64;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {}
-                Err(error) => return Err(format!("waiting for the compiler failed: {error}")),
-            }
-            if started.elapsed() >= plan.timeout || stopped.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                why_failed(job, &format!("{} after {} ms", if stopped.load(Ordering::Relaxed) { "stopped" } else { "timed out" }, started.elapsed().as_millis()));
-                return Ok(Attempt::Failed { retry: false });
-            }
-            std::thread::sleep(Duration::from_micros(poll_us));
-            poll_us = (poll_us * 2).min(2_000);
+        let Some(status) = wait_child(&mut child, deadline, stopped)? else {
+            why_failed(job, &format!("{} after {} ms", if stopped.load(Ordering::Relaxed) { "stopped" } else { "timed out" }, started.elapsed().as_millis()));
+            return Ok(Attempt::Failed { retry: false });
         };
         if !status.success() {
             why_failed(job, &format!("{status} as {name}"));
@@ -612,6 +782,11 @@ pub struct Shared {
     stopped: AtomicBool,
     reported: AtomicBool,
     jobs: AtomicU64,
+    /// Pool of reusable compile slot directories (`stage/slots/0`, `stage/slots/1`, ...) so candidates overwrite in place instead of
+    /// calling `create_dir_all` + `remove_dir_all` on every compile; the caller removes `stage` at turn end.
+    slots: Mutex<Vec<PathBuf>>,
+    /// Bounded in-turn cache of deterministic native verdicts keyed by `fnv(canonical_source)` (verified by exact source string).
+    source_cache: Mutex<HashMap<u64, (String, CachedNative)>>,
     pub counters: Counters,
     records: Mutex<Records>,
     /// Where the records are written when this process writes them (`write_records_natively`): none, and the app's judge does.
@@ -664,6 +839,32 @@ const RECORD_EVERY: Duration = Duration::from_secs(1);
 const OUTPUTS_KEPT: usize = 20_000;
 const MAX_PENDING_ROWS: usize = 256;
 const MAX_PENDING_OUTPUTS: usize = 256;
+const MAX_SOURCE_CACHE: usize = 512;
+
+#[derive(Clone)]
+enum CachedNative {
+    Failed,
+    Scored(Linked),
+}
+
+struct SlotGuard<'a> {
+    shared: &'a Shared,
+    dir: Option<PathBuf>,
+}
+
+impl SlotGuard<'_> {
+    fn path(&self) -> &Path {
+        self.dir.as_deref().expect("slot guard active")
+    }
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(dir) = self.dir.take() {
+            self.shared.slots.lock().unwrap().push(dir);
+        }
+    }
+}
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -689,6 +890,8 @@ impl Shared {
             stopped: AtomicBool::new(false),
             reported: AtomicBool::new(false),
             jobs: AtomicU64::new(0),
+            slots: Mutex::new(Vec::new()),
+            source_cache: Mutex::new(HashMap::new()),
             counters: Counters::default(),
             native_records: Arc::new(Mutex::new(None)),
             record_flusher: Mutex::new(None),
@@ -1041,6 +1244,19 @@ impl Shared {
         }
     }
 
+    fn checkout_slot(&self) -> Result<SlotGuard<'_>, String> {
+        let dir = match self.slots.lock().unwrap().pop() {
+            Some(dir) => dir,
+            None => {
+                let id = self.jobs.fetch_add(1, Ordering::Relaxed);
+                let dir = self.plan.stage.join("slots").join(id.to_string());
+                std::fs::create_dir_all(&dir).map_err(|error| format!("cannot make {}: {error}", dir.display()))?;
+                dir
+            }
+        };
+        Ok(SlotGuard { shared: self, dir: Some(dir) })
+    }
+
     /// What the native path alone says about a candidate, with nothing sent to the app's judge.
     pub fn native_only(&self, source: &str) -> Native {
         let renamed;
@@ -1056,12 +1272,31 @@ impl Shared {
         if check_source(source, self.plan.max_bytes).is_err() {
             return Native::Rejected;
         }
-        let job = self.plan.stage.join("jobs").join(self.jobs.fetch_add(1, Ordering::Relaxed).to_string());
-        let compiled = compile(&self.plan, source, &job, &self.stopped);
-        let _ = std::fs::remove_dir_all(&job);
+        let cache_key = crate::deep_permute::fnv(source);
+        if let Some(hit) = self.source_cache.lock().unwrap().get(&cache_key).and_then(|(s, v)| (s == source).then(|| v.clone())) {
+            return match hit {
+                CachedNative::Failed => Native::Failed,
+                CachedNative::Scored(linked) => Native::Scored(linked),
+            };
+        }
+        let slot = match self.checkout_slot() {
+            Ok(slot) => slot,
+            Err(message) => return Native::Declined(message),
+        };
+        let compiled = compile(&self.plan, source, slot.path(), &self.stopped);
+        drop(slot);
         let object = match compiled {
             Ok(Compiled::Object(object)) => object,
-            Ok(Compiled::Failed) => return Native::Failed,
+            Ok(Compiled::Failed { deterministic }) => {
+                if deterministic {
+                    let mut cache = self.source_cache.lock().unwrap();
+                    if cache.len() >= MAX_SOURCE_CACHE {
+                        cache.clear();
+                    }
+                    cache.insert(cache_key, (source.to_string(), CachedNative::Failed));
+                }
+                return Native::Failed;
+            }
             Err(message) => return Native::Declined(message),
         };
         // (the app's ARM link reads the object's names as they are)
@@ -1074,7 +1309,14 @@ impl Shared {
             object
         };
         match (self.link)(&object) {
-            Ok(linked) => Native::Scored(linked),
+            Ok(linked) => {
+                let mut cache = self.source_cache.lock().unwrap();
+                if cache.len() >= MAX_SOURCE_CACHE {
+                    cache.clear();
+                }
+                cache.insert(cache_key, (source.to_string(), CachedNative::Scored(linked.clone())));
+                Native::Scored(linked)
+            }
             Err(message) => Native::Declined(message),
         }
     }
@@ -1166,6 +1408,11 @@ impl Shared {
             let mut outputs = self.outputs.lock().unwrap();
             outputs.clear();
             outputs.shrink_to_fit();
+        }
+        {
+            let mut cache = self.source_cache.lock().unwrap();
+            cache.clear();
+            cache.shrink_to_fit();
         }
         {
             let mut records = self.records.lock().unwrap();
@@ -1489,6 +1736,7 @@ mod tests {
             stage: stage.to_path_buf(),
             include: format!("{}/include", stage.display()),
             argv: argv.iter().map(|s| s.to_string()).collect(),
+            direct_steps: vec![],
             wrap: vec![],
             prelude: "/*p*/\n".into(),
             source_name: "func.c".into(),
@@ -1564,7 +1812,7 @@ mod tests {
         let mut failing = block.clone();
         failing["post"] = json!([["/bin/sh", "-c", "exit 1"]]);
         judge.objdiff = Some(crate::deep_objdiff::ObjdiffPlan::from_value(&failing).unwrap());
-        assert!(matches!(compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap(), Compiled::Failed));
+        assert!(matches!(compile(&judge, "int f(void) { return 1; }", &job, &stopped).unwrap(), Compiled::Failed { .. }));
         let _ = std::fs::remove_dir_all(&stage);
     }
 
@@ -2096,7 +2344,7 @@ mod tests {
         let started = Instant::now();
         let res = compile(&p, "int f(void) { SLOW; }", &job3, &stop_flag).unwrap();
         killer.join().unwrap();
-        assert!(matches!(res, Compiled::Failed));
+        assert!(matches!(res, Compiled::Failed { .. }));
         assert!(started.elapsed() < Duration::from_secs(3), "stop did not abort in-process sn64 promptly");
 
         let _ = std::fs::remove_dir_all(&stage);
@@ -2112,5 +2360,105 @@ mod tests {
         let legacy_relocs = json!([[0, 5, "D_80001234", 0], [4, 6, "D_80001234", 4]]);
         let expected = format!("rs1:{}", hex(&Sha256::digest(format!("{}\n{}", mips_rom::hex(&code), legacy_relocs).as_bytes())));
         assert_eq!(fingerprint_linked(&code, &relocs), expected);
+    }
+
+    #[test]
+    fn direct_steps_run_for_primary_c_and_fallback_to_argv_on_cplusplus_retry() {
+        let stage = scratch("direct-steps");
+        let value = json!({
+            "version": 1,
+            "stage": stage,
+            "include": stage.join("include"),
+            "argv": ["/bin/sh", "-c", "printf 'DRIVER:%s' \"$0\" > \"$1\"", "{src}", "{obj}"],
+            "direct_steps": [
+                ["/bin/sh", "-c", "grep -q CPPONLY \"$0\" && exit 1; printf 'STEP1:%s' \"$1\" > \"$2\"", "{src}", "{include}", "{root}/func.i"],
+                ["/bin/sh", "-c", "cat \"$0\" > \"$1\"; printf ':STEP2' >> \"$1\"", "{root}/func.i", "{root}/func.s"],
+                ["/bin/sh", "-c", "cat \"$0\" > \"$1\"; printf ':STEP3' >> \"$1\"", "{root}/func.s", "{obj}"]
+            ],
+            "wrap": [],
+            "prelude": "",
+            "source_name": "func.c",
+            "timeout_ms": 5000,
+            "aliases": [],
+            "target": {},
+            "comparison": {},
+            "align_branches": false,
+            "rom_offset": 0,
+            "project_inputs": {},
+            "cplusplus_retry": true
+        });
+        let p = Plan::from_value(&value).unwrap();
+        assert_eq!(p.direct_steps.len(), 3);
+        let job = stage.join("slots/0");
+        let stopped = AtomicBool::new(false);
+
+        // 1. Primary C source runs direct_steps with {src}/{include}/{root}/{obj} expanded.
+        let Compiled::Object(obj) = compile(&p, "int f(void) { return 1; }", &job, &stopped).unwrap() else {
+            panic!("expected direct_steps compile to succeed");
+        };
+        let text = String::from_utf8(obj).unwrap();
+        assert_eq!(text, format!("STEP1:{}/include:STEP2:STEP3", stage.display()));
+
+        // 2. C failure triggers C++ retry (func.cpp), which falls back to plan.argv (driver).
+        let Compiled::Object(obj_cpp) = compile(&p, "int f(void) { CPPONLY; }", &job, &stopped).unwrap() else {
+            panic!("expected C++ retry via plan.argv to succeed");
+        };
+        let text_cpp = String::from_utf8(obj_cpp).unwrap();
+        assert!(text_cpp.starts_with("DRIVER:") && text_cpp.ends_with("func.cpp"), "got {text_cpp}");
+        assert!(!job.join("func.cpp").exists(), "func.cpp should be cleaned up after C++ retry");
+
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn reusable_slots_do_not_leak_objects_or_intermediates_and_cache_dedups_sources() {
+        let stage = scratch("slots-dedup");
+        let counter_file = stage.join("invocations.log");
+        let script = format!(
+            "echo x >> \"{}\"; grep -q FAIL \"$0\" && exit 1; grep -q SLOW \"$0\" && sleep 2; cp \"$0\" \"$1\"",
+            counter_file.display()
+        );
+        let mut p = plan(&stage, &["/bin/sh", "-c", &script, "{src}", "{obj}"]);
+        p.processor = "arm".into();
+        p.direct_steps = vec![
+            vec!["/bin/sh".into(), "-c".into(), format!("echo x >> \"{}\"; grep -q FAIL \"$0\" && exit 1; grep -q SLOW \"$0\" && sleep 2; cp \"$0\" \"$1\"", counter_file.display()), "{src}".into(), "{root}/func.i".into()],
+            vec!["/bin/sh".into(), "-c".into(), "cp \"$0\" \"$1\"".into(), "{root}/func.i".into(), "{obj}".into()],
+        ];
+        p.timeout = Duration::from_millis(200);
+        let linker: Linker = Box::new(|obj: &[u8]| {
+            Ok(Linked { exact: false, score: obj.len() as i64, output: format!("len:{}", obj.len()), rows: vec![], problems: vec![] })
+        });
+        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(Verdict::default()), batches: Mutex::new(vec![]) });
+        let shared = Shared::new(p, linker, recorder, Some(10_000));
+
+        // 1. First compile creates slots/0; second unique compile reuses slots/0.
+        let Native::Scored(first) = shared.native_only("int a(void) { return 1; }") else { panic!("expected score") };
+        let Native::Scored(second) = shared.native_only("int b(void) { return 222; }") else { panic!("expected score") };
+        assert_ne!(first.score, second.score);
+        let slot_entries: Vec<_> = std::fs::read_dir(stage.join("slots")).unwrap().collect();
+        assert_eq!(slot_entries.len(), 1, "sequential compiles should reuse a single slot dir");
+
+        // 2. Duplicate source hits in-turn cache without invoking the compiler again.
+        let before_dup = std::fs::read_to_string(&counter_file).unwrap().lines().count();
+        let Native::Scored(again) = shared.native_only("int a(void) { return 1; }") else { panic!("expected cached score") };
+        assert_eq!(again, first);
+        let after_dup = std::fs::read_to_string(&counter_file).unwrap().lines().count();
+        assert_eq!(before_dup, after_dup, "duplicate source should be served from in-turn cache");
+
+        // 3. Failing compile does NOT return stale func.o from the reused slot, and deterministic failures are cached.
+        assert_eq!(shared.native_only("int bad(void) { FAIL; }"), Native::Failed);
+        let after_fail1 = std::fs::read_to_string(&counter_file).unwrap().lines().count();
+        assert_eq!(shared.native_only("int bad(void) { FAIL; }"), Native::Failed);
+        let after_fail2 = std::fs::read_to_string(&counter_file).unwrap().lines().count();
+        assert_eq!(after_fail1, after_fail2, "deterministic compile failure should be cached");
+
+        // 4. Timeout failure is NOT cached (next call invokes compiler again).
+        assert_eq!(shared.native_only("int slow(void) { SLOW; }"), Native::Failed);
+        let after_slow1 = std::fs::read_to_string(&counter_file).unwrap().lines().count();
+        assert_eq!(shared.native_only("int slow(void) { SLOW; }"), Native::Failed);
+        let after_slow2 = std::fs::read_to_string(&counter_file).unwrap().lines().count();
+        assert_eq!(after_slow2, after_slow1 + 1, "timed-out compile should NOT be cached");
+
+        let _ = std::fs::remove_dir_all(&stage);
     }
 }
