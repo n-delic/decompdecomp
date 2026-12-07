@@ -281,16 +281,20 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     def resume_work():
         # Project synchronization can rejudge thousands of saved functions. It must not block the HTTP server
         # and window from starting, while the existing project locks still protect the restored work.
+        from .. import thread_status
         try:
-            net.source_queue.resume()
+            with thread_status.step("Resuming local source recovery"):
+                net.source_queue.resume()
         except Exception:
             jobs.logger.exception("Could not resume local source recovery")
         try:
-            net.deep_sweeps.resume()
+            with thread_status.step("Resuming deep passes"):
+                net.deep_sweeps.resume()
         except Exception:
             jobs.logger.exception("Could not resume deep passes")
         try:
-            manager.resume()
+            with thread_status.step("Restarting helpers"):
+                manager.resume()
         except Exception:
             jobs.logger.exception("Could not resume helpers")
 

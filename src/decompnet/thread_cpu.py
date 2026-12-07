@@ -40,6 +40,10 @@ try:
     _STACK_DEPTH = max(0, min(8, int(os.environ.get("DECOMP_THREAD_CPU_STACKS", "0") or 0)))
 except ValueError:
     _STACK_DEPTH = 0
+BUSY_SHARE = 0.8  # of one core: a thread at least this busy, sample after sample, is "busy"
+BUSY_REPORT_SECONDS = 120  # busy this long: its stack goes to logs/busy-thread-stacks.log
+BUSY_REPEAT_SECONDS = 600  # and again every ten minutes while it stays busy
+BUSY_LOG_BYTES = 200_000  # the file keeps its newest reports
 _LIBRARIES = ("decomprepair", "decompassets")  # the libraries decompdecomp depends on: named by module in the report
 
 
@@ -227,6 +231,8 @@ class Sampler:
         self.lock = threading.Lock()
         self.started = time.monotonic()
         self.cpu_started = time.process_time()
+        self.busy: dict[int, tuple] = {}  # native id -> (busy since, CPU seconds at the last sample, last reported)
+        self.busy_seen = time.monotonic()
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True, name="thread-cpu-sampler")
 
@@ -244,12 +250,57 @@ class Sampler:
             threads[name] += spent
             places[(name, _location(frames.get(ident)) if ident in frames else "-")] += spent
         self.previous = cpu
+        self._watch_busy(now, cpu, names, frames)
         with self.lock:
             self.by_thread.update(threads)
             self.by_place.update(places)
             self.window.append((now, threads, places))
             while self.window and now - self.window[0][0] > self.report_every:
                 self.window.popleft()
+
+    def _watch_busy(self, now, cpu, names, frames) -> None:
+        """A thread that keeps a core busy for minutes gets its stack written to logs/busy-thread-stacks.log.
+
+        The stall report (hang_diagnostics) only writes when the event loop stops answering; a background thread can
+        spin for hours while the window stays responsive. A user's `resume-work` thread ran at 100% for over 30
+        minutes after every restart and no log said where. Code locations and the thread's own status only."""
+        for native, seconds in cpu.items():
+            began, last_cpu, reported = self.busy.get(native, (None, seconds, None))
+            share = (seconds - last_cpu) / max(now - self.busy_seen, 1e-9) if native in self.busy else 0.0
+            if share < BUSY_SHARE:
+                self.busy[native] = (None, seconds, None)
+                continue
+            began = began if began is not None else self.busy_seen
+            if now - began >= BUSY_REPORT_SECONDS and (reported is None or now - reported >= BUSY_REPEAT_SECONDS):
+                name, ident = names.get(native, ("(not a Python thread)", None))
+                self._write_busy(name, native, now - began, frames.get(ident))
+                reported = now
+            self.busy[native] = (began, seconds, reported)
+        for native in [n for n in self.busy if n not in cpu]:
+            del self.busy[native]
+        self.busy_seen = now
+
+    def _write_busy(self, name, native, seconds, frame) -> None:
+        from . import thread_status
+        lines = [f"\n{time.strftime('%Y-%m-%d %H:%M:%S %z')}: thread {name} (id {native}) has kept a core busy "
+                 f"for {seconds / 60:.1f} minutes\n"]
+        if (status := thread_status.get(native)) is not None:
+            counts = f" ({status['done']}/{status['total']})" if status.get("total") else ""
+            lines.append(f"  Status: {status['text']}{counts}" + (f" · project {status['project']}" if status.get("project") else "") + "\n")
+        depth = 0
+        while frame is not None and depth < 40:
+            place = _own(frame.f_code.co_filename) or os.path.basename(frame.f_code.co_filename)
+            lines.append(f"  {place}:{frame.f_lineno} in {frame.f_code.co_name}\n")
+            frame, depth = frame.f_back, depth + 1
+        path = self.path.parent / "busy-thread-stacks.log"
+        try:
+            old = path.read_text(encoding="utf-8")[-BUSY_LOG_BYTES:] if path.is_file() else ""
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp = path.with_suffix(".tmp")
+            temp.write_text(old + "".join(lines), encoding="utf-8")
+            os.replace(temp, path)
+        except OSError:
+            pass
 
     def recent(self, seconds: float) -> list[tuple[str, float]]:
         """CPU seconds by thread over the last `seconds`, most first."""

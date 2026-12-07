@@ -31,7 +31,7 @@ from collections import deque
 from contextlib import closing, nullcontext
 from pathlib import Path
 
-from .. import compiler, consoles, toolchains
+from .. import compiler, consoles, thread_status, toolchains
 from ..hostenv import NO_WINDOW, stop_process_tree
 from ..metadata_rows import rows as metadata_rows
 from ..network import CLAIM_ORDERS, NetworkError
@@ -1561,7 +1561,12 @@ def _judge_saved(net, slug: str, folder: Path, manifest: dict, by_name: dict, sa
         by_vram.setdefault(row["vram"], []).append(name)
     matched, lost, best = 0, [], 0
     log(f"judging {len(saved)} saved functions again")
-    update = getattr(log, "progress", lambda **fields: None)
+    reported = getattr(log, "progress", lambda **fields: None)
+
+    def update(**fields):
+        reported(**fields)
+        # whichever thread runs this (a job, autosave, or resume-work opening a project) shows the count too
+        thread_status.progress(fields.get("done"), fields.get("total"), fields.get("phase"))
     if judge_code:
         update(phase="Preparing saved verification",done=0,total=len(saved),function=None)
     from ..match_bundle import restore_evidence_many

@@ -44,7 +44,7 @@ from pathlib import Path
 
 from decompnet.hostenv import NO_WINDOW
 
-from .. import agents, consoles, network
+from .. import agents, consoles, network, thread_status
 from ..network import NetworkError
 from . import agent_startup, tools
 from .engine import RomNetwork
@@ -1094,15 +1094,19 @@ class Manager:
         ids = []
         with self._lock:
             pending = [s for s in self.sessions.values() if resumable(s)]
-        for s in pending:
+        for number, s in enumerate(pending, 1):
             if self._down:
                 break
+            thread_status.set(f"Restarting helper {number} of {len(pending)} ({getattr(s, 'agent_name', '') or s.id}): opening its project",
+                              project=s.slug)
             try:
                 self.net.project_row(s.slug)
             except NetworkError:
                 continue
             options = self.options_now(s.kind, dict(s.options))
             if options is not None and not options.get("focus_id") and options.get("task") not in NOT_MATCHING:
+                thread_status.set(f"Restarting helper {number} of {len(pending)} ({getattr(s, 'agent_name', '') or s.id}): preparing its project",
+                                  project=s.slug)
                 self._prepare(s.slug)
             with self._lock:
                 if self._down or not resumable(s):
@@ -1122,9 +1126,12 @@ class Manager:
         (start_files, checked against the game's checksum), or they'd all share the few hard functions left."""
         try:
             report_start("Refreshing identical-function matches; saved-file verification may need to finish first…")
-            self.net.twins.refresh(slug)
+            with thread_status.step("Refreshing identical-function matches (waits for saved-file verification)",
+                                    project=slug):
+                self.net.twins.refresh(slug)
             report_start("Preparing background permutation work…")
-            self.net.permuter.start(slug, automatic=True)  # near misses agents leave, on spare CPU
+            with thread_status.step("Starting the background permuter", project=slug):
+                self.net.permuter.start(slug, automatic=True)  # near misses agents leave, on spare CPU
         except Exception:  # agents work without them
             log.exception("twins or the permuter didn't start for %s", slug)
         with self._lock:

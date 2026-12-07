@@ -75,7 +75,7 @@ function mergeBackgroundActivity(data){
   }
   for(const thread of threads){
     if(thread.native_id!=null && used.has(thread.native_id))continue;
-    rows.push({title:thread.name,role:thread.role,detail:thread.purpose,threads:[thread],cpu_percent:thread.cpu_percent,cpu_state:thread.cpu_state,state:'thread',stoppable:false,threadOnly:true});
+    rows.push({title:thread.name,role:thread.role,detail:thread.purpose,threads:[thread],cpu_percent:thread.cpu_percent,cpu_state:thread.cpu_state,state:'thread',stoppable:false,threadOnly:true,project:thread.status?.project||'',status:thread.status||null,where:thread.where||''});
   }
   return rows;
 }
@@ -91,7 +91,18 @@ function renderBackgroundActivity(){
     if(!section || (grouped && section.project!==project)){section={project,items:[]};sections.push(section);}
     section.items.push({item,index});
   });
-  const renderRow=(item,index)=>`<tr><td><b>${esc(item.title)}</b></td><td>${item.threadOnly ? `<b>${esc(item.role)}</b>` : ''}<div class="small muted">${esc(item.detail)}</div>${item.kind === "startup" && ["running","stopping"].includes(item.state) ? '<div class="workbar" role="progressbar" aria-label="Startup task"><i></i></div>' : ""}${item.threads.map(t=>`<div class="small mono">${item.threadOnly ? '' : esc(t.name)+' · '}ID ${esc(String(t.native_id ?? 'unavailable'))}</div>${!item.threadOnly && t.purpose ? `<div class="small muted">${esc(t.purpose)}</div>` : ''}`).join('')}</td><td>${item.project ? `<a href="#/p/${encodeURIComponent(item.project)}/settings">${esc(item.project)}</a>` : 'App'}</td><td>${esc(item.state)}</td><td class="thread-cpu">${item.cpu_percent!=null ? `${item.cpu_percent.toFixed(1)}%` : item.cpu_state==='measuring' ? 'Measuring…' : 'Unavailable'}${!item.threadOnly && item.threads.length ? '<div class="small muted">Listed threads</div>' : ''}</td><td>${item.stoppable ? `<button class="ghost small-btn" type="button" data-stop-background="${index}"${['stopping','pausing'].includes(item.state) ? ' disabled' : ''}>${item.kind==='autosave' ? (item.state==='paused' ? 'Resume' : item.state==='pausing' ? 'Pausing…' : 'Pause') : item.state==='stopping' ? 'Stopping…' : 'Stop'}</button>` : item.threadOnly ? '<span class="small muted">Read only</span>' : (item.project ? `<a class="small" href="#/p/${encodeURIComponent(item.project)}/settings">Project controls</a>` : '<span class="small muted">Read only</span>')}</td></tr>`;
+  // What a thread says it is doing (thread_status.py), its counts as a bar, and where a busy one is in the code.
+  const threadStatusHtml=item=>{
+    const st=item.status; let html='';
+    if(st && st.text){
+      const counted=st.total ? ` (${Number(st.done||0).toLocaleString()} of ${Number(st.total).toLocaleString()})` : '';
+      html+=`<div class="small">${esc(st.text)}${counted}</div>`;
+      html+=st.total ? `<div class="workbar counted" role="progressbar" aria-label="${esc(st.text)}" aria-valuemin="0" aria-valuemax="${Number(st.total)}" aria-valuenow="${Number(st.done||0)}" style="--work-progress:${Math.min(100,100*Number(st.done||0)/Number(st.total)).toFixed(1)}%"><i></i></div>` : '';
+    }
+    if(item.where) html+=`<div class="small muted mono">Now in ${esc(item.where)}</div>`;
+    return html;
+  };
+  const renderRow=(item,index)=>`<tr><td><b>${esc(item.title)}</b></td><td>${item.threadOnly ? `<b>${esc(item.role)}</b>` : ''}<div class="small muted">${esc(item.detail)}</div>${threadStatusHtml(item)}${item.kind === "startup" && ["running","stopping"].includes(item.state) ? '<div class="workbar" role="progressbar" aria-label="Startup task"><i></i></div>' : ""}${item.threads.map(t=>`<div class="small mono">${item.threadOnly ? '' : esc(t.name)+' · '}ID ${esc(String(t.native_id ?? 'unavailable'))}</div>${!item.threadOnly && t.purpose ? `<div class="small muted">${esc(t.purpose)}</div>` : ''}`).join('')}</td><td>${item.project ? `<a href="#/p/${encodeURIComponent(item.project)}/settings">${esc(item.project)}</a>` : 'App'}</td><td>${esc(item.state)}</td><td class="thread-cpu">${item.cpu_percent!=null ? `${item.cpu_percent.toFixed(1)}%` : item.cpu_state==='measuring' ? 'Measuring…' : 'Unavailable'}${!item.threadOnly && item.threads.length ? '<div class="small muted">Listed threads</div>' : ''}</td><td>${item.stoppable ? `<button class="ghost small-btn" type="button" data-stop-background="${index}"${['stopping','pausing'].includes(item.state) ? ' disabled' : ''}>${item.kind==='autosave' ? (item.state==='paused' ? 'Resume' : item.state==='pausing' ? 'Pausing…' : 'Pause') : item.state==='stopping' ? 'Stopping…' : 'Stop'}</button>` : item.threadOnly ? '<span class="small muted">Read only</span>' : (item.project ? `<a class="small" href="#/p/${encodeURIComponent(item.project)}/settings">Project controls</a>` : '<span class="small muted">Read only</span>')}</td></tr>`;
   const body=sections.map(section=>`<tbody>${grouped ? `<tr><th scope="rowgroup" colspan="6">${section.project ? `<a href="#/p/${encodeURIComponent(section.project)}/settings">${esc(section.project)}</a>` : 'App'} <span class="small muted">· ${section.items.length} ${section.items.length===1 ? 'item' : 'items'}</span></th></tr>` : ''}${section.items.map(({item,index})=>renderRow(item,index)).join('')}</tbody>`).join('');
   $('backgroundRows').innerHTML=rows.length ? `<div class="background-table"><table><thead><tr><th>Work / thread</th><th>Purpose &amp; threads</th><th>Project</th><th>Status</th><th>CPU</th><th>Action</th></tr></thead>${body}</table></div>` : '<p class="muted">No background work or Python-managed threads are visible.</p>';
   $('backgroundRows').querySelectorAll('[data-stop-background]').forEach(button=>{

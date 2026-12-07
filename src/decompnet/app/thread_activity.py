@@ -6,6 +6,10 @@ import threading
 import time
 from pathlib import Path
 
+from .. import thread_cpu, thread_status
+
+BUSY_PERCENT = 50  # a thread at least this busy shows where it is in the code
+
 
 class _MacThreadInfo(ctypes.Structure):
     # macOS SDK sys/proc_info.h: proc_threadinfo / PROC_PIDTHREADID64INFO (15).
@@ -113,6 +117,7 @@ class Sampler:
         with self.lock:
             now = time.monotonic()
             live = [t for t in threading.enumerate() if t.is_alive()]
+            frames = sys._current_frames()
             rows, updated = [], {}
             for thread in live:
                 tid = thread.native_id
@@ -128,7 +133,15 @@ class Sampler:
                             percent = 100*(cpu-old[1])/(now-old[0])
                         updated[thread] = (now,cpu,percent)
                 role, description = purpose(thread.name)
-                rows.append(dict(name=thread.name, native_id=tid, role=role, purpose=description,
-                                 cpu_percent=percent, cpu_state='unavailable' if cpu is None else 'measuring' if percent is None else 'measured'))
+                row = dict(name=thread.name, native_id=tid, role=role, purpose=description,
+                           cpu_percent=percent, cpu_state='unavailable' if cpu is None else 'measuring' if percent is None else 'measured')
+                if (status := thread_status.get(tid)) is not None:
+                    row['status'] = status
+                if percent is not None and percent >= BUSY_PERCENT and getattr(thread, 'ident', None) in frames:
+                    # Where a busy thread is in the code, so "100% for 30 minutes" says what it is doing: a code
+                    # location only (`app/twins.py:refresh`), never locals or arguments.
+                    row['where'] = thread_cpu._location(frames[thread.ident])
+                rows.append(row)
+            thread_status.prune({t.native_id for t in live if t.native_id is not None})
             self.previous = updated  # Prune finished threads; a replacement thread starts a new baseline.
             return sorted(rows,key=lambda r:(r['name'],r['native_id'] or 0))
