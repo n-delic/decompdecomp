@@ -298,6 +298,8 @@ pub struct Plan {
     pub processor: String,
     /// The project-mode plan's own block (`processor: "objdiff"`).
     pub objdiff: Option<crate::deep_objdiff::ObjdiffPlan>,
+    /// The `context_versions.version` the staged `context.h` was read from (used when committing non-matching improvements natively).
+    pub context_version: Option<i64>,
 }
 
 impl Plan {
@@ -341,6 +343,7 @@ impl Plan {
                 Some(block) if block.is_object() => Some(crate::deep_objdiff::ObjdiffPlan::from_value(block)?),
                 _ => None,
             },
+            context_version: value["context_version"].as_i64(),
         })
     }
 
@@ -551,6 +554,7 @@ pub enum Native {
 #[derive(Default)]
 pub struct Counters {
     pub native: AtomicU64,
+    pub native_improved: AtomicU64,
     pub delegated: AtomicU64,
     pub authoritative: AtomicU64,
     pub mismatches: AtomicU64,
@@ -571,6 +575,8 @@ pub struct Shared {
     records: Mutex<Records>,
     /// Where the records are written when this process writes them (`write_records_natively`): none, and the app's judge does.
     native_records: Mutex<Option<NativeRecords>>,
+    /// When set, non-matching improvements (`0 < score < best`) are committed directly in SQLite instead of waking Python.
+    native_improvements: Mutex<Option<NativeImprovements>>,
     /// The difference rows of the candidates judged natively, by the candidate's id (the search takes them with the verdict).
     rows: Mutex<HashMap<u64, Vec<[String; 3]>>>,
     /// What the candidates judged natively linked to (`Linked::output`), by the candidate's id, for the engine's output feedback.
@@ -581,6 +587,12 @@ struct NativeRecords {
     connection: rusqlite::Connection,
     function_id: i64,
     scope: String,
+}
+
+struct NativeImprovements {
+    agent_id: Option<i64>,
+    context_version: Option<i64>,
+    on_improved: Option<Arc<dyn Fn(i64, &str) + Send + Sync>>,
 }
 
 /// What the app's records of a search need from the candidates judged here (see `record`): kept in memory, sent in batches.
@@ -620,6 +632,7 @@ impl Shared {
             jobs: AtomicU64::new(0),
             counters: Counters::default(),
             native_records: Mutex::new(None),
+            native_improvements: Mutex::new(None),
             rows: Mutex::new(HashMap::new()),
             outputs: Mutex::new(HashMap::new()),
             records: Mutex::new(Records { on: false, base: String::new(), bases: HashMap::new(), outputs: HashMap::new(), pending: vec![], since: Instant::now() }),
@@ -733,6 +746,119 @@ impl Shared {
         let connection = crate::deep_records::open(db_path)?;
         *self.native_records.lock().unwrap() = Some(NativeRecords { connection, function_id, scope: scope.to_string() });
         Ok(())
+    }
+
+    /// Commit non-matching improvements (`0 < score < best`) directly in SQLite (deep_records.rs) instead of waking Python.
+    /// Applies only to ROM-mode MIPS/ARM plans (`objdiff` and exact matches always go to Python).
+    pub fn enable_native_improvements(
+        &self,
+        agent_id: Option<i64>,
+        context_version: Option<i64>,
+        on_improved: Option<Arc<dyn Fn(i64, &str) + Send + Sync>>,
+    ) {
+        if self.plan.objdiff.is_some() || !matches!(self.plan.processor.as_str(), "mips" | "arm") {
+            return;
+        }
+        let version = context_version.or(self.plan.context_version);
+        *self.native_improvements.lock().unwrap() = Some(NativeImprovements { agent_id, context_version: version, on_improved });
+    }
+
+    /// Attempt to commit a non-matching improvement (`0 < score < best`) natively in Rust.
+    /// Returns `Some(verdict)` if handled natively (improved, stale, or function no longer open), or `None` to fall back to Python.
+    fn commit_native_improvement(
+        &self,
+        source: &str,
+        linked: &Linked,
+        score: i64,
+        family: &str,
+        baseline: i64,
+        started: Instant,
+    ) -> Option<Verdict> {
+        if !linked.problems.is_empty() {
+            return None;
+        }
+        let (agent_id, context_version, on_improved) = {
+            let guard = self.native_improvements.lock().unwrap();
+            let config = guard.as_ref()?;
+            (config.agent_id, config.context_version, config.on_improved.clone())
+        };
+        let renamed;
+        let canonical = if mentions_alias(source, &self.plan.aliases) {
+            let name = self.plan.target["name"].as_str()?;
+            renamed = rename_aliases(source, &self.plan.aliases, name);
+            renamed.as_str()
+        } else {
+            source
+        };
+        // Snapshot the current base and prior output before updating `records.base`, so the trial record measures against the old best.
+        let trial_payload: Option<(Value, serde_json::Map<String, Value>)> = if !family.is_empty() {
+            let records = self.records.lock().unwrap();
+            if records.on {
+                let base = records.base.clone();
+                let prior = records.outputs.get(&base).cloned();
+                let mut bases = serde_json::Map::new();
+                if let Some(text) = records.bases.get(&base) {
+                    bases.insert(base.clone(), Value::String(text.clone()));
+                }
+                let item = json!({
+                    "source": canonical,
+                    "family": family,
+                    "base": base,
+                    "score": score,
+                    "baseline": baseline.min(1_000_000_000),
+                    "output": linked.output,
+                    "prior": prior,
+                    "elapsed_ms": started.elapsed().as_millis() as u64,
+                });
+                Some((item, bases))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let outcome = {
+            let mut guard = self.native_records.lock().unwrap();
+            let native = guard.as_mut()?;
+            let scope = native.scope.clone();
+            let function_id = native.function_id;
+            let trial = trial_payload.as_ref().map(|(item, bases)| (scope.as_str(), item, bases));
+            let imp = crate::deep_records::Improvement {
+                function_id,
+                agent_id,
+                score,
+                source: canonical,
+                context_version,
+                trial,
+            };
+            crate::deep_records::commit_improvement(&mut native.connection, &imp)
+        };
+        match outcome {
+            Ok(crate::deep_records::CommitOutcome::Improved { .. }) => {
+                self.counters.native_improved.fetch_add(1, Ordering::Relaxed);
+                self.best.fetch_min(score, Ordering::Relaxed);
+                self.new_base(canonical, Some(linked.output.clone()));
+                if let Some(callback) = on_improved {
+                    callback(score, family);
+                }
+                Some(Verdict { score: Some(score), matched: false, fatal: None })
+            }
+            Ok(crate::deep_records::CommitOutcome::Stale { current_best, .. }) => {
+                if let Some(current) = current_best {
+                    self.best.fetch_min(current, Ordering::Relaxed);
+                }
+                Some(Verdict { score: Some(score), matched: false, fatal: None })
+            }
+            Ok(crate::deep_records::CommitOutcome::NotOpen { status }) => {
+                let name = self.plan.target["name"].as_str().unwrap_or("function");
+                Some(Verdict { score: None, matched: false, fatal: Some(format!("{name} is {status}, not open any more")) })
+            }
+            Ok(crate::deep_records::CommitOutcome::Reported) => None,
+            Err(error) => {
+                eprintln!("deep judge: native improvement commit failed, delegating to app judge: {error}");
+                None
+            }
+        }
     }
 
     /// The app kept `source` as the function's best: later candidates are measured against it.
@@ -877,6 +1003,11 @@ impl Shared {
                 self.keep_rows(source, &linked.rows);
                 self.keep_output(source, &linked.output);
                 let score = if linked.exact { 0 } else { linked.score.max(1) };
+                if !linked.exact && score > 0 && score < self.best.load(Ordering::Relaxed) {
+                    if let Some(verdict) = self.commit_native_improvement(source, &linked, score, family, baseline, started) {
+                        return verdict;
+                    }
+                }
                 if linked.exact || score < self.best.load(Ordering::Relaxed) {
                     return self.authoritative_for(source, Some(linked), family);
                 }
@@ -923,8 +1054,9 @@ impl Shared {
     pub fn summary(&self) -> String {
         let c = &self.counters;
         format!(
-            "native {} judged here, {} rejected by the source check, {} did not compile, {} judged by the app (could be kept: {}, declined: {}), {} disagreements",
+            "native {} judged here ({} improved natively), {} rejected by the source check, {} did not compile, {} judged by the app (could be kept: {}, declined: {}), {} disagreements",
             c.native.load(Ordering::Relaxed),
+            c.native_improved.load(Ordering::Relaxed),
             c.rejected.load(Ordering::Relaxed),
             c.failed.load(Ordering::Relaxed),
             c.authoritative.load(Ordering::Relaxed) + c.delegated.load(Ordering::Relaxed),
@@ -1179,6 +1311,7 @@ mod tests {
             cplusplus_retry: false,
             processor: "mips".into(),
             objdiff: None,
+            context_version: None,
         }
     }
 
@@ -1548,5 +1681,75 @@ mod tests {
         assert_eq!(GCC2_MANGLED.captures("func_00123456__4CPedi").map(|m| m[1].to_string()).as_deref(), Some("func_00123456"));
         assert!(known("D_80012340") && known("func_80028380_overlay_001") && !known("$LC0") && !known("_LC0"));
         assert!(MANGLED.is_match("func_00123456__4CPedi") && !MANGLED.is_match("__gnu_compiled_c") && !MANGLED.is_match("func_00123456"));
+    }
+
+    #[test]
+    fn native_improvement_commits_without_waking_recorder_while_exact_match_still_calls_recorder() {
+        let stage = scratch("native-imp");
+        let answer = Verdict { score: Some(0), matched: true, fatal: None };
+        let (shared, recorder) = fake(&stage, Box::new(|_| Err("no".into())), answer.clone(), Some(100));
+        let db = stage.join("project.sqlite3");
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE text_payloads(hash TEXT PRIMARY KEY, payload BLOB NOT NULL, raw_bytes INTEGER NOT NULL);
+                 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE context_versions(project_id INTEGER, version INTEGER, header TEXT, PRIMARY KEY(project_id, version));
+                 CREATE TABLE functions(
+                     id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, name TEXT NOT NULL, n_insns INTEGER,
+                     status TEXT NOT NULL DEFAULT 'open', best_score INTEGER, best_source TEXT, best_agent_id INTEGER,
+                     attempts INTEGER NOT NULL DEFAULT 0, last_checked REAL, last_improved REAL
+                 );
+                 CREATE TABLE attempts(
+                     id INTEGER PRIMARY KEY, function_id INTEGER, agent_id INTEGER, score INTEGER, compiled INTEGER,
+                     context_version INTEGER, source TEXT, source_hash TEXT, source_digest TEXT, created_at REAL,
+                     via TEXT, handoff_inputs TEXT, diff_digest TEXT, score_before INTEGER, score_improved INTEGER, steering TEXT
+                 );
+                 INSERT INTO context_versions VALUES(1, 2, '/* h */');
+                 INSERT INTO functions(id, project_id, name, n_insns, status, best_score, best_source, attempts)
+                 VALUES(7, 1, 'f', 10, 'open', 100, 'int f(void) { return 0; }', 0);",
+            )
+            .unwrap();
+        }
+        let notices = Arc::new(Mutex::new(Vec::<(i64, String)>::new()));
+        let notices_cb = Arc::clone(&notices);
+        shared.keep_records("int f(void) { return 0; }");
+        shared.write_records_natively(&db, 7, "scope-1").unwrap();
+        shared.enable_native_improvements(
+            Some(9),
+            Some(2),
+            Some(Arc::new(move |score, family| notices_cb.lock().unwrap().push((score, family.to_string())))),
+        );
+
+        // Non-matching improvement (0 < 40 < 100): committed natively, recorder NEVER called!
+        let linked = Linked { exact: false, score: 40, output: "rs1:imp".into(), rows: vec![], problems: vec![] };
+        let verdict = shared
+            .commit_native_improvement("int f(void) { return 5; }", &linked, 40, "reorder", 100, Instant::now())
+            .expect("handled natively");
+        assert_eq!(verdict, Verdict { score: Some(40), matched: false, fatal: None });
+        assert!(recorder.seen.lock().unwrap().is_empty(), "recorder must not be woken for non-matching improvement");
+        assert_eq!(shared.best(), Some(40));
+        assert_eq!(shared.counters.native_improved.load(Ordering::Relaxed), 1);
+        assert_eq!(notices.lock().unwrap().as_slice(), &[(40, "reorder".to_string())]);
+        // records.base was updated to the new source
+        assert_eq!(shared.records.lock().unwrap().base, sha("int f(void) { return 5; }"));
+        // DB has the new best_score and attempt
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let (db_best, db_agent): (i64, i64) =
+            conn.query_row("SELECT best_score, best_agent_id FROM functions WHERE id=7", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((db_best, db_agent), (40, 9));
+
+        // Link problems -> declined by commit_native_improvement (falls back to recorder)
+        let bad_link = Linked { exact: false, score: 20, output: "rs1:p".into(), rows: vec![], problems: vec!["unresolved sym".into()] };
+        assert!(shared.commit_native_improvement("int f(void) { return 6; }", &bad_link, 20, "swap", 40, Instant::now()).is_none());
+
+        // Exact match (score == 0) -> still goes to recorder!
+        let exact = Linked { exact: true, score: 0, output: "rs1:exact".into(), rows: vec![], problems: vec![] };
+        let match_verdict = shared.authoritative_for("int f(void) { return 7; }", Some(exact), "swap");
+        assert_eq!(match_verdict, answer);
+        assert_eq!(recorder.seen.lock().unwrap().as_slice(), &["int f(void) { return 7; }"]);
+
+        let _ = std::fs::remove_dir_all(&stage);
     }
 }

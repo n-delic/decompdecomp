@@ -110,10 +110,12 @@ def _supports(exe):
             _PROBED[key + '#rank'] = _PROBED[key] and '--rank-immediates' in text
             _PROBED[key + '#objdiff'] = _PROBED[key + '#native'] and '--draft-source' in text and 'objdiff' in text
             _PROBED[key + '#extend'] = _PROBED[key] and '--extend-minutes' in text
+            _PROBED[key + '#native_improvements'] = _PROBED[key + '#records'] and '--improvement-agent' in text
         except (OSError, subprocess.SubprocessError):
             _PROBED[key] = _PROBED[key + '#native'] = _PROBED[key + '#all_repairs'] = _PROBED[key + '#records'] = False
             _PROBED[key + '#seeds'] = _PROBED[key + '#arm'] = _PROBED[key + '#expand'] = _PROBED[key + '#rank'] = False
             _PROBED[key + '#trials'] = _PROBED[key + '#climb'] = _PROBED[key + '#objdiff'] = _PROBED[key + '#extend'] = False
+            _PROBED[key + '#native_improvements'] = False
             _probe_failed(key)
     return _PROBED[key]
 
@@ -728,6 +730,11 @@ def host_judge_enabled():
     return os.environ.get('DECOMP_RUST_HOST_JUDGE', '').strip().lower() not in DISABLED
 
 
+def native_improvements_enabled():
+    """`DECOMP_RUST_NATIVE_IMPROVEMENTS=off` routes non-matching improvements (`0 < score < best`) back through Python's judge."""
+    return os.environ.get('DECOMP_RUST_NATIVE_IMPROVEMENTS', '').strip().lower() not in DISABLED
+
+
 def _host_judge_supported(exe):
     """Whether this gateway's `deep-lanes` routes judge/records/parity requests back over stdio (`judge_reply`), avoiding
     per-function `deep_judge_worker` Python processes."""
@@ -1275,6 +1282,13 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
                     command += ['--records-scope', scope]
                     judge_argv.append('--shared-history')  # the child writes records too: this judge keeps no stale copy of the history
                     shared_history = True
+                    if (slug not in getattr(net, 'links', ()) and native_improvements_enabled()
+                            and _PROBED.get(str(exe) + '#native_improvements')):
+                        try:
+                            imp_agent, _ = net.local_agent(f"permuter-{fn['id']}")
+                            command += ['--improvement-agent', str(imp_agent.id)]
+                        except NetworkError:
+                            pass
                 if trial_scope := _trial_scope(exe, net, fn):
                     command += ['--trial-scope', trial_scope]
         state['judge'] = 'native' if native is not None else 'app'
@@ -1309,7 +1323,8 @@ def _run_child(net, slug, name, minutes, max_variants, function_log, compiler_pr
             return NetJudge(net, slug, name, shared_history=shared_history)
 
         process = _start(exe, command, environment, judge=make_judge, net=net)
-        _loop(process, process.events, process.errors, state, function_log, minutes, max_variants, started)
+        _loop(process, process.events, process.errors, state, function_log, minutes, max_variants, started,
+              on_improved=lambda _event: _on_native_improved(net, slug, fn['id']))
         result = _result(net, slug, name, fn, state, function_log, started)
         _room_note(net, slug, name, fn, result, function_log)
         return result
@@ -1352,7 +1367,15 @@ def _hung(function_log, errors, state, quiet):
         report({'phase': 'rust search stopped', 'current_family': f'hung: no report for {quiet:.0f} s', 'engine': 'rust'})
 
 
-def _loop(process, events, errors, state, function_log, minutes, max_variants, started):
+def _on_native_improved(net, slug, function_id):
+    """Advisory hook when Rust commits a non-matching improvement directly in SQLite: notify cascades without blocking search."""
+    try:
+        net.on_improvement(net.project_row(slug, sync=False), function_id)
+    except Exception:  # noqa: BLE001 - advisory hook must never interrupt a search
+        log.debug('rust permuter: on_improvement hook failed for %s (%s)', slug, function_id, exc_info=True)
+
+
+def _loop(process, events, errors, state, function_log, minutes, max_variants, started, *, on_improved=None):
     """Read the child's reports until it says `done`, the budget plus grace runs out, or Stop. The budget is what the child says it has now
     (`state['budget_s']`, `state['limit']`): a verified improvement earns the whole budget again (extend_arguments), and neither the card
     nor the deadline here may keep showing the budget the search started with."""
@@ -1421,6 +1444,9 @@ def _loop(process, events, errors, state, function_log, minutes, max_variants, s
             state['budget_s'] = float(event.get('budget_s') or state['budget_s'])
             function_log(f"Budget extended after an improvement (best {event.get('best')}): up to {state['limit']:,} candidates, "
                          f"{float(event.get('added_s') or 0):.0f} more seconds (extension {state['extensions']}).")
+        elif kind == 'improved':
+            if on_improved is not None:
+                on_improved(event)
         elif kind == 'match':
             state['match'] = event
         elif kind == 'done':

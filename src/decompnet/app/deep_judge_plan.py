@@ -106,7 +106,8 @@ def prepare(net, slug, name, profile=None):
     reason = _unnative_invocation(mode, invocation)
     if reason:
         return _declined(reason)
-    header = net._context(proj['id'], fn['unit'])['header']
+    ctx = net._context(proj['id'], fn['unit'])
+    header = ctx['header']
     if header.startswith(compiler.DONOR_UNIT_HEADER):
         return _declined('a donor unit')
     symbols = net.symbols(proj['id'])
@@ -159,6 +160,7 @@ def prepare(net, slug, name, profile=None):
             'max_bytes': compiler.MAX_SOURCE_BYTES,
             # the toolchain compiles C++ too: a C source that fails to compile is retried as C++ by the app (compiler.build)
             'cplusplus_retry': bool(invocation.cplusplus and invocation.source_extension == 'c'),
+            'context_version': int(ctx['version']) if ctx and ctx['version'] is not None else 0,
         }
         path = stage / 'plan.json'
         path.write_text(json.dumps(plan), encoding='utf-8')

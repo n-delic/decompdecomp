@@ -1093,6 +1093,8 @@ struct Args {
     /// `--extend-minutes` / `--extend-variants`: the whole budget the caller was given before its first moves; with both, a verified
     /// improvement earns it again (`grant`). Absent: the budget never grows.
     extend: Option<(f64, u64)>,
+    /// `--improvement-agent N`: `agents.id` for `permuter-<id>` when committing non-matching improvements directly from Rust.
+    improvement_agent: Option<i64>,
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
@@ -1162,6 +1164,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             (None, None) => None,
             _ => return Err("--extend-minutes and --extend-variants go together".into()),
+        },
+        improvement_agent: match found.get("improvement-agent") {
+            Some(text) => Some(text.parse::<i64>().map_err(|_| format!("--improvement-agent is not an integer: {text}"))?),
+            None => None,
         },
     })
 }
@@ -1252,8 +1258,14 @@ pub fn serve(args: &[String]) -> i32 {
     run(&args, &out, &stop)
 }
 
+fn native_improvements_enabled() -> bool {
+    std::env::var("DECOMP_RUST_NATIVE_IMPROVEMENTS")
+        .map(|value| !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+        .unwrap_or(true)
+}
+
 /// `--judge rust`: one shared native judge (compile, link, score here) with the app's judge behind it for what could be kept.
-fn native_judges(args: &Args, argv: Option<&[String]>, host_judge: Option<Arc<dyn Judge>>, function: &FunctionRow) -> Result<Vec<Arc<dyn Judge>>, String> {
+fn native_judges(args: &Args, argv: Option<&[String]>, host_judge: Option<Arc<dyn Judge>>, function: &FunctionRow, out: &Out) -> Result<Vec<Arc<dyn Judge>>, String> {
     let recorder: Arc<dyn Judge> = match host_judge {
         Some(judge) => judge,
         None => {
@@ -1263,6 +1275,7 @@ fn native_judges(args: &Args, argv: Option<&[String]>, host_judge: Option<Arc<dy
     };
     let path = args.judge_plan.as_deref().ok_or("--judge rust needs --judge-plan <file>")?;
     let plan = crate::deep_judge::Plan::load(std::path::Path::new(path))?;
+    let rom_native = plan.objdiff.is_none() && matches!(plan.processor.as_str(), "mips" | "arm");
     let link = crate::deep_judge::Shared::rom_linker(&plan)?;
     let shared = crate::deep_judge::Shared::new(plan, link, recorder, function.best_score);
     if std::env::var("DECOMP_DEEP_JUDGE_RECORDS").map_or(true, |value| value != "off") {
@@ -1270,8 +1283,23 @@ fn native_judges(args: &Args, argv: Option<&[String]>, host_judge: Option<Arc<dy
             shared.keep_records(base);
             if let Some(scope) = &args.records_scope {
                 // written here, in the project's own database, with the app's writer lock (deep_records.rs)
-                if let Err(error) = shared.write_records_natively(std::path::Path::new(&args.project_db), function.id, scope) {
-                    eprintln!("deep judge: records go through the app's judge instead: {error}");
+                match shared.write_records_natively(std::path::Path::new(&args.project_db), function.id, scope) {
+                    Ok(()) => {
+                        if rom_native && native_improvements_enabled() {
+                            let emit_out = Arc::clone(out);
+                            let fid = function.id;
+                            shared.enable_native_improvements(
+                                args.improvement_agent,
+                                None,
+                                Some(Arc::new(move |score: i64, family: &str| {
+                                    emit(&emit_out, json!({"type": "improved", "function_id": fid, "score": score, "family": family}));
+                                })),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("deep judge: records go through the app's judge instead: {error}");
+                    }
                 }
             }
         }
@@ -1280,7 +1308,7 @@ fn native_judges(args: &Args, argv: Option<&[String]>, host_judge: Option<Arc<dy
 }
 
 /// What `deep-permute --help` prints. The app's supervisor (app/rust_permuter.py) runs it to learn that this gateway can search.
-const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--extend-minutes F --extend-variants N] [--seed-candidates <JSON file of {family, source, expand?}> (expand: {call, args, limit, climb?, skip?, prefix?})] [--rank-immediates <0x..,0x..>] [--draft-source <file: the function's current definition, for a project-mode function>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>] [--trial-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm, objdiff";
+const USAGE: &str = "usage: decomp-mcp-gateway deep-permute --project-db <project .sqlite3> --function <id|name> --minutes <f> --max-variants <n> --profile <n> [--seed N] [--workers N] [--search-profile default|all_repairs] [--extend-minutes F --extend-variants N] [--seed-candidates <JSON file of {family, source, expand?}> (expand: {call, args, limit, climb?, skip?, prefix?})] [--rank-immediates <0x..,0x..>] [--draft-source <file: the function's current definition, for a project-mode function>] (--judge-argv '<JSON array>' [--judge rust --judge-plan <file> [--records-scope <hash>] [--improvement-agent N] [--trial-scope <hash>]] | --judge-target <file> [--judge-delay-ms N])\njudge plans: mips, arm, objdiff";
 
 pub fn run(args: &[String], out: &Out, stop: &Arc<AtomicBool>) -> i32 {
     run_with_judge(args, out, stop, None)
@@ -1317,7 +1345,7 @@ pub fn run_with_judge(args: &[String], out: &Out, stop: &Arc<AtomicBool>, host_j
         return fail(format!("{} has no draft to search from", function.name));
     };
     let judges: Result<Vec<Arc<dyn Judge>>, String> = match (&args.judge_argv, &args.judge_target, host_judge) {
-        (argv, _, host) if args.judge.as_deref() == Some("rust") => native_judges(&args, argv.as_deref(), host, &function),
+        (argv, _, host) if args.judge.as_deref() == Some("rust") => native_judges(&args, argv.as_deref(), host, &function, out),
         (_, Some(path), _) => std::fs::read_to_string(path)
             .map(|target| (0..args.workers).map(|_| Arc::new(TargetJudge::new(&target, Duration::from_millis(args.judge_delay_ms))) as Arc<dyn Judge>).collect())
             .map_err(|error| format!("cannot read --judge-target {path}: {error}")),

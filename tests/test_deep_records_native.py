@@ -189,3 +189,116 @@ def test_the_app_and_two_children_writing_the_same_function_lose_nothing(tmp_pat
     effects, history = snapshot(net)
     assert effects[0]['attempted'] == 90 and effects[0]['worse'] == 90
     assert len(json.loads(history)['history']) == 24
+
+
+def _improvement_snapshot(net):
+    fn = net._function('f0', 'game')
+    store = net.project_store(fn['project_id'])
+    fn_row = dict(store.one(
+        'SELECT status, best_score, best_source, best_agent_id, attempts FROM main.functions WHERE id=?', fn['id']))
+    if isinstance(fn_row['best_source'], bytes):
+        fn_row['best_source'] = ('blob', fn_row['best_source'].hex())
+    attempts = [dict(r) for r in store.all(
+        'SELECT function_id, agent_id, score, compiled, context_version, source, source_hash, source_digest, '
+        'via, handoff_inputs, diff_digest, score_before, score_improved, steering '
+        'FROM main.attempts WHERE function_id=? ORDER BY id', fn['id'])]
+    payloads = {}
+    for r in store.all('SELECT hash, payload, raw_bytes FROM text_payloads ORDER BY hash'):
+        import zlib
+        payloads[r['hash']] = (r['raw_bytes'], zlib.decompress(r['payload']).decode('utf-8'))
+    dirty = store.one('SELECT functions FROM progress_dirty WHERE project_id=?', fn['project_id'])
+    return fn_row, attempts, payloads, bool(dirty and dirty['functions'])
+
+
+def test_native_improvement_commit_matches_network_record_for_small_and_large_sources(tmp_path):
+    """Differential test: Rust `commit_improvement` writes the exact same `attempts`, `text_payloads`, `functions`,
+    and `progress_dirty` state as `Network._record(..., matched=False, via='permuter')`."""
+    python = project(tmp_path, 'imp-py', BASE)
+    rust = project(tmp_path, 'imp-rs', BASE)
+    # Mark both projects as ROM mode so `progress_dirty` triggers fire identically.
+    for net in (python, rust):
+        with net.store.tx() as db:
+            db.execute("UPDATE projects SET config=? WHERE slug='game'", (json.dumps({'kind': 'rom', 'platform': 'n64'}),))
+            db.execute("INSERT OR IGNORE INTO context_versions(project_id, version, header) VALUES(1, 3, '/* ctx */')")
+            db.execute("UPDATE functions SET n_insns=10 WHERE name='f0'")
+    py_agent, _ = python.local_agent('permuter-1')
+    rs_agent, _ = rust.local_agent('permuter-1')
+    assert py_agent.id == rs_agent.id
+
+    small = 'int f0(void) {\n    return 2;\n}\n'
+    large = 'int f0(void) {\n' + ('    int x = 1;\n' * 50) + '    return 3;\n}\n'
+    assert len(large.encode()) >= 512
+
+    for score, source in ((300, small), (120, large), (250, 'int f0(void) {\n    return 9;\n}\n')):
+        py_fn = python._function('f0', 'game')
+        python._record(py_fn, py_agent, score, source, 3, matched=False, via='permuter')
+
+        rs_fn = rust._function('f0', 'game')
+        reply = run_rust(json.dumps({
+            'cmd': 'commit_improvement',
+            'db': rust.project_store(rs_fn['project_id']).path,
+            'function': rs_fn['id'],
+            'agent_id': rs_agent.id,
+            'score': score,
+            'source': source,
+            'context_version': 3,
+        }))
+        expected_outcome = 'stale' if score == 250 else 'improved'
+        assert reply['outcome'] == expected_outcome, reply
+
+    py_fn_row, py_attempts, py_payloads, py_dirty = _improvement_snapshot(python)
+    rs_fn_row, rs_attempts, rs_payloads, rs_dirty = _improvement_snapshot(rust)
+    assert rs_fn_row == py_fn_row
+    assert rs_fn_row['best_score'] == 120
+    assert rs_fn_row['best_source'] == ('blob', sha(large))
+    assert rs_attempts == py_attempts
+    assert [a['score_improved'] for a in rs_attempts] == [1, 1, 0]
+    assert rs_payloads == py_payloads
+    assert sha(large) in rs_payloads
+    assert rs_dirty == py_dirty is True
+
+    # Concurrent match guard: once matched, Rust refuses to overwrite and writes no attempt.
+    rs_fn = rust._function('f0', 'game')
+    with rust.project_store(rs_fn['project_id']).tx() as db:
+        db.execute("UPDATE functions SET status='matched', best_score=0 WHERE id=?", (rs_fn['id'],))
+    reply = run_rust(json.dumps({
+        'cmd': 'commit_improvement',
+        'db': rust.project_store(rs_fn['project_id']).path,
+        'function': rs_fn['id'],
+        'agent_id': rs_agent.id,
+        'score': 10,
+        'source': 'int f0(void) {\n    return 4;\n}\n',
+        'context_version': 3,
+    }))
+    assert reply == {'outcome': 'not_open', 'status': 'matched'}
+    assert len(_improvement_snapshot(rust)[1]) == 3
+
+
+def test_native_improvements_opt_out_and_improved_event_hook(monkeypatch):
+    import queue
+    import time
+
+    from decompnet.app import rust_permuter
+    monkeypatch.delenv('DECOMP_RUST_NATIVE_IMPROVEMENTS', raising=False)
+    assert rust_permuter.native_improvements_enabled() is True
+    for off in ('0', 'off', 'false', 'no', 'OFF'):
+        monkeypatch.setenv('DECOMP_RUST_NATIVE_IMPROVEMENTS', off)
+        assert rust_permuter.native_improvements_enabled() is False
+
+    # _loop handles non-blocking `improved` events without error and fires `on_improved`.
+    events = queue.Queue()
+    events.put({'type': 'improved', 'function_id': 7, 'score': 40, 'family': 'reorder'})
+    events.put({'type': 'done', 'reason': 'exhausted', 'tried': 5, 'compiled': 5, 'best': 40, 'message': ''})
+    seen = []
+
+    class DummyLog:
+        def __call__(self, text):
+            pass
+
+        def check_cancel(self):
+            pass
+
+    state = {'tried': 0, 'best': 100, 'match': None, 'done': None, 'started': True, 'extensions': 0}
+    rust_permuter._loop(None, events, [], state, DummyLog(), 1.0, 50, time.monotonic(), on_improved=seen.append)
+    assert seen == [{'type': 'improved', 'function_id': 7, 'score': 40, 'family': 'reorder'}]
+    assert state['done']['reason'] == 'exhausted'

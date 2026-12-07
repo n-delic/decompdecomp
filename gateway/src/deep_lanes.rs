@@ -20,6 +20,7 @@
 //!           {"type":"judge","ident":N,"req_id":R,"source":".."[,"family":".."]}    ask the host to judge one candidate (answered by `judge_reply`)
 //!           {"type":"records","ident":N,"req_id":R,"items":[..],"bases":{..}}      ask the host to write a batch of records (answered by `judge_reply`)
 //!           {"type":"parity","ident":N,"source":"..","native":S,"app":A|null}      advisory parity note (no reply)
+//!           {"type":"improved","ident":N,"function_id":F,"score":S,"family":".."} non-blocking notice of a native improvement commit
 //!           {"type":"ended","ident":N,"code":C}                           the turn's thread finished (always after its `done`)
 //!           {"type":"frontier","ident":N,"selected_indices":[..]} or {"type":"frontier","ident":N,"error":"..."}
 //!           {"type":"weights","ident":N,"factors":{family: factor}} or {"type":"weights","ident":N,"error":"..."}

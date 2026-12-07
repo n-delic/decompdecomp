@@ -356,6 +356,202 @@ pub fn open(db_path: &Path) -> Result<Connection, String> {
     Ok(connection)
 }
 
+/// `large_text_storage.MIN_BYTES`: texts of at least this many UTF-8 bytes are stored in `text_payloads`.
+pub const LARGE_TEXT_MIN_BYTES: usize = 512;
+
+/// One non-matching improvement (`0 < score < best_score`) to commit directly in the project's database.
+pub struct Improvement<'a> {
+    pub function_id: i64,
+    pub agent_id: Option<i64>,
+    pub score: i64,
+    pub source: &'a str,
+    pub context_version: Option<i64>,
+    /// Optional trial record `(scope, item, bases)` to commit in the same transaction (`repair_input_effects` + output history).
+    pub trial: Option<(&'a str, &'a Value, &'a Map<String, Value>)>,
+}
+
+/// What `commit_improvement` did in the project database.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CommitOutcome {
+    /// Committed the attempt and updated `functions.best_score` / `best_source`.
+    Improved { attempt_id: i64, score_before: Option<i64> },
+    /// Another writer already beat or tied this score: attempt was recorded, `functions.best_*` was NOT overwritten.
+    Stale { attempt_id: i64, current_best: Option<i64> },
+    /// Function is no longer `open` (e.g. concurrently matched): nothing was written.
+    NotOpen { status: String },
+    /// Candidate is in `candidate-quality:<id>` pending review: nothing was written (caller should delegate to Python).
+    Reported,
+}
+
+fn sha_bytes(text: &str) -> Vec<u8> {
+    Sha256::digest(text.as_bytes()).to_vec()
+}
+
+fn pack_payload(text: &str) -> Result<Vec<u8>, String> {
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+    let bytes = text.as_bytes();
+    let level = if bytes.len() > 1024 * 1024 { Compression::new(1) } else { Compression::default() };
+    let mut encoder = ZlibEncoder::new(Vec::new(), level);
+    encoder.write_all(bytes).map_err(|error| error.to_string())?;
+    encoder.finish().map_err(|error| error.to_string())
+}
+
+fn has_sqlite_object(tx: &rusqlite::Transaction, kind: &str, name: &str) -> Result<bool, String> {
+    tx.query_row("SELECT 1 FROM sqlite_master WHERE type=?1 AND name=?2", params![kind, name], |_| Ok(true))
+        .optional()
+        .map_err(|error| error.to_string())
+        .map(|found| found.unwrap_or(false))
+}
+
+fn has_column(tx: &rusqlite::Transaction, table: &str, column: &str) -> Result<bool, String> {
+    let mut stmt = tx.prepare(&format!("PRAGMA table_info({table})")).map_err(|error| error.to_string())?;
+    let mut rows = stmt.query([]).map_err(|error| error.to_string())?;
+    while let Some(row) = rows.next().map_err(|error| error.to_string())? {
+        if row.get::<_, String>(1).map_err(|error| error.to_string())? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn is_reported_source(tx: &rusqlite::Transaction, function_id: i64, source_digest: &str) -> Result<bool, String> {
+    if !has_sqlite_object(tx, "table", "settings")? {
+        return Ok(false);
+    }
+    let key = format!("candidate-quality:{function_id}");
+    let saved: Option<String> = tx
+        .query_row("SELECT value FROM settings WHERE key=?1", params![key], |row| row.get(0))
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let Some(value) = saved.and_then(|text| serde_json::from_str::<Value>(&text).ok()) else { return Ok(false) };
+    Ok(value.as_array().into_iter().flatten().any(|report| {
+        report["source_hash"].as_str() == Some(source_digest)
+            && report.get("review").and_then(Value::as_str).unwrap_or("pending") == "pending"
+    }))
+}
+
+fn store_text_payload(tx: &rusqlite::Transaction, text: &str, digest_hex: &str) -> Result<(), String> {
+    let packed = pack_payload(text)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO text_payloads(hash, payload, raw_bytes) VALUES(?1, ?2, ?3)",
+        params![digest_hex, packed, text.len() as i64],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Commit a non-matching improvement (`0 < score < best_score`) directly in the project's SQLite database behind `writer_gate.py`'s
+/// `flock` (`BEGIN IMMEDIATE`), matching `Network._record(..., matched=False, via="permuter")` for a non-room ROM-mode function.
+///
+/// Never overwrites a better/equal `best_score` or a non-`open` (e.g. concurrently matched) function. When the app's packing triggers
+/// (`pack_attempts_insert`, `large_functions_best_source_update`) are present they populate `text_payloads`, `payload_links`,
+/// `history_revisions` and `progress_dirty` automatically; when absent on a minimal schema with `text_payloads`, this function packs
+/// texts of >= 512 bytes directly using the same SHA-256 + zlib format.
+pub fn commit_improvement(connection: &mut Connection, imp: &Improvement<'_>) -> Result<CommitOutcome, String> {
+    if imp.score <= 0 {
+        return Err("commit_improvement is only for non-matching improvements (score > 0)".into());
+    }
+    let _gate = match connection.path() {
+        Some(path) if !path.is_empty() => Some(Gate::hold(Path::new(path))?),
+        _ => None,
+    };
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+    let (_project_id, status, score_before, n_insns): (i64, String, Option<i64>, Option<i64>) = transaction
+        .query_row("SELECT project_id, status, best_score, n_insns FROM functions WHERE id=?1", params![imp.function_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .optional()
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("function {} was not found", imp.function_id))?;
+    if status != "open" {
+        return Ok(CommitOutcome::NotOpen { status });
+    }
+    let source_digest = sha(imp.source);
+    if is_reported_source(&transaction, imp.function_id, &source_digest)? {
+        return Ok(CommitOutcome::Reported);
+    }
+    let context_version = imp.context_version.unwrap_or(0);
+    // Record trial evidence BEFORE updating `functions.best_source` so a fallback base lookup still reads the prior best.
+    if let Some((scope, item, bases)) = imp.trial {
+        write_in_tx(&transaction, imp.function_id, scope, std::slice::from_ref(item), bases)?;
+    }
+    let timestamp = now();
+    let has_text_payloads = has_sqlite_object(&transaction, "table", "text_payloads")?;
+    let has_fn_trigger = has_sqlite_object(&transaction, "trigger", "large_functions_best_source_update")?;
+    let has_attempt_trigger = has_sqlite_object(&transaction, "trigger", "pack_attempts_insert")?;
+
+    transaction
+        .execute("UPDATE functions SET attempts=attempts+1, last_checked=?1 WHERE id=?2", params![timestamp, imp.function_id])
+        .map_err(|error| error.to_string())?;
+
+    let under_ceiling = i64::from(imp.score < n_insns.unwrap_or(0) * 100);
+    let improved = if !has_fn_trigger && has_text_payloads && imp.source.len() >= LARGE_TEXT_MIN_BYTES {
+        store_text_payload(&transaction, imp.source, &source_digest)?;
+        let digest_blob = sha_bytes(imp.source);
+        transaction
+            .execute(
+                "UPDATE functions SET best_score=?1, best_source=?2, best_agent_id=?3, \
+                 last_improved=CASE WHEN ?4 THEN ?5 ELSE last_improved END \
+                 WHERE id=?6 AND status='open' AND (best_source IS NULL OR best_score IS NULL OR best_score > ?7)",
+                params![imp.score, digest_blob, imp.agent_id, under_ceiling, timestamp, imp.function_id, imp.score],
+            )
+            .map_err(|error| error.to_string())?
+            > 0
+    } else {
+        transaction
+            .execute(
+                "UPDATE functions SET best_score=?1, best_source=?2, best_agent_id=?3, \
+                 last_improved=CASE WHEN ?4 THEN ?5 ELSE last_improved END \
+                 WHERE id=?6 AND status='open' AND (best_source IS NULL OR best_score IS NULL OR best_score > ?7)",
+                params![imp.score, imp.source, imp.agent_id, under_ceiling, timestamp, imp.function_id, imp.score],
+            )
+            .map_err(|error| error.to_string())?
+            > 0
+    };
+
+    let improved_flag = i64::from(improved);
+    if !has_attempt_trigger && has_text_payloads && has_column(&transaction, "attempts", "source_hash")? {
+        store_text_payload(&transaction, imp.source, &source_digest)?;
+        if has_column(&transaction, "attempts", "source_digest")? {
+            transaction
+                .execute(
+                    "INSERT INTO attempts(function_id,agent_id,score,compiled,context_version,source,source_hash,source_digest,\
+                     created_at,via,handoff_inputs,diff_digest,score_before,score_improved,steering) \
+                     VALUES(?1,?2,?3,1,?4,NULL,?5,?6,?7,'permuter',NULL,NULL,?8,?9,NULL)",
+                    params![imp.function_id, imp.agent_id, imp.score, context_version, source_digest, source_digest, timestamp, score_before, improved_flag],
+                )
+                .map_err(|error| error.to_string())?;
+        } else {
+            transaction
+                .execute(
+                    "INSERT INTO attempts(function_id,agent_id,score,compiled,context_version,source,source_hash,\
+                     created_at,via,handoff_inputs,diff_digest,score_before,score_improved,steering) \
+                     VALUES(?1,?2,?3,1,?4,NULL,?5,?6,'permuter',NULL,NULL,?7,?8,NULL)",
+                    params![imp.function_id, imp.agent_id, imp.score, context_version, source_digest, timestamp, score_before, improved_flag],
+                )
+                .map_err(|error| error.to_string())?;
+        }
+    } else {
+        transaction
+            .execute(
+                "INSERT INTO attempts(function_id,agent_id,score,compiled,context_version,source,\
+                 created_at,via,handoff_inputs,diff_digest,score_before,score_improved,steering) \
+                 VALUES(?1,?2,?3,1,?4,?5,?6,'permuter',NULL,NULL,?7,?8,NULL)",
+                params![imp.function_id, imp.agent_id, imp.score, context_version, imp.source, timestamp, score_before, improved_flag],
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    let attempt_id = transaction.last_insert_rowid();
+    transaction.commit().map_err(|error| error.to_string())?;
+    if improved {
+        Ok(CommitOutcome::Improved { attempt_id, score_before })
+    } else {
+        Ok(CommitOutcome::Stale { attempt_id, current_best: score_before })
+    }
+}
+
 /// Write `items` ({source, family, base, score, baseline, output, prior, elapsed_ms}) as `deep_records.write` does, and return how
 /// many were recorded. `bases`: {sha256: text} of the sources the items were measured against; a base not given is the function's saved
 /// best source (read inside the transaction, so a best the app kept meanwhile is the one used).
@@ -368,10 +564,19 @@ pub fn write(connection: &mut Connection, function_id: i64, scope: &str, items: 
         _ => None,
     };
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+    let written = write_in_tx(&transaction, function_id, scope, items, bases)?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(written)
+}
+
+fn write_in_tx(transaction: &rusqlite::Transaction, function_id: i64, scope: &str, items: &[Value], bases: &Map<String, Value>) -> Result<usize, String> {
+    if items.is_empty() {
+        return Ok(0);
+    }
     // The saved best, resolved as the app's views resolve it: plain text, or the hash of a payload in `text_payloads`.
     let fallback: String = transaction
         .query_row("SELECT best_source FROM functions WHERE id=?", params![function_id], |row| {
-            Ok(crate::native::stored_text(&transaction, row.get_ref(0)?).flatten())
+            Ok(crate::native::stored_text(transaction, row.get_ref(0)?).flatten())
         })
         .optional()
         .map_err(|error| error.to_string())?
@@ -397,7 +602,7 @@ pub fn write(connection: &mut Connection, function_id: i64, scope: &str, items: 
         if score.is_some_and(|score| score > 0) {
             if let Some(output) = output {
                 if history.is_none() {
-                    history = Some(load_history(&transaction, function_id, scope)?);
+                    history = Some(load_history(transaction, function_id, scope)?);
                 }
                 let list = history.as_mut().unwrap();
                 list.retain(|entry| entry[0] != digest);
@@ -455,7 +660,6 @@ pub fn write(connection: &mut Connection, function_id: i64, scope: &str, items: 
             .execute("INSERT OR REPLACE INTO settings VALUES(?,?)", params![history_key(function_id), history_json(scope, &list)])
             .map_err(|error| error.to_string())?;
     }
-    transaction.commit().map_err(|error| error.to_string())?;
     Ok(written)
 }
 
@@ -483,8 +687,11 @@ fn load_history(connection: &Connection, function_id: i64, scope: &str) -> Resul
     Ok(out)
 }
 
-/// `decomp-mcp-gateway deep-records`: one JSON object on stdin `{db, function, scope, items, bases}`; writes them, prints `{"written": n}`.
-/// The differential test drives this; the search process calls `write` directly.
+/// `decomp-mcp-gateway deep-records`: one JSON object on stdin:
+/// - `{db, function, scope, items, bases}` -> writes trial records, prints `{"written": n}`
+/// - `{"cmd": "commit_improvement", db, function, agent_id?, score, source, context_version?, scope?, item?, bases?}` ->
+///   commits a non-matching improvement natively, prints `{"outcome": "improved"|"stale"|"not_open"|"reported", ...}`.
+/// The differential tests drive this; the search process calls `write` and `commit_improvement` directly.
 pub fn serve() -> i32 {
     let mut text = String::new();
     if std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).is_err() {
@@ -497,6 +704,44 @@ pub fn serve() -> i32 {
             return 2;
         }
     };
+    if request["cmd"].as_str() == Some("commit_improvement") {
+        let result = (|| -> Result<Value, String> {
+            let mut connection = open(Path::new(request["db"].as_str().ok_or("`db` is missing")?))?;
+            let function_id = request["function"].as_i64().ok_or("`function` is missing")?;
+            let score = request["score"].as_i64().ok_or("`score` is missing")?;
+            let source = request["source"].as_str().ok_or("`source` is missing")?;
+            let agent_id = request["agent_id"].as_i64();
+            let context_version = request["context_version"].as_i64();
+            let scope = request["scope"].as_str();
+            let item = request.get("item").filter(|v| v.is_object());
+            let bases = request["bases"].as_object().cloned().unwrap_or_default();
+            let trial = match (scope, item) {
+                (Some(s), Some(i)) if !s.is_empty() => Some((s, i, &bases)),
+                _ => None,
+            };
+            let imp = Improvement { function_id, agent_id, score, source, context_version, trial };
+            match commit_improvement(&mut connection, &imp)? {
+                CommitOutcome::Improved { attempt_id, score_before } => {
+                    Ok(serde_json::json!({"outcome": "improved", "attempt_id": attempt_id, "score_before": score_before}))
+                }
+                CommitOutcome::Stale { attempt_id, current_best } => {
+                    Ok(serde_json::json!({"outcome": "stale", "attempt_id": attempt_id, "current_best": current_best}))
+                }
+                CommitOutcome::NotOpen { status } => Ok(serde_json::json!({"outcome": "not_open", "status": status})),
+                CommitOutcome::Reported => Ok(serde_json::json!({"outcome": "reported"})),
+            }
+        })();
+        return match result {
+            Ok(reply) => {
+                println!("{reply}");
+                0
+            }
+            Err(error) => {
+                println!("{}", serde_json::json!({"error": error}));
+                1
+            }
+        };
+    }
     let result = (|| {
         let mut connection = open(Path::new(request["db"].as_str().ok_or("`db` is missing")?))?;
         let items = request["items"].as_array().cloned().unwrap_or_default();
@@ -644,5 +889,148 @@ mod tests {
         assert_eq!(attempted, 40);
         let value: Value = serde_json::from_str(&connection.query_row("SELECT value FROM settings WHERE key='agent-output-history:7'", [], |row| row.get::<_, String>(0)).unwrap()).unwrap();
         assert_eq!(value["history"].as_array().unwrap().len(), HISTORY); // 40 candidates, the newest 24 kept, none torn
+    }
+
+    fn improvement_database() -> (Folder, std::path::PathBuf) {
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let folder = Folder(std::env::temp_dir().join(format!("deep-imp-{}-{}", std::process::id(), COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let path = folder.0.join("project.sqlite3");
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE text_payloads(hash TEXT PRIMARY KEY, payload BLOB NOT NULL, raw_bytes INTEGER NOT NULL);
+                 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE context_versions(project_id INTEGER, version INTEGER, header TEXT, PRIMARY KEY(project_id, version));
+                 CREATE TABLE functions(
+                     id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, name TEXT NOT NULL, n_insns INTEGER,
+                     status TEXT NOT NULL DEFAULT 'open', best_score INTEGER, best_source TEXT, best_agent_id INTEGER,
+                     attempts INTEGER NOT NULL DEFAULT 0, last_checked REAL, last_improved REAL
+                 );
+                 CREATE TABLE attempts(
+                     id INTEGER PRIMARY KEY, function_id INTEGER, agent_id INTEGER, score INTEGER, compiled INTEGER,
+                     context_version INTEGER, source TEXT, source_hash TEXT, source_digest TEXT, created_at REAL,
+                     via TEXT, handoff_inputs TEXT, diff_digest TEXT, score_before INTEGER, score_improved INTEGER, steering TEXT
+                 );
+                 INSERT INTO context_versions VALUES(1, 5, '/* h */');
+                 INSERT INTO functions(id, project_id, name, n_insns, status, best_score, best_source, attempts)
+                 VALUES(7, 1, 'f', 10, 'open', 100, 'int f(void) {\n    return 1;\n}\n', 2);",
+            )
+            .unwrap();
+        (folder, path)
+    }
+
+    #[test]
+    fn commit_improvement_writes_attempt_updates_function_and_packs_large_source_payload() {
+        let (_folder, path) = improvement_database();
+        let mut connection = open(&path).unwrap();
+        // 1) Small source (< 512 bytes) with trial evidence in the same transaction
+        let small = "int f(void) {\n    return 2;\n}\n";
+        let trial_item = serde_json::json!({
+            "source": small, "family": "reorder", "base": sha("int f(void) {\n    return 1;\n}\n"),
+            "score": 60, "baseline": 100, "output": "rs1:small", "prior": "rs1:base", "elapsed_ms": 14.0
+        });
+        let bases = Map::new();
+        let imp = Improvement {
+            function_id: 7,
+            agent_id: Some(42),
+            score: 60,
+            source: small,
+            context_version: Some(5),
+            trial: Some(("scope1", &trial_item, &bases)),
+        };
+        let outcome = commit_improvement(&mut connection, &imp).unwrap();
+        assert_eq!(outcome, CommitOutcome::Improved { attempt_id: 1, score_before: Some(100) });
+        let (best_score, best_source, best_agent, attempts_cnt): (i64, String, i64, i64) = connection
+            .query_row("SELECT best_score, best_source, best_agent_id, attempts FROM functions WHERE id=7", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap();
+        assert_eq!((best_score, best_source.as_str(), best_agent, attempts_cnt), (60, small, 42, 3));
+        let (a_score, a_ctx, a_via, a_before, a_imp): (i64, i64, String, i64, i64) = connection
+            .query_row("SELECT score, context_version, via, score_before, score_improved FROM attempts WHERE id=1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+            .unwrap();
+        assert_eq!((a_score, a_ctx, a_via.as_str(), a_before, a_imp), (60, 5, "permuter", 100, 1));
+        let improved_trials: i64 = connection
+            .query_row("SELECT improved FROM repair_input_effects WHERE function_id=7 AND family='reorder'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(improved_trials, 1);
+
+        // 2) Large source (>= 512 bytes): packed into text_payloads with 32-byte binary blob in functions.best_source
+        let large = format!("int f(void) {{\n{}    return 3;\n}}\n", "    int x = 1;\n".repeat(45));
+        assert!(large.len() >= LARGE_TEXT_MIN_BYTES);
+        let imp_large = Improvement {
+            function_id: 7,
+            agent_id: Some(42),
+            score: 20,
+            source: &large,
+            context_version: Some(6),
+            trial: None,
+        };
+        let outcome = commit_improvement(&mut connection, &imp_large).unwrap();
+        assert_eq!(outcome, CommitOutcome::Improved { attempt_id: 2, score_before: Some(60) });
+        let stored_blob: Vec<u8> = connection.query_row("SELECT best_source FROM functions WHERE id=7", [], |r| r.get(0)).unwrap();
+        assert_eq!(stored_blob.len(), 32);
+        let digest_hex = sha(&large);
+        let stored_hex: String = stored_blob.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(stored_hex, digest_hex);
+        let (packed, raw_bytes): (Vec<u8>, i64) = connection
+            .query_row("SELECT payload, raw_bytes FROM text_payloads WHERE hash=?1", params![digest_hex], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(raw_bytes as usize, large.len());
+        let mut inflated = String::new();
+        std::io::Read::read_to_string(&mut flate2::read::ZlibDecoder::new(&packed[..]), &mut inflated).unwrap();
+        assert_eq!(inflated, large);
+        let (a_source, a_hash): (Option<String>, Option<String>) = connection
+            .query_row("SELECT source, source_hash FROM attempts WHERE id=2", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!((a_source, a_hash.as_deref()), (None, Some(digest_hex.as_str())));
+    }
+
+    #[test]
+    fn commit_improvement_guards_against_stale_scores_matched_functions_and_reported_candidates() {
+        let (_folder, path) = improvement_database();
+        let mut connection = open(&path).unwrap();
+        // Exact match (score == 0) is rejected by commit_improvement
+        assert!(commit_improvement(&mut connection, &Improvement {
+            function_id: 7, agent_id: Some(1), score: 0, source: "int f(void) { return 0; }", context_version: Some(5), trial: None,
+        }).is_err());
+
+        // Stale score (120 >= current best 100): attempt recorded with score_improved=0, functions.best_* untouched
+        let stale = commit_improvement(&mut connection, &Improvement {
+            function_id: 7, agent_id: Some(1), score: 120, source: "int f(void) { return 9; }", context_version: Some(5), trial: None,
+        }).unwrap();
+        assert_eq!(stale, CommitOutcome::Stale { attempt_id: 1, current_best: Some(100) });
+        let best_score: i64 = connection.query_row("SELECT best_score FROM functions WHERE id=7", [], |r| r.get(0)).unwrap();
+        assert_eq!(best_score, 100);
+        let score_improved: i64 = connection.query_row("SELECT score_improved FROM attempts WHERE id=1", [], |r| r.get(0)).unwrap();
+        assert_eq!(score_improved, 0);
+
+        // Reported candidate in candidate-quality:7 -> CommitOutcome::Reported, nothing written
+        let bad_src = "int f(void) { return 77; }";
+        connection
+            .execute(
+                "INSERT INTO settings VALUES(?1, ?2)",
+                params!["candidate-quality:7", serde_json::json!([{"source_hash": sha(bad_src), "review": "pending"}]).to_string()],
+            )
+            .unwrap();
+        let rep = commit_improvement(&mut connection, &Improvement {
+            function_id: 7, agent_id: Some(1), score: 10, source: bad_src, context_version: Some(5), trial: None,
+        }).unwrap();
+        assert_eq!(rep, CommitOutcome::Reported);
+        let best_score: i64 = connection.query_row("SELECT best_score FROM functions WHERE id=7", [], |r| r.get(0)).unwrap();
+        assert_eq!(best_score, 100);
+
+        // Concurrent match (status='matched') -> CommitOutcome::NotOpen, nothing written
+        connection.execute("UPDATE functions SET status='matched', best_score=0 WHERE id=7", []).unwrap();
+        let not_open = commit_improvement(&mut connection, &Improvement {
+            function_id: 7, agent_id: Some(1), score: 5, source: "int f(void) { return 5; }", context_version: Some(5), trial: None,
+        }).unwrap();
+        assert_eq!(not_open, CommitOutcome::NotOpen { status: "matched".into() });
+        let count: i64 = connection.query_row("SELECT COUNT(*) FROM attempts", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1, "no attempt written after concurrent match");
     }
 }
