@@ -149,7 +149,11 @@ def run(net,value,log,*,projects=None):
 
 
 def prune_permuter_agents(net, log=None):
-    """Remove historical per-function/per-lane permuter agent rows that hold no active claims."""
+    """Remove historical per-function/per-lane permuter agent rows that hold no active claims.
+
+    The highest id always stays: `agents.id` has no AUTOINCREMENT, so deleting the top rows would let SQLite hand
+    their ids to new helpers, and project databases still hold attempts under those ids. A helper started minutes
+    ago then showed hours of someone else's matches and improvements on its card."""
     from . import maintenance
     pruned = 0
     while True:
@@ -161,6 +165,7 @@ def prune_permuter_agents(net, log=None):
                 "  SELECT a.id FROM agents a "
                 "  WHERE (a.name LIKE '%.permuter-%' OR a.name LIKE 'permuter-%') "
                 "    AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.agent_id = a.id) "
+                "    AND a.id < (SELECT MAX(id) FROM agents) "
                 "  ORDER BY a.id LIMIT ?"
                 ")", (BATCH,)).rowcount
         pruned += removed
