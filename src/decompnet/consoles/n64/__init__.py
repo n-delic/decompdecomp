@@ -84,6 +84,9 @@ class Nintendo64(Console):
         Compiler("gcc-2.7.2-kmc", "KMC GCC 2.7.2", "many third-party N64 games", guess="KMC", released=1996),
         Compiler("ido-7.1", "IDO 7.1", "most later first-party N64 games", guess="IDO", released=1996),
         Compiler("ido-5.3", "IDO 5.3", "early N64 games (1996-97)", released=1995),
+        # The same IDO 7.1 install's C++ driver (toolchains.py: ido-7.1-ncc): edgcpfe keeps a float multiply's source
+        # operand order where cfe puts an indirect load first, so a C++ game's `K - K * *p` matches only built as C++
+        Compiler("ido-7.1-ncc", "IDO 7.1 NCC (C++)", "N64 games written in C++ with IDO 7.1", automatic=False, released=1996),
         Compiler("sn-n64-281", "SN64 GCC 2.8.1", "SN Systems toolchains used by some third-party games", released=1998),
         Compiler("sn-n64-272-0001", "SN64 GCC 2.7.2 (0001)", "earlier SN Systems N64 toolchains", released=1996),
         Compiler("sn-n64-272-0001-as0004", "SN64 GCC 2.7.2 (0001 + 0004 assembler)", "SN 2.7.2 games whose doubles load with ldc1", released=1996),
