@@ -2,7 +2,7 @@
 title: An IDO emitter setter: m2c's comma byte base hid the record, 30 -> 0
 kind: function
 compiler: ido-7.1 -O2 -mips2 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul
-evidence: match
+evidence: verified
 date: 2026-12-07
 ---
 
