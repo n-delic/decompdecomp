@@ -205,3 +205,34 @@ def test_host_judge_toggle_disables_host_routing(monkeypatch):
     assert not rust_permuter.host_judge_enabled()
     monkeypatch.delenv('DECOMP_RUST_HOST_JUDGE')
     assert rust_permuter.host_judge_enabled()
+
+
+def test_lane_server_recycles_when_idle_above_rss_cap_and_zero_disables(gateway, tmp_path, monkeypatch):
+    db, target = _project(tmp_path)
+    # 0 disables recycling regardless of RSS.
+    monkeypatch.setenv('DECOMP_RUST_LANES_MAX_RSS_MB', '0')
+    assert rust_permuter.lanes_max_rss_bytes() == 0
+    server = rust_permuter.lane_server(gateway)
+    rss = server.rss_bytes(fresh=True)
+    assert rss is not None and rss > 0
+    assert not server.rss_over_cap()
+    assert rust_permuter.lane_server(gateway) is server
+
+    # Tiny RSS cap (1 KB): after a turn finishes and the server is idle, it recycles automatically.
+    monkeypatch.setenv('DECOMP_RUST_LANES_MAX_RSS_MB', '0.001')
+    assert rust_permuter.lanes_max_rss_bytes() > 0
+    first_pid = server.process.pid
+    turn = server.turn(_args(db, target))
+    events = _drain(turn)
+    assert any(e['type'] == 'done' and e['reason'] == 'match' for e in events)
+    assert turn.wait() == 0
+
+    deadline = time.monotonic() + 5
+    while server.alive() and time.monotonic() < deadline:
+        time.sleep(.05)
+    assert not server.alive(), 'idle server above RSS cap should shut down cleanly'
+
+    # Next request starts a fresh rust-deep-lanes process with a new PID.
+    monkeypatch.setenv('DECOMP_RUST_LANES_MAX_RSS_MB', '0')
+    fresh = rust_permuter.lane_server(gateway)
+    assert fresh is not server and fresh.alive() and fresh.process.pid != first_pid

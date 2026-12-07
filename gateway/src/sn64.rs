@@ -3,13 +3,15 @@
 //! Direct Rust port of `src/decompnet/consoles/n64/sn64.py` so SN64 N64 compiles
 //! do not spawn a Python interpreter on every candidate.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -172,12 +174,24 @@ fn parse_args(args: &[String]) -> Result<ParseOutcome, String> {
 }
 
 fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
+    let meta = fs::metadata(path)?;
+    let key = (path.to_path_buf(), meta.len(), meta.modified().ok());
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, u64, Option<SystemTime>), String>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(hit) = cache.lock().unwrap().get(&key).cloned() {
+        return Ok(hit);
+    }
     let bytes = fs::read(path)?;
     let digest = Sha256::digest(&bytes);
     let mut hex = String::with_capacity(64);
     for b in digest {
         hex.push_str(&format!("{b:02x}"));
     }
+    let mut guard = cache.lock().unwrap();
+    if guard.len() >= 16 {
+        guard.clear();
+    }
+    guard.insert(key, hex.clone());
     Ok(hex)
 }
 
@@ -228,9 +242,11 @@ pub fn assembler_input(text: &str) -> String {
 
 /// Match Python's `Path.resolve()` (strict=False): canonicalize the longest existing prefix,
 /// then append remaining non-existent components with `.` / `..` normalized.
-fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
+fn resolve_path(path: &Path, cwd: Option<&Path>) -> std::io::Result<PathBuf> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
+    } else if let Some(cwd) = cwd {
+        cwd.join(path)
     } else {
         std::env::current_dir()?.join(path)
     };
@@ -322,46 +338,106 @@ fn check_elf32_be(output: &Path, err_msg: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn run_step(argv: &[OsString], timeout: Duration) -> Result<(), String> {
-    if argv.is_empty() {
-        return Err("empty command".into());
-    }
-    let mut child = Command::new(&argv[0])
-        .args(&argv[1..])
-        .spawn()
-        .map_err(|e| format!("failed to start {}: {e}", argv[0].to_string_lossy()))?;
+#[derive(Default)]
+struct StepOpts<'a> {
+    cwd: Option<&'a Path>,
+    deadline: Option<Instant>,
+    stopped: Option<&'a AtomicBool>,
+    log: Option<&'a File>,
+}
 
+enum StepError {
+    Failed(String),
+    Aborted(String),
+}
+
+impl StepError {
+    fn into_message(self) -> String {
+        match self {
+            StepError::Failed(msg) | StepError::Aborted(msg) => msg,
+        }
+    }
+}
+
+impl From<String> for StepError {
+    fn from(value: String) -> Self {
+        StepError::Failed(value)
+    }
+}
+
+fn run_step(argv: &[OsString], timeout: Duration, opts: &StepOpts<'_>) -> Result<(), StepError> {
+    if argv.is_empty() {
+        return Err(StepError::Failed("empty command".into()));
+    }
+    if opts.stopped.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(StepError::Aborted("stopped".into()));
+    }
     let start = Instant::now();
+    if opts.deadline.is_some_and(|d| start >= d) {
+        return Err(StepError::Aborted(format!(
+            "Command '{}' timed out",
+            argv[0].to_string_lossy()
+        )));
+    }
+    let step_deadline = match opts.deadline {
+        Some(d) => d.min(start + timeout),
+        None => start + timeout,
+    };
+
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]);
+    if let Some(cwd) = opts.cwd {
+        cmd.current_dir(cwd);
+    }
+    if let Some(log) = opts.log {
+        let out = log.try_clone().map_err(|e| StepError::Failed(e.to_string()))?;
+        let err = log.try_clone().map_err(|e| StepError::Failed(e.to_string()))?;
+        cmd.stdin(Stdio::null()).stdout(out).stderr(err);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| StepError::Failed(format!("failed to start {}: {e}", argv[0].to_string_lossy())))?;
+
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 if status.success() {
                     return Ok(());
                 }
-                return Err(format!(
+                return Err(StepError::Failed(format!(
                     "Command '{}' returned non-zero exit status {}.",
                     argv[0].to_string_lossy(),
                     status
-                ));
+                )));
             }
             Ok(None) => {
-                let elapsed = start.elapsed();
-                if elapsed >= timeout {
+                if opts.stopped.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!(
+                    return Err(StepError::Aborted("stopped".into()));
+                }
+                let now = Instant::now();
+                if now >= step_deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(StepError::Aborted(format!(
                         "Command '{}' timed out after {} seconds",
                         argv[0].to_string_lossy(),
-                        timeout.as_secs()
-                    ));
+                        now.saturating_duration_since(start).as_secs()
+                    )));
                 }
+                let elapsed = now.saturating_duration_since(start);
                 let sleep_ms = if elapsed < Duration::from_millis(20) { 1 } else { 5 };
                 std::thread::sleep(Duration::from_millis(sleep_ms));
             }
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("failed while waiting for {}: {e}", argv[0].to_string_lossy()));
+                return Err(StepError::Failed(format!(
+                    "failed while waiting for {}: {e}",
+                    argv[0].to_string_lossy()
+                )));
             }
         }
     }
@@ -390,16 +466,17 @@ fn compile_source(
     include: &Path,
     flags: &[String],
     native: Option<&Path>,
-) -> Result<(), String> {
+    opts: &StepOpts<'_>,
+) -> Result<(), StepError> {
     check_tools(
         &[cc, cpp, assembler, converter, runner],
         "reinstall the SN64 toolchain and its converter in Compilers & tools.",
     )?;
 
     // ASN under wibo misreads relative paths in exported repository builds.
-    let source = resolve_path(source).map_err(|e| e.to_string())?;
-    let output = resolve_path(output).map_err(|e| e.to_string())?;
-    let include = resolve_path(include).map_err(|e| e.to_string())?;
+    let source = resolve_path(source, opts.cwd).map_err(|e| e.to_string())?;
+    let output = resolve_path(output, opts.cwd).map_err(|e| e.to_string())?;
+    let include = resolve_path(include, opts.cwd).map_err(|e| e.to_string())?;
 
     let preprocessed = output.with_extension("sn.i");
     let assembly = output.with_extension("sn.s");
@@ -438,7 +515,7 @@ fn compile_source(
         let mut argv = Vec::with_capacity(1 + arguments.len());
         argv.push(native_bin.into_os_string());
         argv.extend(arguments);
-        run_step(&argv, STEP_TIMEOUT)?;
+        run_step(&argv, STEP_TIMEOUT, opts)?;
         // cc1n64 reads what cppn64.exe would have written, line ends included.
         let data = fs::read(&preprocessed).map_err(|e| e.to_string())?;
         fs::write(&preprocessed, lf_to_crlf_bytes(&data)).map_err(|e| e.to_string())?;
@@ -447,7 +524,7 @@ fn compile_source(
         argv.push(runner.as_os_str().to_os_string());
         argv.push(cpp.as_os_str().to_os_string());
         argv.extend(arguments);
-        run_step(&argv, STEP_TIMEOUT)?;
+        run_step(&argv, STEP_TIMEOUT, opts)?;
     }
 
     let mut cc_argv: Vec<OsString> = Vec::with_capacity(6 + compiler_flags.len());
@@ -460,7 +537,7 @@ fn compile_source(
     cc_argv.push(preprocessed.as_os_str().to_os_string());
     cc_argv.push("-o".into());
     cc_argv.push(assembly.as_os_str().to_os_string());
-    run_step(&cc_argv, STEP_TIMEOUT)?;
+    run_step(&cc_argv, STEP_TIMEOUT, opts)?;
 
     let asm_bytes = fs::read(&assembly).map_err(|e| e.to_string())?;
     let asm_text = String::from_utf8_lossy(&asm_bytes);
@@ -477,7 +554,7 @@ fn compile_source(
         obj.as_os_str().to_os_string(),
         assembly.as_os_str().to_os_string(),
     ];
-    run_step(&as_argv, STEP_TIMEOUT)?;
+    run_step(&as_argv, STEP_TIMEOUT, opts)?;
 
     let conv_argv: Vec<OsString> = vec![
         converter.as_os_str().to_os_string(),
@@ -487,12 +564,13 @@ fn compile_source(
         "-b".into(),
         "-n".into(),
     ];
-    run_step(&conv_argv, STEP_TIMEOUT)?;
+    run_step(&conv_argv, STEP_TIMEOUT, opts)?;
 
     check_elf32_be(
         &output,
         "The SN64 converter did not produce a big-endian ELF32 object.",
-    )
+    )?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -506,7 +584,8 @@ fn compile_native_source(
     output: &Path,
     include: &Path,
     flags: &[String],
-) -> Result<(), String> {
+    opts: &StepOpts<'_>,
+) -> Result<(), StepError> {
     check_tools(
         &[cc, cpp, assembler, wrapper],
         "reinstall the reconstructed SN64 toolchain and dependencies.",
@@ -533,7 +612,7 @@ fn compile_native_source(
     cpp_argv.push(source.as_os_str().to_os_string());
     cpp_argv.push("-o".into());
     cpp_argv.push(preprocessed.as_os_str().to_os_string());
-    run_step(&cpp_argv, STEP_TIMEOUT)?;
+    run_step(&cpp_argv, STEP_TIMEOUT, opts)?;
 
     let mut cc_argv: Vec<OsString> = Vec::with_capacity(5 + compiler_flags.len());
     cc_argv.push(cc.as_os_str().to_os_string());
@@ -544,7 +623,7 @@ fn compile_native_source(
     cc_argv.push(preprocessed.as_os_str().to_os_string());
     cc_argv.push("-o".into());
     cc_argv.push(assembly.as_os_str().to_os_string());
-    run_step(&cc_argv, STEP_TIMEOUT)?;
+    run_step(&cc_argv, STEP_TIMEOUT, opts)?;
 
     let small = flags
         .iter()
@@ -565,12 +644,13 @@ fn compile_native_source(
         output.as_os_str().to_os_string(),
         assembly.as_os_str().to_os_string(),
     ];
-    run_step(&wrap_argv, STEP_TIMEOUT)?;
+    run_step(&wrap_argv, STEP_TIMEOUT, opts)?;
 
     check_elf32_be(
         output,
         "The SN64 compatibility assembler did not produce a big-endian ELF32 object.",
-    )
+    )?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -583,16 +663,17 @@ fn compile_gcc_source(
     output: &Path,
     include: &Path,
     flags: &[String],
-) -> Result<(), String> {
+    opts: &StepOpts<'_>,
+) -> Result<(), StepError> {
     check_tools(
         &[gcc, assembler, converter, runner],
         "reinstall the GCC/SN pairing and its dependencies.",
     )?;
 
     // ASN under wibo must receive absolute host/guest paths in exported relative builds.
-    let source = resolve_path(source).map_err(|e| e.to_string())?;
-    let output = resolve_path(output).map_err(|e| e.to_string())?;
-    let include = resolve_path(include).map_err(|e| e.to_string())?;
+    let source = resolve_path(source, opts.cwd).map_err(|e| e.to_string())?;
+    let output = resolve_path(output, opts.cwd).map_err(|e| e.to_string())?;
+    let include = resolve_path(include, opts.cwd).map_err(|e| e.to_string())?;
 
     let assembly = output.with_extension("sn.s");
     let obj = output.with_extension("sn.obj");
@@ -616,7 +697,7 @@ fn compile_gcc_source(
     gcc_argv.push(source.as_os_str().to_os_string());
     gcc_argv.push("-o".into());
     gcc_argv.push(assembly.as_os_str().to_os_string());
-    run_step(&gcc_argv, STEP_TIMEOUT)?;
+    run_step(&gcc_argv, STEP_TIMEOUT, opts)?;
 
     let asm_text = fs::read_to_string(&assembly).map_err(|e| e.to_string())?;
     let converted = assembler_input(&asm_text);
@@ -632,7 +713,7 @@ fn compile_gcc_source(
         obj.as_os_str().to_os_string(),
         assembly.as_os_str().to_os_string(),
     ];
-    run_step(&as_argv, STEP_TIMEOUT)?;
+    run_step(&as_argv, STEP_TIMEOUT, opts)?;
 
     let conv_argv: Vec<OsString> = vec![
         converter.as_os_str().to_os_string(),
@@ -642,20 +723,21 @@ fn compile_gcc_source(
         "-b".into(),
         "-n".into(),
     ];
-    run_step(&conv_argv, STEP_TIMEOUT)?;
+    run_step(&conv_argv, STEP_TIMEOUT, opts)?;
 
     check_elf32_be(
         &output,
         "The GCC/SN pairing did not produce a big-endian ELF32 object.",
-    )
+    )?;
+    Ok(())
 }
 
-fn dispatch(args: &CliArgs) -> Result<(), String> {
+fn dispatch(args: &CliArgs, opts: &StepOpts<'_>) -> Result<(), StepError> {
     if let Some(gcc) = &args.gcc {
         let (Some(assembler), Some(converter), Some(runner)) =
             (&args.assembler, &args.converter, &args.runner)
         else {
-            return Err("The GCC/SN pairing needs its assembler, converter and runner.".into());
+            return Err(StepError::Failed("The GCC/SN pairing needs its assembler, converter and runner.".into()));
         };
         compile_gcc_source(
             gcc,
@@ -666,12 +748,13 @@ fn dispatch(args: &CliArgs) -> Result<(), String> {
             &args.output,
             &args.include,
             &args.flags,
+            opts,
         )
     } else if args.cc.is_none() || args.cpp.is_none() || args.assembler.is_none() {
-        Err("The SN64 profile needs its compiler, preprocessor and assembler.".into())
+        Err(StepError::Failed("The SN64 profile needs its compiler, preprocessor and assembler.".into()))
     } else if args.native {
         let Some(wrapper) = &args.wrapper else {
-            return Err("The reconstructed SN64 profile needs its pinned assembler wrapper.".into());
+            return Err(StepError::Failed("The reconstructed SN64 profile needs its pinned assembler wrapper.".into()));
         };
         let python = args.python.as_deref().unwrap_or("python3");
         compile_native_source(
@@ -684,10 +767,11 @@ fn dispatch(args: &CliArgs) -> Result<(), String> {
             &args.output,
             &args.include,
             &args.flags,
+            opts,
         )
     } else {
         let (Some(converter), Some(runner)) = (&args.converter, &args.runner) else {
-            return Err("The original SN64 profile needs its converter and runner.".into());
+            return Err(StepError::Failed("The original SN64 profile needs its converter and runner.".into()));
         };
         let frontend = if let Some(cxx) = &args.cxx {
             if is_cpp_source(&args.source) {
@@ -709,7 +793,59 @@ fn dispatch(args: &CliArgs) -> Result<(), String> {
             &args.include,
             &args.flags,
             args.native_cpp.as_deref(),
+            opts,
         )
+    }
+}
+
+/// Outcome of running the SN64 driver directly inside `deep_judge.rs` without spawning a child `decomp-mcp-gateway sn64`.
+pub enum InProcessOutcome {
+    Ok,
+    Failed { retry: bool, message: String },
+}
+
+/// Run the SN64 driver in-process on the caller's thread, writing child stdout/stderr and driver diagnostics to `log`,
+/// resolving relative paths against `cwd`, and honoring `deadline` and `stopped`.
+pub fn run_in_process(
+    args: &[String],
+    cwd: &Path,
+    deadline: Instant,
+    stopped: &AtomicBool,
+    log: &File,
+) -> InProcessOutcome {
+    let write_err = |msg: &str| {
+        if let Ok(mut f) = log.try_clone() {
+            let _ = writeln!(f, "SN64 compilation failed: {msg}");
+        }
+    };
+    match parse_args(args) {
+        Ok(ParseOutcome::Help) => InProcessOutcome::Failed {
+            retry: false,
+            message: "unexpected --help".into(),
+        },
+        Ok(ParseOutcome::Run(parsed)) => {
+            let opts = StepOpts {
+                cwd: Some(cwd),
+                deadline: Some(deadline),
+                stopped: Some(stopped),
+                log: Some(log),
+            };
+            match dispatch(&parsed, &opts) {
+                Ok(()) => InProcessOutcome::Ok,
+                Err(StepError::Failed(msg)) => {
+                    write_err(&msg);
+                    InProcessOutcome::Failed { retry: true, message: msg }
+                }
+                Err(StepError::Aborted(msg)) => {
+                    write_err(&msg);
+                    InProcessOutcome::Failed { retry: false, message: msg }
+                }
+            }
+        }
+        Err(msg) => {
+            write_err(&msg);
+            InProcessOutcome::Failed { retry: true, message: msg }
+        }
     }
 }
 
@@ -719,10 +855,10 @@ pub fn serve(args: &[String]) -> i32 {
             print!("{HELP_TEXT}");
             0
         }
-        Ok(ParseOutcome::Run(parsed)) => match dispatch(&parsed) {
+        Ok(ParseOutcome::Run(parsed)) => match dispatch(&parsed, &StepOpts::default()) {
             Ok(()) => 0,
             Err(error) => {
-                eprintln!("SN64 compilation failed: {error}");
+                eprintln!("SN64 compilation failed: {}", error.into_message());
                 1
             }
         },

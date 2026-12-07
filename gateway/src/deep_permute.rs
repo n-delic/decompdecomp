@@ -235,7 +235,10 @@ impl SeededEngine {
     fn engine(&mut self) -> &mut Box<dyn SearchEngine> {
         if self.inner.is_none() {
             self.inner = Some(match self.source.take() {
-                Some(source) => (self.open)(&source),
+                Some(source) => {
+                    self.ready = None; // free the unused engine opened on the old saved C immediately
+                    (self.open)(&source)
+                }
                 None => self.ready.take().expect("the engine on the saved C"),
             });
         }

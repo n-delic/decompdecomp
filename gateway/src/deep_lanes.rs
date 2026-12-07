@@ -38,10 +38,63 @@ use std::time::{Duration, Instant};
 use crate::deep_permute::{Judge, Out, Verdict};
 
 const USAGE: &str = "usage: decomp-mcp-gateway deep-lanes   (stdin: {\"cmd\":\"turn\",\"ident\":N,\"args\":[deep-permute arguments]} | \
-{\"cmd\":\"stop\",\"ident\":N} | {\"cmd\":\"judge_reply\",\"ident\":N,\"req_id\":R,\"reply\":{..}} | {\"cmd\":\"frontier\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"weights\",..} | {\"cmd\":\"generate\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"adaptive_record\",..} | {\"cmd\":\"shutdown\"}; stdout: deep-permute's events with \"ident\", \
-{\"type\":\"judge\"}, {\"type\":\"records\"}, {\"type\":\"parity\"}, {\"type\":\"ended\"}, {\"type\":\"frontier\"})";
+{\"cmd\":\"stop\",\"ident\":N} | {\"cmd\":\"judge_reply\",\"ident\":N,\"req_id\":R,\"reply\":{..}} | {\"cmd\":\"frontier\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"weights\",..} | {\"cmd\":\"generate\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"adaptive_record\",..} | {\"cmd\":\"rss\",\"ident\":N} | {\"cmd\":\"shutdown\"}; stdout: deep-permute's events with \"ident\", \
+{\"type\":\"judge\"}, {\"type\":\"records\"}, {\"type\":\"parity\"}, {\"type\":\"ended\"}, {\"type\":\"frontier\"}, {\"type\":\"rss\"})";
 /// How long a shutdown waits for searches to save and say `done` before the process exits anyway.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
+/// Current resident set size (RSS) of this process in bytes, or `None` on unsupported platforms.
+#[cfg(target_os = "macos")]
+pub fn current_rss_bytes() -> Option<u64> {
+    #[repr(C)]
+    struct MachTaskBasicInfo {
+        virtual_size: u64,
+        resident_size: u64,
+        resident_size_max: u64,
+        user_time_sec: i32,
+        user_time_usec: i32,
+        system_time_sec: i32,
+        system_time_usec: i32,
+        policy: i32,
+        suspend_count: i32,
+    }
+    const MACH_TASK_BASIC_INFO: i32 = 20;
+    const MACH_TASK_BASIC_INFO_COUNT: u32 = (std::mem::size_of::<MachTaskBasicInfo>() / std::mem::size_of::<u32>()) as u32;
+    extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(target_task: u32, flavor: i32, task_info_out: *mut u32, task_info_out_cnt: *mut u32) -> i32;
+    }
+    let mut info = std::mem::MaybeUninit::<MachTaskBasicInfo>::zeroed();
+    let mut count = MACH_TASK_BASIC_INFO_COUNT;
+    // SAFETY: `info` has size `MACH_TASK_BASIC_INFO_COUNT` u32 words and matches `<mach/task_info.h>`.
+    let kr = unsafe { task_info(mach_task_self_, MACH_TASK_BASIC_INFO, info.as_mut_ptr().cast::<u32>(), &mut count) };
+    if kr == 0 {
+        let info = unsafe { info.assume_init() };
+        Some(info.resident_size)
+    } else {
+        None
+    }
+}
+
+/// Current resident set size (RSS) of this process in bytes, or `None` on unsupported platforms.
+#[cfg(target_os = "linux")]
+pub fn current_rss_bytes() -> Option<u64> {
+    extern "C" {
+        fn getpagesize() -> std::ffi::c_int;
+    }
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let resident_pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+    let page_size = unsafe { getpagesize() };
+    if page_size <= 0 {
+        return None;
+    }
+    resident_pages.checked_mul(page_size as u64)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn current_rss_bytes() -> Option<u64> {
+    None
+}
 
 /// A turn's output: whole lines, each tagged with the turn's ident, written to the shared stream under its lock.
 struct Tagged {
@@ -242,8 +295,12 @@ fn start_turn(turns: &Arc<Mutex<Turns>>, replies: &Arc<Mutex<HostReplies>>, out:
         let code = crate::deep_permute::run_with_judge(&with_engine_default(args), &tagged, &flag, judge);
         let _ = tagged.lock().unwrap().flush();
         replies_for_thread.lock().unwrap().finish_turn(ident);
-        registry.lock().unwrap().stops.remove(&ident);
-        write_line(&shared, &json!({"type": "ended", "ident": ident, "code": code}));
+        {
+            let mut guard = registry.lock().unwrap();
+            guard.stops.remove(&ident);
+            guard.threads.retain(|thread| !thread.is_finished());
+        }
+        write_line(&shared, &json!({"type": "ended", "ident": ident, "code": code, "rss_bytes": current_rss_bytes()}));
     });
     let mut guard = turns.lock().unwrap();
     match handle {
@@ -312,6 +369,7 @@ pub fn serve_on(input: impl BufRead, out: &Out) -> i32 {
             Some("weights") => write_line(out, &adaptive.answer(&command)),
             Some("adaptive_record") => adaptive.record(&command),
             Some("generate") => generate(out, ident, command["request"].clone()),
+            Some("rss") => write_line(out, &json!({"type": "rss", "ident": ident, "rss_bytes": current_rss_bytes()})),
             Some("shutdown") => break,
             _ => {}
         }
@@ -620,5 +678,31 @@ mod tests {
         responder.join().unwrap();
         let all = lines(&bytes);
         assert!(all.iter().any(|e| e["type"] == "parity" && e["ident"] == 42 && e["native"] == 10 && e["app"] == 10));
+    }
+
+    #[test]
+    fn rss_command_and_ended_events_report_resident_memory() {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        assert!(current_rss_bytes().is_some_and(|b| b > 1024 * 1024), "expected positive RSS on macOS/Linux");
+        let (db, target) = project("rss");
+        let (out, bytes) = capture();
+        let input = format!(
+            "{}\n{}\n",
+            json!({"cmd": "rss", "ident": 55}),
+            turn(56, &db, &target, "1", "0"),
+        );
+        serve_on(std::io::Cursor::new(input), &out);
+        let events = lines(&bytes);
+        let rss_ev = events.iter().find(|e| e["type"] == "rss" && e["ident"] == 55).expect("rss reply");
+        let ended_ev = events.iter().find(|e| e["type"] == "ended" && e["ident"] == 56).expect("ended event");
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            assert!(rss_ev["rss_bytes"].as_u64().is_some_and(|b| b > 0), "{rss_ev}");
+            assert!(ended_ev["rss_bytes"].as_u64().is_some_and(|b| b > 0), "{ended_ev}");
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (rss_ev, ended_ev);
+        }
     }
 }

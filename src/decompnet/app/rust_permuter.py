@@ -24,6 +24,7 @@ import os
 import queue
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -778,6 +779,11 @@ class LaneServer:
         self.frontiers = {}
         self.weight_requests = {}
         self.generations = {}
+        self.rss_requests = {}
+        self.last_rss_bytes = None
+        self._last_rss_check = 0.0
+        self._retiring = False
+        self._closing = False
         self.errors = deque(maxlen=12)
         self.closed = False
         threading.Thread(target=self._out, daemon=True, name='rust-lanes-out').start()
@@ -791,13 +797,16 @@ class LaneServer:
                 self.errors.append(line.strip()[:300])
                 continue
             ident = event.get('ident')
-            if event.get('type') in ('frontier', 'weights', 'generate'):
+            if event.get('type') in ('frontier', 'weights', 'generate', 'rss'):
                 with self.lock:
                     waiting = {'frontier': self.frontiers, 'weights': self.weight_requests,
-                               'generate': self.generations}[event['type']].pop(ident, None)
+                               'generate': self.generations, 'rss': self.rss_requests}[event['type']].pop(ident, None)
+                    retiring = self._retiring
                 if waiting is not None:
                     waiting[1] = event
                     waiting[0].set()
+                if retiring:
+                    self._check_retire_on_idle()
                 continue
             with self.lock:
                 turn = self.turns.get(ident)
@@ -807,11 +816,16 @@ class LaneServer:
                 turn.handle_judge_event(event)
             elif event.get('type') == 'ended':
                 turn.code = int(event.get('code') or 0)
+                rss = event.get('rss_bytes')
+                if isinstance(rss, int) and rss > 0:
+                    self.last_rss_bytes = rss
+                    self._last_rss_check = time.monotonic()
                 with self.lock:
                     self.turns.pop(ident, None)
                 turn.close_judge(wait=False)
                 turn.ended.set()
                 turn.events.put(None)  # (after its `done`; without one the caller reports the turn as stopped unexpectedly)
+                self._check_retire_on_idle()
             else:
                 turn.events.put(event)
         # The process is gone: every turn and pick waiting on it ends now.
@@ -819,8 +833,8 @@ class LaneServer:
         with self.lock:
             turns, self.turns = list(self.turns.values()), {}
             frontiers, self.frontiers = list(self.frontiers.values()), {}
-            frontiers += list(self.weight_requests.values()) + list(self.generations.values())
-            self.weight_requests, self.generations = {}, {}
+            frontiers += list(self.weight_requests.values()) + list(self.generations.values()) + list(self.rss_requests.values())
+            self.weight_requests, self.generations, self.rss_requests = {}, {}, {}
         for turn in turns:
             turn.close_judge(wait=False)
             turn.code = self.process.poll() if self.process.poll() is not None else -1
@@ -933,6 +947,101 @@ class LaneServer:
                        'counts': [int(count) for count in counts]})
         except Unavailable:
             pass
+
+    def idle(self):
+        """True when no turns or in-flight RPCs are active on this lane process."""
+        with self.lock:
+            return not (self.turns or self.frontiers or self.weight_requests or self.generations or self.rss_requests)
+
+    def rss_bytes(self, *, fresh=False, timeout=1.0):
+        """Current resident set size (RSS) of the lane process in bytes, or None if unavailable."""
+        if not fresh and self.last_rss_bytes is not None:
+            return self.last_rss_bytes
+        if not self.alive():
+            return None
+        ident = self._next()
+        waiting = [threading.Event(), None]
+        with self.lock:
+            self.rss_requests[ident] = waiting
+        try:
+            self.send({'cmd': 'rss', 'ident': ident})
+        except Unavailable:
+            with self.lock:
+                self.rss_requests.pop(ident, None)
+            return None
+        if waiting[0].wait(timeout):
+            rss = (waiting[1] or {}).get('rss_bytes')
+            if isinstance(rss, int) and rss > 0:
+                self.last_rss_bytes = rss
+                self._last_rss_check = time.monotonic()
+                return rss
+        else:
+            with self.lock:
+                self.rss_requests.pop(ident, None)
+        rss = _process_rss_bytes(self.process.pid)
+        if rss is not None:
+            self.last_rss_bytes = rss
+            self._last_rss_check = time.monotonic()
+        return rss
+
+    def current_rss_bytes(self):
+        """Recent RSS reading (from `ended` events or refreshed at most every `RSS_CHECK_INTERVAL` seconds)."""
+        if not self.alive():
+            return None
+        if self.last_rss_bytes is not None and (time.monotonic() - self._last_rss_check) < RSS_CHECK_INTERVAL:
+            return self.last_rss_bytes
+        return self.rss_bytes(fresh=True, timeout=0.5)
+
+    def rss_over_cap(self):
+        """Whether this lane process's RSS exceeds the configured ceiling (`DECOMP_RUST_LANES_MAX_RSS_MB`)."""
+        cap = lanes_max_rss_bytes()
+        if cap <= 0:
+            return False
+        rss = self.current_rss_bytes()
+        return rss is not None and rss > cap
+
+    def _close_async(self):
+        with self.lock:
+            if self._closing:
+                return
+            self._closing = True
+
+        def _finish():
+            try:
+                self.close()
+            finally:
+                with _SERVER_LOCK:
+                    _RETIRING.discard(self)
+
+        threading.Thread(target=_finish, daemon=True, name='rust-lanes-close').start()
+
+    def retire(self):
+        """Stop accepting new work; shut down cleanly once all in-flight turns and requests finish (immediately if idle)."""
+        with self.lock:
+            self._retiring = True
+        if self.idle():
+            self._close_async()
+
+    def _check_retire_on_idle(self):
+        if not self.idle():
+            return
+        with self.lock:
+            retiring = self._retiring
+        if retiring:
+            self._close_async()
+            return
+        cap = lanes_max_rss_bytes()
+        rss = self.last_rss_bytes
+        if cap <= 0 or rss is None or rss <= cap:
+            return
+        with _SERVER_LOCK:
+            if _SERVER.get('server') is not self:
+                return
+            _SERVER.pop('server', None)
+            _RETIRING.add(self)
+        log.info('Recycling idle rust-deep-lanes (pid %s, RSS %.0f MB > %d MB cap).',
+                 self.process.pid, rss / (1024 * 1024), max(1, cap // (1024 * 1024)))
+        self.retire()
 
     def close(self):
         try:
@@ -1080,8 +1189,48 @@ class _LaneTurn:
 
 
 _SERVER = {}
+_RETIRING = set()
 _SERVER_LOCK = threading.Lock()
 ABANDONED_LIMIT = 4  # hung turns a lane process may hold before the next turn starts a fresh one
+DEFAULT_LANES_MAX_RSS_MB = 2048  # recycle `rust-deep-lanes` when idle (or gracefully drain) above 2 GB RSS; 0 disables
+RSS_CHECK_INTERVAL = 10.0
+
+
+def lanes_max_rss_bytes():
+    """Configured RSS cap in bytes for `LaneServer`, or 0 when disabled (`DECOMP_RUST_LANES_MAX_RSS_MB=0|off`)."""
+    raw = os.environ.get('DECOMP_RUST_LANES_MAX_RSS_MB', '').strip().lower()
+    if not raw:
+        return DEFAULT_LANES_MAX_RSS_MB * 1024 * 1024
+    if raw in DISABLED:
+        return 0
+    try:
+        mb = float(raw)
+    except ValueError:
+        return DEFAULT_LANES_MAX_RSS_MB * 1024 * 1024
+    return int(mb * 1024 * 1024) if mb > 0 else 0
+
+
+def _process_rss_bytes(pid):
+    """Best-effort OS fallback to read a process's current RSS in bytes (Linux `/proc`, macOS `ps`)."""
+    if not pid or pid <= 0:
+        return None
+    if sys.platform.startswith('linux'):
+        try:
+            parts = Path(f'/proc/{pid}/statm').read_text(encoding='ascii').split()
+            if len(parts) >= 2:
+                return int(parts[1]) * os.sysconf('SC_PAGE_SIZE')
+        except (OSError, ValueError):
+            return None
+    if sys.platform == 'darwin':
+        try:
+            reply = subprocess.run(['ps', '-o', 'rss=', '-p', str(pid)], capture_output=True, text=True,
+                                   timeout=1.0, check=False)
+            text = reply.stdout.strip()
+            if reply.returncode == 0 and text:
+                return int(text) * 1024
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+    return None
 
 
 def lane_server(exe=None):
@@ -1096,28 +1245,52 @@ def lane_server(exe=None):
     if not _lanes_supported(exe):
         return None
     with _SERVER_LOCK:
+        candidate = _SERVER.get('server')
+        same = (candidate is not None and candidate.alive() and _SERVER.get('abandoned', 0) < ABANDONED_LIMIT
+                and _SERVER.get('exe') == str(exe))
+    if same:
+        if not candidate.rss_over_cap():
+            return candidate
+        cap = lanes_max_rss_bytes()
+        rss = candidate.last_rss_bytes or 0
+        log.info('Retiring rust-deep-lanes (pid %s, RSS %.0f MB > %d MB cap); starting fresh instance.',
+                 candidate.process.pid, rss / (1024 * 1024), max(1, cap // (1024 * 1024)))
+    old = None
+    graceful_retire = False
+    with _SERVER_LOCK:
         server = _SERVER.get('server')
-        if server is not None and server.alive() and _SERVER.get('abandoned', 0) < ABANDONED_LIMIT and _SERVER.get('exe') == str(exe):
+        if server is not None and server is not candidate and server.alive() and _SERVER.get('abandoned', 0) < ABANDONED_LIMIT and _SERVER.get('exe') == str(exe):
             return server
         old = server
+        graceful_retire = (old is not None and old is candidate and old.alive())
         try:
             server = LaneServer(exe)
         except OSError as error:
             log.warning('The Rust lane process could not start (%s); each search starts its own process.', error)
-            return None
+            return old if graceful_retire else None
         _SERVER.update(server=server, exe=str(exe), abandoned=0)
+        if old is not None and graceful_retire:
+            _RETIRING.add(old)
     if old is not None:
-        # (its live turns, if any, end when it exits: their callers see the turn stop and fall back as for a crash)
-        threading.Thread(target=old.close, daemon=True, name='rust-lanes-close').start()
+        if graceful_retire:
+            old.retire()
+        else:
+            # (its live turns, if any, end when it exits: their callers see the turn stop and fall back as for a crash)
+            threading.Thread(target=old.close, daemon=True, name='rust-lanes-close').start()
     return server
 
 
 def close_lane_server():
     with _SERVER_LOCK:
         server = _SERVER.pop('server', None)
+        retiring = list(_RETIRING)
+        _RETIRING.clear()
         _SERVER.clear()
     if server is not None:
         server.close()
+    for old in retiring:
+        if old is not server:
+            old.close()
 
 
 def frontier(request):

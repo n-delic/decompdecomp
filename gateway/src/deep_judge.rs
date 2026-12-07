@@ -23,7 +23,7 @@
 //! the app's own (it hashes the unlinked object, this the linked code and relocations); see deep_records.py. Not kept: what only
 //! the app's process can hold in memory (the search's evidence pool and the last diff rows an agent's brief reads).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -175,11 +175,19 @@ static AUTO_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// with each C++ name that stands for one of the game's written as that name. `None`: the object cannot be read here, so the app
 /// judges it. Until this, any `$` or `__` name (a GCC local label, a libgcc helper) sent the candidate to the app.
 pub fn unmangle(object: &[u8], names: &serde_json::Map<String, Value>) -> Option<Vec<u8>> {
+    unmangle_with(object, |name| names.contains_key(name))
+}
+
+fn unmangle_set(object: &[u8], names: &HashSet<String>) -> Option<Vec<u8>> {
+    unmangle_with(object, |name| names.contains(name))
+}
+
+fn unmangle_with(object: &[u8], has_name: impl Fn(&str) -> bool) -> Option<Vec<u8>> {
     let has = |needle: &[u8]| object.windows(needle.len()).any(|window| window == needle);
     if !has(b"__") && !has(b"_Z") && !has(b"$") {
         return Some(object.to_vec());
     }
-    let known = |name: &str| names.contains_key(name) || AUTO_NAME.is_match(name);
+    let known = |name: &str| has_name(name) || AUTO_NAME.is_match(name);
     let elf = mips_elf::Elf::read(object)?;
     let symtab = elf.section(".symtab")?;
     let section = elf.sections.get(symtab)?;
@@ -465,22 +473,53 @@ fn compile_as(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name:
     result
 }
 
+fn is_in_process_sn64(plan: &Plan, program: &str, rest: &[String], output: &Option<String>) -> bool {
+    if !plan.wrap.is_empty() || output.is_some() || rest.first().map(String::as_str) != Some("sn64") {
+        return false;
+    }
+    let path = Path::new(program);
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        let lower = name.to_ascii_lowercase();
+        let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+        if matches!(stem, "decomp-mcp-gateway" | "rust-deep-lanes" | "rust-deep-permute" | "rust-sn64" | "sn64") {
+            return true;
+        }
+    }
+    static SELF_EXE: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
+        std::env::current_exe().ok().and_then(|p| std::fs::canonicalize(p).ok())
+    });
+    if let (Some(self_exe), Ok(prog_exe)) = (SELF_EXE.as_ref(), std::fs::canonicalize(path)) {
+        return *self_exe == prog_exe;
+    }
+    false
+}
+
 fn compile_written(plan: &Plan, source: &str, job: &Path, stopped: &AtomicBool, name: &str, written: &Path) -> Result<Attempt, String> {
     std::fs::write(written, plan.candidate_file(source, name)?).map_err(|error| format!("cannot write the candidate: {error}"))?;
     let _ = std::fs::remove_file(job.join("func.o"));
     let log = std::fs::File::create(job.join("compile.log")).map_err(|error| error.to_string())?;
     let started = Instant::now();
     let outputs = plan.step_outputs(job, name);
+    let cwd = plan.objdiff.as_ref().map(|objdiff| objdiff.compile_cwd()).unwrap_or(job);
     for (step, argv) in std::iter::once(plan.command_for(job, name)).chain(plan.post_commands(job, name)).enumerate() {
         let (program, rest) = argv.split_first().ok_or("the judge plan has an empty compile command")?;
         let output = outputs.get(step).cloned().flatten();
+        if is_in_process_sn64(plan, program, rest, &output) {
+            match crate::sn64::run_in_process(&rest[1..], cwd, started + plan.timeout, stopped, &log) {
+                crate::sn64::InProcessOutcome::Ok => continue,
+                crate::sn64::InProcessOutcome::Failed { retry, message } => {
+                    why_failed(job, &format!("in-process sn64 ({message}) as {name}"));
+                    return Ok(Attempt::Failed { retry });
+                }
+            }
+        }
         let stdout = match &output {
             Some(path) => std::fs::File::create(path).map_err(|error| format!("cannot write {path}: {error}"))?,
             None => log.try_clone().map_err(|error| error.to_string())?,
         };
         let mut child = Command::new(program)
             .args(rest)
-            .current_dir(plan.objdiff.as_ref().map(|objdiff| objdiff.compile_cwd()).unwrap_or(job))
+            .current_dir(cwd)
             .stdin(Stdio::null())
             .stdout(stdout)
             .stderr(log.try_clone().map_err(|error| error.to_string())?)
@@ -577,6 +616,9 @@ pub struct Shared {
     native_records: Mutex<Option<NativeRecords>>,
     /// When set, non-matching improvements (`0 < score < best`) are committed directly in SQLite instead of waking Python.
     native_improvements: Mutex<Option<NativeImprovements>>,
+    /// Symbol names extracted from `plan.project_inputs["names"]` for MIPS C++ unmangling, so `plan.project_inputs`
+    /// (which also holds the full symbol-address map and segments as `serde_json::Value`) can be dropped after `rom_linker`.
+    unmangle_names: Option<HashSet<String>>,
     /// The difference rows of the candidates judged natively, by the candidate's id (the search takes them with the verdict).
     rows: Mutex<HashMap<u64, Vec<[String; 3]>>>,
     /// What the candidates judged natively linked to (`Linked::output`), by the candidate's id, for the engine's output feedback.
@@ -611,6 +653,8 @@ struct Records {
 const RECORD_BATCH: usize = 256;
 const RECORD_EVERY: Duration = Duration::from_secs(1);
 const OUTPUTS_KEPT: usize = 20_000;
+const MAX_PENDING_ROWS: usize = 256;
+const MAX_PENDING_OUTPUTS: usize = 256;
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -621,7 +665,13 @@ fn sha(text: &str) -> String {
 }
 
 impl Shared {
-    pub fn new(plan: Plan, link: Linker, recorder: Arc<dyn Judge>, best: Option<i64>) -> Arc<Shared> {
+    pub fn new(mut plan: Plan, link: Linker, recorder: Arc<dyn Judge>, best: Option<i64>) -> Arc<Shared> {
+        let unmangle_names = plan.project_inputs["names"]
+            .as_object()
+            .map(|names| names.keys().cloned().collect::<HashSet<String>>());
+        // `rom_linker` has already loaded `project_inputs` and `comparison`; drop the redundant JSON trees.
+        plan.project_inputs = Value::Null;
+        plan.comparison = Value::Null;
         Arc::new(Shared {
             plan,
             link,
@@ -633,6 +683,7 @@ impl Shared {
             counters: Counters::default(),
             native_records: Mutex::new(None),
             native_improvements: Mutex::new(None),
+            unmangle_names,
             rows: Mutex::new(HashMap::new()),
             outputs: Mutex::new(HashMap::new()),
             records: Mutex::new(Records { on: false, base: String::new(), bases: HashMap::new(), outputs: HashMap::new(), pending: vec![], since: Instant::now() }),
@@ -923,6 +974,9 @@ impl Shared {
             let wanted: Vec<String> = items.iter().filter_map(|item| item["base"].as_str().map(str::to_string)).collect();
             let bases: serde_json::Map<String, Value> =
                 wanted.iter().filter_map(|key| records.bases.get(key).map(|text| (key.clone(), Value::String(text.clone())))).collect();
+            // Evict superseded base sources now that every pending item referencing them has been taken.
+            let current = records.base.clone();
+            records.bases.retain(|key, _| key == &current);
             (items, bases)
         };
         let written = match self.native_records.lock().unwrap().as_mut() {
@@ -965,7 +1019,7 @@ impl Shared {
         };
         // (the app's ARM link reads the object's names as they are)
         let object = if self.plan.processor == "mips" && needs_unmangle(&object) {
-            match self.plan.project_inputs["names"].as_object().and_then(|names| unmangle(&object, names)) {
+            match self.unmangle_names.as_ref().and_then(|names| unmangle_set(&object, names)) {
                 Some(object) => object,
                 None => return Native::Declined("names the app's unmangler may rewrite".into()),
             }
@@ -1017,14 +1071,15 @@ impl Shared {
         }
     }
 
-    /// Keep a candidate's difference rows until the search takes them (at most a few hundred are waiting at any time).
+    /// Keep a candidate's difference rows until the search takes them (at most `MAX_PENDING_ROWS` are waiting at any time).
     fn keep_rows(&self, source: &str, rows: &[[String; 3]]) {
         if rows.is_empty() {
             return;
         }
         let mut kept = self.rows.lock().unwrap();
-        if kept.len() >= 1024 {
+        if kept.len() >= MAX_PENDING_ROWS {
             kept.clear();
+            kept.shrink_to_fit();
         }
         kept.insert(crate::deep_permute::fnv(source), rows.to_vec());
     }
@@ -1034,14 +1089,15 @@ impl Shared {
         self.rows.lock().unwrap().remove(&id)
     }
 
-    /// Keep what a candidate linked to until the search takes it with the verdict (at most a few hundred are waiting at any time).
+    /// Keep what a candidate linked to until the search takes it with the verdict (at most `MAX_PENDING_OUTPUTS` are waiting at any time).
     fn keep_output(&self, source: &str, output: &str) {
         if output.is_empty() {
             return;
         }
         let mut kept = self.outputs.lock().unwrap();
-        if kept.len() >= 1024 {
+        if kept.len() >= MAX_PENDING_OUTPUTS {
             kept.clear();
+            kept.shrink_to_fit();
         }
         kept.insert(crate::deep_permute::fnv(source), output.to_string());
     }
@@ -1049,6 +1105,29 @@ impl Shared {
     /// Take the output token kept for the candidate with this id.
     pub fn take_output(&self, id: u64) -> Option<String> {
         self.outputs.lock().unwrap().remove(&id)
+    }
+
+    /// Release ephemeral per-turn buffers once the search ends so nothing lingers while threads wind down.
+    pub fn clear_ephemeral(&self) {
+        {
+            let mut rows = self.rows.lock().unwrap();
+            rows.clear();
+            rows.shrink_to_fit();
+        }
+        {
+            let mut outputs = self.outputs.lock().unwrap();
+            outputs.clear();
+            outputs.shrink_to_fit();
+        }
+        {
+            let mut records = self.records.lock().unwrap();
+            records.pending.clear();
+            records.pending.shrink_to_fit();
+            records.bases.clear();
+            records.bases.shrink_to_fit();
+            records.outputs.clear();
+            records.outputs.shrink_to_fit();
+        }
     }
 
     pub fn summary(&self) -> String {
@@ -1090,6 +1169,7 @@ impl Judge for NativeJudge {
     fn stop(&self, grace: Duration) {
         self.0.stopped.store(true, Ordering::Relaxed);
         self.0.flush_records(true); // before the app's judge ends: the records of the last second are written too
+        self.0.clear_ephemeral();
         self.0.recorder.stop(grace);
         if !self.0.reported.swap(true, Ordering::Relaxed) {
             eprintln!("deep judge: {}", self.0.summary());
@@ -1749,6 +1829,163 @@ mod tests {
         let match_verdict = shared.authoritative_for("int f(void) { return 7; }", Some(exact), "swap");
         assert_eq!(match_verdict, answer);
         assert_eq!(recorder.seen.lock().unwrap().as_slice(), &["int f(void) { return 7; }"]);
+
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn shared_bounds_pending_rows_outputs_and_evicts_old_bases_and_clears_on_stop() {
+        let stage = scratch("mem-bounds");
+        let mut p = plan(&stage, &["/bin/true"]);
+        p.project_inputs = json!({"names": {"foo": 0x80001000i64}, "addresses": {"80001000": ["foo", 4]}});
+        p.comparison = json!({"instructions": ["jr $ra", "nop"]});
+        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(Verdict::default()), batches: Mutex::new(vec![]) });
+        let shared = Shared::new(p, Box::new(|_| Err("no".into())), recorder.clone(), Some(100));
+        // Redundant JSON trees were dropped immediately while `unmangle_names` kept symbol names.
+        assert!(shared.plan.project_inputs.is_null());
+        assert!(shared.plan.comparison.is_null());
+        assert!(shared.unmangle_names.as_ref().is_some_and(|s| s.contains("foo")));
+
+        // `keep_rows` and `keep_output` stay bounded at MAX_PENDING_ROWS / MAX_PENDING_OUTPUTS.
+        let sample_row = vec![["r".to_string(), "nop".to_string(), "nop".to_string()]];
+        for i in 0..(MAX_PENDING_ROWS + 20) {
+            shared.keep_rows(&format!("int f{i}(void) {{ return {i}; }}"), &sample_row);
+            shared.keep_output(&format!("int f{i}(void) {{ return {i}; }}"), &format!("rs1:{i}"));
+        }
+        assert!(shared.rows.lock().unwrap().len() <= MAX_PENDING_ROWS);
+        assert!(shared.outputs.lock().unwrap().len() <= MAX_PENDING_OUTPUTS);
+
+        // `flush_records` evicts superseded `records.bases` while keeping the current base.
+        shared.keep_records("int base0(void) { return 0; }");
+        shared.record("int cand0(void) { return 1; }", "swap", Some(50), 100, Some("rs1:1".into()), Instant::now());
+        shared.new_base("int base1(void) { return 2; }", Some("rs1:2".into()));
+        assert_eq!(shared.records.lock().unwrap().bases.len(), 2);
+        shared.flush_records(true);
+        {
+            let records = shared.records.lock().unwrap();
+            assert_eq!(records.bases.len(), 1);
+            assert!(records.bases.contains_key(&sha("int base1(void) { return 2; }")));
+        }
+
+        // `NativeJudge::stop` clears ephemeral rows/outputs/records buffers.
+        NativeJudge(Arc::clone(&shared)).stop(Duration::from_millis(100));
+        assert!(shared.rows.lock().unwrap().is_empty());
+        assert!(shared.outputs.lock().unwrap().is_empty());
+        assert!(shared.records.lock().unwrap().bases.is_empty());
+        assert!(shared.records.lock().unwrap().outputs.is_empty());
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    fn in_process_sn64_compiles_without_spawning_a_child_gateway_and_respects_stop_and_cxx_retry() {
+        let stage = scratch("inline-sn64");
+        std::fs::create_dir_all(stage.join("include")).unwrap();
+        std::fs::write(stage.join("include/context.h"), "/* ctx */\n").unwrap();
+
+        // Fake SN64 tool files (cc, cxx, cpp, assembler, converter, runner).
+        let cc = stage.join("cc1n64.exe");
+        let cxx = stage.join("cc1pln64.exe");
+        let cpp = stage.join("cppn64.exe");
+        let asn = stage.join("asn64.exe");
+        for p in [&cc, &cxx, &cpp, &asn] {
+            std::fs::write(p, b"tool").unwrap();
+        }
+        // Fake runner (wibo): dispatches by the fake Windows tool basename.
+        let runner = stage.join("wibo.sh");
+        std::fs::write(
+            &runner,
+            "#!/bin/sh\n\
+             tool=\"$(basename \"$1\")\"; shift\n\
+             out=\"\"\n\
+             prev=\"\"\n\
+             src=\"\"\n\
+             for arg in \"$@\"; do\n\
+               if [ \"$prev\" = \"-o\" ]; then out=\"$arg\"; prev=\"\"; continue; fi\n\
+               if [ \"$arg\" = \"-o\" ]; then prev=\"-o\"; continue; fi\n\
+               case \"$arg\" in -*) ;; *) src=\"$arg\";; esac\n\
+             done\n\
+             case \"$tool\" in\n\
+               cppn64.exe) cp \"$src\" \"$out\" ;;\n\
+               cc1n64.exe)\n\
+                 grep -q SLOW \"$src\" && sleep 10\n\
+                 grep -q CPPONLY \"$src\" && { echo 'c error' >&2; exit 1; }\n\
+                 printf '.ent f\\n j $31\\n nop\\n.end f\\n' > \"$out\" ;;\n\
+               cc1pln64.exe)\n\
+                 printf '.ent f\\n j $31\\n nop\\n.end f\\n' > \"$out\" ;;\n\
+               asn64.exe) printf 'PSYQ' > \"$out\" ;;\n\
+               *) exit 1 ;;\n\
+             esac\n",
+        )
+        .unwrap();
+        let converter = stage.join("psyq.sh");
+        std::fs::write(
+            &converter,
+            "#!/bin/sh\n\
+             out=\"\"\n\
+             prev=\"\"\n\
+             for arg in \"$@\"; do\n\
+               if [ \"$prev\" = \"-o\" ]; then out=\"$arg\"; prev=\"\"; continue; fi\n\
+               if [ \"$arg\" = \"-o\" ]; then prev=\"-o\"; continue; fi\n\
+             done\n\
+             printf '\\177ELF\\001\\002\\001\\000' > \"$out\"\n",
+        )
+        .unwrap();
+        let _ = Command::new("chmod").args(["+x", runner.to_str().unwrap(), converter.to_str().unwrap()]).status();
+
+        // Point argv[0] at a NON-EXISTENT `decomp-mcp-gateway` path: if deep_judge tried to spawn a child gateway it would fail!
+        let mut p = plan(
+            &stage,
+            &[
+                "/nonexistent/decomp-mcp-gateway",
+                "sn64",
+                "--cc",
+                cc.to_str().unwrap(),
+                "--cxx",
+                cxx.to_str().unwrap(),
+                "--cpp",
+                cpp.to_str().unwrap(),
+                "--assembler",
+                asn.to_str().unwrap(),
+                "--converter",
+                converter.to_str().unwrap(),
+                "--runner",
+                runner.to_str().unwrap(),
+                "{src}",
+                "{obj}",
+                "{include}",
+                "-O2",
+            ],
+        );
+        p.cplusplus_retry = true;
+        let stopped = AtomicBool::new(false);
+
+        // 1. Plain C compiles in-process to a big-endian ELF32 object.
+        let job1 = stage.join("jobs/1");
+        let Compiled::Object(obj) = compile(&p, "int f(void) { return 0; }", &job1, &stopped).unwrap() else {
+            panic!("expected in-process sn64 C compile to succeed");
+        };
+        assert_eq!(&obj[..6], b"\x7fELF\x01\x02");
+
+        // 2. C failure triggers C++ retry (`func.cpp` -> `cc1pln64.exe`) in-process.
+        let job2 = stage.join("jobs/2");
+        let Compiled::Object(obj_cpp) = compile(&p, "int f(void) { CPPONLY; }", &job2, &stopped).unwrap() else {
+            panic!("expected in-process sn64 C++ retry to succeed");
+        };
+        assert_eq!(&obj_cpp[..6], b"\x7fELF\x01\x02");
+
+        // 3. External stop aborts an in-progress in-process sn64 compile promptly without retrying.
+        let job3 = stage.join("jobs/3");
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop_flag);
+        let killer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            stop_bg.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let res = compile(&p, "int f(void) { SLOW; }", &job3, &stop_flag).unwrap();
+        killer.join().unwrap();
+        assert!(matches!(res, Compiled::Failed));
+        assert!(started.elapsed() < Duration::from_secs(3), "stop did not abort in-process sn64 promptly");
 
         let _ = std::fs::remove_dir_all(&stage);
     }

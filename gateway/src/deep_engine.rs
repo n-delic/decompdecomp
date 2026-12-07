@@ -14,6 +14,8 @@
 
 use crate::deep_permute::{Candidate, Config, SearchEngine, Stats};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 /// What the engine needs beyond `Config` (the source, the name, the seed).
 #[derive(Clone, Debug, Default)]
@@ -62,7 +64,7 @@ struct Entry {
 }
 
 #[cfg(unix)]
-fn load(path: &str) -> Result<Entry, String> {
+fn load_uncached(path: &str) -> Result<Entry, String> {
     use std::ffi::{CStr, CString};
     let c_path = CString::new(path).map_err(|_| "the engine library path has a NUL byte".to_string())?;
     // SAFETY: dlopen/dlsym are called with NUL-terminated strings; the library is never closed, so the symbols stay valid.
@@ -89,14 +91,21 @@ fn load(path: &str) -> Result<Entry, String> {
 }
 
 #[cfg(not(unix))]
-fn load(path: &str) -> Result<Entry, String> {
+fn load_uncached(path: &str) -> Result<Entry, String> {
     Err(format!("loading the engine library {path} is not supported on this platform yet"))
+}
+
+/// The search-engine entry points for `path`, loaded once per process so `dlopen` is not repeated on every turn.
+fn load(path: &str) -> Result<Entry, String> {
+    static LOADED: OnceLock<Mutex<HashMap<String, Result<Entry, String>>>> = OnceLock::new();
+    let mut loaded = LOADED.get_or_init(Default::default).lock().unwrap();
+    loaded.entry(path.to_string()).or_insert_with(|| load_uncached(path)).clone()
 }
 
 type DispatchFn = unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut usize) -> *mut u8;
 
 #[cfg(unix)]
-fn load_dispatch(path: &str) -> Result<(DispatchFn, FreeFn), String> {
+fn load_dispatch_uncached(path: &str) -> Result<(DispatchFn, FreeFn), String> {
     use std::ffi::{CStr, CString};
     let c_path = CString::new(path).map_err(|_| "the engine library path has a NUL byte".to_string())?;
     // SAFETY: as `load`; the library is never closed.
@@ -120,8 +129,15 @@ fn load_dispatch(path: &str) -> Result<(DispatchFn, FreeFn), String> {
 }
 
 #[cfg(not(unix))]
-fn load_dispatch(path: &str) -> Result<(DispatchFn, FreeFn), String> {
+fn load_dispatch_uncached(path: &str) -> Result<(DispatchFn, FreeFn), String> {
     Err(format!("loading the engine library {path} is not supported on this platform yet"))
+}
+
+/// The dispatch entry points for `path`, loaded once per process.
+fn load_dispatch(path: &str) -> Result<(DispatchFn, FreeFn), String> {
+    static LOADED: OnceLock<Mutex<HashMap<String, Result<(DispatchFn, FreeFn), String>>>> = OnceLock::new();
+    let mut loaded = LOADED.get_or_init(Default::default).lock().unwrap();
+    loaded.entry(path.to_string()).or_insert_with(|| load_dispatch_uncached(path)).clone()
 }
 
 /// One argument in the library's wire format (its docs/INTERFACE.md): text `u:` with its escapes, numbers, `1`/`0`, `none`, `[a,b]`.
