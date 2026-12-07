@@ -181,10 +181,11 @@ linting). In short:
   same pull request; `tui/client.py`'s `READS` lists every field it takes from each answer.
 - `uv run ruff check src tests projects` passes (CI runs it). No formatter: don't run `ruff format`.
 - A change goes on a branch named `<type>/<short-name>`, the type one of `feat`, `fix`, `refactor`, `perf`, `docs`,
-  `test`, `ci`, `build`, `chore`, `revert` (`fix/ps2-long-symbol-names`); a pull request from any other branch fails
-  `.github/workflows/labels.yml`, and the prefix labels it. An issue you open (`gh issue create`) gets `--label`
-  for its kind (`bug`, `enhancement`, `documentation`, `question`) and for each console (`n64`, `psx`, `ps2`, `gc`, `wii`,
-  `pc`, `ds`, `new-console`) and system (`linux`, `windows`) it's about: `gh label list` has them all.
+  `test`, `ci`, `build`, `chore`, `revert` (`fix/ps2-long-symbol-names`); a pull request (a draft too) from any other
+  branch fails `.github/workflows/branch-name.yml`, and once it's out of draft the prefix labels it (`labels.yml`). An
+  issue you open (`gh issue create`) gets `--label` for its kind (`bug`, `enhancement`, `documentation`, `question`)
+  and for each console (`n64`, `psx`, `ps2`, `gc`, `wii`, `pc`, `ds`, `new-console`) and system (`linux`, `windows`)
+  it's about: `gh label list` has them all.
 - Releases bump the version in four places together: `pyproject.toml`, `src/decompnet/__init__.py`,
   `site/public/install.sh`, `uv.lock`; `packaging/release.sh X.Y.Z "what users get"` does that, commits, tags and
   pushes (a tag pushed before the bump fails release.yml's version check). Commit subjects read
