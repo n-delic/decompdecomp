@@ -762,6 +762,31 @@ def generate_server():
     return server if exe and _generate_supported(exe) else None
 
 
+def _judge_score_supported(exe):
+    """Whether this gateway's `deep-lanes` answers `judge_score` and `judge_batch` requests in-process."""
+    key = str(exe) + '#judge_score'
+    _probe_expired(key)
+    if key not in _PROBED:
+        try:
+            reply = subprocess.run([str(exe), LANES_SUBCOMMAND, '--help'], capture_output=True, text=True, timeout=PROBE_SECONDS,
+                                   check=False, creationflags=NO_WINDOW)
+            _PROBED[key] = reply.returncode == 0 and '"judge_score"' in reply.stdout and '"judge_batch"' in reply.stdout
+        except (OSError, subprocess.SubprocessError):
+            _PROBED[key] = False
+            _probe_failed(key)
+    return _PROBED[key]
+
+
+def judge_server(exe=None):
+    """The shared `deep-lanes` process when it answers `judge_score`/`judge_batch` in-process, else None."""
+    server = lane_server(exe)
+    if server is None:
+        return None
+    with _SERVER_LOCK:
+        used = _SERVER.get('exe') or (str(exe) if exe is not None else None)
+    return server if used and _judge_score_supported(used) else None
+
+
 class LaneServer:
     """One long-lived `decomp-mcp-gateway deep-lanes` per app or lane process (gateway/src/deep_lanes.rs). Each Rust search is a
     turn on its own thread there and each frontier pick of the Python search a request answered in-process, instead of a new
@@ -779,6 +804,8 @@ class LaneServer:
         self.frontiers = {}
         self.weight_requests = {}
         self.generations = {}
+        self.judge_scores = {}
+        self.judge_batches = {}
         self.rss_requests = {}
         self.last_rss_bytes = None
         self._last_rss_check = 0.0
@@ -797,10 +824,11 @@ class LaneServer:
                 self.errors.append(line.strip()[:300])
                 continue
             ident = event.get('ident')
-            if event.get('type') in ('frontier', 'weights', 'generate', 'rss'):
+            if event.get('type') in ('frontier', 'weights', 'generate', 'rss', 'judge_score', 'judge_batch'):
                 with self.lock:
                     waiting = {'frontier': self.frontiers, 'weights': self.weight_requests,
-                               'generate': self.generations, 'rss': self.rss_requests}[event['type']].pop(ident, None)
+                               'generate': self.generations, 'rss': self.rss_requests,
+                               'judge_score': self.judge_scores, 'judge_batch': self.judge_batches}[event['type']].pop(ident, None)
                     retiring = self._retiring
                 if waiting is not None:
                     waiting[1] = event
@@ -833,8 +861,9 @@ class LaneServer:
         with self.lock:
             turns, self.turns = list(self.turns.values()), {}
             frontiers, self.frontiers = list(self.frontiers.values()), {}
-            frontiers += list(self.weight_requests.values()) + list(self.generations.values()) + list(self.rss_requests.values())
-            self.weight_requests, self.generations, self.rss_requests = {}, {}, {}
+            frontiers += (list(self.weight_requests.values()) + list(self.generations.values())
+                          + list(self.judge_scores.values()) + list(self.judge_batches.values()) + list(self.rss_requests.values()))
+            self.weight_requests, self.generations, self.judge_scores, self.judge_batches, self.rss_requests = {}, {}, {}, {}, {}
         for turn in turns:
             turn.close_judge(wait=False)
             turn.code = self.process.poll() if self.process.poll() is not None else -1
@@ -948,10 +977,61 @@ class LaneServer:
         except Unavailable:
             pass
 
+    def judge_score(self, plan, source, *, detail=False, timeout=120.0):
+        """One native verdict from the shared lane process (`judge_score`), or None when unavailable or timed out."""
+        ident = self._next()
+        waiting = [threading.Event(), None]
+        with self.lock:
+            self.judge_scores[ident] = waiting
+        request = {'cmd': 'judge_score', 'ident': ident, 'plan': plan, 'source': source}
+        if detail:
+            request['detail'] = True
+        try:
+            self.send(request)
+        except Unavailable:
+            with self.lock:
+                self.judge_scores.pop(ident, None)
+            return None
+        if not waiting[0].wait(timeout):
+            with self.lock:
+                self.judge_scores.pop(ident, None)
+            return None
+        return waiting[1]
+
+    def judge_batch(self, jobs, *, workers=4, timeout=300.0):
+        """List of native verdicts for `jobs` from the shared lane process (`judge_batch`), or None when unavailable/timed out."""
+        ident = self._next()
+        waiting = [threading.Event(), None]
+        with self.lock:
+            self.judge_batches[ident] = waiting
+        try:
+            self.send({'cmd': 'judge_batch', 'ident': ident, 'workers': max(1, int(workers)), 'jobs': jobs})
+        except Unavailable:
+            with self.lock:
+                self.judge_batches.pop(ident, None)
+            return None
+        if not waiting[0].wait(timeout):
+            with self.lock:
+                self.judge_batches.pop(ident, None)
+            return None
+        reply = waiting[1] or {}
+        results = reply.get('results')
+        return results if isinstance(results, list) else None
+
+    def judge_evict(self, plans):
+        """Drop cached native judge plans from the shared lane process after a turn closes; nothing is answered."""
+        if not plans:
+            return
+        try:
+            self.send({'cmd': 'judge_evict', 'plans': [str(p) for p in plans]})
+        except Unavailable:
+            pass
+
     def idle(self):
         """True when no turns or in-flight RPCs are active on this lane process."""
         with self.lock:
-            return not (self.turns or self.frontiers or self.weight_requests or self.generations or self.rss_requests)
+            return not (self.turns or self.frontiers or self.weight_requests or self.generations
+                        or self.judge_scores or self.judge_batches or self.rss_requests)
 
     def rss_bytes(self, *, fresh=False, timeout=1.0):
         """Current resident set size (RSS) of the lane process in bytes, or None if unavailable."""

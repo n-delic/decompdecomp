@@ -1190,7 +1190,7 @@ impl mips_rom::Reader for ProjectReader<'_> {
 /// score its pre-search profile checks (app/native_profile_judge.py).
 pub const SCORE_USAGE: &str = "usage: decomp-mcp-gateway deep-judge-score --judge-plan <file>\n       decomp-mcp-gateway deep-judge-score --plan-per-line\n\nReads {\"source\": ...} lines (with --plan-per-line, {\"plan\": <file>, \"source\": ...}) on stdin and prints one native verdict per line.\nA request with \"detail\": true also gets the miss's rows and link problems (--detail).";
 
-fn load_shared(path: &str) -> Result<Arc<Shared>, String> {
+pub(crate) fn load_shared(path: &str) -> Result<Arc<Shared>, String> {
     struct None_;
     impl Judge for None_ {
         fn judge(&self, _source: &str) -> Verdict {
@@ -1205,7 +1205,7 @@ fn load_shared(path: &str) -> Result<Arc<Shared>, String> {
 /// One request's native verdict. With `"detail": true` a scored reply also carries the judge's difference rows and the link's problems:
 /// the compiler preflight (app/matching_preflight.py) reads both from a miss to choose its next profiles, so a lane need not compile
 /// and score the saved C again in Python.
-fn verdict_json(shared: &Shared, source: &str, detail: bool) -> Value {
+pub(crate) fn verdict_json(shared: &Shared, source: &str, detail: bool) -> Value {
     match shared.native_only(source) {
         Native::Scored(linked) if detail => json!({"result": "scored", "score": if linked.exact { 0 } else { linked.score.max(1) }, "exact": linked.exact, "output": linked.output, "rows": linked.rows, "problems": linked.problems}),
         Native::Scored(linked) => json!({"result": "scored", "score": if linked.exact { 0 } else { linked.score.max(1) }, "exact": linked.exact, "output": linked.output}),

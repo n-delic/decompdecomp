@@ -14,9 +14,12 @@ probe proved to give the same object.
 A toolchain that compiles C++ too retries a C source that does not compile as C++ (`compiler.build`). The plan says so
 (`cplusplus_retry`), and the gateway retries a failed C compile as `func.cpp` with the same command itself, exactly as the app does:
 before, every such failure went to the app's judge, which kept a Python judge process busy in nearly every search of such a game. (On 27 of 3,788 open functions of one N64 game this was the only reason the native judge was not used.)"""
+import atexit
+import hashlib
 import importlib
 import json
 import logging
+import os
 import shutil
 import tempfile
 import threading
@@ -28,6 +31,211 @@ VERSION = 1
 
 
 _LAST = threading.local()
+_HEADER_SUFFIXES = ('.h', '.hpp', '.hxx', '.inc', '.inl')
+_INCLUDE_LOCK = threading.Lock()
+_CACHE_ROOT: Path | None = None
+_BASE_INCLUDE_CACHE: dict[tuple, Path] = {}
+_INCLUDE_CACHE: dict[tuple, Path] = {}
+_INPUTS_LOCK = threading.Lock()
+_INPUTS_CACHE: dict[tuple, dict] = {}
+_MAX_INPUTS_CACHE = 16
+
+
+def _cleanup_include_cache():
+    global _CACHE_ROOT
+    with _INCLUDE_LOCK:
+        root, _CACHE_ROOT = _CACHE_ROOT, None
+        _BASE_INCLUDE_CACHE.clear()
+        _INCLUDE_CACHE.clear()
+    if root is not None:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+atexit.register(_cleanup_include_cache)
+
+
+def _cache_root() -> Path:
+    global _CACHE_ROOT
+    if _CACHE_ROOT is None or not _CACHE_ROOT.is_dir():
+        _CACHE_ROOT = Path(tempfile.mkdtemp(prefix='deep-judge-include-cache-'))
+        (_CACHE_ROOT / 'base').mkdir(exist_ok=True)
+        (_CACHE_ROOT / 'inc').mkdir(exist_ok=True)
+        _BASE_INCLUDE_CACHE.clear()
+        _INCLUDE_CACHE.clear()
+    return _CACHE_ROOT
+
+
+def _fingerprint_dir(folder: Path) -> tuple:
+    """Fast mtime+size fingerprint of every file under `folder` so edited headers invalidate the cache."""
+    entries = []
+    stack = [(folder, '')]
+    while stack:
+        current, rel = stack.pop()
+        with os.scandir(current) as it:
+            for entry in it:
+                child_rel = f'{rel}/{entry.name}' if rel else entry.name
+                if entry.is_dir(follow_symlinks=True):
+                    stack.append((Path(entry.path), child_rel))
+                else:
+                    st = entry.stat(follow_symlinks=True)
+                    entries.append((child_rel, st.st_mtime_ns, st.st_size))
+    entries.sort()
+    return tuple(entries)
+
+
+def _base_include_dir(include_dirs) -> tuple[tuple, Path | None]:
+    """Return `(base_key, cached_base_dir)` for `include_dirs`, copying and CRLF-stripping headers at most once per fingerprint."""
+    if not include_dirs:
+        return (), None
+    resolved = tuple(str(Path(folder).resolve()) for folder in include_dirs)
+    fingerprint = tuple(_fingerprint_dir(Path(folder)) for folder in resolved)
+    base_key = (resolved, fingerprint)
+    with _INCLUDE_LOCK:
+        cached = _BASE_INCLUDE_CACHE.get(base_key)
+        if cached is not None and cached.is_dir():
+            return base_key, cached
+        root = _cache_root()
+    tmp_dir = Path(tempfile.mkdtemp(prefix='tmp-', dir=root / 'base'))
+    try:
+        for folder in include_dirs:
+            shutil.copytree(folder, tmp_dir, dirs_exist_ok=True)
+        for item in tmp_dir.rglob('*'):
+            if item.is_file() and item.suffix.lower() in _HEADER_SUFFIXES:
+                data = item.read_bytes()
+                if b'\r\n' in data:  # old GCCs don't continue a macro before CRLF, even in copied headers
+                    item.write_bytes(data.replace(b'\r\n', b'\n'))
+    except BaseException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    digest = hashlib.sha256(repr(base_key).encode('utf-8')).hexdigest()[:16]
+    with _INCLUDE_LOCK:
+        existing = _BASE_INCLUDE_CACHE.get(base_key)
+        if existing is not None and existing.is_dir():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            return base_key, existing
+        target = root / 'base' / digest
+        if target.exists():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        else:
+            tmp_dir.rename(target)
+        _BASE_INCLUDE_CACHE[base_key] = target
+        return base_key, target
+
+
+def _staged_include_dir(include_dirs, header: str) -> Path:
+    """Shared read-only `include/` dir for `(include_dirs, header)` outside any turn's `stage`, so `shutil.rmtree(stage)` keeps it."""
+    base_key, base_dir = _base_include_dir(include_dirs)
+    header_hash = hashlib.sha256(header.encode('utf-8')).hexdigest()
+    inc_key = (base_key, header_hash)
+    with _INCLUDE_LOCK:
+        cached = _INCLUDE_CACHE.get(inc_key)
+        if cached is not None and (cached / 'context.h').is_file():
+            return cached
+        root = _cache_root()
+    tmp_dir = Path(tempfile.mkdtemp(prefix='tmp-', dir=root / 'inc'))
+    try:
+        if base_dir is not None:
+            for entry in base_dir.iterdir():
+                if entry.name == 'context.h':
+                    continue
+                dest = tmp_dir / entry.name
+                try:
+                    os.symlink(entry, dest)
+                except OSError:
+                    if entry.is_dir():
+                        shutil.copytree(entry, dest)
+                    else:
+                        shutil.copy2(entry, dest)
+        (tmp_dir / 'context.h').write_text(header, encoding='utf-8', newline='\n')
+    except BaseException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    digest = hashlib.sha256(f'{repr(base_key)}:{header_hash}'.encode('utf-8')).hexdigest()[:16]
+    with _INCLUDE_LOCK:
+        existing = _INCLUDE_CACHE.get(inc_key)
+        if existing is not None and (existing / 'context.h').is_file():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            return existing
+        target = root / 'inc' / digest
+        if target.exists() and (target / 'context.h').is_file():
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        else:
+            if target.exists():
+                shutil.rmtree(target, ignore_errors=True)
+            tmp_dir.rename(target)
+        _INCLUDE_CACHE[inc_key] = target
+        return target
+
+
+def _project_inputs(net, proj, fn, processor: str, symbols) -> tuple[dict, str]:
+    """`(project_inputs dict, pre-serialized JSON)` with the project-global symbols/segments/images cached per `(net, project, symbols)`."""
+    from ..rom.verifier_link import own_slot_data
+
+    cache_key = (id(net), proj['id'], processor)
+    root_str = str(proj['root'])
+    proj_cfg = proj['config'] if 'config' in proj.keys() else None
+    n_names = len(symbols.by_name)
+    n_addrs = len(symbols.by_addr)
+    with _INPUTS_LOCK:
+        entry = _INPUTS_CACHE.get(cache_key)
+        if (entry is not None and entry['symbols'] is symbols and entry['n_names'] == n_names
+                and entry['n_addrs'] == n_addrs and entry['root'] == root_str and entry['config'] == proj_cfg):
+            cached = entry
+        else:
+            cached = None
+    if cached is None:
+        if processor == 'mips':
+            root = Path(root_str)
+            cfg = net.cfg(proj)
+            has_yaml = any(root.glob('*.yaml'))
+            images = []
+            if has_yaml:
+                from .engine.core import _load_images
+                images = _load_images(net, proj)
+            segments = [{'exclusive_ram_id': '', **segment} for segment in cfg['segments']]
+            base_inputs = {
+                'root': str(root),
+                'image': cfg['rom']['file'],
+                'image_sha1': cfg['rom'].get('sha1'),
+                'segments': segments,
+                'images': images,
+                'names': {name: symbol.address for name, symbol in symbols.by_name.items()},
+                'addresses': {address: (symbol.name, symbol.size) for address, symbol in symbols.by_addr.items()},
+            }
+            base_json = json.dumps(base_inputs)[:-1]
+        else:  # (the ARM link only resolves names: it never reads the ROM, gateway/src/deep_arm.rs)
+            has_yaml = False
+            base_inputs = {'names': {name: symbol.address for name, symbol in symbols.by_name.items()}}
+            base_json = json.dumps(base_inputs)
+        cached = {
+            'symbols': symbols,
+            'n_names': n_names,
+            'n_addrs': n_addrs,
+            'root': root_str,
+            'config': proj_cfg,
+            'has_yaml': has_yaml,
+            'base_inputs': base_inputs,
+            'base_json': base_json,
+        }
+        with _INPUTS_LOCK:
+            if len(_INPUTS_CACHE) >= _MAX_INPUTS_CACHE and cache_key not in _INPUTS_CACHE:
+                _INPUTS_CACHE.clear()
+            _INPUTS_CACHE[cache_key] = cached
+    if processor == 'mips':
+        slot_images = own_slot_data(net, proj, fn) if cached['has_yaml'] else []
+        inputs = {**cached['base_inputs'], 'slot_images': slot_images}
+        inputs_json = f'{cached["base_json"]}, "slot_images": {json.dumps(slot_images)}}}'
+        return inputs, inputs_json
+    return cached['base_inputs'], cached['base_json']
+
+
+def clear_caches():
+    """Drop in-memory caches (for tests); keeps on-disk dirs until process exit so active turns are unaffected."""
+    with _INCLUDE_LOCK:
+        _BASE_INCLUDE_CACHE.clear()
+        _INCLUDE_CACHE.clear()
+    with _INPUTS_LOCK:
+        _INPUTS_CACHE.clear()
 
 
 def _declined(why):
@@ -71,7 +279,7 @@ def prepare(net, slug, name, profile=None):
     from .. import compiler, scoring
     from ..network import Network
     from ..rom import match
-    from ..rom.verifier_link import PackReader, comparison_input
+    from ..rom.verifier_link import comparison_input
 
     proj = net.project_row(slug)
     fn = net._function(name, slug)
@@ -112,24 +320,12 @@ def prepare(net, slug, name, profile=None):
         return _declined('a donor unit')
     symbols = net.symbols(proj['id'])
     try:
-        if processor == 'mips':
-            inputs = PackReader(net, proj, fn).inputs(symbols)
-        else:  # (the ARM link only resolves names: it never reads the ROM, gateway/src/deep_arm.rs)
-            inputs = {'names': {name: symbol.address for name, symbol in symbols.by_name.items()}}
+        _inputs, inputs_json = _project_inputs(net, proj, fn, processor, symbols)
     except (OSError, ValueError, KeyError, TypeError) as error:
         return _declined(f'the project inputs cannot be read ({error})')
     stage = Path(tempfile.mkdtemp(prefix='deep-judge-'))
     try:
-        include = stage / 'include'
-        include.mkdir()
-        for folder in invocation.include_dirs:
-            shutil.copytree(folder, include, dirs_exist_ok=True)
-        for item in include.rglob('*'):
-            if item.is_file() and item.suffix.lower() in ('.h', '.hpp', '.hxx', '.inc', '.inl'):
-                data = item.read_bytes()
-                if b'\r\n' in data:  # old GCCs don't continue a macro before CRLF, even in copied headers
-                    item.write_bytes(data.replace(b'\r\n', b'\n'))
-        (include / 'context.h').write_text(header, encoding='utf-8', newline='\n')
+        include = _staged_include_dir(invocation.include_dirs, header)
         intrinsics = importlib.import_module(invocation.intrinsics).header() if invocation.intrinsics else ''
         marker = '\0argv'
         wrapped = compiler._wrap(invocation, stage, [marker])
@@ -156,14 +352,14 @@ def prepare(net, slug, name, profile=None):
             'comparison': comparison_input(canonical) if processor == 'mips' else None,
             'align_branches': bool(scoring.ALIGN_BRANCH_TARGETS),
             'rom_offset': fn['rom_offset'],
-            'project_inputs': inputs,
             'max_bytes': compiler.MAX_SOURCE_BYTES,
             # the toolchain compiles C++ too: a C source that fails to compile is retried as C++ by the app (compiler.build)
             'cplusplus_retry': bool(invocation.cplusplus and invocation.source_extension == 'c'),
             'context_version': int(ctx['version']) if ctx and ctx['version'] is not None else 0,
         }
         path = stage / 'plan.json'
-        path.write_text(json.dumps(plan), encoding='utf-8')
+        plan_head = json.dumps(plan)[:-1]
+        path.write_text(f'{plan_head}, "project_inputs": {inputs_json}}}', encoding='utf-8')
         return str(path), stage
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)

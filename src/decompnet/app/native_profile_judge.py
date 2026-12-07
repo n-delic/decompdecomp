@@ -92,11 +92,19 @@ class Scorer:
         self.plans = {}  # profile key -> plan path, or None when the app's judge must judge it
         self.stages = []
         self.process = None
+        self._lanes_server = None
         self.replies = queue.Queue()
         self.lock = threading.Lock()
         self.broken = False
         self.scored = 0
         self.ahead = {}  # (profile key, source) -> the miss score the gateway judged ahead (`prefetch`)
+
+    def _lanes(self):
+        from . import rust_permuter
+        server = rust_permuter.judge_server(self.exe)
+        if server is not None:
+            self._lanes_server = server
+        return server
 
     def _plan(self, profile):
         key = _key(profile)
@@ -156,23 +164,33 @@ class Scorer:
             return {'score': known}
         with self.lock:
             plan = self._plan(profile)
-            if plan is None:
-                return None
-            try:
-                process = self._child()
-                request = {'plan': plan, 'source': canonical_source(fn, source)}
-                if detail:
-                    request['detail'] = True
-                process.stdin.write(json.dumps(request) + '\n')
-                process.stdin.flush()
-                line = self.replies.get(timeout=REPLY_SECONDS)
-                if line is None:
-                    raise OSError('the native judge ended')
-                reply = json.loads(line)
-            except (OSError, ValueError, queue.Empty) as error:
-                log.warning('The native profile judge stopped (%s); the app judges the rest of %s', error, self.name)
+        if plan is None:
+            return None
+        text = canonical_source(fn, source)
+        server = self._lanes()
+        if server is not None:
+            reply = server.judge_score(plan, text, detail=detail, timeout=REPLY_SECONDS)
+            if reply is None:
+                log.warning('The shared Rust lane process stopped answering judge_score; the app judges the rest of %s', self.name)
                 self.broken = True
                 return None
+        else:
+            with self.lock:
+                try:
+                    process = self._child()
+                    request = {'plan': plan, 'source': text}
+                    if detail:
+                        request['detail'] = True
+                    process.stdin.write(json.dumps(request) + '\n')
+                    process.stdin.flush()
+                    line = self.replies.get(timeout=REPLY_SECONDS)
+                    if line is None:
+                        raise OSError('the native judge ended')
+                    reply = json.loads(line)
+                except (OSError, ValueError, queue.Empty) as error:
+                    log.warning('The native profile judge stopped (%s); the app judges the rest of %s', error, self.name)
+                    self.broken = True
+                    return None
         if reply.get('result') != 'scored' or reply.get('exact') or not isinstance(reply.get('score'), int):
             return None  # an exact pair, a compile failure, a declined source: the app's judge, as before
         reply['score'] = max(1, reply['score'])
@@ -181,7 +199,10 @@ class Scorer:
     def prefetch(self, fn, pairs):
         """Judge [(profile, source)] at once on the gateway's worker threads, keeping the misses for `score`. A pair that is exact,
         does not compile, is declined or has no plan is left out: the app's judge decides it when it is asked, exactly as before."""
-        if self.broken or fn['name'] != self.name or not batch_supported(self.exe):
+        if self.broken or fn['name'] != self.name:
+            return
+        server = self._lanes()
+        if server is None and not batch_supported(self.exe):
             return
         from . import compiler_flags
         from .function_names import canonical_source
@@ -198,7 +219,19 @@ class Scorer:
         if not jobs:
             return
         from . import deep_throughput
-        command = [str(self.exe), BATCH, '--workers', str(max(1, min(8, deep_throughput.width(False, 0))))]
+        workers = max(1, min(8, deep_throughput.width(False, 0)))
+        if server is not None:
+            payload = [{'id': number, 'plan': plan, 'source': text} for number, (_key_, plan, text) in jobs.items()]
+            results = server.judge_batch(payload, workers=workers)
+            if results is not None:
+                for reply in results:
+                    job = jobs.get(reply.get('id'))
+                    if job is not None and reply.get('result') == 'scored' and not reply.get('exact') and isinstance(reply.get('score'), int):
+                        self.ahead[job[0]] = max(1, reply['score'])
+                return
+            if not batch_supported(self.exe):
+                return
+        command = [str(self.exe), BATCH, '--workers', str(workers)]
         try:
             process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                        encoding='utf-8', bufsize=1, creationflags=NO_WINDOW)
@@ -232,6 +265,10 @@ class Scorer:
                 process.wait()
 
     def close(self):
+        if self._lanes_server is not None:
+            plans = [plan for plan in self.plans.values() if plan is not None]
+            if plans:
+                self._lanes_server.judge_evict(plans)
         if self.process is not None:
             with contextlib.suppress(OSError):
                 self.process.stdin.close()

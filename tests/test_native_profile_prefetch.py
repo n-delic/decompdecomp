@@ -110,6 +110,65 @@ def test_the_module_function_needs_an_open_session(scorer, monkeypatch):
     assert sorted(source for (_, source) in scorer.scorer.ahead) == ['x']
 
 
+def test_scorer_routes_score_detailed_and_prefetch_through_shared_lane_server(tmp_path, monkeypatch):
+    """When `rust_permuter.judge_server` is available, `Scorer` uses it in-process and spawns zero child processes."""
+    from decompnet.app import rust_permuter
+
+    stages = tmp_path / 'stages'
+    stages.mkdir()
+
+    def prepare(net, slug, name, profile=None):
+        stage = stages / profile['flags'][0]
+        stage.mkdir(exist_ok=True)
+        return str(stage / 'plan.json'), stage
+
+    class FakeLaneServer:
+        def __init__(self):
+            self.score_calls = []
+            self.batch_calls = []
+            self.evicted = []
+
+        def judge_score(self, plan, source, *, detail=False, timeout=120.0):
+            self.score_calls.append((plan, source, detail))
+            if 'exact' in source:
+                return {'result': 'scored', 'score': 0, 'exact': True}
+            reply = {'result': 'scored', 'score': 12, 'exact': False}
+            if detail:
+                reply['rows'] = [['r', 'nop', 'nop']]
+                reply['problems'] = ['p0']
+            return reply
+
+        def judge_batch(self, jobs, *, workers=4, timeout=300.0):
+            self.batch_calls.append((jobs, workers))
+            return [{'id': j['id'], 'result': 'scored', 'score': len(j['source']), 'exact': False} for j in jobs]
+
+        def judge_evict(self, plans):
+            self.evicted.extend(plans)
+
+    fake_server = FakeLaneServer()
+    monkeypatch.setattr(deep_judge_plan, 'prepare', prepare)
+    monkeypatch.setattr('decompnet.app.compiler_flags.known', lambda net, toolchain, flags: None)
+    monkeypatch.setattr('decompnet.app.deep_throughput.width', lambda maximum, slots: 4)
+    monkeypatch.setattr(rust_permuter, 'judge_server', lambda exe=None: fake_server)
+    monkeypatch.setattr(native_profile_judge, 'detail_supported', lambda exe: True)
+    monkeypatch.setattr('subprocess.Popen', lambda *a, **k: pytest.fail('Scorer must not spawn subprocesses when judge_server is active'))
+
+    made = native_profile_judge.Scorer(object(), 'game', 'f0', tmp_path / 'gateway')
+    try:
+        made.prefetch(FN, [(A, 'int a;'), (B, 'int bb;')])
+        assert len(fake_server.batch_calls) == 1
+        assert made.score(FN, A, 'int a;') == 6
+        assert made.score(FN, A, 'int c;') == 12
+        assert made.score(FN, A, 'exact') is None
+        det = made.detailed(FN, B, 'int d;')
+        assert det == {'score': 12, 'rows': [('r', 'nop', 'nop')], 'problems': ['p0']}
+        assert len(fake_server.score_calls) == 3
+        assert made.process is None
+    finally:
+        made.close()
+    assert len(fake_server.evicted) == 2
+
+
 # ---- the real gateway on the N64 demo ---------------------------------------------------------------------------------------
 
 def test_every_miss_the_prefetch_keeps_is_the_score_the_apps_judge_gives(demo, monkeypatch):  # noqa: F811

@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 use crate::deep_permute::{Judge, Out, Verdict};
 
 const USAGE: &str = "usage: decomp-mcp-gateway deep-lanes   (stdin: {\"cmd\":\"turn\",\"ident\":N,\"args\":[deep-permute arguments]} | \
-{\"cmd\":\"stop\",\"ident\":N} | {\"cmd\":\"judge_reply\",\"ident\":N,\"req_id\":R,\"reply\":{..}} | {\"cmd\":\"frontier\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"weights\",..} | {\"cmd\":\"generate\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"adaptive_record\",..} | {\"cmd\":\"rss\",\"ident\":N} | {\"cmd\":\"shutdown\"}; stdout: deep-permute's events with \"ident\", \
-{\"type\":\"judge\"}, {\"type\":\"records\"}, {\"type\":\"parity\"}, {\"type\":\"ended\"}, {\"type\":\"frontier\"}, {\"type\":\"rss\"})";
+{\"cmd\":\"stop\",\"ident\":N} | {\"cmd\":\"judge_reply\",\"ident\":N,\"req_id\":R,\"reply\":{..}} | {\"cmd\":\"frontier\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"weights\",..} | {\"cmd\":\"generate\",\"ident\":N,\"request\":{..}} | {\"cmd\":\"adaptive_record\",..} | {\"cmd\":\"judge_score\",\"ident\":N,\"plan\":P,\"source\":S[,\"detail\":true]} | {\"cmd\":\"judge_batch\",\"ident\":N,\"workers\":W,\"jobs\":[..]} | {\"cmd\":\"judge_evict\",\"plans\":[..]} | {\"cmd\":\"rss\",\"ident\":N} | {\"cmd\":\"shutdown\"}; stdout: deep-permute's events with \"ident\", \
+{\"type\":\"judge\"}, {\"type\":\"records\"}, {\"type\":\"parity\"}, {\"type\":\"ended\"}, {\"type\":\"frontier\"}, {\"type\":\"judge_score\"}, {\"type\":\"judge_batch\"}, {\"type\":\"rss\"})";
 /// How long a shutdown waits for searches to save and say `done` before the process exits anyway.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
@@ -340,11 +340,101 @@ fn generate(out: &Out, ident: u64, request: Value) {
     }
 }
 
+/// Bounded cache of loaded native judge plans shared by `judge_score` and `judge_batch` requests inside `deep-lanes`,
+/// avoiding per-turn `deep-judge-score` and per-prefetch `deep-judge-batch` subprocess launches.
+const MAX_JUDGE_PLANS: usize = 64;
+
+#[derive(Default)]
+struct JudgePlans {
+    plans: Mutex<HashMap<String, Arc<crate::deep_judge::Shared>>>,
+}
+
+impl JudgePlans {
+    fn get_or_load(&self, path: &str) -> Result<Arc<crate::deep_judge::Shared>, String> {
+        if let Some(shared) = self.plans.lock().unwrap().get(path).cloned() {
+            return Ok(shared);
+        }
+        let loaded = crate::deep_judge::load_shared(path)?;
+        let mut map = self.plans.lock().unwrap();
+        if map.len() >= MAX_JUDGE_PLANS {
+            map.clear();
+        }
+        Ok(Arc::clone(map.entry(path.to_string()).or_insert(loaded)))
+    }
+
+    fn evict(&self, paths: &[String]) {
+        let mut map = self.plans.lock().unwrap();
+        for path in paths {
+            map.remove(path);
+        }
+    }
+}
+
+/// Answer one pre-search profile `judge_score` request on its own thread (equivalent to `deep-judge-score --plan-per-line`).
+fn judge_score(plans: &Arc<JudgePlans>, out: &Out, ident: u64, plan: String, source: String, detail: bool) {
+    let plans = Arc::clone(plans);
+    let shared = Arc::clone(out);
+    let run = move || {
+        let mut reply = match plans.get_or_load(&plan) {
+            Ok(judge) => crate::deep_judge::verdict_json(&judge, &source, detail),
+            Err(why) => json!({"result": "declined", "why": why}),
+        };
+        reply["type"] = json!("judge_score");
+        reply["ident"] = json!(ident);
+        write_line(&shared, &reply);
+    };
+    if let Err(error) = thread::Builder::new().name(format!("deep-judge-score-{ident}")).spawn(run) {
+        write_line(out, &json!({"type": "judge_score", "ident": ident, "result": "declined", "why": format!("no thread for judge_score: {error}")}));
+    }
+}
+
+/// Answer a pre-search `judge_batch` request on its own worker threads (equivalent to `deep-judge-batch --workers W`).
+fn judge_batch(plans: &Arc<JudgePlans>, out: &Out, ident: u64, workers: usize, jobs: Vec<Value>) {
+    let plans = Arc::clone(plans);
+    let shared = Arc::clone(out);
+    let run = move || {
+        let results = if jobs.is_empty() {
+            Vec::new()
+        } else {
+            let worker_count = workers.clamp(1, 16).min(jobs.len());
+            let queue = Mutex::new(jobs.into_iter());
+            let collected = Mutex::new(Vec::<Value>::new());
+            thread::scope(|scope| {
+                for _ in 0..worker_count {
+                    let plans = &plans;
+                    let queue = &queue;
+                    let collected = &collected;
+                    scope.spawn(move || loop {
+                        let job = {
+                            let mut guard = queue.lock().unwrap();
+                            guard.next()
+                        };
+                        let Some(job) = job else { break };
+                        let mut reply = match job["plan"].as_str().map(|path| plans.get_or_load(path)) {
+                            Some(Ok(judge)) => crate::deep_judge::verdict_json(&judge, job["source"].as_str().unwrap_or(""), job["detail"].as_bool().unwrap_or(false)),
+                            Some(Err(why)) => json!({"result": "declined", "why": why}),
+                            None => json!({"result": "declined", "why": "the job names no plan"}),
+                        };
+                        reply["id"] = job["id"].clone();
+                        collected.lock().unwrap().push(reply);
+                    });
+                }
+            });
+            collected.into_inner().unwrap()
+        };
+        write_line(&shared, &json!({"type": "judge_batch", "ident": ident, "results": results}));
+    };
+    if let Err(error) = thread::Builder::new().name(format!("deep-judge-batch-{ident}")).spawn(run) {
+        write_line(out, &json!({"type": "judge_batch", "ident": ident, "error": format!("no thread for judge_batch: {error}")}));
+    }
+}
+
 /// Read commands from `input` until shutdown or its end, then stop every turn and wait (up to the grace) for them.
 pub fn serve_on(input: impl BufRead, out: &Out) -> i32 {
     let turns = Arc::new(Mutex::new(Turns::default()));
     let replies = Arc::new(Mutex::new(HostReplies::default()));
     let adaptive = crate::adaptive::Store::default();
+    let judge_plans = Arc::new(JudgePlans::default());
     for line in input.lines() {
         let Ok(line) = line else { break };
         let Ok(command) = serde_json::from_str::<Value>(line.trim()) else { continue };
@@ -369,6 +459,24 @@ pub fn serve_on(input: impl BufRead, out: &Out) -> i32 {
             Some("weights") => write_line(out, &adaptive.answer(&command)),
             Some("adaptive_record") => adaptive.record(&command),
             Some("generate") => generate(out, ident, command["request"].clone()),
+            Some("judge_score") => {
+                let plan = command["plan"].as_str().unwrap_or("").to_string();
+                let source = command["source"].as_str().unwrap_or("").to_string();
+                let detail = command["detail"].as_bool().unwrap_or(false);
+                judge_score(&judge_plans, out, ident, plan, source, detail);
+            }
+            Some("judge_batch") => {
+                let workers = command["workers"].as_u64().unwrap_or(4) as usize;
+                let jobs = command["jobs"].as_array().cloned().unwrap_or_default();
+                judge_batch(&judge_plans, out, ident, workers, jobs);
+            }
+            Some("judge_evict") => {
+                let paths: Vec<String> = command["plans"]
+                    .as_array()
+                    .map(|items| items.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                judge_plans.evict(&paths);
+            }
             Some("rss") => write_line(out, &json!({"type": "rss", "ident": ident, "rss_bytes": current_rss_bytes()})),
             Some("shutdown") => break,
             _ => {}
@@ -482,6 +590,40 @@ mod tests {
     #[test]
     fn help_names_the_turn_command_so_the_app_can_probe_for_it() {
         assert!(USAGE.contains("\"turn\"") && USAGE.contains("\"frontier\"") && USAGE.contains("\"weights\"") && USAGE.contains("\"judge_reply\""));
+        assert!(USAGE.contains("\"judge_score\"") && USAGE.contains("\"judge_batch\"") && USAGE.contains("\"judge_evict\""));
+    }
+
+    #[test]
+    fn judge_score_and_judge_batch_decline_missing_plans_and_reply_with_ident() {
+        let (out, bytes) = capture();
+        let (sender, receiver) = std::sync::mpsc::channel::<String>();
+        let server = live(receiver, &out);
+        sender.send(json!({"cmd": "judge_score", "ident": 90, "plan": "/nonexistent/plan.json", "source": "int f(void) { return 0; }", "detail": true}).to_string()).unwrap();
+        sender.send(json!({"cmd": "judge_batch", "ident": 91, "workers": 2, "jobs": [
+            {"id": 0, "plan": "/nonexistent/plan.json", "source": "int a;"},
+            {"id": 1, "source": "int b;"}
+        ]}).to_string()).unwrap();
+        sender.send(json!({"cmd": "judge_evict", "plans": ["/nonexistent/plan.json"]}).to_string()).unwrap();
+        let asked = Instant::now();
+        loop {
+            let events = lines(&bytes);
+            let got_score = events.iter().any(|e| e["type"] == "judge_score" && e["ident"] == 90);
+            let got_batch = events.iter().any(|e| e["type"] == "judge_batch" && e["ident"] == 91);
+            if got_score && got_batch {
+                break;
+            }
+            assert!(asked.elapsed() < Duration::from_secs(5), "timed out waiting for judge_score/judge_batch: {events:?}");
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(sender);
+        server.join().unwrap();
+        let events = lines(&bytes);
+        let score_ev = events.iter().find(|e| e["type"] == "judge_score" && e["ident"] == 90).unwrap();
+        assert_eq!(score_ev["result"], "declined");
+        let batch_ev = events.iter().find(|e| e["type"] == "judge_batch" && e["ident"] == 91).unwrap();
+        let results = batch_ev["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|r| r["result"] == "declined"));
     }
 
     #[test]
