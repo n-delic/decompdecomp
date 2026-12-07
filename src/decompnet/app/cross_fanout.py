@@ -91,6 +91,7 @@ class Fanout:
         if job is not None:
             job.cross_width = self.width
         self.matched = 0
+        self.finished = 0  # trials that have run to the end (matched or not)
         self._lock = threading.Lock()
         self._destinations = defaultdict(threading.Lock)
         self._error = None
@@ -224,6 +225,7 @@ class Fanout:
                 self._add(trial())
             finally:
                 clear_active(self.job, destination)
+                self.finished += 1
             return
         while not self._room.acquire(timeout=.1):
             if self.stopped():
@@ -251,6 +253,8 @@ class Fanout:
                             self._add(trial())
                     finally:
                         clear_active(self.job, destination)
+                        with self._lock:
+                            self.finished += 1
             except BaseException as error:  # raised to the stage by close(), as an inline trial would be
                 with self._lock:
                     self._error = self._error or error

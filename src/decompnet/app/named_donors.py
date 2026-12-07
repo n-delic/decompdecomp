@@ -3,7 +3,6 @@
 A meaningful name selects candidates, never establishes identity or a match. ROM contexts are
 private and promoted only on improvement; imported destinations keep their own build/header setup.
 """
-import functools
 import hashlib
 import json
 import re
@@ -300,9 +299,22 @@ def run(twins,slug,job=None,*,only=None):
         return found
 
     with Fanout(job, purpose='Cross-game same-name trials', project=slug) as fanout:
+        total = len(eligible)
+
+        def finished_one(selected):
+            # Progress is functions finished, not functions queued: the bar used to reach 31/32 as the last one was
+            # queued and then sat there while the in-flight trials (each many compiles) ran for minutes.
+            def run():
+                try:
+                    return check(selected)
+                finally:
+                    publish_progress(job, 'Checking same-name source candidates', function=selected['name'],
+                                     done=fanout.finished + 1, total=total)
+            return run
         for index, selected in enumerate(eligible):
-            publish_progress(job, 'Checking same-name source candidates', function=selected['name'], done=index, total=len(eligible))
             if exhausted() or fanout.stopped():
                 break
-            fanout.submit(selected['id'], functools.partial(check, selected))
+            publish_progress(job, 'Checking same-name source candidates', function=selected['name'], done=fanout.finished, total=total)
+            fanout.submit(selected['id'], finished_one(selected),
+                          meta={'game': proj['name'] if 'name' in proj.keys() else slug, 'function': selected['name']})
     return matched + fanout.matched
