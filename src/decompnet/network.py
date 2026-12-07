@@ -10,6 +10,7 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
+import math
 import re
 import secrets
 import time
@@ -458,7 +459,7 @@ def minutes_left(until: float, now: float | None = None) -> int:
     clocks and coarse 15.6 ms ones (#341)."""
     if now is None:
         now = time.time()
-    return (max(0, int(until - now)) + SECONDS_PER_MINUTE - 1) // SECONDS_PER_MINUTE
+    return math.ceil(max(0.0, until - now) / SECONDS_PER_MINUTE)
 
 
 class Network:
