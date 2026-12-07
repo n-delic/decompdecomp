@@ -75,7 +75,7 @@ def test_original_sn64_compiles_and_preserves_relocations(tmp_path, tid):
     if not all((toolchains.require(tid) / name).is_file() for name in ['cc1n64.exe', 'cppn64.exe', 'asn64.exe']):
         pytest.skip('older compiler-only pack needs reinstalling with its preprocessor and assembler')
     cfg = compiler_config(tmp_path, {'compiler': {'toolchain': tid}})
-    assert '{driver}' not in cfg.cmd and any('sn64.py' in arg for arg in cfg.cmd)
+    assert '{driver}' not in cfg.cmd and (any('sn64.py' in arg for arg in cfg.cmd) or cfg.cmd[1:2] == ['sn64'])
     result = compile_source(cfg, '', 'int probe(int a,int b){return a+b;}')
     assert result.ok, result.log
     fn = extract_function(result.obj, 'probe')
@@ -196,7 +196,7 @@ def test_sn64_driver_and_all_tools_are_staged_for_wsl(tmp_path, monkeypatch):
     directories = (tmp_path / 'compiler', tmp_path / 'runner', tmp_path / 'converter')
     monkeypatch.setattr(toolchains, 'runtime_dirs', lambda _: directories)
     seen = []
-    def prepare(paths):
+    def prepare(paths, skip=None):
         seen.extend(paths)
         return tuple('/tools/' + p.name for p in paths)
     monkeypatch.setattr(wsl, 'prepare_tools', prepare)
@@ -419,3 +419,165 @@ def test_sn64_driver_selects_frontend_from_source_extension(tmp_path, monkeypatc
                                        str(tmp_path / f'unit.{suffix}'), str(tmp_path / 'unit.o'), str(tmp_path)])
         sn64.main()
     assert selected == [Path('/tools/cc1n64.exe'), Path('/tools/cc1pln64.exe')]
+
+
+def test_rust_sn64_driver_selected_by_default_and_respects_opt_out(tmp_path, monkeypatch):
+    from decompnet import project
+    from decompnet.app import mcp_gateway
+
+    exe = mcp_gateway.built()
+    if exe is None or not exe.is_file():
+        pytest.skip('needs built decomp-mcp-gateway binary')
+    help_res = subprocess.run([str(exe), 'sn64', '--help'], capture_output=True, text=True, check=False)
+    if help_res.returncode != 0 or '--cc' not in (help_res.stdout + help_res.stderr):
+        pytest.skip('gateway binary does not have sn64 subcommand')
+    monkeypatch.setenv('DECOMP_MCP_GATEWAY', str(exe))
+
+    tc = toolchains.get('sn-n64-272-0001')
+    folders = {tid: tmp_path / tid for tid in ['sn-n64-272-0001', *tc.requires]}
+    monkeypatch.setattr(toolchains, 'runtime_dirs', lambda tid: tuple(folders[t] for t in [tid, *toolchains.get(tid).requires]))
+    monkeypatch.setattr(toolchains, 'installed', lambda tid, *a, **k: None)
+
+    monkeypatch.delenv('DECOMP_RUST_SN64', raising=False)
+    cfg = compiler_config(tmp_path, {'compiler': {'toolchain': 'sn-n64-272-0001'}})
+    assert cfg.cmd[:2] == [str(exe), 'sn64']
+    assert str(exe.resolve().parent) in cfg.ro_paths
+    from decompnet.app.compiler_diagnostics import driver_cc1_words
+    words = driver_cc1_words(cfg)
+    assert words is not None and words[-3:] == ['IN.i', '-o', 'OUT.s']
+
+    for opt_out in ('off', '0', 'false', 'no'):
+        monkeypatch.setenv('DECOMP_RUST_SN64', opt_out)
+        fallback = compiler_config(tmp_path, {'compiler': {'toolchain': 'sn-n64-272-0001'}})
+        assert any('sn64.py' in arg for arg in fallback.cmd)
+        assert fallback.cmd[:2] != [str(exe), 'sn64']
+    assert project._RUST_DRIVER_PROBED.get((str(exe), 'sn64')) is True
+
+
+def test_rust_sn64_driver_parity_with_python_all_modes(tmp_path):
+    import sys
+
+    from decompnet.app import mcp_gateway
+
+    exe = mcp_gateway.built()
+    if exe is None or not exe.is_file():
+        pytest.skip('needs built decomp-mcp-gateway binary')
+    help_res = subprocess.run([str(exe), 'sn64', '--help'], capture_output=True, text=True, check=False)
+    if help_res.returncode != 0 or '--cc' not in (help_res.stdout + help_res.stderr):
+        pytest.skip('gateway binary does not have sn64 subcommand')
+
+    sn64_py = Path(__file__).resolve().parents[1] / 'src/decompnet/consoles/n64/sn64.py'
+    sample_asm = (
+        '.version "2.7"\n'
+        '.type probe,@function\n'
+        '.size probe,8\n'
+        '.section .rodata\n'
+        '.rodata\n'
+        '.section ".rodata", "a"\n'
+        '  .section \'.rodata\'\n'
+        'jtbl:\n'
+        '.word .L1\n'
+        '.text\n'
+        '.ent probe\n'
+        'probe:\n'
+        ' j $31\n'
+        ' nop\n'
+        '.end probe\n'
+        '# .rodata comment\n'
+        '.section .rodata.str1.4\n'
+    )
+
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    # Stub runner/tools written as executable Python scripts that record argv and write expected outputs.
+    stub_script = (
+        f'#!{sys.executable}\n'
+        'import json, os, sys\n'
+        'from pathlib import Path\n'
+        'log_path = Path(os.environ["SN64_TEST_LOG"])\n'
+        'with log_path.open("a", encoding="utf-8") as f:\n'
+        '    f.write(json.dumps(sys.argv) + "\\n")\n'
+        'args = sys.argv[1:]\n'
+        'out = Path(args[args.index("-o") + 1])\n'
+        'mode = os.environ.get("SN64_TEST_ELF", "valid")\n'
+        'if out.suffix == ".o":\n'
+        '    out.write_bytes(b"\\x7fELF\\x01\\x02\\x01\\x00" if mode == "valid" else b"NOTELF")\n'
+        'elif out.name.endswith(".sn.s"):\n'
+        f'    out.write_text({sample_asm!r}, encoding="utf-8")\n'
+        'else:\n'
+        '    out.write_bytes(b"preprocessed\\n")\n'
+    )
+    for name in ('runner', 'cc1n64.exe', 'cc1pln64.exe', 'cppn64.exe', 'asn64.exe',
+                 'converter', 'gcc', 'cc1', 'cpp', 'as', 'modern-asn64.py'):
+        p = tools / name
+        p.write_text(stub_script, encoding='utf-8')
+        p.chmod(0o755)
+
+    inc = tmp_path / 'include'
+    inc.mkdir()
+
+    def run_both(label, extra_args, suffix='c', elf_mode='valid'):
+        src = tmp_path / f'{label}.{suffix}'
+        src.write_text('int probe(void) { return 0; }\n', encoding='utf-8')
+        results = {}
+        for kind, prefix in (('py', [sys.executable, str(sn64_py)]), ('rs', [str(exe), 'sn64'])):
+            out_dir = tmp_path / f'{label}_{kind}'
+            out_dir.mkdir(exist_ok=True)
+            out = out_dir / 'out.o'
+            log = out_dir / 'calls.jsonl'
+            env = {**dict(subprocess.os.environ), 'SN64_TEST_LOG': str(log), 'SN64_TEST_ELF': elf_mode}
+            res = subprocess.run([*prefix, *extra_args, str(src), str(out), str(inc), '-O2', '-G8', '-DTEST=1'],
+                                 capture_output=True, text=True, env=env, check=False)
+            asm_file = out.with_suffix('.sn.s')
+            results[kind] = (res.returncode, asm_file.read_bytes() if asm_file.is_file() else None,
+                             log.read_text(encoding='utf-8') if log.is_file() else '')
+        return results
+
+    # 1. Original SN64 C mode + C++ mode
+    for label, suffix in (('orig_c', 'c'), ('orig_cpp', 'cpp')):
+        res = run_both(label, [
+            '--cc', str(tools / 'cc1n64.exe'),
+            '--cxx', str(tools / 'cc1pln64.exe'),
+            '--cpp', str(tools / 'cppn64.exe'),
+            '--native-cpp', '',
+            '--assembler', str(tools / 'asn64.exe'),
+            '--converter', str(tools / 'converter'),
+            '--runner', str(tools / 'runner'),
+        ], suffix=suffix)
+        assert res['py'][0] == 0 and res['rs'][0] == 0
+        assert res['rs'][1] == res['py'][1] == assembler_input(sample_asm).encode('utf-8')
+        # Verify C++ selected cc1pln64.exe and -D__cplusplus=1
+        if suffix == 'cpp':
+            assert 'cc1pln64.exe' in res['rs'][2] and '-D__cplusplus=1' in res['rs'][2]
+        else:
+            assert 'cc1n64.exe' in res['rs'][2] and '-D_LANGUAGE_C' in res['rs'][2]
+
+    # 2. GCC/SN pairing mode
+    res = run_both('gcc_mode', [
+        '--gcc', str(tools / 'gcc'),
+        '--assembler', str(tools / 'asn64.exe'),
+        '--converter', str(tools / 'converter'),
+        '--runner', str(tools / 'runner'),
+    ])
+    assert res['py'][0] == 0 and res['rs'][0] == 0
+    assert res['rs'][1] == res['py'][1] == assembler_input(sample_asm).encode('utf-8')
+
+    # 3. Reconstructed --native mode
+    res = run_both('native_mode', [
+        '--native',
+        '--cc', str(tools / 'cc1'),
+        '--cpp', str(tools / 'cpp'),
+        '--assembler', str(tools / 'as'),
+        '--wrapper', str(tools / 'modern-asn64.py'),
+    ])
+    assert res['py'][0] == 0 and res['rs'][0] == 0
+    assert '-G8' in res['rs'][2] and '-EB' in res['rs'][2]
+
+    # 4. Invalid ELF header rejected identically by both
+    res = run_both('bad_elf', [
+        '--gcc', str(tools / 'gcc'),
+        '--assembler', str(tools / 'asn64.exe'),
+        '--converter', str(tools / 'converter'),
+        '--runner', str(tools / 'runner'),
+    ], elf_mode='invalid')
+    assert res['py'][0] != 0 and res['rs'][0] != 0

@@ -53,6 +53,7 @@ mod mips_rom;
 mod mips_uso;
 mod mips_batch;
 mod rom_project;
+mod sn64;
 mod verifier;
 mod window;
 mod window_db;
@@ -1202,6 +1203,9 @@ fn main() {
     }
     if args.first().map(String::as_str) == Some("deep-permute") {
         std::process::exit(deep_permute::serve(&args[1..]));
+    }
+    if args.first().map(String::as_str) == Some("sn64") {
+        std::process::exit(sn64::serve(&args[1..]));
     }
     gateway_main(args);
 }

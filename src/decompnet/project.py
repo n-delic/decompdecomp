@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -17,6 +18,44 @@ from .compiler import CompilerConfig
 SETTINGS_KEPT = 16  # (a game with 200 asm functions re-read its 1 MB settings 800 times in one sync; with 8, a few busy projects evicted each other)
 _settings: dict[str, dict] = {}
 _settings_lock = threading.Lock()
+
+_RUST_DRIVERS = {
+    "consoles/n64/sn64.py": ("sn64", "DECOMP_RUST_SN64", "--cc"),
+}
+_RUST_DRIVER_DISABLED = ("0", "off", "false", "no")
+_RUST_DRIVER_PROBED: dict[tuple[str, str], bool] = {}
+_RUST_DRIVER_LOCK = threading.Lock()
+
+
+def _rust_driver_gateway(driver_rel: str) -> tuple[Path, str] | None:
+    """Return `(gateway_exe, subcommand)` when `driver_rel` has a Rust subcommand enabled and supported."""
+    spec = _RUST_DRIVERS.get(driver_rel)
+    if spec is None:
+        return None
+    subcommand, env_var, marker = spec
+    if os.environ.get(env_var, "").strip().lower() in _RUST_DRIVER_DISABLED:
+        return None
+    from .app import mcp_gateway
+    from .hostenv import NO_WINDOW
+
+    exe = mcp_gateway.program()
+    if exe is None or not exe.is_file():
+        return None
+    key = (str(exe), subcommand)
+    with _RUST_DRIVER_LOCK:
+        supported = _RUST_DRIVER_PROBED.get(key)
+    if supported is None:
+        try:
+            reply = subprocess.run(
+                [str(exe), subcommand, "--help"],
+                capture_output=True, text=True, timeout=5, check=False, creationflags=NO_WINDOW,
+            )
+            supported = reply.returncode == 0 and marker in (reply.stdout + reply.stderr)
+        except (OSError, subprocess.SubprocessError):
+            supported = False
+        with _RUST_DRIVER_LOCK:
+            _RUST_DRIVER_PROBED[key] = supported
+    return (exe, subcommand) if supported else None
 
 
 def settings(text: str) -> dict:
@@ -136,6 +175,14 @@ def compiler_config(root: Path, cfg: dict) -> CompilerConfig:
                 result=[(a.replace(mark,optional[dep]) if dep in optional else "") if mark in a else a for a in result]
             return result
         cmd=resolve(base)
+        if not vm and not linux and not c.get("cmd") and tc.driver and len(base) >= 2 and base[0] == "{python}" and base[1] == "{driver}":
+            if (rust_driver := _rust_driver_gateway(tc.driver)) is not None:
+                gw_exe, subcommand = rust_driver
+                extra = ["--python", python] if "--native" in base else []
+                cmd = [str(gw_exe), subcommand, *extra, *cmd[2:]]
+                for folder in dict.fromkeys((str(gw_exe.parent), str(gw_exe.resolve().parent))):
+                    if folder not in ro_paths:
+                        ro_paths.append(folder)
         prelude = prelude.replace("{tc}", tc_dir)  # agbcp's prelude names its STLport headers' folders
         assembly_preprocess=tuple(resolve(tc.assembly_preprocess))
         assembly_compile=tuple(resolve(tc.assembly_compile))

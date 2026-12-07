@@ -1,0 +1,925 @@
+//! Original SN64 compiler + assembler driver (`decomp-mcp-gateway sn64`).
+//!
+//! Direct Rust port of `src/decompnet/consoles/n64/sn64.py` so SN64 N64 compiles
+//! do not spawn a Python interpreter on every candidate.
+
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use regex::Regex;
+use sha2::{Digest, Sha256};
+
+const STEP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// `cppn64.exe` SHA-256 digests whose output the reconstructed SN64 GCC's native `cpp`
+/// (`sn-n64-272-970404`) reproduces byte-for-byte once LF line endings become CRLF.
+const NATIVE_CPP_HASHES: &[&str] = &[
+    "fbf093aef34cb064efab32ab7c1e897f5dc025bac0b6f95456f949f1316a36b7",
+];
+
+const ELF32_BE_MAGIC: &[u8; 6] = b"\x7fELF\x01\x02";
+
+const HELP_TEXT: &str = "\
+usage: decomp-mcp-gateway sn64 [options] source output include [flags ...]
+
+Original SN64 compiler + assembler driver, with a pinned PsyQ-to-ELF converter.
+
+options:
+  --gcc PATH          GCC binary for GCC/SN pairing mode
+  --cc PATH           C compiler binary (cc1n64.exe / cc1)
+  --cxx PATH          C++ compiler binary (cc1pln64.exe)
+  --cpp PATH          Preprocessor binary (cppn64.exe / cpp)
+  --assembler PATH    Assembler binary (asn64.exe / GNU as)
+  --converter PATH    PsyQ-to-ELF converter binary
+  --runner PATH       Windows executable runner (wibo)
+  --wrapper PATH      ASN compatibility wrapper script (modern-asn64.py)
+  --native            Reconstructed native SN64 mode
+  --native-cpp PATH   Optional native cpp replacement (macOS, verified by SHA-256)
+  --python PATH       Python interpreter for --native wrapper (default: python3)
+  -h, --help          Show this help message and exit
+";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CliArgs {
+    gcc: Option<PathBuf>,
+    cc: Option<PathBuf>,
+    cxx: Option<PathBuf>,
+    cpp: Option<PathBuf>,
+    assembler: Option<PathBuf>,
+    converter: Option<PathBuf>,
+    runner: Option<PathBuf>,
+    wrapper: Option<PathBuf>,
+    native: bool,
+    native_cpp: Option<PathBuf>,
+    python: Option<String>,
+    source: PathBuf,
+    output: PathBuf,
+    include: PathBuf,
+    flags: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ParseOutcome {
+    Help,
+    Run(CliArgs),
+}
+
+fn parse_args(args: &[String]) -> Result<ParseOutcome, String> {
+    let mut gcc: Option<PathBuf> = None;
+    let mut cc: Option<PathBuf> = None;
+    let mut cxx: Option<PathBuf> = None;
+    let mut cpp: Option<PathBuf> = None;
+    let mut assembler: Option<PathBuf> = None;
+    let mut converter: Option<PathBuf> = None;
+    let mut runner: Option<PathBuf> = None;
+    let mut wrapper: Option<PathBuf> = None;
+    let mut native = false;
+    let mut native_cpp: Option<PathBuf> = None;
+    let mut python: Option<String> = None;
+
+    let mut positionals: Vec<String> = Vec::with_capacity(3);
+    let mut flags: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    let mut after_double_dash = false;
+    while i < args.len() {
+        if positionals.len() == 3 {
+            flags.extend_from_slice(&args[i..]);
+            break;
+        }
+        let arg = &args[i];
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+            i += 1;
+            continue;
+        }
+        if !after_double_dash && (arg == "-h" || arg == "--help") {
+            return Ok(ParseOutcome::Help);
+        }
+        if !after_double_dash && arg == "--native" {
+            native = true;
+            i += 1;
+            continue;
+        }
+        if !after_double_dash && arg.starts_with("--") {
+            let (opt, inline_val) = match arg.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (arg.as_str(), None),
+            };
+            let take_val = |idx: &mut usize| -> Result<String, String> {
+                if let Some(v) = inline_val {
+                    *idx += 1;
+                    Ok(v.to_string())
+                } else if *idx + 1 < args.len() {
+                    let v = args[*idx + 1].clone();
+                    *idx += 2;
+                    Ok(v)
+                } else {
+                    Err(format!("argument {opt}: expected one argument"))
+                }
+            };
+            match opt {
+                "--gcc" => gcc = Some(PathBuf::from(take_val(&mut i)?)),
+                "--cc" => cc = Some(PathBuf::from(take_val(&mut i)?)),
+                "--cxx" => cxx = Some(PathBuf::from(take_val(&mut i)?)),
+                "--cpp" => cpp = Some(PathBuf::from(take_val(&mut i)?)),
+                "--assembler" => assembler = Some(PathBuf::from(take_val(&mut i)?)),
+                "--converter" => converter = Some(PathBuf::from(take_val(&mut i)?)),
+                "--runner" => runner = Some(PathBuf::from(take_val(&mut i)?)),
+                "--wrapper" => wrapper = Some(PathBuf::from(take_val(&mut i)?)),
+                "--native-cpp" => {
+                    let v = take_val(&mut i)?;
+                    native_cpp = if v.is_empty() { None } else { Some(PathBuf::from(v)) };
+                }
+                "--python" => {
+                    let v = take_val(&mut i)?;
+                    python = if v.is_empty() { None } else { Some(v) };
+                }
+                _ => return Err(format!("unrecognized arguments: {arg}")),
+            }
+            continue;
+        }
+        positionals.push(arg.clone());
+        i += 1;
+    }
+
+    if positionals.len() < 3 {
+        return Err("the following arguments are required: source, output, include".into());
+    }
+
+    Ok(ParseOutcome::Run(CliArgs {
+        gcc,
+        cc,
+        cxx,
+        cpp,
+        assembler,
+        converter,
+        runner,
+        wrapper,
+        native,
+        native_cpp,
+        python,
+        source: PathBuf::from(&positionals[0]),
+        output: PathBuf::from(&positionals[1]),
+        include: PathBuf::from(&positionals[2]),
+        flags,
+    }))
+}
+
+fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
+    let bytes = fs::read(path)?;
+    let digest = Sha256::digest(&bytes);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        hex.push_str(&format!("{b:02x}"));
+    }
+    Ok(hex)
+}
+
+fn native_cpp_with(
+    cpp: &Path,
+    native: Option<&Path>,
+    is_macos: bool,
+    hashes: &[&str],
+) -> Option<PathBuf> {
+    if !is_macos {
+        return None;
+    }
+    let native = native?;
+    if !native.is_file() {
+        return None;
+    }
+    let hex = sha256_file_hex(cpp).ok()?;
+    if hashes.iter().any(|&h| h == hex) {
+        Some(native.to_path_buf())
+    } else {
+        None
+    }
+}
+
+fn native_cpp(cpp: &Path, native: Option<&Path>) -> Option<PathBuf> {
+    native_cpp_with(cpp, native, cfg!(target_os = "macos"), NATIVE_CPP_HASHES)
+}
+
+pub fn assembler_input(text: &str) -> String {
+    static RE_META: OnceLock<Regex> = OnceLock::new();
+    static RE_SEC_RODATA: OnceLock<fancy_regex::Regex> = OnceLock::new();
+    static RE_RODATA: OnceLock<Regex> = OnceLock::new();
+
+    let re_meta = RE_META
+        .get_or_init(|| Regex::new(r"(?m)^\s*\.(?:version|type|size)\b[^\n]*").expect("re_meta"));
+    let re_sec = RE_SEC_RODATA.get_or_init(|| {
+        fancy_regex::Regex::new(r#"(?m)^(\s*\.section\s+)["']?\.rodata["']?(?=\s|,|$)"#)
+            .expect("re_sec_rodata")
+    });
+    let re_rodata =
+        RE_RODATA.get_or_init(|| Regex::new(r"(?m)^\s*\.rodata\s*$").expect("re_rodata"));
+
+    let step1 = re_meta.replace_all(text, "");
+    let step2 = re_sec.replace_all(&step1, "${1}.rdata");
+    let step3 = re_rodata.replace_all(&step2, ".rdata");
+    step3.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Match Python's `Path.resolve()` (strict=False): canonicalize the longest existing prefix,
+/// then append remaining non-existent components with `.` / `..` normalized.
+fn resolve_path(path: &Path) -> std::io::Result<PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    if let Ok(canon) = fs::canonicalize(&abs) {
+        return Ok(canon);
+    }
+    let mut existing = abs.clone();
+    let mut tail: Vec<OsString> = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        if !existing.pop() {
+            break;
+        }
+    }
+    let mut base = fs::canonicalize(&existing).unwrap_or(existing);
+    for comp in tail.into_iter().rev() {
+        if comp == "." {
+            continue;
+        } else if comp == ".." {
+            base.pop();
+        } else {
+            base.push(comp);
+        }
+    }
+    // Normalize any remaining `.` / `..` components if `existing` couldn't be canonicalized.
+    let mut normalized = PathBuf::new();
+    for c in base.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    Ok(normalized)
+}
+
+fn is_cpp_source(source: &Path) -> bool {
+    source
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "cpp" | "cc" | "cxx"))
+}
+
+fn is_cpp_flag(flag: &str) -> bool {
+    flag.starts_with("-D") || flag.starts_with("-U") || flag.starts_with("-I")
+}
+
+fn split_flags(flags: &[String]) -> (Vec<&String>, Vec<&String>) {
+    let mut defines = Vec::new();
+    let mut compiler_flags = Vec::new();
+    for f in flags {
+        if is_cpp_flag(f) {
+            defines.push(f);
+        } else {
+            compiler_flags.push(f);
+        }
+    }
+    (defines, compiler_flags)
+}
+
+fn check_tools(tools: &[&Path], message_suffix: &str) -> Result<(), String> {
+    for tool in tools {
+        if !tool.is_file() {
+            let name = tool
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| tool.display().to_string());
+            return Err(format!("Missing {name}: {message_suffix}"));
+        }
+    }
+    Ok(())
+}
+
+fn check_elf32_be(output: &Path, err_msg: &str) -> Result<(), String> {
+    if !output.is_file() {
+        return Err(err_msg.to_string());
+    }
+    let mut file = File::open(output).map_err(|e| e.to_string())?;
+    let mut header = [0u8; 6];
+    let n = file.read(&mut header).map_err(|e| e.to_string())?;
+    if n < 6 || &header != ELF32_BE_MAGIC {
+        return Err(err_msg.to_string());
+    }
+    Ok(())
+}
+
+fn run_step(argv: &[OsString], timeout: Duration) -> Result<(), String> {
+    if argv.is_empty() {
+        return Err("empty command".into());
+    }
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .spawn()
+        .map_err(|e| format!("failed to start {}: {e}", argv[0].to_string_lossy()))?;
+
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(format!(
+                    "Command '{}' returned non-zero exit status {}.",
+                    argv[0].to_string_lossy(),
+                    status
+                ));
+            }
+            Ok(None) => {
+                let elapsed = start.elapsed();
+                if elapsed >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!(
+                        "Command '{}' timed out after {} seconds",
+                        argv[0].to_string_lossy(),
+                        timeout.as_secs()
+                    ));
+                }
+                let sleep_ms = if elapsed < Duration::from_millis(20) { 1 } else { 5 };
+                std::thread::sleep(Duration::from_millis(sleep_ms));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("failed while waiting for {}: {e}", argv[0].to_string_lossy()));
+            }
+        }
+    }
+}
+
+fn lf_to_crlf_bytes(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + data.len() / 16);
+    for &b in data {
+        if b == b'\n' {
+            out.push(b'\r');
+        }
+        out.push(b);
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_source(
+    cc: &Path,
+    cpp: &Path,
+    assembler: &Path,
+    converter: &Path,
+    runner: &Path,
+    source: &Path,
+    output: &Path,
+    include: &Path,
+    flags: &[String],
+    native: Option<&Path>,
+) -> Result<(), String> {
+    check_tools(
+        &[cc, cpp, assembler, converter, runner],
+        "reinstall the SN64 toolchain and its converter in Compilers & tools.",
+    )?;
+
+    // ASN under wibo misreads relative paths in exported repository builds.
+    let source = resolve_path(source).map_err(|e| e.to_string())?;
+    let output = resolve_path(output).map_err(|e| e.to_string())?;
+    let include = resolve_path(include).map_err(|e| e.to_string())?;
+
+    let preprocessed = output.with_extension("sn.i");
+    let assembly = output.with_extension("sn.s");
+    let obj = output.with_extension("sn.obj");
+
+    let (defines, compiler_flags) = split_flags(flags);
+    let cxx = is_cpp_source(&source)
+        && cc
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("cc1pln64.exe"));
+
+    let mut arguments: Vec<OsString> = Vec::with_capacity(12 + defines.len());
+    arguments.push("-P".into());
+    arguments.push("-undef".into());
+    arguments.push("-nostdinc".into());
+    if cxx {
+        arguments.push("-D_LANGUAGE_C_PLUS_PLUS".into());
+        arguments.push("-D__cplusplus=1".into());
+    } else {
+        arguments.push("-D_LANGUAGE_C".into());
+    }
+    arguments.push("-D__GNUC__=2".into());
+    let mut inc_flag = OsString::from("-I");
+    inc_flag.push(include.as_os_str());
+    arguments.push(inc_flag);
+    for d in &defines {
+        arguments.push(OsString::from(d.as_str()));
+    }
+    arguments.push(source.as_os_str().to_os_string());
+    arguments.push("-o".into());
+    arguments.push(preprocessed.as_os_str().to_os_string());
+
+    // The native replacement was validated on C inputs, not C++; retain the original preprocessor for C++.
+    if let Some(native_bin) = native_cpp(cpp, if cxx { None } else { native }) {
+        let mut argv = Vec::with_capacity(1 + arguments.len());
+        argv.push(native_bin.into_os_string());
+        argv.extend(arguments);
+        run_step(&argv, STEP_TIMEOUT)?;
+        // cc1n64 reads what cppn64.exe would have written, line ends included.
+        let data = fs::read(&preprocessed).map_err(|e| e.to_string())?;
+        fs::write(&preprocessed, lf_to_crlf_bytes(&data)).map_err(|e| e.to_string())?;
+    } else {
+        let mut argv = Vec::with_capacity(2 + arguments.len());
+        argv.push(runner.as_os_str().to_os_string());
+        argv.push(cpp.as_os_str().to_os_string());
+        argv.extend(arguments);
+        run_step(&argv, STEP_TIMEOUT)?;
+    }
+
+    let mut cc_argv: Vec<OsString> = Vec::with_capacity(6 + compiler_flags.len());
+    cc_argv.push(runner.as_os_str().to_os_string());
+    cc_argv.push(cc.as_os_str().to_os_string());
+    cc_argv.push("-quiet".into());
+    for f in &compiler_flags {
+        cc_argv.push(OsString::from(f.as_str()));
+    }
+    cc_argv.push(preprocessed.as_os_str().to_os_string());
+    cc_argv.push("-o".into());
+    cc_argv.push(assembly.as_os_str().to_os_string());
+    run_step(&cc_argv, STEP_TIMEOUT)?;
+
+    let asm_bytes = fs::read(&assembly).map_err(|e| e.to_string())?;
+    let asm_text = String::from_utf8_lossy(&asm_bytes);
+    let converted = assembler_input(&asm_text);
+    fs::write(&assembly, converted.as_bytes()).map_err(|e| e.to_string())?;
+
+    let as_argv: Vec<OsString> = vec![
+        runner.as_os_str().to_os_string(),
+        assembler.as_os_str().to_os_string(),
+        "-mips3".into(),
+        "-I".into(),
+        include.as_os_str().to_os_string(),
+        "-o".into(),
+        obj.as_os_str().to_os_string(),
+        assembly.as_os_str().to_os_string(),
+    ];
+    run_step(&as_argv, STEP_TIMEOUT)?;
+
+    let conv_argv: Vec<OsString> = vec![
+        converter.as_os_str().to_os_string(),
+        obj.as_os_str().to_os_string(),
+        "-o".into(),
+        output.as_os_str().to_os_string(),
+        "-b".into(),
+        "-n".into(),
+    ];
+    run_step(&conv_argv, STEP_TIMEOUT)?;
+
+    check_elf32_be(
+        &output,
+        "The SN64 converter did not produce a big-endian ELF32 object.",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_native_source(
+    cc: &Path,
+    cpp: &Path,
+    assembler: &Path,
+    wrapper: &Path,
+    python: &str,
+    source: &Path,
+    output: &Path,
+    include: &Path,
+    flags: &[String],
+) -> Result<(), String> {
+    check_tools(
+        &[cc, cpp, assembler, wrapper],
+        "reinstall the reconstructed SN64 toolchain and dependencies.",
+    )?;
+
+    let (defines, compiler_flags) = split_flags(flags);
+    let preprocessed = output.with_extension("sn.i");
+    let assembly = output.with_extension("sn.s");
+
+    let mut inc_flag = OsString::from("-I");
+    inc_flag.push(include.as_os_str());
+
+    let mut cpp_argv: Vec<OsString> = Vec::with_capacity(11 + defines.len());
+    cpp_argv.push(cpp.as_os_str().to_os_string());
+    cpp_argv.push("-P".into());
+    cpp_argv.push("-undef".into());
+    cpp_argv.push("-nostdinc".into());
+    cpp_argv.push("-D_LANGUAGE_C".into());
+    cpp_argv.push("-D__GNUC__=2".into());
+    cpp_argv.push(inc_flag.clone());
+    for d in &defines {
+        cpp_argv.push(OsString::from(d.as_str()));
+    }
+    cpp_argv.push(source.as_os_str().to_os_string());
+    cpp_argv.push("-o".into());
+    cpp_argv.push(preprocessed.as_os_str().to_os_string());
+    run_step(&cpp_argv, STEP_TIMEOUT)?;
+
+    let mut cc_argv: Vec<OsString> = Vec::with_capacity(5 + compiler_flags.len());
+    cc_argv.push(cc.as_os_str().to_os_string());
+    cc_argv.push("-quiet".into());
+    for f in &compiler_flags {
+        cc_argv.push(OsString::from(f.as_str()));
+    }
+    cc_argv.push(preprocessed.as_os_str().to_os_string());
+    cc_argv.push("-o".into());
+    cc_argv.push(assembly.as_os_str().to_os_string());
+    run_step(&cc_argv, STEP_TIMEOUT)?;
+
+    let small = flags
+        .iter()
+        .rev()
+        .find(|f| f.starts_with("-G"))
+        .map(String::as_str)
+        .unwrap_or("-G0");
+
+    let wrap_argv: Vec<OsString> = vec![
+        OsString::from(python),
+        wrapper.as_os_str().to_os_string(),
+        assembler.as_os_str().to_os_string(),
+        "-EB".into(),
+        "-mips3".into(),
+        OsString::from(small),
+        inc_flag,
+        "-o".into(),
+        output.as_os_str().to_os_string(),
+        assembly.as_os_str().to_os_string(),
+    ];
+    run_step(&wrap_argv, STEP_TIMEOUT)?;
+
+    check_elf32_be(
+        output,
+        "The SN64 compatibility assembler did not produce a big-endian ELF32 object.",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_gcc_source(
+    gcc: &Path,
+    assembler: &Path,
+    converter: &Path,
+    runner: &Path,
+    source: &Path,
+    output: &Path,
+    include: &Path,
+    flags: &[String],
+) -> Result<(), String> {
+    check_tools(
+        &[gcc, assembler, converter, runner],
+        "reinstall the GCC/SN pairing and its dependencies.",
+    )?;
+
+    // ASN under wibo must receive absolute host/guest paths in exported relative builds.
+    let source = resolve_path(source).map_err(|e| e.to_string())?;
+    let output = resolve_path(output).map_err(|e| e.to_string())?;
+    let include = resolve_path(include).map_err(|e| e.to_string())?;
+
+    let assembly = output.with_extension("sn.s");
+    let obj = output.with_extension("sn.obj");
+
+    let mut b_flag = OsString::from("-B");
+    let parent = gcc.parent().unwrap_or_else(|| Path::new("."));
+    b_flag.push(parent.as_os_str());
+    b_flag.push("/");
+
+    let mut inc_flag = OsString::from("-I");
+    inc_flag.push(include.as_os_str());
+
+    let mut gcc_argv: Vec<OsString> = Vec::with_capacity(7 + flags.len());
+    gcc_argv.push(gcc.as_os_str().to_os_string());
+    gcc_argv.push(b_flag);
+    gcc_argv.push("-S".into());
+    for f in flags {
+        gcc_argv.push(OsString::from(f.as_str()));
+    }
+    gcc_argv.push(inc_flag);
+    gcc_argv.push(source.as_os_str().to_os_string());
+    gcc_argv.push("-o".into());
+    gcc_argv.push(assembly.as_os_str().to_os_string());
+    run_step(&gcc_argv, STEP_TIMEOUT)?;
+
+    let asm_text = fs::read_to_string(&assembly).map_err(|e| e.to_string())?;
+    let converted = assembler_input(&asm_text);
+    fs::write(&assembly, converted.as_bytes()).map_err(|e| e.to_string())?;
+
+    let as_argv: Vec<OsString> = vec![
+        runner.as_os_str().to_os_string(),
+        assembler.as_os_str().to_os_string(),
+        "-mips3".into(),
+        "-I".into(),
+        include.as_os_str().to_os_string(),
+        "-o".into(),
+        obj.as_os_str().to_os_string(),
+        assembly.as_os_str().to_os_string(),
+    ];
+    run_step(&as_argv, STEP_TIMEOUT)?;
+
+    let conv_argv: Vec<OsString> = vec![
+        converter.as_os_str().to_os_string(),
+        obj.as_os_str().to_os_string(),
+        "-o".into(),
+        output.as_os_str().to_os_string(),
+        "-b".into(),
+        "-n".into(),
+    ];
+    run_step(&conv_argv, STEP_TIMEOUT)?;
+
+    check_elf32_be(
+        &output,
+        "The GCC/SN pairing did not produce a big-endian ELF32 object.",
+    )
+}
+
+fn dispatch(args: &CliArgs) -> Result<(), String> {
+    if let Some(gcc) = &args.gcc {
+        let (Some(assembler), Some(converter), Some(runner)) =
+            (&args.assembler, &args.converter, &args.runner)
+        else {
+            return Err("The GCC/SN pairing needs its assembler, converter and runner.".into());
+        };
+        compile_gcc_source(
+            gcc,
+            assembler,
+            converter,
+            runner,
+            &args.source,
+            &args.output,
+            &args.include,
+            &args.flags,
+        )
+    } else if args.cc.is_none() || args.cpp.is_none() || args.assembler.is_none() {
+        Err("The SN64 profile needs its compiler, preprocessor and assembler.".into())
+    } else if args.native {
+        let Some(wrapper) = &args.wrapper else {
+            return Err("The reconstructed SN64 profile needs its pinned assembler wrapper.".into());
+        };
+        let python = args.python.as_deref().unwrap_or("python3");
+        compile_native_source(
+            args.cc.as_ref().unwrap(),
+            args.cpp.as_ref().unwrap(),
+            args.assembler.as_ref().unwrap(),
+            wrapper,
+            python,
+            &args.source,
+            &args.output,
+            &args.include,
+            &args.flags,
+        )
+    } else {
+        let (Some(converter), Some(runner)) = (&args.converter, &args.runner) else {
+            return Err("The original SN64 profile needs its converter and runner.".into());
+        };
+        let frontend = if let Some(cxx) = &args.cxx {
+            if is_cpp_source(&args.source) {
+                cxx.as_path()
+            } else {
+                args.cc.as_deref().unwrap()
+            }
+        } else {
+            args.cc.as_deref().unwrap()
+        };
+        compile_source(
+            frontend,
+            args.cpp.as_deref().unwrap(),
+            args.assembler.as_deref().unwrap(),
+            converter,
+            runner,
+            &args.source,
+            &args.output,
+            &args.include,
+            &args.flags,
+            args.native_cpp.as_deref(),
+        )
+    }
+}
+
+pub fn serve(args: &[String]) -> i32 {
+    match parse_args(args) {
+        Ok(ParseOutcome::Help) => {
+            print!("{HELP_TEXT}");
+            0
+        }
+        Ok(ParseOutcome::Run(parsed)) => match dispatch(&parsed) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("SN64 compilation failed: {error}");
+                1
+            }
+        },
+        Err(error) => {
+            eprintln!("SN64 compilation failed: {error}");
+            2
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn assembler_input_strips_metadata_and_normalizes_crlf() {
+        let text = ".version \"2.7\"\n.type probe,@function\n.size probe,8\n.ent probe\nprobe:\n j $31\n nop\n.end probe\n";
+        let converted = assembler_input(text);
+        assert!(!converted.contains(".version"));
+        assert!(!converted.contains(".size"));
+        assert!(!converted.contains(".type"));
+        assert!(converted.contains(".ent probe\r\n"));
+        assert!(converted.contains("j $31\r\n"));
+        assert!(!converted.replace("\r\n", "").contains('\n'));
+    }
+
+    #[test]
+    fn assembler_input_rewrites_rodata_sections_only() {
+        let asm = ".section .rodata\n.rodata\n.section \".rodata\", \"a\"\n  .section '.rodata'\n  .rodata  \njtbl:\n.word .L1\n.text\n.L1:\nj $31\nnop\n# .rodata is data, not an identifier replacement\n.section .rodata.str1.4\n";
+        let converted = assembler_input(asm);
+        assert!(converted.contains(".section .rdata\r\n"));
+        assert!(converted.contains("\r\n.rdata\r\n"));
+        assert!(converted.contains(".section .rdata, \"a\"\r\n"));
+        assert!(converted.contains("  .section .rdata\r\n"));
+        assert!(converted.contains("# .rodata is data"));
+        // `.rodata.str1.4` is not followed by whitespace, comma, or end-of-line: untouched
+        assert!(converted.contains(".section .rodata.str1.4\r\n"));
+    }
+
+    #[test]
+    fn parse_args_help() {
+        assert_eq!(parse_args(&s(&["--help"])).unwrap(), ParseOutcome::Help);
+        assert_eq!(parse_args(&s(&["-h"])).unwrap(), ParseOutcome::Help);
+    }
+
+    #[test]
+    fn parse_args_original_sn64_mode() {
+        let argv = s(&[
+            "--cc",
+            "/t/cc1n64.exe",
+            "--cxx",
+            "/t/cc1pln64.exe",
+            "--cpp",
+            "/t/cppn64.exe",
+            "--native-cpp",
+            "",
+            "--assembler",
+            "/t/asn64.exe",
+            "--converter",
+            "/t/psyq-obj-parser",
+            "--runner",
+            "/t/wibo",
+            "src/a.c",
+            "build/a.o",
+            "include",
+            "-O2",
+            "-G0",
+            "-DTEST=1",
+        ]);
+        let ParseOutcome::Run(parsed) = parse_args(&argv).unwrap() else {
+            panic!("expected Run");
+        };
+        assert_eq!(parsed.cc, Some(PathBuf::from("/t/cc1n64.exe")));
+        assert_eq!(parsed.cxx, Some(PathBuf::from("/t/cc1pln64.exe")));
+        assert_eq!(parsed.cpp, Some(PathBuf::from("/t/cppn64.exe")));
+        assert_eq!(parsed.native_cpp, None);
+        assert_eq!(parsed.assembler, Some(PathBuf::from("/t/asn64.exe")));
+        assert_eq!(parsed.converter, Some(PathBuf::from("/t/psyq-obj-parser")));
+        assert_eq!(parsed.runner, Some(PathBuf::from("/t/wibo")));
+        assert!(!parsed.native);
+        assert_eq!(parsed.source, PathBuf::from("src/a.c"));
+        assert_eq!(parsed.output, PathBuf::from("build/a.o"));
+        assert_eq!(parsed.include, PathBuf::from("include"));
+        assert_eq!(parsed.flags, s(&["-O2", "-G0", "-DTEST=1"]));
+    }
+
+    #[test]
+    fn parse_args_native_mode() {
+        let argv = s(&[
+            "--python",
+            "/opt/py312",
+            "--native",
+            "--cc",
+            "/t/cc1",
+            "--cpp",
+            "/t/cpp",
+            "--assembler",
+            "/t/as",
+            "--wrapper",
+            "/t/modern-asn64.py",
+            "probe.c",
+            "probe.o",
+            "inc",
+            "-O2",
+            "-G8",
+        ]);
+        let ParseOutcome::Run(parsed) = parse_args(&argv).unwrap() else {
+            panic!("expected Run");
+        };
+        assert!(parsed.native);
+        assert_eq!(parsed.python.as_deref(), Some("/opt/py312"));
+        assert_eq!(parsed.wrapper, Some(PathBuf::from("/t/modern-asn64.py")));
+        assert_eq!(parsed.flags, s(&["-O2", "-G8"]));
+    }
+
+    #[test]
+    fn parse_args_gcc_mode() {
+        let argv = s(&[
+            "--gcc",
+            "/t/gcc",
+            "--assembler",
+            "/t/asn64.exe",
+            "--converter",
+            "/t/psyq-obj-parser",
+            "--runner",
+            "/t/wibo",
+            "probe.c",
+            "probe.o",
+            "inc",
+            "-O2",
+            "-mips3",
+        ]);
+        let ParseOutcome::Run(parsed) = parse_args(&argv).unwrap() else {
+            panic!("expected Run");
+        };
+        assert_eq!(parsed.gcc, Some(PathBuf::from("/t/gcc")));
+        assert_eq!(parsed.flags, s(&["-O2", "-mips3"]));
+    }
+
+    #[test]
+    fn native_cpp_checks_macos_and_sha256() {
+        let dir = std::env::temp_dir().join(format!("sn64-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let compared = dir.join("cppn64.exe");
+        let other = dir.join("other.exe");
+        let native = dir.join("cpp");
+        fs::write(&compared, b"compared build").unwrap();
+        fs::write(&other, b"another build").unwrap();
+        fs::write(&native, b"native").unwrap();
+        let expected_hash = sha256_file_hex(&compared).unwrap();
+        let hashes = [expected_hash.as_str()];
+
+        assert_eq!(
+            native_cpp_with(&compared, Some(&native), true, &hashes),
+            Some(native.clone())
+        );
+        assert_eq!(native_cpp_with(&other, Some(&native), true, &hashes), None);
+        assert_eq!(native_cpp_with(&compared, None, true, &hashes), None);
+        assert_eq!(
+            native_cpp_with(&compared, Some(&dir.join("missing")), true, &hashes),
+            None
+        );
+        assert_eq!(native_cpp_with(&compared, Some(&native), false, &hashes), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn elf32_be_header_validation() {
+        let dir = std::env::temp_dir().join(format!("sn64-elf-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let good = dir.join("good.o");
+        let bad_le = dir.join("bad_le.o");
+        let short = dir.join("short.o");
+        let missing = dir.join("missing.o");
+
+        fs::write(&good, b"\x7fELF\x01\x02\x01\x00").unwrap();
+        fs::write(&bad_le, b"\x7fELF\x01\x01\x01\x00").unwrap();
+        fs::write(&short, b"\x7fELF").unwrap();
+
+        assert!(check_elf32_be(&good, "bad").is_ok());
+        assert!(check_elf32_be(&bad_le, "bad").is_err());
+        assert!(check_elf32_be(&short, "bad").is_err());
+        assert!(check_elf32_be(&missing, "bad").is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lf_to_crlf_matches_python_replace() {
+        assert_eq!(
+            lf_to_crlf_bytes(b"int probe(void)\n{return 0;}\n"),
+            b"int probe(void)\r\n{return 0;}\r\n"
+        );
+    }
+}
