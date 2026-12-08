@@ -129,6 +129,14 @@ class NetJudge:
         self.search = deep_permuter.Search(self.net, 24 * 60, NO_BEST, Quiet(), fn)
         self.search.best = self.search.starting_score = fn['best_score']
         self.search.baseline_measured = True
+        # The profiles compiler detection found for this function: each candidate is scored under them as well as its own
+        # settings, as the Python search does (deep_profiles.selected). rust_permuter keeps the native judge off for them.
+        if not self.fork and self.proj is not None:
+            from ..project import compiler_for
+            from . import profile_detection
+            if found := profile_detection.suggested(self.net, self.proj, fn):
+                own = profile_detection._profile(compiler_for(self.net.cfg(self.proj), fn['vram'], fn))
+                self.search.compiler_profiles = found + [own]
 
     def parity(self, source, native, app):
         from . import judge_parity

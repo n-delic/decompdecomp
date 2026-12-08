@@ -120,10 +120,11 @@ def test_a_near_match_is_scored_under_every_installed_profile_and_the_better_one
     fn, proj = net.function(), net.project_row('game')
     found = profile_detection.detected(net, proj, fn)
     assert found['profile'] == SN and found['score'] == 3 and found['own_score'] == 10
-    # told once: the function's notes, a words-only suggestion (no compiler: nothing applies), the run log
+    # told once: the function's notes and the run log; never the project page, where a profile the C doesn't match
+    # yet is nothing the user can apply (it sat in "Waiting for you" with only Dismiss)
     assert len(net.notes) == 1 and net.notes[0][0] == 'f' and 'sn-n64-281' in net.notes[0][1]
     assert net.notes[0][2] == {'score_before': 10, 'score_after': 3}
-    assert len(net.suggestions) == 1 and net.suggestions[0].startswith('f looks built with sn-n64-281')
+    assert net.suggestions == []
     assert any(line.startswith('Compiler detection:') for line in search.log.lines)
     # this pass's candidates and the next pass's are probed under it first; the function's compiler is unchanged
     assert search.compiler_profiles[0] == SN
@@ -136,6 +137,27 @@ def test_a_near_match_is_scored_under_every_installed_profile_and_the_better_one
     with net.store.tx() as db:
         db.execute("UPDATE functions SET best_source='int f(void) { return 2; }'")
     assert profile_detection.detected(net, proj, net.function()) is None
+    # ... but the profile found for the old C is still tried for every candidate of the new one
+    assert profile_detection.suggested(net, proj, net.function()) == [SN]
+    assert deep_profiles.selected(net, proj, 1, net.function())[:2] == [SN, KMC]
+
+
+def test_every_profile_found_for_a_function_is_tried_and_the_native_judge_steps_aside(monkeypatch):
+    from decompnet.app import rust_permuter
+    net = _game(monkeypatch)
+    _sweep(net, {'ido-7.1': 900, 'sn-n64-281': 3})
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(void) { return 2; }'")
+    _sweep(net, {'ido-7.1': 2, 'sn-n64-281': 900})
+    fn, proj = net.function(), net.project_row('game')
+    assert profile_detection.suggested(net, proj, fn) == [{'toolchain': 'ido-7.1', 'flags': ['-O2']}, SN]
+    profiles = deep_profiles.selected(net, proj, 1, fn)
+    assert profiles[:3] == [IDO, SN, KMC]  # both found profiles, then the function's own settings
+    # the Rust search's native judge compiles under the own settings only: the app's judge takes candidates instead
+    monkeypatch.setattr(rust_permuter, '_supports', lambda exe: True)
+    monkeypatch.setitem(rust_permuter._PROBED, 'exe#native', True)
+    assert rust_permuter._native_judge('exe', net, 'game', 'f') is None
+    assert 'compiler detection' in rust_permuter._native_judge.why
 
 
 def test_matched_neighbours_judged_with_one_profile_back_a_smaller_improvement(monkeypatch):

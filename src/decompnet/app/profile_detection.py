@@ -18,9 +18,9 @@ map, how its moves are written (move_fingerprints) and its code habits (compiler
   proven compiler changes apply themselves, through suggest's own rules);
 - clearly better (at most 1/CLEARLY of its own settings' score), or better and backed by its matched neighbours
   (STRONG of them on that profile): the finding is recorded for this saved C (a reuse_trials row), written to the
-  function's notes and the run log, and offered as a words-only suggestion on the project page (suggest refuses a
-  compiler its C doesn't match yet, and the user decides a project setting). The permuter then probes every
-  candidate under that profile first (deep_profiles.selected) and climbs under it (profile_climb.explore).
+  function's notes and the run log; not on the project page, where a profile the C doesn't match yet is nothing the
+  user can apply. Every later Deep Permuter run probes each candidate under every profile found for the function
+  (`suggested`, deep_profiles.selected; the Rust search's judge too) and climbs under it (profile_climb.explore).
 
 Nothing here changes a function's compiler or credits a score. ROM projects only: a project-mode build gives each
 source file its compiler (Console.file_compiler), which this doesn't read yet (ROADMAP.md, "Compiler detection for
@@ -363,9 +363,34 @@ def detected(net, proj, fn) -> dict | None:
         return None
 
 
+def suggested(net, proj, fn) -> list[dict]:
+    """Every profile compiler detection found for this function, for any of its saved C, best score first and without
+    its own settings: the Deep Permuter scores each candidate under all of them, since a later saved C (a new
+    signature) can still be the one that matches under a profile found for an earlier one."""
+    from ..project import compiler_for
+    try:
+        row = _row(fn)
+        if not hasattr(net, 'project_store') or 'id' not in row or not proj or 'id' not in proj.keys() or row.get('vram') is None:
+            return []
+        own = _key(_profile(compiler_for(net.cfg(proj), row['vram'], fn)))
+        found = net.project_store(proj['id']).all(
+            "SELECT feedback FROM reuse_trials WHERE function_id=? AND outcome='detected' AND signature LIKE ?",
+            row['id'], SIGNATURE + '%')
+        findings = sorted((json.loads(f['feedback']) for f in found), key=lambda f: f.get('score', 10**9))
+    except Exception:  # noqa: BLE001 - the profiles only add probes: without them the permuter goes on as before
+        return []
+    result, seen = [], {own}
+    for finding in findings:
+        profile = _profile(finding['profile'])
+        if _key(profile) not in seen:
+            seen.add(_key(profile))
+            result.append(profile)
+    return result[:MAX_PROFILES]
+
+
 def record(search, agent, proj, fn, finding) -> bool:
-    """Keep the finding for this saved C, and tell the user and the agents, once: the run log, the function's notes
-    and a words-only suggestion on the project page. True when it was new."""
+    """Keep the finding for this saved C, and tell the agents, once: the run log and the function's notes. True when it
+    was new. The Deep Permuter scores its candidates under every profile found (`suggested`)."""
     from ..network import NetworkError
     net, row = search.net, _row(fn)
     signature = _signature(net, proj, fn)
@@ -383,18 +408,11 @@ def record(search, agent, proj, fn, finding) -> bool:
     if known:
         return False
     try:
-        net.add_note(agent, proj['slug'], line + ' Suggested on the project page for review; nothing was applied. '
+        net.add_note(agent, proj['slug'], line + ' Nothing was applied. '
                      'Try its C with that compiler (try_compiler) before more source spellings.',
                      row['name'], score_before=finding['own_score'], score_after=finding['score'])
     except NetworkError as error:
         search.log(f'Compiler detection not noted on the function: {error}')
-    lead = f"{row['name']} looks built with {settings(profile)}:"
-    if not any(item.get('status') == 'open' and str(item.get('text', '')).startswith(lead)
-               for item in net.cfg(net.project_row(proj['slug'])).get('suggestions', [])):
-        try:
-            net.suggest(agent, proj['slug'], f"{lead} its saved C scores {finding['score']} under it against "
-                        f"{finding['own_score']} under its own settings ({why}). Not exact yet, so nothing applies "
-                        'by itself: once its C matches under it, the exact pair is suggested for that function.')
-        except NetworkError as error:
-            search.log(f'Compiler detection not suggested: {error}')
+    # (no words-only suggestion on the project page any more: a finding that isn't exact is nothing the user can
+    # apply, so it sat in "Waiting for you" with only Dismiss. The exact pair is suggested when the C matches under it.)
     return True

@@ -41,13 +41,17 @@ def selected(net, proj, count, fn=None):
         for guess in fingerprinted(net, proj, cfg, fn, first):
             if key(guess) not in {key(p) for p in result}:
                 result.append(guess)
-    # (the profile compiler detection found for this saved C goes first: every candidate is probed under it before
-    # anything else, the function's own settings still scored right after it)
+    # (every profile compiler detection found for this function goes first, the one for this saved C before the
+    # others: each candidate is probed under all of them, the function's own settings still scored right after)
     if fn is not None and proj:
-        from .profile_detection import detected
-        if (found := detected(net, proj, fn)) is not None:
-            result = [found['profile']] + [p for p in result if key(p) != key(found['profile'])]
-            count += 1  # (it never takes the place of a profile the user asked for)
+        from .profile_detection import detected, suggested
+        found = suggested(net, proj, fn)
+        if (current := detected(net, proj, fn)) is not None:
+            found = [_profile(current['profile'])] + [p for p in found if key(p) != key(_profile(current['profile']))]
+        if found:
+            keys = {key(p) for p in found}
+            result = found + [p for p in result if key(p) not in keys]
+            count += len(found)  # (they never take the place of a profile the user asked for)
     if count <= len(result):return result
     others = sorted(net.compiler_profile_usage(proj), key=lambda p:(-p['matched'], key(p)))
     seen = {key(p) for p in result}

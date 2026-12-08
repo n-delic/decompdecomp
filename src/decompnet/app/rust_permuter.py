@@ -260,6 +260,14 @@ def _native_judge(exe, net, slug, name):
         return None
     from . import deep_judge_plan
     try:
+        if not net.fork_slug(slug):
+            from . import profile_detection
+            proj = net.project_row(slug)
+            if profile_detection.suggested(net, proj, net._function(name, slug)):
+                # (the native judge compiles under the function's own settings only: the app's judge also scores each
+                # candidate under the profiles compiler detection found, deep_judge_worker)
+                _native_judge.why = 'compiler detection found other profiles for this function; the app judges each under them'
+                return None
         if net.fork_slug(slug):
             plan, _native_judge.why = deep_judge_plan.prepare_explained(net, slug, name)
             return plan
