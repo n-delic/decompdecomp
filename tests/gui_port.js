@@ -118,11 +118,13 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    await t.run('loadPortReadiness()');
    t.c.projectReport=await t.c.reply();
    const steps=t.run('portSteps(projectReport)');
-   for(const index of [0,3,5,6,9,10]){
-     assert.equal(steps[index].pct,null);
-     assert.equal(steps[index].buttons.length,0,'unsupported project actions are not offered');
+   for(const title of ['Recompile It',"The game's data as C",'Compiles for a PC','Links for a PC','Assets extracted','Play it']){
+     const s=steps.find(x=>x.title===title);
+     assert.ok(s,`${title} exists`);
+     assert.equal(s.pct,null);
+     assert.equal(s.buttons.length,0,'unsupported project actions are not offered');
    }
-   assert.match(steps[1].detail,/3 matched without readable C/);
+   assert.match(steps.find(x=>x.title==="The game's code in C").detail,/3 matched without readable C/);
    const rows=t.c.$('portFacts').children.map(r=>r.children[0].textContent+r.children[1].textContent);
    assert.ok(rows.some(r=>r.includes('Read project data in its own source files')));
    assert.ok(rows.some(r=>r.includes('4 unit files read, 2 paths inferred')));
@@ -139,7 +141,8 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
     assert.ok(s && s.pct===75 && s.detail.startsWith('At 3.50 s') && s.drawer && s.buttons.includes('portSound'));
     const none=t.run('portSteps(Object.assign({}, projectReport, {pictures_available: true}))').find(x=>x.title==='Sound matches the console');
     assert.ok(none && none.pct===null && none.detail.startsWith('not checked yet'));}
-   assert.ok(t.c.$('portSteps').children[16].children[1].children.some(c=>c.children&&c.children.includes(t.c.$('portPlay'))),
+   const playStep=t.c.$('portSteps').children.map(c=>c.children[1]).find(c=>c&&c.children[0].children[0].textContent==='Play it');
+   assert.ok(playStep&&playStep.children.some(c=>c.children&&c.children.includes(t.c.$('portPlay'))),
      'returning to a ROM report restores its supported controls');
   }
   {const t=setup();await t.run('loadPortReadiness()');assert.equal(t.calls.length,0,'another tab asks for nothing');}
@@ -148,11 +151,13 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    // The last saved report is asked for first, drawn at once, then replaced by the fresh one.
    assert.deepEqual(t.calls,['/api/port-readiness?cached=1&slug=a','/api/port-readiness?slug=a']);
    assert.equal(t.c.$('portBlockers').children.length,2);
-   const steps=t.c.$('portSteps').children;
+   const steps=t.c.$('portSteps').children.filter(c=>c.className.startsWith('port-step'));
    assert.equal(steps.length,17,'seventeen steps');
-   assert.match(steps[1].className,/part/);assert.equal(steps[1].children[1].children[0].children[1].textContent,'57%');
-   assert.ok(steps[16].children[1].children.some(c=>c.children&&c.children.includes(t.c.$('portPlay'))),'Play sits in its step');
-   assert.equal(steps[7].children[1].children[0].children[1].textContent,'to do','calls: not built yet');
+   const byTitle=(name)=>steps.find(s=>s.children[1].children[0].children[0].textContent===name);
+   assert.match(byTitle("The game's code in C").className,/part/);
+   assert.equal(byTitle("The game's code in C").children[1].children[0].children[1].textContent,'57%');
+   assert.ok(byTitle('Play it').children[1].children.some(c=>c.children&&c.children.includes(t.c.$('portPlay'))),'Play sits in its step');
+   assert.equal(byTitle('Calls agree with what they call').children[1].children[0].children[1].textContent,'to do','calls: not built yet');
    assert.match(t.c.$('portOverall').textContent,/^\d+%$/);
    assert.match(t.c.$('portKit').textContent,/libultraship and Torch/);
    assert.ok(t.c.$('portFacts').children.some(r=>r.children[1].textContent.includes('F3DEX.Rej 2.05')));
@@ -222,7 +227,7 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    const rows=t.c.$('portFacts').children.map(r=>r.children[0].textContent+r.children[1].textContent);
    assert.ok(rows.some(r=>r.startsWith('Matched but suspicious: 3 calls in 2 functions disagree')),rows.join('\n'));
    assert.ok(rows.some(r=>r.includes('declares void')&&r.includes('start_yaw \u2192 wrapper')));
-   const step=t.c.$('portSteps').children[7];
+   const step=t.c.$('portSteps').children.find(c=>c.className.startsWith('port-step')&&c.children[1].children[0].children[0].textContent==='Calls agree with what they call');
    assert.equal(step.children[1].children[0].children[0].textContent,'Calls agree with what they call');
    assert.equal(step.children[1].children[0].children[1].textContent,'71%','5 of 7 functions without a disagreeing call');}
   {const t=setup();t.c.S.tab='porting';const follow=deferred(),cancels=[];t.c.followJob=()=>follow.promise;t.c.updateWorkProgress=()=>{};
@@ -233,7 +238,7 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    const rows=t.c.$('portFacts').children.map(r=>r.children[0].textContent+r.children[1].textContent);
    assert.ok(rows.some(r=>r.startsWith('Behaves like the original: 1,200 the same, 3 differ, 800 not reached, 2 couldn')),rows.join('\n'));
    assert.ok(rows.some(r=>r.includes('func_8001C444: $v0: recompiled 00000800, decompiled 00000000; ...')));
-   const step=t.c.$('portSteps').children[8].children[1];
+   const step=t.c.$('portSteps').children.map(c=>c.children[1]).find(c=>c&&c.children[0].children[0].textContent==='Behaves like the original');
    assert.equal(step.children[0].children[0].textContent,'Behaves like the original');
    assert.equal(step.children[0].children[1].textContent,'100%','1,200 of 1,203 compared');
    assert.ok(step.children.some(c=>c.children&&c.children.includes(t.c.$('portBehaviour'))),'Check behaviour sits in its step');
@@ -248,7 +253,7 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    const scanned={...report,render_scan:{at:1,frames:100,flagged:4,runs:2,stopped:null,settings:{seconds:60,every:6,input:''}}};
    t.c.reply=async(url,opts)=>{if(url==='/api/render-scan')return {job:'s1'};if(url==='/api/job/cancel'){cancels.push(opts.body.id);return {};}return scanned;};
    await t.run('loadPortReadiness()');
-   const step=t.c.$('portSteps').children[9].children[1];
+   const step=t.c.$('portSteps').children.map(c=>c.children[1]).find(c=>c&&c.children[0].children[0].textContent==='Draws without faults');
    assert.equal(step.children[0].children[0].textContent,'Draws without faults');
    assert.equal(step.children[0].children[1].textContent,'96%','96 of 100 frames look right');
    assert.ok(step.children.some(c=>c.children&&c.children.includes(t.c.$('portScan'))),'Scan for rendering faults sits in its step');
@@ -339,6 +344,30 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.deepEqual(followed,['sh9'],'a shiftability check running elsewhere is followed, not started again');
    assert.ok(!t.calls.includes('/api/shiftability-check'));}
   {const t=setup();t.c.S.tab='porting';
+   const rich={...report,
+     recomp_available:true,
+     names:{open:['func_open'],game_asm:['func_asm']},
+     addresses:{literals:4,functions:2,examples:['func_addr1','func_addr2']},
+     rom_data:{bytes:100,scanned:true,stale:true,unshaped:50},
+     link:{undefined:2,provided:0,duplicates:[],zeroed:0,unread:0,groups:[{kind:'renamed',symbols:1,users:1,about:'renamed',examples:['old']}]},
+     render_scan:{at:1,frames:0,flagged:0,runs:0,stopped:null,settings:{seconds:10,every:10}},
+   };
+   t.c.reply=async()=>rich;
+   await t.run('loadPortReadiness()');
+   const steps=t.run('portSteps(lastPortReport)');
+   const idx=(title)=>steps.findIndex(s=>s.title===title);
+   assert.ok(idx('Play it')<idx('Calls agree with what they call'),'Play it comes before Calls agree');
+   assert.ok(steps.find(s=>s.title==='Links for a PC').buttons.includes('portRenameCalls'),'Fix calls by old names sits in Links for a PC');
+   assert.ok(!steps.find(s=>s.title==='Compiles for a PC').buttons.includes('portRenameCalls'),'Compiles for a PC no longer holds Fix calls by old names');
+   const scanStep=steps.find(s=>s.title==='Draws without faults');
+   assert.equal(scanStep.pct,0,'0-frame scan is not treated as passing');
+   assert.match(scanStep.detail,/0 frames drawn in 10 seconds/);
+   assert.ok(steps.find(s=>s.title==='No addresses written as numbers').drawer,'numeric addresses step has a drawer');
+   assert.ok(steps.find(s=>s.title==="The game's code in C").drawer,'remaining code step has a drawer');
+   assert.ok(steps.find(s=>s.title==='Assets extracted').buttons.includes('portOpenRomExplorer'),'stale ROM scan offers ROM Explorer shortcut');
+   assert.equal(t.c.$('portNextAction').hidden,false,'recommended next step banner is shown');
+   assert.match(t.c.$('portNextAction').children[0].children[0].textContent,/Run N64Recomp/);}
+  {const t=setup();t.c.S.tab='porting';
    t.c.reply=async()=>({...report,recomp_available:true,recomp:{functions:2125,found:12,
      succeeded:2100,total:2137,stubs:14,runtime:4,errors:1,error_examples:['generated.c: invalid operand'],files:42,at:1,folder:'/p/build/recomp',stub_examples:['func_8008AE70 (cop0)'],
      found_examples:['func_80000400 (the ROM\'s entry point)']}});
@@ -347,11 +376,12 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.ok(rows.some(r=>r.startsWith('Recompiled (N64Recomp): 2,125 of the split\'s functions and 12 it doesn\'t list, as C in 42 files: 14 set aside as stubs, 4 for the runtime to provide, 1 compile error')),rows.join('\n'));
    assert.ok(rows.some(r=>r.includes('set aside')&&r.includes('func_8008AE70 (cop0), ...')));
    assert.ok(rows.some(r=>r.includes('generated.c: invalid operand')));
-   const play=t.c.$('portSteps').children[16].children[1];
+   const stepRows=t.c.$('portSteps').children.filter(c=>c.className.startsWith('port-step'));
+   const play=stepRows.find(c=>c.children[1].children[0].children[0].textContent==='Play it').children[1];
    const buttons=play.children.flatMap(c=>c.children||[]);
    assert.ok(buttons.includes(t.c.$('portPlay')),'Play stays in the Play step');
    assert.ok(!buttons.includes(t.c.$('portRecompile')),'the diagnostic has its own step');
-   const [first, second]=t.c.$('portSteps').children;
+   const [first, second]=stepRows;
    assert.equal(first.children[0].textContent,'1');
    assert.equal(first.children[1].children[0].children[0].textContent,'Recompile It');
    assert.equal(first.children[1].children[0].children[1].textContent,'98%');
@@ -361,7 +391,7 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.match(first.children[1].children[4].textContent,/12 functions found outside the split/);
    assert.ok(first.children[1].children.some(row=>row.children.includes(t.c.$('portRecompile'))));
    assert.equal(second.children[0].textContent,'2');
-   assert.equal(second.children[1].children[0].children[0].textContent,"The game's code in C");
+   assert.equal(second.children[1].children[0].children[0].textContent,'Play it');
    const html=fs.readFileSync(path.join(__dirname,'../src/decompnet/app/static/index.html'),'utf8');
    assert.match(html,/type="checkbox" id="portExportApp"[^>]*><span>Standalone app \(opens in your browser\)/);
    assert.match(html,/type="checkbox" id="portExportWindow"[^>]*><span>Standalone app \(opens in its own Mac window via SDL3\)/);
@@ -377,7 +407,7 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    t.c.recompileStatus=async url=>url.includes('preview=')?{assembly:'80001000  jr $ra'}:{recomp_available:true};
    await t.run('loadPortReadiness()');
    assert.equal(t.c.$('portDiscoveries').hidden,false);
-   assert.match(t.c.$('portSteps').children[0].children[1].children[2].textContent,/again to measure/);
+   assert.match(t.c.$('portSteps').children.find(c=>c.className.startsWith('port-step')).children[1].children[2].textContent,/again to measure/);
    const list=t.c.$('portDiscoveryList');
    assert.equal(list.children[0].children.length,13,'all discoveries are available for review');
    const [first, second]=list.children[0].children;
@@ -452,7 +482,7 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.equal(t.c.$('portStop').hidden,false);assert.equal(t.c.$('portStop').textContent,'Stop the build');
    await t.run('playGame()');assert.deepEqual(t.calls.filter(u=>u==='/api/play'),['/api/play'],'a second click starts nothing');
    await t.run('loadPortReadiness()');
-   const body=t.c.$('portSteps').children[16].children[1].children;
+   const body=t.c.$('portSteps').children.map(c=>c.children[1]).find(c=>c&&c.children[0].children[0].textContent==='Play it').children;
    assert.ok(body.includes(log._workStatus)&&body.includes(log._workBar)&&body.includes(log),'status, bar and log move together');
    assert.ok(body.indexOf(log._workBar)<body.indexOf(log));
    await t.run('stopGame()');assert.deepEqual(cancels,['p3'],'Stop cancels the build');
@@ -607,14 +637,14 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    const step=t.run('portSteps(projectReport)').find(x=>x.title==='Compiles for a PC');
    assert.equal(step.drawer.label,"2 don't",'the step carries its count for the drawer');
    t.run('renderPortSteps(projectReport)');
-   const detail=t.c.$('portSteps').children.find(r=>r.children[1].children.some(c=>c.children&&c.children[1]&&c.children[1].textContent==="2 don't")).children[1].children.find(c=>c.children&&c.children[1]&&c.children[1].textContent==="2 don't");
+   const detail=t.c.$('portSteps').children.find(r=>r.children[1]&&r.children[1].children.some(c=>c.children&&c.children[1]&&c.children[1].textContent==="2 don't")).children[1].children.find(c=>c.children&&c.children[1]&&c.children[1].textContent==="2 don't");
    assert.match(detail.children[0],/6 of 8 functions compile, $/,'the count is a button that follows the text');
    detail.children[1].onclick();
    assert.match(t.c.drawer.title,/2 functions that don't compile/,'clicking the count opens the shared side drawer');}
   {const t=setup();t.c.S.tab='porting';
    const pc={ok:5,warned:0,failed:0,total:5,kinds:[],checked_at:1,failures:[]};
    const link={undefined:3,provided:0,duplicates:[],zeroed:0,unread:0,groups:[{kind:'data',symbols:3,users:1,about:'',examples:[]}]};
-   const rename=r=>t.run('portSteps('+JSON.stringify(r)+')').find(x=>x.title==='Compiles for a PC').buttons.includes('portRenameCalls');
+   const rename=r=>t.run('portSteps('+JSON.stringify(r)+')').find(x=>x.title==='Links for a PC').buttons.includes('portRenameCalls');
    assert.equal(rename({...report,mode:'rom',pc,link}),false,'no old names or static functions: nothing for Fix calls by old names to do');
    assert.equal(rename({...report,mode:'rom',pc}),false,'before the link check');
    assert.equal(rename({...report,mode:'rom',pc,link:{...link,groups:[{...link.groups[0],kind:'renamed'}]}}),true);

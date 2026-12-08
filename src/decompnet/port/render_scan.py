@@ -143,6 +143,10 @@ def scan(net, slug: str, *, seconds: int = 60, every: int = 6, input: str = "", 
     results_file(root).write_text(json.dumps(result), encoding="utf-8")
     if ended:
         log(f"The game stopped early: {ended}")
-    log(f"{found['frames']} frames looked through: {len(rows)} findings." if rows
-        else f"{found['frames']} frames looked through: none look wrong.")
+    if found["frames"] == 0:
+        log(f"0 frames drawn in {seconds}s: the port may have stalled at boot or needs a longer run.")
+    elif rows:
+        log(f"{found['frames']} frames looked through: {len(rows)} findings.")
+    else:
+        log(f"{found['frames']} frames looked through: none look wrong.")
     return {k: v for k, v in result.items() if k != "findings"} | {"flagged": len(rows)}

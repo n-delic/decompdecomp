@@ -256,7 +256,7 @@ def check(net, slug: str, *, delta: int = DEFAULT_DELTA, sections=DEFAULT_SECTIO
     with net.progress.view():
         proj = net.project_row(slug)
         console = net.console(proj)
-        cfg = net.config(proj)
+        cfg = json.loads(proj["config"])
     if console.emulator is None or not net.is_rom(proj) or EXPORT not in console.features:
         raise NetworkError(f"{console.name} does not support shiftability checks yet: needs a rebuildable ROM export "
                            "and a reversing emulator.")

@@ -2326,6 +2326,14 @@ img.rom-preview-media { image-rendering:pixelated; background:var(--bg-alt); bor
 .port-runtime.unavailable { cursor: not-allowed; }
 .port-runtime.unavailable b { color: var(--muted); }
 .port-step-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.port-stage-head { list-style: none; margin: 14px 0 2px; padding: 0 4px; display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.port-stage-head:first-child { margin-top: 2px; }
+.port-stage-head h3 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.port-step.secondary { opacity: 0.72; }
+.port-step.secondary:hover { opacity: 1; }
+.port-eta { font-size: 11px; font-weight: 400; color: var(--muted); margin-left: 8px; }
+.port-next-action { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin: 10px 0 12px; padding: 12px 14px; }
+.port-next-action p { margin: 2px 0 0; }
 .port-pct { font: 600 13px/1 var(--mono); color: var(--muted); white-space: nowrap; }
 .port-actions { flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .port-details { margin-top: 10px; }
