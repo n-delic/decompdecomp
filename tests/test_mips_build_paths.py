@@ -185,6 +185,9 @@ def test_a_missing_python_tool_is_installed_into_the_project_environment(tmp_pat
     assert fp._install_missing_tools("FAILED: [code=127] x\npigment64 to-bin a b\n/bin/sh: pigment64: command not found", print)
     assert ran[0][:3] == ["/bin/uv", "pip", "install"] and ran[0][-1] == "pigment64"
     assert not fp._install_missing_tools("make: *** Error 1", print)
+    # (an N64 project's jsonify.py reads its decomp.yaml with decomp_settings)
+    assert fp._install_missing_tools("ModuleNotFoundError: No module named 'decomp_settings'", print)
+    assert ran[-1][-1] == "decomp-settings"
 
 
 def test_n64_swaps_a_committed_linux_tool_for_the_hosts_and_skips_the_hosts_gcc_pass(tmp_path, monkeypatch):

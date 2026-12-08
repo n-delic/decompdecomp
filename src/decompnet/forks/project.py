@@ -1677,7 +1677,7 @@ class ForkProject:
                     "pygfxd": "pygfxd", "intervaltree": "intervaltree", "pylibyaml": "pylibyaml",
                     "yaml": "pyyaml", "git": "gitpython", "splat": "splat64[mips]", "png": "pypng",
                     "requests": "requests", "attr": "attrs", "PIL": "pillow", "elftools": "pyelftools",
-                    "zstandard": "zstandard"}
+                    "zstandard": "zstandard", "decomp_settings": "decomp-settings"}
 
     def _install_missing_tools(self, tail: str, log) -> bool:
         """A build that stops on `<tool>: command not found` (or a missing Python module) for a package from
