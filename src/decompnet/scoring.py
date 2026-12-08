@@ -18,7 +18,7 @@ from typing import Callable
 
 import capstone
 
-from . import arch, compile_sessions, instruction_alignment
+from . import arch, compile_sessions, instruction_alignment, rust_similarity
 from .elfobj import FunctionObj, mask_relocs
 
 PENALTY_STACKDIFF = 1
@@ -106,6 +106,67 @@ def _relative_jump(target: str, address: int) -> str:
     return f".L{int(target, 16) - address:x}"
 
 
+def _rust_disasm_eligible(fn: FunctionObj, cpu: str | None = None) -> bool:
+    if fn.arch == "mips":
+        pass
+    elif fn.arch in ("arm", "thumb") and not fn.big_endian:
+        pass
+    else:
+        return False
+    return not arch.get(fn.arch).variants.get(fn.cpu if cpu is None else cpu)
+
+
+def _rust_disasm_item(fn: FunctionObj, masked_code: bytes) -> dict:
+    return {
+        "arch": fn.arch,
+        "big_endian": bool(fn.big_endian),
+        "code_hex": masked_code.hex(),
+        "relocs": [
+            {"offset": r.offset, "type": r.type, "symbol": r.symbol, "addend": r.addend}
+            for r in fn.relocs
+        ],
+    }
+
+
+def _insns_from_rust(rows: list[list], masked_code: bytes) -> list[Insn]:
+    return [
+        Insn(
+            offset,
+            mnemonic,
+            operands,
+            f"{mnemonic} {operands}".strip(),
+            masked_code[offset:offset + size],
+        )
+        for offset, size, mnemonic, operands in rows
+    ]
+
+
+def disassemble_batch(fns: list[FunctionObj], cpu: str | None = None) -> list[list[Insn]]:
+    """Disassemble a batch of functions, routing supported arches through Rust in one IPC round-trip."""
+    if not fns:
+        return []
+    out: list[list[Insn] | None] = [None] * len(fns)
+    rust_indices: list[int] = []
+    rust_items: list[dict] = []
+    rust_codes: list[bytes] = []
+    if rust_similarity.available():
+        for i, fn in enumerate(fns):
+            if _rust_disasm_eligible(fn, cpu):
+                masked = mask_relocs(fn.code, fn.relocs, fn.arch, fn.big_endian)
+                rust_indices.append(i)
+                rust_items.append(_rust_disasm_item(fn, masked))
+                rust_codes.append(masked)
+        if rust_items:
+            decoded = rust_similarity.disassemble_batch(rust_items)
+            if decoded is not None and len(decoded) == len(rust_indices):
+                for idx, rows, masked in zip(rust_indices, decoded, rust_codes):
+                    out[idx] = _insns_from_rust(rows, masked)
+    for i, fn in enumerate(fns):
+        if out[i] is None:
+            out[i] = _disassemble(fn, cpu)
+    return out  # type: ignore[return-value]
+
+
 def _disassemble(fn: FunctionObj, cpu: str | None = None) -> list[Insn]:
     """A function's instructions, with relocated fields masked and named after their symbols, so the target and a
     candidate compare by what they do, not by where they were linked. `cpu`: the processor's variant (fn.cpu by
@@ -114,6 +175,20 @@ def _disassemble(fn: FunctionObj, cpu: str | None = None) -> list[Insn]:
     own = arch.get(fn.arch).variants.get(fn.cpu if cpu is None else cpu)
     if own:
         lines = [(at, VARIANT_INSN_BYTES, name, ops, None) for at, name, ops in own(code, fn.big_endian)]
+    elif _rust_disasm_eligible(fn, cpu) and rust_similarity.available():
+        decoded = rust_similarity.disassemble_batch([_rust_disasm_item(fn, code)])
+        if decoded is not None and len(decoded) == 1:
+            return _insns_from_rust(decoded[0], code)
+        cs_arch, mode = _CS[(fn.arch, fn.big_endian)]
+        decoders = getattr(_decoders, "values", None)
+        if decoders is None:
+            decoders = _decoders.values = {}
+        md = decoders.get((cs_arch, mode))
+        if md is None:
+            md = decoders[cs_arch, mode] = capstone.Cs(cs_arch, mode)
+            md.detail = True
+            md.skipdata = True
+        lines = [(ins.address, ins.size, ins.mnemonic, ins.op_str, ins) for ins in md.disasm(code, 0)]
     else:
         cs_arch, mode = _CS[(fn.arch, fn.big_endian)]
         decoders = getattr(_decoders, "values", None)

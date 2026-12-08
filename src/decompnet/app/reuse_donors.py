@@ -13,6 +13,7 @@ NEARBY_SLOTS = 32
 CONTENT_SLOTS = 48  # donors found by what their code looks like, ahead of the size-ordered rest
 # Donor shapes outlive a pass: a matched function's code never changes while its fingerprint stays the same.
 _SHAPES: OrderedDict = OrderedDict()
+_RAW_TARGETS: OrderedDict = OrderedDict()
 _SHAPES_LIMIT = 100_000
 # What ranking a donor needs (its code, relocations, place and size, and whether it has matched C), read from the
 # physical row. `SELECT *` went through the detail view, which decompresses every packed text column (assembly, seed,
@@ -68,12 +69,44 @@ class Donors:
             return self._index
         index = similarity.ShingleIndex()
         by_id = {row['function_id']: row for row in self.rows}
+        import json
+        if index._rust is not None:
+            missing = {}
+            for row in self.rows:
+                key = (row['project_id'], row['function_id'], row['fingerprint'])
+                if key not in _RAW_TARGETS:
+                    missing.setdefault(row['project_id'], []).append(row['function_id'])
+            max_bytes = similarity.MAX_OPS * 4
+            for project_id, ids in missing.items():
+                for start in range(0, len(ids), 2000):
+                    chunk = ids[start:start + 2000]
+                    for r in self.net.project_store(project_id).all(
+                            'SELECT id,target FROM main.functions WHERE id IN (SELECT value FROM json_each(?))',
+                            json.dumps(chunk)):
+                        row = by_id.get(r['id'])
+                        if row is not None and r['target']:
+                            shape_key = (project_id, r['id'], row['fingerprint'])
+                            _RAW_TARGETS[shape_key] = bytes(r['target'][:max_bytes])
+                            _RAW_TARGETS.move_to_end(shape_key)
+                            while len(_RAW_TARGETS) > _SHAPES_LIMIT:
+                                _RAW_TARGETS.popitem(last=False)
+            batch = []
+            for row in self.rows:
+                code = _RAW_TARGETS.get((row['project_id'], row['function_id'], row['fingerprint']))
+                if code:
+                    batch.append((row['function_id'], code))
+                    if len(batch) >= 4000:
+                        index.add_mips_batch(batch, self.big)
+                        batch = []
+            if batch:
+                index.add_mips_batch(batch, self.big)
+            self._index = index
+            return index
         missing = {}
         for row in self.rows:
             key = (row['project_id'], row['function_id'], row['fingerprint'])
             if key not in _SHAPES:
                 missing.setdefault(row['project_id'], []).append(row['function_id'])
-        import json
         for project_id, ids in missing.items():
             for start in range(0, len(ids), 2000):
                 chunk = ids[start:start + 2000]
@@ -96,8 +129,7 @@ class Donors:
 
     def closest(self, code: bytes) -> float:
         """How alike the most similar donor is to `code` (0..1): what orders a pass best-first."""
-        from .. import similarity
-        return self.index().best(similarity.mips_shape(code, self.big))
+        return self.index().best_mips(code, self.big)
 
     def _light(self, project_id, fid):
         store = self.net.project_store(project_id)
@@ -117,10 +149,9 @@ class Donors:
         rows.sort(key=lambda row: (abs(row['size']-size), row['function_id']))
         content_count = 0
         if code and limit > 0:
-            from .. import similarity
             allowed = {row['function_id']: row for row in rows}
-            found = self.index().query(similarity.mips_shape(code, self.big), min(CONTENT_SLOTS, limit),
-                                       ratio=0.0, eligible=allowed.__contains__)
+            found = self.index().query_mips(code, self.big, min(CONTENT_SLOTS, limit),
+                                            ratio=0.0, eligible_keys=allowed)
             chosen = set(found)
             rows = [allowed[fid] for fid in found] + [row for row in rows if row['function_id'] not in chosen]
             content_count = len(found)

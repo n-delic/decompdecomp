@@ -24,6 +24,7 @@ mod desktop_judge;
 mod entry_fixes;
 mod elf_extract;
 mod scoring;
+mod similarity;
 mod twins_prints;
 mod automatic_boundaries;
 mod candidate_runner;
@@ -1206,6 +1207,9 @@ fn main() {
     }
     if args.first().map(String::as_str) == Some("sn64") {
         std::process::exit(sn64::serve(&args[1..]));
+    }
+    if args.first().map(String::as_str) == Some("similarity") {
+        std::process::exit(similarity::serve(&args[1..]));
     }
     gateway_main(args);
 }

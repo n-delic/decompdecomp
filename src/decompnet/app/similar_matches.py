@@ -509,14 +509,13 @@ def lookalikes_elsewhere(net, proj, other, fids) -> list[int]:
         fn = store.one("SELECT id,target,size FROM main.functions WHERE id=? AND status='matched'", fid)
         if fn is None or not fn['target'] or not MIN_BYTES <= len(fn['target']) <= MAX_BYTES:
             continue
-        shape = similarity.mips_shape(fn['target'], big)
         index = similarity.ShingleIndex()
-        for row in theirs.all("SELECT id,target FROM main.functions WHERE project_id=? AND status='open' "
-                              "AND size BETWEEN ? AND ?", other['id'], int(fn['size'] * .9), int(fn['size'] / .9) + 1):
-            if row['target']:
-                index.add(row['id'], similarity.mips_shape(row['target'], big))
-        for key in index.query(shape, 6):
-            alike = similarity.score(list(shape), list(index.shapes[key]))
+        candidates = [(row['id'], row['target']) for row in theirs.all(
+            "SELECT id,target FROM main.functions WHERE project_id=? AND status='open' "
+            "AND size BETWEEN ? AND ?", other['id'], int(fn['size'] * .9), int(fn['size'] / .9) + 1)
+            if row['target']]
+        index.add_mips_batch(candidates, big)
+        for key, alike in index.query_mips_scores(fn['target'], big, 6):
             if alike >= MIN_SIMILARITY:
                 found[key] = max(found.get(key, 0), alike)
     return [key for key, _ in sorted(found.items(), key=lambda item: -item[1])[:FAN_OUT_PER_GAME]]
@@ -630,17 +629,23 @@ def best_first(net, proj, donors, targets, leads, deadline) -> dict[int, float]:
     index, big = None, bool(proj['big_endian'])
     store = net.project_store(proj['id'])
     for start in range(0, len(wanted), 2000):
+        pending = []
         for row in store.all('SELECT id,target FROM main.functions WHERE id IN (SELECT value FROM json_each(?)) '
                              'AND size BETWEEN ? AND ?', json.dumps(wanted[start:start + 2000]), MIN_BYTES, MAX_BYTES):
             target_bytes = row['target'] or b''
             key = (stamp, hashlib.blake2b(target_bytes, digest_size=16).digest())
-            if key not in _PRIORITIES:
-                if time.monotonic() >= stop:
-                    continue
-                index = index or donors.index()
-                _PRIORITIES[key] = index.estimate(similarity.mips_shape(target_bytes, big))
-            _PRIORITIES.move_to_end(key)
-            out[row['id']] = _PRIORITIES[key]
+            if key in _PRIORITIES:
+                _PRIORITIES.move_to_end(key)
+                out[row['id']] = _PRIORITIES[key]
+            elif time.monotonic() < stop:
+                pending.append((row['id'], key, target_bytes))
+        if pending and time.monotonic() < stop:
+            index = index or donors.index()
+            scores = index.estimate_mips_batch([tb for _, _, tb in pending], big)
+            for (fid, key, _), val in zip(pending, scores):
+                _PRIORITIES[key] = val
+                _PRIORITIES.move_to_end(key)
+                out[fid] = val
     while len(_PRIORITIES) > _MAX_PRIORITIES:
         _PRIORITIES.popitem(last=False)
     return out
