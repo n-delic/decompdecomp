@@ -1021,3 +1021,23 @@ def test_a_guest_hears_what_is_left_as_the_hosts_own_agents_do(built, tmp_path):
     assert "1 you said no C makes: func_80000808" in said and "Stop working on this project" in said, said
     told = host.store.all("SELECT detail FROM events WHERE kind='not_c'")
     assert len(told) == 1 and told[0]["detail"].startswith("func_80000808: waiting for you")
+
+
+def test_a_guest_keeps_working_from_its_local_copy_when_the_host_is_away(built, tmp_path):  # noqa: F811
+    import httpx
+
+    host, slug, room, code, client = _host(built, tmp_path)
+    g, gslug = _guest(tmp_path, "kim", f"http://192.168.1.20:6481/join/{code}#room={slug}", built, client)
+    other, _ = host.local_agent("host-agent")
+    taken = host.claim(other, slug, None).splitlines()[0]  # the host's own helper holds one
+    agent, _ = g.local_agent("claude-1")
+    link = g.links[gslug]
+    link.sync()
+    def away(request):
+        raise httpx.ReadTimeout("slow", request=request)
+    link.client = httpx.Client(transport=httpx.MockTransport(away))
+    text = g.claim(agent, gslug, None)
+    assert "host can't be reached" in text and "CLAIMED" in text
+    held = g.project_store(gslug).one("SELECT f.name FROM claims c JOIN functions f ON f.id=c.function_id WHERE c.agent_id=?", agent.id)
+    assert held and held["name"] not in taken
+    assert g.release(agent, held["name"], "gave up", gslug)  # releasing doesn't need the host either

@@ -324,12 +324,38 @@ class JudgeMixin:
             return super().claim(agent, project, function, strategy)
         if function:
             function = self._function(function, project)["name"]
-        name, why = link.claim(agent, function, strategy)
+        try:
+            name, why = link.claim(agent, function, strategy)
+        except NetworkError as error:
+            from .. import deep_room
+            if not deep_room.unavailable(error):
+                raise
+            return self._offline_claim(link, agent, project, function, strategy)
         if name is None:  # (the host's word: what's left and why, as its own agents hear it)
             return why or "Nothing left to claim in this room — every open function is matched or someone is on it. 🎉"
         link.sync()
         fn = self._room_claim_row(agent, project, name, strategy)
         return self._brief(fn, agent, header="CLAIMED")
+
+    def _offline_claim(self, link, agent: Agent, project, function, strategy: str) -> str:
+        """The room's host can't be reached: don't stall, take an open function from the local copy.
+        Functions the host last said were claimed are kept off with short stand-in leases (they expire by
+        themselves), and matches made meanwhile are queued for the host (room_matches.send saves first)."""
+        proj = self._project(project)
+        store = self.project_store(proj['id'])
+        link.error = link.error or "can't reach the host"
+        host_aid = self._remote_agent('host-claims')
+        now = time.time()
+        with store.tx() as db:
+            for c in list(getattr(link, 'claims', None) or []):
+                row = db.execute("SELECT id FROM functions WHERE project_id=? AND name=? AND status='open'",
+                                 (proj['id'], c.get('name'))).fetchone()
+                if row and not db.execute('SELECT 1 FROM claims WHERE function_id=? AND expires_at>?',
+                                          (row['id'], now)).fetchone():
+                    db.execute('INSERT OR REPLACE INTO claims VALUES(?,?,?,?)', (row['id'], host_aid, now, now + 120))
+        text = Network.claim(self, agent, project, function, strategy)
+        return ("⚠️ The room's host can't be reached, so this is an open function from your local copy, skipping the "
+                "ones the host last showed as claimed. Matches are saved and sent to the host when it is back.\n\n" + text)
 
     def claim_many(self, agent: Agent, project: str | None, count: int, strategy: str = "easiest") -> str:
         """Several small functions at once (count 2-6): the next one by `strategy` and, when it's small, its
@@ -498,7 +524,15 @@ class JudgeMixin:
             return res
         name = self._function(function, project)["name"]
         if res["matched"]:
-            verdict = link.attempt(agent, name, source)
+            try:
+                verdict = link.attempt(agent, name, source)
+            except NetworkError as error:
+                from .. import deep_room
+                if not deep_room.unavailable(error):
+                    raise
+                res["text"] += ("\n⚠️ The room's host can't be reached. The match is verified here and saved with its "
+                                "evidence; it is sent to the host when the connection is back.")
+                return res
             if not verdict.get("matched"):
                 res["text"] += ("\n⚠️ The room's host could not confirm this match on their copy (score "
                                 f"{verdict.get('score')}). {verdict.get('reason') or 'Check compiler settings.'} "
@@ -534,8 +568,13 @@ class JudgeMixin:
 
             fn = self._function(function, project)
             evidence = room_handoff(self.project_store(fn['project_id']), fn, agent, notes)
-            link.call("/collab/release", agent, function=fn["name"], notes=notes, not_c=not_c,
-                      note_evidence=evidence)
+            try:
+                link.call("/collab/release", agent, function=fn["name"], notes=notes, not_c=not_c,
+                          note_evidence=evidence)
+            except NetworkError as error:
+                from .. import deep_room
+                if not deep_room.unavailable(error):
+                    raise  # (host unreachable: release locally, its lease on the host expires by itself)
         said = super().release(agent, function, notes, project, not_c, claim_token=claim_token, handoff=handoff,
                                room_evidence=room_evidence)
         fn = self._function(function, project)

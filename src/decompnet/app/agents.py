@@ -1582,6 +1582,14 @@ class Manager:
         link = self.net.links.get(s.slug)
         if link is None or (not link.error and time.time() - link.last_ok <= ROOM_STALE):
             return False
+        from . import deep_room
+        if deep_room.offline(link) or (not link.error and link.last_ok):
+            # Unreachable host: keep working on the local copy (claims, matches and releases fall back to it).
+            note = f"room host unreachable ({link.error or 'no answer'}): working on open functions from the local copy"
+            if s.why != note:
+                s.push("info", note)
+                self._set(s, "working", note)
+            return False
         why = f"waiting for the room's host: {link.error or 'not reachable right now'}"
         if s.state != "waiting" or s.why != why:
             s.push("info", why)
