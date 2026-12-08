@@ -300,6 +300,13 @@ def test_the_projects_compiler_changes_with_every_file_keeping_its_own(tmp_path)
     assert json.loads((root / ".decomp.wtf.json").read_text())["compiler"] == "DS/1.2/sp4"
 
 
+def test_nds_offers_all_its_compilers(tmp_path):
+    """NDS's compilers all make code for the same target, so NDS does not filter its compilers by the project's
+    target: project_compilers offers every NDS compiler (a PC project, by contrast, keeps only its own target's)."""
+    fp = type("FP", (), {"root": tmp_path, "manifest": {"version": "game"}})()
+    assert [c.id for c in consoles.get("nds").project_compilers(fp)] == [c.id for c in consoles.get("nds").compilers]
+
+
 def test_the_settings_panel_switches_files_only_where_their_matches_hold(per_file, monkeypatch):
     """The project Settings' compiler, as for a ROM project: for address ranges (the files whose code is in them)
     or for the whole game (every file in turn), each file kept only when its matched functions still match."""
