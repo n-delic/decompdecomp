@@ -2803,14 +2803,15 @@ def test_a_project_made_before_names_calls_through_thunks_as_data_until_it_is_re
     assert _rebuilt(other) == []
     # the reimport: a matched function keeps its relocations, the others get today's names, and the tools the thunks
     assert scratch_pe.reanalyse_program(root, "game", {"": rows}, keep={"_func_00401030"}) == (
-        "4 functions (it had 4), 0 of them new or changed; its 1 matched functions kept")
+        "4 functions (it had 4), 0 of them new or with another extent; its 1 matched functions kept")
     info = json.loads((root / "config" / "game" / "functions.json").read_text())
     assert info["thunks"] == THUNKS
     assert info["units"]["text_00401030"][0]["relocs"] == [[1, scratch_pe.REL32, "_D_00401000", 0]]
     _delink(root)
     assert _rebuilt(root) == ["_func_00401030", "_func_00401040"]
     assert scratch_pe.reanalyse_program(root, "game", {"": rows}) == (
-        "4 functions (it had 4), 0 of them new or changed, 1 with other relocations; its 0 matched functions kept")
+        "4 functions (it had 4), 0 of them new or with another extent, 1 with other relocations; "
+        "its 0 matched functions kept")
     info = json.loads((root / "config" / "game" / "functions.json").read_text())
     assert info["units"]["text_00401030"][0]["relocs"] == [[1, scratch_pe.REL32, "_func_00401020", 0]]
     _delink(root)
@@ -4595,7 +4596,7 @@ def test_a_pc_project_is_reimported_with_a_new_analysis_and_keeps_its_matches(tm
                         lambda tid, *args, **kw: ensured.append(tid) if tid == "ghidra" else ensure(tid, *args, **kw))
     said = net.forks.reimport("p", root / "orig" / "game.exe", log=lambda *_: None)
     assert ensured == ["ghidra"]
-    assert said["said"] == "4 functions (it had 3), 2 of them new or changed; its 1 matched functions kept"
+    assert said["said"] == "4 functions (it had 3), 2 of them new or with another extent; its 1 matched functions kept"
     units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
     assert {u: [(f["name"], f["size"]) for f in fns] for u, fns in units.items()} == {
         "text_00401000": [("_func_00401000", 9), ("_func_00401009", 0x17)], "text_00401020": [("_func_00401020", 0x10)],
@@ -5000,7 +5001,7 @@ def test_a_moved_dll_is_rebuilt_at_its_own_address_and_reanalysed_on_its_own(tmp
     base = 0x10010000
     # Ghidra took logic.dll's two functions for one this time
     said = scratch_pe.reanalyse_program(root, "game", {"logic": [_row(base + 0x1000, base + 0x1016)]})
-    assert said == "4 functions (it had 5), 1 of them new or changed; its 0 matched functions kept"
+    assert said == "4 functions (it had 5), 1 of them new or with another extent; its 0 matched functions kept"
     units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
     assert {u: fns for u, fns in units.items() if not u.startswith("logic/")} == \
         {u: fns for u, fns in before.items() if not u.startswith("logic/")}
@@ -5508,13 +5509,15 @@ def test_a_64_bit_incrementally_linked_programs_thunk_table_is_no_function():
 
 def test_a_64_bit_call_through_an_incrementally_linked_programs_thunk_is_named_after_the_function_too():
     """x64's: a call through one of the thunk table's jumps is named after the function it reaches (its symbol as a
-    64-bit program's), and the rebuild sends it to the thunk again, from the delinked function and from C's. The
-    address of a function the code takes (a callback) is the function's own, as the game's code has it."""
+    64-bit program's), and the rebuild sends it to the thunk again, from the delinked function and from C's. A `lea`
+    straight to a function (a callback's address) keeps naming that function. (An incrementally linked program takes
+    the address through the table too; that is named as data, as before.)"""
     t = X64_BASE
     rel = lambda at, size, target: struct.pack("<i", target - (at + size))  # noqa: E731
     code = (b"\xe9" + rel(t + 0x1000, 5, t + 0x1010) + b"\xe9" + rel(t + 0x1005, 5, t + 0x1020)).ljust(0x10, b"\xcc")
     body_f = bytes.fromhex("4883ec2833c04883c428c3")  # 0x1010: sub rsp, 0x28; xor eax, eax; add rsp, 0x28; ret
-    body_g = bytes.fromhex("4883ec28e8") + rel(t + 0x1024, 5, t + 0x1000) + bytes.fromhex("4883c428c3")  # calls f's thunk
+    # 0x1020: sub rsp, 0x28; call f's thunk; add rsp, 0x28; ret
+    body_g = bytes.fromhex("4883ec28e8") + rel(t + 0x1024, 5, t + 0x1000) + bytes.fromhex("4883c428c3")
     body_h = bytes.fromhex("488d0d") + rel(t + 0x1033, 4, t + 0x1010) + b"\xc3"  # 0x1030: lea rcx, [f]; ret (no .pdata)
     code += body_f.ljust(0x10, b"\xcc") + body_g.ljust(0x10, b"\xcc") + body_h
     unwind = bytes.fromhex("0104010004420000")  # (sub rsp, 0x28)

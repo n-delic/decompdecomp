@@ -176,7 +176,8 @@ class Program:
         A program Visual C++ linked incrementally (/INCREMENTAL, on with /DEBUG) starts its code with a `jmp` to each
         function and calls it through that; the analysis names such a call after the function, and it goes to the thunk
         again here, in the delinked function and in C's call alike, or neither would be the game's bytes. A call
-        straight to the function, or an address of it (a callback, a vtable), is as it is."""
+        straight to the function is as it is. (Such a program takes a function's address through the table too:
+        `push offset`, x64's `lea`. The analysis doesn't name those after the function yet, so none comes here.)"""
         thunks, end = self.thunk_of.get(target), self.relative(at, off, kind)
         if thunks and end:
             to = end + struct.unpack("<i", self.read(at + off, 4).ljust(4, b"\0"))[0]  # where the game's code goes

@@ -1281,7 +1281,8 @@ def _analyse_x64(pe: PE, found: list[dict]) -> list[Function]:
     for start in extents:  # an import thunk by its import's name, once
         if (name := import_thunk(pe, start)) is not None and name not in names.values():
             names[start] = name
-    return [Function(start, end - start, names[start], _relocations(md, pe, start, code_end, end, entries, names, thunks))
+    return [Function(start, end - start, names[start],
+                     _relocations(md, pe, start, code_end, end, entries, names, thunks))
             for start, (code_end, end, entries) in sorted(extents.items())]
 
 
@@ -2532,15 +2533,12 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
     mark_exception_stubs(root, version)
     name_import_thunks(root, version, keep)
     before = {(f.addr, f.size): f.relocs for f in old}
-    chg_count = sum((f.addr, f.size) not in before for f in new)
-    reloc_count = sum((f.addr, f.size) in before and before[(f.addr, f.size)] != f.relocs for f in new)
-    msg = f"{len(new):,} functions (it had {len(old):,}), {chg_count:,} of them new or changed"
-    if reloc_count:
-        msg += f", {reloc_count:,} with other relocations"
-    if added:
-        msg += f", {len(added)} new source files"
-    msg += f"; its {sum(f.name in keep for f in kept)} matched functions kept"
-    return msg
+    changed = sum((f.addr, f.size) not in before for f in new)
+    relocated = sum(before.get((f.addr, f.size), f.relocs) != f.relocs for f in new)
+    return (f"{len(new):,} functions (it had {len(old):,}), {changed:,} of them new or with another extent"
+            + (f", {relocated:,} with other relocations" if relocated else "")
+            + (f", {len(added)} new source files" if added else "")
+            + f"; its {sum(f.name in keep for f in kept)} matched functions kept")
 
 
 def _source(root: Path, unit: str) -> str:
