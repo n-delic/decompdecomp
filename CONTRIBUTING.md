@@ -242,7 +242,8 @@ Example: PC has Visual C++ 6.0 to 2010, and you want Visual C++ 2012 (11.0).
 4. **The console lists it**: `consoles/pc/__init__.py`, `MSVC_VERSIONS`. A ROM console's compilers are its
    `compilers` tuple: `Compiler(id, name, built, guess)` (see `consoles/ps2/__init__.py`).
 5. **Which game used it.** PC reads the program's Rich header: `RICH_COMPILERS` in `consoles/pc/scratch.py`
-   already knows every Visual C++ version's product ids, and `RELEASES` the builds of its updates. `RICH_BUILDS`
+   already knows every Visual C++ version's product ids, and `RELEASES` the builds of its updates (`RELEASES` and
+   `VISUAL_STUDIO` are in `kits/visualcpp.py`, which names a copy of the user's own by them too). `RICH_BUILDS`
    gives each compiler of the packs by the build its `cl.exe` says: once 11.0's is there, a game built with that
    build builds with it (another build of 11.0 with the closest), and `Build.cannot_match` stops saying it can't
    match. A PS2 program's `.comment` note says its GCC: `_GCC` in `consoles/ps2/elf.py`, and the

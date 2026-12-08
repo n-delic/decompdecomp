@@ -2269,9 +2269,9 @@ def _own_copy_import(tmp_path, monkeypatch, files: dict[str, bytes],
 
 
 @pytest.mark.parametrize("machine, rich, copy, name", [
-    (0x14C, RICH_2019, ("19.29.30137.0", "VC/bin"), "your Visual C++ 19.29.30137.0"),  # 2019: wibo can't run it
+    (0x14C, RICH_2019, ("19.29.30137.0", "VC/bin"), "your Visual C++ 2019 (19.29.30137.0)"),  # 2019: wibo can't run it
     (0x8664, [(0x84, 30729, 300), (0x91, 30729, 1)], ("15.0.30729.1", "VC/bin/amd64"),
-     "your Visual C++ 15.0.30729.1 (64-bit)")])  # 2008's, hosted by a 64-bit cl.exe, for a 64-bit game
+     "your Visual C++ 2008 SP1 (15.0.30729.1, 64-bit)")])  # 2008's, hosted by a 64-bit cl.exe, for a 64-bit game
 def test_a_game_that_builds_with_an_own_copy_through_wine_needs_wine_before_ghidra_runs(
         tmp_path, monkeypatch, machine, rich, copy, name):
     """A copy of the user's own had none of a pack's checks (Setup only records its folder). Without wine the import
@@ -2340,8 +2340,8 @@ def test_a_dll_that_builds_with_an_own_copy_through_wine_needs_wine_before_ghidr
     monkeypatch.setattr(wine, "needed", lambda: True)
     monkeypatch.setattr(wine, "find", lambda: None)
     with pytest.raises(ForkError, match=re.escape(
-            "the game's DLL engine.dll builds with your Visual C++ 19.29.30137.0, which needs what this computer "
-            "lacks: it runs through wine on Linux and macOS, and this computer has no wine. ")):
+            "the game's DLL engine.dll builds with your Visual C++ 2019 (19.29.30137.0), which needs what this "
+            "computer lacks: it runs through wine on Linux and macOS, and this computer has no wine. ")):
         scratch_pe.create(tmp_path / "project", game, log=lambda *_: None, args=args)
     assert not (tmp_path / "project").exists()
 
@@ -4037,6 +4037,24 @@ def test_a_pc_projects_header_names_its_visual_cpp_not_codewarrior(tmp_path, mon
     assert ForkEngine._compiler_label({}, {}) == ""
 
 
+def test_a_pc_projects_header_names_a_copy_of_the_users_own_by_its_visual_cpp_product(tmp_path, monkeypatch):
+    """The header shows the kit's name for a copy (consoles.compiler_name), which named it by its compiler's file
+    version: "your Visual C++ 14.0.50727.42" for a 2005. It says the product now, as Setup and the import do.
+    (The copy is the kit's directly, not set up in a toolchains folder of this test's own: a registered project's
+    indexer measures it with objdiff from the usual one.)"""
+    copy = make_vc(tmp_path / "vc", "14.0.50727.42")
+    monkeypatch.setattr(kits, "folders", lambda kid: [copy] if kid == "visualcpp" else [])
+    net, root = _registered(tmp_path, monkeypatch, PROGRAM, ROWS)
+    proj, _, cfg = net.forks.get("p")
+    net.forks._save_cfg(proj, {**cfg, "compiler": "MSVC/own-14.0.50727"})
+    said = "your Visual C++ 2005 (14.0.50727.42)"
+    ov = net.overview("p")  # (a project made before file_compilers.json: the one it was started with)
+    assert (ov["compiler_name"], ov["compiler_label"]) == ("MSVC/own-14.0.50727", said)
+    scratch_pe.compilers_file(root, "game").write_text(json.dumps({"": "own-14.0.50727"}))  # the one Settings names
+    ov = net.overview("p")
+    assert ov["compiler_label"] == ov["compiler"]["name"] == said and "MSVC/own-14.0.50727" in ov["compilers"]
+
+
 # ---------------------------------------------------------------------------------------------------- the game's DLLs
 YEAR = 365 * 24 * 3600
 BUILT = 1_017_000_000  # (2002: a build's time)
@@ -4505,6 +4523,41 @@ def test_a_game_of_a_build_no_pack_has_builds_with_the_users_own_visual_cpp(tmp_
     # the console lists the copies' compilers, so a file can be switched to one (try_compiler)
     ids = {c.id for c in consoles.get("pc").compilers}
     assert {"MSVC/own-15.0.30411", "MSVC/own-15.0.21022", "MSVC/own-19.29.30137", "MSVC/9.0"} <= ids
+
+
+def test_the_import_names_a_copy_of_the_users_own_as_it_names_the_games_compiler(tmp_path, monkeypatch):
+    """The import's sentence named one Visual C++ two ways: "it was built with Visual C++ 2008 (9.0, build 30411);
+    your Visual C++ 15.0.30411.1 builds it". A copy says its product now, as the game's compiler does."""
+    _own_copies(tmp_path, monkeypatch, "15.0.30411.1", "15.0.30729.1", "14.0.50727.42")
+    game = tmp_path / "game.exe"
+
+    def why(build, linker=(6, 0)):
+        game.write_bytes(_windows_program(rich=[(0x84, build, 300), (0x91, build, 1)] if build else (), linker=linker))
+        return scratch_pe.game_info(game)["compiler_why"]
+
+    # a 2008 build the packs don't have: the copy of that very build, else the nearest of its copies
+    assert why(30411) == ("it was built with Visual C++ 2008 (9.0, build 30411); your Visual C++ 2008 (15.0.30411.1) "
+                          "builds it")
+    assert why(30600) == ("it was built with Visual C++ 2008 (9.0, build 30600); the nearest of your copies is your "
+                          "Visual C++ 2008 SP1 (15.0.30729.1)")
+    # a 2005 game without a Rich header: its linker names the version, and the newest 2005 copy builds it
+    assert why(None, linker=(8, 0)) == ("it was built with Visual C++ 2005 (8.0, by its linker's version); your newest "
+                                        "copy of it, your Visual C++ 2005 (14.0.50727.42), builds it")
+
+
+def test_a_2005_service_pack_copy_says_sp1_though_no_rich_header_can(tmp_path, monkeypatch):
+    """A Rich header gives 2005's RTM and SP1 one build number (50727), so a game's compiler is named "Visual C++
+    2005" and the import says no service pack. A copy's c2.dll has its revision (762 is SP1's): the copy says it."""
+    _own_copies(tmp_path, monkeypatch, "14.0.50727.762")
+    [own] = kits.compilers(("visualcpp",))
+    assert own.name == "your Visual C++ 2005 SP1 (14.0.50727.762)"
+    game = tmp_path / "game.exe"
+    game.write_bytes(_windows_program(rich=[(0x6E, 50727, 300), (0x78, 50727, 1)]))
+    assert scratch_pe.game_info(game)["compiler_why"] == "it was built with Visual C++ 2005 (8.0, build 50727)"
+    game.write_bytes(_windows_program(linker=(8, 0)))
+    assert scratch_pe.game_info(game)["compiler_why"] == ("it was built with Visual C++ 2005 (8.0, by its linker's "
+                                                          "version); your newest copy of it, your Visual C++ 2005 "
+                                                          "SP1 (14.0.50727.762), builds it")
 
 
 def test_configure_names_each_of_two_own_copies_compilers_in_the_ninja_build(tmp_path):
