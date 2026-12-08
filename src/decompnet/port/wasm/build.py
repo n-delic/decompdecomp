@@ -1371,7 +1371,14 @@ def _build(repo: Path, *, console: str, log, steps, leave_out, universal: bool =
     rewritten: dict = {}
     sources = gather(repo, out, leave_out, function_headers, ensure_host_import=ensure_host_import, manifest=manifest,
                      rewritten=rewritten)
-    from . import bitfield_layout
+    from . import bitfield_layout, fibers
+    fiber_image = (Path(runtime_image) if runtime_image
+                   else Path(code_offsets["image"]) if (code_offsets or {}).get("image")
+                   else repo / ((manifest.get("game") or {}).get("file") or ""))
+    if consoles.get(console).arch == "mips" and consoles.get(console).big_endian and fiber_image.is_file():
+        bridged_fibers = fibers.apply(repo, out, sources, manifest, fiber_image.read_bytes(), code_offsets, log=log)
+        if bridged_fibers:
+            functions = sorted(set(functions) | set(bridged_fibers))
     bitfield_layout.check(_run_quiet, zig, IR_FLAGS, out, rewritten.get("src", {}), rewritten.get("include", {}), log,
                           env=env)
     if byte_order:

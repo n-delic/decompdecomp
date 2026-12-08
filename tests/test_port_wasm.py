@@ -1359,3 +1359,60 @@ def test_n64_host_exposes_cooperative_fiber_primitives():
     assert "void w2c_env_port_fiber_reset(" in host_c
     assert "port_fiber_swap\tvoid\tptr, ptr, ptr" in sigs
     assert "port_fiber_reset\tvoid\tptr" in sigs
+
+
+def test_auto_fiber_swapcontext_detection_and_shim(tmp_path):
+    import struct
+
+    from decompnet.port.wasm import fibers
+
+    # MIPS swapcontext($a0=to, $a1=from): saves $ra,$sp,$fp,$s0,$s1 into $a1 and restores from $a0
+    words = [
+        0xACBF0000,  # sw $ra, 0x0($a1)
+        0xACBD0004,  # sw $sp, 0x4($a1)
+        0xACBE0008,  # sw $fp, 0x8($a1)
+        0xACB00010,  # sw $s0, 0x10($a1)
+        0xACB10014,  # sw $s1, 0x14($a1)
+        0x8C9F0000,  # lw $ra, 0x0($a0)
+        0x8C9D0004,  # lw $sp, 0x4($a0)
+        0x8C9E0008,  # lw $fp, 0x8($a0)
+        0x8C900010,  # lw $s0, 0x10($a0)
+        0x8C910014,  # lw $s1, 0x14($a0)
+        0x03E00008,  # jr $ra
+        0x00000000,  # nop
+    ]
+    spec = fibers.detect_swapcontext(words)
+    assert spec == {"to_arg": 0, "from_arg": 1, "ra_offset": 0, "sp_offset": 4}
+
+    # Normal leaf function saving to $sp must NOT match
+    normal = [0xAFBF0000, 0xAFB00004, 0x8FBF0000, 0x8FB00004, 0x03E00008, 0] * 2
+    assert fibers.detect_swapcontext(normal) is None
+
+    # End-to-end apply() detects both the assembly switch and its thin C wrapper, preserving manual overrides
+    repo = tmp_path / "repo"
+    out = tmp_path / "out"
+    (repo / "progress" / "src").mkdir(parents=True)
+    (repo / "port" / "wasm" / "src").mkdir(parents=True)
+    (out / "src").mkdir(parents=True)
+    wrapper_src = repo / "progress" / "src" / "saveTaskContext.c"
+    wrapper_src.write_text("void saveTaskContext(void) { saveRegistersToBuffer(); }\n", encoding="utf-8")
+    caller_src = out / "src" / "tick.c"
+    caller_src.write_text("void tick(void *a, void *b) { saveTaskContext(a, b, 2); }\n", encoding="utf-8")
+    sources = {"saveTaskContext.c": wrapper_src, "tick.c": caller_src}
+
+    image = b"\0" * 0x100 + struct.pack(f">{len(words)}I", *words)
+    manifest = {"layout": [{"name": "saveRegistersToBuffer", "vram": 0x80028600, "size": len(words) * 4}]}
+    code_offsets = {"offsets": {"saveRegistersToBuffer": 0x100}}
+    bridged = fibers.apply(repo, out, sources, manifest, image, code_offsets, log=lambda *_: None)
+    assert set(bridged) == {"saveRegistersToBuffer", "saveTaskContext"}
+    shim = (out / "src" / "saveTaskContext.c").read_text(encoding="utf-8")
+    assert "void saveTaskContext(void *arg0, void *arg1, int arg2)" in shim
+    assert "port_fiber_swap(arg0, arg1, (void *)0);" in shim
+
+    # A manual override in port/wasm/src/ is never replaced
+    manual = repo / "port" / "wasm" / "src" / "saveTaskContext.c"
+    manual.write_text("/* custom */\n", encoding="utf-8")
+    sources2 = {"saveTaskContext.c": manual}
+    bridged2 = fibers.apply(repo, out, sources2, manifest, image, code_offsets, log=lambda *_: None)
+    assert bridged2 == ["saveRegistersToBuffer"]
+    assert sources2["saveTaskContext.c"] == manual
