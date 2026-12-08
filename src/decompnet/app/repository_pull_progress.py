@@ -123,9 +123,37 @@ def _merge_notes(base, local, remote):
 _RECORDS = {'layout': 'name', 'symbols': 'name', 'set_aside': 'name', 'global_types': 'address'}
 
 
+# Fields that only say how a record was produced, not what it says (a compiler profile's run timeout).
+_INCIDENTAL = {'timeout'}
+
+
+def _settled(value):
+    """A record as the merge compares it: a layout entry marked gone is the same as one removed, and incidental
+    fields don't count."""
+    if not isinstance(value, dict):
+        return value
+    if value.get('gone'):
+        return _ABSENT
+    return {key: item for key, item in value.items() if key not in _INCIDENTAL}
+
+
+def _settle(old, mine, theirs):
+    """One record both computers changed. Two saves re-derive the same analysis (a function's boundaries, an SDK
+    routine's proof, a per-function compiler) and often differ only in how they say it; otherwise origin's record
+    wins: it is what the repository's other matches were made and verified with, and the competing saved code is
+    still judged against the merged layout afterwards. A pull of 184 commits into an N64 checkout with four local
+    saves stopped on 83 such records, 46 of them a function one side marked gone and the other removed."""
+    old_, mine_, theirs_ = map(_settled, (old, mine, theirs))
+    if mine_ == theirs_ or theirs_ == old_:
+        return mine
+    if mine_ == old_:
+        return theirs
+    return theirs
+
+
 def _merge_records(key, base, local, remote):
-    """Two computers that both save progress both add to these lists, so merge them record by record. A record both
-    changed differently still needs review."""
+    """Two computers that both save progress both add to these lists, so merge them record by record; a record both
+    changed differently is settled by `_settle`."""
     if local == remote or remote == base:
         return local
     if local == base:
@@ -137,12 +165,31 @@ def _merge_records(key, base, local, remote):
     for name in dict.fromkeys((*sides[1], *sides[2], *sides[0])):
         old, mine, theirs = [side.get(name, _ABSENT) for side in sides]
         if mine != theirs and old != mine and old != theirs:
-            raise NeedsReview(f'Both histories changed {json.dumps(name)} differently in the saved {key}.')
-        chosen = theirs if mine == old else mine
+            chosen = _settle(old, mine, theirs)
+        else:
+            chosen = theirs if mine == old else mine
         if chosen is not _ABSENT:
             merged.append(chosen)
     if key == 'layout':
         merged.sort(key=lambda entry: entry['vram'])
+    return merged
+
+
+def _merge_keyed(base, local, remote):
+    """A mapping of independent records (per-function compilers), merged like `_merge_records`."""
+    if local == remote or remote == base:
+        return local
+    if local == base:
+        return remote
+    merged = {}
+    for key in dict.fromkeys((*local, *remote, *base)):
+        old, mine, theirs = [side.get(key, _ABSENT) for side in (base, local, remote)]
+        if mine != theirs and old != mine and old != theirs:
+            chosen = _settle(old, mine, theirs)
+        else:
+            chosen = theirs if mine == old else mine
+        if chosen is not _ABSENT:
+            merged[key] = chosen
     return merged
 
 
@@ -156,6 +203,14 @@ def _merge_proof(manifests, winners):
                 matches[index].pop(name, None)
             else:
                 matches[index][name] = chosen
+    # Both computers matched (or re-verified) the same function and wrote different proofs: either proves the match,
+    # but only one fits the source the merge keeps. Drop it; reading the save back proves the kept source again, as
+    # for a function the pull judged. (An N64 pull stopped on 34 of them.)
+    for name in set(matches[1]) & set(matches[2]):
+        old, mine, theirs = matches[0].get(name, _ABSENT), matches[1][name], matches[2][name]
+        if mine != theirs and mine != old and theirs != old:
+            for side in matches:
+                side.pop(name, None)
     matches = _merge_mapping(*matches)
     if not matches and not any(proofs):
         return {}
@@ -245,11 +300,12 @@ def _report_blobs(root, prefix, entries, conflicts, manifests, merged):
             blocks = [_PROGRESS_BLOCK.sub(save_readme.block('progress', ''), text) for text in texts]
             text = save_readme._replace(_three_way(*blocks), 'progress', progress)
         elif path == card:
-            if any(text != _report_cards(manifest)[1] for text, manifest in zip(texts, manifests)):
+            # (the pictures are only ever drawn by a save, and older app versions drew them differently)
+            if not all(text.lstrip().startswith('<svg') for text in texts[1:]):
                 continue
             text = svg
         else:
-            if any(text != _report_cards(manifest)[2] for text, manifest in zip(texts, manifests)):
+            if not all(text.lstrip().startswith('<svg') for text in texts[1:]):
                 continue
             text = grid_svg
         blobs[path] = text.encode()
@@ -260,10 +316,13 @@ def _settled_by_layout(name, versions, layouts, merged):
     """Which of two competing versions wins without compiling: the one left by a branch that removed its saved code,
     or the one written for boundaries only its branch changed. None: both have to be compiled."""
     entry = merged.get(name)
-    if entry is None:
-        raise Incomparable(f'One branch removed or renamed {name} while the other changed its saved code.')
-    if entry.get('status') == 'asm':
-        raise Incomparable(f'One branch set {name} aside as assembly while the other changed its saved code.')
+    if entry is None or entry.get('status') == 'asm':
+        # The merged layout has no C function here any more. A draft for it is moot, so the branch that dropped the
+        # code wins (origin, when both kept a draft); only a match on either side says the layout itself is wrong.
+        what = 'removed or renamed' if entry is None else 'set aside as assembly'
+        if any(version is not _ABSENT and 'matched_by' in version[0] for version in versions):
+            raise Incomparable(f'One branch {what} {name} while the other matched it.')
+        return next((index for index, version in enumerate(versions, 1) if version is _ABSENT), 2)
     old, mine, theirs = [side.get(name) for side in layouts]
     if mine != theirs:
         return 2 if mine == old else 1
@@ -330,6 +389,20 @@ def _plan(root, revisions, prefix, conflicts, check, judge=None, tree=None):
             raise Incomparable from None
         raise
     remaining = conflicts - updates.keys() - blobs.keys()
+    for path in sorted(remaining):
+        # Git's rename detection pairs unrelated save files (two saves each renamed func_X's draft to a different
+        # name), and reports files neither side's save still has, or only one side added, as conflicts. Without
+        # renames each is plain: deleted on both sides, or added on one.
+        if not any(path in side for side in entries):
+            continue  # (not a save file: someone's own file stays for review)
+        old, mine, theirs = [side.get(path) for side in entries]
+        if mine == theirs or theirs == old:
+            updates[path] = mine
+        elif mine == old:
+            updates[path] = theirs
+        else:
+            continue
+        remaining.discard(path)
     if remaining:
         raise NeedsReview('Some conflicting files have no saved verdict the app can use.', paths=remaining)
     return updates, blobs, len(winners)
@@ -380,9 +453,11 @@ def _judge(judge, contested, manifests, layouts, entries, prefix, conflicts, tre
 
 def _merged_settings(manifests):
     """Everything in the manifests but the functions' own records and the history beside them, merged."""
-    special = {'functions', 'saved_at', 'revision', 'notes', 'verification', *_RECORDS}
+    special = {'functions', 'saved_at', 'revision', 'notes', 'verification', 'function_compilers', *_RECORDS}
     manifest = _merge_mapping(*({key: value for key, value in side.items() if key not in special}
                                  for side in manifests))
+    if any('function_compilers' in side for side in manifests):
+        manifest['function_compilers'] = _merge_keyed(*(side.get('function_compilers') or {} for side in manifests))
     for key in _RECORDS:
         if any(key in side for side in manifests):
             manifest[key] = _merge_records(key, *(side.get(key, []) for side in manifests))

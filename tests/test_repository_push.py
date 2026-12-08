@@ -495,8 +495,16 @@ def test_competing_versions_the_layout_decides_need_no_compiler():
     assert portable._settled_by_layout('f', versions, [old, old, split], split) == 2
     assert portable._settled_by_layout('f', versions, [old, old, old], old) is None
     assert portable._settled_by_layout('f', (portable._ABSENT, 'theirs'), [old, old, old], old) == 2
-    with pytest.raises(portable.Incomparable, match='removed or renamed f'):
-        portable._settled_by_layout('f', versions, [old, old, {}], {})
+    # A function the merged layout no longer has: its drafts are moot, and the branch that dropped it wins.
+    drafts = (({'best_score': 3}, 'p', 'b'), ({'best_score': 9}, 'p', 'b'))
+    assert portable._settled_by_layout('f', drafts, [old, old, {}], {}) == 2
+    assert portable._settled_by_layout('f', (drafts[0], portable._ABSENT), [old, old, {}], {}) == 2
+    aside = {'f': {'name': 'f', 'vram': 0, 'size': 8, 'status': 'asm'}}
+    assert portable._settled_by_layout('f', (portable._ABSENT, drafts[1]), [old, aside, old], aside) == 1
+    # ...but a match says the layout itself is wrong.
+    matched = (({'matched_by': 'agent'}, 'p', 'b'), drafts[1])
+    with pytest.raises(portable.Incomparable, match='removed or renamed f while the other matched it'):
+        portable._settled_by_layout('f', matched, [old, old, {}], {})
 
 
 def test_names_only_origin_has_resolve_while_a_pull_compiles(progress):
@@ -519,8 +527,22 @@ def test_saved_lists_both_branches_changed_merge_record_by_record():
     local = [row('a', 0), row('a2', 4), row('b', 8)]  # (split a)
     remote = [row('a', 0, 8), row('c', 12)]  # (removed b, added c)
     assert portable._merge_records('layout', base, local, remote) == [row('a', 0), row('a2', 4), row('c', 12)]
-    with pytest.raises(portable.NeedsReview, match='"a" differently in the saved layout'):
-        portable._merge_records('layout', base, local, [row('a', 0, 12), row('b', 8)])
+    # A record both changed differently: origin's, which the repository's other matches were verified with.
+    assert portable._merge_records('layout', base, local, [row('a', 0, 12), row('b', 8)])[0] == row('a', 0, 12)
+
+
+def test_records_that_differ_only_in_how_they_say_it_merge():
+    from decompnet.app import repository_pull_progress as portable
+
+    entry = {'name': 'f', 'vram': 0, 'size': 4, 'status': 'open'}
+    # One side marked f gone, the other removed it: both removed it.
+    assert portable._merge_records('layout', [entry], [{**entry, 'gone': True}], []) in ([], [{**entry, 'gone': True}])
+    # One side removed a compiler profile, the other only dropped its timeout: the removal stands.
+    profile = {'function': 'f', 'vram': 0, 'toolchain': 'gcc', 'flags': ['-O2']}
+    assert portable._merge_keyed({'0:0': {**profile, 'timeout': 20}}, {}, {'0:0': profile}) == {}
+    # Both changed it for real: origin's.
+    assert portable._merge_keyed({'0:0': profile}, {'0:0': {**profile, 'flags': ['-O1']}},
+                                 {'0:0': {**profile, 'flags': ['-O3']}})['0:0']['flags'] == ['-O3']
 
 
 @pytest.mark.parametrize('changed', ['notes', 'ownership'])
