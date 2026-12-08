@@ -43,7 +43,10 @@ assert.equal(reported.panel, "· ≈\u00a0$14 in tokens · $0.72/match");
 const about = vm.runInContext("TOKEN_COST_ABOUT", ctx);
 assert.deepEqual([reported.cardAbout, reported.panelAbout], [about, about]);
 assert.match(about, /helper agents' tokens/);
+assert.match(about, /agents that report no price aren't in it/);
 assert.match(about, /decompdecomp takes no payment/);
+// an API key's tokens are billed, about this much: the tooltip mustn't read as "free" to that user either
+assert.match(about, /With an API key your provider bills the tokens, about this much/);
 assert.match(about, /subscription/);
 // no helper match yet, and a budget set: the figure and the budget, as before
 ctx.S.st = { settings: { budget_usd: 20 } };

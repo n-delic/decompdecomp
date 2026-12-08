@@ -1006,7 +1006,7 @@ class Manager:
         return [dict(r) for r in rows if r["kind"] in supported]
 
     def over_budget(self, slug: str) -> float | None:
-        """The budget (USD) when the project's agents have spent it, else None."""
+        """The budget (USD) once what the project's agents report for their tokens reaches it, else None."""
         cap = self.budget()
         spent = (self.net.spend(slug) or {}).get("usd", 0)
         return cap if cap and spent >= cap else None
@@ -1079,7 +1079,7 @@ class Manager:
                                 "or start a helper of another model to look")
                 break
             if (cap := self.over_budget(s.slug)) is not None:
-                self._finish(s, f"the agents on this project have spent the ${cap:.2f} budget (Setup)")
+                self._finish(s, f"the agents on this project report ≈ ${cap:.2f} in tokens, its budget (Setup)")
                 break
             if self._room_away(s):
                 continue
