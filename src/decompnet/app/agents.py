@@ -1256,16 +1256,38 @@ class Manager:
         from ..network import model_of
         names = {row["id"]: row["name"] for row in self.net.store.all("SELECT id,name FROM agents")}
         cohorts = model_results(self.net.project_store(slug), slug, time.time(), names)
+        live = self._live_counts(slug, {name: aid for aid, name in names.items()})
         out = []
         for r in rows:
             said = advice.get((r["kind"], r["model"]), "")
-            out.append(dict(r) | {"usd": r["usd"] or 0.0, "tokens": r["tokens"] or 0, "matches": r["matches"] or 0,
+            extra = live.get((r["kind"], r["model"]), (0, 0))
+            r = dict(r) | {"matches": (r["matches"] or 0) + extra[0], "compiles": (r["compiles"] or 0) + extra[1]}
+            out.append(r | {"usd": r["usd"] or 0.0, "tokens": r["tokens"] or 0,
                                   "claim_results": cohorts.get(model_of(helper_name(r["kind"], r["model"], set())), []),
                                   "advice": said, "advice_model": (r["model"] or r["kind"]) if said else ""})
         # a model without a price (the API helper counts only tokens) isn't free: priced models by dollars a match,
         # then the rest by tokens a match, then those that matched nothing
         return sorted(out, key=lambda r: (r["matches"] == 0, r["usd"] == 0,
                                           (r["usd"] or r["tokens"]) / r["matches"] if r["matches"] else 0))
+
+    def _live_counts(self, slug: str, ids: dict) -> dict:
+        """Matches and compiles of sessions still running, by (kind, model). A session's row gets its counts only
+        when it ends (_session_end), so a model whose helpers matched functions in a session still going showed
+        "0 matches · no match yet"."""
+        store = self.net.project_store(slug)
+        counts = {}
+        for r in store.all("SELECT kind, model, agent, started_at FROM helper_sessions WHERE project=? AND ended_at IS NULL",
+                           slug):
+            aid = ids.get(r["agent"])
+            if aid is None:
+                continue
+            matches = store.one("SELECT COUNT(*) AS n FROM events WHERE agent_id=? AND kind='match' AND created_at>=?",
+                                aid, r["started_at"])["n"]
+            compiles = store.one("SELECT COUNT(*) AS n FROM attempts WHERE agent_id=? AND created_at>=?",
+                                 aid, r["started_at"])["n"]
+            m, c = counts.get((r["kind"], r["model"]), (0, 0))
+            counts[(r["kind"], r["model"])] = (m + matches, c + compiles)
+        return counts
 
     def forget_project(self, slug: str) -> None:
         """A project is removed: its helpers stop and their records go with it."""

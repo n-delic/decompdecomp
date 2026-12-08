@@ -1364,6 +1364,25 @@ def test_each_models_cost_per_match_cheapest_first(tmp_path, quiet):
     assert all(r["advice"] == "" for r in m.costs("game"))  # long ago, and no model spinning
 
 
+def test_model_costs_count_matches_of_sessions_still_running(tmp_path, quiet):
+    """A session's row gets its counts when it ends: a model whose helpers matched in a running session said 0."""
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    with net.store.tx() as db:
+        aid = db.execute("INSERT INTO agents(name,owner,token_hash) VALUES('opencode-x-1','www','tok-live')").lastrowid
+    store = net.project_store('game')
+    pid = net.project_row('game')['id']
+    with store.tx() as db:
+        db.execute("INSERT INTO helper_sessions(helper_id, project, kind, model, agent, started_at) "
+                   "VALUES(1, 'game', 'opencode', 'opencode/x', 'opencode-x-1', 100)")
+        db.execute("INSERT INTO events(project_id, agent_id, kind, detail, created_at) VALUES(?,?,'match','f0',200)",
+                   (pid, aid))
+        db.execute("INSERT INTO events(project_id, agent_id, kind, detail, created_at) VALUES(?,?,'match','old',50)",
+                   (pid, aid))
+    [row] = m.costs("game")
+    assert row["matches"] == 1
+
+
 def test_a_model_spinning_on_a_game_gets_advice_to_weigh_not_an_order(tmp_path, quiet):
     """An Xbox game in one night: one model's helpers compiled 5,741 times for 10 matches ($138), another's 1,184
     times for 26 ($199). Nothing told the user the first was spinning."""
