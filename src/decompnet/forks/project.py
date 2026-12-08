@@ -292,11 +292,13 @@ def _version_var(makefile: str) -> str | None:
     return next((v for v in ("VERSION", "ROMID") if re.search(rf"^{v}\s*[:?]?=", makefile, re.M)), None)
 
 
-def _setup_targets(makefile: str) -> list[str]:
+def _setup_targets(makefile: str, root: Path | None = None) -> list[str]:
     """The Makefile's own preparation targets, in the order its README runs them. `assets` counts only when its recipe
     runs Torch or ZAPD (a Makefile whose README says `make -C tools`, `make assets`, `make`): the headers its compile step
     includes are made there, and a build without them stops at the first #include. Another project's `assets`
-    target is its own business."""
+    target is its own business. A Torch recipe counts only when the repository brings Torch (a `torch` folder or
+    submodule): an N64 racing game's Makefile names a Torch it never ships, its source includes nothing Torch makes, and
+    the step stopped every setup at "torch: No such file or directory"."""
     found = [t for t in ("tools", "toolchain", "setup", "extract") if re.search(rf"^{t}\s*:", makefile, re.M)]
     if "decompress" not in found and re.search(r"^decompress\s*:", makefile, re.M) and re.search(r"(?i)uncompressed", makefile):
         # (a game whose retail image is compressed: the uncompressed copy `extract` reads is made from it first)
@@ -304,9 +306,19 @@ def _setup_targets(makefile: str) -> list[str]:
     if re.search(r"^prerequisites\s*:[^\n]*(?:tools|extract)", makefile, re.M):
         found.append("prerequisites")  # (one that builds the host tools and extracts assets: rules like the RSP's use them unordered)
     recipe = re.search(r"^assets\s*:[^\n]*\n((?:(?:[ \t]|ifn?eq|else|endif|#)[^\n]*\n?)*)", makefile, re.M)
-    if recipe and re.search(r"(?i)torch|\bextract_assets\.py|\bzapd\b", recipe[1]):  # (the Zelda decomps: ZAPD's headers)
+    if recipe and re.search(r"(?i)\bextract_assets\.py|\bzapd\b", recipe[1]):  # (the Zelda decomps: ZAPD's headers)
+        found.append("assets")
+    elif recipe and re.search(r"(?i)torch", recipe[1]) and (root is None or _brings_torch(root)):
         found.append("assets")
     return found
+
+
+def _brings_torch(root: Path) -> bool:
+    """Whether a project carries Torch's source itself (a folder or submodule named torch, at its root or in tools/)."""
+    modules = root / ".gitmodules"
+    if modules.is_file() and re.search(r"(?im)^\s*path\s*=\s*\S*torch\s*$", modules.read_text(errors="replace")):
+        return True
+    return any(p.is_dir() and p.name.lower() == "torch" for d in (root, root / "tools") if d.is_dir() for p in d.iterdir())
 
 
 def _mac_cxx_env(root: Path) -> dict[str, str]:
@@ -1401,14 +1413,14 @@ class ForkProject:
                 var := _version_var(text)) else []
             if version and re.fullmatch(r"[a-z]{2,3}\.v[0-9][\w.-]*", version, re.I) and re.search(r"^REGION\s*[:?]?=", text, re.M):
                 chosen = ["REGION=" + version.split(".")[0], "VERSION=" + version.split(".", 1)[1]]  # (us.v77)
-            steps = [["make", *chosen, t] for t in _setup_targets(text)]
+            steps = [["make", *chosen, t] for t in _setup_targets(text, self.root)]
             if not steps and re.search(r"^split\s*:", text, re.M):  # (splat's output: *_auto.txt the link reads)
                 steps = [["make", *chosen, "split"]]
             return steps + [["make", *chosen, f"-j{os.cpu_count() or 4}", *_real_default_goal(text)]]
         if kind == "splat":
             make = (self.root / "Makefile").read_text(errors="replace", encoding="utf-8")
             chosen = [f"VERSION={version}"] if version and self.splat_baseroms() else []
-            steps = [["make", *chosen, t] for t in _setup_targets(make)]
+            steps = [["make", *chosen, t] for t in _setup_targets(make, self.root)]
             config = self._splat_yaml()
             splitter = next((s for s in (self.root / "tools" / "splat" / "split.py", self.root / "splat" / "split.py")
                              if s.is_file()), None)

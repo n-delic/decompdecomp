@@ -483,6 +483,11 @@ def test_a_torch_assets_target_runs_in_setup_and_a_cmake_tool_with_spdlog_gets_c
     assert forks_project._setup_targets(plain) == ["tools", "extract"]  # (an `assets` that isn't Torch's stays alone)
     torch = "assets:\n\t@echo x\n\t$(V)$(TORCH) code $(BASEROM)\n\nall:\n\ttrue\n"
     assert forks_project._setup_targets(torch) == ["assets"]
+    # (a Makefile that names a Torch the repository never ships: the step can only fail)
+    assert forks_project._setup_targets(torch, tmp_path) == []
+    (tmp_path / ".gitmodules").write_text('[submodule "tools/Torch"]\n\tpath = tools/Torch\n')
+    assert forks_project._setup_targets(torch, tmp_path) == ["assets"]
+    (tmp_path / ".gitmodules").unlink()
     (tmp_path / "tools" / "torch").mkdir(parents=True)
     assert forks_project._mac_cxx_env(tmp_path) == {}
     (tmp_path / "tools" / "torch" / "CMakeLists.txt").write_text("project(x)\n")
