@@ -75,6 +75,8 @@ IN_BUILD = "gone_mark IS NULL"
 TRIED_ROWS = 8  # rows of the brief's "already tried at this best" table (tried_at_best)
 BRIEF_NOTES = 8  # the newest notes on a function its brief shows
 REPEATS_KEPT = 4096  # compile results kept in memory for repeat_of
+MAX_LAST_DIFFS = 512  # recent (agent, function) diff tables kept for last_diff
+MAX_FUNCTION_OWNERS = 65_536  # function_id -> project_id lookup cache
 # events after which earlier compile results don't stand for a repeat (bump_generation): a header, a source file, a
 # name, the compiler, the project's files changed
 GENERATION_EVENTS = frozenset({"context", "source", "rename", "compiler", "split", "files", "sync", "link", "import",
@@ -664,7 +666,7 @@ def score_candidate(target, candidate, verdict, *, compare=None):
 class Network:
     def __init__(self, db_path: str | Path, claim_ttl: int = CLAIM_TTL, *, repair_archive=None, project_databases=False):
         self._project_files = None
-        self._function_owners: dict[int, int] = {}  # function ID -> its project (function_store)
+        self._function_owners: OrderedDict[int, int] = OrderedDict()  # function ID -> its project (function_store)
         self.store = Store(db_path,repair_archive=repair_archive)
         try:
             from .project_migration import state, upgrade
@@ -693,7 +695,8 @@ class Network:
         # (agent id, function id) -> its last compile's diff rows and their legend, for last_diff
         from .repair_feedback import RepairFeedback
         self.repair_feedback = RepairFeedback(self)
-        self._last_diffs: dict[tuple[int, int], tuple[list, str]] = {}
+        self._last_diffs: OrderedDict[tuple[int, int], tuple[list, str]] = OrderedDict()
+        self._last_diffs_lock = threading.Lock()
         self._generation: dict[int, int] = {}  # project id -> changes compiles depend on (bump_generation)
         self._rename_generation: dict[int, int] = {}  # how many of those bumps were renames (polishing's guard)
         self._context_rejections = OrderedDict()
@@ -773,6 +776,9 @@ class Network:
                 found = store
                 if store is not self.store and ids:
                     self._function_owners[function_id] = ids[0]
+                    self._function_owners.move_to_end(function_id)
+                    while len(self._function_owners) > MAX_FUNCTION_OWNERS:
+                        self._function_owners.popitem(last=False)
         return found
 
     # ------------------------------------------------------------------ agents
@@ -2666,7 +2672,12 @@ class Network:
 
     def keep_diff(self, agent_id: int, function_id: int, rows: list, legend: str = scoring.LEGEND) -> None:
         """A compile's diff rows, kept for last_diff (memory only: the next compile replaces them)."""
-        self._last_diffs[(agent_id, function_id)] = (list(rows), legend)
+        key = (agent_id, function_id)
+        with self._last_diffs_lock:
+            self._last_diffs[key] = (list(rows), legend)
+            self._last_diffs.move_to_end(key)
+            while len(self._last_diffs) > MAX_LAST_DIFFS:
+                self._last_diffs.popitem(last=False)
 
     def last_diff(self, agent: Agent, function: str, project: str | None = None, context: int = 2) -> str:
         """The full diff of this agent's last compile of a function, every differing row: compile_and_diff shows the

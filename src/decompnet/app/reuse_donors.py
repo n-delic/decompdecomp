@@ -12,8 +12,8 @@ MAX_BODIES = 1024
 NEARBY_SLOTS = 32
 CONTENT_SLOTS = 48  # donors found by what their code looks like, ahead of the size-ordered rest
 # Donor shapes outlive a pass: a matched function's code never changes while its fingerprint stays the same.
-_SHAPES: dict = {}
-_SHAPES_LIMIT = 400_000
+_SHAPES: OrderedDict = OrderedDict()
+_SHAPES_LIMIT = 100_000
 # What ranking a donor needs (its code, relocations, place and size, and whether it has matched C), read from the
 # physical row. `SELECT *` went through the detail view, which decompresses every packed text column (assembly, seed,
 # best, matched and unpolished C) in a Python callback inside SQLite: the live app's top CPU use, 365 s of 397 s in
@@ -82,9 +82,11 @@ class Donors:
                         json.dumps(chunk)):
                     row = by_id.get(r['id'])
                     if row is not None and r['target']:
-                        if len(_SHAPES) >= _SHAPES_LIMIT:
-                            _SHAPES.clear()
-                        _SHAPES[(project_id, r['id'], row['fingerprint'])] = similarity.mips_shape(r['target'], self.big)
+                        shape_key = (project_id, r['id'], row['fingerprint'])
+                        _SHAPES[shape_key] = similarity.mips_shape(r['target'], self.big)
+                        _SHAPES.move_to_end(shape_key)
+                        while len(_SHAPES) > _SHAPES_LIMIT:
+                            _SHAPES.popitem(last=False)
         for row in self.rows:
             shape = _SHAPES.get((row['project_id'], row['function_id'], row['fingerprint']))
             if shape:

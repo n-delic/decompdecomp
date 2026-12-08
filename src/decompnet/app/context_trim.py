@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import threading
+from collections import OrderedDict
 from collections.abc import Iterable
 
 log = logging.getLogger('decompdecomp')
@@ -29,9 +30,11 @@ MIN_TRIM_BYTES = 4096
 MIN_SAVED_BYTES = 2048
 MIN_SAVED_RATIO = 0.20
 _MAX_VERIFY_CACHE = 512
+_MAX_VERIFY_CACHE_BYTES = 64 * 1024 * 1024  # 64 MiB of cached trimmed context.h strings
 
 _VERIFY_LOCK = threading.Lock()
-_VERIFY_CACHE: dict[tuple, str | None] = {}
+_VERIFY_CACHE: OrderedDict[tuple, str | None] = OrderedDict()
+_VERIFY_CACHE_BYTES = 0
 
 _OUTER_RE = re.compile(
     r'(?P<comment>/\*[\s\S]*?\*/|//[^\n]*)'
@@ -81,8 +84,27 @@ def enabled() -> bool:
 
 def clear_cache() -> None:
     """Drop in-memory verification results (for tests)."""
+    global _VERIFY_CACHE_BYTES
     with _VERIFY_LOCK:
         _VERIFY_CACHE.clear()
+        _VERIFY_CACHE_BYTES = 0
+
+
+def _store_verify(cache_key: tuple, value: str | None) -> None:
+    global _VERIFY_CACHE_BYTES
+    with _VERIFY_LOCK:
+        old = _VERIFY_CACHE.pop(cache_key, None)
+        if old is not None:
+            _VERIFY_CACHE_BYTES -= len(old)
+        _VERIFY_CACHE[cache_key] = value
+        if value is not None:
+            _VERIFY_CACHE_BYTES += len(value)
+        while len(_VERIFY_CACHE) > 1 and (
+            len(_VERIFY_CACHE) > _MAX_VERIFY_CACHE or _VERIFY_CACHE_BYTES > _MAX_VERIFY_CACHE_BYTES
+        ):
+            _, evicted = _VERIFY_CACHE.popitem(last=False)
+            if evicted is not None:
+                _VERIFY_CACHE_BYTES -= len(evicted)
 
 
 def _matching_close(tokens: list[str], open_idx: int, open_ch: str, close_ch: str) -> int:
@@ -456,6 +478,7 @@ def verified_header(
 
     with _VERIFY_LOCK:
         if cache_key in _VERIFY_CACHE:
+            _VERIFY_CACHE.move_to_end(cache_key)
             cached = _VERIFY_CACHE[cache_key]
             return cached if cached is not None else header
 
@@ -465,10 +488,7 @@ def verified_header(
         extra_identifiers=(fn_name, *aliases),
     )
     if trimmed == header:
-        with _VERIFY_LOCK:
-            if len(_VERIFY_CACHE) >= _MAX_VERIFY_CACHE:
-                _VERIFY_CACHE.clear()
-            _VERIFY_CACHE[cache_key] = None
+        _store_verify(cache_key, None)
         return header
 
     if compile_fn is None:
@@ -495,10 +515,7 @@ def verified_header(
         log.debug('context_trim: %s verification failed (%s); keeping full context.h', fn_name, error)
         verified = False
 
-    with _VERIFY_LOCK:
-        if len(_VERIFY_CACHE) >= _MAX_VERIFY_CACHE:
-            _VERIFY_CACHE.clear()
-        _VERIFY_CACHE[cache_key] = trimmed if verified else None
+    _store_verify(cache_key, trimmed if verified else None)
 
     if verified:
         log.debug(

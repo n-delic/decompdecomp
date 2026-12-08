@@ -12,6 +12,7 @@ import json
 import random
 import re
 import time
+from collections import OrderedDict
 from dataclasses import replace
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -611,7 +612,8 @@ def byte_exact_leads(net, proj, others) -> dict[int, list[int]]:
 
 
 PRIORITY_SHARE = .25  # of a pass's remaining time, at most, spent ordering its functions
-_PRIORITIES: dict = {}
+_PRIORITIES: OrderedDict[tuple[int, bytes], float] = OrderedDict()
+_MAX_PRIORITIES = 100_000
 
 
 def best_first(net, proj, donors, targets, leads, deadline) -> dict[int, float]:
@@ -622,7 +624,7 @@ def best_first(net, proj, donors, targets, leads, deadline) -> dict[int, float]:
     wanted = [row['id'] for row in targets if row['id'] not in out]
     if not wanted or not donors.rows:
         return out
-    # Keyed by the code itself (a resplit function is another one) and the library's size (new donors).
+    # Keyed by a 16-byte digest of the code itself (a resplit function is another one) and the library's size (new donors).
     stamp = len(donors.rows)
     stop = time.monotonic() + max(0.0, deadline - time.monotonic()) * PRIORITY_SHARE
     index, big = None, bool(proj['big_endian'])
@@ -630,15 +632,17 @@ def best_first(net, proj, donors, targets, leads, deadline) -> dict[int, float]:
     for start in range(0, len(wanted), 2000):
         for row in store.all('SELECT id,target FROM main.functions WHERE id IN (SELECT value FROM json_each(?)) '
                              'AND size BETWEEN ? AND ?', json.dumps(wanted[start:start + 2000]), MIN_BYTES, MAX_BYTES):
-            key = (stamp, row['target'] or b'')
+            target_bytes = row['target'] or b''
+            key = (stamp, hashlib.blake2b(target_bytes, digest_size=16).digest())
             if key not in _PRIORITIES:
                 if time.monotonic() >= stop:
                     continue
                 index = index or donors.index()
-                _PRIORITIES[key] = index.estimate(similarity.mips_shape(key[1], big))
+                _PRIORITIES[key] = index.estimate(similarity.mips_shape(target_bytes, big))
+            _PRIORITIES.move_to_end(key)
             out[row['id']] = _PRIORITIES[key]
-    if len(_PRIORITIES) > 400_000:
-        _PRIORITIES.clear()
+    while len(_PRIORITIES) > _MAX_PRIORITIES:
+        _PRIORITIES.popitem(last=False)
     return out
 
 

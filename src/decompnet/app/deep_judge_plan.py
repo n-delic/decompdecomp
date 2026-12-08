@@ -23,6 +23,7 @@ import os
 import shutil
 import tempfile
 import threading
+from collections import OrderedDict
 from dataclasses import asdict
 from pathlib import Path
 
@@ -34,11 +35,14 @@ _LAST = threading.local()
 _HEADER_SUFFIXES = ('.h', '.hpp', '.hxx', '.inc', '.inl')
 _INCLUDE_LOCK = threading.Lock()
 _CACHE_ROOT: Path | None = None
-_BASE_INCLUDE_CACHE: dict[tuple, Path] = {}
-_INCLUDE_CACHE: dict[tuple, Path] = {}
+_BASE_INCLUDE_CACHE: OrderedDict[tuple, Path] = OrderedDict()
+_MAX_BASE_INCLUDE_CACHE = 32
+_INCLUDE_CACHE: OrderedDict[tuple, Path] = OrderedDict()
+_MAX_INCLUDE_CACHE = 128
 _INPUTS_LOCK = threading.Lock()
-_INPUTS_CACHE: dict[tuple, dict] = {}
-_MAX_INPUTS_CACHE = 16
+_INPUTS_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+_MAX_INPUTS_CACHE = 8
+_MAX_INPUTS_CACHE_BYTES = 128 * 1024 * 1024  # 128 MiB of serialized project_inputs JSON (keeps >= 1 active project)
 
 
 def _cleanup_include_cache():
@@ -93,6 +97,7 @@ def _base_include_dir(include_dirs) -> tuple[tuple, Path | None]:
     with _INCLUDE_LOCK:
         cached = _BASE_INCLUDE_CACHE.get(base_key)
         if cached is not None and cached.is_dir():
+            _BASE_INCLUDE_CACHE.move_to_end(base_key)
             return base_key, cached
         root = _cache_root()
     tmp_dir = Path(tempfile.mkdtemp(prefix='tmp-', dir=root / 'base'))
@@ -111,6 +116,7 @@ def _base_include_dir(include_dirs) -> tuple[tuple, Path | None]:
     with _INCLUDE_LOCK:
         existing = _BASE_INCLUDE_CACHE.get(base_key)
         if existing is not None and existing.is_dir():
+            _BASE_INCLUDE_CACHE.move_to_end(base_key)
             shutil.rmtree(tmp_dir, ignore_errors=True)
             return base_key, existing
         target = root / 'base' / digest
@@ -119,6 +125,10 @@ def _base_include_dir(include_dirs) -> tuple[tuple, Path | None]:
         else:
             tmp_dir.rename(target)
         _BASE_INCLUDE_CACHE[base_key] = target
+        _BASE_INCLUDE_CACHE.move_to_end(base_key)
+        # Evict only the in-memory index; on-disk dirs stay until process exit so in-flight turns keep reading them.
+        while len(_BASE_INCLUDE_CACHE) > _MAX_BASE_INCLUDE_CACHE:
+            _BASE_INCLUDE_CACHE.popitem(last=False)
         return base_key, target
 
 
@@ -130,6 +140,7 @@ def _staged_include_dir(include_dirs, header: str) -> Path:
     with _INCLUDE_LOCK:
         cached = _INCLUDE_CACHE.get(inc_key)
         if cached is not None and (cached / 'context.h').is_file():
+            _INCLUDE_CACHE.move_to_end(inc_key)
             return cached
         root = _cache_root()
     tmp_dir = Path(tempfile.mkdtemp(prefix='tmp-', dir=root / 'inc'))
@@ -154,6 +165,7 @@ def _staged_include_dir(include_dirs, header: str) -> Path:
     with _INCLUDE_LOCK:
         existing = _INCLUDE_CACHE.get(inc_key)
         if existing is not None and (existing / 'context.h').is_file():
+            _INCLUDE_CACHE.move_to_end(inc_key)
             shutil.rmtree(tmp_dir, ignore_errors=True)
             return existing
         target = root / 'inc' / digest
@@ -164,6 +176,10 @@ def _staged_include_dir(include_dirs, header: str) -> Path:
                 shutil.rmtree(target, ignore_errors=True)
             tmp_dir.rename(target)
         _INCLUDE_CACHE[inc_key] = target
+        _INCLUDE_CACHE.move_to_end(inc_key)
+        # Evict only the in-memory index; on-disk dirs stay until process exit so in-flight turns keep reading them.
+        while len(_INCLUDE_CACHE) > _MAX_INCLUDE_CACHE:
+            _INCLUDE_CACHE.popitem(last=False)
         return target
 
 
@@ -180,6 +196,7 @@ def _project_inputs(net, proj, fn, processor: str, symbols) -> tuple[dict, str]:
         entry = _INPUTS_CACHE.get(cache_key)
         if (entry is not None and entry['symbols'] is symbols and entry['n_names'] == n_names
                 and entry['n_addrs'] == n_addrs and entry['root'] == root_str and entry['config'] == proj_cfg):
+            _INPUTS_CACHE.move_to_end(cache_key)
             cached = entry
         else:
             cached = None
@@ -218,9 +235,12 @@ def _project_inputs(net, proj, fn, processor: str, symbols) -> tuple[dict, str]:
             'base_json': base_json,
         }
         with _INPUTS_LOCK:
-            if len(_INPUTS_CACHE) >= _MAX_INPUTS_CACHE and cache_key not in _INPUTS_CACHE:
-                _INPUTS_CACHE.clear()
             _INPUTS_CACHE[cache_key] = cached
+            _INPUTS_CACHE.move_to_end(cache_key)
+            total_bytes = sum(len(item['base_json']) for item in _INPUTS_CACHE.values())
+            while len(_INPUTS_CACHE) > 1 and (len(_INPUTS_CACHE) > _MAX_INPUTS_CACHE or total_bytes > _MAX_INPUTS_CACHE_BYTES):
+                _, evicted = _INPUTS_CACHE.popitem(last=False)
+                total_bytes -= len(evicted['base_json'])
     if processor == 'mips':
         slot_images = own_slot_data(net, proj, fn) if cached['has_yaml'] else []
         inputs = {**cached['base_inputs'], 'slot_images': slot_images}

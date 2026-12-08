@@ -478,13 +478,15 @@ IN_MEMORY = ":memory:"  # a database only its own connection sees: reads go thro
 # memory map instead of being copied into each connection's own 2 MB cache.
 CONNECTION_PRAGMAS = ("PRAGMA synchronous=NORMAL", "PRAGMA temp_store=MEMORY", f"PRAGMA mmap_size={256 * 1024 * 1024}")
 WRITER_CACHE_KIB = 32 * 1024
-READER_CACHE_KIB = 8 * 1024
+# Readers share the OS page cache through mmap_size=256MB, so a 2 MiB private page cache per idle reader
+# avoids multiplying tens of megabytes across dozens of open project databases in multi-project sessions.
+READER_CACHE_KIB = 2 * 1024
 # Idle reading connections each Store keeps. Busier moments open more and close them when done: one connection
 # per thread for ever left ~2,700 open, each with a cold cache and its functions registered again. But a new
 # connection also parses the whole database schema before its first query, and a deep-search lane with many
 # compile threads kept going past eight at once: sampled on a running 32-lane pass, that schema parsing
-# (sqlite3InitOne) was a fifth of a lane's CPU. An idle reader costs little, so the pool is wide.
-READERS_KEPT = 64
+# (sqlite3InitOne) was a fifth of a lane's CPU. 32 covers a full burst while bounding per-project RSS.
+READERS_KEPT = 32
 # Prepared statements each connection keeps (Python's default is 128): the app's distinct queries outnumber that.
 STATEMENT_CACHE = 512
 # Bounds the statistics PRAGMA optimize gathers per index at startup (SQLite's suggested value): a project

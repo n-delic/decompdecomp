@@ -378,7 +378,16 @@ class BriefMixin:
         A game started from scratch in project mode: the fork engine's (Ghidra's drafts, PC)."""
         if self.fork_slug(proj["slug"]):
             return self.forks.stale_drafts(proj)
-        names = self._asm_names.setdefault(proj["id"], {})
+        names = self._asm_names.get(proj["id"])
+        if names is None:
+            names = {}
+            from .core import MAX_ASM_NAMES, _lru_put
+            if hasattr(self._asm_names, 'move_to_end'):
+                _lru_put(self._asm_names, proj["id"], names, MAX_ASM_NAMES)
+            else:
+                self._asm_names[proj["id"]] = names
+        elif hasattr(self._asm_names, 'move_to_end'):
+            self._asm_names.move_to_end(proj["id"])
         # Return-contract evidence needs the name and assembly too; partial rows stopped
         # the whole background drafter before any stale seed could be regenerated.
         rows = self.project_store(proj['id']).all("SELECT id, name, size, unit, vram, rom_offset, asm, meta, seed, seed_key, "
@@ -594,6 +603,8 @@ class BriefMixin:
                     del base[old]
             return base[key]
         if proj["id"] in self._xrefs:
+            if hasattr(self._xrefs, 'move_to_end'):
+                self._xrefs.move_to_end(proj["id"])
             return self._xrefs[proj["id"]]
         funcs = self.project_store(proj['id']).all("SELECT id, name, vram, size, relocs FROM functions WHERE project_id=?", proj["id"])
         starts = {f["vram"] for f in funcs}
@@ -609,9 +620,13 @@ class BriefMixin:
                     uses.setdefault(f["vram"], set()).add(addr)
                     used_by.setdefault(addr, set()).add(f["vram"])
                     used_by_ids.setdefault(addr, set()).add(f["id"])
-        self._xrefs[proj["id"]] = {"calls": calls, "called_by": called_by, "uses": uses, "used_by": used_by,
-                                  "used_by_ids": used_by_ids}
-        return self._xrefs[proj["id"]]
+        built = {"calls": calls, "called_by": called_by, "uses": uses, "used_by": used_by, "used_by_ids": used_by_ids}
+        if hasattr(self._xrefs, 'move_to_end'):
+            from .core import MAX_XREFS, _lru_put
+            _lru_put(self._xrefs, proj["id"], built, MAX_XREFS)
+        else:
+            self._xrefs[proj["id"]] = built
+        return built
 
     def xref_label(self, proj, function, address, refs=None):
         refs = refs if refs is not None else self.xrefs(proj, function)
@@ -937,6 +952,8 @@ class BriefMixin:
         layout = self._layout_key(proj)
         known = self._ops.get(proj["id"])
         if known and known[0] == layout:
+            if hasattr(self._ops, 'move_to_end'):
+                self._ops.move_to_end(proj["id"])
             return known[1]
         cache = dict(known[1]) if known else {}  # a new dict: a reader of the old one never sees it change
         rows = self.project_store(proj['id']).all("SELECT vram, size, target FROM functions WHERE project_id=? AND target IS NOT NULL", proj["id"])
@@ -948,7 +965,11 @@ class BriefMixin:
                 cache[key] = similarity.mips_mnemonics(r["target"], bool(proj["big_endian"]), r["vram"] or 0, cpu)
         for key in set(cache) - live:
             del cache[key]
-        self._ops[proj["id"]] = (layout, cache)
+        if hasattr(self._ops, 'move_to_end'):
+            from .core import MAX_OPS, _lru_put
+            _lru_put(self._ops, proj["id"], (layout, cache), MAX_OPS)
+        else:
+            self._ops[proj["id"]] = (layout, cache)
         return cache
 
     def similar(self, proj, fn, top: int = 5) -> list[tuple[dict, float]]:

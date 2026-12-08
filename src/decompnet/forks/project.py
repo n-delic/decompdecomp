@@ -50,7 +50,8 @@ STATE = ".decomp-wtf"
 # such a manifest may still say what as `set_aside_unimported`, which nothing reads any more.
 GAME, PROGRAM = "game", "program"
 SCOPES = (GAME, PROGRAM)
-_CONFIG_CACHE: dict[str, tuple] = {}  # objdiff.json path -> (stat key, parsed, units by name)
+_CONFIG_CACHE: collections.OrderedDict[str, tuple] = collections.OrderedDict()  # objdiff.json path -> (stat key, parsed, units by name)
+_MAX_CONFIG_CACHE = 32
 _CONFIG_LOCK = threading.Lock()
 _DOCKER_SETUP_LOCK = threading.Lock()
 # Use the amd64 manifest so Docker also selects x86 packages when its daemon runs on ARM.
@@ -2145,7 +2146,8 @@ class ForkProject:
             raise ForkError("objdiff.json not found: set the project up first") from None
         key = (st.st_mtime_ns, st.st_size)
         with _CONFIG_LOCK:
-            hit = _CONFIG_CACHE.get(str(p))
+            path_key = str(p)
+            hit = _CONFIG_CACHE.get(path_key)
             if hit is None or hit[0] != key:
                 for wait in range(40):  # configure.py rewrites it when a file is linked: read it whole
                     try:
@@ -2156,6 +2158,7 @@ class ForkProject:
                     except (ValueError, OSError):
                         if wait == 39:
                             if hit is not None:
+                                _CONFIG_CACHE.move_to_end(path_key)
                                 return hit  # the last whole one: units rarely change between two writes
                             raise ForkError("objdiff.json can't be read (it's being rewritten): try again") from None
                         time.sleep(0.15)
@@ -2164,7 +2167,12 @@ class ForkProject:
                 by_name: dict[str, Unit] = {}
                 for u in self._units_of(cfg):
                     by_name.setdefault(u.name, u)
-                hit = _CONFIG_CACHE[str(p)] = (key, cfg, by_name)
+                hit = _CONFIG_CACHE[path_key] = (key, cfg, by_name)
+                _CONFIG_CACHE.move_to_end(path_key)
+                while len(_CONFIG_CACHE) > _MAX_CONFIG_CACHE:
+                    _CONFIG_CACHE.popitem(last=False)
+            else:
+                _CONFIG_CACHE.move_to_end(path_key)
             return hit
 
     def objdiff_config(self) -> dict:

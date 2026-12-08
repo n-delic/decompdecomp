@@ -25,7 +25,7 @@ import logging
 import re
 import threading
 import time
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 
@@ -1174,7 +1174,8 @@ _STALE = 'Compiler settings changed while'  # network.py's message for a build t
 BRIEF_TTL = 600  # seconds a brief's release plan is kept (names change as helpers rename; layouts by key)
 BRIEF_SOURCE = 6000  # characters of the other release's C a brief shows at most
 BRIEF_ROWS = 40  # instruction differences a brief shows at most
-_plans: dict = {}
+_plans: OrderedDict = OrderedDict()
+_MAX_PLANS = 16
 _plans_lock = threading.Lock()
 
 
@@ -1183,12 +1184,16 @@ def _brief_plan(net, proj, donor) -> Plan:
     with _plans_lock:
         found = _plans.get(key)
         if found and time.monotonic() - found[0] < BRIEF_TTL:
+            _plans.move_to_end(key)
             return found[1]
     p = plan(net, proj, donor)
     with _plans_lock:
         for old in [k for k in _plans if k[:2] == key[:2]]:
             del _plans[old]
         _plans[key] = (time.monotonic(), p)
+        _plans.move_to_end(key)
+        while len(_plans) > _MAX_PLANS:
+            _plans.popitem(last=False)
     return p
 
 

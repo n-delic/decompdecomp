@@ -545,7 +545,10 @@ def _functions_json(fp, version: str) -> dict:
         return {}
 
 
-_ENTRIES: dict[str, tuple[int, dict]] = {}  # functions.json's path -> (its mtime, its functions by name)
+from collections import OrderedDict
+
+_ENTRIES: OrderedDict[str, tuple[int, dict]] = OrderedDict()  # functions.json's path -> (its mtime, its functions by name)
+_MAX_ENTRIES = 8
 
 
 def _entries(fp) -> dict[str, dict]:
@@ -556,9 +559,15 @@ def _entries(fp) -> dict[str, dict]:
         mtime = path.stat().st_mtime_ns
     except OSError:
         return {}
-    if (kept := _ENTRIES.get(str(path))) is None or kept[0] != mtime:
+    path_key = str(path)
+    if (kept := _ENTRIES.get(path_key)) is None or kept[0] != mtime:
         info = _functions_json(fp, (fp.manifest or {})["version"])
-        kept = _ENTRIES[str(path)] = (mtime, {fn["name"]: fn for fns in info.get("units", {}).values() for fn in fns})
+        kept = _ENTRIES[path_key] = (mtime, {fn["name"]: fn for fns in info.get("units", {}).values() for fn in fns})
+        _ENTRIES.move_to_end(path_key)
+        while len(_ENTRIES) > _MAX_ENTRIES:
+            _ENTRIES.popitem(last=False)
+    else:
+        _ENTRIES.move_to_end(path_key)
     return kept[1]
 
 

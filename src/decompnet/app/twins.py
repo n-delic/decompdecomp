@@ -23,7 +23,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import asdict, dataclass, field
 from io import BytesIO
 from itertools import chain
@@ -501,8 +501,10 @@ def _ar_members(data: bytes) -> list[bytes]:
     return out
 
 
-_PRINTS_CACHE: dict[str, tuple[tuple, dict]] = {}
+_PRINTS_CACHE: OrderedDict[str, tuple[tuple, dict]] = OrderedDict()
+_MAX_PRINTS_CACHE = 8
 _PRINTS_CACHE_LOCK = threading.Lock()
+MAX_PROJECT_PRINTS = 8
 
 
 def _prints_cache_key(path: Path):
@@ -517,10 +519,12 @@ def _read_prints_cache(path: Path) -> dict:
         key = _prints_cache_key(path)
     except OSError:
         return {}
+    path_key = str(path)
     with _PRINTS_CACHE_LOCK:
-        hit = _PRINTS_CACHE.get(str(path))
-    if hit is not None and hit[0] == key:
-        return hit[1]
+        hit = _PRINTS_CACHE.get(path_key)
+        if hit is not None and hit[0] == key:
+            _PRINTS_CACHE.move_to_end(path_key)
+            return hit[1]
     try:
         parsed = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -528,7 +532,10 @@ def _read_prints_cache(path: Path) -> dict:
     if not isinstance(parsed, dict):
         return {}
     with _PRINTS_CACHE_LOCK:
-        _PRINTS_CACHE[str(path)] = (key, parsed)
+        _PRINTS_CACHE[path_key] = (key, parsed)
+        _PRINTS_CACHE.move_to_end(path_key)
+        while len(_PRINTS_CACHE) > _MAX_PRINTS_CACHE:
+            _PRINTS_CACHE.popitem(last=False)
     return parsed
 
 
@@ -537,8 +544,12 @@ def _remember_prints_cache(path: Path, cache: dict) -> None:
         key = _prints_cache_key(path)
     except OSError:
         return
+    path_key = str(path)
     with _PRINTS_CACHE_LOCK:
-        _PRINTS_CACHE[str(path)] = (key, cache)
+        _PRINTS_CACHE[path_key] = (key, cache)
+        _PRINTS_CACHE.move_to_end(path_key)
+        while len(_PRINTS_CACHE) > _MAX_PRINTS_CACHE:
+            _PRINTS_CACHE.popitem(last=False)
 
 
 class Twins:
@@ -546,7 +557,7 @@ class Twins:
 
     def __init__(self, net):
         self.net = net
-        self._prints: dict[int, tuple[float, tuple | None, dict[int, Print]]] = {}  # (when, ROM layout, prints)
+        self._prints: OrderedDict[int, tuple[float, tuple | None, dict[int, Print]]] = OrderedDict()  # (when, ROM layout, prints)
         self._index_stamps: dict[int, tuple] = {}
         self._print_generations = defaultdict(int)
         self._index_lock = threading.Lock()  # full refresh and new matches cannot erase each other's rows
@@ -579,6 +590,9 @@ class Twins:
                                               ttl=FORK_PRINTS_TTL if fork else None)
         with self._lock:
             self._prints[proj['id']] = (time.time(), layout, prints)
+            self._prints.move_to_end(proj['id'])
+            while len(self._prints) > MAX_PROJECT_PRINTS:
+                self._prints.popitem(last=False)
         return prints
 
     def _rom_prints(self, proj) -> dict[int, Print]:

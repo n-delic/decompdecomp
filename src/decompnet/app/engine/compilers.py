@@ -152,6 +152,8 @@ class CompilerMixin:
             return None
         cached = self._cmaps.get(proj["id"])
         if cached and cached[0] == self._cmap_key(proj):
+            if hasattr(self._cmaps, 'move_to_end'):
+                self._cmaps.move_to_end(proj["id"])
             return cached[1]
         building = self._cmap_builds.setdefault(proj["id"], threading.Lock())
         if cached and not fresh:
@@ -195,7 +197,11 @@ class CompilerMixin:
             [(r["vram"], r["size"], r["target"], label(compiler_for(cfg, r["vram"], r)), r["status"] == "matched",
               (lambda c: (c[0], tuple(c[1])) if c else None)(confirmed.get(str(r["vram"])))) for r in rows],
             bool(cfg.get("big_endian", True)), habits=arch.CODE_HABITS in self.console(proj).features)
-        self._cmaps[proj["id"]] = (key, built)
+        if hasattr(self._cmaps, 'move_to_end'):
+            from .core import MAX_CMAPS, _lru_put
+            _lru_put(self._cmaps, proj["id"], (key, built), MAX_CMAPS)
+        else:
+            self._cmaps[proj["id"]] = (key, built)
         return built
 
     def _short(self, lab: compilermap.Label) -> str:

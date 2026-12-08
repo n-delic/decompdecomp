@@ -10,6 +10,7 @@ import re
 import secrets
 import threading
 import time
+from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,21 @@ from ...rom.symbols import Symbol, SymbolTable
 from .common import _ADDRESS
 
 FORK_SLUG_SECONDS = 10.0  # how long fork_slug keeps its answer (a project's kind never changes)
+MAX_ROMS = 4
+MAX_ROM_BYTES = 512 * 1024 * 1024  # 512 MiB across cached ROMs (always keeping at least the active project)
+MAX_SYMS = 16
+MAX_XREFS = 8
+MAX_OPS = 8
+MAX_ASM_NAMES = 8
+MAX_CMAPS = 16
+MAX_IMAGES = 16
+
+
+def _lru_put(cache: OrderedDict, key, value, limit: int) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > limit:
+        cache.popitem(last=False)
 
 class Core(Network):
     def sdk_functions(self, proj) -> dict:
@@ -32,7 +48,7 @@ class Core(Network):
         self.workspace = Path(workspace)
         from .. import repair_rules
         repair_rules.configure(self.workspace)   # the library's declarative rules live in the home (DECOMP_REPAIR_RULES)
-        self._syms: dict[int, SymbolTable] = {}
+        self._syms: OrderedDict[int, SymbolTable] = OrderedDict()
         self._sym_override: dict[int, SymbolTable] = {}
         self._judged_symbols = threading.local()  # (judging_symbols)
         # one build of a project's symbol table at a time: a deep lane starts about 30 turns at once, and each built the
@@ -41,21 +57,22 @@ class Core(Network):
         # project id -> held by one rename at a time, from reading the symbols to writing the new name: two at once
         # replaced each other's trial symbol table and checked sources the other had just changed.
         self._rename_locks: dict[int, threading.RLock] = {}
-        self._roms: dict[int, tuple[bytes, list[split.Segment]]] = {}
-        self._xrefs: dict[int, dict] = {}
+        self._roms: OrderedDict[int, tuple[bytes, list[split.Segment]]] = OrderedDict()
+        self._roms_lock = threading.Lock()
+        self._xrefs: OrderedDict[int, dict] = OrderedDict()
         self._draft_locks: dict[int, threading.Lock] = {}  # function id -> held while its machine draft is made
         self._headers: dict[tuple, object] = {}  # (project id, header version, for m2c) -> its declarations
-        self._asm_names: dict[int, dict] = {}  # project id -> {function id: (size, the names its assembly mentions)}
+        self._asm_names: OrderedDict[int, dict] = OrderedDict()  # project id -> {function id: (size, the names its assembly mentions)}
         self.links: dict = {}  # slug -> collab.Link, for projects joined from a friend's room
         self.stopped_links: dict = {}  # slug -> the Link stop_room stopped, which may still be finishing
         self.rooms: dict = {}  # slug -> collab.Room, for projects this computer shares
         self._remote_ids: dict[str, int] = {}
-        self._ops: dict[int, tuple] = {}  # project id -> (the game's layout, look-alike index)
+        self._ops: OrderedDict[int, tuple] = OrderedDict()  # project id -> (the game's layout, look-alike index)
         self._warmed: dict[int, tuple] = {}  # project id -> the layout its briefs' caches were built for
         self._warming: dict[int, threading.Lock] = {}  # project id -> held while they build
         self._diffs: dict[tuple, dict] = {}  # (function, source, context, compiler) -> diff for the GUI
         self.autopilots: dict[str, dict] = {}  # slug -> progress of trying every function's machine draft
-        self._cmaps: dict[int, tuple] = {}  # project id -> (what it was built from, compiler map)
+        self._cmaps: OrderedDict[int, tuple] = OrderedDict()  # project id -> (what it was built from, compiler map)
         self._cmap_builds: dict[int, threading.Lock] = {}  # project id -> held while its compiler map builds
         self.surveys: dict[str, dict] = {}  # slug -> the judge's compiler survey, running or last
         self._compiler_comparison_locks: dict[str, threading.Lock] = {}
@@ -286,7 +303,11 @@ class Core(Network):
         if project_id in self._sym_override:
             return self._sym_override[project_id]
         if project_id in self._syms:
-            return self._syms[project_id]
+            with self.__dict__.setdefault('_syms_build', threading.Lock()):
+                if project_id in self._syms:
+                    if isinstance(self._syms, OrderedDict):
+                        self._syms.move_to_end(project_id)
+                    return self._syms[project_id]
         with self.__dict__.setdefault('_syms_build', threading.Lock()):
             return self._build_symbols(project_id)
 
@@ -300,19 +321,43 @@ class Core(Network):
             for row in rows:
                 if row["fn"] and row["name"] not in table.by_name:
                     table.alias(Symbol(row["name"], row["address"], row["size"], row["kind"]))
-            self._syms[project_id] = table
+            if isinstance(self._syms, OrderedDict):
+                _lru_put(self._syms, project_id, table, MAX_SYMS)
+            else:
+                self._syms[project_id] = table
+        elif isinstance(self._syms, OrderedDict):
+            self._syms.move_to_end(project_id)
         return self._syms[project_id]
 
     def _rom(self, proj) -> tuple[bytes, list[split.Segment]]:
-        if proj["id"] not in self._roms:
+        pid = proj["id"]
+        lock = self.__dict__.setdefault('_roms_lock', threading.Lock())
+        with lock:
+            cached = self._roms.get(pid)
+            if cached is not None:
+                if isinstance(self._roms, OrderedDict):
+                    self._roms.move_to_end(pid)
+                return cached
+        cfg = self.cfg(proj)
+        rom = (Path(proj["root"]) / cfg["rom"]["file"]).read_bytes()
+        segs = [split.Segment(**s) for s in cfg["segments"]]
+        entry = (rom, segs)
+        with lock:
             # Runtime-evidence hashes follow this cache, without retaining
             # another copy of an idle project's ROM bytes.
-            self.__dict__.get('_runtime_memory_hashes', {}).pop(proj['id'], None)
-            cfg = self.cfg(proj)
-            rom = (Path(proj["root"]) / cfg["rom"]["file"]).read_bytes()
-            segs = [split.Segment(**s) for s in cfg["segments"]]
-            self._roms[proj["id"]] = (rom, segs)
-        return self._roms[proj["id"]]
+            hashes = self.__dict__.get('_runtime_memory_hashes')
+            if hashes is not None:
+                hashes.pop(pid, None)
+            self._roms[pid] = entry
+            if isinstance(self._roms, OrderedDict):
+                self._roms.move_to_end(pid)
+                total = sum(len(item[0]) for item in self._roms.values())
+                while len(self._roms) > 1 and (len(self._roms) > MAX_ROMS or total > MAX_ROM_BYTES):
+                    evicted_pid, evicted = self._roms.popitem(last=False)
+                    total -= len(evicted[0])
+                    if hashes is not None:
+                        hashes.pop(evicted_pid, None)
+        return entry
 
     def reader(self, proj, function=None):
         """Read helpers and constants from the caller's overlay (its verified memory regions first), then the other
@@ -547,7 +592,7 @@ class Core(Network):
 
 def _slot_images(net, proj) -> list[tuple[int, int, int, int, int]]:
     """The data after each RAM-slot bank of the ROM project's splat config (split.slot_data), cached like the images."""
-    cache = net.__dict__.setdefault("_slot_images", {})
+    cache = net.__dict__.setdefault("_slot_images", OrderedDict())
     rom_entry = id(net._rom(proj))
     key = proj["root"]
     if cache.get(key, (None,))[0] != rom_entry:
@@ -562,13 +607,18 @@ def _slot_images(net, proj) -> list[tuple[int, int, int, int, int]]:
                 if (data.get("options") or {}).get("target_path") in (None, net.cfg(proj)["rom"].get("file")):
                     banks = split.slot_data(data, net._rom(proj)[0], big_endian=bool(net.cfg(proj).get("big_endian", True)))
                 break
-        cache[key] = (rom_entry, banks)
+        if isinstance(cache, OrderedDict):
+            _lru_put(cache, key, (rom_entry, banks), MAX_IMAGES)
+        else:
+            cache[key] = (rom_entry, banks)
+    elif isinstance(cache, OrderedDict):
+        cache.move_to_end(key)
     return cache[key][1]
 
 
 def _load_images(net, proj) -> list[tuple[int, int, int]]:
     """The ROM project's loaded images (split.load_images), from its splat config."""
-    cache = net.__dict__.setdefault("_images", {})
+    cache = net.__dict__.setdefault("_images", OrderedDict())
     rom_entry = id(net._rom(proj))  # rebuilt with the ROM's segments (a reimport drops both)
     key = proj["root"]  # (a project's folder: every row the reader is given has one)
     if cache.get(key, (None,))[0] != rom_entry:
@@ -586,5 +636,10 @@ def _load_images(net, proj) -> list[tuple[int, int, int]]:
                 images = split.load_images(data, net._rom(proj)[0] if own else None,
                                            big_endian=bool(net.cfg(proj).get("big_endian", True)))
                 break
-        cache[key] = (rom_entry, images)
+        if isinstance(cache, OrderedDict):
+            _lru_put(cache, key, (rom_entry, images), MAX_IMAGES)
+        else:
+            cache[key] = (rom_entry, images)
+    elif isinstance(cache, OrderedDict):
+        cache.move_to_end(key)
     return cache[key][1]
