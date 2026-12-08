@@ -913,7 +913,7 @@ def test_a_ps4_drop_never_requests_codewarrior_and_explains_host_restrictions(gu
 def test_following_a_job_survives_a_lost_or_stalled_poll():
     """A 502 from the window's proxy ended Commit saved progress's follow while its job ran on."""
     if NODE is None:pytest.skip('needs node to run the GUI scripts')
-    for script in ('gui_job_poll_retry.js', 'gui_job_poll_timeout.js'):
+    for script in ('gui_job_poll_retry.js', 'gui_job_poll_timeout.js', 'gui_restore_poll_retry.js'):
         subprocess.run([NODE, str(Path(__file__).with_name(script))], check=True, cwd=Path(__file__).resolve().parents[1],
                        capture_output=True, text=True, timeout=GUI_TIMEOUT_SECONDS)
 

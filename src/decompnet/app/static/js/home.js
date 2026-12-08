@@ -830,9 +830,18 @@ async function cancelRestore() {
 async function watchRestore(id) {
   if (restorePolling || restoreJob?.id !== id || restoreJob.state !== "running") return;
   restorePolling = true;
+  let failures = 0;
   try {
     for (;;) {
-      const job = await api(`/api/job?id=${id}`);
+      let job;
+      try { job = await api(`/api/job?id=${id}`); }
+      catch (error) {
+        // A poll lost on the way to the app says nothing about the restore, which runs on: ask again (as followJob does).
+        if (!transientPoll(error) || ++failures > JOB_POLL_RETRIES) throw error;
+        await sleep(Math.min(JOB_POLL_MS * failures, 5000));
+        continue;
+      }
+      failures = 0;
       restoreJob = job;
       if (job.state !== "running") {
         restoreCancelling = false;
