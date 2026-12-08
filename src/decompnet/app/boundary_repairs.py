@@ -234,12 +234,18 @@ def _preview(net, proj, fn, action, end=None, *, entry=None, investigation=False
         if action!='adjust' and not address<newend<address+fn['size']:raise NetworkError('The entry must lie inside the function.')
         if action=='split_gap' and (type(entry) is not int or entry%4 or not newend<entry<address+fn['size']):
             raise NetworkError('Enter where the next function starts: an aligned address after the new end and inside the function.')
+    elif action=='extend_start':
+        if type(entry) is not int or entry%4 or not entry<address:
+            raise NetworkError('Enter an aligned start address before the current function start.')
+        delta=address-entry
+        if delta>65536:raise NetworkError('Choose an aligned extent of at most 64 KiB.')
+        start-=delta;address=entry
     elif action not in ('padding','data','keep'):
         raise NetworkError('Choose a boundary repair action.')
     if newend%4 or not address<newend<=address+65536:raise NetworkError('Choose an aligned extent of at most 64 KiB.')
     finish=start+newend-address
     if start<owner.rom_start or finish>owner.rom_end or finish>len(image):raise NetworkError('The proposed extent crosses the original segment mapping.')
-    resizing=action in ('join_previous','delay_slot','adjust','trim_start','split_end','split_gap')
+    resizing=action in ('join_previous','delay_slot','adjust','trim_start','split_end','split_gap','extend_start')
     if resizing:
         # An entirely absorbed piece stays archived under its own ID, with all history.
         for row in rows:
@@ -515,7 +521,7 @@ def _commit(net, proj, plan, name, action, revision, image_hash, note, automatic
     """Save one previewed decision with its undo record; matches were reverified by the caller. `automatic`: an
     entry fix the importer applied (entry_fixes), labelled so in Repair history and never applied again once undone."""
     rows=plan['pieces'];head=rows[0];old={str(p['id']):_pack(p) for p in rows}
-    symbols=[dict(r) for r in net.project_store(proj['id']).all('SELECT name,size FROM symbols WHERE project_id=? AND name=?',proj['id'],head['name'])]
+    symbols=[dict(r) for r in net.project_store(proj['id']).all('SELECT name,address,size FROM symbols WHERE project_id=? AND name=?',proj['id'],head['name'])]
     key=PREFIX+str(proj['id'])+':'+str(time.time_ns());created=[];created_symbols=[]
     # trim_start moves the function's start: its body now belongs to the entry it creates, so the C written for it
     # goes there too (read before the row is changed: a kept profile attempt is tied to the old target).
@@ -543,10 +549,10 @@ def _commit(net, proj, plan, name, action, revision, image_hash, note, automatic
             # data references (_lines).
             carried=_data_relocs(rows)
             if len(rows)>1:carried=joined_pairs(proj,plan['raw'],head['vram'],carried)
-            target,asm,count=_rebuilt(net,proj,head['name'],head['vram'],head['rom_offset'],head['unit'],plan['raw'],carried)
-            db.execute("UPDATE functions SET size=?,n_insns=?,target=?,relocs=?,asm=?,status='open',meta=?,best_score=NULL,seed=NULL,seed_key=NULL WHERE id=?",
-                       (len(plan['raw']),count,target.code,json.dumps(target.to_json()),asm,json.dumps(meta),head['id']))
-            db.execute('UPDATE symbols SET size=? WHERE project_id=? AND name=?',(len(plan['raw']),proj['id'],head['name']))
+            target,asm,count=_rebuilt(net,proj,head['name'],plan['start'],plan['rom'],head['unit'],plan['raw'],carried)
+            db.execute("UPDATE functions SET vram=?,rom_offset=?,size=?,n_insns=?,target=?,relocs=?,asm=?,status='open',meta=?,best_score=NULL,seed=NULL,seed_key=NULL WHERE id=?",
+                       (plan['start'],plan['rom'],len(plan['raw']),count,target.code,json.dumps(target.to_json()),asm,json.dumps(meta),head['id']))
+            db.execute('UPDATE symbols SET address=?,size=? WHERE project_id=? AND name=?',(plan['start'],len(plan['raw']),proj['id'],head['name']))
             if action=='trim_start':
                 # The words before the real entry stay in the image, outside any function, under this row with
                 # its attempts and notes (undo brings it back as it was).
@@ -596,7 +602,7 @@ def _commit(net, proj, plan, name, action, revision, image_hash, note, automatic
         for fid in created:after[str(fid)]=_pack(dict(db.execute('SELECT * FROM functions WHERE id=?',(fid,)).fetchone()))
         history={'evidence':note[:4000],'function':name,'action':action,'time':time.time(),'before':old,'after':after,'created':created,'symbols':symbols,
                  'created_symbols':created_symbols,'automatic':bool(automatic),'start':head['vram'],'entry':plan['entry'] if action=='split_gap' else plan['end'] if action in ('trim_start','split_end') else None,
-                 'image':image_hash,'symbol_after':[dict(r) for r in net.project_store(proj['id']).all('SELECT name,size FROM symbols WHERE project_id=? AND name=?',proj['id'],head['name'])],
+                 'image':image_hash,'symbol_after':[dict(r) for r in net.project_store(proj['id']).all('SELECT name,address,size FROM symbols WHERE project_id=? AND name=?',proj['id'],head['name'])],
                  'config':json.dumps(_config_inputs(proj['config']),sort_keys=True),'contexts':_digest([list(r) for r in net.project_store(proj['id']).all('SELECT unit,version,header FROM context_versions WHERE project_id=? ORDER BY version',proj['id'])]),
                  'attempt_id':db.execute('SELECT COALESCE(MAX(id),0) FROM attempts').fetchone()[0]}
         db.execute('INSERT INTO settings VALUES(?,?)',(key,json.dumps(history)))
@@ -952,8 +958,10 @@ def undo(net,slug,key,log=print):
     if _config_inputs(proj['config'])!=_config_inputs(history['config']) or _digest([list(r) for r in net.project_store(proj['id']).all('SELECT unit,version,header FROM context_versions WHERE project_id=? ORDER BY version',proj['id'])])!=history['contexts']:
         raise NetworkError('Compiler settings, mappings or headers changed since this repair. Review those changes before undoing.')
     if _digest(_image(net,proj)[0])!=history['image']:raise NetworkError('The original image changed since this repair. Reimport/review it before undoing.')
-    if history['symbol_after'] and [dict(r) for r in net.project_store(proj['id']).all('SELECT name,size FROM symbols WHERE project_id=? AND name=?',proj['id'],history['symbol_after'][0]['name'])]!=history['symbol_after']:
-        raise NetworkError('The repaired symbol changed. Undo would overwrite newer work.')
+    if history['symbol_after']:
+        cols='name,address,size' if 'address' in history['symbol_after'][0] else 'name,size'
+        if [dict(r) for r in net.project_store(proj['id']).all(f'SELECT {cols} FROM symbols WHERE project_id=? AND name=?',proj['id'],history['symbol_after'][0]['name'])]!=history['symbol_after']:
+            raise NetworkError('The repaired symbol changed. Undo would overwrite newer work.')
     ids=[int(fid) for fid in history['after']]
     revision=_revision(net,proj,ids)
     spans=[(saved['vram'],saved['vram']+saved['size']) for saved in (*history['before'].values(),*history['after'].values())
@@ -977,7 +985,11 @@ def undo(net,slug,key,log=print):
         for fid in history['created']:
             meta=json.loads(db.execute('SELECT meta FROM functions WHERE id=?',(fid,)).fetchone()[0] or '{}');meta['gone']=True
             db.execute('UPDATE functions SET meta=? WHERE id=?',(json.dumps(meta),fid))
-        for symbol in history['symbols']:db.execute('UPDATE symbols SET size=? WHERE project_id=? AND name=?',(symbol['size'],proj['id'],symbol['name']))
+        for symbol in history['symbols']:
+            if 'address' in symbol:
+                db.execute('UPDATE symbols SET address=?,size=? WHERE project_id=? AND name=?',(symbol['address'],symbol['size'],proj['id'],symbol['name']))
+            else:
+                db.execute('UPDATE symbols SET size=? WHERE project_id=? AND name=?',(symbol['size'],proj['id'],symbol['name']))
         for symbol in history.get('created_symbols',()):db.execute('DELETE FROM symbols WHERE project_id=? AND name=?',(proj['id'],symbol))
         history['undone']=True;db.execute('UPDATE settings SET value=? WHERE key=?',(json.dumps(history),key))
         _invalidate_shared_entries(db, proj['id'])

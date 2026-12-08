@@ -850,3 +850,42 @@ def test_apply_still_refuses_layout_and_decision_changes(game,change):
     with net.store.tx() as db:db.execute(change)
     with pytest.raises(NetworkError,match='Preview again'):
         repair.apply(net,'game','tail','join_previous',plan['revision'],plan['image'],note='Reviewed original flow')
+
+
+def test_extend_start_preview_apply_and_undo(tmp_path, monkeypatch):
+    net = RomNetwork(tmp_path / 'db', tmp_path)
+    # 16 bytes of pre-prologue instructions at 0x80001000..0x80001010, then function at 0x80001010..0x80001018.
+    image = raw(0x3C0141CC, 0x3421CCCD, 0x44810000, 0x00000000, 0x03E00008, 0x00000000)
+    (tmp_path / 'rom.z64').write_bytes(image)
+    cfg = {
+        'kind': 'rom', 'platform': 'n64', 'big_endian': True, 'gp': 0, 'rom': {'file': 'rom.z64'},
+        'compiler': {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O2']},
+        'segments': [{'name': 'code', 'rom_start': 0, 'rom_end': len(image), 'vram': 0x80001000}],
+    }
+    with net.store.tx() as db:
+        db.execute("INSERT INTO projects(id,slug,name,root,arch,big_endian,config) VALUES(1,'game','Game',?,'mips',1,?)",
+                   (str(tmp_path), json.dumps(cfg)))
+        db.execute("INSERT INTO context_versions(project_id,version,header,created_at) VALUES(1,1,'',0)")
+        db.execute("INSERT INTO functions(project_id,name,vram,rom_offset,size,n_insns,target,relocs,asm,unit,status,best_source,best_score) VALUES(1,'fn',?,?,?,?,?,'[]','','code','open','saved C',50)",
+                   (0x80001010, 16, 8, 2, image[16:24]))
+        db.execute("INSERT INTO symbols(project_id,name,address,size,kind) VALUES(1,'fn',?,8,'func')", (0x80001010,))
+    monkeypatch.setattr(net, 'regression_test', lambda *a, **k: [])
+    before = dict(net._function('fn', 'game'))
+
+    plan = repair.preview(net, 'game', 'fn', 'extend_start', entry=0x80001000)
+    assert plan['start'] == 0x80001000 and plan['end'] == 0x80001018 and plan['new_size'] == 24
+    result = repair.apply(net, 'game', 'fn', 'extend_start', plan['revision'], plan['image'],
+                          note='Include pre-prologue float load', entry=0x80001000)
+    after = net._function('fn', 'game')
+    assert after['vram'] == 0x80001000 and after['rom_offset'] == 0 and after['size'] == 24
+    assert after['target'] == image
+    sym = net.store.one("SELECT address, size FROM symbols WHERE name='fn'")
+    assert sym['address'] == 0x80001000 and sym['size'] == 24
+
+    repair.undo(net, 'game', result['key'])
+    assert dict(net._function('fn', 'game')) == before
+    sym = net.store.one("SELECT address, size FROM symbols WHERE name='fn'")
+    assert sym['address'] == 0x80001010 and sym['size'] == 8
+
+    with pytest.raises(NetworkError, match='before the current function start'):
+        repair.preview(net, 'game', 'fn', 'extend_start', entry=0x80001010)

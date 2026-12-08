@@ -951,6 +951,82 @@ def room_cmd(args) -> int:
     return 0
 
 
+def _parse_addr(value: str | None) -> int | None:
+    if value is None or not str(value).strip():
+        return None
+    raw = str(value).strip()
+    try:
+        return int(raw, 16) if raw.lower().startswith("0x") else int(raw, 16)
+    except ValueError as err:
+        raise SystemExit(f"invalid hex address: {raw}") from err
+
+
+def set_aside_cmd(args) -> int:
+    """Set a function aside as assembly (or reopen a set-aside function) on the running app."""
+    running = _running_app()
+    if running is None:
+        print(f"{edition.NAME} isn't running for {home_dir()}: start it (`decomp`) first", file=sys.stderr)
+        return 1
+    try:
+        if args.reopen:
+            _ask(running, "/api/reopen", {"slug": args.project, "name": args.function})
+            print(f"reopened {args.function} in {args.project}")
+        else:
+            _ask(running, "/api/setaside", {
+                "slug": args.project,
+                "name": args.function,
+                "why": args.why or "",
+                "library": bool(args.library),
+            })
+            print(f"set aside {args.function} in {args.project}")
+        return 0
+    except SystemExit as stop:
+        print(stop, file=sys.stderr)
+        return 1
+
+
+def boundary_cmd(args) -> int:
+    """Preview and apply a guarded function boundary repair on the running app."""
+    running = _running_app()
+    if running is None:
+        print(f"{edition.NAME} isn't running for {home_dir()}: start it (`decomp`) first", file=sys.stderr)
+        return 1
+    try:
+        end = _parse_addr(args.end)
+        entry = _parse_addr(args.start if args.start else args.entry)
+        preview = _ask(running, "/api/boundary-repairs", {
+            "slug": args.project,
+            "action": "preview",
+            "function": args.function,
+            "repair": args.repair,
+            "end": end,
+            "entry": entry,
+        })
+        print(
+            f"preview {args.function} ({args.repair}): "
+            f"0x{preview['start']:08X}..0x{preview['end']:08X} "
+            f"({preview['old_size']} -> {preview['new_size']} bytes)"
+        )
+        if args.dry_run:
+            return 0
+        note = args.note or f"CLI boundary repair ({args.repair})"
+        _repository_job(running, "/api/boundary-repairs", {
+            "slug": args.project,
+            "action": "apply",
+            "function": args.function,
+            "repair": args.repair,
+            "revision": preview["revision"],
+            "image": preview["image"],
+            "end": end,
+            "entry": entry,
+            "note": note,
+        }, "Boundary repair")
+        return 0
+    except SystemExit as stop:
+        print(stop, file=sys.stderr)
+        return 1
+
+
 def shortcut(args) -> int:
     from .launcher import install_launcher
 
@@ -1007,6 +1083,22 @@ def main(argv: list[str] | None = None) -> int:
     rm = sub.add_parser("room", help="stop a room a project joined without leaving it, or start it again (the running app does it)")
     rm.add_argument("action", choices=("stop", "start"))
     rm.add_argument("project", help="the project's slug")
+    sa = sub.add_parser("set-aside", help="set a function aside as assembly (or --reopen it) on the running app")
+    sa.add_argument("project", help="the project's slug")
+    sa.add_argument("function", help="the function's name")
+    sa.add_argument("--why", default="", help="reason to record on the function")
+    sa.add_argument("--library", action="store_true", help="mark as SDK/library assembly rather than game code")
+    sa.add_argument("--reopen", action="store_true", help="reopen a set-aside function instead")
+    bd = sub.add_parser("boundary", help="preview and apply a guarded function boundary repair on the running app")
+    bd.add_argument("project", help="the project's slug")
+    bd.add_argument("function", help="the function's name")
+    bd.add_argument("repair", choices=("extend_start", "adjust", "delay_slot", "join_previous", "trim_start", "split_end", "split_gap", "padding", "data", "keep"),
+                    help="boundary repair action")
+    bd.add_argument("--start", default="", help="new hex start address (for extend_start)")
+    bd.add_argument("--end", default="", help="new exclusive hex end address (for adjust, trim_start, split_end, split_gap)")
+    bd.add_argument("--entry", default="", help="next function hex entry address (for split_gap, or alias for --start)")
+    bd.add_argument("--note", default="", help="evidence note recorded in repair history")
+    bd.add_argument("--dry-run", action="store_true", help="preview only; do not apply")
     up = sub.add_parser("update", help="install the newest decompdecomp (the running app restarts into it)")
     up.add_argument("--check", action="store_true", help="only say whether there is one")
     he = sub.add_parser("hosted-export", help="write a project as a small hosted file, for decomp-mcp-gateway hosted serve")
@@ -1040,6 +1132,7 @@ def main(argv: list[str] | None = None) -> int:
     return {"setup": setup, "stop": stop, "shortcut": shortcut, "update": update_cmd, "import": import_cmd,
             "agents": agents_cmd, "commit": repository_cmd, "push": repository_cmd,
             "pull": pull_cmd, "sync": sync_cmd, "auto-commit": auto_commit_cmd, "room": room_cmd,
+            "set-aside": set_aside_cmd, "boundary": boundary_cmd,
             "install-info": install_info, "hosted-export": hosted_export,
             "judge-worker": judge_worker, "hosted-link": hosted_link,
             "hosted-publish": hosted_publish}.get(args.cmd, run)(args)
