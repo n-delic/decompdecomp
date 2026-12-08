@@ -24,7 +24,7 @@ jobs:
   label:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/github-script@v7
+      - uses: actions/github-script@v8
         with:
           script: |
             const labels = new Set();
