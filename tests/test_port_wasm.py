@@ -1416,3 +1416,41 @@ def test_auto_fiber_swapcontext_detection_and_shim(tmp_path):
     bridged2 = fibers.apply(repo, out, sources2, manifest, image, code_offsets, log=lambda *_: None)
     assert bridged2 == ["saveRegistersToBuffer"]
     assert sources2["saveTaskContext.c"] == manual
+
+
+def test_play_library_leaves_out_ambiguous_host_provided_routines(monkeypatch):
+    """osViGetCurrentFramebuffer and osViGetNextFramebuffer share one byte signature in libultra 2.0I-2.0L, so
+    sdk_identity reports them via ambiguous(). play.library() must leave them out (matching play.library_names())
+    so a renamed matched copy isn't compiled over the host's VI framebuffer."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from decompnet.app import sdk_identity
+    from decompnet.port import identities
+    from decompnet.port.wasm import play
+
+    rows = [
+        {"id": 1, "name": "getActiveViFramebuffer"},
+        {"id": 2, "name": "someSynthHelper"},
+    ]
+    fake_store = SimpleNamespace(all=lambda *a, **k: rows)
+    fake_net = SimpleNamespace(
+        progress=SimpleNamespace(view=nullcontext),
+        _project=lambda slug: {"id": 1, "slug": slug},
+        console=lambda proj: get("n64"),
+        sdk_functions=lambda proj: [],
+        project_store=lambda pid: fake_store,
+    )
+    monkeypatch.setattr(sdk_identity, "identify", lambda *a, **k: {})
+    monkeypatch.setattr(identities, "confirmed", lambda *a, **k: {})
+    monkeypatch.setattr(
+        sdk_identity,
+        "ambiguous",
+        lambda *a, **k: {
+            1: {"names": ["osViGetCurrentFramebuffer", "osViGetNextFramebuffer"]},
+            2: {"names": ["alSynAllocFX", "alSynFreeFX"]},
+        },
+    )
+    left_out = play.library(fake_net, "game", log=lambda *_: None)
+    assert "getActiveViFramebuffer.c" in left_out
+    assert "someSynthHelper.c" not in left_out

@@ -151,7 +151,7 @@ def library(net, slug: str, log=print) -> set[str]:
     host or the port's glue replaces goes (`sdk_group`: "replaced", "glue"); what runs as the game's own C stays
     (the matrix helpers, the synthesizer: "native")."""
     from ...app.saves import _source_file
-    from ...app.sdk_identity import display_name, identify
+    from ...app.sdk_identity import ambiguous, display_name, identify
     from ..identities import confirmed
 
     with net.progress.view():
@@ -160,6 +160,7 @@ def library(net, slug: str, log=print) -> set[str]:
     if kit is None:
         return set()
     sdk = identify(net, proj, net.sdk_functions(proj), include_asm=True, builtin=True) | confirmed(net, proj)
+    shared = ambiguous(net, proj, builtin=True)
     # Every function, not only the matched: a save also carries C that isn't proven yet (a twin from another game,
     # a draft), and a racing game's twin of osEPiStartDma, still open, was compiled over the host's: it posted to
     # libultra's PI manager, which the host doesn't run, and the boot thread waited for its first DMA for ever.
@@ -171,6 +172,10 @@ def library(net, slug: str, log=print) -> set[str]:
         # a function already named as the library's (an N64 game's _Printf, its IDO va_arg C beyond clang) needs
         # no detection to say so
         if {"replaced", "glue"} & {kit.sdk_group(n) for n in names}:
+            out.add(_source_file(r["name"]))
+        elif host_provides(kit, (shared.get(r["id"]) or {}).get("names")):
+            # Identical-body library routines (e.g. osViGetCurrentFramebuffer / osViGetNextFramebuffer) that the host
+            # answers must also be left out of the game's C so library_names() can route callers to the host's copy.
             out.add(_source_file(r["name"]))
     if out:
         log(f"leaving out {len(out)} functions of libultra the host provides (found by library detection)")
