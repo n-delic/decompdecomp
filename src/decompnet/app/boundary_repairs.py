@@ -687,6 +687,7 @@ SAFE_NOTE = {'delay_slot':'Automatic safe fix: the final instruction required it
              'join_previous':'Automatic safe fix: the preceding code runs on into this piece without a return; the joined extent ends on a complete path.',
              'epilogue':'Automatic safe fix: after a call, the next piece restores the return address from this function\'s stack frame, pops exactly that frame and returns; it is this function\'s ending.',
              'padding':'Automatic safe fix: one word of 8-byte alignment filler between a function that returned and the next entry; nothing references it. It stays in the image, outside any function.',
+             'zero_fill':'Automatic safe fix: zero words of alignment between a function that returned and the next aligned entry; nothing references them. They stay in the image, outside any function.',
              'duplicate':'Automatic safe fix: this entry only repeats instructions of another, complete entry with the same mapping; those bytes stay in that function.'}
 LW_RA, POP = 0x8FBF0000, 0x27BD0000  # lw $ra,N($sp); addiu $sp,$sp,N
 
@@ -748,6 +749,8 @@ def _fill(net, proj, plan, calls, image, flow):
     from ..arch.mips import JR_RA, is_frame
     from ..rom.automatic_boundaries import alignment_fill, filler_extent
     fn=plan['pieces'][0];order='big' if proj['big_endian'] else 'little'
+    if plan['action']=='padding' and len(plan['pieces'])==1 and fn['target'] and not any(fn['target']):
+        return _zero_fill(net,proj,fn,calls,image,flow)
     if (plan['action']!='padding' or len(plan['pieces'])!=1 or not fn['target']
             or not filler_extent(fn['size'],int.from_bytes(fn['target'][:4],order)) or _decided(json.loads(fn['meta'] or '{}'))):return False
     near=[dict(r) for r in net.project_store(proj['id']).all(
@@ -762,6 +765,34 @@ def _fill(net, proj, plan, calls, image, flow):
     return alignment_fill(fn['vram'],len(tail)>=8 and int.from_bytes(tail[-8:-4],order)==JR_RA,
                           any(r['vram'] in calls or is_frame(int.from_bytes(r['target'][:4],order)) for r in following),
                           fn['vram'] in flow or _pointed_at(image,proj['big_endian'],fn['vram']))
+
+
+def _zero_fill(net, proj, fn, calls, image, flow):
+    """Whether an all-zero entry (`nop`s) is alignment padding: only zeros lie between a function that returned and
+    the next entry, which starts 8- or 16-aligned at most 12 bytes on, and nothing branches to, calls or points at the
+    zeros. Zero alignment is usually trimmed by the split (split._trim_padding); an N64 game kept 17 of these, one or
+    two words of 16-byte alignment beside a word already archived, each flagged for review as a lone `nop`."""
+    from ..arch.mips import JR_RA, is_frame
+    order='big' if proj['big_endian'] else 'little'
+    if fn['rom_offset'] is None or _decided(json.loads(fn['meta'] or '{}')):
+        return False
+    start,end=fn['vram'],fn['vram']+fn['size']
+    near=[dict(r) for r in net.project_store(proj['id']).all(
+        'SELECT id,name,vram,rom_offset,size,target FROM functions WHERE project_id=? AND gone_mark IS NULL AND vram BETWEEN ? AND ?',
+        proj['id'],start-65536,end+12) if r['id']!=fn['id'] and r['rom_offset'] is not None]
+    before=[r for r in near if r['vram']+r['size']<=start]
+    after=[r for r in near if end<=r['vram']<=end+12]
+    if not before or not after:return False
+    previous=max(before,key=lambda r:r['vram']+r['size']);following=min(after,key=lambda r:r['vram'])
+    if following['vram']%8 or start-(previous['vram']+previous['size'])>12:return False
+    delta=fn['vram']-fn['rom_offset']
+    if any(r['vram']-r['rom_offset']!=delta for r in (previous,following)):return False
+    if any(image[previous['rom_offset']+previous['size']:following['rom_offset']]):return False
+    tail=previous['target'] or b''
+    if not (len(tail)>=8 and int.from_bytes(tail[-8:-4],order)==JR_RA):return False
+    first=int.from_bytes((following['target'] or b'')[:4],order)
+    if not (following['vram'] in calls or is_frame(first)):return False
+    return not any(at in flow or _pointed_at(image,proj['big_endian'],at) for at in range(start,end,4))
 
 
 def _duplicate(net, proj, plan, flagged):
@@ -812,7 +843,8 @@ def _safe(net, proj, console, plan, calls, context=None):
     if plan['action']=='padding':
         if not context:return None
         image,flow,flagged=context
-        if _fill(net,proj,plan,calls,image,flow):return SAFE_NOTE['padding']
+        if _fill(net,proj,plan,calls,image,flow):
+            return SAFE_NOTE['zero_fill' if not any(plan['pieces'][0]['target'] or b'') else 'padding']
         return SAFE_NOTE['duplicate'] if _duplicate(net,proj,plan,flagged) else None
     if reason(console,{'status':'open','target':plan['raw'],'meta':'{}'}):return None
     head=plan['pieces'][0];order='big' if proj['big_endian'] else 'little'
@@ -908,9 +940,9 @@ def _apply_safe(net, slug, log=print):
     image,segments=_image(net,proj)
     calls=_call_targets(image,segments,proj['big_endian'],_archived_words(net,proj));flow=_flow_targets(image,segments,proj['big_endian'])
     log(f'Checking {total} flagged entries for repairs the original bytes settle…')
-    log('Reverifying existing matches before any boundary decision…')
-    broken=_verify_matches(net,proj,log)
-    if broken:raise NetworkError('Existing matches could not be reverified: '+', '.join(n for n,_ in broken[:5]))
+    # Each fix reverifies the matches that refer into the extent it changes, as a single repair does (apply). One
+    # whole-project check up front let any match that no longer reverifies, for a reason no boundary touches, block
+    # every fix: an N64 game with nine overlay switches the judge can't place stopped all of its 30 entries.
     console=net.console(proj);fixed=[];failed=set()
     def checking(done,count):
         cancel()
@@ -928,6 +960,8 @@ def _apply_safe(net, slug, log=print):
                     if any(net._function(n,slug)['gone_mark'] is not None for n in {flagged,name}):continue  # absorbed this round
                     plan=preview(net,slug,name,action)
                     if not (note:=_safe(net,proj,console,plan,calls,context)):continue
+                    if broken:=_verify_matches(net,proj,log,only=_referring(net,proj,_spans(plan))):
+                        raise NetworkError('existing matches could not be reverified: '+', '.join(n for n,_ in broken[:5]))
                     result=_commit(net,proj,plan,name,action,plan['revision'],plan['image'],note)
             except NetworkError as error:
                 # A worker claimed a piece or the layout moved under it: leave it for review rather than retry.

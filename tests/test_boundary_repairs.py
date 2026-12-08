@@ -402,6 +402,38 @@ def test_safe_fixes_archive_one_alignment_word_between_a_return_and_the_next_ent
         assert ('filler','padding') not in fixed
 
 
+@pytest.mark.parametrize('case',['one word','after an archived word','pointed at','unaligned entry'])
+def test_safe_fixes_archive_zero_alignment_between_a_return_and_the_next_entry(tmp_path,monkeypatch,case):
+    """An N64 game kept 17 lone `nop` entries of 16-byte alignment, some beside a word already archived."""
+    zeros=[NOP]
+    before=[LOAD,LOAD,JR_RA,NOP] if case=='unaligned entry' else [LOAD,JR_RA,NOP]
+    pieces=[('returns',before,'open')]
+    if case=='after an archived word':pieces.append(('archived',[NOP],'open'))
+    pieces+=[('zeros',zeros,'open'),('entry',[FRAME,JR_RA,UNFRAME],'open')]
+    if case=='pointed at':pieces.append(('table',[BASE+4*len(before),JR_RA,NOP],'open'))
+    if case=='after an archived word':pieces[0]=('returns',[LOAD,LOAD,JR_RA,NOP],'open')
+    net,_=layout(tmp_path,monkeypatch,pieces)
+    if case=='after an archived word':
+        with net.store.tx() as db:db.execute("UPDATE functions SET gone_mark=1 WHERE name='archived'")
+    result=repair.apply_safe(net,'game')
+    fixed=[(f['flagged'],f['action']) for f in result['fixed']]
+    if case in ('one word','after an archived word'):
+        assert ('zeros','padding') in fixed and net._function('zeros','game')['gone_mark'] is not None
+        assert net._function('entry','game')['size']==12  # the entry after is untouched
+    else:
+        assert ('zeros','padding') not in fixed
+
+
+def test_one_match_that_no_longer_reverifies_does_not_stop_unrelated_safe_fixes(game,monkeypatch):
+    """Each fix reverifies the matches that refer into it; a match broken elsewhere (an N64 game's overlay switches)
+    used to stop every fix in the project."""
+    net,_=game
+    monkeypatch.setattr(net,'regression_test',lambda *args,only=None,**kwargs:
+                        [('elsewhere','compiles but no longer matches')] if only is None else [])
+    result=repair.apply_safe(net,'game')
+    assert [f['action'] for f in result['fixed']]==['delay_slot']
+
+
 def overlap(net,name,extra):
     """Give `name` the next `extra` words of the image too, overlapping the entry after it (as spimdisasm does)."""
     fn=net._function(name,'game');image=(net.project_row('game')['root']+'/rom.z64')

@@ -336,7 +336,10 @@ class RoomMixin:
     def _mirror_layout(self, proj, console, functions, symbols, local, by_vram, rename, free_name) -> None:
         pid = proj["id"]
         store = self.project_store(pid)
+        absorbed = absorbed_entries(functions)
         for f in sorted(functions, key=lambda f: f["vram"]):
+            if f["name"] in absorbed:
+                continue
             at = by_vram.get(f["vram"], [])
             if any(row["name"] == f["name"] for row in at):
                 continue
@@ -422,3 +425,17 @@ class RoomMixin:
                 db.execute("INSERT INTO context_versions(project_id,version,header,agent_id,message,created_at,unit) "
                            "VALUES(?,?,?,?,?,?,?)", (pid, self._next_version(db, pid), swap(last["header"]), None,
                                                      "names follow the shared layout", time.time(), unit))
+
+
+def absorbed_entries(functions: list[dict]) -> set[str]:
+    """Names of layout entries that start inside another entry and end exactly where it ends: the tail a join took
+    in, listed by a save that kept it after the join. Splitting the joined function at that tail's start undid the
+    join and left the first instructions as a function of their own: an N64 game pulled a contributor's save and got
+    nine of them (a lone `addiu $sp,$sp,-N` before its body; a `jr $ra` cut from its delay slot). Two overlays
+    sharing an address never share an end with nested starts like this, so nothing is lost by skipping them."""
+    ends: dict[int, list[dict]] = {}
+    for f in functions:
+        if isinstance(f.get("vram"), int) and isinstance(f.get("size"), int) and not f.get("gone"):
+            ends.setdefault(f["vram"] + f["size"], []).append(f)
+    return {inner["name"] for group in ends.values() for inner in group
+            if any(outer["vram"] < inner["vram"] for outer in group)}

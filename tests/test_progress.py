@@ -1362,6 +1362,28 @@ def test_joining_a_saved_layout_keeps_the_tails_attempts_and_says_what_joined(pr
     assert any("joined g into f" in line and "1 attempt(s)" in line for line in report)
 
 
+def test_a_saved_layout_that_still_lists_a_joined_tail_keeps_the_join(project):
+    """A save that kept the piece a join took in (it starts inside the joined function and ends where it ends) used
+    to split the function again at that piece, leaving its first instruction as a function of its own."""
+    from decompnet.app.engine.rooms import absorbed_entries
+
+    net, _, _ = project
+    with net.store.tx() as db:
+        for name, address in (("f", 4096), ("g", 4100)):
+            function = split.RomFunction(name, address, address - 4096, "", [
+                split.AsmLine(address - 4096, address, 0x24020001, "addiu", "$v0, $zero, 1")], Path("unused.s"))
+            db.execute("UPDATE functions SET asm=? WHERE name=?", (net._asm_source(function), name))
+    layout = [{"name": "f", "vram": 4096, "size": 8, "status": "open"},
+              {"name": "g", "vram": 4100, "size": 4, "status": "open"}]
+    assert absorbed_entries(layout) == {"g"}
+    assert absorbed_entries([*layout[:1], {**layout[1], "gone": True}]) == set()
+    saves._join_saved_layout(net, net._project("game"), layout)
+    net.apply_remote_layout("game", layout, [])
+    rows = [(r["name"], r["vram"], r["size"]) for r in net.store.all(
+        "SELECT name,vram,size FROM functions WHERE gone_mark IS NULL AND vram IN (4096,4100) ORDER BY vram")]
+    assert rows == [("f", 4096, 8)]
+
+
 def test_an_edit_arriving_during_a_save_is_read_on_the_next_pass(project, monkeypatch):
     net, folder, _ = project
     original = saves._publish
