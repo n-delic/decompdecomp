@@ -278,6 +278,10 @@ class Reader:
             process.wait(timeout=3)
         except (OSError, subprocess.TimeoutExpired):
             process.kill()
+            try:
+                process.wait(timeout=5)  # killed, but its files stay open until it has really gone
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def start(net, internal: Path, window: dict | None = None) -> Reader | None:

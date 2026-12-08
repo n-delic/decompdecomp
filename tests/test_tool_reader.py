@@ -158,3 +158,37 @@ def test_a_rename_in_the_app_drops_the_readers_symbol_caches(tmp_path):
         db.execute("UPDATE functions SET name='g' WHERE name='f'")
     service.fresh("game")
     assert pid not in net._syms and pid not in net._xrefs
+
+
+def test_stop_waits_for_a_killed_reader_to_go(tmp_path):
+    """A reader that ignores end-of-file is killed and then waited for: until it has gone, Windows keeps its log open
+    and the portable build's check could not remove its scratch home (WinError 32 on tool-reader.log)."""
+    import subprocess
+
+    calls = []
+
+    class Stubborn:
+        stdin = None
+
+        def wait(self, timeout=None):
+            calls.append(("wait", timeout))
+            if len(calls) == 1:
+                raise subprocess.TimeoutExpired("reader", timeout)
+            return 0
+
+        def kill(self):
+            calls.append(("kill", None))
+
+    reader = tool_reader.Reader(None, tmp_path)
+    reader.process = Stubborn()
+    reader.stop()
+    assert calls == [("wait", 3), ("kill", None), ("wait", 5)]
+
+
+def test_the_app_stops_its_reader_when_it_quits():
+    from pathlib import Path
+
+    from decompnet.app import cli
+    source = Path(cli.__file__).read_text(encoding="utf-8")
+    serving = source[source.index("    if headless:\n        try:\n            return _serve("):]
+    assert serving.count("reader.stop()") == 2  # the headless server's exit and the window app's

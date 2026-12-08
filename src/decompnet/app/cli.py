@@ -353,6 +353,8 @@ def _start(args,home,internal,state_file,log,restarted,headless):
             compiler.detach_slot_broker()
             if gateway is not None:
                 gateway.stop()
+            if reader is not None:
+                reader.stop()
     try:
         Server(server_config(app), quit_app).run(sockets=[sock])
     except Exception:  # quit_app ends the process at once: say why first, or the app just vanishes
@@ -363,6 +365,10 @@ def _start(args,home,internal,state_file,log,restarted,headless):
         compiler.detach_slot_broker()
         if gateway is not None:
             gateway.stop()
+        if reader is not None:
+            # (it ended only when it noticed the app had gone, still holding its log open: on Windows the portable
+            # build's check couldn't remove its scratch home, WinError 32 on tool-reader.log)
+            reader.stop()
         quit_app()
     return 0
 
