@@ -1110,10 +1110,13 @@
           </div><div id="compilerParts"></div>
           <details id="compilerCleanup" class="compiler-cleanup more" hidden>
             <summary>Reduce the number of compiler profiles</summary><div class="more-body">
-            <p class="small muted">Find the fewest compiler profiles that keep every match byte for byte. Starting with the least used profile, each of its matched functions is tried with the same C under the profiles that remain; a profile is removed only when all its functions match under another one. Profiles with unmatched, busy or shared-overlay functions stay. The final check protects every affected match.</p>
+            <p class="small muted">Find the fewest compiler profiles that keep every match byte for byte. Starting with the least used profile, each of its matched functions is tried under its neighbours' profile or the remaining profiles; redundant per-function overrides and adjacent ranges are compacted. Profiles with unmatched, busy or shared-overlay functions stay. The final check protects every affected match.</p>
+            <label class="check"><input type="checkbox" id="compilerCleanupShrink" checked><span><b>Shrink partial profiles</b><small>Move functions that already fit a more common profile even if a holdout keeps the old profile alive.</small></span></label>
+            <label class="check"><input type="checkbox" id="compilerCleanupRepair" checked><span><b>Try local repairs when C differs slightly</b><small>Run fast local decomprepair rewrites (no AI tokens) when verbatim C scores close under a target profile.</small></span></label>
             <button id="compilerCleanupGo" class="ghost" type="button">Clean up compiler settings</button>
             <p id="compilerCleanupResult" class="small" role="status"></p>
             <pre id="compilerCleanupLog" class="joblog" hidden></pre>
+            <div id="compilerOutliers" hidden></div>
           </div></details>
           <details id="compilerRecheck" class="compiler-cleanup more" hidden>
             <summary>Recheck unverified function settings <span class="disclosure-context" id="compilerRecheckContext"></span></summary><div class="more-body">

@@ -2108,6 +2108,7 @@ async function loadCompilerAnswer() {
   if (slug !== S.slug || S.tab !== "settings") return;
   renderCompilerAnswer(a);
   loadCompilerProfileEvidence(slug);
+  if (S.ov?.kind !== "fork") loadCompilerOutliers(slug);
   if (!compilerRecheckJob && S.ov?.kind !== "fork") loadCompilerRecheck();
   if (a.checking) S.answerTimer = setTimeout(loadCompilerAnswer, COMPILER_ANSWER_EVERY_MS);
 }
@@ -2118,17 +2119,60 @@ $("compilerAnswer").addEventListener("click", e => {
 });
 $("compilerCleanupGo").onclick = async () => {
   const slug = S.slug, button = $("compilerCleanupGo"), log = $("compilerCleanupLog"), result = $("compilerCleanupResult");
+  const shrink = Boolean($("compilerCleanupShrink")?.checked);
+  const repair = Boolean($("compilerCleanupRepair")?.checked);
   result.textContent = "";
   const finish = beginWork(log, "Looking for the fewest compiler profiles", [button], "Compiler cleanup finished.");
   try {
-    const {job} = await api("/api/compiler/cleanup", {method:"POST", body:{slug}});
+    const {job} = await api("/api/compiler/cleanup", {method:"POST", body:{slug, shrink, repair}});
     const out = await followJob(job, log);
     if (S.slug !== slug) return;
-    result.textContent = `${out.changed.length} functions moved · ${out.profiles_before} → ${out.profiles_after} used profiles · ${out.ranges_before} → ${out.ranges_after} ranges · ${out.tested} trial comparisons · ${out.unchanged} unchanged · ${out.skipped} busy or shared-address functions skipped`;
+    const repairedText = out.repaired ? ` (${out.repaired} via local repair)` : "";
+    const overridesText = out.overrides_before != null ? ` · ${out.overrides_before} → ${out.overrides_after} overrides` : "";
+    result.textContent = `${out.changed.length} functions moved${repairedText} · ${out.profiles_before} → ${out.profiles_after} used profiles · ${out.ranges_before} → ${out.ranges_after} ranges${overridesText} · ${out.tested} trial comparisons · ${out.unchanged} unchanged · ${out.skipped} busy or shared-address functions skipped`;
     await loadCompilerAnswer();
   } catch (error) { if (S.slug === slug) showJobError(log, error.message); }
   finally { finish(); }
 };
+
+let compilerOutlierGroups = [];
+async function loadCompilerOutliers(slug) {
+  const box = $("compilerOutliers");
+  if (!box) return;
+  let data;
+  try { data = await api(`/api/compiler/outliers?slug=${encodeURIComponent(slug)}`); } catch { box.hidden = true; return; }
+  if (slug !== S.slug) return;
+  compilerOutlierGroups = data.groups || [];
+  if (!compilerOutlierGroups.length) { box.hidden = true; setHtml(box, ""); return; }
+  box.hidden = false;
+  const rows = compilerOutlierGroups.map((g, i) => {
+    const label = `${g.profile.toolchain} ${(g.profile.flags || []).join(" ")}`.trim();
+    const names = g.functions.map(f => `<button class="linkish" type="button" data-compiler-function="${esc(f.name)}">${esc(f.name)}</button>`).join(", ");
+    return `<div class="row" style="justify-content:space-between;gap:8px;margin-top:6px"><span class="small"><b>${g.count}</b> · <code>${esc(label)}</code> (${names})</span><button class="ghost small" type="button" data-rematch-outlier="${i}">Reopen under neighbours' profile</button></div>`;
+  }).join("");
+  setHtml(box, `<hr style="margin:10px 0;opacity:.2"><p class="small muted">Rare outlier profiles (1–${data.max_group} functions). Reopening moves them to their neighbours' profile with their previous C preserved in <code>best_source</code> so agents can rematch them under the real compiler.</p>${rows}`);
+}
+$("compilerOutliers")?.addEventListener("click", async (e) => {
+  const fnBtn = e.target.closest("[data-compiler-function]");
+  if (fnBtn) { openFn(fnBtn.dataset.compilerFunction); return; }
+  const btn = e.target.closest("[data-rematch-outlier]");
+  if (!btn) return;
+  const g = compilerOutlierGroups[Number(btn.dataset.rematchOutlier)];
+  if (!g) return;
+  const slug = S.slug, log = $("compilerCleanupLog"), result = $("compilerCleanupResult");
+  const label = `${g.profile.toolchain} ${(g.profile.flags || []).join(" ")}`.trim();
+  if (!confirm(`Move ${g.count} function(s) from "${label}" to their neighbours' compiler profile and reopen any that need rematching? Their current C stays saved in best_source.`)) return;
+  result.textContent = "";
+  const finish = beginWork(log, `Moving ${g.count} outlier function(s) to neighbours' profile`, [btn, $("compilerCleanupGo")], "Outlier rematch queued.");
+  try {
+    const {job} = await api("/api/compiler/outliers", {method:"POST", body:{slug, profile: g.profile}});
+    const out = await followJob(job, log);
+    if (S.slug !== slug) return;
+    result.textContent = `${out.moved.length} moved to neighbours' profile · ${out.reopened.length} reopened for rematch · ${out.skipped} skipped`;
+    await loadCompilerAnswer();
+  } catch (error) { if (S.slug === slug) showJobError(log, error.message); }
+  finally { finish(); }
+});
 
 /* Function-only settings no match supports (app/unverified_profiles.py): recheck them, or restore the removed ones.
    The job belongs to the server: a returning panel finds it (GET .job) and follows it again. */

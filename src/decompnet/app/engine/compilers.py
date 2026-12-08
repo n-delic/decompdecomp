@@ -1398,7 +1398,8 @@ class CompilerMixin:
         return opened
 
     def _apply_compiler_config(self, proj, cfg: dict, reopen: bool = False, log=lambda line: None,
-                               preserve_matches: bool = False) -> list[str]:
+                               preserve_matches: bool = False,
+                               replacement_sources: dict[int, str] | None = None) -> list[str]:
         """Check proposed settings privately, then publish settings and scores together. A green population must
         describe today's compiler, including functions outside the old forty-function sample. Failed checks must
         not expose trial flags to working helpers, erase drafts or announce a change that never happened.
@@ -1472,10 +1473,16 @@ class CompilerMixin:
 
             def judged(f):
                 own = compiler_for(cfg, f["vram"], f)
-                return (population(f), header(f), own["toolchain"], tuple(own.get("flags", [])))
+                src = replacement_sources.get(f["id"]) if replacement_sources else None
+                return (population(f), header(f), own["toolchain"], tuple(own.get("flags", [])), src)
 
             judged_matched = {f['id']: judged(f) for f in matched}
             unchecked = [f for f in matched if judged_matched[f['id']] not in verdicts]
+            unchecked_rows = [
+                (dict(f, matched_source=replacement_sources[f["id"]])
+                 if replacement_sources and f["id"] in replacement_sources else f)
+                for f in unchecked
+            ]
 
             def matched_progress(value):
                 report({**value, 'phase':'Checking affected matches', 'affected':len(affected)})
@@ -1483,7 +1490,7 @@ class CompilerMixin:
                     log(f"Checked {value['done']} of {value['total']} affected matches.")
             matched_progress({'phase':'Checking affected matches', 'done':0, 'total':len(unchecked)})
             if unchecked:
-                failed = dict(self.regression_test(trial, None, only=unchecked, header_for=header,
+                failed = dict(self.regression_test(trial, None, only=unchecked_rows, header_for=header,
                                                    progress=matched_progress))
                 verdicts.update((judged_matched[f['id']], failed.get(f['name'])) for f in unchecked)
             broken = [(f, verdicts[judged_matched[f['id']]]) for f in matched if verdicts[judged_matched[f['id']]]]
@@ -1569,6 +1576,9 @@ class CompilerMixin:
                                        "best_score=?, matched_source=NULL, matched_agent_id=NULL, matched_at=NULL WHERE id=?",
                                        (scores[score_keys[fn["id"]]], fn["id"]))
                             self._event(db, proj["id"], None, "reopen", f"{fn['name']}: open again (its range was removed)")
+                        elif replacement_sources and fn["id"] in replacement_sources:
+                            db.execute("UPDATE functions SET matched_source=? WHERE id=?",
+                                       (replacement_sources[fn["id"]], fn["id"]))
             if moved:
                 log("Helpers changed some of these while they were checked: checking just those again.")
                 return None

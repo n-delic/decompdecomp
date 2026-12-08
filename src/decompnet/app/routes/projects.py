@@ -251,7 +251,23 @@ def register(app: App) -> None:
 
     def p_compiler_cleanup(slug, request, data):
         net._rom_only(slug, "compiler profile cleanup")
-        return {"job": jobs.start("compiler-cleanup", lambda log: compiler_cleanup.cleanup(net, slug, log, source_profile=data.get("profile")))}
+        return {"job": jobs.start("compiler-cleanup", lambda log: compiler_cleanup.cleanup(
+            net, slug, log,
+            source_profile=data.get("profile"),
+            shrink=bool(data.get("shrink")),
+            repair=bool(data.get("repair")),
+        ))}
+
+    def p_compiler_outliers(slug, request, data):
+        net._rom_only(slug, "outlier compiler profiles")
+        if request.method == "GET":
+            return compiler_cleanup.outliers(net, slug)
+        return {"job": jobs.start("compiler-rematch-outliers", lambda log: compiler_cleanup.rematch_outliers(
+            net, slug,
+            source_profile=data.get("profile"),
+            functions=data.get("functions"),
+            log=log,
+        ), project=slug)}
 
     def p_compiler_compare(slug, request, data):
         """Try one profile's matches with another (read-only), or move the ones that stay byte-identical."""
@@ -1877,6 +1893,7 @@ def register(app: App) -> None:
         "/api/compiler": (p_compiler, ["POST"]),
         "/api/compiler/test-default": (p_compiler_default_test, ["POST"]),
         "/api/compiler/cleanup": (p_compiler_cleanup, ["POST"]),
+        "/api/compiler/outliers": (p_compiler_outliers, ["GET", "POST"]),
         "/api/compiler/compare": (p_compiler_compare, ["POST"]),
         "/api/compiler/unverified": (p_unverified_profiles, ["GET", "POST"]), "/api/export": (p_export, ["POST"]),
         "/api/project-layout": (p_project_layout, ["POST"]), "/api/open": (p_open, ["POST"]),

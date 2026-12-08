@@ -126,7 +126,7 @@ def test_range_check_does_not_block_unrelated_function_progress(net, monkeypatch
 @pytest.fixture
 def cleanup_net(net, monkeypatch):
     from decompnet.app import compiler_cleanup
-    cfg = net.cfg(net.project_row('demo'))
+    cfg = json.loads(net.project_row('demo')['config'])
     cfg['compiler_ranges'] = [{'start': 0x80001000, 'end': 0x80001020, 'toolchain': 'ido-5.3', 'flags': ['-O1']}]
     with net.store.tx() as db:
         db.execute('UPDATE projects SET config=? WHERE slug=?', (json.dumps(cfg), 'demo'))
@@ -198,7 +198,7 @@ def test_cleanup_cancellation_does_not_apply_partial_results(cleanup_net, monkey
 
 def test_cleanup_removes_redundant_default_ranges_without_rejudging(net, monkeypatch):
     from decompnet.app import compiler_cleanup
-    cfg = net.cfg(net.project_row('demo'))
+    cfg = json.loads(net.project_row('demo')['config'])
     cfg['compiler_ranges'] = [{'start': 0x80001000, 'end': 0x80001010, 'toolchain': 'ido-5.3', 'flags': ['-O2']}]
     with net.store.tx() as db:
         db.execute('UPDATE projects SET config=? WHERE slug=?', (json.dumps(cfg), 'demo'))
@@ -248,7 +248,7 @@ def test_selected_profile_checks_all_matches_against_only_default(cleanup_net, m
     from decompnet.app import compiler_cleanup
     from decompnet.project import compiler_for
     n = cleanup_net
-    cfg = n.cfg(n.project_row('demo'))
+    cfg = json.loads(n.project_row('demo')['config'])
     cfg['compiler_ranges'].append({'start': 0x80001020, 'end': 0x80001030, 'toolchain': 'ido-5.3', 'flags': ['-O3']})
     with n.store.tx() as db:
         db.execute('UPDATE projects SET config=? WHERE slug=?', (json.dumps(cfg), 'demo'))
@@ -279,7 +279,7 @@ def test_selected_default_or_missing_profile_is_rejected(cleanup_net):
 def test_profile_migration_prefers_default_even_when_default_is_less_common(cleanup_net, monkeypatch):
     from decompnet.app import compiler_cleanup
     n = cleanup_net
-    cfg = n.cfg(n.project_row('demo'))
+    cfg = json.loads(n.project_row('demo')['config'])
     cfg['compiler_ranges'] = [{'start': 0x80001000, 'end': 0x80001000 + 84 * 16,
                               'toolchain': 'ido-5.3', 'flags': ['-O1']}]
     with n.store.tx() as db:
@@ -405,3 +405,92 @@ def test_check_again_takes_out_a_range_outside_the_game(net, monkeypatch):
     assert net.drop_ranges_outside('demo') == 1
     assert net.cfg(net.project_row('demo'))['compiler_ranges'] == [inside]
     assert net.drop_ranges_outside('demo') == 0
+
+
+def test_cleanup_shrink_moves_matching_functions_despite_holdout(cleanup_net, monkeypatch):
+    from decompnet.app import compiler_cleanup
+    from decompnet.project import compiler_for
+    n = cleanup_net
+    monkeypatch.setattr(n, '_judge_with', lambda proj, fn, tc, flags, source: (fn['name'] == 'f0', SimpleNamespace(score=0 if fn['name'] == 'f0' else 10), ''))
+    monkeypatch.setattr(n, 'regression_test', lambda *a, **k: [])
+    out = compiler_cleanup.cleanup(n, 'demo', log=lambda _: None, shrink=True)
+    assert [r['function'] for r in out['changed']] == ['f0']
+    cfg = n.cfg(n.project_row('demo'))
+    assert compiler_for(cfg, 0x80001000)['flags'] == ['-O2']
+    assert compiler_for(cfg, 0x80001010)['flags'] == ['-O1']
+
+
+def test_cleanup_repair_fallback_matches_and_saves_repaired_source(cleanup_net, monkeypatch):
+    from decompnet.app import compiler_cleanup
+    from decompnet.project import compiler_for
+    n = cleanup_net
+    repaired_c = 'int f1(void) { return 42; }\n'
+    monkeypatch.setattr(
+        compiler_cleanup, '_try_local_repair',
+        lambda net, proj, fn, target, diff, check_cancel, limit=12: (repaired_c, 'test_family', 1) if fn['name'] == 'f1' else (None, '', 0),
+    )
+    monkeypatch.setattr(
+        n, '_judge_with',
+        lambda proj, fn, tc, flags, source: (fn['name'] == 'f0' or source == repaired_c, SimpleNamespace(score=0 if (fn['name'] == 'f0' or source == repaired_c) else 15), ''),
+    )
+    seen_sources = {}
+    def regression(proj, header, only, **kwargs):
+        for fn in only:
+            seen_sources[fn['name']] = fn['matched_source']
+        return []
+    monkeypatch.setattr(n, 'regression_test', regression)
+    out = compiler_cleanup.cleanup(n, 'demo', log=lambda _: None, repair=True)
+    assert {r['function'] for r in out['changed']} == {'f0', 'f1'}
+    assert out['repaired'] == 1 and out['profiles_after'] == 1
+    assert seen_sources['f1'] == repaired_c
+    assert n._function('f1', 'demo')['matched_source'] == repaired_c
+    assert compiler_for(n.cfg(n.project_row('demo')), 0x80001010)['flags'] == ['-O2']
+
+
+def test_cleanup_compacts_redundant_function_overrides_and_gap_ranges(net, monkeypatch):
+    from decompnet.app import compiler_cleanup
+    from decompnet.project import compiler_for
+    cfg = json.loads(net.project_row('demo')['config'])
+    # Put f0 and f2 in -O1 ranges separated by f1 (marked asm), plus a redundant override on f0 matching -O1.
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET status='asm' WHERE name='f1'")
+    f0 = net._function('f0', 'demo')
+    cfg['compiler_ranges'] = [
+        {'start': 0x80001000, 'end': 0x80001010, 'toolchain': 'ido-5.3', 'flags': ['-O1']},
+        {'start': 0x80001020, 'end': 0x80001030, 'toolchain': 'ido-5.3', 'flags': ['-O1']},
+    ]
+    cfg['function_compilers'] = {
+        'f0_key': {'vram': f0['vram'], 'function': 'f0', 'toolchain': 'ido-5.3', 'flags': ['-O1']},
+    }
+    with net.store.tx() as db:
+        db.execute('UPDATE projects SET config=? WHERE slug=?', (json.dumps(cfg), 'demo'))
+    monkeypatch.setattr(compiler_cleanup.toolchains, 'installed', lambda tc: object())
+    monkeypatch.setattr(net, '_judge_with', lambda *a: (False, SimpleNamespace(score=10), ''))
+    monkeypatch.setattr(net, 'regression_test', lambda *a, **k: [])
+    out = compiler_cleanup.cleanup(net, 'demo', log=lambda _: None)
+    assert out['ranges_before'] == 2 and out['ranges_after'] == 1
+    assert out['overrides_before'] == 1 and out['overrides_after'] == 0
+    after_cfg = net.cfg(net.project_row('demo'))
+    assert compiler_for(after_cfg, 0x80001000)['flags'] == ['-O1']
+    assert compiler_for(after_cfg, 0x80001020)['flags'] == ['-O1']
+
+
+def test_outliers_and_rematch_outliers_reopens_to_neighbours_profile(cleanup_net, monkeypatch):
+    from decompnet.app import compiler_cleanup
+    from decompnet.project import compiler_for
+    n = cleanup_net
+    listing = compiler_cleanup.outliers(n, 'demo')
+    assert len(listing['groups']) == 1
+    assert listing['groups'][0]['profile'] == {'toolchain': 'ido-5.3', 'flags': ['-O1']}
+    assert listing['groups'][0]['count'] == 2
+    assert all(f['target'] == {'toolchain': 'ido-5.3', 'flags': ['-O2']} for f in listing['groups'][0]['functions'])
+
+    monkeypatch.setattr(n, '_judge_with', lambda proj, fn, tc, flags, source: (fn['name'] == 'f0', SimpleNamespace(score=0 if fn['name'] == 'f0' else 25), ''))
+    monkeypatch.setattr(n, 'regression_test', lambda proj, header, only, **kwargs: [('f1', 'mismatch')] if any(f['name'] == 'f1' for f in only) else [])
+    out = compiler_cleanup.rematch_outliers(n, 'demo', source_profile={'toolchain': 'ido-5.3', 'flags': ['-O1']}, log=lambda _: None)
+    assert len(out['moved']) == 2 and out['reopened'] == ['f1']
+    f1 = n._function('f1', 'demo')
+    assert f1['status'] == 'open' and f1['best_source'] and f1['best_score'] == 25
+    assert compiler_for(n.cfg(n.project_row('demo')), 0x80001010)['flags'] == ['-O2']
+    notes = n.store.all('SELECT text FROM notes WHERE function_id=?', f1['id'])
+    assert any('Reopened from outlier profile' in r['text'] for r in notes)
