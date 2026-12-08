@@ -1454,3 +1454,10 @@ def test_play_library_leaves_out_ambiguous_host_provided_routines(monkeypatch):
     left_out = play.library(fake_net, "game", log=lambda *_: None)
     assert "getActiveViFramebuffer.c" in left_out
     assert "someSynthHelper.c" not in left_out
+
+
+def test_n64_host_vtime_advances_on_busy_poll_loops():
+    host = Path(get("n64").port_kit.wasm)
+    host_c = (host / "host.c").read_text(encoding="utf-8")
+    assert "vtime_spins++" in host_c
+    assert "busypoll" in host_c

@@ -147,7 +147,8 @@ __attribute__((weak)) void *port_recomp_pointer(uint32_t address) { (void)addres
 /* a call through a pointer in recompiled code is a safe point too, as port_func is for the game's C: a racing game's
    boot thread loops forever calling its frame hook through a pointer, and recompiled, it never let the threads the
    retrace woke run (nothing was drawn) */
-void port_safe_point(void) { port_preempt(); }
+static volatile unsigned long vtime_spins; /* consecutive safe-point spins without OS/scheduler activity */
+void port_safe_point(void) { vtime_spins++; port_preempt(); }
 __attribute__((weak)) void port_recomp_thread(int number) { (void)number; }
 void *port_mips_pointer_as(uint32_t address, const char *type); /* mips.c: run from the ROM by the interpreter */
 /* The function at `address`, called as `type` says (CALL_INDIRECT's C type, as text: bemem.py), which a function
@@ -269,6 +270,7 @@ static void schedule(void) {
         if (p->state == READY && (!best || p->pri > best->pri || (p->pri == best->pri && p->ready_at < best->ready_at)))
             best = p;
     running = best;
+    vtime_spins = 0;
     if (best) pthread_cond_signal(&best->turn);
 }
 /* Give the CPU up and wait (lock held) until it's this thread's again: its shadow stack goes with it. */
@@ -2446,12 +2448,16 @@ static void vtrace_load(const char *path) {
 /* PORT_VTIME: run until every game thread is waiting (three samples in a row), or `wall_us` of wall time has passed (a thread that spins).
    Returns whether the threads went idle. The virtual clock is not touched. */
 static int vtime_idle(uint64_t wall_us, int strict) {
-        uint64_t limit = monotonic_us() + wall_us;
+        uint64_t start = monotonic_us();
+        uint64_t limit = start + wall_us;
         int idle = 0;
         while (idle < 3 && monotonic_us() < limit) {
             pthread_mutex_lock(&lock);
             /* no thread running, or only the idle thread: a console spins in its lowest-priority thread until an
-               interrupt switches away, so a lone ready thread no other thread ranks below is the CPU with nothing to do */
+               interrupt switches away, so a lone ready thread no other thread ranks below is the CPU with nothing to do.
+               A game may also busy-poll a framebuffer/flag in a higher-priority thread (e.g. waitForPendingFrame):
+               once a lone ready thread has spun past 500 loop safe points (~500k iterations) for >= 5 ms with no
+               scheduler activity, deliver any pending DP interrupt and let the next retrace fire instead of stalling for 3 seconds. */
             int none = booted && running == NULL;
             if (booted && running && !strict) { /* (strict: a thread just woken by the message is not the CPU with nothing to do) */
                 unsigned ready = 0;
@@ -2460,7 +2466,8 @@ static int vtime_idle(uint64_t wall_us, int strict) {
                     ready += p->state == READY;
                     if (p != running && p->pri < running->pri) lowest = 0;
                 }
-                none = ready == 1 && lowest;
+                int busypoll = vtime_spins >= 500 && (monotonic_us() - start) >= 5000;
+                none = (ready == 1 && lowest) || busypoll;
             }
             pthread_mutex_unlock(&lock);
             idle = none ? idle + 1 : 0;
