@@ -361,6 +361,45 @@ def slot_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tuple[i
         if own and all(vram <= int.from_bytes(rom[table - delta:table - delta + 4], order) < vram + b_end - b_start
                        for table in own):
             out.append((b_start, b_end, start, lo, hi))
+    return out + unrelocated_data(entries, rom, big_endian=big_endian)
+
+
+KSEG0 = 0x80000000
+
+
+def unrelocated_data(entries, rom: bytes, *, big_endian: bool = True) -> list[tuple[int, int, int, int, int]]:
+    """(code_rom_start, code_rom_end, rom_start, vram, vram_end) of the data of a code segment linked without its
+    KSEG0 bit, which the game relocates when it loads the module: an N64 game's overlays address their switch tables
+    at 0x00202810 while their code runs at 0x8024xxxx, and the tables sit at 0x80202810 through the code's own ROM
+    delta, their entries stored unrelocated too (0x00243088 for 0x80243088). The judge read nothing there, so nine
+    exact switches failed #335's rule ("the ROM has no bytes at D_00202810").
+
+    The mapping counts for a segment only when its switches prove it: it dispatches through at least one table below
+    KSEG0, and every such table's first entry, with the bit set, jumps into the segment. Each candidate's table is
+    still compared byte for byte (`verify_data` sets the bit only on entries that are its own code pointers)."""
+    order = "big" if big_endian else "little"
+    # A module is a run of code segments back to back in the ROM at one delta (splat cuts it at its files).
+    modules = []
+    for seg, start, end in entries:
+        vram = seg.get("vram")
+        if seg.get("type") != "code" or not isinstance(vram, int) or vram < KSEG0:
+            continue
+        if modules and modules[-1][1] == start and modules[-1][2] == vram - start:
+            modules[-1][1] = end
+        else:
+            modules.append([start, end, vram - start])
+    out = []
+    for start, end, delta in modules:
+        base = KSEG0 - delta  # the ROM offset of link address 0
+        if base < 0:
+            continue
+
+        def entry(table, base=base):
+            return int.from_bytes(rom[base + table:base + table + 4], order) if base + table + 4 <= len(rom) else None
+
+        low = {t for t in _indexed_tables(rom, start, end, big_endian) if t < KSEG0}
+        if low and all((e := entry(t)) is not None and e < KSEG0 and start <= (e | KSEG0) - delta < end for t in low):
+            out += [(start, end, base, 0, len(rom) - base)]
     return out
 
 
@@ -411,6 +450,34 @@ def _jump_tables(rom: bytes, start: int, end: int, big_endian: bool):
         elif op == 35 and (upper := uppers.get(rs)) and i - upper[1] <= 12:
             loaded[rt] = ((upper[0] + (((w & 0xffff) ^ 0x8000) - 0x8000)) & 0xffffffff, i)
         elif w & 0xfc1fffff == 8 and rs != 31 and (table := loaded.get(rs)) and i - table[1] <= 8:
+            yield table[0]
+
+
+def _indexed_tables(rom: bytes, start: int, end: int, big_endian: bool):
+    """The jump tables the code in rom[start:end] dispatches through, both of GCC's forms: `lui` of the table, `addu`
+    of the scaled case and `lw %lo(table)`, or `lui`/`addiu` of the table, `addu` and `lw 0`, then `jr` to the entry.
+    Unlike `_jump_tables` it forgets a register once something else writes it, so a stale `lui` proves nothing."""
+    order = ">" if big_endian else "<"
+    uppers, tables, loaded = {}, {}, {}
+    for i, w in enumerate(struct.unpack_from(f"{order}{(end - start) // 4}I", rom, start)):
+        op, rs, rt, rd = w >> 26, (w >> 21) & 31, (w >> 16) & 31, (w >> 11) & 31
+        upper, table = uppers.get(rs), tables.get(rs) or (tables.get(rt) if op == 0 else None)
+        written = rd if op == 0 else rt if 8 <= op <= 15 or 32 <= op <= 39 else None
+        for known in (uppers, tables, loaded):  # a register written since no longer holds the table
+            known.pop(written, None)
+        if op == 15 and rt:
+            uppers[rt] = ((w & 0xffff) << 16, i)
+        elif op == 0 and w & 0x3f == 0x21 and rd and (u := upper or uppers.get(rt)) and i - u[1] <= 12:
+            uppers[rd] = (u[0], i, True)
+        elif op == 35 and upper and len(upper) == 3 and i - upper[1] <= 4:
+            loaded[rt] = ((upper[0] + (((w & 0xffff) ^ 0x8000) - 0x8000)) & 0xffffffff, i)
+        elif op == 9 and rt and upper and len(upper) == 2 and i - upper[1] <= 12:
+            tables[rt] = ((upper[0] + (((w & 0xffff) ^ 0x8000) - 0x8000)) & 0xffffffff, i)
+        elif op == 0 and w & 0x3f == 0x21 and rd and table and i - table[1] <= 8:
+            tables[rd] = (table[0], i, True)
+        elif op == 35 and w & 0xffff == 0 and table and len(table) == 3 and i - table[1] <= 4:
+            loaded[rt] = (table[0], i)
+        elif w & 0xfc1fffff == 8 and rs != 31 and (table := loaded.get(rs)) and i - table[1] <= 4:
             yield table[0]
 
 

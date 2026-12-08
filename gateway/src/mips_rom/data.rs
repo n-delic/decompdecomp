@@ -335,6 +335,20 @@ impl<'a, R: Reader> Linker<'a, R> {
             return Ok(());
         };
         let compared = &mine[..size.min(mine.len())];
+        // split.unrelocated_data: a module linked without its KSEG0 bit stores its table's entries without it and
+        // the game sets it on load. Only the candidate's own code pointers, equal to the stored entry with the bit,
+        // are relocated; every other byte is compared as stored (match.unrelocated_pointers).
+        let mut rom = rom;
+        if address < 0x8000_0000 && self.target.vram >= 0x8000_0000 {
+            for &at in &code_pointers {
+                if at + 4 <= rom.len() && at + 4 <= compared.len() {
+                    let stored = self.elf.word(&rom[at..at + 4]);
+                    if stored < 0x8000_0000 && stored | 0x8000_0000 == self.elf.word(&compared[at..at + 4]) {
+                        rom[at..at + 4].copy_from_slice(&compared[at..at + 4]);
+                    }
+                }
+            }
+        }
         if compared == rom {
             return Ok(());
         }

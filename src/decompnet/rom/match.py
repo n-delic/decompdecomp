@@ -255,6 +255,19 @@ def compiler_library_name(name: str) -> bool:
     return name in _LIBRARY_CALLS or name.startswith("__") or bool(re.fullmatch(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+", name))
 
 
+def unrelocated_pointers(rom: bytes, mine: bytes, code_pointers, order: str) -> bytes:
+    """The ROM's data as the game relocates it on load (split.unrelocated_data): a module linked without its KSEG0
+    bit stores its jump table's entries without it, and the loader sets it. Only the candidate's own code pointers are
+    relocated, and only an entry that is that pointer less the bit, so every other byte is compared as stored."""
+    out = bytearray(rom)
+    for at in code_pointers:
+        if at + 4 <= len(out):
+            stored = int.from_bytes(out[at:at + 4], order)
+            if stored < 0x80000000 and stored | 0x80000000 == int.from_bytes(mine[at:at + 4], order):
+                out[at:at + 4] = mine[at:at + 4]
+    return bytes(out)
+
+
 class _Linker:
     def __init__(self, obj: bytes, name: str, target: RomTarget, symbols: SymbolTable, read: ReadFn, *,
                  prefer_base: bool = False, prepared: dict | None = None):
@@ -749,6 +762,8 @@ class _Linker:
                 self.problem(f"the ROM has no bytes at {self.symbols.label(addr)} for your data: the ROM's code "
                              f"points there, but nothing is stored there to compare it with")
             return
+        if addr < 0x80000000 <= self.target.vram and code_pointers:
+            rom = unrelocated_pointers(rom, bytes(mine[:n]), code_pointers, self.target.order)
         if bytes(mine[:n]) != rom:
             # The switch diagnostic needs the actual relocated words, not an
             # interpretation of the abbreviated comparison message.
