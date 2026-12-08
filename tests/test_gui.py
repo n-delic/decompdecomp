@@ -73,6 +73,15 @@ def test_a_removed_compiler_range_can_be_reverted_where_it_was_listed():
                    capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
 
 
+def test_a_projects_header_shows_the_compiler_name_its_overview_gives():
+    """A PC project's header read "CodeWarrior MSVC/14.16": the chip shows the overview's compiler_label, so a PC
+    game's names its Visual C++ and a DS game's its CodeWarrior, as their consoles name them."""
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_header.js"))], check=True,
+                   capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
+
+
 def test_launcher_keeps_single_and_multiple_model_modes_for_every_provider():
     if NODE is None:
         pytest.skip("needs node to run the GUI's scripts")
@@ -245,6 +254,11 @@ def test_the_project_can_choose_which_functions_helpers_take_first(gui):
     assert order["saved"] == {"url": "/api/claim-order", "body": {"slug": "a", "order": "untried"},
                               "value": "untried"}
     assert order["reverted"] == "untried" and "nobody has tried yet" in order["text"]
+    # #286: what comes before or after the order, whatever it is, is folded under the hint, which stays one line
+    assert "starred function" not in order["text"]
+    folded = html[html.index('id="claimOrderExceptions"'):]
+    folded = folded[:folded.index("</details>")]
+    assert "starred function" in folded and "gave back lately" in folded
     assert any("read-only" in note for note in order["notes"])
 
 

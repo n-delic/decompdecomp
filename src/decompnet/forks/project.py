@@ -94,11 +94,65 @@ _CHECK = re.compile(r"^build (\S+[/\\]ok): check\b")  # dtk-template writes buil
 # build.ninja's top-level variables (`PY = /path/python`) and rules' commands (`  command = /path/tool ...`): the
 # program each runs first (build_problem)
 _NINJA_PROGRAM = re.compile(r"^(?:([A-Za-z_][\w.-]*)|\s+command)\s*=\s*(.*)$")
+# a line ending in an odd number of $ goes on, on the next line ($$ before it is a dollar): _ninja_lines
+_NINJA_CONTINUED = re.compile(r"(?<!\$)(?:\$\$)*\$$")
+# ninja's escapes for a space, a colon and a dollar ($PY and ${cc} are variables, left as they are)
+_NINJA_ESCAPE = re.compile(r"\$([ :$])")
 # A target the build couldn't make: ninja's "FAILED: out.o", make's "make: *** [Makefile:12: out.o] Error 1"
 _FAILED = re.compile(r"^FAILED: (.+)$|^make(?:\[\d+\])?: \*\*\* \[(?:[^\]]*?:\d+: )?([^\]]+)\] Error")
 # CodeWarrior's linker warns about every FORCEACTIVE symbol and unknown section: harmless, and thousands of lines
 _NOISE = re.compile(r"^#{1,3}\s*(mwldeppc\.exe Linker Warning:|FORCEACTIVE symbol|(doesn't )?exist\.\s+Ignored\.|"
                     r"Section '\.note\.split' is unknown)")
+
+
+def _ninja_lines(text: str) -> list[str]:
+    """build.ninja's lines joined the way ninja reads them. ninja_syntax wraps a line past 78 columns at a space,
+    even one inside a quoted path, with "$" at the end and the rest indented on the next line (#320): that line
+    goes on after the next line's leading spaces (spaces only: a tab stays part of the value). A comment never
+    goes on, even one ending in "$": the line after it is a line of its own.
+    A line's pieces are kept apart and joined once, when it ends, and only the newest piece is looked at for the
+    "$" that carries it on: what came before it ends in an even run of "$" (or none) once its own "$" is taken off,
+    so the newest piece alone decides. Joining and searching the whole line again for each piece took a minute for
+    a link line of 32,164 objects, about 20,000 pieces, with the interpreter's lock held all the while."""
+    lines: list[str] = []
+    pieces: list[str] = []  # the line being read, each piece with the "$" that carried it on taken off
+    blank = True  # nothing but spaces in the line so far: a "#" now makes it a comment
+    for line in text.split("\n"):
+        piece = line.lstrip(" ") if pieces else line
+        comment = blank and piece.lstrip(" ").startswith("#")
+        if not comment and piece.endswith("$") and _NINJA_CONTINUED.search(piece):
+            pieces.append(piece[:-1])
+            blank = blank and not pieces[-1].strip(" ")
+        else:
+            pieces.append(piece)
+            lines.append("".join(pieces))
+            pieces, blank = [], True
+    if pieces:  # the file ended on a "$" with no line after it: that "$" stays, as it was
+        lines.append("".join(pieces) + "$")
+    return lines
+
+
+def _command_program(command: str) -> str:
+    """The program a command line runs first, read the way it runs: ninja undoes its escapes first ($  a space,
+    $: a colon, $$ a dollar), then the shell takes the first word, with its quotes ("a path/tool") undone.
+    Without the quotes its first word ends at the space of ~/Library/Application Support, where macOS keeps
+    this app's toolchains, and a project that builds fine looks broken (#320). A "$ " outside quotes is a
+    space the shell splits at, so the word ends there, as it does when the build runs it."""
+    word: list[str] = []
+    quote = ""
+    for c in _NINJA_ESCAPE.sub(r"\1", command):
+        if quote:  # inside "..." or '...': spaces don't split the word
+            if c == quote:
+                quote = ""
+            else:
+                word.append(c)
+        elif c in "'\"":
+            quote = c
+        elif c.isspace():
+            break
+        else:  # a variable ninja expands ($PY, ${cc}) stays as it is: not a path to check
+            word.append(c)
+    return "".join(word)
 
 
 def _said(out: list[str]) -> str:
@@ -111,6 +165,24 @@ def _said(out: list[str]) -> str:
 _NO_WORK = "ninja: no work to do."  # what ninja says when everything asked for is built
 UNIT_SECONDS = 600  # a unit's build, at most (a run of several builds them side by side: the same)
 OUTPUT_SECONDS = 30  # after a step ends, how long its output may go on
+STALE_OFFSET_NS = 1_000_000_000  # backdate build.ninja by 1 s so even 1-s FS clocks see a newer input
+
+
+def mark_ninja_stale(root: Path, *inputs: Path) -> None:
+    """Keep build.ninja strictly older than `inputs` after writing one: on Windows (15.6 ms clock) or Linux (coarse
+    FS ticks), writing file_compilers.json or configure.py right after configure ran can leave both with the same
+    mtime, so ninja's generator check (`input > build.ninja`) skips regenerating (#341)."""
+    ninja = root / "build.ninja"
+    try:
+        ninja_st = ninja.stat()
+    except OSError:
+        return
+    newest = max((p.stat().st_mtime_ns for p in inputs if p.exists()), default=0)
+    if newest and ninja_st.st_mtime_ns >= newest:
+        try:
+            os.utime(ninja, ns=(ninja_st.st_atime_ns, max(0, newest - STALE_OFFSET_NS)))
+        except OSError:  # a read-only or locked build.ninja skips backdating rather than failing the write
+            pass
 
 
 def _descendants(pid: int) -> list[int]:
@@ -227,6 +299,20 @@ def project_macro(name: str) -> bool:
     """Whether a macro may be the project's own rather than the compiler's: those start with "_", have lowercase
     letters (`mips`, `unix`) or are known ones (PREDEFINED)."""
     return not name.startswith("_") and name == name.upper() and name not in PREDEFINED
+
+
+def keep_going(cmd: list[str]) -> list[str]:
+    """A build command told to go on past sources that don't compile: ninja's -k 0, make's -k. Left as it is when it
+    already has one (`-k 0`, `-k0`, `--keep-going`), or isn't ninja or make."""
+    if not cmd:
+        return cmd
+    stem = Path(cmd[0]).stem.lower()
+    has = any(a.startswith("-k") or a.startswith("--keep-going") for a in cmd[1:])
+    if stem.startswith("ninja") and not has:
+        return [cmd[0], "-k", "0", *cmd[1:]]
+    if stem in ("make", "gmake", "mingw32-make") and not has:
+        return [cmd[0], "-k", *cmd[1:]]
+    return cmd
 
 
 def _ninja_where(args: list[str]) -> list[str]:
@@ -563,15 +649,17 @@ class ForkProject:
         raise ForkError("decompdecomp can't tell how to build this project; follow its README, then refresh")
 
     def run(self, cmd: list[str], log=print, timeout: float = 3600, failed: list[str] | None = None,
-            platform: str | None = None) -> tuple[bool, str]:
+            platform: str | None = None, stopped: list[bool] | None = None) -> tuple[bool, str]:
         """Run a build step in the project. Targets the build reports as failed (ninja's FAILED:, make's Error lines)
         are added to `failed`. `platform`: its console, for a project whose manifest isn't written yet (its import's
-        first build: a game built with Visual C++ 2017 then built without wine's settings)."""
-        code, out, hints = self._execute(cmd, log, timeout, failed, platform)
+        first build: a game built with Visual C++ 2017 then built without wine's settings). `stopped` gets True when
+        the step was stopped before its end (out of time or memory): the targets it named are only the ones it got
+        to then."""
+        code, out, hints = self._execute(cmd, log, timeout, failed, platform, stopped)
         return code == 0, _said(out) + ("\n\n" + hints if hints else "")
 
     def _execute(self, cmd: list[str], log, timeout: float, failed: list[str] | None,
-                 platform: str | None = None) -> tuple[int | None, list[str], str]:
+                 platform: str | None = None, stopped: list[bool] | None = None) -> tuple[int | None, list[str], str]:
         """Run a build step: (its exit code, None when it couldn't start or ran out of time; every line it printed,
         or why it didn't run; what buildhelp.explain makes of a failure, or ""). `platform`: as in run. The time
         limit holds while the step still prints, or hangs with its output open, and stops it with everything it
@@ -627,6 +715,8 @@ class ForkProject:
             reader.join(OUTPUT_SECONDS)
             release_job(proc)
             said = [ln for ln in list(out) if not _NOISE.match(ln)][-40:]
+            if stopped is not None:
+                stopped.append(True)
             return None, [*said, f"stopped: the build didn't finish in {timeout:.0f} seconds, so it was stopped with "
                                  "everything it started. A compiler that never finishes on this code is the usual "
                                  "cause: change the code that was just added."], ""
@@ -641,6 +731,8 @@ class ForkProject:
         if watchdog.exceeded:
             code = 1
             out.append(watchdog.message())
+        if stopped is not None and (watchdog.exceeded or killed_for_memory(code)):
+            stopped.append(True)
         lines = list(out)  # (what was read: a reader still going adds to its own list, not this one)
         if quiet[0]:
             log(f"({quiet[0]} repeated lines and linker warnings not shown)")
@@ -740,18 +832,17 @@ class ForkProject:
             return None
         missing: list[str] = []
         try:
-            with open(ninja, errors="replace", encoding="utf-8") as f:
-                for line in f:
-                    m = _NINJA_PROGRAM.match(line)
-                    if m is None:
-                        continue
-                    first = m.group(2).strip().strip("'\"").split()[0] if m.group(2).strip() else ""
-                    prog = first.strip("'\"")
-                    # (a folder path, /home/...: not an MSVC flag like /O2 or /DNDEBUG)
-                    if re.match(r"^/[^/\s]+/", prog) and prog not in missing and not Path(prog).exists():
-                        missing.append(prog)
+            text = ninja.read_text(errors="replace", encoding="utf-8")
         except OSError as e:
             return f"build.ninja can't be read: {e}"
+        for line in _ninja_lines(text):  # wrapped lines joined back first (#320)
+            m = _NINJA_PROGRAM.match(line)
+            if m is None:
+                continue
+            prog = _command_program(m.group(2))
+            # (a folder path, /home/...: not an MSVC flag like /O2 or /DNDEBUG)
+            if re.match(r"^/[^/\s]+/", prog) and prog not in missing and not Path(prog).exists():
+                missing.append(prog)
         if missing:
             return (f"build.ninja runs {', '.join(missing[:3])}, which {'is' if len(missing) == 1 else 'are'} not on "
                     "this computer (the project was set up elsewhere, or decompdecomp moved)")
@@ -898,6 +989,12 @@ class ForkProject:
         want = {os.path.normpath(t) for t in [*targets, *self._made_from(targets)]}
         return {u.name for u in self.units() if u.base is not None and self._target(u.base) in want}
 
+    def loose_targets(self, targets: list[str]) -> list[str]:
+        """Of the targets a build reports as failed, the ones that are no unit's: neither a unit's source object nor
+        a step one is made from (failed_units), such as the object of a source file objdiff.json doesn't list."""
+        objs = {self._target(u.base) for u in self.units() if u.base is not None}
+        return [t for t in dict.fromkeys(targets) if os.path.normpath(t) not in objs and not self.failed_units([t])]
+
     def _build_dir(self) -> str:
         """The folder the build runs in, relative to the root: the project's `-C DIR` (ninja's and make's), else ".".
         Its targets are named from there: `ninja -C sub` builds `final.o` for sub/final.o."""
@@ -972,11 +1069,14 @@ class ForkProject:
     def _all_source(self) -> bool:
         """dtk-template's `all_source`: every unit's source object, including units the game's link doesn't use yet
         (the default build only compiles what the link needs, so objdiff would have nothing to measure them by)."""
+        return any(line.startswith("build all_source:") for line in self._ninja_file_lines())
+
+    def _ninja_file_lines(self) -> list[str]:
+        """build.ninja's lines joined the way ninja reads them (_ninja_lines), none when it can't be read."""
         try:
-            with open(self.root / "build.ninja", errors="replace", encoding="utf-8") as f:
-                return any(line.startswith("build all_source:") for line in f)
+            return _ninja_lines((self.root / "build.ninja").read_text(errors="replace", encoding="utf-8"))
         except OSError:
-            return False
+            return []
 
     def build_all(self, log=lambda *_: None, failed: list[str] | None = None) -> tuple[bool, str]:
         """Build every object, going on past sources that don't compile yet (work in progress); `failed`
@@ -987,8 +1087,7 @@ class ForkProject:
             # -k 0: keep going past work in progress that doesn't compile yet
             return self.run([_tool(make) or make, *cfg.get("custom_args", []), "-k", "0", "all_source"], log=log,
                             failed=failed)
-        keep_going = ["-k"] if Path(make).name in ("make", "gmake", "mingw32-make") else []
-        return self.run([_tool(make) or make, *cfg.get("custom_args", []), *keep_going], log=log, failed=failed)
+        return self.run(keep_going([_tool(make) or make, *cfg.get("custom_args", [])]), log=log, failed=failed)
 
     def report(self) -> dict:
         return objdiff.report(self.root, self.root / STATE / "report.json")
@@ -1004,14 +1103,10 @@ class ForkProject:
 
     def check_target(self) -> str | None:
         """dtk-template's checksum target (build/<version>/ok: the built DOL and RELs against the game's SHA-1s)."""
-        try:
-            with open(self.root / "build.ninja", errors="replace", encoding="utf-8") as f:
-                for line in f:
-                    m = _CHECK.match(line)
-                    if m:
-                        return m.group(1)
-        except OSError:
-            pass
+        for line in self._ninja_file_lines():
+            m = _CHECK.match(line)
+            if m:
+                return m.group(1)
         return None
 
     def link_states(self) -> dict[str, tuple[str, int, int]]:

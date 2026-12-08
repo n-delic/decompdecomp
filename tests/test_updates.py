@@ -194,7 +194,7 @@ def test_apply_installs_what_a_fresh_check_finds(monkeypatch):
     installed = []
     monkeypatch.setattr(updates, "install", lambda found, log=print: installed.append(found))
     up = updates.Updater(lambda: None, 0, "")
-    monkeypatch.setattr(updates, "restart", lambda port, secret, window: None)
+    monkeypatch.setattr(updates, "restart", lambda port, secret, window, serve=False: None)
     up.last = old
     up.apply()
     import threading
@@ -202,6 +202,29 @@ def test_apply_installs_what_a_fresh_check_finds(monkeypatch):
         if t.name == "update":
             t.join(10)
     assert installed == [new]
+
+
+@pytest.mark.parametrize("error", [OSError("exec format error"), RuntimeError("anything else")])
+def test_a_failed_restart_is_said_and_handed_back(monkeypatch, error):
+    """The update is installed but the restart fails (execve's OSError, or anything else): the job says so, and
+    `restart_failed` runs (`decomp serve` closed its TUI for the restart: tui.stay lets it print the link and go on)."""
+    monkeypatch.setattr(updates, "check", lambda: {"available": True, "latest": {"commit": "2" * 40}})
+    monkeypatch.setattr(updates, "can_apply", lambda: (True, ""))
+    monkeypatch.setattr(updates, "install", lambda found, log=print: None)
+    monkeypatch.setattr(updates.time, "sleep", lambda s: None)
+
+    def restart(port, secret, window, serve=False):
+        raise error
+
+    monkeypatch.setattr(updates, "restart", restart)
+    stayed = []
+    up = updates.Updater(lambda: None, 0, "", serve=True, restart_failed=lambda: stayed.append(True))
+    up.apply()
+    import threading
+    for t in threading.enumerate():
+        if t.name == "update":
+            t.join(10)
+    assert stayed == [True] and up.job["state"] == "error" and "restarting failed" in up.job["error"]
 
 
 def test_a_pre_release_comes_before_its_release():
@@ -305,7 +328,7 @@ def test_settings_switch_between_releases_and_a_branch(monkeypatch):
     monkeypatch.setattr(updates, "can_apply", lambda: (True, ""))
     installed = []
     monkeypatch.setattr(updates, "install", lambda found, log=print: installed.append(found["current"]["channel"]))
-    monkeypatch.setattr(updates, "restart", lambda port, secret, window: None)
+    monkeypatch.setattr(updates, "restart", lambda port, secret, window, serve=False: None)
     updates.Updater(lambda: None, 0, "").apply("release")
     import threading
     for t in threading.enumerate():

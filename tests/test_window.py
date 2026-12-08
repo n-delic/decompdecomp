@@ -194,7 +194,13 @@ def test_the_tray_borrows_the_systems_gtk_without_its_other_packages(monkeypatch
     system = "/usr/lib/python3/dist-packages"
     if not os.path.isdir(os.path.join(system, "gi")):
         pytest.skip("needs the system's PyGObject")
+    tag = f"cpython-{sys.version_info.major}{sys.version_info.minor}"
+    built = any(n.startswith("_gi.") and (tag in n or ".abi3." in n) for n in os.listdir(os.path.join(system, "gi")))
     monkeypatch.setattr(sys, "path", [p for p in sys.path if p != system])
     for name in [m for m in sys.modules if m == "gi" or m.startswith("gi.")]:
         monkeypatch.delitem(sys.modules, name)
-    assert tray._gi() is not None and system not in sys.path
+    mods = tray._gi()
+    assert system not in sys.path  # even when gi doesn't load
+    if not built:
+        pytest.skip(f"the system's PyGObject isn't built for this Python ({tag})")
+    assert mods is not None

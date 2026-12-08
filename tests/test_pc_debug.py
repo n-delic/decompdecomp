@@ -24,6 +24,7 @@ from decompnet.forks import ghidra
 
 ROOT = Path(__file__).resolve().parent.parent
 TEXT, DATA, BASE = 0x1000, 0x2000, 0x400000
+X64_BASE = 0x140000000  # a 64-bit program's usual image base
 SIGNATURE, AGE, GUID, STAMP = 0x6ADD4D25, 3, bytes(range(16)), 0x6ADD4D25
 RESERVED = scratch.HEADER_NAMES
 
@@ -129,27 +130,33 @@ def _msf(kind: str, streams: list[bytes]) -> bytes:
     return b"".join(p.ljust(size, b"\0") for p in pages)
 
 
-def _exe(record: bytes | None = None, symbols: bytes = b"", count: int = 0, timestamp: int = STAMP) -> bytes:
+def _exe(record: bytes | None = None, symbols: bytes = b"", count: int = 0, timestamp: int = STAMP,
+         x64: bool = False) -> bytes:
     """A 32-bit Windows program: .text at 0x401000, .rdata at 0x402000 with its debug directory naming `record`
-    (a CodeView record), and a COFF symbol table of `count` records."""
+    (a CodeView record), and a COFF symbol table of `count` records. With x64, a 64-bit one (PE32+) at X64_BASE:
+    its image base is 8 bytes and its data directories start 16 bytes later."""
     head = bytearray(0x400)
     head[:2] = b"MZ"
     struct.pack_into("<I", head, 0x3C, 0x40)
     table = 0x800 if count else 0
-    struct.pack_into("<4sHHIIIHH", head, 0x40, b"PE\0\0", 0x14C, 2, timestamp, table, count, 0xE0, 0x102)
+    machine, opt_bytes, magic = (0x8664, 0xF0, 0x20B) if x64 else (0x14C, 0xE0, 0x10B)
+    struct.pack_into("<4sHHIIIHH", head, 0x40, b"PE\0\0", machine, 2, timestamp, table, count, opt_bytes, 0x102)
     opt = 0x58
-    struct.pack_into("<H", head, opt, 0x10B)
+    struct.pack_into("<H", head, opt, magic)
     struct.pack_into("<I", head, opt + 16, TEXT)
-    struct.pack_into("<I", head, opt + 28, BASE)
+    if x64:
+        struct.pack_into("<Q", head, opt + 24, X64_BASE)
+    else:
+        struct.pack_into("<I", head, opt + 28, BASE)
     struct.pack_into("<I", head, opt + 56, 0x3000)
     rdata = bytearray(0x200)
     if record is not None:
-        struct.pack_into("<II", head, opt + debuginfo.DEBUG_DIRECTORY_AT, DATA, 28)
+        struct.pack_into("<II", head, opt + (112 if x64 else 96) + 8 * scratch.DEBUG, DATA, 28)
         struct.pack_into("<IIHHIIII", rdata, 0, 0, 0, 0, 0, debuginfo.CODEVIEW, len(record), DATA + 0x20, 0x620)
         rdata[0x20:0x20 + len(record)] = record
     for k, (name, va, raw, flags) in enumerate(((b".text", TEXT, 0x400, 0x60000020), (b".rdata", DATA, 0x600,
                                                                                        0x40000040))):
-        struct.pack_into("<8sIIIIIIHHI", head, opt + 0xE0 + 40 * k, name, 0x200, va, 0x200, raw, 0, 0, 0, 0, flags)
+        struct.pack_into("<8sIIIIIIHHI", head, opt + opt_bytes + 40 * k, name, 0x200, va, 0x200, raw, 0, 0, 0, 0, flags)
     return bytes(head) + b"\xcc" * 0x200 + bytes(rdata) + symbols
 
 
@@ -203,6 +210,30 @@ def test_another_builds_program_database_is_left_out(tmp_path):
     assert len(said) == 3 and all("another build" in s for s in said)
     (tmp_path / "game.pdb").write_bytes(b"not a pdb")
     assert debuginfo.find(game, game.read_bytes(), log=said.append) is None and "isn't a program database" in said[-1]
+
+
+def test_a_64_bit_programs_codeview_record_is_read_from_its_own_debug_directory():
+    """A 64-bit program's data directories start 16 bytes later than a 32-bit one's: its debug directory (number 6)
+    is read there, not from where a 32-bit program's is (a 64-bit program's certificate table)."""
+    assert debuginfo.codeview(_exe(_rsds(), x64=True)) == ("RSDS", GUID, 0, AGE, "C:\\game\\Release\\thing.pdb")
+    assert debuginfo.codeview(_exe(_nb10(), x64=True)) == ("NB10", b"", SIGNATURE, AGE,
+                                                           "C:\\game\\Release\\thing.pdb")
+    assert debuginfo.codeview(_exe(x64=True)) is None
+
+
+def test_a_64_bit_programs_own_program_database_is_used(tmp_path):
+    """A 64-bit game's .pdb, by the name its CodeView record gives, is the game's own: its names and source files
+    come through, at the program's 64-bit addresses."""
+    game = tmp_path / "GAME.EXE"
+    game.write_bytes(_exe(_rsds(), x64=True))
+    (tmp_path / "thing.pdb").write_bytes(_msf("MSF 7.00", _streams("MSF 7.00", False)))
+    said = []
+    found = debuginfo.find(game, game.read_bytes(), RESERVED, log=said.append)
+    assert found is not None and found.source == "thing.pdb (MSF 7.00)" and not said
+    named = {n.address: (n.name, n.function) for n in found.info.named}
+    assert named == {X64_BASE + 0x1000: ("Helper", True), X64_BASE + 0x1010: ("Thing_Update", True),
+                     X64_BASE + 0x2000: ("g_first", False), X64_BASE + 0x2004: ("g_mode", False)}
+    assert found.info.units == {X64_BASE + 0x1000: "C:/game/src/thing.cpp", X64_BASE + 0x1010: "C:/game/src/thing.cpp"}
 
 
 MAP = """ thing
@@ -308,6 +339,29 @@ def test_functions_go_in_the_games_own_source_files():
     # before the first a file of its own (as without debug information); after a function's object, the same one
     assert {u: [f.addr for f in fs] for u, fs in got.items()} == {
         "text_00401000": [0x401000], "thing": [0x401010, 0x401040], "thing_2": [0x401020, 0x401030]}
+
+
+def test_source_files_whose_names_differ_only_in_case_get_two_units():
+    """The game's Util.cpp and the C library's util.c: on macOS's and Windows' file systems, which ignore case, units
+    named Util and util would both write src/auto/Util.cpp and Util.obj."""
+    fns = [scratch.Function(a, 0x10, f"_func_{a:08X}") for a in (0x401000, 0x402000)]
+    got = scratch.units(fns, None, {0x401000: "C:/game/Util.cpp", 0x402000: "f:/vc98/crt/src/util.c"})
+    assert list(got) == ["Util", "util_2"]
+
+
+def test_a_source_file_named_like_a_windows_device_gets_another_unit_name():
+    """CON.cpp, nul.c, com1.cpp: Windows can't make a file of a device's name, in any case."""
+    fns = [scratch.Function(a, 0x10, f"_func_{a:08X}") for a in (0x401000, 0x401010, 0x401020, 0x401030)]
+    sources = {0x401000: "C:/game/CON.cpp", 0x401010: "C:/game/nul.c", 0x401020: "C:/game/Com1.cpp",
+               0x401030: "C:/game/console.cpp"}
+    assert list(scratch.units(fns, None, sources)) == ["CON_2", "nul_2", "Com1_2", "console"]
+
+
+def test_a_source_file_named_like_a_unit_without_debug_information_gets_another_name():
+    """TEXT_00401000.cpp would be src/auto/text_00401000.cpp on macOS, the name of the file before it."""
+    fns = [scratch.Function(a, 0x10, f"_func_{a:08X}") for a in (0x401000, 0x401010)]
+    got = scratch.units(fns, None, {0x401010: "C:/game/TEXT_00401000.cpp"})
+    assert list(got) == ["text_00401000", "TEXT_00401000_2"]
 
 
 def test_a_project_gets_the_names_the_types_and_each_functions_brief(tmp_path):

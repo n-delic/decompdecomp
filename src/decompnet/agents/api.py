@@ -1,5 +1,6 @@
 """The API helper: decompdecomp's own agent loop for any OpenAI-compatible API (DeepSeek, OpenRouter,
-OpenAI, a local llama.cpp, Ollama or LM Studio). No program to install: the app sends the conversation to the model's
+OpenAI, a local llama.cpp, Ollama or LM Studio), and Anthropic's own Messages API (agents/api_anthropic.py translates
+the conversation at the edge, for its prompt caching, effort and thinking). No program to install: the app sends the conversation to the model's
 chat-completions endpoint and calls the tools the model asks for directly (app/tools.py `call`), with the same tools
 the CLI agents get over MCP.
 
@@ -17,7 +18,7 @@ import time
 
 import httpx
 
-from . import Agent, args_brief, number
+from . import Agent, api_anthropic, args_brief, number
 
 API_PRESETS = {
     "deepseek": {"name": "DeepSeek", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat", "key": True},
@@ -26,6 +27,9 @@ API_PRESETS = {
     "lmstudio": {"name": "LM Studio (local)", "base_url": "http://127.0.0.1:1234/v1", "model": "local-model", "key": False},
     "llamacpp": {"name": "llama.cpp (local)", "base_url": "http://127.0.0.1:8080/v1", "model": "local", "key": False},
     "openai": {"name": "OpenAI", "base_url": "https://api.openai.com/v1", "model": "gpt-5", "key": True},
+    # Anthropic's own Messages API (api_anthropic.py): its OpenAI-compatible endpoint has no prompt caching and
+    # ignores the effort setting. An address typed with /messages works too (it got a 404 as an OpenAI address).
+    "anthropic": {"name": "Anthropic", "base_url": "https://api.anthropic.com/v1", "model": "claude-opus-5-5", "key": True},
     "custom": {"name": "Custom", "base_url": "", "model": "", "key": True},
 }
 
@@ -47,6 +51,7 @@ REASONING_SHOWN = 2000  # characters of a model's reasoning the feed shows
 ERROR_SHOWN = 300  # characters of an API error the helper's record keeps
 PAYMENT_REQUIRED = 402
 TOO_MANY_REQUESTS = 429
+STOPPED = 499  # our own: the user stopped the helper while a reply was streaming
 TOO_LONG_STATUSES = (400, 413, 422, 500)  # what servers answer a request too long for the model's context
 TOO_LONG_READ = 2000  # characters of that answer read for why
 API_RETRIES, API_RETRY_WAIT = 3, 10  # a dropped request or a gateway's 5xx, asked again after 10, 20, 40 seconds
@@ -68,7 +73,7 @@ def _finishes(name: str, args: dict, result: str) -> bool:
 class Api(Agent):
     id = "api"
     name = "API key"
-    vendor = "DeepSeek, OpenRouter, Ollama, any OpenAI-compatible API"
+    vendor = "DeepSeek, OpenRouter, Anthropic, Ollama, any OpenAI-compatible API"
     docs = "https://api-docs.deepseek.com"
     recommended = True  # decompdecomp runs its whole loop, and no other program's update can break it
     uses_endpoints = True
@@ -101,9 +106,14 @@ class Api(Agent):
         model = s.options.get("model") or ""
         if not base or not model:
             raise RuntimeError("set the API address and model first")
-        headers = {"Content-Type": "application/json"}
-        if s.options.get("api_key"):
-            headers["Authorization"] = f"Bearer {s.options['api_key']}"
+        native = api_anthropic.is_native(s.options)
+        if native:
+            base = api_anthropic.base_url(base)
+            headers = api_anthropic.headers(s.options.get("api_key") or "", model)
+        else:
+            headers = {"Content-Type": "application/json"}
+            if s.options.get("api_key"):
+                headers["Authorization"] = f"Bearer {s.options['api_key']}"
         schema = api_tool_schemas(fork=bool(net.fork_slug(s.slug)), names=tools.project_tools(net, s.slug, agent))
         messages = [{"role": "system", "content": manager.app_instructions(s)},
                     {"role": "user", "content": manager.prompt(s)}]
@@ -121,10 +131,12 @@ class Api(Agent):
                     request = {"model": model, "messages": messages, "tools": schema, "tool_choice": "auto"}
                     if s.options.get("effort"):
                         request["reasoning_effort"] = s.options["effort"]
-                    r = _post(client, f"{base}/chat/completions", headers, request, s.stop)
+                    r = _complete(client, base, headers, request, s.stop, native)
                     if r.status_code == 200 or not _too_long(r):
                         break
                     budget = int(budget * API_TRIM_FACTOR)  # the server counts differently, or knows better: trim more
+                if r.status_code == STOPPED and s.stop.is_set():  # (a proxy may answer 499 itself)
+                    return True
                 if r.status_code != 200:
                     if (why := no_credit(r.text)) or r.status_code == PAYMENT_REQUIRED:
                         raise Fatal(why or no_credit("payment required"))
@@ -140,11 +152,13 @@ class Api(Agent):
                     return False
                 try:
                     reply = r.json()
-                    msg = reply["choices"][0]["message"]
+                    choice = reply["choices"][0]
+                    msg = choice["message"]
                 except (ValueError, KeyError, IndexError, TypeError):  # LM Studio's address without /v1 answers so
-                    s.error = (f"{base}/chat/completions answered with no reply from a model ({r.text[:ERROR_SHOWN]}): "
-                               "the address must be the API's own, which often ends in /v1 (LM Studio: "
-                               "http://127.0.0.1:1234/v1)")
+                    path, example = (("messages", "https://api.anthropic.com/v1") if native else
+                                     ("chat/completions", "LM Studio: http://127.0.0.1:1234/v1"))
+                    s.error = (f"{base}/{path} answered with no reply from a model ({r.text[:ERROR_SHOWN]}): "
+                               f"the address must be the API's own, which often ends in /v1 ({example})")
                     s.push("error", s.error)
                     return False
                 if isinstance(reply.get("usage"), dict):
@@ -157,9 +171,16 @@ class Api(Agent):
                 # its reasoning goes back with the calls it made: DeepSeek's thinking mode refuses the next request
                 # without it ("The reasoning_content in the thinking mode must be passed back to the API": 106 times
                 # in a day, each a 5-10 minute wait); servers that don't send one get none back
-                messages.append({k: v for k, v in msg.items() if k in ("role", "content", "tool_calls", "reasoning_content")}
+                # (and Anthropic's own blocks, thinking included, go back as they came: api_anthropic.NATIVE)
+                messages.append({k: v for k, v in msg.items()
+                                 if k in ("role", "content", "tool_calls", "reasoning_content", api_anthropic.NATIVE)}
                                 | {"role": "assistant"})
                 if not calls:
+                    if native and (why := api_anthropic.stopped(choice)):
+                        # (after tool calls too: the app would say the session ended without compiling anything)
+                        s.error = f"{model} {why}"
+                        s.push("error", s.error)
+                        return False
                     if not used_tool:  # a model that can't call tools answers in words, and never starts
                         s.error = (f"{model} answered in words without calling a tool: helpers work through tools "
                                    "(claim_function, compile_and_diff...), so the model must support tool calls "
@@ -291,7 +312,10 @@ def plural(n: int, word: str) -> str:
 
 def api_usage(usage: dict) -> dict:
     """An OpenAI-compatible reply's usage as `usage` items count it: its prompt tokens include those served from the
-    provider's cache (OpenAI: prompt_tokens_details.cached_tokens, DeepSeek: prompt_cache_hit_tokens)."""
+    provider's cache (OpenAI: prompt_tokens_details.cached_tokens, DeepSeek: prompt_cache_hit_tokens). Anthropic's
+    Messages API reports input, cache reads and cache writes apart (input_tokens...)."""
+    if "input_tokens" in usage and "prompt_tokens" not in usage:
+        return api_anthropic.usage(usage)
     details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
     cached = number(details, "cached_tokens") or number(usage, "prompt_cache_hit_tokens")
     prompt, output = number(usage, "prompt_tokens"), number(usage, "completion_tokens")
@@ -300,13 +324,68 @@ def api_usage(usage: dict) -> dict:
     return {"input": max(0, prompt - cached), "cache_read": cached, "output": output, "turns": 1}
 
 
-def _post(client, url: str, headers: dict, request: dict, stop) -> httpx.Response:
+def _complete(client, base: str, headers: dict, request: dict, stop, native: bool = False) -> httpx.Response:
+    """Send a chat-completions request: to {base}/chat/completions, or for Anthropic's own API translated to
+    {base}/messages, its streamed answer put together and translated back (a 200 comes back as a chat-completions
+    reply; any other answer as it came). A thinking block the API refuses as bound to another conversation is stripped
+    and the request sent once more (api_anthropic.strip_thinking)."""
+    if not native:
+        return _post(client, f"{base}/chat/completions", headers, request, stop)
+
+    def send(body):
+        return _post(client, f"{base}/messages", headers, body, stop, lambda *a: _stream(*a, stop))
+
+    body = api_anthropic.request(request)
+    r = send(body)
+    if r.status_code == 400 and api_anthropic.refused_thinking(r.text):
+        r = send(api_anthropic.strip_thinking(body))
+    if r.status_code != 200:
+        return r
+    try:
+        answer = r.json()
+    except ValueError:
+        return r
+    if not isinstance(answer, dict) or not isinstance(answer.get("content"), list):
+        return r  # JSON, but no message (a proxy's page): the loop says what it answered
+    return httpx.Response(200, json=api_anthropic.reply(answer), request=r.request)
+
+
+def _stream(client, url: str, headers: dict, request: dict, stop) -> httpx.Response:
+    """Send a Messages request whose answer streams, and return it whole, as if it hadn't: an error event becomes the
+    answer it would have been (`_post` asks again after a 5xx), a stream that breaks off a dropped request. An answer
+    that isn't a stream (an error, a proxy without streaming) comes back as it is."""
+    with client.stream("POST", url, headers=headers, json=request) as r:
+        if r.status_code != 200 or "text/event-stream" not in r.headers.get("content-type", ""):
+            r.read()
+            return r
+
+        def events():
+            for line in r.iter_lines():
+                if stop.is_set():
+                    return
+                if line.startswith("data:"):
+                    try:
+                        event = json.loads(line[5:])
+                    except ValueError as e:  # a line cut short: the stream broke off
+                        raise httpx.RemoteProtocolError(f"a broken event in the reply's stream: {e}") from e
+                    if isinstance(event, dict):
+                        yield event
+
+        done = api_anthropic.streamed(events())
+        if done is not None:
+            return httpx.Response(done[0], json=done[1], request=r.request)
+        if stop.is_set():
+            return httpx.Response(STOPPED, text="stopped", request=r.request)
+        raise httpx.RemoteProtocolError("the reply's stream ended before the reply did")
+
+
+def _post(client, url: str, headers: dict, request: dict, stop, send=None) -> httpx.Response:
     """#154: a laggy gateway's dropped request, timeout or 5xx is asked again in place a few times. Ending the session
     on it threw the conversation away, so the helper started its function over and over."""
     for attempt in range(API_RETRIES + 1):
         last = attempt == API_RETRIES
         try:
-            r = client.post(url, headers=headers, json=request)
+            r = send(client, url, headers, request) if send else client.post(url, headers=headers, json=request)
         except httpx.TransportError:
             if last or stop.is_set():
                 raise
@@ -332,7 +411,10 @@ def fold(messages: list[dict], start: int, end: int, n: int, line: str) -> None:
 
 
 def _tokens(obj) -> int:
-    """A cautious token estimate (CHARS_PER_TOKEN)."""
+    """A cautious token estimate (CHARS_PER_TOKEN). Anthropic's own copy of a reply (api_anthropic.NATIVE) isn't
+    counted twice: its text is the message's, and its thinking's signature isn't what the model reads."""
+    if isinstance(obj, dict) and api_anthropic.NATIVE in obj:
+        obj = {k: v for k, v in obj.items() if k != api_anthropic.NATIVE}
     return len(obj if isinstance(obj, str) else json.dumps(obj)) // CHARS_PER_TOKEN + TOKENS_PER_MESSAGE
 
 
@@ -413,14 +495,18 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                                              "required": ["name", "edits"], "additionalProperties": False}},
                           apply=bo("true to apply the strictly better winner through the normal judge"))),
         "compile_and_diff": ("Compile C for the function, link it at its address and diff against the ROM. "
-                             "Score 0 = matched. Several functions: names comma-separated, all definitions in source.",
+                             "Score 0 = matched. Several functions: names comma-separated, all definitions in source. "
+                             "One claim gets at most twice the function's move-on number of compiles without a better "
+                             "score (in a row or not); then it takes no more: release_function.",
                              s(function=st("function name, or several: a, b, c", True), source=st("C source", True))),
         "last_diff": ("Every differing row of your last compile_and_diff of a function (its result cuts long diffs). "
                       "Costs no compile.", s(function=st("function", True), context=it("equal rows around each difference"))),
         "release_function": ("Give up a function with notes for the next agent, once compile_and_diff says to move "
                              "on (before that it answers once with what to try; call it again once you've compiled "
                              "it, to release anyway). A plain release with no compile since you claimed it is not "
-                             "taken, however often you ask: compile first, or end your session.",
+                             "taken, however often you ask: compile first, or end your session. After twice the "
+                             "move-on number of compiles without a better score in one claim (in a row or not), "
+                             "compile_and_diff takes no more and this goes through.",
                              s(function=st("function", True), notes=st("what you tried, what is left", True),
                                not_c=bo("true when you're sure no C makes its code (hand-written assembly); say why in notes"),
                                needs=st("optional: another function this one needs done first (a callee or inlined "
@@ -459,8 +545,12 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                      "know goes through share_knowledge.",
                      s(text=st("note", True), function=st("function", True))),
         "search_flags": ("Build the function's C with each flag variant of its compiler, ranked: for C that looks right "
-                         "but won't match.", s(function=st("function", True), compiler=st("another compiler"),
-                                                source=st("C (default: the best attempt)"))),
+                         "but won't match. flags: only the ones you name (\"/GS- /hotpatch\", \"-O3 -G0\"), together and "
+                         "each alone; the error lists what the compiler may take. PC and Xbox games: the source file's "
+                         "flags, any Visual C++ flag that changes code (/Oy-, /O1, /Ob1, /GS-, /hotpatch, /Gy, /Oi, "
+                         "/fp:, /arch:, /Gz, ...; never /GL); one that matches stays the file's.",
+                         s(function=st("function", True), compiler=st("another compiler"),
+                           source=st("C (default: the best attempt)"), flags=st("flags to try, space-separated"))),
         "claim_readable": ("Take the next matched function that isn't readable yet.", s()),
         "make_readable": ("A readable rewrite of a matched function (names, types, a comment); kept only if it still "
                           "matches byte for byte.", s(function=st("function", True), source=st("readable C", True))),
@@ -507,7 +597,9 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
     }
     if fork:
         defs["compile_and_diff"] = ("Write one complete function definition into its source file, build it and diff "
-                                    "with objdiff. 100% / score 0 = matched.",
+                                    "with objdiff. 100% / score 0 = matched. One claim gets at most twice the "
+                                    "function's move-on number of compiles without a better score (in a row or not); "
+                                    "then it takes no more: release_function.",
                                     s(function=st("function name", True), source=st("the function definition", True)))
     names = set(tools.tool_names(fork) if names is None else names)
     return [{"type": "function", "function": {"name": n, "description": d, "parameters": p}}

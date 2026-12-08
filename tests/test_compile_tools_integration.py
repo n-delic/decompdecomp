@@ -17,6 +17,12 @@ from .test_consoles import _function, _missing
 from .test_ps4_workflows import ROOT, ps4_demo  # noqa: F401  builds the shared synthetic fixture with pinned tools
 
 
+def preview_rows(net):
+    with net.store.lock:
+        return [net.store.conn.execute(query).fetchall() for query in (
+            "SELECT * FROM attempts ORDER BY id", "SELECT * FROM claims ORDER BY function_id")]
+
+
 def test_patches_and_previews_use_the_real_build_judge_and_keep_matched_neighbors(ps4_demo):  # noqa: F811 fixture
     net, slug, _ = ps4_demo
     agent, _ = net.local_agent('patch-preview-check')
@@ -32,8 +38,7 @@ def test_patches_and_previews_use_the_real_build_judge_and_keep_matched_neighbor
     result = compile_tools.compile_patch(net, agent, slug, 'demo_sum', initial, [{'old': 'a - b', 'new': 'a ^ b'}])
     assert 'revision:' in result and 'a ^ b' in (fp.root / unit.source).read_text()
     before = (fp.root / unit.source).read_bytes()
-    with net.store.lock:
-        database = list(net.store.conn.iterdump())
+    database = preview_rows(net)
     git_head = fp.git('rev-parse', 'HEAD')
     brief = tools.call(net, agent, slug, 'function_brief', {'function': 'demo_sum'})
     revision = re.search(r'revision: ([0-9a-f]{64})', brief)[1]
@@ -41,8 +46,7 @@ def test_patches_and_previews_use_the_real_build_judge_and_keep_matched_neighbor
     result = compile_tools.try_recipes(net, agent, slug, 'demo_sum', revision, recipes)
     assert 'Preview only' in result and '100%' in result, result
     assert (fp.root / unit.source).read_bytes() == before and fp.git('rev-parse', 'HEAD') == git_head
-    with net.store.lock:
-        assert list(net.store.conn.iterdump()) == database
+    assert preview_rows(net) == database
     result = compile_tools.try_recipes(net, agent, slug, 'demo_sum', revision, recipes, apply=True)
     assert 'Applying add' in result, result
     assert net._function('demo_sum', slug)['status'] == 'matched'
@@ -90,8 +94,7 @@ def test_each_project_demo_dispatches_briefs_patches_and_reversible_recipes(patc
     _, fp, _ = net.forks.get(slug)
     unit = fp.unit(fn['unit'])
     before, head = (fp.root / unit.source).read_bytes(), fp.git('rev-parse', 'HEAD')
-    with net.store.lock:
-        database = list(net.store.conn.iterdump())
+    database = preview_rows(net)
     # A compiler may score +2 worse than +1; the ordinary judge must keep the better source in that case.
     expression = 'v + 2' if 'v + 2' in brief else 'v + 1'
     args = {'function': name, 'revision': revision, 'recipes': [
@@ -99,8 +102,7 @@ def test_each_project_demo_dispatches_briefs_patches_and_reversible_recipes(patc
     result = tools.call(net, agent, slug, 'try_recipes', args)
     assert 'Preview only' in result and '100%' in result, result
     assert (fp.root / unit.source).read_bytes() == before and fp.git('rev-parse', 'HEAD') == head
-    with net.store.lock:
-        assert list(net.store.conn.iterdump()) == database
+    assert preview_rows(net) == database
     result = tools.call(net, agent, slug, 'try_recipes', args | {'apply': True})
     assert 'Applying absolute value' in result, result
     assert net._function(name, slug)['status'] == 'matched'

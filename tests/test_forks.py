@@ -5,6 +5,7 @@ decompiled src/), for Demo Quest 64. The test clones it like a repository from d
 builds it and has an agent work through the guarded tools.
 """
 
+import dataclasses
 import hashlib
 import json
 import shutil
@@ -1576,3 +1577,82 @@ def test_code_under_a_macro_the_compiler_defines_isnt_hidden(tmp_path, macro):
     text = f"#ifdef {macro}\nint f(void) {{ return 1; }}\n#endif\n"
     (tmp_path / "src" / "a.c").write_text(text)
     assert ForkEngine._hidden(ForkProject(tmp_path), text, text.index("int f")) is None
+
+
+@needs_tools
+def test_a_fork_function_whose_compiles_built_nothing_is_not_not_started(fork, monkeypatch):
+    """#286: find_similar and the brief of a project-mode game say "N compiles, no best yet" for
+    a function whose compiles all failed, as the GUI does since #288, and a failed build says where it stands
+    against the move-on number. The demo game's functions are too unlike for a look-alike, so similarity says
+    they all look alike; the rows and the text are the real ones. The module's other tests compile and match
+    here, so the function is one nobody has compiled or claimed, found when the test runs."""
+    from decompnet.app import forkengine
+    net, slug, _ = fork
+    monkeypatch.setattr(forkengine.similarity, "rank", lambda target, cands, top: [(k, 0.9) for k in cands][:top])
+    proj = net._project(slug)
+    free = [r["name"] for r in net.store.all(
+        "SELECT name FROM functions f WHERE project_id=? AND status='open' AND best_score IS NULL AND attempts=0 "
+        "AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.function_id=f.id) ORDER BY name", proj["id"])]
+    if len(free) < 2:
+        pytest.skip("the module's other tests compiled every function of the demo fork")
+    seen, name = free[0], free[1]
+    agent, _ = net.local_agent("tester-286")
+
+    def line():
+        return next(x for x in net.find_similar(slug, seen, 15).splitlines() if x.startswith(f"- {name} "))
+
+    assert "not started" in line()  # nobody compiled it yet
+    head = _ref(name).split("{", 1)[0]
+    out = net.compile_and_diff(agent, name, head + "{ return no_such_name; }", slug)
+    assert "BUILD ERROR" in out and "Move-on count: no better in 1/" in out
+    assert "1 compile, no best yet" in line() and "not started" not in line()
+    assert "tried before: 1 compile, no best yet" in net.get_function(name, slug)
+    net.release(agent, name, "test only", slug)
+
+
+def _uncompiled(net, slug):
+    """An open function of the demo fork nobody has compiled or claimed: the module's other tests compile here."""
+    proj = net._project(slug)
+    free = [r["name"] for r in net.store.all(
+        "SELECT name FROM functions f WHERE project_id=? AND status='open' AND best_score IS NULL AND attempts=0 "
+        "AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.function_id=f.id) ORDER BY name", proj["id"])]
+    if not free:
+        pytest.skip("the module's other tests compiled every function of the demo fork")
+    return free[0]
+
+
+@needs_tools
+def test_a_fork_rejection_says_where_it_stands_against_the_move_on_number(fork, monkeypatch):
+    """#286: a compile rejected for breaking a matched function, or for leaving a linked file not byte for byte,
+    counts against the move-on number and the claim's limit, so it says so like every other result. The demo
+    game can't get there on its own (a prototype is placed so the matched functions compile the same, and it isn't
+    linked), so each case makes one input say so: the diff's score of a matched function, or the link check. The
+    build, the record and the note are the real ones."""
+    from decompnet.forks import project as fork_project
+    net, slug, _ = fork
+    agent, _ = net.local_agent("tester-286-rejects")
+    name = _uncompiled(net, slug)
+    head = _ref(name).split("{", 1)[0]
+
+    real_diff = fork_project.ForkProject.diff
+    def neighbour_breaks(self, unit, symbol):
+        d = real_diff(self, unit, symbol)
+        if symbol == name:  # (the baseline before the compile is a diff too, with no symbol: left as it is)
+            d.unit_scores = {**d.unit_scores, "clamp_s32": 50.0}
+        return d
+    with monkeypatch.context() as m:
+        m.setattr(fork_project.ForkProject, "diff", neighbour_breaks)
+        res = net.attempt(agent, name, head + "{ return 0; }", slug)
+    assert res["score"] is None and res["broken"] == ["clamp_s32"]
+    assert "breaks matched function(s)" in res["text"] and "Move-on count: no better in 0/" in res["text"]
+
+    real_unit = fork_project.ForkProject.unit
+    with monkeypatch.context() as m:
+        m.setattr(fork_project.ForkProject, "unit", lambda self, n: dataclasses.replace(real_unit(self, n),
+                                                                                       complete=True))
+        m.setattr(fork_project.ForkProject, "linkable", lambda self: True)
+        m.setattr(net.forks, "_verify", lambda proj, fp: (False, "ld: the game's checksum differs"))
+        res = net.attempt(agent, name, _ref(name), slug)
+    assert res["score"] is None
+    assert "no longer builds byte for byte" in res["text"] and "Move-on count: no better in 1/" in res["text"]
+    net.release(agent, name, "test only", slug)

@@ -79,6 +79,10 @@ def snapshot(engine, slug, function):
     if len(source.encode()) > MAX_SOURCE:
         raise NetworkError('This definition is too large for a compact patch request.')
     inputs = {unit.source, 'objdiff.json', 'build.ninja', 'Makefile', 'CMakeLists.txt', '.decomp.wtf.json'}
+    # dtk regenerates both files when a unit joins the link. The source compiler selector
+    # below and the config inputs remain part of the revision.
+    if (fp.root / 'configure.py').is_file() and any(fp.root.glob('config/*/config.yml')):
+        inputs.difference_update({'objdiff.json', 'build.ninja'})
     visited = 0
     for directory, dirs, files in os.walk(fp.root):
         dirs[:] = sorted(d for d in dirs if d not in EXCLUDED)
@@ -188,8 +192,10 @@ def _locked(engine, slug, function, read=False):
     proj, fp, _ = engine.get(slug)
     fn = engine._fn(slug, function)
     unit = fp.unit(fn['unit'])
-    linked = not read and unit.complete and fp.linkable()
-    with engine._tree(proj).exclusive() if linked else engine._tree(proj).shared(), engine._unit_lock(proj, unit.name):
+    siblings = fp.units_for(unit.source) if unit.source else [unit]
+    linked = not read and (unit.complete or any(u.complete for u in siblings)) and fp.linkable()
+    tree = engine._tree(proj)
+    with tree.exclusive() if linked else tree.shared(), engine._units_locked(proj, [u.name for u in siblings]):
         yield
 
 

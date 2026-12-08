@@ -98,7 +98,7 @@ def test_tool_policy_applies_to_lists_and_calls_and_counts_usage(tmp_path, monke
         tool_policy.set_global(net, 'claim_function', False)
     with pytest.raises(NetworkError):
         tool_policy.preset_disabled('unknown')
-    assert 'claim_function' not in tool_policy.preset_disabled('matching')
+    assert {'claim_function', 'function_brief', 'compile_patch', 'try_recipes'}.isdisjoint(tool_policy.preset_disabled('matching'))
     row = net.store.one('SELECT options FROM helpers WHERE project=? AND name=?', 'game', agent.name)
     assert json.loads(row['options'])['disabled_tools'] == []
 

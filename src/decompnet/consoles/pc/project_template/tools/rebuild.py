@@ -33,6 +33,7 @@ ADDR64, ADDR32, ADDR32NB, REL32_64, REL32_64_LAST = 1, 2, 3, 4, 9
 FUNCTION = 0x20  # a symbol's type when it's a function
 XBE_MARK = 0x28  # where an Xbox game's view says where its XBE is (decompdecomp's consoles/xbox/scratch.py pe_view)
 PADDING = b"\x90\xcc"  # what pads a function (Visual C++ 6's nops) or aligns the next one (the linker's int3)
+EH_CODE = ".text$x"  # the section Visual C++ puts a function's exception handler and unwind funclets in
 DATA_SYMBOL = re.compile(r"_?D_([0-9A-F]{8,16})")  # (_D_00402034 on 32-bit x86, D_140003000 on x64)
 # symbols the C runtime defines as numbers, not places: __except_list is the thread's exception handler chain, fs:[0],
 # which every function with C++ exception handling (/GX) reads and writes
@@ -185,7 +186,10 @@ def from_c(program: Program, obj: bytes, extents: dict[str, int]) -> dict[str, b
     for i, sec in enumerate(sections):
         defined = sorted((s[1], s[0]) for s in symbols if s and s[2] == i + 1 and s[3] & FUNCTION)
         for k, (value, name) in enumerate(defined):
-            if name in extents:
+            # a second definition of a name never replaces the first, unless the first is in .text$x (a function's
+            # exception handler and unwind funclets, which an older names.py gave the function's name): the
+            # function's own code is the one compared
+            if name in extents and (name not in mine or sections[mine[name][0] - 1]["name"] == EH_CODE != sec["name"]):
                 mine[name] = (i + 1, value, defined[k + 1][0] if k + 1 < len(defined) else sec["size"])
 
     def placed(section: int, offset: int) -> int | None:

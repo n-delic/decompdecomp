@@ -93,15 +93,16 @@ For PS2 Sony EE-GCC, run `brew install colima docker`, then choose **Prepare Lin
 Linux-only PS1 compilers need a Linux computer. Xcode Command Line Tools (`xcode-select --install`) are needed for some Mac tools.
 
 ## Start
-Type `decomp`, or open decompdecomp from your apps menu. It opens in its own window.
+Type `decomp`, or open decompdecomp from your apps menu. It opens in its own window (on a machine with no desktop, see
+**On a server** below).
 
 1. **Open a game.** Pick a ROM, a disc image or a program file of a game that you own. To try the app first, open Demo Quest 64. For an N64, PlayStation or
    PlayStation 2 game, the app offers to install that console's compilers first. Tick the box only if you accept the proprietary ones.
-2. **Start helper agents.** Click **Start agents**. Choose any API model (DeepSeek, OpenRouter, OpenAI, or a local model), or a CLI helper agent: Claude Code,
+2. **Start helper agents.** Click **Start agents**. Choose any API model (Anthropic, DeepSeek, OpenRouter, OpenAI, or a local model), or a CLI helper agent: Claude Code,
    Codex, Cursor Agent, Kimi Code, opencode, Antigravity CLI, ZCode CLI or Oh My Pi. Run several; they work on different functions at the same time.
-3. **Watch the map.** Each square is a function and turns green when it matches. The autopilot matches the easy functions at no cost before any helper agent
-   starts. For a difficult function with saved C, open its **Deep permuter** tab. Give a time and variant limit. It
-   tries local rewrites with the same compiler and byte check, saves each better result, and uses no AI tokens.
+3. **Watch the map.** Each square is a function and turns green when it matches. The autopilot matches the easy functions at no cost before
+   any helper agent starts. For a difficult function with saved C, open its **Deep permuter** tab. Give a time and variant limit. It tries local
+   rewrites with the same compiler and byte check, saves each better result, and uses no AI tokens.
 4. **Export.** Use **Export** in the project header. You get a decomp project that builds your game again, byte for byte.
 
 No whole game has been decompiled yet. The export uses matched C and assembly for the rest, so it still builds the game.
@@ -135,6 +136,10 @@ and no game files. Many other features are still gaps; encrypted SELF, PKG and P
 **From decomp.wtf or an older 1.0.x version.** decompdecomp reads the same `~/Decomp` folder and database. On Windows, copy the old
 `\\wsl.localhost\decomp-wtf\home\decomp\Decomp` folder to `%USERPROFILE%\Decomp`, with its hidden `.decomp` folder. Start your helper agents again after the
 first start.
+
+**On a server.** On a machine with no desktop, `decomp serve` runs the whole app (helper agents, autopilot, updates) in a
+terminal, with a text front end there and the full GUI in your own browser through an SSH tunnel. Run it inside `screen` or
+`tmux`. See [On a server](docs/GUIDE.md#on-a-server-decomp-serve) and [the TUI](docs/TUI.md).
 
 **Move to another computer.** Copy the whole `~/Decomp` folder, including the hidden `.decomp` folder. To move one project, copy its `progress/` folder or push
 its git repository, then choose **Open a saved project** with your own copy of the game.

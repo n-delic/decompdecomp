@@ -53,9 +53,9 @@ from capstone import x86
 
 from decompnet.hostenv import NO_WINDOW
 
-from ... import kits, toolchains
+from ... import kits, toolchains, wine
 from ...arch import x86 as x86_arch
-from ...forks.project import ForkError, ForkProject
+from ...forks.project import ForkError, ForkProject, mark_ninja_stale
 from . import debuginfo
 
 UNIT_BYTES = 0x1000
@@ -167,9 +167,43 @@ class PE:
     directories: int = 0  # where its optional header's data directories start, in the file
 
     def directory(self, number: int) -> tuple[int, int]:
-        """(address relative to the image base, size) of one of its data directories (EXPORTS, IMPORTS...)."""
-        return struct.unpack_from("<II", self.data, self.directories + DIRECTORY_BYTES * number) \
-            if self.directories else (0, 0)
+        """(address relative to the image base, size) of one of its data directories (EXPORTS, IMPORTS...); (0, 0),
+        as for a program without one, where the table would be past the end of the file."""
+        at = self.directories + DIRECTORY_BYTES * number
+        return struct.unpack_from("<II", self.data, at) \
+            if self.directories and at + DIRECTORY_BYTES <= len(self.data) else (0, 0)
+
+    @property
+    def fixed(self) -> bool:
+        """Linked /FIXED: its header says it has no base relocations (IMAGE_FILE_RELOCS_STRIPPED), so it can't move,
+        and a table it still has isn't read."""
+        return bool(struct.unpack_from("<H", self.data, _pe_header(self.data) + 4 + CHARACTERISTICS_AT)[0]
+                    & RELOCS_STRIPPED)
+
+    @functools.cached_property
+    def base_relocations(self) -> frozenset[int] | None:
+        """Where the program's base relocation table says an absolute address is: the address of each 32-bit field it
+        moves with the program (HIGHLOW) and of each 64-bit one (DIR64), which every DLL has, and most programs from
+        Visual C++ 2010 on (it made /DYNAMICBASE the default; 2008 turned it on for new projects), and _relocations
+        reads a function's code by. None: no table (a program built without relocations, as most games before then
+        were, or one that says it has none: fixed), so there an address in the code is only guessed to be one. Read
+        once per program: a big one's has hundreds of thousands of entries."""
+        rva, size = self.directory(BASE_RELOCATIONS)
+        at = self.offset(self.image_base + rva) if size else None
+        if at is None or self.fixed:
+            return None
+        end = min(at + size, len(self.data))  # (its blocks stay inside the size its directory gives, and the file)
+        fields: set[int] = set()
+        while at + RELOC_BLOCK_BYTES <= end:
+            page, length = struct.unpack_from("<II", self.data, at)
+            if length < RELOC_BLOCK_BYTES or at + length > end:  # (a broken table stops here)
+                break
+            count = (length - RELOC_BLOCK_BYTES) // 2
+            for entry in struct.unpack_from(f"<{count}H", self.data, at + RELOC_BLOCK_BYTES):
+                if entry >> 12 in (HIGHLOW, DIR64):
+                    fields.add(self.image_base + page + (entry & 0xFFF))
+            at += length
+        return frozenset(fields)
 
     def section_at(self, addr: int) -> Section | None:
         return next((s for s in self.sections if s.va <= addr < s.va + max(s.vsize, s.size)), None)
@@ -205,9 +239,23 @@ IMAGE_BASE_64_AT = 24
 DIRECTORIES_AT = {PE32_MAGIC: 96, PE32_PLUS_MAGIC: 112}
 DIRECTORY_BYTES = 8  # (address, size)
 EXPORTS, IMPORTS, EXCEPTIONS, BASE_RELOCATIONS = 0, 1, 3, 5  # the data directories this reads (EXCEPTIONS: .pdata)
+DEBUG = 6  # the debug directory, which debuginfo.codeview reads for the program's CodeView record
+# the base relocation table: blocks of a page's address relative to the image base, its size, and 16-bit entries (the
+# type in the top 4 bits, the offset in the page in the rest): HIGHLOW a 32-bit address, DIR64 a 64-bit one
+RELOC_BLOCK_BYTES, HIGHLOW, DIR64 = 8, 3, 10
 SECTION_HEADER_BYTES, SECTION_FLAGS_AT = 40, 36
 CODE_AND_EXECUTABLE = 0x20000020  # IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE
 PE_PROBE_BYTES, PE_HEADERS_BYTES = 0x1000, 0x200  # is_pe reads this much of a file, or the PE header and this much more
+LINKER_FIELDS_BYTES = 4  # the optional header's magic and linker version, which describe reads of any program
+# a program whose headers say more than the file holds: a download cut off, a damaged copy (headers_fit). Windows
+# runs some such (a hand-made 133-byte "tiny PE" whose data directories run past its end), but no game is one
+CUT_SHORT = ("its headers say more than the file holds, so it looks cut short or damaged: PC games start from the "
+             "game's own .exe, as its install put it")
+# an Xbox game's view (consoles/xbox/scratch.py pe_view) holds its XBE whole, and says in the DOS header where: "XBEH",
+# then its place and size in the view. In the XBE: the base address at 0x104, the section count and the section
+# headers' address at 0x11C, and 56-byte section headers (flags, address, VirtualSize...)
+XBE_MARK, XBE_MAGIC = 0x28, b"XBEH"
+XBE_BASE_AT, XBE_SECTIONS_AT, XBE_SECTION_BYTES = 0x104, 0x11C, 56
 # the import directory: 20-byte descriptors, each with a table of entries (a name's address, or an ordinal): 4 bytes
 # each in a 32-bit program, the ordinal flag their top bit; 8 bytes in a 64-bit one
 IMPORT_DESCRIPTOR_BYTES = 20
@@ -268,10 +316,29 @@ def is_pe(head: bytes) -> bool:
          struct.unpack_from("<H", head, at + OPTIONAL_HEADER_AT)[0]) in PE_KINDS
 
 
+def headers_fit(data: bytes) -> bool:
+    """Whether a Windows program's headers are in the file: the optional header (as long as the COFF header says, and
+    at least to the data directories this reads, EXPORTS to BASE_RELOCATIONS), then the section table. A program
+    cut short or damaged has headers that run past its end."""
+    at = _pe_header(data)
+    if at is None:
+        return False
+    count, opt_size = (struct.unpack_from("<H", data, at + field)[0]
+                       for field in (SECTION_COUNT_AT, OPTIONAL_HEADER_SIZE_AT))
+    opt = at + OPTIONAL_HEADER_AT
+    if opt + LINKER_FIELDS_BYTES > len(data):
+        return False
+    magic = struct.unpack_from("<H", data, opt)[0]
+    read = opt + DIRECTORIES_AT[magic] + DIRECTORY_BYTES * (BASE_RELOCATIONS + 1) if magic in DIRECTORIES_AT else 0
+    return max(opt + opt_size + SECTION_HEADER_BYTES * count, read) <= len(data)
+
+
 def read_pe(data: bytes) -> PE:
     at = _pe_header(data)
     if at is None or not is_pe(data[:max(PE_PROBE_BYTES, at + PE_HEADERS_BYTES)]):
         raise ForkError("this isn't a 32-bit or 64-bit x86 Windows program (.exe): PC games start from their .exe")
+    if not headers_fit(data):
+        raise ForkError(f"decompdecomp can't start this program: {CUT_SHORT}.")
     count, _, _, _, opt_size = struct.unpack_from("<HIIIH", data, at + SECTION_COUNT_AT)
     timestamp = struct.unpack_from("<I", data, at + TIMESTAMP_AT)[0]
     opt = at + OPTIONAL_HEADER_AT
@@ -286,10 +353,36 @@ def read_pe(data: bytes) -> PE:
         flags = struct.unpack_from("<I", data, header + SECTION_FLAGS_AT)[0]
         sections.append(Section(name.rstrip(b"\0").decode("latin-1"), base + va, vsize, offset,
                                 min(size, max(0, len(data) - offset)), bool(flags & CODE_AND_EXECUTABLE)))
+    xbe = _xbe_vsizes(data, count)  # (an Xbox game's view: each section as the XBE maps it, for loaded_size)
+    for s in sections:
+        if 0 < xbe.get(s.va, 0) < s.vsize:
+            s.vsize = xbe[s.va]
     pe = PE(data, base, image_size, base + entry_rva, timestamp, sections, x64=magic == PE32_PLUS_MAGIC,
             directories=opt + DIRECTORIES_AT[magic])
     pe.imports = _imports(pe)
     return pe
+
+
+def _xbe_vsizes(data: bytes, most: int) -> dict[int, int]:
+    """An Xbox game's view: the XBE's own VirtualSize of each of its sections, by address (empty for a Windows
+    program). The view writes each section's VirtualSize as at least its bytes in the file, and can't say less: its
+    bytes' SHA-1 is the game's identity. So the XBE inside it, kept whole, says how much of each the loader maps."""
+    if data[XBE_MARK:XBE_MARK + 4] != XBE_MAGIC or len(data) < XBE_MARK + 12:
+        return {}
+    at, size = struct.unpack_from("<II", data, XBE_MARK + 4)
+    xbe = data[at:at + size]
+    if len(xbe) < XBE_SECTIONS_AT + 8 or xbe[:4] != XBE_MAGIC:
+        return {}
+    base = struct.unpack_from("<I", xbe, XBE_BASE_AT)[0]
+    count, table = struct.unpack_from("<II", xbe, XBE_SECTIONS_AT)
+    out = {}
+    for number in range(min(count, most)):  # (no more than the view's own sections)
+        header = table - base + XBE_SECTION_BYTES * number
+        if header < 0 or header + 12 > len(xbe):
+            break
+        va, vsize = struct.unpack_from("<II", xbe, header + 4)
+        out[va] = vsize
+    return out
 
 
 def _imports(pe: PE) -> dict[int, str]:
@@ -356,6 +449,7 @@ class Build:
     compiled: int = 0  # every compiled file the Rich header counts
     wrapper: str | None = None  # the DRM or packer it's recognised by
     own: kits.OwnCompiler | None = None  # the user's own Visual C++ that builds it, when the packs' don't (own_copy)
+    damaged: bool = False  # its headers say more than the file holds (headers_fit): it looks cut short or damaged
 
     @property
     def compiler(self) -> str:
@@ -423,6 +517,8 @@ class Build:
     def blockers(self) -> list[str]:
         """Why decompdecomp can't start a project for this program, each with what it means: none, it can."""
         out = []
+        if self.damaged:
+            out.append(CUT_SHORT)
         if self.machine not in (X86, X64):
             out.append(f"it's a {self.machine} program, and decompdecomp starts PC games from 32-bit x86 and 64-bit "
                        "x64 ones, the processors Visual C++ games were built for")
@@ -453,15 +549,19 @@ class Build:
         elif self.own is None and (near := self.stand_in):
             bits = "64-bit " if self.x64 else ""
             year, theirs = VISUAL_STUDIO[self.version], f"{Build(self.machine, *near).compiler}{bits and ', 64-bit'}"
+            # (#278: the user's own copy of its version builds such a game, with the nearest build of it they have
+            # (own_copy), and only with the copy's compiler for the game's width: kits/visualcpp.py reads each)
+            own = (f"; or set up your own Visual C++ {year} copy with its {'64' if self.x64 else '32'}-bit compiler in "
+                   "Setup (the Visual C++ kit)")
             if self.newer_than_pack:
                 newest = "64-bit compiler decompdecomp has" if self.x64 else "decompdecomp has"
                 out.append(f"it was built with {self.compiler}, newer than any {newest}: it builds with {theirs}, and "
                            f"what {year}'s compiler generates differently won't match until decompdecomp has it "
-                           "(ROADMAP.md, Newer Windows games)")
+                           f"(ROADMAP.md, Newer Windows games){own}")
             elif _version_key(self.version)[0] != _version_key(near[0])[0]:
                 out.append(f"it was built with {self.compiler}, and decompdecomp has no {bits}Visual C++ {year} "
                            f"yet: it builds with {theirs}, the nearest it has, so little of it matches until {year}'s "
-                           "comes (ROADMAP.md, Newer Windows games)")
+                           f"comes (ROADMAP.md, Newer Windows games){own}")
         if self.whole_program:
             out.append(f"{self.whole_program} of its {self.compiled} compiled files were built with whole-program "
                        "optimisation (/GL): their functions can't match")
@@ -525,7 +625,7 @@ def is_windows_program(head: bytes) -> bool:
 def describe(data: bytes) -> Build:
     """What the program's headers say about how it was built: its processor, the Visual C++ that compiled most of it
     (the Rich header's compilers, counted by file; without one, the linker's version), how much of it was built for
-    link-time code generation, and the DRM or packer its sections show."""
+    link-time code generation, the DRM or packer its sections show, and whether its headers fit in the file."""
     at = _pe_header(data)
     if at is None:
         raise ForkError("this isn't a Windows program (.exe): PC games start from their .exe")
@@ -551,7 +651,8 @@ def describe(data: bytes) -> Build:
         version = max(by_version, key=by_version.get)
         number = max(k[1] for k in files if k[0] == version and files[k] * MAIN_BUILD_SHARE >= by_version[version])
     else:  # no Rich header (stripped, or a store's signature in its place): the linker's version names the toolset
-        major, minor = data[at + OPTIONAL_HEADER_AT + LINKER_VERSION_AT:at + OPTIONAL_HEADER_AT + LINKER_VERSION_AT + 2]
+        linker = data[at + OPTIONAL_HEADER_AT + LINKER_VERSION_AT:at + OPTIONAL_HEADER_AT + LINKER_VERSION_AT + 2]
+        major, minor = linker if len(linker) == 2 else (0, 0)  # (a file cut short before it: headers_fit says so)
         # (Visual C++ 2.x's linker is 2.5x, 4.x's 3.0 to 4.2, 5.0's 5.0; a Rich header began with 6.0's tools)
         version = {2: "2.0", 3: "4.0", 4: f"4.{min(minor // 10, 2)}", 5: "5.0", 6: "6.0",
                    7: "7.1" if minor >= 10 else "7.0"}.get(major, f"{major}.{minor // 10 if major == 14 else 0}")
@@ -567,7 +668,7 @@ def describe(data: bytes) -> Build:
     # (a copy of the user's own is read for the program's target, x86 or x64: kits/visualcpp.py reads both)
     machine = MACHINES.get(machine_id, f"machine type {machine_id:#x}")
     return Build(machine, version, number, whole, sum(files.values()), wrapper,
-                 own_copy(version, number, "x64" if machine == X64 else "x86"))
+                 own_copy(version, number, "x64" if machine == X64 else "x86"), not headers_fit(data))
 
 
 def program_compilers(data: bytes) -> list[tuple[str, int, str, bool]]:
@@ -641,6 +742,7 @@ MODULE_YEAR = 365 * 24 * 3600
 PLAUSIBLE_TIMESTAMPS = (788918400, 2208988800)  # 1995 to 2040: a build's time (reproducible builds hash it instead)
 RUNTIME, STAND_IN, MIDDLEWARE, PROTECTION, PLUGIN = "runtime", "stand-in", "middleware", "protection", "plugin"
 LATER, NO_ROOM, NOT_PROGRAM, OTHER_MACHINE = "later", "no room", "not a program", "other processor"
+DAMAGED = "damaged"
 # what's not the game's own, by the DLL's name: what Windows and Visual C++ install, what a wrapper or a fix replaces
 # (in a game's folder a ddraw.dll is dgVoodoo's or a widescreen fix's: the real one is Windows'), licensed middleware
 # (sound, video, physics, a store's SDK) and copy protection
@@ -669,6 +771,7 @@ LEFT_OUT = {
     LATER: "built a year or more after the program: a mod's, a fix's or a launcher's, not the game's own",
     NO_ROOM: "their addresses are the program's or another DLL's, and without base relocations they can't move",
     NOT_PROGRAM: "not 32-bit x86 or 64-bit x64 Windows programs decompdecomp reads",
+    DAMAGED: "cut short or damaged: their headers say more than the file holds",
     OTHER_MACHINE: "built for another processor than the program (a 32-bit DLL beside a 64-bit program, or the other "
                    "way): the game's program can't load them",
 }
@@ -790,6 +893,9 @@ def find_modules(game: Path, main: PE) -> tuple[list[Module], list[tuple[str, st
             left_out.append((rel.as_posix(), NOT_PROGRAM))
             continue
         built = describe(data)
+        if built.damaged:
+            left_out.append((rel.as_posix(), DAMAGED))
+            continue
         if blockers := built.blockers():
             left_out.append((rel.as_posix(), "; ".join(blockers)))
             continue
@@ -806,9 +912,7 @@ def find_modules(game: Path, main: PE) -> tuple[list[Module], list[tuple[str, st
         while (hit := _overlaps(base, pe.image_size, taken)) is not None:
             base = -(-hit[1] // DLL_GRANULARITY) * DLL_GRANULARITY
         if base != preferred:
-            flags = struct.unpack_from("<H", data, _pe_header(data) + 4 + CHARACTERISTICS_AT)[0]
-            relocations = pe.directory(BASE_RELOCATIONS)
-            if flags & RELOCS_STRIPPED or not relocations[1]:
+            if pe.fixed or not pe.directory(BASE_RELOCATIONS)[1]:
                 left_out.append((rel.as_posix(), NO_ROOM))
                 continue
             pe = read_pe(rebase(data, base))
@@ -1470,15 +1574,16 @@ def analyse(pe: PE, found: list[dict]) -> list[Function]:
     for r in found:
         s = pe.section_at(r["entry"])
         if r.get("thunk") and import_thunk(pe, r["entry"]) is None or s is None or not s.code or \
-                pe.offset(r["entry"]) is None:
-            continue  # (a thunk to one of the program's own functions: part of the code it's in, as Ghidra found it)
+                pe.offset(r["entry"]) is None or r["entry"] >= s.va + s.loaded_size:
+            continue  # (a thunk to one of the program's own functions: part of the code it's in, as Ghidra found it;
+            # and a row past what the loader maps, in the file's padding: no code)
         rows[r["entry"]] = r if not r.get("thunk") else {**r, "end": r["entry"] + THUNK_BYTES}
     # (an incrementally linked program's thunk table, _thunk_table_end: no function, nor are Ghidra's rows in it,
     # the thunks it didn't mark as thunks included)
-    tables = {sec.va: _thunk_table_end(pe, sec.va, sec.va + sec.size) for sec in pe.sections if sec.code}
+    tables = {sec.va: _thunk_table_end(pe, sec.va, sec.va + sec.loaded_size) for sec in pe.sections if sec.code}
     rows = {a: r for a, r in rows.items() if not _in_table(tables, a)}
     for sec in pe.sections:  # code before the first function of a section is looked for as gaps after one are
-        first = min((s for s in rows if sec.va <= s < sec.va + sec.size), default=None)
+        first = min((s for s in rows if sec.va <= s < sec.va + sec.loaded_size), default=None)
         begin = tables.get(sec.va, sec.va)  # (from after its thunk table)
         if sec.code and first is not None and (rest := pe.read(begin, first - begin).lstrip(b"\x90\xcc\x00")):
             if rest.strip(b"\x90\xcc\x00"):
@@ -1490,7 +1595,7 @@ def analyse(pe: PE, found: list[dict]) -> list[Function]:
     while i < len(starts):
         start = starts[i]
         sec = pe.section_at(start)
-        limit = min(starts[i + 1] if i + 1 < len(starts) else sec.va + sec.size, sec.va + sec.size)
+        limit = min(starts[i + 1] if i + 1 < len(starts) else sec.va + sec.loaded_size, sec.va + sec.loaded_size)
         code_end = _code_end(md, pe, start, max(start + 1, min(rows[start].get("end", limit), limit)), limit)
         code_end, end, entries = _tables(md, pe, start, code_end, limit)
         if traps and end == code_end < limit and pe.read(end, 1) == b"\xcc" and \
@@ -1506,8 +1611,9 @@ def analyse(pe: PE, found: list[dict]) -> list[Function]:
             starts.insert(i + 1, missed)
             limit = missed
             gap = pe.read(end, limit - end)
-        if gap and gap.strip(b"\x90") == b"":
-            end = limit  # Visual C++ 6's own padding: part of the compiled function's section too
+        if gap and gap.strip(b"\x90") == b"" and i + 1 < len(starts):
+            end = limit  # Visual C++ 6's own padding: part of the compiled function's section too, when a function
+            # follows (the program's last keeps its own end, which the moved DLL's reanalysis test expects)
         extents[start] = (code_end, end, entries)
         i += 1
 
@@ -1562,13 +1668,23 @@ def _missed(md, at: int, rest: bytes) -> dict:
     return {"entry": at, "end": at + body, "name": "", "source": "DEFAULT", "purge": 0, "convention": "__cdecl"}
 
 
+def _address(pe: PE, table: frozenset[int] | None, field: int, value: int) -> bool:
+    """Whether the 4 bytes of a program's code at `field` hold `value` as an address: its base relocation table says
+    so (PE.base_relocations: exactly the fields it lists, so a constant that happens to fall in the image isn't one
+    and an address a mask or another function's code holds is); a program built without relocations has none (None),
+    and there a value inside the image is taken for one."""
+    return field in table if table is not None else pe.contains(value)
+
+
 def _relocations(md, pe: PE, start: int, code_end: int, end: int, entries: list[int],
                  names: dict[int, str]) -> list[tuple[int, int, str | None, int]]:
     """The relocations of the function from `start` to `end` (its code up to `code_end`, then its jump tables, whose
     entries are at `entries`): what its code says about addresses outside it, by the symbols `names` gives
-    functions' addresses."""
+    functions' addresses. An operand's absolute address is one where the program's base relocation table lists it
+    (every DLL, and most programs from Visual C++ 2010 on); without a table it's guessed from the image's range."""
     if pe.x64:
         return _relocations_x64(md, pe, start, code_end, end, entries, names)
+    table = pe.base_relocations
 
     def symbol(addr: int) -> tuple[str | None, int]:
         if start <= addr < end:
@@ -1591,11 +1707,15 @@ def _relocations(md, pe: PE, start: int, code_end: int, end: int, entries: list[
                 relocs.append((at + ins.size - 4, REL32, name, 0))
             continue
         for op in ins.operands:
-            if op.type == x86.X86_OP_MEM and ins.disp_size == 4 and pe.contains(op.mem.disp & 0xFFFFFFFF):
+            if op.type == x86.X86_OP_MEM and ins.disp_size == 4 and \
+                    _address(pe, table, ins.address + ins.disp_offset, op.mem.disp & 0xFFFFFFFF):
                 name, addend = symbol(op.mem.disp & 0xFFFFFFFF)
                 relocs.append((at + ins.disp_offset, DIR32, name, addend))
-            elif op.type == x86.X86_OP_IMM and ins.imm_size == 4 and pe.contains(op.imm & 0xFFFFFFFF) \
-                    and ins.id not in _MASKS and not _mid_code(pe, op.imm & 0xFFFFFFFF, names, start, end):
+            elif op.type == x86.X86_OP_IMM and ins.imm_size == 4 and \
+                    _address(pe, table, ins.address + ins.imm_offset, op.imm & 0xFFFFFFFF) and \
+                    (table is not None or ins.id not in _MASKS and not _mid_code(pe, op.imm & 0xFFFFFFFF, names, start, end)):
+                # (guessed addresses only: a mask's immediate is a number even when it equals one, and so is one
+                # inside another function's code; the table needs no such guess)
                 name, addend = symbol(op.imm & 0xFFFFFFFF)
                 relocs.append((at + ins.imm_offset, DIR32, name, addend))
     for off in sorted(set(entries)):  # a table two jumps go through is found twice (an x86 game has such switches)
@@ -1609,6 +1729,7 @@ def _relocations_x64(md, pe: PE, start: int, code_end: int, end: int, entries: l
     REL32_1 to REL32_5 when an immediate follows), addresses relative to the image base read through __ImageBase
     (ADDR32NB: a jump table, an array), 64-bit and 32-bit absolute addresses (ADDR64, ADDR32), and its jump tables'
     entries (ADDR32NB, to its own code)."""
+    table = pe.base_relocations
 
     def symbol(addr: int) -> tuple[str | None, int]:
         if start <= addr < end:
@@ -1639,10 +1760,11 @@ def _relocations_x64(md, pe: PE, start: int, code_end: int, end: int, entries: l
                 name, addend = symbol(pe.image_base + (op.mem.disp & 0xFFFFFFFF))
                 relocs.append((at + ins.disp_offset, ADDR32NB, name, addend))
             elif op.type == x86.X86_OP_MEM and not op.mem.base and ins.disp_size == 4 and \
-                    pe.contains(op.mem.disp & 0xFFFFFFFF):  # (an image below 4 GB: absolute addresses)
-                name, addend = symbol(op.mem.disp & 0xFFFFFFFF)
+                    _address(pe, table, ins.address + ins.disp_offset, op.mem.disp & 0xFFFFFFFF):
+                name, addend = symbol(op.mem.disp & 0xFFFFFFFF)  # (an image below 4 GB: absolute addresses)
                 relocs.append((at + ins.disp_offset, ADDR32, name, addend))
-            elif op.type == x86.X86_OP_IMM and ins.imm_size in (4, 8) and pe.contains(op.imm & 0xFFFFFFFFFFFFFFFF):
+            elif op.type == x86.X86_OP_IMM and ins.imm_size in (4, 8) and \
+                    _address(pe, table, ins.address + ins.imm_offset, op.imm & 0xFFFFFFFFFFFFFFFF):
                 name, addend = symbol(op.imm & 0xFFFFFFFFFFFFFFFF)
                 relocs.append((at + ins.imm_offset, ADDR64 if ins.imm_size == 8 else ADDR32, name, addend))
         _image_base_registers(ins, pe, held)  # (after its operands: they read the registers as they were)
@@ -1916,6 +2038,7 @@ def _source_units(functions: list[Function], pe: PE | None, sources: dict[int, s
 
     starts = sorted(sources)
     keys: dict[str, str] = {}
+    taken: set[str] = set()
     out: dict[str, list[Function]] = {}
     rest = []
     for fn in functions:
@@ -1927,12 +2050,27 @@ def _source_units(functions: list[Function], pe: PE | None, sources: dict[int, s
         if source not in keys:
             stem = re.sub(r"[^A-Za-z0-9_]", "_", source.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]) or "unit"
             key, n = stem, 2
-            while key in keys.values() or re.fullmatch(r"text_[0-9A-F]{8,16}", key):
+            while _unit_taken(key, taken):
                 key, n = f"{stem}_{n}", n + 1
             keys[source] = key
+            taken.add(key.casefold())
         out.setdefault(keys[source], []).append(fn)
     out.update(units(rest, pe))
     return dict(sorted(out.items(), key=lambda unit: unit[1][0].addr))
+
+
+# Names Windows keeps for devices: a file named con.cpp or Com1.obj can't be made there, whatever its case.
+RESERVED_NAMES = frozenset({"con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)),
+                            *(f"lpt{n}" for n in range(1, 10))})
+
+
+def _unit_taken(key: str, taken: set[str]) -> bool:
+    """Whether a source file's unit can't be named `key`: another file has it (`taken`, casefolded, because macOS's and
+    Windows' file systems ignore case, so Util and util would write the same src/auto/Util.cpp and Util.obj), it's
+    a name Windows keeps for a device, or it looks like the name of a file without debug information (text_<address>,
+    any case)."""
+    folded = key.casefold()
+    return folded in taken or folded in RESERVED_NAMES or re.fullmatch(r"text_[0-9a-f]{8,16}", folded) is not None
 
 
 def _entry(pe: PE, f: Function) -> dict:
@@ -2265,7 +2403,8 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
         new += fresh
     new = sorted([f for f in new if not any(f.addr < k.addr + k.size and k.addr < f.addr + f.size for k in kept)]
                  + kept, key=lambda f: f.addr)
-    if [(f.addr, f.size, f.name) for f in new] == [(f.addr, f.size, f.name) for f in old]:
+    # (relocations too: the same extents can be read with other relocations, as by the base relocation table)
+    if [(f.addr, f.size, f.name, f.relocs) for f in new] == [(f.addr, f.size, f.name, f.relocs) for f in old]:
         return None
     spans = [(fns[0]["addr"], fns[-1]["addr"] + fns[-1]["size"], unit) for unit, fns in info["units"].items() if fns]
     stay = {id(f) for f in kept}
@@ -2291,9 +2430,11 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
     _save_functions(path, info, pes, new)
     mark_exception_stubs(root, version)
     name_import_thunks(root, version, keep)
-    before = {(f.addr, f.size) for f in old}
+    before = {(f.addr, f.size): f.relocs for f in old}
     changed = sum((f.addr, f.size) not in before for f in new)
+    relocated = sum(before.get((f.addr, f.size), f.relocs) != f.relocs for f in new)
     return (f"{len(new):,} functions (it had {len(old):,}), {changed:,} of them new or with another extent"
+            + (f", {relocated:,} with other relocations" if relocated else "")
             + (f", {len(added)} new source files" if added else "")
             + f"; its {sum(f.name in keep for f in kept)} matched functions kept")
 
@@ -2305,10 +2446,11 @@ def _source(root: Path, unit: str) -> str:
         else cpp.with_suffix(".c").as_posix()
 
 
-def split_unit(root: Path, version: str, source: str, at: str, new: str) -> dict:
+def split_unit(root: Path, version: str, source: str, at: str, new: str, keep: set[str] = frozenset()) -> dict:
     """Divide `source`'s unit in functions.json at function `at` (its symbol): it and the functions after it go to
-    `new`'s (src/auto/<unit>.cpp), right after it, with the file's compiler (file_compilers.json). Returns each
-    config file changed, with what it held before."""
+    `new`'s (src/auto/<unit>.cpp), right after it, with the file's compiler (file_compilers.json) and its flags
+    (file_flags.json), /Oy- as the functions moved say (split_flags). `keep`: the matched functions (their symbols).
+    Returns each config file changed, with what it held before."""
     path = root / "config" / version / "functions.json"
     text = path.read_text(encoding="utf-8")
     info = json.loads(text)
@@ -2326,6 +2468,10 @@ def split_unit(root: Path, version: str, source: str, at: str, new: str) -> dict
     if at not in names[1:]:
         raise ForkError(f"{at} isn't one of {source}'s functions after its first")
     k = names.index(at)
+    flags = flags_file(root, version)
+    extra = file_flags(root, version)
+    moved = info["units"][unit][k:]
+    wanted = split_flags(root, info, unit, moved, extra.get(source, []), keep) if flags.exists() else []
     units = {}
     for u, fns in info["units"].items():
         units[u] = fns[:k] if u == unit else fns
@@ -2337,7 +2483,39 @@ def split_unit(root: Path, version: str, source: str, at: str, new: str) -> dict
     if source in (own := file_compilers(root, version)):
         saved[compilers] = compilers.read_text(encoding="utf-8")
         _write_compilers(compilers, {**own, new: own[source]})
+    if wanted:  # (none: the new file builds with the project's flags, and needs no line)
+        saved[flags] = flags.read_text(encoding="utf-8")
+        _write_compilers(flags, {**extra, new: wanted})
     return saved
+
+
+def split_flags(root: Path, info: dict, unit: str, moved: list[dict], flags: list[str],
+                keep: set[str] = frozenset()) -> list[str]:
+    """The flags a file split off `unit` builds with: `flags` (its source's), with /Oy- as the functions `moved` say
+    (keeps_frames). A new file without its source's /Oy- built its open functions that keep a frame without it, and
+    none could match; one given /Oy- when its functions keep none (a tail of another original file's functions)
+    can't match them either. Where nothing says, the source's flags: a matched function among `moved` (`keep`: it
+    matches with them), the program not in the project, functions that don't say (all small, or with handlers), a
+    64-bit program (x64 has no /Oy)."""
+    # (files split off before split_flags got no flags at all, and keep none: ROADMAP.md, "Files split off before
+    # split_file kept their flags", until an analysis step repairs them)
+    # shortcut: one file has one set of flags, so a tail holding a matched function keeps the source's though its
+    # open functions keep no frame (another original file's, after the matched one); split_file again before them
+    # gives them their own, and search_flags tries one without /Oy-. Choosing per function needs per-function flags
+    if keep & {fn["name"] for fn in moved}:
+        return list(flags)
+    try:
+        pe = programs(root, info)[unit_module(unit)]
+    except (OSError, KeyError, ValueError):  # (the user's copy not in the project yet)
+        return list(flags)
+    if pe.x64:
+        return list(flags)
+    frames = keeps_frames(pe, [Function(fn["addr"], fn["size"], fn["name"], [], unit) for fn in moved
+                               if not fn.get("generated")])
+    if frames is None:
+        return list(flags)
+    rest = [f for f in flags if f != FRAME_FLAG]
+    return [*rest, FRAME_FLAG] if frames else rest
 
 
 def compilers_file(root: Path, version: str) -> Path:
@@ -2356,6 +2534,8 @@ def _write_compilers(path: Path, found: dict[str, str]) -> None:
     tmp = path.with_suffix(".tmp")  # a build reading it meanwhile sees the old map or the new one, never half
     tmp.write_text(json.dumps(dict(sorted(found.items())), indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
+    if len(path.parents) > 2:
+        mark_ninja_stale(path.parents[2], path)
 
 
 def set_file_compiler(root: Path, version: str, source: str, compiler: str, default: str) -> None:
@@ -2386,6 +2566,7 @@ def set_own_compiler(root: Path, manifest: dict, compiler: str, sources: list[st
     cfg = root / "tools" / "configure.py"
     cfg.write_text(re.sub(r'^MSVC_VERSION = "[^"]*"', f'MSVC_VERSION = "{new}"', cfg.read_text(encoding="utf-8"),
                           count=1, flags=re.M), encoding="utf-8")
+    mark_ninja_stale(root, path, cfg)
     (root / ".decomp.wtf.json").write_text(json.dumps({**manifest, "compiler": compiler}, indent=2), encoding="utf-8")
     return [path.relative_to(root).as_posix(), "tools/configure.py", ".decomp.wtf.json"]
 
@@ -2597,6 +2778,42 @@ def own_versions(args: list[str]) -> set[str]:
     return {args[i + 1].split("=", 1)[0] for i, a in enumerate(args[:-1]) if a == "--own"}
 
 
+def dll_own(module: Module, compiler: str, args: list[str]) -> bool:
+    """Whether the files of one of the game's DLLs build with a compiler of the user's own: the DLL was built with
+    another Visual C++ than the program's, and the user has a copy of that one (create gives its files that one)."""
+    return module.built.pack_version != compiler and module.built.pack_version in own_versions(args)
+
+
+def wine_compilers(compiler: str, own: bool, modules: list[Module],
+                   args: list[str]) -> list[tuple[str, kits.OwnCompiler]]:
+    """The compilers of the user's own that a project builds with through wine, each with what builds with it: the
+    program's, and the game's DLLs' that build with a copy of their own (dll_own). A copy runs through wine when its
+    kit says (OwnCompiler.runner: Visual C++ 2015 and newer, and a 64-bit-hosted cl.exe), as a pack's does."""
+    # (a DLL's copy is the one describe found for it, Build.own: the user's copies aren't read again for it)
+    builds = [("this game", kits.own_compiler(compiler))] if own else []
+    builds += [("the game's DLL " + m.rel, m.built.own) for m in modules if dll_own(m, compiler, args)]
+    return [(whose, c) for whose, c in builds if c is not None and c.runner == "wine"]
+
+
+def check_wine(through: list[tuple[str, kits.OwnCompiler]], log) -> None:
+    """A project that builds with a compiler of the user's own that wine runs gets what a pack's does when it's
+    installed (toolchains._install). A copy had neither, as Setup only records its folder: without wine the import ran
+    Ghidra over the whole game for minutes and stopped at the first build's cl.exe (compile.py's wine_setup); with
+    wine and no pack that needs it, nothing had made the app's prefix, so the first build's cl.exes all started wine
+    on an empty one at once, racing wine's own first run (a slow computer: compile.py's timeout). So wine's lack is
+    said before Ghidra installs or runs, and the prefix is made once, here. `through`: what builds with each
+    (wine_compilers), for the error. Windows runs the compilers itself: nothing is checked there."""
+    if not through or not wine.needed():
+        return
+    whose, compiler = through[0]
+    if problem := wine.problem("it"):
+        raise ForkError(f"{whose} builds with {compiler.name}, which needs what this computer lacks: {problem}")
+    try:
+        wine.prepare(log=lambda line: log(line.strip()))  # (its line is indented for a pack's install log)
+    except RuntimeError as error:
+        raise ForkError(f"{whose} builds with {compiler.name}, which runs through wine, and {error}") from None
+
+
 TYPES_H = """/* Basic types for this decompilation (32-bit x86, Visual C++, written in C++). Agents add structs, classes and
  * prototypes here or in new headers next to it.
  *
@@ -2746,7 +2963,7 @@ def _named_data(root: Path, manifest: dict, name: str) -> str | None:
 
 def read_data(root: Path, manifest: dict, name: str, length: int = READ_DEFAULT_BYTES) -> str:
     """What read_data shows on a PC project: the bytes at a D_<address> (or any address) in the user's copy, the
-    addresses its words point to, and a string or floats when it reads as one."""
+    addresses its words point to (in any of the game's programs), and a string or floats when it reads as one."""
     m = re.fullmatch(r"_?D_([0-9A-Fa-f]{8,16})|(?:0x)?([0-9A-Fa-f]{6,16})", name)
     real = None
     if m is None and (key := _named_data(root, manifest, name)) is not None:  # a real name given since
@@ -2771,8 +2988,9 @@ def read_data(root: Path, manifest: dict, name: str, length: int = READ_DEFAULT_
         out.append(f"  +0x{i:03X}: {chunk.hex(' '):<47}  {''.join(chr(c) if c in PRINTABLE else '.' for c in chunk)}")
     words = [w for (w,) in struct.iter_unpack("<I", data[:len(data) // 4 * 4])]
     width, form = (8, "<Q") if pe.x64 else (4, "<I")  # (a 64-bit program's pointers are 8 bytes)
+    every = _programs_of(root, manifest)  # (a pointer from the .exe into a game's DLL, or back, is one too)
     ptrs = [(width * i, w) for i, (w,) in enumerate(struct.iter_unpack(form, data[:len(data) // width * width]))
-            if pe.contains(w)]
+            if any(p.contains(w) for p in every)]
     if ptrs:
         out.append("pointers in it: " + ", ".join(f"+0x{at:X} -> 0x{w:08X}" for at, w in ptrs[:POINTERS_SHOWN]))
     floats = [struct.unpack("<f", struct.pack("<I", w))[0] for w in words[:FLOATS_SHOWN]]
@@ -2925,13 +3143,16 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     if not own and (problem := toolchains.runtime_error(pack)):  # (2017's runs through wine off Windows)
         raise ForkError(f"this game builds with Visual C++ {compiler}, which needs what this computer lacks: {problem}")
     args = args or tool_args()
-    ensure_ghidra(log)
     pe = read_pe(game.read_bytes())
     modules, left_out = find_modules(game, pe)
-    if modules or left_out:
+    if modules or left_out:  # (before check_wine: its error may name one of them)
         log(f"the game's own DLLs beside {game.name}: {', '.join(m.rel for m in modules) or 'none'}")
     for line in left_out_lines(left_out):
         log(line)
+    # (the program's and its DLLs' compilers of the user's own that wine runs: wine's lack is said and the app's
+    # prefix made before Ghidra is installed or run, as a pack's are before it's downloaded and when it's installed)
+    check_wine(wine_compilers(compiler, own, modules, args), log)
+    ensure_ghidra(log)
     log(f"analysing {game.name} with Ghidra (finds every function; a big game takes a few minutes)")
     found = ghidra.functions(game)
     if not found:
@@ -2945,7 +3166,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     log(f"{sum(map(len, groups.values()))} functions; {info['compiler_why']}: Visual C++ {compiler}")
     plan = plan(pe, [f for fns in groups.values() for f in fns]) if plan is not None else {}
     cl_flags = plan.get("cl_flags", cl_flags)
-    pes, own = {"": pe}, {}
+    pes, file_compilers = {"": pe}, {}
     debugs = [debug.info] if debug is not None else []
     real = debug_names(debug.info, [f for fns in groups.values() for f in fns]) if debug is not None else {}
     taken = {re.sub(r"^[_@]|@\d+$", "", f.name) for fns in groups.values() for f in fns} | set(real.values())
@@ -2983,8 +3204,8 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
                 named += key.startswith("func_")
         version_of = m.built.pack_version
         if version_of != compiler:  # a DLL built by another Visual C++ than the program builds with its own
-            if version_of in own_versions(args) or (toolchains.path(compiler_pack(version_of)) / version_of).is_dir():
-                own.update({f"src/auto/{u}.cpp": version_of for u in made})
+            if dll_own(m, compiler, args) or (toolchains.path(compiler_pack(version_of)) / version_of).is_dir():
+                file_compilers.update({f"src/auto/{u}.cpp": version_of for u in made})
             else:
                 log(f"{m.rel} was built with {m.built.compiler}: its files build with Visual C++ {compiler} until "
                     f"{toolchains.get(compiler_pack(version_of)).name} is installed (Setup), then with try_compiler")
@@ -3026,7 +3247,8 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
             debugs[0].functions.update(more.functions)
             debugs[0].header = debugs[0].header or more.header
         write_debug(root, version, debugs[0])
-    _write_compilers(compilers_file(root, version), own)  # (the DLLs built by another Visual C++; the rest: its own)
+    # (the DLLs built by another Visual C++; the rest: its own)
+    _write_compilers(compilers_file(root, version), file_compilers)
     _write_compilers(flags_file(root, version), {})  # (set_frame_flags below: once the thunks are functions)
     if stubs := mark_exception_stubs(root, version):
         log(f"{stubs} of them are exception-handling code Visual C++ makes from the function they belong to: set aside")

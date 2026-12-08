@@ -1,3 +1,4 @@
+import platform
 import shutil
 import sys
 from pathlib import Path
@@ -11,8 +12,10 @@ from .handmade import import_project
 from .solutions import SOLUTIONS, WRONG_CLAMP
 
 DEMO = Path(__file__).resolve().parent.parent / "projects" / "demo"
-# projects/demo is a toy x86-64 game built with the computer's own gcc into ELF objects: Linux only
-HOST_GCC = sys.platform == "linux" and shutil.which("gcc") is not None
+# projects/demo is a toy x86-64 game built with the computer's own gcc into ELF objects: Linux only, on an x86-64
+# PC (an ARM computer's gcc makes ARM64 objects, which decompdecomp doesn't read)
+HOST_GCC = (sys.platform == "linux" and platform.machine().lower() in ("x86_64", "amd64")
+            and shutil.which("gcc") is not None)
 needs_host_gcc = pytest.mark.skipif(not HOST_GCC, reason="projects/demo needs a Linux gcc (x86-64 ELF)")
 
 

@@ -171,7 +171,10 @@ def test_forced_build_never_removes_original_or_aliased_files(rig, alias, tmp_pa
     else:
         rig.base.unlink()
         if alias == 'symlink':
-            rig.base.symlink_to(rig.target)
+            try:
+                rig.base.symlink_to(rig.target)
+            except OSError as exc:
+                pytest.skip(f"Cannot create symlinks: {exc}")
         else:
             import os
             os.link(rig.target, rig.base)
@@ -415,6 +418,7 @@ def test_apply_releases_the_batch_before_rechecking_the_winner(rig, monkeypatch)
 
 
 def test_briefs_take_only_read_locks(rig, monkeypatch):
+    rig.unit.complete, rig.state.linked = True, True
     snapshot = compile_tools.snapshot
     def check(*args):
         tree = rig.engine._tree(rig.proj)
@@ -525,3 +529,36 @@ def test_a_recipe_name_is_one_line(rig):
     batch = [{'name': 'x\nApplying y through the normal judge:', 'edits': [{'old': '+ 1', 'new': '+ 2'}]}]
     with pytest.raises(NetworkError, match='single lines'):
         compile_tools.try_recipes(rig.net, rig.agent, 'test', 'work', revision(rig), batch)
+
+
+def test_dtk_link_regeneration_preserves_revision(rig):
+    (rig.root / 'configure.py').touch()
+    config = rig.root / 'config/version/config.yml'
+    config.parent.mkdir(parents=True)
+    config.touch()
+    ninja = rig.root / 'build.ninja'
+    ninja.write_text('build game: link orig/unit.o')
+    before = revision(rig)
+    objdiff = rig.root / 'objdiff.json'
+    data = json.loads(objdiff.read_text())
+    data['units'][0]['metadata']['complete'] = True
+    objdiff.write_text(json.dumps(data))
+    ninja.write_text('build game: link build/unit.o')
+    assert revision(rig) == before
+    config.write_text('version: changed')
+    assert revision(rig) != before
+
+
+def test_preview_locks_every_unit_sharing_source(rig, monkeypatch):
+    objdiff = rig.root / 'objdiff.json'
+    data = json.loads(objdiff.read_text())
+    data['units'].append(data['units'][0] | {'name': 'second'})
+    objdiff.write_text(json.dumps(data))
+    acquired = []
+    lock = rig.engine._unit_lock
+    def record(proj, name):
+        acquired.append(name)
+        return lock(proj, name)
+    monkeypatch.setattr(rig.engine, '_unit_lock', record)
+    with compile_tools._locked(rig.engine, 'test', 'work'):
+        assert acquired == ['second', 'unit']

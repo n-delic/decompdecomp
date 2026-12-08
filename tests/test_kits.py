@@ -169,8 +169,8 @@ def test_visual_cpp_is_recognised_in_its_layouts_and_run_by_the_right_runner(tmp
 
 
 @pytest.mark.parametrize("layout,c2,runner", [
-    ("VC/bin/x86_amd64", "9.0.30729.1", "wibo"),  # 2008 x64 cross: a 32-bit-hosted cl.exe wibo runs
-    ("VC/bin/amd64", "9.0.30729.1", "wine"),  # 2008 x64 native: a 64-bit-hosted cl.exe needs wine
+    ("VC/bin/x86_amd64", "15.0.30729.1", "wibo"),  # 2008 x64 cross: a 32-bit-hosted cl.exe wibo runs
+    ("VC/bin/amd64", "15.0.30729.1", "wine"),  # 2008 x64 native: a 64-bit-hosted cl.exe needs wine
     ("VC/Tools/MSVC/14.16.27023/bin/Hostx64/x64", "19.16.27023.0", "wine"),  # 2017 native x64
     ("VC/Tools/MSVC/14.16.27023/bin/Hostx86/x64", "19.16.27023.0", "wine")])  # 2017 cross (32-bit host) but 2015+
 def test_visual_cpp_x64_runner_follows_the_host_not_the_target(tmp_path, layout, c2, runner):
@@ -185,11 +185,38 @@ def test_an_x64_only_copy_is_offered_and_verified_on_any_platform(tmp_path, monk
     yield an own-...-x64 compiler, and verify() must never give a runner/platform ("wibo can't run") reason.
     compilers() and verify() don't branch on the platform, so a Windows user is not refused either."""
     monkeypatch.setattr("sys.platform", here)
-    copy = make_vc(tmp_path / "vs", "9.0.30729.1", "VC/bin/amd64")
+    copy = make_vc(tmp_path / "vs", "15.0.30729.1", "VC/bin/amd64")
     kit = kits.get("visualcpp")
     x64 = [c for c in kit.compilers(copy.resolve()) if c.version.endswith("-x64")]
-    assert len(x64) == 1 and x64[0].build == "9.0.30729.1"  # offered, not refused
-    assert kit.verify(copy.resolve()) == "Visual C++ 9.0.30729.1"  # the build name, no platform/runner reason
+    assert len(x64) == 1 and x64[0].build == "15.0.30729.1"  # offered, not refused
+    assert kit.verify(copy.resolve()) == "Visual C++ 15.0.30729.1"  # the build name, no platform/runner reason
+
+
+@pytest.mark.parametrize("here", ["linux", "win32"])
+def test_setup_says_when_a_copy_has_no_64_bit_compiler(tmp_path, monkeypatch, here):
+    """#278: the reporter's 2005 copy has VC/bin/cl.exe but no x86_amd64 or amd64 folder, so a 64-bit game builds
+    with the 2017 pack's compiler. Setup says so when the copy is added, the same on every platform."""
+    monkeypatch.setattr("sys.platform", here)
+    kit = kits.get("visualcpp")
+    x86_only = make_vc(tmp_path / "vs2005", "14.0.50727.42", "VC/bin")
+    said = kit.verify(x86_only)
+    assert said.startswith("Visual C++ 14.0.50727.42; it has no 64-bit compiler")
+    assert "64-bit games can't use it" in said
+    assert "bin/x86_amd64" in said and "wibo" not in said and "wine" not in said
+    for x64 in ("VC/bin/x86_amd64", "VC/bin/amd64"):  # (the same copy with its x64 compilers: nothing to say)
+        both = make_vc(tmp_path / x64.replace("/", "-"), "14.0.50727.42", "VC/bin")
+        make_vc(both.parent, "14.0.50727.42", x64)
+        assert kit.verify(both) == "Visual C++ 14.0.50727.42"
+    unread = make_vc(tmp_path / "vs2005-unread", "14.0.50727.42", "VC/bin")  # (an x64 c2.dll with no version:
+    (unread / "bin" / "x86_amd64").mkdir()  # compilers() can't read it, so no 64-bit compiler, and Setup says why)
+    (unread / "bin" / "x86_amd64" / "cl.exe").write_bytes(b"")
+    (unread / "bin" / "x86_amd64" / "c2.dll").write_bytes(b"")
+    assert not any(c.version.endswith("-x64") for c in kit.compilers(unread))
+    said = kit.verify(unread)
+    assert "its 64-bit compiler (bin/x86_amd64) has a c2.dll with no version resource" in said
+    assert "64-bit games can't use it" in said
+    vc6 = make_vc(tmp_path / "vs6", "12.0.8168.0", "VC98/bin")  # (before 2005 Microsoft had no 64-bit compiler)
+    assert kit.verify(vc6) == "Visual C++ 12.0.8168.0"
 
 
 def _pc_compile_module():
@@ -214,6 +241,19 @@ def test_a_cross_hosted_cl_puts_its_mspdb_folder_and_common7_on_the_path(tmp_pat
     assert str(bin_) in dirs and str(tmp_path / "Common7" / "IDE") in dirs
     (bin_ / "x86_amd64" / "mspdb80.dll").write_bytes(b"")  # now beside cl.exe: nothing to add
     assert mod._dll_dirs(str(bin_ / "x86_amd64" / "cl.exe")) == []
+
+
+def test_a_cross_hosted_cl_gets_its_dll_folders_on_path_on_windows_and_winepath_elsewhere():
+    """On Windows cl.exe runs by itself (configure.py's runner) and Windows finds its DLLs on PATH, not WINEPATH: a
+    2005-2013 x86_amd64 cross compiler's mspdb*.dll in the parent bin needs that folder at the front of PATH."""
+    mod = _pc_compile_module()
+    dirs = [r"C:\VS9\VC\bin", r"C:\VS9\Common7\IDE"]
+    env = mod._with_dll_dirs({"PATH": r"C:\Windows\system32", "OTHER": "kept"}, dirs, "win32")
+    assert env == {"PATH": r"C:\VS9\VC\bin;C:\VS9\Common7\IDE;C:\Windows\system32", "OTHER": "kept"}
+    assert mod._with_dll_dirs({}, dirs, "win32") == {"PATH": r"C:\VS9\VC\bin;C:\VS9\Common7\IDE"}
+    dirs = ["/vs9/VC/bin", "/vs9/Common7/IDE"]
+    env = mod._with_dll_dirs({"PATH": "/usr/bin", "WINEPATH": r"C:\x"}, dirs, "darwin")
+    assert env == {"PATH": "/usr/bin", "WINEPATH": r"Z:\vs9\VC\bin;Z:\vs9\Common7\IDE;C:\x"}
 
 
 def test_the_installed_vc9_cross_cl_finds_its_mspdb_in_the_parent_bin():
@@ -278,7 +318,8 @@ def test_a_2017_copy_finds_the_windows_sdk_beside_it_and_says_when_it_cant(tmp_p
         (inc / sub).mkdir(parents=True)
     [own] = kit.compilers(copy)
     assert own.includes[1:] == (inc / "ucrt", inc / "um", inc / "shared")
-    assert kit.verify(copy) == "Visual C++ 19.16.27023.0"
+    said = kit.verify(copy)  # (only Hostx86/x86: Setup also says it has no 64-bit compiler)
+    assert said.startswith("Visual C++ 19.16.27023.0; it has no 64-bit compiler") and "Windows SDK" not in said
 
 
 def test_setup_lists_every_kit_a_console_takes():
@@ -454,6 +495,8 @@ def test_your_copy_of_a_packs_compiler_builds_the_same_object_from_your_folder(t
 
     if toolchains.installed(pack) is None:
         pytest.skip(f"needs the {pack} pack")
+    if toolchains.get(pack).via_vm:  # (a Mac's copy of a Linux pack is its archives, unpacked in the VM: no program)
+        pytest.skip(f"{pack} runs in the local Linux VM here: its folder holds no compiler to copy")
     real = toolchains.require(pack).parent
     scratch = tmp_path / "toolchains"
     scratch.mkdir()
@@ -500,8 +543,8 @@ def test_each_installed_pack_is_known_as_itself():
     checked = 0
     for kit in owncompiler.OWN_COMPILERS:
         for pack in owncompiler.packs(kit.platform):
-            if toolchains.installed(pack) is None:
-                continue
+            if toolchains.installed(pack) is None or toolchains.get(pack).via_vm:
+                continue  # (a pack run in the local Linux VM keeps only its archives here: no program to read)
             got = [c.like for c in kit.compilers(toolchains.require(pack))]
             assert got == [pack] or (pack in both and set(got) == both), (pack, got)
             checked += 1
@@ -537,11 +580,46 @@ def test_one_registered_copy_keeps_both_targets_and_reads_their_own_builds(tmp_p
     assert all(c.runner == "wine" for c in own)
 
 
-def test_duplicate_x64_hosts_provide_one_target_and_old_x64_tools_use_wine(tmp_path):
-    copy = make_vc(tmp_path, "15.0.30729.1", "VC/bin/amd64")
-    make_vc(tmp_path, "15.0.30729.1", "VC/bin/x86_amd64")
+def test_a_2005_to_2013_copy_with_both_x64_compilers_takes_the_cross_one_wibo_runs(tmp_path):
+    """A copy with bin/amd64 (a 64-bit cl.exe, which needs wine) and bin/x86_amd64 (a 32-bit cross compiler, which
+    wibo runs) gives one x64 compiler: the cross one. 2015's both need wine, so it keeps bin/amd64."""
+    copy = make_vc(tmp_path / "2008", "15.0.30729.1", "VC/bin/amd64")
+    make_vc(tmp_path / "2008", "15.0.30729.1", "VC/bin/x86_amd64")
     [own] = kits.get("visualcpp").compilers(copy)
-    assert own.version == "own-15.0.30729-x64" and own.runner == "wine"
+    assert own.version == "own-15.0.30729-x64" and own.runner == "wibo"
+    assert own.exe == tmp_path / "2008" / "VC" / "bin" / "x86_amd64" / "cl.exe"
+    copy = make_vc(tmp_path / "2015", "19.0.24215.1", "VC/bin/amd64")
+    make_vc(tmp_path / "2015", "19.0.24215.1", "VC/bin/x86_amd64")
+    [own] = kits.get("visualcpp").compilers(copy)
+    assert own.runner == "wine" and own.exe == tmp_path / "2015" / "VC" / "bin" / "amd64" / "cl.exe"
+    for blank, kept in (("x86_amd64", "amd64"), ("amd64", "x86_amd64")):  # (a c2.dll with no version: the other one)
+        copy = make_vc(tmp_path / blank, "15.0.30729.1", "VC/bin/amd64")
+        make_vc(tmp_path / blank, "15.0.30729.1", "VC/bin/x86_amd64")
+        (copy / "bin" / blank / "c2.dll").write_bytes(b"")
+        [own] = kits.get("visualcpp").compilers(copy)
+        assert own.exe == copy / "bin" / kept / "cl.exe" and own.runner == ("wine" if kept == "amd64" else "wibo")
+        # (an x64-only copy: its build and Setup's line read the folder compilers() takes)
+        assert kits.get("visualcpp").build(copy) == "15.0.30729.1"
+        assert kits.get("visualcpp").verify(copy).startswith("Visual C++ 15.0.30729.1")
+
+
+def test_setup_names_the_other_toolsets_of_a_visual_studio(tmp_path, monkeypatch):
+    """locate takes a Visual Studio's newest toolset: one with 14.16 (v141) beside 14.29 gives 14.29 alone, so Setup
+    says how to add the other, and stops saying it once that one is a copy too."""
+    _setup(monkeypatch, tmp_path)
+    vs = tmp_path / "vs"
+    new = make_vc(vs, "19.29.30133.0", "VC/Tools/MSVC/14.29.30133/bin/Hostx86/x86")
+    old = make_vc(vs, "19.16.27023.0", "VC/Tools/MSVC/14.16.27023/bin/Hostx86/x86")
+    kit = kits.get("visualcpp")
+    assert kit.locate(vs) == new.resolve() and kit.locate(old) == old.resolve()
+    said = kit.verify(new.resolve())
+    assert "also has the 14.16.27023 toolset: a copy is one toolset" in said and "VC/Tools/MSVC/<version>" in said
+    assert "also has the 14.29.30133 toolset" in kit.verify(old.resolve())
+    for picked in (vs, old):
+        toolchains.install("visualcpp", folder=picked, accept_license=True, log=lambda *_: None)
+    assert "toolset" not in kit.verify(new.resolve()) and "toolset" not in kit.verify(old.resolve())
+    older = make_vc(tmp_path / "vs2008", "15.0.30729.1", "VC/bin")  # (one copy per Visual Studio until 2017)
+    assert kit.other_toolsets(older.resolve()) == []
 
 
 def test_the_2017_cross_finds_mspdbcore_when_only_the_pdb_server_is_beside_cl(tmp_path):

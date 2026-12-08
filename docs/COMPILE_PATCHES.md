@@ -72,7 +72,8 @@ Generated headers and external compiler files are not a complete revision cache:
 previews force fresh candidate builds, and applying rejudges normally. No preview
 verdict is reused as an acceptance decision.
 
-Trials use a shared tree lock and hold their unit lock. Unrelated units can build
+On dtk-template projects the generated Ninja and objdiff files are excluded because linking regenerates them.
+Trials use a shared tree lock and hold the locks of every unit backed by the source file. Unrelated units can build
 concurrently; linked-game trials use the exclusive tree lock. Briefs take only read
 locks. A batch scans inputs at its start and end, releases its locks, then applies
 through a fresh revision-checked patch. It cannot
