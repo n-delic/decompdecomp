@@ -55,3 +55,27 @@ def test_best_attempt_outbox_survives_failure_and_flushes_after_reconnect(monkey
     deep_room.pump(link)
     assert sent[-1][2]['source']=='improved C'
     assert not net.store.one("SELECT 1 FROM settings WHERE key LIKE 'deep-room-best:%'")
+
+
+def test_pump_keeps_a_refused_best_and_delivers_the_rest(monkeypatch):
+    """A host that has no such function answers 400 for that one best; the room still syncs (it raised and failed every
+    sync, and the claim the host had just granted came back as an error)."""
+    net=setup(monkeypatch);fn=net.function()
+    monkeypatch.setattr(room_matches,'packet',lambda *args:{})
+    link=SimpleNamespace(net=net,slug='game',url='http://host',room='room',error="can't reach the host")
+    search=deep_permuter.Search(net,1,10,Log(),fn)
+    deep_room.best(search,link,AGENT,fn,'improved C',20)
+    with net.store.tx() as db:
+        db.execute("INSERT INTO settings VALUES(?,?)",(f"deep-room-best:{fn['project_id']}:999999",json.dumps(
+            {'function':'func_inner','source':'x','score':5,'room':'http://host/room','updated_at':0})))
+    sent=[]
+    def answer(method,path,item):
+        sent.append(item['function'])
+        if item['function']=='func_inner':raise Refused("no function 'func_inner' in 'game'")
+        return {'ok':True}
+    link._req=answer
+    deep_room.pump(link)
+    assert sent==['func_inner',fn['name']]
+    kept=net.store.all("SELECT value FROM settings WHERE key LIKE 'deep-room-best:%'")
+    assert [json.loads(r['value'])['function'] for r in kept]==['func_inner']
+    assert 'no function' in json.loads(kept[0]['value'])['reason']

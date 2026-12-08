@@ -71,7 +71,13 @@ def pump(link):
     for row in rows:
         item=json.loads(row['value'])
         if item['room']!=link.url+'/'+link.room:continue
-        result=link._req('POST','/collab/best',item)
+        from .collab import Refused
+        try:result=link._req('POST','/collab/best',item)
+        except Refused as error:
+            # The host answered no for this one candidate (a function it doesn't have, such as one the local
+            # project split off at an inner label). Keep it, move it to the back and go on: raising here failed the
+            # whole sync, so the room stopped syncing and a claim the host had just granted came back as an error.
+            result={'ok':False,'reason':str(error)}
         if result.get('ok'):
             with link.net.project_store(link.slug).tx() as db:db.execute('DELETE FROM settings WHERE key=? AND value=?',(row['key'],row['value']))
         else:

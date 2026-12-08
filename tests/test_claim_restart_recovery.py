@@ -39,6 +39,17 @@ def test_failed_host_request_does_not_discard_local_claim(tmp_path):
     assert net.store.one('SELECT function_id FROM claims WHERE agent_id=?',agent.id)['function_id']==net._function('old','game')['id']
 
 
+def test_granted_claim_survives_a_failed_sync(tmp_path, monkeypatch):
+    """The host granted it; a sync that fails afterwards (a refused queued best) must not turn it into an error that
+    leaves the host's claim held by nobody for its whole lease."""
+    net,_=_game(tmp_path,[('next',20,'open')]);agent,_=net.local_agent('worker')
+    def broken():raise NetworkError("no function 'func_inner' in 'game'")
+    net.links['game']=SimpleNamespace(claim=lambda a,f,s:('next',''),sync=broken)
+    monkeypatch.setattr(net,'_brief',lambda fn,*args,**kwargs:'CLAIMED '+fn['name'])
+    assert 'CLAIMED next' in net.claim(agent,'game','next')
+    assert net.store.one('SELECT function_id FROM claims WHERE agent_id=?',agent.id)['function_id']==net._function('next','game')['id']
+
+
 def test_failed_local_validation_rolls_back_reconciliation(tmp_path):
     net,_=_game(tmp_path,[('old',10,'open'),('next',20,'open')]);agent,_=net.local_agent('worker');other,_=net.local_agent('other')
     net.claim_row(agent,'game','old');net.claim_row(other,'game','next')

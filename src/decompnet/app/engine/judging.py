@@ -333,7 +333,13 @@ class JudgeMixin:
             return self._offline_claim(link, agent, project, function, strategy)
         if name is None:  # (the host's word: what's left and why, as its own agents hear it)
             return why or "Nothing left to claim in this room — every open function is matched or someone is on it. 🎉"
-        link.sync()
+        try:
+            link.sync()
+        except NetworkError as error:
+            # The host has granted the claim: failing here left it held for its whole lease with nobody working on
+            # it (and the caller's retry refused as "claimed by" itself). The local copy is used until the next sync.
+            import logging
+            logging.getLogger("decompdecomp").warning("room sync after claiming %s failed: %s", name, error)
         fn = self._room_claim_row(agent, project, name, strategy)
         return self._brief(fn, agent, header="CLAIMED")
 
