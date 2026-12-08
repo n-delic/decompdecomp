@@ -176,6 +176,46 @@ def register(app):
         except (NetworkError, ValueError, KeyError, OSError) as error:
             return app.fail(error)
 
+    pulls = {}
+
+    def active_pull(slug):
+        with app.jobs._lock:
+            job = app.jobs.jobs.get(pulls.get(slug), {})
+            return {'job':job['id'], **job.get('scope', {})} if job.get('state') == 'running' else None
+
+    @app.mcp.custom_route('/api/repository-pulls', methods=['GET', 'POST'])
+    async def pull_requests(request):
+        """The open pull requests of the GitHub repository the project syncs to (repository_pulls)."""
+        if bad := app.guard(request, write=request.method == 'POST'):
+            return bad
+        try:
+            repository_pulls, = await app.imports('decompnet.app', ('repository_pulls',))
+            if request.method == 'GET':
+                slug = str(request.query_params.get('slug', ''))
+                active = await app.control(lambda: active_pull(slug))
+                result = await app.call(repository_pulls.listing, app.net, slug)
+                return JSONResponse({**result, **({'active':active} if active else {})})
+            data = await app.body(request)
+            slug, action = str(data.get('slug', '')), data.get('action')
+            if action not in ('merge', 'resolve'):
+                raise NetworkError('Choose whether to merge or resolve the pull request.')
+            number = data.get('number')
+            if not isinstance(number, int) or number < 1:
+                raise NetworkError('Choose a pull request by its number.')
+            work = repository_pulls.merge if action == 'merge' else repository_pulls.resolve
+            def start():
+                with app.jobs._lock:
+                    if active := active_pull(slug):
+                        return JSONResponse(active)
+                    job = app.jobs.start('repository-pull-request', lambda log: work(app.net, slug, number, log), project=slug,
+                        cancel_message='Stopped. A request still queued was removed; check the pull request on GitHub if it had started.')
+                    app.jobs.jobs[job]['scope'] = {'slug':slug, 'action':action, 'number':number}
+                    pulls[slug] = job
+                return JSONResponse({'job':job, 'action':action, 'number':number})
+            return await app.control(start)
+        except (NetworkError, ValueError, KeyError, OSError) as error:
+            return app.fail(error)
+
     @app.mcp.custom_route('/api/repository-sync', methods=['GET','POST'])
     async def sync(request):
         if bad:=app.guard(request,write=request.method=='POST'):

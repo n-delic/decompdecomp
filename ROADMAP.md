@@ -1160,6 +1160,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Real names for the game's symbols (`rename_symbol`) | ✓ | ✓ | ✓ | ✓ | ✓ functions | ✓ | ✓ | ✓ | ✓ | ✓ | — no `rename_symbol` yet | ✓ | dtk and ds-decomp projects |
 | Globals tab: the game's data symbols beside their `D_` address names, with a Type column (agents' `set_global_type`; emulator stores) | ✓ | ✓ shared path | ✓ shared path | — | — | ✓ shared path | ✓ shared path | — | — | — | — | — | — |
 | Save and restore (`progress/`, Open a saved project); remember each project's save destination | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | partly: the project's git, best attempts saved; a new copy starts without them | partly: the project's git, best attempts saved; a new copy starts without them | the project's git; best attempts saved; the PE view made again from your XBE or disc | the project folder (no git repository: a reimport is taken back from a snapshot); not checked | partly: the project's git, best attempts saved; a new copy starts without them | the project's git; best attempts saved |
+| Pull requests of the synced GitHub repository: list, merge, resolve conflicting progress saves | ✓ list, merge, resolve (a git fixture shaped like a contributor save) | list, merge, resolve a progress save (shared code; not run on a real repository) | list, merge, resolve a progress save (shared code; not run on a real repository) | list, merge, resolve a progress save (shared code; not run on a real repository) | list, merge, resolve a progress save (shared code; not run on a real repository) | list, merge, resolve a progress save (shared code; not run on a real repository) | list, merge, resolve a progress save (shared code; not run on a real repository) | list and merge; — Resolve conflicts: contributors send source, not a `progress/` save | list and merge; — Resolve conflicts: contributors send source, not a `progress/` save | list and merge; — Resolve conflicts: contributors send source, not a `progress/` save | list and merge; — Resolve conflicts: contributors send source, not a `progress/` save | list and merge; — Resolve conflicts: contributors send source, not a `progress/` save | list and merge; — Resolve conflicts: contributors send source, not a `progress/` save |
 | Pause and resume automatic rechecks of saved matches | ✓ ROM | ✓ ROM | ✓ ROM | ✓ ROM | — | ✓ ROM | ✓ ROM | — uses project build | — uses project build | — uses project build | — | — uses project build | — uses project build |
 | Saved README preserves notes, with completion bar and function map | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | ✓ | ✓ | ✓ | — not checked | ✓ | ✓ |
 | Reimport: a new split, matched work kept (Settings) | ✓ | ✓ | ✓ | ✓ | — | ✓ | ✓ | — | ✓ (Ghidra again, the newest rules) | ✓ | ✓ functions found again, every match kept | — | — |
@@ -1543,6 +1544,12 @@ compilers have their years so far; every other console's compiler counts as unre
 `released=`. Fill them in per console, and set the year automatically where a public decomp or ROM header says it.
 
 ## Recently done
+
+- **Pull requests card.** A project whose checkout has a GitHub origin lists its open pull requests in Settings
+  (title, author, mergeable state, checks; sortable), merges a clean one, and resolves a contributor's conflicting
+  `progress/` save: the save whose exact matches include all of the other's (by address, so renames count) wins
+  whole, the other side's changes outside `progress/` stay; otherwise the saves are merged by function. Every
+  action queues for the repository (`repository_pulls.py`).
 
 - **Agents propose changes; you approve them with one click.** In an N64 session, matching agents found driver code
   that should be set aside and an entry that had swallowed two functions (a return, two stray words that are no

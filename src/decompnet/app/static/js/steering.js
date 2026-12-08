@@ -126,6 +126,7 @@ function renderSteering(ov) {
   loadRepositoryFolder(S.slug);
   if (typeof refreshRepositorySetup === "function") refreshRepositorySetup();
   refreshRepositoryPush();
+  if (typeof refreshPullRequests === "function") refreshPullRequests();
   renderRepositoryAutoCommit(ov.auto_commit);
   if (typeof renderRepositoryScoreCommits === "function") renderRepositoryScoreCommits(ov.score_commits);
   if (typeof renderRepositoryAutoPush === "function") renderRepositoryAutoPush(ov.auto_push);
