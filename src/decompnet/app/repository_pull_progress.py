@@ -56,6 +56,13 @@ def _entries(root, revision, prefix):
         meta, path = item.split('\t', 1)
         mode, _, oid = meta.split()
         entries[path] = (mode, oid)
+    if prefix:
+        # A rebuildable repository's root README carries the save's generated blocks too (save_readme._update_root).
+        raw = git(root, '--literal-pathspecs', 'ls-tree', '-z', revision, '--', ROOT_README)
+        for item in filter(None, raw.split('\0')):
+            meta, path = item.split('\t', 1)
+            mode, _, oid = meta.split()
+            entries[path] = (mode, oid)
     return entries
 
 
@@ -156,6 +163,48 @@ def _merge_proof(manifests, winners):
                                    for kind in ('sources', 'headers')}}
 
 
+ROOT_README = 'README.md'
+# The blocks a save writes into a rebuildable repository's root README (save_readme._update_root).
+_ROOT_BLOCKS = ('details', 'progress', 'visuals', 'port')
+
+
+def _block_pattern(name):
+    return re.compile(f'<!-- decompdecomp:{name}:start -->(.*?)<!-- decompdecomp:{name}:end -->', re.S)
+
+
+def _root_readme(texts, progress):
+    """Merge the root README when both computers' saves rewrote only its generated blocks: two saves on two
+    computers always conflict there (a pull of 184 commits into a checkout with one local save stopped on it alone).
+    The owner's text outside the blocks merges three ways; the blocks take this computer's content (its next save
+    rewrites them anyway) and the merged counts. None when the owner's own text conflicts or a block is malformed."""
+    names, contents = [], {}
+    for name in _ROOT_BLOCKS:
+        counts = {(text.count(f'<!-- decompdecomp:{name}:start -->'), text.count(f'<!-- decompdecomp:{name}:end -->'))
+                  for text in texts}
+        if not counts <= {(0, 0), (1, 1)}:
+            return None
+        if (1, 1) in counts:
+            names.append(name)
+            # This computer's block, or origin's when only origin's save has written it so far.
+            found = _block_pattern(name).search(texts[1]) or _block_pattern(name).search(texts[2])
+            if found is None:
+                return None
+            contents[name] = found.group(1).strip('\r\n')
+    contents['progress'] = progress
+    blanked = []
+    for text in texts:
+        for name in names:
+            text = _block_pattern(name).sub(save_readme.block(name, ''), text)
+        blanked.append(text)
+    try:
+        text = _three_way(*blanked)
+    except NeedsReview:
+        return None
+    for name in names:
+        text = save_readme._replace(text, name, contents[name])
+    return text
+
+
 _PROGRESS_BLOCK = re.compile(r'<!-- decompdecomp:progress:start -->.*?<!-- decompdecomp:progress:end -->', re.S)
 
 
@@ -175,9 +224,14 @@ def _report_blobs(root, prefix, entries, conflicts, manifests, merged):
     """Replace only the generated README block and SVGs we can identify as generated."""
     readme, card, grid_card = prefix + 'README.md', prefix + save_readme.CARD, prefix + save_readme.GRID_CARD
     blobs = {}
-    if not (conflicts & {readme, card, grid_card}):
+    if not (conflicts & {readme, card, grid_card, ROOT_README}):
         return blobs
     progress, svg, grid_svg = _report_cards(merged)
+    if prefix and ROOT_README in conflicts and all(side.get(ROOT_README, (None,))[0] == '100644' for side in entries):
+        texts = [repository_sync.git(root, 'cat-file', 'blob', side[ROOT_README][1]).decode() for side in entries]
+        text = _root_readme(texts, progress)
+        if text is not None:
+            blobs[ROOT_README] = text.encode()
     for path in conflicts & {readme, card, grid_card}:
         if any(side.get(path, (None,))[0] != '100644' for side in entries):
             continue
@@ -382,7 +436,8 @@ def prepare(net, slug, root, head, target, preview, check, report=None, taken=No
         return None
     relative = saves.default_folder(net, slug).resolve().relative_to(root).as_posix()
     prefix = '' if relative == '.' else relative + '/'
-    outside = {path for path in conflicts if not path.startswith(prefix)}
+    # (the root README's generated blocks are resolved with the save: _report_blobs)
+    outside = {path for path in conflicts if not path.startswith(prefix) and not (prefix and path == ROOT_README)}
     if outside:
         raise NeedsReview('Both histories changed files outside the linked progress folder. Saved matches and '
                           'draft scores cannot resolve changes to the repository structure or build.',
