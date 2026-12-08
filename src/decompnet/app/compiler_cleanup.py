@@ -139,7 +139,7 @@ def _try_local_repair(net, proj, fn, target, diff, check_cancel, limit=REPAIR_CA
         return None, '', 0
     context = net._context(proj['id'], fn.get('unit')) if hasattr(net, '_context') else None
     header = context['header'] if context else ''
-    arch = proj.get('arch') or 'mips'
+    arch = (proj['arch'] if 'arch' in proj.keys() else None) or 'mips'
     ctx = library_registry.draft_context(
         source=source,
         name=fn['name'],
