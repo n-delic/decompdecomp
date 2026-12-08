@@ -667,6 +667,28 @@
     </section>
     <div class="note port-next-action" id="portNextAction" hidden></div>
     <ol class="port-steps" id="portSteps"></ol>
+    <details class="panel settings-disclosure" id="portSheetPanel" hidden>
+      <summary class="panel-head"><h2>Screenshot sheet</h2><span class="disclosure-context muted small" id="portSheetContext">Capture a contact sheet of frames from the port</span></summary>
+      <div class="pad port-body">
+        <p class="small muted">Runs the built port headless and saves one frame every chosen number of seconds into a single grid PNG. Local CPU, no AI tokens.</p>
+        <div class="row port-actions">
+          <label class="field"><span>Screenshots</span><input id="portSheetCount" type="number" min="1" max="24" value="12"></label>
+          <label class="field"><span>Seconds between</span><input id="portSheetInterval" type="number" min="0.5" max="30" step="0.5" value="2"></label>
+          <label class="field"><span>Columns</span><input id="portSheetCols" type="number" min="1" max="6" value="4"></label>
+        </div>
+        <label class="field"><span>Controller script (optional)</span><textarea id="portSheetInput" rows="2" placeholder="480:START,510:,660:A,690:"></textarea><small>"vi:BUTTON+BUTTON,vi:..." (60 VIs per second on NTSC) to advance past menus or intros.</small></label>
+        <div class="row port-actions">
+          <button class="primary small-btn" id="portSheetRun" type="button">Capture sheet</button>
+          <button class="ghost small-btn" id="portSheetStop" type="button" hidden>Stop capturing</button>
+          <a class="ghost small-btn" id="portSheetDownload" download="screenshot_sheet.png" hidden>Download PNG</a>
+        </div>
+        <pre id="portSheetLog" class="joblog" hidden></pre>
+        <div id="portSheetPreview" hidden>
+          <p class="small muted" id="portSheetMeta"></p>
+          <img id="portSheetImage" alt="Contact sheet of captured port screenshots" style="max-width:100%;image-rendering:pixelated;border-radius:6px">
+        </div>
+      </div>
+    </details>
     <details class="panel settings-disclosure" id="traceCard" hidden>
       <summary class="panel-head"><h2>Function trace</h2><span class="disclosure-context muted small" id="traceContext"></span></summary>
       <div class="pad port-body">

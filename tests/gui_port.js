@@ -367,6 +367,26 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.ok(steps.find(s=>s.title==='Assets extracted').buttons.includes('portOpenRomExplorer'),'stale ROM scan offers ROM Explorer shortcut');
    assert.equal(t.c.$('portNextAction').hidden,false,'recommended next step banner is shown');
    assert.match(t.c.$('portNextAction').children[0].children[0].textContent,/Run N64Recomp/);}
+  {const t=setup();t.c.S.tab='porting';const follow=deferred(),cancels=[];t.c.followJob=()=>follow.promise;t.c.updateWorkProgress=()=>{};
+   const sheetReport={...report,screenshot_sheet_available:true,
+     screenshot_sheet:{at:42,tiles:6,cols:3,rows:2,width:984,height:504,settings:{count:6,interval:3,cols:3,input:'120:A'}}};
+   t.c.reply=async(url,opts)=>{
+     if(url==='/api/screenshot-sheet')return {job:'ss1'};
+     if(url.startsWith('/api/screenshot-sheet/image'))return {url:'data:image/png;base64,AA=='};
+     if(url==='/api/job/cancel'){cancels.push(opts.body.id);return {};}
+     return sheetReport;
+   };
+   await t.run('loadPortReadiness()');for(let i=0;i<6;i++)await Promise.resolve();
+   assert.equal(t.c.$('portSheetPanel').hidden,false,'screenshot sheet panel is shown for Wasm-capable consoles');
+   assert.equal(t.c.$('portSheetPreview').hidden,false,'saved sheet preview is displayed');
+   assert.equal(t.c.$('portSheetDownload').hidden,false,'download link is shown');
+   t.c.$('portSheetCount').value='8';t.c.$('portSheetInterval').value='1.5';t.c.$('portSheetCols').value='4';t.c.$('portSheetInput').value='240:START';
+   const running=t.run('captureScreenshotSheet()');for(let i=0;i<6;i++)await Promise.resolve();
+   assert.equal(JSON.stringify(t.bodies[t.calls.indexOf('/api/screenshot-sheet')]),'{"slug":"a","count":8,"interval":1.5,"cols":4,"input":"240:START"}');
+   assert.equal(t.c.$('portSheetRun').disabled,true,'one sheet capture at a time');assert.equal(t.c.$('portSheetStop').hidden,false);
+   await t.run('stopScreenshotSheet()');assert.deepEqual(cancels,['ss1'],'Stop cancels sheet capture');
+   follow.resolve({});await running;
+   assert.equal(t.c.$('portSheetStop').hidden,true);assert.equal(t.c.$('portSheetRun').disabled,false);}
   {const t=setup();t.c.S.tab='porting';
    t.c.reply=async()=>({...report,recomp_available:true,recomp:{functions:2125,found:12,
      succeeded:2100,total:2137,stubs:14,runtime:4,errors:1,error_examples:['generated.c: invalid operand'],files:42,at:1,folder:'/p/build/recomp',stub_examples:['func_8008AE70 (cop0)'],

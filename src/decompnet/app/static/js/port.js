@@ -185,6 +185,7 @@ function renderPortReadiness(report) {
   renderPortBuildChoices(report.build_modes || []);
   renderPortSteps(report);
   renderPortNextAction(report);
+  renderScreenshotSheet(report);
   renderRecompileDiscoveries(report.recomp);
   portRenderedSlug = S.slug;
   attachPlay(report.play);
@@ -1524,6 +1525,80 @@ function openPortShiftability(shift) {
   }; });
 }
 
+/* Screenshot sheet (port/screenshot_sheet.py): capture a grid PNG of frames every N seconds. */
+let screenshotSheetJob = null;
+let screenshotSheetLoaded = { slug: null, at: null };
+
+async function renderScreenshotSheet(report) {
+  const panel = $("portSheetPanel");
+  if (!panel) return;
+  const available = !!report?.screenshot_sheet_available;
+  panel.hidden = !available;
+  if (!available) return;
+  const sheet = report.screenshot_sheet;
+  const ctx = $("portSheetContext"), preview = $("portSheetPreview"), dl = $("portSheetDownload");
+  if (!sheet) {
+    if (ctx) ctx.textContent = "Capture a contact sheet of frames from the port";
+    if (preview) preview.hidden = true;
+    if (dl) dl.hidden = true;
+    screenshotSheetLoaded = { slug: S.slug, at: null };
+    return;
+  }
+  const s = sheet.settings || {};
+  if (ctx) ctx.textContent = `${sheet.tiles} frames (${sheet.cols}×${sheet.rows}, every ${s.interval}s)`;
+  if ($("portSheetMeta")) {
+    $("portSheetMeta").textContent = `${sheet.tiles} screenshots (${sheet.width}×${sheet.height}), every ${s.interval}s · ${new Date(sheet.at * 1000).toLocaleString()}`;
+  }
+  if (screenshotSheetLoaded.slug === S.slug && screenshotSheetLoaded.at === sheet.at) return;
+  screenshotSheetLoaded = { slug: S.slug, at: sheet.at };
+  const slug = S.slug;
+  try {
+    const got = await api(`/api/screenshot-sheet/image?slug=${encodeURIComponent(slug)}`);
+    if (S.slug !== slug || !got?.url) return;
+    if ($("portSheetImage")) $("portSheetImage").src = got.url;
+    if (preview) preview.hidden = false;
+    if (dl) { dl.href = got.url; dl.download = `${slug}_sheet.png`; dl.hidden = false; }
+  } catch (_) { /* ignore if deleted between poll and load */ }
+}
+
+async function captureScreenshotSheet(existing = null) {
+  if (screenshotSheetJob) return;
+  const slug = S.slug, log = $("portSheetLog"), stop = $("portSheetStop");
+  if (!log || !stop) return;
+  screenshotSheetJob = existing ? existing.id : "starting";
+  log.hidden = false; log._showJobProgress = true;
+  showJobError(log, "");
+  stop.hidden = false; stop.disabled = false; stop.textContent = "Stop capturing";
+  const finish = beginWork(log, "Capturing screenshot sheet from the port", [$("portSheetRun")], "Captured.");
+  if (existing?.progress) updateWorkProgress(log, existing.progress);
+  try {
+    const body = {
+      slug,
+      count: Number($("portSheetCount")?.value) || 12,
+      interval: Number($("portSheetInterval")?.value) || 2,
+      cols: Number($("portSheetCols")?.value) || 4,
+      input: $("portSheetInput")?.value || "",
+    };
+    const result = existing ? { job: existing.id } : await api("/api/screenshot-sheet", { method: "POST", body });
+    if (result.job) { screenshotSheetJob = result.job; await followJob(result.job, log, null, () => S.slug === slug); }
+  } catch (error) {
+    showJobError(log, error.message);
+  } finally {
+    screenshotSheetJob = null; finish();
+    stop.hidden = true;
+  }
+  screenshotSheetLoaded = { slug: null, at: null };
+  if (S.slug === slug) loadPortReadiness();
+}
+
+async function stopScreenshotSheet() {
+  const stop = $("portSheetStop");
+  if (!screenshotSheetJob || screenshotSheetJob === "starting") return;
+  stop.disabled = true; stop.textContent = "Stopping…";
+  try { await api("/api/job/cancel", { method: "POST", body: { id: screenshotSheetJob } }); }
+  catch (error) { showJobError($("portSheetLog"), error.message); stop.disabled = false; stop.textContent = "Stop capturing"; }
+}
+
 async function fixRenamedCalls() {
   const slug = S.slug, log = $("portRenameLog");
   log.hidden = false; log._showJobProgress = true;
@@ -1813,6 +1888,7 @@ function attachPlay(play) {
   if (play.state_job && !stateJob) checkState(play.state_job);
   if (play.sound_job && !soundJob) checkSound(play.sound_job);
   if (play.shiftability_job && !shiftabilityJob) checkShiftability(play.shiftability_job);
+  if (play.screenshot_sheet_job && !screenshotSheetJob) captureScreenshotSheet(play.screenshot_sheet_job);
   if (playJob) return;
   if (play.job) { playGame(play.job); return; }
   $("portStop").hidden = !play.url; playStopLabel();
@@ -2102,6 +2178,8 @@ if ($("portPanel")) {
   if ($("portSoundStop")) $("portSoundStop").onclick = stopSound;
   if ($("portShiftability")) $("portShiftability").onclick = () => checkShiftability();
   if ($("portShiftabilityStop")) $("portShiftabilityStop").onclick = stopShiftability;
+  if ($("portSheetRun")) $("portSheetRun").onclick = () => captureScreenshotSheet();
+  if ($("portSheetStop")) $("portSheetStop").onclick = stopScreenshotSheet;
   $("portAssets").onclick = writeAssetMap;
   $("portDrafts").onclick = draftPortData;
   $("portCompile").onclick = compileForPc;

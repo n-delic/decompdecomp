@@ -814,6 +814,36 @@ def register(app: App) -> None:
             raise NetworkError("That picture isn't kept any more: run Check shiftability again")
         return {"url": "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()}
 
+    def p_screenshot_sheet(slug, request, data):
+        """Capture a grid contact sheet of frames from the PC/Wasm port (port/screenshot_sheet.py)."""
+        from ...port import screenshot_sheet
+        settings = screenshot_sheet.normalize_settings(
+            data.get("count"), data.get("interval"), data.get("cols"), data.get("input", "")
+        )
+        with jobs._lock:
+            if (running := jobs.active(("screenshot-sheet",), project=slug)):
+                return {"job": running["id"]}
+            return {"job": jobs.start(
+                "screenshot-sheet",
+                lambda log: screenshot_sheet.capture(
+                    net, slug, count=settings["count"], interval=settings["interval"],
+                    cols=settings["cols"], inputs=settings["input"], log=log,
+                ),
+                project=slug,
+            )}
+
+    def g_screenshot_sheet_image(slug, request, data):
+        """The last captured screenshot sheet PNG as a data URL."""
+        import base64
+
+        from ...port import screenshot_sheet
+        with net.progress.view():
+            root = Path(net.project_row(slug)["root"])
+        path = screenshot_sheet.sheet_path(root)
+        if path is None:
+            raise NetworkError("No screenshot sheet has been captured yet.")
+        return {"url": "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()}
+
     def g_port_readiness(slug, request, data):
         """What stands between the game and a port, and its Play build: still building (the job, for the panel to
         follow again after navigating away) or running (its address)."""
@@ -837,7 +867,8 @@ def register(app: App) -> None:
                           "byte_order_job": jobs.active(("byte-order-check",), project=slug),
                           "state_job": jobs.active(("state-check",), project=slug),
                           "sound_job": jobs.active(("sound-check",), project=slug),
-                          "shiftability_job": jobs.active(("shiftability-check",), project=slug)}
+                          "shiftability_job": jobs.active(("shiftability-check",), project=slug),
+                          "screenshot_sheet_job": jobs.active(("screenshot-sheet",), project=slug)}
         return report
 
     def p_rom_explorer(slug, request, data):
@@ -1970,6 +2001,8 @@ def register(app: App) -> None:
         "/api/sound-check/clip": (g_sound_clip, ["GET"]),
         "/api/shiftability-check": (p_shiftability_check, ["POST"]),
         "/api/shiftability-check/image": (g_shiftability_image, ["GET"]),
+        "/api/screenshot-sheet": (p_screenshot_sheet, ["POST"]),
+        "/api/screenshot-sheet/image": (g_screenshot_sheet_image, ["GET"]),
         "/api/compilermap": (p_compilermap, ["GET", "POST"]),
         "/api/verification": (p_verification, ["POST"]),
     }

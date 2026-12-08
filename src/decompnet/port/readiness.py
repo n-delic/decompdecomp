@@ -147,6 +147,12 @@ def _shiftability(net, proj) -> dict | None:
     return summary(Path(proj["root"]))
 
 
+def _screenshot_sheet(proj) -> dict | None:
+    """The last captured screenshot sheet (port/screenshot_sheet.py). Never run here."""
+    from .screenshot_sheet import summary
+    return summary(Path(proj["root"]))
+
+
 def _assets(net, slug: str) -> dict | None:
     """The asset map as it would be written now (port/asset_map.py), and whether the project's folder has it."""
     from .asset_map import current
@@ -302,6 +308,8 @@ def _readiness(net, slug: str) -> dict:
         "sound": _sound(net, proj) if rom_mode else None,
         "shiftability": _shiftability(net, proj) if rom_mode else None,
         "shiftability_available": rom_mode and console.emulator is not None and "export" in console.features,
+        "screenshot_sheet": _screenshot_sheet(proj) if rom_mode else None,
+        "screenshot_sheet_available": rom_mode and kit is not None and kit.wasm is not None,
     }
     report["blockers"] = blockers(report)
     report["ready"] = not report["blockers"]
