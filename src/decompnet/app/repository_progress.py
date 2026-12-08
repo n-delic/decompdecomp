@@ -68,7 +68,7 @@ def committed_manifest_text(root, manifest_path, rev='HEAD'):
 
 def manifest_blobs(prefix, manifest):
     """A manifest as the files a commit holds (split as the folder keeps it), by path in the repository."""
-    return {prefix + name: text.encode() for name, text in saves.split_manifest(saves.manifest_text(manifest)).items()}
+    return {prefix + name: text.encode() for name, text in saves.split_manifest_dict(manifest).items()}
 
 
 def data_saves_owned(folder):
@@ -117,10 +117,13 @@ def _capture_bytes(path, text):
         if path.name in saves.SIDE_FILES.values():
             return text.encode('utf-8')
         raise
+    encoded = text.encode('utf-8')
+    if data == encoded:
+        return data
     normalized = data.decode('utf-8', errors='replace').replace('\r\n', '\n').replace('\r', '\n')
     if path.name not in {'README.md', 'decompdecomp-progress.svg', 'decompdecomp-function-map.svg'} and normalized != text:
         # Commit the judged text if an editor changed the file after capture.
-        return text.encode('utf-8')
+        return encoded
     return data
 
 
@@ -147,7 +150,8 @@ def snapshot(net, slug, root, log, *, recover=True, allow_unrelated_edits=False,
                 log(f'Removed {removed} redundant best drafts with verified matched sources.')
             progress({'phase': 'Reading saved progress', 'finished': 1, 'total': 3})
             saves._check_save_paths(folder, chosen=True)
-            files = saves._read_owned(folder)
+            with saves._using_read_cache(net.progress.file_cache):
+                files = saves._read_owned(folder)
             # project_row synchronizes saved files. A second sync here can rejudge recovered
             # sources and replace the baseline after files were read, producing a false race.
             proj = store.one('SELECT * FROM projects WHERE slug=?', slug)

@@ -28,7 +28,7 @@ import time
 import uuid
 import weakref
 from collections import deque
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 from .. import compiler, consoles, thread_status, toolchains
@@ -386,9 +386,29 @@ def manifest_text(manifest: dict) -> str:
     return json.dumps(body, indent=1) + "\n"
 
 
+SPLIT_KEPT = 4
+_split: dict[str, dict[str, str]] = {}
+_split_lock = threading.Lock()
+
+
+def split_manifest_dict(manifest: dict) -> dict[str, str]:
+    """A manifest dict as the files a format 2 or 3 save holds, without round-tripping through joined JSON."""
+    body = {key: value for key, value in manifest.items() if key not in SIDE_FILES}
+    body["format"] = RECOVERY_FORMAT if body.get("recovered") else FORMAT
+    files = {MANIFEST: json.dumps(body, indent=1) + "\n"}
+    for key, name in SIDE_FILES.items():
+        value = manifest.get(key)
+        files[name] = json.dumps(SIDE_DEFAULTS[key]() if value is None else value, indent=1) + "\n"
+    return files
+
+
 def split_manifest(text: str) -> dict[str, str]:
     """A joined manifest as the files a format 2 or 3 save holds: decompdecomp.json without the side keys, and one file
     for each. An older (format 1) text is written as it is."""
+    with _split_lock:
+        cached = _split.get(text)
+        if cached is not None:
+            return dict(cached)
     manifest = json.loads(text)
     if not isinstance(manifest, dict) or manifest.get("format") not in SPLIT_FORMATS:
         return {MANIFEST: text}
@@ -396,7 +416,11 @@ def split_manifest(text: str) -> dict[str, str]:
     for key, name in SIDE_FILES.items():
         value = manifest.get(key)
         files[name] = json.dumps(SIDE_DEFAULTS[key]() if value is None else value, indent=1) + "\n"
-    return files
+    with _split_lock:
+        _split[text] = files
+        while len(_split) > SPLIT_KEPT:
+            _split.pop(next(iter(_split)))
+    return dict(files)
 
 
 JOINED_KEPT = 3  # joined manifests kept, one per project a sync is reading (each the size of the save's manifest)
@@ -586,13 +610,26 @@ def _check_save_paths(folder: Path, *, chosen: bool = False) -> None:
                     raise NetworkError("Progress files must be regular files. Replace the conflicting path and try again.")
 
 
+_read_cache_local = threading.local()
+
+
+@contextmanager
+def _using_read_cache(cache):
+    previous = getattr(_read_cache_local, "cache", None)
+    _read_cache_local.cache = cache
+    try:
+        yield
+    finally:
+        _read_cache_local.cache = previous
+
+
 def _read_owned(folder: Path) -> dict[str, str]:
     """Read only the generated files a previous manifest says this save owns."""
     if not (folder / MANIFEST).exists():
         return {}
     from .progress import _read
 
-    previous = _read(folder)
+    previous = _read(folder, cache=getattr(_read_cache_local, "cache", None))
     try:
         manifest = json.loads(previous[MANIFEST])
         functions = manifest["functions"]

@@ -24,17 +24,19 @@ import hashlib
 import itertools
 import json
 import logging
+import operator
 import os
 import re
 import stat
 import threading
 import time
 import zlib
-from collections import Counter
+from collections import Counter, OrderedDict
 from contextlib import ExitStack, contextmanager
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import time_ns as _time_ns
 
 from .. import compiler, toolchains
 from ..metadata_rows import rows as metadata_rows
@@ -93,6 +95,84 @@ MANIFEST_LEVEL = 1  # zlib level: a 13 MB manifest compresses about as well at 1
 def _hash(text: str | None) -> str | None:
     """A file's identity in the baseline; None keeps a missing file apart from an empty one."""
     return None if text is None else hashlib.sha1(text.encode("utf-8")).hexdigest()
+
+
+STAT_HASH_CACHE_LIMIT = 65_536
+RACY_CLEAN_NS = 1_000_000_000  # 1 second, matching Git's racy-clean index rule
+
+
+class StatHashCache:
+    """Bounded LRU cache mapping a file's stat identity to its SHA-1 digest.
+
+    Applies Git's racy-clean rule: any file whose mtime or ctime is within 1 second of `now_ns`
+    is never trusted from the cache and never admitted until it ages past the racy window,
+    guaranteeing same-millisecond / same-size overwrites are always re-read and hashed.
+    """
+
+    def __init__(self, limit: int = STAT_HASH_CACHE_LIMIT, racy_ns: int = RACY_CLEAN_NS):
+        self.limit = max(1, int(limit))
+        self.racy_ns = racy_ns
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[tuple, str] = OrderedDict()
+        self._joined: OrderedDict[tuple, str] = OrderedDict()
+
+    @staticmethod
+    def key(path: Path | str, info: os.stat_result) -> tuple:
+        return (os.fspath(path), info.st_dev, info.st_ino, info.st_size,
+                info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
+
+    def is_racy(self, info: os.stat_result, now_ns: int | None = None) -> bool:
+        if now_ns is None:
+            now_ns = _time_ns()
+        return (abs(now_ns - info.st_mtime_ns) < self.racy_ns
+                or abs(now_ns - info.st_ctime_ns) < self.racy_ns)
+
+    def get(self, path: Path | str, info: os.stat_result, *, now_ns: int | None = None) -> str | None:
+        if self.is_racy(info, now_ns):
+            return None
+        key = self.key(path, info)
+        with self._lock:
+            digest = self._entries.get(key)
+            if digest is not None:
+                self._entries.move_to_end(key)
+            return digest
+
+    def put(self, path: Path | str, info: os.stat_result, digest: str, *, now_ns: int | None = None) -> bool:
+        if self.is_racy(info, now_ns):
+            return False
+        key = self.key(path, info)
+        with self._lock:
+            self._entries[key] = digest
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.limit:
+                self._entries.popitem(last=False)
+        return True
+
+    def get_joined(self, top_key: tuple) -> str | None:
+        with self._lock:
+            digest = self._joined.get(top_key)
+            if digest is not None:
+                self._joined.move_to_end(top_key)
+            return digest
+
+    def put_joined(self, top_key: tuple, digest: str) -> None:
+        with self._lock:
+            self._joined[top_key] = digest
+            self._joined.move_to_end(top_key)
+            while len(self._joined) > 64:
+                self._joined.popitem(last=False)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._joined.clear()
+
+
+_stat_hash_cache = StatHashCache()
 
 
 def _config_key(proj, cfg: dict) -> str:
@@ -197,6 +277,19 @@ def _read(folder: Path, *, cache=None) -> dict[str, str]:
                 raise
 
 
+def _same_stat(a: os.stat_result, b: os.stat_result) -> bool:
+    """Whether two stat results describe the same file version (ignoring access time, which reading updates)."""
+    return (a.st_dev == b.st_dev and a.st_ino == b.st_ino and a.st_size == b.st_size
+            and a.st_mtime_ns == b.st_mtime_ns and a.st_ctime_ns == b.st_ctime_ns and a.st_mode == b.st_mode)
+
+
+def _has_conflict_markers(text: str) -> bool:
+    """Fast check for Git conflict markers without splitting large files into lines in the common case."""
+    if "<<<<<<<" not in text and "=======" not in text and ">>>>>>>" not in text:
+        return False
+    return any(line.startswith(("<<<<<<<", "=======", ">>>>>>>")) for line in text.splitlines())
+
+
 def _saved_files(folder: Path):
     """List the saved inputs with their metadata, keeping relative names for the manifest."""
     directories = (("src", ".c"), ("best", ".c"), ("include", ".h"))
@@ -206,23 +299,27 @@ def _saved_files(folder: Path):
     for name in saves.TOP_FILES:
         path = folder / name
         try:
-            info = path.lstat()
+            info = os.stat(path, follow_symlinks=False)
         except FileNotFoundError:
             continue
         yield name, path, info
+    is_windows = os.name == "nt"
     for directory, suffix in directories:
         parent = folder / directory
         try:
             entries = os.scandir(parent)
         except (FileNotFoundError, NotADirectoryError):
             continue
+        prefix = f"{directory}/"
         with entries as children:
             for entry in children:
-                if os.path.normcase(entry.name).endswith(suffix):
-                    path = parent / entry.name
+                ename = entry.name
+                matched = os.path.normcase(ename).endswith(suffix) if is_windows else ename.endswith(suffix)
+                if matched:
+                    path = parent / ename
                     # Windows directory entries omit the device and inode needed by the file cache.
-                    info = path.lstat() if os.name == "nt" else entry.stat(follow_symlinks=False)
-                    yield f"{directory}/{entry.name}", path, info
+                    info = os.stat(path, follow_symlinks=False) if is_windows else entry.stat(follow_symlinks=False)
+                    yield prefix + ename, path, info
 
 
 def _read_once(folder: Path, *, cache=None) -> dict[str, str]:
@@ -236,14 +333,116 @@ def _read_once(folder: Path, *, cache=None) -> dict[str, str]:
         text = cache.get(path, info) if cache is not None else None
         if text is None:
             text = path.read_text(encoding="utf-8")
-            if any(line.startswith(("<<<<<<<", "=======", ">>>>>>>")) for line in text.splitlines()):
+            if _has_conflict_markers(text):
                 raise NetworkError("Resolve the git conflicts in progress before continuing this project.")
-            if cache is not None and info == path.lstat():
+            if cache is not None and _same_stat(info, os.stat(path, follow_symlinks=False)):
                 cache.put(path, info, text)
         files[relative] = text
     # A format 2 save's notes and verification records are their own files: everything after this reads the one
     # joined manifest, as it did before (saves.join_files).
     return saves.join_files(files)
+
+
+@phase('progress_files')
+def _snapshot_hashes(folder: Path, *, cache=None, hash_cache: StatHashCache = _stat_hash_cache) -> dict[str, str]:
+    """Compute the same `{relative: sha1}` dict as `_Snapshot.of(_read(folder)).files`, using `hash_cache`
+    to avoid re-reading and re-hashing unchanged files older than the racy-clean window."""
+    if cache is not None:
+        cache = cache.scan()
+    for attempt in range(3):
+        try:
+            return _snapshot_hashes_once(folder, cache=cache, hash_cache=hash_cache)
+        except FileNotFoundError:
+            if attempt == 2:
+                raise
+
+
+def _snapshot_hashes_once(folder: Path, *, cache=None, hash_cache: StatHashCache = _stat_hash_cache) -> dict[str, str]:
+    hashes: dict[str, str] = {}
+    top_entries: list[tuple[str, str, os.stat_result]] = []
+    now_ns = _time_ns()
+    folder_str = os.fspath(folder)
+    sep = os.sep
+    directories = (("src", ".c"), ("best", ".c"), ("include", ".h"))
+    for directory, _ in directories:
+        if os.path.islink(f"{folder_str}{sep}{directory}"):
+            raise NetworkError(f"Progress folder {directory!r} is a symbolic link. Replace it with a regular directory and try again.")
+    for name in saves.TOP_FILES:
+        path_str = f"{folder_str}{sep}{name}"
+        try:
+            info = os.stat(path_str, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        mode = info.st_mode
+        if stat.S_ISLNK(mode):
+            raise NetworkError(f"Progress file {name!r} is a symbolic link. Replace it with a regular file and try again.")
+        if not stat.S_ISREG(mode):
+            raise NetworkError(f"Progress path {name!r} is not a regular file. Move the conflicting path and try again.")
+        top_entries.append((name, path_str, info))
+    is_windows = os.name == "nt"
+    for directory, suffix in directories:
+        parent_str = f"{folder_str}{sep}{directory}"
+        try:
+            entries = os.scandir(parent_str)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        prefix = f"{directory}/"
+        with entries as children:
+            for entry in children:
+                ename = entry.name
+                if not (os.path.normcase(ename).endswith(suffix) if is_windows else ename.endswith(suffix)):
+                    continue
+                path_str = entry.path
+                info = os.stat(path_str, follow_symlinks=False) if is_windows else entry.stat(follow_symlinks=False)
+                mode = info.st_mode
+                relative = prefix + ename
+                if stat.S_ISLNK(mode):
+                    raise NetworkError(f"Progress file {relative!r} is a symbolic link. Replace it with a regular file and try again.")
+                if not stat.S_ISREG(mode):
+                    raise NetworkError(f"Progress path {relative!r} is not a regular file. Move the conflicting path and try again.")
+                digest = hash_cache.get(path_str, info, now_ns=now_ns)
+                if digest is None:
+                    path = Path(path_str)
+                    text = cache.get(path, info) if cache is not None else None
+                    verified = text is not None
+                    if text is None:
+                        text = path.read_text(encoding="utf-8")
+                        if _has_conflict_markers(text):
+                            raise NetworkError("Resolve the git conflicts in progress before continuing this project.")
+                        verified = _same_stat(info, os.stat(path_str, follow_symlinks=False))
+                        if cache is not None and verified:
+                            cache.put(path, info, text)
+                    digest = _hash(text)
+                    if verified:
+                        hash_cache.put(path_str, info, digest, now_ns=now_ns)
+                hashes[relative] = digest
+    if top_entries:
+        any_racy = any(hash_cache.is_racy(info, now_ns) for _, _, info in top_entries)
+        top_key = tuple((name, *hash_cache.key(path_str, info)) for name, path_str, info in top_entries)
+        manifest_digest = None if any_racy else hash_cache.get_joined(top_key)
+        if manifest_digest is None:
+            top_files: dict[str, str] = {}
+            all_verified = True
+            for relative, path_str, info in top_entries:
+                path = Path(path_str)
+                text = cache.get(path, info) if cache is not None else None
+                if text is None:
+                    text = path.read_text(encoding="utf-8")
+                    if _has_conflict_markers(text):
+                        raise NetworkError("Resolve the git conflicts in progress before continuing this project.")
+                    still_same = _same_stat(info, os.stat(path_str, follow_symlinks=False))
+                    if cache is not None and still_same:
+                        cache.put(path, info, text)
+                    all_verified = all_verified and still_same
+                top_files[relative] = text
+            joined = saves.join_files(top_files)
+            if saves.MANIFEST in joined:
+                manifest_digest = _hash(joined[saves.MANIFEST])
+                if not any_racy and all_verified:
+                    hash_cache.put_joined(top_key, manifest_digest)
+        if manifest_digest is not None:
+            hashes[saves.MANIFEST] = manifest_digest
+    return hashes
 
 
 def _committed_layout(folder: Path) -> dict[str, int]:
@@ -974,21 +1173,30 @@ class Progress:
         in place, so a forced sync uses the deep form (`deep=True`, the default) and sees that edit. A non-forced
         check only needs to know there is something to read."""
         items = []
+        folder_str = os.fspath(folder)
+        sep = os.sep
         for name in (*saves.TOP_FILES, "src", "best", "include"):  # (a format 2 save's notes are files of their own)
-            path = folder / name
+            path = f"{folder_str}{sep}{name}"
             try:
                 info = os.stat(path, follow_symlinks=False)
-                items.append((name, info.st_mtime_ns, info.st_size, info.st_mode, info.st_ctime_ns, info.st_ino))
-                if deep and stat.S_ISDIR(info.st_mode) and not stat.S_ISLNK(info.st_mode):
+                mode = info.st_mode
+                items.append((name, info.st_mtime_ns, info.st_size, mode, info.st_ctime_ns, info.st_ino))
+                if deep and stat.S_ISDIR(mode) and not stat.S_ISLNK(mode):
+                    prefix = f"{name}/"
+                    dir_items = []
                     with os.scandir(path) as entries:
-                        # (a save writes a `.<random>.tmp` beside the file and renames it: that file is the app's own, not progress)
-                        children = sorted((e for e in entries if not e.name.endswith(".tmp")), key=lambda entry: entry.name)
-                    for child in children:
-                        try:
-                            info = child.stat(follow_symlinks=False)
-                        except FileNotFoundError:
-                            continue  # removed since the listing (a pull, an editor): the next check sees it gone
-                        items.append((f"{name}/{child.name}", info.st_mtime_ns, info.st_size, info.st_mode, info.st_ctime_ns, info.st_ino))
+                        for child in entries:
+                            cname = child.name
+                            # (a save writes a `.<random>.tmp` beside the file and renames it: that file is the app's own, not progress)
+                            if cname.endswith(".tmp"):
+                                continue
+                            try:
+                                cinfo = child.stat(follow_symlinks=False)
+                            except FileNotFoundError:
+                                continue  # removed since the listing (a pull, an editor): the next check sees it gone
+                            dir_items.append((prefix + cname, cinfo.st_mtime_ns, cinfo.st_size, cinfo.st_mode, cinfo.st_ctime_ns, cinfo.st_ino))
+                    dir_items.sort()
+                    items.extend(dir_items)
             except OSError:
                 items.append((name, None))
         return tuple(items)
@@ -1066,7 +1274,7 @@ class Progress:
             if name in saves.TOP_FILES or not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
                 continue
             with os.scandir(path) as entries_in_dir:
-                children = sorted(entries_in_dir, key=lambda entry: entry.name)
+                children = sorted(entries_in_dir, key=operator.attrgetter("name"))
             prefix = name + "/"
             known = {key[len(prefix):] for key in entries if key.startswith(prefix)}
             actual = {child.name for child in children}
@@ -2230,7 +2438,7 @@ class Progress:
                         signature = self._folder_signature(slug, folder)
                         unchanged = cached_signature is not None and signature == cached_signature
                         if not unchanged:
-                            unchanged = (_Snapshot.of(_read(folder, cache=self.file_cache)).files == baseline.disk.files
+                            unchanged = (_snapshot_hashes(folder, cache=self.file_cache) == baseline.disk.files
                                          and signature == self._signature(folder))
                         if unchanged:
                             verified_signature = cached_signature = signature
@@ -2292,19 +2500,24 @@ class Progress:
                     # that arrived meanwhile must not be acknowledged (and so missed forever) by the cache.
                     watch = self._watch(slug, folder, len(self.signatures.get(slug) or ()))
                     mark = watch.mark() if watch is not None else None  # (before the reading it vouches for)
-                    signature = self._signature(folder)
                     touched = self.published.pop(slug, None)
-                    acknowledged = verified_signature is None or signature == verified_signature
-                    if result:
+                    if not result and verified_signature is not None:
+                        signature = self._folder_signature(slug, folder)
+                        acknowledged = stable = signature == verified_signature
+                    elif result and cached_signature is not None and touched is not None:
                         baseline = self._baseline(proj["id"])
-                        if cached_signature is not None and touched is not None:
-                            expected = self._expected_signature(folder, cached_signature, touched)
-                            acknowledged = (expected == signature
-                                            and self._touched_acknowledged(folder, touched, baseline))
-                        else:
+                        expected = self._expected_signature(folder, cached_signature, touched)
+                        touched_ok = expected is not None and self._touched_acknowledged(folder, touched, baseline)
+                        signature = self._signature(folder)
+                        acknowledged = stable = touched_ok and expected == signature
+                    else:
+                        signature = self._signature(folder)
+                        acknowledged = verified_signature is None or signature == verified_signature
+                        if result:
+                            baseline = self._baseline(proj["id"])
                             acknowledged = (baseline is not None
-                                            and _Snapshot.of(_read(folder)).files == baseline.disk.files)
-                    stable = signature == self._signature(folder)
+                                            and _snapshot_hashes(folder, cache=self.file_cache) == baseline.disk.files)
+                        stable = signature == self._signature(folder)
                     if acknowledged and stable:
                         self.signatures[slug] = signature
                         finished = self.local.finished_recheck
@@ -2402,7 +2615,7 @@ class Progress:
                        dirty.token, dirty_tokens)
         return bool(changes or removed)
 
-    def _prepare_publication(self, slug, folder, render):
+    def _prepare_publication(self, slug, folder, render, *, signature=None):
         """Read-only rendering may yield every recursive project lock acquisition.
 
         The caller must validate its captured baseline, dirty generation, settings
@@ -2414,7 +2627,7 @@ class Progress:
             try:return True, render()
             except BaseException as error:return False, error
         condition = threading.Condition(self._project_lock(slug))
-        marker = (folder, self._signature(folder))
+        marker = (folder, self._signature(folder) if signature is None else signature)
         self.rendering[slug] = marker
         outcome = []
         context = copy_context()
@@ -2522,7 +2735,7 @@ class Progress:
                 return saves._render(net, slug, readme_key=readme_key, write_readme=False)
             return saves._render_partial(net, proj, folder, names, headers=flags.headers,
                                          readme_key=readme_key, write_readme=False)
-        ok, prepared = self._prepare_publication(slug, folder, render)
+        ok, prepared = self._prepare_publication(slug, folder, render, signature=signature)
         # Cancellation and programming failures must survive even a stale receipt.
         if not ok and not isinstance(prepared, (NetworkError, OSError, UnicodeError, json.JSONDecodeError)):
             raise prepared

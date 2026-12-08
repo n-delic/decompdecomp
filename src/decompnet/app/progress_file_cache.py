@@ -9,6 +9,7 @@ class FileCache:
         self.limit=limit
         self.bytes=0
         self.files=OrderedDict()
+        self.sizes={}
 
     @staticmethod
     def key(path, info):
@@ -39,26 +40,29 @@ class FileCache:
             # A sequential scan larger than the cache would otherwise evict
             # every warm file before reaching it on the next pass. Keep this
             # scan's hits/admissions; another scan can replace unused entries.
-            old=self.files.get(key)
-            needed=self.bytes-(len(old.encode('utf-8')) if old is not None else 0)+size-self.limit
+            old_size=self.sizes.get(key, 0)
+            needed=self.bytes-old_size+size-self.limit
             if needed>0 and len(protected)>=len(self.files):return
             evict=[]
-            for candidate,value in self.files.items():
+            for candidate in self.files:
                 if needed<=0:break
                 if candidate!=key and candidate not in protected:
                     evict.append(candidate)
-                    needed-=len(value.encode('utf-8'))
+                    needed-=self.sizes[candidate]
             if needed>0:return
             for candidate in evict:
-                self.bytes-=len(self.files.pop(candidate).encode('utf-8'))
-        old=self.files.pop(key,None)
-        if old is not None:self.bytes-=len(old.encode('utf-8'))
+                self.files.pop(candidate)
+                self.bytes-=self.sizes.pop(candidate)
+        if key in self.files:
+            self.files.pop(key)
+            self.bytes-=self.sizes.pop(key)
         self.files[key]=text
+        self.sizes[key]=size
         self.bytes+=size
         if protected is not None:protected.add(key)
         while self.bytes>self.limit:
-            _,old=self.files.popitem(last=False)
-            self.bytes-=len(old.encode('utf-8'))
+            evicted_key,_=self.files.popitem(last=False)
+            self.bytes-=self.sizes.pop(evicted_key)
 
 
 class _Scan:
