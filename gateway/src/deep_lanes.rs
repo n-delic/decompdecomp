@@ -503,13 +503,60 @@ pub fn serve_on(input: impl BufRead, out: &Out) -> i32 {
     0
 }
 
+/// Decoupled stdout writer: `serve_on` (the stdin reader) and worker threads push formatted lines into an
+/// unbounded channel and never block on stdout pipe backpressure, eliminating AB-BA stdin/stdout pipe deadlocks
+/// with the Python host (`LaneServer`).
+struct QueuedWriter {
+    tx: mpsc::Sender<Vec<u8>>,
+}
+
+impl Write for QueuedWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if !bytes.is_empty() {
+            let _ = self.tx.send(bytes.to_vec());
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn queued_out(mut sink: Box<dyn Write + Send>) -> (Out, thread::JoinHandle<()>) {
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let handle = thread::Builder::new()
+        .name("deep-lanes-stdout".into())
+        .spawn(move || {
+            for chunk in rx {
+                if sink.write_all(&chunk).is_err() {
+                    break;
+                }
+                if chunk.ends_with(b"\n") {
+                    let _ = sink.flush();
+                }
+            }
+            let _ = sink.flush();
+        })
+        .expect("spawn deep-lanes-stdout writer thread");
+    (Arc::new(Mutex::new(Box::new(QueuedWriter { tx }))), handle)
+}
+
 pub fn serve(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
         return 0;
     }
-    let out: Out = Arc::new(Mutex::new(Box::new(std::io::stdout())));
+    let (out, writer) = queued_out(Box::new(std::io::stdout()));
     let code = serve_on(std::io::stdin().lock(), &out);
+    drop(out);
+    let flush_deadline = Instant::now() + Duration::from_secs(2);
+    while !writer.is_finished() && Instant::now() < flush_deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if writer.is_finished() {
+        let _ = writer.join();
+    }
     std::process::exit(code) // (a hung turn's thread ends with the process)
 }
 
@@ -846,5 +893,46 @@ mod tests {
         {
             let _ = (rss_ev, ended_ev);
         }
+    }
+
+    #[test]
+    fn queued_out_never_blocks_serve_on_when_stdout_is_stalled() {
+        struct BlockedSink {
+            entered: Arc<AtomicBool>,
+            release: Arc<AtomicBool>,
+            buf: Arc<Mutex<Vec<u8>>>,
+        }
+        impl Write for BlockedSink {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.entered.store(true, Ordering::SeqCst);
+                while !self.release.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                self.buf.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let entered = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let (out, writer) = queued_out(Box::new(BlockedSink {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            buf: Arc::clone(&buf),
+        }));
+        let input = format!("{}\n{}\n{}\n", json!({"cmd": "rss", "ident": 1}), json!({"cmd": "rss", "ident": 2}), json!({"cmd": "shutdown"}));
+        let started = Instant::now();
+        assert_eq!(serve_on(std::io::Cursor::new(input), &out), 0);
+        assert!(started.elapsed() < Duration::from_secs(2), "serve_on must not block on stalled stdout");
+        drop(out);
+        release.store(true, Ordering::SeqCst);
+        writer.join().unwrap();
+        let events = lines(&buf);
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().any(|e| e["type"] == "rss" && e["ident"] == 1));
+        assert!(events.iter().any(|e| e["type"] == "rss" && e["ident"] == 2));
     }
 }

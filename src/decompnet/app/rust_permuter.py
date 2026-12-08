@@ -799,6 +799,7 @@ class LaneServer:
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', bufsize=1,
                                         env=environment, creationflags=NO_WINDOW)
         self.lock = threading.Lock()
+        self._write_lock = threading.Lock()  # stdin I/O only — never acquired by `_out`, preventing AB-BA pipe deadlocks
         self.ident = 0
         self.turns = {}
         self.frontiers = {}
@@ -880,9 +881,10 @@ class LaneServer:
         return not self.closed and self.process.poll() is None
 
     def send(self, message):
+        payload = json.dumps(message) + '\n'
         try:
-            with self.lock:
-                self.process.stdin.write(json.dumps(message) + '\n')
+            with self._write_lock:
+                self.process.stdin.write(payload)
                 self.process.stdin.flush()
         except (OSError, ValueError) as error:
             raise Unavailable(f'the Rust lane process is not running ({error})') from error
@@ -1114,19 +1116,26 @@ class LaneServer:
         rss = self.last_rss_bytes
         if cap <= 0 or rss is None or rss <= cap:
             return
-        with _SERVER_LOCK:
-            if _SERVER.get('server') is not self:
-                return
-            _SERVER.pop('server', None)
-            _RETIRING.add(self)
-        log.info('Recycling idle rust-deep-lanes (pid %s, RSS %.0f MB > %d MB cap).',
-                 self.process.pid, rss / (1024 * 1024), max(1, cap // (1024 * 1024)))
-        self.retire()
+
+        def _retire_over_cap():
+            with _SERVER_LOCK:
+                if _SERVER.get('server') is not self:
+                    return
+                _SERVER.pop('server', None)
+                _RETIRING.add(self)
+            log.info('Recycling idle rust-deep-lanes (pid %s, RSS %.0f MB > %d MB cap).',
+                     self.process.pid, rss / (1024 * 1024), max(1, cap // (1024 * 1024)))
+            self.retire()
+
+        # Never acquire `_SERVER_LOCK` on the `_out` reader thread: `lane_server()` holds `_SERVER_LOCK` while waiting
+        # for `_out` to deliver an `rss` reply.
+        threading.Thread(target=_retire_over_cap, daemon=True, name='rust-lanes-retire').start()
 
     def close(self):
         try:
             self.send({'cmd': 'shutdown'})
-            self.process.stdin.close()
+            with self._write_lock:
+                self.process.stdin.close()
         except (Unavailable, OSError, ValueError):
             pass
         try:

@@ -1,6 +1,7 @@
 """The shared Rust lane process (`deep-lanes`, gateway/src/deep_lanes.rs): Rust searches and frontier picks without a process each."""
 import queue
 import sqlite3
+import threading
 import time
 from pathlib import Path
 
@@ -236,3 +237,44 @@ def test_lane_server_recycles_when_idle_above_rss_cap_and_zero_disables(gateway,
     monkeypatch.setenv('DECOMP_RUST_LANES_MAX_RSS_MB', '0')
     fresh = rust_permuter.lane_server(gateway)
     assert fresh is not server and fresh.alive() and fresh.process.pid != first_pid
+
+
+def test_lane_server_out_does_not_deadlock_while_send_is_blocked(gateway, monkeypatch):
+    """`_out` must continue draining stdout and waking waiters even while `send()` blocks on a full stdin pipe."""
+    monkeypatch.setenv('DECOMP_RUST_LANES_MAX_RSS_MB', '0')
+    server = rust_permuter.lane_server(gateway)
+    entered = threading.Event()
+    release = threading.Event()
+    real_stdin = server.process.stdin
+
+    class BlockingStdin:
+        def write(self, data):
+            entered.set()
+            release.wait(timeout=5)
+            return real_stdin.write(data)
+
+        def flush(self):
+            return real_stdin.flush()
+
+        def close(self):
+            return real_stdin.close()
+
+    # Start an rss request BEFORE blocking stdin so a reply arrives while send() is stuck in write().
+    ident = server._next()
+    waiting = [threading.Event(), None]
+    with server.lock:
+        server.rss_requests[ident] = waiting
+    server.send({'cmd': 'rss', 'ident': ident})
+
+    server.process.stdin = BlockingStdin()
+    try:
+        sender = threading.Thread(target=lambda: server.send({'cmd': 'rss', 'ident': server._next()}), daemon=True)
+        sender.start()
+        assert entered.wait(timeout=2), 'send() should be blocked inside stdin.write'
+        # `_out` must still process the pending reply without blocking on `send()`'s write lock!
+        assert waiting[0].wait(timeout=2), '_out deadlocked while send() was blocked in stdin.write'
+        assert waiting[1] and waiting[1]['type'] == 'rss'
+    finally:
+        release.set()
+        server.process.stdin = real_stdin
+        sender.join(timeout=2)
