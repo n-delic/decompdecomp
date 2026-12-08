@@ -1301,10 +1301,14 @@ async function checkShiftability(existing = null) {
   const finish = beginWork(log, "Testing shifted ROM builds in the emulator", [$("portShiftability")], "Checked.");
   if (existing?.progress) updateWorkProgress(log, existing.progress);
   try {
+    let sections = ($("portShiftabilitySections").value || "text,data,rodata,bss,rom").trim();
+    if ($("portShiftabilityPortData")?.checked && !sections.split(",").map((s) => s.trim().toLowerCase()).includes("port_data")) {
+      sections = sections ? `${sections},port_data` : "port_data";
+    }
     const body = {
       slug,
       delta: Number($("portShiftabilityDelta").value) || 4096,
-      sections: $("portShiftabilitySections").value || "text,data,rodata,bss,rom",
+      sections,
       tasks: Number($("portShiftabilityTasks").value) || 2000,
       input: $("portShiftabilityInput").value || "",
       tolerance: Number($("portShiftabilityTolerance").value),
@@ -1353,7 +1357,8 @@ function openPortShiftability(shift) {
       const who = p.bisect.symbol ? `${fnLink(p.bisect.symbol)} <span class="muted mono">(${esc(p.bisect.vram_hex)})</span>` : `<span class="mono">${esc(p.bisect.vram_hex)}</span>`;
       notes.push(`Bisect boundary: ${who} (${p.bisect.steps} steps)`);
     }
-    return `<tr><td class="mono">.${esc(p.section)}</td><td class="mono">+0x${(p.delta || 0).toString(16).toUpperCase()}</td>`
+    const sectionLabel = p.section === "port_data" ? "port data" : `.${p.section}`;
+    return `<tr><td class="mono">${esc(sectionLabel)}</td><td class="mono">+0x${(p.delta || 0).toString(16).toUpperCase()}</td>`
       + `<td>${esc((p.status || "").replace("_", " "))}</td><td>${pinnedCell}</td>`
       + `<td class="small">${notes.join("<br>")}</td><td>${diffBtn}</td></tr>`;
   }).join("");

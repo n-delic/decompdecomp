@@ -46,6 +46,8 @@ HERE = Path(__file__).parent
 # The game's C as wasm32 IR, unoptimised: LLVM's load combining would assume little-endian memory, which beir.py and
 # bemem.py make big-endian after it.
 BYTE_ORDER_FOLDER = "build-byte-order"  # the instrumented build's own folder (Check byte order), apart from Play's
+SHIFT_FOLDER = "build-shift"  # the shifted-data build's own folder (Check shiftability), apart from Play's
+DEFAULT_GLOBAL_BASE = 1048576
 IR_FLAGS = ["-target", "wasm32-freestanding", "-std=gnu17", "-DPORT_WASM=1", "-O0", "-g0",
             # WebAssembly has no return address to read: the heap's `#ifdef PORT` branch records 0 as its caller
             "-D__builtin_return_address(n)=((void *)0)",
@@ -69,8 +71,27 @@ NEEDS_PORT = re.compile(r"\bva_start\b|\b__builtin_next_arg\b|\b__asm__\b|\basm\
 # The console's memory (4 GB, so every console address is in it), its data placed by the C's own addresses, a
 # stack per thread below it (the host's), and every function exported: the host finds them by address.
 LINK_FLAGS = ["--no-entry", "--allow-undefined", "--export-all", "--export-table", "--growable-table",
-              "--emit-relocs", "--global-base=1048576", "-z", "stack-size=65536", "--stack-first",
+              "--emit-relocs", f"--global-base={DEFAULT_GLOBAL_BASE}", "-z", "stack-size=65536", "--stack-first",
               "--initial-memory=4294967296", "--max-memory=4294967296"]
+
+
+def build_folder(*, byte_order: bool = False, data_shift: int = 0) -> str:
+    """Which folder under port/wasm/ holds this build's outputs so alternate checks never disturb Play's build."""
+    if byte_order:
+        return BYTE_ORDER_FOLDER
+    if int(data_shift or 0) > 0:
+        return SHIFT_FOLDER
+    return "build"
+
+
+def link_flags(data_shift: int = 0) -> list[str]:
+    """wasm-ld flags, shifting --global-base by `data_shift` (16-byte aligned) when testing port data shiftability."""
+    shift = int(data_shift or 0)
+    if shift <= 0:
+        return list(LINK_FLAGS)
+    aligned = (shift + 15) & ~15
+    return [f"--global-base={DEFAULT_GLOBAL_BASE + aligned}" if f.startswith("--global-base=") else f
+            for f in LINK_FLAGS]
 TIMEOUT = 900
 # What the progress bar counts, in order (play.py adds starting the game).
 STEPS = ("Gathering the game's C from its save", "Compiling to WebAssembly IR", "Reading each function's signature",
@@ -1253,7 +1274,8 @@ def void_result_callees(calls: Path) -> set[str]:
 
 def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out=(), universal: bool = False,
           library_c=None, library_names=None, recomp=None, function_headers=None, ensure_host_import=False,
-          runtime_image=None, code_offsets=None, idle_random=None, byte_order: bool = False) -> Path:
+          runtime_image=None, code_offsets=None, idle_random=None, byte_order: bool = False,
+          data_shift: int = 0) -> Path:
     """Build the game in the save repository `repo` for the PC; returns the program (port/wasm/build/game). Only
     what changed since the last build is made again (the keys, above). `steps` are the progress bar's, when a
     caller adds its own after these (play.py); `leave_out`, library files the host provides (gather). A second
@@ -1268,7 +1290,8 @@ def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out
     repo = Path(repo).expanduser().resolve()
     from ...app.recompile import build_turn
     recomp_turn = build_turn(recomp["folder"], log) if recomp else nullcontext()
-    with build_turn(repo / "port" / "wasm" / (BYTE_ORDER_FOLDER if byte_order else "build"), log,
+    folder_name = build_folder(byte_order=byte_order, data_shift=data_shift)
+    with build_turn(repo / "port" / "wasm" / folder_name, log,
                     resource="native port build"), recomp_turn:
         def run(extra):
             from ...app.saves import _source_file
@@ -1276,7 +1299,8 @@ def build(repo: Path, *, console: str = "n64", log=print, steps=STEPS, leave_out
                           leave_out=set(leave_out) | {_source_file(n) for n in extra}, universal=universal,
                           library_c=library_c or {}, library_names=library_names or {}, recomp=recomp,
                           function_headers=function_headers, ensure_host_import=ensure_host_import,
-                          runtime_image=runtime_image, code_offsets=code_offsets, idle_random=idle_random, byte_order=byte_order)
+                          runtime_image=runtime_image, code_offsets=code_offsets, idle_random=idle_random,
+                          byte_order=byte_order, data_shift=data_shift)
         placed_by_original: set[str] = set()
 
         def attempt(names):
@@ -1318,15 +1342,15 @@ class _PlaceFallback(NetworkError):
 
 def _build(repo: Path, *, console: str, log, steps, leave_out, universal: bool = False, library_c=None,
            library_names=None, recomp=None, function_headers=None, ensure_host_import=False, runtime_image=None,
-           code_offsets=None, idle_random=None, byte_order: bool = False) -> Path:
+           code_offsets=None, idle_random=None, byte_order: bool = False, data_shift: int = 0) -> Path:
     kit = consoles.get(console).port_kit
     if kit is None or kit.wasm is None:
         raise NetworkError(f"{consoles.get(console).name} has no WebAssembly build yet (its port kit has no host)")
     host = Path(kit.wasm)
-    out = repo / "port" / "wasm" / (BYTE_ORDER_FOLDER if byte_order else "build")
+    out = repo / "port" / "wasm" / build_folder(byte_order=byte_order, data_shift=data_shift)
     for name in ("ll", "o", "c", "obj"):
         (out / name).mkdir(parents=True, exist_ok=True)
-    _write(repo / "port" / "wasm" / ".gitignore", f"build/\n{BYTE_ORDER_FOLDER}/\n")
+    _write(repo / "port" / "wasm" / ".gitignore", f"build/\n{BYTE_ORDER_FOLDER}/\n{SHIFT_FOLDER}/\n")
     progress = Progress(log, steps)
     progress.start(STEPS[0])
     toolchains.ensure("zig", log=log)
@@ -1500,8 +1524,8 @@ def _build(repo: Path, *, console: str, log, steps, leave_out, universal: bool =
             "(matched, but only the original compiler sees them right): Port readiness lists them")
 
     progress.start(STEPS[4])
-    log(f"linking {len(objects)} functions")
-    done = _run([zig, "wasm-ld", "-o", out / "game.wasm", f"@{out / 'objects.txt'}", *LINK_FLAGS], log, env=env)
+    log(f"linking {len(objects)} functions" + (f" (data shift +0x{int(data_shift):X})" if int(data_shift or 0) > 0 else ""))
+    done = _run([zig, "wasm-ld", "-o", out / "game.wasm", f"@{out / 'objects.txt'}", *link_flags(data_shift)], log, env=env)
     if done.returncode:
         raise NetworkError(f"linking the WebAssembly build failed: {done.stderr.strip()[-600:]}")
     _run([py, HERE / "beslots.py", out / "game.wasm"], log)

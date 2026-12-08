@@ -23,7 +23,10 @@ from ..network import NetworkError
 
 DEFAULT_DELTA = 0x1000
 DEFAULT_TASKS = 2000
-DEFAULT_SECTIONS = ("text", "data", "rodata", "bss", "rom")
+ROM_SECTIONS = ("text", "data", "rodata", "bss", "rom")
+PORT_SECTIONS = ("port_data",)
+ALL_SECTIONS = (*ROM_SECTIONS, *PORT_SECTIONS)
+DEFAULT_SECTIONS = ROM_SECTIONS
 BISECTABLE_SECTIONS = frozenset({"text", "data", "rodata", "bss"})
 MAX_BISECT_STEPS = 8
 TOLERANCE = 3
@@ -56,12 +59,12 @@ def normalize_sections(sections) -> list[str]:
     else:
         raw = [str(part).strip().lower() for part in sections if str(part).strip()]
     if not raw:
-        raise NetworkError("Choose at least one section to shift (text, data, rodata, bss, rom)")
-    unknown = [s for s in raw if s not in DEFAULT_SECTIONS]
+        raise NetworkError("Choose at least one section to shift (text, data, rodata, bss, rom, port_data)")
+    unknown = [s for s in raw if s not in ALL_SECTIONS]
     if unknown:
-        raise NetworkError(f"Unknown section(s): {', '.join(unknown)} (choose from {', '.join(DEFAULT_SECTIONS)})")
+        raise NetworkError(f"Unknown section(s): {', '.join(unknown)} (choose from {', '.join(ALL_SECTIONS)})")
     wanted = set(raw)
-    return [s for s in DEFAULT_SECTIONS if s in wanted]
+    return [s for s in ALL_SECTIONS if s in wanted]
 
 
 def normalize_delta(delta) -> int:
@@ -178,7 +181,7 @@ def classify_probe(section: str, delta: int, pictures: list[dict], *, build_erro
     exact = [p for p in compared if p["differ_pct"] == 0]
     near = [p for p in compared if p["differ_pct"] > 0 and _worst(p) == 0]
     differing = sorted((p for p in compared if _worst(p) > 0), key=_worst, reverse=True)
-    missing_shifted = [p for p in pictures if p.get("missing") == "shifted"]
+    missing_shifted = [p for p in pictures if p.get("missing") in ("shifted", "port")]
     moments = {p["task"] for p in pictures}
     missed_tasks = {p["task"] for p in missing_shifted}
 
@@ -193,6 +196,7 @@ def classify_probe(section: str, delta: int, pictures: list[dict], *, build_erro
         "differing": [{"task": p["task"], "image": p["image"], "differ_pct": p["differ_pct"],
                        "near_pct": p.get("near_pct"), "file": p.get("file")} for p in differing[:20]],
     }
+    subject = "Shifted port build" if section == "port_data" else "Shifted ROM"
     if moments and (len(missed_tasks) * 2 > len(moments) or (not compared and missed_tasks)):
         extra = ""
         if base.get("emulator"):
@@ -205,7 +209,7 @@ def classify_probe(section: str, delta: int, pictures: list[dict], *, build_erro
             else:
                 extra = f" Stopped after {emu['vis']} VIs."
         return {**counts, "status": "stalled", "passed": False,
-                "detail": f"Shifted ROM stalled or crashed before reaching {len(missed_tasks)} of {len(moments)} frames.{extra}"}
+                "detail": f"{subject} stalled or crashed before reaching {len(missed_tasks)} of {len(moments)} frames.{extra}"}
     if differing:
         return {**counts, "status": "differs", "passed": False,
                 "detail": f"{len(differing)} of {len(compared)} pictures differ from the original ROM."}
@@ -213,6 +217,8 @@ def classify_probe(section: str, delta: int, pictures: list[dict], *, build_erro
         note = ""
         if section == "rom" and base["rom_segments_shifted"] == 0:
             note = " (no downstream ROM segments after the first code segment)"
+        elif section == "port_data":
+            note = " (shifted Wasm/PC linear-memory --global-base)"
         return {**counts, "status": "passed", "passed": True,
                 "detail": f"All {len(compared)} pictures match the original ROM.{note}"}
     return {**counts, "status": "inconclusive", "passed": False,
@@ -258,6 +264,8 @@ def check(net, slug: str, *, delta: int = DEFAULT_DELTA, sections=DEFAULT_SECTIO
         raise NetworkError("The reversing emulator isn't installed: install mupenRE under Compilers & tools → Tools.")
 
     chosen_sections = normalize_sections(sections)
+    rom_sections = [s for s in chosen_sections if s in ROM_SECTIONS]
+    want_port_data = "port_data" in chosen_sections
     aligned_delta = normalize_delta(delta)
     if not 700 <= int(tasks) <= 60000:
         raise NetworkError("Run the game for 700 to 60,000 of its frames (graphics tasks)")
@@ -274,10 +282,12 @@ def check(net, slug: str, *, delta: int = DEFAULT_DELTA, sections=DEFAULT_SECTIO
     functions = _load_functions(net, proj)
     console_rom = original_path(proj, cfg)
     chosen = picture_check.points(int(tasks))
-    total_steps = len(chosen_sections) + 2
+    total_steps = (len(rom_sections) + 2 if rom_sections else 0) + (1 if want_port_data else 0)
     work = out / "work"
     export_dir = out / "export"
     probes: list[dict] = []
+    program: Path | None = None
+    baseline_dumps: dict[int, Path] = {}
 
     def _run_one(section: str, *, shift_after: int | None = None, prefix: str = "",
                  save_diffs: bool = True) -> tuple[dict, dict]:
@@ -322,57 +332,119 @@ def check(net, slug: str, *, delta: int = DEFAULT_DELTA, sections=DEFAULT_SECTIO
             shifted_rom.unlink(missing_ok=True)
 
     try:
-        report({"phase": "Exporting rebuildable ROM tree", "step": 1, "steps": total_steps})
-        log("Exporting rebuildable tree for shiftability probes...")
-        export_rom(net, slug, export_dir, console, log)
-        if stop.is_set():
-            raise NetworkError("Stopped: no shiftability results were kept for this run.")
-
-        report({"phase": "Running original ROM baseline in emulator", "step": 2, "steps": total_steps})
-        log("Building renderer and capturing baseline frames from the original ROM...")
-        program = frame_compare.build(work)
-        baseline_work = work / "baseline"
-        baseline_work.mkdir(parents=True, exist_ok=True)
-        baseline_dumps = frame_compare.run_console(console_rom, chosen, inputs.strip(), baseline_work, "frames",
-                                                   stop=stop.is_set)
-        if stop.is_set():
-            raise NetworkError("Stopped: no shiftability results were kept for this run.")
-        if not baseline_dumps:
-            raise NetworkError("The original ROM produced no graphics tasks in the emulator: cannot compare shifts.")
-
-        for index, section in enumerate(chosen_sections, start=1):
+        if rom_sections:
+            report({"phase": "Exporting rebuildable ROM tree", "step": 1, "steps": total_steps})
+            log("Exporting rebuildable tree for shiftability probes...")
+            export_rom(net, slug, export_dir, console, log)
             if stop.is_set():
                 raise NetworkError("Stopped: no shiftability results were kept for this run.")
-            step_num = index + 2
-            report({"phase": f"Testing .{section} +0x{aligned_delta:X}", "step": step_num, "steps": total_steps,
-                    "done": index - 1, "total": len(chosen_sections)})
-            log(f"Building and running shifted ROM: .{section} +0x{aligned_delta:X}...")
-            probe, info = _run_one(section, prefix=f"{section}_", save_diffs=True)
-            log(f".{section} +0x{aligned_delta:X}: {probe['status']} — {probe['detail']}")
 
-            if (bisect and not probe["passed"] and probe["status"] in ("stalled", "differs", "crashed")
-                    and section in BISECTABLE_SECTIONS and len(info.get("candidates") or ()) >= 2
-                    and not stop.is_set()):
-                log(f"Bisecting .{section} across {len(info['candidates'])} boundaries...")
-                report({"phase": f"Bisecting .{section} failure boundary", "step": step_num, "steps": total_steps})
+            report({"phase": "Running original ROM baseline in emulator", "step": 2, "steps": total_steps})
+            log("Building renderer and capturing baseline frames from the original ROM...")
+            program = frame_compare.build(work)
+            baseline_work = work / "baseline"
+            baseline_work.mkdir(parents=True, exist_ok=True)
+            baseline_dumps = frame_compare.run_console(console_rom, chosen, inputs.strip(), baseline_work, "frames",
+                                                       stop=stop.is_set)
+            if stop.is_set():
+                raise NetworkError("Stopped: no shiftability results were kept for this run.")
+            if not baseline_dumps:
+                raise NetworkError("The original ROM produced no graphics tasks in the emulator: cannot compare shifts.")
 
-                def _probe_after(vram: int, sec: str = section) -> bool:
+            for index, section in enumerate(rom_sections, start=1):
+                if stop.is_set():
+                    raise NetworkError("Stopped: no shiftability results were kept for this run.")
+                step_num = index + 2
+                report({"phase": f"Testing .{section} +0x{aligned_delta:X}", "step": step_num, "steps": total_steps,
+                        "done": index - 1, "total": len(chosen_sections)})
+                log(f"Building and running shifted ROM: .{section} +0x{aligned_delta:X}...")
+                probe, info = _run_one(section, prefix=f"{section}_", save_diffs=True)
+                log(f".{section} +0x{aligned_delta:X}: {probe['status']} — {probe['detail']}")
+
+                if (bisect and not probe["passed"] and probe["status"] in ("stalled", "differs", "crashed")
+                        and section in BISECTABLE_SECTIONS and len(info.get("candidates") or ()) >= 2
+                        and not stop.is_set()):
+                    log(f"Bisecting .{section} across {len(info['candidates'])} boundaries...")
+                    report({"phase": f"Bisecting .{section} failure boundary", "step": step_num, "steps": total_steps})
+
+                    def _probe_after(vram: int, sec: str = section) -> bool:
+                        if stop.is_set():
+                            raise NetworkError("Stopped: no shiftability results were kept for this run.")
+                        sub, _ = _run_one(sec, shift_after=vram, save_diffs=False)
+                        log(f"  bisect .{sec} after 0x{vram:08X}: {sub['status']}")
+                        return bool(sub["passed"])
+
+                    found = bisect_boundary(info["candidates"], _probe_after)
+                    if found:
+                        sym = resolve_symbol(found["vram"], functions)
+                        if sym:
+                            found["symbol"] = sym["name"]
+                        probe["bisect"] = found
+                        who = f"{found['symbol']} ({found['vram_hex']})" if found.get("symbol") else found["vram_hex"]
+                        log(f"  bisect .{section}: failure boundary at {who} ({found['steps']} steps)")
+
+                probes.append(probe)
+
+        if want_port_data:
+            if stop.is_set():
+                raise NetworkError("Stopped: no shiftability results were kept for this run.")
+            step_num = total_steps
+            report({"phase": f"Testing port data layout +0x{aligned_delta:X}", "step": step_num, "steps": total_steps,
+                    "done": len(probes), "total": len(chosen_sections)})
+            if console.port_kit is None or console.port_kit.wasm is None:
+                probes.append(classify_probe(
+                    "port_data", aligned_delta, [],
+                    build_error=f"{console.name} has no WebAssembly/PC port build yet.",
+                    functions=functions,
+                ))
+            else:
+                from ..port.wasm import build as wasm_build
+                from ..port.wasm import play as wasm_play
+
+                log(f"Building shifted PC/Wasm port (--global-base +0x{aligned_delta:X})...")
+                probe_work = work / "probe_port_data"
+                port_out = probe_work / "out"
+                probe_work.mkdir(parents=True, exist_ok=True)
+                try:
+                    repo, _, rom = wasm_play.game(net, slug)
+                    shifted_program = wasm_build.build(
+                        repo, console=cfg.get("platform", "n64"), data_shift=aligned_delta, log=log,
+                        **wasm_play.inputs(net, slug, log),
+                    )
+                    seeds_at = None
+                    if (seed_name := picture_check.seeding_function(repo)) is not None:
+                        with net.progress.view():
+                            row = net.project_store(proj["id"]).one(
+                                "SELECT vram FROM functions WHERE project_id=? AND name=?", proj["id"], seed_name
+                            )
+                        if row is not None and row["vram"]:
+                            seeds_at = int(row["vram"]) & 0xFFFFFFFF
                     if stop.is_set():
                         raise NetworkError("Stopped: no shiftability results were kept for this run.")
-                    sub, _ = _run_one(sec, shift_after=vram, save_diffs=False)
-                    log(f"  bisect .{sec} after 0x{vram:08X}: {sub['status']}")
-                    return bool(sub["passed"])
-
-                found = bisect_boundary(info["candidates"], _probe_after)
-                if found:
-                    sym = resolve_symbol(found["vram"], functions)
-                    if sym:
-                        found["symbol"] = sym["name"]
-                    probe["bisect"] = found
-                    who = f"{found['symbol']} ({found['vram_hex']})" if found.get("symbol") else found["vram_hex"]
-                    log(f"  bisect .{section}: failure boundary at {who} ({found['steps']} steps)")
-
-            probes.append(probe)
+                    pictures = frame_compare.compare_run(
+                        shifted_program, rom, chosen, inputs.strip(), probe_work, port_out,
+                        tolerance=int(tolerance), pace=True, seeds_at=seeds_at, stop=stop.is_set,
+                        console_rom=console_rom,
+                    )
+                    if stop.is_set():
+                        raise NetworkError("Stopped: no shiftability results were kept for this run.")
+                    for pic in pictures:
+                        fname = pic.get("file")
+                        if fname and (port_out / fname).is_file() and pic.get("differ_pct", 0) > 0:
+                            dest_name = f"port_data_{fname}"
+                            shutil.copyfile(port_out / fname, out / dest_name)
+                            pic["file"] = dest_name
+                    probe = classify_probe("port_data", aligned_delta, pictures, functions=functions)
+                    log(f".port_data +0x{aligned_delta:X}: {probe['status']} — {probe['detail']}")
+                    probes.append(probe)
+                except NetworkError as exc:
+                    if stop.is_set():
+                        raise
+                    log(f".port_data: build/run failed ({exc})")
+                    probes.append(classify_probe("port_data", aligned_delta, [], build_error=str(exc),
+                                                 functions=functions))
+                finally:
+                    shutil.rmtree(probe_work, ignore_errors=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
         shutil.rmtree(export_dir, ignore_errors=True)

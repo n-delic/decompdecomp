@@ -156,7 +156,7 @@ def test_linker_script_shifts_sections_and_tracks_pinned(tmp_path, monkeypatch):
 
 
 def test_normalize_sections_and_delta():
-    assert shiftability_check.normalize_sections("bss, text, bss, rom") == ["text", "bss", "rom"]
+    assert shiftability_check.normalize_sections("bss, text, bss, rom, port_data") == ["text", "bss", "rom", "port_data"]
     assert shiftability_check.normalize_sections(None) == ["text", "data", "rodata", "bss", "rom"]
     assert shiftability_check.normalize_delta("0x1004") == 0x1010
     with pytest.raises(NetworkError):
@@ -237,3 +237,28 @@ def test_fault_resolution_and_bisection():
     assert found["first_safe_vram"] == candidates[12]
     assert found["exact"] is True
     assert found["steps"] <= 5
+
+
+def test_wasm_port_data_shift_helpers_and_classification():
+    from decompnet.port.wasm import build as wasm_build
+
+    assert wasm_build.build_folder() == "build"
+    assert wasm_build.build_folder(byte_order=True) == wasm_build.BYTE_ORDER_FOLDER
+    assert wasm_build.build_folder(data_shift=0x1000) == wasm_build.SHIFT_FOLDER
+
+    base_flags = wasm_build.link_flags(0)
+    assert f"--global-base={wasm_build.DEFAULT_GLOBAL_BASE}" in base_flags
+    shifted_flags = wasm_build.link_flags(0x1004)
+    assert f"--global-base={wasm_build.DEFAULT_GLOBAL_BASE + 0x1010}" in shifted_flags
+
+    passed = shiftability_check.classify_probe(
+        "port_data", 0x1000, [{"task": 600, "image": 1, "differ_pct": 0.0, "near_pct": 0.0}]
+    )
+    assert passed["status"] == "passed" and passed["passed"] is True
+    assert "global-base" in passed["detail"]
+
+    stalled = shiftability_check.classify_probe(
+        "port_data", 0x1000, [{"task": 600, "missing": "port"}, {"task": 601, "missing": "port"}]
+    )
+    assert stalled["status"] == "stalled" and stalled["passed"] is False
+    assert "Shifted port build" in stalled["detail"]
