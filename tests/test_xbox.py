@@ -17,7 +17,7 @@ from decompnet.app.engine import RomNetwork
 from decompnet.consoles.pc import scratch as pc
 from decompnet.consoles.xbox import XBOX, xdvdfs
 from decompnet.consoles.xbox import scratch as xbox
-from decompnet.forks.project import ForkError
+from decompnet.forks.project import ForkError, ForkProject
 from tests.test_kits import make_xdk
 
 DEMO = Path(__file__).resolve().parent.parent / "projects" / "demo-xbox"
@@ -270,3 +270,16 @@ def test_on_windows_a_71_game_builds_with_the_xdks_own_copy_of_71(demo, tmp_path
     assert "/arch:SSE" in xbox.cl_flags("xdk-5849")
     monkeypatch.setattr(xbox.sys, "platform", "linux")
     assert xbox.game_info(demo[0])["compiler"] == "7.1"  # (the pack's, through wibo, elsewhere)
+
+
+def test_an_xbox_imports_first_builds_name_the_xbox(tmp_path, monkeypatch):
+    """An Xbox game's import is the PC's (pc.create(platform="xbox")), and its first builds run before the manifest
+    says the console: each names the Xbox, so they get its build environment (wine for link-time code generation,
+    which the PC's gives only when a pack needs it), not the PC's. Without a compiler: what the import asks of them."""
+    root = tmp_path / "project"
+    root.mkdir()
+    asked = []
+    monkeypatch.setattr(ForkProject, "run", lambda self, cmd, **k: (asked.append(k.get("platform")), (True, ""))[1])
+    pc._run(["ninja", "prepare"], root, "the first build", log=lambda _: None, platform="xbox")
+    assert pc._header_compiles(root, "TEST", "text_00401000", log=lambda _: None, platform="xbox")
+    assert asked == ["xbox", "xbox"]
