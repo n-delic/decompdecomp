@@ -640,9 +640,20 @@ impl PreparedComparison {
             self.equivalent_literals_bytes(&code, &mut relocs);
         }
         disasm::mask(&mut code, &relocs, self.function.big_endian);
-        let instructions = disasm::decode_parts(self.function.big_endian, &relocs, &code)?;
         relocs.sort_unstable();
         let bytes_match = self.code == code && self.function.relocs == relocs;
+        if bytes_match && !options.details && options.summary {
+            return Ok(Some(CompareOutput {
+                score: 0,
+                max_score: self.instructions.len().max(1) as u64 * INSERTION,
+                rows: Vec::new(),
+                bytes_match: true,
+                penalty: 0,
+                missing: BTreeMap::new(),
+                extra: BTreeMap::new(),
+            }));
+        }
+        let instructions = disasm::decode_parts(self.function.big_endian, &relocs, &code)?;
         Ok(Some(compare_prepared(self, &instructions, right_name, options, bytes_match)))
     }
 
@@ -695,6 +706,22 @@ impl PreparedComparison {
             return Ok(None);
         };
         Ok(Some((out.score as i64, out.rows)))
+    }
+
+    /// Score-only typed fast path for `deep_judge.rs`: computes the exact same score as `detailed_bytes` without
+    /// formatting or allocating `Vec<[String; 3]>` diff rows (and short-circuits exact byte matches before disassembly).
+    pub(crate) fn score_bytes(
+        &self,
+        code: &[u8],
+        relocs: Vec<Reloc>,
+        align_branches: bool,
+        clean: bool,
+    ) -> Result<Option<i64>, String> {
+        let options = Options { align_branches, details: false, summary: true };
+        let Some(out) = self.compare_parts(code.to_vec(), relocs, &self.function.name, &options, clean)? else {
+            return Ok(None);
+        };
+        Ok(Some(out.score as i64))
     }
 }
 
@@ -923,6 +950,19 @@ mod tests {
         );
         assert_eq!(last_score, last_typed_score);
 
+        let t0c = Instant::now();
+        let mut last_score_only = 0;
+        for _ in 0..iters {
+            last_score_only = prepared.score_bytes(&raw_bytes, raw_relocs.clone(), true, true).unwrap().unwrap();
+        }
+        let score_only_ms = t0c.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "BENCH mips_diff::score_bytes (250 insns, {iters} iters): total={score_only_ms:.2}ms ({:.3}ms/iter, score={last_score_only}, speedup={:.2}x)",
+            score_only_ms / iters as f64,
+            typed_ms / score_only_ms.max(0.001)
+        );
+        assert_eq!(last_typed_score, last_score_only);
+
         // Benchmark deep_records::write on 256 items of 200-line C source
         let base_lines: Vec<String> = (0..200).map(|i| format!("    v{i} = a{i} + {i};\n")).collect();
         let base_src = base_lines.join("");
@@ -952,5 +992,39 @@ mod tests {
         let rec_ms = t1.elapsed().as_secs_f64() * 1000.0;
         eprintln!("BENCH deep_records::write (256 items, 200 lines): {rec_ms:.2}ms (written={written})");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn score_bytes_matches_detailed_bytes_across_all_diff_kinds() {
+        let cases: &[(&[u32], &[u32], bool)] = &[
+            // exact match (both endians)
+            (&[0x27bd_ffe8, 0x0085_1021, 0x03e0_0008, 0x0000_0000], &[0x27bd_ffe8, 0x0085_1021, 0x03e0_0008, 0x0000_0000], true),
+            (&[0x27bd_ffe8, 0x0085_1021, 0x03e0_0008, 0x0000_0000], &[0x27bd_ffe8, 0x0085_1021, 0x03e0_0008, 0x0000_0000], false),
+            // stack move + register move + meaning change
+            (&[0x8fa2_0004, 0x0085_1021, 0xac82_0004], &[0x8fa2_0008, 0x0086_1821, 0xac82_0008], true),
+            (&[0x8fa2_0004, 0x0085_1021, 0xac82_0004], &[0x8fa2_0008, 0x0086_1821, 0xac82_0008], false),
+            // reorder + hidden encoding difference (addu vs daddu -> both disassemble as move)
+            (&[0x0080_1021, 0xac82_0004], &[0xac82_0004, 0x0080_102d], true),
+            // insertion and deletion
+            (&[0x27bd_ffe8, 0x0085_1021, 0xac82_0004, 0x03e0_0008], &[0x27bd_ffe8, 0xac82_0004, 0x0000_0000, 0x0000_0000, 0x03e0_0008], true),
+        ];
+        for &(target_words, cand_words, big_endian) in cases {
+            let req = functions(target_words, cand_words, big_endian);
+            let prepared = PreparedComparison::from_value(&req["target"]).unwrap().unwrap();
+            let cand_bytes = bytes(&req["candidate"]["code"]).unwrap();
+            for align in [false, true] {
+                for clean in [false, true] {
+                    let (detailed_score, _rows) = prepared
+                        .detailed_bytes(&cand_bytes, vec![], align, clean)
+                        .unwrap()
+                        .unwrap();
+                    let score_only = prepared
+                        .score_bytes(&cand_bytes, vec![], align, clean)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(score_only, detailed_score, "parity mismatch (be={big_endian}, align={align}, clean={clean})");
+                }
+            }
+        }
     }
 }

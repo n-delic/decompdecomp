@@ -716,6 +716,29 @@ fn is_sn64_c_plan(plan: &Plan) -> bool {
     is_in_process_sn64(plan, program, rest, &None)
 }
 
+/// Detect IDO (`ido-5.3` / `ido-7.1`) C plans: plain `cc` driver with sibling `cfe` binary and `func.c`.
+/// IDO's `cfe` integrates preprocessing in-process (no separate `cpp` subprocess), so batching multiple
+/// candidates into one `func.c` amortizes `cc`/`cfe`/`uopt`/`ugen`/`as1` startup and `context.h` parsing
+/// while still expanding macros from `context.h`.
+fn is_ido_c_plan(plan: &Plan) -> bool {
+    if !plan.direct_steps.is_empty() || plan.objdiff.is_some() || !plan.wrap.is_empty() {
+        return false;
+    }
+    if plan.source_name != "func.c" {
+        return false;
+    }
+    let Some(program) = plan.argv.first() else { return false };
+    let path = Path::new(program);
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return false };
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    if stem != "cc" {
+        return false;
+    }
+    path.parent()
+        .is_some_and(|dir| dir.join("cfe").is_file() || dir.join("cfe.exe").is_file())
+}
+
 /// Check if a comment/directive/macro-free candidate `stripped` is safe for multi-candidate batch compilation
 /// and rename its single top-level occurrence of `target_name` to `synth_name`.
 ///
@@ -1475,6 +1498,41 @@ fn compile_batch_preprocessed(
         .map_err(|error| format!("cannot read the object: {error}"))
 }
 
+/// Compile a concatenated batch of uniquely renamed candidates (`__decomp_cand_0..K-1`) for IDO (`ido-5.3` / `ido-7.1`)
+/// as a single `func.c` (`plan.prelude + #include "context.h" + #line 1 "func.c"` + candidates), producing one `func.o`.
+fn compile_batch_ido(
+    plan: &Plan,
+    combined_stripped: &str,
+    job: &Path,
+    stopped: &AtomicBool,
+) -> Result<Attempt, String> {
+    if !job.is_dir() {
+        std::fs::create_dir_all(job).map_err(|error| format!("cannot make {}: {error}", job.display()))?;
+    }
+    let name = &plan.source_name;
+    let written = plan.candidate_path(job, name);
+    let func_o = job.join("func.o");
+    let _ = std::fs::remove_file(&func_o);
+    std::fs::write(&written, plan.file_as(combined_stripped, name))
+        .map_err(|error| format!("cannot write the batch candidate: {error}"))?;
+    let trace = std::env::var_os("DECOMP_DEEP_JUDGE_TRACE").is_some();
+    let mut log_file: Option<std::fs::File> = None;
+    let started = Instant::now();
+    let deadline = started + plan.timeout;
+    for argv in plan.compile_steps(job, name) {
+        if let Some(failed) = run_single_step(&argv, job, deadline, started, stopped, trace, &mut log_file, &None, job, name)? {
+            return Ok(failed);
+        }
+    }
+    if !func_o.exists() {
+        why_failed(job, "no object from IDO batch compile");
+        return Ok(Attempt::Failed { retry: true });
+    }
+    std::fs::read(&func_o)
+        .map(|bytes| Attempt::Object { bytes, asm_hash: None })
+        .map_err(|error| format!("cannot read the object: {error}"))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_written(
     plan: &Plan,
@@ -1674,6 +1732,8 @@ pub struct Counters {
 pub struct Shared {
     plan: Plan,
     link: Linker,
+    /// Optional score-only linker (MIPS ROM) that skips `detailed_bytes` diff row string formatting when rows are unused.
+    score_link: Option<Linker>,
     batch_link: Option<BatchLinker>,
     /// The app's own judge: judges every candidate that could be kept, and everything the native path declines.
     recorder: Arc<dyn Judge>,
@@ -1748,7 +1808,7 @@ const MAX_ASM_CACHE: usize = 1024;
 #[derive(Clone)]
 enum CachedNative {
     Failed,
-    Scored(Linked),
+    Scored { linked: Linked, has_rows: bool },
 }
 
 struct SlotGuard<'a> {
@@ -1780,12 +1840,23 @@ fn sha(text: &str) -> String {
 
 impl Shared {
     pub fn new(plan: Plan, link: Linker, recorder: Arc<dyn Judge>, best: Option<i64>) -> Arc<Shared> {
-        Self::new_with_batch(plan, link, None, recorder, best)
+        Self::new_full(plan, link, None, None, recorder, best)
     }
 
     pub fn new_with_batch(
+        plan: Plan,
+        link: Linker,
+        batch_link: Option<BatchLinker>,
+        recorder: Arc<dyn Judge>,
+        best: Option<i64>,
+    ) -> Arc<Shared> {
+        Self::new_full(plan, link, None, batch_link, recorder, best)
+    }
+
+    pub fn new_full(
         mut plan: Plan,
         link: Linker,
+        score_link: Option<Linker>,
         batch_link: Option<BatchLinker>,
         recorder: Arc<dyn Judge>,
         best: Option<i64>,
@@ -1799,6 +1870,7 @@ impl Shared {
         Arc::new(Shared {
             plan,
             link,
+            score_link,
             batch_link,
             recorder,
             best: AtomicI64::new(best.unwrap_or(NO_BEST)),
@@ -1821,16 +1893,25 @@ impl Shared {
     }
 
     /// The real link-and-score: `mips_rom::link_bytes_prepared` against the project's ROM, then `mips_diff::PreparedComparison::detailed_bytes`.
+    #[allow(dead_code)]
     pub fn rom_linker(plan: &Plan) -> Result<Linker, String> {
         Self::rom_linkers(plan).map(|(linker, _)| linker)
     }
 
     /// Build both the single-symbol `Linker` and (for ROM-mode MIPS) the multi-symbol `BatchLinker` sharing one loaded ROM project.
+    #[allow(dead_code)]
     pub fn rom_linkers(plan: &Plan) -> Result<(Linker, Option<BatchLinker>), String> {
+        let (solo, _score_only, batch) = Self::rom_linkers_with_score(plan)?;
+        Ok((solo, batch))
+    }
+
+    /// Build the detailed `Linker`, optional score-only `Linker` (skips `detailed_bytes` diff row string formatting when
+    /// `detail=false`), and optional `BatchLinker`, all sharing one loaded ROM project and `PreparedComparison`.
+    pub fn rom_linkers_with_score(plan: &Plan) -> Result<(Linker, Option<Linker>, Option<BatchLinker>), String> {
         match plan.processor.as_str() {
             "mips" => {}
-            "arm" => return Ok((crate::deep_arm::linker(plan)?, None)),
-            "objdiff" => return Ok((crate::deep_objdiff::linker(plan)?, None)),
+            "arm" => return Ok((crate::deep_arm::linker(plan)?, None, None)),
+            "objdiff" => return Ok((crate::deep_objdiff::linker(plan)?, None, None)),
             other => return Err(format!("the native judge cannot link for `{other}`")),
         }
         let project = Arc::new(rom_project::Project::load(plan.project_inputs.clone())?);
@@ -1851,6 +1932,22 @@ impl Shared {
                     .detailed_bytes(&linked.code, linked.relocs, align, clean)?
                     .ok_or("the comparison produced no score")?;
                 Ok(Linked { exact: linked.exact, score, output, rows, problems: linked.problems })
+            }) as Linker
+        };
+
+        let score_only = {
+            let (project, comparison, prepared_target) = (Arc::clone(&project), Arc::clone(&comparison), Arc::clone(&prepared_target));
+            Box::new(move |object: &[u8]| {
+                let mut reader = ProjectReader(project.view(Some(offset))?);
+                let Some(linked) = block_on_ready(mips_rom::link_bytes_prepared(object, &prepared_target, &mut reader))? else {
+                    return Err("the link produced no code".into());
+                };
+                let clean = linked.problems.is_empty();
+                let output = fingerprint_linked(&linked.linked, &linked.relocs);
+                let score = comparison
+                    .score_bytes(&linked.code, linked.relocs, align, clean)?
+                    .ok_or("the comparison produced no score")?;
+                Ok(Linked { exact: linked.exact, score, output, rows: Vec::new(), problems: linked.problems })
             }) as Linker
         };
 
@@ -1881,7 +1978,7 @@ impl Shared {
                 .collect()
         }) as BatchLinker;
 
-        Ok((solo, Some(batch)))
+        Ok((solo, Some(score_only), Some(batch)))
     }
 
     pub fn best(&self) -> Option<i64> {
@@ -1936,7 +2033,7 @@ impl Shared {
 
     /// Keep records: measure every candidate against `base`, the function's saved best source, whose own fingerprint is taken now.
     pub fn keep_records(&self, base: &str) {
-        let output = match self.native_only(base) {
+        let output = match self.native_only_with_rows(base, false) {
             Native::Scored(linked) => Some(linked.output),
             _ => None,
         };
@@ -2103,7 +2200,7 @@ impl Shared {
         if !self.records.lock().unwrap().on {
             return;
         }
-        let output = output.or_else(|| match self.native_only(source) {
+        let output = output.or_else(|| match self.native_only_with_rows(source, false) {
             Native::Scored(linked) => Some(linked.output),
             _ => None,
         });
@@ -2219,8 +2316,9 @@ impl Shared {
             && self.plan.objdiff.is_none()
             && self.plan.wrap.is_empty()
             && self.plan.target["name"].as_str().is_some_and(|name| !name.is_empty())
-            && (is_direct_gcc_3step(&self.plan, &self.plan.source_name) || is_sn64_c_plan(&self.plan))
-            && env_flag_default_on("DECOMP_RUST_SKIP_CPP")
+            && (((is_direct_gcc_3step(&self.plan, &self.plan.source_name) || is_sn64_c_plan(&self.plan))
+                && env_flag_default_on("DECOMP_RUST_SKIP_CPP"))
+                || is_ido_c_plan(&self.plan))
     }
 
     pub fn preferred_batch_size(&self) -> usize {
@@ -2233,6 +2331,11 @@ impl Shared {
     fn cache_source_result(&self, source: &str, value: CachedNative) {
         let cache_key = crate::deep_permute::fnv(source);
         let mut cache = self.source_cache.lock().unwrap();
+        if let Some((existing_src, CachedNative::Scored { has_rows: true, .. })) = cache.get(&cache_key) {
+            if existing_src == source && matches!(value, CachedNative::Scored { has_rows: false, .. }) {
+                return;
+            }
+        }
         if cache.len() >= MAX_SOURCE_CACHE {
             cache.clear();
         }
@@ -2241,21 +2344,23 @@ impl Shared {
 
     /// Compile, link and score a canonicalized, already-`check_source`-validated candidate solo.
     /// `use_cache`: when false (e.g. batch self-verification), always compiles fresh without reading `source_cache` or `asm_cache`.
-    fn native_only_canonical(&self, source: &str, use_cache: bool) -> Native {
+    /// `want_rows`: when false, uses `score_link` (if available) to skip `detailed_bytes` diff row string formatting.
+    fn native_only_canonical(&self, source: &str, use_cache: bool, want_rows: bool) -> Native {
         if use_cache {
             let cache_key = crate::deep_permute::fnv(source);
             if let Some(hit) = self.source_cache.lock().unwrap().get(&cache_key).and_then(|(s, v)| (s == source).then(|| v.clone())) {
-                return match hit {
-                    CachedNative::Failed => Native::Failed,
-                    CachedNative::Scored(linked) => Native::Scored(linked),
-                };
+                match hit {
+                    CachedNative::Failed => return Native::Failed,
+                    CachedNative::Scored { linked, has_rows } if !want_rows || has_rows => return Native::Scored(linked),
+                    CachedNative::Scored { .. } => {}
+                }
             }
         }
         let slot = match self.checkout_slot() {
             Ok(slot) => slot,
             Err(message) => return Native::Declined(message),
         };
-        let asm_cache_opt = if use_cache { Some(&self.asm_cache) } else { None };
+        let asm_cache_opt = if use_cache && want_rows { Some(&self.asm_cache) } else { None };
         let compiled = compile_with_cache(&self.plan, source, slot.path(), &self.stopped, Some(&self.compile_cache), asm_cache_opt);
         drop(slot);
         let (object, asm_hash) = match compiled {
@@ -2263,7 +2368,7 @@ impl Shared {
             Ok(Compiled::AsmDedupHit(linked)) => {
                 self.counters.asm_dedup_hits.fetch_add(1, Ordering::Relaxed);
                 if use_cache {
-                    self.cache_source_result(source, CachedNative::Scored(linked.clone()));
+                    self.cache_source_result(source, CachedNative::Scored { linked: linked.clone(), has_rows: true });
                 }
                 return Native::Scored(linked);
             }
@@ -2284,19 +2389,29 @@ impl Shared {
         } else {
             object
         };
-        match (self.link)(&object) {
+        let (linker, has_rows): (&Linker, bool) = if !want_rows {
+            match self.score_link.as_ref() {
+                Some(score_link) => (score_link, false),
+                None => (&self.link, true),
+            }
+        } else {
+            (&self.link, true)
+        };
+        match linker(&object) {
             Ok(linked) => {
                 if use_cache {
-                    if let Some(hash) = asm_hash {
-                        if !linked.exact {
-                            let mut asm_cache = self.asm_cache.lock().unwrap();
-                            if asm_cache.len() >= MAX_ASM_CACHE {
-                                asm_cache.clear();
+                    if has_rows {
+                        if let Some(hash) = asm_hash {
+                            if !linked.exact {
+                                let mut asm_cache = self.asm_cache.lock().unwrap();
+                                if asm_cache.len() >= MAX_ASM_CACHE {
+                                    asm_cache.clear();
+                                }
+                                asm_cache.insert(hash, linked.clone());
                             }
-                            asm_cache.insert(hash, linked.clone());
                         }
                     }
-                    self.cache_source_result(source, CachedNative::Scored(linked.clone()));
+                    self.cache_source_result(source, CachedNative::Scored { linked: linked.clone(), has_rows });
                 }
                 Native::Scored(linked)
             }
@@ -2306,6 +2421,11 @@ impl Shared {
 
     /// What the native path alone says about a candidate, with nothing sent to the app's judge.
     pub fn native_only(&self, source: &str) -> Native {
+        self.native_only_with_rows(source, true)
+    }
+
+    /// Like `native_only`, but when `want_rows` is false skips formatting `Vec<[String; 3]>` diff rows on MIPS ROM plans.
+    pub fn native_only_with_rows(&self, source: &str, want_rows: bool) -> Native {
         let renamed;
         let source = if mentions_alias(source, &self.plan.aliases) {
             let Some(name) = self.plan.target["name"].as_str() else {
@@ -2319,7 +2439,7 @@ impl Shared {
         if check_source(source, self.plan.max_bytes).is_err() {
             return Native::Rejected;
         }
-        self.native_only_canonical(source, true)
+        self.native_only_canonical(source, true, want_rows)
     }
 
     pub fn judge_one(&self, source: &str) -> Verdict {
@@ -2370,7 +2490,7 @@ impl Shared {
     /// and running a one-time byte-identical self-check against solo compiles on the first successful batch.
     fn eval_batch_recursive(
         &self,
-        pre: &PreprocessedPrelude,
+        pre: Option<&PreprocessedPrelude>,
         target_name: &str,
         slice: &[(usize, String, String)],
     ) -> Vec<Native> {
@@ -2378,10 +2498,10 @@ impl Shared {
             return vec![];
         }
         if slice.len() == 1 || self.compile_cache.batch_verified.load(Ordering::Acquire) == 2 {
-            return slice.iter().map(|(_, canonical, _)| self.native_only_canonical(canonical, true)).collect();
+            return slice.iter().map(|(_, canonical, _)| self.native_only_canonical(canonical, true, true)).collect();
         }
         let Some(batch_link) = self.batch_link.as_ref() else {
-            return slice.iter().map(|(_, canonical, _)| self.native_only_canonical(canonical, true)).collect();
+            return slice.iter().map(|(_, canonical, _)| self.native_only_canonical(canonical, true, true)).collect();
         };
 
         let mut synth_names = Vec::with_capacity(slice.len());
@@ -2390,7 +2510,7 @@ impl Shared {
             let synth = format!("{BATCH_SYNTH_PREFIX}{k}");
             let Some(renamed) = prepare_batch_candidate(stripped, target_name, &synth) else {
                 // Defensive fallback if somehow ineligible.
-                return slice.iter().map(|(_, canonical, _)| self.native_only_canonical(canonical, true)).collect();
+                return slice.iter().map(|(_, canonical, _)| self.native_only_canonical(canonical, true, true)).collect();
             };
             if k > 0 {
                 combined.push('\n');
@@ -2403,7 +2523,10 @@ impl Shared {
             Ok(slot) => slot,
             Err(message) => return vec![Native::Declined(message); slice.len()],
         };
-        let compiled = compile_batch_preprocessed(&self.plan, pre, &combined, slot.path(), &self.stopped, &self.compile_cache);
+        let compiled = match pre {
+            Some(pre) => compile_batch_preprocessed(&self.plan, pre, &combined, slot.path(), &self.stopped, &self.compile_cache),
+            None => compile_batch_ido(&self.plan, &combined, slot.path(), &self.stopped),
+        };
         drop(slot);
 
         let object = match compiled {
@@ -2441,8 +2564,8 @@ impl Shared {
         // One-time byte-identical self-verification on the first successful batch of >= 2 candidates per `Shared`.
         if self.compile_cache.batch_verified.load(Ordering::Acquire) == 0 && linked_results.len() >= 2 {
             if let (Ok(l0), Ok(l1)) = (&linked_results[0], &linked_results[1]) {
-                let solo0 = self.native_only_canonical(&slice[0].1, false);
-                let solo1 = self.native_only_canonical(&slice[1].1, false);
+                let solo0 = self.native_only_canonical(&slice[0].1, false, false);
+                let solo1 = self.native_only_canonical(&slice[1].1, false, false);
                 let ok0 = matches!(&solo0, Native::Scored(s) if s.exact == l0.exact && s.score == l0.score && s.output == l0.output);
                 let ok1 = matches!(&solo1, Native::Scored(s) if s.exact == l1.exact && s.score == l1.score && s.output == l1.output);
                 if ok0 && ok1 {
@@ -2456,10 +2579,10 @@ impl Shared {
                     }
                     self.compile_cache.batch_verified.store(2, Ordering::Release);
                     let mut fallback = Vec::with_capacity(slice.len());
-                    fallback.push(solo0);
-                    fallback.push(solo1);
+                    fallback.push(self.native_only_canonical(&slice[0].1, false, true));
+                    fallback.push(self.native_only_canonical(&slice[1].1, false, true));
                     for (_, canonical, _) in &slice[2..] {
-                        fallback.push(self.native_only_canonical(canonical, true));
+                        fallback.push(self.native_only_canonical(canonical, true, true));
                     }
                     return fallback;
                 }
@@ -2470,7 +2593,7 @@ impl Shared {
         for ((_, canonical, _), res) in slice.iter().zip(linked_results) {
             match res {
                 Ok(linked) => {
-                    self.cache_source_result(canonical, CachedNative::Scored(linked.clone()));
+                    self.cache_source_result(canonical, CachedNative::Scored { linked: linked.clone(), has_rows: true });
                     out.push(Native::Scored(linked));
                 }
                 Err(message) => out.push(Native::Declined(message)),
@@ -2479,7 +2602,7 @@ impl Shared {
         out
     }
 
-    /// Judge a batch of candidates, compiling eligible macro/directive/static-free MIPS candidates together in one compiler invocation.
+    /// Judge a batch of candidates, compiling eligible directive/static-free MIPS candidates together in one compiler invocation.
     pub fn judge_batch(&self, items: &[JudgeRequest]) -> Vec<Verdict> {
         if items.is_empty() {
             return vec![];
@@ -2487,38 +2610,43 @@ impl Shared {
         if items.len() == 1 || self.preferred_batch_size() <= 1 {
             return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
         }
-        // Ensure `prelude.i` skip-cpp is initialized and self-verified before attempting batch compilation.
-        let prelude_ready = self
-            .compile_cache
-            .prelude
-            .get()
-            .and_then(|opt| opt.as_ref())
-            .map(|pre| pre.verified.load(Ordering::Acquire));
-        match prelude_ready {
-            Some(1) => {}
-            Some(2) => {
-                return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
-            }
-            Some(0) | None => {
-                if self.compile_cache.prelude.get().is_some() && prelude_ready.is_none() {
-                    // Prelude probe already ran and returned None: skip-cpp unavailable.
+        let ido_batch = is_ido_c_plan(&self.plan);
+        let pre: Option<&PreprocessedPrelude> = if ido_batch {
+            None
+        } else {
+            // Ensure `prelude.i` skip-cpp is initialized and self-verified before attempting batch compilation.
+            let prelude_ready = self
+                .compile_cache
+                .prelude
+                .get()
+                .and_then(|opt| opt.as_ref())
+                .map(|pre| pre.verified.load(Ordering::Acquire));
+            match prelude_ready {
+                Some(1) => {}
+                Some(2) => {
                     return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
                 }
-                // Warm up and self-verify prelude (and cc1|as) using the first candidate solo, then batch the rest.
-                let first = self.judge_with(&items[0].source, &items[0].family);
-                let mut rest = self.judge_batch(&items[1..]);
-                let mut all = Vec::with_capacity(items.len());
-                all.push(first);
-                all.append(&mut rest);
-                return all;
+                Some(0) | None => {
+                    if self.compile_cache.prelude.get().is_some() && prelude_ready.is_none() {
+                        // Prelude probe already ran and returned None: skip-cpp unavailable.
+                        return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
+                    }
+                    // Warm up and self-verify prelude (and cc1|as) using the first candidate solo, then batch the rest.
+                    let first = self.judge_with(&items[0].source, &items[0].family);
+                    let mut rest = self.judge_batch(&items[1..]);
+                    let mut all = Vec::with_capacity(items.len());
+                    all.push(first);
+                    all.append(&mut rest);
+                    return all;
+                }
+                _ => {
+                    return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
+                }
             }
-            _ => {
+            let Some(pre) = self.compile_cache.prelude.get().and_then(|opt| opt.as_ref()) else {
                 return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
-            }
-        }
-
-        let Some(pre) = self.compile_cache.prelude.get().and_then(|opt| opt.as_ref()) else {
-            return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
+            };
+            Some(pre)
         };
         let Some(target_name) = self.plan.target["name"].as_str() else {
             return items.iter().map(|item| self.judge_with(&item.source, &item.family)).collect();
@@ -2531,6 +2659,8 @@ impl Shared {
         let mut seen_in_batch: HashMap<String, usize> = HashMap::with_capacity(items.len());
         let mut eligible: Vec<(usize, String, String)> = Vec::with_capacity(items.len());
         let mut solo_work: Vec<(usize, String)> = Vec::new();
+        static EMPTY_MACROS: LazyLock<HashSet<String>> = LazyLock::new(HashSet::new);
+        let macros: &HashSet<String> = pre.map_or(&*EMPTY_MACROS, |p| &p.macros);
 
         for (idx, item) in items.iter().enumerate() {
             let canonical = if mentions_alias(&item.source, &self.plan.aliases) {
@@ -2550,11 +2680,17 @@ impl Shared {
                 .get(&cache_key)
                 .and_then(|(s, v)| (*s == canonical).then(|| v.clone()))
             {
-                natives[idx] = Some(match hit {
-                    CachedNative::Failed => Native::Failed,
-                    CachedNative::Scored(linked) => Native::Scored(linked),
-                });
-                continue;
+                match hit {
+                    CachedNative::Failed => {
+                        natives[idx] = Some(Native::Failed);
+                        continue;
+                    }
+                    CachedNative::Scored { linked, has_rows: true } => {
+                        natives[idx] = Some(Native::Scored(linked));
+                        continue;
+                    }
+                    CachedNative::Scored { has_rows: false, .. } => {}
+                }
             }
             if let Some(&first_idx) = seen_in_batch.get(&canonical) {
                 dup_of[idx] = Some(first_idx);
@@ -2562,7 +2698,7 @@ impl Shared {
             }
             seen_in_batch.insert(canonical.clone(), idx);
 
-            if let Some(stripped) = strip_comments_if_cpp_free(&canonical, &pre.macros) {
+            if let Some(stripped) = strip_comments_if_cpp_free(&canonical, macros) {
                 if prepare_batch_candidate(&stripped, target_name, "__decomp_cand_0").is_some() {
                     eligible.push((idx, canonical, stripped));
                     continue;
@@ -2577,11 +2713,11 @@ impl Shared {
                 natives[idx] = Some(native);
             }
         } else if let Some((idx, canonical, _)) = eligible.into_iter().next() {
-            natives[idx] = Some(self.native_only_canonical(&canonical, true));
+            natives[idx] = Some(self.native_only_canonical(&canonical, true, true));
         }
 
         for (idx, canonical) in solo_work {
-            natives[idx] = Some(self.native_only_canonical(&canonical, true));
+            natives[idx] = Some(self.native_only_canonical(&canonical, true, true));
         }
 
         for idx in 0..items.len() {
@@ -2821,15 +2957,15 @@ pub(crate) fn load_shared(path: &str) -> Result<Arc<Shared>, String> {
         }
     }
     let plan = Plan::load(Path::new(path))?;
-    let (link, batch_link) = Shared::rom_linkers(&plan)?;
-    Ok(Shared::new_with_batch(plan, link, batch_link, Arc::new(None_), None))
+    let (link, score_link, batch_link) = Shared::rom_linkers_with_score(&plan)?;
+    Ok(Shared::new_full(plan, link, score_link, batch_link, Arc::new(None_), None))
 }
 
 /// One request's native verdict. With `"detail": true` a scored reply also carries the judge's difference rows and the link's problems:
 /// the compiler preflight (app/matching_preflight.py) reads both from a miss to choose its next profiles, so a lane need not compile
 /// and score the saved C again in Python.
 pub(crate) fn verdict_json(shared: &Shared, source: &str, detail: bool) -> Value {
-    match shared.native_only(source) {
+    match shared.native_only_with_rows(source, detail) {
         Native::Scored(linked) if detail => json!({"result": "scored", "score": if linked.exact { 0 } else { linked.score.max(1) }, "exact": linked.exact, "output": linked.output, "rows": linked.rows, "problems": linked.problems}),
         Native::Scored(linked) => json!({"result": "scored", "score": if linked.exact { 0 } else { linked.score.max(1) }, "exact": linked.exact, "output": linked.output}),
         Native::Rejected => json!({"result": "rejected"}),
@@ -4378,5 +4514,348 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&asn_count).unwrap().lines().count(), after_ex1 + 1, "exact matches must never skip asn64");
 
         let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    fn unique_dir(label: &str) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "decomp-deep-judge-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn verdict_json_skips_detailed_linker_when_detail_false_and_upgrades_cache_when_detail_true() {
+        let stage = unique_dir("lazy-diff");
+        let cc = stage.join("fake_cc.sh");
+        std::fs::write(&cc, "#!/bin/sh\nout=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then out=\"$2\"; shift 2; continue; fi\n  shift\ndone\nprintf 'OBJ' > \"$out\"\n").unwrap();
+        let _ = Command::new("chmod").args(["+x", cc.to_str().unwrap()]).status();
+
+        let mut p = plan(&stage, &[cc.to_str().unwrap(), "-c", "{src}", "-o", "{obj}"]);
+        p.project_inputs = json!({"names": {}});
+        let detailed_calls = Arc::new(AtomicU64::new(0));
+        let score_calls = Arc::new(AtomicU64::new(0));
+        let d_ref = Arc::clone(&detailed_calls);
+        let s_ref = Arc::clone(&score_calls);
+        let link: Linker = Box::new(move |_| {
+            d_ref.fetch_add(1, Ordering::Relaxed);
+            Ok(Linked {
+                exact: false,
+                score: 120,
+                output: "rs1:abc".into(),
+                rows: vec![["r".into(), "move $v0, $a0".into(), "move $v0, $a1".into()]],
+                problems: vec![],
+            })
+        });
+        let score_link: Linker = Box::new(move |_| {
+            s_ref.fetch_add(1, Ordering::Relaxed);
+            Ok(Linked {
+                exact: false,
+                score: 120,
+                output: "rs1:abc".into(),
+                rows: vec![],
+                problems: vec![],
+            })
+        });
+        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(Verdict::default()), batches: Mutex::new(vec![]) });
+        let shared = Shared::new_full(p, link, Some(score_link), None, recorder, Some(500));
+
+        let src = "int f(int x) { return x + 1; }";
+        let v1 = verdict_json(&shared, src, false);
+        assert_eq!(v1["result"], "scored");
+        assert_eq!(v1["score"], 120);
+        assert!(v1.get("rows").is_none());
+        assert_eq!(score_calls.load(Ordering::Relaxed), 1, "detail=false must use score_link");
+        assert_eq!(detailed_calls.load(Ordering::Relaxed), 0, "detail=false must skip detailed linker");
+
+        // Second detail=false call hits source_cache without calling either linker.
+        let v2 = verdict_json(&shared, src, false);
+        assert_eq!(v2["score"], 120);
+        assert_eq!(score_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(detailed_calls.load(Ordering::Relaxed), 0);
+
+        // Now detail=true on the SAME source must NOT serve the row-less cache entry; it upgrades to detailed linker.
+        let v3 = verdict_json(&shared, src, true);
+        assert_eq!(v3["result"], "scored");
+        assert_eq!(v3["score"], 120);
+        assert_eq!(v3["rows"].as_array().map(|a| a.len()), Some(1));
+        assert_eq!(detailed_calls.load(Ordering::Relaxed), 1, "detail=true must invoke detailed linker");
+
+        // Subsequent detail=true and detail=false calls both hit the upgraded cache entry.
+        let v4 = verdict_json(&shared, src, true);
+        assert_eq!(v4["rows"].as_array().map(|a| a.len()), Some(1));
+        let v5 = verdict_json(&shared, src, false);
+        assert_eq!(v5["score"], 120);
+        assert_eq!(detailed_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(score_calls.load(Ordering::Relaxed), 1);
+
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ido_batch_compilation_detects_cc_with_cfe_batches_macros_and_self_verifies() {
+        let stage = unique_dir("ido-batch");
+        let tc = stage.join("ido-tc");
+        std::fs::create_dir_all(&tc).unwrap();
+        let cc = tc.join("cc");
+        let cfe = tc.join("cfe");
+        std::fs::write(&cfe, b"dummy").unwrap();
+        let compile_count = stage.join("compiles.log");
+        // Fake IDO `cc`: parses functions in `{src}` and writes `fn_name:ret_val` lines to `{obj}`, failing on `BAD_SYNTAX`.
+        std::fs::write(
+            &cc,
+            format!(
+                "#!/bin/sh\n\
+                 echo x >> \"{}\"\n\
+                 out=\"\"; src=\"\"; prev=\"\"\n\
+                 for arg in \"$@\"; do\n\
+                   if [ \"$prev\" = \"-o\" ]; then out=\"$arg\"; prev=\"\"; continue; fi\n\
+                   if [ \"$arg\" = \"-o\" ]; then prev=\"-o\"; continue; fi\n\
+                   case \"$arg\" in -*) ;; *) src=\"$arg\";; esac\n\
+                 done\n\
+                 if grep -q 'BAD_SYNTAX' \"$src\"; then exit 1; fi\n\
+                 sed 's/__decomp_cand_/CAND_/g' \"$src\" > \"$out\"\n",
+                compile_count.display()
+            ),
+        )
+        .unwrap();
+        let _ = Command::new("chmod").args(["+x", cc.to_str().unwrap()]).status();
+
+        let mut p = plan(&stage, &[cc.to_str().unwrap(), "-c", "-O2", "-I{include}", "{src}", "-o", "{obj}"]);
+        p.target = json!({"name": "target_fn"});
+        p.project_inputs = json!({"names": {}});
+        assert!(is_ido_c_plan(&p), "cc with sibling cfe must be detected as IDO C plan");
+
+        // Without sibling `cfe`, plain `cc` must NOT be detected as IDO.
+        let non_ido = plan(&stage, &["/usr/bin/cc", "-c", "{src}", "-o", "{obj}"]);
+        assert!(!is_ido_c_plan(&non_ido));
+
+        let score_sym = |obj: &[u8], sym: &str| -> Result<Linked, String> {
+            let text = String::from_utf8_lossy(obj);
+            let mapped = sym.replace("__decomp_cand_", "CAND_");
+            let needle = format!("int {mapped}(");
+            let pos = text.find(&needle).ok_or_else(|| format!("missing {sym}"))?;
+            let tail = &text[pos..];
+            let end = tail.find('}').ok_or("unclosed")?;
+            let body = &tail[..end];
+            let num: i64 = body
+                .split("return ")
+                .nth(1)
+                .and_then(|s| s.split(';').next())
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(99);
+            Ok(Linked {
+                exact: false,
+                score: 100 + num,
+                output: format!("rs1:ido:{num}"),
+                rows: vec![["i".into(), "target".into(), format!("cand_{num}")]],
+                problems: vec![],
+            })
+        };
+        let link: Linker = Box::new(move |obj| score_sym(obj, "target_fn"));
+        let score_link: Linker = Box::new(move |obj| {
+            let mut l = score_sym(obj, "target_fn")?;
+            l.rows.clear();
+            Ok(l)
+        });
+        let batch_link: BatchLinker = Box::new(move |obj, syms| syms.iter().map(|s| score_sym(obj, s)).collect());
+        let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(Verdict::default()), batches: Mutex::new(vec![]) });
+        let shared = Shared::new_full(p, link, Some(score_link), Some(batch_link), recorder, Some(50));
+        assert!(shared.preferred_batch_size() >= 2, "IDO plan must be batch-capable");
+
+        // First batch of 4 candidates (including one using a macro-like identifier `MY_MACRO` — still batchable in IDO .c mode!):
+        let batch1: Vec<JudgeRequest> = (1..=4)
+            .map(|i| JudgeRequest {
+                source: format!("int target_fn(int x) {{ int m = MY_MACRO; return {i}; }}"),
+                family: "f".into(),
+            })
+            .collect();
+        let v1 = shared.judge_batch(&batch1);
+        assert_eq!(v1.iter().map(|v| v.score).collect::<Vec<_>>(), vec![Some(101), Some(102), Some(103), Some(104)]);
+        assert_eq!(shared.compile_cache.batch_verified.load(Ordering::Acquire), 1, "IDO batch self-verification must pass");
+        assert_eq!(shared.counters.batch_compiles.load(Ordering::Relaxed), 1);
+        assert_eq!(shared.counters.batch_candidates.load(Ordering::Relaxed), 4);
+
+        // Second batch of 4 with 1 syntax error: binary-splits and still scores the 3 valid siblings.
+        let before_compiles = std::fs::read_to_string(&compile_count).unwrap().lines().count();
+        let batch2 = vec![
+            JudgeRequest { source: "int target_fn(int x) { return 10; }".into(), family: "f".into() },
+            JudgeRequest { source: "int target_fn(int x) { BAD_SYNTAX; return 11; }".into(), family: "f".into() },
+            JudgeRequest { source: "int target_fn(int x) { return 12; }".into(), family: "f".into() },
+            JudgeRequest { source: "int target_fn(int x) { return 13; }".into(), family: "f".into() },
+        ];
+        let v2 = shared.judge_batch(&batch2);
+        assert_eq!(v2.iter().map(|v| v.score).collect::<Vec<_>>(), vec![Some(110), None, Some(112), Some(113)]);
+        assert!(shared.counters.batch_splits.load(Ordering::Relaxed) >= 1);
+
+        // Third batch of 8 clean candidates: MUST take exactly ONE compiler invocation!
+        let before_b3 = std::fs::read_to_string(&compile_count).unwrap().lines().count();
+        assert!(before_b3 > before_compiles);
+        let batch3: Vec<JudgeRequest> = (20..28)
+            .map(|i| JudgeRequest { source: format!("int target_fn(int x) {{ return {i}; }}"), family: "f".into() })
+            .collect();
+        let v3 = shared.judge_batch(&batch3);
+        assert_eq!(v3.iter().map(|v| v.score).collect::<Vec<_>>(), (120..128).map(Some).collect::<Vec<_>>());
+        let after_b3 = std::fs::read_to_string(&compile_count).unwrap().lines().count();
+        assert_eq!(after_b3 - before_b3, 1, "8 IDO candidates must compile in exactly 1 cc invocation");
+
+        let _ = std::fs::remove_dir_all(&stage);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_and_verify_real_ido_batch_vs_solo() {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let tc_base = PathBuf::from(&home).join("Library/Application Support/decompnet/toolchains");
+        for ver in ["ido-5.3", "ido-7.1"] {
+            let cc = tc_base.join(ver).join("cc");
+            if !cc.is_file() {
+                eprintln!("SKIP {ver}: {} not installed", cc.display());
+                continue;
+            }
+            for opt in ["-O2", "-O1", "-g", "-O3"] {
+                let stage = unique_dir(&format!("real-{ver}-{opt}"));
+                let inc = stage.join("include");
+                std::fs::create_dir_all(&inc).unwrap();
+                let mut hdr = String::from(
+                    "typedef signed int s32;\ntypedef float f32;\ntypedef double f64;\n#define ADD_ONE(x) ((x) + 1)\nextern s32 ext_fn(s32 a);\n",
+                );
+                for i in 0..1500 {
+                    hdr.push_str(&format!("extern s32 func_800{i:05X}(s32 a, s32 b);\nextern s32 gVar_{i:04};\n"));
+                }
+                std::fs::write(inc.join("context.h"), &hdr).unwrap();
+
+                // Build a realistic target object by compiling candidate 0 solo first.
+                let cands: Vec<String> = vec![
+                    "s32 target_fn(s32 x, f32 y) { if (y > 1.5f) return ext_fn(ADD_ONE(x)); return x * 3 + gVar_0001; }".into(),
+                    "s32 target_fn(s32 x, f32 y) { if (y > 2.5f) return ext_fn(x + 2); return x * 4 + gVar_0002; }".into(),
+                    "s32 target_fn(s32 x, f32 y) { f64 d = (f64)y * 3.14159; return (s32)d + x; }".into(),
+                    "s32 target_fn(s32 x, f32 y) { switch (x) { case 0: return 10; case 1: return 20; case 2: return 30; case 3: return 40; case 4: return 50; default: return (s32)y; } }".into(),
+                    "s32 target_fn(s32 x, f32 y) { return (y < 0.0f) ? -x : x + 5; }".into(),
+                    "s32 target_fn(s32 x, f32 y) { return ext_fn(x) + (s32)(y * 2.0f); }".into(),
+                    "s32 target_fn(s32 x, f32 y) { s32 a = x + 7; return a * a + (s32)y; }".into(),
+                    "s32 target_fn(s32 x, f32 y) { return (x & 1) ? ext_fn(x + 3) : (x >> 1) + (s32)y; }".into(),
+                ];
+
+                let target_c = stage.join("target.c");
+                let target_o = stage.join("target.o");
+                std::fs::write(&target_c, format!("#include \"context.h\"\n#line 1 \"func.c\"\n{}\n", cands[0])).unwrap();
+                let status = Command::new(&cc)
+                    .args(["-c", opt, "-mips2", "-G", "0", "-non_shared", "-Xcpluscomm", "-Wab,-r4300_mul", &format!("-I{}", inc.display()), target_c.to_str().unwrap(), "-o", target_o.to_str().unwrap()])
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "{ver} {opt} target compile failed");
+                let target_obj = std::fs::read(&target_o).unwrap();
+                let elf = mips_elf::Elf::read(&target_obj).unwrap();
+                let symtab = elf.section(".symtab").unwrap();
+                let syms = elf.symbols(symtab).unwrap();
+                let meta = crate::mips_ecoff::functions(&elf, &syms);
+                let ev = mips_elf::evidence_typed(&elf, symtab, &syms, "target_fn", &meta).unwrap();
+                let target_bytes = &target_obj[ev.start..ev.start + ev.size];
+
+                // Minimal ROM image + project_inputs
+                let rom_path = stage.join("game.z64");
+                std::fs::write(&rom_path, vec![0u8; 0x2000]).unwrap();
+                let target_val = json!({
+                    "name": "target_fn",
+                    "vram": 0x80001000_i64,
+                    "big_endian": true,
+                    "gp": 0,
+                    "code": crate::mips_rom::hex(target_bytes),
+                    "relocs": [],
+                });
+                let comparison_val = json!({
+                    "name": "target_fn",
+                    "big_endian": true,
+                    "code": crate::mips_rom::hex(target_bytes),
+                    "relocs": [],
+                });
+                let project_inputs = json!({
+                    "root": stage.to_string_lossy(),
+                    "image": "game.z64",
+                    "segments": [{"name": "main", "rom_start": 0, "rom_end": 0x2000, "vram": 0x80000000_i64, "exclusive_ram_id": ""}],
+                    "images": [],
+                    "slot_images": [],
+                    "names": {"ext_fn": 0x80001800_i64, "gVar_0001": 0x80001900_i64, "gVar_0002": 0x80001904_i64},
+                    "addresses": {},
+                });
+
+                let make_shared = || {
+                    let mut p = plan(
+                        &stage,
+                        &[
+                            cc.to_str().unwrap(),
+                            "-c",
+                            opt,
+                            "-mips2",
+                            "-G",
+                            "0",
+                            "-non_shared",
+                            "-Xcpluscomm",
+                            "-Wab,-r4300_mul",
+                            "-I{include}",
+                            "{src}",
+                            "-o",
+                            "{obj}",
+                        ],
+                    );
+                    p.include = inc.to_string_lossy().into_owned();
+                    p.target = target_val.clone();
+                    p.comparison = comparison_val.clone();
+                    p.project_inputs = project_inputs.clone();
+                    p.rom_offset = 0x1000;
+                    let (link, score_link, batch_link) = Shared::rom_linkers_with_score(&p).unwrap();
+                    let recorder = Arc::new(Recorded { seen: Mutex::new(vec![]), answer: Mutex::new(Verdict { score: Some(0), matched: false, fatal: None }), batches: Mutex::new(vec![]) });
+                    Shared::new_full(p, link, score_link, batch_link, recorder, Some(0))
+                };
+
+                // Solo baseline (3 rounds x 8 cands = 24 compiles)
+                let shared_solo = make_shared();
+                let t_solo = Instant::now();
+                let mut solo_results = Vec::new();
+                for c in &cands {
+                    let Native::Scored(l) = shared_solo.native_only_canonical(c, false, true) else {
+                        panic!("{ver} {opt} solo failed for: {c}");
+                    };
+                    solo_results.push((l.exact, l.score, l.output));
+                }
+                let solo_ms = t_solo.elapsed().as_secs_f64() * 1000.0;
+
+                // Batch-8 run (warm up self-verification on first batch, then measure a fresh batch of 8)
+                let shared_batch = make_shared();
+                let reqs: Vec<JudgeRequest> = cands.iter().map(|c| JudgeRequest { source: c.clone(), family: "f".into() }).collect();
+                let _ = shared_batch.judge_batch(&reqs);
+                let verified = shared_batch.compile_cache.batch_verified.load(Ordering::Acquire);
+
+                // Verify EVERY candidate's batch result matches solo result 100%
+                // (use a fresh batch with whitespace-distinct copies so source_cache doesn't short-circuit)
+                let reqs2: Vec<JudgeRequest> = cands
+                    .iter()
+                    .enumerate()
+                    .map(|(k, c)| JudgeRequest { source: format!("{c} /* b{k} */"), family: "f".into() })
+                    .collect();
+                let t_batch = Instant::now();
+                let verdicts = shared_batch.judge_batch(&reqs2);
+                let batch_ms = t_batch.elapsed().as_secs_f64() * 1000.0;
+                for (k, (v, (s_exact, s_score, _))) in verdicts.iter().zip(&solo_results).enumerate() {
+                    let expected = if *s_exact { 0 } else { (*s_score).max(1) };
+                    assert_eq!(v.score, Some(expected), "{ver} {opt} cand {k} score mismatch");
+                }
+                eprintln!(
+                    "BENCH REAL {ver} {opt}: 8x solo={solo_ms:.1}ms ({:.1}ms/cand) vs 1x batch8={batch_ms:.1}ms ({:.1}ms/cand) -> {:.2}x speedup (batch_verified={verified}, batch_compiles={})",
+                    solo_ms / 8.0,
+                    batch_ms / 8.0,
+                    solo_ms / batch_ms.max(0.001),
+                    shared_batch.counters.batch_compiles.load(Ordering::Relaxed)
+                );
+
+                let _ = std::fs::remove_dir_all(&stage);
+            }
+        }
     }
 }

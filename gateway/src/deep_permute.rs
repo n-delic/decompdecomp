@@ -1317,8 +1317,8 @@ fn native_judges(args: &Args, argv: Option<&[String]>, host_judge: Option<Arc<dy
     let path = args.judge_plan.as_deref().ok_or("--judge rust needs --judge-plan <file>")?;
     let plan = crate::deep_judge::Plan::load(std::path::Path::new(path))?;
     let rom_native = plan.objdiff.is_none() && matches!(plan.processor.as_str(), "mips" | "arm");
-    let (link, batch_link) = crate::deep_judge::Shared::rom_linkers(&plan)?;
-    let shared = crate::deep_judge::Shared::new_with_batch(plan, link, batch_link, recorder, function.best_score);
+    let (link, score_link, batch_link) = crate::deep_judge::Shared::rom_linkers_with_score(&plan)?;
+    let shared = crate::deep_judge::Shared::new_full(plan, link, score_link, batch_link, recorder, function.best_score);
     if std::env::var("DECOMP_DEEP_JUDGE_RECORDS").map_or(true, |value| value != "off") {
         if let Some(base) = function.best_source.as_deref().filter(|text| !text.trim().is_empty()) {
             shared.keep_records(base);
