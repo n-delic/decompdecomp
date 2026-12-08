@@ -127,3 +127,5 @@ __osGetTLBLo0	i32	i32
 __osGetTLBLo1	i32	i32
 __osGetTLBPageMask	i32	i32
 osUnmapTLB	void	i32
+port_fiber_swap	void	ptr, ptr, ptr
+port_fiber_reset	void	ptr

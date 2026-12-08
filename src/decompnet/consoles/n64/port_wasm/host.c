@@ -202,6 +202,8 @@ enum { Q_MTQUEUE = 0, Q_FULLQUEUE = 4, Q_VALID = 8, Q_FIRST = 12, Q_COUNT = 16, 
 
 typedef struct PortThread {
     uint32_t os, entry, arg, sp;
+    uint32_t fiber_ctx; /* non-zero for a cooperative user-space fiber (port_fiber_swap) */
+    struct PortThread *fiber_return; /* who last swapped into this fiber, woken if its entry returns */
     int32_t id, pri;
     int state, started, number, waits, has_run;
     unsigned long long ready_at;
@@ -389,9 +391,79 @@ static void *host_entry(void *arg) {
     LOG("thread %d returned", me->number);
     pthread_mutex_lock(&lock);
     me->state = DONE;
+    if (me->fiber_ctx && me->fiber_return && me->fiber_return->state == STOPPED)
+        make_ready(me->fiber_return);
     schedule();
     pthread_mutex_unlock(&lock);
     return NULL;
+}
+
+static PortThread *find_fiber(uint32_t ctx) {
+    for (PortThread *p = threads; p; p = p->next)
+        if (p->fiber_ctx == ctx && p->state != DONE) return p;
+    return NULL;
+}
+
+/* Cooperative user-space fiber switch for games whose own scheduler swaps MIPS register contexts (setjmp/swapcontext
+   in assembly, which cannot switch host C/wasm2c stacks). Each guest context address `ctx` gets its own PortThread
+   and shadow Wasm stack; `entry` is the guest function pointer to start on first swap-in (0 reads be32(to_ctx)). */
+void port_fiber_swap(uint32_t to_ctx, uint32_t from_ctx, uint32_t entry) {
+    if (!self || !to_ctx || !from_ctx || to_ctx == from_ctx) return;
+    pthread_mutex_lock(&lock);
+    if (!self->fiber_ctx) self->fiber_ctx = from_ctx;
+    PortThread *target = find_fiber(to_ctx);
+    if (target == self) { pthread_mutex_unlock(&lock); return; }
+    if (!target) {
+        uint32_t fn = entry ? entry : be32(to_ctx);
+        if (!fn) { pthread_mutex_unlock(&lock); return; }
+        target = calloc(1, sizeof *target);
+        pthread_cond_init(&target->turn, NULL);
+        target->fiber_ctx = to_ctx;
+        target->entry = fn;
+        target->id = self->id;
+        target->pri = self->pri;
+        target->number = thread_count++;
+        target->sp = SHADOW_STACKS + (uint32_t)(target->number + 1) * SHADOW_SIZE - 16;
+        target->next = threads;
+        threads = target;
+        target->started = 1;
+        make_ready(target);
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 64 << 20);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_create(&target->host, &attr, host_entry, target);
+        pthread_attr_destroy(&attr);
+        LOG("fiber %d (ctx %08X, entry %08X) started from thread %d", target->number, to_ctx, fn, self->number);
+    } else {
+        target->pri = self->pri;
+        make_ready(target);
+    }
+    target->fiber_return = self;
+    self->state = STOPPED;
+    schedule();
+    wait_turn(self);
+    pthread_mutex_unlock(&lock);
+}
+
+void port_fiber_reset(uint32_t ctx) {
+    if (!ctx) return;
+    pthread_mutex_lock(&lock);
+    PortThread *p = find_fiber(ctx);
+    if (p && p != self) {
+        p->fiber_ctx = 0;
+        p->state = DONE;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+void w2c_env_port_fiber_swap(struct w2c_env *e, u32 to_ctx, u32 from_ctx, u32 entry) {
+    (void)e;
+    port_fiber_swap(to_ctx, from_ctx, entry);
+}
+void w2c_env_port_fiber_reset(struct w2c_env *e, u32 ctx) {
+    (void)e;
+    port_fiber_reset(ctx);
 }
 
 void w2c_env_osCreateThread(struct w2c_env *e, u32 t, u32 id, u32 entry, u32 arg, u32 sp, u32 pri) {

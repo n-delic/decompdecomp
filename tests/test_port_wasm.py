@@ -1349,3 +1349,13 @@ def test_the_byte_order_build_gets_a_folder_of_its_own(tmp_path, monkeypatch):
     build.build(tmp_path, log=lambda *_: None, byte_order=True)
     assert seen == [False, True]
     assert [t.name for t in turns] == ["build", build.BYTE_ORDER_FOLDER]
+
+
+def test_n64_host_exposes_cooperative_fiber_primitives():
+    host = Path(get("n64").port_kit.wasm)
+    host_c = (host / "host.c").read_text(encoding="utf-8")
+    sigs = (host / "libultra.sigs").read_text(encoding="utf-8")
+    assert "void w2c_env_port_fiber_swap(" in host_c
+    assert "void w2c_env_port_fiber_reset(" in host_c
+    assert "port_fiber_swap\tvoid\tptr, ptr, ptr" in sigs
+    assert "port_fiber_reset\tvoid\tptr" in sigs
