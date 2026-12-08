@@ -1,6 +1,7 @@
 """Keep automatic workers from passing an unchanged failed candidate around indefinitely."""
 import hashlib
 import json
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -80,23 +81,126 @@ def _recent_rules():
     return rules
 
 
-def _repair_rules():
-    app = Path(__file__).parent / 'app'
-    # Shared generators and raw hardware readers outside *repairs.py also invalidate old searches.
-    paths = sorted(set(app.glob('*repairs.py')) | {app / 'trial_evidence.py', app / 'proposal_progress.py', app / 'repair_source_view.py', app / 'return_contract_evidence.py', app / 'repair_localisation.py', app / 'imported_output.py', app / 'deep_repair_feedback.py', app / 'repair_sequence_lane.py', app / 'branch_call_support.py', app / 'pointer_index_scope.py', app / 'first_difference.py', app / 'match_reconciliation.py', app / 'minimized_recipes.py', app / 'rtl_value_trace.py', app / 'verified_unit_context.py', app / 'repair_promotion.py', app / 'prototype_reuse.py', app / 'equal_value_flow.py', app / 'allocator_call_guards.py', app / 'initializer_clusters.py', app / 'local_experiments.py', app / 'loop_liveness.py', app / 'local_flow.py', app / 'repair_selection.py', app / 'operand_focus.py', app / 'repair_effects.py', app / 'repair_diversity.py', app / 'scan_donor_ranking.py', app / 'inert_pair_search.py', app / 'lifetime_diagnostics.py', app / 'compiler_diagnostics.py', app / 'stack_layout.py', app / 'permuter_focus.py', app / 'search_frontier.py', app / 'allocation_evidence.py', app / 'repair_sequences.py', app / 'repair_sequence_metrics.py', app / 'expression_recipes.py', app / 'repair_tokens.py', app / 'matching_preflight.py', app / 'allocation_search.py', app / 'repair_ranking.py', app / 'repair_preflight.py', app / 'later_local_operations.py', app / 'later_local_phases.py', app / 'lifetime_donor_ranking.py', app / 'residual_followups.py', app / 'constant_initializer_staging.py', app / 'integer_abi.py', app / 'integer_repair_support.py', app / 'scalar_storage_reuse.py', app / 'loop_storage_shapes.py', app / 'loop_repair_lane.py', app / 'repair_asm.py'})
-    paths += [app/'deep_switch_loop.py',app/'repair_cleanup.py',app/'targeted_switch_labels.py',Path(__file__).parent/'inline_helpers.py',Path(__file__).parent/'object_emission.py',app/'record_lifetime_recovery.py',app/'record_store_bundles.py',app/'parameter_carriers.py',app/'narrow_load_subtraction.py',
-              Path(__file__).parent/'permuter_gen.py',Path(__file__).parent/'permuter_dependencies.py',
-              Path(__file__).parent/'permuter_capture.py']
-    paths += [app/'branch_tail_distribution.py',app/'branch_frame_recovery.py',app/'dispatch_specialization.py',app/'layout_frontiers.py',app/'targeted_debug_layout.py',app/'compiler_phase_routing.py',app/'indexed_record_support.py',Path(__file__).parent/'arch/mips_stack.py']
-    paths += [Path(__file__).parent/'arch/mips_local_storage.py',Path(__file__).parent/'arch/mips_hazards.py',Path(__file__).parent/'arch/mips_source_recovery.py',Path(__file__).parent/'arch/mips_materializations.py',Path(__file__).parent/'arch/mips_regions.py',Path(__file__).parent/'arch/mips_search.py',Path(__file__).parent/'arch/mips_live_return_address.py',Path(__file__).parent/'arch/mips_addresses.py']
+# Shared generators and raw hardware readers outside *repairs.py also invalidate old searches.
+_APP_RULE_FILES = (
+    'trial_evidence.py', 'proposal_progress.py', 'repair_source_view.py', 'return_contract_evidence.py',
+    'repair_localisation.py', 'imported_output.py', 'deep_repair_feedback.py', 'repair_sequence_lane.py',
+    'branch_call_support.py', 'pointer_index_scope.py', 'first_difference.py', 'match_reconciliation.py',
+    'minimized_recipes.py', 'rtl_value_trace.py', 'verified_unit_context.py', 'repair_promotion.py',
+    'prototype_reuse.py', 'equal_value_flow.py', 'allocator_call_guards.py', 'initializer_clusters.py',
+    'local_experiments.py', 'loop_liveness.py', 'local_flow.py', 'repair_selection.py', 'operand_focus.py',
+    'repair_effects.py', 'repair_diversity.py', 'scan_donor_ranking.py', 'inert_pair_search.py',
+    'lifetime_diagnostics.py', 'compiler_diagnostics.py', 'stack_layout.py', 'permuter_focus.py',
+    'search_frontier.py', 'allocation_evidence.py', 'repair_sequences.py', 'repair_sequence_metrics.py',
+    'expression_recipes.py', 'repair_tokens.py', 'matching_preflight.py', 'allocation_search.py',
+    'repair_ranking.py', 'repair_preflight.py', 'later_local_operations.py', 'later_local_phases.py',
+    'lifetime_donor_ranking.py', 'residual_followups.py', 'constant_initializer_staging.py', 'integer_abi.py',
+    'integer_repair_support.py', 'scalar_storage_reuse.py', 'loop_storage_shapes.py', 'loop_repair_lane.py',
+    'repair_asm.py', 'deep_switch_loop.py', 'repair_cleanup.py', 'targeted_switch_labels.py',
+    'record_lifetime_recovery.py', 'record_store_bundles.py', 'parameter_carriers.py', 'narrow_load_subtraction.py',
+    'branch_tail_distribution.py', 'branch_frame_recovery.py', 'dispatch_specialization.py', 'layout_frontiers.py',
+    'targeted_debug_layout.py', 'compiler_phase_routing.py', 'indexed_record_support.py',
+)
+_ROOT_RULE_FILES = (
+    'inline_helpers.py', 'object_emission.py', 'permuter_gen.py', 'permuter_dependencies.py', 'permuter_capture.py',
+)
+_ARCH_RULE_FILES = (
+    'mips_stack.py', 'mips_local_storage.py', 'mips_hazards.py', 'mips_source_recovery.py',
+    'mips_materializations.py', 'mips_regions.py', 'mips_search.py', 'mips_live_return_address.py', 'mips_addresses.py',
+)
+_rules_cache_lock = threading.Lock()
+# (root_dir, library_dir) -> (dir_stamps, resolved_paths, file_stamps, result)
+_rules_cache: dict[tuple[str, str], tuple] = {}
+
+
+def _dir_stamp(path: str):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+    except OSError:
+        return None
+
+
+def _file_stamp(path: str):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return None
+
+
+def _scan_dir(path: str) -> tuple[set[str], list[str]]:
+    names: set[str] = set()
+    repairs: list[str] = []
+    try:
+        with os.scandir(path) as entries:
+            for entry in entries:
+                name = entry.name
+                if entry.is_symlink() and not os.path.exists(entry.path):
+                    continue
+                names.add(name)
+                if name.endswith('repairs.py'):
+                    repairs.append(name)
+    except OSError:
+        pass
+    return names, repairs
+
+
+def _resolve_rule_paths(root_dir: str, app_dir: str, arch_dir: str, library_dir: str) -> tuple[tuple[str, str], ...]:
+    _, app_repairs = _scan_dir(app_dir)
+    library_names, library_repairs = _scan_dir(library_dir)
     # The pure repair families moved to the decomprepair library: a name no longer under app/ or arch/ is read
     # there, and the library's own families count like app/'s (same names, so fingerprints keep their keys).
-    import decomprepair
-    library = Path(decomprepair.__file__).parent
+    candidates: list[tuple[str, str]] = []
+    seen_app: set[str] = set()
+    for name in (*app_repairs, *_APP_RULE_FILES):
+        if name not in seen_app:
+            seen_app.add(name)
+            candidates.append((name, os.path.join(app_dir, name)))
+    for name in _ROOT_RULE_FILES:
+        candidates.append((name, os.path.join(root_dir, name)))
+    for name in _ARCH_RULE_FILES:
+        candidates.append((name, os.path.join(arch_dir, name)))
     # a name in the library is read there (the app's file of that name, if any, is only an alias of it)
-    paths = [library / p.name if (library / p.name).exists() else p for p in paths]
-    paths = sorted(set(paths) | set(library.glob('*repairs.py')), key=lambda p: p.name)
-    return [(p.name,file_digest(p)) for p in paths]
+    resolved: set[tuple[str, str]] = {
+        (name, os.path.join(library_dir, name)) if name in library_names else (name, path)
+        for name, path in candidates
+    }
+    for name in library_repairs:
+        resolved.add((name, os.path.join(library_dir, name)))
+    return tuple(sorted(resolved, key=lambda item: (item[0], item[1])))
+
+
+def _scan_repair_rules(root: Path, library: Path):
+    root_dir = str(root)
+    app_dir = os.path.join(root_dir, 'app')
+    arch_dir = os.path.join(root_dir, 'arch')
+    library_dir = str(library)
+    cache_key = (root_dir, library_dir)
+    dir_stamps = (_dir_stamp(app_dir), _dir_stamp(library_dir))
+    with _rules_cache_lock:
+        cached = _rules_cache.get(cache_key)
+    if cached is not None and cached[0] == dir_stamps:
+        resolved = cached[1]
+    else:
+        resolved = _resolve_rule_paths(root_dir, app_dir, arch_dir, library_dir)
+    file_stamps = tuple(_file_stamp(path) for _, path in resolved)
+    if cached is not None and cached[0] == dir_stamps and cached[2] == file_stamps:
+        return list(cached[3])
+    result = tuple(
+        (name, 'unavailable' if stamp is None else _code_digest(Path(path), *stamp))
+        for (name, path), stamp in zip(resolved, file_stamps, strict=True)
+    )
+    with _rules_cache_lock:
+        if len(_rules_cache) >= 16 and cache_key not in _rules_cache:
+            _rules_cache.clear()
+        _rules_cache[cache_key] = (dir_stamps, resolved, file_stamps, result)
+    return list(result)
+
+
+def _repair_rules():
+    import decomprepair
+    return _scan_repair_rules(Path(__file__).parent, Path(decomprepair.__file__).parent)
 
 
 def file_digest(path):

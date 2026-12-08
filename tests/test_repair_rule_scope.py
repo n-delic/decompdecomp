@@ -70,3 +70,95 @@ def test_copied_context_does_not_share_fingerprint_between_threads(monkeypatch):
     # asserts a fresh one after they pass
     claim_stalls._recent = None
     assert claim_stalls.repair_rules() == [('rule.py', '3')]
+
+
+def test_repair_rules_cache_avoids_rescan_and_invalidates_on_changes(tmp_path, monkeypatch):
+    root = tmp_path / 'pkg'
+    app = root / 'app'
+    arch = root / 'arch'
+    library = tmp_path / 'lib'
+    app.mkdir(parents=True)
+    arch.mkdir(parents=True)
+    library.mkdir(parents=True)
+
+    app_rule = app / 'alpha_repairs.py'
+    app_rule.write_text('v1', encoding='utf-8')
+    fixed_file = app / 'trial_evidence.py'
+    fixed_file.write_text('fixed1', encoding='utf-8')
+    lib_rule = library / 'beta_repairs.py'
+    lib_rule.write_text('lib1', encoding='utf-8')
+
+    scans = []
+    real_scan_dir = claim_stalls._scan_dir
+
+    def counted_scan_dir(path):
+        scans.append(path)
+        return real_scan_dir(path)
+
+    monkeypatch.setattr(claim_stalls, '_scan_dir', counted_scan_dir)
+    monkeypatch.setattr(claim_stalls, '_rules_cache', {})
+
+    first = claim_stalls._scan_repair_rules(root, library)
+    assert len(scans) == 2  # app + library scanned once
+    by_name = dict(first)
+    assert 'alpha_repairs.py' in by_name
+    assert 'beta_repairs.py' in by_name
+    assert 'trial_evidence.py' in by_name
+
+    # Repeated calls on an unchanged tree must not rescan directories or share mutable list state.
+    scans.clear()
+    second = claim_stalls._scan_repair_rules(root, library)
+    assert second == first
+    assert scans == []
+    second.append(('mutated.py', 'x'))
+    assert claim_stalls._scan_repair_rules(root, library) == first
+    assert scans == []
+
+    # Modifying a file in place immediately updates its digest without rescanning directories.
+    fixed_file.write_text('fixed2-updated-content', encoding='utf-8')
+    third = claim_stalls._scan_repair_rules(root, library)
+    assert dict(third)['trial_evidence.py'] != by_name['trial_evidence.py']
+    assert scans == []
+
+    # Adding a new *repairs.py file immediately invalidates the directory cache.
+    gamma = app / 'gamma_repairs.py'
+    gamma.write_text('gamma1', encoding='utf-8')
+    fourth = claim_stalls._scan_repair_rules(root, library)
+    assert 'gamma_repairs.py' in dict(fourth)
+    assert len(scans) == 2
+
+    # Adding a library file shadowing an app file immediately switches to the library file.
+    scans.clear()
+    shadow = library / 'trial_evidence.py'
+    shadow.write_text('library-shadow', encoding='utf-8')
+    fifth = claim_stalls._scan_repair_rules(root, library)
+    assert dict(fifth)['trial_evidence.py'] != dict(fourth)['trial_evidence.py']
+    assert len(scans) == 2
+
+    # Removing a rule file immediately removes it from the result.
+    scans.clear()
+    gamma.unlink()
+    sixth = claim_stalls._scan_repair_rules(root, library)
+    assert 'gamma_repairs.py' not in dict(sixth)
+    assert len(scans) == 2
+
+
+def test_repair_rules_matches_uncached_pathlib_glob():
+    from pathlib import Path
+
+    import decomprepair
+
+    root = Path(claim_stalls.__file__).parent
+    app = root / 'app'
+    library = Path(decomprepair.__file__).parent
+    paths = [
+        *app.glob('*repairs.py'),
+        *(app / name for name in claim_stalls._APP_RULE_FILES),
+        *(root / name for name in claim_stalls._ROOT_RULE_FILES),
+        *(root / 'arch' / name for name in claim_stalls._ARCH_RULE_FILES),
+    ]
+    paths = [library / p.name if (library / p.name).exists() else p for p in paths]
+    paths = sorted(set(paths) | set(library.glob('*repairs.py')), key=lambda p: (p.name, str(p)))
+    expected = [(p.name, claim_stalls.file_digest(p)) for p in paths]
+    assert claim_stalls._repair_rules() == expected
+    assert claim_stalls._repair_rules() == expected
