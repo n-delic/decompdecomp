@@ -776,14 +776,16 @@ $("navCode").onclick = async () => {
   if (codeRestarting) return;
   codeRestarting = true;
   button.disabled = true; button.textContent = "Restarting…";
-  try { await api("/api/code-change", { method: "POST", body: { action: "restart" } }); } catch (err) { codeRestarting = false; button.disabled = false; button.textContent = "Restart"; return toast(esc(err.message), "err"); }
+  try { await controlRequest("/api/code-change", { action: "restart" }); } catch (err) { codeRestarting = false; button.disabled = false; button.textContent = "Restart"; return toast(esc(err.message), "err"); }
   let down = false;
   for (let waited = 0; waited < 240; waited++) {  // the server goes away, then answers again as the new code
     await sleep(1000);
     try {
-      const h = await (await fetch("/health", { cache: "no-store" })).json();
+      // (a check that is never answered must not hold the button on "Restarting…" for ever)
+      const signal = typeof AbortSignal === "undefined" ? undefined : AbortSignal.timeout?.(5000);
+      const h = await (await fetch("/health", { cache: "no-store", signal })).json();
       if (h.ok && (down || waited > 20)) { location.reload(); return; }
-    } catch { down = true; }
+    } catch (err) { if (err.name !== "TimeoutError") down = true; }
   }
   codeRestarting = false; button.disabled = false; button.textContent = "Restart";
   toast("decompdecomp didn't come back after restarting. Start it again (the decomp command).", "err");
@@ -792,8 +794,14 @@ $("navCode").onclick = async () => {
 $("quitBtn").onclick = () => {
   const body = dialog("Quit decompdecomp?", `<p>Agents that are working stop, and so does everything decompdecomp started. Your work is saved.</p>
     <div class="row"><button class="primary" id="quitGo" type="button">Quit</button><button class="ghost" data-close type="button">Cancel</button></div>`);
-  body.querySelector("#quitGo").onclick = async () => {
-    await api("/api/quit", { method: "POST" }).catch(() => {});
+  const go = body.querySelector("#quitGo");
+  go.onclick = async () => {
+    go.disabled = true; go.textContent = "Quitting…";
+    try { await controlRequest("/api/quit"); }
+    catch (err) {
+      // (a dropped connection is the app going away; anything else means it is still running)
+      if (!err.connectionFailure) { go.disabled = false; go.textContent = "Quit"; return toast(esc(err.message), "err"); }
+    }
     closeDialog();
     showStopped();
   };

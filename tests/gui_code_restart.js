@@ -5,6 +5,7 @@ const $=id=>{if(!elements.has(id))elements.set(id,{hidden:true,disabled:false,te
 let calls=[], reloads=0, toasts=[], health=[], changed={enabled:true,changed:true,what:['the checkout moved from aaaaaaa to bbbbbbb'],auto:false};
 const ctx=vm.createContext({$,S:{st:{dev:true}},esc:x=>x,sleep:async()=>{},toast:(m,k)=>toasts.push([m,k]),
  api:async(url,options)=>{calls.push([url,options&&options.body]);if(options&&options.method==='POST'&&ctx.fail)throw Error('Only a checkout restarts');return changed;},
+ controlRequest:(url,body)=>ctx.api(url,{method:'POST',body}),
  fetch:async()=>{const next=health.shift();if(next==='down')throw Error('refused');return {json:async()=>({ok:true})};},
  location:{reload:()=>reloads++}});
 const source=fs.readFileSync('src/decompnet/app/static/js/pages.js','utf8');

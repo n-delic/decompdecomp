@@ -78,7 +78,34 @@ function uiTiming(label, started, extra={}) {
   if (started!=null) console.debug('[decompdecomp timing]',label,{ms:Math.round((performance.now()-started)*10)/10,...extra});
 }
 
-async function api(path, { method = "GET", body, raw, signal } = {}) {
+/* The window gets only about six connections to the app, and a request the app hasn't answered keeps one (the window's
+   proxy waits up to an hour). With all of them taken, Quit and Restart queued inside the page and never reached the
+   app, while the app itself answered everyone else. So reads can be dropped to make room for them (controlRequest). */
+const pendingReads = new Set();
+const CONTROL_MS = 15000;  // how long Quit or Restart waits to be answered before saying so
+
+async function controlRequest(path, body) {
+  if (typeof closeStream === "function") closeStream();
+  for (const read of pendingReads) read.abort();
+  pendingReads.clear();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CONTROL_MS);
+  try { return await api(path, { method: "POST", body, signal: controller.signal }); }
+  catch (err) {
+    if (!controller.signal.aborted) throw err;
+    throw new Error("decompdecomp didn't answer. Try again, or end its process and start it again (the decomp command).");
+  } finally { clearTimeout(timer); }
+}
+
+async function api(path, options = {}) {
+  if ((options.method || "GET") !== "GET" || options.signal || typeof AbortController === "undefined") return apiRequest(path, options);
+  const read = new AbortController();
+  pendingReads.add(read);
+  try { return await apiRequest(path, { ...options, signal: read.signal }); }
+  finally { pendingReads.delete(read); }
+}
+
+async function apiRequest(path, { method = "GET", body, raw, signal } = {}) {
   const serverMode = typeof document !== "undefined" && document.body?.dataset?.serverMode;
   if (serverMode && path === "/api/pick" && method === "POST") {
     return {path: window.prompt(`${body?.title || "Choose a path"}\nEnter the ${body?.kind === "folder" ? "folder" : "file"} path on the server computer:`, "")?.trim() || ""};
