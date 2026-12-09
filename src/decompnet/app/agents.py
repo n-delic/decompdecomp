@@ -1756,12 +1756,14 @@ class Manager:
             try:
                 if not kind.command:agent_startup.stage(s, "")
                 ok = self._run_cli(s, token, workdir) if kind.command else kind.run(self, s, agent)
-                while (ok and kind.command and kind.focus_resume and s.options.get('focus_id')
+                while (ok and kind.command and kind.focus_resume
+                       and (s.options.get('focus_id') or s.options.get('compact_context'))
                        and s.options.get('focus_conversation') and not s.stop.is_set()
                        and not s.limited and not s.throttled and not s.auth_failed
-                       and not focused_agents.completion(self,s)
+                       and (not s.options.get('focus_id') or not focused_agents.completion(self, s))
+                       and (s.options.get('task') != 'playthrough' or self._left(s.slug, 'playthrough') > 0)
                        and not getattr(self, 'source_update_pending', False)):
-                    s.push('info','Continuing the same focused conversation; provider context compaction stays enabled.')
+                    s.push('info', 'Continuing the same conversation; provider context compaction stays enabled.')
                     if s.stop.wait(SESSION_GAP):break
                     ok = self._run_cli(s, token, workdir)
             except StartupMetadataPending:
@@ -2227,9 +2229,12 @@ class Manager:
         # other agent leaves prompt_file at None and keeps getting the prompt on stdin. Written before the command:
         # a prompt zcode cannot attach fails the session before its settings file exists, and pauses the helper
         # instead of retrying a prompt only the user can shorten.
-        if s.options.get('focus_id') and s.options.get('focus_conversation') and k.focus_resume:
+        persistent_conv = bool((s.options.get('focus_id') or s.options.get('compact_context')) and s.options.get('focus_conversation') and k.focus_resume)
+        if s.options.get('focus_id') and persistent_conv:
             from .focused_agents import prompt as focus_prompt
             prompt = focus_prompt(s) + '\nContinue from your existing context; retrieve current saved C if needed.'
+        elif s.options.get('compact_context') and persistent_conv:
+            prompt = 'Continue from your existing conversation context. Call get_playthrough() if you need to refresh saved milestones, notes, or scripts.'
         else:
             prompt = self.prompt(s)
         from .session_recovery import handoff
@@ -2242,8 +2247,10 @@ class Manager:
             prompt_file = k.prompt_file(workdir, prompt)
         except ValueError as e:
             raise Fatal(str(e)) from e
-        cmd, more = (k.focused_session_command(exe, workdir, self.mcp_url, token, s.model, s.options.get('focus_conversation') if s.options.get('focus_id') else s.options.get('resume_conversation'))
-                     if k.focus_resume or s.options.get('focus_id') else k.session_command(exe, workdir, self.mcp_url, token, s.model))
+        conv_id = s.options.get('focus_conversation') if (s.options.get('focus_id') or s.options.get('compact_context')) else s.options.get('resume_conversation')
+        cmd, more = (k.focused_session_command(exe, workdir, self.mcp_url, token, s.model, conv_id)
+                     if k.focus_resume or s.options.get('focus_id') or s.options.get('compact_context')
+                     else k.session_command(exe, workdir, self.mcp_url, token, s.model))
         cmd = k.launch_command(agents.cli_argv(cmd))
         # PWD too: opencode 2 works in $PWD, not the folder it starts in, and the app's PWD was the user's home, so
         # Mario Kart 64's helpers worked there without their folder's settings: no tools, and a free shell

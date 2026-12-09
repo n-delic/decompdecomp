@@ -17,19 +17,23 @@ def checkpoint(net, session):
         session.options['resume_functions'] = [row['name'] for row in rows]
 
 
+def _persistent(session) -> bool:
+    return bool(session.options.get('focus_id') or session.options.get('compact_context'))
+
+
 def conversation(session, value):
     try:
         value = str(uuid.UUID(value))
     except (ValueError, TypeError, AttributeError):
         return False
-    key = 'focus_conversation' if session.options.get('focus_id') else 'resume_conversation'
+    key = 'focus_conversation' if _persistent(session) else 'resume_conversation'
     session.options[key] = value
     return True
 
 
 def completed(session, net=None):
-    """An ordinary completed turn keeps the normal fresh-session policy."""
-    if not session.options.get('focus_id'):
+    """An ordinary completed turn keeps the normal fresh-session policy; focused and compact-context sessions persist."""
+    if not _persistent(session):
         session.options.pop('resume_conversation', None)
         session.options.pop('resume_functions', None)
         if net is not None:

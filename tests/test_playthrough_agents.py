@@ -378,3 +378,18 @@ def test_multiple_playthroughs_create_extend_rename_and_isolate(project):
     assert renamed["id"] == "minigame-1" and renamed["name"] == "EuroReptarland Run"
     assert "EuroReptarland Run" in playthrough_agents.get(net, "game", agent=a2)
     assert "Minigame 1 note only" in playthrough_agents.get(net, "game", agent=a2)
+
+
+def test_compact_context_persists_conversation_across_restarts(project):
+    from decompnet.app import session_recovery
+
+    net = project
+    opts = playthrough_agents.configure(net, "game", {"task": "playthrough"}, 1)
+    sess = SimpleNamespace(id="pt-helper-1", slug="game", options=opts)
+    cid = "12345678-1234-5678-1234-567812345678"
+    assert session_recovery.conversation(sess, cid) is True
+    assert sess.options["focus_conversation"] == cid
+
+    # Completing a turn or restarting keeps focus_conversation intact (unlike non-persistent tasks).
+    session_recovery.completed(sess, net)
+    assert sess.options["focus_conversation"] == cid
