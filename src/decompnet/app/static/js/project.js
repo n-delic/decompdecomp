@@ -1375,7 +1375,7 @@ $("repoFork").onclick = () => {
 /* RetroReversing's directory of community decomps: only decompilations, each imported with a click. */
 let directoryLoading = false, directoryProjects = null, directoryLibraryFolder;
 let directoryLibraryJob = null, directoryLibraryBusy = false, directoryMatches = new Set();
-let directorySort = { key: "last_commit_at", direction: -1 };
+let directorySort = { key: "name", direction: 1 };
 const directoryKey = (platform, repo) => JSON.stringify([platform, repo]);
 
 function renderDecompDirectory() {

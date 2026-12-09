@@ -61,7 +61,10 @@ list.querySelectorAll = function (selector) {
 (async () => {
   await $("decompDirectory").toggle();
   assert.deepEqual($("decompDirectoryPlatform").options.map(option => option.id), ["n64", "ps"]);
-  assert.match(list.html, /Disc game.*Cartridge game/s);
+  assert.match(list.html, /aria-sort="ascending"><button[^>]+data-dir-sort="name"/);
+  assert.match(list.html, /Cartridge game.*Disc game/s);
+  list.importButtons[0].onclick();
+  assert.equal(imported.repo_url, projects[1].repo_url);
   assert.deepEqual(calls, ["/api/fork/directory", "/api/fork/directory/library"]);
   $("decompDirectoryPlatform").value = "n64";
   $("decompDirectoryPlatform").onchange();
