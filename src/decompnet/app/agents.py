@@ -1749,7 +1749,7 @@ class Manager:
             began = time.time()
             before = self._progress(agent.id, project=s.slug)
             asset_before=asset_agents.progress(self.net,s.slug,agent.id) if task=='assets' else 0
-            activity_before = self.net.project_store(s.slug).one('SELECT COUNT(*) AS n FROM events WHERE agent_id=?',agent.id)['n'] if task == 'readable' else 0
+            activity_before = self.net.project_store(s.slug).one('SELECT COUNT(*) AS n FROM events WHERE agent_id=?',agent.id)['n'] if task in ('readable', 'globals') else 0
             agent_startup.stage(s, "Preparing session records and prompt settings")
             row = self._session_begin(s)
             kind = agents.get(s.kind)
@@ -1830,11 +1830,13 @@ class Manager:
                 s.continuation_attempts += 1
                 s.continuation_note = session_followups.CONTINUATION
                 s.push('info', 'Session ended early; continuing once with explicit compilation guidance.')
-            readable_progress = task == 'readable' and self.net.project_store(s.slug).one('SELECT COUNT(*) AS n FROM events WHERE agent_id=?',agent.id)['n'] > activity_before
+            # polishing a global is progress when it names one or releases one with notes (global_polish.release)
+            readable_progress = task in ('readable', 'globals') and self.net.project_store(s.slug).one('SELECT COUNT(*) AS n FROM events WHERE agent_id=?',agent.id)['n'] > activity_before
             work_remains = task != "boundary" and self._left(s.slug,task) > 0
             runner_down = (self.net.readability.blocked_reason(s.slug) if task == 'readable' and ok and work_remains
                            and compiled == 0 and not s.stop.is_set() and not s.rotated else "")
-            no_progress = (task not in {'boundary', 'readable'} and ok and not investigation
+            no_progress = (task not in {'boundary', 'readable'} and not (task == 'globals' and readable_progress)
+                           and ok and not investigation
                            and work_remains and not s.stop.is_set() and not s.rotated and compiled == 0
                            and not (s.limited or s.throttled or s.auth_failed or s.signed_out))
             if getattr(self.net, '_progress_disturbed', {}).pop(agent.id, 0):

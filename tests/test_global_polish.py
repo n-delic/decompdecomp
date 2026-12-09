@@ -74,6 +74,10 @@ def test_queue_orders_most_referenced_first_and_tracks_leases_and_notes(project)
         global_polish.release(net, first, "game", "D_80000510", "incremented every frame in update_count")
         assert global_polish.queue(net, proj) == [DATA, DATA + 0x10]
         global_polish.release(net, second, "game", "D_80000500")
+        # a release is activity the helper's stall check counts (a session that only investigates is not a failure)
+        released = net.project_store(net.project_row("game")["id"]).all(
+            "SELECT detail FROM events WHERE kind='global_released' AND agent_id=?", first.id)
+        assert [r["detail"] for r in released] == ["D_80000510"]
 
         third = start(net, "three")
         again = global_polish.claim(net, third, "game", "D_80000510")

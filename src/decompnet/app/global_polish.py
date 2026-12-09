@@ -613,6 +613,8 @@ def release(net, agent, slug: str, name: str, note: str = "", inside: str = "", 
             "attempts=attempts+1 WHERE project_id=? AND address=? AND (agent_id=? OR agent_id IS NULL)",
             ((note or "")[:2000], proj["id"], row["address"], agent.id),
         )
+        # a session that only releases globals with notes did investigate them: the helper's stall check counts this
+        net._event(db, proj["id"], agent.id if agent is not None else None, "global_released", row["name"])
     if box is not None:
         return (f"Released {row['name']} as part of {box['name']}: everything inside {box['name']}'s reach is out of the "
                 "queue. claim_global() for the next global.")
