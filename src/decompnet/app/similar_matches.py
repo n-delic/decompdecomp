@@ -669,6 +669,30 @@ def donor_repairs(net, proj, b, source: str, settings, header: str) -> list[str]
     return [text for text in dict.fromkeys(found) if text != source]
 
 
+def _fit_candidate(candidate, fn_name, header):
+    from decomprepair.repair_preflight import invalid_call
+    if invalid_call(candidate, fn_name, header):
+        # A callee that gained or lost a parameter between the two games: the donor's calls given the counts
+        # this game's prototypes declare (decomprepair.call_arity), rather than the donor never being tried.
+        from decomprepair.call_arity import fit
+        fitted = fit(candidate, fn_name, header)
+        if not fitted or invalid_call(fitted, fn_name, header):
+            return None
+        return fitted
+    return candidate
+
+
+def _twin_note(a, other, *, similar: bool = True) -> str:
+    relation = 'adapted from similar verified C in' if similar else 'identical to'
+    return f"/* {relation} {a['name']} in {other['name']} (matched), with its names changed by decompdecomp */\n"
+
+
+def _profile_spec(settings) -> dict | None:
+    if isinstance(settings, dict) and settings.get('toolchain') and not settings.get('cmd'):
+        return {'toolchain': settings['toolchain'], 'flags': list(settings.get('flags') or ())}
+    return None
+
+
 def run(twins, slug: str, job, *, function_ids=None) -> int:
     """Try a few close candidates per function after exact transfers, with a pass-wide time/compile budget."""
     from .twins import _declared, apply, rom_renames
@@ -716,23 +740,105 @@ def run(twins, slug: str, job, *, function_ids=None) -> int:
     def exhausted():
         return job.stop.is_set() or job.reuse_attempts >= job.reuse_limit or time.monotonic() >= deadline
 
+    from . import native_reuse_judge
+
     feedback = {}
 
-    def attempt(a, b, other, score, candidate, settings, kind, names, header, first=None, search=True):
+    def _record_native_miss(a, b, other, score, signature, kind, why, native_feedback):
+        nonlocal attempted
+        feedback.clear()
+        current = net.project_store(proj['id']).one('SELECT status FROM functions WHERE id=?', b['id'])
+        if not current or current['status'] != 'open':
+            return 'skip', ''
+        previous = net.project_store(proj['id']).one(
+            "SELECT * FROM reuse_trials WHERE function_id=? AND signature=? AND outcome!='match'",
+            b['id'], signature)
+        if previous:
+            feedback.update(json.loads(previous['feedback']))
+            return previous['outcome'], previous['reason']
+        if exhausted():
+            return 'skip', ''
+        job.cross_candidates += 1
+        job.cross_tried += 1
+        attempted += 1
+        job.reuse_attempts += 1
+        feedback.update(native_feedback)
+        donor_hash = hashlib.sha256(a['matched_source'].encode()).hexdigest()
+        reason = f'similar code ({score:.0%}); {kind}; donor source {donor_hash}; ' + (why or 'miss')
+        with net.project_store(proj['id']).tx() as db:
+            db.execute('INSERT INTO cross_game_attempts(project_id,function_id,source_project_id,'
+                       'source_function_id,outcome,reason,created_at) VALUES(?,?,?,?,?,?,?)',
+                       (proj['id'], b['id'], other['id'], a['id'], 'miss', reason, time.time()))
+            db.execute('INSERT OR REPLACE INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(?,?,?,?,?)',
+                       (b['id'], signature, 'miss', why or '', json.dumps(feedback)))
+        return 'miss', why
+
+    def _screen_variants(native_session, a, b, other, items, *, exact_only: bool = False,
+                         close_threshold: int | None = None, plain_close_threshold: int | None = None,
+                         for_transfers: bool = False) -> dict[str, tuple[str, int | None]]:
+        if not items or exhausted() or (for_transfers and transfers_exhausted()):
+            return {}
+        budget_left = (transfer_limit - job.reuse_attempts) if (for_transfers and repairs) else (job.reuse_limit - job.reuse_attempts)
+        cap = len(items) if budget_left == float('inf') else max(0, int(budget_left))
+        if cap <= 0:
+            return {}
+        to_screen = []
+        seen_sigs = set()
+        fn_store = net.project_store(proj['id'])
+        for candidate, settings, kind, names, header, is_plain in items:
+            if len(to_screen) >= cap:
+                break
+            fitted = _fit_candidate(candidate, b['name'], header)
+            if fitted is None:
+                continue
+            sig = trial_key(fitted, header, settings, b, [names, symbol_state] + ([kind] if kind in SEARCHED else []))
+            if sig in seen_sigs:
+                continue
+            if fn_store.one("SELECT 1 FROM reuse_trials WHERE function_id=? AND signature=? AND outcome!='match'",
+                            b['id'], sig):
+                continue
+            seen_sigs.add(sig)
+            prefix = _noted(fitted, a, other, proj) if kind in SEARCHED else (_twin_note(a, other) + fitted)
+            to_screen.append((sig, prefix, is_plain))
+        if not to_screen:
+            return {}
+        native = native_session.get()
+        if native is None:
+            return {}
+        replies = native.score_batch([src for _, src, _ in to_screen], detail=False,
+                                     timeout=max(1.0, deadline - time.monotonic()))
+        if replies is None:
+            return {}
+        best_row = fn_store.one('SELECT best_score FROM functions WHERE id=?', b['id'])
+        best_score = best_row['best_score'] if best_row else b['best_score']
+        must_python = native_reuse_judge.select_for_python(
+            replies, best_score=best_score, exact_only=exact_only, close_threshold=close_threshold)
+        if plain_close_threshold is not None:
+            for idx, ((_, _, is_plain), reply) in enumerate(zip(to_screen, replies)):
+                if is_plain:
+                    status, sc = native_reuse_judge.classify_reply(reply)
+                    if status == 'scored' and sc is not None and sc <= plain_close_threshold:
+                        must_python.add(idx)
+        out = {}
+        for idx, ((sig, _, _), reply) in enumerate(zip(to_screen, replies)):
+            if idx in must_python:
+                continue
+            status, sc = native_reuse_judge.classify_reply(reply)
+            if status in ('scored', 'failed'):
+                out[sig] = (status, sc)
+        return out
+
+    def attempt(a, b, other, score, candidate, settings, kind, names, header, first=None, search=True,
+                screened=None):
         nonlocal attempted, matched
         feedback.clear()
         current = net.project_store(proj['id']).one('SELECT status FROM functions WHERE id=?', b['id'])
         if not current or current['status'] != 'open':
             return 'skip', ''
-        from decomprepair.repair_preflight import invalid_call
-        if invalid_call(candidate, b['name'], header):
-            # A callee that gained or lost a parameter between the two games: the donor's calls given the counts
-            # this game's prototypes declare (decomprepair.call_arity), rather than the donor never being tried.
-            from decomprepair.call_arity import fit
-            fitted = fit(candidate, b['name'], header)
-            if not fitted or invalid_call(fitted, b['name'], header):
-                return 'skip', 'Generated call disagrees with a fixed prototype'
-            candidate = fitted
+        fitted = _fit_candidate(candidate, b['name'], header)
+        if fitted is None:
+            return 'skip', 'Generated call disagrees with a fixed prototype'
+        candidate = fitted
         # (the compile-guided trials are keyed apart: a lead or a miss cached for the same C and profile was
         # judged without the literal search, and never with the profile applied)
         signature = trial_key(candidate, header, settings, b, [names, symbol_state] + ([kind] if kind in SEARCHED else []))
@@ -741,6 +847,13 @@ def run(twins, slug: str, job, *, function_ids=None) -> int:
         if previous:
             feedback.update(json.loads(previous['feedback']))
             return previous['outcome'], previous['reason']
+        if screened is not None and signature in screened:
+            status, sc = screened[signature]
+            why = f'score {sc}' if status == 'scored' else "it didn't build"
+            native_fb: dict = {'score': sc, 'matched': False}
+            if status == 'scored' and sc is not None and b['n_insns']:
+                native_fb['percent'] = 100 * (1 - sc / max(1, (b['n_insns'] or 0) * 100))
+            return _record_native_miss(a, b, other, score, signature, kind, why, native_fb)
         if exhausted():
             return 'skip', ''
         job.cross_candidates += 1
@@ -877,134 +990,146 @@ def run(twins, slug: str, job, *, function_ids=None) -> int:
         firsts = [(str(a['id']), 1.0) for a in rows if a['id'] in lead_ids]
         ranked = firsts + [item for item in ranked if item[0] not in {key for key, _ in firsts}]
         renamed = []  # each donor's C with this function's names, in ranked order (the consensus below)
-        for key, score in ranked:
-            a = by_id[key]
-            # Re-read authoritative source after ranking: donors can be polished during a pass.
-            fresh = net.project_store(a['project_id']).one(
-                "SELECT * FROM functions WHERE id=? AND status='matched'", a['id'])
-            if fresh is None or not fresh['matched_source'] or fresh['target'] != a['target']:
-                continue
-            a = {**a, **dict(fresh)}
-            other = others[a['project_id']]
-            if other['id'] not in source_cache:
-                source_cache[other['id']] = (twins.prints(other), net.symbols(other['id']),
-                                              net._context(other['id'])['header'])
-            prints, syms_a, header_a = source_cache[other['id']]
-            pa = prints.get(a['id'])
-            if pa is None:
-                continue
-            if a['id'] not in lead_ids and donor_shape.conflict(proj['arch'], ops_cache[a['id']], relocations(a), ops, relocations(b)):
-                continue  # it stores or names data where the target does not: no rewrite of its C is this function
-            learned = maps[other['id']]
-            # In its own game an address is the same thing on both sides: only another game's names are looked up
-            theirs = syms_b if other['id'] != proj['id'] else None
-            aligned = [(o, t) for o, t, _ in relocations(a)] == layout
-            if not aligned:
-                left, right = _aligned_prints(a, b, pa, pb, ops_cache[a['id']], ops)
-                # Outside a manual search every reference of the target has to be accounted for by an aligned
-                # one of the donor's (or by names learned from accepted transfers): a guess costs a compile.
-                if not wide and len(right.addrs) < len(layout) and not learned:
+        close_threshold = (100 - REPAIR_PERCENT) * max(1, b['n_insns'] or 0)
+        plain_close_threshold = 30 * max(1, b['n_insns'] or 0)
+        with native_reuse_judge.LazySession(net, proj, b) as native_session:
+            for key, score in ranked:
+                a = by_id[key]
+                # Re-read authoritative source after ranking: donors can be polished during a pass.
+                fresh = net.project_store(a['project_id']).one(
+                    "SELECT * FROM functions WHERE id=? AND status='matched'", a['id'])
+                if fresh is None or not fresh['matched_source'] or fresh['target'] != a['target']:
                     continue
-                local = rom_renames(syms_a, a['matched_source'], left, right, a['name'], b['name'], theirs)
-                # Keep established mappings when a shifted instruction offers conflicting evidence.
-                if local is not None:
-                    local = {**local, **learned}
-            else:
-                left, right = pa, pb
-                local = rom_renames(syms_a, a['matched_source'], pa, pb, a['name'], b['name'], theirs) if aligned else {}
-            names = None if local is None else {**learned, **local, a['name']: b['name']}
-            if names is None:
-                continue
-            words = set(re.findall(r'\b[A-Za-z_]\w*\b', a['matched_source']))
-            names = {old: new for old, new in names.items() if old in words}
-            header_b = net._context(proj['id'], b['unit'])['header']
-            prelude = _declared(header_a, header_b, names, a['name'])
-            source = apply(a['matched_source'], names)
-            renamed.append(source)
-            parameter_sources = parameter_transfers.variants(source, a, b, bool(proj['big_endian']))
-            destination = b['best_source'] or b['seed'] or ''
-            parameter_sources = list(dict.fromkeys([parameter_transfers.destination_signature(v, b['name'], destination)
-                                                    for v in parameter_sources] + parameter_sources))
-            donor = json.loads(a['compiler'])
-            literals = literal_variants(source, a, b, big)
-            # In its own game only: another field of one table, or a literal where the donor loads a global
-            # (app/twin_fields.py)
-            fields = [prelude + v for v in twin_fields.variants(a['matched_source'], names, list(zip(left.addrs, right.addrs)),
-                                                                a, b, syms_a, apply, big)] if theirs is None else []
-            transfers = [(v, own, 'transfer') for v in
-                         [source, *literals, *regional_layouts.variants(source, a, b, layouts[other['id']], big)]]
-            variants = [(v, own, 'parameter transfer') for v in parameter_sources] + transfers[:1]
-            donor_toolchain = donor.get('toolchain')
-            same_game = other['id'] == proj['id']
-            # A look-alike in its own game is built with its donor's profile as often as with the default (one N64
-            # game: 326 functions at -O1 beside an -O2 default, and SN builds): the donor's C is tried with the
-            # donor's profile and the compile-guided literal search, and an exact match makes the profile this
-            # function's own (lookalike_profiles.py). The function's own profile keeps the first try.
-            # Another game's look-alike is tried the same way: its compiler profile became a "review compiler
-            # settings" note before, never a match (592 byte-exact results, 167 of their functions still open).
-            if (donor_toolchain and codegen_key(donor) != own_codegen and not donor.get('cmd') and not own.get('cmd')
-                    and (same_game or donor_toolchain in supported_compilers) and toolchains.installed(donor_toolchain)):
-                variants.append((source, donor, 'profile'))
-                variants += [(v, donor, 'profile') for v in fields[:1]]
-            variants += [(v, own, 'transfer') for v in fields[:2]]
-            variants += transfers[1:]
-            variants.append((source, own, 'literals'))
-            plain = None
-            for position, (variant, settings, kind) in enumerate(variants):
-                if exhausted():
-                    return matched
-                if transfers_exhausted():
-                    incomplete = True
-                    break
-                first = None
-                if kind == 'literals':
-                    # Only a plain transfer that built the target's shape, wrong in constants alone, is searched:
-                    # its compiled body (fresh or cached) is the search's start, so nothing is compiled twice.
-                    first = _measured(plain, b)
-                    if first is None or first.exact or not mips_immediates.value_pairs(
-                            first.code, b['target'] or b'', first.relocated, big):
+                a = {**a, **dict(fresh)}
+                other = others[a['project_id']]
+                if other['id'] not in source_cache:
+                    source_cache[other['id']] = (twins.prints(other), net.symbols(other['id']),
+                                                  net._context(other['id'])['header'])
+                prints, syms_a, header_a = source_cache[other['id']]
+                pa = prints.get(a['id'])
+                if pa is None:
+                    continue
+                if a['id'] not in lead_ids and donor_shape.conflict(proj['arch'], ops_cache[a['id']], relocations(a), ops, relocations(b)):
+                    continue  # it stores or names data where the target does not: no rewrite of its C is this function
+                learned = maps[other['id']]
+                # In its own game an address is the same thing on both sides: only another game's names are looked up
+                theirs = syms_b if other['id'] != proj['id'] else None
+                aligned = [(o, t) for o, t, _ in relocations(a)] == layout
+                if not aligned:
+                    left, right = _aligned_prints(a, b, pa, pb, ops_cache[a['id']], ops)
+                    # Outside a manual search every reference of the target has to be accounted for by an aligned
+                    # one of the donor's (or by names learned from accepted transfers): a guess costs a compile.
+                    if not wide and len(right.addrs) < len(layout) and not learned:
                         continue
-                candidate = prelude + variant
-                outcome, why = attempt(a, b, other, score, candidate, settings, kind, names, header_b, first=first)
-                if kind == 'transfer' and variant == source:
-                    plain = dict(feedback)
-                    # 606 transfers didn't build, mostly for a type or declaration only the donor's header has:
-                    # its missing items, in this game's names, are tried once before the variants that follow.
-                    if outcome == 'miss' and plain.get('score') is None and (
-                            types := donor_types(header_a, header_b, names, syms_b)):
-                        variants.insert(position + 1, (types + variant, settings, 'typed transfer'))
-                # Built in the target's shape but off in where struct fields are: the other game's struct has
-                # them elsewhere (a field inserted before them), and no number in the C says it. The donor's struct
-                # laid out again, or the uses written at the target's offsets (decomprepair.field_offsets).
-                if kind in TRANSFERS and outcome == 'miss' and kind != 'fields':
-                    for moved in field_variants(variant, header_b, feedback, b, big)[:2]:
-                        variants.insert(position + 1, (moved, settings, 'fields'))
-                # Several games' C for this one helper, alike apart from some numbers: those numbers are what each
-                # game changes, so they are the ones set from this game's instructions (`consensus`).
-                if kind == 'transfer' and variant == source and outcome == 'miss' and len(renamed) > 1:
-                    agreed = consensus(source, renamed[:-1], feedback, b, big)
-                    if agreed:
-                        variants.insert(position + 1, (agreed, settings, 'consensus'))
-                # Easy transfers get the first pass through the budget. Then repair the closest compiled misses.
-                close = re.fullmatch(r'score (\d+)', why or '')
-                percent = feedback.get('percent', 100 * (1 - int(close[1]) / max(1, (b['n_insns'] or 0) * 100)) if close else 0)
-                if kind in TRANSFERS and outcome == 'miss' and close and percent >= REPAIR_PERCENT:
-                    pair = (a['id'], b['id'])
-                    if pair not in repairs or int(close[1]) < repairs[pair][0]:
-                        repairs[pair] = (int(close[1]), a, b, other, score, prelude, variant, settings, names, header_b, dict(feedback))
-                # A near miss under the donor's profile is repaired under that profile too (donor_repairs): a mirrored
-                # sibling's C has the shape and reads the wrong global or constant at a few places.
-                near = kind == 'profile' and outcome == 'miss' and re.match(r'score (\d+)', why or '')
-                if near and 100 * (1 - int(near[1]) / max(1, (b['n_insns'] or 0) * 100)) >= REPAIR_PERCENT:
-                    pair = (a['id'], b['id'], 'profile')
-                    if pair not in repairs or int(near[1]) < repairs[pair][0]:
-                        repairs[pair] = (int(near[1]), a, b, other, score, prelude, variant, settings, names, header_b, {})
-                if outcome == 'match':
+                    local = rom_renames(syms_a, a['matched_source'], left, right, a['name'], b['name'], theirs)
+                    # Keep established mappings when a shifted instruction offers conflicting evidence.
+                    if local is not None:
+                        local = {**local, **learned}
+                else:
+                    left, right = pa, pb
+                    local = rom_renames(syms_a, a['matched_source'], pa, pb, a['name'], b['name'], theirs) if aligned else {}
+                names = None if local is None else {**learned, **local, a['name']: b['name']}
+                if names is None:
+                    continue
+                words = set(re.findall(r'\b[A-Za-z_]\w*\b', a['matched_source']))
+                names = {old: new for old, new in names.items() if old in words}
+                header_b = net._context(proj['id'], b['unit'])['header']
+                prelude = _declared(header_a, header_b, names, a['name'])
+                source = apply(a['matched_source'], names)
+                renamed.append(source)
+                parameter_sources = parameter_transfers.variants(source, a, b, bool(proj['big_endian']))
+                destination = b['best_source'] or b['seed'] or ''
+                parameter_sources = list(dict.fromkeys([parameter_transfers.destination_signature(v, b['name'], destination)
+                                                        for v in parameter_sources] + parameter_sources))
+                donor = json.loads(a['compiler'])
+                literals = literal_variants(source, a, b, big)
+                # In its own game only: another field of one table, or a literal where the donor loads a global
+                # (app/twin_fields.py)
+                fields = [prelude + v for v in twin_fields.variants(a['matched_source'], names, list(zip(left.addrs, right.addrs)),
+                                                                    a, b, syms_a, apply, big)] if theirs is None else []
+                transfers = [(v, own, 'transfer') for v in
+                             [source, *literals, *regional_layouts.variants(source, a, b, layouts[other['id']], big)]]
+                variants = [(v, own, 'parameter transfer') for v in parameter_sources] + transfers[:1]
+                donor_toolchain = donor.get('toolchain')
+                same_game = other['id'] == proj['id']
+                # A look-alike in its own game is built with its donor's profile as often as with the default (one N64
+                # game: 326 functions at -O1 beside an -O2 default, and SN builds): the donor's C is tried with the
+                # donor's profile and the compile-guided literal search, and an exact match makes the profile this
+                # function's own (lookalike_profiles.py). The function's own profile keeps the first try.
+                # Another game's look-alike is tried the same way: its compiler profile became a "review compiler
+                # settings" note before, never a match (592 byte-exact results, 167 of their functions still open).
+                if (donor_toolchain and codegen_key(donor) != own_codegen and not donor.get('cmd') and not own.get('cmd')
+                        and (same_game or donor_toolchain in supported_compilers) and toolchains.installed(donor_toolchain)):
+                    variants.append((source, donor, 'profile'))
+                    variants += [(v, donor, 'profile') for v in fields[:1]]
+                variants += [(v, own, 'transfer') for v in fields[:2]]
+                variants += transfers[1:]
+                variants.append((source, own, 'literals'))
+                screened = _screen_variants(
+                    native_session, a, b, other,
+                    [(prelude + v, s, k, names, header_b, k == 'transfer' and v == source)
+                     for v, s, k in variants if k in TRANSFERS and s is own],
+                    close_threshold=close_threshold,
+                    plain_close_threshold=plain_close_threshold,
+                    for_transfers=True,
+                )
+                plain = None
+                for position, (variant, settings, kind) in enumerate(variants):
+                    if exhausted():
+                        return matched
+                    if transfers_exhausted():
+                        incomplete = True
+                        break
+                    first = None
+                    if kind == 'literals':
+                        # Only a plain transfer that built the target's shape, wrong in constants alone, is searched:
+                        # its compiled body (fresh or cached) is the search's start, so nothing is compiled twice.
+                        first = _measured(plain, b)
+                        if first is None or first.exact or not mips_immediates.value_pairs(
+                                first.code, b['target'] or b'', first.relocated, big):
+                            continue
+                    candidate = prelude + variant
+                    outcome, why = attempt(a, b, other, score, candidate, settings, kind, names, header_b,
+                                           first=first, screened=screened)
+                    if kind == 'transfer' and variant == source:
+                        plain = dict(feedback)
+                        # 606 transfers didn't build, mostly for a type or declaration only the donor's header has:
+                        # its missing items, in this game's names, are tried once before the variants that follow.
+                        if outcome == 'miss' and plain.get('score') is None and (
+                                types := donor_types(header_a, header_b, names, syms_b)):
+                            variants.insert(position + 1, (types + variant, settings, 'typed transfer'))
+                    # Built in the target's shape but off in where struct fields are: the other game's struct has
+                    # them elsewhere (a field inserted before them), and no number in the C says it. The donor's struct
+                    # laid out again, or the uses written at the target's offsets (decomprepair.field_offsets).
+                    if kind in TRANSFERS and outcome == 'miss' and kind != 'fields':
+                        for moved in field_variants(variant, header_b, feedback, b, big)[:2]:
+                            variants.insert(position + 1, (moved, settings, 'fields'))
+                    # Several games' C for this one helper, alike apart from some numbers: those numbers are what each
+                    # game changes, so they are the ones set from this game's instructions (`consensus`).
+                    if kind == 'transfer' and variant == source and outcome == 'miss' and len(renamed) > 1:
+                        agreed = consensus(source, renamed[:-1], feedback, b, big)
+                        if agreed:
+                            variants.insert(position + 1, (agreed, settings, 'consensus'))
+                    # Easy transfers get the first pass through the budget. Then repair the closest compiled misses.
+                    close = re.fullmatch(r'score (\d+)', why or '')
+                    percent = feedback.get('percent', 100 * (1 - int(close[1]) / max(1, (b['n_insns'] or 0) * 100)) if close else 0)
+                    if kind in TRANSFERS and outcome == 'miss' and close and percent >= REPAIR_PERCENT:
+                        pair = (a['id'], b['id'])
+                        if pair not in repairs or int(close[1]) < repairs[pair][0]:
+                            repairs[pair] = (int(close[1]), a, b, other, score, prelude, variant, settings, names, header_b, dict(feedback))
+                    # A near miss under the donor's profile is repaired under that profile too (donor_repairs): a mirrored
+                    # sibling's C has the shape and reads the wrong global or constant at a few places.
+                    near = kind == 'profile' and outcome == 'miss' and re.match(r'score (\d+)', why or '')
+                    if near and 100 * (1 - int(near[1]) / max(1, (b['n_insns'] or 0) * 100)) >= REPAIR_PERCENT:
+                        pair = (a['id'], b['id'], 'profile')
+                        if pair not in repairs or int(near[1]) < repairs[pair][0]:
+                            repairs[pair] = (int(near[1]), a, b, other, score, prelude, variant, settings, names, header_b, {})
+                    if outcome == 'match':
+                        break
+                if incomplete:
                     break
-            if incomplete:
-                break
-            if net.project_store(proj['id']).one('SELECT status FROM functions WHERE id=?', b['id'])['status'] == 'matched':
-                break
+                if net.project_store(proj['id']).one('SELECT status FROM functions WHERE id=?', b['id'])['status'] == 'matched':
+                    break
         if incomplete:
             break
     # Cached trials regenerate this deterministic queue, so a later pass resumes even after an app restart.
@@ -1017,13 +1142,22 @@ def run(twins, slug: str, job, *, function_ids=None) -> int:
             if net.project_store(proj['id']).one('SELECT status FROM functions WHERE id=?', b['id'])['status'] != 'open':
                 continue
             publish_progress(job, 'Repairing similar donor code', function=b['name'])
-            for variant in donor_repairs(net, proj, b, prelude + source, settings, header):
-                if exhausted():
-                    if not incomplete:
-                        resume(0)
-                    return matched
-                if attempt(a, b, other, score, variant, settings, 'profile', names, header, search=False)[0] == 'match':
-                    break
+            profile_variants = donor_repairs(net, proj, b, prelude + source, settings, header)
+            profile_spec = _profile_spec(settings)
+            with native_reuse_judge.LazySession(net, proj, b, profile=profile_spec) as profile_session:
+                screened = (_screen_variants(
+                    profile_session, a, b, other,
+                    [(variant, settings, 'profile', names, header, False) for variant in profile_variants],
+                    exact_only=True,
+                ) if profile_spec is not None else {})
+                for variant in profile_variants:
+                    if exhausted():
+                        if not incomplete:
+                            resume(0)
+                        return matched
+                    if attempt(a, b, other, score, variant, settings, 'profile', names, header,
+                               search=False, screened=screened)[0] == 'match':
+                        break
     for r in repairs.values():
         if exhausted():
             return matched
@@ -1046,14 +1180,21 @@ def run(twins, slug: str, job, *, function_ids=None) -> int:
         deep = deeper_variants(source, header + '\n' + prelude, settings, b['name'], deadline, repair_limit // 2)
         variants = [*guided, *(prelude + v for v in (simple[:repair_limit // 2] if deep else simple)),
                     *(prelude + v for v in deep)]
-        for variant in list(dict.fromkeys(variants))[:repair_limit]:
-            if exhausted():
-                if not incomplete:
-                    resume(0)
-                return matched
-            outcome, _ = attempt(a, b, other, score, variant, settings, 'repair', names, header)
-            if outcome == 'match':
-                break
+        repair_batch = list(dict.fromkeys(variants))[:repair_limit]
+        with native_reuse_judge.LazySession(net, proj, b) as repair_session:
+            screened = _screen_variants(
+                repair_session, a, b, other,
+                [(variant, settings, 'repair', names, header, False) for variant in repair_batch],
+            )
+            for variant in repair_batch:
+                if exhausted():
+                    if not incomplete:
+                        resume(0)
+                    return matched
+                outcome, _ = attempt(a, b, other, score, variant, settings, 'repair', names, header,
+                                     screened=screened)
+                if outcome == 'match':
+                    break
     if not incomplete:
         resume(0)
     return matched

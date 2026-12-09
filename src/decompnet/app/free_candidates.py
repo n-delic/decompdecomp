@@ -219,6 +219,40 @@ def run(twins, slug, job):
             candidates = sdk_candidates + candidates
             misses = {r['signature']: r for r in net.project_store(proj['id']).all(
                 "SELECT signature,feedback FROM reuse_trials WHERE function_id=? AND outcome='miss' AND length(signature)=64", fn['id'])}
+            from . import native_reuse_judge
+            screened: dict[str, tuple[str, int | None]] = {}
+            with native_reuse_judge.LazySession(net, proj, fn) as native_session:
+                context = net._context(proj['id'], fn['unit'])['header']
+                rem = job.reuse_limit - job.reuse_attempts
+                cap = len(candidates) if rem == float('inf') else max(0, int(rem))
+                to_screen = []
+                seen_keys = set()
+                for kind, _origin, source in candidates:
+                    if len(to_screen) >= cap:
+                        break
+                    if repair_preflight.invalid_call(source, fn['name'], context):
+                        continue
+                    key = trial_key(source, context, settings, fn, [kind, symbols])
+                    if key in misses or key in seen_keys:
+                        continue
+                    seen_keys.add(key)
+                    to_screen.append((key, kind, source))
+                if to_screen:
+                    native = native_session.get()
+                    if native is not None:
+                        replies = native.score_batch(
+                            [src for _, _, src in to_screen],
+                            detail=False,
+                            timeout=max(1.0, phase_deadline - time.monotonic()),
+                        )
+                        if replies is not None:
+                            must_python = native_reuse_judge.select_for_python(replies, best_score=fn['best_score'])
+                            for idx, ((key, kind, _), reply) in enumerate(zip(to_screen, replies)):
+                                status, sc = native_reuse_judge.classify_reply(reply)
+                                if kind in ('address-probe', 'learned-symbols') and status == 'scored':
+                                    must_python.add(idx)
+                                if idx not in must_python and status in ('scored', 'failed'):
+                                    screened[key] = (status, sc)
             for kind, origin, source in candidates:
                 if exhausted(job) or time.monotonic() >= phase_deadline:
                     return matched
@@ -238,6 +272,21 @@ def run(twins, slug, job):
                         candidates.extend(('address-repair', origin, v) for v in
                                           address_variants(source, json.loads(previous['feedback']), fn,
                                                            bool(proj['big_endian']), {name for name, _ in symbols}))
+                    continue
+                if key in screened:
+                    _status, sc = screened[key]
+                    job.reuse_attempts += 1
+                    result = {'matched': False, 'score': sc}
+                    reason = origin + '; ' + f'score {sc}'
+                    with net.project_store(proj['id']).tx() as db:
+                        db.execute('INSERT OR REPLACE INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(?,?,?,?,?)',
+                                   (fn['id'], key, 'miss', reason, json.dumps(result)))
+                        db.execute('INSERT INTO free_match_attempts(project_id,function_id,strategy,outcome,reason,created_at) VALUES(?,?,?,?,?,?)',
+                                   (proj['id'], fn['id'], kind, 'miss', reason, time.time()))
+                    if kind == 'library':
+                        repaired = sdk_variant(net, proj, fn, source, fingerprint, job)
+                        if repaired:
+                            candidates.append(('library-repair', origin, repaired))
                     continue
                 job.reuse_attempts += 1
                 try:
