@@ -378,22 +378,27 @@ const TRY_AND_TELL = `This version is new, so <a href="https://github.com/n-deli
 const NOT_A_GAME = "That isn't a game file decompdecomp can start from scratch (yet). For other platforms, continue a public decomp.";
 
 // A game bigger than this is read where it is, never copied through the window: WebView2's browser process dies on a
-// copy that large, which ends the window and the app with it (#154: a 2 GB disc image). A dropped or picked file
-// carries no path, so the user gives one instead (askPath, whose dialog says the same). A PC game's debug files ride
-// the same copy (runImport sends them with the game, and the import cuts them out of the body), so they count too.
+// copy that large, which ended the window (#154: a 2 GB disc image). A dropped or picked file carries no path, so the
+// user gives one instead (askPath, whose dialog says the same). A PC game's debug files and a PS4 game's function map
+// ride the same copy (runImport sends them with the game, and the import cuts them out of the body), so they count
+// too. Only the app's own Windows window is WebView2 (pywebview's bridge is chrome.webview): the macOS and Linux
+// windows, and `decomp serve`'s browsers, whose dropped file may be on another computer, copy as before.
 const COPY_LIMIT = 64 * 1024 * 1024;
+const tooBigForWebView2 = (bytes) => Boolean(globalThis.chrome?.webview) && bytes > COPY_LIMIT;
 
-function tooBigToCopy(file, copied, symbols = 0) {
+function tooBigToCopy(file, copied, sidecars = 0) {
   resetDrop();
-  const what = symbols ? `${file.name} with its debug files` : file.name;
-  return askPath(`${what} comes to ${MB(copied)}: too big to copy through this window, whose browser engine dies on `
-    + `a copy that large (that's what closed the app). Give the game's path below and decompdecomp reads it from `
-    + `where it is, copying nothing.`);
+  const what = sidecars ? `${file.name} with the files sent beside it` : file.name;
+  return askPath(`${what} comes to ${MB(copied)}: too big to copy through this window, whose browser engine can die on `
+    + `a copy that large. Give the game's path below and decompdecomp reads it from where it is, copying nothing.`);
 }
 
 async function pickFile(file, extras = []) {
-  if (file.size > COPY_LIMIT) return tooBigToCopy(file, file.size);
   const head = new Uint8Array(await file.slice(0, 0x9400).arrayBuffer());
+  if (tooBigForWebView2(file.size)) {  // (a big archive or other non-game still hears what it is, not "give its path")
+    const why = notSupported(head, file);
+    return why ? toast(esc(why), "err") : tooBigToCopy(file, file.size);
+  }
   // dropped before the page finished loading: the state first, as what the file is needs it (a PC program's pack is
   // the server's table: pcPack), and so do the compiler lists
   if (!S.st) await loadState().catch(() => {});
@@ -411,7 +416,7 @@ async function pickFile(file, extras = []) {
   const sidecars = extras.filter((f) => info.platform === "win32" ? /\.(pdb|map)$/i.test(f.name)
     : info.platform === "ps4" && /(?:^|\.)functions\.jsonl$/i.test(f.name));
   const copied = sidecars.reduce((n, f) => n + f.size, file.size);
-  if (copied > COPY_LIMIT) return tooBigToCopy(file, copied, sidecars.length);
+  if (tooBigForWebView2(copied)) return tooBigToCopy(file, copied, sidecars.length);
   picked = { buf, info, name: file.name, extras: sidecars };
   $("romFile").textContent = file.name;
   $("romTitle").textContent = info.title;
