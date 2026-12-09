@@ -179,18 +179,30 @@ def run(net, agent, slug, function, revision, families=None, steps=STEPS, childr
     proj = net._project(slug)
     own = compiler_for(net.cfg(proj), fn['vram'], fn)
     flags = own['flags'].split() if isinstance(own.get('flags'), str) else own.get('flags') or []
-    from . import judge_pool
+    from . import judge_pool, native_agent_judge
     deadline = time.monotonic() + SECONDS
 
     def check():
         if time.monotonic() > deadline:
             raise TimeoutError
 
-    with judge_pool.JudgePool(slug, fn, own['toolchain'], flags, size=WORKERS) as pool:
-        final, best, taken, notes = chain(source, generator(net, proj, fn, flags),
-                                          lambda sources: pool.judge_many(sources, check=check, chunk=WORKERS * 4),
-                                          _families(families), steps, children, check, max_judged)
-        errors = list(pool.errors)
+    with native_agent_judge.session(net, proj, fn) as native:
+        if native is not None:
+            with native_agent_judge.BatchScorer(
+                native, slug, fn, own['toolchain'], flags, check, deadline, pool_workers=WORKERS
+            ) as scorer:
+                final, best, taken, notes = chain(source, generator(net, proj, fn, flags),
+                                                  scorer.score_many, _families(families), steps, children, check,
+                                                  max_judged)
+                if best is None:
+                    scorer.ensure_error(source)
+                errors = scorer.errors
+        else:
+            with judge_pool.JudgePool(slug, fn, own['toolchain'], flags, size=WORKERS) as pool:
+                final, best, taken, notes = chain(source, generator(net, proj, fn, flags),
+                                                  lambda sources: pool.judge_many(sources, check=check, chunk=WORKERS * 4),
+                                                  _families(families), steps, children, check, max_judged)
+                errors = list(pool.errors)
     return report(net, agent, slug, function, final, best, taken, notes, errors)
 
 

@@ -986,6 +986,29 @@ def variants(net, agent, slug, function, revision, patches, family="explicit pat
                 f"{i}: "+'\n'.join(list(difflib.unified_diff(source.splitlines(),text.splitlines(),n=0,lineterm=''))[2:14])[:600]
                 for i,text in enumerate(candidates,1)))
         durable_scope=target_scope(net,fn,'')
+        from . import native_agent_judge
+        proj = net._project(slug) if hasattr(net, '_project') else None
+        screened = None
+        native_must_compile: set[int] = set()
+        native_input_scope = None
+        screen_elapsed_ms = 0
+        if time.monotonic() < deadline and proj is not None:
+            screen_started = time.monotonic()
+            screened = native_agent_judge.screen_variants(
+                net, agent, proj, fn, candidates, timeout=max(1.0, deadline - screen_started)
+            )
+            if screened is not None:
+                screen_elapsed_ms = round((time.monotonic() - screen_started) * 1000 / max(1, len(candidates)))
+                native_must_compile = native_agent_judge.select_for_python(
+                    screened,
+                    base_score=baseline['score'] if baseline and baseline.get('score') is not None else None,
+                    saved_best=fn['best_score'],
+                )
+                try:
+                    native_input_scope = agent_evidence.build_key(net, fn)[0]
+                except Exception:  # noqa: BLE001
+                    native_input_scope = None
+        compiled_by_python: set[int] = set()
         combined_source = None
         for i, src in enumerate(candidates, 1):
             if time.monotonic() >= deadline:
@@ -994,19 +1017,44 @@ def variants(net, agent, slug, function, revision, patches, family="explicit pat
                 results.append('Stopped before the next trial: ' + budget_reached)
                 break
             started=time.monotonic()
-            try:
-                with trial({'kind':provenance_kind,'family':variant_families[i-1] if variant_families else family,'variant':i,
-                            'base_revision':revision,'base_source_sha256':hashlib.sha256(source.encode()).hexdigest(),
-                            'source_sha256':hashlib.sha256(src.encode()).hexdigest()}):
-                    result = _compile(net, agent, slug, function, src)
-            except NetworkError as e:
-                results.append(f'{i}: stopped: {e}')
-                break
-            last = i
-            measured = getattr(net, '_agent_outcomes', {}).get((agent.id, fn['id']))
-            measured = measured if measured and measured['source'] == src else None
+            idx = i - 1
+            native_reply = (screened[idx]
+                            if screened is not None and idx < len(screened) and idx not in native_must_compile
+                            else None)
+            if native_reply is not None:
+                last = i
+                native_score = max(1, native_reply['score'])
+                native_rows = [tuple(row) for row in (native_reply.get('rows') or ())]
+                measured = {
+                    'source': src,
+                    'score': native_score,
+                    'rows': native_rows,
+                    'warnings': '',
+                    'legend': scoring.LEGEND,
+                    'input_scope': native_input_scope,
+                    'output_fingerprint': native_reply.get('output'),
+                    'output_granularity': 'function',
+                    'matched': False,
+                    'exact': False,
+                }
+                result = f'score {native_score}'
+                elapsed_ms = screen_elapsed_ms
+            else:
+                try:
+                    with trial({'kind':provenance_kind,'family':variant_families[i-1] if variant_families else family,'variant':i,
+                                'base_revision':revision,'base_source_sha256':hashlib.sha256(source.encode()).hexdigest(),
+                                'source_sha256':hashlib.sha256(src.encode()).hexdigest()}):
+                        result = _compile(net, agent, slug, function, src)
+                except NetworkError as e:
+                    results.append(f'{i}: stopped: {e}')
+                    break
+                compiled_by_python.add(i)
+                last = i
+                measured = getattr(net, '_agent_outcomes', {}).get((agent.id, fn['id']))
+                measured = measured if measured and measured['source'] == src else None
+                elapsed_ms = round((time.monotonic()-started)*1000)
             observations.append({'score':measured['score'],'rows':measured['rows'],
-                                 'cached':'REPEAT:' in result, 'elapsed_ms':round((time.monotonic()-started)*1000),
+                                 'cached':'REPEAT:' in result, 'elapsed_ms':elapsed_ms,
                                  **{key:measured[key] for key in ('input_scope','output_fingerprint','output_granularity','candidate_target','candidate_relocs','matched','exact') if key in measured}} if measured else None)
             score = measured['score'] if measured else None
             compile_error = score is None and '❌ COMPILE ERROR' in result
@@ -1087,6 +1135,19 @@ def variants(net, agent, slug, function, revision, patches, family="explicit pat
             # Stable min keeps the baseline on ties. This selects an agent continuation, never a new
             # judge verdict, attempt, file write or match. The next compile still uses the normal judge.
             _,selected,measurement,selected_index = min(choices,key=lambda choice:choice[0])
+            if selected_index and selected_index not in compiled_by_python and screened is not None:
+                try:
+                    with trial({'kind':provenance_kind,'family':variant_families[selected_index-1] if variant_families else family,
+                                'variant':selected_index,'base_revision':revision,
+                                'base_source_sha256':hashlib.sha256(source.encode()).hexdigest(),
+                                'source_sha256':hashlib.sha256(selected.encode()).hexdigest()}):
+                        _compile(net, agent, slug, function, selected)
+                    compiled_by_python.add(selected_index)
+                    promoted = getattr(net, '_agent_outcomes', {}).get((agent.id, fn['id']))
+                    if promoted and promoted['source'] == selected:
+                        measurement = promoted
+                except NetworkError:
+                    pass
             latest = net.project_store(fn['project_id']).one('SELECT id,created_at FROM attempts WHERE function_id=? AND agent_id=? ORDER BY id DESC LIMIT 1',fn['id'],agent.id)
             claim = net.project_store(fn['project_id']).one('SELECT claimed_at FROM claims WHERE function_id=? AND agent_id=?',fn['id'],agent.id)
             stamp = (latest['id'] if latest and claim and latest['created_at']>=claim['claimed_at'] else None,
