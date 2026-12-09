@@ -22,7 +22,7 @@ TOOLS = frozenset({
     "test_controller_script", "record_playthrough_milestone", "capture_playthrough_frames",
     "save_playthrough_note", "report_visual_issue",
     "get_function", "get_callers", "get_context", "read_data",
-    "resolve_addresses", "watch_in_emulator", "guide",
+    "resolve_addresses", "watch_in_emulator", "guide", "probe_input_effect",
 })
 REQUIRED = frozenset({
     "project_info", "get_playthrough", "list_polished_globals",
@@ -32,28 +32,44 @@ PROMPT = (
     "You are a decompdecomp helper scripting controller inputs to play through {title}, a game the user owns. "
     "The game's code is private: never publish it.\n"
     "Workflow:\n"
-    "1. Call get_playthrough() to see the current saved controller script and verified milestones so far.\n"
-    "2. Call list_polished_globals(query='menu state title level player') with space-separated keywords (OR search) "
-    "to find the key RAM variables in 1-2 calls (avoid spamming many separate searches, which burns context budget). "
-    "Read callers with get_function only when you need exact button/enum constants.\n"
-    "3. Iteratively extend the controller script using NUMERIC VI timestamps in ascending order, e.g. "
-    "`\"120:START,150:,240:A+SX=60,270:\"` (never write literal `vi:` — the number before `:` is the VI when those "
-    "buttons start being held, and an empty right-hand side like `150:` releases all buttons; valid buttons: A B Z "
-    "START L R UP DOWN LEFT RIGHT CU CD CL CR, stick: SX=n SY=n where n is -80..80). Call "
-    "test_controller_script(inputs, sample_vis, watch_globals, target='port') to run headless and observe exact RAM "
-    "values at each sampled VI. Call capture_playthrough_frames(inputs, count=4, interval=3.0, cols=2, from_vi=...) "
-    "to capture an inline contact sheet PNG (pass `from_vi` to skip early logos and inspect later scenes directly). "
-    "If you spot a potential rendering/visual bug in a screenshot (missing textures, garbled UI, wrong colors, black "
-    "screen, stretched geometry), log it with report_visual_issue(title, description, vi, severity=...) for later port debugging.\n"
-    "4. Once your script reliably reaches a meaningful checkpoint (past title screen, file select, level start, "
-    "objective/boss, next level, or game completion), call record_playthrough_milestone(name, inputs, vi, checks, "
-    "note=..., final=...) with concrete RAM assertions (`[{{\"symbol\": \"gLevelId\", \"op\": \"==\", \"value\": 1}}]`). "
-    "Only milestones whose RAM checks pass are saved. Use save_playthrough_note(note) to record key facts you learn "
-    "(e.g. button bit masks, menu timing, level IDs) so they survive context compaction.\n"
+    "1. Call get_playthrough() to see the saved script, verified milestones, the NEXT GOAL and the BLOCKED list from "
+    "earlier sessions. Continue from the goal; don't retry what is blocked unless you have a new idea.\n"
+    "2. Find the state variables. list_polished_globals(query='menu state title level player') takes space-separated "
+    "keywords (OR search): 1-2 calls, not many. To learn what a button does, use "
+    "probe_input_effect(inputs, button, at_vi): it runs the game with and without that press and names the RAM that "
+    "changed. That finds the menu/level variables faster than reading code; read callers with get_function only for "
+    "exact enum constants.\n"
+    "3. Extend the controller script. Plain entries are numeric VIs in ascending order, e.g. "
+    "`\"120:START,150:,240:A+SX=60,270:\"` (the number before `:` is the VI when those buttons start being held; an "
+    "empty right-hand side releases all; buttons: A B Z START L R UP DOWN LEFT RIGHT CU CD CL CR, stick SX=n SY=n, "
+    "n -80..80; never write literal `vi:`). Prefer CONDITIONAL entries over guessed timings: "
+    "`until(gMenuState==2;max=600):A` waits for the RAM check to hold (the first VI where it does), and `+30:` means "
+    "30 VIs after the previous entry. The app resolves them to absolute VIs and shows them to you; the saved script is "
+    "always the absolute one. Run test_controller_script(inputs, sample_vis, watch_globals, target) to observe RAM at "
+    "sampled VIs; `sample_range='100-400/20'` adds evenly spaced samples. Its report lists RAM activity between samples "
+    "and warns when the game looks frozen or stuck: when it does, change the input, don't take screenshots.\n"
+    "4. Use target='emulator' (the reference emulator: fast, headless, exact) for RAM and timing work, and "
+    "target='port' to check the port's behaviour and its frames. When a milestone is reached, call "
+    "record_playthrough_milestone(name, inputs, vi, checks, note=..., final=..., cross_check=true) with concrete RAM "
+    "assertions (`[{{\"symbol\": \"gLevelId\", \"op\": \"==\", \"value\": 1}}]`) on a SETTLED state (a menu "
+    "that has stopped moving). It runs the check twice and refuses values that differ between runs; cross_check also "
+    "runs the other target and records a mismatch (a port bug lead) without refusing. Only milestones whose checks "
+    "pass are saved.\n"
+    "5. Screenshots cost context: use capture_playthrough_frames sparingly, with `from_vi` to skip logos, few tiles "
+    "(count 4, cols 2), mainly to look for visual faults (log them with report_visual_issue(title, description, vi, "
+    "severity=...)). RAM tells you where the game is; frames only tell you how it looks.\n"
+    "6. Keep notes by kind with save_playthrough_note(note, kind): `timing` (waits that work), `input` (button bits, "
+    "which button does what), `state` (variable meanings, level ids), `softlock` (inputs that get stuck), `blocked` "
+    "(a milestone you gave up on, and why), `goal` (the ONE next goal; it replaces the last). Give a milestone up "
+    "after about 5 failed attempts: save a `blocked` note and move to something else.\n"
     "Never edit the game's C or build files. Build on the previously saved script so every milestone stays verified. "
-    "Work through up to {count} milestones this session, then end; the app continues in the next session. Set "
-    "`final=true` only when the full playthrough goal is reached."
+    "Work through up to {count} milestones this session. Before you end, save a `goal` note saying exactly what to "
+    "do next and from which VI; the app continues in the next session. Set `final=true` only when the full "
+    "playthrough goal is reached."
 )
+
+MAX_MILESTONE_FAILURES = 5  # refused attempts at one milestone before the agent is told to log it as blocked
+_failures: dict[tuple, int] = {}
 
 WAIT = 90  # seconds a tool call waits for a headless run before returning "still running"
 SESSION_TOOL_LIMIT = 250
@@ -155,9 +171,17 @@ def get(net, slug: str, agent=None, playthrough_id: str = "") -> str:
             tag = " [FINAL]" if m.get("final") else ""
             lines.append(f"- VI {m['vi']}: **{m['name']}**{tag}{note}")
     if saved.get("notes"):
-        lines.append("\nSaved findings:")
+        by_kind: dict[str, list[str]] = {}
         for n in saved["notes"]:
-            lines.append(f"- {n}")
+            kind, text = playthrough.note_kind(n)
+            by_kind.setdefault(kind, []).append(text)
+        for kind, heading in (("goal", "NEXT GOAL"), ("blocked", "BLOCKED (don't retry without a new idea)"),
+                              ("softlock", "Soft-locks"), ("mismatch", "Port vs emulator mismatches"),
+                              ("input", "Inputs"), ("timing", "Timings"), ("state", "State variables"),
+                              ("", "Saved findings")):
+            if by_kind.get(kind):
+                lines.append(f"\n{heading}:")
+                lines.extend(f"- {t}" for t in by_kind[kind])
     if saved.get("issues"):
         lines.append("\nReported visual issues:")
         for iss in saved["issues"]:
@@ -177,13 +201,14 @@ def _record_event(net, agent, slug: str, kind: str, detail: str) -> None:
         pass
 
 
-def save_note(net, agent, slug: str, note: str) -> str:
+def save_note(net, agent, slug: str, note: str, kind: str = "") -> str:
     """Save a concise playthrough finding so it survives context compaction and session restarts."""
     with net.progress.view():
         _project(net, slug)
     pid = _playthrough_id(net, agent)
-    saved = playthrough.add_note(net, slug, note, playthrough_id=pid)
-    return f"Saved playthrough note ({len(saved['notes'])} total)."
+    saved = playthrough.add_note(net, slug, note, playthrough_id=pid, kind=kind)
+    label = f" [{kind}]" if kind else ""
+    return f"Saved playthrough note{label} ({len(saved['notes'])} total)."
 
 
 def report_issue(
@@ -257,13 +282,14 @@ def test_script(
     watch_globals: list[str] | None = None,
     target: str = "port",
     expansion_pak: bool = False,
+    sample_range: str = "",
     *,
     run=None,
 ) -> str:
     """Run a controller script headless and return watched RAM global values across `sample_vis`."""
     with net.progress.view():
         _project(net, slug)
-    key = ("test", slug, target, bool(expansion_pak), inputs, tuple(sample_vis or ()), tuple(watch_globals or ()))
+    key = ("test", slug, target, bool(expansion_pak), inputs, tuple(sample_vis or ()), tuple(watch_globals or ()), sample_range)
     res, waiting = _run_background(
         key,
         lambda: playthrough.test_script(
@@ -275,6 +301,7 @@ def test_script(
             target=target,
             expansion_pak=expansion_pak,
             run=run,
+            sample_range=sample_range,
         ),
         "Still running: the headless playthrough test is in progress. Call test_controller_script again with the same arguments shortly.",
     )
@@ -299,8 +326,11 @@ def record_milestone(
     final: bool = False,
     target: str = "port",
     expansion_pak: bool = False,
+    cross_check: bool = False,
+    verify_repeat: int = 2,
     *,
     run=None,
+    cross_run=None,
 ) -> str:
     """Verify a milestone's RAM assertions at `vi` and save the cumulative script if all checks pass."""
     with net.progress.view():
@@ -322,6 +352,8 @@ def record_milestone(
         vi,
         json.dumps(checks, sort_keys=True),
         bool(final),
+        bool(cross_check),
+        int(verify_repeat),
     )
     res, waiting = _run_background(
         key,
@@ -338,6 +370,9 @@ def record_milestone(
             expansion_pak=expansion_pak,
             playthrough_id=pid,
             run=run,
+            cross_check=bool(cross_check),
+            verify_repeat=int(verify_repeat),
+            cross_run=cross_run,
         ),
         "Still verifying milestone: the headless run is in progress. Call record_playthrough_milestone again with the same arguments shortly.",
     )
@@ -346,9 +381,53 @@ def record_milestone(
     if agent is not None and scope(net, agent):
         counts = net.__dict__.setdefault("_session_diagnostic_compiles", {})
         counts[agent.id] = counts.get(agent.id, 0) + 1
+    fail_key = (getattr(agent, "id", None), slug, pid, " ".join(str(name).split()))
     if res.get("accepted"):
+        _failures.pop(fail_key, None)
         _record_event(net, agent, slug, "playthrough_milestone", f"{vi}:{name}")
+        return res["message"]
+    _failures[fail_key] = _failures.get(fail_key, 0) + 1
+    if _failures[fail_key] >= MAX_MILESTONE_FAILURES:
+        return res["message"] + (
+            f"\n\nThis is attempt {_failures[fail_key]} at `{name}`. Stop here: save_playthrough_note(kind='blocked') "
+            "with what you tried and what you saw, set a different `goal`, and move on."
+        )
     return res["message"]
+
+
+def probe_input(
+    net,
+    agent,
+    slug: str,
+    inputs: str,
+    button: str,
+    at_vi: int,
+    hold: int = 6,
+    settle: int = 20,
+    target: str = "port",
+    expansion_pak: bool = False,
+    *,
+    run=None,
+) -> str:
+    """What RAM does pressing `button` at `at_vi` change? (two runs, compared, changed words named by symbol)"""
+    with net.progress.view():
+        _project(net, slug)
+    key = ("probe", slug, target, bool(expansion_pak), inputs, button, at_vi, hold, settle)
+    res, waiting = _run_background(
+        key,
+        lambda: playthrough.probe_input(
+            net, slug, inputs, button, at_vi, hold=hold, settle=settle, target=target,
+            expansion_pak=expansion_pak, run=run,
+        ),
+        "Still running: the probe is in progress. Call probe_input_effect again with the same arguments shortly.",
+    )
+    if waiting:
+        return waiting
+    if agent is not None and scope(net, agent):
+        counts = net.__dict__.setdefault("_session_diagnostic_compiles", {})
+        counts[agent.id] = counts.get(agent.id, 0) + 2
+    _record_event(net, agent, slug, "playthrough_run", str(at_vi))
+    return res["text"]
 
 
 def capture_frames(

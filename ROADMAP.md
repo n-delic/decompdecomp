@@ -5399,3 +5399,16 @@ leaving the public owner function authoritative. The linker still rejects unreso
 Extend the open-candidate behavior check to consoles and imported builds as
 they gain compatible record/replay and isolated candidate runners. Sampled
 behavior remains advisory for the exact judge.
+
+## Playthrough agent effectiveness
+
+Playthrough agents now take conditional inputs (`until(gSymbol==2;max=600):A`, `+30:A`), sample ranges, a
+`probe_input_effect` tool that names the RAM a button changes, stuck-game warnings, milestones that must read the same
+twice (and can be cross-checked on the other target, a mismatch becoming a port-debugging note), kinded notes
+(`goal`, `blocked`, `timing`, `input`, `state`, `softlock`, `mismatch`) and a limit on retries of one milestone.
+Still planned:
+- Savestates: snapshot the emulator (mupenRE) and the port at each verified milestone so a test starts from there
+  instead of replaying the script from boot. Needs save/load state in both runners (`emulator.run` and the port host);
+  until then every run replays from VI 0 (conditional waits cost one or two replays per 256 VIs).
+- A render-free fast mode for the port when only RAM is sampled (the port runs in real time today).
+- Contact-sheet frame diffs against the previous sheet, to spend fewer images on a screen that has not changed.

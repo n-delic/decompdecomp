@@ -10,6 +10,7 @@ Screenshot sheet, Check behaviour, Scan for rendering faults, or continued in la
 
 from __future__ import annotations
 
+import bisect
 import json
 import math
 import os
@@ -349,15 +350,36 @@ def _trim_text(text: str, limit: int) -> str:
     return (cut if len(cut) >= limit // 2 else clean[:limit - 1]) + "…"
 
 
-def add_note(net, slug: str, note: str, *, playthrough_id: str = DEFAULT_ID) -> dict:
-    """Persist a concise playthrough finding (controls, menu timings, RAM states) across context compaction."""
+NOTE_KINDS = ("goal", "timing", "input", "state", "softlock", "blocked", "mismatch")
+_NOTE_KIND_RE = re.compile(r"^\[(" + "|".join(NOTE_KINDS) + r")\] ")
+
+
+def note_kind(note: str) -> tuple[str, str]:
+    """Split a saved note into (kind, text); notes saved without a kind are \"\" (plain)."""
+    m = _NOTE_KIND_RE.match(note)
+    return (m.group(1), note[m.end():]) if m else ("", note)
+
+
+def add_note(net, slug: str, note: str, *, playthrough_id: str = DEFAULT_ID, kind: str = "") -> dict:
+    """Persist a concise playthrough finding (controls, menu timings, RAM states) across context compaction.
+
+    `kind` files it under a heading in the agents' brief: goal (the one next goal: a new one replaces the old),
+    timing, input, state, softlock, blocked (a milestone given up on, and why) or mismatch (port vs emulator)."""
+    kind = str(kind or "").strip().lower()
+    if kind and kind not in NOTE_KINDS:
+        raise NetworkError(f"Note kind must be one of {', '.join(NOTE_KINDS)} (or empty).")
     text = _trim_text(note, 600)
     if len(text) < 5:
         raise NetworkError("Write a concise factual note (at least 5 characters).")
+    if kind:
+        text = f"[{kind}] {text}"
     saved = read(net, slug, playthrough_id)
-    notes = [n for n in saved.get("notes") or [] if n != text]
+    notes = [n for n in saved.get("notes") or [] if n != text and not (kind == "goal" and note_kind(n)[0] == "goal")]
     notes.append(text)
-    saved["notes"] = notes[-40:]
+    # a goal and the blocked list must never be pushed out by a pile of plain notes
+    keep = [n for n in notes if note_kind(n)[0] in ("goal", "blocked")]
+    rest = [n for n in notes if note_kind(n)[0] not in ("goal", "blocked")]
+    saved["notes"] = (rest[-30:] + keep[-10:]) if keep else rest[-40:]
     return store(net, slug, saved, playthrough_id=playthrough_id)
 
 
@@ -713,6 +735,147 @@ def _normalize_vis(sample_vis: list[int]) -> list[int]:
     return sorted(set(clean))
 
 
+_UNTIL_RE = re.compile(
+    r"^until\(\s*([A-Za-z_][\w.]*|0[xX][0-9A-Fa-f]{8})\s*(==|!=|>=|<=|>|<)\s*(-?(?:0[xX][0-9A-Fa-f]+|\d+(?:\.\d+)?))"
+    r"\s*(?:;\s*(?:max=)?(\d+))?\s*\)$"
+)
+WAIT_STRIDE = 16  # coarse step while waiting for a condition; the hit is then refined to the exact VI
+WAIT_DEFAULT_MAX = 1800  # VIs a condition may take (30 s) unless the entry says `;max=N`
+
+
+def is_conditional(inputs: str) -> bool:
+    """True when a script uses `until(SYMBOL OP VALUE[;max=N]):BUTTONS` or relative `+N:BUTTONS` entries."""
+    return any(
+        e.strip().startswith(("until(", "+"))
+        for e in str(inputs or "").replace("\n", ",").split(",")
+    )
+
+
+def _number(text: str) -> int | float:
+    if "." in text:
+        return float(text)
+    try:
+        return int(text, 0)
+    except ValueError:
+        return int(text, 10)
+
+
+def _wait_until(net, slug, match, prefix: str, start: int, runner, big_endian: bool) -> int:
+    sym, op, raw, max_vis = match.groups()
+    check = parse_checks(net, slug, [{"symbol": sym, "op": op, "value": _number(raw)}])
+    limit = min(MAX_VI, start + int(max_vis or WAIT_DEFAULT_MAX))
+    first = max(1, start)
+    prev: int | None = None
+    last_seen = None
+    while first <= limit:
+        pts = list(range(first, min(first + WAIT_STRIDE * MAX_SAMPLES, limit + 1), WAIT_STRIDE))
+        dumps = runner(prefix, pts)
+        for v in pts:
+            ram = dumps.get(v)
+            if not ram:
+                raise NetworkError(f"The run produced no RAM dump at VI {v} while waiting for `{sym} {op} {raw}`.")
+            ok, res = evaluate_checks(ram, check, big_endian=big_endian)
+            last_seen = res[0]["actual"]
+            if not ok:
+                prev = v
+                continue
+            between = list(range(prev + 1, v)) if prev is not None else []
+            if between:
+                fine = runner(prefix, between)
+                for w in between:
+                    fram = fine.get(w)
+                    if fram and evaluate_checks(fram, check, big_endian=big_endian)[0]:
+                        return w
+            return v
+        first = (prev if prev is not None else first) + WAIT_STRIDE
+    raise NetworkError(
+        f"`{sym} {op} {raw}` was not true by VI {limit} (last value {last_seen}). Check the symbol, the value and "
+        f"the inputs before it, or raise the wait with `;max=N`."
+    )
+
+
+def expand_script(net, slug: str, inputs: str, runner, big_endian: bool = True) -> tuple[str, list[str]]:
+    """Turn a conditional script into the absolute-VI script the port and emulator take.
+
+    Entries: `120:START` (absolute VI), `+30:A` (30 VIs after the previous entry), and
+    `until(gMenuState==2;max=600):A` (the first VI at or after the previous entry where the RAM check holds; found by
+    running the script so far and sampling, then refining to the exact VI). Returns (script, what was resolved)."""
+    text = str(inputs or "").strip().replace("\n", ",")
+    resolved: list[str] = []
+    notes: list[str] = []
+    clock = 0
+    for item in (e.strip() for e in text.split(",")):
+        if not item:
+            continue
+        if ":" not in item:
+            raise NetworkError(
+                f"Invalid controller script entry `{item}`: expected `<number>:<buttons>`, `+<n>:<buttons>` "
+                "or `until(<symbol> <op> <value>):<buttons>`."
+            )
+        head, rest = item.split(":", 1)
+        head = head.strip()
+        if head.startswith("until("):
+            m = _UNTIL_RE.match(head)
+            if not m:
+                raise NetworkError(
+                    f"Invalid wait `{head}`: write `until(gSymbol==3)` or `until(gSymbol>=3;max=600)` "
+                    "(ops: == != > >= < <=; value a number)."
+                )
+            prefix = _normalize_inputs(",".join(resolved))
+            hit = _wait_until(net, slug, m, prefix, clock, runner, big_endian)
+            notes.append(f"`{head}` resolved to VI {hit}")
+            clock = hit
+        elif head.startswith("+"):
+            if not re.fullmatch(r"\+\d+", head):
+                raise NetworkError(f"Invalid relative entry `{item}`: write `+<number of VIs>:<buttons>`.")
+            clock += int(head[1:])
+        elif re.fullmatch(r"\d+", head):
+            clock = int(head)
+        else:
+            raise NetworkError(
+                f"Invalid controller script entry `{item}`: put a numeric VI before `:` "
+                "(example: `120:START,150:,240:A,260:`, NOT literal `vi:`)."
+            )
+        resolved.append(f"{clock}:{rest.strip()}")
+    return _normalize_inputs(",".join(resolved)), notes
+
+
+def expand_sample_range(spec: str) -> list[int]:
+    """`100-400/20` -> [100, 120, ... 400]; `100-400` picks a step that gives at most 16 points."""
+    m = re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*(?:/\s*(\d+))?\s*", str(spec or ""))
+    if not m:
+        raise NetworkError("`sample_range` must look like `100-400/20` (start-end/step).")
+    lo, hi = int(m.group(1)), int(m.group(2))
+    if hi < lo:
+        raise NetworkError("`sample_range` end must not be before its start.")
+    step = int(m.group(3) or max(1, math.ceil((hi - lo) / (MAX_SAMPLES - 1))))
+    if step < 1:
+        raise NetworkError("`sample_range` step must be at least 1.")
+    points = list(range(lo, hi + 1, step))
+    if len(points) > MAX_SAMPLES:
+        raise NetworkError(
+            f"`sample_range` {spec} gives {len(points)} points; at most {MAX_SAMPLES} (use a step of "
+            f"{math.ceil((hi - lo) / (MAX_SAMPLES - 1))} or more)."
+        )
+    return points
+
+
+PAGE = 4096
+
+
+def _pages_changed(a: bytes, b: bytes) -> int:
+    return sum(1 for off in range(0, min(len(a), len(b)), PAGE) if a[off:off + PAGE] != b[off:off + PAGE])
+
+
+def _prepare(net, slug, inputs, runner_factory, big_endian) -> tuple[str, list[str], object]:
+    """Validate (and, for a conditional script, resolve) `inputs`; returns (script, notes, runner or None)."""
+    if not is_conditional(inputs):
+        return _normalize_inputs(inputs), [], None
+    runner = runner_factory()
+    script, notes = expand_script(net, slug, inputs, runner, big_endian=big_endian)
+    return script, notes, runner
+
+
 def port_runner(net, slug: str, log=print):
     """Build (reusing cache) and return a callable `run(inputs, points) -> {vi: ram_bytes}` for the PC/Wasm port."""
     from . import frame_compare
@@ -783,23 +946,34 @@ def test_script(
     net,
     slug: str,
     inputs: str,
-    sample_vis: list[int],
+    sample_vis: list[int] | None,
     watch_globals: list[str] | None = None,
     *,
     target: str = "port",
     expansion_pak: bool = False,
     run=None,
     log=print,
+    sample_range: str = "",
 ) -> dict:
-    """Run a controller script headless, sample RAM at `sample_vis`, and return watched global values & diffs."""
+    """Run a controller script headless, sample RAM at `sample_vis`, and return watched global values & diffs.
+
+    `inputs` may be conditional (`until(...)`, `+N:`: see `expand_script`); `sample_range` (`100-400/20`) adds
+    sample points. The result also reports RAM activity between samples and warns when the game looks stuck."""
     with net.progress.view():
         proj = _project(net, slug)
         big_endian = bool(proj["big_endian"])
-    norm_inputs = _normalize_inputs(inputs)
-    points = _normalize_vis(sample_vis)
+    wanted = list(sample_vis or []) + (expand_sample_range(sample_range) if sample_range else [])
+    points = _normalize_vis(wanted)
     watched = resolve_watch(net, slug, watch_globals)
-    runner = _pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log)
-    dumps = runner(norm_inputs, points)
+    cache: list = []
+
+    def runner_factory():
+        if not cache:
+            cache.append(_pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log))
+        return cache[0]
+
+    norm_inputs, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian)
+    dumps = runner_factory()(norm_inputs, points)
 
     series: list[dict] = []
     for g in watched:
@@ -811,6 +985,8 @@ def test_script(
         series.append({**g, "values": vals, "changed": len(distinct) > 1})
 
     lines = [f"Ran `{target}` to VI {max(points)} (sampled VIs: {', '.join(str(v) for v in points)})."]
+    if resolved:
+        lines.append("Conditional script resolved: " + "; ".join(resolved) + f".\nAbsolute script: `{norm_inputs}`")
     if not series:
         lines.append("No watched globals (polish some globals first or pass `watch_globals`).")
     else:
@@ -821,7 +997,26 @@ def test_script(
             cells = " | ".join(str(row["values"][v]) if row["values"][v] is not None else "—" for v in points)
             mark = "yes" if row["changed"] else "no"
             lines.append(f"| `{row['name']}` | `0x{row['address']:08X}` | `{row['width']}` | {cells} | {mark} |")
-    return {"target": target, "vis": points, "series": series, "text": "\n".join(lines)}
+
+    have = [v for v in points if dumps.get(v)]
+    activity = [(b, _pages_changed(dumps[a], dumps[b])) for a, b in zip(have, have[1:])]
+    warnings: list[str] = []
+    if activity:
+        lines.append("\nRAM activity (4 KiB pages that differ from the previous sample): "
+                     + ", ".join(f"VI {v}: {n}" for v, n in activity))
+        if all(n == 0 for _, n in activity):
+            warnings.append(
+                "RAM is identical at every sample: the game looks frozen (crashed, or waiting with no timer running)."
+            )
+    if series and len(points) >= 3 and not any(r["changed"] for r in series):
+        warnings.append(
+            f"No watched global changed over {len(points)} samples: the script may be stuck on a screen that waits "
+            "for other input. Try a different button, watch other globals, or use probe_input_effect."
+        )
+    for w in warnings:
+        lines.append(f"\n⚠ {w}")
+    return {"target": target, "vis": points, "series": series, "activity": activity, "warnings": warnings,
+            "resolved": resolved, "text": "\n".join(lines)}
 
 
 def record_milestone(
@@ -839,8 +1034,15 @@ def record_milestone(
     playthrough_id: str = DEFAULT_ID,
     run=None,
     log=print,
+    verify_repeat: int = 2,
+    cross_check: bool = False,
+    cross_run=None,
 ) -> dict:
-    """Verify a playthrough milestone's RAM checks at `vi` and save the cumulative script only if all checks pass."""
+    """Verify a playthrough milestone's RAM checks at `vi` and save the cumulative script only if all checks pass.
+
+    The check runs `verify_repeat` times and must give the same values each time (a flaky milestone breaks later
+    sessions). With `cross_check` the other target (port <-> emulator) runs it too: a difference isn't a refusal, it
+    is saved as a `mismatch` note, a lead for port debugging."""
     milestone_name = " ".join(str(name or "").split())[:120]
     if len(milestone_name) < 2:
         raise NetworkError("Give the milestone a short descriptive name (e.g. 'Entered Level 1').")
@@ -849,9 +1051,16 @@ def record_milestone(
     with net.progress.view():
         proj = _project(net, slug)
         big_endian = bool(proj["big_endian"])
-    norm_inputs = _normalize_inputs(inputs)
     parsed = parse_checks(net, slug, checks)
-    runner = _pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log)
+    cache: list = []
+
+    def runner_factory():
+        if not cache:
+            cache.append(_pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log))
+        return cache[0]
+
+    norm_inputs, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian)
+    runner = runner_factory()
     dumps = runner(norm_inputs, [vi])
     ram = dumps.get(vi)
     if not ram:
@@ -873,6 +1082,43 @@ def record_milestone(
             "message": f"Refused milestone `{milestone_name}` at VI {vi} — RAM checks failed:\n" + "\n".join(detail_lines),
         }
 
+    for attempt in range(2, max(1, min(int(verify_repeat or 1), 4)) + 1):
+        again = runner(norm_inputs, [vi]).get(vi)
+        ok2, results2 = evaluate_checks(again, parsed, big_endian=big_endian) if again else (False, [])
+        if not ok2 or [r["actual"] for r in results2] != [r["actual"] for r in results]:
+            seen = [r["actual"] for r in results2] or "no RAM dump"
+            return {
+                "accepted": False,
+                "results": results,
+                "message": (
+                    f"Refused milestone `{milestone_name}` at VI {vi} — not deterministic: run 1 read "
+                    f"{[r['actual'] for r in results]}, run {attempt} read {seen}. Wait for a steadier state "
+                    "(a menu that has settled, not a transition or an animation), check values that don't depend "
+                    "on timing, or add a longer settle before `vi`."
+                ),
+            }
+
+    extra: list[str] = []
+    mismatch_note = ""
+    if cross_check:
+        other = "emulator" if target == "port" else "port"
+        try:
+            other_runner = cross_run or _pick_runner(net, slug, other, expansion_pak=expansion_pak, log=log)
+            other_ram = other_runner(norm_inputs, [vi]).get(vi)
+            if not other_ram:
+                extra.append(f"Cross-check on `{other}` skipped: no RAM dump at VI {vi}.")
+            else:
+                ok3, res3 = evaluate_checks(other_ram, parsed, big_endian=big_endian)
+                if ok3:
+                    extra.append(f"✓ Cross-check: `{other}` reads the same at VI {vi}.")
+                else:
+                    diff = "; ".join(f"{r['symbol']} {other}={r['actual']} (wanted {r['op']} {r['value']})"
+                                     for r in res3 if not r["passed"])
+                    extra.append(f"⚠ Cross-check: `{other}` differs at VI {vi}: {diff}. A lead for port debugging.")
+                    mismatch_note = f"`{milestone_name}` at VI {vi}: {target} passes, {other} differs: {diff}"
+        except Exception as exc:  # noqa: BLE001 - the other target may not be installed; the milestone still stands
+            extra.append(f"Cross-check on `{other}` skipped: {exc}")
+
     saved = read(net, slug, playthrough_id)
     entry = {
         "name": milestone_name,
@@ -888,16 +1134,141 @@ def record_milestone(
     saved["target"] = target
     saved["milestones"] = milestones
     saved["complete"] = bool(final) or any(m.get("final") for m in milestones)
+    if mismatch_note:
+        text = "[mismatch] " + _trim_text(mismatch_note, 560)
+        saved["notes"] = [n for n in saved.get("notes") or [] if n != text][-39:] + [text]
     store(net, slug, saved, playthrough_id=playthrough_id)
+    head = f"✅ Verified and saved milestone `{milestone_name}` at VI {vi} ({len(milestones)} total)."
+    if verify_repeat and verify_repeat > 1:
+        head += f" Deterministic over {min(int(verify_repeat), 4)} runs."
+    if resolved:
+        head += "\nConditional script resolved: " + "; ".join(resolved) + f". Saved absolute script: `{norm_inputs}`"
     return {
         "accepted": True,
         "milestone": entry,
         "results": results,
-        "message": (
-            f"✅ Verified and saved milestone `{milestone_name}` at VI {vi} ({len(milestones)} total).\n"
-            + "\n".join(detail_lines)
-        ),
+        "message": "\n".join([head, *detail_lines, *extra]),
     }
+
+
+def _symbol_index(net, slug: str):
+    with net.progress.view():
+        proj = _project(net, slug)
+        rows = net.project_store(proj["id"]).all(
+            "SELECT name, address, size, polished FROM symbols WHERE project_id=? AND kind<>'func' AND kind<>'jtbl' "
+            "ORDER BY address",
+            proj["id"],
+        )
+    starts = [r["address"] & 0x00FFFFFF for r in rows]
+    return starts, rows
+
+
+def probe_input(
+    net,
+    slug: str,
+    inputs: str,
+    button: str,
+    at_vi: int,
+    *,
+    hold: int = 6,
+    settle: int = 20,
+    target: str = "port",
+    expansion_pak: bool = False,
+    run=None,
+    log=print,
+    limit: int = 25,
+) -> dict:
+    """What does pressing `button` at `at_vi` change in RAM? Two runs of `inputs` (up to `at_vi`): one as is, one
+    with `button` held for `hold` VIs; the RAM of both is compared `settle` VIs after the release, and the words that
+    differ are named by the project's symbols. Finds the state variables behind a menu without guessing."""
+    with net.progress.view():
+        proj = _project(net, slug)
+        big_endian = bool(proj["big_endian"])
+    if not isinstance(at_vi, int) or isinstance(at_vi, bool) or not 1 <= at_vi <= MAX_VI:
+        raise NetworkError(f"`at_vi` must be an integer between 1 and {MAX_VI}.")
+    hold, settle = int(hold), int(settle)
+    if not 1 <= hold <= 120 or not 0 <= settle <= 300:
+        raise NetworkError("`hold` must be 1..120 VIs and `settle` 0..300 VIs.")
+    tokens = [t.strip().upper() for t in str(button or "").split("+") if t.strip()]
+    if not tokens:
+        raise NetworkError("Name the button(s) to press, e.g. `A` or `A+SX=60`.")
+    for tok in tokens:
+        if tok not in VALID_BUTTONS and not _STICK_RE.match(tok):
+            raise NetworkError(f"Unknown button `{tok}`. Valid buttons: {', '.join(sorted(VALID_BUTTONS))}, SX=<n>, SY=<n>.")
+    cache: list = []
+
+    def runner_factory():
+        if not cache:
+            cache.append(_pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log))
+        return cache[0]
+
+    norm, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian)
+    runner = runner_factory()
+    prefix = [e for e in norm.split(",") if e and int(e.split(":", 1)[0]) < at_vi]
+    sample = min(MAX_VI, at_vi + hold + settle)
+    base = runner(",".join(prefix), [sample]).get(sample)
+    probe = runner(",".join([*prefix, f"{at_vi}:{'+'.join(tokens)}", f"{at_vi + hold}:"]), [sample]).get(sample)
+    if not base or not probe:
+        raise NetworkError(f"The {target} run did not produce a RAM dump at VI {sample}.")
+
+    changed: list[int] = []
+    capped = False
+    for off in range(0, min(len(base), len(probe)), PAGE):
+        if base[off:off + PAGE] == probe[off:off + PAGE]:
+            continue
+        for w in range(off, min(off + PAGE, len(base), len(probe)) - 3, 4):
+            if base[w:w + 4] != probe[w:w + 4]:
+                changed.append(w)
+        if len(changed) >= 20_000:
+            capped = True
+            break
+    endian = ">" if big_endian else "<"
+    starts, rows = _symbol_index(net, slug)
+    named: dict[str, dict] = {}
+    unnamed: list[int] = []
+    for w in changed:
+        i = bisect.bisect_right(starts, w) - 1
+        row = rows[i] if i >= 0 else None
+        if row is not None and w < starts[i] + max(int(row["size"] or 0), 4):
+            entry = named.setdefault(row["name"], {"polished": bool(row["polished"]), "words": []})
+            entry["words"].append(w)
+        else:
+            unnamed.append(w)
+    lines = [
+        f"Pressed `{'+'.join(tokens)}` at VI {at_vi} for {hold} VIs on `{target}`; compared RAM at VI {sample} "
+        f"against the same run without it: {len(changed)}{'+' if capped else ''} word(s) differ."
+    ]
+    if resolved:
+        lines.append("Conditional script resolved: " + "; ".join(resolved) + ".")
+    ordered = sorted(named.items(), key=lambda kv: (not kv[1]["polished"], kv[1]["words"][0]))
+    if ordered:
+        lines.append("\nNamed globals that changed (old → new, first changed word):")
+        for name, info in ordered[:limit]:
+            w = info["words"][0]
+            old = struct.unpack_from(endian + "i", base, w)[0]
+            new = struct.unpack_from(endian + "i", probe, w)[0]
+            tag = "" if info["polished"] else " (not polished)"
+            more = f", {len(info['words'])} words" if len(info["words"]) > 1 else ""
+            lines.append(f"- `{name}` @0x{0x80000000 | w:08X}: {old} → {new}{tag}{more}")
+        if len(ordered) > limit:
+            lines.append(f"- … and {len(ordered) - limit} more named globals.")
+    if unnamed:
+        clusters: list[list[int]] = []
+        for w in unnamed:
+            if clusters and w - clusters[-1][-1] <= 16:
+                clusters[-1].append(w)
+            else:
+                clusters.append([w])
+        lines.append(f"\n{len(unnamed)} changed word(s) have no symbol, in {len(clusters)} cluster(s); the biggest:")
+        for c in sorted(clusters, key=len, reverse=True)[:8]:
+            w = c[0]
+            old = struct.unpack_from(endian + "i", base, w)[0]
+            new = struct.unpack_from(endian + "i", probe, w)[0]
+            lines.append(f"- 0x{0x80000000 | w:08X}..0x{0x80000000 | c[-1]:08X} ({len(c)} words): first {old} → {new}")
+    if not changed:
+        lines.append("\nNothing changed: the game ignored that input at that moment (or it was waiting on a timer).")
+    return {"changed": len(changed), "named": {k: v["words"] for k, v in named.items()}, "unnamed": unnamed[:200],
+            "text": "\n".join(lines)}
 
 
 def capture_frames(

@@ -491,3 +491,133 @@ def test_trim_inputs_before_and_start_vi_cutoff(project, tmp_path):
     assert res["saved"] is True
     updated = playthrough.read(net, "game", created["id"])
     assert [m["name"] for m in updated["milestones"]] == ["m1"]
+
+def _menu_game(press_vi_by_script=None):
+    """A fake game: gGameMode becomes 1 at VI 130 once START is held at VI 100 (any script that has it)."""
+    def run(inputs, points):
+        out = {}
+        for vi in points:
+            mode = 1 if "100:START" in inputs and vi >= 130 else 0
+            out[vi] = _ram_with({DATA: ("s32", mode), DATA + 0x10: ("f32", float(vi))})
+        return out
+    return run
+
+
+def test_conditional_script_resolves_to_exact_vi(project):
+    net = project
+    run = _menu_game()
+    script, notes = playthrough.expand_script(net, "game", "100:START,until(gGameMode==1;max=400):A,+20:", run)
+    assert script == "100:START,130:A,150:"
+    assert "VI 130" in notes[0]
+    # a wait that never comes says what it saw
+    with pytest.raises(NetworkError, match="not true by VI"):
+        playthrough.expand_script(net, "game", "until(gGameMode==9;max=40):A", run)
+    with pytest.raises(NetworkError, match="Invalid wait"):
+        playthrough.expand_script(net, "game", "until(nonsense):A", run)
+
+
+def test_script_and_milestone_take_conditional_inputs_and_sample_range(project):
+    net = project
+    agent = start(net, "player")
+    run = _menu_game()
+    report = playthrough_agents.test_script(
+        net, agent, "game", "100:START,until(gGameMode==1;max=400):A", None, ["gGameMode"],
+        sample_range="60-180/60", run=run)
+    assert "until(gGameMode==1;max=400)` resolved to VI 130" in report
+    assert "| 0 | 0 | 1 | yes |" in report
+    assert "RAM activity" in report
+    ok = playthrough_agents.record_milestone(
+        net, agent, "game", "Menu", "100:START,until(gGameMode==1;max=400):A", 200,
+        [{"symbol": "gGameMode", "op": "==", "value": 1}], run=run)
+    assert "Verified and saved" in ok and "Deterministic over 2 runs" in ok
+    assert playthrough.read(net, "game")["inputs"] == "100:START,130:A"
+    with pytest.raises(NetworkError, match="at most 16"):
+        playthrough.expand_sample_range("1-1000/10")
+
+
+def test_stuck_game_is_reported(project):
+    net = project
+    agent = start(net, "player")
+    frozen = lambda inputs, points: {vi: _ram_with({DATA: ("s32", 3)}) for vi in points}  # noqa: E731
+    report = playthrough_agents.test_script(net, agent, "game", "10:A", [60, 120, 180], run=frozen)
+    assert "RAM is identical at every sample" in report
+    assert "No watched global changed" in report
+
+
+def test_flaky_milestone_is_refused(project):
+    net = project
+    agent = start(net, "player")
+    calls = []
+
+    def flaky(inputs, points):
+        calls.append(1)
+        return {vi: _ram_with({DATA: ("s32", 2 if len(calls) == 1 else 5)}) for vi in points}
+
+    res = playthrough_agents.record_milestone(
+        net, agent, "game", "Flaky", "10:A", 60, [{"symbol": "gGameMode", "op": ">=", "value": 2}], run=flaky)
+    assert "not deterministic" in res
+    assert playthrough.read(net, "game")["milestones"] == []
+
+
+def test_cross_check_records_mismatch(project):
+    net = project
+    agent = start(net, "player")
+    good = lambda inputs, points: {vi: _ram_with({DATA: ("s32", 2)}) for vi in points}  # noqa: E731
+    bad = lambda inputs, points: {vi: _ram_with({DATA: ("s32", 0)}) for vi in points}  # noqa: E731
+    res = playthrough_agents.record_milestone(
+        net, agent, "game", "Cross", "10:A", 60, [{"symbol": "gGameMode", "op": "==", "value": 2}],
+        cross_check=True, run=good, cross_run=bad)
+    assert "Verified and saved" in res and "differs" in res
+    assert "Port vs emulator mismatches" in playthrough_agents.get(net, "game")
+    ok = playthrough_agents.record_milestone(
+        net, agent, "game", "Cross", "10:A", 60, [{"symbol": "gGameMode", "op": "==", "value": 2}],
+        cross_check=True, run=good, cross_run=good)
+    assert "reads the same" in ok
+
+
+def test_probe_input_names_changed_globals(project):
+    net = project
+
+    def run(inputs, points):
+        pressed = "100:A" in inputs
+        return {vi: _ram_with({DATA: ("s32", 7 if pressed else 0), DATA + 0x20: ("s32", 9 if pressed else 0)})
+                for vi in points}
+
+    text = playthrough.probe_input(net, "game", "10:", "A", 100, run=run)["text"]
+    assert "`gGameMode`" in text and "0 → 7" in text
+    assert "D_80000520" in text
+    nothing = playthrough.probe_input(net, "game", "10:", "A", 100, run=lambda i, p: {v: _ram_with({}) for v in p})
+    assert "Nothing changed" in nothing["text"]
+    with pytest.raises(NetworkError, match="Unknown button"):
+        playthrough.probe_input(net, "game", "", "JUMP", 100, run=run)
+
+
+def test_note_kinds_goal_replaces_and_blocked_survives(project):
+    net = project
+    agent = start(net, "player")
+    playthrough_agents.save_note(net, agent, "game", "Reach level select next", "goal")
+    playthrough_agents.save_note(net, agent, "game", "Boss door needs key; tried 6 ways", "blocked")
+    playthrough_agents.save_note(net, agent, "game", "Now go for the boss room", "goal")
+    for i in range(45):
+        playthrough_agents.save_note(net, agent, "game", f"plain finding number {i}")
+    summary = playthrough_agents.get(net, "game")
+    assert summary.count("Now go for the boss room") == 1 and "Reach level select" not in summary
+    assert "BLOCKED" in summary and "Boss door needs key" in summary
+    with pytest.raises(NetworkError, match="kind"):
+        playthrough_agents.save_note(net, agent, "game", "something", "weird")
+
+
+def test_repeated_failures_tell_the_agent_to_log_blocked(project):
+    net = project
+    agent = start(net, "player")
+    run = lambda inputs, points: {vi: _ram_with({DATA: ("s32", 0)}) for vi in points}  # noqa: E731
+    msg = ""
+    for _ in range(playthrough_agents.MAX_MILESTONE_FAILURES):
+        msg = playthrough_agents.record_milestone(
+            net, agent, "game", "Impossible", "10:A", 60, [{"symbol": "gGameMode", "op": "==", "value": 2}], run=run)
+    assert "kind='blocked'" in msg
+
+
+def test_probe_tool_is_registered():
+    assert "probe_input_effect" in HANDLERS and "probe_input_effect" in playthrough_agents.TOOLS
+    assert "probe_input_effect" in set(tool_names(fork=False))
