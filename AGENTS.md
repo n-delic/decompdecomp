@@ -319,16 +319,18 @@ linting). In short:
 - A change goes on a branch named `<type>/<short-name>`, the type one of `feat`, `fix`, `refactor`, `perf`, `docs`, `test`, `ci`, `build`, `chore`, `revert` (`fix/ps2-long-symbol-names`); keep this naming convention even while the automatic label workflow is paused. An issue you open (`gh issue create`) gets `--label` for its kind (`bug`, `enhancement`,
   `documentation`, `question`) and for each console (`n64`, `psx`, `ps2`, `gc`, `wii`, `pc`, `ds`, `new-console`) and
   system (`linux`, `windows`) it's about: `gh label list` has them all.
-- Releases bump the version in four places together: `pyproject.toml`, `src/decompnet/__init__.py`,
-  `site/public/install.sh`, `uv.lock`; `packaging/release.sh X.Y.Z "what users get"` does that, commits, tags and
-  pushes (a tag pushed before the bump fails release.yml's version check). Commit subjects read
-  `decompdecomp X.Y.Z: <what users get, in one sentence>`, with a body explaining why. Pre-releases are
-  `X.Y.Z-alpha` (`-beta`, `-rc`); `updates.version_key` orders them before X.Y.Z.
-- A release is a `vX.Y.Z` tag on main. `.github/workflows/release.yml` builds the `.deb`, the `.rpm`, the AppImage
-  (`packaging/linux/build.sh`, which also runs locally) and the Windows setup bundle (`packaging/windows/build.ps1`),
-  then attaches them to the GitHub release; it can be run by hand
-  for a pushed tag (`gh workflow run release -f tag=vX.Y.Z`). Linux package copies set `DECOMP_PACKAGE` and don't
-  update themselves; the Windows copy updates its bundled packages in place.
+- Releases are dated tags on main, named `vYYYY-Mon-Dth` (`v2026-Dec-9th`, `v2026-Dec-6th`): a snapshot of main, with
+  no version bump and no release commit. Fetch `origin/main`, check it holds what you mean to ship and its checks
+  pass, then `git tag v2026-Dec-9th <commit> && git push origin v2026-Dec-9th`. Don't use `packaging/release.sh`
+  (it makes the old `vX.Y.Z` kind and pushes a version-bump commit to main); `release.yml` still accepts a version
+  tag, which must equal `__version__`, but we don't make them. The app's version stays whatever main says.
+- `.github/workflows/release.yml` builds the `.deb`, the `.rpm`, the AppImage (`packaging/linux/build.sh`, which also
+  runs locally) and the Windows setup bundle (`packaging/windows/build.ps1`) for a pushed `v*` tag, creating the
+  GitHub release if there isn't one and attaching them (about half an hour; `gh run list --workflow release`). It can
+  be run by hand for a pushed tag (`gh workflow run release -f tag=v2026-Dec-9th`). Do the release from a worktree,
+  not the app checkout (see above). To retract one: cancel its run, `git push origin :refs/tags/<tag>`, `gh release
+  delete <tag>`. Linux package copies set `DECOMP_PACKAGE` and don't update themselves; the Windows copy updates its
+  bundled packages in place.
 - What's planned is in ROADMAP.md, with a table of which feature works on which platform: when a feature ships or
   reaches another platform, update the table and move its item to done.
 - A change that adds or changes a console's support, or how decompdecomp is installed or downloaded, also updates
