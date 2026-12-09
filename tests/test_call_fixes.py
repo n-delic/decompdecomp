@@ -196,10 +196,18 @@ def test_same_line_comment_nameless_m2c_and_targeted_type_rewrites():
                                 whole=False, arg_types={0: ("i16", True)})
     assert "void applyToObjectsById(u16 objectId, M2C_UNK (*callback)(void *)) {" in out_cb
 
-    # Float parameters are never downgraded to integers (e.g. an unprototyped caller passing 0).
+    # Float parameters and return types are never swapped with integers (whole=True or targeted), because changing
+    # `f32 x` to `s32 x` without rewriting the body inserts silent int-to-float conversions on raw float bit patterns.
     look = "void guLookAtF(float mf[4][4], float xEye) {\n    mf[0][0] = xEye;\n}\n"
     assert call_fixes.rewrite(look, "guLookAtF", None, passed=None, takes_result=False,
                               whole=False, arg_types={1: ("i32", False)}) is None
+    tr = "void grTranslateF(void *mtx, f32 x, f32 y, f32 z) {\n    ((f32 *)mtx)[12] = x;\n}\n"
+    assert call_fixes.rewrite(tr, "grTranslateF", ("void", ["void *", "s32", "s32", "s32"]),
+                              passed=None, takes_result=False, whole=True) is None
+    ret_f = "f32 getX(void) {\n    return 1.5f;\n}\n"
+    assert call_fixes.rewrite(ret_f, "getX", ("s32", []), passed=None, takes_result=False, whole=True) is None
+    assert call_fixes.rewrite(ret_f, "getX", ("s32", None), passed=None, takes_result=False,
+                              whole=False, result_type="i32") is None
 
     # plan() records argument-type and result-type mismatches from calls.json.
     p = call_fixes.plan({"caller": [

@@ -148,6 +148,10 @@ _IR_TYPE = {
 _FLOAT_TYPE = re.compile(r"\b(?:float|double|f32|f64)\b")
 
 
+def _is_float_scalar(t: str) -> bool:
+    return bool(_FLOAT_TYPE.search(t)) and "*" not in t
+
+
 def rewrite(source: str, name: str, view, *, passed: tuple[int, int] | None, takes_result: bool,
             whole: bool, arg_types: dict[int, tuple[str, bool]] | None = None,
             result_type: str | None = None) -> str | None:
@@ -169,11 +173,12 @@ def rewrite(source: str, name: str, view, *, passed: tuple[int, int] | None, tak
         returned = call
     elif ret != "void":
         if whole and view and view[0] and view[0] != ret and view[0] != "void":
-            new_ret = view[0]
+            if _is_float_scalar(ret) == _is_float_scalar(view[0]):
+                new_ret = view[0]
         elif result_type:
             target = (view[0] if view and view[0] and view[0] != "void" and view[0] != ret
                       else _IR_TYPE.get((result_type, result_type in ("i8", "i16"))))
-            if target and target != ret:
+            if target and target != ret and _is_float_scalar(ret) == _is_float_scalar(target):
                 new_ret = target
     if passed is not None:
         fewest, most = passed
@@ -188,8 +193,11 @@ def rewrite(source: str, name: str, view, *, passed: tuple[int, int] | None, tak
         names = [(_param_name(p) or f"arg{i}") for i, p in enumerate(new_params)]
         typed = []
         for i, p in enumerate(view[1]):
-            # Keep the callee's own function pointer or typed struct pointer rather than downgrading it to `void *`.
-            if "(" in p or "(" in new_params[i] or ("*" in new_params[i] and _param_type(p) == "void *"):
+            # Keep the callee's own function pointer or typed struct pointer rather than downgrading it to `void *`,
+            # and never swap float/double with integer/pointer (which turns raw float bits into an int-to-float cast).
+            if ("(" in p or "(" in new_params[i]
+                    or ("*" in new_params[i] and _param_type(p) == "void *")
+                    or _is_float_scalar(_param_type(new_params[i])) != _is_float_scalar(_param_type(p))):
                 typed.append(new_params[i])
                 continue
             own = _param_name(p)
@@ -208,8 +216,9 @@ def rewrite(source: str, name: str, view, *, passed: tuple[int, int] | None, tak
             if target is None:
                 target = _IR_TYPE.get((ir_type, bool(unsigned)))
             if target:
-                # Don't downgrade a float/double parameter to an integer (usually an unprototyped caller passing 0).
-                if _FLOAT_TYPE.search(_param_type(new_params[idx])) and not _FLOAT_TYPE.search(target):
+                # Never swap float/double with integer/pointer: changing the parameter type without rewriting its uses
+                # in the body inserts silent sitofp/fptosi conversions (adapt.py handles float/int bitcasts safely).
+                if _is_float_scalar(_param_type(new_params[idx])) != _is_float_scalar(target):
                     continue
                 pname = _param_name(new_params[idx]) or f"arg{idx}"
                 new_params[idx] = f"{target}{'' if target.endswith('*') else ' '}{pname}"
