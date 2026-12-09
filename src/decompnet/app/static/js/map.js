@@ -53,6 +53,11 @@ function renderMapView() {
   $("mapLegend").innerHTML = kinds.map(([k, n]) => `<span><i class="sw" data-cc="${ccIndex.get(k)}"></i>${esc(k)} (${n.toLocaleString()})</span>`).join("");
   // the page's CSP refuses inline style attributes: the swatches get their colour through the DOM
   $("mapLegend").querySelectorAll("[data-cc]").forEach((sw) => { sw.style.background = `var(${CC_COLORS[sw.dataset.cc]})`; });
+  const unknown = S.map.filter((f) => !f.cc).length;
+  if (unknown) {
+    $("mapLegend").insertAdjacentHTML("beforeend", `<span title="no compiler could be guessed from its code"><i class="sw open" data-unknown="1"></i>no guess (${unknown.toLocaleString()})</span>`);
+    $("mapLegend").querySelector("[data-unknown]").style.opacity = "0.3";
+  }
   // the colours only: the answer and the app's checking are Settings → Compiler
   const odd = S.map.filter((f) => f.ccx).length;
   setHtml(note, `Each square in the colour of the compiler its code looks like. ${odd ? `${odd.toLocaleString()} ringed ${odd === 1 ? "one looks" : "ones look"} built by another compiler than the one used for ${odd === 1 ? "it" : "them"} today.` : "The code agrees with the compilers used for it today."}`
@@ -156,6 +161,7 @@ function applyAttempts(attempts) {
 
 function cellColor(f) {
   if (S.mapView === "compiler" && f.cc) return [colors.cc[ccIndex.get(f.cc) ?? 0], 1];
+  if (S.mapView === "compiler") return [colors.open, 0.3];  // no compiler guess for it: never a progress colour
   if (f.status === "matched") return [f.polished ? colors.polished : colors.match, 1];
   if (f.analysis_state === "boundary_review") return [colors.boundary, 1];
   // Set-aside assessments are not assembly provenance; incomplete extents stay yellow.
@@ -282,7 +288,7 @@ $("map").addEventListener("mousemove", (ev) => {
   const p = pctOf(f.best, f.insns);
   const status = f.analysis_state === "boundary_review" ? "incomplete extent — boundary review" : f.status === "matched" ? `matched${f.matched_by ? " by " + esc(f.matched_by) : ""}` : f.status === "working" ? `${esc(f.agent)} is on it` : f.status === "asm" ? (f.sdk_verified ? "SDK library code, set aside" : f.not_c ? "set aside by agents" : "set aside: assembly") : f.best != null ? `best ${pctText(p)}` : noBest(f.attempts || 0);
   const where = S.ov && S.ov.kind === "fork" ? esc(f.unit || "") : hex8(f.vram);
-  const cc = f.cc ? `<br>looks built by ${esc(f.cc)}${f.ccx ? ", not its compiler today" : ""}` : "";
+  const cc = f.cc ? `<br>looks built by ${esc(f.cc)}${f.ccx ? ", not its compiler today" : ""}` : S.mapView === "compiler" ? "<br>no compiler guess" : "";
   tip.innerHTML = `<b>${esc(f.name)}</b><br>${where} · ${f.insns} instructions<br>${status}${cc}`;
   tip.hidden = false;
   const wrap = $("mapWrap").getBoundingClientRect();
