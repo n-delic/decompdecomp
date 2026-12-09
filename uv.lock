@@ -331,7 +331,7 @@ sdist = { hash = "sha256:277bd065a8603fb824129386f46fbc59110c40cb9a1cd47a4ff5d61
 
 [[package]]
 name = "decompnet"
-version = "1.0.14+rr.1"
+version = "1.0.15+rr.1"
 source = { editable = "." }
 dependencies = [
     { name = "capstone" },
