@@ -78,14 +78,16 @@ function transcriptToolPayload(text) {
 function transcriptToolTitle(request) {
   let args = request.arguments ?? request.function?.arguments ?? {};
   if (typeof args === 'string') { try { args = JSON.parse(args); } catch { return request.name; } }
-  const entries = args && typeof args === 'object' ? Object.entries(args) : [];
-  const preview = entries.slice(0, 4).map(([key, value]) => {
+  const rawEntries = args && typeof args === 'object' ? Object.entries(args) : [];
+  const entries = rawEntries.filter(([, value]) => value !== null && value !== undefined && value !== '');
+  const chosen = entries.length ? entries : rawEntries;
+  const preview = chosen.slice(0, 4).map(([key, value]) => {
     let text = Array.isArray(value) ? `[${value.length} items]` : value && typeof value === 'object' ? `{${Object.keys(value).length} fields}` : JSON.stringify(value);
     text = String(text).replace(/\s+/g, ' ');
-    if (text.length > 55) text = text.slice(0, 54) + '…';
+    if (text.length > 48) text = text.slice(0, 47) + '…';
     return `${key}=${text}`;
-  }).join(', ') + (entries.length > 4 ? ', …' : '');
-  return `${request.name}(${preview.length > 160 ? preview.slice(0, 159) + '…' : preview})`;
+  }).join(', ') + (chosen.length > 4 ? ', …' : '');
+  return `${request.name}(${preview.length > 140 ? preview.slice(0, 139) + '…' : preview})`;
 }
 /* Older malformed catalogs retain the raw transcript text. */
 function transcriptToolCatalog(text) {
@@ -94,9 +96,16 @@ function transcriptToolCatalog(text) {
   if (!Array.isArray(tools) || !tools.length || !tools.every(t => t && typeof t === 'object' && typeof (t.function || t).name === 'string')) return null;
   return toolCatalog(tools);
 }
-function transcriptSnippet(text, max = 92) {
+function transcriptSnippet(text, max = 88) {
   const oneLine = String(text || '').replace(/\s+/g, ' ').trim();
   return oneLine.length > max ? oneLine.slice(0, max - 1) + '…' : oneLine;
+}
+function transcriptCompactCount(n) {
+  const num = Number(n || 0);
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
+  if (num >= 10_000) return `${Math.round(num / 1000)}K`;
+  if (num >= 1_000) return `${(num / 1000).toFixed(1)}K`;
+  return num.toLocaleString();
 }
 /* Fetch transcripts only on request: full prompts and C must never ride along in the live poll. */
 $("helperTranscript").onclick = async () => {
@@ -105,30 +114,37 @@ $("helperTranscript").onclick = async () => {
   const dialog = document.createElement("dialog");
   dialog.className = "transcript-dialog session-transcript";
   dialog.innerHTML = `<header class="transcript-header">
-      <div class="transcript-header-main">
-        <div class="transcript-title-row">
-          <h2>Session transcript</h2>
-          <span data-helper-status class="transcript-status-pill" data-state="unknown">Loading…</span>
+      <div class="transcript-header-left">
+        <div class="transcript-header-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3z"/></svg>
         </div>
-        <p data-helper-subtitle class="small muted">Prompts, replies and tool exchanges from this helper.</p>
+        <div class="transcript-header-main">
+          <div class="transcript-title-row">
+            <h2 data-helper-title>Session transcript</h2>
+            <span data-helper-status class="transcript-status-pill" data-state="unknown">Loading…</span>
+          </div>
+          <div class="transcript-header-sub">
+            <span data-helper-subtitle class="transcript-subtitle">Agent activity</span>
+            <span class="transcript-sep" aria-hidden="true">·</span>
+            <span data-usage class="transcript-usage-text"></span>
+            <span class="transcript-sep" aria-hidden="true">·</span>
+            <span data-event-count class="transcript-event-count"></span>
+          </div>
+        </div>
       </div>
       <div class="transcript-header-actions">
-        <label class="transcript-live-toggle small"><input data-live type="checkbox" checked> Live</label>
-        <button data-close type="button" class="ghost small-btn" aria-label="Close session transcript">Close</button>
+        <label class="transcript-live-pill"><input data-live type="checkbox" checked><span class="transcript-live-dot" aria-hidden="true"></span><span>Live</span></label>
+        <button data-close type="button" class="transcript-close-btn" aria-label="Close session transcript">Close</button>
       </div>
     </header>
     <div class="transcript-toolbar">
       <label class="transcript-session-picker"><span>Session</span><select aria-label="Session"></select></label>
       <div class="transcript-toolbar-actions">
-        <button data-copy-session type="button" class="ghost small-btn">Copy</button>
-        <button data-export type="button" class="ghost small-btn">Export JSON</button>
-        <button data-older type="button" class="ghost small-btn">Older</button>
-        <button data-refresh type="button" class="ghost small-btn">Refresh</button>
+        <button data-copy-session type="button" class="transcript-action-btn">Copy</button>
+        <button data-export type="button" class="transcript-action-btn">Export</button>
+        <button data-older type="button" class="transcript-action-btn">Older</button>
+        <button data-refresh type="button" class="transcript-action-btn">Refresh</button>
       </div>
-    </div>
-    <div class="transcript-meta-strip">
-      <span data-usage class="transcript-usage-text"></span>
-      <span data-event-count class="transcript-event-count"></span>
     </div>
     <p data-export-status class="transcript-export-status small muted" role="status"></p>
     <div data-stream class="transcript-stream">
@@ -137,13 +153,19 @@ $("helperTranscript").onclick = async () => {
       <details class="transcript-coverage"><summary>What this transcript includes</summary><p class="small muted">App prompts, exposed replies, your messages and full app tool exchanges recorded while transcripts were enabled. CLI internal system prompts, hidden reasoning, shell output and context compaction are not captured. API requests include the context actually sent. Credentials are redacted. Earlier sessions cannot be reconstructed.</p></details>
     </div>
     <form data-composer class="transcript-composer">
-      <div class="transcript-composer-meta">
-        <span data-composer-hint class="small muted">Messages are delivered on the agent's next turn or tool call.</span>
-        <span data-pending-badge class="transcript-pending-badge" hidden></span>
-      </div>
       <div class="transcript-composer-box">
-        <textarea data-message-input rows="1" placeholder="Send a message to this agent… (Enter to send, Shift+Enter for new line)" aria-label="Message to agent"></textarea>
-        <button data-send type="button" class="transcript-send-btn">Send</button>
+        <textarea data-message-input rows="1" placeholder="Message this agent…" aria-label="Message to agent"></textarea>
+        <button data-send type="button" class="transcript-send-btn" aria-label="Send message">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></svg>
+          <span>Send</span>
+        </button>
+      </div>
+      <div class="transcript-composer-footer">
+        <span data-composer-hint class="transcript-composer-hint">Delivered on the agent's next turn or tool call</span>
+        <div class="transcript-composer-right">
+          <span data-pending-badge class="transcript-pending-badge" hidden></span>
+          <span class="transcript-composer-keys">Enter to send · Shift+Enter for new line</span>
+        </div>
       </div>
       <p data-send-status class="transcript-send-status small" role="status"></p>
     </form>`;
@@ -152,6 +174,7 @@ $("helperTranscript").onclick = async () => {
   const stream = dialog.querySelector("[data-stream]");
   const older = dialog.querySelector("[data-older]"), more = dialog.querySelector("[data-more]");
   const refresh = dialog.querySelector("[data-refresh]");
+  const headerTitle = dialog.querySelector("[data-helper-title]");
   const statusPill = dialog.querySelector("[data-helper-status]");
   const subtitle = dialog.querySelector("[data-helper-subtitle]");
   const composerHint = dialog.querySelector("[data-composer-hint]");
@@ -167,7 +190,7 @@ $("helperTranscript").onclick = async () => {
   function makeCopyButton(text) {
     const copy = document.createElement("button");
     copy.type = "button";
-    copy.className = "ghost small-btn transcript-copy";
+    copy.className = "transcript-copy-btn";
     copy.textContent = "Copy";
     copy.onclick = async () => { copy.textContent = await copyText(text) ? "Copied" : "Copy failed — try again"; };
     return copy;
@@ -178,7 +201,10 @@ $("helperTranscript").onclick = async () => {
     const label = result.helper_label || result.session?.model || result.session?.kind || "";
     const model = result.helper_model || result.session?.model || "";
     const pending = Number(result.pending_messages || 0);
-    if (label) agentLabel = label;
+    if (label) {
+      agentLabel = label;
+      headerTitle.textContent = label;
+    }
     const stateText = {
       working: "Working",
       starting: "Starting",
@@ -188,19 +214,15 @@ $("helperTranscript").onclick = async () => {
     }[state] || (result.session?.ended_at ? "Completed" : "Idle");
     statusPill.textContent = stateText;
     statusPill.setAttribute("data-state", state || "idle");
-    if (label || model) {
-      subtitle.textContent = model && label && label !== model
-        ? `${label} · ${model}`
-        : (label || model);
-    }
+    subtitle.textContent = model || result.helper_kind || "Session transcript";
     if (state === "working" || state === "starting") {
-      composerHint.textContent = "Live — delivered on the agent's next turn or tool call.";
+      composerHint.textContent = "Live · delivered on the agent's next turn or tool call";
     } else if (state === "waiting") {
-      composerHint.textContent = "Waiting — queued and delivered as soon as the agent resumes.";
+      composerHint.textContent = "Waiting · queued until the agent resumes";
     } else if (state === "paused" || state === "stopped") {
-      composerHint.textContent = "Helper is stopped — message will be queued for its next session.";
+      composerHint.textContent = "Stopped · queued for the next session";
     } else {
-      composerHint.textContent = "Messages are delivered on the agent's next turn or tool call.";
+      composerHint.textContent = "Delivered on the agent's next turn or tool call";
     }
     pendingBadge.hidden = !pending;
     if (pending) pendingBadge.textContent = `${pending} queued`;
@@ -209,9 +231,12 @@ $("helperTranscript").onclick = async () => {
   function buildChatMessage(entry, role) {
     const article = document.createElement("article");
     article.className = `transcript-msg transcript-msg-${role}`;
-    const avatar = document.createElement("div");
-    avatar.className = `transcript-avatar transcript-avatar-${role}`;
-    avatar.textContent = role === "user" ? "You" : "AI";
+    if (role === "assistant") {
+      const avatar = document.createElement("div");
+      avatar.className = "transcript-avatar transcript-avatar-assistant";
+      avatar.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3z"/></svg>';
+      article.append(avatar);
+    }
     const col = document.createElement("div");
     col.className = "transcript-msg-col";
     const head = document.createElement("div");
@@ -227,7 +252,7 @@ $("helperTranscript").onclick = async () => {
     bubble.className = "transcript-bubble transcript-markdown";
     bubble.innerHTML = transcriptMarkdown(entry.text);
     col.append(head, bubble);
-    article.append(avatar, col);
+    article.append(col);
     return article;
   }
 
@@ -272,7 +297,7 @@ $("helperTranscript").onclick = async () => {
       else if (isSystem && entry.text) label.textContent = `${labels[kind] || kind} · ${transcriptSnippet(entry.text)}`;
       time.textContent = clock(entry.created_at);
       size.className = "transcript-event-size";
-      size.textContent = isSystem ? '' : `${entry.text.length.toLocaleString()} chars`;
+      size.textContent = isSystem ? '' : `${transcriptCompactCount(entry.text.length)} chars`;
       summary.append(label, time, size);
 
       const pre = document.createElement("pre"); pre.textContent = entry.text;
@@ -294,16 +319,27 @@ $("helperTranscript").onclick = async () => {
         const mdBody = document.createElement("div");
         mdBody.className = "transcript-markdown transcript-think-body";
         mdBody.innerHTML = transcriptMarkdown(entry.text);
-        details.append(summary, mdBody, copy);
+        const actions = document.createElement("div");
+        actions.className = "transcript-card-footer";
+        actions.append(copy);
+        details.append(summary, mdBody, actions);
       } else if (response) {
         const raw = document.createElement("details"), rawLabel = document.createElement("summary");
-        raw.className = "transcript-tool-raw"; rawLabel.textContent = "Raw response (JSON)";
-        raw.append(rawLabel, pre); details.append(summary, response.body, raw, copy);
+        raw.className = "transcript-tool-raw"; rawLabel.textContent = "Raw JSON";
+        raw.append(rawLabel, pre);
+        const actions = document.createElement("div");
+        actions.className = "transcript-card-footer";
+        actions.append(raw, copy);
+        details.append(summary, response.body, actions);
         label.textContent = kind === "handoff" ? "Session handoff" : `Tool response · ${response.name}`;
       } else if (catalog) {
         const raw = document.createElement("details"), rawLabel = document.createElement("summary");
         raw.className = "transcript-tool-raw"; rawLabel.textContent = "Full tool definitions (JSON)";
-        raw.append(rawLabel, pre); details.append(summary, catalog, raw, copy);
+        raw.append(rawLabel, pre);
+        const actions = document.createElement("div");
+        actions.className = "transcript-card-footer";
+        actions.append(raw, copy);
+        details.append(summary, catalog, actions);
         label.textContent = `${checking ? "Connection check · tools (not sent to model)" : "Tools exposed to agent"} · ${catalog.children.length - 1}`;
       } else details.append(summary, pre, copy);
 
@@ -312,7 +348,6 @@ $("helperTranscript").onclick = async () => {
         const key = tool.call_id ? `id:${tool.call_id}` : `name:${tool.name}`;
         if (kind === 'tool_request') {
           details.className += ' transcript-tool-exchange transcript-tool-pending';
-          // Keep raw request JSON behind its own disclosure inside the shared call card.
           const args = document.createElement('details'), argsLabel = document.createElement('summary');
           args.className = 'transcript-tool-arguments'; argsLabel.textContent = 'Request arguments';
           args.append(argsLabel, pre, copy); details.replaceChildren(); details.append(summary, args);
@@ -330,7 +365,7 @@ $("helperTranscript").onclick = async () => {
             parent.details.className = parent.details.className.replace(' transcript-tool-pending', '');
             if (tool.error) { parent.details.className += ' transcript-event-error'; details.open = true; }
             else parent.details.className += ' transcript-tool-ok';
-            parent.size.textContent = tool.error ? 'error' : `${entry.text.length.toLocaleString()} chars`;
+            parent.size.textContent = tool.error ? 'error' : '';
           }
         }
       }
@@ -360,15 +395,24 @@ $("helperTranscript").onclick = async () => {
     if (!events.children.length) {
       const empty = document.createElement("p");
       empty.className = "transcript-empty muted";
-      empty.textContent = "No transcript was recorded for this session yet. Send a message below to queue guidance for this agent.";
+      empty.textContent = "No transcript recorded for this session yet. Send a message below to guide this agent.";
       events.append(empty);
     }
     const row = result.session;
-    dialog.querySelector("[data-usage]").textContent = row && (row.input_tokens || row.output_tokens || row.cache_read_tokens || row.cache_write_tokens)
-      ? `${row.input_tokens.toLocaleString()} in · ${row.cache_read_tokens.toLocaleString()} cache read · ${row.cache_write_tokens.toLocaleString()} cache write · ${row.output_tokens.toLocaleString()} out${row.usd ? " · " + money(row.usd) : ""}`
-      : row?.tokens ? `${row.tokens.toLocaleString()} tokens reported`
-      : "No token usage reported yet";
-    if (row?.usage_coverage === 'partial') dialog.querySelector('[data-usage]').textContent += ' (partial)';
+    const usageEl = dialog.querySelector("[data-usage]");
+    if (row && (row.input_tokens || row.output_tokens || row.cache_read_tokens || row.cache_write_tokens)) {
+      const parts = [];
+      if (row.input_tokens) parts.push(`${transcriptCompactCount(row.input_tokens)} in`);
+      if (row.cache_read_tokens) parts.push(`${transcriptCompactCount(row.cache_read_tokens)} cache read`);
+      if (row.cache_write_tokens) parts.push(`${transcriptCompactCount(row.cache_write_tokens)} cache write`);
+      if (row.output_tokens) parts.push(`${transcriptCompactCount(row.output_tokens)} out`);
+      if (row.usd) parts.push(money(row.usd));
+      usageEl.textContent = parts.join(" · ") + (row.usage_coverage === 'partial' ? ' (partial)' : '');
+    } else if (row?.tokens) {
+      usageEl.textContent = `${transcriptCompactCount(row.tokens)} tokens`;
+    } else {
+      usageEl.textContent = "No usage yet";
+    }
   }
 
   function scrollToBottom() {
@@ -388,7 +432,7 @@ $("helperTranscript").onclick = async () => {
       for (const row of result.sessions) {
         if ([...select.options].some((option) => option.value === String(row.id))) continue;
         const option = document.createElement("option"); option.value = row.id;
-        option.textContent = `${new Date(row.started_at * 1000).toLocaleString()} · ${row.model || row.kind} · ${({ok: "session completed", investigated: "investigation completed · review submitted", rotated: "context rotation", early_finish: "ended early · automatic continuation", connection_retry: "connection check failed · automatic retry"})[row.outcome] || row.outcome || "running / interrupted"}`;
+        option.textContent = `${new Date(row.started_at * 1000).toLocaleString()} · ${row.model || row.kind} · ${({ok: "completed", investigated: "review submitted", rotated: "context rotation", early_finish: "continued", connection_retry: "retrying"})[row.outcome] || row.outcome || "running"}`;
         select.append(option);
       }
       if (result.sessions.length && (old || !oldest)) oldest = result.sessions.at(-1).id;
@@ -406,7 +450,7 @@ $("helperTranscript").onclick = async () => {
   function resizeInput() {
     if (!messageInput.style) return;
     messageInput.style.height = "auto";
-    messageInput.style.height = `${Math.min(140, Math.max(38, messageInput.scrollHeight || 38))}px`;
+    messageInput.style.height = `${Math.min(140, Math.max(24, messageInput.scrollHeight || 24))}px`;
   }
 
   async function sendMessage() {
@@ -450,7 +494,6 @@ $("helperTranscript").onclick = async () => {
     const selected = session;
     const finish = beginWork(status, 'Copying whole session', [button]);
     try {
-      // Start the clipboard write during the click; WebKit accepts the fetched text as a promise.
       const text = api(endpoint() + `&session=${selected}&whole=1`).then(result =>
         `Session transcript · ${slug} · agent ${helper}\n${JSON.stringify(result.session, null, 2)}\n\n` +
         result.events.map(entry => `--- ${new Date(entry.created_at * 1000).toISOString()} · ${entry.kind} ---\n${entry.text}`).join('\n\n'));

@@ -171,7 +171,7 @@ vm.runInContext(source.slice(source.indexOf('$("helperTranscript").onclick =')),
   assert.match(events.children[0].className,/transcript-msg-assistant/);
   assert.match(events.children[0].children[1].children[1].innerHTML,/<strong>\(a\)<\/strong>/);
   assert.match(events.children[1].className,/transcript-msg-user/);
-  assert.match(events.children[1].children[1].children[1].innerHTML,/<code>START<\/code>/);
+  assert.match(events.children[1].children[0].children[1].innerHTML,/<code>START<\/code>/);
   assert.match(events.children[2].className,/transcript-event-think/);
   assert.match(events.children[3].className,/transcript-event-system/);
   assert.equal(dialog.querySelector('[data-helper-status]').textContent,'Working');
