@@ -261,8 +261,10 @@ class Api(Agent):
                         s.record('tool_request', {'name': name, 'arguments': args, 'call_id': c['id']})
                     result = tools.call(net, agent, s.slug, name, args)
                     if s.record:
-                        manager.record_agent(agent, s.slug, 'tool_response',
-                                             {'name': name, 'content': result, 'call_id': c['id']})
+                        payload = {'name': name, 'content': result, 'call_id': c['id']}
+                        if image_rel := tools.snapshot_transcript_image(net, s.slug, name, result, c['id']):
+                            payload['image'] = image_rel
+                        manager.record_agent(agent, s.slug, 'tool_response', payload)
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
                     if s.options.get('task') == 'boundary' and name == 'suggest_boundary' and not result.startswith('error:'):
                         return True

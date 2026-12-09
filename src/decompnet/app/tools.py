@@ -1274,6 +1274,29 @@ def _unoffered(net: RomNetwork, slug: str, name: str) -> str:
 
 
 
+def snapshot_transcript_image(net: RomNetwork, slug: str, name: str, result: object, call_id: str) -> str | None:
+    """Copy a freshly captured playthrough screenshot sheet into a per-call file so later captures don't overwrite it."""
+    if name != "capture_playthrough_frames" or not isinstance(result, str) or not result.startswith("Captured "):
+        return None
+    try:
+        from pathlib import Path
+
+        from ..port import screenshot_sheet
+        with net.progress.view():
+            proj = net.project_row(slug)
+        src = screenshot_sheet.sheet_path(Path(proj["root"]))
+        if src is None or not src.is_file() or src.stat().st_size > 4 * 1024 * 1024:
+            return None
+        safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(call_id or ""))[:64] or uuid.uuid4().hex
+        dest_dir = Path(proj["root"]) / "build" / "screenshots" / "transcript"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"{safe_id}.png"
+        dest.write_bytes(src.read_bytes())
+        return f"transcript/{safe_id}.png"
+    except Exception:  # noqa: BLE001 - never fail a tool call over transcript preview snapshotting
+        return None
+
+
 def call(net: RomNetwork, agent: Agent, slug: str, name: str, args: dict) -> str:
     """Run one tool for the built-in agent; errors come back as text the model can act on."""
     if name not in HANDLERS:
@@ -1389,6 +1412,10 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
             if observe:
                 payload={'name':name,'call_id':call_id,'timings':timings}
                 payload['error' if error else 'content']=str(error) if error else result
+                if not checking and error is None:
+                    image_rel = snapshot_transcript_image(net, slug, name, result, call_id)
+                    if image_rel:
+                        payload['image'] = image_rel
                 observe(agent,slug,prefix+'tool_response',payload)
             from ..read_cache import ReadPending
             if isinstance(error,(NetworkError,ReadPending)):

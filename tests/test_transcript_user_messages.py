@@ -140,3 +140,27 @@ def test_api_helper_delivers_mid_session_user_message_and_continues(setup, monke
     events = manager.transcript("demo", 1)["events"]
     texts = [ev["text"] for ev in events if ev["kind"] == "text"]
     assert "Going with option (b)!" in texts
+
+
+def test_capture_playthrough_frames_snapshots_image_for_transcript(setup, tmp_path, monkeypatch):
+    net, manager, session, row = setup
+    sheet_dir = tmp_path / "build" / "screenshots"
+    sheet_dir.mkdir(parents=True)
+    png_bytes = b"\x89PNG\r\n\x1a\nfake-sheet"
+    (sheet_dir / "sheet.png").write_bytes(png_bytes)
+
+    agent = SimpleNamespace(id=1, name="helper")
+    monkeypatch.setitem(
+        tools.HANDLERS,
+        "capture_playthrough_frames",
+        lambda *a, **kw: f"Captured 4 frame(s) into `{sheet_dir / 'sheet.png'}`.",
+    )
+    mcp = tools.build_mcp(net, lambda context: (agent, "demo"), observe=manager.record_agent)
+    anyio.run(mcp.call_tool, "capture_playthrough_frames", {"count": 4})
+
+    events = manager.transcript("demo", 1)["events"]
+    resp = json.loads([ev for ev in events if ev["kind"] == "tool_response"][-1]["text"])
+    assert resp["image"].startswith("transcript/") and resp["image"].endswith(".png")
+    saved = sheet_dir / resp["image"]
+    assert saved.is_file() and saved.read_bytes() == png_bytes
+

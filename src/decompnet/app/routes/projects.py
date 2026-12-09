@@ -235,6 +235,23 @@ def register(app: App) -> None:
     def p_transcript_message(slug, request, data):
         return manager.send_user_message(slug, data.get('helper', 0), data.get('text', ''))
 
+    def g_transcript_image(slug, request, data):
+        """Serve a playthrough screenshot PNG inside `<project>/build/screenshots/` as a data URL."""
+        import base64
+
+        rel = (request.query_params.get('file') or '').strip()
+        if not rel or not rel.lower().endswith('.png'):
+            raise NetworkError('Invalid screenshot file.')
+        with net.progress.view():
+            root = Path(net.project_row(slug)['root'])
+        base = (root / 'build' / 'screenshots').resolve()
+        target = (base / rel).resolve()
+        if not target.is_relative_to(base) or not target.is_file():
+            raise NetworkError('Screenshot image not found.')
+        if target.stat().st_size > 4 * 1024 * 1024:
+            raise NetworkError('Screenshot image is too large to preview.')
+        return {'url': 'data:image/png;base64,' + base64.b64encode(target.read_bytes()).decode('ascii'), 'file': rel}
+
     def p_compiler_default_test(slug, request, data):
         from .. import compiler_default_test
         if data.get('action')=='nonmatches':
@@ -1997,6 +2014,7 @@ def register(app: App) -> None:
         "/api/live": (p_live, ["GET"]),
         "/api/transcript": (p_transcript, ["GET", "POST"]),
         "/api/transcript/message": (p_transcript_message, ["POST"]),
+        "/api/transcript/image": (g_transcript_image, ["GET"]),
         "/api/function": (p_function, ["GET"]),
         "/api/function-notes": (p_function_notes, ["GET"]),
         "/api/diff": (lambda s, r, d: net.function_diff(s, r.query_params.get("name", ""),

@@ -27,9 +27,19 @@ const context = { S: {logFor: '7', slug: 'demo'}, document: {body, createElement
       sentMessages.push(opts.body);
       return {ok: true, helper: String(opts.body.helper), state: 'working', delivery: 'live', pending: 1, created_at: 5, text: opts.body.text};
     }
+    if (url.startsWith('/api/transcript/image?')) {
+      const iq = new URL(url, 'http://test').searchParams;
+      return {url: 'data:image/png;base64,FAKEPNG_' + iq.get('file'), file: iq.get('file')};
+    }
     const q = new URL(url, 'http://test').searchParams;
     const id = Number(q.get('session')) || 60, before = Number(q.get('before'));
     const sessions = Array.from({length: 30}, (_, i) => row((before ? 30 : 60) - i));
+    if(id===12) return {sessions,session:row(id),more:false,events:[
+      {id:1,kind:'tool_request',text:JSON.stringify({name:'capture_playthrough_frames',call_id:'shot1',arguments:{count:4}})},
+      {id:2,kind:'tool_response',text:JSON.stringify({name:'capture_playthrough_frames',call_id:'shot1',image:'transcript/shot1.png',content:'Captured 4 frame(s) into `/tmp/proj/build/screenshots/sheet.png`.\nFrames (left-to-right, top-to-bottom): tile 1 ≈ VI 1080'})},
+      {id:3,kind:'tool_request',text:JSON.stringify({name:'capture_playthrough_frames',call_id:'shot2',arguments:{count:2}})},
+      {id:4,kind:'tool_response',text:JSON.stringify({name:'capture_playthrough_frames',call_id:'shot2',content:'Captured 2 frame(s) into `/tmp/proj/build/screenshots/sheet.png`.'})}
+    ].map(e=>({...e,created_at:1}))};
     if(id===11) return {sessions,session:row(id),helper_state:'working',helper_label:'Codex',helper_model:'gpt-5',pending_messages:1,more:false,events:[
       {id:1,kind:'text',text:'Choose **(a)** or **(b)**'},
       {id:2,kind:'user_message',text:'Try **(b)** with `START`'},
@@ -183,6 +193,14 @@ vm.runInContext(source.slice(source.indexOf('$("helperTranscript").onclick =')),
   assert.deepEqual(sentMessages[0], {slug: 'demo', helper: '7', text: 'Please try route B'});
   assert.equal(dialog.querySelector('[data-message-input]').value, '');
   assert.match(dialog.querySelector('[data-send-status]').textContent, /Sent/);
+
+  select.value='12';await select.onchange();
+  await Promise.resolve();
+  const shots = events.children.filter(el => el.className === 'transcript-shot-card');
+  assert.equal(shots.length, 2);
+  assert.equal(shots[0].children[1].src, 'data:image/png;base64,FAKEPNG_transcript/shot1.png');
+  assert.match(shots[0].children[2].children[0].textContent, /tile 1 ≈ VI 1080/);
+  assert.equal(shots[1].children[1].src, 'data:image/png;base64,FAKEPNG_sheet.png');
   const mapped=context.transcriptMarkdown('| Line | C | Expected | Current |\n| --- | --- | --- | --- |\n| 29 | `` x = a \\| b; /* `hint` */ `` | — | `move $s4, $zero` |');
   assert(mapped.includes('<code>x = a | b; /* `hint` */</code>'));
   assert.equal((mapped.match(/<td>/g)||[]).length,4);

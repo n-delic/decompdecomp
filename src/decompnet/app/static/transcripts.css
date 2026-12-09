@@ -207,6 +207,20 @@
 .session-transcript .transcript-event-error { border-color: color-mix(in oklab, var(--miss) 40%, var(--line)); background: color-mix(in oklab, var(--miss-bg) 75%, var(--panel)); }
 .session-transcript .transcript-event-error > summary .transcript-event-label { color: var(--miss); }
 
+/* Inline playthrough screenshots and click-to-zoom lightbox */
+.transcript-shot-card { margin: 4px 0 8px 39px; max-width: min(680px, calc(100% - 39px)); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); box-shadow: 0 2px 10px #0002; }
+.transcript-shot-loading { padding: 18px 16px; font-size: 12px; color: var(--muted); text-align: center; background: var(--bg-alt); }
+.transcript-shot-img { display: block; width: 100%; height: auto; max-height: 440px; object-fit: contain; background: #090b0f; cursor: zoom-in; }
+.transcript-shot-caption { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 12px; border-top: 1px solid var(--line-soft); background: var(--bg-alt); font-size: 11.5px; color: var(--ink-2); line-height: 1.45; }
+.transcript-shot-zoom { flex: none; font-size: 10.5px; color: var(--muted); }
+.transcript-lightbox { padding: 16px; max-width: 94vw; max-height: 94vh; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--ink); box-shadow: 0 28px 90px #000a; }
+.transcript-lightbox[open] { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.transcript-lightbox::backdrop { background: #000c; backdrop-filter: blur(6px); }
+.transcript-lightbox-close { align-self: flex-end; }
+.transcript-lightbox img { max-width: 88vw; max-height: 78vh; object-fit: contain; border-radius: 8px; background: #090b0f; }
+.transcript-lightbox-caption { margin: 0; font-size: 12px; color: var(--muted); text-align: center; max-width: 80ch; }
+@media (max-width: 640px) { .transcript-shot-card { margin-left: 0; max-width: 100%; } }
+
 .session-transcript .transcript-coverage { max-width: 820px; margin: 14px auto 4px; padding: 6px 0; border: 0; font-size: 11.5px; color: var(--muted); text-align: center; opacity: .78; }
 .session-transcript .transcript-coverage summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 5px; }
 .session-transcript .transcript-coverage summary::-webkit-details-marker { display: none; }

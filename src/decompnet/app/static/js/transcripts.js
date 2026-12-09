@@ -107,6 +107,28 @@ function transcriptCompactCount(n) {
   if (num >= 1_000) return `${(num / 1000).toFixed(1)}K`;
   return num.toLocaleString();
 }
+function transcriptImageFiles(text, tool = null) {
+  const files = [];
+  const add = rel => {
+    const clean = String(rel || '').replace(/^\/+/, '');
+    if (!clean || clean.includes('..') || !clean.toLowerCase().endsWith('.png')) return;
+    if (!files.includes(clean)) files.push(clean);
+  };
+  if (tool && typeof tool.image === 'string') add(tool.image);
+  const body = tool && typeof tool.content === 'string' ? tool.content : String(text || '');
+  if (!files.length) {
+    for (const match of body.matchAll(/build\/screenshots\/([A-Za-z0-9_./-]+\.png)\b/gi)) add(match[1]);
+  }
+  return files;
+}
+function transcriptShotCaption(text) {
+  const lines = String(text || '').split('\n').map(l => l.trim()).filter(Boolean);
+  const framesLine = lines.find(l => l.startsWith('Frames '));
+  const capturedLine = lines.find(l => l.startsWith('Captured '));
+  if (framesLine) return framesLine;
+  if (capturedLine) return capturedLine.replace(/\s+into\s+`?[^\s`]+`?\.?$/, '');
+  return '';
+}
 /* Fetch transcripts only on request: full prompts and C must never ride along in the live poll. */
 $("helperTranscript").onclick = async () => {
   const helper = S.logFor, slug = S.slug;
@@ -183,9 +205,64 @@ $("helperTranscript").onclick = async () => {
   const sendBtn = dialog.querySelector("[data-send]");
   const sendStatus = dialog.querySelector("[data-send-status]");
   let session = 0, after = 0, oldest = 0, eventCount = 0, loading = 0, generation = 0, sending = false, timer;
-  const pendingTools = new Map();
+  const pendingTools = new Map(), imageCache = new Map();
   let usageGroup = null, usageUpdates = 0, agentLabel = "Agent";
   const endpoint = () => `/api/transcript?slug=${encodeURIComponent(slug)}&helper=${encodeURIComponent(helper)}`;
+
+  function openImageLightbox(url, caption) {
+    const box = document.createElement("dialog");
+    box.className = "transcript-lightbox";
+    const close = document.createElement("button");
+    close.type = "button"; close.className = "transcript-close-btn transcript-lightbox-close"; close.textContent = "Close";
+    const img = document.createElement("img");
+    img.src = url; img.alt = caption || "Playthrough screenshot";
+    const cap = document.createElement("p");
+    cap.className = "transcript-lightbox-caption"; cap.textContent = caption || "";
+    box.append(close, img, cap);
+    close.onclick = () => box.close();
+    box.addEventListener("click", event => { if (event.target === box) box.close(); });
+    box.addEventListener("close", () => box.remove(), {once: true});
+    document.body.append(box);
+    box.showModal();
+  }
+
+  function buildImageCard(file, caption) {
+    const figure = document.createElement("figure");
+    figure.className = "transcript-shot-card";
+    const status = document.createElement("div");
+    status.className = "transcript-shot-loading";
+    status.textContent = "Loading screenshot…";
+    const img = document.createElement("img");
+    img.className = "transcript-shot-img";
+    img.alt = caption || file;
+    img.hidden = true;
+    const cap = document.createElement("figcaption");
+    cap.className = "transcript-shot-caption";
+    const capText = document.createElement("span");
+    capText.textContent = caption || file;
+    const zoomHint = document.createElement("span");
+    zoomHint.className = "transcript-shot-zoom";
+    zoomHint.textContent = "Click to zoom";
+    cap.append(capText, zoomHint);
+    figure.append(status, img, cap);
+
+    let promise = imageCache.get(file);
+    if (!promise) {
+      promise = api(`/api/transcript/image?slug=${encodeURIComponent(slug)}&file=${encodeURIComponent(file)}`);
+      imageCache.set(file, promise);
+    }
+    promise.then(res => {
+      if (!res?.url) throw new Error("Missing image");
+      img.src = res.url;
+      img.hidden = false;
+      status.hidden = true;
+      img.onclick = () => openImageLightbox(res.url, caption || file);
+    }).catch(() => {
+      status.textContent = "Screenshot preview unavailable";
+      zoomHint.hidden = true;
+    });
+    return figure;
+  }
 
   function makeCopyButton(text) {
     const copy = document.createElement("button");
@@ -266,6 +343,9 @@ $("helperTranscript").onclick = async () => {
 
       if (kind === "text") {
         events.append(buildChatMessage(entry, "assistant"));
+        for (const file of transcriptImageFiles(entry.text)) {
+          events.append(buildImageCard(file, file));
+        }
         after = entry.id; eventCount++;
         continue;
       }
@@ -388,6 +468,13 @@ $("helperTranscript").onclick = async () => {
         usageGroup.firstElementChild.textContent = `Usage accounting (app only) · ${++usageUpdates} updates`;
         usageGroup.append(details);
       } else if (!parent) events.append(details);
+      if (kind === 'tool_response' && tool && !tool.error) {
+        const files = transcriptImageFiles(entry.text, tool);
+        if (files.length) {
+          const caption = transcriptShotCaption(tool.content || '');
+          for (const file of files) events.append(buildImageCard(file, caption));
+        }
+      }
       after = entry.id; eventCount++;
     }
     dialog.querySelector("[data-event-count]").textContent = `${eventCount} events`;
