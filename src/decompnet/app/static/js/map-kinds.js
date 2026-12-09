@@ -35,14 +35,14 @@ function drawGlobalMap() {
   globalMapRows = loaded ? [...G.rows].sort((a, b) => a.address - b.address) : [];
   const counts = [0, 0, 0];
   globalMapRows.forEach((r) => counts[globalState(r)]++);
-  $("globalMapLegend").innerHTML = GLOBAL_MAP_STATES.map(([label, cls], i) => `<span><i class="sw ${cls}"></i>${label} (${counts[i].toLocaleString()})</span>`).join("");
+  $("mapLegend").innerHTML = GLOBAL_MAP_STATES.map(([label, cls], i) => `<span><i class="sw ${cls}"></i>${label} (${counts[i].toLocaleString()})</span>`).join("");
   canvas.hidden = !globalMapRows.length;
   note.textContent = !loaded ? "Loading globals…" : !G.rows.length ? (G.supported ? "No data symbols recorded for this project." : G.reason) : "";
   if (!globalMapRows.length) return;
   const width = canvas.clientWidth || 800, layout = squareMapLayout(width, globalMapRows.length), ratio = window.devicePixelRatio || 1;
   canvas.width = Math.round(width * ratio); canvas.height = Math.round(layout.h * ratio); canvas.style.height = layout.h + "px";
   const ctx = canvas.getContext("2d"); ctx.scale(ratio, ratio);
-  const fills = [...$("globalMapLegend").querySelectorAll(".sw")].map((sw) => getComputedStyle(sw).backgroundColor);
+  const fills = [...$("mapLegend").querySelectorAll(".sw")].map((sw) => getComputedStyle(sw).backgroundColor);
   globalMapRows.forEach((r, i) => { ctx.fillStyle = fills[globalState(r)]; squareMapCell(ctx, layout, i); });
   globalMapGeo = { width, layout };
 }
@@ -71,7 +71,7 @@ let romMapRequest = 0;
 async function loadRomMap() {
   const slug = S.slug, request = ++romMapRequest, view = romView(slug), note = $("romMapNote");
   const current = () => request === romMapRequest && S.slug === slug && S.tab === "overview" && mapKind === "rom";
-  const message = (text) => { note.innerHTML = text; $("ovRomTypeMap").hidden = true; $("ovRomTypeLegend").replaceChildren(); $("ovRomTypeStatus").textContent = ""; };
+  const message = (text) => { note.innerHTML = text; $("ovRomTypeMap").hidden = true; $("mapLegend").replaceChildren(); $("ovRomTypeStatus").textContent = ""; };
   if (!view.report?.available) {
     note.textContent = "Loading the ROM map…";
     try {
@@ -92,8 +92,8 @@ function drawRomMapKind(view = romView()) {
   $("ovRomTypeMap").hidden = false;
   drawRomTypeMap(view, OV_ROM_IDS);
   const types = romMapTypes(romTypeRows(view));
-  $("ovRomTypeLegend").innerHTML = [...types.values()].map(({ label, count, color }) => `<span><i class="sw" data-rom-color="${color}"></i>${label} (${count})</span>`).join("");
-  $("ovRomTypeLegend").querySelectorAll("[data-rom-color]").forEach((n) => { n.style.background = `var(${n.dataset.romColor})`; });
+  $("mapLegend").innerHTML = [...types.values()].map(({ label, count, color }) => `<span><i class="sw" data-rom-color="${color}"></i>${label} (${count})</span>`).join("");
+  $("mapLegend").querySelectorAll("[data-rom-color]").forEach((n) => { n.style.background = `var(${n.dataset.romColor})`; });
 }
 
 $("mapKind").addEventListener("change", () => { mapKind = $("mapKind").value; showMapKind(); });

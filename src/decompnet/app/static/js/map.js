@@ -41,6 +41,7 @@ function compilerKinds() {
   return kinds;
 }
 function renderMapView() {
+  if (typeof mapKind !== "undefined" && (mapKind === "global" || mapKind === "rom")) return;  // their legends are map-kinds.js's
   const has = S.map.some((f) => f.cc);
   $("mapView").hidden = true;  // the map picker's dropdown chooses the colours now
   const opt = $("mapKind").querySelector('option[value="compiler"]');
