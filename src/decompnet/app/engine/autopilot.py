@@ -585,12 +585,56 @@ class AutopilotMixin:
             from decomprepair.compiler_shape_repairs import machine_draft_copies
             from decomprepair.narrow_store_repairs import machine_drafts as narrow_drafts
 
+            from .. import native_draft_judge
             from ..carrier_sequence_repairs import machine_drafts as carrier_drafts
             outcomes, seen = [], set()
-            for family, source in chain(carrier_drafts(narrow_drafts(machine_draft_copies(chain(draft_candidates(), local_candidates()), fn['name'], ctx['header']),fn['name'],ctx['header'],proj['arch']),fn['name'],ctx['header'],proj['arch']), recovery_candidates(), error_driven_candidates()):
-                if source in seen:
-                    continue
-                seen.add(source)
+            primary_stream = carrier_drafts(narrow_drafts(machine_draft_copies(chain(draft_candidates(), local_candidates()), fn['name'], ctx['header']), fn['name'], ctx['header'], proj['arch']), fn['name'], ctx['header'], proj['arch'])
+            screened, primary_pulled, screened_seen = native_draft_judge.screen_stream(self, proj, fn, primary_stream)
+
+            if screened is not None:
+                seen.update(screened_seen)
+                to_verify = []
+                if screened['exact'] is not None:
+                    to_verify.append(screened['exact'])
+                    to_verify.extend(screened['declined'])
+                else:
+                    if screened['best'] is not None:
+                        win_family, win_source, win_score = screened['best']
+                        if fn['best_score'] is None or win_score < fn['best_score']:
+                            to_verify.append((win_family, win_source))
+                        else:
+                            max_score = max(1, fn['n_insns'] or 0) * scoring.PENALTY_INSERTION
+                            percent = max(0.0, 100.0 * (1.0 - win_score / max_score))
+                            outcomes.append("near" if percent >= 90 else "far")
+                    to_verify.extend(screened['declined'])
+                    if screened['scored_count'] == 0 and not to_verify and primary_pulled:
+                        to_verify.append(primary_pulled[0])
+                report['trials'] += max(0, screened['trials'] - len(to_verify))
+                if screened['scored_count'] > 0:
+                    report['compiled'] = True
+                    report['scored'] = True
+                if not to_verify and screened['scored_count'] == 0:
+                    outcomes.append("fail")
+
+                def _tail():
+                    for family, source in chain(recovery_candidates(), error_driven_candidates()):
+                        if source in seen:
+                            continue
+                        seen.add(source)
+                        yield family, source
+
+                judge_iter = chain(to_verify, _tail())
+            else:
+                def _lazy_all():
+                    for family, source in chain(primary_pulled, primary_stream, recovery_candidates(), error_driven_candidates()):
+                        if source in seen:
+                            continue
+                        seen.add(source)
+                        yield family, source
+
+                judge_iter = _lazy_all()
+
+            for family, source in judge_iter:
                 result = self._compile(proj, ctx["header"], source, fn)
                 report['trials'] += 1
                 if not result.ok:

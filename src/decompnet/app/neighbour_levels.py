@@ -201,8 +201,11 @@ def repair(search, agent, proj, fn, profile, parent, score, judge) -> tuple[int 
         except Exception:  # noqa: BLE001 - a repair family that fails leaves the draft as it was
             log.info("neighbour level: no repairs of %s", fn["name"], exc_info=True)
             break
+        from . import native_draft_judge
+        batch = children[:left]
+        native_draft_judge.prefetch_profiles(search.net, proj, fn, [profile], batch)
         better = None
-        for child in children[:left]:
+        for child in batch:
             spent += 1
             verdict = judge(child)
             if verdict == 0:

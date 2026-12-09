@@ -238,40 +238,43 @@ def run_one(net, agent, proj, fn, used, cancelled=lambda: False) -> str:
         search = deep_permuter.Search(net, SEARCH_MINUTES, len(profiles) * len(candidates) + VERIFY + repairs,
                                       _Log(fn["name"], cancelled), fn)
         search.phase = "drafts under other profiles"
-        for profile in profiles:
-            for which, text in candidates:
-                score = deep_profiles.probe(search, agent, proj, fn, text, profile, scored=True, review_variants=False)
+        from . import native_draft_judge
+        with native_draft_judge.profile_session(net, proj, fn):
+            native_draft_judge.prefetch_profiles(net, proj, fn, profiles, [text for _, text in candidates])
+            for profile in profiles:
+                for which, text in candidates:
+                    score = deep_profiles.probe(search, agent, proj, fn, text, profile, scored=True, review_variants=False)
+                    if score == 0:
+                        if probe_level and key(profile) == key(probe_level["profile"]):
+                            neighbour_levels.remember(net, proj, fn, probe_level, 0, which)
+                        _record(net, proj, fn, profiles, "matched", {**profile, "score": 0, "text": which})
+                        return "matched"
+                    if score is not None and (best is None or score < best["score"]):
+                        best = {**profile, "score": score, "text": which, "source": text}
+                    if (probe_level and score is not None and key(profile) == key(probe_level["profile"])
+                            and (level_best is None or score < level_best["score"])):
+                        level_best = {**profile, "score": score, "text": which, "source": text}
+            prior = profile_attempts.kept(net, fn) if probe_level else None  # (the repairs go on from the closest kept there)
+            if (prior and key(prior) == key(probe_level["profile"]) and prior["source"].strip()
+                    and (level_best is None or prior["score"] < level_best["score"])):
+                level_best = {**probe_level["profile"], "score": prior["score"], "text": "kept attempt",
+                              "source": prior["source"]}
+            beats = level_best is not None and (fn["best_score"] is None or level_best["score"] < fn["best_score"])
+            if level_best is not None and (found or beats):  # (the closest draft at the neighbours' level, repaired under it)
+                found = probe_level
+                level = found["profile"]
+                score, text = neighbour_levels.repair(
+                    search, agent, proj, fn, level, level_best["source"], level_best["score"],
+                    lambda child: deep_profiles.probe(search, agent, proj, fn, child, level, scored=True,
+                                                      review_variants=False))
+                if text != level_best["source"]:
+                    level_best = {**level_best, "score": score, "text": "repaired " + level_best["text"], "source": text}
+                    if score is not None and (best is None or score < best["score"]):
+                        best = level_best
+                neighbour_levels.remember(net, proj, fn, found, score, level_best["text"])
                 if score == 0:
-                    if probe_level and key(profile) == key(probe_level["profile"]):
-                        neighbour_levels.remember(net, proj, fn, probe_level, 0, which)
-                    _record(net, proj, fn, profiles, "matched", {**profile, "score": 0, "text": which})
+                    _record(net, proj, fn, profiles, "matched", {**level, "score": 0, "text": level_best["text"]})
                     return "matched"
-                if score is not None and (best is None or score < best["score"]):
-                    best = {**profile, "score": score, "text": which, "source": text}
-                if (probe_level and score is not None and key(profile) == key(probe_level["profile"])
-                        and (level_best is None or score < level_best["score"])):
-                    level_best = {**profile, "score": score, "text": which, "source": text}
-        prior = profile_attempts.kept(net, fn) if probe_level else None  # (the repairs go on from the closest kept there)
-        if (prior and key(prior) == key(probe_level["profile"]) and prior["source"].strip()
-                and (level_best is None or prior["score"] < level_best["score"])):
-            level_best = {**probe_level["profile"], "score": prior["score"], "text": "kept attempt",
-                          "source": prior["source"]}
-        beats = level_best is not None and (fn["best_score"] is None or level_best["score"] < fn["best_score"])
-        if level_best is not None and (found or beats):  # (the closest draft at the neighbours' level, repaired under it)
-            found = probe_level
-            level = found["profile"]
-            score, text = neighbour_levels.repair(
-                search, agent, proj, fn, level, level_best["source"], level_best["score"],
-                lambda child: deep_profiles.probe(search, agent, proj, fn, child, level, scored=True,
-                                                  review_variants=False))
-            if text != level_best["source"]:
-                level_best = {**level_best, "score": score, "text": "repaired " + level_best["text"], "source": text}
-                if score is not None and (best is None or score < best["score"]):
-                    best = level_best
-            neighbour_levels.remember(net, proj, fn, found, score, level_best["text"])
-            if score == 0:
-                _record(net, proj, fn, profiles, "matched", {**level, "score": 0, "text": level_best["text"]})
-                return "matched"
     except deep_permuter.SearchLimit as error:
         if str(error).startswith(WAITING):  # (the exact pair is on the project page: judging on would only repeat it)
             _record(net, proj, fn, profiles, "waiting", None)
