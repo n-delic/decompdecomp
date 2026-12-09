@@ -255,10 +255,10 @@ function romRegionType(row) {
   const kind=row.annotation?.kind || row.kind;
   return ROM_TYPES.find(t=>t[0]===kind) || ROM_TYPES.find(t=>t[0]==='other');
 }
-function drawRomTypeMap(view=romView()) {
-  const report=view.report,panel=$('romTypeMapPanel');
+function drawRomTypeMap(view=romView(),ids={panel:'romTypeMapPanel',canvas:'romTypeMap',status:'romTypeStatus'}) {
+  const report=view.report,panel=$(ids.panel);
   panel.hidden=!report?.available;if(panel.hidden)return;
-  const canvas=$('romTypeMap'),rows=romTypeRows(view),width=canvas.clientWidth || 800;
+  const canvas=$(ids.canvas),rows=romTypeRows(view),width=canvas.clientWidth || 800;
   if(!rows.length){panel.hidden=true;return;}
   const types=romMapTypes(rows),layout=squareMapLayout(width,rows.length),ratio=window.devicePixelRatio || 1,style=getComputedStyle(document.documentElement);
   view.typeSelection=Math.max(0,Math.min(rows.length-1,view.typeSelection || 0));
@@ -269,7 +269,7 @@ function drawRomTypeMap(view=romView()) {
     rows.forEach((row,i)=>{ctx.fillStyle=style.getPropertyValue(types.get(romRegionType(row)[0]).color).trim();squareMapCell(ctx,layout,i);});
     const i=view.typeSelection,x=i%layout.cols*(layout.size+layout.gap),y=Math.floor(i/layout.cols)*(layout.size+layout.gap);
     ctx.strokeStyle=style.getPropertyValue('--ink').trim();ctx.lineWidth=1.5;ctx.strokeRect(x-.5,y-.5,layout.size+1,layout.size+1);
-    $('romTypeStatus').textContent=describe(i)+(report.stale ? ' · Refresh to inspect this changed image.' : '');
+    $(ids.status).textContent=describe(i)+(report.stale ? ' · Refresh to inspect this changed image.' : '');
   };
   const hit=event=>{
     const rect=canvas.getBoundingClientRect(),x=(event.clientX-rect.left)*width/rect.width,y=(event.clientY-rect.top)*layout.h/rect.height,step=layout.size+layout.gap;

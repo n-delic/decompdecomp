@@ -2464,3 +2464,9 @@ tr[data-gname]:hover, tr[data-gname]:focus-visible { background: var(--bg-alt); 
 .project-picker-option.active { background:var(--hover, rgba(255,255,255,.1)); }
 .project-picker-option.selected { font-weight:600; }
 .project-picker-empty { padding:8px; opacity:.65; font-size:.9em; }
+
+/* The overview's map picker: the panel title is a dropdown (Function, Global and ROM maps). */
+.map-kind { width: auto; height: 30px; font: inherit; font-weight: 700; padding-left: 8px; }
+.map-panel .fn-only { }
+.map-panel:not([data-kind="function"]) .fn-only { display: none !important; }
+.map-panel .legend { margin-bottom: 8px; }

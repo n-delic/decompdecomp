@@ -283,7 +283,7 @@ function setTab(tab) {
   });
   if (S.ov && S.ov.kind === "fork" && !S.ov.ready) return;
   document.querySelectorAll("[data-pane]").forEach((p) => { p.hidden = p.dataset.pane !== tab; });
-  if (tab === "overview") { if (S.map.length) layoutMap(); renderOverview(); }
+  if (tab === "overview") { if (S.map.length) layoutMap(); renderOverview(); if (typeof showMapKind === "function") showMapKind(); }
   if (tab === "functions") renderList();
   if (tab === "globals") loadGlobals(S.slug);
   if (tab === "rom") loadRomExplorer();

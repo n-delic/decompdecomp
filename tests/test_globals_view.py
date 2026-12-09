@@ -296,3 +296,12 @@ extern UNK_ARGS gUnkArgs;
         with pytest.raises(NetworkError, match="m2c placeholder"):
             change_type(cnet, "g", "sDirectKey", bad, SimpleLog())
     cstore.close_readers(); cstore.conn.close()
+
+
+def test_the_overview_map_is_a_dropdown_of_function_global_and_rom_maps():
+    html = (STATIC / "index.html").read_text()
+    for value in ("function", "global", "rom"):
+        assert f'<option value="{value}">' in html
+    assert 'id="globalMap"' in html and 'id="ovRomTypeMap"' in html and "/assets/js/map-kinds.js" in html
+    js = (STATIC / "js/map-kinds.js").read_text()
+    assert "drawRomTypeMap(view, OV_ROM_IDS)" in js and "openGlobal(" in js

@@ -34,6 +34,7 @@ async function loadGlobals(slug) {
     G.supported = data.supported; G.reason = data.reason || "";
     G.rows = data.rows.map((r) => Object.fromEntries(data.keys.map((k, i) => [k, r[i]])));
     renderGlobals();
+    if (typeof drawGlobalMap === "function") drawGlobalMap();
   } catch (error) {
     if (request === G.request && S.slug === slug) $("globalsShown").textContent = `Could not load globals: ${error.message}`;
   }
