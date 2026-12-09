@@ -2577,7 +2577,8 @@ static void wait_retrace(void) {
         return;
     }
     if (!vtime && fast_forward_until && vi_count < fast_forward_until && !live_took_over) {
-        vtime_idle(20000, 0);
+        /* 1.5 ms cap: fast-forwards at ~650 VIs/sec even on games whose priority-0 idle thread spins. */
+        vtime_idle(1500, 0);
         return;
     }
     uint64_t deadline = monotonic_us() + (unsigned)retrace_us();

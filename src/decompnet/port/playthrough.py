@@ -113,6 +113,7 @@ def _empty_state(playthrough_id: str = DEFAULT_ID, name: str | None = None) -> d
         "notes": [],
         "issues": [],
         "complete": False,
+        "dead_end": False,
     }
 
 
@@ -133,6 +134,7 @@ def _load_file(path: Path, playthrough_id: str) -> dict:
             "notes": [str(n) for n in (data.get("notes") or []) if str(n).strip()],
             "issues": [i for i in (data.get("issues") or []) if isinstance(i, dict)],
             "complete": bool(data.get("complete", False)),
+            "dead_end": bool(data.get("dead_end", False)),
         }
     except (OSError, ValueError):
         return default
@@ -187,6 +189,7 @@ def store(net, slug: str, data: dict, playthrough_id: str = DEFAULT_ID) -> dict:
         "notes": [str(n) for n in (data.get("notes") or []) if str(n).strip()],
         "issues": [i for i in (data.get("issues") or []) if isinstance(i, dict)],
         "complete": bool(data.get("complete", False)),
+        "dead_end": bool(data.get("dead_end", False)),
     }
     path = script_file(Path(proj["root"]), pid)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -207,6 +210,7 @@ def create(net, slug: str, name: str, *, base_id: str = "") -> dict:
     state["id"] = pid
     state["name"] = clean_name
     state["complete"] = False
+    state["dead_end"] = False
     return store(net, slug, state, playthrough_id=pid)
 
 
@@ -353,6 +357,7 @@ def save_recording(
     saved["inputs"] = parsed["inputs"]
     saved["target"] = "port"
     saved["complete"] = False
+    saved["dead_end"] = False
     if extend and parsed["first_live_vi"] is not None:
         cutoff = min(parsed["first_live_vi"], start_vi) if start_vi > 0 else parsed["first_live_vi"]
         saved["milestones"] = [m for m in (saved.get("milestones") or []) if int(m.get("vi") or 0) <= cutoff]
@@ -385,7 +390,7 @@ def _trim_text(text: str, limit: int) -> str:
     return (cut if len(cut) >= limit // 2 else clean[:limit - 1]) + "…"
 
 
-NOTE_KINDS = ("goal", "timing", "input", "state", "softlock", "blocked", "mismatch")
+NOTE_KINDS = ("goal", "timing", "input", "state", "softlock", "blocked", "mismatch", "dead_end")
 _NOTE_KIND_RE = re.compile(r"^\[(" + "|".join(NOTE_KINDS) + r")\] ")
 
 
@@ -411,10 +416,12 @@ def add_note(net, slug: str, note: str, *, playthrough_id: str = DEFAULT_ID, kin
     saved = read(net, slug, playthrough_id)
     notes = [n for n in saved.get("notes") or [] if n != text and not (kind == "goal" and note_kind(n)[0] == "goal")]
     notes.append(text)
-    # a goal and the blocked list must never be pushed out by a pile of plain notes
-    keep = [n for n in notes if note_kind(n)[0] in ("goal", "blocked")]
-    rest = [n for n in notes if note_kind(n)[0] not in ("goal", "blocked")]
+    # a goal, dead_end and the blocked list must never be pushed out by a pile of plain notes
+    keep = [n for n in notes if note_kind(n)[0] in ("goal", "blocked", "dead_end")]
+    rest = [n for n in notes if note_kind(n)[0] not in ("goal", "blocked", "dead_end")]
     saved["notes"] = (rest[-30:] + keep[-10:]) if keep else rest[-40:]
+    if kind == "dead_end":
+        saved["dead_end"] = True
     return store(net, slug, saved, playthrough_id=playthrough_id)
 
 
@@ -1271,6 +1278,7 @@ def record_milestone(
     saved["target"] = target
     saved["milestones"] = milestones
     saved["complete"] = bool(final) or any(m.get("final") for m in milestones)
+    saved["dead_end"] = False
     if mismatch_note:
         text = "[mismatch] " + _trim_text(mismatch_note, 560)
         saved["notes"] = [n for n in saved.get("notes") or [] if n != text][-39:] + [text]

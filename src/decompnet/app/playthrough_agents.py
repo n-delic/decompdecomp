@@ -66,7 +66,9 @@ PROMPT = (
     "which button does what), `state` (variable meanings, level ids), `softlock` (ALWAYS log a `softlock` note "
     "whenever the game looks frozen or hung, naming the VI and triggering input), `mismatch` (port vs emulator "
     "divergence, including when the port freezes where the emulator continues), `blocked` (a milestone you gave up "
-    "on, and why), `goal` (the ONE next goal; it replaces the last). If the port freezes, cross-check the same script "
+    "on, and why), `goal` (the ONE next goal; it replaces the last), `dead_end` (ONLY when EVERY route is exhausted "
+    "and no controller-only path can advance further — saving `dead_end` stops this agent cleanly so it doesn't waste "
+    "tokens). If the port freezes, cross-check the same script "
     "on `target='emulator'` right away: if only the port freezes, log `softlock` + `mismatch` and continue scripting "
     "on `target='emulator'` (never spend sessions debugging C allocator/engine internals — you cannot edit code). Give "
     "a milestone up after about 5 failed attempts: save a `blocked` note and move to something else.\n"
@@ -154,7 +156,8 @@ def guard(net, agent, slug, name, args):
 def left(net, slug: str, playthrough_id: str = playthrough.DEFAULT_ID) -> int:
     with net.progress.view():
         _project(net, slug)
-    return 0 if playthrough.read(net, slug, playthrough_id)["complete"] else 1
+    saved = playthrough.read(net, slug, playthrough_id)
+    return 0 if (saved["complete"] or saved.get("dead_end")) else 1
 
 
 def get(net, slug: str, agent=None, playthrough_id: str = "") -> str:
@@ -218,6 +221,11 @@ def save_note(net, agent, slug: str, note: str, kind: str = "") -> str:
         _project(net, slug)
     pid = _playthrough_id(net, agent)
     saved = playthrough.add_note(net, slug, note, playthrough_id=pid, kind=kind)
+    if saved["dead_end"]:
+        return (
+            f"Saved playthrough dead-end note ({len(saved['notes'])} total). "
+            "This playthrough is now marked as a dead end and the agent will stop cleanly."
+        )
     label = f" [{kind}]" if kind else ""
     return f"Saved playthrough note{label} ({len(saved['notes'])} total)."
 

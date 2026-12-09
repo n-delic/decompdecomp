@@ -620,6 +620,22 @@ def test_record_milestone_saves_screenshot_and_image_path_validates(project):
     assert playthrough.image_path(root, "../secret.png") is None
     assert playthrough.image_path(root, "nope.txt") is None
 
+
+def test_dead_end_note_stops_playthrough_agent_and_clears_on_human_recording(project, tmp_path):
+    net = project
+    assert playthrough_agents.left(net, "game") == 1
+    msg = playthrough_agents.save_note(net, None, "game", "Every menu path leads to a black-screen softlock.", kind="dead_end")
+    assert "dead end" in msg.lower()
+    assert playthrough.read(net, "game")["dead_end"] is True
+    assert playthrough_agents.left(net, "game") == 0
+
+    # Human recording new input clears dead_end so an agent can continue from the human's progress.
+    rec = tmp_path / "rec.log"
+    rec.write_text("500:START:1\n510:-:1\n", encoding="utf-8")
+    playthrough.save_recording(net, "game", rec, playthrough_id="default", extend=True)
+    assert playthrough.read(net, "game")["dead_end"] is False
+    assert playthrough_agents.left(net, "game") == 1
+
 def _menu_game(press_vi_by_script=None):
     """A fake game: gGameMode becomes 1 at VI 130 once START is held at VI 100 (any script that has it)."""
     def run(inputs, points):

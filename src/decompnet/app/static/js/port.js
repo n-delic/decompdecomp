@@ -1630,7 +1630,8 @@ function renderPlaythrough(report) {
   if (ctx) {
     const parts = [];
     if (all.length > 1) parts.push(`${all.length} playthroughs`);
-    if (milestones.length) parts.push(`${plural(milestones.length, "verified milestone")}${pt.complete ? " · complete" : ""}`);
+    if (milestones.length) parts.push(`${plural(milestones.length, "verified milestone")}${pt.complete ? " · complete" : pt.dead_end ? " · dead end" : ""}`);
+    else if (pt.dead_end) parts.push("dead end");
     if (issues.length) parts.push(plural(issues.length, "visual issue"));
     if (!parts.length && notes.length) parts.push(plural(notes.length, "saved finding"));
     ctx.textContent = parts.length ? parts.join(" · ") : "No verified controller script yet";
