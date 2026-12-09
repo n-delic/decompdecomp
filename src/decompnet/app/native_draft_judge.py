@@ -67,10 +67,12 @@ def _aggregate(candidates: list[tuple[str, str]], replies: list[dict | None]) ->
 def _prepare_server_and_plan(net, proj, fn):
     if not enabled():
         return None
-    slug = proj['slug']
-    if slug in getattr(net, 'links', ()) or net.fork_slug(slug) or not net.is_rom(proj):
-        return None
     from . import deep_judge_plan, rust_permuter
+    slug = proj['slug']
+    if net.fork_slug(slug) or not net.is_rom(proj):
+        return None
+    if slug in getattr(net, 'links', ()) and not deep_judge_plan.room_judge_enabled():
+        return None
 
     server = rust_permuter.judge_server(rust_permuter.program())
     if server is None:
@@ -201,11 +203,14 @@ def profile_session(net, proj, fn):
     if not callable(getattr(net, 'project_row', None)) or not callable(getattr(net, 'is_rom', None)):
         yield None
         return
+    from . import deep_judge_plan, native_profile_judge, rust_permuter
     slug = proj['slug']
-    if slug in getattr(net, 'links', ()) or net.fork_slug(slug) or not net.is_rom(proj):
+    if net.fork_slug(slug) or not net.is_rom(proj):
         yield None
         return
-    from . import native_profile_judge, rust_permuter
+    if slug in getattr(net, 'links', ()) and not deep_judge_plan.room_judge_enabled():
+        yield None
+        return
     exe = native_profile_judge.wanted(net, slug)
     if exe is not None:
         with native_profile_judge.session(net, slug, fn['name']) as scorer:

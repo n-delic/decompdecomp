@@ -41,20 +41,27 @@ The host side calls straight into the app's `Network` layer: `claim_row` (strate
 
 ## Decision: what was done and what was not
 
-**Stage 1, done: the Rust deep-permute child can search a function of a project linked to a room**, behind
-on by default (`DECOMP_RUST_ROOMS=off` keeps rooms on the Python search). It has not yet been run through a real tunnel against a host on another release.
+**Stage 1, done: the Rust deep-permute child searches ROM-mode room projects with the native Rust judge**, on by default
+(`DECOMP_RUST_ROOMS=off` keeps rooms on the Python search; `DECOMP_RUST_ROOM_JUDGE=off` keeps rooms on the app's judge).
+It has not yet been run through a real tunnel against a host on another release.
 
-The child never talks to the host. Options were (a) a Rust `Link` client inside the child or (b) route every verdict through code that
-already holds the link. (b) was chosen, because the verdicts that matter to a room (an exact candidate, an improvement) are already
-produced by the app's judge worker (`deep_judge_worker`, the process that runs `Search._score` for every candidate the native judge
-cannot discard). That process now gets the project's own link, opened without its sync threads (`--room`, `attach_room`), so
-`Search._score` takes the room branch it takes in the app: `deep_room.submit` for an exact candidate (the host verifies it on its own
-ROM), `deep_room.best` for an improvement (queued in the project's database, sent now, retried by the app's own link when the host is
-away). The same Python code decides what the host hears, so the two engines cannot diverge, and the wire protocol is untouched. The
+The child never talks to the host. Options were (a) a Rust `Link` client inside the child or (b) route every verdict that matters
+to a room through code that already holds the link. (b) was chosen:
+- **Misses** (`score >= best` or compile failures) are judged natively in Rust (`deep_judge.rs`, with `prelude.i`, `direct_steps`,
+  `cc1 | as`, `context_trim`, in-process `sn64`, and 8× batch compilation; local advisory records and miss cache stay local via
+  `--records-scope` / `--trial-scope`), and pre-search profile checks / draft screening (`native_profile_judge`, `native_draft_judge`)
+  likewise take only misses natively.
+- **Improvements (`0 < score < best`) and exact matches (`score == 0`)** NEVER commit natively in rooms: `rust_permuter.py` omits
+  `--improvement-agent` whenever `slug in net.links`, and `gateway/src/deep_permute.rs` only enables native improvement commits when
+  `--improvement-agent` is supplied. Every improving or exact candidate (and any declined candidate) therefore routes through
+  `HostJudge` (inside `deep-lanes`, reusing `RomNetwork` with its link) or `deep_judge_worker --room` (standalone `deep-permute`
+  fallback, opening the project's link without sync threads via `attach_room`), so `Search._score` takes the exact room branch it
+  takes in the app: `deep_room.submit` for an exact candidate (the host verifies it on its own ROM) and `deep_room.best` for an
+  improvement (queued in the project's database, sent now, retried by the app's own link when the host is away).
+The same Python code decides what the host hears, so the two engines cannot diverge, and the wire protocol is untouched. The
 supervisor posts the turn's note (`/collab/note`) exactly as the Python search does, and does not send a match a second time.
-A project whose link is incomplete is an error, never a silent local-only search. Native judging stays off in rooms (the native
-judge plan already declines linked projects), so every candidate is judged by the app's judge there. Git-source rooms
-(`forkroom`, project mode) stay in Python.
+A project whose link is incomplete is an error, never a silent local-only search. Git-source rooms (`forkroom`, project mode) stay
+declined from the native judge and remain in Python.
 
 **Not done: a Rust `Link` library.** The only caller that needed one was the deep-permute child, and (b) removes that need. A
 standalone Rust guest would have to apply the host's state into the local project database, which means reimplementing the parts of
@@ -70,6 +77,10 @@ and were not started.
 
 ## Security properties kept (and where they are tested)
 
+- Native improvements are never committed directly from Rust on room projects (`--improvement-agent` is omitted for linked
+  projects and `deep_permute.rs` requires it), so every improvement (`0 < score < best`) and exact match (`score == 0`) routes
+  through `HostJudge` / `deep_judge_worker --room` to `deep_room.best` and `deep_room.submit`
+  (`tests/test_rust_rooms.py::test_room_native_judge_omits_improvement_agent_and_routes_improvements_and_matches_to_host`).
 - A match is only ever counted when the host verified it on its own ROM: the worker sends the exact candidate through
   `room_matches.send`, never a score (`tests/test_rust_rooms.py::test_the_worker_link_reaches_the_host_with_a_match`).
 - The child cannot make a match count: with a link the supervisor does not re-submit it, it waits for the host's confirmation

@@ -179,3 +179,82 @@ def test_the_worker_link_reaches_the_host_with_an_improvement(hosted):
     after = host._function('func_800007C4', slug)
     assert after['best_score'] == 7 and 'reported by the worker link' in after['best_source'] and before != 7
     assert not worker.project_store(gslug).all("SELECT 1 FROM settings WHERE key LIKE 'deep-room-best:%'")  # delivered: nothing queued
+
+
+def test_room_native_judge_omits_improvement_agent_and_routes_improvements_and_matches_to_host(net, child, linked, monkeypatch, tmp_path):
+    """With --judge rust on a ROM-mode room, --improvement-agent is omitted so misses run natively while improvements and matches go to the host."""
+    from decompnet.app import deep_judge_plan, deep_room, experiment_evidence
+
+    monkeypatch.setenv('DECOMP_RUST_ROOMS', 'on')
+    monkeypatch.delenv('DECOMP_RUST_JUDGE', raising=False)
+    monkeypatch.delenv('DECOMP_RUST_ROOM_JUDGE', raising=False)
+    monkeypatch.delenv('DECOMP_RUST_NATIVE_IMPROVEMENTS', raising=False)
+    monkeypatch.delenv('DECOMP_DEEP_NATIVE_RECORDS', raising=False)
+
+    exe = rust_permuter.program()
+    assert exe is not None
+    rust_permuter._supports(exe)
+    key = str(exe)
+    for suffix in ('#native', '#records', '#trials', '#native_improvements'):
+        monkeypatch.setitem(rust_permuter._PROBED, key + suffix, True)
+
+    def fake_prepare(n, slug, name, profile=None):
+        stage = tmp_path / f'stage-{slug}-{len(list(tmp_path.iterdir()))}'
+        stage.mkdir(parents=True, exist_ok=True)
+        plan = stage / 'plan.json'
+        plan.write_text('{}')
+        return str(plan), stage
+
+    monkeypatch.setattr(deep_judge_plan, 'prepare', fake_prepare)
+    monkeypatch.setattr(experiment_evidence, 'build_scope', lambda n, proj, fn: 'scope-abc')
+
+    # Room project: native judge + local records/trials enabled, --room + --shared-history in judge_argv, NO --improvement-agent.
+    run(net, Log())
+    args = json.loads((child / 'args.json').read_text())
+    assert '--judge' in args and args[args.index('--judge') + 1] == 'rust'
+    assert '--judge-plan' in args
+    assert '--records-scope' in args and args[args.index('--records-scope') + 1] == 'scope-abc'
+    assert '--trial-scope' in args
+    assert '--improvement-agent' not in args
+    judge_argv = json.loads(args[args.index('--judge-argv') + 1])
+    assert '--room' in judge_argv and '--shared-history' in judge_argv
+
+    # Non-room project with the exact same setup DOES pass --improvement-agent.
+    del net.links['game']
+    run(net, Log())
+    local_args = json.loads((child / 'args.json').read_text())
+    assert '--judge' in local_args and local_args[local_args.index('--judge') + 1] == 'rust'
+    assert '--improvement-agent' in local_args
+    local_judge_argv = json.loads(local_args[local_args.index('--judge-argv') + 1])
+    assert '--room' not in local_judge_argv and '--shared-history' in local_judge_argv
+
+    # Verify HostJudge's NetJudge on a linked room project routes an improvement to deep_room.best and an exact match to deep_room.submit.
+    with net.store.tx() as db:
+        db.execute('UPDATE projects SET config=? WHERE slug=?',
+                   (json.dumps({'platform': 'n64', 'compiler': {'toolchain': 'gcc-2.7.2-kmc', 'flags': ['-O2']}}), 'game'))
+    net.links['game'] = linked
+    judge = deep_judge_worker.NetJudge(net, 'game', 'f0', shared_history=True)
+    routed = {'best': [], 'submit': []}
+    monkeypatch.setattr(deep_room, 'best', lambda search, link, agent, fn, source, score: routed['best'].append((fn['name'], score, source)))
+    monkeypatch.setattr(deep_room, 'submit', lambda search, link, agent, fn, source, evidence=None: routed['submit'].append((fn['name'], source)) or {'matched': True})
+    from decompnet import scoring
+    from decompnet.elfobj import FunctionObj
+    fn_obj = FunctionObj('f0', 'mips', True, b'\x03\xe0\x00\x08\x00\x00\x00\x00', [])
+    monkeypatch.setattr(net, '_context', lambda project_id, unit: {'header': '', 'version': 1})
+    monkeypatch.setattr(net, '_compile', lambda proj, header, source, fn: type('C', (), {'ok': True, 'obj': b'obj', 'log': ''})())
+    monkeypatch.setattr(net, '_target_obj', lambda fn, proj: fn_obj)
+
+    # Improving candidate (score 12 < best 50) -> deep_room.best
+    monkeypatch.setattr(net, '_evaluate', lambda fn, proj, obj: (fn_obj, False, ''))
+    monkeypatch.setattr(scoring, 'diff', lambda target, cand: scoring.DiffResult(12, 100, [], False))
+    reply_imp = judge('int f0(void) { return 12; }', family='reorder')
+    assert reply_imp['score'] == 12 and reply_imp['matched'] is False
+    assert len(routed['best']) == 1 and routed['best'][0][:2] == ('f0', 12)
+    assert routed['submit'] == []
+
+    # Exact candidate (score 0) -> deep_room.submit
+    monkeypatch.setattr(net, '_evaluate', lambda fn, proj, obj: (fn_obj, True, ''))
+    monkeypatch.setattr(scoring, 'diff', lambda target, cand: scoring.DiffResult(0, 100, [], True))
+    reply_exact = judge('int f0(void) { return 0; }', family='reorder')
+    assert reply_exact['score'] == 0 and reply_exact['matched'] is True
+    assert len(routed['submit']) == 1 and routed['submit'][0][0] == 'f0'

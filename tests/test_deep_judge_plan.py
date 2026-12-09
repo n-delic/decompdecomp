@@ -130,7 +130,16 @@ def test_a_plan_is_declined_for_what_the_native_path_cannot_reproduce(demo, monk
     net, slug, symbols = demo
     name, _ = _function(net, slug, symbols, 'abs_s32')
     monkeypatch.setitem(net.links, slug, object())
-    assert deep_judge_plan.prepare(net, slug, name) is None  # a room is the host's to judge
+    monkeypatch.delenv('DECOMP_RUST_ROOM_JUDGE', raising=False)
+    prepared = deep_judge_plan.prepare(net, slug, name)
+    if prepared is not None:
+        import shutil
+        shutil.rmtree(prepared[1], ignore_errors=True)
+    monkeypatch.setenv('DECOMP_RUST_ROOM_JUDGE', 'off')
+    assert deep_judge_plan.prepare(net, slug, name) is None  # opted out: the app judges rooms
+    monkeypatch.delenv('DECOMP_RUST_ROOM_JUDGE', raising=False)
+    monkeypatch.setattr(net, 'fork_slug', lambda s: s)
+    assert deep_judge_plan.prepare(net, slug, name) is None  # fork-mode rooms are still declined
 
 
 def test_a_c_source_of_a_toolchain_that_retries_as_cplusplus_gets_a_plan_that_says_so(demo, monkeypatch):
@@ -166,6 +175,7 @@ def test_the_reason_a_function_has_no_plan_is_named(demo, monkeypatch):
     net, slug, symbols = demo
     name, _ = _function(net, slug, symbols, 'abs_s32')
     monkeypatch.setitem(net.links, slug, object())
+    monkeypatch.setenv('DECOMP_RUST_ROOM_JUDGE', 'off')
     result, why = deep_judge_plan.prepare_explained(net, slug, name)
     assert result is None and 'rooms' in why
 
@@ -418,3 +428,101 @@ def test_project_inputs_cache_matches_pack_reader_and_invalidates_on_symbol_chan
     assert 'f_new' in inputs3['names'] and 'f_main' not in inputs3['names']
     assert inputs3 == PackReader(net, proj, fn_in_slot).inputs(syms2)
     assert json.loads(json3) == json.loads(json.dumps(inputs3))
+
+
+def test_rom_room_gets_native_plan_and_respects_env_flag_while_fork_room_is_declined(tmp_path, monkeypatch):
+    """ROM-mode room projects get a native plan by default (opt-out via DECOMP_RUST_ROOM_JUDGE=off); fork-mode rooms stay declined."""
+    import shutil
+    import types
+
+    from decompnet import compiler
+    from decompnet.elfobj import FunctionObj
+    from decompnet.network import Network
+    from decompnet.rom import match
+    from decompnet.rom.symbols import Symbol, SymbolTable
+
+    deep_judge_plan.clear_caches()
+    proj_root = tmp_path / 'proj'
+    proj_root.mkdir()
+    monkeypatch.setattr(scoring, 'native_mips_comparison', lambda *a, **k: True)
+    monkeypatch.setattr(compiler, '_sandbox_mode', lambda inv: 'none')
+    monkeypatch.setattr(compiler, '_wrap', lambda inv, stage, cmd: list(cmd))
+
+    syms = SymbolTable([Symbol('f0', 0x80001000, 8, 'func')])
+    state = {'fork': None, 'rom': True}
+
+    class FakeNet:
+        links = {'demo': object()}
+
+        def project_row(self, slug):
+            return {'id': 1, 'slug': slug, 'root': str(proj_root), 'arch': 'mips', 'config': '{"rom":{"file":"game.z64"},"segments":[]}'}
+
+        def _function(self, name, slug):
+            return {'id': 10, 'name': name, 'unit': 'u0', 'rom_offset': 0x1000, 'vram': 0x80001000, 'meta': '{}'}
+
+        def fork_slug(self, slug):
+            return state['fork']
+
+        def is_rom(self, proj):
+            return state['rom']
+
+        def console(self, proj):
+            return types.SimpleNamespace(name='N64', rust_desktop_judge=True)
+
+        def _rom_target(self, fn):
+            return match.RomTarget(fn['name'], 0x80001000, b'\x03\xe0\x00\x08\x00\x00\x00\x00', True)
+
+        def _target_obj(self, fn, proj):
+            return FunctionObj(fn['name'], 'mips', True, b'\x03\xe0\x00\x08\x00\x00\x00\x00', [])
+
+        def _context(self, project_id, unit):
+            return {'header': 'typedef int s32;\n', 'version': 1}
+
+        def symbols(self, project_id):
+            return syms
+
+        def cfg(self, proj):
+            return json.loads(proj['config'])
+
+    inv = types.SimpleNamespace(
+        include_dirs=[],
+        intrinsics='',
+        cmd=['cc', '-I', '{include}', '{src}', '-o', '{obj}'],
+        prelude='',
+        source_extension='c',
+        timeout=10,
+        cplusplus=False,
+        wsl=False,
+        linux_vm=False,
+    )
+    monkeypatch.setattr(Network, '_invocation', staticmethod(lambda proj, fn: ({}, inv)))
+    net = FakeNet()
+
+    # Default on: ROM-mode room gets a valid native plan.
+    monkeypatch.delenv('DECOMP_RUST_ROOM_JUDGE', raising=False)
+    prepared, why = deep_judge_plan.prepare_explained(net, 'demo', 'f0')
+    assert prepared is not None and why == ''
+    plan_path, stage = prepared
+    try:
+        plan = json.loads(Path(plan_path).read_text())
+        assert plan['processor'] == 'mips' and plan['target']['name'] == 'f0'
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+    # DECOMP_RUST_ROOM_JUDGE=off/0/false/no declines ROM-mode rooms.
+    for off in ('off', '0', 'false', 'no', 'OFF'):
+        monkeypatch.setenv('DECOMP_RUST_ROOM_JUDGE', off)
+        prepared, why = deep_judge_plan.prepare_explained(net, 'demo', 'f0')
+        assert prepared is None and 'rooms' in why and 'DECOMP_RUST_ROOM_JUDGE' in why
+
+    # Fork-mode rooms are still declined even when DECOMP_RUST_ROOM_JUDGE=on.
+    monkeypatch.setenv('DECOMP_RUST_ROOM_JUDGE', 'on')
+    state['fork'] = 'demo'
+    prepared, why = deep_judge_plan.prepare_explained(net, 'demo', 'f0')
+    assert prepared is None and 'project-mode' in why
+
+    # Non-ROM projects are still declined.
+    state['fork'] = None
+    state['rom'] = False
+    prepared, why = deep_judge_plan.prepare_explained(net, 'demo', 'f0')
+    assert prepared is None and 'imports' in why

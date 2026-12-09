@@ -554,8 +554,10 @@ def _describe_start(event, judge):
 
 def rooms_enabled():
     """Whether the Rust search may take a function of a project linked to a friend's room: on unless `DECOMP_RUST_ROOMS=off`. The child
-    has no link to the host, so it hands every verdict to the app's judge worker, which holds the link (deep_judge_worker `--room`) and
-    sends matches and improvements through the same `deep_room` path the Python search uses."""
+    has no link to the host: misses are judged natively in Rust (unless `DECOMP_RUST_ROOM_JUDGE=off`), while every improvement
+    (`0 < score < best`, since `--improvement-agent` is omitted) and exact match (`score == 0`) goes to the app's judge (`HostJudge` /
+    `deep_judge_worker --room`), which holds the link and sends matches and improvements through the same `deep_room` path the Python
+    search uses."""
     return os.environ.get('DECOMP_RUST_ROOMS', '').strip().lower() not in DISABLED
 
 

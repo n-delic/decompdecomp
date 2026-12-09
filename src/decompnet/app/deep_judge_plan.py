@@ -7,7 +7,7 @@ against (`rom/desktop_judge.py`'s batch request) and the project's ROM inputs. A
 `None`, and the search keeps judging it through the app (`deep_judge_worker.py`), as before.
 
 What makes a function eligible is what the native path reproduces: a ROM-mode function of a console the gateway links
-(MIPS: `rust_desktop_judge`; ARM and Thumb: `rust_deep_judge`, whose misses alone are native), compiled by a plain command with no sandbox wrapper, WSL or VM, in a project that is not a room or an import.
+(MIPS: `rust_desktop_judge`; ARM and Thumb: `rust_deep_judge`, whose misses alone are native), compiled by a plain command with no sandbox wrapper, WSL or VM, in a local or room ROM project (in a room, misses are judged natively while improvements and exact matches still go through the app's judge and `deep_room`; `DECOMP_RUST_ROOM_JUDGE=off` keeps rooms on the app's judge). Imports and fork-mode rooms are declined.
 The plan's compile is the driver's command; the app may run the same compile as the compiler's own steps (`direct_gcc.py`), which a
 probe proved to give the same object.
 
@@ -32,6 +32,7 @@ VERSION = 1
 
 
 _LAST = threading.local()
+_DISABLED = ('0', 'off', 'false', 'no')
 _HEADER_SUFFIXES = ('.h', '.hpp', '.hxx', '.inc', '.inl')
 _INCLUDE_LOCK = threading.Lock()
 _CACHE_ROOT: Path | None = None
@@ -291,6 +292,12 @@ def processor_of(console, proj):
     return getattr(console, 'rust_deep_judge', '')
 
 
+def room_judge_enabled() -> bool:
+    """Whether the native Rust judge may score misses on ROM-mode room projects (default on; `DECOMP_RUST_ROOM_JUDGE=off` disables).
+    Improvements (`0 < score < best`) and exact matches (`score == 0`) still route to the app's judge (`deep_room.best` / `deep_room.submit`)."""
+    return os.environ.get('DECOMP_RUST_ROOM_JUDGE', '').strip().lower() not in _DISABLED
+
+
 def prepare(net, slug, name, profile=None):
     """(plan dict, stage folder) for `name` in `slug`, or None when the app's own judge must judge it. The caller removes the
     stage folder when the search is over.
@@ -305,13 +312,16 @@ def prepare(net, slug, name, profile=None):
 
     proj = net.project_row(slug)
     fn = net._function(name, slug)
-    if net.fork_slug(slug) and slug not in getattr(net, 'links', ()):
+    in_room = slug in getattr(net, 'links', ())
+    if net.fork_slug(slug) and not in_room:
         if profile is not None:
             return _declined('a project-mode game has no profile checks here')
         from . import deep_objdiff_plan
         return deep_objdiff_plan.prepare(net, slug, name)  # (a project is judged by objdiff, not linked: gateway/src/deep_objdiff.rs)
-    if slug in getattr(net, 'links', ()) or net.fork_slug(slug) or not net.is_rom(proj):
-        return _declined('rooms, imports and project-mode games are judged by the app')
+    if net.fork_slug(slug) or not net.is_rom(proj):
+        return _declined('imports and project-mode games are judged by the app')
+    if in_room and not room_judge_enabled():
+        return _declined('rooms are judged by the app (DECOMP_RUST_ROOM_JUDGE=off)')
     console = net.console(proj)
     processor = processor_of(console, proj)
     if not processor or 'rom_offset' not in fn.keys():

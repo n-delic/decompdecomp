@@ -1326,7 +1326,7 @@ fn native_judges(args: &Args, argv: Option<&[String]>, host_judge: Option<Arc<dy
                 // written here, in the project's own database, with the app's writer lock (deep_records.rs)
                 match shared.write_records_natively(std::path::Path::new(&args.project_db), function.id, scope) {
                     Ok(()) => {
-                        if rom_native && native_improvements_enabled() {
+                        if rom_native && args.improvement_agent.is_some() && native_improvements_enabled() {
                             let emit_out = Arc::clone(out);
                             let fid = function.id;
                             shared.enable_native_improvements(
