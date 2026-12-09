@@ -63,6 +63,31 @@ def _report(net,slug):
     return proj,store,saved,report
 
 
+def _scan_log():
+    from .agents import start_progress
+    current_log=start_progress.get()
+    if current_log is not None and hasattr(current_log,'check_cancel') and hasattr(current_log,'progress'):
+        return current_log
+    def log(message):
+        if current_log is not None:current_log(message)
+    log.progress=lambda value:None
+    log.check_cancel=lambda:None
+    log.cancel_event=threading.Event()
+    return log
+
+
+def _ensure_report(net,slug):
+    proj,store=_store(net,slug);saved=rom_explorer._read(net,proj);report=saved['report']
+    if not report or report['revision']!=rom_explorer._revision(net,proj):
+        scan_log=_scan_log()
+        scan_log('Scanning the ROM image to build the current map before discovering assets…')
+        rom_explorer.run(net,slug,scan_log)
+        saved=rom_explorer._read(net,proj);report=saved['report']
+        if not report or report['revision']!=rom_explorer._revision(net,proj):
+            raise NetworkError('The project changed again while scanning the ROM image. Try starting discovery again.')
+    return proj,store,saved,report
+
+
 def _run(store,identity):
     row=store.one('SELECT * FROM asset_runs WHERE id=?',identity)
     if not row:raise NetworkError('This discovery run no longer exists. Refresh ROM Explorer.')
@@ -99,11 +124,19 @@ def _complete(store,run):
 @current
 def prepare(net,slug,value=None,identity='',resume=False):
     """A project has one active pass; repeated starts attach instead of duplicating it."""
-    proj,store,saved,report=_report(net,slug)
+    if identity:
+        proj,store=_store(net,slug)
+        run=_run(store,identity)
+        if run['project_id']!=proj['id']:raise NetworkError('Choose a discovery pass from this project.')
+    proj,store,saved,report=_ensure_report(net,slug)
     try:selected=_scope(report,value or {'mode':'unknown'})
     except AssetError as exc:raise NetworkError(str(exc)) from None
     listing=rom_explorer.listing(net,slug)
     with store.tx() as db:
+        if not identity:
+            for row in db.execute("SELECT id FROM asset_runs WHERE state IN ('active','paused') AND project_id=? AND (image_hash!=? OR revision!=?)",(proj['id'],report['image_hash'],report['revision'])).fetchall():
+                _park(store,row['id'],reason='The image or imported layout changed; starting a fresh discovery pass.')
+            db.execute("UPDATE asset_runs SET state='stale',updated=? WHERE state IN ('active','paused') AND project_id=? AND (image_hash!=? OR revision!=?)",(time.time(),proj['id'],report['image_hash'],report['revision']))
         active=db.execute("SELECT * FROM asset_runs WHERE state='active' AND project_id=? ORDER BY created DESC LIMIT 1",(proj['id'],)).fetchone()
         if identity:
             run=_run(store,identity);_fresh(run,report)

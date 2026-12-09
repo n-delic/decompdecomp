@@ -765,10 +765,10 @@ async function startAgents(a, model, count, btn, extra = {}, models = []) {
       }
     }
     if(LZ.task==='assets' && !replacement){
-      const scope=LZ.assetSlug===slug?LZ.assetScope:{mode:'unknown'};
-      let run=LZ.assetSlug===slug?LZ.assetRun:'';
-      if(!run){const prepared=await api('/api/rom-explorer/discovery',{method:'POST',body:{slug,action:'prepare',scope}});run=prepared.run;}
-      options.asset_run=run;options.asset_scope=scope;
+      const scope=LZ.assetSlug===slug&&LZ.assetScope?LZ.assetScope:{mode:'unknown'};
+      const run=LZ.assetSlug===slug?LZ.assetRun||'':'';
+      if(run)options.asset_run=run;
+      options.asset_scope=scope;
     }
     if (!LZ.task && LZ.automaticAssignment) options.automatic_assignment = true;
     if (!LZ.task && LZ.focusNearMatches) options.focus_near_matches = true;
@@ -796,7 +796,7 @@ async function startAgents(a, model, count, btn, extra = {}, models = []) {
     if (S.slug === slug) hideLaunch();
     const total = LZ.multiple ? models.length * count : count;
     toast(replacement ? "Agent replaced. The original history and saved work are kept." : `${esc(a.uses_endpoints ? "Your API model" : a.name)}: ${total} ${total === 1 ? "agent is" : "agents are"} starting. ${LZ.task === "readable" ? "Matched functions get real names, types and a comment, one by one" : LZ.task === "globals" ? "Globals get real names, C types and descriptions in the Globals tab" : LZ.task === "playthrough" ? "Verified controller milestones save to build/playthrough/script.json" : LZ.task==="assets" ? "Review discoveries in ROM Explorer" : LZ.task==="data" ? "Port readiness counts the data in C" : LZ.task==="port" ? "Port readiness counts what still doesn't build for a PC" : LZ.task==="boot" ? "Porting → Dev boot shows the recipe once a run proves it" : "Watch the map fill in"}; Agents says what each one does.`, "match");
-    if(LZ.task==='assets'&&S.slug===slug&&S.tab==='rom')loadAssetAgents();
+    if(LZ.task==='assets'&&S.slug===slug&&S.tab==='rom'){loadAssetAgents();if(typeof loadRomExplorer==='function'&&(!romView().report||romView().report.stale))loadRomExplorer();}
     LZ.automaticAssignment = false;
   LZ.focusNearMatches = false;
     LZ.focusNearMatches = false;
@@ -1203,6 +1203,9 @@ function hideLaunch(back = false) {
   $("launchPop").hidden = true;
   LZ.automaticAssignment = false;
   LZ.replacement = null;
+  LZ.assetRun = '';
+  LZ.assetSlug = '';
+  LZ.assetScope = null;
   $("phStart").setAttribute("aria-expanded", "false");
   if (back) $("phStart").focus();
 }

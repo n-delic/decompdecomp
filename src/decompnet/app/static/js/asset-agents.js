@@ -25,10 +25,10 @@ function renderAssetAgents(view=assetAgentView()){
   const state=view.state;if(!state)return;const run=state.run;
   $('assetAgentContext').textContent=`— ${view.creating?'Creating agents · ':run?.state==='active'?'Discovery active · ':''}${state.pending||0} proposals awaiting review`;
   const workers=state.workers||[],live=workers.filter(w=>['starting','working','waiting'].includes(w.state));
-  $('assetAgentStatus').textContent=run?`${run.done} of ${run.total} regions processed · ${run.counts.submitted||0} proposals · ${run.counts.skipped||0} unresolved · ${(run.counts.claimed||0)+(run.counts.review_claimed||0)} claimed · ${run.counts.review_queued||0} awaiting a different worker’s review · ${live.length} workers running · ${run.state}${run.state==='active'&&!live.length?' — choose agents to continue this queue':''}`:'No discovery pass yet. Choose a scope, then choose agents.';if(!state.ready)$('assetAgentStatus').textContent+=' Finish the current ROM Explorer scan to enable discovery.';
+  $('assetAgentStatus').textContent=run?`${run.done} of ${run.total} regions processed · ${run.counts.submitted||0} proposals · ${run.counts.skipped||0} unresolved · ${(run.counts.claimed||0)+(run.counts.review_claimed||0)} claimed · ${run.counts.review_queued||0} awaiting a different worker’s review · ${live.length} workers running · ${run.state}${run.state==='active'&&!live.length?' — choose agents to continue this queue':''}`:'No discovery pass yet. Choose a scope, then choose agents.';if(!state.ready)$('assetAgentStatus').textContent+=' Starting discovery will update the ROM scan automatically.';
   const bar=$('assetAgentBar');bar.hidden=!run;bar.setAttribute('aria-valuemax',run?.total||1);bar.setAttribute('aria-valuenow',run?.done||0);bar.querySelector('i').style.width=`${run?run.done/Math.max(1,run.total)*100:0}%`;
   $('assetAgentStop').hidden=run?.state!=='active'&&!view.creating;$('assetAgentStop').disabled=view.busy;$('assetAgentStop').textContent=view.stopping?'Stopping…':'Stop discovery';
-  $('assetAgentStart').disabled=view.busy||!!view.creating||!state.ready;$('assetAgentStart').textContent=run?.state==='paused'&&!view.newPass?'Resume with agents':run?.state==='active'?'Add discovery agents':'Discover assets';
+  $('assetAgentStart').disabled=view.busy||!!view.creating;$('assetAgentStart').textContent=run?.state==='paused'&&!view.newPass?'Resume with agents':run?.state==='active'?'Add discovery agents':'Discover assets';
   if(run?.state==='active')view.newPass=false;
   $('assetAgentNewPass').hidden=run?.state!=='paused'||!!view.newPass;$('assetAgentNewPass').disabled=view.busy;
   const locked=!!view.creating||run?.state==='active'||run?.state==='paused'&&!view.newPass;if(locked&&run)view.scope=run.scope;
@@ -47,10 +47,12 @@ async function chooseAssetAgents(){
   const slug=S.slug,view=assetAgentView(slug);if(view.busy||view.creating)return;view.busy=true;
   const work=assetAgentLog(view,true),finish=beginWork(work,'Preparing discovery queue',[],'Discovery queue ready. Choose a model and start its agents.');showJobError(work,'');renderAssetAgents(view);
   try{
+    const wasReady=!!view.state?.ready;
     if(view.scope.mode==='range'){view.scope={...view.scope,start:$('assetAgentStartOffset').value,end:$('assetAgentEndOffset').value};}if(view.scope.mode==='function')view.scope.function=$('assetAgentFunction').value;
     const run=view.state?.run,resume=run?.state==='paused'&&!view.newPass;
     const result=await api('/api/rom-explorer/discovery',{method:'POST',body:{slug,action:resume?'resume':'prepare',run:resume||run?.state==='active'?run.id:'',scope:view.scope}});
     if(S.slug!==slug||S.tab!=='rom')return;
+    if(!wasReady&&typeof loadRomExplorer==='function')loadRomExplorer();
     LZ.task='assets';LZ.assetSlug=slug;LZ.assetRun=result.run;LZ.assetScope=view.scope;showLaunch();
   }catch(error){if(S.slug===slug&&S.tab==='rom')showJobError(work,error.message);}
   finally{view.busy=false;finish();if(S.slug===slug&&S.tab==='rom'){renderAssetAgents(view);loadAssetAgents();}}

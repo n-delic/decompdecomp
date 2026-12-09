@@ -454,3 +454,32 @@ def test_real_mcp_startup_checks_the_authenticated_tasks_tools(discovered,monkey
         finally:
             server.should_exit=True;thread.join(timeout=5)
             assert not thread.is_alive()
+
+
+def test_prepare_and_configure_scan_rom_automatically_when_missing_or_stale(project,tmp_path,monkeypatch):  # noqa: F811
+    from decompnet.app import agents
+    from tests.test_agents import URL, _no_agent_settings
+    net,pid,root=project
+    assert not discovery.status(net,'game')['ready']
+    first=discovery.prepare(net,'game',{'mode':'range','start':8,'end':128})
+    state=discovery.status(net,'game')
+    assert state['ready'] and state['run']['id']==first and state['run']['state']=='active'
+    # Changing symbols makes the saved ROM map stale; starting a fresh pass rescans and retires the stale run.
+    with net.project_store(pid).tx() as db:
+        db.execute("INSERT INTO symbols(project_id,name,address,size,kind) VALUES(?,?,?,?,?)",(pid,'extra_sym',0x80000100,4,'data'))
+    assert not discovery.status(net,'game')['ready']
+    _no_agent_settings(monkeypatch)
+    monkeypatch.setattr(agents.Manager,'_launch',lambda *a:None)
+    manager=agents.Manager(net,tmp_path,URL)
+    lines=[]
+    token=agents.start_progress.set(lines.append)
+    try:
+        ids=manager.start('codex','game',options={'task':'assets','asset_scope':{'mode':'range','start':8,'end':128}})
+    finally:
+        agents.start_progress.reset(token)
+    assert len(ids)==1
+    worker=manager.sessions[ids[0]]
+    assert worker.options['asset_run']!=first
+    assert any('Scanning the ROM image' in line for line in lines)
+    assert discovery.status(net,'game')['ready']
+    assert net.project_store(pid).one('SELECT state FROM asset_runs WHERE id=?',first)['state']=='stale'
