@@ -21,6 +21,9 @@ class TranscriptStore(Store):
         if self.repair_archive is not None:self.conn.repair_archive = self.repair_archive
         self.header_codec = Codec()
         self.header_codec.register(self.conn)
+        if not self.require_existing:
+            if self.conn.execute('PRAGMA page_count').fetchone()[0] == 0:
+                self.conn.execute('PRAGMA auto_vacuum=INCREMENTAL').close()
         self.conn.execute('PRAGMA journal_mode=WAL')
         self.conn.execute(f'PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}')
         self.conn.execute('PRAGMA foreign_keys=ON')

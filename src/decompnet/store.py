@@ -622,6 +622,9 @@ class Store:
         from .header_storage import Codec
         self.header_codec = Codec()
         self.header_codec.register(self.conn)
+        if not self.require_existing and self.project_namespace is not None:
+            if self.conn.execute("PRAGMA page_count").fetchone()[0] == 0:
+                self.conn.execute("PRAGMA auto_vacuum=INCREMENTAL").close()
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute(f"PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES}")
         self.conn.execute("PRAGMA foreign_keys=ON")

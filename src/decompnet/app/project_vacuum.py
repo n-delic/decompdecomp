@@ -28,6 +28,8 @@ MIN_FREE_BYTES = 4 * 1024 * 1024
 MIN_FREE_RATIO = 0.05
 LARGE_FREE_BYTES = 64 * 1024 * 1024
 MIN_WAL_BYTES = 16 * 1024 * 1024
+INCREMENTAL_PAGES = 256
+AUTO_VACUUM_INCREMENTAL = 2
 PROGRESS_STEPS = 5000
 ACTIVE_CHECK_SECONDS = 0.05
 
@@ -100,6 +102,39 @@ def candidates(net) -> list[dict]:
     return found
 
 
+def checkpoint_open(net) -> int:
+    """Fast, non-blocking WAL truncate checkpoint for currently open project databases on shutdown."""
+    files = getattr(net, "_project_files", None)
+    if files is None:
+        return 0
+    with files.lock:
+        open_stores = list(files.opened.values())
+    stores = list(open_stores)
+    svc = net.__dict__.get("_transcript_service")
+    if svc is not None and open_stores:
+        with svc.lock:
+            for op_store in open_stores:
+                tx = svc.stores.get(op_store)
+                if tx is not None:
+                    stores.append(tx.store)
+    checkpointed = 0
+    for store in dict.fromkeys(stores):
+        try:
+            with store.writer_gate.hold(blocking=False) as held:
+                if not held:
+                    continue
+                if not store.lock.acquire(blocking=False):
+                    continue
+                try:
+                    store.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").close()
+                    checkpointed += 1
+                finally:
+                    store.lock.release()
+        except (sqlite3.Error, OSError) as error:
+            log.debug("Skipping shutdown WAL checkpoint for %s: %s", getattr(store, "path", "?"), error)
+    return checkpointed
+
+
 class ProjectVacuum:
     """Low-priority background worker that vacuums closed projects starting with the largest."""
 
@@ -143,6 +178,9 @@ class ProjectVacuum:
         if self.thread is not None and self.thread.is_alive():
             self.thread.join(timeout=timeout)
 
+    def checkpoint_open(self) -> int:
+        return checkpoint_open(self.net)
+
     def _storage_job_running(self) -> bool:
         if self.jobs is None:
             return False
@@ -184,12 +222,61 @@ class ProjectVacuum:
             return True
         return allocated_bytes > 0 and (free_bytes / allocated_bytes) >= self.min_free_ratio
 
+    def _incremental_vacuum(self, conn: sqlite3.Connection, slug: str, kind: str, path: Path) -> dict:
+        before = _disk_bytes(path)
+        interrupted = False
+        reclaimed_pages = 0
+        with thread_status.step(f"Reclaiming space in {slug}", project=slug):
+            previous = conn.execute("PRAGMA freelist_count").fetchone()[0]
+            while previous > 0:
+                if self._should_abort(slug):
+                    interrupted = True
+                    break
+                conn.execute(f"PRAGMA incremental_vacuum({INCREMENTAL_PAGES})").close()
+                current = conn.execute("PRAGMA freelist_count").fetchone()[0]
+                if current >= previous:
+                    break
+                reclaimed_pages += previous - current
+                previous = current
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").close()
+        after = _disk_bytes(path)
+        reclaimed = max(0, before - after)
+        if interrupted:
+            log.info(
+                "Paused incremental vacuum of %s (%s) after freeing %d pages (%.1f MiB reclaimed)",
+                slug,
+                kind,
+                reclaimed_pages,
+                reclaimed / 1048576,
+            )
+        else:
+            log.info(
+                "Background incremental vacuum of %s (%s): reclaimed %.1f MiB (%.1f MiB -> %.1f MiB)",
+                slug,
+                kind,
+                reclaimed / 1048576,
+                before / 1048576,
+                after / 1048576,
+            )
+        return {
+            "slug": slug,
+            "kind": kind,
+            "vacuumed": reclaimed_pages > 0 and not interrupted,
+            "incremental": True,
+            "interrupted": interrupted,
+            "reclaimed_pages": reclaimed_pages,
+            "before_bytes": before,
+            "after_bytes": after,
+            "reclaimed_bytes": reclaimed,
+        }
+
     def _run_on_connection(self, conn: sqlite3.Connection, slug: str, kind: str, path: Path) -> dict:
         if self._should_abort(slug):
             return {"slug": slug, "kind": kind, "vacuumed": False, "interrupted": True}
         page_size = conn.execute("PRAGMA page_size").fetchone()[0]
         page_count = conn.execute("PRAGMA page_count").fetchone()[0]
         freelist_count = conn.execute("PRAGMA freelist_count").fetchone()[0]
+        auto_vacuum = conn.execute("PRAGMA auto_vacuum").fetchone()[0]
         allocated_bytes = page_size * page_count
         free_bytes = page_size * freelist_count
         wal_path = Path(str(path) + "-wal")
@@ -198,7 +285,10 @@ class ProjectVacuum:
         except OSError:
             wal_bytes = 0
 
-        if not self._needs_vacuum(allocated_bytes, free_bytes):
+        if auto_vacuum == AUTO_VACUUM_INCREMENTAL and free_bytes >= self.min_free_bytes:
+            return self._incremental_vacuum(conn, slug, kind, path)
+
+        if auto_vacuum == AUTO_VACUUM_INCREMENTAL or not self._needs_vacuum(allocated_bytes, free_bytes):
             if wal_bytes >= self.min_wal_bytes:
                 before = _disk_bytes(path)
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").close()
@@ -243,6 +333,9 @@ class ProjectVacuum:
         with thread_status.step(f"Vacuuming {slug}", project=slug):
             conn.set_progress_handler(progress, PROGRESS_STEPS)
             try:
+                # Enable incremental auto-vacuum for free while VACUUM rewrites the database so future
+                # space reclamation runs in bounded incremental chunks instead of full rewrites.
+                conn.execute("PRAGMA auto_vacuum=INCREMENTAL").close()
                 conn.execute("VACUUM")
             except sqlite3.OperationalError as error:
                 if interrupted[0]:
@@ -303,13 +396,10 @@ class ProjectVacuum:
                             return {"slug": slug, "kind": kind, "vacuumed": False, "skipped": "busy"}
                         try:
                             result = self._run_on_connection(open_store.conn, slug, kind, path)
-                            if result.get("vacuumed"):
-                                try:
-                                    open_store.conn.execute("PRAGMA shrink_memory").close()
-                                except sqlite3.Error:
-                                    pass
                         finally:
                             open_store.lock.release()
+                        if result.get("vacuumed") and hasattr(open_store, "trim_idle"):
+                            open_store.trim_idle()
                 else:
                     with WriterGate(path).hold(blocking=False) as held:
                         if not held:

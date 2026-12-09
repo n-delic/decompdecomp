@@ -132,6 +132,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         else:
             status.note('Deferring final progress-folder sync until restart because agent recovery cleanup did not finish. '
                         'Already committed matches, drafts and notes remain in the database.')
+        if getattr(net,'project_vacuum',None):
+            bounded('Checkpointing open project databases',lambda _:net.project_vacuum.checkpoint_open(),5)
 
     shutdown_lock=threading.Lock()
 
