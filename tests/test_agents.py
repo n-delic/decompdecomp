@@ -265,8 +265,10 @@ def test_omp_sessions_read_only_through_decomp_and_write_no_secret_to_argv(tmp_p
     assert stdin == m.prompt(s) and not any("line one" in arg for arg in cmd)
     assert cmd[:3] == [cmd[0], "-p", "--mode"] and cmd[cmd.index("--mode") + 1] == "json"
     for flag in ("--no-session", "--no-extensions", "--no-skills", "--no-rules", "--no-context-files", "--no-lsp",
-                 "--no-tools", "--no-title"):
+                 "--no-title"):
         assert flag in cmd, flag
+    # --tools "" gives no built-in tool but keeps MCP loaded: --no-tools would drop the app's own server too
+    assert "--no-tools" not in cmd and cmd[cmd.index("--tools") + 1] == ""
     assert cmd[cmd.index("--model") + 1] == "opencode-go/deepseek-v4.1-flash"
     assert cmd[cmd.index("--thinking") + 1] == "high"
     assert not any("tok" in arg for arg in cmd)
