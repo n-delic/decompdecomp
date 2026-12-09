@@ -82,7 +82,7 @@ void port_render_rdp_list(const uint8_t *cmds, size_t bytes); /* render.c: a lis
 
 /* ---------------------------------------------------------------- the game's functions by address */
 
-typedef struct { unsigned address; void *func; } PortFunc;
+typedef struct { unsigned address; unsigned w0, w1; void *func; } PortFunc;
 extern const PortFunc port_funcs[];
 extern const unsigned port_func_count;
 void port_trace(void);
@@ -178,7 +178,15 @@ void *port_func_as(uint32_t address, const char *type) {
             unsigned mid = (lo + hi) / 2;
             if (port_funcs[mid].address < names[k]) lo = mid + 1; else hi = mid;
         }
-        if (lo < port_func_count && port_funcs[lo].address == names[k]) return port_funcs[lo].func;
+        if (lo < port_func_count && port_funcs[lo].address == names[k]) {
+            const PortFunc *pf = &port_funcs[lo];
+            /* Guard against overlays loaded at the same VRAM: if the entry recorded its first two ROM instruction
+               words and RAM at `address` holds a different overlay's words, fall through to the MIPS interpreter. */
+            if ((!pf->w0 && !pf->w1)
+                || (M && address >= 0x80000000u && address < 0x807FFFF8u
+                    && be32(address) == pf->w0 && be32(address + 4) == pf->w1))
+                return pf->func;
+        }
     }
     void *recompiled = port_recomp_pointer(address); /* a function with no C yet, run as recompiled C */
     if (recompiled) return recompiled;

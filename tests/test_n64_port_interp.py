@@ -848,3 +848,18 @@ def test_overlay_code_word_guard_emits_rom_words(tmp_path):
     )
     assert counts["game"] == 1
     assert "{0x80120C10u, 0x27BDFFE0u, 0xAFBF001Cu, C_80120C10}" in text
+
+
+def test_function_table_emits_rom_words_for_overlay_guard(tmp_path):
+    """build.function_table records the first two ROM words per function so host.c's port_func_as refuses to jump
+    into another overlay's compiled C when an overlay is swapped in at that VRAM address."""
+    from decompnet.port.wasm import build
+
+    rom = tmp_path / "rom.z64"
+    rom.write_bytes(b"\x00" * 0x200 + bytes.fromhex("27BDFFD8AFBF0024"))
+    header = "/* export: 'spawnScaledHudSprite' */\nvoid w2c_game_spawnScaledHudSprite(w2c_game*);\n"
+    text = build.function_table(
+        header, ["spawnScaledHudSprite 0x8011FDA0 func"],
+        code_offsets={"image": str(rom), "offsets": {"spawnScaledHudSprite": 0x200}},
+    )
+    assert "{0x8011FDA0u, 0x27BDFFD8u, 0xAFBF0024u, (void *)port_v_w2c_game_spawnScaledHudSprite}" in text

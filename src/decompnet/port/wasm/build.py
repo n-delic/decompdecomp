@@ -32,6 +32,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -1118,7 +1119,7 @@ def idle_random_address(fixed: list[str], name: str | None = None) -> int:
     return 0
 
 
-def function_table(header: str, fixed: list[str], idle_random: str | None = None) -> str:
+def function_table(header: str, fixed: list[str], idle_random: str | None = None, *, code_offsets: dict | None = None) -> str:
     """funcs.c: the game's functions by console address, sorted, for calls through pointers (the host's port_func).
     A function the C declares void is listed through a wrapper that returns the $v0 word (adapt.py): called through
     a pointer for its value, it gives what its last call left there, as on the console (a racing game's heap calls
@@ -1129,6 +1130,18 @@ def function_table(header: str, fixed: list[str], idle_random: str | None = None
         n, a, k = row.split()
         if k == "func":
             where[n] = int(a, 16)
+    rom_offsets = (code_offsets or {}).get("offsets") or {}
+    rom_image_path = Path(code_offsets["image"]) if (code_offsets or {}).get("image") else None
+    rom_bytes = rom_image_path.read_bytes() if rom_image_path and rom_image_path.is_file() else b""
+
+    def _code_words(fn_name: str) -> tuple[int, int]:
+        if not rom_bytes:
+            return 0, 0
+        off = rom_offsets.get(fn_name)
+        if off is None or off < 0 or off + 8 > len(rom_bytes):
+            return 0, 0
+        return struct.unpack_from(">2I", rom_bytes, off)
+
     entries, wrappers, invokers = [], [], []
     for m in re.finditer(r"/\* export: '([^']+)' \*/\n(\w+) (w2c_game_\w+)\(w2c_game\*([^)]*)\);", header):
         name, ret, c, params = m.groups()
@@ -1144,13 +1157,14 @@ def function_table(header: str, fixed: list[str], idle_random: str | None = None
             wrappers.append(f"static u32 port_v_{c}(w2c_game* g{args}) {{ {c}(g"
                             + "".join(f", a{i}" for i in range(len(types))) + "); return port_v0(g); }")
             c = f"port_v_{c}"
-        entries.append((address, c, name))
+        w0, w1 = _code_words(name)
+        entries.append((address, w0, w1, c, name))
     entries.sort()
     lines = ['#include "game.h"', "/* The game's functions by their console address (generated). */",
-             "typedef struct { unsigned address; void *func; } PortFunc;",
+             "typedef struct { unsigned address; unsigned w0, w1; void *func; } PortFunc;",
              "static u32 port_v0(w2c_game* g) { u32 v; __builtin_memcpy(&v, g->w2c_memory.data + "
              f"0x{REGS + 16:X}u, 4); return __builtin_bswap32(v); }}", *wrappers, "const PortFunc port_funcs[] = {"]
-    lines += [f"    {{0x{a:08X}u, (void *){c}}}, /* {n} */" for a, c, n in entries]
+    lines += [f"    {{0x{a:08X}u, 0x{w0:08X}u, 0x{w1:08X}u, (void *){c}}}, /* {n} */" for a, w0, w1, c, n in entries]
     lines += ["};", f"const unsigned port_func_count = {len(entries)};",
               f"const unsigned port_idle_random_address = 0x{idle_random_address(fixed, idle_random):08X}u; "
               f"/* {IDLE_RANDOM}, or 0 */"]
@@ -1551,7 +1565,8 @@ def _build(repo: Path, *, console: str, log, steps, leave_out, universal: bool =
         raise NetworkError(f"making memory big-endian failed: {done.stderr.strip()[-400:]}")
     loop_safe_points(fresh)
     _sync(fresh, out / "c")  # only the parts that changed are compiled again
-    _write(out / "funcs.c", function_table((out / "c" / "game.h").read_text(encoding="utf-8"), fixed, idle_random))
+    _write(out / "funcs.c", function_table((out / "c" / "game.h").read_text(encoding="utf-8"), fixed, idle_random,
+                                           code_offsets=code_offsets))
     recompiled = []
     if recomp and Path(recomp["folder"], "recomp.json").is_file():  # recompiled C for the functions with no C yet
         from . import recomp as recomp_c
