@@ -577,6 +577,14 @@ def test_freeze_surfaces_deduplicated_port_stderr_tail(project):
     assert "running: thread 38 (×2)" in res["text"]
     assert "atos -o game" not in res["text"]
 
+
+def test_setup_route_preserves_playthrough_options():
+    from pathlib import Path
+    setup_src = (Path(__file__).resolve().parents[1] / "src/decompnet/app/routes/setup.py").read_text(encoding="utf-8")
+    for key in ('"playthrough_id"', '"playthrough_new_name"', '"playthrough_base_id"'):
+        assert key in setup_src
+    assert "NEVER pause to ask the user a question" in playthrough_agents.PROMPT
+
 def _menu_game(press_vi_by_script=None):
     """A fake game: gGameMode becomes 1 at VI 130 once START is held at VI 100 (any script that has it)."""
     def run(inputs, points):
