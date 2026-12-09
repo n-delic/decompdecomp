@@ -1312,6 +1312,7 @@ void port_live_app(const char *argv0); /* live.c: an exported app's settings, wh
 const char *port_live_rom(void);        /* live.c: the ROM the player chooses in the window */
 static void script_input(void);
 static int live_took_over;
+static unsigned long fast_forward_until;
 static FILE *rec_file;
 static int rec_checked;
 static const struct { const char *name; uint16_t bit; } pad_names[] = {
@@ -1330,7 +1331,22 @@ int port_input_recording_state(void) {
     rec_init();
     if (!rec_file) return 0;
     const char *s = getenv("PORT_INPUT");
-    return (!live_took_over && s && *s) ? 1 : 2;
+    return (!live_took_over && ((s && *s) || (fast_forward_until && vi_count < fast_forward_until))) ? 1 : 2;
+}
+
+void port_pad_now(uint16_t *b, int8_t *x, int8_t *y) {
+    if (b) *b = buttons;
+    if (x) *x = stick_x;
+    if (y) *y = stick_y;
+}
+
+unsigned long port_fast_forward_target(void) {
+    return (!live_took_over && fast_forward_until && vi_count < fast_forward_until) ? fast_forward_until : 0;
+}
+
+const char *port_input_script_text(void) {
+    const char *s = getenv("PORT_INPUT");
+    return s ? s : "";
 }
 
 static void format_pad_state(char *buf, size_t cap, uint16_t b, int8_t sx, int8_t sy) {
@@ -2549,6 +2565,10 @@ static void wait_retrace(void) {
         vsub = 0;
         return;
     }
+    if (!vtime && fast_forward_until && vi_count < fast_forward_until && !live_took_over) {
+        vtime_idle(20000, 0);
+        return;
+    }
     uint64_t deadline = monotonic_us() + (unsigned)retrace_us();
     uint64_t time;
     while ((time = monotonic_us()) < deadline) {
@@ -2714,6 +2734,7 @@ int main(int argc, char **argv) {
     if (getenv("PORT_VERBOSE")) verbose = atoi(getenv("PORT_VERBOSE"));
     clock_gettime(CLOCK_MONOTONIC, &start);
     vtime = getenv("PORT_VTIME") && atoi(getenv("PORT_VTIME")) != 0;
+    if (getenv("PORT_FAST_FORWARD_UNTIL")) fast_forward_until = strtoul(getenv("PORT_FAST_FORWARD_UNTIL"), NULL, 10);
     vnext_us = (unsigned)retrace_us();
     if (vtime && getenv("PORT_VTIME_TRACE")) vtrace_load(getenv("PORT_VTIME_TRACE"));
     wasm_rt_init();

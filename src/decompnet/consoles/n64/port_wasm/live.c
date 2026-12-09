@@ -74,15 +74,23 @@ static unsigned long long ring_end; /* frames written so far */
 static uint32_t ring_hz = 22050;
 __attribute__((weak)) unsigned long port_vi_now(void) { return 0; }
 __attribute__((weak)) int port_input_recording_state(void) { return 0; }
+__attribute__((weak)) void port_pad_now(uint16_t *b, int8_t *x, int8_t *y) {
+    if (b) *b = 0; if (x) *x = 0; if (y) *y = 0;
+}
+__attribute__((weak)) unsigned long port_fast_forward_target(void) { return 0; }
+__attribute__((weak)) const char *port_input_script_text(void) { return ""; }
 
 static const char page[] =
     "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width'>"
     "<title>Port</title><style>html,body{margin:0;height:100%;background:#111;color:#bbb;font:13px system-ui}"
-    "canvas{display:block;margin:12px auto;width:min(96vw,calc((100vh - 90px)*4/3));image-rendering:pixelated;"
-    "background:#000}canvas:fullscreen{width:auto;height:100vh;margin:auto;object-fit:contain}"
-    "p{text-align:center;margin:4px}</style></head><body><canvas id=c width=320 height=240></canvas>"
+    "canvas#c{display:block;margin:8px auto 6px;width:min(96vw,calc((100vh - 168px)*4/3));image-rendering:pixelated;"
+    "background:#000}canvas#c:fullscreen{width:auto;height:100vh;margin:auto;object-fit:contain}"
+    "canvas#ddr{display:block;margin:4px auto;width:min(96vw,760px);height:84px;background:#0a0d14;border:1px solid #263042;border-radius:8px}"
+    "p{text-align:center;margin:3px}</style></head><body><canvas id=c width=320 height=240></canvas>"
+    "<canvas id=ddr width=760 height=84></canvas>"
     "<p>Arrows steer &middot; X: A &middot; Z: B &middot; Enter: Start &middot; Space: Z &middot; Q/W: L/R &middot; "
-    "I/J/K/L: C buttons &middot; or a gamepad &middot; <button id=snd>Sound on</button> <button id=fs>Full screen</button></p><p id=rec style='color:#ff6b6b;font-weight:600;display:none'></p><p id=s></p><script>\n"
+    "I/J/K/L: C buttons &middot; or a gamepad &middot; <button id=snd>Sound on</button> <button id=fs>Full screen</button> <button id=ddrBtn>Hide inputs</button></p>"
+    "<p id=rec style='color:#ff6b6b;font-weight:600;display:none'></p><p id=s></p><script>\n"
     "const c=document.getElementById('c'),g=c.getContext('2d'),s=document.getElementById('s');let last=-1,shown=0,t0=performance.now();\n"
     "const keys={ArrowUp:0x0800,ArrowDown:0x0400,ArrowLeft:0x0200,ArrowRight:0x0100,KeyX:0x8000,KeyZ:0x4000,KeyC:0x4000,"
     "Enter:0x1000,Space:0x2000,KeyQ:0x0020,KeyW:0x0010,KeyI:0x0008,KeyK:0x0004,KeyJ:0x0002,KeyL:0x0001};\n"
@@ -116,11 +124,58 @@ static const char page[] =
     "const src=ac.createBufferSource();src.buffer=buf;src.connect(ac.destination);"
     "if(next<ac.currentTime+0.02||next>ac.currentTime+0.5)next=ac.currentTime+0.08;src.start(next);next+=n/hz;}}"
     "catch(e){}setTimeout(sound,40);}\n"
-    "const rec=document.getElementById('rec');async function recPoll(){try{const d=await (await fetch('/record-status')).json();"
-    "if(!d.state){rec.style.display='none';return;}rec.style.display='block';"
-    "rec.textContent=d.state===1?('\\u25cf Recording playthrough \\u00b7 VI '+d.vi+' (replaying existing script \\u2014 press any button to take over)'):"
-    "('\\u25cf Recording playthrough \\u00b7 VI '+d.vi+' (recording your inputs \\u2014 close window or Stop & save when done)');}catch(e){}"
-    "setTimeout(recPoll,500);}recPoll();\n"
+    "const rec=document.getElementById('rec'),ddr=document.getElementById('ddr'),dg=ddr.getContext('2d'),ddrBtn=document.getElementById('ddrBtn');\n"
+    "let ddrOn=true;ddrBtn.onclick=()=>{ddrOn=!ddrOn;ddr.style.display=ddrOn?'block':'none';ddrBtn.textContent=ddrOn?'Hide inputs':'Show inputs';};\n"
+    "const BTNS=[[0x0200,'\\u25c4',0,'#38bdf8'],[0x0800,'\\u25b2',0,'#38bdf8'],[0x0400,'\\u25bc',0,'#38bdf8'],[0x0100,'\\u25ba',0,'#38bdf8'],"
+    "[0x8000,'A',1,'#3b82f6'],[0x4000,'B',1,'#22c55e'],"
+    "[0x0002,'C\\u25c4',2,'#facc15'],[0x0008,'C\\u25b2',2,'#facc15'],[0x0004,'C\\u25bc',2,'#facc15'],[0x0001,'C\\u25ba',2,'#facc15'],"
+    "[0x1000,'START',3,'#ef4444'],[0x2000,'Z',3,'#a855f7'],[0x0020,'L',3,'#cbd5e1'],[0x0010,'R',3,'#cbd5e1']];\n"
+    "const NM={A:0x8000,B:0x4000,Z:0x2000,START:0x1000,UP:0x0800,DOWN:0x0400,LEFT:0x0200,RIGHT:0x0100,L:0x0020,R:0x0010,CU:0x0008,CD:0x0004,CL:0x0002,CR:0x0001};\n"
+    "let scriptNotes=[],curState={state:0,vi:0,b:0,x:0,y:0,ff:0},hist=[],lastVi=-1;\n"
+    "fetch('/script').then(r=>r.text()).then(txt=>{\n"
+    "  if(!txt.trim())return;\n"
+    "  const evs=[];for(const part of txt.split(',')){const i=part.indexOf(':');if(i<1)continue;const vi=parseInt(part.slice(0,i),10);if(isNaN(vi))continue;\n"
+    "    let b=0,sx=0,sy=0;for(const t of part.slice(i+1).split('+')){if(t.startsWith('SX='))sx=parseInt(t.slice(3),10)||0;else if(t.startsWith('SY='))sy=parseInt(t.slice(3),10)||0;else if(NM[t])b|=NM[t];}\n"
+    "    if(sx<-25)b|=0x0200;if(sx>25)b|=0x0100;if(sy>25)b|=0x0800;if(sy<-25)b|=0x0400;evs.push({vi,b});}\n"
+    "  for(let i=0;i<evs.length;i++){const e=evs[i],end=i+1<evs.length?evs[i+1].vi:e.vi+15;if(e.b)scriptNotes.push({start:e.vi,end,b:e.b});}\n"
+    "}).catch(()=>{});\n"
+    "function activeMask(st){let b=st.b|0;if(st.x<-25)b|=0x0200;if(st.x>25)b|=0x0100;if(st.y>25)b|=0x0800;if(st.y<-25)b|=0x0400;return b;}\n"
+    "async function recPoll(){try{const d=await (await fetch('/record-status')).json();curState=d;\n"
+    "  const m=activeMask(d);if(d.vi!==lastVi){lastVi=d.vi;hist.push({vi:d.vi,b:m});if(hist.length>360)hist.shift();}\n"
+    "  if(!d.state){rec.style.display='none';}else{rec.style.display='block';\n"
+    "    rec.textContent=d.ff?('\\u23e9 Fast-forwarding to VI '+d.ff+' (now VI '+d.vi+') \\u2014 press any button to take over early'):\n"
+    "      d.state===1?('\\u25cf Recording playthrough \\u00b7 VI '+d.vi+' (replaying existing script \\u2014 press any button to take over)'):\n"
+    "      ('\\u25cf Recording playthrough \\u00b7 VI '+d.vi+' (recording your inputs \\u2014 close window or Stop & save when done)');}}\n"
+    "catch(e){}setTimeout(recPoll,33);}recPoll();\n"
+    "function drawPill(x,y,w,h,col,lbl,glow){\n"
+    "  dg.save();if(glow){dg.shadowColor=col;dg.shadowBlur=10;}dg.fillStyle=col;dg.beginPath();dg.roundRect(x,y,Math.max(w,22),h,4);dg.fill();\n"
+    "  dg.fillStyle='#090d14';dg.font='bold 10px system-ui';dg.textAlign='center';dg.textBaseline='middle';dg.fillText(lbl,x+Math.max(w,22)/2,y+h/2+0.5);dg.restore();}\n"
+    "function drawDdr(){if(ddrOn){const W=ddr.width,H=ddr.height,nowVi=curState.vi,mask=activeMask(curState);\n"
+    "  const hasUpcoming=curState.state!==2&&scriptNotes.some(n=>n.end>=nowVi-10);const hitX=hasUpcoming?320:W-110,pxPerVi=2.2;\n"
+    "  dg.clearRect(0,0,W,H);dg.fillStyle='#0a0d14';dg.fillRect(0,0,W,H);\n"
+    "  dg.fillStyle='#111827';dg.fillRect(0,0,W,18);\n"
+    "  dg.fillStyle='#94a3b8';dg.font='600 11px ui-monospace,monospace';dg.textAlign='left';dg.textBaseline='middle';\n"
+    "  const tag=curState.ff?'\\u23e9 FF':curState.state===2?'\\u25cf REC':curState.state===1?'\\u25b6 REPLAY':'LIVE';\n"
+    "  dg.fillStyle=curState.state===2?'#f87171':curState.ff?'#fbbf24':'#60a5fa';dg.fillText(tag+'  VI '+nowVi,8,9);\n"
+    "  const held=BTNS.filter(x=>mask&x[0]).map(x=>x[1]).join(' + ')||'\\u2014';\n"
+    "  dg.fillStyle='#e2e8f0';dg.textAlign='right';dg.fillText(held,W-8,9);\n"
+    "  const laneY=[22,38,54,70],laneLbl=['DIR','A/B','C','SYS'];\n"
+    "  for(let l=0;l<4;l++){dg.fillStyle=l%2?'#0d121d':'#0f1624';dg.fillRect(0,laneY[l]-2,W,15);\n"
+    "    dg.fillStyle='#475569';dg.font='700 9px system-ui';dg.textAlign='left';dg.fillText(laneLbl[l],6,laneY[l]+6);}\n"
+    "  for(const n of scriptNotes){if(n.end<nowVi-160||n.start>nowVi+220)continue;\n"
+    "    const x1=hitX+(n.start-nowVi)*pxPerVi,x2=hitX+(n.end-nowVi)*pxPerVi;\n"
+    "    for(const [bit,lbl,lane,col] of BTNS){if(!(n.b&bit))continue;const active=nowVi>=n.start&&nowVi<=n.end;\n"
+    "      drawPill(x1,laneY[lane]-1,Math.max(24,x2-x1),13,col,lbl,active);}}\n"
+    "  if(!hasUpcoming&&hist.length){for(const [bit,lbl,lane,col] of BTNS){let segStart=null;\n"
+    "    for(let i=0;i<=hist.length;i++){const h=hist[i],on=h&&(h.b&bit);\n"
+    "      if(on&&segStart===null)segStart=h.vi;\n"
+    "      if((!on||i===hist.length)&&segStart!==null){const endVi=h?h.vi:nowVi;\n"
+    "        const x1=hitX-(nowVi-segStart)*pxPerVi,x2=hitX-(nowVi-endVi)*pxPerVi;\n"
+    "        if(x2>34)drawPill(Math.max(34,x1),laneY[lane]-1,Math.max(24,x2-Math.max(34,x1)),13,col,lbl,endVi>=nowVi-2);\n"
+    "        segStart=null;}}}}\n"
+    "  dg.strokeStyle='#f8fafc';dg.lineWidth=2;dg.beginPath();dg.moveTo(hitX,18);dg.lineTo(hitX,H);dg.stroke();\n"
+    "  let rx=hitX+8;for(const [bit,lbl,lane,col] of BTNS){if(mask&bit){drawPill(hitX-12,laneY[lane]-1,24,13,col,lbl,true);}}\n"
+    "  void rx;}requestAnimationFrame(drawDdr);}drawDdr();\n"
     "</script></body></html>";
 
 static void reply(sock_t fd, const char *type, const void *body, size_t n) {
@@ -206,10 +261,16 @@ static void *serve(void *arg) {
             reply(fd, "application/octet-stream", copy ? (const void *)copy : "", copy ? 0x800000 : 0);
             free(copy);
         } else if (!strncmp(req, "GET /record-status", 18)) {
-            char text[96];
+            char text[160];
+            uint16_t b = 0; int8_t sx = 0, sy = 0;
+            port_pad_now(&b, &sx, &sy);
             int st = port_input_recording_state();
-            int k = snprintf(text, sizeof text, "{\"state\":%d,\"vi\":%lu}", st, port_vi_now());
+            int k = snprintf(text, sizeof text, "{\"state\":%d,\"vi\":%lu,\"b\":%u,\"x\":%d,\"y\":%d,\"ff\":%lu}",
+                             st, port_vi_now(), (unsigned)b, (int)sx, (int)sy, port_fast_forward_target());
             reply(fd, "application/json", text, (size_t)k);
+        } else if (!strncmp(req, "GET /script", 11)) {
+            const char *s = port_input_script_text();
+            reply(fd, "text/plain; charset=utf-8", s, strlen(s));
         } else if (!strncmp(req, "POST /input", 11)) {
             const char *b = strstr(req, "b="), *x = strstr(req, "x="), *y = strstr(req, "y=");
             pthread_mutex_lock(&live_lock);

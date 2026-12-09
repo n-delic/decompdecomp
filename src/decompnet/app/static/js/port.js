@@ -1668,20 +1668,54 @@ function renderPlaythrough(report) {
   }
 }
 
-function updatePlaythroughRecordForm() {
+function playthroughEndVi(pt) {
+  let maxVi = 0;
+  for (const part of String(pt?.inputs || "").split(",")) {
+    const idx = part.indexOf(":");
+    if (idx > 0) {
+      const v = parseInt(part.slice(0, idx).trim(), 10);
+      if (!Number.isNaN(v) && v > maxVi) maxVi = v;
+    }
+  }
+  for (const m of pt?.milestones || []) {
+    const v = parseInt(String(m?.vi ?? ""), 10);
+    if (!Number.isNaN(v) && v > maxVi) maxVi = v;
+  }
+  return maxVi;
+}
+
+function updatePlaythroughRecordForm(preserveStart = false) {
   const modeSel = $("portPlaythroughRecordMode"), nameIn = $("portPlaythroughRecordName"), hint = $("portPlaythroughRecordHint");
+  const presetSel = $("portPlaythroughRecordPreset"), startIn = $("portPlaythroughRecordStartVi");
   if (!modeSel || !nameIn || !hint) return;
   const isCreate = modeSel.value === "create";
   nameIn.hidden = !isCreate;
   if (isCreate) {
-    hint.textContent = "Starts from a fresh boot and records your keyboard or gamepad inputs into a new playthrough.";
-    nameIn.focus();
+    if (presetSel) presetSel.hidden = true;
+    if (startIn && !preserveStart) startIn.value = "0";
+    const sv = parseInt(startIn?.value || "0", 10) || 0;
+    hint.textContent = sv > 0
+      ? `Fast-forwards to VI ${sv}, then records your keyboard or gamepad inputs into a new playthrough.`
+      : "Starts from a fresh boot and records your keyboard or gamepad inputs into a new playthrough.";
+    if (!preserveStart) nameIn.focus();
   } else {
     const all = lastPortReport?.playthrough?.playthroughs || [];
     const cur = all.find((p) => p.id === modeSel.value);
-    hint.textContent = cur?.inputs?.trim()
-      ? "Replays the existing script from boot first; press any button to take over and extend it."
-      : "Starts from a fresh boot and records your keyboard or gamepad inputs into this playthrough.";
+    const endVi = playthroughEndVi(cur);
+    if (presetSel && !preserveStart) {
+      const opts = [`<option value="0">Start (VI 0)</option>`];
+      for (const m of cur?.milestones || []) {
+        opts.push(`<option value="${esc(String(m.vi))}">Milestone: ${esc(m.name)} (VI ${esc(String(m.vi))})</option>`);
+      }
+      if (endVi > 0) opts.push(`<option value="${endVi}" selected>End of script (VI ${endVi})</option>`);
+      presetSel.innerHTML = opts.join("");
+      presetSel.hidden = opts.length <= 1;
+      if (startIn) startIn.value = String(endVi);
+    }
+    const sv = parseInt(startIn?.value || "0", 10) || 0;
+    hint.textContent = sv > 0
+      ? `Fast-forwards and replays saved inputs up to VI ${sv}, then hands control to you (press any button earlier to take over).`
+      : "Starts from VI 0 and records your keyboard or gamepad inputs into this playthrough.";
   }
 }
 
@@ -1694,12 +1728,13 @@ function openPlaythroughRecordForm() {
   modeSel.innerHTML = opts.join("");
   nameIn.value = all.length ? "" : "Main playthrough";
   form.hidden = false;
-  updatePlaythroughRecordForm();
+  updatePlaythroughRecordForm(false);
 }
 
 async function submitPlaythroughRecordForm(e) {
   e.preventDefault();
   const slug = S.slug, modeSel = $("portPlaythroughRecordMode"), nameIn = $("portPlaythroughRecordName"), form = $("portPlaythroughRecordForm");
+  const startIn = $("portPlaythroughRecordStartVi");
   if (!slug || !modeSel) return;
   const isCreate = modeSel.value === "create";
   const name = (nameIn?.value || "").trim();
@@ -1708,7 +1743,10 @@ async function submitPlaythroughRecordForm(e) {
     nameIn?.focus();
     return;
   }
-  const recPayload = isCreate ? { mode: "create", name } : { mode: "extend", id: modeSel.value };
+  const startVi = Math.max(0, parseInt(startIn?.value || "0", 10) || 0);
+  const recPayload = isCreate
+    ? { mode: "create", name, start_vi: startVi }
+    : { mode: "extend", id: modeSel.value, start_vi: startVi };
   if (form) form.hidden = true;
   await playGame(null, false, recPayload);
 }
@@ -2389,7 +2427,9 @@ if ($("portPanel")) {
   if ($("portPlaythroughNameCancel")) $("portPlaythroughNameCancel").onclick = () => { $("portPlaythroughNameForm").hidden = true; playthroughNameMode = null; };
   if ($("portPlaythroughRecordBtn")) $("portPlaythroughRecordBtn").onclick = openPlaythroughRecordForm;
   if ($("portPlaythroughRecordStop")) $("portPlaythroughRecordStop").onclick = stopGame;
-  if ($("portPlaythroughRecordMode")) $("portPlaythroughRecordMode").onchange = updatePlaythroughRecordForm;
+  if ($("portPlaythroughRecordMode")) $("portPlaythroughRecordMode").onchange = () => updatePlaythroughRecordForm(false);
+  if ($("portPlaythroughRecordPreset")) $("portPlaythroughRecordPreset").onchange = (e) => { if ($("portPlaythroughRecordStartVi")) $("portPlaythroughRecordStartVi").value = e.target.value; updatePlaythroughRecordForm(true); };
+  if ($("portPlaythroughRecordStartVi")) $("portPlaythroughRecordStartVi").oninput = () => updatePlaythroughRecordForm(true);
   if ($("portPlaythroughRecordForm")) $("portPlaythroughRecordForm").onsubmit = submitPlaythroughRecordForm;
   if ($("portPlaythroughRecordCancel")) $("portPlaythroughRecordCancel").onclick = () => { $("portPlaythroughRecordForm").hidden = true; };
   $("portAssets").onclick = writeAssetMap;

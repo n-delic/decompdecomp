@@ -435,6 +435,14 @@ def register(app: App) -> None:
         if isinstance(rec_req, dict):
             from ...port import playthrough
             mode = str(rec_req.get("mode") or "extend").strip().lower()
+            raw_start = rec_req.get("start_vi")
+            start_explicit = raw_start not in (None, "")
+            try:
+                start_vi = int(raw_start) if start_explicit else 0
+            except (TypeError, ValueError) as exc:
+                raise NetworkError("Start VI must be an integer.") from exc
+            if start_vi < 0 or start_vi > playthrough.MAX_VI:
+                raise NetworkError(f"Start VI must be between 0 and {playthrough.MAX_VI}.")
             if mode == "create":
                 existing_list = playthrough.list_playthroughs(net, slug)
                 req_name = str(rec_req.get("name") or "").strip() or (
@@ -446,6 +454,8 @@ def register(app: App) -> None:
                     "name": created["name"],
                     "extend": False,
                     "existing_inputs": "",
+                    "start_vi": start_vi,
+                    "start_vi_explicit": start_explicit,
                 }
             elif mode == "extend":
                 pid = str(rec_req.get("id") or playthrough.DEFAULT_ID)
@@ -455,6 +465,8 @@ def register(app: App) -> None:
                     "name": existing["name"],
                     "extend": True,
                     "existing_inputs": existing.get("inputs") or "",
+                    "start_vi": start_vi,
+                    "start_vi_explicit": start_explicit,
                 }
             else:
                 raise NetworkError("record_playthrough.mode must be 'extend' or 'create'.")

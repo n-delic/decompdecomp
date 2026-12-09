@@ -86,7 +86,7 @@ def _finish_recording(slug: str, rec: dict) -> dict | None:
     try:
         return playthrough.save_recording(
             rec["net"], slug, rec["file"],
-            playthrough_id=rec["playthrough_id"], extend=rec["extend"],
+            playthrough_id=rec["playthrough_id"], extend=rec["extend"], start_vi=rec.get("start_vi", 0),
         )
     except Exception:  # noqa: BLE001
         return None
@@ -474,10 +474,14 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
     env.pop("PORT_DEV_BOOT", None)
     env.pop("PORT_INPUT", None)
     env.pop("PORT_INPUT_RECORD", None)
+    env.pop("PORT_FAST_FORWARD_UNTIL", None)
     rec_meta = None
     if record_playthrough:
+        from .. import playthrough
         rec_dir = Path(tempfile.mkdtemp(prefix=f"decomp-rec-{slug}-"))
         rec_file = rec_dir / "recording.log"
+        start_vi = max(0, int(record_playthrough.get("start_vi") or 0))
+        start_explicit = bool(record_playthrough.get("start_vi_explicit"))
         # Use fresh save files so recorded inputs replay identically from a clean boot in headless checks & agents.
         env.update(
             PORT_SAVE=str(rec_dir / "game.eep"),
@@ -486,16 +490,28 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
             PORT_INPUT_CLOCK="vi",
             PORT_INPUT_RECORD=str(rec_file),
         )
-        if record_playthrough.get("extend") and str(record_playthrough.get("existing_inputs") or "").strip():
-            env["PORT_INPUT"] = str(record_playthrough["existing_inputs"]).strip()
+        existing_inputs = str(record_playthrough.get("existing_inputs") or "").strip()
+        replay_script = ""
+        if record_playthrough.get("extend") and existing_inputs:
+            if start_explicit:
+                replay_script = playthrough.trim_inputs_before(existing_inputs, start_vi)
+            else:
+                replay_script = existing_inputs
+        if replay_script:
+            env["PORT_INPUT"] = replay_script
+        if start_vi > 0:
+            env["PORT_FAST_FORWARD_UNTIL"] = str(start_vi)
+            log(f"Recording playthrough '{record_playthrough['name']}': fast-forwarding to VI {start_vi} — take over when ready.")
+        elif replay_script:
             log(f"Recording playthrough '{record_playthrough['name']}': replaying existing script first — press any button to take over.")
         else:
-            log(f"Recording new playthrough '{record_playthrough['name']}' from VI 0.")
+            log(f"Recording playthrough '{record_playthrough['name']}' from VI 0.")
         rec_meta = {
             "net": net,
             "playthrough_id": record_playthrough["playthrough_id"],
             "name": record_playthrough["name"],
             "extend": bool(record_playthrough.get("extend")),
+            "start_vi": start_vi,
             "file": rec_file,
             "dir": rec_dir,
         }

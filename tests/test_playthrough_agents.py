@@ -466,3 +466,28 @@ def test_play_stop_with_recording_finalizes_and_cleans_up(project, tmp_path):
     assert summary is not None and summary["saved"] is True
     assert not rec_dir.exists()
     assert playthrough.read(net, "game", created["id"])["inputs"] == "600:START,615:-"
+
+
+def test_trim_inputs_before_and_start_vi_cutoff(project, tmp_path):
+    net = project
+    # Trims events at or after start_vi and releases any button still held across the boundary.
+    assert playthrough.trim_inputs_before("900:A,930:-,1200:START,1230:-", 1000) == "900:A,930:-"
+    assert playthrough.trim_inputs_before("900:A,930:-,1200:START,1230:-", 915) == "900:A,915:-"
+    assert playthrough.trim_inputs_before("900:A,930:-", 0) == ""
+
+    created = playthrough.create(net, "game", "Branch run")
+    saved = playthrough.read(net, "game", created["id"])
+    saved["inputs"] = "900:A,930:-,1500:B,1530:-"
+    saved["milestones"] = [
+        {"name": "m1", "vi": 950, "checks": []},
+        {"name": "m2", "vi": 1400, "checks": []},
+    ]
+    playthrough.store(net, "game", saved, playthrough_id=created["id"])
+
+    # Starting from VI 1000 and taking over at VI 1600 trims milestones after start_vi (1000).
+    rec = tmp_path / "rec.log"
+    rec.write_text("900:A:0\n930:-:0\n1600:START:1\n1620:-:1\n", encoding="utf-8")
+    res = playthrough.save_recording(net, "game", rec, playthrough_id=created["id"], extend=True, start_vi=1000)
+    assert res["saved"] is True
+    updated = playthrough.read(net, "game", created["id"])
+    assert [m["name"] for m in updated["milestones"]] == ["m1"]

@@ -271,6 +271,27 @@ def parse_recording(path: Path) -> dict:
     }
 
 
+def trim_inputs_before(inputs: str, start_vi: int) -> str:
+    """Keep only scripted input transitions strictly before `start_vi`, releasing held buttons at `start_vi`."""
+    if start_vi <= 0 or not str(inputs or "").strip():
+        return ""
+    kept: list[tuple[int, str]] = []
+    for raw in str(inputs).replace("\n", ",").split(","):
+        part = raw.strip()
+        if not part or ":" not in part:
+            continue
+        vi_s, tok = part.split(":", 1)
+        try:
+            vi = int(vi_s.strip())
+        except ValueError:
+            continue
+        if vi < start_vi:
+            kept.append((vi, tok.strip() or "-"))
+    if kept and kept[-1][1] != "-":
+        kept.append((start_vi, "-"))
+    return ",".join(f"{vi}:{tok}" for vi, tok in kept)
+
+
 def save_recording(
     net,
     slug: str,
@@ -278,6 +299,7 @@ def save_recording(
     *,
     playthrough_id: str = DEFAULT_ID,
     extend: bool = False,
+    start_vi: int = 0,
 ) -> dict:
     """Save a finished human play recording into a playthrough JSON (preserving prior milestones when extending)."""
     pid = _clean_id(playthrough_id)
@@ -296,7 +318,7 @@ def save_recording(
     saved["target"] = "port"
     saved["complete"] = False
     if extend and parsed["first_live_vi"] is not None:
-        cutoff = parsed["first_live_vi"]
+        cutoff = min(parsed["first_live_vi"], start_vi) if start_vi > 0 else parsed["first_live_vi"]
         saved["milestones"] = [m for m in (saved.get("milestones") or []) if int(m.get("vi") or 0) <= cutoff]
     elif not extend:
         saved["milestones"] = []
