@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import bisect
 import json
+import re
 import time
 
-from ..network import NetworkError
+from ..network import GAME_CODE, NetworkError
 from ..rom.symbols import AUTO_NAME
-from . import globals_view
+from . import global_types, globals_view
 
 TASK = "globals"
 TOOLS = frozenset({
@@ -35,15 +36,18 @@ PROMPT = (
     "to give each global a clear name, C type, and plain-English description so humans and other agents (including "
     "porting and gameplay-testing agents) know exactly which RAM variables hold game state, player data, menus, "
     "timers, flags, and tables. The game's code is private: never publish it.\n"
-    "Loop: call claim_global() to take the next most-referenced global. Its brief lists its address, current name, "
-    "type, byte preview, and the functions that reference it (with snippets from matched code). Inspect callers with "
-    "get_function, read bytes with read_data, infer struct layouts with guess_struct, or inspect runtime writes with "
-    "watch_in_emulator if needed. When you know what the variable holds, call polish_global(name, description, "
+    "Loop: call claim_global() once at the start of the session to take the highest-priority global. Its brief lists "
+    "its address, current name, type, any existing context.h declaration, nearby globals, byte preview, and the "
+    "functions that reference it (with snippets from matched code). Inspect callers with get_function, read bytes "
+    "with read_data, infer struct layouts with guess_struct, or inspect runtime writes with watch_in_emulator only "
+    "when the brief isn't already enough. When you know what the variable holds, call polish_global(name, description, "
     "new_name=..., c_type=...): a global that still has an address name (`D_...`, `gUnknown_...`, etc.) MUST be given "
     "a human-readable `new_name` (renamed across all matched functions and refused if any match breaks), `c_type` "
     "records its C type (like `s32`, `f32`, `u8[16]`, `struct Player`), and `description` states in plain English what "
-    "it stores, its units or key enum/flag values, and when it changes. If a global's purpose genuinely cannot be "
-    "determined yet, call release_global(name, note) with what you found and move on.\n"
+    "it stores, its units or key enum/flag values, and when it changes. By default, polish_global automatically claims "
+    "and returns the next global so you don't need an extra claim_global() turn (pass `claim_next=false` on your last "
+    "global of the session). If a global's purpose genuinely cannot be determined yet, call release_global(name, note) "
+    "with what you found and move on.\n"
     "Work up to {count} globals this session, then end; the app continues the queue. If claim_global says nothing is "
     "left, end the session."
 )
@@ -55,6 +59,8 @@ SCHEMA = (
 )
 SNIPPET_FUNCS = 4
 SNIPPET_LINES = 6
+NEIGHBOUR_SPAN = 0x40
+NEIGHBOUR_LIMIT = 4  # up to 4 before and 4 after
 
 
 def _project(net, slug: str):
@@ -136,16 +142,9 @@ def _candidates(net, proj) -> list[dict]:
     return list(by_addr.values())
 
 
-def ref_counts(net, proj, candidates: list[dict]) -> dict[int, int]:
-    """Number of distinct functions whose stored relocations reference each candidate global."""
-    if not candidates:
-        return {}
-    addrs = [c["address"] for c in candidates]
-    ends = [c["address"] + (c["size"] or 1) for c in candidates]
-    exact = set(addrs)
+def _count_relocs(rows, addrs: list[int], ends: list[int], exact: set[int]) -> dict[int, int]:
     counts: dict[int, int] = {}
-    store = _store(net, proj)
-    for row in store.all("SELECT relocs FROM functions WHERE project_id=? AND relocs IS NOT NULL", proj["id"]):
+    for row in rows:
         try:
             relocs = json.loads(row["relocs"] or "[]")
         except ValueError:
@@ -166,20 +165,44 @@ def ref_counts(net, proj, candidates: list[dict]) -> dict[int, int]:
     return counts
 
 
+def ref_counts(net, proj, candidates: list[dict], *, game_only: bool = False) -> dict[int, int]:
+    """Number of distinct functions whose stored relocations reference each candidate global."""
+    if not candidates:
+        return {}
+    addrs = [c["address"] for c in candidates]
+    ends = [c["address"] + (c["size"] or 1) for c in candidates]
+    exact = set(addrs)
+    store = _store(net, proj)
+    where = f"project_id=? AND relocs IS NOT NULL AND {GAME_CODE}" if game_only else "project_id=? AND relocs IS NOT NULL"
+    return _count_relocs(store.all(f"SELECT relocs FROM functions WHERE {where}", proj["id"]), addrs, ends, exact)
+
+
 def queue(net, proj) -> list[int]:
-    """Referenced unpolished global addresses, fewest failed attempts first, then most-referenced first."""
+    """Referenced unpolished global addresses, prioritizing game-code globals and unnamed (D_*) symbols first."""
     candidates = _candidates(net, proj)
     if not candidates:
         return []
-    counts = ref_counts(net, proj, candidates)
-    referenced = [c["address"] for c in candidates if counts.get(c["address"], 0) > 0]
+    game_counts = ref_counts(net, proj, candidates, game_only=True)
+    all_counts = ref_counts(net, proj, candidates, game_only=False)
+    is_auto = {c["address"]: bool(AUTO_NAME.match(c["name"])) for c in candidates}
+    referenced = [c["address"] for c in candidates if all_counts.get(c["address"], 0) > 0]
     if not referenced:
         return []
     attempts = {
         r["address"]: r["attempts"]
         for r in _store(net, proj).all("SELECT address, attempts FROM global_polish WHERE project_id=?", proj["id"])
     }
-    return sorted(referenced, key=lambda a: (attempts.get(a, 0), -counts.get(a, 0), a))
+    return sorted(
+        referenced,
+        key=lambda a: (
+            attempts.get(a, 0),
+            0 if game_counts.get(a, 0) > 0 else 1,
+            0 if is_auto.get(a, False) else 1,
+            -game_counts.get(a, 0),
+            -all_counts.get(a, 0),
+            a,
+        ),
+    )
 
 
 def left(net, slug: str) -> int:
@@ -219,6 +242,68 @@ def _snippets(store, project_id: int, names: list[str], sym_name: str, orig_name
     return out
 
 
+def _context_declarations(net, proj, sym_name: str, orig_name: str) -> list[str]:
+    """Lines in the shared context.h header that mention this global by current or D_ name."""
+    try:
+        row = net._context(proj["id"], "")
+        header = (row["header"] if row is not None else "") or ""
+    except Exception:  # noqa: BLE001 - best-effort brief enrichment
+        return []
+    if not header:
+        return []
+    needles = [n for n in dict.fromkeys((sym_name, orig_name)) if n]
+    pat = re.compile(r"\b(?:" + "|".join(re.escape(n) for n in needles) + r")\b")
+    out = []
+    for line in header.splitlines():
+        if pat.search(line):
+            out.append(line.strip())
+            if len(out) >= 4:
+                break
+    return out
+
+
+def _nearby_globals(store, project_id: int, address: int) -> list[str]:
+    """Up to 4 data symbols before and 4 after `address` within ±NEIGHBOUR_SPAN bytes."""
+    before = list(reversed(store.all(
+        "SELECT name, address, size, c_type, description, polished FROM symbols "
+        "WHERE project_id=? AND kind<>'func' AND kind<>'jtbl' AND address>=? AND address<? "
+        "ORDER BY address DESC LIMIT ?",
+        project_id, max(0, address - NEIGHBOUR_SPAN), address, NEIGHBOUR_LIMIT,
+    )))
+    after = store.all(
+        "SELECT name, address, size, c_type, description, polished FROM symbols "
+        "WHERE project_id=? AND kind<>'func' AND kind<>'jtbl' AND address>? AND address<=? "
+        "ORDER BY address ASC LIMIT ?",
+        project_id, address, address + NEIGHBOUR_SPAN, NEIGHBOUR_LIMIT,
+    )
+    out = []
+    for r in (*before, *after):
+        delta = r["address"] - address
+        meta = ", ".join(p for p in (r["c_type"] or "", f"{r['size']}B" if r["size"] else "") if p)
+        meta_text = f" [{meta}]" if meta else ""
+        desc = f": {r['description'][:100]}" if r["description"] else ""
+        out.append(f"- 0x{r['address']:08X} ({delta:+d}) `{r['name']}`{meta_text}{desc}")
+    return out
+
+
+def _size_mismatch_warning(sym_size: int, c_type: str, name: str) -> str:
+    """Warn if the recorded symbol size disagrees with the inferred byte width of `c_type`."""
+    if not sym_size or not c_type:
+        return ""
+    try:
+        decl = f"extern {global_types.declaration_text(c_type, name)};"
+        parsed = global_types.declarations(decl)
+    except Exception:  # noqa: BLE001 - best-effort check
+        return ""
+    width = parsed.get(name, (None, None))[1]
+    if width is not None and width != sym_size:
+        return (
+            f"⚠️ Size note: recorded symbol size is {sym_size} bytes, but `{c_type}` is {width} bytes — "
+            "double-check with set_global_type if this is an array or a narrower/wider type."
+        )
+    return ""
+
+
 def _brief(net, proj, slug: str, row, left_count: int, note: str = "") -> str:
     orig = f"D_{row['address']:08X}"
     size_text = f"{row['size']} bytes" if row["size"] else "size unknown"
@@ -232,6 +317,13 @@ def _brief(net, proj, slug: str, row, left_count: int, note: str = "") -> str:
         lines.append(f"Bytes preview: {row['preview']}")
     if row["description"]:
         lines.append(f"Existing description: {row['description']}")
+    if ctx_decls := _context_declarations(net, proj, row["name"], orig):
+        lines.append("Existing context.h declaration:")
+        lines.extend(f"  {d}" for d in ctx_decls)
+    if nearby := _nearby_globals(_store(net, proj), proj["id"], row["address"]):
+        lines.append("")
+        lines.append(f"Nearby globals (±0x{NEIGHBOUR_SPAN:X} bytes):")
+        lines.extend(nearby)
 
     users_info = globals_view.global_users(net, slug, row["name"])
     users = users_info.get("users") or []
@@ -306,8 +398,21 @@ def claim(net, agent, slug: str, name: str = "") -> str:
     return _brief(net, proj, slug, sym, len(order), (note_row["note"] if note_row else "") or "")
 
 
-def polish(net, agent, slug: str, name: str, description: str, new_name: str = "", c_type: str = "") -> str:
-    """Record a global's polished name (optional), C type (optional), and plain-English description, marking it done."""
+def polish(
+    net,
+    agent,
+    slug: str,
+    name: str,
+    description: str,
+    new_name: str = "",
+    c_type: str = "",
+    claim_next: bool = True,
+) -> str:
+    """Record a global's polished name, C type (optional), and plain-English description, marking it done.
+
+    When called by a global-polishing agent with `claim_next=True` (the default), automatically claims and appends
+    the next global's brief so the agent saves a round-trip per global.
+    """
     proj = _project(net, slug)
     store = _store(net, proj)
     desc = " ".join((description or "").split())
@@ -318,6 +423,7 @@ def polish(net, agent, slug: str, name: str, description: str, new_name: str = "
         raise NetworkError(f"`{name}` is not a data symbol of this game.")
     current_name = row["name"]
     address = row["address"]
+    sym_size = row["size"] or 0
     notes: list[str] = []
 
     new_name = (new_name or "").strip()
@@ -337,6 +443,8 @@ def polish(net, agent, slug: str, name: str, description: str, new_name: str = "
     if c_type:
         type_msg = globals_view.set_type(net, slug, current_name, c_type, source="agent")
         notes.append(type_msg)
+        if warn := _size_mismatch_warning(sym_size, c_type, current_name):
+            notes.append(warn)
 
     globals_view.set_description(net, slug, current_name, desc, polished=True)
     with store.tx() as db:
@@ -344,15 +452,20 @@ def polish(net, agent, slug: str, name: str, description: str, new_name: str = "
                    (proj["id"], address))
         net._event(db, proj["id"], agent.id if agent is not None else None, "global_polished", current_name)
 
-    if agent is not None and scope(net, agent):
+    in_scope = agent is not None and scope(net, agent)
+    if in_scope:
         counts = net.__dict__.setdefault("_session_diagnostic_compiles", {})
         counts[agent.id] = counts.get(agent.id, 0) + 1
 
     summary = f"✅ Polished {current_name} (0x{address:08X}): {desc}"
     if notes:
         summary += "\n" + "\n".join(notes)
-    if agent is not None and scope(net, agent):
-        summary += "\nclaim_global() for the next global."
+    if in_scope:
+        if claim_next:
+            next_brief = claim(net, agent, slug)
+            summary += "\n\n---\n" + next_brief
+        else:
+            summary += "\nclaim_global() for the next global."
     return summary
 
 

@@ -813,8 +813,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "claim_data": lambda net, agent, slug, name="": _data_agents().claim(net, agent, slug, name),
     "release_data": lambda net, agent, slug, name, note="": _data_agents().release(net, agent, slug, name, note),
     "claim_global": lambda net, agent, slug, name="": _global_polish().claim(net, agent, slug, name),
-    "polish_global": lambda net, agent, slug, name, description, new_name="", c_type="":
-        _global_polish().polish(net, agent, slug, name, description, new_name, c_type),
+    "polish_global": lambda net, agent, slug, name, description, new_name="", c_type="", claim_next=True:
+        _global_polish().polish(net, agent, slug, name, description, new_name, c_type, bool(claim_next)),
     "release_global": lambda net, agent, slug, name, note="": _global_polish().release(net, agent, slug, name, note),
     "get_playthrough": lambda net, agent, slug: _playthrough_agents().get(net, slug),
     "list_polished_globals": lambda net, agent, slug, query="", limit=60, polished_only=False:
@@ -1783,9 +1783,12 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
         return await run(ctx, "claim_global", name=name)
 
     @tool
-    async def polish_global(ctx: Context, name: str, description: str, new_name: str = "", c_type: str = "") -> str:
-        """Global-polishing agents: record a plain-English description (and optional real name and C type) for the claimed global."""
-        return await run(ctx, "polish_global", name=name, description=description, new_name=new_name, c_type=c_type)
+    async def polish_global(ctx: Context, name: str, description: str, new_name: str = "", c_type: str = "",
+                            claim_next: bool = True) -> str:
+        """Global-polishing agents: record a plain-English description (and human-readable name and optional C type)
+        for the claimed global. Automatically claims and returns the next global unless claim_next=False."""
+        return await run(ctx, "polish_global", name=name, description=description, new_name=new_name, c_type=c_type,
+                         claim_next=claim_next)
 
     @tool
     async def release_global(ctx: Context, name: str, note: str = "") -> str:
