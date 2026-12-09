@@ -32,6 +32,7 @@ async function loadGlobals(slug) {
       if (request !== G.request || S.slug !== slug) return;
     }
     G.supported = data.supported; G.reason = data.reason || "";
+    G.working = new Map((data.working || []).map(([address, agent]) => [address, agent]));
     G.rows = data.rows.map((r) => Object.fromEntries(data.keys.map((k, i) => [k, r[i]])));
     renderGlobals();
     if (typeof drawGlobalMap === "function") drawGlobalMap();

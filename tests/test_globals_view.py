@@ -306,3 +306,18 @@ def test_the_overview_map_is_a_dropdown_of_function_global_and_rom_maps():
     js = (STATIC / "js/map-kinds.js").read_text()
     assert "drawRomTypeMap(view, OV_ROM_IDS)" in js and "openGlobal(" in js
     assert js.count("showMapTip(") >= 1 and 'id="globalTip"' in html and 'id="ovRomTip"' in html and 'id="romTypeTip"' in html
+
+
+def test_globals_an_agent_holds_are_listed_as_working(tmp_path):
+    import time
+    net, store = _net(tmp_path)
+    net.store = store
+    assert globals_list(net, "g")["working"] == []  # no polishing agent has run here
+    with store.tx() as db:
+        db.execute("INSERT INTO agents(id,name,token_hash) VALUES(7,'Ada','x')")
+        db.execute("CREATE TABLE global_polish(project_id INTEGER NOT NULL, address INTEGER NOT NULL, agent_id INTEGER, "
+                   "lease REAL, attempts INTEGER NOT NULL DEFAULT 0, note TEXT, PRIMARY KEY(project_id, address))")
+        db.execute("INSERT INTO global_polish(project_id,address,agent_id,lease) VALUES(1,?,7,?)", (0x800A4E00, time.time() + 600))
+        db.execute("INSERT INTO global_polish(project_id,address,agent_id,lease) VALUES(1,?,7,?)", (0x800A4DFC, time.time() - 5))
+    assert globals_list(net, "g")["working"] == [[0x800A4E00, "Ada"]]  # an expired lease is not work
+    store.close_readers(); store.conn.close()

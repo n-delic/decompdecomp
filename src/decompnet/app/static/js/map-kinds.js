@@ -3,6 +3,7 @@
 let mapKind = "function";
 let mapKindSlug = null;
 const GLOBAL_MAP_STATES = [["not named", "open"], ["named", "match"], ["polished", "polished"]];
+const globalWorker = (r) => G.working?.get(r.address);
 let globalMapRows = [], globalMapGeo = null;
 
 function showMapKind() {
@@ -22,7 +23,7 @@ function showMapKind() {
     if (mapKind === "compiler" && S.slug) loadMapColumns(S.slug);
     return;
   }
-  if (mapKind === "global") { drawGlobalMap(); if (G.slug !== S.slug || !G.rows.length) loadGlobals(S.slug); }
+  if (mapKind === "global") { drawGlobalMap(); loadGlobals(S.slug); }
   if (mapKind === "rom") loadRomMap();
 }
 
@@ -35,7 +36,9 @@ function drawGlobalMap() {
   globalMapRows = loaded ? [...G.rows].sort((a, b) => a.address - b.address) : [];
   const counts = [0, 0, 0];
   globalMapRows.forEach((r) => counts[globalState(r)]++);
-  $("mapLegend").innerHTML = GLOBAL_MAP_STATES.map(([label, cls], i) => `<span><i class="sw ${cls}"></i>${label} (${counts[i].toLocaleString()})</span>`).join("");
+  const working = globalMapRows.filter(globalWorker).length;
+  $("mapLegend").innerHTML = GLOBAL_MAP_STATES.map(([label, cls], i) => `<span><i class="sw ${cls}"></i>${label} (${counts[i].toLocaleString()})</span>`).join("")
+    + (working ? `<span><i class="sw work"></i>polishing now (${working})</span>` : "");
   canvas.hidden = !globalMapRows.length;
   note.textContent = !loaded ? "Loading globals…" : !G.rows.length ? (G.supported ? "No data symbols recorded for this project." : G.reason) : "";
   if (!globalMapRows.length) return;
@@ -43,7 +46,7 @@ function drawGlobalMap() {
   canvas.width = Math.round(width * ratio); canvas.height = Math.round(layout.h * ratio); canvas.style.height = layout.h + "px";
   const ctx = canvas.getContext("2d"); ctx.scale(ratio, ratio);
   const fills = [...$("mapLegend").querySelectorAll(".sw")].map((sw) => getComputedStyle(sw).backgroundColor);
-  globalMapRows.forEach((r, i) => { ctx.fillStyle = fills[globalState(r)]; squareMapCell(ctx, layout, i); });
+  globalMapRows.forEach((r, i) => { ctx.fillStyle = globalWorker(r) ? fills[3] : fills[globalState(r)]; squareMapCell(ctx, layout, i); });
   globalMapGeo = { width, layout };
 }
 
@@ -59,7 +62,7 @@ $("globalMap").addEventListener("mousemove", (ev) => {
   const i = globalMapIndexAt(ev), tip = $("globalTip");
   if (i < 0) { tip.hidden = true; return; }
   const r = globalMapRows[i], state = ["not named", "named", "polished"][globalState(r)];
-  showMapTip(tip, $("globalMapPane"), ev, `<b>${esc(r.name)}</b><br>${hex8(r.address)}${r.size ? ` · ${r.size.toLocaleString()} bytes` : ""}${r.type ? ` · ${esc(r.type)}` : ""}<br>${state}${r.name !== r.original ? ` (was ${esc(r.original)})` : ""}`);
+  showMapTip(tip, $("globalMapPane"), ev, `<b>${esc(r.name)}</b><br>${hex8(r.address)}${r.size ? ` · ${r.size.toLocaleString()} bytes` : ""}${r.type ? ` · ${esc(r.type)}` : ""}<br>${globalWorker(r) ? `${esc(globalWorker(r))} is polishing it` : state}${r.name !== r.original ? ` (was ${esc(r.original)})` : ""}`);
 });
 $("globalMap").addEventListener("mouseleave", () => { $("globalTip").hidden = true; });
 $("globalMap").addEventListener("click", (ev) => { const i = globalMapIndexAt(ev); if (i >= 0) openGlobal(globalMapRows[i].name); });
@@ -100,3 +103,8 @@ $("mapKind").addEventListener("change", () => { mapKind = $("mapKind").value; sh
 window.addEventListener("resize", () => { if (S.tab === "overview") { drawGlobalMap(); drawRomMapKind(); } });
 new MutationObserver(() => { if (S.tab === "overview") { drawGlobalMap(); drawRomMapKind(); } })
   .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+
+/* The numbers move as agents polish: while the Global Map is showing, ask for the globals again every few seconds. */
+setInterval(() => {
+  if (S.tab === "overview" && mapKind === "global" && S.slug && !document.hidden) loadGlobals(S.slug);
+}, 6000);

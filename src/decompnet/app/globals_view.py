@@ -26,9 +26,26 @@ def globals_list(net, slug: str) -> dict:
         "ORDER BY s.address, s.name", proj["id"])
     out = [[r["name"], r["address"], r["size"], r["kind"], r["preview"] or "", f"D_{r['address']:08X}",
             r["c_type"] or "", r["type_source"] or "", r["description"] or "", bool(r["polished"])] for r in rows]
-    return {"supported": True, "keys": KEYS, "rows": out,
+    return {"supported": True, "keys": KEYS, "rows": out, "working": _working(net, proj),
             "named": sum(1 for r in out if r[0] != r[5]),
             "polished": sum(1 for r in out if r[9])}
+
+
+def _working(net, proj) -> list[list]:
+    """[address, agent name] of the globals a polishing agent holds right now (a live claim in `global_polish`)."""
+    import time
+    store = net.project_store(proj["id"])
+    try:
+        held = store.all("SELECT address, agent_id FROM global_polish WHERE project_id=? AND agent_id IS NOT NULL "
+                         "AND lease>?", proj["id"], time.time())
+    except Exception:  # no globals agent has run in this project yet: the table isn't there
+        return []
+    if not held:
+        return []
+    ids = sorted({r["agent_id"] for r in held})
+    names = {r["id"]: r["name"] for r in net.store.all(
+        f"SELECT id,name FROM agents WHERE id IN ({','.join('?' * len(ids))})", *ids)}
+    return [[r["address"], names.get(r["agent_id"], "an agent")] for r in held]
 
 
 import re
