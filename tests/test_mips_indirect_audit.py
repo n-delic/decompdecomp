@@ -565,3 +565,23 @@ def test_scoped_dma_table_replaces_boot_mapping_only_for_its_own_code():
     assert jump_table(image,0x1000,0x1038,0x80001000,0x1018,'big',[boot,wrong])['state'] == 'unresolved'
     competing = dict(scoped,rom_start=0x1130,rom_end=0x1138)
     assert jump_table(image,0x1000,0x1038,0x80001000,0x1018,'big',[boot,scoped,competing])['state'] == 'unresolved'
+
+
+def test_a_module_linked_without_kseg0_dispatches_through_entries_without_it():
+    """An N64 overlay linked at 0x0010xxxx and loaded at 0x8010xxxx (split.unrelocated_data) loads its table from
+    0x0010xxxx and stores its entries without the KSEG0 bit, which the game sets: the reader's entries map with it."""
+    order = 'big'
+    image = bytearray(0x1200)
+    words = [0x2c620002, 0x1040000c, 0, 0x00031080, 0x3c010000, 0x00220821, 0x8c221100, 0,
+             0x00400008, 0, 0x03e00008, 0, 0x03e00008, 0, 0x03e00008, 0]
+    image[0x1000:0x1040] = b''.join(w.to_bytes(4, order) for w in words)
+    entries = b''.join(w.to_bytes(4, order) for w in [0x00001028, 0x00001030])
+    result = jump_table(image, 0x1000, 0x1040, 0x80001000, 0x1020, order,
+                        reader=lambda at, size: entries if (at, size) == (0x1100, 8) else None)
+    assert result['state'] == 'validated' and result['targets'] == [0x80001028, 0x80001030]
+    # a table in KSEG0 keeps its entries as they are: one without the bit is no table of this function
+    words[4] = 0x3c018000
+    image[0x1000:0x1040] = b''.join(w.to_bytes(4, order) for w in words)
+    result = jump_table(image, 0x1000, 0x1040, 0x80001000, 0x1020, order,
+                        reader=lambda at, size: entries if (at, size) == (0x80001100, 8) else None)
+    assert result is None or result['state'] != 'validated'

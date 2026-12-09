@@ -403,6 +403,10 @@ def jump_table(image,start,end,vram,at,order,ranges=(),mappings=(),*,reader=None
     if reader is not None:
         data = reader(address,count*4)
         targets = destinations(data) if data is not None and len(data)==count*4 else None
+        if targets is None and data is not None and len(data)==count*4 and address < 0x80000000 <= vram:
+            # A module linked without its KSEG0 bit (split.unrelocated_data) stores its entries without it too, and
+            # the game sets the bit on load: its code at 0x8010xxxx dispatches through 0x0010xxxx entries.
+            targets = destinations(data,0x80000000)
         return {**result,'state':'validated','targets':targets} if targets else result
 
     ordinary = [r for r in ranges if 'target_prefix' not in r]
