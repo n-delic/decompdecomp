@@ -271,3 +271,75 @@ def test_claim_does_not_force_progress_sync(project, monkeypatch):
     assert global_polish.left(net, "game") == 2
     agent = start(net, "polisher")
     assert _invoke_once(net, agent, "game", "claim_global", {}).startswith("Claimed D_80000510")
+
+
+def test_polish_global_requires_real_non_placeholder_c_type(project, monkeypatch):
+    net = project
+    proj = net.project_row("game")
+    store = net.project_store(proj["id"])
+    renamed: list[tuple[str, str]] = []
+
+    def fake_rename(_agent, _slug, old, new, _msg=""):
+        renamed.append((old, new))
+        with store.tx() as db:
+            db.execute("UPDATE symbols SET name=? WHERE project_id=? AND name=?", (new, proj["id"], old))
+        net._syms.pop(proj["id"], None)
+        return f"Renamed {old} -> {new}"
+
+    monkeypatch.setattr(net, "rename_symbol", fake_rename)
+
+    with net.progress.view():
+        agent = start(net, "polisher")
+        global_polish.claim(net, agent, "game")
+
+        # Missing c_type when symbols.c_type is empty is refused without renaming.
+        with pytest.raises(NetworkError, match="no C type yet"):
+            HANDLERS["polish_global"](
+                net, agent, "game", "D_80000510",
+                "Global frame counter incremented once per tick.", "gFrameCounter", "", False,
+            )
+        assert renamed == []
+
+        # Placeholder types passed directly are refused without renaming.
+        for bad in ("M2C_UNK", "M2C_UNK *", "M2C_UNK[4]", "UNK_TYPE", "UNK_PTR", "UNK_RET", "UNK_ARGS"):
+            with pytest.raises(NetworkError, match="m2c placeholder"):
+                HANDLERS["polish_global"](
+                    net, agent, "game", "D_80000510",
+                    "Global frame counter incremented once per tick.", "gFrameCounter", bad, False,
+                )
+        assert renamed == []
+
+        # A pre-existing legacy M2C_UNK in symbols.c_type cannot be kept as polished without passing a real c_type.
+        with store.tx() as db:
+            db.execute("UPDATE symbols SET c_type='M2C_UNK', type_source='match' WHERE project_id=? AND address=?",
+                       (proj["id"], DATA + 0x10))
+        brief = global_polish.claim(net, agent, "game", "D_80000510")
+        assert "m2c placeholder, replace with a real C type" in brief
+        with pytest.raises(NetworkError, match="m2c placeholder"):
+            HANDLERS["polish_global"](
+                net, agent, "game", "D_80000510",
+                "Global frame counter incremented once per tick.", "gFrameCounter", "", False,
+            )
+        assert renamed == []
+
+        # Passing a real c_type replaces the legacy M2C_UNK and succeeds.
+        res = HANDLERS["polish_global"](
+            net, agent, "game", "D_80000510",
+            "Global frame counter incremented once per tick.", "gFrameCounter", "s32", False,
+        )
+        assert "Polished gFrameCounter" in res
+        row = globals_view.resolve_global(store, proj["id"], "gFrameCounter")
+        assert row["c_type"] == "s32" and bool(row["polished"]) is True
+
+        # An existing real non-placeholder symbols.c_type lets polish_global omit c_type.
+        with store.tx() as db:
+            db.execute("UPDATE symbols SET c_type='f32', type_source='match' WHERE project_id=? AND address=?",
+                       (proj["id"], DATA))
+        global_polish.claim(net, agent, "game", "D_80000500")
+        res2 = HANDLERS["polish_global"](
+            net, agent, "game", "D_80000500",
+            "Camera pitch angle stored in radians.", "gCameraPitch", "", False,
+        )
+        assert "Polished gCameraPitch" in res2
+        row2 = globals_view.resolve_global(store, proj["id"], "gCameraPitch")
+        assert row2["c_type"] == "f32" and bool(row2["polished"]) is True

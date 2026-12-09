@@ -43,7 +43,9 @@ PROMPT = (
     "when the brief isn't already enough. When you know what the variable holds, call polish_global(name, description, "
     "new_name=..., c_type=...): a global that still has an address name (`D_...`, `gUnknown_...`, etc.) MUST be given "
     "a human-readable `new_name` (renamed across all matched functions and refused if any match breaks), `c_type` "
-    "records its C type (like `s32`, `f32`, `u8[16]`, `struct Player`), and `description` states in plain English what "
+    "records its real C type (like `s32`, `f32`, `u8[16]`, `struct Player` — required unless a real non-placeholder "
+    "type is already recorded; m2c placeholders like `M2C_UNK` or `UNK_TYPE` are rejected), and `description` states "
+    "in plain English what "
     "it stores, its units or key enum/flag values, and when it changes. By default, polish_global automatically claims "
     "and returns the next global so you don't need an extra claim_global() turn (pass `claim_next=false` on your last "
     "global of the session). If a global's purpose genuinely cannot be determined yet, call release_global(name, note) "
@@ -312,7 +314,8 @@ def _brief(net, proj, slug: str, row, left_count: int, note: str = "") -> str:
         lines.append(f"Address name: {orig}")
     if row["c_type"]:
         src = f" (from {row['type_source']})" if row["type_source"] else ""
-        lines.append(f"Current C type: `{row['c_type']}`{src}")
+        placeholder = " — m2c placeholder, replace with a real C type" if globals_view.is_placeholder_type(row["c_type"]) else ""
+        lines.append(f"Current C type: `{row['c_type']}`{src}{placeholder}")
     if row["preview"]:
         lines.append(f"Bytes preview: {row['preview']}")
     if row["description"]:
@@ -408,7 +411,7 @@ def polish(
     c_type: str = "",
     claim_next: bool = True,
 ) -> str:
-    """Record a global's polished name, C type (optional), and plain-English description, marking it done.
+    """Record a global's polished name, real C type, and plain-English description, marking it done.
 
     When called by a global-polishing agent with `claim_next=True` (the default), automatically claims and appends
     the next global's brief so the agent saves a round-trip per global.
@@ -434,12 +437,26 @@ def polish(
             "(for example `gPlayerHealth` or `gMenuCursor`) before marking this global polished, or call "
             "release_global if its purpose is not yet clear."
         )
+
+    c_type = " ".join((c_type or "").split())
+    final_type = c_type or (row["c_type"] or "")
+    if not final_type or globals_view.is_placeholder_type(final_type):
+        bad = f"`{final_type}` is an m2c placeholder" if final_type else "this global has no C type yet"
+        raise NetworkError(
+            f"Cannot mark `{final_name}` polished because {bad}, not a real C type: pass a real `c_type` "
+            "(like `s32`, `u8`, `f32`, `u8[16]`, `struct Foo *`) inferred from its accesses or bytes, "
+            "or call release_global if its type cannot be determined yet."
+        )
+    if c_type and (len(c_type) > 80 or not globals_view.C_TYPE.match(c_type)):
+        raise NetworkError(
+            f"`{c_type}` is not a C type: write it as in a declaration, like `s32`, `f32`, `u8[16]`, `struct Actor *`"
+        )
+
     if new_name and new_name != current_name:
         rename_msg = net.rename_symbol(agent, slug, current_name, new_name, f"polish global: {desc[:120]}")
         current_name = new_name
         notes.append(rename_msg)
 
-    c_type = " ".join((c_type or "").split())
     if c_type:
         type_msg = globals_view.set_type(net, slug, current_name, c_type, source="agent")
         notes.append(type_msg)

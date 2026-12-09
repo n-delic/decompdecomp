@@ -38,6 +38,17 @@ from ..network import NetworkError
 SOURCES = ("agent", "emulator", "user", "match")
 # A C type as it would be written in a declaration: qualifiers, a name, pointers, array sizes. No statements, no braces.
 C_TYPE = re.compile(r"^(?:(?:const|volatile|unsigned|signed|struct|union|enum)\s+)*[A-Za-z_]\w*(?:\s*\*+)*(?:\s*\[\s*\w*\s*\])*$")
+PLACEHOLDER_TYPES = frozenset({
+    "M2C_UNK", "M2C_UNK8", "M2C_UNK16", "M2C_UNK32", "M2C_UNK64",
+    "UNK_TYPE", "UNK_TYPE1", "UNK_TYPE2", "UNK_TYPE4", "UNK_TYPE8",
+    "UNK_PTR", "UNK_RET", "UNK_ARGS", "UNK_FUN_PTR",
+})
+_PLACEHOLDER_TOKEN = re.compile(r"\b(?:M2C_UNK\w*|UNK_(?:TYPE\d*|PTR|RET|ARGS|FUN_PTR))\b")
+
+
+def is_placeholder_type(c_type: str) -> bool:
+    """True when `c_type` is (or contains) an m2c/decompiler placeholder like `M2C_UNK` or `UNK_TYPE`."""
+    return bool(c_type and _PLACEHOLDER_TOKEN.search(c_type))
 
 
 def resolve_global(store, project_id: int, name: str):
@@ -65,6 +76,11 @@ def set_type(net, slug: str, name: str, c_type: str, source: str = "agent") -> s
     c_type = " ".join(c_type.split())
     if source not in SOURCES:
         raise NetworkError(f"source must be one of {', '.join(SOURCES)}")
+    if c_type and is_placeholder_type(c_type):
+        raise NetworkError(
+            f"`{c_type}` is an m2c placeholder, not a real C type: infer the actual type "
+            "(like `s32`, `u8`, `f32`, `u8[16]`, `struct Actor *`) from its accesses or bytes."
+        )
     if c_type and (len(c_type) > 80 or not C_TYPE.match(c_type)):
         raise NetworkError(f"`{c_type}` is not a C type: write it as in a declaration, like `s32`, `f32`, `u8[16]`, `struct Actor *`")
     if net.fork_slug(slug):

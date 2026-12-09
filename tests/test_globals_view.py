@@ -250,3 +250,49 @@ def test_a_type_that_breaks_a_match_is_refused_and_nothing_is_saved(tmp_path):
 class SimpleLog:
     def progress(self, _):
         pass
+
+
+def test_placeholder_types_are_rejected_and_skipped(tmp_path):
+    import pytest
+
+    from decompnet.app.global_types import change_type, declarations, record
+    from decompnet.app.globals_view import is_placeholder_type, set_type
+    from decompnet.network import NetworkError
+
+    placeholders = (
+        "M2C_UNK", "M2C_UNK8", "M2C_UNK16", "M2C_UNK32", "M2C_UNK *", "const M2C_UNK *",
+        "M2C_UNK[4]", "UNK_TYPE", "UNK_TYPE4 *", "UNK_PTR", "UNK_RET", "UNK_ARGS", "UNK_FUN_PTR",
+    )
+    for bad in placeholders:
+        assert is_placeholder_type(bad), bad
+    for good in ("", "s32", "u8[16]", "struct Actor *", "struct UnkState", "u8[UNK_COUNT]"):
+        assert not is_placeholder_type(good), good
+
+    found = declarations("""
+extern s32 gScore;
+extern M2C_UNK gUnk;
+extern M2C_UNK *gUnkPtr;
+extern M2C_UNK gUnkArr[4];
+extern M2C_UNK16 gUnk16;
+extern UNK_TYPE gUnkType;
+extern UNK_PTR gUnkPtr2;
+extern UNK_RET gUnkRet;
+extern UNK_ARGS gUnkArgs;
+""")
+    assert list(found) == ["gScore"]
+
+    net, store = _net(tmp_path)
+    for bad in placeholders:
+        with pytest.raises(NetworkError, match="m2c placeholder"):
+            set_type(net, "g", "sDirectKey", bad)
+    assert record(store, 1, {"sDirectKey": ("M2C_UNK", 4)}) == 0
+    assert store.one("SELECT c_type FROM symbols WHERE name='sDirectKey'")["c_type"] is None
+    store.close_readers(); store.conn.close()
+
+    change_dir = tmp_path / "change"
+    change_dir.mkdir()
+    cnet, cstore, _ = _changing_net(change_dir)
+    for bad in ("M2C_UNK", "UNK_TYPE *"):
+        with pytest.raises(NetworkError, match="m2c placeholder"):
+            change_type(cnet, "g", "sDirectKey", bad, SimpleLog())
+    cstore.close_readers(); cstore.conn.close()

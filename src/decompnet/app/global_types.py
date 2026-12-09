@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import re
 
-from .globals_view import C_TYPE
+from .globals_view import C_TYPE, is_placeholder_type
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ def declarations(text: str) -> dict[str, tuple[str, int | None]]:
         stars = m.group("stars").count("*")
         dims = re.findall(r"\[\s*(\w*)\s*\]", m.group("dims"))
         c_type = base + (" " + "*" * stars if stars else "") + "".join(f"[{d}]" for d in dims)
-        if not C_TYPE.match(c_type) or len(c_type) > 80:
+        if not C_TYPE.match(c_type) or len(c_type) > 80 or is_placeholder_type(c_type):
             continue
         width = 4 if stars else WIDTHS.get(base.split()[-1])
         if base.split()[0] in ("unsigned", "signed") and len(base.split()) == 1:
@@ -80,6 +80,8 @@ def record(store, project_id: int, found: dict[str, tuple[str, int | None]]) -> 
                 f"({','.join('?' * len(names[start:start + 400]))})", (project_id, *names[start:start + 400])).fetchall()
             for r in rows:
                 c_type, width = found[r["name"]]
+                if is_placeholder_type(c_type):
+                    continue
                 if r["type_source"] in ("user", "emulator") and r["c_type"]:
                     new_type, new_source = r["c_type"], r["type_source"]
                 else:
@@ -166,6 +168,11 @@ def change_type(net, slug: str, name: str, c_type: str, log) -> dict:
     from ..network import NetworkError
 
     c_type = " ".join(c_type.split())
+    if is_placeholder_type(c_type):
+        raise NetworkError(
+            f"`{c_type}` is an m2c placeholder, not a real C type: write a real type "
+            "like `s32`, `u8[16]`, or `struct Actor *`."
+        )
     if not c_type or len(c_type) > 80 or not C_TYPE.match(c_type):
         raise NetworkError(f"`{c_type}` is not a C type: write it as in a declaration, like `s32`, `u8[16]`, `struct Actor *`")
     proj = net._project(slug)

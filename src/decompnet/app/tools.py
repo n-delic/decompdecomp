@@ -1785,8 +1785,9 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
     @tool
     async def polish_global(ctx: Context, name: str, description: str, new_name: str = "", c_type: str = "",
                             claim_next: bool = True) -> str:
-        """Global-polishing agents: record a plain-English description (and human-readable name and optional C type)
-        for the claimed global. Automatically claims and returns the next global unless claim_next=False."""
+        """Global-polishing agents: record a plain-English description (and human-readable name and real C type — never
+        an m2c placeholder like M2C_UNK) for the claimed global. Automatically claims and returns the next global unless
+        claim_next=False."""
         return await run(ctx, "polish_global", name=name, description=description, new_name=new_name, c_type=c_type,
                          claim_next=claim_next)
 
