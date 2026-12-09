@@ -1722,6 +1722,15 @@ def register(app: App) -> None:
         from ..globals_view import global_users
         return global_users(net, slug, request.query_params.get('name', ''))
 
+    def p_global_description(slug, request, data):
+        from ..globals_view import set_description
+        name = str(data.get('name') or '')
+        description = str(data.get('description') or '')
+        polished = data.get('polished')
+        if polished is not None and not isinstance(polished, bool):
+            raise NetworkError("polished must be true or false")
+        return set_description(net, slug, name, description, polished=polished)
+
     def p_variants(slug, request, data):
         from .. import variants
         if request.method == 'POST':
@@ -1963,6 +1972,7 @@ def register(app: App) -> None:
         "/api/global-users": (p_global_users, ["GET"]),
         "/api/global-types/learn": (p_global_types, ["POST"]),
         "/api/global-types/change": (p_global_type, ["POST"]),
+        "/api/global-description": (p_global_description, ["POST"]),
         "/api/regional": (p_regional, ["GET", "POST"]),
         "/api/regional/names": (p_regional_names, ["POST"]),
         "/api/regional/code": (p_regional_code, ["POST"]),

@@ -115,6 +115,7 @@ def test_a_global_lists_the_functions_that_reference_it(tmp_path):
 def test_the_global_drawer_is_wired():
     js = (STATIC / "js/globals.js").read_text()
     assert "/api/global-users" in js and "openGlobal" in js
+    assert "/api/global-description" in js and "globalDescForm" in js and "globalDescInput" in js and "globalUnpolish" in js
 
 
 def test_a_use_inside_a_table_or_struct_counts(tmp_path):
@@ -321,3 +322,59 @@ def test_globals_an_agent_holds_are_listed_as_working(tmp_path):
         db.execute("INSERT INTO global_polish(project_id,address,agent_id,lease) VALUES(1,?,7,?)", (0x800A4DFC, time.time() - 5))
     assert globals_list(net, "g")["working"] == [[0x800A4E00, "Ada"]]  # an expired lease is not work
     store.close_readers(); store.conn.close()
+
+
+def test_set_description_updates_clears_and_unpolishes(tmp_path):
+    import time
+
+    import pytest
+
+    from decompnet.app.globals_view import set_description
+    from decompnet.network import NetworkError
+
+    net, store = _net(tmp_path)
+
+    # Initial update without polished keeps polished=False (even without global_polish table)
+    res = set_description(net, "g", "sDirectKey", "  Current   key  state  ")
+    assert res == {"name": "sDirectKey", "address": 0x800A4DFC, "description": "Current key state", "polished": False}
+
+    # Mark polished=True, then edit description with polished=None -> stays polished=True
+    res = set_description(net, "g", "D_800A4DFC", "Direct controller key bitmask", polished=True)
+    assert res["polished"] is True and res["description"] == "Direct controller key bitmask"
+    res = set_description(net, "g", "0x800A4DFC", "Updated controller key bitmask")
+    assert res["polished"] is True and res["description"] == "Updated controller key bitmask"
+
+    # Unpolishing without a global_polish table still succeeds cleanly
+    res = set_description(net, "g", "sDirectKey", "Needs another look", polished=False)
+    assert res == {"name": "sDirectKey", "address": 0x800A4DFC, "description": "Needs another look", "polished": False}
+
+    # With global_polish table present, unpolishing resets agent_id, lease, and attempts
+    with store.tx() as db:
+        db.execute("CREATE TABLE global_polish(project_id INTEGER NOT NULL, address INTEGER NOT NULL, agent_id INTEGER, "
+                   "lease REAL, attempts INTEGER NOT NULL DEFAULT 0, note TEXT, PRIMARY KEY(project_id, address))")
+        db.execute("INSERT INTO global_polish(project_id,address,agent_id,lease,attempts,note) VALUES(1,?,7,?,3,'old')",
+                   (0x800A4DFC, time.time() + 600))
+    set_description(net, "g", "sDirectKey", "Polished again", polished=True)
+    res = set_description(net, "g", "sDirectKey", "Re-queued by user", polished=False)
+    assert res["polished"] is False and res["description"] == "Re-queued by user"
+    gp = store.one("SELECT agent_id, lease, attempts FROM global_polish WHERE project_id=1 AND address=?", 0x800A4DFC)
+    assert (gp["agent_id"], gp["lease"], gp["attempts"]) == (None, None, 0)
+
+    # Clearing description stores NULL in DB and returns ""
+    res = set_description(net, "g", "sDirectKey", "   ")
+    assert res["description"] == "" and res["polished"] is False
+    assert store.one("SELECT description FROM symbols WHERE name='sDirectKey'")["description"] is None
+
+    # Functions are rejected
+    with pytest.raises(NetworkError):
+        set_description(net, "g", "main", "not a global")
+
+    store.close_readers(); store.conn.close()
+
+    # Fork projects are rejected
+    fork_dir = tmp_path / "fork"
+    fork_dir.mkdir()
+    fnet, fstore = _net(fork_dir, fork=True)
+    with pytest.raises(NetworkError):
+        set_description(fnet, "g", "sDirectKey", "desc")
+    fstore.close_readers(); fstore.conn.close()

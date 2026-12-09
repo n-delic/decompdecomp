@@ -86,13 +86,19 @@ $("globalsHead").addEventListener("click", (e) => {
 async function openGlobal(name) {
   const slug = S.slug, g = G.rows.find((r) => r.name === name);
   if (!g) return;
-  const body = dialog(g.name, `<p class="muted small mono">${hex8(g.address)}${g.name !== g.original ? ` · ${esc(g.original)}` : ""}${g.type ? ` · ${esc(g.type)}` : ""}${g.size ? ` · ${g.size.toLocaleString()} bytes` : ""}${g.polished ? ` · <span class="st polished">polished</span>` : ""}${g.type_source === "sdk" ? ` · <span class="st sdk" title="Cataloged SDK global">SDK</span>` : ""}</p>${g.description ? `<p>${esc(g.description)}</p>` : ""}<form id="globalType" class="row" autocomplete="off"><label for="globalTypeInput">C type</label>
+  const body = dialog(g.name, `<p class="muted small mono">${hex8(g.address)}${g.name !== g.original ? ` · ${esc(g.original)}` : ""}${g.type ? ` · ${esc(g.type)}` : ""}${g.size ? ` · ${g.size.toLocaleString()} bytes` : ""}${g.polished ? `<span id="globalPolishedBadge"> · <span class="st polished">polished</span></span>` : ""}${g.type_source === "sdk" ? ` · <span class="st sdk" title="Cataloged SDK global">SDK</span>` : ""}</p>
+    <form id="globalDescForm" class="field" autocomplete="off"><label for="globalDescInput">Description</label>
+      <textarea id="globalDescInput" rows="2" maxlength="500" placeholder="Plain-English meaning of this RAM/data variable" ${G.supported ? "" : "disabled"}>${esc(g.description || "")}</textarea>
+      <div class="row"><button class="primary small-btn" type="submit" ${G.supported ? "" : "disabled"}>Save description</button>${g.polished ? `<button class="ghost small-btn" id="globalUnpolish" type="button" title="Mark unpolished so Polish globals agents will revisit it" ${G.supported ? "" : "disabled"}>Unpolish</button>` : ""}</div>
+    </form>
+    <form id="globalType" class="row" autocomplete="off"><label for="globalTypeInput">C type</label>
       <input id="globalTypeInput" class="mono" value="${esc(g.type || "")}" placeholder="s32, u8[16], struct Actor *" spellcheck="false" maxlength="80" ${G.supported ? "" : "disabled"}>
       <button class="primary" type="submit">Change type</button></form>
     <p class="muted small">Rewrites every declaration of ${esc(g.name)} (headers and matched code), then rebuilds the matched functions that use it. Nothing is changed if one stops matching.</p>
     <pre id="globalTypeLog" class="log" hidden></pre>
     <div id="globalUsers" class="muted">Finding the functions that use it…</div>`);
   const box = body.querySelector("#globalUsers");
+  wireGlobalDescription(body, g, slug);
   wireGlobalType(body, g, slug);
   try {
     const data = await api(`/api/global-users?slug=${encodeURIComponent(slug)}&name=${encodeURIComponent(name)}`);
@@ -109,6 +115,43 @@ async function openGlobal(name) {
 }
 $("globalsRows").addEventListener("click", (e) => { const tr = e.target.closest("[data-gname]"); if (tr) openGlobal(tr.dataset.gname); });
 $("globalsRows").addEventListener("keydown", (e) => { if (e.key !== "Enter") return; const tr = e.target.closest("[data-gname]"); if (tr) openGlobal(tr.dataset.gname); });
+
+function wireGlobalDescription(body, g, slug) {
+  const form = body.querySelector("#globalDescForm"), input = body.querySelector("#globalDescInput");
+  const save = form.querySelector("button[type=submit]"), unpolish = body.querySelector("#globalUnpolish");
+  const badge = body.querySelector("#globalPolishedBadge");
+  const submit = async (polished) => {
+    const controls = [input, save, unpolish].filter(Boolean);
+    controls.forEach((el) => { el.disabled = true; });
+    try {
+      const payload = { slug, name: g.name, description: input.value };
+      if (polished !== undefined) payload.polished = polished;
+      const res = await api("/api/global-description", { method: "POST", body: payload });
+      g.description = res.description;
+      g.polished = !!res.polished;
+      input.value = res.description;
+      if (S.slug === slug) {
+        const row = G.rows.find((r) => r.name === g.name);
+        if (row) Object.assign(row, { description: res.description, polished: !!res.polished });
+        renderGlobals();
+        if (typeof drawGlobalMap === "function") drawGlobalMap();
+      }
+      if (polished === false) {
+        if (unpolish) unpolish.hidden = true;
+        if (badge) badge.hidden = true;
+        toast("Marked unpolished; agents can revisit it.");
+      } else {
+        toast("Description saved.");
+      }
+    } catch (error) {
+      toast(esc(error.message), "err");
+    } finally {
+      controls.forEach((el) => { el.disabled = !G.supported; });
+    }
+  };
+  form.onsubmit = (e) => { e.preventDefault(); submit(undefined); };
+  if (unpolish) unpolish.onclick = () => submit(false);
+}
 
 /* Change the type: a job that edits the declarations and checks the functions that use the global. The first click
    disables the form; the log keeps the bar, the progress and any refusal. */

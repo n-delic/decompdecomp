@@ -128,6 +128,13 @@ def set_description(net, slug: str, name: str, description: str, polished: bool 
     with store.tx() as db:
         db.execute("UPDATE symbols SET description=?, polished=? WHERE project_id=? AND address=? AND kind<>'func'",
                    (text or None, new_polished, proj["id"], row["address"]))
+        if polished is False and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='global_polish'"
+        ).fetchone():
+            db.execute(
+                "UPDATE global_polish SET agent_id=NULL, lease=NULL, attempts=0 WHERE project_id=? AND address=?",
+                (proj["id"], row["address"]),
+            )
     return {"name": row["name"], "address": row["address"], "description": text, "polished": bool(new_polished)}
 
 
