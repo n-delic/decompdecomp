@@ -89,6 +89,8 @@ def configure(net, slug, options, count):
         return options
     with net.progress.view():
         proj = _project(net, slug)
+        from . import sdk_globals
+        sdk_globals.apply_project(net, slug, allow_rename=True)
         if not queue(net, proj):
             raise ValueError("There are no referenced unpolished globals left to polish in this project.")
     return options

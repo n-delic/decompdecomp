@@ -1,0 +1,413 @@
+# Nintendo 64 (libultra / n_audio / NuSystem) known SDK globals.
+#
+# Loaded by `decompnet.app.sdk_globals` via `Console.sdk_globals_table` so projects get accurate
+# names, C types, sizes, and descriptions for standard SDK variables automatically (and marked
+# polished) without spending AI agent tokens re-discovering libultra internals.
+
+[meta]
+console = "n64"
+version = 1
+
+# ---------------------------------------------------------------------------
+# Case A: Fixed hardware / IPL3 boot-stub addresses in low RDRAM
+# ---------------------------------------------------------------------------
+
+[[fixed]]
+address = 0x80000300
+name = "osTvType"
+c_type = "s32"
+size = 4
+library = "libultra"
+description = "N64 video standard set by IPL3 boot code (0 = PAL, 1 = NTSC, 2 = MPAL)."
+
+[[fixed]]
+address = 0x80000304
+name = "osRomType"
+c_type = "s32"
+size = 4
+library = "libultra"
+description = "Boot media type set by IPL3 (0 = cartridge ROM, 1 = 64DD disk)."
+
+[[fixed]]
+address = 0x80000308
+name = "osRomBase"
+c_type = "u32"
+size = 4
+library = "libultra"
+description = "Physical base address of the game ROM in the PI domain (typically 0x10000000)."
+
+[[fixed]]
+address = 0x8000030C
+name = "osResetType"
+c_type = "s32"
+size = 4
+library = "libultra"
+description = "Console reset type set by IPL3 (0 = cold boot, 1 = warm reset / NMI)."
+
+[[fixed]]
+address = 0x80000310
+name = "osCicId"
+c_type = "s32"
+size = 4
+library = "libultra"
+description = "Cartridge CIC lockout chip seed ID detected by IPL3 at boot."
+
+[[fixed]]
+address = 0x80000314
+name = "osVersion"
+c_type = "s32"
+size = 4
+library = "libultra"
+description = "Hardware / boot microcode version word written by IPL3."
+
+[[fixed]]
+address = 0x80000318
+name = "osMemSize"
+c_type = "u32"
+size = 4
+library = "libultra"
+description = "Installed RDRAM size in bytes (0x00400000 = 4 MiB standard, 0x00800000 = 8 MiB Expansion Pak)."
+
+[[fixed]]
+address = 0x8000031C
+name = "osAppNMIBuffer"
+c_type = "u8[64]"
+size = 64
+library = "libultra"
+description = "64-byte buffer in low RDRAM preserved across warm resets (NMI) for passing state across resets."
+
+# ---------------------------------------------------------------------------
+# Cases B & C: Relocatable libultra / n_audio / NuSystem globals
+# ---------------------------------------------------------------------------
+
+# --- Threading & scheduler ---
+
+[globals.__osRunningThread]
+c_type = "OSThread *"
+size = 4
+library = "libultra"
+description = "Pointer to the libultra OSThread currently executing on the CPU."
+
+[globals.__osActiveQueue]
+c_type = "OSThread *"
+size = 4
+library = "libultra"
+description = "Head of the linked list of all active libultra threads (linked via tlnext)."
+
+[globals.__osRunQueue]
+c_type = "OSThread *"
+size = 4
+library = "libultra"
+description = "Priority-sorted queue of runnable libultra threads waiting for the CPU."
+
+[globals.__osFaultedThread]
+c_type = "OSThread *"
+size = 4
+library = "libultra"
+description = "Pointer to the most recent libultra thread that triggered a CPU fault/exception."
+
+[globals.__osThreadTail]
+c_type = "OSThread"
+size = 8
+library = "libultra"
+description = "Sentinel tail node (priority -1) terminating libultra thread queues."
+
+[globals.__osThreadSave]
+c_type = "OSThread"
+size = 432
+library = "libultra"
+description = "Saved CPU register context used by libultra's exception handler."
+
+[globals.__osGlobalIntMask]
+c_type = "u32"
+size = 4
+library = "libultra"
+description = "Global CPU/RCP interrupt enable mask maintained by libultra."
+
+[globals.__osShutdown]
+c_type = "u32"
+size = 4
+library = "libultra"
+description = "Non-zero once libultra has received a Pre-NMI / shutdown notification."
+
+[globals.__osFinalrom]
+c_type = "u32"
+size = 4
+library = "libultra"
+description = "Non-zero in final retail ROM builds (disables Indy/development host I/O)."
+
+[globals.__osEventStateTab]
+c_type = "__OSEventState[16]"
+size = 128
+library = "libultra"
+description = "libultra OS event table mapping OS_EVENT_* IDs to message queues and messages."
+
+# --- Timers & clock ---
+
+[globals.__osTimerList]
+c_type = "OSTimer *"
+size = 4
+library = "libultra"
+description = "Head of the circular linked list of active libultra OSTimer objects."
+
+[globals.__osBaseCounter]
+c_type = "u32"
+size = 4
+library = "libultra"
+description = "CP0 Count register snapshot from the last libultra time update."
+
+[globals.__osCurrentTime]
+c_type = "OSTime"
+size = 8
+library = "libultra"
+description = "Cumulative 64-bit CPU tick counter maintained by osGetTime()."
+
+[globals.__osViIntrCount]
+c_type = "u32"
+size = 4
+library = "libultra"
+description = "Count of vertical retrace (VI) interrupts since boot."
+
+[globals.__osTimerCounter]
+c_type = "u32"
+size = 4
+library = "libultra"
+description = "Remaining ticks until the next scheduled libultra OSTimer fires."
+
+[globals.osViClock]
+c_type = "u32"
+size = 4
+library = "libultra"
+description = "Video Interface master clock frequency in Hz (set from osTvType: NTSC/PAL/MPAL)."
+
+# --- Video Interface (VI) ---
+
+[globals.__osViCurr]
+c_type = "__OSViContext *"
+size = 4
+library = "libultra"
+description = "Pointer to the active libultra VI context currently being scanned out."
+
+[globals.__osViNext]
+c_type = "__OSViContext *"
+size = 4
+library = "libultra"
+description = "Pointer to the pending libultra VI context swapped in on the next vertical retrace."
+
+[globals.__osViDevMgr]
+c_type = "OSDevMgr"
+size = 28
+library = "libultra"
+description = "libultra VI device manager state (active flag, manager thread, command/event queues)."
+
+[globals.osViModeTable]
+c_type = "OSViMode[42]"
+size = 3360
+library = "libultra"
+description = "libultra lookup table of standard NTSC/PAL/MPAL/FPAL Video Interface mode configurations."
+
+[globals.osViModeNtscLan1]
+c_type = "OSViMode"
+size = 80
+library = "libultra"
+description = "libultra OSViMode preset for 320x240 16-bit NTSC low-res anti-aliased non-interlaced output."
+
+[globals.osViModeNtscHaf1]
+c_type = "OSViMode"
+size = 80
+library = "libultra"
+description = "libultra OSViMode preset for 640x480 16-bit NTSC high-res anti-aliased interlaced output."
+
+[globals.osViModePalLan1]
+c_type = "OSViMode"
+size = 80
+library = "libultra"
+description = "libultra OSViMode preset for 320x240 16-bit PAL low-res anti-aliased non-interlaced output."
+
+[globals.osViModeMpalLan1]
+c_type = "OSViMode"
+size = 80
+library = "libultra"
+description = "libultra OSViMode preset for 320x240 16-bit MPAL low-res anti-aliased non-interlaced output."
+
+[globals.osViModeFpalLan1]
+c_type = "OSViMode"
+size = 80
+library = "libultra"
+description = "libultra OSViMode preset for 320x288 16-bit FPAL low-res anti-aliased non-interlaced output."
+
+# --- Peripheral Interface (PI / DMA / Cart) ---
+
+[globals.__osPiDevMgr]
+c_type = "OSDevMgr"
+size = 28
+library = "libultra"
+description = "libultra PI (cartridge DMA) device manager state and queues."
+
+[globals.__osPiAccessQueue]
+c_type = "OSMesgQueue"
+size = 24
+library = "libultra"
+description = "libultra mutex message queue serializing access to the Peripheral Interface bus."
+
+[globals.__osPiAccessQueueEnabled]
+c_type = "u32"
+size = 4
+library = "libultra"
+description = "Non-zero once __osPiAccessQueue has been initialized by libultra."
+
+[globals.__osPiTable]
+c_type = "OSPiHandle *"
+size = 4
+library = "libultra"
+description = "Head of the linked list of registered libultra OSPiHandle devices."
+
+[globals.__osCurrentHandle]
+c_type = "OSPiHandle *[2]"
+size = 8
+library = "libultra"
+description = "Currently active OSPiHandle pointers for PI domains 0 and 1."
+
+[globals.__osCartRomHandle]
+c_type = "OSPiHandle"
+size = 116
+library = "libultra"
+description = "Default libultra OSPiHandle for the game cartridge ROM."
+
+[globals.__osLeoDiskHandle]
+c_type = "OSPiHandle"
+size = 116
+library = "libultra"
+description = "libultra OSPiHandle for the 64DD disk drive."
+
+# --- Serial Interface (SI / Controllers / EEPROM / Controller Pak) ---
+
+[globals.__osSiAccessQueue]
+c_type = "OSMesgQueue"
+size = 24
+library = "libultra"
+description = "libultra mutex message queue serializing access to the Serial Interface (PIF)."
+
+[globals.__osSiAccessQueueEnabled]
+c_type = "u32"
+size = 4
+library = "libultra"
+description = "Non-zero once __osSiAccessQueue has been initialized by libultra."
+
+[globals.__osContLastCmd]
+c_type = "u8"
+size = 1
+library = "libultra"
+description = "Last controller/PIF command byte sent by libultra (used to skip rebuilding PIF RAM)."
+
+[globals.__osMaxControllers]
+c_type = "u8"
+size = 1
+library = "libultra"
+description = "Maximum number of controller channels polled by libultra (typically 4)."
+
+[globals.__osContPifRam]
+c_type = "OSPifRam"
+size = 64
+library = "libultra"
+description = "64-byte PIF RAM command/response buffer used for controller polling."
+
+[globals.__osPifInternalBuff]
+c_type = "u8[64]"
+size = 64
+library = "libultra"
+description = "Internal 64-byte PIF DMA staging buffer used by libultra SI routines."
+
+[globals.__osEepPifRam]
+c_type = "OSPifRam"
+size = 64
+library = "libultra"
+description = "64-byte PIF RAM command/response buffer used for cartridge EEPROM reads and writes."
+
+[globals.__osPfsPifRam]
+c_type = "OSPifRam"
+size = 64
+library = "libultra"
+description = "64-byte PIF RAM command/response buffer used for Controller Pak (PFS) I/O."
+
+[globals.__osContinitialized]
+c_type = "u32"
+size = 4
+library = "libultra"
+description = "Non-zero once osContInit() has initialized the controller subsystem."
+
+# --- Audio (libultra / n_audio) ---
+
+[globals.alGlobals]
+c_type = "ALGlobals *"
+size = 4
+library = "libultra"
+description = "Pointer to the libultra audio library ALGlobals singleton (synthesizer & driver state)."
+
+[globals.n_syn]
+c_type = "N_ALSynth *"
+size = 4
+library = "n_audio"
+description = "Pointer to the active n_audio synthesizer state (N_ALSynth)."
+
+# --- NuSystem ---
+
+[globals.nuScClient]
+c_type = "NUScClient"
+size = 16
+library = "nusystem"
+description = "NuSystem scheduler client registration struct."
+
+[globals.nuSched]
+c_type = "NUSched"
+size = 128
+library = "nusystem"
+description = "NuSystem RCP/retrace scheduler state."
+
+[globals.nuGfxDisplay]
+c_type = "u32"
+size = 4
+library = "nusystem"
+description = "NuSystem video display enable flag (NU_GFX_DISPLAY_ON / OFF)."
+
+[globals.nuGfxCfb_ptr]
+c_type = "u16 *"
+size = 4
+library = "nusystem"
+description = "Pointer to the current NuSystem color framebuffer being drawn into."
+
+[globals.nuGfxZBuffer]
+c_type = "u16 *"
+size = 4
+library = "nusystem"
+description = "Pointer to the NuSystem Z-buffer in RDRAM."
+
+[globals.nuGfxFunc]
+c_type = "NUGfxFunc"
+size = 4
+library = "nusystem"
+description = "NuSystem per-retrace graphics callback function pointer."
+
+[globals.nuGfxPreNMIFunc]
+c_type = "NUGfxPreNMIFunc"
+size = 4
+library = "nusystem"
+description = "NuSystem Pre-NMI (reset button) callback function pointer."
+
+[globals.nuContData]
+c_type = "OSContPad[4]"
+size = 24
+library = "nusystem"
+description = "Latest polled controller button and analog stick state for all 4 NuSystem controllers."
+
+[globals.nuContStatus]
+c_type = "OSContStatus[4]"
+size = 16
+library = "nusystem"
+description = "Controller connection and status array for all 4 NuSystem controllers."
+
+[globals.nuContNum]
+c_type = "u8"
+size = 1
+library = "nusystem"
+description = "Number of connected controllers detected by NuSystem."

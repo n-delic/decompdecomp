@@ -97,43 +97,68 @@ def objects(net, hint):
                 if name in prints:yield member,name,prints[name],record,corpus
 
 
+def extract_reloc_bindings(net, proj, fn, obj, name) -> dict[str, int] | None:
+    """Align external ELF relocations in an SDK object against `fn`'s ROM relocations.
+
+    Returns `{sdk_symbol_name: ram_address}` when every relocation matches consistently, else `None`.
+    """
+    if proj['arch'] != 'mips' or not net.is_rom(proj) or net.fork_slug(proj['slug']):
+        return None
+    elf = ELFFile(BytesIO(obj))
+    if elf['e_machine'] != 'EM_MIPS' or elf.little_endian == bool(net.cfg(proj).get('big_endian', True)):
+        return None
+    found = entries(elf).get(name)
+    if not found:
+        return None
+    shndx, start, size = found
+    if size != fn['size']:
+        return None
+    code = elf.get_section(shndx).data()[start:start + size]
+    raw = match.raw_relocs(elf, shndx, start, size, code)
+    target = net._rom_target(fn)
+    at = {(off, kind): addr for off, kind, addr in target.relocs}
+    if len(raw) > len(at):
+        return None
+    bindings: dict[str, int] = {}
+    for i, r in enumerate(raw):
+        if (r['off'], r['type']) not in at:
+            return None
+        sym = r['symtab'].get_symbol(r['symidx'])
+        if sym['st_shndx'] != 'SHN_UNDEF':
+            continue
+        residual = section_target('mips', raw, i)
+        if residual is None:
+            return None
+        address = (at[r['off'], r['type']] - residual) & 0xFFFFFFFF
+        if sym.name in bindings and bindings[sym.name] != address:
+            return None
+        bindings[sym.name] = address
+    return bindings
+
+
 def link(net, proj, fn, obj, name):
     """Infer only consistent external relocation bindings; then verify every code/data byte.
 
     Internal data remains owned by the linker and must match the ROM. No symbol map
     or shared header is edited. Other processors/imported builds need their own linker adapter.
     """
-    if proj['arch']!='mips' or not net.is_rom(proj) or net.fork_slug(proj['slug']):return None
-    elf=ELFFile(BytesIO(obj))
-    if elf['e_machine']!='EM_MIPS' or elf.little_endian==bool(net.cfg(proj).get('big_endian',True)):return None
-    found=entries(elf).get(name)
-    if not found:return None
-    shndx,start,size=found
-    if size!=fn['size']:return None
-    code=elf.get_section(shndx).data()[start:start+size]
-    raw=match.raw_relocs(elf,shndx,start,size,code);target=net._rom_target(fn)
-    at={(off,kind):addr for off,kind,addr in target.relocs}
-    if len(raw)>len(at):return None
-    syms=net.symbols(proj['id']).copy();bindings={}
-    for i,r in enumerate(raw):
-        if (r['off'],r['type']) not in at:return None
-        sym=r['symtab'].get_symbol(r['symidx'])
-        if sym['st_shndx']!='SHN_UNDEF':continue
-        residual=section_target('mips',raw,i)
-        if residual is None:return None
-        address=(at[r['off'],r['type']]-residual)&0xFFFFFFFF
-        if sym.name in bindings and bindings[sym.name]!=address:return None
-        bindings[sym.name]=address
-    for symbol,address in bindings.items():
+    bindings = extract_reloc_bindings(net, proj, fn, obj, name)
+    if bindings is None:
+        return None
+    elf = ELFFile(BytesIO(obj))
+    found = entries(elf).get(name)
+    target = net._rom_target(fn)
+    syms = net.symbols(proj['id']).copy()
+    for symbol, address in bindings.items():
         # This private map resolves SDK spelling, not a suggested global rename.
-        syms.by_name[symbol]=Symbol(symbol,address)
+        syms.by_name[symbol] = Symbol(symbol, address)
     # The linker uses sized function entries. An untyped alias can otherwise be
     # truncated by an internal assembler label; judge the canonical sized entry.
-    canonical=next((s.name for s in elf.get_section_by_name('.symtab').iter_symbols()
-                    if s['st_info']['type']=='STT_FUNC' and (s['st_shndx'],s['st_value'],s['st_size'])==found),name)
+    canonical = next((s.name for s in elf.get_section_by_name('.symtab').iter_symbols()
+                      if s['st_info']['type'] == 'STT_FUNC' and (s['st_shndx'], s['st_value'], s['st_size']) == found), name)
     console = net.console(proj)
     linker = console.link_function if console.rust_desktop_judge else match.link
-    result=linker(obj,canonical,target,syms,net.reader(proj,fn))
+    result = linker(obj, canonical, target, syms, net.reader(proj, fn))
     return result if result.exact and not result.problems else None
 
 

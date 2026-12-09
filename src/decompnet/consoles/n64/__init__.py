@@ -277,6 +277,8 @@ class Nintendo64(Console):
                   str(Path(__file__).with_name("libultra_signatures.tsv")),
                   # libultra code the SDK folder lacks, as games that declare 2.0D link it (2.0D-2.0G have no archive)
                   str(Path(__file__).with_name("libultra_2_0d_signatures.tsv")))
+    sdk_globals_table = str(Path(__file__).with_name("sdk_globals.toml"))
+    sdk_global_relocs_table = str(Path(__file__).with_name("ultralib_global_relocs.tsv"))
 
     def profile_probes(self, facts):
         return profile_probes.probes(facts)

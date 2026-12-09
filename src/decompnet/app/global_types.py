@@ -82,7 +82,7 @@ def record(store, project_id: int, found: dict[str, tuple[str, int | None]]) -> 
                 c_type, width = found[r["name"]]
                 if is_placeholder_type(c_type):
                     continue
-                if r["type_source"] in ("user", "emulator") and r["c_type"]:
+                if r["type_source"] in ("user", "emulator", "sdk") and r["c_type"]:
                     new_type, new_source = r["c_type"], r["type_source"]
                 else:
                     new_type, new_source = c_type, SOURCE
@@ -123,7 +123,10 @@ def learn_project(net, slug: str) -> dict:
     for row in store.all("SELECT matched_source FROM functions WHERE project_id=? AND status='matched' AND matched_source IS NOT NULL",
                          proj["id"]):
         found.update(declarations(row["matched_source"]))
-    return {"changed": record(store, proj["id"], found)}
+    changed = record(store, proj["id"], found)
+    from . import sdk_globals
+    sdk_res = sdk_globals.apply_project(net, slug, allow_rename=True)
+    return {"changed": changed + sdk_res["updated"]}
 
 
 # ---------------------------------------------------------------- changing a type from the Globals drawer

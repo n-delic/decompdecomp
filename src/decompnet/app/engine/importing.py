@@ -854,6 +854,8 @@ class ImportMixin:
         from ..boundary_review import refresh_shared_entries
         refresh_shared_entries(self, self.project_row(slug), console, res.segments, res.functions, rom)
         console.after_import(self, slug, chosen=chosen, log=log)
+        from .. import sdk_globals
+        sdk_globals.apply_project(self, slug, allow_rename=True)
         if reimport is not None and backup is not None:
             try:
                 shutil.rmtree(backup)

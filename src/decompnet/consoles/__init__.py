@@ -166,6 +166,10 @@ class Console:
     # more such tables, each its own corpus: what no public source rebuilds, from the SDK's own archives as hashes
     # and names only, like decomp-toolkit's GameCube corpus (the N64's n_audio: tools/naudio_signatures.py)
     sdk_tables: tuple[str, ...] = ()
+    # TOML catalog of common SDK globals (fixed hardware/boot addresses + relocatable SDK globals)
+    sdk_globals_table = ""
+    # optional TSV mapping SDK function (fingerprint, size) -> (reloc_index, addend, global_name)
+    sdk_global_relocs_table = ""
     # PROJECT mode: choices the import asks about besides the compiler and scope, as (id, question, ((value, text), ...))
     # with the first value the default; create_project takes each as a keyword (Xbox: ltcg)
     import_options: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = ()

@@ -34,8 +34,9 @@ def _name_functions(net, slug, job=None):
     # Library C detection finds is set aside after naming, never before: set aside first, a function kept its
     # func_ name and the port, which goes by names, never learned it was library code. discover_c returns at once
     # for imported builds, other processors and projects whose setting is off.
-    from . import sdk_assembly
+    from . import sdk_assembly, sdk_globals
     sdk_assembly.discover_c(net, net.project_row(slug), job.stop if job is not None else None)
+    sdk_globals.apply_project(net, slug, allow_rename=True)
     return renamed
 
 
