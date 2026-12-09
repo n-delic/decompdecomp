@@ -256,6 +256,36 @@ def test_kmc_sqrt_trial_stays_review_only_even_with_auto_adjust(monkeypatch):
     assert state['suggested'][0]['flags'] == '-O2 -ffast-math'
 
 
+def test_sqrt_probe_reaches_sn_gcc_and_ignores_a_routine_named_sqrtf(monkeypatch):
+    """SN's cc1n64 keeps GCC's NaN test too, and a game may name another routine `sqrtf`: the probe reads the
+    target's missing self-compare, not a missing `jal sqrtf` (a 532-instruction N64 overlay function)."""
+    from decompnet import toolchains
+    from decompnet.app import repair_ranking
+    from decompnet.app.profile_hypotheses import gcc_sqrt_probe
+
+    net, proj, fn, state = setup()
+    net.cfg(proj)['compiler'] = {'toolchain': 'sn-n64-281', 'flags': ['-O2', '-mfp64']}
+    monkeypatch.setattr(toolchains, 'compiler_family', lambda tid: 'gcc' if tid.startswith('sn-') else '')
+    fn['asm'] = 'jal sqrtf\n sqrt.s $fa0, $fa0\nlwc1 $fa0, 0x60($sp)'
+    rows = [('>', '', 'c.eq.s $f0, $f0'), ('>', '', 'jal sqrtf')]
+    monkeypatch.setattr(repair_ranking, 'evidence', lambda *a: rows)
+    own = net.cfg(proj)['compiler']
+    assert gcc_sqrt_probe(own, fn['asm'], rows) == ['-O2', '-mfp64', '-ffast-math']
+    # the target's own NaN test, an IDO build or a profile that has it already: no probe
+    assert gcc_sqrt_probe(own, fn['asm'] + '\nc.eq.s $fv0, $fv0', rows) is None
+    assert gcc_sqrt_probe({'toolchain': 'ido-7.1', 'flags': ['-O2']}, fn['asm'], rows) is None
+    assert gcc_sqrt_probe({**own, 'flags': ['-O2', '-ffast-math']}, fn['asm'], rows) is None
+
+    def judge(p, f, t, flags, s):
+        state['calls'].append(flags)
+        return '-ffast-math' in flags, SimpleNamespace(score=1120, rows=rows), ''
+
+    net._judge_with = judge
+    result = preflight.run(net, proj, fn)
+    assert result['best']['exact'] and result['best']['flags'] == ['-O2', '-mfp64', '-ffast-math']
+    assert state['calls'] == [['-O2', '-mfp64'], ['-O2', '-mfp64', '-ffast-math']]
+
+
 def test_four_word_copy_ranking_requires_contiguous_transfers():
     from decompnet.app.repair_ranking import matching_topics, order
 

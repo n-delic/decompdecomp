@@ -3,6 +3,7 @@ import json
 import re
 from collections import Counter
 
+from .. import toolchains
 from ..arch.mips_runtime import helper
 
 
@@ -177,14 +178,26 @@ def float_sqrt_source(own, assembly, source, name, header=''):
     return square_rootf(source, name, header)
 
 
-def kmc_sqrt_probe(own, assembly, rows):
-    """Test the missing GCC square-root fallback only when the target uses hardware sqrt."""
-    if (own['toolchain'] != 'gcc-2.7.2-kmc' or '-ffast-math' in own['flags']
-            or not re.search(r'\bsqrt\.[sd]\b', assembly)
-            or re.search(r'\bjalr?\b.*\bsqrtf?\b', assembly)):
+def nan_tested_sqrt(assembly):
+    """The target's square root is followed by GCC's NaN test: a self-compare (`c.eq.s $f0, $f0`) whose failure calls the
+    library for errno. Without the test (`-ffast-math`) only the bare `sqrt.s` is left."""
+    return bool(re.search(r'\bc\.eq\.[sd]\s+(\$\w+)\s*,\s*\1\b', assembly))
+
+
+def gcc_sqrt_probe(own, assembly, rows):
+    """`-ffast-math` when the target's hardware square root has no NaN fallback and the candidate's has one.
+
+    Every GCC 2.x here (KMC 2.7.2, the 2.8.1 builds, SN's cc1n64) expands `sqrtf` to `sqrt.s`, a self-compare and a
+    library call; `-ffast-math` drops the last two. The target's evidence is the missing self-compare, not a missing
+    `jal sqrtf`: an N64 game names its two-argument arctangent `sqrtf`, and its `-ffast-math` functions call that routine
+    beside a bare `sqrt.s` (a 532-instruction overlay function, SN GCC 2.8.1: the probe was skipped there, and the
+    profile was its whole first mismatch)."""
+    toolchain = own.get('toolchain') or ''
+    if (not (toolchain == 'gcc-2.7.2-kmc' or toolchains.compiler_family(toolchain) == 'gcc')
+            or '-ffast-math' in own['flags'] or not re.search(r'\bsqrt\.[sd]\b', assembly) or nan_tested_sqrt(assembly)):
         return None
     extra = [right for marker, _, right in rows if marker != ' ']
-    if (any(re.match(r'c\.eq\.[sd]\b', op.strip()) for op in extra)
+    if (any(nan_tested_sqrt(op) for op in extra)
             and any(re.match(r'jal\b.*\bsqrtf?\b', op.strip()) for op in extra)):
         return [*own['flags'], '-ffast-math']
     return None

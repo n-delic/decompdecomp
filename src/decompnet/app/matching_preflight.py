@@ -41,7 +41,7 @@ def _run(net, proj, fn, log, check, max_profiles):
     own = compiler_for(cfg, fn['vram'], fn)
     if own.get('cmd') or not own.get('toolchain') or toolchains.installed(own['toolchain']) is None:
         return {'tested': 0}
-    from .profile_hypotheses import captured, kmc_priorities, kmc_sqrt_probe, neighbours, prioritized
+    from .profile_hypotheses import captured, gcc_sqrt_probe, kmc_priorities, neighbours, prioritized
     from .repair_ranking import evidence, instruction_rows
     choices = [list(own['flags'])]
     # Debug labels can change old GCC assembler scheduling. A near match deserves
@@ -50,12 +50,14 @@ def _run(net, proj, fn, log, check, max_profiles):
     promising = count > 0 and fn['best_score'] is not None and fn['best_score'] <= count * 10
     debug = net.debug_flag_variants(own['toolchain'], list(own['flags'])) if promising and hasattr(net, 'debug_flag_variants') else []
     focused = []
+    assembly = dict(fn).get('asm', '')
     if own['toolchain'] == 'gcc-2.7.2-kmc':
         rows = instruction_rows(evidence(net, fn['id'], None))
-        assembly = dict(fn).get('asm', '')
         focused = [list(flags) for flags in kmc_priorities(own, assembly, rows)]
-        if sqrt_probe := kmc_sqrt_probe(own, assembly, rows):
-            focused.insert(0, sqrt_probe)
+    # A bare `sqrt.s` in the target where ours keeps GCC's NaN test: -ffast-math first, for every GCC (gcc_sqrt_probe).
+    if 'sqrt.' in assembly and (sqrt_probe := gcc_sqrt_probe(own, assembly, instruction_rows(evidence(net, fn['id'], None)))):
+        focused.insert(0, sqrt_probe)
+    if own['toolchain'] == 'gcc-2.7.2-kmc':
         if promising and '-O1' in own['flags']:
             from .profile_hypotheses import kmc_variants
             paired_schedule = next((flags for flags in kmc_variants(own['toolchain'], own['flags'])
@@ -178,7 +180,7 @@ def _run(net, proj, fn, log, check, max_profiles):
                     if index == 0 and not exact and own['toolchain'] == 'gcc-2.7.2-kmc':
                         rows = instruction_rows(getattr(diff, 'rows', []))
                         inferred = [list(flags) for flags in kmc_priorities(own, assembly, rows)]
-                        if sqrt := kmc_sqrt_probe(own, assembly, rows):
+                        if sqrt := gcc_sqrt_probe(own, assembly, rows):
                             inferred.insert(0, sqrt)
                             item['sqrt_probe'] = sqrt
                         item['inferred'] = inferred
@@ -188,6 +190,9 @@ def _run(net, proj, fn, log, check, max_profiles):
                                                        instruction_rows(getattr(diff, 'rows', [])),
                                                        bool(dict(proj).get('big_endian', 1))):
                             item['inferred'] = [fp]
+                        if sqrt := gcc_sqrt_probe(own, assembly, instruction_rows(getattr(diff, 'rows', []))):
+                            item['inferred'] = [sqrt, *item.get('inferred', [])]
+                            item['sqrt_probe'] = sqrt
                         # (and the same compiler with another scheduling setting, for a diff of only instruction order)
                         from . import scheduler_fingerprints
                         if scheduled := scheduler_fingerprints.probes(own, instruction_rows(getattr(diff, 'rows', []))):
