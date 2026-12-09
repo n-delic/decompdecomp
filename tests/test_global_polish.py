@@ -413,3 +413,32 @@ def test_requeue_incomplete_cleans_legacy_rows_and_keeps_valid_polished(project)
                        (proj["id"], DATA))
         assert global_polish.configure(net, "game", {"task": "globals"}, 1) == {"task": "globals"}
         assert global_polish.queue(net, proj) == [DATA + 0x10, DATA]
+
+
+def test_pieces_of_a_bigger_global_leave_the_queue(project):
+    """The splitter cut `backdropVerts` (a Vtx[4]) into a dozen D_ bytes; a helper released them one by one
+    ('Alias into backdropVerts') and the queue kept serving the next. A recorded type wider than the symbol, or a
+    release that names the bigger global, takes everything inside it out."""
+    net = project
+    with net.progress.view():
+        proj = net.project_row("game")
+        store = net.project_store(proj["id"])
+        assert global_polish.queue(net, proj) == [DATA + 0x10, DATA]
+
+        # DATA is typed Vtx[2] (32 bytes) though its symbol spans 16: DATA+0x10 is a piece of it.
+        with store.tx() as db:
+            db.execute("UPDATE symbols SET c_type='Vtx[2]' WHERE project_id=? AND address=?", (proj["id"], DATA))
+        assert global_polish.queue(net, proj) == [DATA]
+        with store.tx() as db:
+            db.execute("UPDATE symbols SET c_type=NULL WHERE project_id=? AND address=?", (proj["id"], DATA))
+        assert global_polish.queue(net, proj) == [DATA + 0x10, DATA]
+
+        # A helper says D_80000510 is part of D_80000500, which spans 0x20: released once, it is gone for everyone.
+        helper = start(net, "one")
+        assert global_polish.claim(net, helper, "game").startswith("Claimed D_80000510")
+        done = global_polish.release(net, helper, "game", "D_80000510", "", inside="D_80000500", container_size=0x20)
+        assert "part of D_80000500" in done
+        assert global_polish.queue(net, proj) == [DATA]
+        assert global_polish.claim(net, helper, "game").startswith("Claimed D_80000500")
+        with pytest.raises(NetworkError):  # the container must start before the piece
+            global_polish.release(net, helper, "game", "D_80000500", "", inside="D_80000510")

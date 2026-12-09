@@ -49,7 +49,9 @@ PROMPT = (
     "it stores, its units or key enum/flag values, and when it changes. By default, polish_global automatically claims "
     "and returns the next global so you don't need an extra claim_global() turn (pass `claim_next=false` on your last "
     "global of the session). If a global's purpose genuinely cannot be determined yet, call release_global(name, note) "
-    "with what you found and move on.\n"
+    "with what you found and move on. If it is only one byte or field of a bigger global (the split cut an array or "
+    "struct into D_ pieces), release it once with inside=<the bigger global's name> and container_size=<its real size "
+    "in bytes>: every piece inside it leaves the queue, so don't release them one by one.\n"
     "Work up to {count} globals this session, then end; the app continues the queue. If claim_global says nothing is "
     "left, end the session."
 )
@@ -58,6 +60,12 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS global_polish("
     "project_id INTEGER NOT NULL, address INTEGER NOT NULL, agent_id INTEGER, lease REAL, "
     "attempts INTEGER NOT NULL DEFAULT 0, note TEXT, PRIMARY KEY(project_id, address))"
+)
+# A global an agent found to be one piece of a bigger one (the splitter cut `backdropVerts`, a Vtx[4], into a dozen
+# D_ bytes): `address` is the bigger global's, `size` how far it really reaches. Everything inside is no queue entry.
+EXTENTS = (
+    "CREATE TABLE IF NOT EXISTS global_polish_extent("
+    "project_id INTEGER NOT NULL, address INTEGER NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(project_id, address))"
 )
 SNIPPET_FUNCS = 4
 SNIPPET_LINES = 6
@@ -79,6 +87,7 @@ def _store(net, proj):
     if not getattr(store, "_global_polish_ready", False):
         with store.tx() as db:
             db.execute(SCHEMA)
+            db.execute(EXTENTS)
         store._global_polish_ready = True
     return store
 
@@ -180,7 +189,51 @@ def _candidates(net, proj) -> list[dict]:
         if r["name"].startswith("jtbl_"):
             continue
         by_addr.setdefault(r["address"], dict(r))
-    return list(by_addr.values())
+    inside = _inside_others(store, proj["id"])
+    return [c for c in by_addr.values() if c["address"] not in inside]
+
+
+# The N64 graphics types every game gets from its headers: a `Vtx[4]` is 64 bytes whatever the project's context says.
+SDK_WIDTHS = {"Vtx": 16, "Gfx": 8, "Mtx": 64, "Vp": 16}
+
+
+def _type_width(c_type: str) -> int | None:
+    """Bytes a C type spans when its declaration alone says (`u8[16]`, `s32`, `Vtx[4]`); None for a struct it can't see."""
+    if m := re.fullmatch(r"\s*(?:struct\s+)?(\w+)\s*\[\s*(\d+)\s*\]\s*", c_type or ""):
+        if m.group(1) in SDK_WIDTHS:
+            return SDK_WIDTHS[m.group(1)] * int(m.group(2))
+    try:
+        return global_types.declarations(f"extern {global_types.declaration_text(c_type, 'x')};").get("x", (None, None))[1]
+    except Exception:  # noqa: BLE001 - a type the parser can't read just has no width
+        return None
+
+
+def _inside_others(store, project_id: int) -> set[int]:
+    """Addresses that lie inside another global: its recorded C type is wider than the symbol's size, or an agent
+    reported how far it reaches. The splitter often cuts one array or struct into many D_ pieces with a few bytes
+    each; polishing the pieces releases every one of them (`Alias into backdropVerts`) and the queue serves the next."""
+    reach: list[tuple[int, int]] = [
+        (r["address"], r["address"] + r["size"]) for r in store.all(
+            "SELECT address, size FROM global_polish_extent WHERE project_id=?", project_id)]
+    for r in store.all("SELECT address, size, c_type FROM symbols WHERE project_id=? AND c_type IS NOT NULL "
+                       "AND kind<>'func' AND kind<>'jtbl'", project_id):
+        width = _type_width(r["c_type"])
+        if width and width > (r["size"] or 0):
+            reach.append((r["address"], r["address"] + width))
+    if not reach:
+        return set()
+    reach.sort()
+    starts = [start for start, _ in reach]
+    out: set[int] = set()
+    for r in store.all("SELECT address FROM symbols WHERE project_id=? AND kind<>'func' AND kind<>'jtbl'", project_id):
+        at = r["address"]
+        i = bisect.bisect_left(starts, at) - 1  # extents that start before it, nearest first
+        while i >= 0 and starts[i] > at - 0x10000:
+            if at < reach[i][1]:
+                out.add(at)
+                break
+            i -= 1
+    return out
 
 
 def _count_relocs(rows, addrs: list[int], ends: list[int], exact: set[int]) -> dict[int, int]:
@@ -525,19 +578,44 @@ def polish(
     return summary
 
 
-def release(net, agent, slug: str, name: str, note: str = "") -> str:
-    """Release a global back to the queue with what was learned so far."""
+def release(net, agent, slug: str, name: str, note: str = "", inside: str = "", container_size: int = 0) -> str:
+    """Release a global back to the queue with what was learned so far.
+
+    `inside` names the bigger global this one is only a piece of (the splitter cut it up); with `container_size`, the
+    bytes that bigger global really spans, every piece inside leaves the queue, not only this one.
+    """
     proj = _project(net, slug)
     store = _store(net, proj)
     row = globals_view.resolve_global(store, proj["id"], name)
     if row is None:
         raise NetworkError(f"`{name}` is not a data symbol of this game.")
+    box = None
+    if inside:
+        box = globals_view.resolve_global(store, proj["id"], inside)
+        if box is None or box["address"] >= row["address"]:
+            raise NetworkError(f"`{inside}` isn't a global that starts before `{row['name']}`: pass the one it is part of.")
+        try:
+            size = int(container_size or 0)
+        except (TypeError, ValueError):
+            size = 0
+        size = max(size, row["address"] + max(row["size"] or 0, 1) - box["address"])  # at least up to this piece
+        if size > 0x10000:
+            raise NetworkError("container_size is the byte size of the bigger global (at most 0x10000).")
+        with store.tx() as db:
+            old = db.execute("SELECT size FROM global_polish_extent WHERE project_id=? AND address=?",
+                             (proj["id"], box["address"])).fetchone()
+            db.execute("INSERT OR REPLACE INTO global_polish_extent VALUES(?,?,?)",
+                       (proj["id"], box["address"], max(size, old["size"] if old else 0)))
+        note = (note or "") or f"Part of {box['name']}."
     with store.tx() as db:
         db.execute(
             "UPDATE global_polish SET agent_id=NULL, lease=NULL, note=COALESCE(NULLIF(?, ''), note), "
             "attempts=attempts+1 WHERE project_id=? AND address=? AND (agent_id=? OR agent_id IS NULL)",
             ((note or "")[:2000], proj["id"], row["address"], agent.id),
         )
+    if box is not None:
+        return (f"Released {row['name']} as part of {box['name']}: everything inside {box['name']}'s reach is out of the "
+                "queue. claim_global() for the next global.")
     return f"Released {row['name']}. claim_global() for the next global."
 
 
