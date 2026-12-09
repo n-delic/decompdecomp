@@ -446,3 +446,15 @@ def test_pieces_of_a_bigger_global_leave_the_queue(project):
         assert global_polish.claim(net, helper, "game").startswith("Claimed D_80000500")
         with pytest.raises(NetworkError):  # the container must start before the piece
             global_polish.release(net, helper, "game", "D_80000500", "", inside="D_80000510")
+
+
+def test_a_global_released_too_often_leaves_the_queue(project):
+    net = project
+    with net.progress.view():
+        proj = net.project_row("game")
+        helper = start(net, "loop")
+        for _ in range(global_polish.MAX_ATTEMPTS):
+            assert DATA + 0x10 in global_polish.queue(net, proj)
+            global_polish.claim(net, helper, "game", "D_80000510")
+            global_polish.release(net, helper, "game", "D_80000510", "no reader")
+        assert DATA + 0x10 not in global_polish.queue(net, proj)

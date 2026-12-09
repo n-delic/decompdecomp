@@ -271,6 +271,9 @@ def ref_counts(net, proj, candidates: list[dict], *, game_only: bool = False) ->
     return _count_relocs(store.all(f"SELECT relocs FROM functions WHERE {where}", proj["id"]), addrs, ends, exact)
 
 
+MAX_ATTEMPTS = 3  # releases after which a global leaves the polishing queue
+
+
 def queue(net, proj) -> list[int]:
     """Referenced unpolished global addresses, prioritizing game-code globals and unnamed (D_*) symbols first."""
     candidates = _candidates(net, proj)
@@ -286,6 +289,9 @@ def queue(net, proj) -> list[int]:
         r["address"]: r["attempts"]
         for r in _store(net, proj).all("SELECT address, attempts FROM global_polish WHERE project_id=?", proj["id"])
     }
+    # A global released this many times has been looked at enough: more tries only re-spend tokens on the same notes
+    # (one project's helpers released 25 globals 768 times). It stays in the Globals tab, unpolished.
+    referenced = [a for a in referenced if attempts.get(a, 0) < MAX_ATTEMPTS]
     return sorted(
         referenced,
         key=lambda a: (
