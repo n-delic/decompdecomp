@@ -50,7 +50,7 @@ function renderGlobals() {
   $("globalsHead").innerHTML = `<tr>${GLOBAL_COLUMNS.map(([k, label, cls]) =>
     `<th scope="col" class="${cls || ""}" aria-sort="${G.sort === k ? (G.dir > 0 ? "ascending" : "descending") : "none"}"><button type="button" class="sort-btn" data-gsort="${k}">${label}${G.sort === k ? (G.dir > 0 ? " ↑" : " ↓") : ""}</button></th>`).join("")}</tr>`;
   $("globalsRows").innerHTML = rows.slice(0, G.limit).map((r) =>
-    `<tr class="clickable" tabindex="0" data-gname="${esc(r.name)}"><td class="mono dim">${hex8(r.address)}</td><td class="mono name">${esc(r.name)}${r.polished ? ` <span class="st polished" title="Polished global">polished</span>` : ""}</td><td class="mono" title="${r.type_source ? `recorded by ${esc(r.type_source)}` : ""}">${r.type ? esc(r.type) : `<span class="dim">–</span>`}</td>
+    `<tr class="clickable" tabindex="0" data-gname="${esc(r.name)}"><td class="mono dim">${hex8(r.address)}</td><td class="mono name">${esc(r.name)}${r.polished ? ` <span class="st polished" title="Polished global">polished</span>` : ""}${r.type_source === "sdk" ? ` <span class="st sdk" title="Cataloged SDK global">SDK</span>` : ""}</td><td class="mono" title="${r.type_source ? `recorded by ${esc(r.type_source)}` : ""}">${r.type ? esc(r.type) : `<span class="dim">–</span>`}</td>
       <td class="r mono">${r.size ? r.size.toLocaleString() : `<span class="dim">–</span>`}</td><td>${esc(r.kind)}</td><td>${r.description ? esc(r.description) : `<span class="dim">–</span>`}</td><td class="mono dim">${esc(r.preview || "")}</td></tr>`).join("")
     || `<tr class="none"><td colspan="7">${G.rows.length ? `No global matches${q ? ` “${esc(G.q)}”` : ""}.` : "No data symbols recorded for this project."}</td></tr>`;
   $("globalsShown").textContent = rows.length > G.limit ? `${G.limit.toLocaleString()} of ${rows.length.toLocaleString()} shown` : plural(rows.length, "global");
@@ -72,7 +72,7 @@ $("globalsHead").addEventListener("click", (e) => {
 async function openGlobal(name) {
   const slug = S.slug, g = G.rows.find((r) => r.name === name);
   if (!g) return;
-  const body = dialog(g.name, `<p class="muted small mono">${hex8(g.address)}${g.name !== g.original ? ` · ${esc(g.original)}` : ""}${g.type ? ` · ${esc(g.type)}` : ""}${g.size ? ` · ${g.size.toLocaleString()} bytes` : ""}${g.polished ? ` · <span class="st polished">polished</span>` : ""}</p>${g.description ? `<p>${esc(g.description)}</p>` : ""}<form id="globalType" class="row" autocomplete="off"><label for="globalTypeInput">C type</label>
+  const body = dialog(g.name, `<p class="muted small mono">${hex8(g.address)}${g.name !== g.original ? ` · ${esc(g.original)}` : ""}${g.type ? ` · ${esc(g.type)}` : ""}${g.size ? ` · ${g.size.toLocaleString()} bytes` : ""}${g.polished ? ` · <span class="st polished">polished</span>` : ""}${g.type_source === "sdk" ? ` · <span class="st sdk" title="Cataloged SDK global">SDK</span>` : ""}</p>${g.description ? `<p>${esc(g.description)}</p>` : ""}<form id="globalType" class="row" autocomplete="off"><label for="globalTypeInput">C type</label>
       <input id="globalTypeInput" class="mono" value="${esc(g.type || "")}" placeholder="s32, u8[16], struct Actor *" spellcheck="false" maxlength="80" ${G.supported ? "" : "disabled"}>
       <button class="primary" type="submit">Change type</button></form>
     <p class="muted small">Rewrites every declaration of ${esc(g.name)} (headers and matched code), then rebuilds the matched functions that use it. Nothing is changed if one stops matching.</p>

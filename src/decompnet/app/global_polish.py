@@ -83,12 +83,49 @@ def _store(net, proj):
     return store
 
 
+def requeue_incomplete(net, proj) -> int:
+    """Clear placeholder C types (like M2C_UNK) and unpolish incomplete legacy globals so they re-enter the queue."""
+    store = _store(net, proj)
+    changed = 0
+    with store.tx() as db:
+        rows = db.execute(
+            "SELECT name, address, c_type, type_source, polished FROM symbols "
+            "WHERE project_id=? AND kind<>'func' AND kind<>'jtbl' AND (polished=1 OR c_type IS NOT NULL)",
+            (proj["id"],),
+        ).fetchall()
+        for r in rows:
+            c_type = r["c_type"]
+            type_source = r["type_source"]
+            polished = int(bool(r["polished"]))
+            new_c_type = c_type
+            new_type_source = type_source
+            if globals_view.is_placeholder_type(c_type or ""):
+                new_c_type = None
+                new_type_source = None
+            new_polished = polished
+            if polished and (
+                AUTO_NAME.match(r["name"])
+                or not new_c_type
+                or globals_view.is_placeholder_type(new_c_type)
+            ):
+                new_polished = 0
+            if (new_c_type, new_type_source, new_polished) != (c_type, type_source, polished):
+                db.execute(
+                    "UPDATE symbols SET c_type=?, type_source=?, polished=? "
+                    "WHERE project_id=? AND address=? AND name=? AND kind<>'func' AND kind<>'jtbl'",
+                    (new_c_type, new_type_source, new_polished, proj["id"], r["address"], r["name"]),
+                )
+                changed += 1
+    return changed
+
+
 def configure(net, slug, options, count):
     """A globals-polishing task needs a ROM project with referenced unpolished globals."""
     if options.get("task") != TASK:
         return options
     with net.progress.view():
         proj = _project(net, slug)
+        requeue_incomplete(net, proj)
         from . import sdk_globals
         sdk_globals.apply_project(net, slug, allow_rename=True)
         if not queue(net, proj):

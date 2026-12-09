@@ -116,6 +116,8 @@ def learn_project(net, slug: str) -> dict:
     proj = net._project(slug)
     if net.fork_slug(slug) or not net.is_rom(proj):
         return {"changed": 0}
+    from . import global_polish, sdk_globals
+    requeued = global_polish.requeue_incomplete(net, proj)
     store = net.project_store(proj["id"])
     found = {}
     for row in store.all("SELECT version, header FROM context_versions WHERE project_id=? ORDER BY version", proj["id"]):
@@ -124,9 +126,8 @@ def learn_project(net, slug: str) -> dict:
                          proj["id"]):
         found.update(declarations(row["matched_source"]))
     changed = record(store, proj["id"], found)
-    from . import sdk_globals
     sdk_res = sdk_globals.apply_project(net, slug, allow_rename=True)
-    return {"changed": changed + sdk_res["updated"]}
+    return {"changed": requeued + changed + sdk_res["updated"]}
 
 
 # ---------------------------------------------------------------- changing a type from the Globals drawer

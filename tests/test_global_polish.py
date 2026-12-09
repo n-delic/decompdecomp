@@ -343,3 +343,73 @@ def test_polish_global_requires_real_non_placeholder_c_type(project, monkeypatch
         assert "Polished gCameraPitch" in res2
         row2 = globals_view.resolve_global(store, proj["id"], "gCameraPitch")
         assert row2["c_type"] == "f32" and bool(row2["polished"]) is True
+
+
+def test_requeue_incomplete_cleans_legacy_rows_and_keeps_valid_polished(project):
+    from decompnet.app import global_types
+
+    net = project
+    proj = net.project_row("game")
+    store = net.project_store(proj["id"])
+    with store.tx() as db:
+        # 1) Legacy polished row that still has an auto-generated D_* name (has a real type).
+        db.execute(
+            "UPDATE symbols SET c_type='s32', type_source='agent', description='Legacy frame count', polished=1 "
+            "WHERE project_id=? AND address=?",
+            (proj["id"], DATA + 0x10),
+        )
+        # 2) Legacy polished row with a real name but placeholder M2C_UNK type.
+        db.execute(
+            "UPDATE symbols SET name='gLegacyUnk', c_type='M2C_UNK', type_source='match', "
+            "description='Legacy unknown type', polished=1 WHERE project_id=? AND address=?",
+            (proj["id"], DATA),
+        )
+        # 3) Valid polished row: real name + real non-placeholder type -> must stay untouched.
+        db.execute(
+            "INSERT INTO symbols(project_id,name,address,size,kind,c_type,type_source,description,polished) "
+            "VALUES(?, 'gValidCounter', ?, 4, 'data', 'u32', 'agent', 'Valid polished global', 1)",
+            (proj["id"], DATA + 0x20),
+        )
+        # 4) Unpolished row with placeholder type -> placeholder cleared, stays unpolished.
+        db.execute(
+            "INSERT INTO symbols(project_id,name,address,size,kind,c_type,type_source,polished) "
+            "VALUES(?, 'D_80000530', ?, 4, 'data', 'UNK_TYPE', 'match', 0)",
+            (proj["id"], DATA + 0x30),
+        )
+
+    with net.progress.view():
+        # Both referenced globals were marked polished, so queue is initially empty.
+        assert global_polish.queue(net, proj) == []
+
+        changed = global_polish.requeue_incomplete(net, proj)
+        assert changed == 3
+
+        r1 = globals_view.resolve_global(store, proj["id"], f"0x{DATA + 0x10:08X}")
+        assert r1["name"] == "D_80000510" and r1["c_type"] == "s32" and bool(r1["polished"]) is False
+
+        r2 = globals_view.resolve_global(store, proj["id"], "gLegacyUnk")
+        assert r2["c_type"] is None and r2["type_source"] is None and bool(r2["polished"]) is False
+
+        r3 = globals_view.resolve_global(store, proj["id"], "gValidCounter")
+        assert r3["c_type"] == "u32" and r3["type_source"] == "agent" and bool(r3["polished"]) is True
+
+        r4 = globals_view.resolve_global(store, proj["id"], f"0x{DATA + 0x30:08X}")
+        assert r4["c_type"] is None and r4["type_source"] is None and bool(r4["polished"]) is False
+
+        # Re-running is idempotent, and both referenced legacy rows are back in the queue.
+        assert global_polish.requeue_incomplete(net, proj) == 0
+        assert global_polish.queue(net, proj) == [DATA + 0x10, DATA]
+
+        # Re-mark DATA+0x10 as legacy polished D_* and verify configure() and learn_project() clean it up too.
+        with store.tx() as db:
+            db.execute("UPDATE symbols SET polished=1 WHERE project_id=? AND address=?", (proj["id"], DATA + 0x10))
+        res = global_types.learn_project(net, "game")
+        assert res["changed"] >= 1
+        assert bool(globals_view.resolve_global(store, proj["id"], f"0x{DATA + 0x10:08X}")["polished"]) is False
+
+        with store.tx() as db:
+            db.execute("UPDATE symbols SET polished=1 WHERE project_id=? AND address=?", (proj["id"], DATA + 0x10))
+            db.execute("UPDATE symbols SET polished=1, c_type='M2C_UNK' WHERE project_id=? AND address=?",
+                       (proj["id"], DATA))
+        assert global_polish.configure(net, "game", {"task": "globals"}, 1) == {"task": "globals"}
+        assert global_polish.queue(net, proj) == [DATA + 0x10, DATA]
