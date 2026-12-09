@@ -116,14 +116,46 @@ def test_tool_scope_and_guard(project):
         global_polish.guard(net, other, "game", "claim_function", {})
 
 
-def test_polish_global_records_type_description_and_clears_queue(project):
+def test_polish_global_records_type_description_and_clears_queue(project, monkeypatch):
     net = project
     with net.progress.view():
         agent = start(net, "polisher")
         global_polish.claim(net, agent, "game")
 
         with pytest.raises(NetworkError, match="at least 8 characters"):
-            HANDLERS["polish_global"](net, agent, "game", "D_80000510", "short")
+            HANDLERS["polish_global"](net, agent, "game", "D_80000510", "short", "gFrameCounter")
+
+        # Auto-generated address names (D_*, gUnknown_*, etc.) cannot be marked polished without a human-readable name.
+        with pytest.raises(NetworkError, match="auto-generated address name"):
+            HANDLERS["polish_global"](
+                net,
+                agent,
+                "game",
+                "D_80000510",
+                "Global frame counter incremented once per tick in update_count.",
+                "",
+                "s32",
+            )
+        with pytest.raises(NetworkError, match="auto-generated address name"):
+            HANDLERS["polish_global"](
+                net,
+                agent,
+                "game",
+                "D_80000510",
+                "Global frame counter incremented once per tick in update_count.",
+                "gUnknown_80000510",
+                "s32",
+            )
+
+        # Stub rename_symbol in this synthetic fixture (no compiler needed) so we verify the rename path cleanly.
+        def fake_rename(_agent, _slug, old, new, _msg=""):
+            proj = net.project_row("game")
+            with net.project_store(proj["id"]).tx() as db:
+                db.execute("UPDATE symbols SET name=? WHERE project_id=? AND name=?", (new, proj["id"], old))
+            net._syms.pop(proj["id"], None)
+            return f"Renamed {old} -> {new}"
+
+        monkeypatch.setattr(net, "rename_symbol", fake_rename)
 
         res = HANDLERS["polish_global"](
             net,
@@ -131,10 +163,10 @@ def test_polish_global_records_type_description_and_clears_queue(project):
             "game",
             "D_80000510",
             "Global frame counter incremented once per tick in update_count.",
-            "",
+            "gFrameCounter",
             "s32",
         )
-        assert "Polished D_80000510" in res
+        assert "Polished gFrameCounter" in res
         assert res.endswith("claim_global() for the next global.")
         assert net._session_diagnostic_compiles[agent.id] == 1
 
@@ -145,6 +177,7 @@ def test_polish_global_records_type_description_and_clears_queue(project):
         listing = globals_view.globals_list(net, "game")
         assert listing["polished"] == 1
         by_addr = {r[1]: dict(zip(listing["keys"], r)) for r in listing["rows"]}
+        assert by_addr[DATA + 0x10]["name"] == "gFrameCounter"
         assert by_addr[DATA + 0x10]["polished"] is True
         assert by_addr[DATA + 0x10]["type"] == "s32"
         assert "frame counter" in by_addr[DATA + 0x10]["description"]

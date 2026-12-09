@@ -18,6 +18,7 @@ import json
 import time
 
 from ..network import NetworkError
+from ..rom.symbols import AUTO_NAME
 from . import globals_view
 
 TASK = "globals"
@@ -38,10 +39,11 @@ PROMPT = (
     "type, byte preview, and the functions that reference it (with snippets from matched code). Inspect callers with "
     "get_function, read bytes with read_data, infer struct layouts with guess_struct, or inspect runtime writes with "
     "watch_in_emulator if needed. When you know what the variable holds, call polish_global(name, description, "
-    "new_name=..., c_type=...): `new_name` renames it across all matched functions (refused if any match breaks), "
-    "`c_type` records its C type (like `s32`, `f32`, `u8[16]`, `struct Player`), and `description` states in plain "
-    "English what it stores, its units or key enum/flag values, and when it changes. If a global's purpose genuinely "
-    "cannot be determined yet, call release_global(name, note) with what you found and move on.\n"
+    "new_name=..., c_type=...): a global that still has an address name (`D_...`, `gUnknown_...`, etc.) MUST be given "
+    "a human-readable `new_name` (renamed across all matched functions and refused if any match breaks), `c_type` "
+    "records its C type (like `s32`, `f32`, `u8[16]`, `struct Player`), and `description` states in plain English what "
+    "it stores, its units or key enum/flag values, and when it changes. If a global's purpose genuinely cannot be "
+    "determined yet, call release_global(name, note) with what you found and move on.\n"
     "Work up to {count} globals this session, then end; the app continues the queue. If claim_global says nothing is "
     "left, end the session."
 )
@@ -319,6 +321,13 @@ def polish(net, agent, slug: str, name: str, description: str, new_name: str = "
     notes: list[str] = []
 
     new_name = (new_name or "").strip()
+    final_name = new_name or current_name
+    if AUTO_NAME.match(final_name):
+        raise NetworkError(
+            f"`{final_name}` is still an auto-generated address name: pass a human-readable `new_name` "
+            "(for example `gPlayerHealth` or `gMenuCursor`) before marking this global polished, or call "
+            "release_global if its purpose is not yet clear."
+        )
     if new_name and new_name != current_name:
         rename_msg = net.rename_symbol(agent, slug, current_name, new_name, f"polish global: {desc[:120]}")
         current_name = new_name

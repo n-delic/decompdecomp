@@ -2409,6 +2409,7 @@ img.rom-preview-media { image-rendering:pixelated; background:var(--bg-alt); bor
 .globals-table th[aria-sort="ascending"], .globals-table th[aria-sort="descending"] { color: var(--ink); }
 .globals-table th.r .sort-btn { text-align: right; }
 .globals-table .sort-btn:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: -2px; }
+.globals-table .st.polished { margin-left: 6px; padding: 2px 5px; font-size: 10px; vertical-align: middle; }
 .port-failure-table td { vertical-align: top; }
 /* Changes agents proposed (js/agent-proposals.js): the drawer scrolls, not the table; a row's evidence, actions and
    preview span its full width under it. */
