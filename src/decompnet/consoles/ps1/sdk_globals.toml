@@ -1,0 +1,353 @@
+# PlayStation (PS1 / PSY-Q) known SDK globals.
+#
+# Loaded by `decompnet.app.sdk_globals` via `Console.sdk_globals_table` so PS1 projects get
+# accurate names, C types, sizes, and descriptions for standard PSY-Q variables automatically
+# (and marked polished) without spending AI agent tokens re-discovering SDK internals.
+
+[meta]
+console = "ps"
+version = 1
+
+# ---------------------------------------------------------------------------
+# libgs: High-level 3D/2D graphics library
+# ---------------------------------------------------------------------------
+
+[globals.GsDRAWENV]
+c_type = "DRAWENV"
+size = 92
+library = "libgs"
+description = "Current libgs drawing environment (clipping rectangle, drawing offset, texture page, and dither flags)."
+
+[globals.GsDISPENV]
+c_type = "DISPENV"
+size = 20
+library = "libgs"
+description = "Current libgs display environment (framebuffer origin, resolution, and screen offset)."
+
+[globals.GsWSMATRIX]
+c_type = "MATRIX"
+size = 32
+library = "libgs"
+description = "World-to-screen transformation matrix computed by GsSetRefView2() / GsSetView2()."
+
+[globals.GsWSMATRIX_ORG]
+c_type = "MATRIX"
+size = 32
+library = "libgs"
+description = "Unscaled world-to-screen transformation matrix saved before aspect-ratio adjustment."
+
+[globals.GsIDMATRIX]
+c_type = "MATRIX"
+size = 32
+library = "libgs"
+description = "libgs 3x3 identity rotation and zero-translation matrix constant."
+
+[globals.GsIDMATRIX2]
+c_type = "MATRIX"
+size = 32
+library = "libgs"
+description = "Secondary libgs identity matrix constant used by coordinate system helpers."
+
+[globals.GsLIGHTWSMATRIX]
+c_type = "MATRIX"
+size = 32
+library = "libgs"
+description = "World-to-screen lighting direction matrix used by libgs flat and Gouraud shading."
+
+[globals.GsVIEW2]
+c_type = "GsVIEW2"
+size = 36
+library = "libgs"
+description = "Active libgs camera viewpoint matrix and parent coordinate system pointer."
+
+[globals.GsADIVZ]
+c_type = "long"
+size = 4
+library = "libgs"
+description = "Depth threshold for libgs adaptive polygon subdivision (active division)."
+
+[globals.GsADIVCONDITION]
+c_type = "short"
+size = 2
+library = "libgs"
+description = "Subdivision level and condition flags for libgs adaptive polygon division."
+
+[globals.GsLIGHT_MODE]
+c_type = "int"
+size = 4
+library = "libgs"
+description = "Current libgs lighting calculation mode (normal, fog, or ambient-only)."
+
+[globals.GsFOGPARAM]
+c_type = "GsFOGPARAM"
+size = 12
+library = "libgs"
+description = "Current libgs depth-cueing / fog shift, offset, and RGB color parameters."
+
+[globals.GsPROJECTION]
+c_type = "u_long"
+size = 4
+library = "libgs"
+description = "Active GTE perspective projection distance (H) configured by GsSetProjection()."
+
+[globals.GsOT_TAG]
+c_type = "GsOT_TAG *"
+size = 4
+library = "libgs"
+description = "Pointer to the current libgs ordering table tag buffer."
+
+[globals.GsOUT_PACKET_P]
+c_type = "PACKET *"
+size = 4
+library = "libgs"
+description = "Current write cursor in the libgs GPU packet scratch buffer (set by GsSetWorkBase())."
+
+[globals.GsWORKBASE]
+c_type = "PACKET *"
+size = 4
+library = "libgs"
+description = "Base pointer to the libgs GPU packet scratch buffer."
+
+[globals.GsVTRACE_CNT]
+c_type = "u_long"
+size = 4
+library = "libgs"
+description = "Vertical retrace counter incremented by libgs VSync handling."
+
+[globals.GsLIGHT]
+c_type = "GsF_LIGHT[3]"
+size = 48
+library = "libgs"
+description = "Array of three active libgs parallel light sources (direction vector and RGB color)."
+
+[globals.GsAMBIENT]
+c_type = "u_long"
+size = 4
+library = "libgs"
+description = "Packed ambient light color word used by libgs shading."
+
+[globals.GsLMODE]
+c_type = "int"
+size = 4
+library = "libgs"
+description = "Active libgs light mode selector."
+
+[globals.GsTMD_WORK]
+c_type = "u_long *"
+size = 4
+library = "libgs"
+description = "Pointer to the libgs TMD object rendering scratch buffer."
+
+[globals.PSDIDX]
+c_type = "int"
+size = 4
+library = "libgs"
+description = "Active double-buffer index (0 or 1) returned by GsGetActiveBuff()."
+
+[globals.PSDCNT]
+c_type = "u_long"
+size = 4
+library = "libgs"
+description = "Frame swap counter incremented by GsSwapDispBuff()."
+
+[globals.GsCLIP_RECT]
+c_type = "RECT"
+size = 8
+library = "libgs"
+description = "Current libgs 2D screen clipping rectangle."
+
+[globals.GsSCREEN_OFFSET_X]
+c_type = "short"
+size = 2
+library = "libgs"
+description = "Horizontal screen center offset in pixels used by libgs projection."
+
+[globals.GsSCREEN_OFFSET_Y]
+c_type = "short"
+size = 2
+library = "libgs"
+description = "Vertical screen center offset in pixels used by libgs projection."
+
+# ---------------------------------------------------------------------------
+# libgpu: Low-level GPU driver
+# ---------------------------------------------------------------------------
+
+[globals.GPU_printf]
+c_type = "void *"
+size = 4
+library = "libgpu"
+description = "Function pointer used by libgpu for debug console output (defaults to printf)."
+
+# ---------------------------------------------------------------------------
+# libspu: Sound Processing Unit driver
+# ---------------------------------------------------------------------------
+
+[globals._spu_EVdma]
+c_type = "u_long"
+size = 4
+library = "libspu"
+description = "BIOS event descriptor used by libspu for SPU DMA transfer completion."
+
+[globals._spu_keystat]
+c_type = "u_long"
+size = 4
+library = "libspu"
+description = "24-bit bitmask tracking which SPU hardware voices are currently keyed on."
+
+[globals._spu_transMode]
+c_type = "s32"
+size = 4
+library = "libspu"
+description = "Current SPU RAM transfer mode (SPU_TRANSFER_BY_DMA or SPU_TRANSFER_BY_IO)."
+
+[globals._spu_inTransfer]
+c_type = "s32"
+size = 4
+library = "libspu"
+description = "Non-zero while an SPU RAM DMA or I/O transfer is in progress."
+
+[globals._spu_transferCallback]
+c_type = "SpuTransferCallbackProc"
+size = 4
+library = "libspu"
+description = "Callback function pointer invoked when an SPU DMA transfer completes."
+
+[globals._spu_IRQCallback]
+c_type = "SpuIRQCallbackProc"
+size = 4
+library = "libspu"
+description = "Callback function pointer invoked when an SPU hardware IRQ fires."
+
+[globals._spu_RXX]
+c_type = "volatile u_short *"
+size = 4
+library = "libspu"
+description = "Base pointer to memory-mapped SPU hardware registers (0x1F801C00)."
+
+[globals._spu_tsa]
+c_type = "u_short"
+size = 2
+library = "libspu"
+description = "Current SPU RAM transfer start address in 8-byte units."
+
+[globals._spu_isCalled]
+c_type = "s32"
+size = 4
+library = "libspu"
+description = "Non-zero once SpuInit() has initialized the libspu driver."
+
+[globals._spu_mem_mode]
+c_type = "s32"
+size = 4
+library = "libspu"
+description = "SPU memory address shift count converting byte offsets to SPU address units."
+
+[globals._spu_mem_mode_plus]
+c_type = "s32"
+size = 4
+library = "libspu"
+description = "SPU memory alignment rounding offset paired with _spu_mem_mode."
+
+[globals._spu_mem_mode_unit]
+c_type = "s32"
+size = 4
+library = "libspu"
+description = "SPU memory allocation granularity in bytes (typically 8)."
+
+[globals._spu_voice_centerNote]
+c_type = "u_short[24]"
+size = 48
+library = "libspu"
+description = "Center note pitch table for each of the 24 SPU hardware voices."
+
+[globals._spu_rev_flag]
+c_type = "s32"
+size = 4
+library = "libspu"
+description = "Non-zero when SPU hardware reverb processing is enabled."
+
+[globals._spu_rev_reserve_wa]
+c_type = "s32"
+size = 4
+library = "libspu"
+description = "Non-zero when the SPU reverb work area is reserved in SPU RAM."
+
+[globals._spu_rev_offsetaddr]
+c_type = "u_long"
+size = 4
+library = "libspu"
+description = "Base offset of the SPU reverb work area in SPU RAM."
+
+[globals._spu_rev_attr]
+c_type = "SpuReverbAttr"
+size = 20
+library = "libspu"
+description = "Current SPU reverb mode, depth, delay, and feedback configuration."
+
+[globals._spu_zerobuf]
+c_type = "u_char[1024]"
+size = 1024
+library = "libspu"
+description = "1 KiB zero-filled scratch buffer used by libspu to clear SPU RAM regions."
+
+# ---------------------------------------------------------------------------
+# libcd: CD-ROM drive driver
+# ---------------------------------------------------------------------------
+
+[globals.CD_debug]
+c_type = "int"
+size = 4
+library = "libcd"
+description = "libcd debug verbosity level (0 = silent, 1 = errors, 2 = verbose trace)."
+
+[globals.CD_status]
+c_type = "u_char"
+size = 1
+library = "libcd"
+description = "Most recent CD-ROM hardware status byte returned by the drive controller."
+
+[globals.CD_mode]
+c_type = "u_char"
+size = 1
+library = "libcd"
+description = "Current CD-ROM drive mode flags (speed, XA-ADPCM, sector size)."
+
+[globals.CD_com]
+c_type = "u_char"
+size = 1
+library = "libcd"
+description = "Most recent CD-ROM command byte issued by libcd."
+
+[globals.CD_cbsync]
+c_type = "CdlCB"
+size = 4
+library = "libcd"
+description = "Callback function pointer invoked when an asynchronous CdControl command completes."
+
+[globals.CD_cbready]
+c_type = "CdlCB"
+size = 4
+library = "libcd"
+description = "Callback function pointer invoked when a CD-ROM data sector is ready to read."
+
+[globals.CD_nopen]
+c_type = "int"
+size = 4
+library = "libcd"
+description = "CD-ROM initialization reference count / open stream counter."
+
+# ---------------------------------------------------------------------------
+# libetc & libc: System utilities and standard C library
+# ---------------------------------------------------------------------------
+
+[globals.PadIdentifier]
+c_type = "u_long"
+size = 4
+library = "libetc"
+description = "Controller type identifier word read by libetc PadInit / PadRead routines."
+
+[globals.errno]
+c_type = "int"
+size = 4
+library = "libc"
+description = "Standard C library error code set by failing libc and BIOS I/O calls."

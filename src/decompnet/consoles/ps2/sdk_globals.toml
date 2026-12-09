@@ -1,0 +1,257 @@
+# PlayStation 2 (EE SDK) known SDK globals.
+#
+# Loaded by `decompnet.app.sdk_globals` via `Console.sdk_globals_table` so PS2 projects get
+# accurate names, C types, sizes, and descriptions for standard EE SDK variables automatically
+# (and marked polished) without spending AI agent tokens re-discovering SDK internals.
+
+[meta]
+console = "ps2"
+version = 1
+
+# ---------------------------------------------------------------------------
+# crt0 & libc: Runtime startup, linker symbols, and newlib C library
+# ---------------------------------------------------------------------------
+
+[globals._gp]
+c_type = "void *"
+size = 4
+library = "crt0"
+description = "MIPS global pointer base address anchoring $gp-relative small data (.sdata/.sbss)."
+
+[globals._end]
+c_type = "u8 *"
+size = 4
+library = "crt0"
+description = "Linker symbol marking the end of the program's BSS segment and start of the EE heap."
+
+[globals._heap_size]
+c_type = "s32"
+size = 4
+library = "crt0"
+description = "Size in bytes reserved for the EE C runtime heap (-1 uses all remaining RAM up to the stack)."
+
+[globals._stack_size]
+c_type = "s32"
+size = 4
+library = "crt0"
+description = "Size in bytes reserved for the main EE thread stack."
+
+[globals._stack]
+c_type = "void *"
+size = 4
+library = "crt0"
+description = "Base address of the main EE thread stack configured by crt0."
+
+[globals._args]
+c_type = "char[256]"
+size = 256
+library = "crt0"
+description = "Command-line argument buffer populated by the PS2 loader for main(argc, argv)."
+
+[globals.errno]
+c_type = "int"
+size = 4
+library = "libc"
+description = "Standard C library error number set by failing EE libc and file I/O routines."
+
+[globals._impure_ptr]
+c_type = "struct _reent *"
+size = 4
+library = "libc"
+description = "Pointer to the active newlib reentrancy struct (errno, stdio streams, and thread-local state)."
+
+[globals._global_impure_ptr]
+c_type = "struct _reent *"
+size = 4
+library = "libc"
+description = "Pointer to the default global newlib reentrancy struct."
+
+[globals.__atexit]
+c_type = "void *"
+size = 4
+library = "libc"
+description = "Head of the linked list of cleanup functions registered with atexit()."
+
+# ---------------------------------------------------------------------------
+# libgraph: Graphics Synthesizer (GS) display and drawing environments
+# ---------------------------------------------------------------------------
+
+[globals.sceGsDbuff]
+c_type = "sceGsDBuff"
+size = 256
+library = "libgraph"
+description = "Standard libgraph double-buffer display and drawing environment descriptor."
+
+[globals.sceGsDbuffDc]
+c_type = "sceGsDBuffDc"
+size = 320
+library = "libgraph"
+description = "Standard libgraph double-buffer descriptor with dual-circuit (DISP1/DISP2) display control."
+
+[globals.sceGsPutImage]
+c_type = "sceGsLoadImage"
+size = 96
+library = "libgraph"
+description = "libgraph DMA transfer packet template for uploading texture or image data to GS VRAM."
+
+[globals.sceGsGParam]
+c_type = "sceGsGParam"
+size = 16
+library = "libgraph"
+description = "Global libgraph video mode parameters (interlace, NTSC/PAL, and frame/field mode)."
+
+# ---------------------------------------------------------------------------
+# libdma & libpkt: EE DMAC channels and VIF packet builders
+# ---------------------------------------------------------------------------
+
+[globals.sceDmaChan]
+c_type = "sceDmaChan"
+size = 128
+library = "libdma"
+description = "Memory-mapped EE DMAC channel register block descriptor used by libdma."
+
+[globals.sceDmaResetFlag]
+c_type = "s32"
+size = 4
+library = "libdma"
+description = "Internal libdma flag recording whether sceDmaReset() has initialized the DMAC."
+
+[globals.sceVif0Pk]
+c_type = "sceVif0Packet"
+size = 32
+library = "libpkt"
+description = "libpkt VIF0 DMA packet builder state (base buffer, write cursor, and open tag pointers)."
+
+[globals.sceVif1Pk]
+c_type = "sceVif1Packet"
+size = 32
+library = "libpkt"
+description = "libpkt VIF1 DMA packet builder state (base buffer, write cursor, and open tag pointers)."
+
+# ---------------------------------------------------------------------------
+# libkernel / SIF: EE-IOP Sub-system Interface DMA and RPC
+# ---------------------------------------------------------------------------
+
+[globals.sceSifDmaData]
+c_type = "sceSifDmaData"
+size = 16
+library = "libkernel"
+description = "SIF DMA transfer descriptor (source, destination, size, mode) queued via sceSifSetDma()."
+
+[globals.sceSifRpcClientData]
+c_type = "sceSifClientData"
+size = 64
+library = "libkernel"
+description = "SIF RPC client binding handle for invoking an IOP RPC server from the EE."
+
+[globals.sceSifRpcServerData]
+c_type = "sceSifServerData"
+size = 64
+library = "libkernel"
+description = "SIF RPC server registration descriptor on the EE side."
+
+[globals.sceSifRpcDataQueue]
+c_type = "sceSifQueueData"
+size = 48
+library = "libkernel"
+description = "SIF RPC server work queue descriptor for dispatching incoming IOP requests."
+
+# ---------------------------------------------------------------------------
+# libcdvd: CD/DVD drive driver
+# ---------------------------------------------------------------------------
+
+[globals.sceCdRMode]
+c_type = "sceCdRMode"
+size = 4
+library = "libcdvd"
+description = "libcdvd read mode settings (retry count, spindle speed, and sector data pattern)."
+
+[globals.sceCdCallback]
+c_type = "void *"
+size = 4
+library = "libcdvd"
+description = "Registered callback function pointer invoked on asynchronous CD/DVD command completion."
+
+[globals.sceCdNCmdSemaId]
+c_type = "s32"
+size = 4
+library = "libcdvd"
+description = "EE kernel semaphore ID serializing non-blocking CD/DVD N-commands."
+
+[globals.sceCdSCmdSemaId]
+c_type = "s32"
+size = 4
+library = "libcdvd"
+description = "EE kernel semaphore ID serializing synchronous CD/DVD S-commands."
+
+[globals.sceCdInitMode]
+c_type = "s32"
+size = 4
+library = "libcdvd"
+description = "Current libcdvd initialization state set by sceCdInit()."
+
+[globals.sceCdStreamBuf]
+c_type = "u8 *"
+size = 4
+library = "libcdvd"
+description = "Pointer to the ring buffer registered with sceCdStInit() for DVD streaming."
+
+# ---------------------------------------------------------------------------
+# libpad: DualShock 2 controller driver
+# ---------------------------------------------------------------------------
+
+[globals.scePadDmaBuffer]
+c_type = "u128[16]"
+size = 256
+library = "libpad"
+description = "256-byte, 64-byte-aligned DMA buffer passed to scePadPortOpen() for controller polling."
+
+[globals.scePad2DmaBuffer]
+c_type = "u128[16]"
+size = 256
+library = "libpad"
+description = "256-byte DMA buffer used by libpad2 for controller port I/O."
+
+# ---------------------------------------------------------------------------
+# libmc: Memory Card driver
+# ---------------------------------------------------------------------------
+
+[globals.sceMcInfo]
+c_type = "sceMcTblGetDir"
+size = 64
+library = "libmc"
+description = "Memory card directory entry metadata structure populated by sceMcGetDir()."
+
+[globals.sceMcSyncResult]
+c_type = "s32"
+size = 4
+library = "libmc"
+description = "Result status word written by sceMcSync() for the last asynchronous memory card command."
+
+# ---------------------------------------------------------------------------
+# libsdr, libipu & libvu0: Audio RPC, video decoding, and VU0 math
+# ---------------------------------------------------------------------------
+
+[globals.sceSdTransCallback]
+c_type = "void *"
+size = 4
+library = "libsdr"
+description = "Callback function pointer invoked when an SPU2 DMA transfer completes via libsdr."
+
+[globals.sceSdIrqCallback]
+c_type = "void *"
+size = 4
+library = "libsdr"
+description = "Callback function pointer invoked when an SPU2 hardware IRQ arrives via libsdr."
+
+[globals.sceIpuDmaEnv]
+c_type = "sceIpuDmaEnv"
+size = 32
+library = "libipu"
+description = "Saved EE IPU DMA environment (fromIPU/toIPU addresses, counts, and FIFO state)."
+
+[globals.sceVu0UnitMatrix]
+c_type = "sceVu0FMATRIX"
+size = 64
+library = "libvu0"
+description = "4x4 floating-point identity matrix used by libvu0 vector and matrix helpers."

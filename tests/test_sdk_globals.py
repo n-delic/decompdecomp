@@ -72,13 +72,15 @@ def test_every_console_sdk_globals_catalog_is_valid():
         for addr, entry in catalog.fixed.items():
             assert isinstance(addr, int) and addr > 0
             assert globals_view.C_TYPE.match(entry.c_type), f"{entry.name}: invalid c_type {entry.c_type!r}"
+            assert not globals_view.is_placeholder_type(entry.c_type), f"{entry.name}: placeholder c_type {entry.c_type!r}"
             assert len(entry.description) >= 10
         for name, entry in catalog.by_name.items():
             assert name
             assert globals_view.C_TYPE.match(entry.c_type), f"{entry.name}: invalid c_type {entry.c_type!r}"
+            assert not globals_view.is_placeholder_type(entry.c_type), f"{entry.name}: placeholder c_type {entry.c_type!r}"
             assert len(entry.description) >= 10
         checked += 1
-    assert checked >= 1
+    assert checked >= 3
 
 
 def test_cases_a_b_c_precedence_idempotency_and_polish_skip(project, monkeypatch):

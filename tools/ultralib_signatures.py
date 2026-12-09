@@ -20,21 +20,22 @@ folders, labelled `libultra 2.0X / <archive>.a`) and reports how many of their f
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import sqlite3
 import subprocess
 import sys
+import tomllib
 from collections import defaultdict
 from pathlib import Path
+
+from elftools.elf.elffile import ELFFile
 
 from decompnet import toolchains
 from decompnet.app.sdk_assembly import entries, object_prints
 from decompnet.app.twins import ACROSS_MIN_BYTES
+from decompnet.elfobj import section_target
 from decompnet.rom import match
-from decompnet.rom.relocs import section_target
-from elftools.elf.elffile import ELFFile
-import io
-import tomllib
 
 COMMIT = "e24c836796df4bf520ff8b11a5c9d2cea3a66cbd"
 VERSIONS = ("I", "J", "K", "L")
