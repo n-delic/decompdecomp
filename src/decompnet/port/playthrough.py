@@ -64,11 +64,11 @@ def _project(net, slug: str):
 
 
 def read(net, slug: str) -> dict:
-    """Read the saved playthrough script and milestones for a project."""
+    """Read the saved playthrough script, milestones, and persistent notes for a project."""
     with net.progress.view():
         proj = _project(net, slug)
     path = script_file(Path(proj["root"]))
-    default = {"inputs": "", "target": "port", "milestones": [], "complete": False}
+    default = {"inputs": "", "target": "port", "milestones": [], "notes": [], "complete": False}
     if not path.is_file():
         return default
     try:
@@ -79,6 +79,7 @@ def read(net, slug: str) -> dict:
             "inputs": str(data.get("inputs") or ""),
             "target": str(data.get("target") or "port"),
             "milestones": list(data.get("milestones") or []),
+            "notes": [str(n) for n in (data.get("notes") or []) if str(n).strip()],
             "complete": bool(data.get("complete", False)),
         }
     except (OSError, ValueError):
@@ -98,12 +99,24 @@ def store(net, slug: str, data: dict) -> dict:
 
 
 def reset(net, slug: str) -> dict:
-    """Clear the saved playthrough script and milestones."""
+    """Clear the saved playthrough script, milestones, and notes."""
     with net.progress.view():
         proj = _project(net, slug)
     path = script_file(Path(proj["root"]))
     path.unlink(missing_ok=True)
-    return {"inputs": "", "target": "port", "milestones": [], "complete": False}
+    return {"inputs": "", "target": "port", "milestones": [], "notes": [], "complete": False}
+
+
+def add_note(net, slug: str, note: str) -> dict:
+    """Persist a concise playthrough finding (controls, menu timings, RAM states) across context compaction."""
+    text = " ".join(str(note or "").split())[:300]
+    if len(text) < 5:
+        raise NetworkError("Write a concise factual note (at least 5 characters).")
+    saved = read(net, slug)
+    notes = [n for n in saved.get("notes") or [] if n != text]
+    notes.append(text)
+    saved["notes"] = notes[-40:]
+    return store(net, slug, saved)
 
 
 def infer_width(c_type: str = "", size: int = 0) -> int | str:

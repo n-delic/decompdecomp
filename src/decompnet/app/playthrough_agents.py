@@ -20,6 +20,7 @@ TASK = "playthrough"
 TOOLS = frozenset({
     "project_info", "get_playthrough", "list_polished_globals",
     "test_controller_script", "record_playthrough_milestone", "capture_playthrough_frames",
+    "save_playthrough_note",
     "get_function", "get_callers", "get_context", "read_data",
     "resolve_addresses", "watch_in_emulator", "guide",
 })
@@ -45,7 +46,8 @@ PROMPT = (
     "4. Once your script reliably reaches a meaningful checkpoint (past title screen, file select, level start, "
     "objective/boss, next level, or game completion), call record_playthrough_milestone(name, inputs, vi, checks, "
     "note=..., final=...) with concrete RAM assertions (`[{{\"symbol\": \"gLevelId\", \"op\": \"==\", \"value\": 1}}]`). "
-    "Only milestones whose RAM checks pass are saved.\n"
+    "Only milestones whose RAM checks pass are saved. Use save_playthrough_note(note) to record key facts you learn "
+    "(e.g. button bit masks, menu timing, level IDs) so they survive context compaction.\n"
     "Never edit the game's C or build files. Build on the previously saved script so every milestone stays verified. "
     "Work through up to {count} milestones this session, then end; the app continues in the next session. Set "
     "`final=true` only when the full playthrough goal is reached."
@@ -77,6 +79,7 @@ def configure(net, slug, options, count):
     if playthrough.read(net, slug)["complete"]:
         raise ValueError("This game's playthrough script is already marked complete. Reset it first to record another.")
     out = dict(options)
+    out.setdefault("compact_context", True)
     out.setdefault("session_tool_limit", SESSION_TOOL_LIMIT)
     out.setdefault("session_char_limit", SESSION_CHAR_LIMIT)
     out.setdefault("per_session", DEFAULT_PER_SESSION)
@@ -125,7 +128,31 @@ def get(net, slug: str) -> str:
             note = f" — {m['note']}" if m.get("note") else ""
             tag = " [FINAL]" if m.get("final") else ""
             lines.append(f"- VI {m['vi']}: **{m['name']}**{tag}{note}")
+    if saved.get("notes"):
+        lines.append("\nSaved findings:")
+        for n in saved["notes"]:
+            lines.append(f"- {n}")
     return "\n".join(lines)
+
+
+def _record_event(net, agent, slug: str, kind: str, detail: str) -> None:
+    if agent is None:
+        return
+    try:
+        with net.progress.view():
+            proj = _project(net, slug)
+        with net.project_store(proj["id"]).tx() as db:
+            net._event(db, proj["id"], agent.id, kind, detail)
+    except Exception:  # noqa: BLE001 - best-effort agent card metrics
+        pass
+
+
+def save_note(net, agent, slug: str, note: str) -> str:
+    """Save a concise playthrough finding so it survives context compaction and session restarts."""
+    with net.progress.view():
+        _project(net, slug)
+    saved = playthrough.add_note(net, slug, note)
+    return f"Saved playthrough note ({len(saved['notes'])} total)."
 
 
 def list_globals(net, slug: str, query: str = "", limit: int = 25, polished_only: bool = False) -> str:
@@ -205,6 +232,7 @@ def test_script(
     if agent is not None and scope(net, agent):
         counts = net.__dict__.setdefault("_session_diagnostic_compiles", {})
         counts[agent.id] = counts.get(agent.id, 0) + 1
+    _record_event(net, agent, slug, "playthrough_run", str(max(res["vis"])) if res.get("vis") else "0")
     return res["text"]
 
 
@@ -264,6 +292,8 @@ def record_milestone(
     if agent is not None and scope(net, agent):
         counts = net.__dict__.setdefault("_session_diagnostic_compiles", {})
         counts[agent.id] = counts.get(agent.id, 0) + 1
+    if res.get("accepted"):
+        _record_event(net, agent, slug, "playthrough_milestone", f"{vi}:{name}")
     return res["message"]
 
 
@@ -294,6 +324,7 @@ def capture_frames(
     if agent is not None and scope(net, agent):
         counts = net.__dict__.setdefault("_session_diagnostic_compiles", {})
         counts[agent.id] = counts.get(agent.id, 0) + 1
+    _record_event(net, agent, slug, "playthrough_run", "0")
     return res["text"]
 
 

@@ -79,9 +79,43 @@ def results(net, slug, sessions):
         "WHERE e.project_id=? AND e.kind IN ('readable','global_polished') AND e.id>b.after_id GROUP BY e.agent_id",
         *(v for s in sessions for v in (workers.get(s.agent_name, -1), int(s.options.get('_metrics', {}).get('event', 0)))), pid)}
     polished = {name:counts[aid] for name, aid in workers.items() if aid in counts}
+    pt_rows = net.project_store(pid).all(
+        f'WITH boundary(agent_id,after_id) AS (VALUES {placeholders}) '
+        'SELECT e.agent_id, e.kind, e.detail, e.created_at FROM events e JOIN boundary b ON b.agent_id=e.agent_id '
+        "WHERE e.project_id=? AND e.kind IN ('playthrough_milestone','playthrough_run') AND e.id>b.after_id",
+        *(v for s in sessions for v in (workers.get(s.agent_name, -1), int(s.options.get('_metrics', {}).get('event', 0)))), pid)
+    pt_stats: dict[int, dict] = {}
+    for r in pt_rows:
+        st = pt_stats.setdefault(r['agent_id'], {'milestones': set(), 'runs': 0, 'furthest_vi': 0, 'last_milestone': None})
+        detail = str(r['detail'] or '')
+        if r['kind'] == 'playthrough_milestone':
+            vi_part, _, mname = detail.partition(':')
+            st['milestones'].add(mname or detail)
+            if vi_part.isdigit():
+                st['furthest_vi'] = max(st['furthest_vi'], int(vi_part))
+            if r['created_at'] is not None:
+                st['last_milestone'] = max(st['last_milestone'] or r['created_at'], r['created_at'])
+        else:
+            st['runs'] += 1
+            if detail.isdigit():
+                st['furthest_vi'] = max(st['furthest_vi'], int(detail))
+    pt_by_name = {
+        name: {
+            'milestones': len(pt_stats[aid]['milestones']),
+            'runs': pt_stats[aid]['runs'],
+            'furthest_vi': pt_stats[aid]['furthest_vi'],
+            'last_milestone': pt_stats[aid]['last_milestone'],
+        }
+        for name, aid in workers.items() if aid in pt_stats
+    }
     for s in sessions:
         row = board.setdefault(s.agent_name, {'matched': 0, 'improved': 0, 'worked': 0, 'compiles': 0, 'last_improvement': None})
         row['polished'], row['last_polish'] = polished.get(s.agent_name, (0, None))
+        pt = pt_by_name.get(s.agent_name)
+        row['milestones'] = pt['milestones'] if pt else 0
+        row['runs'] = pt['runs'] if pt else 0
+        row['furthest_vi'] = pt['furthest_vi'] if pt else 0
+        row['last_milestone'] = pt['last_milestone'] if pt else None
     return board
 
 

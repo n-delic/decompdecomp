@@ -176,10 +176,13 @@ def test_tool_scope_rom_only_and_no_sync(project, monkeypatch):
     configured = playthrough_agents.configure(net, "game", {"task": "playthrough"}, 1)
     assert configured == {
         "task": "playthrough",
+        "compact_context": True,
         "session_tool_limit": playthrough_agents.SESSION_TOOL_LIMIT,
         "session_char_limit": playthrough_agents.SESSION_CHAR_LIMIT,
         "per_session": playthrough_agents.DEFAULT_PER_SESSION,
     }
+    from decompnet.app import session_budget
+    assert session_budget.start(net, 999, "game", configured) is None
     agent = start(net, "player")
 
     visible = set(tool_policy.visible(net, "game", list(HANDLERS), agent))
@@ -220,3 +223,37 @@ def test_controller_script_validation_rejects_literal_vi_and_bad_buttons():
         playthrough._normalize_inputs("10:JUMP")
     with pytest.raises(NetworkError, match="non-decreasing order"):
         playthrough._normalize_inputs("100:START,50:")
+
+
+def test_playthrough_notes_and_agent_metrics(project):
+    net = project
+    agent = start(net, "player")
+
+    note_res = playthrough_agents.save_note(net, agent, "game", "START is bit 1 of gButtonsPressed")
+    assert "1 total" in note_res
+    assert "START is bit 1 of gButtonsPressed" in playthrough_agents.get(net, "game")
+
+    def fake_run(_inputs, points):
+        return {vi: _ram_with({DATA: ("s32", 2)}) for vi in points}
+
+    playthrough_agents.test_script(net, agent, "game", "10:START,40:", [60, 120], run=fake_run)
+    playthrough_agents.record_milestone(
+        net,
+        agent,
+        "game",
+        "Past title",
+        "10:START,40:",
+        120,
+        [{"symbol": "gGameMode", "op": "==", "value": 2}],
+        run=fake_run,
+    )
+
+    from decompnet.app import agent_metrics
+
+    sess = SimpleNamespace(agent_name=agent.name, options={})
+    board = agent_metrics.results(net, "game", [sess])
+    row = board[agent.name]
+    assert row["milestones"] == 1
+    assert row["runs"] == 1
+    assert row["furthest_vi"] == 120
+    assert row["last_milestone"] is not None

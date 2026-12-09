@@ -137,7 +137,8 @@ class Api(Agent):
             if s.record:s.record('tool_definitions', schema)
             budget = int(window * API_CONTEXT_SHARE) - _tokens(schema)  # room for the reply and the tools' definitions
             focused = bool(s.options.get('focus_id'))
-            steps = itertools.count() if focused else range(int(s.options.get("max_steps", API_STEPS)))
+            compact_mode = focused or bool(s.options.get("compact_context"))
+            steps = itertools.count() if compact_mode else range(int(s.options.get("max_steps", API_STEPS)))
             idle_replies = 0
             effort = s.options.get("effort")
             for _step in steps:
@@ -147,13 +148,13 @@ class Api(Agent):
                     from ..app.focused_agents import completion
                     if completion(manager, s):
                         return True
-                if not focused and getattr(s,'context_budget',None) and s.context_budget.ready():
+                if not compact_mode and getattr(s,'context_budget',None) and s.context_budget.ready():
                     s.rotated=True
                     s.push('info','Starting a fresh session with saved candidates and experiments.')
                     return True
                 if s.stop.is_set() or s.rotated:
                     return True
-                if focused and len(messages) >= 10 and sum(_tokens(m) for m in messages) > budget * .85:
+                if compact_mode and len(messages) >= 10 and sum(_tokens(m) for m in messages) > budget * .85:
                     compact_focus(client, base, headers, model, messages, budget, manager, s, native, responses=responses)
                 for _attempt in range(API_TRIM_RETRIES):
                     fit(messages, budget, keep=start)
@@ -519,11 +520,21 @@ def compact_focus(client, base, headers, model, messages, budget, manager, sessi
         return False
     history = [dict(m) for m in messages[:cut]]
     fit(history, budget)
-    request = {'model':model, 'messages':history + [{'role':'user','content':
-        'Compact the focused work so it can continue in the SAME conversation. Write a concise factual handoff: '
-        'function, current best candidate revision and score, compiler/flags, tested hypotheses and failed changes, '
-        'important constraints and next experiments. Distinguish measurements from guesses. Do not invent source '
-        'or execute tools. Exact C and experiments can be retrieved from the app. Keep this under 1200 tokens.'}],
+    if session.options.get('task') == 'playthrough':
+        compact_prompt = (
+            'Compact the playthrough scripting work so it can continue in the SAME conversation. Write a concise '
+            'factual handoff: current verified controller script, verified milestones and VIs, key RAM globals '
+            '(names, addresses, observed values), button/menu timings learned, failed experiments, and next '
+            'milestone objective. Distinguish measurements from guesses. Do not execute tools. Keep under 1200 tokens.'
+        )
+    else:
+        compact_prompt = (
+            'Compact the focused work so it can continue in the SAME conversation. Write a concise factual handoff: '
+            'function, current best candidate revision and score, compiler/flags, tested hypotheses and failed changes, '
+            'important constraints and next experiments. Distinguish measurements from guesses. Do not invent source '
+            'or execute tools. Exact C and experiments can be retrieved from the app. Keep this under 1200 tokens.'
+        )
+    request = {'model':model, 'messages':history + [{'role':'user','content': compact_prompt}],
         'max_tokens':1600}
     if session.record:
         session.record('context_compaction_request', request)
@@ -839,6 +850,8 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                                          count=it("number of screenshots (1..24, default 4)"),
                                          interval={"type": "number", "description": "seconds between screenshots (0.5..30, default 2.0)"},
                                          cols=it("grid columns (1..6, default 2)"))),
+        "save_playthrough_note": ("Playthrough agents: save a short persistent finding (button bits, menu timings, RAM states) so it survives context compaction.",
+                                  s(note=st("concise factual note to remember across compaction and sessions", True))),
         "claim_port_fix": ("Port-fix agents: take the next matched function to fix for the PC (or the one named).",
                            s(function=st("function, or empty for the next"))),
         "release_port_fix": ("Port-fix agents: give a function back with what you learned.",

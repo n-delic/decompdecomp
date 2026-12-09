@@ -53,7 +53,7 @@ function helperState(s, claim) {
     return `Starting: ${esc(s.startup_stage)} · ${seconds}s in this stage`;
   }
   if (s.state === "working") {
-    if (!claim) return s.task === "globals" ? "Working: picking its next global" : "Working: picking its next function";
+    if (!claim) return s.task === "playthrough" ? "Working: scripting playthrough" : s.task === "globals" ? "Working: picking its next global" : "Working: picking its next function";
     const pct = claim.n_insns > 0 ? pctOf(claim.best_score, claim.n_insns) : null;
     const facts = [pct == null ? "match unknown" : `${pctText(pct)} match`, claim.n_insns == null ? "instruction count unknown" : `${Number(claim.n_insns).toLocaleString()} instructions`];
     return `Working on ${fnLink(claim.name)} (${facts.join(" · ")})${claim.attempts ? "" : ` · ${reading(claim)}`}`;
@@ -141,6 +141,7 @@ function helperResults(stats, task) {
   if (task === "assets") return `<b>Asset discovery · review findings in ROM Explorer</b>`;
   if (task === "readable") return `<b class="ok">${stats?.polished || 0} polished</b>`;
   if (task === "globals") return `<b class="ok">${stats?.polished || 0} globals polished</b>`;
+  if (task === "playthrough") return `<b class="ok">${stats?.milestones || 0} milestones</b> · ${stats?.runs || 0} runs`;
   return `<b class="ok">${stats?.matched || 0} matched</b> · <span title="Distinct functions where this agent beat the previous best matching score. Includes matches; repeated improvements to the same function count once. An initial candidate must improve on 0%.">${stats?.improved || 0} improved</span>`;
 }
 
@@ -233,13 +234,14 @@ function agentMetrics(s, stats) {
   const runtime = LIVE.includes(s.state) ? `${Math.floor(elapsed / 3600)}h ${Math.floor(elapsed % 3600 / 60)}m` : "Not running";
   const metric = (kind,count) => `<button type="button" class="agent-metric-link" data-agent-results="${esc(s.id)}" data-result-kind="${kind}" ${count ? '' : 'disabled'} aria-label="View ${count} ${kind} functions for ${esc(s.label)}"><strong>${count}</strong><span>${kind === "worked" ? "worked on" : kind} <span aria-hidden="true">↗</span></span></button>`;
   const polishing = s.task === 'readable' || s.task === 'globals';
-  const last = polishing ? stats?.last_polish : stats?.last_improvement;
+  const playthrough = s.task === 'playthrough';
+  const last = playthrough ? stats?.last_milestone : polishing ? stats?.last_polish : stats?.last_improvement;
   const seconds = last ? Math.max(0, Date.now() / 1000 - last) : null;
   const ago = seconds == null ? "None yet" : seconds < 60 ? `${Math.floor(seconds)}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
-  return `<div class="agent-results-summary">${s.task === 'globals' ? `<span><strong>${stats?.polished || 0}</strong> globals polished</span>` : s.task === 'readable' ? `<span><strong>${stats?.polished || 0}</strong> functions polished</span>` : metric('matched',stats?.matched || 0) + metric('improved',stats?.improved || 0) + metric('worked',stats?.worked || 0)}</div>
+  return `<div class="agent-results-summary">${playthrough ? `<span><strong>${stats?.milestones || 0}</strong> milestones</span><span><strong>${stats?.runs || 0}</strong> runs</span><span><strong>${stats?.furthest_vi ? 'VI ' + stats.furthest_vi.toLocaleString() : '—'}</strong> furthest</span>` : s.task === 'globals' ? `<span><strong>${stats?.polished || 0}</strong> globals polished</span>` : s.task === 'readable' ? `<span><strong>${stats?.polished || 0}</strong> functions polished</span>` : metric('matched',stats?.matched || 0) + metric('improved',stats?.improved || 0) + metric('worked',stats?.worked || 0)}</div>
     ${s.task === "boundary" ? `<p class="small"><b>Boundary investigation:</b> ${esc(s.boundary_function || "selected function")} · advice only · no compilation or layout edits</p>` : ""}
     ${s.focus_function ? `<p class="small"><b>Focused:</b> ${esc(s.focus_function)}${s.focus_converted ? " · switched automatically: a stuck near-match; returns to normal rotation afterwards" : ""}${s.focus_max_tries ? ` · ${esc(s.focus_tries_used || 0)} of ${esc(s.focus_max_tries)} tries used` : ""}${s.focus_until ? ` · deadline ${esc(new Date(s.focus_until*1000).toLocaleTimeString())}` : ""}</p>` : ""}
-    <div class="agent-timing"><span>${runtime} <span class="muted">since latest start</span></span><span><span class="muted">${polishing ? 'Last polish' : 'Last improvement'}</span> ${ago === 'None yet' ? ago : ago + ' ago'}</span></div>`;
+    <div class="agent-timing"><span>${runtime} <span class="muted">since latest start</span></span><span><span class="muted">${playthrough ? 'Last milestone' : polishing ? 'Last polish' : 'Last improvement'}</span> ${ago === 'None yet' ? ago : ago + ' ago'}</span></div>`;
 }
 function agentEfficiency(s) {
   return (s.efficiency || []).slice(-3).map(e => {
