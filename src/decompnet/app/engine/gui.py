@@ -348,6 +348,7 @@ class GuiMixin:
     def _overview(self, slug: str, proj, *, room_members=True, quick=False) -> dict:
         if (fork := self.fork_slug(slug)):
             return self.forks.overview(fork, room_members=room_members, quick=quick)
+        from ..globals_view import globals_count
         cfg = self.cfg(proj)
         agg = self.project_store(proj['id']).one("SELECT * FROM project_totals WHERE project_id=?", proj["id"]) or dict.fromkeys(
             ('total','matched','bytes','matched_bytes','set_aside','set_aside_bytes','attempts'), 0)
@@ -375,7 +376,7 @@ class GuiMixin:
                                      for t in console.installable_compilers() if toolchains.installed(t) is None]},
             # (library code only a pack the user hasn't installed sets aside: required like the compiler)
             "library_pack": self._library_pack(proj),
-            "functions": agg["total"] or 0, "matched": agg["matched"] or 0, "bytes": agg["bytes"] or 0,
+            "functions": agg["total"] or 0, "globals": globals_count(self, proj), "matched": agg["matched"] or 0, "bytes": agg["bytes"] or 0,
             "matched_bytes": agg["matched_bytes"] or 0, "set_aside": agg["set_aside"] or 0,
             "set_aside_bytes": agg["set_aside_bytes"] or 0, "attempts": agg["attempts"] or 0,
             "context_version": (self.project_store(proj['id']).one("SELECT version FROM context_versions WHERE project_id=? AND unit='' ORDER BY version DESC LIMIT 1", proj["id"]) or {'version':0})['version'],

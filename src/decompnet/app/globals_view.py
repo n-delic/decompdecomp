@@ -14,6 +14,15 @@ import struct
 from pathlib import Path
 
 KEYS = ["name", "address", "size", "kind", "preview", "original", "type", "type_source", "description", "polished"]
+_GLOBALS_WHERE = (
+    "FROM symbols s WHERE s.project_id=? AND s.kind<>'func' "
+    "AND NOT EXISTS (SELECT 1 FROM functions f WHERE f.project_id=s.project_id AND f.name=s.name)"
+)
+
+
+def globals_count(net, proj) -> int:
+    row = net.project_store(proj["id"]).one(f"SELECT COUNT(*) AS n {_GLOBALS_WHERE}", proj["id"])
+    return int(row["n"]) if row else 0
 
 
 def globals_list(net, slug: str) -> dict:
@@ -24,9 +33,7 @@ def globals_list(net, slug: str) -> dict:
     proj = net._project(slug)
     rows = net.project_store(proj["id"]).all(
         "SELECT s.name, s.address, s.size, s.kind, s.preview, s.c_type, s.type_source, s.description, s.polished "
-        "FROM symbols s WHERE s.project_id=? AND s.kind<>'func' "
-        "AND NOT EXISTS (SELECT 1 FROM functions f WHERE f.project_id=s.project_id AND f.name=s.name) "
-        "ORDER BY s.address, s.name", proj["id"])
+        f"{_GLOBALS_WHERE} ORDER BY s.address, s.name", proj["id"])
     out = [[r["name"], r["address"], r["size"], r["kind"], r["preview"] or "", f"D_{r['address']:08X}",
             r["c_type"] or "", r["type_source"] or "", r["description"] or "", bool(r["polished"])] for r in rows]
     return {"supported": True, "keys": KEYS, "rows": out, "working": _working(net, proj), **_tried(net, proj),

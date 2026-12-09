@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from decompnet.app.globals_view import globals_list
+from decompnet.app.globals_view import globals_count, globals_list
 from decompnet.store import Store
 
 STATIC = Path(__file__).parents[1] / "src/decompnet/app/static"
@@ -37,7 +37,25 @@ def test_lists_data_symbols_with_their_address_names(tmp_path):
     assert [r["name"] for r in rows] == ["sDirectKey", "D_800A4E00"]  # functions are the Functions tab's
     assert rows[0]["original"] == "D_800A4DFC" and rows[0]["preview"] == "0x00000001"
     assert data["named"] == 1
+    assert globals_count(net, net._project("g")) == 2
     store.close_readers(); store.conn.close()
+
+
+def test_overview_includes_globals_count(tmp_path):
+    from decompnet.app.engine import RomNetwork
+    from tests.test_loading import tiny_game
+
+    net = RomNetwork(tmp_path / "ov.db", tmp_path)
+    tiny_game(net)
+    proj = net._project("game")
+    with net.project_store(proj["id"]).tx() as db:
+        for name, addr, kind in [("gScore", 0x800A4DFC, "data"), ("D_800A4E00", 0x800A4E00, "bss"),
+                                 ("func_80001000", 0x80001000, "func"), ("func_80001000", 0x80001000, "data")]:
+            db.execute("INSERT OR IGNORE INTO symbols(project_id,name,address,size,kind) VALUES(?,?,?,4,?)",
+                       (proj["id"], name, addr, kind))
+    assert net.overview("game", quick=True)["globals"] == 2
+    assert net.overview("game")["globals"] == 2
+    net.store.close_readers(); net.store.conn.close()
 
 
 def test_a_fork_says_why_it_has_no_list(tmp_path):

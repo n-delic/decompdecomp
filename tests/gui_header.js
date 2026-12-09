@@ -38,5 +38,9 @@ show(project("gc", "GC/1.3.2", "CodeWarrior GC/1.3.2"));
 assert.match(chips(), />CodeWarrior GC\/1\.3\.2</);
 show(project("pc", null, ""));  // (a project without a compiler: no chip for it)
 assert.doesNotMatch(chips(), /Visual C\+\+|CodeWarrior|undefined|null/);
+show({ ...project("n64", "ido", "IDO 5.3"), kind: "rom", compiler: { name: "IDO 5.3", flags: [] }, globals: 1665 });
+assert.equal(get("gTabCount").textContent, (1665).toLocaleString());
+show({ ...project("pc", "MSVC/14.16", "Visual C++ 14.16 (2017)"), globals: 0 });
+assert.equal(get("gTabCount").textContent, "");
 // the GUI's scripts name no compiler of their own: the header shows what the server says
 for (const file of ["project", "steering"]) assert.doesNotMatch(read(file), /CodeWarrior/, file);

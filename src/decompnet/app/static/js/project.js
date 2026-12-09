@@ -597,6 +597,7 @@ function renderHeader(ov) {
   renderRoomCover(room);
   const roomSig = room ? `${room.role}:${(room.members || []).map((m) => m.name).join(",")}` : "";
   if (roomSig !== S.roomSig) { S.roomSig = roomSig; retintFeed(); }
+  $("gTabCount").textContent = ov.globals ? ov.globals.toLocaleString() : "";
   $("agTabCount").textContent = w.n || "";
 }
 // a guest's pill, by the room's state (collab.Link.status): [its dot, its words]
