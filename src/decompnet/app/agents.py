@@ -1689,7 +1689,9 @@ class Manager:
                 self._finish(s,'Boundary recommendation saved; review it in Review function boundaries.')
                 break
             if task != 'boundary' and self._left(s.slug, task) == 0:
-                self._finish(s, f"nothing left to {'polish' if task == 'readable' else 'write as C' if task == 'data' else 'fix for the PC' if task == 'port' else 'find a dev boot for' if task == 'boot' else 'decompile'} here 🎉")
+                what = {'readable': 'polish', 'globals': 'polish', 'data': 'write as C', 'port': 'fix for the PC',
+                        'boot': 'find a dev boot for', 'playthrough': 'script a playthrough for'}.get(task, 'decompile')
+                self._finish(s, f"nothing left to {what} here 🎉")
                 break
             if task not in NOT_MATCHING and not s.options.get("focus_id") and (ruled := self._ruled_out(s.slug, agent.name)):
                 self._finish(s, f"nothing left it can do: the {ruled} open function{'s' * (ruled != 1)} "
