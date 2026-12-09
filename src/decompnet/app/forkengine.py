@@ -190,9 +190,16 @@ class _KeyedLocks(dict):
 
 
 class _CrossProcessLock:
-    """Reentrant in-process and cross-process advisory lock backed by WriterGate."""
+    """Reentrant in-process and cross-process advisory lock backed by WriterGate.
+
+    Foreground callers (non-`--background` processes, e.g. the main MCP server serving LLM helpers)
+    publish a short-lived `.fg.<pid>.<tid>.wait` sentinel next to the lock file while waiting,
+    and `--background` Deep Permuter workers yield before acquiring the lock so they never starve
+    foreground compiles past the MCP call deadline.
+    """
 
     def __init__(self, path: Path | None):
+        self._lock_path = path
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             self._gate = WriterGate(path)
@@ -200,8 +207,71 @@ class _CrossProcessLock:
             self._gate = WriterGate(":memory:")
         self._local = threading.local()
 
+    @staticmethod
+    def _is_background() -> bool:
+        import sys as _sys
+        return "--background" in _sys.argv
+
+    def _fg_waiters_present(self) -> bool:
+        p = self._lock_path
+        if p is None:
+            return False
+        now = time.time()
+        prefix = f"{p.name}.fg."
+        try:
+            with os.scandir(p.parent) as it:
+                for entry in it:
+                    if not entry.name.startswith(prefix) or not entry.name.endswith(".wait"):
+                        continue
+                    try:
+                        st = entry.stat()
+                        if now - st.st_mtime < 60.0:
+                            return True
+                        os.unlink(entry.path)
+                    except OSError:
+                        continue
+        except OSError:
+            return False
+        return False
+
+    @contextmanager
+    def _fg_priority_wait(self, wait=None):
+        p = self._lock_path
+        if p is None:
+            with self._gate.hold(wait=wait):
+                yield
+            return
+        if self._is_background():
+            # Yield politely while any foreground helper is waiting for the lock.
+            while self._fg_waiters_present():
+                time.sleep(0.2)
+            with self._gate.hold(wait=wait):
+                yield
+            return
+        # Foreground caller: advertise our wait until we acquire the gate.
+        sentinel = p.parent / f"{p.name}.fg.{os.getpid()}.{threading.get_ident()}.wait"
+        try:
+            sentinel.write_bytes(b"")
+        except OSError:
+            sentinel = None
+        try:
+            with self._gate.hold(wait=wait):
+                if sentinel is not None:
+                    try:
+                        sentinel.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    sentinel = None
+                yield
+        finally:
+            if sentinel is not None:
+                try:
+                    sentinel.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
     def hold(self, wait=None):
-        return self._gate.hold(wait=wait)
+        return self._fg_priority_wait(wait=wait)
 
     def __enter__(self):
         ctx = self.hold()
