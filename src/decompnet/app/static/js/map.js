@@ -42,8 +42,9 @@ function compilerKinds() {
 }
 function renderMapView() {
   const has = S.map.some((f) => f.cc);
-  $("mapView").hidden = !has;
-  if (!has) S.mapView = "progress";
+  $("mapView").hidden = true;  // the map picker's dropdown chooses the colours now
+  const opt = $("mapKind").querySelector('option[value="compiler"]');
+  if (opt) opt.hidden = S.ov?.kind === "fork";
   $("mapView").querySelectorAll("button").forEach((b) => { b.classList.toggle("on", b.dataset.view === S.mapView); b.setAttribute("aria-checked", b.dataset.view === S.mapView); });
   const note = $("mapCompilerNote");  // (compilerNote is the import screen's)
   if (S.mapView !== "compiler") { $("mapLegend").innerHTML = PROGRESS_LEGEND; note.hidden = true; return; }
@@ -251,6 +252,17 @@ function drawMap() {
     animating = true;
     setTimeout(() => requestAnimationFrame(() => { animating = false; drawMap(); }), 33);
   }
+}
+
+/* One hover tooltip for every map (function, compiler, global, ROM): `tip` sits inside `wrap`, which is positioned. */
+function showMapTip(tip, wrap, ev, html) {
+  tip.innerHTML = html;
+  tip.hidden = false;
+  const box = wrap.getBoundingClientRect();
+  let left = ev.clientX - box.left + 14;
+  const top = ev.clientY - box.top + 14;
+  if (left + 240 > box.width) left -= 260;
+  tip.style.left = left + "px"; tip.style.top = top + "px";
 }
 
 function mapIndexAt(ev) {

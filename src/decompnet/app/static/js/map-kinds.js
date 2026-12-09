@@ -6,13 +6,22 @@ const GLOBAL_MAP_STATES = [["not named", "open"], ["named", "match"], ["polished
 let globalMapRows = [], globalMapGeo = null;
 
 function showMapKind() {
-  if (mapKindSlug !== S.slug) { mapKindSlug = S.slug; mapKind = "function"; }
+  if (mapKindSlug !== S.slug) { mapKindSlug = S.slug; mapKind = "function"; S.mapView = "progress"; }
+  if (mapKind === "compiler" && S.ov?.kind === "fork") mapKind = "function";
   const panel = $("mapPanel");
-  panel.dataset.kind = mapKind;
+  // the compiler map is the function map's squares in compiler colours
+  panel.dataset.kind = mapKind === "compiler" ? "function" : mapKind;
   $("mapKind").value = mapKind;
   $("globalMapPane").hidden = mapKind !== "global";
   $("romMapPane").hidden = mapKind !== "rom";
-  if (mapKind === "function") { if (S.map.length) layoutMap(); return; }
+  if (mapKind === "function" || mapKind === "compiler") {
+    S.mapView = mapKind === "compiler" ? "compiler" : "progress";
+    renderMapView();
+    if (S.map.length) layoutMap();
+    mapChanged(); drawMap();
+    if (mapKind === "compiler" && S.slug) loadMapColumns(S.slug);
+    return;
+  }
   if (mapKind === "global") { drawGlobalMap(); if (G.slug !== S.slug || !G.rows.length) loadGlobals(S.slug); }
   if (mapKind === "rom") loadRomMap();
 }
@@ -47,14 +56,17 @@ function globalMapIndexAt(ev) {
   return col < layout.cols && i < globalMapRows.length ? i : -1;
 }
 $("globalMap").addEventListener("mousemove", (ev) => {
-  const i = globalMapIndexAt(ev), r = globalMapRows[i];
-  $("globalMap").title = i < 0 ? "" : `${r.name} · ${hex8(r.address)} · ${["not named", "named", "polished"][globalState(r)]}${r.type ? ` · ${r.type}` : ""}`;
+  const i = globalMapIndexAt(ev), tip = $("globalTip");
+  if (i < 0) { tip.hidden = true; return; }
+  const r = globalMapRows[i], state = ["not named", "named", "polished"][globalState(r)];
+  showMapTip(tip, $("globalMapPane"), ev, `<b>${esc(r.name)}</b><br>${hex8(r.address)}${r.size ? ` · ${r.size.toLocaleString()} bytes` : ""}${r.type ? ` · ${esc(r.type)}` : ""}<br>${state}${r.name !== r.original ? ` (was ${esc(r.original)})` : ""}`);
 });
+$("globalMap").addEventListener("mouseleave", () => { $("globalTip").hidden = true; });
 $("globalMap").addEventListener("click", (ev) => { const i = globalMapIndexAt(ev); if (i >= 0) openGlobal(globalMapRows[i].name); });
 
 /* The ROM Map shares the ROM Explorer's report and drawing code. It reads the saved map only; scanning stays the
    ROM Explorer tab's job. */
-const OV_ROM_IDS = { panel: "romMapPane", canvas: "ovRomTypeMap", status: "ovRomTypeStatus" };
+const OV_ROM_IDS = { panel: "romMapPane", canvas: "ovRomTypeMap", status: "ovRomTypeStatus", tip: "ovRomTip" };
 let romMapRequest = 0;
 async function loadRomMap() {
   const slug = S.slug, request = ++romMapRequest, view = romView(slug), note = $("romMapNote");

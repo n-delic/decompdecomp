@@ -255,7 +255,7 @@ function romRegionType(row) {
   const kind=row.annotation?.kind || row.kind;
   return ROM_TYPES.find(t=>t[0]===kind) || ROM_TYPES.find(t=>t[0]==='other');
 }
-function drawRomTypeMap(view=romView(),ids={panel:'romTypeMapPanel',canvas:'romTypeMap',status:'romTypeStatus'}) {
+function drawRomTypeMap(view=romView(),ids={panel:'romTypeMapPanel',canvas:'romTypeMap',status:'romTypeStatus',tip:'romTypeTip'}) {
   const report=view.report,panel=$(ids.panel);
   panel.hidden=!report?.available;if(panel.hidden)return;
   const canvas=$(ids.canvas),rows=romTypeRows(view),width=canvas.clientWidth || 800;
@@ -277,7 +277,9 @@ function drawRomTypeMap(view=romView(),ids={panel:'romTypeMapPanel',canvas:'romT
     const col=Math.floor(x/step),i=Math.floor(y/step)*layout.cols+col;
     return col<layout.cols && i<rows.length ? i : -1;
   };
-  canvas.onmousemove=event=>{const i=hit(event);canvas.title=i<0 ? '' : describe(i);};
+  const tip=$(ids.tip),tipHtml=i=>{const row=rows[i];return `<b>${esc(row.annotation?.name || row.functions?.[0] || row.symbols?.[0]?.name || row.detected_asset?.resource_path || row.confidence)}</b><br>${row.asset_group ? 'Asset group · ' : ''}${romRegionType(row)[1]} · ${hex8(row.start)}–${hex8(row.end)}<br>${row.size.toLocaleString()} bytes${row.annotation?.kind ? ' · Your annotation' : ''}`;};
+  canvas.onmousemove=event=>{const i=hit(event);if(i<0)tip.hidden=true;else showMapTip(tip,tip.parentElement,event,tipHtml(i));};
+  canvas.onmouseleave=()=>{tip.hidden=true;};
   canvas.onclick=event=>{const i=hit(event);if(i<0)return;view.typeSelection=i;paint();if(!report.stale)openRomRegion(rows[i].id);};
   canvas.onkeydown=event=>{
     const moves={ArrowLeft:-1,ArrowRight:1,ArrowUp:-layout.cols,ArrowDown:layout.cols,Home:-rows.length,End:rows.length};
