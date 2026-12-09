@@ -49,7 +49,8 @@ PROMPT = (
     "it stores, its units or key enum/flag values, and when it changes. By default, polish_global automatically claims "
     "and returns the next global so you don't need an extra claim_global() turn (pass `claim_next=false` on your last "
     "global of the session). If a global's purpose genuinely cannot be determined yet, call release_global(name, note) "
-    "with what you found and move on. If it is only one byte or field of a bigger global (the split cut an array or "
+    "with what you found and move on; if you found a definite reason it can't be polished (padding, a never-read boot "
+    "write, ...), release_global(name, note=<the reason>, set_aside=true) takes it out of the queue for good. If it is only one byte or field of a bigger global (the split cut an array or "
     "struct into D_ pieces), release it once with inside=<the bigger global's name> and container_size=<its real size "
     "in bytes>: every piece inside it leaves the queue, so don't release them one by one.\n"
     "Work up to {count} globals this session, then end; the app continues the queue. If claim_global says nothing is "
@@ -59,7 +60,8 @@ PROMPT = (
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS global_polish("
     "project_id INTEGER NOT NULL, address INTEGER NOT NULL, agent_id INTEGER, lease REAL, "
-    "attempts INTEGER NOT NULL DEFAULT 0, note TEXT, PRIMARY KEY(project_id, address))"
+    "attempts INTEGER NOT NULL DEFAULT 0, note TEXT, aside INTEGER NOT NULL DEFAULT 0, "
+    "PRIMARY KEY(project_id, address))"
 )
 # A global an agent found to be one piece of a bigger one (the splitter cut `backdropVerts`, a Vtx[4], into a dozen
 # D_ bytes): `address` is the bigger global's, `size` how far it really reaches. Everything inside is no queue entry.
@@ -88,6 +90,9 @@ def _store(net, proj):
         with store.tx() as db:
             db.execute(SCHEMA)
             db.execute(EXTENTS)
+            if not any(r[1] == "aside" for r in db.execute("PRAGMA table_info(global_polish)").fetchall()):
+                # set aside: the agent found a reason this global can't be polished (note holds the reason)
+                db.execute("ALTER TABLE global_polish ADD COLUMN aside INTEGER NOT NULL DEFAULT 0")
         store._global_polish_ready = True
     return store
 
@@ -285,10 +290,10 @@ def queue(net, proj) -> list[int]:
     referenced = [c["address"] for c in candidates if all_counts.get(c["address"], 0) > 0]
     if not referenced:
         return []
-    attempts = {
-        r["address"]: r["attempts"]
-        for r in _store(net, proj).all("SELECT address, attempts FROM global_polish WHERE project_id=?", proj["id"])
-    }
+    rows = _store(net, proj).all("SELECT address, attempts, aside FROM global_polish WHERE project_id=?", proj["id"])
+    attempts = {r["address"]: r["attempts"] for r in rows}
+    aside = {r["address"] for r in rows if r["aside"]}
+    referenced = [a for a in referenced if a not in aside]
     # A global released this many times has been looked at enough: more tries only re-spend tokens on the same notes
     # (one project's helpers released 25 globals 768 times). It stays in the Globals tab, unpolished.
     referenced = [a for a in referenced if attempts.get(a, 0) < MAX_ATTEMPTS]
@@ -584,7 +589,8 @@ def polish(
     return summary
 
 
-def release(net, agent, slug: str, name: str, note: str = "", inside: str = "", container_size: int = 0) -> str:
+def release(net, agent, slug: str, name: str, note: str = "", inside: str = "", container_size: int = 0,
+            set_aside: bool = False) -> str:
     """Release a global back to the queue with what was learned so far.
 
     `inside` names the bigger global this one is only a piece of (the splitter cut it up); with `container_size`, the
@@ -595,6 +601,8 @@ def release(net, agent, slug: str, name: str, note: str = "", inside: str = "", 
     row = globals_view.resolve_global(store, proj["id"], name)
     if row is None:
         raise NetworkError(f"`{name}` is not a data symbol of this game.")
+    if set_aside and not (note or "").strip():
+        raise NetworkError("set_aside needs the reason in `note`: why this global can't be polished.")
     box = None
     if inside:
         box = globals_view.resolve_global(store, proj["id"], inside)
@@ -616,14 +624,16 @@ def release(net, agent, slug: str, name: str, note: str = "", inside: str = "", 
     with store.tx() as db:
         db.execute(
             "UPDATE global_polish SET agent_id=NULL, lease=NULL, note=COALESCE(NULLIF(?, ''), note), "
-            "attempts=attempts+1 WHERE project_id=? AND address=? AND (agent_id=? OR agent_id IS NULL)",
-            ((note or "")[:2000], proj["id"], row["address"], agent.id),
+            "attempts=attempts+1, aside=MAX(aside, ?) WHERE project_id=? AND address=? AND (agent_id=? OR agent_id IS NULL)",
+            ((note or "")[:2000], int(bool(set_aside)), proj["id"], row["address"], agent.id),
         )
         # a session that only releases globals with notes did investigate them: the helper's stall check counts this
         net._event(db, proj["id"], agent.id if agent is not None else None, "global_released", row["name"])
     if box is not None:
         return (f"Released {row['name']} as part of {box['name']}: everything inside {box['name']}'s reach is out of the "
                 "queue. claim_global() for the next global.")
+    if set_aside:
+        return f"Set aside {row['name']} (it leaves the queue, with your reason). claim_global() for the next global."
     return f"Released {row['name']}. claim_global() for the next global."
 
 

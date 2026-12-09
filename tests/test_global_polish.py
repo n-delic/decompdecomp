@@ -458,3 +458,21 @@ def test_a_global_released_too_often_leaves_the_queue(project):
             global_polish.claim(net, helper, "game", "D_80000510")
             global_polish.release(net, helper, "game", "D_80000510", "no reader")
         assert DATA + 0x10 not in global_polish.queue(net, proj)
+
+
+def test_set_aside_needs_a_reason_leaves_the_queue_and_shows_on_the_map(project):
+    net = project
+    with net.progress.view():
+        proj = net.project_row("game")
+        helper = start(net, "aside")
+        global_polish.claim(net, helper, "game", "D_80000510")
+        with pytest.raises(NetworkError):
+            global_polish.release(net, helper, "game", "D_80000510", "", set_aside=True)  # no reason
+        global_polish.release(net, helper, "game", "D_80000510", "padding, nothing reads it", set_aside=True)
+        assert DATA + 0x10 not in global_polish.queue(net, proj)
+
+        global_polish.claim(net, helper, "game", "D_80000500")
+        global_polish.release(net, helper, "game", "D_80000500", "unclear so far")  # tried, not set aside
+        listed = globals_view.globals_list(net, "game")
+        assert listed["aside"] == [[DATA + 0x10, "padding, nothing reads it"]]
+        assert listed["tried"] == [[DATA, 1]]

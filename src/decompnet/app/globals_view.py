@@ -26,9 +26,22 @@ def globals_list(net, slug: str) -> dict:
         "ORDER BY s.address, s.name", proj["id"])
     out = [[r["name"], r["address"], r["size"], r["kind"], r["preview"] or "", f"D_{r['address']:08X}",
             r["c_type"] or "", r["type_source"] or "", r["description"] or "", bool(r["polished"])] for r in rows]
-    return {"supported": True, "keys": KEYS, "rows": out, "working": _working(net, proj),
+    return {"supported": True, "keys": KEYS, "rows": out, "working": _working(net, proj), **_tried(net, proj),
             "named": sum(1 for r in out if r[0] != r[5]),
             "polished": sum(1 for r in out if r[9])}
+
+
+def _tried(net, proj) -> dict:
+    """`tried`: [address, releases] of the globals a polishing agent looked at and moved on from; `aside`: [address,
+    reason] of those it found a reason it can't be polished (global_polish.release with set_aside)."""
+    try:
+        rows = net.project_store(proj["id"]).all(
+            "SELECT address, attempts, aside, note FROM global_polish WHERE project_id=? AND (attempts>0 OR aside=1)",
+            proj["id"])
+    except Exception:  # no globals agent has run in this project yet: the table isn't there
+        return {"tried": [], "aside": []}
+    return {"tried": [[r["address"], r["attempts"]] for r in rows if not r["aside"]],
+            "aside": [[r["address"], r["note"] or ""] for r in rows if r["aside"]]}
 
 
 def _working(net, proj) -> list[list]:

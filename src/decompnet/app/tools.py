@@ -815,8 +815,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "claim_global": lambda net, agent, slug, name="": _global_polish().claim(net, agent, slug, name),
     "polish_global": lambda net, agent, slug, name, description, new_name="", c_type="", claim_next=True:
         _global_polish().polish(net, agent, slug, name, description, new_name, c_type, bool(claim_next)),
-    "release_global": lambda net, agent, slug, name, note="", inside="", container_size=0:
-        _global_polish().release(net, agent, slug, name, note, inside, container_size),
+    "release_global": lambda net, agent, slug, name, note="", inside="", container_size=0, set_aside=False:
+        _global_polish().release(net, agent, slug, name, note, inside, container_size, bool(set_aside)),
     "get_playthrough": lambda net, agent, slug: _playthrough_agents().get(net, slug, agent=agent),
     "list_polished_globals": lambda net, agent, slug, query="", limit=60, polished_only=False:
         _playthrough_agents().list_globals(net, slug, query, limit, polished_only),
@@ -1802,11 +1802,15 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
                          claim_next=claim_next)
 
     @tool
-    async def release_global(ctx: Context, name: str, note: str = "", inside: str = "", container_size: int = 0) -> str:
+    async def release_global(ctx: Context, name: str, note: str = "", inside: str = "", container_size: int = 0,
+                             set_aside: bool = False) -> str:
         """Global-polishing agents: release a global back to the queue with what you learned so far. If it is only a
         piece of a bigger global (the split cut an array or struct into D_ pieces), pass that global as `inside` and its
-        byte size as `container_size`: all pieces inside leave the queue."""
-        return await run(ctx, "release_global", name=name, note=note, inside=inside, container_size=container_size)
+        byte size as `container_size`: all pieces inside leave the queue. If you found a definite reason it can't be
+        polished (padding, a boot-time write nothing reads), pass `set_aside=true` with the reason as `note`: it
+        leaves the queue and shows as set aside on the Global Map."""
+        return await run(ctx, "release_global", name=name, note=note, inside=inside, container_size=container_size,
+                         set_aside=set_aside)
 
     @tool
     async def get_playthrough(ctx: Context) -> str:
