@@ -116,6 +116,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
             return status.bounded_step(label,action,min(limit,remaining))
         bounded('Stopping room connections',lambda _:manager.close_rooms(),3)
         bounded('Stopping startup maintenance',lambda _:startup.close(),3)
+        if getattr(net,'project_vacuum',None):bounded('Stopping background database vacuum',lambda _:net.project_vacuum.close(),3)
         if getattr(net,'autosave',None):bounded('Stopping project autosave workers',lambda _:net.autosave.close(),3)
         if close_window:bounded('Closing the app window',lambda _:window.close_app(),3)
         bounded('Stopping deep searches and queued repairs',lambda _:net.deep_sweeps.shutdown(),5)
@@ -247,6 +248,9 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
                          name='stale-file-watch').start()
     from .database_cleanup import Retention
     net.database_retention = Retention(net,jobs)
+    from .project_vacuum import ProjectVacuum
+    net.project_vacuum = ProjectVacuum(net, jobs)
+    net.project_vacuum.start()
     from . import attempt_workers, render_worker
     net.attempt_workers = attempt_workers.start(home)
     net.progress.renderers = render_worker.start(net, home)  # progress-folder renders off this process's lock
