@@ -40,3 +40,19 @@ def test_only_the_candidates_code_pointers_are_relocated():
     wrong = struct.pack(">3I", 0x80001024, 0x8000101C, 0x80000007)
     assert unrelocated_pointers(stored, wrong, {0, 4}, "big") == stored
     assert unrelocated_pointers(stored, mine, {0}, "big")[4:8] == stored[4:8]
+
+
+def test_a_module_linked_above_its_rom_offset_maps_from_its_first_byte():
+    """A module linked at 0x00101000 whose code sits at ROM 0x1000 (its .rodata before the code, at ROM 0x2000 for
+    0x00102000): link address 0 lies before the ROM, so the mapping starts at the ROM's first byte (an N64 game's
+    script interpreter judged "the ROM has no bytes at D_00102058" with every instruction exact)."""
+    rom = bytearray(0x3000)
+    dispatch = [0x3C020010, *DISPATCH[1:]]  # lui 0x10: the table at 0x00102000
+    rom[0x1000:0x1040] = struct.pack(">16I", *dispatch)
+    rom[0x2000:0x2008] = struct.pack(">2I", 0x0010101C, 0x00101024)
+    cfg = {"segments": [{"name": "module", "type": "code", "start": 0x1000, "vram": 0x80101000},
+                        {"type": "bin", "start": 0x1040}, [0x3000]]}
+    assert split.slot_data(cfg, bytes(rom)) == [(0x1000, 0x1040, 0, 0x100000, 0x103000)]
+    # the same module whose table would sit before the ROM's first byte proves nothing
+    rom[0x1000:0x1004] = struct.pack(">I", 0x3C020000)
+    assert split.slot_data(cfg, bytes(rom)) == []

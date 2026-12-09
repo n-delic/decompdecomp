@@ -390,16 +390,18 @@ def unrelocated_data(entries, rom: bytes, *, big_endian: bool = True) -> list[tu
             modules.append([start, end, vram - start])
     out = []
     for start, end, delta in modules:
-        base = KSEG0 - delta  # the ROM offset of link address 0
-        if base < 0:
-            continue
+        # The ROM offset of link address 0. It is negative when the module's data starts less than its link
+        # address into the ROM (a module linked at 0x00100000 whose .rodata sits at ROM 0x1130): only the link
+        # addresses from -base up have bytes, and the mapping starts there.
+        base = KSEG0 - delta
 
         def entry(table, base=base):
-            return int.from_bytes(rom[base + table:base + table + 4], order) if base + table + 4 <= len(rom) else None
+            at = base + table
+            return int.from_bytes(rom[at:at + 4], order) if 0 <= at and at + 4 <= len(rom) else None
 
         low = {t for t in _indexed_tables(rom, start, end, big_endian) if t < KSEG0}
         if low and all((e := entry(t)) is not None and e < KSEG0 and start <= (e | KSEG0) - delta < end for t in low):
-            out += [(start, end, base, 0, len(rom) - base)]
+            out += [(start, end, max(base, 0), max(-base, 0), len(rom) - base)]
     return out
 
 
