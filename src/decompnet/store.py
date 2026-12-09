@@ -333,6 +333,8 @@ MIGRATIONS = [
     ("functions", "last_improved", "REAL"),                   # latest compiled attempt that improved the score
     ("symbols", "c_type", "TEXT"),                            # a data symbol's C type, once known (app/globals_view.py)
     ("symbols", "type_source", "TEXT"),                       # who said so: "agent", "emulator", ...
+    ("symbols", "description", "TEXT"),                       # plain-English meaning of a data symbol (app/global_polish.py)
+    ("symbols", "polished", "INTEGER NOT NULL DEFAULT 0"),    # data symbol reviewed, named/typed and described (app/global_polish.py)
 ]
 
 # What the counts ask of each function's meta, copied into columns of their own: an index can hold a column, and

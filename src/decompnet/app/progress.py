@@ -704,6 +704,14 @@ def _manifest(files: dict[str, str], cfg: dict, known_names=()) -> dict:
                     or not isinstance(item.get("type"), str) or not item["type"] or len(item["type"]) > 80
                     or not isinstance(item.get("source", ""), str)):
                 raise ValueError("a global type needs an integer address and a type")
+        gdescs = manifest.get("global_descriptions", [])
+        if not isinstance(gdescs, list):
+            raise ValueError("global_descriptions must be a list")
+        for item in gdescs:
+            if (not isinstance(item, dict) or not isinstance(item.get("address"), int)
+                    or not isinstance(item.get("description", ""), str)
+                    or not isinstance(item.get("polished", False), bool)):
+                raise ValueError("a global description needs an integer address and text")
         for note in manifest.get("notes", []):
             if (not isinstance(note, dict) or not isinstance(note.get("text"), str)
                     or note.get("function") is not None and not isinstance(note.get("function"), str)

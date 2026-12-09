@@ -873,6 +873,13 @@ def _manifest_from_rows(net, proj, cfg: dict, rows, folder: Path) -> tuple[dict,
         "global_types": [{"address": r["address"], "type": r["c_type"], "source": r["type_source"] or ""}
                          for r in store.all("SELECT address, c_type, type_source FROM symbols WHERE project_id=? "
                                             "AND c_type IS NOT NULL AND kind<>'func' GROUP BY address ORDER BY address", pid)],
+        **({"global_descriptions": [
+            {"address": r["address"], "description": r["description"] or "", "polished": bool(r["polished"])}
+            for r in store.all("SELECT address, description, polished FROM symbols WHERE project_id=? "
+                               "AND (description IS NOT NULL OR polished=1) AND kind<>'func' "
+                               "GROUP BY address ORDER BY address", pid)]}
+           if store.one("SELECT 1 FROM symbols WHERE project_id=? AND (description IS NOT NULL OR polished=1) "
+                        "AND kind<>'func' LIMIT 1", pid) else {}),
         "notes": notes,
         # what's set aside and why: agents' verdicts that no C makes it, the user's, a boundary report's leftover
         # (the import sets aside again what it finds by itself)
@@ -1422,6 +1429,9 @@ def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
         for item in manifest.get("global_types") or []:
             db.execute("UPDATE symbols SET c_type=?, type_source=? WHERE project_id=? AND address=? AND kind<>'func'",
                        (item["type"], item.get("source") or "agent", pid, item["address"]))
+        for item in manifest.get("global_descriptions") or []:
+            db.execute("UPDATE symbols SET description=?, polished=? WHERE project_id=? AND address=? AND kind<>'func'",
+                       (item.get("description") or None, int(bool(item.get("polished"))), pid, item["address"]))
     net._syms.pop(pid, None)
     _restore_set_aside(store, pid, manifest.get("set_aside") or [])
 

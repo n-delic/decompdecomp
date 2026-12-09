@@ -35,7 +35,8 @@ PRESETS = {'full': ('All tools', None), 'matching': ('Matching essentials', MATC
 OTHER_TASKS = frozenset({'claim_asset_region', 'inspect_asset_region', 'preview_asset_region', 'propose_asset_region',
                          'defer_asset_region', 'suggest_boundary', 'claim_data', 'release_data', 'claim_port_fix',
                          'release_port_fix', 'check_for_pc', 'fix_for_pc', 'port_readiness', 'claim_readable',
-                         'make_readable', 'polish_function', 'get_dev_boot', 'record_dev_boot'})
+                         'make_readable', 'polish_function', 'get_dev_boot', 'record_dev_boot',
+                         'claim_global', 'polish_global', 'release_global'})
 
 
 def matching_helper(net, agent):
@@ -45,9 +46,11 @@ def matching_helper(net, agent):
 
 def connection_required(net, agent):
     """Check the authenticated task's tools without granting advisory workers compiler access."""
-    from . import asset_agents, boundary_investigations, data_agents, dev_boot_agents, port_agents
+    from . import asset_agents, boundary_investigations, data_agents, dev_boot_agents, global_polish, port_agents
     if agent is not None and data_agents.scope(net, agent):
         return data_agents.REQUIRED
+    if agent is not None and global_polish.scope(net, agent):
+        return global_polish.REQUIRED
     if agent is not None and dev_boot_agents.scope(net, agent):
         return dev_boot_agents.REQUIRED
     if agent is not None and port_agents.scope(net, agent):
@@ -122,7 +125,7 @@ def disabled(net):
 
 
 def visible(net, slug, names, agent=None):
-    from . import asset_agents, boundary_investigations, data_agents, dev_boot_agents, port_agents
+    from . import asset_agents, boundary_investigations, data_agents, dev_boot_agents, global_polish, port_agents
     ensure(net)
     blocked = disabled(net)
     if agent and asset_agents.scope(net,agent):
@@ -133,6 +136,9 @@ def visible(net, slug, names, agent=None):
     if agent and data_agents.scope(net, agent):
         blocked.update(net.selection(slug, agent.name).get('disabled_tools', []))
         return [name for name in names if name in data_agents.TOOLS and (name in data_agents.REQUIRED or name not in blocked)]
+    if agent and global_polish.scope(net, agent):
+        blocked.update(net.selection(slug, agent.name).get('disabled_tools', []))
+        return [name for name in names if name in global_polish.TOOLS and (name in global_polish.REQUIRED or name not in blocked)]
     if agent and port_agents.scope(net, agent):
         blocked.update(net.selection(slug, agent.name).get('disabled_tools', []))
         return [name for name in names if name in port_agents.TOOLS and (name in port_agents.REQUIRED or name not in blocked)]

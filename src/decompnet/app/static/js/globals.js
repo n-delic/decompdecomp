@@ -2,7 +2,7 @@
    as (D_800A4DFC → sDirectKey). Read-only, like the Functions list; renames happen through the agents' rename_symbol. */
 const G = { slug: null, rows: [], supported: true, reason: "", q: "", filter: "all", sort: "address", dir: 1, limit: 500, request: 0, learned: new Set() };
 const GLOBAL_ROWS = 500;
-const GLOBAL_COLUMNS = [["address", "Address"], ["name", "Name"], ["original", "Address name"], ["type", "Type"], ["size", "Size", "r"], ["kind", "Kind"], ["preview", "Value"]];
+const GLOBAL_COLUMNS = [["address", "Address"], ["name", "Name"], ["original", "Address name"], ["type", "Type"], ["size", "Size", "r"], ["kind", "Kind"], ["description", "Description"], ["preview", "Value"]];
 
 async function loadGlobals(slug) {
   if (!slug) return;
@@ -30,16 +30,16 @@ async function loadGlobals(slug) {
 function renderGlobals() {
   if (S.tab !== "globals" || G.slug !== S.slug) return;
   const named = (r) => r.name !== r.original;
-  const counts = { all: G.rows.length, named: G.rows.filter(named).length };
+  const counts = { all: G.rows.length, polished: G.rows.filter((r) => !!r.polished).length, named: G.rows.filter(named).length };
   counts.unnamed = counts.all - counts.named;
-  $("globalsFilter").innerHTML = [["all", "All"], ["named", "Named"], ["unnamed", "Not named yet"]].map(([k, label]) =>
+  $("globalsFilter").innerHTML = [["all", "All"], ["polished", "Polished"], ["named", "Named"], ["unnamed", "Not named yet"]].map(([k, label]) =>
     `<button type="button" role="radio" aria-checked="${G.filter === k}" class="${G.filter === k ? "on" : ""}" data-gfilter="${k}">${label}<span>${counts[k].toLocaleString()}</span></button>`).join("");
   $("globalsNote").hidden = G.supported;
   $("globalsNote").textContent = G.reason;
   const q = G.q.trim().toLowerCase();
-  let rows = G.rows.filter((r) => (G.filter === "all" || (G.filter === "named") === named(r)) &&
+  let rows = G.rows.filter((r) => (G.filter === "all" || (G.filter === "polished" ? !!r.polished : (G.filter === "named") === named(r))) &&
     (!q || r.name.toLowerCase().includes(q) || r.original.toLowerCase().includes(q) || hex8(r.address).toLowerCase().includes(q.replace(/^0x/, ""))
-      || (r.preview || "").toLowerCase().includes(q) || (r.type || "").toLowerCase().includes(q)));
+      || (r.preview || "").toLowerCase().includes(q) || (r.type || "").toLowerCase().includes(q) || (r.description || "").toLowerCase().includes(q)));
   rows.sort((a, b) => {
     const x = a[G.sort], y = b[G.sort];
     const missing = (v) => v === "" || v == null;
@@ -50,9 +50,9 @@ function renderGlobals() {
   $("globalsHead").innerHTML = `<tr>${GLOBAL_COLUMNS.map(([k, label, cls]) =>
     `<th scope="col" class="${cls || ""}" aria-sort="${G.sort === k ? (G.dir > 0 ? "ascending" : "descending") : "none"}"><button type="button" class="sort-btn" data-gsort="${k}">${label}${G.sort === k ? (G.dir > 0 ? " ↑" : " ↓") : ""}</button></th>`).join("")}</tr>`;
   $("globalsRows").innerHTML = rows.slice(0, G.limit).map((r) =>
-    `<tr class="clickable" tabindex="0" data-gname="${esc(r.name)}"><td class="mono dim">${hex8(r.address)}</td><td class="mono name">${esc(r.name)}</td><td class="mono dim">${named(r) ? esc(r.original) : ""}</td><td class="mono" title="${r.type_source ? `recorded by ${esc(r.type_source)}` : ""}">${r.type ? esc(r.type) : `<span class="dim">–</span>`}</td>
-      <td class="r mono">${r.size ? r.size.toLocaleString() : `<span class="dim">–</span>`}</td><td>${esc(r.kind)}</td><td class="mono dim">${esc(r.preview || "")}</td></tr>`).join("")
-    || `<tr class="none"><td colspan="7">${G.rows.length ? `No global matches${q ? ` “${esc(G.q)}”` : ""}.` : "No data symbols recorded for this project."}</td></tr>`;
+    `<tr class="clickable" tabindex="0" data-gname="${esc(r.name)}"><td class="mono dim">${hex8(r.address)}</td><td class="mono name">${esc(r.name)}${r.polished ? ` <span class="badge polished" title="Polished global">polished</span>` : ""}</td><td class="mono dim">${named(r) ? esc(r.original) : ""}</td><td class="mono" title="${r.type_source ? `recorded by ${esc(r.type_source)}` : ""}">${r.type ? esc(r.type) : `<span class="dim">–</span>`}</td>
+      <td class="r mono">${r.size ? r.size.toLocaleString() : `<span class="dim">–</span>`}</td><td>${esc(r.kind)}</td><td>${r.description ? esc(r.description) : `<span class="dim">–</span>`}</td><td class="mono dim">${esc(r.preview || "")}</td></tr>`).join("")
+    || `<tr class="none"><td colspan="8">${G.rows.length ? `No global matches${q ? ` “${esc(G.q)}”` : ""}.` : "No data symbols recorded for this project."}</td></tr>`;
   $("globalsShown").textContent = rows.length > G.limit ? `${G.limit.toLocaleString()} of ${rows.length.toLocaleString()} shown` : plural(rows.length, "global");
   $("globalsMore").hidden = rows.length <= G.limit;
   $("gTabCount").textContent = G.rows.length ? G.rows.length.toLocaleString() : "";
@@ -72,7 +72,7 @@ $("globalsHead").addEventListener("click", (e) => {
 async function openGlobal(name) {
   const slug = S.slug, g = G.rows.find((r) => r.name === name);
   if (!g) return;
-  const body = dialog(g.name, `<p class="muted small mono">${hex8(g.address)}${g.name !== g.original ? ` · ${esc(g.original)}` : ""}${g.type ? ` · ${esc(g.type)}` : ""}${g.size ? ` · ${g.size.toLocaleString()} bytes` : ""}</p><form id="globalType" class="row" autocomplete="off"><label for="globalTypeInput">C type</label>
+  const body = dialog(g.name, `<p class="muted small mono">${hex8(g.address)}${g.name !== g.original ? ` · ${esc(g.original)}` : ""}${g.type ? ` · ${esc(g.type)}` : ""}${g.size ? ` · ${g.size.toLocaleString()} bytes` : ""}${g.polished ? ` · <span class="badge polished">polished</span>` : ""}</p>${g.description ? `<p>${esc(g.description)}</p>` : ""}<form id="globalType" class="row" autocomplete="off"><label for="globalTypeInput">C type</label>
       <input id="globalTypeInput" class="mono" value="${esc(g.type || "")}" placeholder="s32, u8[16], struct Actor *" spellcheck="false" maxlength="80" ${G.supported ? "" : "disabled"}>
       <button class="primary" type="submit">Change type</button></form>
     <p class="muted small">Rewrites every declaration of ${esc(g.name)} (headers and matched code), then rebuilds the matched functions that use it. Nothing is changed if one stops matching.</p>

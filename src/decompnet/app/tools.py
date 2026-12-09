@@ -437,6 +437,11 @@ def _data_agents():
     return data_agents
 
 
+def _global_polish():
+    from . import global_polish
+    return global_polish
+
+
 def _port_agents():
     from . import port_agents
     return port_agents
@@ -802,6 +807,10 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "record_dev_boot": lambda net, agent, slug, recipe: _boot_agents().record(net, agent, slug, recipe),
     "claim_data": lambda net, agent, slug, name="": _data_agents().claim(net, agent, slug, name),
     "release_data": lambda net, agent, slug, name, note="": _data_agents().release(net, agent, slug, name, note),
+    "claim_global": lambda net, agent, slug, name="": _global_polish().claim(net, agent, slug, name),
+    "polish_global": lambda net, agent, slug, name, description, new_name="", c_type="":
+        _global_polish().polish(net, agent, slug, name, description, new_name, c_type),
+    "release_global": lambda net, agent, slug, name, note="": _global_polish().release(net, agent, slug, name, note),
     "guess_struct": lambda net, agent, slug, function, argument="arg0": net.guess_struct(slug, function, argument),
     "redraft": lambda net, agent, slug, function, context="", **reference: _redraft(net, slug, function, context, agent, **reference),
     "compiler_map": lambda net, agent, slug, survey=False, check_ranges=False:
@@ -876,7 +885,7 @@ REPAIR_CAPTURE_TOOLS = frozenset({'compile_and_diff', 'compile_patch', 'compile_
                                  'edit_file', 'edit_context', 'redraft'})
 
 
-ROM_ONLY = {"get_dev_boot","record_dev_boot","set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
+ROM_ONLY = {"get_dev_boot","record_dev_boot","set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_global","polish_global","release_global","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
             # GCC pass dumps and the standalone judge worker are ROM-mode (compiler_passes.py, score_permutations.py)
             "compiler_passes", "score_permutations", "prove_chain", "search_rom"}
 FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done", "tidy_file",
@@ -1072,6 +1081,7 @@ def _judge_preflight(name, args):
 def _invoke_once(net: RomNetwork, agent: Agent, slug: str, name: str, args: dict) -> str:
     """Work tools see pulled changes; the pending compact connection handshake reads saved metadata."""
     if (asset_agents.scope(net,agent) or _data_agents().scope(net,agent) or _boot_agents().scope(net,agent)
+            or (_global_polish().scope(net, agent) and name not in ("polish_global", "rename_symbol", "edit_context"))
             or (_port_agents().scope(net,agent) and name != "fix_for_pc")):
         # their work isn't in the saved progress files: no sync before each call (app/data_agents.py). A kept port
         # fix is a function's C, which is: fix_for_pc syncs before and after, as any work tool
@@ -1132,6 +1142,7 @@ def _repair_request(cases, *, automatic=False):
 def _dispatch(net,agent,slug,name,args, *, count_usage=True):
     asset_agents.guard(net,agent,slug,name,args)
     _data_agents().guard(net,agent,slug,name,args)
+    _global_polish().guard(net,agent,slug,name,args)
     _port_agents().guard(net,agent,slug,name,args)
     _boot_agents().guard(net,agent,slug,name,args)
     boundary_investigations.guard(net,agent,slug,name,args)
@@ -1260,6 +1271,7 @@ QUICK_TOOLS = frozenset({
     'search_repair_examples', 'get_repair_examples', 'upvote_repair_example', 'add_repair_rule',
     'add_note', 'report_repair', 'share_knowledge', 'suggest', 'tidy_done', 'claim_asset_region', 'defer_asset_region',
     'inspect_asset_region', 'report_data_region', 'report_boundary', 'suggest_boundary', 'propose_change', 'port_readiness', 'get_data_unit', 'claim_data', 'release_data',
+    'claim_global', 'release_global',
     'claim_port_fix', 'release_port_fix', 'get_dev_boot',
 })
 # Keep handshake reads responsive when Python handles them (for example after
@@ -1745,6 +1757,21 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
     async def release_data(ctx: Context, name: str, note: str = "") -> str:
         """Data agents: give a unit back with what you learned, for the next try."""
         return await run(ctx, "release_data", name=name, note=note)
+
+    @tool
+    async def claim_global(ctx: Context, name: str = "") -> str:
+        """Global-polishing agents: claim the next most-referenced RAM/data global to name, type, and describe."""
+        return await run(ctx, "claim_global", name=name)
+
+    @tool
+    async def polish_global(ctx: Context, name: str, description: str, new_name: str = "", c_type: str = "") -> str:
+        """Global-polishing agents: record a plain-English description (and optional real name and C type) for the claimed global."""
+        return await run(ctx, "polish_global", name=name, description=description, new_name=new_name, c_type=c_type)
+
+    @tool
+    async def release_global(ctx: Context, name: str, note: str = "") -> str:
+        """Global-polishing agents: release a global back to the queue with what you learned so far."""
+        return await run(ctx, "release_global", name=name, note=note)
 
     @tool
     async def claim_port_fix(ctx: Context, function: str = "") -> str:

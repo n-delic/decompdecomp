@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-KEYS = ["name", "address", "size", "kind", "preview", "original", "type", "type_source"]
+KEYS = ["name", "address", "size", "kind", "preview", "original", "type", "type_source", "description", "polished"]
 
 
 def globals_list(net, slug: str) -> dict:
@@ -20,12 +20,15 @@ def globals_list(net, slug: str) -> dict:
                           "header files: search them from the function view."}
     proj = net._project(slug)
     rows = net.project_store(proj["id"]).all(
-        "SELECT s.name, s.address, s.size, s.kind, s.preview, s.c_type, s.type_source FROM symbols s WHERE s.project_id=? AND s.kind<>'func' "
+        "SELECT s.name, s.address, s.size, s.kind, s.preview, s.c_type, s.type_source, s.description, s.polished "
+        "FROM symbols s WHERE s.project_id=? AND s.kind<>'func' "
         "AND NOT EXISTS (SELECT 1 FROM functions f WHERE f.project_id=s.project_id AND f.name=s.name) "
         "ORDER BY s.address, s.name", proj["id"])
-    out = [[r["name"], r["address"], r["size"], r["kind"], r["preview"] or "", f"D_{r['address']:08X}", r["c_type"] or "", r["type_source"] or ""] for r in rows]
+    out = [[r["name"], r["address"], r["size"], r["kind"], r["preview"] or "", f"D_{r['address']:08X}",
+            r["c_type"] or "", r["type_source"] or "", r["description"] or "", bool(r["polished"])] for r in rows]
     return {"supported": True, "keys": KEYS, "rows": out,
-            "named": sum(1 for r in out if r[0] != r[5])}
+            "named": sum(1 for r in out if r[0] != r[5]),
+            "polished": sum(1 for r in out if r[9])}
 
 
 import re
@@ -35,6 +38,25 @@ from ..network import NetworkError
 SOURCES = ("agent", "emulator", "user", "match")
 # A C type as it would be written in a declaration: qualifiers, a name, pointers, array sizes. No statements, no braces.
 C_TYPE = re.compile(r"^(?:(?:const|volatile|unsigned|signed|struct|union|enum)\s+)*[A-Za-z_]\w*(?:\s*\*+)*(?:\s*\[\s*\w*\s*\])*$")
+
+
+def resolve_global(store, project_id: int, name: str):
+    """Find a data symbol row by hex address, current name, or original D_ name."""
+    name = name.strip()
+    row = None
+    if re.fullmatch(r"(?:0[xX])?[0-9A-Fa-f]{8}", name):
+        address = int(name, 16)
+        row = store.one("SELECT name, address, size, kind, preview, c_type, type_source, description, polished "
+                        "FROM symbols WHERE project_id=? AND address=? AND kind<>'func' ORDER BY name LIMIT 1",
+                        project_id, address)
+    if row is None:
+        row = store.one("SELECT name, address, size, kind, preview, c_type, type_source, description, polished "
+                        "FROM symbols WHERE project_id=? AND name=? AND kind<>'func'", project_id, name)
+    if row is None and (m := re.fullmatch(r"D_([0-9A-Fa-f]{8})", name)):
+        row = store.one("SELECT name, address, size, kind, preview, c_type, type_source, description, polished "
+                        "FROM symbols WHERE project_id=? AND address=? AND kind<>'func' ORDER BY name LIMIT 1",
+                        project_id, int(m.group(1), 16))
+    return row
 
 
 def set_type(net, slug: str, name: str, c_type: str, source: str = "agent") -> str:
@@ -49,17 +71,7 @@ def set_type(net, slug: str, name: str, c_type: str, source: str = "agent") -> s
         raise NetworkError("Global types are recorded for ROM projects; this project's headers hold its types: use edit_file")
     proj = net._project(slug)
     store = net.project_store(proj["id"])
-    name = name.strip()
-    row = None
-    if re.fullmatch(r"(?:0[xX])?[0-9A-Fa-f]{8}", name):
-        address = int(name, 16)
-        row = store.one("SELECT name, address FROM symbols WHERE project_id=? AND address=? AND kind<>'func' ORDER BY name LIMIT 1",
-                        proj["id"], address)
-    if row is None:
-        row = store.one("SELECT name, address FROM symbols WHERE project_id=? AND name=? AND kind<>'func'", proj["id"], name)
-    if row is None and (m := re.fullmatch(r"D_([0-9A-Fa-f]{8})", name)):
-        row = store.one("SELECT name, address FROM symbols WHERE project_id=? AND address=? AND kind<>'func' ORDER BY name LIMIT 1",
-                        proj["id"], int(m.group(1), 16))
+    row = resolve_global(store, proj["id"], name)
     if row is None:
         raise NetworkError(f"`{name}` is not a data symbol of this game: use a name or address from the Globals tab")
     with store.tx() as db:
@@ -67,6 +79,23 @@ def set_type(net, slug: str, name: str, c_type: str, source: str = "agent") -> s
                    (c_type or None, source if c_type else None, proj["id"], row["address"]))
     return (f"✅ {row['name']} (0x{row['address']:08X}) is now typed `{c_type}`" if c_type
             else f"✅ cleared the type of {row['name']}")
+
+
+def set_description(net, slug: str, name: str, description: str, polished: bool | None = None) -> dict:
+    """Record a plain-English description (and optionally polished status) for a data symbol."""
+    if net.fork_slug(slug):
+        raise NetworkError("Global descriptions are recorded for ROM projects.")
+    proj = net._project(slug)
+    store = net.project_store(proj["id"])
+    row = resolve_global(store, proj["id"], name)
+    if row is None:
+        raise NetworkError(f"`{name}` is not a data symbol of this game: use a name or address from the Globals tab")
+    text = " ".join((description or "").split())[:500]
+    new_polished = int(bool(row["polished"] if polished is None else polished))
+    with store.tx() as db:
+        db.execute("UPDATE symbols SET description=?, polished=? WHERE project_id=? AND address=? AND kind<>'func'",
+                   (text or None, new_polished, proj["id"], row["address"]))
+    return {"name": row["name"], "address": row["address"], "description": text, "polished": bool(new_polished)}
 
 
 def global_users(net, slug: str, name: str) -> dict:
