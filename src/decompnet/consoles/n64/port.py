@@ -110,7 +110,8 @@ _MATH = frozenset({"sins", "coss", "__sinf", "__cosf", "__osContAddressCrc", "__
 # nothing (every strncmp said "equal"), and `rand`'s sequence, printf's formatting and the division helpers are the game's
 # own code to run, not something the host's C library gives the same results for.
 _LIBC = frozenset({"bcopy", "bzero", "bcmp", "memcpy", "memset", "memmove", "memcmp", "strlen", "strcpy",
-                   "strncpy", "strcmp", "strncmp", "strcat", "strchr", "sqrtf", "fabs", "fabsf", "sinf", "cosf", "sins", "coss",
+                   "strncpy", "strcmp", "strncmp", "strcat", "strchr", "sqrt", "sqrtf", "fabs", "fabsf",
+                   "sin", "cos", "sinf", "cosf", "floor", "floorf", "ceil", "ceilf", "sins", "coss",
                    "abs", "ldexpf", "frexpf"})
 # libultra's own static helpers, named in its source without its prefixes: the VI manager's thread and the
 # Controller Pak's file system checks (libultraship does both), and the synthesizer's (compiled with it).

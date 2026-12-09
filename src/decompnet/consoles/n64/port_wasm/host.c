@@ -1812,14 +1812,23 @@ u32 w2c_env_0x5Fbcmp(struct w2c_env *e, u32 a, u32 b, u32 n) { return w2c_env_bc
    arguments, as the older libultra a packed shooter's C calls it with (the stack argument came later; a build's
    declarations must agree with the game's) */
 void w2c_env_0x5F_osSetHWIntrRoutine(struct w2c_env *e, u32 irq, u32 handler) { (void)e; (void)irq; (void)handler; }
+f64 w2c_env_sqrt(struct w2c_env *e, f64 x) { (void)e; return sqrt(x); }
 f32 w2c_env_sqrtf(struct w2c_env *e, f32 x) { (void)e; return sqrtf(x); }
 f64 w2c_env_fabs(struct w2c_env *e, f64 x) { (void)e; return fabs(x); }
 f32 w2c_env_fabsf(struct w2c_env *e, f32 x) { (void)e; return fabsf(x); }
 /* libm, which port.py's _LIBC says the host provides: without these an import of sinf/cosf was built as an empty
    stub ("sinf: not implemented, skipped"), so a game's rotation matrices came out as NaN (as did its models' and
-   cameras'), and a display list built from them could be wrong or never finish. */
+   cameras'), and a display list built from them could be wrong or never finish. Providing double-precision sqrt/sin/
+   cos/floor/ceil too keeps games off KMC libm's bit-twiddling software sqrt (whose 0x3F800000 exponent mask turns
+   inputs like 0.99999994f into 0.5, doubling normalized bone quaternions). */
+f64 w2c_env_sin(struct w2c_env *e, f64 x) { (void)e; return sin(x); }
+f64 w2c_env_cos(struct w2c_env *e, f64 x) { (void)e; return cos(x); }
 f32 w2c_env_sinf(struct w2c_env *e, f32 x) { (void)e; return sinf(x); }
 f32 w2c_env_cosf(struct w2c_env *e, f32 x) { (void)e; return cosf(x); }
+f64 w2c_env_floor(struct w2c_env *e, f64 x) { (void)e; return floor(x); }
+f32 w2c_env_floorf(struct w2c_env *e, f32 x) { (void)e; return floorf(x); }
+f64 w2c_env_ceil(struct w2c_env *e, f64 x) { (void)e; return ceil(x); }
+f32 w2c_env_ceilf(struct w2c_env *e, f32 x) { (void)e; return ceilf(x); }
 f32 w2c_env_ldexpf(struct w2c_env *e, f32 x, u32 n) { (void)e; return ldexpf(x, (int)n); }
 /* the exponent goes to the game's int, big-endian; port.py lists it with the host's C library (a game's own call to it
    was "not implemented, skipped" and the float it returned was 0) */

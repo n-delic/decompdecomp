@@ -99,6 +99,7 @@ __osSiRawStartDma	i32	i32, ptr
 bzero	void	ptr, i32
 bcopy	void	ptr, ptr, i32
 bcmp	i32	ptr, ptr, i32
+sqrt	double	double
 sqrtf	float	float
 osGetCount	i32	
 osMapTLBRdb	void	
@@ -118,10 +119,16 @@ osEPiStartDma	i32	ptr, ptr, i32
 osEPiReadIo	i32	ptr, i32, ptr
 osEPiWriteIo	i32	ptr, i32, i32
 osSetIntMask	i32	i32
+sin	double	double
+cos	double	double
 sinf	float	float
 cosf	float	float
 fabs	double	double
 fabsf	float	float
+floor	double	double
+floorf	float	float
+ceil	double	double
+ceilf	float	float
 ldexpf	float	float, i32
 frexpf	float	float, ptr
 __osGetTLBHi	i32	i32
