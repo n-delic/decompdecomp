@@ -257,3 +257,37 @@ def test_playthrough_notes_and_agent_metrics(project):
     assert row["runs"] == 1
     assert row["furthest_vi"] == 120
     assert row["last_milestone"] is not None
+
+
+def test_capture_playthrough_frames_returns_inline_mcp_image(project, monkeypatch):
+    import base64
+    from pathlib import Path
+
+    import anyio
+
+    from decompnet.app.tools import build_mcp
+    from decompnet.port import screenshot_sheet
+
+    net = project
+    proj = net.project_row("game")
+    agent = start(net, "player")
+    png_bytes = b"\x89PNG\r\n\x1a\nfake-sheet"
+
+    def fake_capture(_net, _slug, *, count, interval, cols, inputs, log=print):
+        out = screenshot_sheet.folder(Path(proj["root"])) / "sheet.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(png_bytes)
+        return {"tiles": count, "cols": cols, "rows": 2, "width": 640, "height": 480}
+
+    monkeypatch.setattr(screenshot_sheet, "capture", fake_capture)
+    server = build_mcp(net, lambda _ctx: (agent, "game"))
+
+    async def call():
+        return await server.call_tool("capture_playthrough_frames", {"inputs": "120:A,130:", "count": 4})
+
+    result = anyio.run(call)
+    assert len(result.content) == 2
+    assert result.content[0].type == "text" and "Captured 4 frame(s)" in result.content[0].text
+    assert result.content[1].type == "image"
+    assert result.content[1].mime_type == "image/png"
+    assert base64.b64decode(result.content[1].data) == png_bytes

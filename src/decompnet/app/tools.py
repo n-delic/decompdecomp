@@ -1830,9 +1830,33 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
 
     @tool
     async def capture_playthrough_frames(ctx: Context, inputs: str = "", count: int = 4, interval: float = 2.0,
-                                         cols: int = 2) -> str:
-        """Playthrough agents: capture a contact sheet PNG of frames from the headless port running `inputs`."""
-        return await run(ctx, "capture_playthrough_frames", inputs=inputs, count=count, interval=interval, cols=cols)
+                                         cols: int = 2):
+        """Playthrough agents: capture a contact sheet PNG of frames from the headless port running `inputs` and return
+        the image inline so you can read menus, prompts, and gameplay directly."""
+        import base64
+        from pathlib import Path
+
+        from mcp.types import ImageContent, TextContent
+
+        from ..port import screenshot_sheet
+
+        text = await run(ctx, "capture_playthrough_frames", inputs=inputs, count=count, interval=interval, cols=cols)
+        items: list = [TextContent(type="text", text=text)]
+        if isinstance(text, str) and text.startswith("Captured "):
+            try:
+                _agent, slug = agent_of(ctx)
+                with net.progress.view():
+                    proj = net.project_row(slug)
+                path = screenshot_sheet.sheet_path(Path(proj["root"]))
+                if path is not None and path.stat().st_size <= 2 * 1024 * 1024:
+                    items.append(ImageContent(
+                        type="image",
+                        data=base64.b64encode(path.read_bytes()).decode("ascii"),
+                        mimeType="image/png",
+                    ))
+            except Exception:  # noqa: BLE001 - text result still succeeds if image read fails
+                pass
+        return items
 
     @tool
     async def save_playthrough_note(ctx: Context, note: str) -> str:

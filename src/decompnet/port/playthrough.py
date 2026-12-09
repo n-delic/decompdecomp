@@ -620,6 +620,6 @@ def capture_frames(
     text = (
         f"Captured {tiles} frame(s) ({result.get('cols', cols)}×{result.get('rows', 1)}, {width}×{height}px) "
         f"every {interval}s into `{path_str}`.\n"
-        "You can inspect this PNG with a vision/file-reading tool or view it in Porting → Screenshot sheet."
+        "The contact sheet PNG is attached inline (frames ordered left-to-right, top-to-bottom)."
     )
     return {**result, "path": path_str, "text": text}
