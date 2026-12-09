@@ -26,6 +26,12 @@ MAX_SAMPLES = 16
 MAX_WATCH = 32
 MAX_INPUT_CHARS = 50_000
 VALID_OPS = frozenset({"==", "!=", ">", ">=", "<", "<="})
+VALID_BUTTONS = frozenset({
+    "A", "B", "Z", "START", "L", "R",
+    "UP", "DOWN", "LEFT", "RIGHT",
+    "CU", "CD", "CL", "CR",
+})
+_STICK_RE = re.compile(r"^S[XY]=(-?\d+)$")
 VALID_WIDTHS = {
     1: ("b", 1),
     2: ("h", 2),
@@ -318,10 +324,61 @@ def evaluate_checks(ram: bytes, checks: list[dict], big_endian: bool = True) -> 
 
 
 def _normalize_inputs(inputs: str) -> str:
+    """Validate and normalize a controller script like `120:START,150:,240:A+SX=60,260:`.
+
+    Each comma-separated entry must be `<numeric_vi>:<buttons>` in ascending VI order (empty after `:` releases all
+    inputs). Rejects literal `vi:` prefixes, unknown button names, and out-of-order VIs with actionable messages.
+    """
     text = str(inputs or "").strip().replace("\n", ",")
     if len(text) > MAX_INPUT_CHARS:
         raise NetworkError(f"Controller script exceeds {MAX_INPUT_CHARS} characters.")
-    return text
+    if not text:
+        return ""
+    cleaned: list[str] = []
+    prev_vi = -1
+    for raw in text.split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        if ":" not in item:
+            raise NetworkError(
+                f"Invalid controller script entry `{item}`: expected `<number>:<buttons>` "
+                "(example: `120:START,150:,240:A,260:`)."
+            )
+        vi_s, rest = item.split(":", 1)
+        vi_s = vi_s.strip()
+        if not re.fullmatch(r"\d+", vi_s):
+            raise NetworkError(
+                f"Invalid controller script entry `{item}`: put a numeric VI before `:` "
+                "(example: `120:START,150:,240:A,260:`, NOT literal `vi:`)."
+            )
+        vi = int(vi_s)
+        if vi > MAX_VI:
+            raise NetworkError(f"Controller script VI {vi} exceeds maximum {MAX_VI}.")
+        if vi < prev_vi:
+            raise NetworkError(
+                f"Controller script VIs must be in non-decreasing order (`{vi}` came after `{prev_vi}`)."
+            )
+        prev_vi = vi
+        rest = rest.strip()
+        if rest:
+            tokens = [t.strip().upper() for t in rest.split("+") if t.strip()]
+            for tok in tokens:
+                if tok in VALID_BUTTONS:
+                    continue
+                if m := _STICK_RE.match(tok):
+                    val = int(m.group(1))
+                    if -128 <= val <= 127:
+                        continue
+                    raise NetworkError(f"Stick value `{tok}` out of range (-128..127).")
+                raise NetworkError(
+                    f"Unknown button `{tok}` in `{item}`. Valid buttons: {', '.join(sorted(VALID_BUTTONS))}, "
+                    "plus SX=<n> and SY=<n> (-128..127)."
+                )
+            cleaned.append(f"{vi}:{'+'.join(tokens)}")
+        else:
+            cleaned.append(f"{vi}:")
+    return ",".join(cleaned)
 
 
 def _normalize_vis(sample_vis: list[int]) -> list[int]:

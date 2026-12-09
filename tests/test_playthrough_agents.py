@@ -203,3 +203,14 @@ def test_capture_playthrough_frames_uses_saved_script_and_returns_path(project):
     assert seen == {"count": 4, "interval": 1.5, "cols": 2, "inputs": "120:START,150:"}
     assert "Captured 4 frame(s)" in out and "sheet.png" in out
     assert net._session_diagnostic_compiles[agent.id] == 1
+
+
+def test_controller_script_validation_rejects_literal_vi_and_bad_buttons():
+    assert playthrough._normalize_inputs("10:start, 40: , 100:a+sx=60, 120:") == "10:START,40:,100:A+SX=60,120:"
+    assert playthrough._normalize_inputs("") == ""
+    with pytest.raises(NetworkError, match="numeric VI before"):
+        playthrough._normalize_inputs("vi:START,vi:START")
+    with pytest.raises(NetworkError, match="Unknown button"):
+        playthrough._normalize_inputs("10:JUMP")
+    with pytest.raises(NetworkError, match="non-decreasing order"):
+        playthrough._normalize_inputs("100:START,50:")
