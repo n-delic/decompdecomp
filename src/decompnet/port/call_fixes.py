@@ -61,18 +61,31 @@ def _split_params(text: str) -> list[str]:
 
 
 def _param_name(param: str) -> str | None:
+    """The parameter's identifier when `param` names one (`s32 x`, `void (*cb)(void *)`), else None."""
+    if "(" in param:
+        m = re.search(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)", param)
+        return m.group(1) if m else None
     m = re.search(r"(\w+)\s*(?:\[[^\]]*\]\s*)*$", param)
-    if not m or re.fullmatch(r"(?:void|char|short|int|long|float|double|signed|unsigned|[su](?:8|16|32|64)|f32|f64)",
-                             m.group(1)):
+    if not m or not param[:m.start(1)].strip():
+        return None
+    if re.fullmatch(r"(?:void|char|short|int|long|float|double|signed|unsigned|[su](?:8|16|32|64)|f32|f64)",
+                    m.group(1)):
         return None
     return m.group(1)
+
+
+def _param_type(param: str) -> str:
+    """`param` without its trailing identifier, trimmed."""
+    name = _param_name(param)
+    return param[:param.rfind(name)].strip() if name and "(" not in param else param.strip()
 
 
 def definition(source: str, name: str):
     """(return type, [parameters], (start, open paren, close paren, body start, body end)) of `name`'s definition in
     `source`, or None."""
     clean = _blank(source)
-    m = re.search(rf"(^|[;}}]\s*)([A-Za-z_][\w \t\*]*?)\b{re.escape(name)}\s*\(", clean, re.M)
+    pat = re.compile(rf"(^|[;}}])\s*([A-Za-z_][\w \t\*]*?)\b{re.escape(name)}\s*\(", re.M)
+    m = pat.search(clean)
     while m:
         open_p = m.end() - 1
         depth, i = 0, open_p
@@ -94,7 +107,7 @@ def definition(source: str, name: str):
                 j += 1
             ret = " ".join(m.group(2).replace("static", " ").replace("inline", " ").split())
             return ret, _split_params(source[open_p + 1:i]), (m.start(2), open_p, i, body, j)
-        m = re.compile(rf"(^|[;}}]\s*)([A-Za-z_][\w \t\*]*?)\b{re.escape(name)}\s*\(", re.M).search(clean, m.end())
+        m = pat.search(clean, m.end())
     return None
 
 
@@ -122,11 +135,27 @@ def _trailing_call(source: str, body: int, end: int) -> tuple[int, int] | None:
     return body + 1 + m.start(1), body + 1 + m.end(1)
 
 
+_IR_TYPE = {
+    ("i8", False): "s8", ("i8", True): "u8",
+    ("i16", False): "s16", ("i16", True): "u16",
+    ("i32", False): "s32", ("i32", True): "u32",
+    ("i64", False): "s64", ("i64", True): "u64",
+    ("float", False): "f32", ("float", True): "f32",
+    ("double", False): "f64", ("double", True): "f64",
+}
+
+
+_FLOAT_TYPE = re.compile(r"\b(?:float|double|f32|f64)\b")
+
+
 def rewrite(source: str, name: str, view, *, passed: tuple[int, int] | None, takes_result: bool,
-            whole: bool) -> str | None:
+            whole: bool, arg_types: dict[int, tuple[str, bool]] | None = None,
+            result_type: str | None = None) -> str | None:
     """`name`'s definition in `source` agreeing with its callers: `view` (return type, [parameters] or None) is how
     they declare it, `passed` the (fewest, most) arguments they pass, `takes_result` whether one takes its result.
-    `whole`: take the view's parameter types too (same count only). None when nothing changes or it can't."""
+    `whole`: take the view's parameter types too (same count only). When `whole` is False, `arg_types` ({0-based index:
+    (llvm_type, unsigned)}) and `result_type` (llvm_type) from `calls.json` target only the disagreeing slots, leaving
+    struct and function pointers untouched. None when nothing changes or it can't."""
     found = definition(source, name)
     if found is None:
         return None
@@ -138,8 +167,14 @@ def rewrite(source: str, name: str, view, *, passed: tuple[int, int] | None, tak
             return None  # its result would be whatever $v0 held: no C states that
         new_ret = view[0] if view and view[0] and view[0] != "void" else "s32"
         returned = call
-    elif whole and view and view[0] and view[0] != ret and ret != "void" and view[0] != "void":
-        new_ret = view[0]
+    elif ret != "void":
+        if whole and view and view[0] and view[0] != ret and view[0] != "void":
+            new_ret = view[0]
+        elif result_type:
+            target = (view[0] if view and view[0] and view[0] != "void" and view[0] != ret
+                      else _IR_TYPE.get((result_type, result_type in ("i8", "i16"))))
+            if target and target != ret:
+                new_ret = target
     if passed is not None:
         fewest, most = passed
         if most > len(new_params):
@@ -153,10 +188,31 @@ def rewrite(source: str, name: str, view, *, passed: tuple[int, int] | None, tak
         names = [(_param_name(p) or f"arg{i}") for i, p in enumerate(new_params)]
         typed = []
         for i, p in enumerate(view[1]):
+            # Keep the callee's own function pointer or typed struct pointer rather than downgrading it to `void *`.
+            if "(" in p or "(" in new_params[i] or ("*" in new_params[i] and _param_type(p) == "void *"):
+                typed.append(new_params[i])
+                continue
             own = _param_name(p)
             typed.append(re.sub(rf"\b{own}\s*((?:\[[^\]]*\]\s*)*)$", rf"{names[i]}\1", p) if own
-                         else f"{p} {names[i]}")
+                         else f"{p}{'' if p.endswith('*') else ' '}{names[i]}")
         new_params = typed
+    elif not whole and arg_types:
+        for idx, (ir_type, unsigned) in sorted(arg_types.items()):
+            if not (0 <= idx < len(new_params)) or "(" in new_params[idx] or "*" in new_params[idx]:
+                continue
+            target = None
+            if view and view[1] is not None and idx < len(view[1]) and "(" not in view[1][idx]:
+                vtyp = _param_type(view[1][idx])
+                if vtyp and vtyp != "void *":
+                    target = vtyp
+            if target is None:
+                target = _IR_TYPE.get((ir_type, bool(unsigned)))
+            if target:
+                # Don't downgrade a float/double parameter to an integer (usually an unprototyped caller passing 0).
+                if _FLOAT_TYPE.search(_param_type(new_params[idx])) and not _FLOAT_TYPE.search(target):
+                    continue
+                pname = _param_name(new_params[idx]) or f"arg{idx}"
+                new_params[idx] = f"{target}{'' if target.endswith('*') else ' '}{pname}"
     if new_ret == ret and new_params == params:
         return None
     out = source
@@ -172,19 +228,26 @@ def rewrite(source: str, name: str, view, *, passed: tuple[int, int] | None, tak
 
 
 def plan(found: dict) -> dict[str, dict]:
-    """{callee: {"callers", "passed": [counts], "takes_result", "kinds": Counter}} from a build's calls.json."""
+    """{callee: {"callers", "passed": [counts], "takes_result", "arg_types", "result_types", "kinds": Counter}} from a
+    build's calls.json."""
     out: dict[str, dict] = {}
     for records in found.values():
         for r in records:
             p = out.setdefault(r["callee"], {"callers": set(), "passed": [], "declared": None,
-                                             "takes_result": False, "kinds": Counter()})
+                                             "takes_result": False, "arg_types": {}, "result_types": Counter(),
+                                             "kinds": Counter()})
             p["callers"].add(r["caller"])
             p["kinds"][r["kind"]] += 1
             if r["kind"] in ("extra-arguments", "missing-arguments"):
                 p["passed"].append(int(r["passed"]))
                 p["declared"] = int(r["declared"])
-            if r["kind"] == "void-result":
+            elif r["kind"] == "void-result":
                 p["takes_result"] = True
+            elif r["kind"] == "argument-type" and r.get("argument") is not None:
+                idx = int(r["argument"]) - 1
+                p["arg_types"].setdefault(idx, Counter())[(r["passed"], bool(r.get("unsigned")))] += 1
+            elif r["kind"] == "result-type" and r.get("passed"):
+                p["result_types"][r["passed"]] += 1
     return out
 
 
@@ -233,6 +296,9 @@ def _local_view(view, text: str):
     if view[1] is not None:
         params = []
         for p in view[1]:
+            if "(" in p:
+                params.append(p)
+                continue
             name = _param_name(p)
             typ = p[:p.rfind(name)].strip() if name else p
             local = local_type(typ, text)
@@ -330,12 +396,14 @@ def fix(net, slug: str, log=print) -> dict:
             if row["id"] in kept or (own_result and not p["takes_result"]):
                 continue
             passed = (min(p["passed"]), max(p["passed"])) if p["passed"] else None
+            arg_types = {idx: counts.most_common(1)[0][0] for idx, counts in p["arg_types"].items()} or None
+            result_type = p["result_types"].most_common(1)[0][0] if p["result_types"] else None
             text = header(row) + "\n" + row["matched_source"]
             view = _local_view(_view(rows, header, callee, p["callers"]), text)
             if own_result:
                 view = (_trailing_type(row["matched_source"], callee, text), view[1] if view else None)
             new = rewrite(row["matched_source"], callee, view, passed=passed, takes_result=p["takes_result"],
-                          whole=whole)
+                          whole=whole, arg_types=arg_types, result_type=result_type)
             if new is None or new in candidates.values():
                 if not whole and not own_result and callee not in refused:
                     refused[callee] = "no rewrite states what its callers expect (a result from no trailing call, " \

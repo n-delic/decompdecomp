@@ -165,3 +165,48 @@ def test_a_result_falls_back_to_the_trailing_calls_own_type():
     assert call_fixes._trailing_type("void f(void) {\n    h();\n}\n", "f", "") == "s32"
     assert call_fixes._trailing_type("u8 h(void);\nvoid f(void) {\n    h();\n}\n", "f",
                                      "u8 h(void);\n") == "u8"
+
+
+def test_same_line_comment_nameless_m2c_and_targeted_type_rewrites():
+    # Leading /* doc comment */ on the same line as the function signature (common after polishing).
+    commented = "/* Checks overlap. */ s32 aabbOverlaps(void *boxA, void *boxB) {\n    return boxA == boxB;\n}\n"
+    out = call_fixes.rewrite(commented, "aabbOverlaps", ("u8", ["void *", "void *"]),
+                             passed=None, takes_result=False, whole=False, result_type="i8")
+    assert out.startswith("/* Checks overlap. */ u8 aabbOverlaps(void *boxA, void *boxB) {")
+
+    # Nameless M2C_UNK parameters in caller prototypes must stay typed (`s32 group`, not bare `group`).
+    view = call_fixes._local_view(("M2C_UNK", ["u16", "M2C_UNK", "M2C_UNK"]), "")
+    assert view == ("s32", ["u16", "s32", "s32"])
+    cue = "/* Cue. */ void playSfxTableCue(s32 bank, s32 group, s32 slot) {\n    start(bank, group, slot);\n}\n"
+    out = call_fixes.rewrite(cue, "playSfxTableCue", view, passed=None, takes_result=False, whole=True)
+    assert "void playSfxTableCue(u16 bank, s32 group, s32 slot) {" in out
+
+    # Typed struct pointers stay intact (never downgraded to `void *`) while result_type fixes `s32` -> `u8`.
+    mesh = "s32 segmentHitsMesh(Vec3f *verts, Poly *polys) {\n    return verts->x > 0;\n}\n"
+    mesh_view = call_fixes._local_view(("u8", ["OtherVec *", "OtherPoly *"]), "typedef struct { f32 x; } Vec3f;")
+    out_whole = call_fixes.rewrite(mesh, "segmentHitsMesh", mesh_view, passed=None, takes_result=False, whole=True)
+    assert "u8 segmentHitsMesh(Vec3f *verts, Poly *polys) {" in out_whole
+    out_targeted = call_fixes.rewrite(mesh, "segmentHitsMesh", ("u8", None), passed=None, takes_result=False,
+                                      whole=False, result_type="i8")
+    assert "u8 segmentHitsMesh(Vec3f *verts, Poly *polys) {" in out_targeted
+
+    # Function pointer parameters stay intact while arg_types fixes only the disagreeing scalar parameter.
+    cb = "void applyToObjectsById(s32 objectId, M2C_UNK (*callback)(void *)) {\n    callback(0);\n}\n"
+    out_cb = call_fixes.rewrite(cb, "applyToObjectsById", None, passed=None, takes_result=False,
+                                whole=False, arg_types={0: ("i16", True)})
+    assert "void applyToObjectsById(u16 objectId, M2C_UNK (*callback)(void *)) {" in out_cb
+
+    # Float parameters are never downgraded to integers (e.g. an unprototyped caller passing 0).
+    look = "void guLookAtF(float mf[4][4], float xEye) {\n    mf[0][0] = xEye;\n}\n"
+    assert call_fixes.rewrite(look, "guLookAtF", None, passed=None, takes_result=False,
+                              whole=False, arg_types={1: ("i32", False)}) is None
+
+    # plan() records argument-type and result-type mismatches from calls.json.
+    p = call_fixes.plan({"caller": [
+        {"callee": "applyToObjectsById", "caller": "caller", "kind": "argument-type",
+         "argument": 1, "passed": "i16", "declared": "i32", "unsigned": True},
+        {"callee": "aabbOverlaps", "caller": "caller", "kind": "result-type",
+         "passed": "i8", "declared": "i32"},
+    ]})
+    assert p["applyToObjectsById"]["arg_types"][0][("i16", True)] == 1
+    assert p["aabbOverlaps"]["result_types"]["i8"] == 1
