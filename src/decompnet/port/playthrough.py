@@ -931,6 +931,22 @@ def port_runner(net, slug: str, log=print):
     return run
 
 
+def _project_rom_path(net, proj) -> Path | None:
+    """Resolve the project's original ROM file the same way port/wasm/play.py does."""
+    cfg = net.cfg(proj) if hasattr(net, "cfg") else json.loads(proj["config"] or "{}")
+    rom_cfg = cfg.get("rom") or {}
+    if rel := rom_cfg.get("file"):
+        candidate = Path(proj["root"]) / rel
+        if candidate.is_file():
+            return candidate
+    for raw in (cfg.get("rom_path"), rom_cfg.get("path")):
+        if raw:
+            candidate = Path(raw)
+            if candidate.is_file():
+                return candidate
+    return None
+
+
 def emulator_runner(net, slug: str, expansion_pak: bool = False, log=print):
     """Return a callable `run(inputs, points) -> {vi: ram_bytes}` using the console's reference emulator."""
     with net.progress.view():
@@ -939,9 +955,8 @@ def emulator_runner(net, slug: str, expansion_pak: bool = False, log=print):
     emu = getattr(console, "emulator", None)
     if emu is None:
         raise NetworkError(f"{console.name} has no reference emulator configured.")
-    cfg = json.loads(proj["config"] or "{}")
-    rom_path = Path(cfg.get("rom_path") or (cfg.get("rom") or {}).get("path") or "")
-    if not rom_path.is_file():
+    rom_path = _project_rom_path(net, proj)
+    if rom_path is None:
         raise NetworkError("Original ROM file not found for this project.")
 
     def run(inputs: str, points: list[int]) -> dict[int, bytes]:
@@ -1032,9 +1047,20 @@ def test_script(
     if activity:
         lines.append("\nRAM activity (4 KiB pages that differ from the previous sample): "
                      + ", ".join(f"VI {v}: {n}" for v, n in activity))
-        if all(n == 0 for _, n in activity):
-            warnings.append(
+        if all(n == 0 for _, n in activity) or (len(activity) >= 2 and all(n == 0 for _, n in activity[-2:])):
+            lead = (
                 "RAM is identical at every sample: the game looks frozen (crashed, or waiting with no timer running)."
+                if all(n == 0 for _, n in activity)
+                else "RAM stopped changing (0 pages changed across the last consecutive samples): the game looks frozen."
+            )
+            extra = (
+                " Cross-check the same script on target='emulator' and log kind='mismatch' if only the port freezes; "
+                "do not spend turns debugging C/port internals since you cannot edit code."
+                if target == "port"
+                else " Try an earlier branch (`SAVED@<vi>`) or different input."
+            )
+            warnings.append(
+                f"{lead} Always log this with save_playthrough_note(kind='softlock') (include VI and trigger).{extra}"
             )
     if series and len(points) >= 3 and not any(r["changed"] for r in series):
         warnings.append(

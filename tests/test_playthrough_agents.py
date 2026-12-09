@@ -525,6 +525,32 @@ def test_saved_prefix_shorthand_expands_across_tools(project):
     assert seen_scripts[-1] == "454:START,458:,900:A,930:,1000:START,1015:"
     assert "0x80000500" in res["text"]
 
+
+def test_emulator_runner_resolves_cfg_rom_file_and_warns_on_midrun_freeze(project):
+    from pathlib import Path
+
+    net = project
+    with net.progress.view():
+        proj = net._project("game")
+    cfg = net.cfg(proj)
+    rom_rel = (cfg.get("rom") or {}).get("file")
+    assert rom_rel
+    rom_path = Path(proj["root"]) / rom_rel
+    rom_path.parent.mkdir(parents=True, exist_ok=True)
+    rom_path.write_bytes(b"\x80\x37\x12\x40" + b"\x00" * 60)
+
+    assert playthrough._project_rom_path(net, proj) == rom_path
+
+    # Mid-run freeze: RAM changes between VI 100 and 200, then freezes at VI 300 and 400.
+    ram_a = b"\x01" * 0x1000
+    ram_b = b"\x02" * 0x1000
+
+    def fake_run(_inputs: str, points: list[int]) -> dict[int, bytes]:
+        return {p: (ram_a if p <= 100 else ram_b) for p in points}
+
+    res = playthrough.test_script(net, "game", "50:A,60:", [100, 200, 300, 400], ["0x80000500"], run=fake_run)
+    assert any("save_playthrough_note(kind='softlock')" in w and "target='emulator'" in w for w in res["warnings"])
+
 def _menu_game(press_vi_by_script=None):
     """A fake game: gGameMode becomes 1 at VI 130 once START is held at VI 100 (any script that has it)."""
     def run(inputs, points):
