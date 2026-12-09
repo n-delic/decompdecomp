@@ -6,6 +6,7 @@ import math
 import random
 import threading
 import time
+import weakref
 from concurrent.futures import FIRST_COMPLETED, wait
 from contextlib import nullcontext
 from time import monotonic
@@ -171,7 +172,7 @@ class Sweeps:
         self.started_at = {}
         self.queue_cache = {}
         self.lock = threading.RLock()
-        self.ready = set()
+        self.ready = weakref.WeakSet()
         self._prepare(net.store)
 
     def _prepare(self, store):

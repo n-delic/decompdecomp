@@ -10,6 +10,7 @@ import re
 import secrets
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,6 +31,20 @@ MAX_OPS = 8
 MAX_ASM_NAMES = 8
 MAX_CMAPS = 16
 MAX_IMAGES = 16
+
+
+class _WeakLock:
+    """Weak-referenceable Lock wrapper so per-function draft locks reclaim idle entries automatically."""
+    __slots__ = ('_lock', '__weakref__')
+
+    def __init__(self):
+        self._lock = threading.Lock()
+
+    def __enter__(self):
+        return self._lock.__enter__()
+
+    def __exit__(self, *args):
+        return self._lock.__exit__(*args)
 
 
 def _lru_put(cache: OrderedDict, key, value, limit: int) -> None:
@@ -60,7 +75,8 @@ class Core(Network):
         self._roms: OrderedDict[int, tuple[bytes, list[split.Segment]]] = OrderedDict()
         self._roms_lock = threading.Lock()
         self._xrefs: OrderedDict[int, dict] = OrderedDict()
-        self._draft_locks: dict[int, threading.Lock] = {}  # function id -> held while its machine draft is made
+        self._draft_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()  # function id -> held while its machine draft is made
+        self._draft_locks_guard = threading.Lock()
         self._headers: dict[tuple, object] = {}  # (project id, header version, for m2c) -> its declarations
         self._asm_names: OrderedDict[int, dict] = OrderedDict()  # project id -> {function id: (size, the names its assembly mentions)}
         self.links: dict = {}  # slug -> collab.Link, for projects joined from a friend's room

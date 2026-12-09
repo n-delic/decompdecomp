@@ -4,13 +4,21 @@ import json
 import re
 import sqlite3
 import zlib
+from collections import OrderedDict
 
 from .. import payload_storage
+
+MAX_RENAME_PROJECTS = 4
 
 
 def inventory(net, proj, progress=None):
     store=net.project_store(proj['id'])
-    cache=net.__dict__.setdefault('_rename_source_words',{}).setdefault(proj['id'],{})
+    all_projects=net.__dict__.setdefault('_rename_source_words', OrderedDict())
+    cache=all_projects.setdefault(proj['id'], {})
+    if isinstance(all_projects, OrderedDict):
+        all_projects.move_to_end(proj['id'])
+        while len(all_projects) > MAX_RENAME_PROJECTS:
+            all_projects.popitem(last=False)
     cached_words={saved[0]:saved[1] for saved in cache.values()}
     # Capture metadata and only changed compressed bodies in one snapshot. Native
     # per-function reads yield the GIL on every row, even with a warm token cache.

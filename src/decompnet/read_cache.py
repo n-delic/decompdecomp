@@ -1,4 +1,5 @@
 """Bounded, single-flight caches for derived read-only results; callers supply input revisions."""
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -6,6 +7,45 @@ from collections import OrderedDict
 from . import db_diagnostics
 
 READ_WAIT_SECONDS = 10
+DEFAULT_MAX_ENTRIES = 128
+DEFAULT_MAX_BYTES = 32 * 1024 * 1024  # 32 MiB soft budget per ReadCache
+
+
+def _estimate_bytes(value, *, _depth: int = 0) -> int:
+    """Fast O(1)-bounded shallow size estimate for cache accounting (never walks large graphs)."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return 32
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return len(value) + 33
+    if isinstance(value, str):
+        return sys.getsizeof(value)
+    if _depth >= 2:
+        return sys.getsizeof(value)
+    if isinstance(value, dict):
+        n = len(value)
+        if not n:
+            return 64
+        sample = 0
+        count = 0
+        for k, v in value.items():
+            sample += _estimate_bytes(k, _depth=_depth + 1) + _estimate_bytes(v, _depth=_depth + 1)
+            count += 1
+            if count >= 16:
+                break
+        return sys.getsizeof(value) + (sample * n) // count
+    if isinstance(value, (list, tuple, set, frozenset)):
+        n = len(value)
+        if not n:
+            return 64
+        sample = 0
+        count = 0
+        for item in value:
+            sample += _estimate_bytes(item, _depth=_depth + 1)
+            count += 1
+            if count >= 16:
+                break
+        return sys.getsizeof(value) + (sample * n) // count
+    return sys.getsizeof(value)
 
 
 class ReadPending(TimeoutError):
@@ -13,26 +53,62 @@ class ReadPending(TimeoutError):
 
 
 class ReadCache:
-    def __init__(self, bypass=lambda: False):
+    def __init__(self, bypass=lambda: False, *, max_entries: int = DEFAULT_MAX_ENTRIES,
+                 max_bytes: int = DEFAULT_MAX_BYTES):
         self.bypass = bypass
+        self.max_entries = max(1, int(max_entries))
+        self.max_bytes = max(1, int(max_bytes))
         self.lock = threading.RLock()
         self.entries = OrderedDict()
+        self.total_bytes = 0
+
+    def _evict(self, key):
+        entry = self.entries.pop(key, None)
+        if entry is not None:
+            self.total_bytes = max(0, self.total_bytes - entry.get('bytes', 0))
 
     def _trim(self):
+        # First drop expired non-in-flight TTL entries so stale large results don't linger.
+        now = time.monotonic()
+        expired = [k for k, entry in self.entries.items()
+                   if not entry['users'] and entry.get('has_ttl') and now >= entry.get('expires', 0)]
+        for key in expired:
+            self._evict(key)
         # Never evict an in-flight entry: another reader must join its existing build.
-        while len(self.entries) > 128:
+        while len(self.entries) > self.max_entries:
             for oldest, entry in self.entries.items():
                 if not entry['users']:
                     break
             else:
                 return
-            self.entries.pop(oldest)
+            self._evict(oldest)
+        # Enforce soft byte budget while always allowing at least one completed hot entry.
+        while self.total_bytes > self.max_bytes and len(self.entries) > 1:
+            for oldest, entry in self.entries.items():
+                if not entry['users']:
+                    break
+            else:
+                return
+            self._evict(oldest)
+
+    def clear_idle(self) -> int:
+        """Drop all cached entries that have no in-flight readers/builders."""
+        with self.lock:
+            idle = [k for k, entry in self.entries.items() if not entry['users']]
+            for key in idle:
+                self._evict(key)
+            return len(idle)
+
+    def stats(self) -> dict:
+        with self.lock:
+            in_flight = sum(1 for entry in self.entries.values() if entry['users'])
+            return {'entries': len(self.entries), 'bytes': self.total_bytes, 'in_flight': in_flight}
 
     def get(self, key, version, build, ttl=None):
         if self.bypass():
             return build()
         with self.lock:
-            entry = self.entries.setdefault(key, {'lock': threading.RLock(), 'users': 0})
+            entry = self.entries.setdefault(key, {'lock': threading.RLock(), 'users': 0, 'bytes': 0, 'has_ttl': False})
             if ('value' in entry and entry['version'] == version and
                     (ttl is None or time.monotonic() < entry['expires'])):
                 self.entries.move_to_end(key)
@@ -52,8 +128,13 @@ class ReadCache:
                     entry['builder'] = threading.get_ident()
                     try:
                         value = build()  # failures never replace the last successful result
+                        size = _estimate_bytes(value)
                         with self.lock:
-                            entry.update(version=version, value=value, expires=time.monotonic() + (ttl or 0))
+                            old_size = entry.get('bytes', 0)
+                            entry.update(version=version, value=value, bytes=size,
+                                         has_ttl=ttl is not None, expires=time.monotonic() + (ttl or 0))
+                            if self.entries.get(key) is entry:
+                                self.total_bytes = max(0, self.total_bytes - old_size + size)
                     finally:
                         entry.pop('builder', None)
                 return entry['value']

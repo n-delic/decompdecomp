@@ -17,6 +17,7 @@ import secrets
 import threading
 import time
 import uuid
+import weakref
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -663,6 +664,26 @@ def score_candidate(target, candidate, verdict, *, compare=None):
     return diff
 
 
+class _WeakRLock:
+    """Weak-referenceable RLock wrapper so per-key lock maps reclaim idle entries automatically."""
+    __slots__ = ('_lock', '__weakref__')
+
+    def __init__(self):
+        self._lock = threading.RLock()
+
+    def acquire(self, *args, **kwargs):
+        return self._lock.acquire(*args, **kwargs)
+
+    def release(self):
+        return self._lock.release()
+
+    def __enter__(self):
+        return self._lock.__enter__()
+
+    def __exit__(self, *args):
+        return self._lock.__exit__(*args)
+
+
 class Network:
     def __init__(self, db_path: str | Path, claim_ttl: int = CLAIM_TTL, *, repair_archive=None, project_databases=False):
         self._project_files = None
@@ -689,7 +710,7 @@ class Network:
             raise
         self.claim_ttl = claim_ttl
         self._compile_ahead_local = threading.local()
-        self._attempt_locks: dict[tuple[int, int], threading.RLock] = {}
+        self._attempt_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
         from .app.purpose_work import Groups
         self._pool = Groups(8)
         # (agent id, function id) -> its last compile's diff rows and their legend, for last_diff
@@ -700,7 +721,7 @@ class Network:
         self._generation: dict[int, int] = {}  # project id -> changes compiles depend on (bump_generation)
         self._rename_generation: dict[int, int] = {}  # how many of those bumps were renames (polishing's guard)
         self._context_rejections = OrderedDict()
-        self._context_trial_locks = {}
+        self._context_trial_locks: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
         self._compiled: OrderedDict[str, dict] = OrderedDict()  # compile_key -> result, for repeat_of
         self._compiled_lock = threading.Lock()
 
@@ -1667,7 +1688,10 @@ class Network:
         store = self.project_store(fn["project_id"])
         from .request_timing import timed_lock
         with timed_lock(store.lock,'write_lock_wait'):
-            lock = self._attempt_locks.setdefault((agent.id, fn["id"]), threading.RLock())
+            lock = self._attempt_locks.get((agent.id, fn["id"]))
+            if lock is None:
+                lock = _WeakRLock()
+                self._attempt_locks[(agent.id, fn["id"])] = lock
         with timed_lock(lock,'candidate_lock_wait'):
             from .app.focused_agents import check_target
             self.ensure_agent_active(agent)
@@ -3054,7 +3078,10 @@ class Network:
                           self._generation.get(proj['id'],0)))
             key=hashlib.sha256(state.encode()).hexdigest()
             with store.lock:
-                gate=self._context_trial_locks.setdefault((proj['id'],unit),threading.RLock())
+                gate = self._context_trial_locks.get((proj['id'], unit))
+                if gate is None:
+                    gate = _WeakRLock()
+                    self._context_trial_locks[(proj['id'], unit)] = gate
             with gate:
                 cached=self._context_rejections.get(key)
                 if cached and time.monotonic()-cached[0]<120:

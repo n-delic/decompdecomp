@@ -478,7 +478,10 @@ IN_MEMORY = ":memory:"  # a database only its own connection sees: reads go thro
 # Every connection: WAL makes synchronous=NORMAL durable against app crashes (only an OS crash or power loss can
 # drop the last commits, never corrupt), sorts and temporary indexes stay in memory, and pages are read through a
 # memory map instead of being copied into each connection's own 2 MB cache.
-CONNECTION_PRAGMAS = ("PRAGMA synchronous=NORMAL", "PRAGMA temp_store=MEMORY", f"PRAGMA mmap_size={256 * 1024 * 1024}")
+# 64 MiB mmap per connection: covers hot B-tree pages while avoiding 256 MiB x 30+ project DBs
+# accumulating 7.5+ GB of resident mapped pages across long multi-project sessions on macOS.
+MMAP_SIZE_BYTES = 64 * 1024 * 1024
+CONNECTION_PRAGMAS = ("PRAGMA synchronous=NORMAL", "PRAGMA temp_store=MEMORY", f"PRAGMA mmap_size={MMAP_SIZE_BYTES}")
 WRITER_CACHE_KIB = 32 * 1024
 # Readers share the OS page cache through mmap_size=256MB, so a 2 MiB private page cache per idle reader
 # avoids multiplying tens of megabytes across dozens of open project databases in multi-project sessions.
@@ -1144,6 +1147,22 @@ class Store:
             readers, self._readers = self._readers, []
         for reader in readers:
             reader.conn.close()
+
+    def trim_idle(self):
+        """Release idle readers, cached query results and SQLite page cache without disrupting active callers."""
+        self.close_readers()
+        if hasattr(self, 'read_cache'):
+            self.read_cache.clear_idle()
+        from .app import history_summary
+        history_summary.clear_store(self)
+        if not getattr(getattr(self, '_local', None), 'in_tx', False):
+            if self.lock.acquire(blocking=False):
+                try:
+                    sqlite3.Connection.execute(self.conn, 'PRAGMA shrink_memory').close()
+                except sqlite3.Error:
+                    pass
+                finally:
+                    self.lock.release()
 
     def _read(self, sql: str, args: tuple, single: bool, *, consume=None):
         started = time.monotonic()

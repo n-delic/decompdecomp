@@ -17,7 +17,10 @@ import os
 import threading
 import time
 
-THRESHOLDS = (50_000, 20, 50)  # default (700, 10, 10)
+# Keep young-gen collections ~70x rarer than Python's default (700) so busy request threads don't stall,
+# while collecting gen2 ~10x more often than (50_000, 20, 50) so cyclic garbage from overnight in-process
+# searches doesn't pile up for hours (startup objects are frozen, so gen2 only walks post-startup objects).
+THRESHOLDS = (50_000, 10, 10)  # default (700, 10, 10)
 FREEZE_AFTER = 45.0  # seconds: caches and modules are loaded by then
 SLOW_MS = 150.0
 

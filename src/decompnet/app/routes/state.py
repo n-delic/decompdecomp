@@ -675,4 +675,11 @@ def register(app: App) -> None:
             return fail(NetworkError("Open the desktop window to stop app repairs."), 403)
         return JSONResponse({"cancelled": await app.control(lambda: jobs.cancel(jid))})
 
+    @mcp.custom_route("/api/debug/memory", methods=["GET"])
+    async def api_debug_memory(request: Request) -> Response:
+        if (bad := guard(request)):
+            return bad
+        from ..memory_diagnostics import memory_diagnostics
+        return JSONResponse(await app.control(lambda: memory_diagnostics(net, jobs=jobs, manager=manager)))
+
     app.autopilot = autopilot

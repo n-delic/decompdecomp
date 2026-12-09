@@ -47,40 +47,44 @@ def serve(judge, source=None, sink=None) -> None:
     source = sys.stdin if source is None else source
     sink = sys.stdout if sink is None else sink
     with trial_bookkeeping.scope():
-        for line in source:
-            try:
-                message = json.loads(line)
-            except ValueError:
-                continue
-            if message.get('cmd') == 'shutdown':
-                break
-            if message.get('cmd') == 'records':
-                reply = {'cmd': 'records', 'written': 0}
+        try:
+            for line in source:
                 try:
-                    reply['written'] = judge.records(message.get('items') or [], message.get('bases') or {})
-                except Exception as error:  # noqa: BLE001 - lost advisory rows never end a search
-                    log.exception('deep judge: writing %d records failed', len(message.get('items') or []))
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if message.get('cmd') == 'shutdown':
+                    break
+                if message.get('cmd') == 'records':
+                    reply = {'cmd': 'records', 'written': 0}
+                    try:
+                        reply['written'] = judge.records(message.get('items') or [], message.get('bases') or {})
+                    except Exception as error:  # noqa: BLE001 - lost advisory rows never end a search
+                        log.exception('deep judge: writing %d records failed', len(message.get('items') or []))
+                        reply['error'] = f'{type(error).__name__}: {error}'
+                    sink.write(json.dumps(reply) + '\n')
+                    sink.flush()
+                    continue
+                if message.get('cmd') == 'parity':  # no reply: the Rust side never waits for one (judge_parity.py)
+                    if hasattr(judge, 'parity'):
+                        judge.parity(message.get('source') or '', message.get('native'), message.get('app'))
+                    continue
+                if 'id' not in message:
+                    continue
+                reply = {'id': message['id'], 'score': None, 'matched': False}
+                try:
+                    reply.update(judge(message.get('source') or '', family=message['family']) if families and message.get('family')
+                                 else judge(message.get('source') or ''))
+                except Exception as error:  # noqa: BLE001 - one candidate's failure is its answer, never the end of the search
+                    log.exception('deep judge: candidate %s failed', message['id'])
                     reply['error'] = f'{type(error).__name__}: {error}'
                 sink.write(json.dumps(reply) + '\n')
                 sink.flush()
-                continue
-            if message.get('cmd') == 'parity':  # no reply: the Rust side never waits for one (judge_parity.py)
-                if hasattr(judge, 'parity'):
-                    judge.parity(message.get('source') or '', message.get('native'), message.get('app'))
-                continue
-            if 'id' not in message:
-                continue
-            reply = {'id': message['id'], 'score': None, 'matched': False}
-            try:
-                reply.update(judge(message.get('source') or '', family=message['family']) if families and message.get('family')
-                             else judge(message.get('source') or ''))
-            except Exception as error:  # noqa: BLE001 - one candidate's failure is its answer, never the end of the search
-                log.exception('deep judge: candidate %s failed', message['id'])
-                reply['error'] = f'{type(error).__name__}: {error}'
-            sink.write(json.dumps(reply) + '\n')
-            sink.flush()
-            if reply.get('fatal'):
-                break
+                if reply.get('fatal'):
+                    break
+        finally:
+            if hasattr(judge, 'close'):
+                judge.close()
 
 
 def attach_room(net, slug, client=None):
@@ -186,6 +190,17 @@ class NetJudge:
         """Write what the native judge measured (deep_records.py)."""
         from . import deep_records
         return deep_records.write(self.net, self.proj, self.net._function(self.name, self.slug), items, bases)
+
+    def close(self) -> None:
+        """Break references held by this per-function judge so its Search/Permuter state is freed promptly."""
+        search = getattr(self, 'search', None)
+        if search is not None:
+            search.log = None
+            search.net = None
+            search.record_improvement = None
+        self.search = None
+        self.net = None
+        self.proj = None
 
 
 def main(argv=None) -> int:

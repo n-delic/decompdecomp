@@ -35,6 +35,7 @@ JOB_ID_CHARS = 12
 # A job's log is sent whole on every poll. A long-running pass logs one line per function, forever: one reached 1.6
 # million lines (200 MB), so each poll took seconds and the window's progress bars froze. The file log keeps everything.
 JOB_LOG_LINES = 5000
+MAX_FINISHED_JOBS = 128  # completed/cancelled/errored jobs retained in memory for polling
 MIN_CONTEXT_TOKENS = 2048  # an endpoint's context is at least this: the work prompt alone needs about that
 MAX_SESSIONS = 32  # helpers on one endpoint at once, at most
 
@@ -162,10 +163,22 @@ class Jobs:
         self.closing=True
         for cancel in list(self.cancel_events.values()):cancel.set()
 
+    def _trim_finished(self) -> None:
+        """Evict oldest completed/cancelled/failed jobs beyond MAX_FINISHED_JOBS (caller holds self._lock)."""
+        finished = [jid for jid, job in self.jobs.items() if job.get("state") != "running"]
+        excess = len(finished) - MAX_FINISHED_JOBS
+        if excess <= 0:
+            return
+        for jid in finished[:excess]:
+            self.jobs.pop(jid, None)
+            self.cancel_events.pop(jid, None)
+            self.foreground_events.pop(jid, None)
+
     def start(self, kind: str, fn, *, foreground=True, project=None, include_recent_log=True, cleanup=None, cancel_message="Opening the saved project was cancelled.") -> str:
         """Start a user job immediately; automatic callers opt into background scheduling."""
         with self._lock:
             self.check_start()
+            self._trim_finished()
             jid = uuid.uuid4().hex[:JOB_ID_CHARS]
             job = {"id": jid, "kind": kind, "state": "running", "log": [], "result": None, "error": None, "t": time.time()}
             from .project_activity import current_project
@@ -221,13 +234,20 @@ class Jobs:
                         cleanup(cancel.is_set())
                 with self._lock:
                     check_cancel()
+                    if len(job["log"]) > JOB_LOG_LINES:
+                        del job["log"][:-JOB_LOG_LINES]
                     job["result"] = result
                     job["state"] = "done"
+                    self._trim_finished()
                 logger.info("job %s %s done in %.0fs", kind, jid, time.time() - job["t"])
             except BaseException as e:  # noqa: BLE001  a job must end, whatever went wrong
                 if cancel.is_set():
-                    job["error"] = cancel_message
-                    job["state"] = "cancelled"
+                    with self._lock:
+                        if len(job["log"]) > JOB_LOG_LINES:
+                            del job["log"][:-JOB_LOG_LINES]
+                        job["error"] = cancel_message
+                        job["state"] = "cancelled"
+                        self._trim_finished()
                     logger.info("job %s %s cancelled", kind, jid)
                     return
                 if getattr(e, "details", None):  # what the tool said, in full
@@ -241,7 +261,11 @@ class Jobs:
                 if details and details.strip() not in tail:
                     job['log'].extend(['Failure details:',*details.splitlines()])
                 if tail:job['log'].extend(['Recent application log:',*tail.splitlines()])
-                job['state']='error'  # Publish only after diagnostic lines are ready for the UI.
+                with self._lock:
+                    if len(job["log"]) > JOB_LOG_LINES:
+                        del job["log"][:-JOB_LOG_LINES]
+                    job['state']='error'  # Publish only after diagnostic lines are ready for the UI.
+                    self._trim_finished()
                 if isinstance(e, (KeyboardInterrupt, SystemExit)):
                     raise
         threading.Thread(target=run, daemon=True, name=f"job-{kind}").start()

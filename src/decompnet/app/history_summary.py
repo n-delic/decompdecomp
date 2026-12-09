@@ -14,6 +14,12 @@ _caches = weakref.WeakKeyDictionary()
 _lock = threading.Lock()
 
 
+def clear_store(store) -> None:
+    """Drop cached contributor rollups for a store when it is trimmed or closed."""
+    with _lock:
+        _caches.pop(store, None)
+
+
 def summary(store, project):
     if getattr(store._local, 'in_tx', False):
         # Never publish uncommitted values: a rollback may reuse the same revision later.

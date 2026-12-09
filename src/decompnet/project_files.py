@@ -1,6 +1,7 @@
 """Strict catalog-to-project file registry and recoverable project publication."""
 import json
 import threading
+from collections import OrderedDict
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -8,18 +9,31 @@ from .project_migration import save, state
 from .store import CorruptDatabaseError, Store
 
 PENDING = 'project-registration:'
+MAX_HOT_STORES = 8  # most-recently-used project stores that retain warm reader pools & ReadCaches
 
 
 class Files:
     def __init__(self,net):
         self.net,self.catalog = net,net.store
         self.lock = threading.RLock()
-        self.opened = {}
+        self.opened = OrderedDict()
         self.removed = set()
         self.slugs = {}  # slug -> id of an opened project: a slug never changes, and this was 88 reads a compile
         from .writer_gate import WriterGate
         self.publication = WriterGate(str(self.catalog.path)+'.project-publication')
         self.recover()
+
+    def trim_idle(self, keep: int = MAX_HOT_STORES) -> int:
+        """Trim idle reader pools and caches on least-recently-used open project stores."""
+        keep = max(1, int(keep))
+        with self.lock:
+            excess = len(self.opened) - keep
+            if excess <= 0:
+                return 0
+            victims = list(self.opened.values())[:excess]
+        for store in victims:
+            store.trim_idle()
+        return len(victims)
 
     def path(self,pid,relative):
         expected = f'project-databases/{pid}.sqlite3'
@@ -43,9 +57,14 @@ class Files:
             with self.lock:
                 known = self.slugs.get(project)
                 cached = None if known is None or known in self.removed else self.opened.get(known)
+                if cached is not None:
+                    self.opened.move_to_end(known)
             if cached is not None:return cached
         if type(project) is int:
-            with self.lock:cached = None if project in self.removed else self.opened.get(project)
+            with self.lock:
+                cached = None if project in self.removed else self.opened.get(project)
+                if cached is not None:
+                    self.opened.move_to_end(project)
             if cached is not None:return cached
         row = self.catalog.one('SELECT id,slug FROM projects WHERE '+('id=?' if type(project) is int else 'slug=?'),project)
         if row is None:
@@ -53,7 +72,9 @@ class Files:
             raise NetworkError('This project is not in the catalog. Reopen an existing project or restore its database backup.')
         with self.lock:
             cached = self.opened.get(row['id'])
-            if cached is not None:self.slugs[row['slug']] = row['id']
+            if cached is not None:
+                self.slugs[row['slug']] = row['id']
+                self.opened.move_to_end(row['id'])
         if cached is not None:return cached
         journal = state(self.catalog)
         relative = journal['projects'].get(str(row['id'])) if journal and journal['phase']=='ready' else None
@@ -76,8 +97,12 @@ class Files:
             raise ValueError('This project database was removed. Restore a consistent backup.')
         with self.lock:
             existing = self.opened.setdefault(row['id'],store)
+            self.opened.move_to_end(row['id'])
             self.slugs[row['slug']] = row['id']
+            needs_trim = len(self.opened) > MAX_HOT_STORES
         if existing is not store:store.conn.close()
+        if needs_trim:
+            self.trim_idle()
         return existing
 
     def _publish(self,pid,values,relative):
@@ -201,7 +226,12 @@ class Files:
             db.execute('DELETE FROM projects WHERE id=?',(pid,))
             save(self.catalog,journal)
             db.execute('DELETE FROM settings WHERE key=?',('project-removal:'+str(pid),))
-        with self.lock:self.removed.add(pid)
+        with self.lock:
+            self.removed.add(pid)
+            removed_store = self.opened.pop(pid, None)
+            self.slugs = {k: v for k, v in self.slugs.items() if v != pid}
+        if removed_store is not None:
+            removed_store.trim_idle()
 
     def remove(self,project):
         store = self.get(project['id'])

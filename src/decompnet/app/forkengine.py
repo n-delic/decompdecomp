@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -349,6 +349,11 @@ def _queued_lock(lock, log):
 
 BATCH_UNITS = 16  # units one run of a project's build takes at most
 LOST_SHOWN = 10  # matched functions a build tools change that was taken back names in the project's feed
+
+
+MAX_INDEXES = 6
+MAX_SCORES = 4096
+MAX_DIRECT_CMDS = 2048
 
 
 class _UnitBuilds:
@@ -722,11 +727,11 @@ class ForkEngine:
         self._mlock = threading.Lock()
         # (project id, unit) -> (sha1 of its source, base object mtime, {function: match %}): what objdiff said
         # the last time it measured the unit, so a compile doesn't need a second objdiff run to know the baseline
-        self._scores: dict[tuple[int, str], tuple[str, int | None, dict]] = {}
+        self._scores: OrderedDict[tuple[int, str], tuple[str, int | None, dict]] = OrderedDict()
         self._best_diffs: dict[str, dict] = {}  # a best attempt's diff, by what it was built from
         # (project id, unit) -> whether its object is a try's now, for the units in a run of tries (trial_run)
         self._trials: dict[tuple[int, str], bool] = {}
-        self._index: dict[int, dict] = {}  # project id -> {unit: {"mtime", "order", "ops"}}
+        self._index: OrderedDict[int, dict] = OrderedDict()  # project id -> {unit: {"mtime", "order", "ops"}}
         self._indexing: set[int] = set()
         self._index_dirty: set[int] = set()  # projects whose index has entries index.json doesn't have yet
         self._ilock = threading.Lock()
@@ -734,7 +739,7 @@ class ForkEngine:
         self._preflight_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
         self._preflighted: set[int] = set()  # projects checked since the app started (overview's check)
         self._parts: dict[Path, tuple] = {}  # project root -> (its config files' stat, _file_parts' answer)
-        self._direct_cmds: dict[tuple[str, str], tuple[int, list[str] | None]] = {}
+        self._direct_cmds: OrderedDict[tuple[str, str], tuple[int, list[str] | None]] = OrderedDict()
 
     # ------------------------------------------------------------------ pre-flight
 
@@ -855,7 +860,11 @@ class ForkEngine:
 
     def _keep_scores(self, proj, unit, text: str, scores: dict) -> None:
         mtime = unit.base.stat().st_mtime_ns if unit.base is not None and unit.base.exists() else None
-        self._scores[(proj["id"], unit.name)] = (hashlib.sha1(text.encode()).hexdigest(), mtime, dict(scores))
+        key = (proj["id"], unit.name)
+        self._scores[key] = (hashlib.sha1(text.encode()).hexdigest(), mtime, dict(scores))
+        self._scores.move_to_end(key)
+        while len(self._scores) > MAX_SCORES:
+            self._scores.popitem(last=False)
 
     def _last_scores(self, proj, unit) -> dict | None:
         hit = self._scores.get((proj["id"], unit.name))
@@ -1994,7 +2003,7 @@ class ForkEngine:
             with self.net.project_store(slug).tx() as db:
                 for src in linked:
                     self.net._event(db, proj["id"], agent.id if agent else None, "link", src)
-            self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
+            self._scores = OrderedDict((k, v) for k, v in self._scores.items() if k[0] != proj["id"])
             self.sync(slug, log=lambda *_: None, rep=fp.report())
         log(f"linked {len(linked)} file(s)" + (f"; {len(failed)} didn't link" if failed else ""))
         return {"linked": linked, "failed": failed}
@@ -2239,7 +2248,7 @@ class ForkEngine:
             self._commit_paths(proj, fp, paths, f"Give code without a source file one ({len(made)} files, {n} functions)\n\n"
                                "Each stretch of code no file covered gets a file of its own, so it can be decompiled; "
                                "the game still builds byte for byte.\n\nSplit by decompdecomp.")
-            self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
+            self._scores = OrderedDict((k, v) for k, v in self._scores.items() if k[0] != proj["id"])
             self.sync(slug, log=lambda *_: None, rep=rep)
             with self.net.project_store(slug).tx() as db:
                 self.net._event(db, proj["id"], agent.id if agent else None, "files",
@@ -2376,7 +2385,7 @@ class ForkEngine:
                                f"Split {Path(name).name} at 0x{addr:X}: {Path(new).name}\n\n"
                                f"Divided by {agent.name if agent else 'decompdecomp'} with decompdecomp; the game still builds "
                                "byte for byte.")
-            self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
+            self._scores = OrderedDict((k, v) for k, v in self._scores.items() if k[0] != proj["id"])
             self.sync(slug, log=lambda *_: None, rep=rep)
             with self.net.project_store(slug).tx() as db:
                 self.net._event(db, proj["id"], agent.id if agent else None, "split", f"{rel} → {src}/{new}")
@@ -2498,7 +2507,7 @@ class ForkEngine:
                                f"Split {Path(rel).name} at {fn['name']}: {Path(new).name}\n\nDivided by "
                                f"{agent.name if agent else 'decompdecomp'} with decompdecomp; the game still builds as "
                                "it did and every match still matches.")
-        self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
+        self._scores = OrderedDict((k, v) for k, v in self._scores.items() if k[0] != proj["id"])
         self.sync(slug, log=lambda *_: None)
         with self.net.project_store(slug).tx() as db:
             self.net._event(db, proj["id"], agent.id if agent else None, "split", f"{rel} → {new}")
@@ -2632,13 +2641,24 @@ class ForkEngine:
     # ------------------------------------------------------------------ look-alike index
 
     def _index_of(self, proj, fp: ForkProject) -> dict:
-        if proj["id"] not in self._index:
-            p = fp.root / STATE / "index.json"
-            try:
-                self._index[proj["id"]] = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
-            except ValueError:
-                self._index[proj["id"]] = {}
-        return self._index[proj["id"]]
+        pid = proj["id"]
+        if pid in self._index:
+            self._index.move_to_end(pid)
+            return self._index[pid]
+        p = fp.root / STATE / "index.json"
+        try:
+            loaded = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+        except ValueError:
+            loaded = {}
+        with self._ilock:
+            self._index[pid] = loaded
+            self._index.move_to_end(pid)
+            while len(self._index) > MAX_INDEXES:
+                victim = next((k for k in self._index if k != pid and k not in self._index_dirty and k not in self._indexing), None)
+                if victim is None:
+                    break
+                self._index.pop(victim, None)
+        return self._index[pid]
 
     def _save_index(self, proj, fp: ForkProject) -> None:
         """Write index.json, only when something new was indexed: every sync (each pull from a room, each edit)
@@ -4191,6 +4211,9 @@ class ForkEngine:
             argv = None
         with self._mlock:
             self._direct_cmds[cache_key] = (mtime, argv)
+            self._direct_cmds.move_to_end(cache_key)
+            while len(self._direct_cmds) > MAX_DIRECT_CMDS:
+                self._direct_cmds.popitem(last=False)
         return argv
 
     def _direct_trial_attempt(self, agent, fp, console, unit, fn, symbol, source, names, code, after, path,
@@ -5528,7 +5551,7 @@ class ForkEngine:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 _rewrite(p, updated)
                 self._build_all(proj, fp)
-            self._scores = {k: v for k, v in self._scores.items() if k[0] != proj["id"]}
+            self._scores = OrderedDict((k, v) for k, v in self._scores.items() if k[0] != proj["id"])
             self._commit(proj, fp, rel, f"{message.strip()}\n\nEdited by {agent.name} with decompdecomp.")
             with self.net.project_store(slug).tx() as db:
                 self.net._event(db, proj["id"], agent.id, "context", f"{rel}: {message.strip()[:120]}")

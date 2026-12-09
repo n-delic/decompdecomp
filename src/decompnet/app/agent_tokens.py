@@ -16,6 +16,17 @@ from . import agent_targets
 
 LINK_NEXT = ('Next: resolve the linker diagnostics before testing changes to the instruction sequence. '
              'Check the named symbol or data definition in the current function context.')
+MAX_AGENT_OUTCOMES = 128
+
+
+def _keep_outcome(net, key, value):
+    outcomes = net.__dict__.get('_agent_outcomes')
+    if outcomes is None:
+        outcomes = net.__dict__['_agent_outcomes'] = {}
+    outcomes.pop(key, None)
+    outcomes[key] = value
+    while len(outcomes) > MAX_AGENT_OUTCOMES:
+        del outcomes[next(iter(outcomes))]
 
 def candidate(net, agent, slug, function):
     fn = net._function(function, slug)
@@ -94,7 +105,7 @@ def get_candidate(net, agent, slug, function, base='current', option=0):
         if not selected:
             raise NetworkError('No source is available for that recovery base; current candidate retained.')
         if measurement:
-            net.__dict__.setdefault('_agent_outcomes', {})[agent.id, fn['id']] = measurement
+            _keep_outcome(net, (agent.id, fn['id']), measurement)
             if measurement.get('rows'):
                 net.keep_diff(agent.id, fn['id'], measurement['rows'], measurement.get('legend', scoring.LEGEND))
         if not hasattr(net,'_agent_selected'):net._agent_selected = {}
@@ -1116,9 +1127,7 @@ def variants(net, agent, slug, function, revision, patches, family="explicit pat
             net._agent_selected[agent.id,fn['id']] = {'stamp':stamp,'source':selected,'cause':('Your '+family+' batch retained its starting candidate' if selected_index==0 else f'Your {family} batch selected variant {selected_index}')}
             while len(net._agent_selected)>64:
                 del net._agent_selected[next(iter(net._agent_selected))]
-            if not hasattr(net,'_agent_outcomes'):
-                net._agent_outcomes = {}
-            net._agent_outcomes[agent.id,fn['id']] = dict(measurement,source=selected)
+            _keep_outcome(net, (agent.id, fn['id']), dict(measurement, source=selected))
             rows = measurement.get('rows')
             if rows is not None:
                 net.keep_diff(agent.id,fn['id'],rows,measurement.get('legend',scoring.LEGEND))

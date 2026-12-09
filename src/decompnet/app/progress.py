@@ -99,6 +99,8 @@ def _hash(text: str | None) -> str | None:
 
 STAT_HASH_CACHE_LIMIT = 65_536
 RACY_CLEAN_NS = 1_000_000_000  # 1 second, matching Git's racy-clean index rule
+MAX_BASELINES = 8  # per-project _Baseline caches (each holds a manifest string + file-hash maps)
+MAX_SIGNATURES = 16  # per-project full directory stat tuples
 
 
 class StatHashCache:
@@ -1139,7 +1141,7 @@ class Progress:
         saves.publish_watchers.add(self)
         self.errors: dict[str, str] = {}
         self._tolerated_logged: dict[str, str] = {}  # slug -> the folder error a tool call last passed over (logged once)
-        self.signatures: dict[str, tuple] = {}  # slug -> every file's stat after the last acknowledged sync
+        self.signatures: OrderedDict[str, tuple] = OrderedDict()  # slug -> every file's stat after the last acknowledged sync
         # slug -> the folder's change watch (folder_watch), and the watch's mark from just before the stat that gave
         # (or last confirmed) the acknowledged signature: no change since, and that signature is still the folder's
         self.watches: dict = {}
@@ -1147,7 +1149,7 @@ class Progress:
         self.unwatchable: dict[str, Path] = {}  # slug -> a folder no watch could be opened for (not tried again)
         self.stamps: dict[str, tuple] = {}  # slug -> the cheap directory/manifest stat a non-forced check compares
         self.published: dict[str, set[str]] = {}  # slug -> the files a sync just wrote or removed
-        self.baselines: dict[int, _Baseline | None] = {}
+        self.baselines: OrderedDict[int, _Baseline | None] = OrderedDict()
         self.states: dict[int, _State | None] = {}
         self.sync_changes: dict[str, int] = {}  # kept for restore, which drops every in-memory trace of a project
         self.adopting: set[str] = set()
@@ -1341,13 +1343,29 @@ class Progress:
             if slug not in self.project_locks:self.project_locks[slug] = ProjectLock(slug)
             return self.project_locks[slug]
 
+    def _keep_baseline(self, project_id: int, baseline: _Baseline | None) -> None:
+        with self.lock:
+            self.baselines[project_id] = baseline
+            self.baselines.move_to_end(project_id)
+            while len(self.baselines) > MAX_BASELINES:
+                self.baselines.popitem(last=False)
+
+    def _keep_signature(self, slug: str, signature: tuple) -> None:
+        with self.lock:
+            self.signatures[slug] = signature
+            self.signatures.move_to_end(slug)
+            while len(self.signatures) > MAX_SIGNATURES:
+                self.signatures.popitem(last=False)
+
     def _baseline(self, project_id: int) -> _Baseline | None:
         store = self.net.project_store(project_id)
-        if project_id in self.baselines:
-            return self.baselines[project_id]
+        with self.lock:
+            if project_id in self.baselines:
+                self.baselines.move_to_end(project_id)
+                return self.baselines[project_id]
         row = store.one("SELECT format,config_key,dirty_token FROM progress_state WHERE project_id=?", project_id)
         if row is None:
-            self.baselines[project_id] = None
+            self._keep_baseline(project_id, None)
             return None
         if (row["format"] or 1) < 2:
             # The first release stored both full file sets as JSON (23 MB at 18,000 functions). Read that row once,
@@ -1380,7 +1398,7 @@ class Progress:
                 manifest, stored = _stored_manifest(store, project_id), True
             baseline = _Baseline(_Snapshot(files["disk"], None), _Snapshot(files["projected"], manifest),
                                  row["dirty_token"], row["config_key"], stored)
-        self.baselines[project_id] = baseline
+        self._keep_baseline(project_id, baseline)
         self.states[project_id] = _State(baseline.dirty_token, baseline.config_key)
         return baseline
 
@@ -1485,7 +1503,7 @@ class Progress:
                 if not keep_match_checks:
                     db.execute("DELETE FROM settings WHERE key=?", (f"saved_match_checks:{project_id}",))
         baseline.stored = True
-        self.baselines[project_id] = baseline
+        self._keep_baseline(project_id, baseline)
         self.states[project_id] = _State(dirty_token, config_key)
 
     def _remember_changes(self, project_id: int, changes: dict[str, str | None], manifest: str,
@@ -1504,7 +1522,7 @@ class Progress:
             self._write_state(db, project_id, baseline, packed)
             self._ack_dirty(db, project_id, dirty_token, dirty_tokens)
         baseline.stored = True
-        self.baselines[project_id] = baseline
+        self._keep_baseline(project_id, baseline)
         self.states[project_id] = _State(dirty_token, config_key)
 
     def _remember_written(self, project_id: int, written: dict[str, str | None]) -> None:
@@ -1525,8 +1543,8 @@ class Progress:
         store = self.net.project_store(project_id)
         with store.tx() as db:
             self._write_side_changes(db, project_id, "disk", written, old.disk)
-        self.baselines[project_id] = _Baseline(old.disk.changed(written, None), old.projected,
-                                               old.dirty_token, old.config_key, old.stored)
+        self._keep_baseline(project_id, _Baseline(old.disk.changed(written, None), old.projected,
+                                                  old.dirty_token, old.config_key, old.stored))
 
     def prune_matched_drafts(self, slug: str) -> int:
         """Remove acknowledged drafts only while their verified selected C is still present unchanged."""
@@ -2527,7 +2545,7 @@ class Progress:
                                             and _snapshot_hashes(folder, cache=self.file_cache) == baseline.disk.files)
                         stable = signature == self._signature(folder)
                     if acknowledged and stable:
-                        self.signatures[slug] = signature
+                        self._keep_signature(slug, signature)
                         finished = self.local.finished_recheck
                         if finished is not None:
                             finished.acknowledged = (signature, _config_key(proj, self.net.cfg(proj)))

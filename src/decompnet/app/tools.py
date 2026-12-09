@@ -1232,7 +1232,10 @@ def _dispatch(net,agent,slug,name,args, *, count_usage=True):
                 result=frontload(net,agent,slug,function,result)
         if matches and visible(net, slug, ['report_repair'], agent):
             cases = dict(matches)
-            net.__dict__.setdefault('_pending_repair_classifications', {}).setdefault(repair_key, {}).update(cases)
+            pending_repairs = net.__dict__.setdefault('_pending_repair_classifications', {})
+            pending_repairs.setdefault(repair_key, {}).update(cases)
+            while len(pending_repairs) > 128:
+                del pending_repairs[next(iter(pending_repairs))]
             result += '\n' + _repair_request(cases, automatic=automatic)
         if focused and name in focused_agents.CANDIDATE_TOOLS and named.get('function'):
             fn = net._function(named['function'], slug)

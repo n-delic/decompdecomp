@@ -38,13 +38,16 @@ class MapPayload(dict):
         self.wire_key = object()
 
 
+MAX_MAPS = 8  # most-recently-viewed project function maps kept for incremental patching
+
+
 class Snapshots:
     def __init__(self, limit=100_000):
         self.limit = limit
         self.lock = threading.Lock()
         self.ready = OrderedDict()
         self.pending = {}
-        self.maps = {}
+        self.maps = OrderedDict()
         self.map_locks = {}
         self.map_owners = {}
         self.busy_logged = {}
@@ -259,8 +262,9 @@ def incremental_map(net, slug):
         snapshots.map_phase(pid, 'publishing snapshot')
         with snapshots.lock:
             snapshots.maps[pid] = (shared, revision, rows)
-            while len(snapshots.maps) > 16:
-                snapshots.maps.pop(next(iter(snapshots.maps)))
+            snapshots.maps.move_to_end(pid)
+            while len(snapshots.maps) > MAX_MAPS:
+                snapshots.maps.popitem(last=False)
         return rows
     finally:
         with snapshots.lock:snapshots.map_owners.pop(pid, None)

@@ -227,3 +227,210 @@ def test_fork_config_and_pc_entries_and_regional_plans_are_bounded(tmp_path, mon
     assert regional._MAX_PLANS == 16
     assert store_module.READER_CACHE_KIB == 2 * 1024
     assert store_module.READERS_KEPT == 32
+    assert store_module.MMAP_SIZE_BYTES == 64 * 1024 * 1024
+
+
+def test_read_cache_byte_budget_ttl_pruning_and_clear_idle():
+    import time as time_mod
+
+    from decompnet.read_cache import ReadCache
+
+    rc = ReadCache(max_entries=10, max_bytes=2000)
+    # Two ~800-byte strings fit under 2000 bytes
+    assert rc.get('a', 1, lambda: 'x' * 800) == 'x' * 800
+    assert rc.get('b', 1, lambda: 'y' * 800) == 'y' * 800
+    assert list(rc.entries.keys()) == ['a', 'b']
+
+    # Touch 'a' so 'b' is LRU, then insert 'c' (~800 bytes) -> evicts 'b'
+    assert rc.get('a', 1, lambda: 'should-not-run') == 'x' * 800
+    assert rc.get('c', 1, lambda: 'z' * 800) == 'z' * 800
+    assert 'b' not in rc.entries
+    assert set(rc.entries.keys()) == {'a', 'c'}
+    assert rc.stats()['entries'] == 2
+    assert rc.stats()['bytes'] > 0
+
+    # Expired TTL entries are pruned on trim
+    rc.get('ephemeral', 1, lambda: 'short', ttl=0.01)
+    time_mod.sleep(0.02)
+    rc.get('d', 1, lambda: 'w')
+    assert 'ephemeral' not in rc.entries
+
+    # clear_idle drops all non-in-flight entries and resets bytes
+    dropped = rc.clear_idle()
+    assert dropped == len(rc.entries) + dropped
+    assert len(rc.entries) == 0
+    assert rc.total_bytes == 0
+
+
+def test_store_trim_idle_and_files_lru_trim(tmp_path, monkeypatch):
+    from decompnet import project_files
+    from decompnet.store import Store
+
+    s1 = Store(tmp_path / 'one.sqlite3')
+    s2 = Store(tmp_path / 'two.sqlite3')
+    s3 = Store(tmp_path / 'three.sqlite3')
+    try:
+        for st in (s1, s2, s3):
+            st.one('SELECT 1')
+            st.read_cache.get('k', 1, lambda: 'v' * 256)
+            assert len(st._readers) >= 1
+            assert len(st.read_cache.entries) == 1
+
+        files = object.__new__(project_files.Files)
+        import threading
+        files.lock = threading.RLock()
+        files.opened = OrderedDict([(1, s1), (2, s2), (3, s3)])
+        files.removed = set()
+        files.slugs = {'p1': 1, 'p2': 2, 'p3': 3}
+
+        trimmed = files.trim_idle(keep=2)
+        assert trimmed == 1
+        # s1 (oldest) had its idle readers and read_cache trimmed; s2 and s3 stay warm
+        assert len(s1._readers) == 0
+        assert len(s1.read_cache.entries) == 0
+        assert len(s2._readers) >= 1
+        assert len(s3._readers) >= 1
+    finally:
+        for st in (s1, s2, s3):
+            st.close_readers()
+            st.conn.close()
+
+
+def test_jobs_evicts_oldest_finished_keeps_running(monkeypatch):
+    import threading
+
+    from decompnet.app import support
+
+    monkeypatch.setattr(support, 'MAX_FINISHED_JOBS', 2)
+    jobs = support.Jobs()
+    gate = threading.Event()
+    running_id = jobs.start('long', lambda log: gate.wait(5))
+    done_ids = []
+    for i in range(4):
+        jid = jobs.start(f'short-{i}', lambda log, n=i: n)
+        done_ids.append(jid)
+        # Wait briefly for quick thread completion
+        for _ in range(200):
+            if jobs.jobs.get(jid, {}).get('state') == 'done':
+                break
+            import time as time_mod
+            time_mod.sleep(0.005)
+    try:
+        assert running_id in jobs.jobs
+        assert jobs.jobs[running_id]['state'] == 'running'
+        finished_kept = [jid for jid, j in jobs.jobs.items() if j['state'] != 'running']
+        assert len(finished_kept) <= 2
+        assert done_ids[-1] in jobs.jobs
+        assert done_ids[0] not in jobs.jobs
+        assert done_ids[0] not in jobs.cancel_events
+    finally:
+        gate.set()
+
+
+def test_progress_baselines_and_signatures_lru(tmp_path, monkeypatch):
+    from decompnet.app import progress
+
+    monkeypatch.setattr(progress, 'MAX_BASELINES', 2)
+    monkeypatch.setattr(progress, 'MAX_SIGNATURES', 2)
+    net = network_module.Network(tmp_path / 'prog.db')
+    try:
+        prog = progress.Progress(net)
+        for i in range(4):
+            prog._keep_baseline(i, None)
+            prog._keep_signature(f'proj-{i}', (i,))
+        assert list(prog.baselines.keys()) == [2, 3]
+        assert list(prog.signatures.keys()) == ['proj-2', 'proj-3']
+    finally:
+        net.store.close_readers()
+        net.store.conn.close()
+
+
+def test_view_snapshots_maps_and_agent_outcomes_and_weak_locks_and_gc(tmp_path, monkeypatch):
+    import gc
+
+    from decompnet.app import agent_tokens, gc_tuning, view_snapshots
+
+    # GC gen2 threshold is tighter than (50_000, 20, 50)
+    assert gc_tuning.THRESHOLDS[1] <= 10
+    assert gc_tuning.THRESHOLDS[2] <= 10
+
+    # ViewSnapshots.maps cap
+    assert view_snapshots.MAX_MAPS == 8
+    snaps = view_snapshots.Snapshots()
+    assert isinstance(snaps.maps, OrderedDict)
+
+    # agent_tokens._agent_outcomes cap
+    monkeypatch.setattr(agent_tokens, 'MAX_AGENT_OUTCOMES', 3)
+    dummy = SimpleNamespace()
+    for i in range(5):
+        agent_tokens._keep_outcome(dummy, (1, i), {'score': i})
+    assert list(dummy._agent_outcomes.keys()) == [(1, 2), (1, 3), (1, 4)]
+
+    # Network weak lock maps reclaim unreferenced locks
+    net = network_module.Network(tmp_path / 'locks.db')
+    try:
+        lock = network_module._WeakRLock()
+        net._attempt_locks[(1, 100)] = lock
+        assert (1, 100) in net._attempt_locks
+        del lock
+        gc.collect()
+        assert (1, 100) not in net._attempt_locks
+    finally:
+        net.store.close_readers()
+        net.store.conn.close()
+
+
+def test_memory_diagnostics_helper_and_endpoint(tmp_path):
+    from starlette.testclient import TestClient
+
+    from decompnet.app import memory_diagnostics, server
+    from decompnet.app.engine import RomNetwork
+
+    net = RomNetwork(tmp_path / 'diag.db', tmp_path)
+    try:
+        report = memory_diagnostics.memory_diagnostics(net)
+        assert report['rss_bytes'] > 0
+        assert report['rss_mb'] > 0
+        assert len(report['gc']['counts']) == 3
+        assert len(report['gc']['thresholds']) == 3
+        assert 'core' in report['caches']
+        assert 'stores' in report['caches']
+        assert 'progress' in report['caches']
+        assert 'network' in report['caches']
+        assert 'forkengine' in report['caches']
+        assert report['elapsed_ms'] < 500
+
+        mcp, manager, _sec, _quit = server.build(net, tmp_path, 0, 'secret-token', headless=True)
+        try:
+            client = TestClient(mcp.streamable_http_app(), base_url='http://127.0.0.1:0')
+            # Unauthenticated request is rejected
+            unauth = client.get('/api/debug/memory', headers={'host': '127.0.0.1:0'})
+            assert unauth.status_code == 401
+            # Authenticated window request succeeds
+            from decompnet.app import window
+            resp = client.get('/api/debug/memory', headers={
+                'host': '127.0.0.1:0',
+                'user-agent': window.TOKEN_AGENT + 'secret-token',
+            })
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data['rss_bytes'] > 0
+            assert 'jobs' in data['caches']
+            assert 'agents' in data['caches']
+        finally:
+            if getattr(net, 'autosave', None):
+                net.autosave.close()
+            if getattr(net, 'hosted_sync', None):
+                net.hosted_sync.stop()
+            if getattr(net, 'startup', None):
+                net.startup.close()
+            if getattr(net, 'attempt_workers', None):
+                net.attempt_workers.close()
+            if getattr(net, 'permuter', None):
+                net.permuter.close()
+            if getattr(net, 'local_verifiers', None):
+                net.local_verifiers.close()
+            manager.shutdown()
+    finally:
+        net.store.close_readers()
+        net.store.conn.close()

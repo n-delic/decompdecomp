@@ -337,7 +337,14 @@ class BriefMixin:
             key, toolchain, context, _, _ = prepared
         if fn["seed"] is not None and fn["seed_key"] == key:
             return fn["seed"]
-        with self._draft_locks.setdefault(fn["id"], threading.Lock()):
+        from .core import _WeakLock
+        guard = self.__dict__.setdefault('_draft_locks_guard', threading.Lock())
+        with guard:
+            draft_lock = self._draft_locks.get(fn["id"])
+            if draft_lock is None:
+                draft_lock = _WeakLock()
+                self._draft_locks[fn["id"]] = draft_lock
+        with draft_lock:
             row = self.project_store(proj['id']).one("SELECT seed, seed_key FROM functions WHERE id=?", fn["id"])
             if row is None or (row["seed"] is not None and row["seed_key"] == key):  # made meanwhile
                 return row["seed"] if row else None
