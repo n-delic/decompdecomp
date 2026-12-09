@@ -1007,6 +1007,7 @@ static void interp_stats(unsigned long n) {
 /* Run the function at `entry` with the registers `r` and float registers `f` as o32 left them ($sp, $ra: the
    caller's sentinel, set by port_mips_enter), until it returns. */
 uint32_t port_interp_pc;
+uint32_t port_interp_c_vram; /* non-zero while interpreter is inside a compiled C callee (PORT_SAMPLE / watchdog) */
 void port_mips_run(uint32_t entry, uint64_t *regs, uint32_t *fregs) {
     if (!M) M = port_memory();
     if (tracing < 0) tracing = getenv("PORT_INTERP_TRACE") ? atoi(getenv("PORT_INTERP_TRACE")) : 0;
@@ -1215,7 +1216,10 @@ void port_mips_run(uint32_t entry, uint64_t *regs, uint32_t *fregs) {
             for (PortMipsCall fn; (fn = with_c(pc, first)) != 0; first = 0) {
                 if (tracing > 1) fprintf(stderr, "interpreter: %08X calls C at %08X (%08X, %08X, %08X, %08X)\n", entry, pc,
                                          (uint32_t)c.r[4], (uint32_t)c.r[5], (uint32_t)c.r[6], (uint32_t)c.r[7]);
+                uint32_t prev_c = port_interp_c_vram;
+                port_interp_c_vram = pc;
                 call_c(&c, fn);
+                port_interp_c_vram = prev_c;
                 pc = (uint32_t)c.r[31];
                 vpc = 0; /* (the code it returns to: reached by its address as the caller kept it) */
                 if (pc == RETURN) goto done;

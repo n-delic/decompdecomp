@@ -551,6 +551,32 @@ def test_emulator_runner_resolves_cfg_rom_file_and_warns_on_midrun_freeze(projec
     res = playthrough.test_script(net, "game", "50:A,60:", [100, 200, 300, 400], ["0x80000500"], run=fake_run)
     assert any("save_playthrough_note(kind='softlock')" in w and "target='emulator'" in w for w in res["warnings"])
 
+
+def test_freeze_surfaces_deduplicated_port_stderr_tail(project):
+    net = project
+    ram_a = b"\x01" * 0x1000
+    ram_b = b"\x02" * 0x1000
+
+    def fake_run(_inputs: str, points: list[int]) -> dict[int, bytes]:
+        return {p: (ram_a if p <= 100 else ram_b) for p in points}
+
+    fake_run.last_stderr = lambda: "\n".join([
+        "DMA 1 (retrace 10): ROM 001000 -> 80001000, 100 bytes",
+        "osPiStartDma to 846FFF00, outside the console's RAM",
+        "atos -o game -l 0x1000 0x1004",
+        "osPiStartDma to 846FFF00, outside the console's RAM",
+        "interpreter pc: 00000000 (in C: 80120C10)",
+        "running: thread 38",
+        "running: thread 38",
+    ])
+
+    res = playthrough.test_script(net, "game", "50:A,60:", [100, 200, 300, 400], ["0x80000500"], run=fake_run)
+    assert "Port stderr diagnostic tail:" in res["text"]
+    assert "osPiStartDma to 846FFF00, outside the console's RAM (×2)" in res["text"]
+    assert "interpreter pc: 00000000 (in C: 80120C10)" in res["text"]
+    assert "running: thread 38 (×2)" in res["text"]
+    assert "atos -o game" not in res["text"]
+
 def _menu_game(press_vi_by_script=None):
     """A fake game: gGameMode becomes 1 at VI 130 once START is held at VI 100 (any script that has it)."""
     def run(inputs, points):

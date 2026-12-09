@@ -915,20 +915,48 @@ def port_runner(net, slug: str, log=print):
     work = program.parent / "playthrough-work"
     work.mkdir(exist_ok=True)
 
+    stderr_log = work / "port.log"
+
     def run(inputs: str, points: list[int]) -> dict[int, bytes]:
         env = {
             "PORT_SAVE": str(work / "game.eep"),
             "PORT_SRAM": str(work / "game.sra"),
             "PORT_FLASH": str(work / "game.fla"),
+            "PORT_SAMPLE": "1",
         }
+        if points:
+            # Fast-forward straight to the furthest sample VI instead of waiting in real time.
+            env["PORT_FAST_FORWARD_UNTIL"] = str(max(points))
         if memory := (cfg.get("rom") or {}).get("memory_size"):
             env["PORT_MEMSIZE"] = str(memory)
-        for name in ("game.eep", "game.sra", "game.fla"):
+        for name in ("game.eep", "game.sra", "game.fla", "port.log"):
             (work / name).unlink(missing_ok=True)
-        dumps = frame_compare.run_port(program, rom, list(points), inputs, work, extra_env=env)
+        dumps = frame_compare.run_port(
+            program, rom, list(points), inputs, work, extra_env=env, stderr_path=stderr_log
+        )
         return {n: p.read_bytes() for n, p in dumps.items()}
 
+    run.last_stderr = lambda: stderr_log.read_text(encoding="utf-8", errors="replace") if stderr_log.is_file() else ""
     return run
+
+
+def _summarize_port_stderr(text: str, limit: int = 12) -> list[str]:
+    """Collapse repetitive host stderr lines (dropping raw atos commands) into a compact diagnostic tail."""
+    if not text:
+        return []
+    grouped: list[list] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("atos -o ") or line.startswith("DMA "):
+            continue
+        if grouped and grouped[-1][0] == line:
+            grouped[-1][1] += 1
+        else:
+            grouped.append([line, 1])
+    out: list[str] = []
+    for line, count in grouped[-limit:]:
+        out.append(f"{line} (×{count})" if count > 1 else line)
+    return out
 
 
 def _project_rom_path(net, proj) -> Path | None:
@@ -1016,7 +1044,8 @@ def test_script(
         return cache[0]
 
     norm_inputs, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian, playthrough_id=playthrough_id)
-    dumps = runner_factory()(norm_inputs, points)
+    active_runner = runner_factory()
+    dumps = active_runner(norm_inputs, points)
 
     series: list[dict] = []
     for g in watched:
@@ -1044,10 +1073,12 @@ def test_script(
     have = [v for v in points if dumps.get(v)]
     activity = [(b, _pages_changed(dumps[a], dumps[b])) for a, b in zip(have, have[1:])]
     warnings: list[str] = []
+    freeze_detected = False
     if activity:
         lines.append("\nRAM activity (4 KiB pages that differ from the previous sample): "
                      + ", ".join(f"VI {v}: {n}" for v, n in activity))
         if all(n == 0 for _, n in activity) or (len(activity) >= 2 and all(n == 0 for _, n in activity[-2:])):
+            freeze_detected = True
             lead = (
                 "RAM is identical at every sample: the game looks frozen (crashed, or waiting with no timer running)."
                 if all(n == 0 for _, n in activity)
@@ -1069,6 +1100,11 @@ def test_script(
         )
     for w in warnings:
         lines.append(f"\n⚠ {w}")
+    if freeze_detected and target == "port":
+        get_err = getattr(active_runner, "last_stderr", None)
+        diag = _summarize_port_stderr(get_err()) if callable(get_err) else []
+        if diag:
+            lines.append("\nPort stderr diagnostic tail:\n" + "\n".join(f"  {ln}" for ln in diag))
     return {"target": target, "vis": points, "series": series, "activity": activity, "warnings": warnings,
             "resolved": resolved, "text": "\n".join(lines)}
 

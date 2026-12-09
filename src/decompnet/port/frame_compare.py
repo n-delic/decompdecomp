@@ -411,10 +411,11 @@ def console_save(dump: Path, port_save: bytes) -> bytes | None:
 
 
 def run_port(game: Path, rom: Path, points: list[int], inputs: str, folder: Path, clock: str = "vi", *,
-             stop=lambda: False, extra_env: dict[str, str] | None = None) -> dict[int, Path]:
-    """The port run (in real time) until its RAM is written at each point: retraces (PORT_RAM_DUMPS) or, with `clock`
-    "frames", the game's graphics tasks (PORT_FRAME_DUMPS), its input timed the same way. Stopped once the last is
-    written."""
+             stop=lambda: False, extra_env: dict[str, str] | None = None,
+             stderr_path: Path | None = None) -> dict[int, Path]:
+    """The port run (in real time, or fast-forwarded if PORT_FAST_FORWARD_UNTIL is in extra_env) until its RAM is
+    written at each point: retraces (PORT_RAM_DUMPS) or, with `clock` "frames", the game's graphics tasks
+    (PORT_FRAME_DUMPS), its input timed the same way. Stopped once the last is written."""
     dumps = {n: folder / f"port_{clock}_{n}.bin" for n in points}
     for path in dumps.values():
         path.unlink(missing_ok=True)
@@ -428,8 +429,9 @@ def run_port(game: Path, rom: Path, points: list[int], inputs: str, folder: Path
     env.update(extra_env or {})
     # a frame takes at most 6 retraces (10 frames a second) in any game worth comparing
     seconds = max(points) * (6 if clock == "frames" else 1) / retraces_per_second(rom) + 10
+    stderr_fp = stderr_path.open("w", encoding="utf-8") if stderr_path is not None else None
     proc = subprocess.Popen([str(game.resolve()), str(rom.resolve()), f"{seconds:.0f}"], cwd=folder, env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.DEVNULL, stderr=stderr_fp if stderr_fp is not None else subprocess.DEVNULL)
     started = time.monotonic()
     try:
         while proc.poll() is None and time.monotonic() - started < seconds + 60 and not stop():
@@ -443,6 +445,8 @@ def run_port(game: Path, rom: Path, points: list[int], inputs: str, folder: Path
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
+        if stderr_fp is not None:
+            stderr_fp.close()
     return {n: p for n, p in dumps.items() if p.exists() and p.stat().st_size >= RAM}
 
 

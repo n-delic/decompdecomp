@@ -2621,8 +2621,12 @@ static void rom_byte_order(uint8_t *b, size_t n) {
 /* PORT_SAMPLE: once a second, where the running game thread is (a backtrace for atos) */
 static void sample_handler(int sig) { (void)sig; port_trace(); }
 extern uint32_t port_interp_pc;
+__attribute__((weak)) uint32_t port_interp_c_vram;
 static void sample(void) {
-    fprintf(stderr, "interpreter pc: %08X\n", port_interp_pc);
+    if (port_interp_c_vram)
+        fprintf(stderr, "interpreter pc: %08X (in C: %08X)\n", port_interp_pc, port_interp_c_vram);
+    else
+        fprintf(stderr, "interpreter pc: %08X\n", port_interp_pc);
     pthread_mutex_lock(&lock);
     PortThread *r = running;
     pthread_t t = r ? r->host : 0;
@@ -2714,8 +2718,9 @@ static void *watchdog(void *arg) {
     (void)arg;
     usleep((useconds_t)((watchdog_seconds + 5) * 1000000));
     fprintf(stderr, "after %.1f s: %lu retraces, %lu DMAs, %lu graphics and %lu audio tasks, %lu buffer swaps, "
-            "frame buffer %08X (the time limit ended a game stuck in a loop)\n", watchdog_seconds, vi_count, dmas,
-            gfx_tasks, audio_tasks, swaps, frame_buffer);
+            "frame buffer %08X (the time limit ended a game stuck in a loop; interpreter pc %08X, in C %08X)\n",
+            watchdog_seconds, vi_count, dmas, gfx_tasks, audio_tasks, swaps, frame_buffer,
+            port_interp_pc, port_interp_c_vram);
     bo_write_report();
     _exit(0);
     return NULL;
