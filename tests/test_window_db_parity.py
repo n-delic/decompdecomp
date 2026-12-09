@@ -169,3 +169,122 @@ def test_window_db_knowledge_and_attempt_history_parity(tmp_path):
             assert _read_by_db(gw) == before_count + len(paths)
         finally:
             gw.stop()
+
+
+def test_window_db_projects_brief_and_reimport_history_parity(tmp_path):
+    from decompnet.app import window_reads
+    from decompnet.app.reimport_history import archive
+    from decompnet.app.server import build
+
+    net, pid = _game(tmp_path, [("f1", 4, "open"), ("f2", 6, "matched")])
+    alice, _ = net.local_agent("alice")
+    bob, _ = net.local_agent("bob")
+    f1 = net._function("f1", "game")
+    f2 = net._function("f2", "game")
+
+    # Add a second named PS1 project to verify ordering and non-serial PS1 handling.
+    with net.store.tx() as db:
+        db.execute(
+            "INSERT INTO projects(slug, name, root, arch, config) VALUES(?, ?, ?, ?, ?)",
+            ("ps1-game", "Named PS1 Game", str(tmp_path / "ps1"), "mips",
+             json.dumps({"platform": "ps", "rom": {"game_code": "SLUS-00001"}})),
+        )
+
+    # Populate context version + attempts, then archive them into reimport_attempt_history.
+    store = net.project_store(pid)
+    with store.tx() as db:
+        db.execute(
+            "INSERT INTO context_versions(project_id, version, header, unit) VALUES(?, ?, ?, ?)",
+            (pid, 7, "typedef unsigned int u32;\n", ""),
+        )
+        aid1 = db.execute(
+            "INSERT INTO attempts(function_id, agent_id, score, compiled, source, created_at, context_version) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?)",
+            (f1["id"], alice.id, 18, 1, "int f1(void) { return 1; }", 100.5, 7),
+        ).lastrowid
+        db.execute(
+            "INSERT INTO attempt_hints(attempt_id, function_id, summary) VALUES(?, ?, ?)",
+            (aid1, f1["id"], "check register allocation"),
+        )
+        db.execute(
+            "INSERT INTO attempts(function_id, agent_id, score, compiled, source, created_at, context_version) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?)",
+            (f1["id"], bob.id, 4, 1, "int f1(void) { return 2; }", 101.5, None),
+        )
+        old_f1 = db.execute("SELECT * FROM functions WHERE id=?", (f1["id"],)).fetchone()
+        assert archive(db, pid, old_f1, 2000.0) == 2
+        db.execute("DELETE FROM attempts WHERE function_id=?", (f1["id"],))
+        db.execute("DELETE FROM context_versions WHERE project_id=? AND version=?", (pid, 7))
+        # Also test a second archived entry with no agent (e.g., anonymous attempt).
+        db.execute(
+            "INSERT INTO attempts(function_id, agent_id, score, compiled, source, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?)",
+            (f2["id"], None, 0, 1, "int f2(void) { return 0; }", 102.5),
+        )
+        old_f2 = db.execute("SELECT * FROM functions WHERE id=?", (f2["id"],)).fetchone()
+        assert archive(db, pid, old_f2, 2001.0) == 1
+        db.execute("DELETE FROM attempts WHERE function_id=?", (f2["id"],))
+
+    decomp_dir = tmp_path / ".decomp"
+    decomp_dir.mkdir(exist_ok=True)
+    mcp, _manager, security, _ = build(net, decomp_dir, PORT, SECRET)
+    net.autosave.close()
+    py_app = TestClient(
+        mcp.streamable_http_app(transport_security=security, host="127.0.0.1"),
+        base_url=f"http://127.0.0.1:{PORT}",
+        headers=WINDOW,
+    )
+
+    reimport_list_py = window_reads.reimport_attempt_history(net, "game", {})
+    assert len(reimport_list_py["attempts"]) == 3
+    newest_id = reimport_list_py["attempts"][0]["id"]
+    oldest_id = reimport_list_py["attempts"][-1]["id"]
+
+    expected_by_path = {
+        "/api/projects?brief=1": py_app.get("/api/projects?brief=1").json(),
+        "/api/reimport-attempt-history?slug=game": reimport_list_py,
+        f"/api/reimport-attempt-history?slug=game&before={newest_id}": window_reads.reimport_attempt_history(
+            net, "game", {"before": str(newest_id)}
+        ),
+        f"/api/reimport-attempt-history?slug=game&attempt={oldest_id}": window_reads.reimport_attempt_history(
+            net, "game", {"attempt": str(oldest_id)}
+        ),
+        f"/api/reimport-attempt-history?slug=game&attempt={newest_id}": window_reads.reimport_attempt_history(
+            net, "game", {"attempt": str(newest_id)}
+        ),
+    }
+
+    store_path = Path(net.store.path)
+    db_dir = store_path.parent
+    catalog_link = db_dir / "decomp.db"
+    if not catalog_link.exists():
+        catalog_link.symlink_to(store_path)
+
+    with fake_app() as upstream:
+        gw = _start_gateway(tmp_path, upstream.port, db_dir)
+        try:
+            before_count = _read_by_db(gw)
+            for path, expected in expected_by_path.items():
+                actual = _window_get(gw, path)
+                assert actual.status_code == 200, (path, actual.text)
+                assert actual.json() == expected, f"parity mismatch on {path}"
+            assert _read_by_db(gw) == before_count + len(expected_by_path)
+            assert upstream.seen == []
+
+            # Non-brief /api/projects falls back cleanly to upstream app.
+            non_brief = _window_get(gw, "/api/projects")
+            assert non_brief.status_code == 200 and non_brief.json()["from"] == "app"
+            assert _read_by_db(gw) == before_count + len(expected_by_path)
+
+            # Serial-only PS2 project falls back cleanly to upstream so Python can resolve Redump title.
+            with net.store.tx() as db:
+                db.execute(
+                    "INSERT INTO projects(slug, name, root, arch, config) VALUES(?, ?, ?, ?, ?)",
+                    ("ps2-serial", "SLUS-20001", str(tmp_path / "ps2"), "mips",
+                     json.dumps({"platform": "ps2", "rom": {"game_code": "SLUS-20001"}})),
+                )
+            serial_fallback = _window_get(gw, "/api/projects?brief=1")
+            assert serial_fallback.status_code == 200 and serial_fallback.json()["from"] == "app"
+            assert _read_by_db(gw) == before_count + len(expected_by_path)
+        finally:
+            gw.stop()

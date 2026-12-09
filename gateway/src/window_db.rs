@@ -15,6 +15,7 @@ use flate2::read::ZlibDecoder;
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 const TOKEN_AGENT: &str = "decompdecomp-window/";
 const EVENTS_PER_ASK: i64 = 200;
@@ -110,6 +111,24 @@ impl WindowDb {
                     _ => None,
                 };
                 self.attempt_history(slug, function, before, attempt)
+            }
+            "/api/reimport-attempt-history" => {
+                let slug = query_param(&query, "slug").filter(|s| !s.is_empty())?;
+                let before = match query_param(&query, "before") {
+                    Some(raw) if !raw.is_empty() => raw.parse::<i64>().ok()?,
+                    _ => 0,
+                };
+                let attempt = match query_param(&query, "attempt") {
+                    Some(raw) if !raw.is_empty() => Some(raw.parse::<i64>().ok()?),
+                    _ => None,
+                };
+                self.reimport_attempt_history(slug, before, attempt)
+            }
+            "/api/projects" => {
+                if query_param(&query, "brief") != Some("1") {
+                    return None;
+                }
+                self.projects_brief()
             }
             _ => None,
         }
@@ -819,6 +838,225 @@ impl WindowDb {
             "before": next_before,
         }))
     }
+
+    /// Exact match for `reimport_history.history(net, slug, before, attempt)`.
+    fn reimport_attempt_history(
+        &self,
+        slug: &str,
+        before: i64,
+        attempt: Option<i64>,
+    ) -> Option<Value> {
+        let catalog = open_readonly(&self.catalog_path)?;
+        let pid: i64 = catalog
+            .query_row("SELECT id FROM projects WHERE slug=?1", [slug], |r| r.get(0))
+            .ok()?;
+
+        let proj_path = self.project_db_path(pid);
+        let split_conn = if proj_path != self.catalog_path {
+            Some(open_readonly(&proj_path)?)
+        } else {
+            None
+        };
+        let proj = split_conn.as_ref().unwrap_or(&catalog);
+
+        if let Some(attempt_id) = attempt {
+            let (record_blob, record_sha256, context_sha256): (Vec<u8>, String, Option<String>) = proj
+                .query_row(
+                    "SELECT record, record_sha256, context_sha256 \
+                     FROM reimport_attempt_history WHERE project_id=?1 AND id=?2",
+                    rusqlite::params![pid, attempt_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .ok()?;
+            let raw_record = decompress_zlib_bytes(&record_blob)?;
+            if sha256_hex(&raw_record) != record_sha256 {
+                return None;
+            }
+            let record_val: Value = serde_json::from_slice(&raw_record).ok()?;
+            let obj = record_val.as_object()?;
+            let header = if let Some(ctx_sha) = context_sha256 {
+                let header_blob: Vec<u8> = proj
+                    .query_row(
+                        "SELECT header FROM reimport_context_history \
+                         WHERE project_id=?1 AND digest=?2",
+                        rusqlite::params![pid, &ctx_sha],
+                        |r| r.get(0),
+                    )
+                    .ok()?;
+                let raw_header = decompress_zlib_bytes(&header_blob)?;
+                if sha256_hex(&raw_header) != ctx_sha {
+                    return None;
+                }
+                Value::String(String::from_utf8(raw_header).ok()?)
+            } else {
+                Value::Null
+            };
+            return Some(json!({
+                "source": obj.get("source").cloned().unwrap_or(Value::Null),
+                "header": header,
+                "details": obj.get("archived_details").cloned().unwrap_or_else(|| json!({})),
+            }));
+        }
+
+        let cutoff = if before == 0 { i64::MAX } else { before };
+        struct ReimportRow {
+            id: i64,
+            function_name: String,
+            rom_offset: Option<i64>,
+            vram: Option<i64>,
+            attempt_id: i64,
+            archived_at: f64,
+            score: Option<i64>,
+            compiled: Option<i64>,
+            kind: String,
+            attempted_at: Option<f64>,
+            agent_id: Option<i64>,
+            source_available: i64,
+        }
+        let mut rows: Vec<ReimportRow> = Vec::new();
+        {
+            let mut stmt = proj
+                .prepare(
+                    "SELECT id, function_name, rom_offset, vram, attempt_id, archived_at, \
+                            score, compiled, kind, attempted_at, agent_id, source_available \
+                     FROM reimport_attempt_history \
+                     WHERE project_id=?1 AND id<?2 \
+                     ORDER BY id DESC LIMIT 101",
+                )
+                .ok()?;
+            let mapped = stmt
+                .query_map(rusqlite::params![pid, cutoff], |r| {
+                    Ok(ReimportRow {
+                        id: r.get(0)?,
+                        function_name: r.get(1)?,
+                        rom_offset: r.get(2)?,
+                        vram: r.get(3)?,
+                        attempt_id: r.get(4)?,
+                        archived_at: r.get(5)?,
+                        score: r.get(6)?,
+                        compiled: r.get(7)?,
+                        kind: r.get(8)?,
+                        attempted_at: r.get(9)?,
+                        agent_id: r.get(10)?,
+                        source_available: r.get(11)?,
+                    })
+                })
+                .ok()?;
+            for row in mapped {
+                rows.push(row.ok()?);
+            }
+        }
+
+        let names = if rows.is_empty() {
+            HashMap::new()
+        } else {
+            load_agent_names(&catalog)?
+        };
+
+        let next_before = if rows.len() > 100 { Some(rows[99].id) } else { None };
+        let attempts: Vec<Value> = rows
+            .into_iter()
+            .take(100)
+            .map(|r| {
+                let agent = r.agent_id.and_then(|aid| names.get(&aid)).cloned();
+                json!({
+                    "id": r.id,
+                    "function_name": r.function_name,
+                    "rom_offset": r.rom_offset,
+                    "vram": r.vram,
+                    "attempt_id": r.attempt_id,
+                    "archived_at": r.archived_at,
+                    "score": r.score,
+                    "compiled": r.compiled,
+                    "kind": r.kind,
+                    "attempted_at": r.attempted_at,
+                    "source_available": r.source_available,
+                    "agent": agent,
+                })
+            })
+            .collect();
+
+        Some(json!({
+            "attempts": attempts,
+            "before": next_before,
+        }))
+    }
+
+    /// Exact match for `project_labels.projects(net)` (`/api/projects?brief=1`).
+    ///
+    /// Falls back to upstream (`None`) if any PS1/PS2 project has a serial-only name matching
+    /// `config.rom.game_code`, so Python can resolve Redump titles via `playstation_titles`.
+    fn projects_brief(&self) -> Option<Value> {
+        let catalog = open_readonly(&self.catalog_path)?;
+        let mut stmt = catalog
+            .prepare("SELECT id, slug, name, config FROM projects ORDER BY id DESC")
+            .ok()?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .ok()?;
+
+        let mut out: Vec<Value> = Vec::new();
+        for row in rows {
+            let (pid, cat_slug, cat_name, cat_cfg) = row.ok()?;
+            let proj_path = self.project_db_path(pid);
+            let (slug, name, cfg_text) = if proj_path != self.catalog_path {
+                let split = open_readonly(&proj_path)?;
+                split
+                    .query_row(
+                        "SELECT slug, name, config FROM projects WHERE id=?1",
+                        [pid],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, Option<String>>(1)?,
+                                r.get::<_, String>(2)?,
+                            ))
+                        },
+                    )
+                    .ok()?
+            } else {
+                (cat_slug, cat_name, cat_cfg)
+            };
+
+            let cfg: Value = serde_json::from_str(&cfg_text).ok()?;
+            let cfg_obj = cfg.as_object()?;
+            let platform = cfg_obj
+                .get("platform")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    if cfg_obj.get("kind").and_then(Value::as_str) == Some("rom") {
+                        "n64"
+                    } else {
+                        ""
+                    }
+                });
+            if matches!(platform, "ps" | "psx" | "ps2") {
+                if let Some(rom) = cfg_obj.get("rom") {
+                    let rom_obj = rom.as_object()?;
+                    if let Some(code) = rom_obj.get("game_code").and_then(Value::as_str) {
+                        if !code.is_empty() && name.as_deref() == Some(code) {
+                            return None;
+                        }
+                    }
+                }
+            }
+
+            out.push(json!({
+                "slug": slug,
+                "name": name,
+            }));
+        }
+
+        Some(Value::Array(out))
+    }
 }
 
 fn load_agent_names(catalog: &Connection) -> Option<HashMap<i64, String>> {
@@ -834,11 +1072,26 @@ fn load_agent_names(catalog: &Connection) -> Option<HashMap<i64, String>> {
     Some(names)
 }
 
-fn decompress_zlib_utf8(blob: &[u8]) -> Option<String> {
+fn decompress_zlib_bytes(blob: &[u8]) -> Option<Vec<u8>> {
     let mut decoder = ZlibDecoder::new(blob);
-    let mut text = String::new();
-    decoder.read_to_string(&mut text).ok()?;
-    Some(text)
+    let mut raw = Vec::new();
+    decoder.read_to_end(&mut raw).ok()?;
+    Some(raw)
+}
+
+fn decompress_zlib_utf8(blob: &[u8]) -> Option<String> {
+    let raw = decompress_zlib_bytes(blob)?;
+    String::from_utf8(raw).ok()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
 }
 
 fn is_truthy(val: Option<&Value>) -> bool {
@@ -1041,7 +1294,17 @@ mod tests {
              CREATE TABLE knowledge_evidence(id INTEGER PRIMARY KEY, knowledge_id INTEGER, agent_id INTEGER,
                                              text TEXT, created_at REAL);
              CREATE TABLE compiler_trial_evidence(id TEXT PRIMARY KEY, project_id INTEGER, function_id INTEGER,
-                                                  record TEXT);",
+                                                  record TEXT);
+             CREATE TABLE reimport_attempt_history(
+               id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, function_name TEXT NOT NULL,
+               rom_offset INTEGER, vram INTEGER, target_sha256 TEXT, attempt_id INTEGER NOT NULL,
+               archived_at REAL NOT NULL, context_sha256 TEXT, score INTEGER, compiled INTEGER,
+               attempted_at REAL, agent_id INTEGER, source_available INTEGER NOT NULL,
+               record_sha256 TEXT NOT NULL, record BLOB NOT NULL,
+               kind TEXT NOT NULL DEFAULT 'attempt');
+             CREATE TABLE reimport_context_history(
+               project_id INTEGER NOT NULL, digest TEXT NOT NULL, header BLOB NOT NULL,
+               PRIMARY KEY(project_id, digest));",
         )
         .unwrap();
         conn
@@ -1314,6 +1577,223 @@ mod tests {
                 &headers,
             )
             .is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reimport_attempt_history_paginates_verifies_checksums_and_reads_split_db() {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+
+        let compress = |bytes: &[u8]| -> Vec<u8> {
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+            enc.write_all(bytes).unwrap();
+            enc.finish().unwrap()
+        };
+
+        let dir = temp_dir("reimport-history");
+        let db_path = dir.join("decomp.db");
+        let conn = init_db(&db_path);
+        conn.execute("INSERT INTO projects(id, slug, name) VALUES(1, 'game', 'Game')", []).unwrap();
+        conn.execute("INSERT INTO projects(id, slug, name) VALUES(2, 'other', 'Other')", []).unwrap();
+        conn.execute("INSERT INTO agents VALUES(10, 'alice')", []).unwrap();
+        drop(conn);
+
+        // Place project 1's reimport history in a split project database.
+        let split_dir = dir.join("project-databases");
+        std::fs::create_dir_all(&split_dir).unwrap();
+        let split_conn = init_db(&split_dir.join("1.sqlite3"));
+        let header_bytes = b"typedef unsigned int u32;";
+        let header_sha = sha256_hex(header_bytes);
+        split_conn
+            .execute(
+                "INSERT INTO reimport_context_history(project_id, digest, header) VALUES(1, ?1, ?2)",
+                rusqlite::params![&header_sha, compress(header_bytes)],
+            )
+            .unwrap();
+
+        let rec1 = br#"{"source":"int f1(void){return 1;}","archived_details":{"attempt_hints":{"summary":"hint"}}}"#;
+        let rec1_sha = sha256_hex(rec1);
+        split_conn
+            .execute(
+                "INSERT INTO reimport_attempt_history(\
+                    id, project_id, function_name, rom_offset, vram, target_sha256, attempt_id, \
+                    archived_at, context_sha256, score, compiled, attempted_at, agent_id, \
+                    source_available, record_sha256, record, kind) \
+                 VALUES(1, 1, 'f1', 256, 2147487744, 't1', 11, 1234.0, ?1, 12, 1, 100.0, 10, 1, ?2, ?3, 'attempt')",
+                rusqlite::params![&header_sha, &rec1_sha, compress(rec1)],
+            )
+            .unwrap();
+
+        let rec2 = br#"{"source":null,"archived_details":{"repair_examples":[{"id":4}]}}"#;
+        let rec2_sha = sha256_hex(rec2);
+        split_conn
+            .execute(
+                "INSERT INTO reimport_attempt_history(\
+                    id, project_id, function_name, rom_offset, vram, target_sha256, attempt_id, \
+                    archived_at, context_sha256, score, compiled, attempted_at, agent_id, \
+                    source_available, record_sha256, record, kind) \
+                 VALUES(2, 1, 'removed', 512, 2147488000, 't2', 0, 1235.0, NULL, NULL, NULL, 1235.0, NULL, 0, ?1, ?2, 'repair_evidence')",
+                rusqlite::params![&rec2_sha, compress(rec2)],
+            )
+            .unwrap();
+        drop(split_conn);
+
+        let wdb = WindowDb::new(db_path.clone(), "sec".into()).unwrap();
+        let headers = auth_headers("sec");
+
+        let list = wdb
+            .answer(
+                &Method::GET,
+                &"/api/reimport-attempt-history?slug=game".parse().unwrap(),
+                &headers,
+            )
+            .unwrap();
+        assert_eq!(list["before"], Value::Null);
+        let attempts = list["attempts"].as_array().unwrap();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0]["id"], 2);
+        assert_eq!(attempts[0]["function_name"], "removed");
+        assert_eq!(attempts[0]["kind"], "repair_evidence");
+        assert_eq!(attempts[0]["agent"], Value::Null);
+        assert!(attempts[0].get("agent_id").is_none());
+        assert_eq!(attempts[1]["id"], 1);
+        assert_eq!(attempts[1]["agent"], "alice");
+        assert_eq!(attempts[1]["score"], 12);
+
+        let paged = wdb
+            .answer(
+                &Method::GET,
+                &"/api/reimport-attempt-history?slug=game&before=2".parse().unwrap(),
+                &headers,
+            )
+            .unwrap();
+        assert_eq!(paged["attempts"].as_array().unwrap().len(), 1);
+        assert_eq!(paged["attempts"][0]["id"], 1);
+
+        let detail1 = wdb
+            .answer(
+                &Method::GET,
+                &"/api/reimport-attempt-history?slug=game&attempt=1".parse().unwrap(),
+                &headers,
+            )
+            .unwrap();
+        assert_eq!(
+            detail1,
+            json!({
+                "source": "int f1(void){return 1;}",
+                "header": "typedef unsigned int u32;",
+                "details": {"attempt_hints": {"summary": "hint"}},
+            })
+        );
+
+        let detail2 = wdb
+            .answer(
+                &Method::GET,
+                &"/api/reimport-attempt-history?slug=game&attempt=2".parse().unwrap(),
+                &headers,
+            )
+            .unwrap();
+        assert_eq!(
+            detail2,
+            json!({
+                "source": Value::Null,
+                "header": Value::Null,
+                "details": {"repair_examples": [{"id": 4}]},
+            })
+        );
+
+        // Wrong project or checksum mismatch falls back cleanly (None).
+        assert!(wdb
+            .answer(
+                &Method::GET,
+                &"/api/reimport-attempt-history?slug=other&attempt=1".parse().unwrap(),
+                &headers,
+            )
+            .is_none());
+        let split_conn = Connection::open(split_dir.join("1.sqlite3")).unwrap();
+        split_conn
+            .execute(
+                "UPDATE reimport_attempt_history SET record=?1 WHERE id=1",
+                [compress(b"{}")],
+            )
+            .unwrap();
+        drop(split_conn);
+        assert!(wdb
+            .answer(
+                &Method::GET,
+                &"/api/reimport-attempt-history?slug=game&attempt=1".parse().unwrap(),
+                &headers,
+            )
+            .is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn projects_brief_reads_split_dbs_and_falls_back_on_serial_only_ps_titles() {
+        let dir = temp_dir("projects-brief");
+        let db_path = dir.join("decomp.db");
+        let conn = init_db(&db_path);
+        conn.execute(
+            "INSERT INTO projects(id, slug, name, config) VALUES(1, 'n64-game', 'Super N64', '{\"kind\":\"rom\"}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO projects(id, slug, name, config) VALUES(2, 'ps1-named', 'Named PS1', '{\"platform\":\"ps\",\"rom\":{\"game_code\":\"SLUS-00001\"}}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO projects(id, slug, name, config) VALUES(3, 'split-game', 'Old Catalog Name', '{\"platform\":\"gba\"}')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        let split_dir = dir.join("project-databases");
+        std::fs::create_dir_all(&split_dir).unwrap();
+        let split_conn = init_db(&split_dir.join("3.sqlite3"));
+        split_conn
+            .execute(
+                "INSERT INTO projects(id, slug, name, config) VALUES(3, 'split-game', 'Split GBA Name', '{\"platform\":\"gba\"}')",
+                [],
+            )
+            .unwrap();
+        drop(split_conn);
+
+        let wdb = WindowDb::new(db_path.clone(), "sec".into()).unwrap();
+        let headers = auth_headers("sec");
+
+        // Non-brief or wrong brief value falls back cleanly (None).
+        assert!(wdb.answer(&Method::GET, &"/api/projects".parse().unwrap(), &headers).is_none());
+        assert!(wdb.answer(&Method::GET, &"/api/projects?brief=10".parse().unwrap(), &headers).is_none());
+        assert!(wdb.answer(&Method::GET, &"/api/projects?since=abc".parse().unwrap(), &headers).is_none());
+        assert!(wdb.answer(&Method::GET, &"/api/projects?brief=1".parse().unwrap(), &auth_headers("wrong")).is_none());
+
+        let result = wdb
+            .answer(&Method::GET, &"/api/projects?brief=1".parse().unwrap(), &headers)
+            .unwrap();
+        assert_eq!(
+            result,
+            json!([
+                {"slug": "split-game", "name": "Split GBA Name"},
+                {"slug": "ps1-named", "name": "Named PS1"},
+                {"slug": "n64-game", "name": "Super N64"},
+            ])
+        );
+
+        // Serial-only PS2 project (`name == rom.game_code`) falls back cleanly to Python for Redump lookup.
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO projects(id, slug, name, config) VALUES(4, 'ps2-serial', 'SLUS-20001', '{\"platform\":\"ps2\",\"rom\":{\"game_code\":\"SLUS-20001\"}}')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(wdb.answer(&Method::GET, &"/api/projects?brief=1".parse().unwrap(), &headers).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
