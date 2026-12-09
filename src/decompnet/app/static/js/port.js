@@ -1635,10 +1635,15 @@ function renderPlaythrough(report) {
     if (!parts.length && notes.length) parts.push(plural(notes.length, "saved finding"));
     ctx.textContent = parts.length ? parts.join(" · ") : "No verified controller script yet";
   }
+  const imgTag = (file) => {
+    if (!file || !S.slug) return "";
+    const url = `/api/playthrough/image?slug=${encodeURIComponent(S.slug)}&file=${encodeURIComponent(file)}`;
+    return `<a href="${url}" target="_blank" rel="noopener" title="Open full screenshot"><img src="${url}" alt="" style="height:44px;border-radius:4px;vertical-align:middle;margin-right:8px;border:1px solid var(--line)"></a>`;
+  };
   if (list) {
     list.hidden = !milestones.length;
     list.innerHTML = milestones.map((m) =>
-      `<li><span class="mono dim">VI ${esc(String(m.vi))}</span> · <b>${esc(m.name)}</b>${m.final ? ` <span class="st polished">final</span>` : ""}${m.note ? ` — ${esc(m.note)}` : ""}</li>`).join("");
+      `<li style="margin:6px 0">${imgTag(m.screenshot)}<span class="mono dim">VI ${esc(String(m.vi))}</span> · <b>${esc(m.name)}</b>${m.final ? ` <span class="st polished">final</span>` : ""}${m.note ? ` — ${esc(m.note)}` : ""}</li>`).join("");
   }
   if (notesWrap && notesList) {
     notesWrap.hidden = !notes.length;
@@ -1647,7 +1652,7 @@ function renderPlaythrough(report) {
   if (issuesWrap && issuesList) {
     issuesWrap.hidden = !issues.length;
     issuesList.innerHTML = issues.map((iss) =>
-      `<li><span class="mono dim">VI ${esc(String(iss.vi || 0))}</span> · <span class="st">${esc(iss.severity || "medium")}</span> <b>${esc(iss.title || "")}</b> — ${esc(iss.description || "")}</li>`).join("");
+      `<li style="margin:6px 0">${imgTag(iss.snapshot)}<span class="mono dim">VI ${esc(String(iss.vi || 0))}</span> · <span class="st">${esc(iss.severity || "medium")}</span> <b>${esc(iss.title || "")}</b> — ${esc(iss.description || "")}</li>`).join("");
   }
   const hasScript = !!(pt.inputs && pt.inputs.trim());
   if (wrap) wrap.hidden = !hasScript;

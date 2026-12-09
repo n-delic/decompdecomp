@@ -62,6 +62,18 @@ def runs_folder(root: Path) -> Path:
     return folder(root) / "runs"
 
 
+_IMAGE_NAME_RE = re.compile(r"^[a-z0-9_-]+\.png$")
+
+
+def image_path(root: Path, filename: str) -> Path | None:
+    """Resolve a saved playthrough screenshot/snapshot filename safely inside `build/playthrough/`."""
+    name = str(filename or "").strip()
+    if not _IMAGE_NAME_RE.fullmatch(name):
+        return None
+    path = folder(root) / name
+    return path if path.is_file() else None
+
+
 def _clean_id(playthrough_id: str | None) -> str:
     pid = str(playthrough_id or "").strip().lower()
     if not pid or pid == DEFAULT_ID:
@@ -1109,6 +1121,34 @@ def test_script(
             "resolved": resolved, "text": "\n".join(lines)}
 
 
+def _capture_milestone_screenshot(
+    net,
+    slug: str,
+    root: Path,
+    norm_inputs: str,
+    vi: int,
+    playthrough_id: str,
+    capture_fn=None,
+) -> str:
+    """Best-effort 1-frame screenshot at `vi`, copied to `build/playthrough/<prefix>milestone_vi<vi>.png`."""
+    from . import screenshot_sheet
+
+    pid = _clean_id(playthrough_id)
+    prefix = "" if pid == DEFAULT_ID else f"{pid}_"
+    dest = folder(root) / f"{prefix}milestone_vi{vi}.png"
+    try:
+        fn = capture_fn or screenshot_sheet.capture
+        fn(net, slug, count=1, interval=0.5, cols=1, inputs=norm_inputs, from_seconds=vi / 60.0)
+        sheet = screenshot_sheet.sheet_path(root)
+        if sheet is None:
+            return ""
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(sheet, dest)
+        return dest.name
+    except Exception:  # noqa: BLE001 - screenshot failure must never block a verified milestone
+        return ""
+
+
 def record_milestone(
     net,
     slug: str,
@@ -1127,6 +1167,7 @@ def record_milestone(
     verify_repeat: int = 2,
     cross_check: bool = False,
     cross_run=None,
+    capture_fn=None,
 ) -> dict:
     """Verify a playthrough milestone's RAM checks at `vi` and save the cumulative script only if all checks pass.
 
@@ -1210,12 +1251,18 @@ def record_milestone(
             extra.append(f"Cross-check on `{other}` skipped: {exc}")
 
     saved = read(net, slug, playthrough_id)
+    shot = ""
+    if run is None or capture_fn is not None:
+        shot = _capture_milestone_screenshot(
+            net, slug, Path(proj["root"]), norm_inputs, vi, playthrough_id, capture_fn=capture_fn
+        )
     entry = {
         "name": milestone_name,
         "vi": vi,
         "checks": parsed,
         "note": " ".join(str(note or "").split())[:500],
         "final": bool(final),
+        **({"screenshot": shot} if shot else {}),
     }
     milestones = [m for m in saved["milestones"] if m.get("name") != milestone_name]
     milestones.append(entry)
@@ -1229,6 +1276,8 @@ def record_milestone(
         saved["notes"] = [n for n in saved.get("notes") or [] if n != text][-39:] + [text]
     store(net, slug, saved, playthrough_id=playthrough_id)
     head = f"✅ Verified and saved milestone `{milestone_name}` at VI {vi} ({len(milestones)} total)."
+    if shot:
+        head += f" Saved screenshot `{shot}`."
     if verify_repeat and verify_repeat > 1:
         head += f" Deterministic over {min(int(verify_repeat), 4)} runs."
     if resolved:

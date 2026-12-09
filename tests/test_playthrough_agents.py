@@ -584,6 +584,41 @@ def test_setup_route_preserves_playthrough_options():
     for key in ('"playthrough_id"', '"playthrough_new_name"', '"playthrough_base_id"'):
         assert key in setup_src
     assert "NEVER pause to ask the user a question" in playthrough_agents.PROMPT
+    assert "GRANULAR milestones" in playthrough_agents.PROMPT
+
+
+def test_record_milestone_saves_screenshot_and_image_path_validates(project):
+    from pathlib import Path
+
+    from decompnet.port import screenshot_sheet
+
+    net = project
+    with net.progress.view():
+        root = Path(net._project("game")["root"])
+
+    created = playthrough.create(net, "game", "Visual run")
+    pid = created["id"]
+
+    def fake_run(_inputs: str, points: list[int]) -> dict[int, bytes]:
+        return {p: _ram_with({DATA: ("s32", 42)}) for p in points}
+
+    def fake_capture(_net, _slug, **_kw):
+        out = screenshot_sheet.folder(root) / "sheet.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+        return {"tiles": 1}
+
+    res = playthrough.record_milestone(
+        net, "game", "Title screen", "120:START,130:", 300,
+        [{"symbol": hex(DATA), "op": "==", "value": 42}],
+        playthrough_id=pid, run=fake_run, capture_fn=fake_capture, verify_repeat=1,
+    )
+    assert res["accepted"] is True
+    shot = res["milestone"]["screenshot"]
+    assert shot == "milestone_vi300.png"
+    assert playthrough.image_path(root, shot) is not None
+    assert playthrough.image_path(root, "../secret.png") is None
+    assert playthrough.image_path(root, "nope.txt") is None
 
 def _menu_game(press_vi_by_script=None):
     """A fake game: gGameMode becomes 1 at VI 130 once START is held at VI 100 (any script that has it)."""

@@ -2110,6 +2110,25 @@ def register(app: App) -> None:
     for path, (fn, methods) in routes.items():
         mcp.custom_route(path, methods=methods)(with_project(fn))
 
+    @mcp.custom_route("/api/playthrough/image", methods=["GET"])
+    async def api_playthrough_image(request: Request) -> Response:
+        if (bad := guard(request)):
+            return bad
+        from ...port import playthrough
+        slug = request.query_params.get("slug") or ""
+        name = request.query_params.get("file") or ""
+        if not slug or not name:
+            return Response(status_code=400)
+        try:
+            with net.progress.view():
+                root = Path(net.project_row(slug)["root"])
+            img = playthrough.image_path(root, name)
+        except Exception:  # noqa: BLE001
+            return Response(status_code=404)
+        if img is None:
+            return Response(status_code=404)
+        return Response(img.read_bytes(), media_type="image/png", headers={"Cache-Control": "no-store"})
+
     from ..live_sections import Watcher
     watcher = Watcher(net, manager)
     streams = {'open': 0}
