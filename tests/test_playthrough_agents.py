@@ -232,6 +232,10 @@ def test_playthrough_notes_and_agent_metrics(project):
     note_res = playthrough_agents.save_note(net, agent, "game", "START is bit 1 of gButtonsPressed")
     assert "1 total" in note_res
     assert "START is bit 1 of gButtonsPressed" in playthrough_agents.get(net, "game")
+    # Saved findings are injected directly into subsequent sessions' startup prompt.
+    startup = playthrough_agents.prompt(net, SimpleNamespace(options={"per_session": 6}, slug="game"))
+    assert "Current saved playthrough state" in startup
+    assert "START is bit 1 of gButtonsPressed" in startup
 
     def fake_run(_inputs, points):
         return {vi: _ram_with({DATA: ("s32", 2)}) for vi in points}

@@ -622,4 +622,12 @@ def capture_frames(
         f"every {interval}s into `{path_str}`.\n"
         "The contact sheet PNG is attached inline (frames ordered left-to-right, top-to-bottom)."
     )
+    if script:
+        last_vi = max((int(part.split(":", 1)[0]) for part in script.split(",") if ":" in part), default=0)
+        covered_vi = round(tiles * float(interval) * 60)
+        if last_vi > covered_vi:
+            text += (
+                f"\nNote: your script has inputs up to VI {last_vi} (~{last_vi / 60:.1f}s), which is after the last "
+                f"captured frame (~{covered_vi / 60:.1f}s); increase `interval` or `count` to see frames after those inputs."
+            )
     return {**result, "path": path_str, "text": text}

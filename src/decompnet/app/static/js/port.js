@@ -1606,26 +1606,32 @@ function renderPlaythrough(report) {
   const available = !!report?.playthrough_available;
   panel.hidden = !available;
   if (!available) return;
-  const pt = report.playthrough || { inputs: "", milestones: [], complete: false };
+  const pt = report.playthrough || { inputs: "", milestones: [], notes: [], complete: false };
   const milestones = pt.milestones || [];
+  const notes = pt.notes || [];
   const ctx = $("portPlaythroughContext"), list = $("portPlaythroughMilestones");
+  const notesWrap = $("portPlaythroughNotesWrap"), notesList = $("portPlaythroughNotes");
   const wrap = $("portPlaythroughScriptWrap"), box = $("portPlaythroughScript");
   const apply = $("portPlaythroughApply"), reset = $("portPlaythroughReset");
   if (ctx) {
     ctx.textContent = milestones.length
       ? `${plural(milestones.length, "verified milestone")}${pt.complete ? " · complete" : ""}`
-      : "No verified controller script yet";
+      : notes.length ? plural(notes.length, "saved finding") : "No verified controller script yet";
   }
   if (list) {
     list.hidden = !milestones.length;
     list.innerHTML = milestones.map((m) =>
       `<li><span class="mono dim">VI ${esc(String(m.vi))}</span> · <b>${esc(m.name)}</b>${m.final ? ` <span class="st polished">final</span>` : ""}${m.note ? ` — ${esc(m.note)}` : ""}</li>`).join("");
   }
+  if (notesWrap && notesList) {
+    notesWrap.hidden = !notes.length;
+    notesList.innerHTML = notes.map((n) => `<li>${esc(n)}</li>`).join("");
+  }
   const hasScript = !!(pt.inputs && pt.inputs.trim());
   if (wrap) wrap.hidden = !hasScript;
   if (box) box.value = pt.inputs || "";
   if (apply) apply.hidden = !hasScript;
-  if (reset) reset.hidden = !hasScript && !milestones.length;
+  if (reset) reset.hidden = !hasScript && !milestones.length && !notes.length;
 }
 
 function startPlaythroughAgent() {

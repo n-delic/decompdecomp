@@ -334,6 +334,9 @@ def prompt(net, session) -> str:
         title = project_facts(net, session.slug).get("title") or session.slug
         wish = net.instructions(session.slug)
     text = PROMPT.format(title=title, count=session.options.get("per_session", DEFAULT_PER_SESSION))
+    saved = playthrough.read(net, session.slug)
+    if saved["inputs"] or saved["milestones"] or saved.get("notes"):
+        text += "\n\nCurrent saved playthrough state (from previous sessions):\n" + get(net, session.slug) + "\n"
     if wish:
         text += f"\nThe user's instructions for this project (they come first):\n{wish}\n"
     return text
