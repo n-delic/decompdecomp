@@ -442,6 +442,11 @@ def _global_polish():
     return global_polish
 
 
+def _playthrough_agents():
+    from . import playthrough_agents
+    return playthrough_agents
+
+
 def _port_agents():
     from . import port_agents
     return port_agents
@@ -811,6 +816,15 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "polish_global": lambda net, agent, slug, name, description, new_name="", c_type="":
         _global_polish().polish(net, agent, slug, name, description, new_name, c_type),
     "release_global": lambda net, agent, slug, name, note="": _global_polish().release(net, agent, slug, name, note),
+    "get_playthrough": lambda net, agent, slug: _playthrough_agents().get(net, slug),
+    "list_polished_globals": lambda net, agent, slug, query="", limit=60, polished_only=False:
+        _playthrough_agents().list_globals(net, slug, query, limit, polished_only),
+    "test_controller_script": lambda net, agent, slug, inputs, sample_vis, watch_globals=None, target="port",
+        expansion_pak=False: _playthrough_agents().test_script(
+            net, agent, slug, inputs, sample_vis, watch_globals, target, expansion_pak),
+    "record_playthrough_milestone": lambda net, agent, slug, name, inputs, vi, checks, note="", final=False,
+        target="port", expansion_pak=False: _playthrough_agents().record_milestone(
+            net, agent, slug, name, inputs, vi, checks, note, final, target, expansion_pak),
     "guess_struct": lambda net, agent, slug, function, argument="arg0": net.guess_struct(slug, function, argument),
     "redraft": lambda net, agent, slug, function, context="", **reference: _redraft(net, slug, function, context, agent, **reference),
     "compiler_map": lambda net, agent, slug, survey=False, check_ranges=False:
@@ -885,7 +899,7 @@ REPAIR_CAPTURE_TOOLS = frozenset({'compile_and_diff', 'compile_patch', 'compile_
                                  'edit_file', 'edit_context', 'redraft'})
 
 
-ROM_ONLY = {"get_dev_boot","record_dev_boot","set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_global","polish_global","release_global","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
+ROM_ONLY = {"get_dev_boot","record_dev_boot","set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_global","polish_global","release_global","get_playthrough","list_polished_globals","test_controller_script","record_playthrough_milestone","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
             # GCC pass dumps and the standalone judge worker are ROM-mode (compiler_passes.py, score_permutations.py)
             "compiler_passes", "score_permutations", "prove_chain", "search_rom"}
 FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done", "tidy_file",
@@ -1081,6 +1095,7 @@ def _judge_preflight(name, args):
 def _invoke_once(net: RomNetwork, agent: Agent, slug: str, name: str, args: dict) -> str:
     """Work tools see pulled changes; the pending compact connection handshake reads saved metadata."""
     if (asset_agents.scope(net,agent) or _data_agents().scope(net,agent) or _boot_agents().scope(net,agent)
+            or _playthrough_agents().scope(net, agent)
             or (_global_polish().scope(net, agent) and name not in ("polish_global", "rename_symbol", "edit_context"))
             or (_port_agents().scope(net,agent) and name != "fix_for_pc")):
         # their work isn't in the saved progress files: no sync before each call (app/data_agents.py). A kept port
@@ -1143,6 +1158,7 @@ def _dispatch(net,agent,slug,name,args, *, count_usage=True):
     asset_agents.guard(net,agent,slug,name,args)
     _data_agents().guard(net,agent,slug,name,args)
     _global_polish().guard(net,agent,slug,name,args)
+    _playthrough_agents().guard(net, agent, slug, name, args)
     _port_agents().guard(net,agent,slug,name,args)
     _boot_agents().guard(net,agent,slug,name,args)
     boundary_investigations.guard(net,agent,slug,name,args)
@@ -1271,7 +1287,7 @@ QUICK_TOOLS = frozenset({
     'search_repair_examples', 'get_repair_examples', 'upvote_repair_example', 'add_repair_rule',
     'add_note', 'report_repair', 'share_knowledge', 'suggest', 'tidy_done', 'claim_asset_region', 'defer_asset_region',
     'inspect_asset_region', 'report_data_region', 'report_boundary', 'suggest_boundary', 'propose_change', 'port_readiness', 'get_data_unit', 'claim_data', 'release_data',
-    'claim_global', 'release_global',
+    'claim_global', 'release_global', 'get_playthrough', 'list_polished_globals',
     'claim_port_fix', 'release_port_fix', 'get_dev_boot',
 })
 # Keep handshake reads responsive when Python handles them (for example after
@@ -1772,6 +1788,32 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
     async def release_global(ctx: Context, name: str, note: str = "") -> str:
         """Global-polishing agents: release a global back to the queue with what you learned so far."""
         return await run(ctx, "release_global", name=name, note=note)
+
+    @tool
+    async def get_playthrough(ctx: Context) -> str:
+        """Playthrough agents: read the current saved controller script, verified milestones, and polished global count."""
+        return await run(ctx, "get_playthrough")
+
+    @tool
+    async def list_polished_globals(ctx: Context, query: str = "", limit: int = 60, polished_only: bool = False) -> str:
+        """Playthrough agents: list polished and named RAM globals with addresses, types, and plain-English descriptions."""
+        return await run(ctx, "list_polished_globals", query=query, limit=limit, polished_only=polished_only)
+
+    @tool
+    async def test_controller_script(ctx: Context, inputs: str, sample_vis: list[int],
+                                     watch_globals: list[str] | None = None, target: str = "port",
+                                     expansion_pak: bool = False) -> str:
+        """Playthrough agents: run a controller script headless and inspect watched RAM globals at each sampled VI."""
+        return await run(ctx, "test_controller_script", inputs=inputs, sample_vis=sample_vis,
+                         watch_globals=watch_globals, target=target, expansion_pak=expansion_pak)
+
+    @tool
+    async def record_playthrough_milestone(ctx: Context, name: str, inputs: str, vi: int, checks: list[dict],
+                                           note: str = "", final: bool = False, target: str = "port",
+                                           expansion_pak: bool = False) -> str:
+        """Playthrough agents: verify RAM assertions at `vi` and save the cumulative controller script and milestone."""
+        return await run(ctx, "record_playthrough_milestone", name=name, inputs=inputs, vi=vi, checks=checks,
+                         note=note, final=final, target=target, expansion_pak=expansion_pak)
 
     @tool
     async def claim_port_fix(ctx: Context, function: str = "") -> str:

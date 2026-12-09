@@ -1,0 +1,269 @@
+"""Agents that iteratively script controller inputs to play through a game (menus, levels, ending).
+
+Instead of guessing inputs blindly from pixels, these agents read the game's polished RAM globals
+(`list_polished_globals`), inspect game logic (`get_function`, `get_context`), run controller scripts headless on the
+port or reference emulator (`test_controller_script`), observe exact RAM variable changes at chosen retraces (VIs),
+and checkpoint each verified milestone (`record_playthrough_milestone`) with concrete RAM assertions.
+
+Playthrough scripts are pure data (`build/playthrough/script.json`): these agents never edit the game's C or build.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+
+from ..network import NetworkError
+from ..port import playthrough
+
+TASK = "playthrough"
+TOOLS = frozenset({
+    "project_info", "get_playthrough", "list_polished_globals",
+    "test_controller_script", "record_playthrough_milestone",
+    "get_function", "get_callers", "get_context", "read_data",
+    "resolve_addresses", "watch_in_emulator", "guide",
+})
+REQUIRED = frozenset({
+    "project_info", "get_playthrough", "list_polished_globals",
+    "test_controller_script", "record_playthrough_milestone",
+})
+PROMPT = (
+    "You are a decompdecomp helper scripting controller inputs to play through {title}, a game the user owns. "
+    "The game's code is private: never publish it.\n"
+    "Workflow:\n"
+    "1. Call get_playthrough() to see the current saved controller script and verified milestones so far.\n"
+    "2. Call list_polished_globals(query=...) to find the RAM variables that track game mode, menus, player position, "
+    "health, level/stage ID, score, timers, and flags (and read their callers with get_function if needed).\n"
+    "3. Iteratively extend the controller script (`vi:BUTTON+BUTTON,vi:...` — buttons: A B Z START L R UP DOWN LEFT "
+    "RIGHT CU CD CL CR, stick: SX=n SY=n where n is -80..80, empty after `:` releases all inputs). Call "
+    "test_controller_script(inputs, sample_vis, watch_globals, target='port') to run headless and observe exact RAM "
+    "values at each sampled VI.\n"
+    "4. Once your script reliably reaches a meaningful checkpoint (past title screen, file select, level start, "
+    "objective/boss, next level, or game completion), call record_playthrough_milestone(name, inputs, vi, checks, "
+    "note=..., final=...) with concrete RAM assertions (`[{{\"symbol\": \"gLevelId\", \"op\": \"==\", \"value\": 1}}]`). "
+    "Only milestones whose RAM checks pass are saved.\n"
+    "Never edit the game's C or build files. Build on the previously saved script so every milestone stays verified. "
+    "Work through up to {count} milestones this session, then end; the app continues in the next session. Set "
+    "`final=true` only when the full playthrough goal is reached."
+)
+
+WAIT = 90  # seconds a tool call waits for a headless run before returning "still running"
+_jobs: dict[tuple, dict] = {}
+_lock = threading.Lock()
+
+
+def _project(net, slug: str):
+    proj = net.project_row(slug)
+    if not net.is_rom(proj):
+        raise NetworkError("Playthrough scripting is for ROM projects.")
+    console = net.console(proj)
+    if console.port_kit is None and getattr(console, "emulator", None) is None:
+        raise NetworkError(f"{console.name} has neither a port kit nor a reference emulator yet.")
+    return proj
+
+
+def configure(net, slug, options, count):
+    if options.get("task") != TASK:
+        return options
+    with net.progress.view():
+        _project(net, slug)
+    if playthrough.read(net, slug)["complete"]:
+        raise ValueError("This game's playthrough script is already marked complete. Reset it first to record another.")
+    return options
+
+
+def bind(net, session, agent):
+    if session.options.get("task") == TASK:
+        net.__dict__.setdefault("_playthrough_agents", {})[agent.id] = session
+
+
+def scope(net, agent):
+    return getattr(net, "_playthrough_agents", {}).get(agent.id) if agent is not None else None
+
+
+def guard(net, agent, slug, name, args):
+    if scope(net, agent) and name not in TOOLS:
+        raise NetworkError(f"Playthrough agents script controller inputs: {name} isn't one of their tools.")
+
+
+def left(net, slug: str) -> int:
+    with net.progress.view():
+        _project(net, slug)
+    return 0 if playthrough.read(net, slug)["complete"] else 1
+
+
+def get(net, slug: str) -> str:
+    """Return the saved playthrough script, verified milestones, and polished-global count."""
+    with net.progress.view():
+        _project(net, slug)
+    saved = playthrough.read(net, slug)
+    polished = playthrough.list_globals(net, slug, limit=200, polished_only=True)
+    lines = [
+        f"Playthrough status: {'complete' if saved['complete'] else 'in progress'} "
+        f"({len(saved['milestones'])} verified milestone(s), target: {saved['target']}).",
+        f"Polished RAM globals available: {len(polished)}"
+        + ("" if polished else " (tip: run a Polish globals agent or inspect symbols with get_function/read_data)."),
+    ]
+    if saved["inputs"]:
+        lines.append(f"\nCurrent verified controller script:\n```\n{saved['inputs']}\n```")
+    else:
+        lines.append("\nNo verified controller script saved yet.")
+    if saved["milestones"]:
+        lines.append("\nVerified milestones:")
+        for m in saved["milestones"]:
+            note = f" — {m['note']}" if m.get("note") else ""
+            tag = " [FINAL]" if m.get("final") else ""
+            lines.append(f"- VI {m['vi']}: **{m['name']}**{tag}{note}")
+    return "\n".join(lines)
+
+
+def list_globals(net, slug: str, query: str = "", limit: int = 60, polished_only: bool = False) -> str:
+    """List polished and named globals with their RAM addresses, types, and plain-English descriptions."""
+    rows = playthrough.list_globals(net, slug, query=query, limit=limit, polished_only=polished_only)
+    if not rows:
+        return (
+            f"No globals matched query `{query}`." if query
+            else "No polished globals recorded yet (try polished_only=false or run a Polish globals agent)."
+        )
+    lines = [
+        "| Global | Address | Width | Type | Polished | Description |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        lines.append(
+            f"| `{r['name']}` | `0x{r['address']:08X}` | `{r['width']}` | `{r['c_type'] or '—'}` | "
+            f"{'yes' if r['polished'] else 'no'} | {r['description'] or '—'} |"
+        )
+    return "\n".join(lines)
+
+
+def _run_background(key: tuple, fn, wait_message: str):
+    with _lock:
+        job = _jobs.get(key)
+        if job is None:
+            job = _jobs[key] = {"result": None, "error": None, "done": threading.Event()}
+
+            def work():
+                try:
+                    job["result"] = fn()
+                except Exception as exc:  # noqa: BLE001 - surfaced to the calling MCP tool
+                    job["error"] = exc
+                finally:
+                    job["done"].set()
+
+            threading.Thread(target=work, daemon=True, name="playthrough-runner").start()
+    if not job["done"].wait(WAIT):
+        return None, wait_message
+    with _lock:
+        _jobs.pop(key, None)
+    if job["error"] is not None:
+        raise job["error"]
+    return job["result"], None
+
+
+def test_script(
+    net,
+    agent,
+    slug: str,
+    inputs: str,
+    sample_vis: list[int],
+    watch_globals: list[str] | None = None,
+    target: str = "port",
+    expansion_pak: bool = False,
+    *,
+    run=None,
+) -> str:
+    """Run a controller script headless and return watched RAM global values across `sample_vis`."""
+    with net.progress.view():
+        _project(net, slug)
+    key = ("test", slug, target, bool(expansion_pak), inputs, tuple(sample_vis or ()), tuple(watch_globals or ()))
+    res, waiting = _run_background(
+        key,
+        lambda: playthrough.test_script(
+            net,
+            slug,
+            inputs,
+            sample_vis,
+            watch_globals,
+            target=target,
+            expansion_pak=expansion_pak,
+            run=run,
+        ),
+        "Still running: the headless playthrough test is in progress. Call test_controller_script again with the same arguments shortly.",
+    )
+    if waiting:
+        return waiting
+    if agent is not None and scope(net, agent):
+        counts = net.__dict__.setdefault("_session_diagnostic_compiles", {})
+        counts[agent.id] = counts.get(agent.id, 0) + 1
+    return res["text"]
+
+
+def record_milestone(
+    net,
+    agent,
+    slug: str,
+    name: str,
+    inputs: str,
+    vi: int,
+    checks,
+    note: str = "",
+    final: bool = False,
+    target: str = "port",
+    expansion_pak: bool = False,
+    *,
+    run=None,
+) -> str:
+    """Verify a milestone's RAM assertions at `vi` and save the cumulative script if all checks pass."""
+    with net.progress.view():
+        _project(net, slug)
+    if isinstance(checks, str):
+        try:
+            checks = json.loads(checks)
+        except ValueError:
+            raise NetworkError("`checks` must be a JSON array of {symbol, op, value, width?} objects.") from None
+    key = (
+        "milestone",
+        slug,
+        name,
+        target,
+        bool(expansion_pak),
+        inputs,
+        vi,
+        json.dumps(checks, sort_keys=True),
+        bool(final),
+    )
+    res, waiting = _run_background(
+        key,
+        lambda: playthrough.record_milestone(
+            net,
+            slug,
+            name,
+            inputs,
+            vi,
+            checks,
+            note=note,
+            final=final,
+            target=target,
+            expansion_pak=expansion_pak,
+            run=run,
+        ),
+        "Still verifying milestone: the headless run is in progress. Call record_playthrough_milestone again with the same arguments shortly.",
+    )
+    if waiting:
+        return waiting
+    if agent is not None and scope(net, agent):
+        counts = net.__dict__.setdefault("_session_diagnostic_compiles", {})
+        counts[agent.id] = counts.get(agent.id, 0) + 1
+    return res["message"]
+
+
+def prompt(net, session) -> str:
+    from .agent_startup import project_facts
+    with net.progress.view():
+        title = project_facts(net, session.slug).get("title") or session.slug
+        wish = net.instructions(session.slug)
+    text = PROMPT.format(title=title, count=session.options.get("per_session", 5))
+    if wish:
+        text += f"\nThe user's instructions for this project (they come first):\n{wish}\n"
+    return text

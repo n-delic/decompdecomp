@@ -871,6 +871,12 @@ def register(app: App) -> None:
                           "screenshot_sheet_job": jobs.active(("screenshot-sheet",), project=slug)}
         return report
 
+    def p_playthrough(slug, request, data):
+        from ...port import playthrough
+        if request.method == "DELETE":
+            return playthrough.reset(net, slug)
+        return playthrough.read(net, slug)
+
     def p_rom_explorer(slug, request, data):
         with net.progress.view():
             return rom_explorer_request(slug,request,data)
@@ -2003,6 +2009,7 @@ def register(app: App) -> None:
         "/api/shiftability-check/image": (g_shiftability_image, ["GET"]),
         "/api/screenshot-sheet": (p_screenshot_sheet, ["POST"]),
         "/api/screenshot-sheet/image": (g_screenshot_sheet_image, ["GET"]),
+        "/api/playthrough": (p_playthrough, ["GET", "DELETE"]),
         "/api/compilermap": (p_compilermap, ["GET", "POST"]),
         "/api/verification": (p_verification, ["POST"]),
     }

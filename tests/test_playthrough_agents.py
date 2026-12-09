@@ -1,0 +1,184 @@
+"""RAM-guided playthrough scripting (port/playthrough.py and app/playthrough_agents.py)."""
+
+from __future__ import annotations
+
+import struct
+from types import SimpleNamespace
+
+import pytest
+
+from decompnet.app import playthrough_agents, tool_policy
+from decompnet.app.tools import HANDLERS, _dispatch, _invoke_once, tool_names
+from decompnet.network import NetworkError
+from decompnet.port import playthrough
+from tests.test_data_units import DATA, build
+
+
+@pytest.fixture
+def project(tmp_path):
+    net = build(tmp_path)
+    proj = net.project_row("game")
+    store = net.project_store(proj["id"])
+    with store.tx() as db:
+        db.execute(
+            "INSERT OR REPLACE INTO symbols(project_id,name,address,size,kind,c_type,type_source,description,polished) "
+            "VALUES(?, 'gGameMode', ?, 4, 'data', 's32', 'agent', 'Current mode: 0=title, 1=menu, 2=gameplay', 1)",
+            (proj["id"], DATA),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO symbols(project_id,name,address,size,kind,c_type,type_source,description,polished) "
+            "VALUES(?, 'gPlayerX', ?, 4, 'data', 'f32', 'agent', 'Player X coordinate in world units', 1)",
+            (proj["id"], DATA + 0x10),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO symbols(project_id,name,address,size,kind) "
+            "VALUES(?, 'D_80000520', ?, 4, 'data')",
+            (proj["id"], DATA + 0x20),
+        )
+    net._syms.pop(proj["id"], None)
+    yield net
+    if hasattr(net, "autosave"):
+        net.autosave.close()
+
+
+def _ram_with(values: dict) -> bytes:
+    buf = bytearray(0x1000)
+    for addr, spec in values.items():
+        offset = addr & 0x00FFFFFF
+        kind, val = spec
+        if kind == "f32":
+            struct.pack_into(">f", buf, offset, float(val))
+        elif kind == "s32":
+            struct.pack_into(">i", buf, offset, int(val))
+        elif kind == "u8":
+            struct.pack_into(">B", buf, offset, int(val))
+    return bytes(buf)
+
+
+def start(net, name: str):
+    agent, _ = net.local_agent(name)
+    playthrough_agents.bind(net, SimpleNamespace(options={"task": "playthrough", "per_session": 5}, slug="game"), agent)
+    return agent
+
+
+def test_list_polished_globals_and_search(project):
+    net = project
+    rows = playthrough.list_globals(net, "game", polished_only=True)
+    assert [r["name"] for r in rows] == ["gGameMode", "gPlayerX"]
+    assert rows[0]["width"] == "s32" and rows[1]["width"] == "f32"
+
+    hits = playthrough.list_globals(net, "game", query="coordinate")
+    assert [r["name"] for r in hits] == ["gPlayerX"]
+
+    table = playthrough_agents.list_globals(net, "game", query="mode")
+    assert "`gGameMode`" in table and "0=title" in table
+
+
+def test_script_sampling_and_milestone_verification(project):
+    net = project
+    agent = start(net, "player")
+
+    def fake_run(inputs, points):
+        out = {}
+        for vi in points:
+            if "START" in inputs and vi >= 240:
+                out[vi] = _ram_with({DATA: ("s32", 2), DATA + 0x10: ("f32", 125.5)})
+            elif "START" in inputs and vi >= 120:
+                out[vi] = _ram_with({DATA: ("s32", 1), DATA + 0x10: ("f32", 0.0)})
+            else:
+                out[vi] = _ram_with({DATA: ("s32", 0), DATA + 0x10: ("f32", 0.0)})
+        return out
+
+    # Default watch_globals automatically tracks polished globals.
+    report = playthrough_agents.test_script(net, agent, "game", "100:START,120:,200:A,220:", [60, 120, 240], run=fake_run)
+    assert "`gGameMode`" in report and "`gPlayerX`" in report
+    assert "| 0 | 1 | 2 | yes |" in report
+    assert "125.5" in report
+    assert net._session_diagnostic_compiles[agent.id] == 1
+
+    # Refused when RAM assertion fails; nothing saved.
+    refused = playthrough_agents.record_milestone(
+        net,
+        agent,
+        "game",
+        "Reached gameplay",
+        "100:A,120:",
+        240,
+        [{"symbol": "gGameMode", "op": "==", "value": 2}],
+        run=fake_run,
+    )
+    assert refused.startswith("Refused milestone")
+    assert "expected == 2, got 0 (FAIL)" in refused
+    assert playthrough.read(net, "game")["milestones"] == []
+
+    # Accepted when all RAM checks pass; script + milestone persisted.
+    accepted = playthrough_agents.record_milestone(
+        net,
+        agent,
+        "game",
+        "Reached gameplay",
+        "100:START,120:,200:A,220:",
+        240,
+        [
+            {"symbol": "gGameMode", "op": "==", "value": 2},
+            {"symbol": "gPlayerX", "op": ">", "value": 100.0},
+        ],
+        note="START -> A enters Level 1",
+        run=fake_run,
+    )
+    assert "Verified and saved milestone `Reached gameplay`" in accepted
+    saved = playthrough.read(net, "game")
+    assert saved["inputs"] == "100:START,120:,200:A,220:"
+    assert len(saved["milestones"]) == 1 and saved["complete"] is False
+    assert playthrough_agents.left(net, "game") == 1
+
+    summary = playthrough_agents.get(net, "game")
+    assert "Reached gameplay" in summary and "Polished RAM globals available: 2" in summary
+
+    # Final milestone marks playthrough complete.
+    final_res = playthrough_agents.record_milestone(
+        net,
+        agent,
+        "game",
+        "Beat game",
+        "100:START,120:,200:A,220:",
+        300,
+        [{"symbol": f"0x{DATA:08X}", "op": ">=", "value": 2}],
+        final=True,
+        run=fake_run,
+    )
+    assert "Verified and saved milestone `Beat game`" in final_res
+    assert playthrough_agents.left(net, "game") == 0
+    with pytest.raises(ValueError, match="already marked complete"):
+        playthrough_agents.configure(net, "game", {"task": "playthrough"}, 1)
+
+    playthrough.reset(net, "game")
+    assert playthrough_agents.left(net, "game") == 1
+
+
+def test_tool_scope_rom_only_and_no_sync(project, monkeypatch):
+    assert {"get_playthrough", "list_polished_globals", "test_controller_script", "record_playthrough_milestone"} <= set(
+        tool_names(fork=False)
+    )
+    assert not {
+        "get_playthrough",
+        "list_polished_globals",
+        "test_controller_script",
+        "record_playthrough_milestone",
+    } & set(tool_names(fork=True))
+
+    net = project
+    monkeypatch.setattr(net.progress, "sync", lambda *a, **k: pytest.fail("playthrough agents must not sync saved progress"))
+    assert playthrough_agents.configure(net, "game", {"task": "playthrough"}, 1) == {"task": "playthrough"}
+    agent = start(net, "player")
+
+    visible = set(tool_policy.visible(net, "game", list(HANDLERS), agent))
+    assert visible <= playthrough_agents.TOOLS and playthrough_agents.REQUIRED <= visible
+    assert tool_policy.connection_required(net, agent) == playthrough_agents.REQUIRED
+
+    with pytest.raises(NetworkError, match="isn't one of their tools"):
+        _dispatch(net, agent, "game", "claim_function", {})
+
+    assert "Playthrough status: in progress" in _invoke_once(net, agent, "game", "get_playthrough", {})
+    text = playthrough_agents.prompt(net, SimpleNamespace(options={"per_session": 4}, slug="game"))
+    assert "list_polished_globals" in text and "record_playthrough_milestone" in text and "up to 4 milestones" in text

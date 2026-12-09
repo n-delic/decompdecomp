@@ -1,0 +1,503 @@
+"""RAM-guided controller scripting for a game's port or reference emulator.
+
+Agents iteratively build a controller input script (`vi:BUTTONS,...`) by running the built port (or the console's
+reference emulator) headless, sampling the game's polished RAM globals at chosen retraces (VIs), and verifying each
+milestone (past title screen, entered level 1, defeated boss, reached ending) against concrete RAM assertions.
+
+Verified scripts and milestones are saved in `<project_root>/build/playthrough/script.json` so they can be reused in
+Screenshot sheet, Check behaviour, Scan for rendering faults, or continued in later agent sessions.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import struct
+import tempfile
+from pathlib import Path
+
+from ..app import globals_view
+from ..network import NetworkError
+
+MAX_VI = 36_000  # 10 minutes at 60 VIs/sec
+MAX_SAMPLES = 16
+MAX_WATCH = 32
+MAX_INPUT_CHARS = 50_000
+VALID_OPS = frozenset({"==", "!=", ">", ">=", "<", "<="})
+VALID_WIDTHS = {
+    1: ("b", 1),
+    2: ("h", 2),
+    4: ("i", 4),
+    "s8": ("b", 1),
+    "u8": ("B", 1),
+    "s16": ("h", 2),
+    "u16": ("H", 2),
+    "s32": ("i", 4),
+    "u32": ("I", 4),
+    "f32": ("f", 4),
+}
+
+
+def folder(root: Path) -> Path:
+    return Path(root) / "build" / "playthrough"
+
+
+def script_file(root: Path) -> Path:
+    return folder(root) / "script.json"
+
+
+def _project(net, slug: str):
+    if net.fork_slug(slug):
+        raise NetworkError("Playthrough scripting is for ROM projects.")
+    proj = net._project(slug)
+    if not net.is_rom(proj):
+        raise NetworkError("Playthrough scripting is for ROM projects.")
+    return proj
+
+
+def read(net, slug: str) -> dict:
+    """Read the saved playthrough script and milestones for a project."""
+    with net.progress.view():
+        proj = _project(net, slug)
+    path = script_file(Path(proj["root"]))
+    default = {"inputs": "", "target": "port", "milestones": [], "complete": False}
+    if not path.is_file():
+        return default
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return default
+        return {
+            "inputs": str(data.get("inputs") or ""),
+            "target": str(data.get("target") or "port"),
+            "milestones": list(data.get("milestones") or []),
+            "complete": bool(data.get("complete", False)),
+        }
+    except (OSError, ValueError):
+        return default
+
+
+def store(net, slug: str, data: dict) -> dict:
+    """Atomically write the playthrough state to `<project_root>/build/playthrough/script.json`."""
+    with net.progress.view():
+        proj = _project(net, slug)
+    path = script_file(Path(proj["root"]))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+    return data
+
+
+def reset(net, slug: str) -> dict:
+    """Clear the saved playthrough script and milestones."""
+    with net.progress.view():
+        proj = _project(net, slug)
+    path = script_file(Path(proj["root"]))
+    path.unlink(missing_ok=True)
+    return {"inputs": "", "target": "port", "milestones": [], "complete": False}
+
+
+def infer_width(c_type: str = "", size: int = 0) -> int | str:
+    """Infer a scalar RAM read format from a global's C type or byte size."""
+    t = (c_type or "").strip().lower()
+    base = t.split("[", 1)[0].strip()
+    if base in ("f32", "float"):
+        return "f32"
+    if base in ("u8", "unsigned char"):
+        return "u8"
+    if base in ("s8", "char", "i8", "bool", "signed char"):
+        return "s8"
+    if base in ("u16", "unsigned short"):
+        return "u16"
+    if base in ("s16", "short", "i16", "signed short"):
+        return "s16"
+    if base in ("u32", "unsigned int", "unsigned long", "size_t") or "*" in base:
+        return "u32"
+    if base in ("s32", "int", "long", "i32"):
+        return "s32"
+    if size == 1:
+        return "u8"
+    if size == 2:
+        return "s16"
+    return "s32"
+
+
+def list_globals(net, slug: str, query: str = "", limit: int = 60, polished_only: bool = False) -> list[dict]:
+    """List polished (and optionally other named) data globals for RAM-guided scripting."""
+    with net.progress.view():
+        proj = _project(net, slug)
+        rows = net.project_store(proj["id"]).all(
+            "SELECT s.name, s.address, s.size, s.kind, s.c_type, s.description, s.polished "
+            "FROM symbols s WHERE s.project_id=? AND s.kind<>'func' AND s.kind<>'jtbl' "
+            "AND NOT EXISTS (SELECT 1 FROM functions f WHERE f.project_id=s.project_id AND f.name=s.name) "
+            "ORDER BY COALESCE(s.polished, 0) DESC, (s.description IS NOT NULL) DESC, s.address",
+            proj["id"],
+        )
+    q = (query or "").strip().lower()
+    out = []
+    for r in rows:
+        is_polished = bool(r["polished"])
+        if polished_only and not is_polished:
+            continue
+        name = r["name"]
+        orig = f"D_{r['address']:08X}"
+        desc = r["description"] or ""
+        c_type = r["c_type"] or ""
+        if q and not (
+            q in name.lower()
+            or q in orig.lower()
+            or q in f"{r['address']:08x}"
+            or q in desc.lower()
+            or q in c_type.lower()
+        ):
+            continue
+        out.append({
+            "name": name,
+            "original": orig,
+            "address": r["address"],
+            "size": r["size"] or 0,
+            "c_type": c_type,
+            "width": infer_width(c_type, r["size"] or 0),
+            "description": desc,
+            "polished": is_polished,
+        })
+        if len(out) >= max(1, min(int(limit), 200)):
+            break
+    return out
+
+
+def _resolve_symbol_or_addr(store, project_id: int, spec: str) -> dict:
+    raw = str(spec or "").strip()
+    if not raw:
+        raise NetworkError("Global name or hex address cannot be empty.")
+    row = globals_view.resolve_global(store, project_id, raw)
+    if row is not None:
+        return {
+            "name": row["name"],
+            "address": row["address"],
+            "width": infer_width(row["c_type"] or "", row["size"] or 0),
+            "c_type": row["c_type"] or "",
+            "description": row["description"] or "",
+        }
+    if re.fullmatch(r"(?:0[xX])?[0-9A-Fa-f]{8}", raw):
+        addr = int(raw, 16)
+        return {"name": f"0x{addr:08X}", "address": addr, "width": "s32", "c_type": "", "description": ""}
+    raise NetworkError(f"`{raw}` is not a known global symbol or 8-digit hex address.")
+
+
+def resolve_watch(net, slug: str, specs: list[str] | None) -> list[dict]:
+    """Resolve a list of global names/addresses to watch; defaults to polished globals when empty."""
+    with net.progress.view():
+        proj = _project(net, slug)
+        store = net.project_store(proj["id"])
+        if not specs:
+            polished = list_globals(net, slug, limit=16, polished_only=True)
+            return [
+                {
+                    "name": g["name"],
+                    "address": g["address"],
+                    "width": g["width"],
+                    "c_type": g["c_type"],
+                    "description": g["description"],
+                }
+                for g in polished
+            ]
+        out = []
+        seen = set()
+        for item in specs[:MAX_WATCH]:
+            info = _resolve_symbol_or_addr(store, proj["id"], item)
+            if info["address"] not in seen:
+                seen.add(info["address"])
+                out.append(info)
+        return out
+
+
+def read_ram_value(ram: bytes, address: int, width: int | str = "s32", big_endian: bool = True) -> int | float | None:
+    """Read a scalar integer or float from a RAM dump at a virtual/physical address."""
+    spec = VALID_WIDTHS.get(width)
+    if spec is None:
+        raise NetworkError(f"Unsupported width `{width}`; choose one of 1, 2, 4, s8, u8, s16, u16, s32, u32, f32.")
+    fmt, nbytes = spec
+    offset = int(address) & 0x00FFFFFF
+    if offset < 0 or offset + nbytes > len(ram):
+        return None
+    endian = ">" if big_endian else "<"
+    val = struct.unpack_from(endian + fmt, ram, offset)[0]
+    if fmt == "f":
+        return None if (math.isnan(val) or math.isinf(val)) else round(float(val), 4)
+    return int(val)
+
+
+def parse_checks(net, slug: str, checks: list[dict]) -> list[dict]:
+    """Validate and resolve RAM assertion dicts: {symbol|address, op, value, width?}."""
+    if not isinstance(checks, list) or not checks:
+        raise NetworkError("Provide at least one RAM check: [{symbol, op, value, width?}].")
+    if len(checks) > MAX_WATCH:
+        raise NetworkError(f"At most {MAX_WATCH} RAM checks per milestone.")
+    with net.progress.view():
+        proj = _project(net, slug)
+        store = net.project_store(proj["id"])
+        parsed = []
+        for idx, item in enumerate(checks):
+            if not isinstance(item, dict):
+                raise NetworkError(f"Check #{idx + 1} must be an object.")
+            sym_spec = item.get("symbol") if item.get("symbol") not in (None, "") else item.get("address")
+            if isinstance(sym_spec, int):
+                sym_spec = f"0x{sym_spec:08X}"
+            resolved = _resolve_symbol_or_addr(store, proj["id"], str(sym_spec or ""))
+            op = str(item.get("op") or "==").strip()
+            if op not in VALID_OPS:
+                raise NetworkError(f"Check #{idx + 1}: op must be one of {', '.join(sorted(VALID_OPS))}.")
+            width = item.get("width", resolved["width"])
+            if width not in VALID_WIDTHS:
+                raise NetworkError(f"Check #{idx + 1}: unsupported width `{width}`.")
+            if "value" not in item or not isinstance(item["value"], (int, float)) or isinstance(item["value"], bool):
+                raise NetworkError(f"Check #{idx + 1}: numeric `value` is required.")
+            val = float(item["value"]) if width == "f32" else int(item["value"])
+            parsed.append({
+                "symbol": resolved["name"],
+                "address": resolved["address"],
+                "width": width,
+                "op": op,
+                "value": val,
+            })
+        return parsed
+
+
+def evaluate_checks(ram: bytes, checks: list[dict], big_endian: bool = True) -> tuple[bool, list[dict]]:
+    """Evaluate parsed RAM checks against a RAM dump."""
+    results = []
+    all_ok = True
+    for c in checks:
+        actual = read_ram_value(ram, c["address"], c["width"], big_endian=big_endian)
+        expected = c["value"]
+        op = c["op"]
+        if actual is None:
+            passed = False
+        elif op == "==":
+            passed = abs(actual - expected) < 1e-3 if c["width"] == "f32" else actual == expected
+        elif op == "!=":
+            passed = abs(actual - expected) >= 1e-3 if c["width"] == "f32" else actual != expected
+        elif op == ">":
+            passed = actual > expected
+        elif op == ">=":
+            passed = actual >= expected
+        elif op == "<":
+            passed = actual < expected
+        elif op == "<=":
+            passed = actual <= expected
+        else:
+            passed = False
+        if not passed:
+            all_ok = False
+        results.append({**c, "actual": actual, "passed": passed})
+    return all_ok, results
+
+
+def _normalize_inputs(inputs: str) -> str:
+    text = str(inputs or "").strip().replace("\n", ",")
+    if len(text) > MAX_INPUT_CHARS:
+        raise NetworkError(f"Controller script exceeds {MAX_INPUT_CHARS} characters.")
+    return text
+
+
+def _normalize_vis(sample_vis: list[int]) -> list[int]:
+    if not isinstance(sample_vis, list) or not sample_vis:
+        raise NetworkError("Provide 1 to 16 VI sample points (e.g. [120, 240, 360]).")
+    if len(sample_vis) > MAX_SAMPLES:
+        raise NetworkError(f"At most {MAX_SAMPLES} VI sample points per run.")
+    clean = []
+    for v in sample_vis:
+        if not isinstance(v, int) or isinstance(v, bool) or v < 1 or v > MAX_VI:
+            raise NetworkError(f"Each VI must be an integer between 1 and {MAX_VI}.")
+        clean.append(v)
+    return sorted(set(clean))
+
+
+def port_runner(net, slug: str, log=print):
+    """Build (reusing cache) and return a callable `run(inputs, points) -> {vi: ram_bytes}` for the PC/Wasm port."""
+    from . import frame_compare
+    from .wasm import build, play
+
+    repo, cfg, rom = play.game(net, slug)
+    program = build.build(
+        repo, console=cfg.get("platform", "n64"), log=log, runtime_image=rom, **play.inputs(net, slug, log)
+    )
+    work = program.parent / "playthrough-work"
+    work.mkdir(exist_ok=True)
+
+    def run(inputs: str, points: list[int]) -> dict[int, bytes]:
+        env = {
+            "PORT_SAVE": str(work / "game.eep"),
+            "PORT_SRAM": str(work / "game.sra"),
+            "PORT_FLASH": str(work / "game.fla"),
+        }
+        if memory := (cfg.get("rom") or {}).get("memory_size"):
+            env["PORT_MEMSIZE"] = str(memory)
+        for name in ("game.eep", "game.sra", "game.fla"):
+            (work / name).unlink(missing_ok=True)
+        dumps = frame_compare.run_port(program, rom, list(points), inputs, work, extra_env=env)
+        return {n: p.read_bytes() for n, p in dumps.items()}
+
+    return run
+
+
+def emulator_runner(net, slug: str, expansion_pak: bool = False, log=print):
+    """Return a callable `run(inputs, points) -> {vi: ram_bytes}` using the console's reference emulator."""
+    with net.progress.view():
+        proj = _project(net, slug)
+        console = net.console(proj)
+    emu = getattr(console, "emulator", None)
+    if emu is None:
+        raise NetworkError(f"{console.name} has no reference emulator configured.")
+    cfg = json.loads(proj["config"] or "{}")
+    rom_path = Path(cfg.get("rom_path") or (cfg.get("rom") or {}).get("path") or "")
+    if not rom_path.is_file():
+        raise NetworkError("Original ROM file not found for this project.")
+
+    def run(inputs: str, points: list[int]) -> dict[int, bytes]:
+        with tempfile.TemporaryDirectory(prefix="playthrough-emu-") as td:
+            dump_paths = {vi: Path(td) / f"vi_{vi}.ram" for vi in points}
+            emu.run(
+                rom_path,
+                max(points) + 1,
+                inputs=inputs,
+                dumps=dump_paths,
+                expansion_pak=expansion_pak,
+            )
+            return {vi: p.read_bytes() for vi, p in dump_paths.items() if p.is_file()}
+
+    return run
+
+
+def _pick_runner(net, slug: str, target: str, expansion_pak: bool = False, run=None, log=print):
+    if run is not None:
+        return run
+    if target == "emulator":
+        return emulator_runner(net, slug, expansion_pak=expansion_pak, log=log)
+    if target == "port":
+        return port_runner(net, slug, log=log)
+    raise NetworkError("`target` must be 'port' or 'emulator'.")
+
+
+def test_script(
+    net,
+    slug: str,
+    inputs: str,
+    sample_vis: list[int],
+    watch_globals: list[str] | None = None,
+    *,
+    target: str = "port",
+    expansion_pak: bool = False,
+    run=None,
+    log=print,
+) -> dict:
+    """Run a controller script headless, sample RAM at `sample_vis`, and return watched global values & diffs."""
+    with net.progress.view():
+        proj = _project(net, slug)
+        big_endian = bool(proj["big_endian"])
+    norm_inputs = _normalize_inputs(inputs)
+    points = _normalize_vis(sample_vis)
+    watched = resolve_watch(net, slug, watch_globals)
+    runner = _pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log)
+    dumps = runner(norm_inputs, points)
+
+    series: list[dict] = []
+    for g in watched:
+        vals = {}
+        for vi in points:
+            ram = dumps.get(vi)
+            vals[vi] = read_ram_value(ram, g["address"], g["width"], big_endian=big_endian) if ram else None
+        distinct = {v for v in vals.values() if v is not None}
+        series.append({**g, "values": vals, "changed": len(distinct) > 1})
+
+    lines = [f"Ran `{target}` to VI {max(points)} (sampled VIs: {', '.join(str(v) for v in points)})."]
+    if not series:
+        lines.append("No watched globals (polish some globals first or pass `watch_globals`).")
+    else:
+        header = "| Global | Address | Type | " + " | ".join(f"VI {v}" for v in points) + " | Changed |"
+        sep = "|---|---|---|" + "|".join("---" for _ in points) + "|---|"
+        lines.extend(["", header, sep])
+        for row in series:
+            cells = " | ".join(str(row["values"][v]) if row["values"][v] is not None else "—" for v in points)
+            mark = "yes" if row["changed"] else "no"
+            lines.append(f"| `{row['name']}` | `0x{row['address']:08X}` | `{row['width']}` | {cells} | {mark} |")
+    return {"target": target, "vis": points, "series": series, "text": "\n".join(lines)}
+
+
+def record_milestone(
+    net,
+    slug: str,
+    name: str,
+    inputs: str,
+    vi: int,
+    checks: list[dict],
+    note: str = "",
+    *,
+    final: bool = False,
+    target: str = "port",
+    expansion_pak: bool = False,
+    run=None,
+    log=print,
+) -> dict:
+    """Verify a playthrough milestone's RAM checks at `vi` and save the cumulative script only if all checks pass."""
+    milestone_name = " ".join(str(name or "").split())[:120]
+    if len(milestone_name) < 2:
+        raise NetworkError("Give the milestone a short descriptive name (e.g. 'Entered Level 1').")
+    if not isinstance(vi, int) or isinstance(vi, bool) or vi < 1 or vi > MAX_VI:
+        raise NetworkError(f"`vi` must be an integer between 1 and {MAX_VI}.")
+    with net.progress.view():
+        proj = _project(net, slug)
+        big_endian = bool(proj["big_endian"])
+    norm_inputs = _normalize_inputs(inputs)
+    parsed = parse_checks(net, slug, checks)
+    runner = _pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log)
+    dumps = runner(norm_inputs, [vi])
+    ram = dumps.get(vi)
+    if not ram:
+        return {
+            "accepted": False,
+            "results": [],
+            "message": f"Refused: the {target} run did not produce a RAM dump at VI {vi}.",
+        }
+    ok, results = evaluate_checks(ram, parsed, big_endian=big_endian)
+    detail_lines = [
+        f"- `{r['symbol']}` (0x{r['address']:08X}, {r['width']}): expected {r['op']} {r['value']}, got {r['actual']} "
+        f"({'PASS' if r['passed'] else 'FAIL'})"
+        for r in results
+    ]
+    if not ok:
+        return {
+            "accepted": False,
+            "results": results,
+            "message": f"Refused milestone `{milestone_name}` at VI {vi} — RAM checks failed:\n" + "\n".join(detail_lines),
+        }
+
+    saved = read(net, slug)
+    entry = {
+        "name": milestone_name,
+        "vi": vi,
+        "checks": parsed,
+        "note": " ".join(str(note or "").split())[:500],
+        "final": bool(final),
+    }
+    milestones = [m for m in saved["milestones"] if m.get("name") != milestone_name]
+    milestones.append(entry)
+    milestones.sort(key=lambda m: (m.get("vi", 0), m.get("name", "")))
+    saved["inputs"] = norm_inputs
+    saved["target"] = target
+    saved["milestones"] = milestones
+    saved["complete"] = bool(final) or any(m.get("final") for m in milestones)
+    store(net, slug, saved)
+    return {
+        "accepted": True,
+        "milestone": entry,
+        "results": results,
+        "message": (
+            f"✅ Verified and saved milestone `{milestone_name}` at VI {vi} ({len(milestones)} total).\n"
+            + "\n".join(detail_lines)
+        ),
+    }
