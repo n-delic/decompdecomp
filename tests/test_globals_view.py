@@ -115,7 +115,69 @@ def test_a_global_lists_the_functions_that_reference_it(tmp_path):
 def test_the_global_drawer_is_wired():
     js = (STATIC / "js/globals.js").read_text()
     assert "/api/global-users" in js and "openGlobal" in js
+    assert "data_users" in js and "data-global-ref" in js
     assert "/api/global-description" in js and "globalDescForm" in js and "globalDescInput" in js and "globalUnpolish" in js
+
+
+def test_global_users_finds_data_to_data_pointers(tmp_path):
+    import struct
+
+    from decompnet.app.globals_view import global_users
+
+    # Big-endian segment at 0x80058000 (0x100 bytes):
+    #   +0x00: function bytes (contains the target address by coincidence — must be ignored)
+    #   +0x20: gBannerTable (2 pointers to s_Ready_80058080 at offsets +0x00 and +0x10)
+    #   +0x80: s_Ready_80058080 ("Ready!\0")
+    buf = bytearray(0x100)
+    struct.pack_into(">I", buf, 0x00, 0x80058080)  # inside function `main` -> ignored
+    struct.pack_into(">I", buf, 0x20, 0x80058080)  # gBannerTable + 0x0
+    struct.pack_into(">I", buf, 0x30, 0x80058080)  # gBannerTable + 0x10
+    buf[0x80:0x87] = b"Ready!\x00"
+    (tmp_path / "rom.z64").write_bytes(buf)
+
+    store = Store(tmp_path / "catalog.db")
+    cfg = {
+        "kind": "rom", "platform": "n64", "big_endian": True,
+        "rom": {"file": "rom.z64"},
+        "segments": [{"name": "main", "vram": 0x80058000, "rom_start": 0, "rom_end": 0x100}],
+    }
+    with store.tx() as db:
+        db.execute("INSERT INTO projects(id,slug,name,root,config) VALUES(1,'g','g',?,?)",
+                   (str(tmp_path), json.dumps(cfg)))
+        db.execute("INSERT INTO functions(id,project_id,name,vram,size,target,status,unit) VALUES(1,1,'main',?,16,x'00','open','')",
+                   (0x80058000,))
+        for name, addr, size, kind, c_type in [
+            ("gBannerTable", 0x80058020, 0x20, "data", "const char *[8]"),
+            ("s_Ready_80058080", 0x80058080, 7, "string", ""),
+        ]:
+            db.execute("INSERT INTO symbols(project_id,name,address,size,kind,c_type) VALUES(1,?,?,?,?,?)",
+                       (name, addr, size, kind, c_type))
+
+    class Net:
+        def fork_slug(self, _):
+            return None
+        def _project(self, slug):
+            return store.one("SELECT * FROM projects WHERE slug=?", slug)
+        def project_store(self, _):
+            return store
+
+    data = global_users(Net(), "g", "s_Ready_80058080")
+    assert data["users"] == []
+    assert data["data_users"] == [{
+        "name": "gBannerTable", "address": 0x80058020, "type": "const char *[8]",
+        "offsets": [0x0, 0x10], "references": 2, "inside": 0,
+    }]
+
+    # Little-endian ROM (e.g. PS1/PS2)
+    le = bytearray(0x100)
+    struct.pack_into("<I", le, 0x20, 0x80058080)
+    (tmp_path / "rom.z64").write_bytes(le)
+    cfg["big_endian"] = False
+    with store.tx() as db:
+        db.execute("UPDATE projects SET config=? WHERE id=1", (json.dumps(cfg),))
+    le_data = global_users(Net(), "g", "s_Ready_80058080")
+    assert [(u["name"], u["offsets"]) for u in le_data["data_users"]] == [("gBannerTable", [0])]
+    store.close_readers(); store.conn.close()
 
 
 def test_a_use_inside_a_table_or_struct_counts(tmp_path):

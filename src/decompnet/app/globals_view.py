@@ -8,7 +8,10 @@ lists it.
 """
 from __future__ import annotations
 
+import bisect
 import json
+import struct
+from pathlib import Path
 
 KEYS = ["name", "address", "size", "kind", "preview", "original", "type", "type_source", "description", "polished"]
 
@@ -187,4 +190,111 @@ def global_users(net, slug: str, name: str) -> dict:
             users.append({"name": f["name"], "address": f["vram"], "status": f["status"],
                           "references": direct + inside, "inside": inside})
     users.sort(key=lambda u: (u["address"] or 0, u["name"]))
-    return {"name": sym["name"], "address": sym["address"], "users": users}
+    data_users = _data_users(net, proj, store, low, high)
+    return {"name": sym["name"], "address": sym["address"], "users": users, "data_users": data_users}
+
+
+def _rom_segments(net, proj) -> tuple[bytes, list[tuple[int, int, int]], bool] | None:
+    """Loaded ROM bytes, (vram, rom_start, rom_end) segments, and endianness, or None when unavailable."""
+    cfg = net.cfg(proj) if hasattr(net, "cfg") else json.loads(proj["config"] or "{}")
+    big_endian = bool(cfg.get("big_endian", True))
+    try:
+        if hasattr(net, "_rom"):
+            rom, segs = net._rom(proj)
+            spans = [(s.vram, s.rom_start, s.rom_end) for s in segs if s.vram and s.rom_end > s.rom_start]
+            return rom, spans, big_endian
+        rom_file = (cfg.get("rom") or {}).get("file")
+        if not rom_file or not cfg.get("segments"):
+            return None
+        rom = (Path(proj["root"]) / rom_file).read_bytes()
+        spans = [(s["vram"], s["rom_start"], s["rom_end"]) for s in cfg["segments"]
+                 if s.get("vram") and (s.get("rom_end") or 0) > (s.get("rom_start") or 0)]
+        return rom, spans, big_endian
+    except Exception:  # noqa: BLE001 - missing ROM or stub project: data refs are optional
+        return None
+
+
+def _data_users(net, proj, store, low: int, high: int) -> list[dict]:
+    """Other data globals whose ROM bytes contain a 32-bit pointer into `[low, high)` (e.g. string pointer tables
+    and UI struct arrays pointing at `.rodata` strings)."""
+    loaded = _rom_segments(net, proj)
+    if loaded is None:
+        return []
+    rom, spans, big_endian = loaded
+    fmt = ">I" if big_endian else "<I"
+    fn_spans = sorted(
+        (f["vram"], f["vram"] + f["size"])
+        for f in store.all("SELECT vram, size FROM functions WHERE project_id=? AND vram IS NOT NULL AND size>0",
+                           proj["id"])
+    )
+    fn_starts = [s for s, _ in fn_spans]
+
+    def in_function(addr: int) -> bool:
+        idx = bisect.bisect_right(fn_starts, addr) - 1
+        return idx >= 0 and addr < fn_spans[idx][1]
+
+    ptrs: list[tuple[int, int, int]] = []  # (seg_vram, ptr_vram, target)
+    exact = high == low + 1
+    needle = struct.pack(fmt, low) if exact and 0 <= low <= 0xFFFFFFFF else None
+    for vram, r0, r1 in spans:
+        chunk = rom[r0:r1]
+        if needle is not None:
+            pos = chunk.find(needle)
+            while pos != -1:
+                if pos % 4 == 0:
+                    ptr_vram = vram + pos
+                    if not in_function(ptr_vram):
+                        ptrs.append((vram, ptr_vram, low))
+                pos = chunk.find(needle, pos + 1)
+        else:
+            aligned = len(chunk) - (len(chunk) % 4)
+            for idx, (val,) in enumerate(struct.iter_unpack(fmt, memoryview(chunk)[:aligned])):
+                if low <= val < high:
+                    ptr_vram = vram + idx * 4
+                    if not in_function(ptr_vram):
+                        ptrs.append((vram, ptr_vram, val))
+    if not ptrs:
+        return []
+
+    syms = store.all(
+        "SELECT name, address, size, c_type FROM symbols WHERE project_id=? AND kind<>'func' "
+        "AND NOT EXISTS (SELECT 1 FROM functions f WHERE f.project_id=symbols.project_id AND f.name=symbols.name) "
+        "ORDER BY address, name",
+        proj["id"],
+    )
+    if not syms:
+        return []
+    # Deduplicate by address so bisect_right lands on a single canonical symbol per address.
+    by_addr: list[dict] = []
+    for s in syms:
+        if not by_addr or by_addr[-1]["address"] != s["address"]:
+            by_addr.append(dict(s))
+    sym_addrs = [s["address"] for s in by_addr]
+
+    grouped: dict[int, dict] = {}
+    for seg_vram, ptr_vram, target in ptrs:
+        idx = bisect.bisect_right(sym_addrs, ptr_vram) - 1
+        if idx < 0:
+            continue
+        owner = by_addr[idx]
+        if owner["address"] < seg_vram:
+            continue
+        entry = grouped.get(owner["address"])
+        if entry is None:
+            entry = {
+                "name": owner["name"],
+                "address": owner["address"],
+                "type": owner["c_type"] or "",
+                "offsets": [],
+                "references": 0,
+                "inside": 0,
+            }
+            grouped[owner["address"]] = entry
+        entry["offsets"].append(ptr_vram - owner["address"])
+        entry["references"] += 1
+        if target != low:
+            entry["inside"] += 1
+    out = sorted(grouped.values(), key=lambda u: (u["address"], u["name"]))
+    for u in out:
+        u["offsets"] = sorted(set(u["offsets"]))[:8]
+    return out

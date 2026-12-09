@@ -106,11 +106,21 @@ async function openGlobal(name) {
     const data = await api(`/api/global-users?slug=${encodeURIComponent(slug)}&name=${encodeURIComponent(name)}`);
     if (!box.isConnected || S.slug !== slug) return;
     box.className = "";
-    box.innerHTML = data.users.length
+    const dataUsers = data.data_users || [];
+    const fnHtml = data.users.length
       ? `<h3>${plural(data.users.length, "function")} use it</h3><div class="compiler-table"><table><thead><tr><th>Function</th><th>Address</th><th>Status</th><th class="r">Uses</th></tr></thead><tbody>${data.users.map((u) =>
         `<tr><td><a href="#" class="mono" data-fn="${esc(u.name)}">${esc(u.name)}</a></td><td class="mono dim">${u.address == null ? "" : hex8(u.address)}</td><td>${esc(u.status || "")}</td><td class="r mono" title="${u.inside ? `${u.inside} reach it through a table or struct that starts elsewhere` : ""}">${u.references}${u.inside ? ` <span class="dim">(${u.inside} inside)</span>` : ""}</td></tr>`).join("")}</tbody></table></div>`
-      : `<p class="muted">No function's code references this global.</p>`;
+      : "";
+    const dataHtml = dataUsers.length
+      ? `<h3>${plural(dataUsers.length, "global")} point to it</h3><div class="compiler-table"><table><thead><tr><th>Global</th><th>Address</th><th>Offset</th><th class="r">Ptrs</th></tr></thead><tbody>${dataUsers.map((u) => {
+        const offs = (u.offsets || []).map((o) => `+0x${o.toString(16).toUpperCase()}`).join(", ");
+        const more = u.references > (u.offsets || []).length ? " …" : "";
+        return `<tr><td><a href="#" class="mono" data-global-ref="${esc(u.name)}">${esc(u.name)}</a>${u.type ? ` <span class="mono dim">${esc(u.type)}</span>` : ""}</td><td class="mono dim">${hex8(u.address)}</td><td class="mono dim">${esc(offs)}${more}</td><td class="r mono">${u.references}</td></tr>`;
+      }).join("")}</tbody></table></div>`
+      : "";
+    box.innerHTML = (fnHtml + dataHtml) || `<p class="muted">No function's code or global data references this global.</p>`;
     box.querySelectorAll("[data-fn]").forEach((a) => { a.onclick = (e) => { e.preventDefault(); openFn(a.dataset.fn); }; });
+    box.querySelectorAll("[data-global-ref]").forEach((a) => { a.onclick = (e) => { e.preventDefault(); openGlobal(a.dataset.globalRef); }; });
   } catch (error) {
     if (box.isConnected) { box.className = "muted"; box.textContent = `Could not load the functions: ${error.message}`; }
   }
