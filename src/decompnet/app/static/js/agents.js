@@ -366,7 +366,7 @@ function renderSessions(sessions, refreshCosts = true) {
   $("removePaused").textContent = paused.length ? `Remove paused (${paused.length})` : "Remove paused";
   // decompiling helpers, then polishing ones (task "readable"), each group under its heading when both are at work
   const sorted = sortAgentCards(sessions, board, agentSort);
-  const taskGroup=s=>s.task==='assets'?'Discovering assets':s.task==='data'?'Writing data as C':s.task==='boundary'?'Reviewing boundaries':s.task==='readable'?'Polishing':s.task==='boot'?'Finding the dev boot':'Decompiling';
+  const taskGroup=s=>s.task==='assets'?'Discovering assets':s.task==='data'?'Writing data as C':s.task==='boundary'?'Reviewing boundaries':s.task==='readable'||s.task==='globals'?'Polishing':s.task==='boot'?'Finding the dev boot':'Decompiling';
   const both=new Set(sorted.map(taskGroup)).size>1;
   const html = sorted.map((s, i) => {
     const group=taskGroup(s);

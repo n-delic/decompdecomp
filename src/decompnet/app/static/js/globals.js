@@ -14,7 +14,7 @@ const GLOBAL_KINDS = {
   unknown: "Unclassified",
 };
 const globalKind = (k) => GLOBAL_KINDS[String(k || "").replace(/^\./, "")] || k || "";
-const GLOBAL_COLUMNS = [["address", "Address"], ["name", "Name"], ["type", "Type"], ["size", "Size", "r"], ["kind", "Kind"], ["description", "Description"], ["preview", "Value"]];
+const GLOBAL_COLUMNS = [["address", "Address"], ["name", "Name"], ["type", "Type"], ["size", "Size", "r"], ["kind", "Kind"], ["preview", "Value"], ["description", "Description"]];
 
 async function loadGlobals(slug) {
   if (!slug) return;
@@ -64,7 +64,7 @@ function renderGlobals() {
     `<th scope="col" class="${cls || ""}" aria-sort="${G.sort === k ? (G.dir > 0 ? "ascending" : "descending") : "none"}"><button type="button" class="sort-btn" data-gsort="${k}">${label}${G.sort === k ? (G.dir > 0 ? " ↑" : " ↓") : ""}</button></th>`).join("")}</tr>`;
   $("globalsRows").innerHTML = rows.slice(0, G.limit).map((r) =>
     `<tr class="clickable" tabindex="0" data-gname="${esc(r.name)}"><td class="mono dim">${hex8(r.address)}</td><td class="mono name">${esc(r.name)}${r.polished ? ` <span class="st polished" title="Polished global">polished</span>` : ""}${r.type_source === "sdk" ? ` <span class="st sdk" title="Cataloged SDK global">SDK</span>` : ""}</td><td class="mono" title="${r.type_source ? `recorded by ${esc(r.type_source)}` : ""}">${r.type ? esc(r.type) : `<span class="dim">–</span>`}</td>
-      <td class="r mono">${r.size ? r.size.toLocaleString() : `<span class="dim">–</span>`}</td><td title="${esc(r.kind)}">${esc(globalKind(r.kind))}</td><td>${r.description ? esc(r.description) : `<span class="dim">–</span>`}</td><td class="mono dim">${esc(r.preview || "")}</td></tr>`).join("")
+      <td class="r mono">${r.size ? r.size.toLocaleString() : `<span class="dim">–</span>`}</td><td title="${esc(r.kind)}">${esc(globalKind(r.kind))}</td><td class="mono dim">${esc(r.preview || "")}</td><td>${r.description ? esc(r.description) : `<span class="dim">–</span>`}</td></tr>`).join("")
     || `<tr class="none"><td colspan="7">${G.rows.length ? `No global matches${q ? ` “${esc(G.q)}”` : ""}.` : "No data symbols recorded for this project."}</td></tr>`;
   $("globalsShown").textContent = rows.length > G.limit ? `${G.limit.toLocaleString()} of ${rows.length.toLocaleString()} shown` : plural(rows.length, "global");
   $("globalsMore").hidden = rows.length <= G.limit;

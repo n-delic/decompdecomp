@@ -2453,7 +2453,11 @@ class Manager:
                 if kind == "tool":
                     saw_tool = True
                     s.usage["tool_calls"] += 1
-                said.append(text)
+                # What the helper does (tool calls with their arguments, its thinking) isn't what the provider
+                # said: a polishing helper writing "usage limit counter" into a global's description was read as
+                # the account's usage limit, and its plain words as a sign-in failure.
+                if kind not in ('tool', 'think'):
+                    said.append(text)
                 if kind == "error":
                     last_error = text
                     refused = refused or (text if k.fatal(text) else "")
