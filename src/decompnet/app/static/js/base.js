@@ -154,8 +154,37 @@ function reportPageError(message, where, stack) {
   fetch("/api/log", { method: "POST", headers: { "X-Decomp": "1", "Content-Type": "application/json" },
     body: JSON.stringify({ message: String(message), where: String(where || ""), stack: String(stack || "") }) }).catch(() => {});
 }
-window.addEventListener("error", (e) => reportPageError(e.message, `${e.filename}:${e.lineno}:${e.colno}`, e.error && e.error.stack));
-window.addEventListener("unhandledrejection", (e) => reportPageError(e.reason && e.reason.message || e.reason, "a promise", e.reason && e.reason.stack));
+/* A script that fails to parse or run can leave a blank panel with nothing to say why: show the error on the page itself,
+   always, as well as in the log. */
+function showPageError(message, where) {
+  let bar = document.getElementById("pageErrorBar");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "pageErrorBar";
+    bar.setAttribute("role", "alert");
+    bar.style.cssText = "position:fixed;left:0;right:0;bottom:0;z-index:2147483647;max-height:40vh;overflow:auto;padding:8px 12px;background:#7a1020;color:#fff;font:12px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap";
+    bar.textContent = "decompdecomp hit a script error, so parts of this page may be blank or not work. Details are in the app log (decomp.log).";
+    (document.body || document.documentElement).append(bar);
+  }
+  const line = document.createElement("div");
+  line.textContent = `${message}${where ? ` (${where})` : ""}`;
+  bar.append(line);
+}
+window.addEventListener("error", (e) => {
+  if (e.target && e.target !== window && e.target.tagName === "SCRIPT") {  // a script that failed to load at all
+    const src = e.target.src || "a script";
+    reportPageError(`Could not load ${src}`, src);
+    return showPageError(`Could not load ${src}`, "");
+  }
+  const where = `${e.filename}:${e.lineno}:${e.colno}`;
+  reportPageError(e.message, where, e.error && e.error.stack);
+  showPageError(e.message, where.replace(/^https?:\/\/[^/]+/, ""));
+}, true);
+window.addEventListener("unhandledrejection", (e) => {
+  const message = e.reason && e.reason.message || e.reason;
+  reportPageError(message, "a promise", e.reason && e.reason.stack);
+  showPageError(message, "a promise");
+});
 
 const TOAST_MS = 4200, TOAST_ERROR_MS = 7000, TOAST_FADE_MS = 500;  // how long a toast shows, and fades
 const TOASTS_SHOWN = 3;  // at most this many at once, newest first: more covered the page
