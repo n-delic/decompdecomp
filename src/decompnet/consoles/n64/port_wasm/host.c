@@ -406,6 +406,17 @@ static PortThread *find_fiber(uint32_t ctx) {
     return NULL;
 }
 
+/* Reuse a DONE thread/fiber's shadow-stack slot so short-lived cooperative fibers don't leak past 32 * SHADOW_SIZE. */
+static int alloc_thread_number(void) {
+    for (int n = 0; n < thread_count; n++) {
+        int in_use = 0;
+        for (PortThread *p = threads; p; p = p->next)
+            if (p->number == n && p->state != DONE) { in_use = 1; break; }
+        if (!in_use) return n;
+    }
+    return thread_count++;
+}
+
 /* Cooperative user-space fiber switch for games whose own scheduler swaps MIPS register contexts (setjmp/swapcontext
    in assembly, which cannot switch host C/wasm2c stacks). Each guest context address `ctx` gets its own PortThread
    and shadow Wasm stack; `entry` is the guest function pointer to start on first swap-in (0 reads be32(to_ctx)). */
@@ -424,7 +435,7 @@ void port_fiber_swap(uint32_t to_ctx, uint32_t from_ctx, uint32_t entry) {
         target->entry = fn;
         target->id = self->id;
         target->pri = self->pri;
-        target->number = thread_count++;
+        target->number = alloc_thread_number();
         target->sp = SHADOW_STACKS + (uint32_t)(target->number + 1) * SHADOW_SIZE - 16;
         target->next = threads;
         threads = target;
@@ -491,7 +502,7 @@ void w2c_env_osCreateThread(struct w2c_env *e, u32 t, u32 id, u32 entry, u32 arg
         p = calloc(1, sizeof *p);
         pthread_cond_init(&p->turn, NULL);
         p->os = t;
-        p->number = thread_count++;
+        p->number = alloc_thread_number();
         p->next = threads;
         threads = p;
     }

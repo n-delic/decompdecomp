@@ -1584,7 +1584,7 @@ def _build(repo: Path, *, console: str, log, steps, leave_out, universal: bool =
                                        interp.variadic(lls), interp.by_value(lls), interp.by_value(lls, declared=True),
                                        interp.pointer_types(p.read_text(encoding="utf-8", errors="replace")
                                                             for p in sorted((out / "c").glob("game_*.c"))),
-                                       renames=renamed, patterns=patterns)
+                                       renames=renamed, patterns=patterns, code_offsets=code_offsets)
     _write(out / "interp.c", interp_c)
     if counts["imports"]:
         log(f"{counts['imports']} functions the game's C calls have no C yet: the interpreter runs them from the ROM")

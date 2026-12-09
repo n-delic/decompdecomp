@@ -62,8 +62,8 @@ uint64_t port_mips_typed_call(uint32_t entry, const uint8_t *types, const uint64
 static int c_calls;
 static void c_function(uint64_t *r, uint32_t *f) { (void)f; c_calls++; r[2] = (uint64_t)(int64_t)(int32_t)((uint32_t)r[4] * 10 + (uint32_t)r[5]); }
 typedef void (*PortMipsCall)(uint64_t *r, uint32_t *f);
-typedef struct { uint32_t vram; PortMipsCall call; } PortMipsEntry;
-const PortMipsEntry port_mips_calls[] = {{0x%(c)08Xu, c_function}};
+typedef struct { uint32_t vram; uint32_t w0, w1; PortMipsCall call; } PortMipsEntry;
+const PortMipsEntry port_mips_calls[] = {{0x%(c)08Xu, 0, 0, c_function}};
 const unsigned port_mips_call_count = 1;
 /* argv: the program (big-endian words) at CODE, then $a0-$a3; prints $v0 $v1, the f registers 0-3, the words at
    DATA (8 of them), how often the C function ran, and a varargs buffer of $a2 on */
@@ -324,7 +324,7 @@ def test_the_bridges_say_where_o32_passes_each_argument(tmp_path):
     assert "w2c_game_func_80003000(port_game(), W(r, 0), FB(W(r, 1)))" in text
     assert "w2c_game_func_80004000(port_game(), W(r, 0), W(r, 1), port_mips_varargs(r, 2))" in text
     assert "w2c_game_dmaCopy(port_game(), W(r, 0), port_mips_slot(r, 1))" in text
-    assert "{0x80008000u, H_80008000}" in text and "w2c_env_osSendMesg(NULL, W(r, 0), W(r, 1), W(r, 2))" in text
+    assert "{0x80008000u, 0x00000000u, 0x00000000u, H_80008000}" in text and "w2c_env_osSendMesg(NULL, W(r, 0), W(r, 1), W(r, 2))" in text
     # the game's C calling what has no C: the interpreter runs it, its buffer spread into the words after
     assert "port_mips_run(0x80005000u, r, f)" in text
     assert "port_mips_spread(r, 1, (uint32_t)a1)" in text
@@ -834,3 +834,17 @@ def test_the_interpreter_reports_its_rate_and_a_nop_does_not_search_the_windows(
     assert 'getenv("PORT_INTERP_STATS")' in text and "interpreter stats:" in text and "interp_stats(0x10000)" in text
     fetch = text[text.index("HOT uint32_t fetch("):text.index("HOT uint64_t ld(")]
     assert fetch.index("!lw(blk)") < fetch.index("port_tlb_alias(")
+
+
+def test_overlay_code_word_guard_emits_rom_words(tmp_path):
+    """interp.generate records the first two ROM instruction words per game function so mips.c refuses to dispatch
+    into a compiled C function when a different overlay is currently loaded at that VRAM address."""
+    rom = tmp_path / "rom.z64"
+    rom.write_bytes(b"\x00" * 0x100 + bytes.fromhex("27BDFFE0AFBF001C"))
+    game_h = "/* export: 'runPickupScript' */\nu32 w2c_game_runPickupScript(w2c_game*, u32, u32);\n"
+    text, counts = interp.generate(
+        game_h, ["runPickupScript 0x80120C10 func"], [],
+        code_offsets={"image": str(rom), "offsets": {"runPickupScript": 0x100}},
+    )
+    assert counts["game"] == 1
+    assert "{0x80120C10u, 0x27BDFFE0u, 0xAFBF001Cu, C_80120C10}" in text

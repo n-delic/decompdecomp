@@ -19,6 +19,7 @@ C recompiled from the ROM (recomp.py) can't go.
 from __future__ import annotations
 
 import re
+import struct
 from pathlib import Path
 
 from .adapt import REGS, split_top
@@ -52,7 +53,7 @@ void port_mips_spread(uint64_t *r, int first, uint32_t buf);
 void port_mips_run(uint32_t entry, uint64_t *r, uint32_t *f);
 void port_mips_leave(const uint64_t *r);
 typedef void (*PortMipsCall)(uint64_t *r, uint32_t *f);
-typedef struct { uint32_t vram; PortMipsCall call; } PortMipsEntry;
+typedef struct { uint32_t vram; uint32_t w0, w1; PortMipsCall call; } PortMipsEntry;
 typedef struct { const uint32_t *words, *masks; uint32_t count; PortMipsCall call; } PortMipsPattern;
 typedef struct { const char *name; PortMipsCall call; } PortMipsShape;
 const uint32_t port_mips_regs = 0x%(regs)08Xu;
@@ -273,7 +274,7 @@ def mips_signatures(lls: list[Path], fixed: list[str], hosts: list[Path], librar
 
 def generate(game_h: str, fixed: list[str], hosts: list[Path], library_names=None, defined=(), left_out=(),
              replaced=lambda name: False, varargs=(), byval=None, byval_calls=None, pointer_types=(),
-             *, renames=None, patterns=()) -> tuple[str, dict]:
+             *, renames=None, patterns=(), code_offsets=None) -> tuple[str, dict]:
     """interp.c's text, and how many of each it has: {"game", "host", "imports"}. `fixed`: the build's rows of
     names and console addresses (`name address kind`); `hosts`: the host's C files (what it answers by name);
     `defined`: imports something else defines already (recompiled C's bridges). Not interpreted, as before them
@@ -295,8 +296,25 @@ def generate(game_h: str, fixed: list[str], hosts: list[Path], library_names=Non
             ret, c, params = m.groups()
             hosted.setdefault(_demangle(c), (f"w2c_env_{c}", ret, _types(params)))
     lines = [HEADER % {"regs": REGS}]
-    table = {}  # console address: the bridge's name
+    table = {}  # console address: (w0, w1, bridge_name)
     counts = {"game": 0, "host": 0, "imports": 0}
+    rom_offsets = (code_offsets or {}).get("offsets") or {}
+    rom_image_path = Path(code_offsets["image"]) if (code_offsets or {}).get("image") else None
+    rom_bytes = rom_image_path.read_bytes() if rom_image_path and rom_image_path.is_file() else b""
+
+    def _code_words(fn_name: str) -> tuple[int, int]:
+        if not rom_bytes:
+            return 0, 0
+        off = rom_offsets.get(fn_name)
+        if off is None and renames:
+            for orig, alias in renames.items():
+                if alias == fn_name and orig in rom_offsets:
+                    off = rom_offsets[orig]
+                    break
+        if off is None or off < 0 or off + 8 > len(rom_bytes):
+            return 0, 0
+        return struct.unpack_from(">2I", rom_bytes, off)
+
     for m in EXPORT.finditer(game_h):
         name, ret, c, params = m.groups()
         vram = _vram(name, where)
@@ -316,7 +334,8 @@ def generate(game_h: str, fixed: list[str], hosts: list[Path], library_names=Non
         bridge = f"C_{vram:08X}"
         lines.append(f"static void {bridge}(uint64_t *r, uint32_t *f) {{ (void)f; A(r); "
                      f"{_set_result(ret, f'{c}(port_game(){args})')} }}")
-        table[vram] = bridge
+        w0, w1 = _code_words(name)
+        table[vram] = (w0, w1, bridge)
         counts["game"] += 1
     used = {}
     named = dict(where)  # every function by name: the split's names, and library detection's for automatic ones
@@ -332,7 +351,7 @@ def generate(game_h: str, fixed: list[str], hosts: list[Path], library_names=Non
         args = "".join(f", {_arg(w, t)}" for w, t in zip(o32(types), types))
         bridge = f"H_{vram:08X}"
         lines.append(f"static void {bridge}(uint64_t *r, uint32_t *f) {{ (void)f; {_set_result(ret, f'{c}(NULL{args})')} }}")
-        table[vram] = bridge
+        table[vram] = (0, 0, bridge)
         counts["host"] += 1
     for name, _, _ in patterns:
         if name in hosted:
@@ -407,7 +426,7 @@ def generate(game_h: str, fixed: list[str], hosts: list[Path], library_names=Non
     lines.append(f"const unsigned port_mips_shape_count = {len(shapes)};")
     lines += _pointer_entries(pointer_types)
     lines.append("const PortMipsEntry port_mips_calls[] = {")
-    lines += [f"    {{0x{v:08X}u, {b}}}," for v, b in sorted(table.items())] or ["    {0, 0},"]
+    lines += [f"    {{0x{v:08X}u, 0x{w0:08X}u, 0x{w1:08X}u, {b}}}," for v, (w0, w1, b) in sorted(table.items())] or ["    {0, 0, 0, 0},"]
     lines.append("};")
     lines.append(f"const unsigned port_mips_call_count = {len(table)};")
     return "\n".join(lines) + "\n", counts
