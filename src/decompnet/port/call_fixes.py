@@ -257,15 +257,43 @@ def behind_port(old: str, new: str) -> str:
     return f"#if defined(PORT) || defined(PORT_WASM)\n{new.rstrip()}\n#else\n{old.rstrip()}\n#endif"
 
 
+def _summary(agreed_calls: int, before_calls: int, after_calls: int, after_functions: int,
+             rewritten: int, refused: int, *, rebuilt: bool) -> str:
+    """One clear sentence telling the user how many additional calls now agree."""
+    if not rebuilt:
+        if before_calls == 0:
+            return "0 additional calls agree (no disagreeing calls were listed)."
+        if rewritten:
+            return (f"Rewrote {rewritten:,} {'function' if rewritten == 1 else 'functions'} "
+                    f"({refused:,} kept their C); rebuild to recount the remaining {before_calls:,} calls.")
+        return (f"0 additional calls agree — none of the {refused:,} "
+                f"{'function' if refused == 1 else 'functions'} could be rewritten "
+                f"({before_calls:,} disagreeing {'call' if before_calls == 1 else 'calls'} left).")
+    if after_calls == 0 and before_calls > 0:
+        return (f"All {before_calls:,} additional {'call now agrees' if before_calls == 1 else 'calls now agree'} "
+                f"(0 disagreeing calls left; {rewritten:,} {'function' if rewritten == 1 else 'functions'} rewritten).")
+    if agreed_calls > 0:
+        return (f"{agreed_calls:,} additional {'call now agrees' if agreed_calls == 1 else 'calls now agree'} "
+                f"({before_calls:,} → {after_calls:,} left in {after_functions:,} "
+                f"{'function' if after_functions == 1 else 'functions'}; "
+                f"{rewritten:,} {'function' if rewritten == 1 else 'functions'} rewritten).")
+    return (f"0 additional calls agree after rebuilding "
+            f"({after_calls:,} disagreeing {'call' if after_calls == 1 else 'calls'} left in {after_functions:,} "
+            f"{'function' if after_functions == 1 else 'functions'}; "
+            f"{rewritten:,} {'function' if rewritten == 1 else 'functions'} rewritten).")
+
+
 def fix(net, slug: str, log=print) -> dict:
-    """Put right every callee the last WebAssembly build lists, judged: {"callees", "kept", "refused"}."""
+    """Put right every callee the last WebAssembly build lists, judged, then rebuild to recount."""
+    from .wasm import build as wasm_build
+    from .wasm import calls as wasm_calls
     from .wasm import play
     with net.progress.view():
         proj = net.project_row(slug)
         if not net.is_rom(proj):
             raise NetworkError("Disagreeing calls are put right in projects decompdecomp split from a ROM, which the "
                                "WebAssembly build is made from.")
-        repo = play.game(net, slug)[0]
+        repo, cfg, rom = play.game(net, slug)
         path = repo / "port" / "wasm" / "build" / "calls.json"
         if not path.is_file():
             raise NetworkError("Build the game for the browser first (Play in browser or an export): its build lists "
@@ -275,6 +303,8 @@ def fix(net, slug: str, log=print) -> dict:
         rows = {r["name"]: r for r in store.all(
             "SELECT * FROM functions WHERE project_id=? AND status='matched' AND gone_mark IS NULL", proj["id"])}
         units = net._unit_contexts(proj["id"])
+    before_calls = sum(len(v) for v in found.values())
+    before_functions = len(found)
     contexts: dict = {}
 
     def header(fn) -> str:
@@ -331,19 +361,49 @@ def fix(net, slug: str, log=print) -> dict:
     done = _keep(net, proj, rows, kept)
     names = {r["id"]: r["name"] for r in rows.values()}
     behind_names = sorted(names[i] for i in behind if names[i] in done)
-    for name in behind_names:  # still listed until the next build reads them
-        refused[name] = "rewritten behind #ifdef PORT (the console keeps its C); build again to count it"
+    kept_refused = {n: w for n, w in sorted(refused.items()) if n not in behind_names}
     calls = sum(sum(plans[n]["kinds"].values()) for n in done)
-    log(f"{len(done)} functions now agree with their callers ({calls} of the listed calls"
-        + (f", {len(behind_names)} behind #ifdef PORT" if behind_names else "") + "); "
-        f"{len(refused) - len(behind_names)} kept their C" + (": " + "; ".join(f"{n} ({w})" for n, w in sorted(refused.items()) if n not in behind_names)[:900]
-                                          if len(refused) > len(behind_names) else "")
-        + ". Build again (Play in browser or an export) to see the calls left.")
-    from .wasm import calls as wasm_calls
-    # what the next report lists beside each disagreeing function, so the ones left can be fixed another way
-    (path.parent / wasm_calls.REFUSED).write_text(json.dumps(dict(sorted(refused.items())), indent=1), encoding="utf-8")
-    return {"callees": len(plans), "kept": done, "calls": calls, "behind_port": behind_names,
-            "refused": [{"function": n, "why": w} for n, w in sorted(refused.items()) if n not in behind_names]}
+    log(f"Rewrote {len(done):,} {'function' if len(done) == 1 else 'functions'}"
+        + (f" ({len(behind_names):,} behind #ifdef PORT)" if behind_names else "")
+        + f"; {len(kept_refused):,} kept their C.")
+    # Save refusal reasons before rebuilding so the drawer stays accurate even if the rebuild fails or is cancelled.
+    pre_refused = dict(kept_refused)
+    for name in behind_names:
+        pre_refused[name] = "rewritten behind #ifdef PORT (the console keeps its C); build again to count it"
+    (path.parent / wasm_calls.REFUSED).write_text(json.dumps(dict(sorted(pre_refused.items())), indent=1),
+                                                  encoding="utf-8")
+    rebuilt = False
+    after_calls, after_functions = before_calls, before_functions
+    if done:
+        log("Saving rewritten functions…")
+        net.progress.sync(slug, force=True)
+        log("Rebuilding to count the calls that now agree…")
+        wasm_build.build(repo, console=cfg.get("platform", "n64"), log=log, runtime_image=rom,
+                         **play.inputs(net, slug, log))
+        rebuilt = True
+        # The rebuild has read the #ifdef PORT rewrites, so only truly refused functions remain in REFUSED.
+        (path.parent / wasm_calls.REFUSED).write_text(json.dumps(kept_refused, indent=1), encoding="utf-8")
+        after = wasm_calls.load(path.parent) or {"calls": 0, "functions": 0}
+        after_calls, after_functions = after["calls"], after["functions"]
+    agreed_calls = max(0, before_calls - after_calls) if rebuilt else 0
+    summary = _summary(agreed_calls, before_calls, after_calls, after_functions,
+                       len(done), len(kept_refused), rebuilt=rebuilt)
+    log(summary)
+    if kept_refused:
+        log("Click the calls count above to see why each remaining function kept its C.")
+    return {
+        "callees": len(plans),
+        "kept": done,
+        "calls": calls,
+        "behind_port": behind_names,
+        "refused": [{"function": n, "why": w} for n, w in kept_refused.items()],
+        "rebuilt": rebuilt,
+        "before_calls": before_calls,
+        "after_calls": after_calls,
+        "after_functions": after_functions,
+        "agreed_calls": agreed_calls,
+        "summary": summary,
+    }
 
 
 def _behind_port(net, proj, rows, moved: dict[int, str], header, refused: dict[str, str], log) -> dict[int, str]:

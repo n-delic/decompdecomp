@@ -680,5 +680,12 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
    assert.ok(step.detail.includes(step.drawer.label),'the count is part of the sentence, so it can be the button');
    step.drawer.open();
    assert.match(t.c.drawer.title,/1 functions their callers disagree with/);}
+  {const t=setup();t.c.S.tab='porting';let reloaded=0;
+   const summary='142 additional calls now agree (476 → 334 left in 210 functions; 87 functions rewritten).';
+   t.c.followJob=async()=>({summary,agreed_calls:142,before_calls:476,after_calls:334});
+   t.c.reply=async(url)=>{if(url==='/api/fix-calls')return {job:'fc1'};reloaded++;return {...report,calls:{functions:210,calls:334,kinds:[],callees:[]}};};
+   await t.run('fixDisagreeingCalls()');
+   assert.equal(t.c.$('portFixCallsLog')._workStatus.textContent,summary,'shows clear summary of additional calls that now agree');
+   assert.ok(reloaded>=1,'reloads port readiness after rebuild');}
   console.log('Port readiness panel: closed, read, stale reply, failure, asset map, extraction, link, suspicious calls, check behaviour, recompile, renamed calls, play, runtimes, the build bar, Stop, reattaching and export passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

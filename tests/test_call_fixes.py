@@ -6,6 +6,8 @@ import pytest
 
 from decompnet.network import NetworkError
 from decompnet.port import call_fixes, pc_compile
+from decompnet.port.wasm import build as wasm_build
+from decompnet.port.wasm import calls as wasm_calls
 from decompnet.port.wasm import play
 from tests.test_port_readiness import project  # noqa: F401  (the fixture)
 
@@ -65,7 +67,21 @@ def test_each_rewrite_is_judged_and_only_matches_are_kept(project, monkeypatch, 
     monkeypatch.setattr(net, "regression_test", console)
     monkeypatch.setattr(pc_compile, "compiler", lambda log=print: ["cc"])
     monkeypatch.setattr(pc_compile, "compile_one", lambda header, source, **kw: [])
-    result = call_fixes.fix(net, "game", print)
+    synced, rebuilt = [], []
+    monkeypatch.setattr(net.progress, "sync", lambda slug, **kw: synced.append((slug, kw.get("force"))))
+    monkeypatch.setattr(play, "inputs", lambda net, slug, log=print: {})
+
+    def fake_build(repo, **kw):
+        rebuilt.append(repo)
+        # Simulate the rebuilt calls.json where both rewritten functions now agree.
+        (repo / "port" / "wasm" / "build" / "calls.json").write_text(json.dumps({}))
+        return repo / "port" / "wasm" / "build" / "game"
+
+    monkeypatch.setattr(wasm_build, "build", fake_build)
+    lines = []
+    result = call_fixes.fix(net, "game", lines.append)
+    assert synced == [("game", True)]
+    assert rebuilt == [tmp_path]
     assert judged[:2] == ["draw_hud", "helper"]  # the callees, not their callers
     assert result["kept"] == ["draw_hud", "helper"] and result["behind_port"] == ["draw_hud"] and result["calls"] == 2
     assert net._function("helper", "game")["matched_source"] == \
@@ -74,12 +90,60 @@ def test_each_rewrite_is_judged_and_only_matches_are_kept(project, monkeypatch, 
     assert net._function("draw_hud", "game")["matched_source"] == call_fixes.behind_port(
         "void draw_hud(void) {\n}", "void draw_hud(s32 arg0) {\n}")
     assert result["refused"] == []
-    # the next report lists each function still disagreeing with why its C was kept, for the Porting tab's drawer
-    from decompnet.port.wasm import calls
-    listed = {c["name"]: c for c in calls.load(build)["callees"]}
-    assert "behind #ifdef PORT" in listed["draw_hud"]["refused"]
-    assert listed["draw_hud"]["calls"] == 1 and listed["draw_hud"]["callers"] == 1
-    assert listed["helper"]["refused"] == "" and listed["helper"]["kinds"] == ["void-result"]
+    assert result["rebuilt"] is True
+    assert result["before_calls"] == 2 and result["after_calls"] == 0 and result["agreed_calls"] == 2
+    assert "All 2 additional calls now agree" in result["summary"]
+    assert not any("Build again" in line for line in lines)
+    assert wasm_calls.load_refused(build) == {}
+
+
+def test_partial_rebuild_and_no_rewrite_summaries(project, monkeypatch, tmp_path):  # noqa: F811
+    net, _ = project
+    monkeypatch.setattr(play, "game", lambda net, slug: (tmp_path, {}, None))
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET matched_source=? WHERE name='update'",
+                   ("s32 helper(char *s);\nvoid update(void) { if (helper(0)) draw_hud(1); }",))
+        db.execute("UPDATE functions SET matched_source=? WHERE name='helper'",
+                   ("void helper(void *arg0) {\n    draw_hud(arg0);\n}",))
+        # draw_hud has no trailing call and takes no result; cannot be rewritten for void-result
+        db.execute("UPDATE functions SET status='matched', matched_source=? WHERE name='draw_hud'",
+                   ("void draw_hud(s32 a) {\n    s32 x = a;\n}",))
+    build = tmp_path / "port" / "wasm" / "build"
+    build.mkdir(parents=True)
+    calls_path = build / "calls.json"
+    calls_path.write_text(json.dumps({"update": [
+        {"callee": "helper", "caller": "update", "kind": "void-result"},
+        {"callee": "draw_hud", "caller": "update", "kind": "void-result"}]}))
+    monkeypatch.setattr(net, "regression_test", lambda *a, **kw: [])
+    monkeypatch.setattr(net.progress, "sync", lambda *a, **kw: True)
+    monkeypatch.setattr(play, "inputs", lambda *a, **kw: {})
+    rebuilt = []
+
+    def fake_build(repo, **kw):
+        rebuilt.append(repo)
+        # Only helper was rewritten, so 1 of 2 calls remains.
+        calls_path.write_text(json.dumps({"update": [
+            {"callee": "draw_hud", "caller": "update", "kind": "void-result"}]}))
+        return build / "game"
+
+    monkeypatch.setattr(wasm_build, "build", fake_build)
+    lines = []
+    result = call_fixes.fix(net, "game", lines.append)
+    assert rebuilt == [tmp_path]
+    assert result["agreed_calls"] == 1 and result["before_calls"] == 2 and result["after_calls"] == 1
+    assert "1 additional call now agrees (2 → 1 left in 1 function; 1 function rewritten)." == result["summary"]
+    # Refused details stay in calls_refused.json for the drawer, not dumped as a wall of text in the log.
+    assert not any("draw_hud (" in line for line in lines)
+    assert "draw_hud" in wasm_calls.load_refused(build)
+
+    # Second run: nothing left can be rewritten, so no rebuild is triggered.
+    rebuilt.clear()
+    lines.clear()
+    second = call_fixes.fix(net, "game", lines.append)
+    assert rebuilt == []
+    assert second["rebuilt"] is False and second["agreed_calls"] == 0
+    assert second["summary"].startswith("0 additional calls agree")
+    assert not any("Build again" in line for line in lines)
 
 
 def test_callers_types_are_read_as_the_callees_file_names_them():

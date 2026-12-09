@@ -1842,12 +1842,16 @@ async function fixDisagreeingCalls() {
   log.hidden = false; log._showJobProgress = true;
   showJobError(log, "");
   const finish = beginWork(log, "Making functions agree with their callers", [$("portFixCalls"), $("portReload")], "Done.");
+  let result = null;
   try {
     const { job } = await api("/api/fix-calls", { method: "POST", body: { slug } });
-    await followJob(job, log, null, () => S.slug === slug);
+    result = await followJob(job, log, null, () => S.slug === slug);
   } catch (error) {
     showJobError(log, error.message);
   } finally { finish(); }
+  if (result?.summary && log._workStatus && log._workStatus.dataset.state === "done") {
+    log._workStatus.textContent = result.summary;
+  }
   if (S.slug === slug) loadPortReadiness();
 }
 
