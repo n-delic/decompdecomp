@@ -220,7 +220,8 @@ function reportLink() {
   const st = S.st || {};
   const body = ["**What happened?**", "", "", "**What did you expect?**", "", "", "**What were you doing?** (which game's platform, which screen)", "", "",
     "---", versionLine(st),
-    "Paste the copied report here (decompdecomp put it on your clipboard when you clicked Report a problem)."].join("\n");
+    "Paste the copied report here (decompdecomp put it on your clipboard when you clicked Report a problem).",
+    "If it crashed or hung: drag the logs zip decompdecomp showed you here (or run `decomp diagnostics`)."].join("\n");
   $("reportLink").href = `${ISSUES_URL}?body=${encodeURIComponent(body)}`;
 }
 $("reportLink").addEventListener("click", () => {
@@ -228,6 +229,10 @@ $("reportLink").addEventListener("click", () => {
   copyText(log.then((text) => bugReport([`Page: ${location.hash || "#/"}`], text))).then((ok) => toast(ok
     ? "A new issue opens in your browser. A report is on your clipboard: paste it into the issue."
     : "A new issue opens in your browser. The report couldn't be copied: the log is at Settings → This computer."));
+  // the logs, zipped, are what a crash or hang report needs: shown in the file manager to drag into the issue
+  api("/api/diagnostics", { method: "POST" }).then((r) => toast(r.shown
+    ? "Your logs are zipped (no keys, no personal folder names). Drag the zip that just appeared into the issue."
+    : `Your logs are zipped at ${esc(r.path)}. Attach that file to the issue.`)).catch(() => {});
 });
 
 /* ------------------------------------------------------------------ the notification centre

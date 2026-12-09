@@ -185,6 +185,8 @@ def run(args) -> int:
     log.info("%s %s starting (%s)", edition.NAME, build_info.label(), sys.executable)
     from . import gc_tuning
     gc_tuning.install(log)
+    from . import diagnostics
+    diagnostics.install(internal, log)  # hard crashes, and every thread's stack on SIGUSR1, for `decomp diagnostics`
     if why := native_library.unavailable(native_library.package_folder()):
         log.info("the repair library is not compiled here: %s", why)
     from .. import spawner
@@ -626,6 +628,23 @@ def stop(args) -> int:
     return 1
 
 
+def diagnostics_cmd(args) -> int:
+    """Zip the logs for a bug report. Works with the app running, hung or not running at all: a hung app is first
+    asked (SIGUSR1) for every thread's stack, which is what shows where it is stuck."""
+    from . import diagnostics
+    internal = home_dir() / ".decomp"
+    running = _state(internal / "server.json")
+    pid = (running or {}).get("pid") or _hung_app(internal) or 0
+    if pid and diagnostics.dump_running(int(pid), internal):
+        print(f"asked the running app (pid {pid}) for its thread stacks")
+    path = diagnostics.bundle(internal, stacks=False)
+    print(f"Wrote {path}\nAttach it to a new issue at https://github.com/RetroReversing/decompdecomp/issues/new "
+          f"(it holds no API keys, and your home folder and name are removed).")
+    if not getattr(args, "no_open", False):
+        diagnostics.reveal(path)
+    return 0
+
+
 IMPORT_POLL_SECONDS = 0.5
 
 
@@ -1044,6 +1063,8 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--port", type=int, default=argparse.SUPPRESS, help=f"localhost port (default: {edition.FIRST_PORT})")
     sub.add_parser("setup", help="install the compilers and tools this computer needs")
     sub.add_parser("stop", help="quit the running app (and every helper it started)")
+    dg = sub.add_parser("diagnostics", help="zip the recent logs for a bug report (works when the app crashed or hangs)")
+    dg.add_argument("--no-open", action="store_true", help="don't show the zip in the file manager")
     sub.add_parser("shortcut", help="add decompdecomp to your apps menu")
     im = sub.add_parser("import", help="make a project of a game you own (the running app imports it)")
     im.add_argument("path", help="the game: a ROM, a disc image, or a PC game's folder")
@@ -1129,7 +1150,7 @@ def main(argv: list[str] | None = None) -> int:
     from .. import limits
     limits.raise_open_file_limit()
     limits.no_core_dumps()
-    return {"setup": setup, "stop": stop, "shortcut": shortcut, "update": update_cmd, "import": import_cmd,
+    return {"setup": setup, "stop": stop, "diagnostics": diagnostics_cmd, "shortcut": shortcut, "update": update_cmd, "import": import_cmd,
             "agents": agents_cmd, "commit": repository_cmd, "push": repository_cmd,
             "pull": pull_cmd, "sync": sync_cmd, "auto-commit": auto_commit_cmd, "room": room_cmd,
             "set-aside": set_aside_cmd, "boundary": boundary_cmd,

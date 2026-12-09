@@ -182,6 +182,23 @@ def register(app: App) -> None:
                          str(data.get("where", ""))[:PAGE_ERROR_CHARS], str(data.get("stack", ""))[:PAGE_STACK_CHARS]))
         return JSONResponse({"ok": True})
 
+    @mcp.custom_route("/api/diagnostics", methods=["POST"])
+    async def api_diagnostics(request: Request) -> Response:
+        """Zip the recent logs for a bug report and show the zip in the file manager: {path, shown}."""
+        if (bad := guard(request, write=True)):
+            return bad
+        from .. import diagnostics
+
+        def make():
+            for handler in logging.getLogger().handlers:
+                handler.flush()
+            path = diagnostics.bundle(app.home)
+            return {"path": str(path), "shown": window.wanted() and diagnostics.reveal(path)}
+        try:
+            return JSONResponse(await call(make))
+        except OSError as error:
+            return fail(error)
+
     @mcp.custom_route("/api/quit", methods=["POST"])
     async def api_quit(request: Request) -> Response:
         if (bad := guard(request, write=True)):
