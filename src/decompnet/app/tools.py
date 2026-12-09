@@ -1312,7 +1312,7 @@ WORK_LANE = 32
 
 
 def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]], observe=None, reader=None,
-              choose=None) -> MCPServer:
+              choose=None, deliver=None) -> MCPServer:
     """MCP server for CLI agents. `agent_of` maps a request to (agent, project slug). `reader` (ctx, name, args) ->
     text answers every call instead, in the read-only tool process (app/tool_reader.py)."""
     if reader is None:
@@ -1395,6 +1395,14 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
                 raise ToolError(str(error)) from None
             if error:
                 raise error
+            if not checking and deliver is not None and isinstance(result, str):
+                delivered = deliver(agent, slug)
+                if delivered:
+                    result = (
+                        result
+                        + "\n\n---\nMessage from the user during this session (read and follow this):\n"
+                        + "\n\n".join(delivered)
+                    )
             return result
         lane = health_limiter if checking else read_lane if name in QUICK_TOOLS else work_limiter
         return await anyio.to_thread.run_sync(execute,limiter=lane)

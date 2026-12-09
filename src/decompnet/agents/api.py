@@ -154,6 +154,8 @@ class Api(Agent):
                     return True
                 if s.stop.is_set() or s.rotated:
                     return True
+                for user_msg in manager.consume_user_messages(s.slug, s.id):
+                    messages.append({"role": "user", "content": user_msg})
                 if compact_mode and len(messages) >= 10 and sum(_tokens(m) for m in messages) > budget * .85:
                     compact_focus(client, base, headers, model, messages, budget, manager, s, native, responses=responses)
                 for _attempt in range(API_TRIM_RETRIES):
@@ -228,6 +230,11 @@ class Api(Agent):
                         s.error = f"{model} {why}"
                         s.push("error", s.error)
                         return False
+                    if not s.stop.is_set() and (queued := manager.consume_user_messages(s.slug, s.id)):
+                        idle_replies = 0
+                        for user_msg in queued:
+                            messages.append({"role": "user", "content": user_msg})
+                        continue
                     if focused and used_tool and idle_replies < 2 and not s.stop.is_set():
                         idle_replies += 1
                         messages.append({'role':'user','content':'Continue the same focused conversation. Test the next hypothesis with tools; the app will stop you on a match or deadline.'})

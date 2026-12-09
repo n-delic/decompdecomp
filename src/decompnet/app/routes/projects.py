@@ -232,6 +232,9 @@ def register(app: App) -> None:
         return manager.transcript(slug, int(q.get('helper', 0)), int(q.get('session', 0)),
                                   int(q.get('after', 0)), int(q.get('before', 0)), whole=q.get('whole') == '1')
 
+    def p_transcript_message(slug, request, data):
+        return manager.send_user_message(slug, data.get('helper', 0), data.get('text', ''))
+
     def p_compiler_default_test(slug, request, data):
         from .. import compiler_default_test
         if data.get('action')=='nonmatches':
@@ -1993,6 +1996,7 @@ def register(app: App) -> None:
         "/api/save": (p_save, ["POST"]),
         "/api/live": (p_live, ["GET"]),
         "/api/transcript": (p_transcript, ["GET", "POST"]),
+        "/api/transcript/message": (p_transcript_message, ["POST"]),
         "/api/function": (p_function, ["GET"]),
         "/api/function-notes": (p_function_notes, ["GET"]),
         "/api/diff": (lambda s, r, d: net.function_diff(s, r.query_params.get("name", ""),

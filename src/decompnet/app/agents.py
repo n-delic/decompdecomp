@@ -176,6 +176,10 @@ SCHEMA = (
     "CREATE INDEX IF NOT EXISTS idx_helper_sessions_handoff ON helper_sessions(helper_id,project,id)",
     "CREATE INDEX IF NOT EXISTS idx_helper_sessions_model ON helper_sessions(project, model)",
     "CREATE INDEX IF NOT EXISTS idx_helper_sessions_worker ON helper_sessions(helper_id,agent,ended_at)",
+    """CREATE TABLE IF NOT EXISTS helper_user_messages(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, helper_id TEXT NOT NULL, project TEXT NOT NULL,
+      created_at REAL NOT NULL, text TEXT NOT NULL, delivered_at REAL)""",
+    "CREATE INDEX IF NOT EXISTS idx_helper_user_messages_pending ON helper_user_messages(helper_id, project, delivered_at, id)",
 )
 TOKEN_KINDS = ("input", "output", "cache_read", "cache_write")  # what agents report, as `usage` items say it
 # A model spinning on a project: in the last SPIN_WINDOW its helpers compiled at least SPIN_COMPILES times, and either
@@ -478,7 +482,7 @@ class Session:
         prior = self.feed[-1] if self.feed else None
         if kind == 'info' and prior and prior['type'] == kind and prior['text'] == text:
             return  # Avoid repeating the same status in the feed, transcript and file log.
-        if self.record and kind in ("text", "think", "error", "info", "termination"):
+        if self.record and kind in ("text", "think", "error", "info", "termination", "user_message"):
             self.record(kind, text)
         self.seq += 1
         self.feed.append({"seq": self.seq, "t": time.time(), "type": kind, "text": text[:FEED_TEXT]})
@@ -644,6 +648,7 @@ class Manager:
         self.assignments: dict[int, str] = {}  # agent id -> project slug
         self._lock = threading.RLock()
         self._model_change_lock = threading.Lock()
+        self._pending_user_helpers: set[tuple[str, str]] = set()
         net.on_external_match = self.matched_elsewhere
         # Bound only short local connection probes, never the number of running agents.
         self._tool_startup_slots = threading.BoundedSemaphore(8)
@@ -683,6 +688,8 @@ class Manager:
         with net.store.tx() as db:
             db.execute("UPDATE helper_sessions SET ended_at=?, outcome='interrupted' WHERE ended_at IS NULL",
                        (time.time(),))
+            for row in db.execute("SELECT DISTINCT project, helper_id FROM helper_user_messages WHERE delivered_at IS NULL"):
+                self._pending_user_helpers.add((str(row[0]), str(row[1])))
         from .session_storage import prepare as session_store
         for store, projects in net.project_stores():
             if store is net.store:continue
@@ -1220,6 +1227,9 @@ class Manager:
                 self.transcripts.clear_helper(sid,session.slug,session.agent_name)
             db.execute("DELETE FROM helpers WHERE id=?", (sid,))
             db.execute("DELETE FROM settings WHERE key=?", ("helper-conversation:" + sid,))
+            db.execute("DELETE FROM helper_user_messages WHERE helper_id=?", (sid,))
+        if session is not None and hasattr(self, "_pending_user_helpers"):
+            self._pending_user_helpers.discard((session.slug, sid))
         self.sessions.pop(sid, None)
 
     def remove_paused(self, slug: str) -> int:
@@ -2022,8 +2032,103 @@ class Manager:
             if session.proc is not None:
                 _terminate(session.proc)
 
+    def send_user_message(self, slug: str, helper_id: int | str, text: str) -> dict:
+        """Queue a user message for a helper and record it in the transcript immediately."""
+        body = (text or "").strip()
+        if not body:
+            raise NetworkError("Enter a message to send.")
+        if len(body) > 20000:
+            raise NetworkError("Message is too long (maximum 20,000 characters).")
+        sid = str(helper_id)
+        with self._lock:
+            live = self.sessions.get(sid)
+            if live is not None and live.slug != slug:
+                live = None
+            row = self.net.store.one("SELECT id, project, state, label, kind, model FROM helpers WHERE id=? AND project=?",
+                                     sid, slug)
+            if live is None and row is None:
+                raise NetworkError("Helper not found for this project.")
+            now = time.time()
+            with self.net.store.tx() as db:
+                db.execute(
+                    "INSERT INTO helper_user_messages(helper_id, project, created_at, text, delivered_at) VALUES(?,?,?,?,NULL)",
+                    (sid, slug, now, body),
+                )
+                pending = db.execute(
+                    "SELECT COUNT(*) FROM helper_user_messages WHERE helper_id=? AND project=? AND delivered_at IS NULL",
+                    (sid, slug),
+                ).fetchone()[0]
+            self._pending_user_helpers.add((slug, sid))
+            state = live.state if live is not None else (row["state"] if row else "stopped")
+            if live is not None and live.record:
+                live.push("user_message", body)
+            else:
+                store = self.net.project_store(slug)
+                latest = store.one(
+                    "SELECT id FROM helper_sessions WHERE project=? AND helper_id=? ORDER BY id DESC LIMIT 1",
+                    slug, int(sid) if sid.isdigit() else sid,
+                )
+                if latest:
+                    self.transcripts.append(latest["id"], "user_message", body, helper=sid, project=slug, buffered=False)
+        return {
+            "ok": True,
+            "helper": sid,
+            "state": state,
+            "delivery": "live" if state == "working" else "queued",
+            "pending": pending,
+            "created_at": now,
+            "text": body,
+        }
+
+    def pending_user_message_count(self, slug: str, helper_id: int | str) -> int:
+        sid = str(helper_id)
+        pending_set = getattr(self, "_pending_user_helpers", None)
+        if not pending_set or (slug, sid) not in pending_set:
+            return 0
+        row = self.net.store.one(
+            "SELECT COUNT(*) AS n FROM helper_user_messages WHERE helper_id=? AND project=? AND delivered_at IS NULL",
+            sid, slug,
+        )
+        count = int(row["n"]) if row else 0
+        if not count:
+            pending_set.discard((slug, sid))
+        return count
+
+    def consume_user_messages(self, slug: str, helper_id: int | str) -> list[str]:
+        """Atomically pop all undelivered user messages for a helper."""
+        sid = str(helper_id)
+        pending_set = getattr(self, "_pending_user_helpers", None)
+        if not pending_set or (slug, sid) not in pending_set:
+            return []
+        with self._lock:
+            if (slug, sid) not in pending_set:
+                return []
+            with self.net.store.tx() as db:
+                rows = db.execute(
+                    "SELECT id, text FROM helper_user_messages WHERE helper_id=? AND project=? AND delivered_at IS NULL ORDER BY id",
+                    (sid, slug),
+                ).fetchall()
+                if rows:
+                    now = time.time()
+                    ids = [r[0] for r in rows]
+                    db.executemany("UPDATE helper_user_messages SET delivered_at=? WHERE id=?",
+                                   [(now, mid) for mid in ids])
+            pending_set.discard((slug, sid))
+            return [str(r[1]) for r in rows]
+
+    def deliver_user_messages(self, agent, slug: str) -> list[str]:
+        """Deliver queued user messages to a CLI helper on its next MCP tool call."""
+        for session in list(self.sessions.values()):
+            if session.agent_name == agent.name and session.slug == slug:
+                return self.consume_user_messages(slug, session.id)
+        return []
+
     def transcript(self, slug, helper, session=0, after=0, before=0, whole=False):
         result = self.transcripts.read(slug, helper, session, after, before, whole=whole)
+        sid = str(helper)
+        live_helper = self.sessions.get(sid)
+        if live_helper is not None and live_helper.slug != slug:
+            live_helper = None
         for live in list(self.sessions.values()):
             if result['session'] and live.slug == slug and live.session_id == result['session']['id'] and live.record:
                 for key in TOKEN_KINDS:
@@ -2034,6 +2139,13 @@ class Manager:
         if result.get('session'):
             from .session_efficiency import for_sessions
             result['efficiency']=for_sessions(self.net,[result['session']],project=slug) if result['session']['ended_at'] else []
+        helper_row = None if live_helper is not None else self.net.store.one(
+            "SELECT state, label, kind, model FROM helpers WHERE id=? AND project=?", sid, slug)
+        result['helper_state'] = live_helper.state if live_helper is not None else (helper_row['state'] if helper_row else '')
+        result['helper_label'] = live_helper.label if live_helper is not None else (helper_row['label'] if helper_row else '')
+        result['helper_kind'] = live_helper.kind if live_helper is not None else (helper_row['kind'] if helper_row else '')
+        result['helper_model'] = live_helper.model if live_helper is not None else (helper_row['model'] if helper_row else '')
+        result['pending_messages'] = self.pending_user_message_count(slug, sid)
         return result
 
     def _session_end(self, s: Session, row: int, agent, began: float, outcome: str) -> None:
@@ -2111,6 +2223,12 @@ class Manager:
         s.startup_context = '\n\n'.join(parts)
 
     def prompt(self, s: Session) -> str:
+        text = self._build_prompt(s)
+        if not agents.get(s.kind).uses_endpoints and (pending := self.consume_user_messages(s.slug, s.id)):
+            text += "\n\nMessages from the user (read and follow these first):\n" + "\n\n".join(pending)
+        return text
+
+    def _build_prompt(self, s: Session) -> str:
         from . import automatic_assignment, focused_agents
         from .session_handoffs import previous
         if s.options.get("task")=="assets":
@@ -2243,6 +2361,8 @@ class Manager:
         prompt += handoff(s)
         if s.options.get('resume_conversation') and k.focus_resume:
             prompt += '\nResume this conversation after interruption. Continue from saved context, checking current state first.\n'
+        if pending := self.consume_user_messages(s.slug, s.id):
+            prompt += "\n\nMessages from the user (read and follow these first):\n" + "\n\n".join(pending)
         if s.tool_handshake_required:
             prompt += '\nFirst call project_info(detail=false) to confirm tools in this CLI session, before editing. If unavailable, end immediately and report the connection failure. The app will retry once.'
         try:

@@ -323,7 +323,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         net.project_activity.touch(slug)
         return f"Now working on {slug}. Call project_info next; the tool list now matches this project."
 
-    mcp = tools.build_mcp(net, agent_of, observe=manager.record_agent, choose=choose_project)
+    mcp = tools.build_mcp(net, agent_of, observe=manager.record_agent, choose=choose_project,
+                          deliver=manager.deliver_user_messages)
     # Read-only tools answered outside this process: by the gateway itself (gateway/src/native.rs) and the reader
     # process (app/tool_reader.py). Both learn which helper works which project, and report what they answered.
     served_elsewhere = [side for side in (gateway, reader) if side is not None]

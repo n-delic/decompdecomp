@@ -15,16 +15,27 @@ class Element {
 }
 const button = new Element('button'), body = new Element('body');
 let copied;
-const long = '<script>doNotRun()</script>' + 'full prompt '.repeat(1000), requests = [];
+const long = '<script>doNotRun()</script>' + 'full prompt '.repeat(1000), requests = [], sentMessages = [];
 const row = (id) => ({id, started_at: id, model: 'test', kind: 'codex', outcome: '', tokens: 500, input_tokens: 100,
   output_tokens: 20, cache_read_tokens: 380, cache_write_tokens: 0, usd: 0});
 const source = fs.readFileSync(path.join(__dirname, '../src/decompnet/app/static/js/transcripts.js'), 'utf8');
 const context = { S: {logFor: '7', slug: 'demo'}, document: {body, createElement: (tag) => new Element(tag)},
   $: () => button, clock: (n) => String(n), beginWork: () => () => {}, esc: (s) => s, toast: (s) => { throw Error(s); },
-  copyText: async text => { copied = await text; return true; }, money: () => '$0', api: async (url) => {
-    requests.push(url); const q = new URL(url, 'http://test').searchParams;
+  copyText: async text => { copied = await text; return true; }, money: () => '$0', api: async (url, opts) => {
+    requests.push(url);
+    if (url === '/api/transcript/message') {
+      sentMessages.push(opts.body);
+      return {ok: true, helper: String(opts.body.helper), state: 'working', delivery: 'live', pending: 1, created_at: 5, text: opts.body.text};
+    }
+    const q = new URL(url, 'http://test').searchParams;
     const id = Number(q.get('session')) || 60, before = Number(q.get('before'));
     const sessions = Array.from({length: 30}, (_, i) => row((before ? 30 : 60) - i));
+    if(id===11) return {sessions,session:row(id),helper_state:'working',helper_label:'Codex',helper_model:'gpt-5',pending_messages:1,more:false,events:[
+      {id:1,kind:'text',text:'Choose **(a)** or **(b)**'},
+      {id:2,kind:'user_message',text:'Try **(b)** with `START`'},
+      {id:3,kind:'think',text:'Thinking about **option b**'},
+      {id:4,kind:'info',text:'session 1 started'}
+    ].map(e=>({...e,created_at:1}))};
     if(id===10) return {sessions,session:row(id),more:false,events:[
       {id:1,kind:'usage',text:'{"output":124,"coverage":"partial"}'},
       {id:2,kind:'text',text:'Working'},
@@ -132,7 +143,7 @@ vm.runInContext(source.slice(source.indexOf('$("helperTranscript").onclick =')),
   assert.match(events.children[0].children[0].children[0].textContent,/topic="first"/);
   assert.equal(events.children[0].children.at(-1).children[0].children[0].textContent,'Response · error');
   assert.match(events.children[1].children.at(-1).children[1].innerHTML,/Second response/);
-  assert.equal(dialog.querySelector('[data-event-count]').textContent,'4 events loaded');
+  assert.equal(dialog.querySelector('[data-event-count]').textContent,'4 events');
   select.value='7';await select.onchange();
   assert.equal(events.children.length,3); // ambiguous legacy calls stay separate
   const title=context.transcriptToolTitle({name:'compile',arguments:{source:'<script>'+ 'x'.repeat(1000),flags:['a','b']}});
@@ -153,6 +164,25 @@ vm.runInContext(source.slice(source.indexOf('$("helperTranscript").onclick =')),
   assert(accounting.firstElementChild.textContent.includes('app only'));
   assert(accounting.firstElementChild.textContent.includes('2 updates'));
   assert(!accounting.open);
+  assert.match(events.children[1].className,/transcript-msg-assistant/);
+
+  select.value='11';await select.onchange();
+  assert.equal(events.children.length,4);
+  assert.match(events.children[0].className,/transcript-msg-assistant/);
+  assert.match(events.children[0].children[1].children[1].innerHTML,/<strong>\(a\)<\/strong>/);
+  assert.match(events.children[1].className,/transcript-msg-user/);
+  assert.match(events.children[1].children[1].children[1].innerHTML,/<code>START<\/code>/);
+  assert.match(events.children[2].className,/transcript-event-think/);
+  assert.match(events.children[3].className,/transcript-event-system/);
+  assert.equal(dialog.querySelector('[data-helper-status]').textContent,'Working');
+  assert.equal(dialog.querySelector('[data-pending-badge]').hidden,false);
+  assert.equal(dialog.querySelector('[data-pending-badge]').textContent,'1 queued');
+  dialog.querySelector('[data-message-input]').value = 'Please try route B';
+  await dialog.querySelector('[data-send]').onclick();
+  assert.equal(sentMessages.length, 1);
+  assert.deepEqual(sentMessages[0], {slug: 'demo', helper: '7', text: 'Please try route B'});
+  assert.equal(dialog.querySelector('[data-message-input]').value, '');
+  assert.match(dialog.querySelector('[data-send-status]').textContent, /Sent/);
   const mapped=context.transcriptMarkdown('| Line | C | Expected | Current |\n| --- | --- | --- | --- |\n| 29 | `` x = a \\| b; /* `hint` */ `` | — | `move $s4, $zero` |');
   assert(mapped.includes('<code>x = a | b; /* `hint` */</code>'));
   assert.equal((mapped.match(/<td>/g)||[]).length,4);
