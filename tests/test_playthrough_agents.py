@@ -295,3 +295,53 @@ def test_capture_playthrough_frames_returns_inline_mcp_image(project, monkeypatc
     assert result.content[1].type == "image"
     assert result.content[1].mime_type == "image/png"
     assert base64.b64decode(result.content[1].data) == png_bytes
+
+
+def test_from_vi_tile_labels_600_char_notes_and_visual_issues(project):
+    from pathlib import Path
+
+    from decompnet.port import screenshot_sheet
+
+    net = project
+    proj = net.project_row("game")
+    agent = start(net, "player")
+
+    # 600-char notes keep longer factual findings intact without clipping at 300 chars.
+    long_note = " ".join(f"fact{i}=ok" for i in range(45))
+    assert 350 < len(long_note) < 600
+    playthrough_agents.save_note(net, agent, "game", long_note)
+    assert playthrough.read(net, "game")["notes"][0] == long_note
+
+    # from_vi passes from_seconds to capture_fn and labels each tile's VI.
+    seen = {}
+
+    def fake_capture(_net, _slug, *, count, interval, cols, inputs, from_seconds=0.0, log=print):
+        seen.update(from_seconds=from_seconds, count=count, interval=interval)
+        out = screenshot_sheet.folder(Path(proj["root"])) / "sheet.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"\x89PNG\r\n\x1a\nbug-frame")
+        return {"tiles": count, "cols": cols, "rows": 2, "width": 640, "height": 480}
+
+    txt = playthrough_agents.capture_frames(
+        net, agent, "game", inputs="900:A,930:", count=4, interval=3.0, cols=2, from_vi=1800, capture_fn=fake_capture
+    )
+    assert seen["from_seconds"] == 30.0
+    assert "starting after VI 1800" in txt
+    assert "tile 1 ≈ VI 1980 (33.0s)" in txt
+
+    # report_visual_issue saves structured issue + preserves sheet.png snapshot.
+    msg = playthrough_agents.report_issue(
+        net,
+        agent,
+        "game",
+        "Garbled logo palette",
+        "THQ logo background shows wrong green palette tint on frame 4.",
+        1920,
+        severity="high",
+    )
+    assert "Logged visual issue `Garbled logo palette` at VI 1920 [high]" in msg
+    assert "issue_vi1920.png" in msg
+    saved = playthrough.read(net, "game")
+    assert len(saved["issues"]) == 1
+    assert (playthrough.folder(Path(proj["root"])) / "issue_vi1920.png").is_file()
+    assert "Reported visual issues:" in playthrough_agents.get(net, "game")

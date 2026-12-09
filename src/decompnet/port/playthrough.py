@@ -14,8 +14,10 @@ import json
 import math
 import os
 import re
+import shutil
 import struct
 import tempfile
+import time
 from pathlib import Path
 
 from ..app import globals_view
@@ -64,11 +66,11 @@ def _project(net, slug: str):
 
 
 def read(net, slug: str) -> dict:
-    """Read the saved playthrough script, milestones, and persistent notes for a project."""
+    """Read the saved playthrough script, milestones, persistent notes, and visual issues for a project."""
     with net.progress.view():
         proj = _project(net, slug)
     path = script_file(Path(proj["root"]))
-    default = {"inputs": "", "target": "port", "milestones": [], "notes": [], "complete": False}
+    default = {"inputs": "", "target": "port", "milestones": [], "notes": [], "issues": [], "complete": False}
     if not path.is_file():
         return default
     try:
@@ -80,6 +82,7 @@ def read(net, slug: str) -> dict:
             "target": str(data.get("target") or "port"),
             "milestones": list(data.get("milestones") or []),
             "notes": [str(n) for n in (data.get("notes") or []) if str(n).strip()],
+            "issues": [i for i in (data.get("issues") or []) if isinstance(i, dict)],
             "complete": bool(data.get("complete", False)),
         }
     except (OSError, ValueError):
@@ -99,17 +102,25 @@ def store(net, slug: str, data: dict) -> dict:
 
 
 def reset(net, slug: str) -> dict:
-    """Clear the saved playthrough script, milestones, and notes."""
+    """Clear the saved playthrough script, milestones, notes, and visual issues."""
     with net.progress.view():
         proj = _project(net, slug)
     path = script_file(Path(proj["root"]))
     path.unlink(missing_ok=True)
-    return {"inputs": "", "target": "port", "milestones": [], "notes": [], "complete": False}
+    return {"inputs": "", "target": "port", "milestones": [], "notes": [], "issues": [], "complete": False}
+
+
+def _trim_text(text: str, limit: int) -> str:
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return (cut if len(cut) >= limit // 2 else clean[:limit - 1]) + "…"
 
 
 def add_note(net, slug: str, note: str) -> dict:
     """Persist a concise playthrough finding (controls, menu timings, RAM states) across context compaction."""
-    text = " ".join(str(note or "").split())[:300]
+    text = _trim_text(note, 600)
     if len(text) < 5:
         raise NetworkError("Write a concise factual note (at least 5 characters).")
     saved = read(net, slug)
@@ -117,6 +128,66 @@ def add_note(net, slug: str, note: str) -> dict:
     notes.append(text)
     saved["notes"] = notes[-40:]
     return store(net, slug, saved)
+
+
+VALID_SEVERITIES = frozenset({"low", "medium", "high"})
+
+
+def add_visual_issue(
+    net,
+    slug: str,
+    title: str,
+    description: str,
+    vi: int,
+    inputs: str = "",
+    severity: str = "medium",
+) -> dict:
+    """Record a potential rendering/visual bug spotted in screenshots for future port investigation."""
+    from . import screenshot_sheet
+
+    clean_title = _trim_text(title, 120)
+    clean_desc = _trim_text(description, 600)
+    if len(clean_title) < 3 or len(clean_desc) < 8:
+        raise NetworkError("Provide a short `title` and a `description` (at least 8 characters) of the visual issue.")
+    if not isinstance(vi, int) or isinstance(vi, bool) or vi < 0 or vi > MAX_VI:
+        raise NetworkError(f"`vi` must be an integer between 0 and {MAX_VI}.")
+    sev = str(severity or "medium").strip().lower()
+    if sev not in VALID_SEVERITIES:
+        raise NetworkError("`severity` must be 'low', 'medium', or 'high'.")
+    norm_inputs = _normalize_inputs(inputs) if str(inputs or "").strip() else read(net, slug)["inputs"]
+
+    with net.progress.view():
+        proj = _project(net, slug)
+    root = Path(proj["root"])
+    snapshot_name = ""
+    sheet = screenshot_sheet.sheet_path(root)
+    if sheet is not None:
+        dest = folder(root) / f"issue_vi{vi}.png"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copy2(sheet, dest)
+            snapshot_name = dest.name
+        except OSError:
+            snapshot_name = ""
+
+    entry = {
+        "title": clean_title,
+        "description": clean_desc,
+        "vi": vi,
+        "inputs": norm_inputs,
+        "severity": sev,
+        "snapshot": snapshot_name,
+        "at": round(time.time(), 1),
+    }
+    saved = read(net, slug)
+    issues = [
+        i for i in saved.get("issues") or []
+        if not (str(i.get("title") or "").lower() == clean_title.lower() and i.get("vi") == vi)
+    ]
+    issues.append(entry)
+    saved["issues"] = issues[-50:]
+    store(net, slug, saved)
+    return {"issue": entry, "total": len(saved["issues"])}
 
 
 def infer_width(c_type: str = "", size: int = 0) -> int | str:
@@ -600,34 +671,47 @@ def capture_frames(
     count: int = 4,
     interval: float = 2.0,
     cols: int = 2,
+    from_vi: int = 0,
     *,
     capture_fn=None,
     log=print,
 ) -> dict:
-    """Capture a contact sheet PNG of frames from the port running `inputs` (defaults to saved playthrough script)."""
+    """Capture a contact sheet PNG of frames from the port running `inputs`, optionally starting at `from_vi`."""
     from . import screenshot_sheet
 
+    if not isinstance(from_vi, int) or isinstance(from_vi, bool) or from_vi < 0 or from_vi > MAX_VI:
+        raise NetworkError(f"`from_vi` must be an integer between 0 and {MAX_VI}.")
     with net.progress.view():
         proj = _project(net, slug)
     script = _normalize_inputs(inputs) if str(inputs or "").strip() else read(net, slug)["inputs"]
+    from_seconds = round(from_vi / 60.0, 2) if from_vi else 0.0
     runner = capture_fn or screenshot_sheet.capture
-    result = runner(net, slug, count=count, interval=interval, cols=cols, inputs=script, log=log)
+    kwargs = {"count": count, "interval": interval, "cols": cols, "inputs": script, "log": log}
+    if from_seconds > 0:
+        kwargs["from_seconds"] = from_seconds
+    result = runner(net, slug, **kwargs)
     png_path = screenshot_sheet.sheet_path(Path(proj["root"]))
     path_str = str(png_path) if png_path else str(screenshot_sheet.folder(Path(proj["root"])) / "sheet.png")
     tiles = result.get("tiles", count)
     width = result.get("width", 0)
     height = result.get("height", 0)
+    skip = max(0, math.floor(from_seconds / float(interval))) if from_seconds > 0 else 0
+    tile_labels = ", ".join(
+        f"tile {i + 1} ≈ VI {round((skip + i + 1) * float(interval) * 60)} ({(skip + i + 1) * float(interval):.1f}s)"
+        for i in range(tiles)
+    )
     text = (
         f"Captured {tiles} frame(s) ({result.get('cols', cols)}×{result.get('rows', 1)}, {width}×{height}px) "
-        f"every {interval}s into `{path_str}`.\n"
-        "The contact sheet PNG is attached inline (frames ordered left-to-right, top-to-bottom)."
+        f"every {interval}s" + (f" starting after VI {from_vi}" if from_vi else "") + f" into `{path_str}`.\n"
+        f"Frames (left-to-right, top-to-bottom): {tile_labels}.\n"
+        "The contact sheet PNG is attached inline."
     )
     if script:
         last_vi = max((int(part.split(":", 1)[0]) for part in script.split(",") if ":" in part), default=0)
-        covered_vi = round(tiles * float(interval) * 60)
+        covered_vi = round((skip + tiles) * float(interval) * 60)
         if last_vi > covered_vi:
             text += (
                 f"\nNote: your script has inputs up to VI {last_vi} (~{last_vi / 60:.1f}s), which is after the last "
-                f"captured frame (~{covered_vi / 60:.1f}s); increase `interval` or `count` to see frames after those inputs."
+                f"captured frame (~{covered_vi / 60:.1f}s); pass `from_vi` or increase `interval`/`count` to see frames after those inputs."
             )
     return {**result, "path": path_str, "text": text}

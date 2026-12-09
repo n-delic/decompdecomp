@@ -1606,17 +1606,21 @@ function renderPlaythrough(report) {
   const available = !!report?.playthrough_available;
   panel.hidden = !available;
   if (!available) return;
-  const pt = report.playthrough || { inputs: "", milestones: [], notes: [], complete: false };
+  const pt = report.playthrough || { inputs: "", milestones: [], notes: [], issues: [], complete: false };
   const milestones = pt.milestones || [];
   const notes = pt.notes || [];
+  const issues = pt.issues || [];
   const ctx = $("portPlaythroughContext"), list = $("portPlaythroughMilestones");
   const notesWrap = $("portPlaythroughNotesWrap"), notesList = $("portPlaythroughNotes");
+  const issuesWrap = $("portPlaythroughIssuesWrap"), issuesList = $("portPlaythroughIssues");
   const wrap = $("portPlaythroughScriptWrap"), box = $("portPlaythroughScript");
   const apply = $("portPlaythroughApply"), reset = $("portPlaythroughReset");
   if (ctx) {
-    ctx.textContent = milestones.length
-      ? `${plural(milestones.length, "verified milestone")}${pt.complete ? " · complete" : ""}`
-      : notes.length ? plural(notes.length, "saved finding") : "No verified controller script yet";
+    const parts = [];
+    if (milestones.length) parts.push(`${plural(milestones.length, "verified milestone")}${pt.complete ? " · complete" : ""}`);
+    if (issues.length) parts.push(plural(issues.length, "visual issue"));
+    if (!parts.length && notes.length) parts.push(plural(notes.length, "saved finding"));
+    ctx.textContent = parts.length ? parts.join(" · ") : "No verified controller script yet";
   }
   if (list) {
     list.hidden = !milestones.length;
@@ -1627,11 +1631,16 @@ function renderPlaythrough(report) {
     notesWrap.hidden = !notes.length;
     notesList.innerHTML = notes.map((n) => `<li>${esc(n)}</li>`).join("");
   }
+  if (issuesWrap && issuesList) {
+    issuesWrap.hidden = !issues.length;
+    issuesList.innerHTML = issues.map((iss) =>
+      `<li><span class="mono dim">VI ${esc(String(iss.vi || 0))}</span> · <span class="st">${esc(iss.severity || "medium")}</span> <b>${esc(iss.title || "")}</b> — ${esc(iss.description || "")}</li>`).join("");
+  }
   const hasScript = !!(pt.inputs && pt.inputs.trim());
   if (wrap) wrap.hidden = !hasScript;
   if (box) box.value = pt.inputs || "";
   if (apply) apply.hidden = !hasScript;
-  if (reset) reset.hidden = !hasScript && !milestones.length && !notes.length;
+  if (reset) reset.hidden = !hasScript && !milestones.length && !notes.length && !issues.length;
 }
 
 function startPlaythroughAgent() {

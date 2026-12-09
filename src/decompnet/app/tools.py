@@ -826,9 +826,11 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "record_playthrough_milestone": lambda net, agent, slug, name, inputs, vi, checks, note="", final=False,
         target="port", expansion_pak=False: _playthrough_agents().record_milestone(
             net, agent, slug, name, inputs, vi, checks, note, final, target, expansion_pak),
-    "capture_playthrough_frames": lambda net, agent, slug, inputs="", count=4, interval=2.0, cols=2:
-        _playthrough_agents().capture_frames(net, agent, slug, inputs, count, interval, cols),
+    "capture_playthrough_frames": lambda net, agent, slug, inputs="", count=4, interval=2.0, cols=2, from_vi=0:
+        _playthrough_agents().capture_frames(net, agent, slug, inputs, count, interval, cols, from_vi),
     "save_playthrough_note": lambda net, agent, slug, note: _playthrough_agents().save_note(net, agent, slug, note),
+    "report_visual_issue": lambda net, agent, slug, title, description, vi, inputs="", severity="medium":
+        _playthrough_agents().report_issue(net, agent, slug, title, description, vi, inputs, severity),
     "guess_struct": lambda net, agent, slug, function, argument="arg0": net.guess_struct(slug, function, argument),
     "redraft": lambda net, agent, slug, function, context="", **reference: _redraft(net, slug, function, context, agent, **reference),
     "compiler_map": lambda net, agent, slug, survey=False, check_ranges=False:
@@ -903,7 +905,7 @@ REPAIR_CAPTURE_TOOLS = frozenset({'compile_and_diff', 'compile_patch', 'compile_
                                  'edit_file', 'edit_context', 'redraft'})
 
 
-ROM_ONLY = {"get_dev_boot","record_dev_boot","set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_global","polish_global","release_global","get_playthrough","list_polished_globals","test_controller_script","record_playthrough_milestone","capture_playthrough_frames","save_playthrough_note","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
+ROM_ONLY = {"get_dev_boot","record_dev_boot","set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_global","polish_global","release_global","get_playthrough","list_polished_globals","test_controller_script","record_playthrough_milestone","capture_playthrough_frames","save_playthrough_note","report_visual_issue","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
             # GCC pass dumps and the standalone judge worker are ROM-mode (compiler_passes.py, score_permutations.py)
             "compiler_passes", "score_permutations", "prove_chain", "search_rom"}
 FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done", "tidy_file",
@@ -1294,7 +1296,7 @@ QUICK_TOOLS = frozenset({
     'search_repair_examples', 'get_repair_examples', 'upvote_repair_example', 'add_repair_rule',
     'add_note', 'report_repair', 'share_knowledge', 'suggest', 'tidy_done', 'claim_asset_region', 'defer_asset_region',
     'inspect_asset_region', 'report_data_region', 'report_boundary', 'suggest_boundary', 'propose_change', 'port_readiness', 'get_data_unit', 'claim_data', 'release_data',
-    'claim_global', 'release_global', 'get_playthrough', 'list_polished_globals', 'save_playthrough_note',
+    'claim_global', 'release_global', 'get_playthrough', 'list_polished_globals', 'save_playthrough_note', 'report_visual_issue',
     'claim_port_fix', 'release_port_fix', 'get_dev_boot',
 })
 # Keep handshake reads responsive when Python handles them (for example after
@@ -1830,9 +1832,9 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
 
     @tool
     async def capture_playthrough_frames(ctx: Context, inputs: str = "", count: int = 4, interval: float = 2.0,
-                                         cols: int = 2):
-        """Playthrough agents: capture a contact sheet PNG of frames from the headless port running `inputs` and return
-        the image inline so you can read menus, prompts, and gameplay directly."""
+                                         cols: int = 2, from_vi: int = 0):
+        """Playthrough agents: capture a contact sheet PNG of frames from the headless port running `inputs` (optionally
+        starting after `from_vi` to skip early logos) and return the image inline."""
         import base64
         from pathlib import Path
 
@@ -1840,7 +1842,8 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
 
         from ..port import screenshot_sheet
 
-        text = await run(ctx, "capture_playthrough_frames", inputs=inputs, count=count, interval=interval, cols=cols)
+        text = await run(ctx, "capture_playthrough_frames", inputs=inputs, count=count, interval=interval, cols=cols,
+                         from_vi=from_vi)
         items: list = [TextContent(type="text", text=text)]
         if isinstance(text, str) and text.startswith("Captured "):
             try:
@@ -1862,6 +1865,13 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
     async def save_playthrough_note(ctx: Context, note: str) -> str:
         """Playthrough agents: save a concise finding (button bits, menu timings, RAM states) across compaction."""
         return await run(ctx, "save_playthrough_note", note=note)
+
+    @tool
+    async def report_visual_issue(ctx: Context, title: str, description: str, vi: int, inputs: str = "",
+                                  severity: str = "medium") -> str:
+        """Playthrough agents: log a potential rendering/visual bug spotted in screenshots for future port debugging."""
+        return await run(ctx, "report_visual_issue", title=title, description=description, vi=vi, inputs=inputs,
+                         severity=severity)
 
     @tool
     async def claim_port_fix(ctx: Context, function: str = "") -> str:

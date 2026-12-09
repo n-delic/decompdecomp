@@ -20,7 +20,7 @@ TASK = "playthrough"
 TOOLS = frozenset({
     "project_info", "get_playthrough", "list_polished_globals",
     "test_controller_script", "record_playthrough_milestone", "capture_playthrough_frames",
-    "save_playthrough_note",
+    "save_playthrough_note", "report_visual_issue",
     "get_function", "get_callers", "get_context", "read_data",
     "resolve_addresses", "watch_in_emulator", "guide",
 })
@@ -41,8 +41,10 @@ PROMPT = (
     "buttons start being held, and an empty right-hand side like `150:` releases all buttons; valid buttons: A B Z "
     "START L R UP DOWN LEFT RIGHT CU CD CL CR, stick: SX=n SY=n where n is -80..80). Call "
     "test_controller_script(inputs, sample_vis, watch_globals, target='port') to run headless and observe exact RAM "
-    "values at each sampled VI. Optionally call capture_playthrough_frames(inputs, count=4, interval=2.0, cols=2) "
-    "to capture a contact sheet PNG of what is on screen (e.g. to inspect menus or 3D scenes).\n"
+    "values at each sampled VI. Call capture_playthrough_frames(inputs, count=4, interval=3.0, cols=2, from_vi=...) "
+    "to capture an inline contact sheet PNG (pass `from_vi` to skip early logos and inspect later scenes directly). "
+    "If you spot a potential rendering/visual bug in a screenshot (missing textures, garbled UI, wrong colors, black "
+    "screen, stretched geometry), log it with report_visual_issue(title, description, vi, severity=...) for later port debugging.\n"
     "4. Once your script reliably reaches a meaningful checkpoint (past title screen, file select, level start, "
     "objective/boss, next level, or game completion), call record_playthrough_milestone(name, inputs, vi, checks, "
     "note=..., final=...) with concrete RAM assertions (`[{{\"symbol\": \"gLevelId\", \"op\": \"==\", \"value\": 1}}]`). "
@@ -132,6 +134,10 @@ def get(net, slug: str) -> str:
         lines.append("\nSaved findings:")
         for n in saved["notes"]:
             lines.append(f"- {n}")
+    if saved.get("issues"):
+        lines.append("\nReported visual issues:")
+        for iss in saved["issues"]:
+            lines.append(f"- VI {iss.get('vi', 0)} [{iss.get('severity', 'medium')}]: **{iss.get('title', '')}** — {iss.get('description', '')}")
     return "\n".join(lines)
 
 
@@ -153,6 +159,25 @@ def save_note(net, agent, slug: str, note: str) -> str:
         _project(net, slug)
     saved = playthrough.add_note(net, slug, note)
     return f"Saved playthrough note ({len(saved['notes'])} total)."
+
+
+def report_issue(
+    net,
+    agent,
+    slug: str,
+    title: str,
+    description: str,
+    vi: int,
+    inputs: str = "",
+    severity: str = "medium",
+) -> str:
+    """Record a potential rendering/visual bug observed in a playthrough screenshot."""
+    with net.progress.view():
+        _project(net, slug)
+    res = playthrough.add_visual_issue(net, slug, title, description, vi, inputs=inputs, severity=severity)
+    iss = res["issue"]
+    snap = f" (saved snapshot `{iss['snapshot']}`)" if iss.get("snapshot") else ""
+    return f"Logged visual issue `{iss['title']}` at VI {iss['vi']} [{iss['severity']}]{snap} ({res['total']} total)."
 
 
 def list_globals(net, slug: str, query: str = "", limit: int = 25, polished_only: bool = False) -> str:
@@ -305,17 +330,18 @@ def capture_frames(
     count: int = 4,
     interval: float = 2.0,
     cols: int = 2,
+    from_vi: int = 0,
     *,
     capture_fn=None,
 ) -> str:
-    """Capture a contact sheet PNG of frames from the port running `inputs`."""
+    """Capture a contact sheet PNG of frames from the port running `inputs`, optionally starting after `from_vi`."""
     with net.progress.view():
         _project(net, slug)
-    key = ("frames", slug, inputs, int(count), float(interval), int(cols))
+    key = ("frames", slug, inputs, int(count), float(interval), int(cols), int(from_vi))
     res, waiting = _run_background(
         key,
         lambda: playthrough.capture_frames(
-            net, slug, inputs=inputs, count=count, interval=interval, cols=cols, capture_fn=capture_fn
+            net, slug, inputs=inputs, count=count, interval=interval, cols=cols, from_vi=from_vi, capture_fn=capture_fn
         ),
         "Still capturing screenshots: the headless port run is in progress. Call capture_playthrough_frames again shortly.",
     )

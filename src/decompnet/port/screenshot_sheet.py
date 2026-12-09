@@ -102,7 +102,7 @@ def compose_sheet(frame_paths: list[Path], out_png: Path, *, cols: int = DEFAULT
 
 
 def capture(net, slug: str, *, count: int = DEFAULT_COUNT, interval: float = DEFAULT_INTERVAL,
-            cols: int = DEFAULT_COLS, inputs: str = "", log=print) -> dict:
+            cols: int = DEFAULT_COLS, inputs: str = "", from_seconds: float = 0.0, log=print) -> dict:
     """Build (reusing cache) and run the port headless to capture a contact sheet PNG."""
     from . import frame_compare
     from .wasm import build as wasm_build
@@ -135,7 +135,10 @@ def capture(net, slug: str, *, count: int = DEFAULT_COUNT, interval: float = DEF
 
         fps = frame_compare.retraces_per_second(rom)
         every = max(1, round(settings["interval"] * fps))
-        total_seconds = max(3, math.ceil(settings["count"] * settings["interval"]) + 2)
+        start_s = max(0.0, float(from_seconds or 0.0))
+        skip = max(0, math.floor(start_s / settings["interval"]))
+        need = skip + settings["count"]
+        total_seconds = max(3, math.ceil(need * settings["interval"]) + 2)
 
         env = {
             **os.environ,
@@ -163,9 +166,10 @@ def capture(net, slug: str, *, count: int = DEFAULT_COUNT, interval: float = DEF
                 captured = len(list(frames_dir.glob("frame_*.png")))
                 if captured != last_seen:
                     last_seen = captured
-                    report({"phase": f"Captured {min(captured, settings['count'])} of {settings['count']} screenshots",
-                            "step": 2, "steps": 3, "done": min(captured, settings["count"]), "total": settings["count"]})
-                if captured >= settings["count"]:
+                    shown = max(0, captured - skip)
+                    report({"phase": f"Captured {min(shown, settings['count'])} of {settings['count']} screenshots",
+                            "step": 2, "steps": 3, "done": min(shown, settings["count"]), "total": settings["count"]})
+                if captured >= need:
                     break
                 if time.monotonic() - started > total_seconds + 30:
                     break
@@ -181,7 +185,7 @@ def capture(net, slug: str, *, count: int = DEFAULT_COUNT, interval: float = DEF
         if stop.is_set():
             raise NetworkError("Stopped: no screenshot sheet was saved.")
 
-        files = sorted(frames_dir.glob("frame_*.png"))[:settings["count"]]
+        files = sorted(frames_dir.glob("frame_*.png"))[skip:need]
         if not files:
             raise NetworkError(
                 f"The port drew 0 frames in {total_seconds}s: try a longer interval/count or check the port build."
