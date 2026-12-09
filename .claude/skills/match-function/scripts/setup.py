@@ -206,8 +206,12 @@ def is_still_running(lowered):
 
 
 def is_restarting(lowered):
-    """The gateway's answer while the app restarts or is unreachable: nothing was changed, so asking again is safe."""
-    return "isn't running or is restarting" in lowered and "nothing was changed" in lowered
+    """The gateway's answer while the app restarts or is unreachable: nothing was changed, so asking again is safe.
+    Also a room project's "the room's host isn't reachable right now": the host may have taken a claim whose answer
+    timed out, so the identical call is repeated (it collects that claim) instead of tearing the session down, which
+    revoked the connection and left the function held by it for the claim's whole term."""
+    return (("isn't running or is restarting" in lowered and "nothing was changed" in lowered)
+            or "room's host isn't reachable" in lowered)
 
 
 CLAIM_HINTS = (

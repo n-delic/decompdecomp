@@ -820,6 +820,8 @@ def test_a_restarting_app_is_waited_for_and_a_refused_claim_says_what_to_do():
     gateway_text = ("decompdecomp isn't running or is restarting (connection refused). Nothing was changed. "
                     "Wait a minute, then call claim_function again.")
     assert setup.is_restarting(gateway_text.lower()) and not setup.is_still_running(gateway_text.lower())
+    # a room project's host that timed out may hold the claim already: the same call is repeated, not torn down
+    assert setup.is_restarting("the room's host isn't reachable right now; try again shortly.")
     assert "report_repair" in setup.claim_hint("Before claiming more work, call report_repair with function, case_id=3")
     assert "release_function" in setup.claim_hint("you already hold func_1; match it or release_function it first")
     assert "ask for another" in setup.claim_hint("func_2 is set aside (assembly): claim another")
