@@ -77,7 +77,10 @@ def _calls(net, slug: str) -> dict | None:
         repo = save_repository(saves.default_folder(net, slug))
     except NetworkError:
         return None
-    return calls.load(repo / "port" / "wasm" / "build")
+    proj = net._project(slug)
+    matched = {r["name"] for r in net.project_store(proj["id"]).all(
+        "SELECT name FROM functions WHERE project_id=? AND status='matched' AND gone_mark IS NULL", proj["id"])}
+    return calls.load(repo / "port" / "wasm" / "build", matched=matched)
 
 
 def _recomp(net, proj) -> dict | None:

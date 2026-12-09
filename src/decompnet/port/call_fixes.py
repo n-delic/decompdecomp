@@ -332,6 +332,152 @@ def behind_port(old: str, new: str) -> str:
     return f"#if defined(PORT) || defined(PORT_WASM)\n{new.rstrip()}\n#else\n{old.rstrip()}\n#endif"
 
 
+def _callee_prototype(callee_source: str, callee: str, caller_text: str) -> str | None:
+    """An `extern` prototype for `callee` from its actual definition, with types `caller_text` can name, or None."""
+    found = definition(callee_source, callee)
+    if found is None:
+        return None
+    ret, params, _ = found
+    local_ret = local_type(ret, caller_text)
+    if local_ret is None:
+        return None
+    local_params = []
+    for p in params:
+        if "(" in p:
+            local_params.append("void *")
+            continue
+        if "[" in p:
+            m = re.match(r"^(.*?)(\s*\[.*)$", p.strip())
+            if not m:
+                return None
+            base = local_type(_param_type(m.group(1)), caller_text)
+            local_params.append(f"{base}{m.group(2)}" if base else "void *")
+            continue
+        lt = local_type(_param_type(p), caller_text)
+        if lt is None:
+            return None
+        local_params.append(lt)
+    return f"extern {local_ret}{'' if local_ret.endswith('*') else ' '}{callee}({', '.join(local_params) or 'void'});"
+
+
+def _replace_prototype(source: str, callee: str, new_proto: str) -> str:
+    """Replace an existing declaration of `callee` in `source` with `new_proto`, or return `source` unchanged."""
+    clean = _blank(source)
+    m = re.search(rf"(?:^|[;{{}}])\s*((?:extern\s+)?[A-Za-z_][\w \t\*]*?)\b{re.escape(callee)}\s*"
+                  r"\(([^(){};]*(?:\([^(){};]*\)[^(){};]*)*)\)\s*;", clean, re.M)
+    if not m:
+        return source
+    ret = " ".join(m.group(1).replace("extern", " ").replace("static", " ").split())
+    if not ret or re.search(r"\b(?:return|else|if)\b", ret):
+        return source
+    return source[:m.start(1)] + new_proto + source[m.end():]
+
+
+def _split_call_args(clean: str, open_p: int, close_p: int) -> list[tuple[int, int]]:
+    """[(start, end), ...] of top-level comma-separated arguments inside `clean[open_p + 1:close_p]`."""
+    if not clean[open_p + 1:close_p].strip():
+        return []
+    out, depth, start = [], 0, open_p + 1
+    for i in range(open_p + 1, close_p):
+        ch = clean[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            out.append((start, i))
+            start = i + 1
+    out.append((start, close_p))
+    return out
+
+
+def _side_effect_free(arg: str) -> bool:
+    """True when dropping `arg` cannot lose a side effect (no assignment, inc/dec, or nested function call)."""
+    clean = _blank(arg)
+    if "++" in clean or "--" in clean:
+        return False
+    if re.search(r"(?<![=!<>])=(?!=)", clean):
+        return False
+    return not re.search(r"[A-Za-z_]\w*\s*\(", clean)
+
+
+def rewrite_caller(source: str, caller: str, records: list[dict], callee_sources: dict[str, str],
+                   caller_header: str = "") -> str | None:
+    """Rewrite `caller` to agree with its matched callees' real definitions: update its local prototypes, drop
+    side-effect-free extra arguments at call sites, and fix `M2C_FIELD(..., s32 *, ...)` passed to float parameters.
+    None when nothing changes."""
+    by_callee: dict[str, list[dict]] = {}
+    for r in records:
+        if r["callee"] in callee_sources:
+            by_callee.setdefault(r["callee"], []).append(r)
+    if not by_callee:
+        return None
+    out = source
+    caller_text = caller_header + "\n" + source
+    for callee, rs in sorted(by_callee.items()):
+        cdef = definition(callee_sources[callee], callee)
+        if cdef is None:
+            continue
+        declared_count = len(cdef[1])
+        kinds = {r["kind"] for r in rs}
+        if not (kinds & {"argument-type", "result-type", "extra-arguments"}):
+            continue
+        # 1. Update local prototype (or insert one when neither the file nor its header declares `callee`).
+        new_proto = _callee_prototype(callee_sources[callee], callee, caller_text)
+        if new_proto:
+            if prototype(out, callee) is not None:
+                out = _replace_prototype(out, callee, new_proto)
+            elif prototype(caller_header, callee) is None:
+                fdef = definition(out, caller)
+                if fdef is not None:
+                    line_start = out.rfind("\n", 0, fdef[2][0]) + 1
+                    out = out[:line_start] + new_proto + "\n" + out[line_start:]
+        # 2. Rewrite call sites inside `caller`'s body (right-to-left so offsets stay valid).
+        float_args = {int(r["argument"]) - 1: ("f64" if r["declared"] == "double" else "f32")
+                      for r in rs if r["kind"] == "argument-type"
+                      and r.get("declared") in ("float", "double") and r.get("passed") == "i32"
+                      and r.get("argument") is not None}
+        if "extra-arguments" not in kinds and not float_args:
+            continue
+        fdef = definition(out, caller)
+        if fdef is None:
+            continue
+        _, _, (_, _, _, body, end) = fdef
+        clean = _blank(out)
+        calls = list(re.finditer(rf"\b{re.escape(callee)}\s*\(", clean[body:end]))
+        for m in reversed(calls):
+            open_p = body + m.end() - 1
+            depth, close_p = 0, open_p
+            while close_p < end:
+                depth += clean[close_p] == "("
+                depth -= clean[close_p] == ")"
+                if depth == 0:
+                    break
+                close_p += 1
+            if depth != 0:
+                continue
+            args = _split_call_args(clean, open_p, close_p)
+            if not args:
+                continue
+            pieces = [out[s:e].strip() for s, e in args]
+            changed = False
+            if "extra-arguments" in kinds and len(pieces) > declared_count:
+                if all(_side_effect_free(a) for a in pieces[declared_count:]):
+                    pieces = pieces[:declared_count]
+                    changed = True
+            for idx, ftype in float_args.items():
+                if idx < len(pieces):
+                    updated = re.sub(r"\b(M2C_FIELD\s*\([^,]+,\s*)[su]32\s*\*", rf"\g<1>{ftype} *", pieces[idx])
+                    if updated != pieces[idx]:
+                        pieces[idx] = updated
+                        changed = True
+            if changed:
+                out = out[:open_p + 1] + ", ".join(pieces) + out[close_p:]
+                clean = _blank(out)
+                end = definition(out, caller)[2][4]
+    return out if out != source else None
+
+
 def _summary(agreed_calls: int, before_calls: int, after_calls: int, after_functions: int,
              rewritten: int, refused: int, *, rebuilt: bool) -> str:
     """One clear sentence telling the user how many additional calls now agree."""
@@ -378,8 +524,9 @@ def fix(net, slug: str, log=print) -> dict:
         rows = {r["name"]: r for r in store.all(
             "SELECT * FROM functions WHERE project_id=? AND status='matched' AND gone_mark IS NULL", proj["id"])}
         units = net._unit_contexts(proj["id"])
-    before_calls = sum(len(v) for v in found.values())
-    before_functions = len(found)
+    matched_names = set(rows)
+    before = wasm_calls.summary(found, matched=matched_names)
+    before_calls, before_functions = before["calls"], before["functions"]
     contexts: dict = {}
 
     def header(fn) -> str:
@@ -392,54 +539,119 @@ def fix(net, slug: str, log=print) -> dict:
 
     every = plan(found)
     plans = {c: p for c, p in every.items() if c in rows}
-    log(f"{sum(sum(p['kinds'].values()) for p in plans.values())} disagreeing calls to {len(plans)} functions with "
-        "matched C: rewriting each one's definition the way its callers call it, judged by the game's own compiler")
-    refused: dict[str, str] = {c: "it has no matched C to rewrite" for c in every if c not in rows}
+    log(f"{before_calls:,} disagreeing calls to {len(plans):,} functions with matched C: "
+        "rewriting callees and callers to agree, judged by the game's own compiler")
+    refused: dict[str, str] = {}
     kept: dict[int, str] = {}
-    moved: dict[int, str] = {}  # rewrites the console's compiler can't take, for the #ifdef pass
-    # the callers' prototype whole first, then only what has to change, then the trailing call's own result type
-    for whole, own_result in ((True, False), (False, False), (False, True)):
-        candidates = {}
-        for callee, p in sorted(plans.items()):
-            row = rows[callee]
-            if row["id"] in kept or (own_result and not p["takes_result"]):
+    kept_callees: set[int] = set()
+    behind_all: set[int] = set()
+
+    def live_rows() -> dict:
+        return {name: ({**r, "matched_source": kept[r["id"]]} if r["id"] in kept else r) for name, r in rows.items()}
+
+    def run_callee_pass(label_suffix: str = "") -> int:
+        live = live_rows()
+        moved: dict[int, str] = {}
+        added = 0
+        # the callers' prototype whole first, then only what has to change, then the trailing call's own result type
+        for whole, own_result in ((True, False), (False, False), (False, True)):
+            candidates = {}
+            for callee, p in sorted(plans.items()):
+                row = live[callee]
+                if row["id"] in kept_callees or (own_result and not p["takes_result"]):
+                    continue
+                passed = (min(p["passed"]), max(p["passed"])) if p["passed"] else None
+                arg_types = {idx: counts.most_common(1)[0][0] for idx, counts in p["arg_types"].items()} or None
+                result_type = p["result_types"].most_common(1)[0][0] if p["result_types"] else None
+                text = header(row) + "\n" + row["matched_source"]
+                view = _local_view(_view(live, header, callee, p["callers"]), text)
+                if own_result:
+                    view = (_trailing_type(row["matched_source"], callee, text), view[1] if view else None)
+                new = rewrite(row["matched_source"], callee, view, passed=passed, takes_result=p["takes_result"],
+                              whole=whole, arg_types=arg_types, result_type=result_type)
+                if new is None or new in candidates.values():
+                    if not whole and not own_result and callee not in refused:
+                        refused[callee] = "no rewrite states what its callers expect (a result from no trailing call, " \
+                                          "or arguments it reads that a caller leaves out)"
+                    continue
+                candidates[row["id"]] = new
+            if not candidates:
                 continue
-            passed = (min(p["passed"]), max(p["passed"])) if p["passed"] else None
-            arg_types = {idx: counts.most_common(1)[0][0] for idx, counts in p["arg_types"].items()} or None
-            result_type = p["result_types"].most_common(1)[0][0] if p["result_types"] else None
-            text = header(row) + "\n" + row["matched_source"]
-            view = _local_view(_view(rows, header, callee, p["callers"]), text)
-            if own_result:
-                view = (_trailing_type(row["matched_source"], callee, text), view[1] if view else None)
-            new = rewrite(row["matched_source"], callee, view, passed=passed, takes_result=p["takes_result"],
-                          whole=whole, arg_types=arg_types, result_type=result_type)
-            if new is None or new in candidates.values():
-                if not whole and not own_result and callee not in refused:
-                    refused[callee] = "no rewrite states what its callers expect (a result from no trailing call, " \
-                                      "or arguments it reads that a caller leaves out)"
+            judged = [r for r in rows.values() if r["id"] in candidates]
+            log(f"judging {len(judged)} rewritten definitions"
+                + (" (callers' prototypes)" if whole else
+                   " (the trailing call's result type)" if own_result else "") + label_suffix)
+            broken = dict(net.regression_test(proj, None, sources=candidates, only=judged, header_for=header))
+            for fn in judged:
+                if fn["name"] in broken:
+                    refused[fn["name"]] = f"the console build {broken[fn['name']]}"
+                    moved[fn["id"]] = candidates[fn["id"]]
+                else:
+                    kept[fn["id"]] = candidates[fn["id"]]
+                    kept_callees.add(fn["id"])
+                    refused.pop(fn["name"], None)
+                    moved.pop(fn["id"], None)
+                    added += 1
+        behind = _behind_port(net, proj, rows, moved, header, refused, log)
+        for fid, src in behind.items():
+            kept[fid] = src
+            kept_callees.add(fid)
+            behind_all.add(fid)
+            added += 1
+        return added
+
+    def run_caller_pass() -> int:
+        live = live_rows()
+        # Only rewrite callers for callees that were not already rewritten in Pass 1.
+        unfixed_callees = {c: live[c]["matched_source"] for c in plans if rows[c]["id"] not in kept_callees}
+        if not unfixed_callees:
+            return 0
+        candidates: dict[int, str] = {}
+        for caller, records in sorted(found.items()):
+            row = live.get(caller)
+            if row is None:
                 continue
-            candidates[row["id"]] = new
+            relevant = [r for r in records if r["callee"] in unfixed_callees]
+            if not relevant:
+                continue
+            new = rewrite_caller(row["matched_source"], caller, relevant, unfixed_callees, header(row))
+            if new is not None:
+                candidates[row["id"]] = new
         if not candidates:
-            continue
+            return 0
         judged = [r for r in rows.values() if r["id"] in candidates]
-        log(f"judging {len(judged)} rewritten definitions" + (" (callers' prototypes)" if whole else
-                                                              " (the trailing call's result type)" if own_result else ""))
+        log(f"judging {len(judged)} rewritten callers to match their callees' definitions")
         broken = dict(net.regression_test(proj, None, sources=candidates, only=judged, header_for=header))
+        moved: dict[int, str] = {}
+        added = 0
+        caller_refused: dict[str, str] = {}
         for fn in judged:
             if fn["name"] in broken:
-                refused[fn["name"]] = f"the console build {broken[fn['name']]}"
+                caller_refused[fn["name"]] = f"the console build {broken[fn['name']]}"
                 moved[fn["id"]] = candidates[fn["id"]]
             else:
                 kept[fn["id"]] = candidates[fn["id"]]
-                refused.pop(fn["name"], None)
-                moved.pop(fn["id"], None)
-    behind = _behind_port(net, proj, rows, moved, header, refused, log)
-    kept.update(behind)
+                added += 1
+        behind = _behind_port(net, proj, rows, moved, header, caller_refused, log)
+        for fid, src in behind.items():
+            kept[fid] = src
+            behind_all.add(fid)
+            added += 1
+        return added
+
+    # Pass 1: rewrite callees to match callers.
+    run_callee_pass()
+    # Pass 2: for remaining unfixed callees, rewrite callers to match the callee's real definition.
+    callers_rewritten = run_caller_pass()
+    # Pass 3 (cascade): if Pass 2 dropped pass-through args or updated callers, re-check newly-unlocked callees.
+    if callers_rewritten:
+        run_callee_pass(" (cascade)")
+
     done = _keep(net, proj, rows, kept)
     names = {r["id"]: r["name"] for r in rows.values()}
-    behind_names = sorted(names[i] for i in behind if names[i] in done)
+    behind_names = sorted(names[i] for i in behind_all if names[i] in done)
     kept_refused = {n: w for n, w in sorted(refused.items()) if n not in behind_names}
-    calls = sum(sum(plans[n]["kinds"].values()) for n in done)
+    calls = sum(sum(plans[n]["kinds"].values()) for n in done if n in plans)
     log(f"Rewrote {len(done):,} {'function' if len(done) == 1 else 'functions'}"
         + (f" ({len(behind_names):,} behind #ifdef PORT)" if behind_names else "")
         + f"; {len(kept_refused):,} kept their C.")
@@ -460,7 +672,7 @@ def fix(net, slug: str, log=print) -> dict:
         rebuilt = True
         # The rebuild has read the #ifdef PORT rewrites, so only truly refused functions remain in REFUSED.
         (path.parent / wasm_calls.REFUSED).write_text(json.dumps(kept_refused, indent=1), encoding="utf-8")
-        after = wasm_calls.load(path.parent) or {"calls": 0, "functions": 0}
+        after = wasm_calls.load(path.parent, matched=matched_names) or {"calls": 0, "functions": 0}
         after_calls, after_functions = after["calls"], after["functions"]
     agreed_calls = max(0, before_calls - after_calls) if rebuilt else 0
     summary = _summary(agreed_calls, before_calls, after_calls, after_functions,

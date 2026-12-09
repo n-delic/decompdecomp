@@ -218,3 +218,107 @@ def test_same_line_comment_nameless_m2c_and_targeted_type_rewrites():
     ]})
     assert p["applyToObjectsById"]["arg_types"][0][("i16", True)] == 1
     assert p["aabbOverlaps"]["result_types"]["i8"] == 1
+
+
+def test_caller_side_prototype_float_field_and_extra_arg_rewrites():
+    # 1. Caller prototype + M2C_FIELD(..., s32 *, ...) -> f32 * for float parameter (guLookAtF pattern).
+    callee_src = "void guLookAtF(float mf[4][4], float xEye, float yEye) {\n    mf[0][0] = xEye + yEye;\n}\n"
+    caller_src = (
+        "M2C_UNK guLookAtF(M2C_UNK, s32, s32);\n"
+        "void buildLookAt(void *eye, void *mtx) {\n"
+        "    guLookAtF(mtx, M2C_FIELD(eye, s32 *, 0), M2C_FIELD(eye, s32 *, 4));\n"
+        "}\n"
+    )
+    records = [
+        {"callee": "guLookAtF", "caller": "buildLookAt", "kind": "argument-type",
+         "argument": 2, "declared": "float", "passed": "i32", "unsigned": False},
+        {"callee": "guLookAtF", "caller": "buildLookAt", "kind": "argument-type",
+         "argument": 3, "declared": "float", "passed": "i32", "unsigned": False},
+    ]
+    out = call_fixes.rewrite_caller(caller_src, "buildLookAt", records, {"guLookAtF": callee_src})
+    assert "extern void guLookAtF(float[4][4], float, float);" in out
+    assert "M2C_FIELD(eye, f32 *, 0), M2C_FIELD(eye, f32 *, 4)" in out
+
+    # 2. Drop side-effect-free extra arguments at call sites, but never drop side-effectful ones.
+    sq_src = "f32 vec3LengthSq(void *vec) {\n    return 0.0f;\n}\n"
+    len_src = (
+        "extern f32 vec3LengthSq(void *, void *);\n"
+        "f32 vec3Length(void *vec, void *unusedArg) {\n"
+        "    return vec3LengthSq(vec, unusedArg);\n"
+        "}\n"
+    )
+    extra = [{"callee": "vec3LengthSq", "caller": "vec3Length", "kind": "extra-arguments",
+              "declared": 1, "passed": 2}]
+    out_len = call_fixes.rewrite_caller(len_src, "vec3Length", extra, {"vec3LengthSq": sq_src})
+    assert "extern f32 vec3LengthSq(void *);" in out_len
+    assert "return vec3LengthSq(vec);" in out_len
+
+    side_fx = (
+        "extern f32 vec3LengthSq(void *, void *);\n"
+        "f32 withFx(void *vec) {\n"
+        "    return vec3LengthSq(vec, sideEffect());\n"
+        "}\n"
+    )
+    out_fx = call_fixes.rewrite_caller(side_fx, "withFx", extra, {"vec3LengthSq": sq_src})
+    assert "vec3LengthSq(vec, sideEffect())" in out_fx  # call site untouched because of side effect
+
+
+def test_cascading_caller_then_callee_pass_and_unmatched_separation(project, monkeypatch, tmp_path):  # noqa: F811
+    net, _ = project
+    monkeypatch.setattr(play, "game", lambda net, slug: (tmp_path, {}, None))
+    # Setup a 2-step chain: update calls helper(v) (missing arg1), helper(v, unused) calls draw_hud(v, unused)
+    # where draw_hud(v) takes 1 arg and refuses callee-side expansion. Also include a call to an unmatched function.
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET matched_source=? WHERE name='update'",
+                   ("extern void helper(void *);\nvoid update(void *v) { helper(v); unmatchedFn(v); }",))
+        db.execute("UPDATE functions SET matched_source=? WHERE name='helper'",
+                   ("extern void draw_hud(void *, void *);\nvoid helper(void *v, void *unused) {\n"
+                    "    draw_hud(v, unused);\n}\n",))
+        db.execute("UPDATE functions SET status='matched', matched_source=? WHERE name='draw_hud'",
+                   ("void draw_hud(void *v) {\n}\n",))
+    build = tmp_path / "port" / "wasm" / "build"
+    build.mkdir(parents=True)
+    calls_path = build / "calls.json"
+    calls_path.write_text(json.dumps({
+        "update": [
+            {"callee": "helper", "caller": "update", "kind": "missing-arguments", "declared": 2, "passed": 1},
+            {"callee": "unmatchedFn", "caller": "update", "kind": "missing-arguments", "declared": 8, "passed": 1},
+        ],
+        "helper": [
+            {"callee": "draw_hud", "caller": "helper", "kind": "extra-arguments", "declared": 1, "passed": 2},
+        ],
+    }))
+
+    # Unmatched callees are counted separately when `matched` is passed to calls.summary/load.
+    s = wasm_calls.load(build, matched={"update", "helper", "draw_hud"})
+    assert s["calls"] == 2 and s["unmatched_calls"] == 1 and s["unmatched_callees"] == 1
+
+    # Console refuses changing draw_hud, so Pass 1 cannot expand draw_hud; Pass 2 drops `unused` in helper's call to
+    # draw_hud; Pass 3 (cascade) then drops now-unused `unused` from helper's own definition!
+    def console(proj, header, sources=None, only=None, header_for=None, progress=None):
+        return [(f["name"], "compiles but no longer matches") for f in only if f["name"] == "draw_hud"]
+
+    monkeypatch.setattr(net, "regression_test", console)
+    monkeypatch.setattr(pc_compile, "compiler", lambda log=print: ["cc"])
+    # Reject #ifdef PORT for draw_hud too so draw_hud stays unfixed and Pass 2 must fix helper instead.
+    monkeypatch.setattr(pc_compile, "compile_one",
+                        lambda header, source, **kw: [{"severity": "error"}] if "draw_hud(void *v, s32" in source else [])
+    monkeypatch.setattr(net.progress, "sync", lambda *a, **kw: True)
+    monkeypatch.setattr(play, "inputs", lambda *a, **kw: {})
+
+    def fake_build(repo, **kw):
+        # After rebuild, only the unmatched call remains.
+        calls_path.write_text(json.dumps({
+            "update": [
+                {"callee": "unmatchedFn", "caller": "update", "kind": "missing-arguments", "declared": 8, "passed": 1},
+            ],
+        }))
+        return build / "game"
+
+    monkeypatch.setattr(wasm_build, "build", fake_build)
+    result = call_fixes.fix(net, "game", lambda *a: None)
+    assert result["before_calls"] == 2 and result["after_calls"] == 0 and result["agreed_calls"] == 2
+    assert "helper" in result["kept"]
+    final_helper = net._function("helper", "game")["matched_source"]
+    assert "void helper(void *v) {" in final_helper
+    assert "draw_hud(v);" in final_helper

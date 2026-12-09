@@ -79,11 +79,26 @@ def describe(record: dict) -> str:
     return text
 
 
-def summary(found: dict, limit: int = 8, refused: dict | None = None) -> dict:
+def summary(found: dict, limit: int = 8, refused: dict | None = None, matched: set[str] | None = None) -> dict:
     """{"functions", "calls", "kinds": [{"kind", "about", "why", "calls", "functions", "examples"}], "callees":
-    [{"name", "calls", "callers", "kinds", "refused"}]} worst first. `callees` are the functions whose definitions
-    disagree with how they're called (what Make calls agree rewrites), most-called first; `refused` is why the last
-    Make calls agree kept one's C (call_fixes.fix), "" when it hasn't tried."""
+    [{"name", "calls", "callers", "kinds", "refused"}], "unmatched_calls", "unmatched_callees"} worst first.
+    `callees` are the functions whose definitions disagree with how they're called (what Make calls agree rewrites),
+    most-called first; `refused` is why the last Make calls agree kept one's C (call_fixes.fix), "" when it hasn't
+    tried. When `matched` (the project's matched function names) is given, calls to unmatched/recompiled callees are
+    counted separately (`unmatched_calls`, `unmatched_callees`) rather than mixed into matched-C disagreements."""
+    unmatched_records: list[dict] = []
+    if matched is not None:
+        filtered: dict[str, list[dict]] = {}
+        for caller, records in found.items():
+            kept = []
+            for r in records:
+                if r["callee"] in matched:
+                    kept.append(r)
+                else:
+                    unmatched_records.append(r)
+            if kept:
+                filtered[caller] = kept
+        found = filtered
     by_kind: dict[str, list[dict]] = {}
     for records in found.values():
         for r in records:
@@ -103,16 +118,18 @@ def summary(found: dict, limit: int = 8, refused: dict | None = None) -> dict:
                "kinds": sorted({r["kind"] for r in rs}), "refused": (refused or {}).get(name, "")}
               for name, rs in callees.items()]
     listed.sort(key=lambda c: (-c["calls"], c["name"]))
-    return {"functions": len(found), "calls": sum(len(v) for v in found.values()), "kinds": kinds, "callees": listed}
+    return {"functions": len(found), "calls": sum(len(v) for v in found.values()), "kinds": kinds, "callees": listed,
+            "unmatched_calls": len(unmatched_records),
+            "unmatched_callees": len({r["callee"] for r in unmatched_records})}
 
 
-def load(build: Path) -> dict | None:
+def load(build: Path, matched: set[str] | None = None) -> dict | None:
     """The last build's summary, or None when the game hasn't been built yet."""
     f = Path(build) / "calls.json"
     if not f.is_file():
         return None
     try:
-        return summary(json.loads(f.read_text(encoding="utf-8")), refused=load_refused(build))
+        return summary(json.loads(f.read_text(encoding="utf-8")), refused=load_refused(build), matched=matched)
     except ValueError:
         return None
 

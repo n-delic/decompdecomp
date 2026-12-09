@@ -683,9 +683,12 @@ const report={console:'Nintendo 64',kit:{name:'libultraship and Torch',summary:'
   {const t=setup();t.c.S.tab='porting';let reloaded=0;
    const summary='142 additional calls now agree (476 → 334 left in 210 functions; 87 functions rewritten).';
    t.c.followJob=async()=>({summary,agreed_calls:142,before_calls:476,after_calls:334});
-   t.c.reply=async(url)=>{if(url==='/api/fix-calls')return {job:'fc1'};reloaded++;return {...report,calls:{functions:210,calls:334,kinds:[],callees:[]}};};
+   t.c.reply=async(url)=>{if(url==='/api/fix-calls')return {job:'fc1'};reloaded++;return {...report,calls:{functions:210,calls:334,unmatched_calls:49,unmatched_callees:32,kinds:[],callees:[]}};};
    await t.run('fixDisagreeingCalls()');
    assert.equal(t.c.$('portFixCallsLog')._workStatus.textContent,summary,'shows clear summary of additional calls that now agree');
-   assert.ok(reloaded>=1,'reloads port readiness after rebuild');}
+   assert.ok(reloaded>=1,'reloads port readiness after rebuild');
+   const step=t.run('portSteps('+JSON.stringify({...report,calls:{functions:0,calls:0,unmatched_calls:49,unmatched_callees:32,kinds:[],callees:[]}})+')').find(x=>x.title==='Calls agree with what they call');
+   assert.equal(step.pct,100,'unmatched callees do not lower matched-C agreement percentage');
+   assert.match(step.detail,/49 more to 32 unmatched functions/,'unmatched calls are noted clearly');}
   console.log('Port readiness panel: closed, read, stale reply, failure, asset map, extraction, link, suspicious calls, check behaviour, recompile, renamed calls, play, runtimes, the build bar, Stop, reattaching and export passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

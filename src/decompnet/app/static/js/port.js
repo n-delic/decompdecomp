@@ -261,9 +261,11 @@ function portSteps(report) {
       buttons: ["portPlay", "portBeside", "portStop"],
       logs: ["portPlayLog"] },
     { title: "Calls agree with what they call", stage: "play", eta: "~30s", pct: calls ? pct(code.total - calls.functions, code.total) : null,
-      detail: calls ? (calls.calls ? `${calls.calls.toLocaleString()} calls in ${calls.functions.toLocaleString()} `
+      detail: calls ? ((calls.calls ? `${calls.calls.toLocaleString()} calls in ${calls.functions.toLocaleString()} `
         + "functions match but disagree with the function they call: a port can behave differently there"
-        : "every call agrees with the function it calls") : "after Play builds the game",
+        : "every call agrees with the function it calls")
+        + (calls.unmatched_calls ? ` (${calls.unmatched_calls.toLocaleString()} more to ${(calls.unmatched_callees || 0).toLocaleString()} unmatched functions, resolved as they are matched)` : ""))
+        : "after Play builds the game",
       drawer: calls?.callees?.length ? {label: `${calls.calls.toLocaleString()} calls`,
         title: "Show the functions their callers disagree with, and why Make calls agree kept their C", open: () => openPortCallees(calls.callees)} : null,
       help: {title: "What it means for calls to disagree", html: CALLS_HELP},
