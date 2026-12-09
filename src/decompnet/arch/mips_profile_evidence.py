@@ -118,3 +118,20 @@ def reads_through_held_address(words) -> bool:
         if len(offsets) >= 2:
             return True
     return False
+
+
+DIVISIONS = (0x1A, 0x1B, 0x1E, 0x1F)  # SPECIAL functs: div, divu, ddiv, ddivu
+TRAPS = (0x0D, 0x34)  # SPECIAL functs: break, teq (the checks an assembler or a later GCC puts after a division)
+
+
+def divides_without_traps(words) -> bool:
+    """A division with no divide-by-zero check after it (`div $0,rs,rt; mflo rd` where an assembler's macro writes
+    `bnez rt; nop; break 7` and, when signed, the `break 6` overflow check). GNU as and SN's asn64 both expand C's
+    divisions with the checks, so code without them was built with them turned off: an N64 game built with SN GCC 2.8.1
+    has 124 bare divisions in its own code while its library's keep both."""
+    for index, word in enumerate(words):
+        if word >> 26 or word & 63 not in DIVISIONS or (word >> 6) & 0x3FF:  # (rd and shamt are 0 in a division)
+            continue
+        if not any(after >> 26 == 0 and after & 63 in TRAPS for after in words[index + 1:index + 4]):
+            return True
+    return False

@@ -13,7 +13,9 @@ game needed a profile of its own, and each had a tell in the target:
   on a function whose own pack assembles with GNU as (KMC GCC 2.7.2, gcc-2.8.1-pm): an SN assembler wrote it, so
   `sn-n64-272-0001-as0004` and `gcc-2.8.1-pm-sn-as` with the function's own flags (a KMC game: 15 -> 0, no source edit);
 - library code (libultra's `osXxx`, rmon and scheduler blocks): KMC GCC 2.7.2 with `-G0 -mips3 -O2 -mgp32 -mfp32`,
-  the SDK's own compiler (46 of 49 library functions of that game matched with it).
+  the SDK's own compiler (46 of 49 library functions of that game matched with it);
+- a division with no `break 7` check after it, on a function whose own pack is an original SN one: its own compiler and
+  flags with the SN driver's `-mno-check-zero-division` (sn64.py), as the game code of one SN 2.8.1 game was built.
 
 The floating-point and small-data variants of one compiler, and the profile most matched neighbours use, are rules of the
 processor and the project (app/profile_probe.py). This only names the console's compilers; the judge decides.
@@ -21,6 +23,7 @@ processor and the project (app/profile_probe.py). This only names the console's 
 from __future__ import annotations
 
 from ...arch import mips_profile_evidence as rules
+from .sn64 import NO_DIVIDE_CHECKS
 
 SN_281 = 'sn-n64-281'
 KMC = 'gcc-2.7.2-kmc'
@@ -32,6 +35,8 @@ AS0004 = 'sn-n64-272-0001-as0004'  # 0001's compiler, 0004's assembler: the one 
 SN_AS_281 = 'gcc-2.8.1-pm-sn-as'
 # the packs that assemble with GNU as, and the SN-assembler packs to try for each, nearest compiler first
 GNU_AS = {KMC: (AS0004, SN_AS_281), 'gcc-2.8.1-pm': (SN_AS_281, AS0004)}
+# the packs the SN driver runs cc1n64 and asn64 for (sn64.py's compile_source), where `-mno-check-zero-division` works
+SN_ORIGINAL = (SN_281, *SN_272, AS0004)
 AS0004_FLAGS = (['-G0', '-mips3', '-O2', '-mgas', '-meb', '-mhard-float'], ['-G8', '-mips2', '-O2'], ['-G0', '-mips2', '-O2'])
 
 
@@ -66,4 +71,28 @@ def probes(facts) -> list[dict]:
     if own != KMC and facts.sdk:
         out.append({'toolchain': KMC, 'flags': list(KMC_LIBRARY_FLAGS), 'family': 'kmc_library',
                     'why': "it is library code, and libultra was built with KMC GCC 2.7.2"})
+    if own in SN_ORIGINAL and rules.divides_without_traps(facts.words):
+        # An SN pack writes the target's bare divisions only through the driver option, so the other SN packs this
+        # plan tries get it too, and the function's own pack with it leads.
+        out = [*untrapped(facts), *(dict(p, flags=[*p['flags'], NO_DIVIDE_CHECKS])
+                                    if p['toolchain'] in SN_ORIGINAL and NO_DIVIDE_CHECKS not in p['flags'] else p
+                                    for p in out)]
+    return out
+
+
+def untrapped(facts) -> list[dict]:
+    """The function's own SN pack and flags with `-mno-check-zero-division`, and with the other floating-point flag
+    too when the target's registers point to it (two-thirds of one SN 2.8.1 game's hand matches needed `-mfp32`, and
+    its divisions are all bare: either flag alone leaves the other's rows). A `lead`: no other flag makes asn64 leave a
+    division without its checks."""
+    from ...app import fp_fingerprints
+    own, flags = facts.own['toolchain'], list(facts.own.get('flags') or ())
+    if NO_DIVIDE_CHECKS in flags:
+        return []
+    why = 'its target divides with no divide-by-zero check (`break 7`), which asn64 adds unless the driver writes it bare'
+    out = [{'toolchain': own, 'flags': [*flags, NO_DIVIDE_CHECKS], 'family': 'no_divide_checks', 'lead': True, 'why': why}]
+    code = b''.join(w.to_bytes(4, 'big' if facts.big_endian else 'little') for w in facts.words)
+    if any(f in fp_fingerprints.FP_FLAGS for f in flags) and fp_fingerprints.why(flags, code, facts.rows, facts.big_endian):
+        out.append({'toolchain': own, 'flags': [*fp_fingerprints.flipped(flags), NO_DIVIDE_CHECKS],
+                    'family': 'no_divide_checks_fp', 'lead': True, 'why': why + ', and its float registers the other file'})
     return out

@@ -249,6 +249,40 @@ pub(crate) fn hash_normalized_asm(converted_asm: &str) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// A driver option, never given to `cc1n64.exe` (which refuses it): divide without the assembler's traps.
+/// `cc1n64` writes every division as the three-operand macro (`div rd,rs,rt`, `rem rd,rs,rt`) and `asn64` expands
+/// each one with the `bnez rt; break 7` divide-by-zero check and, when signed, the `break 6` overflow check (even
+/// `div $0,rs,rt`). An N64 game built with SN GCC 2.8.1 divides bare in its own code (`div $0,rs,rt; mflo rd`) while
+/// its library keeps both checks; the two-operand machine instruction is the only form `asn64` leaves alone.
+/// The same as `NO_DIVIDE_CHECKS` in `sn64.py`.
+pub const NO_DIVIDE_CHECKS: &str = "-mno-check-zero-division";
+
+fn is_driver_flag(flag: &str) -> bool {
+    flag == NO_DIVIDE_CHECKS
+}
+
+/// Each three-operand `div`/`divu`/`rem`/`remu` (and the doubleword `d` forms) as the bare two-operand instruction
+/// and its `mflo` (quotient) or `mfhi` (remainder) into the destination. `sn64.py`'s `untrapped_divisions`.
+pub fn untrapped_divisions(text: &str) -> String {
+    static RE_DIV: OnceLock<Regex> = OnceLock::new();
+    let re = RE_DIV.get_or_init(|| {
+        Regex::new(r"(?m)^([ \t]*)(d?)(div|rem)(u?)([ \t]+)(\$\w+),[ \t]*(\$\w+),[ \t]*(\$\w+)[ \t]*$")
+            .expect("re_div")
+    });
+    let text = text.replace("\r\n", "\n");
+    re.replace_all(&text, |c: &regex::Captures<'_>| {
+        let (indent, double, kind, unsigned, space) = (&c[1], &c[2], &c[3], &c[4], &c[5]);
+        let (rd, rs, rt) = (&c[6], &c[7], &c[8]);
+        let line = format!("{indent}{double}div{unsigned}{space}{rs},{rt}");
+        if rd == "$0" || rd == "$zero" {
+            return line;
+        }
+        let mv = if kind == "div" { "mflo" } else { "mfhi" };
+        format!("{line}\n{indent}{mv}{space}{rd}")
+    })
+    .into_owned()
+}
+
 pub fn assembler_input(text: &str) -> String {
     static RE_META: OnceLock<Regex> = OnceLock::new();
     static RE_SEC_RODATA: OnceLock<fancy_regex::Regex> = OnceLock::new();
@@ -521,7 +555,9 @@ fn compile_source(
     let assembly = output.with_extension("sn.s");
     let obj = output.with_extension("sn.obj");
 
-    let (defines, compiler_flags) = split_flags(flags);
+    let (defines, mut compiler_flags) = split_flags(flags);
+    compiler_flags.retain(|f| !is_driver_flag(f));
+    let no_divide_checks = flags.iter().any(|f| f == NO_DIVIDE_CHECKS);
     let cxx = is_cpp_source(&source)
         && cc
             .file_name()
@@ -584,7 +620,11 @@ fn compile_source(
 
     let asm_bytes = fs::read(&assembly).map_err(|e| e.to_string())?;
     let asm_text = String::from_utf8_lossy(&asm_bytes);
-    let converted = assembler_input(&asm_text);
+    let converted = if no_divide_checks {
+        assembler_input(&untrapped_divisions(&asm_text))
+    } else {
+        assembler_input(&asm_text)
+    };
     let asm_hash = if !cxx {
         if let Some(check) = opts.asm_dedup {
             let hash = hash_normalized_asm(&converted);
@@ -1257,5 +1297,18 @@ mod tests {
             lf_to_crlf_bytes(b"int probe(void)\n{return 0;}\n"),
             b"int probe(void)\r\n{return 0;}\r\n"
         );
+    }
+
+    #[test]
+    fn untrapped_divisions_writes_the_two_operand_instruction_and_its_move() {
+        let text = "\tdiv\t$2,$4,$5\r\n\tmfhi\t$3\n\tdivu\t$2,$4,$5\n\trem\t$6,$7,$8\n\tremu\t$9,$10,$11\n\
+                    \tddivu\t$2,$4,$5\n\tdiv\t$0,$4,$5\n\tdiv.s\t$f0,$f2,$f4\n\tdivu\t$4,$5\n";
+        assert_eq!(
+            untrapped_divisions(text),
+            "\tdiv\t$4,$5\n\tmflo\t$2\n\tmfhi\t$3\n\tdivu\t$4,$5\n\tmflo\t$2\n\tdiv\t$7,$8\n\tmfhi\t$6\n\
+             \tdivu\t$10,$11\n\tmfhi\t$9\n\tddivu\t$4,$5\n\tmflo\t$2\n\tdiv\t$4,$5\n\
+             \tdiv.s\t$f0,$f2,$f4\n\tdivu\t$4,$5\n"
+        );
+        assert!(is_driver_flag("-mno-check-zero-division") && !is_driver_flag("-mfp32"));
     }
 }

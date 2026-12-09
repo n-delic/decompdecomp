@@ -9,7 +9,7 @@ import pytest
 from decompnet import toolchains
 from decompnet.compiler import compile_source
 from decompnet.consoles.n64 import N64
-from decompnet.consoles.n64.sn64 import assembler_input
+from decompnet.consoles.n64.sn64 import assembler_input, untrapped_divisions
 from decompnet.consoles.n64.sn64 import compile_source as sn_compile
 from decompnet.elfobj import extract_function
 from decompnet.project import compiler_config
@@ -33,6 +33,19 @@ def test_sn64_assembler_metadata_and_dos_lines():
     assert '.version' not in converted and '.size' not in converted and '.type' not in converted
     assert '.ent probe\r\n' in converted and 'j $31\r\n' in converted
     assert '\n' not in converted.replace('\r\n', '')
+
+
+def test_untrapped_divisions_writes_the_two_operand_instruction_and_its_move():
+    text = ('\tdiv\t$2,$4,$5\n\tmfhi\t$3\n\tdivu\t$2,$4,$5\n\trem\t$6,$7,$8\n\tremu\t$9,$10,$11\n'
+            '\tddivu\t$2,$4,$5\n\tdiv\t$0,$4,$5\n\tdiv.s\t$f0,$f2,$f4\n\tdivu\t$4,$5\n')
+    assert untrapped_divisions(text) == (
+        '\tdiv\t$4,$5\n\tmflo\t$2\n\tmfhi\t$3\n'     # a quotient and remainder pair keeps cc1's own mfhi
+        '\tdivu\t$4,$5\n\tmflo\t$2\n'
+        '\tdiv\t$7,$8\n\tmfhi\t$6\n'                   # a remainder comes from HI
+        '\tdivu\t$10,$11\n\tmfhi\t$9\n'
+        '\tddivu\t$4,$5\n\tmflo\t$2\n'
+        '\tdiv\t$4,$5\n'                                  # (asn64 checks even `div $0,rs,rt`)
+        '\tdiv.s\t$f0,$f2,$f4\n\tdivu\t$4,$5\n')          # float divisions and the bare form are left alone
 
 
 def test_sn64_pipeline_order_and_failed_steps(tmp_path, monkeypatch):
@@ -480,6 +493,8 @@ def test_rust_sn64_driver_parity_with_python_all_modes(tmp_path):
         '.text\n'
         '.ent probe\n'
         'probe:\n'
+        '\tdiv\t$2,$4,$5\n'
+        '\tremu\t$3,$4,$5\n'
         ' j $31\n'
         ' nop\n'
         '.end probe\n'
@@ -516,7 +531,7 @@ def test_rust_sn64_driver_parity_with_python_all_modes(tmp_path):
     inc = tmp_path / 'include'
     inc.mkdir()
 
-    def run_both(label, extra_args, suffix='c', elf_mode='valid'):
+    def run_both(label, extra_args, suffix='c', elf_mode='valid', flags=('-O2', '-G8', '-DTEST=1')):
         src = tmp_path / f'{label}.{suffix}'
         src.write_text('int probe(void) { return 0; }\n', encoding='utf-8')
         results = {}
@@ -526,7 +541,7 @@ def test_rust_sn64_driver_parity_with_python_all_modes(tmp_path):
             out = out_dir / 'out.o'
             log = out_dir / 'calls.jsonl'
             env = {**dict(subprocess.os.environ), 'SN64_TEST_LOG': str(log), 'SN64_TEST_ELF': elf_mode}
-            res = subprocess.run([*prefix, *extra_args, str(src), str(out), str(inc), '-O2', '-G8', '-DTEST=1'],
+            res = subprocess.run([*prefix, *extra_args, str(src), str(out), str(inc), *flags],
                                  capture_output=True, text=True, env=env, check=False)
             asm_file = out.with_suffix('.sn.s')
             results[kind] = (res.returncode, asm_file.read_bytes() if asm_file.is_file() else None,
@@ -551,6 +566,20 @@ def test_rust_sn64_driver_parity_with_python_all_modes(tmp_path):
             assert 'cc1pln64.exe' in res['rs'][2] and '-D__cplusplus=1' in res['rs'][2]
         else:
             assert 'cc1n64.exe' in res['rs'][2] and '-D_LANGUAGE_C' in res['rs'][2]
+
+    # 1b. The driver's own -mno-check-zero-division: never given to cc1, every division written bare
+    res = run_both('orig_untrapped', [
+        '--cc', str(tools / 'cc1n64.exe'),
+        '--cpp', str(tools / 'cppn64.exe'),
+        '--native-cpp', '',
+        '--assembler', str(tools / 'asn64.exe'),
+        '--converter', str(tools / 'converter'),
+        '--runner', str(tools / 'runner'),
+    ], flags=('-O2', '-mno-check-zero-division'))
+    assert res['py'][0] == 0 and res['rs'][0] == 0
+    assert res['rs'][1] == res['py'][1] == assembler_input(untrapped_divisions(sample_asm)).encode('utf-8')
+    assert b'div\t$4,$5\r\n\tmflo\t$2' in res['rs'][1] and b'divu\t$4,$5\r\n\tmfhi\t$3' in res['rs'][1]
+    assert '-O2' in res['rs'][2] and 'check-zero-division' not in res['rs'][2] + res['py'][2]
 
     # 2. GCC/SN pairing mode
     res = run_both('gcc_mode', [
@@ -581,3 +610,66 @@ def test_rust_sn64_driver_parity_with_python_all_modes(tmp_path):
         '--runner', str(tools / 'runner'),
     ], elf_mode='invalid')
     assert res['py'][0] != 0 and res['rs'][0] != 0
+
+
+def test_the_no_divide_checks_option_reaches_the_driver_not_cc1(tmp_path, monkeypatch):
+    """`-mno-check-zero-division` is the driver's: cc1n64 refuses it, the assembly gets the bare divisions."""
+    tools = {key: tmp_path / key for key in ['cc', 'cpp', 'assembler', 'converter', 'runner']}
+    for tool in tools.values():
+        tool.touch()
+    src, out = tmp_path / 'f.c', tmp_path / 'f.o'
+    src.write_text('int f(int a, int b){return a/b;}')
+    seen, assembled = [], []
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        output = Path(argv[argv.index('-o') + 1])
+        if argv[0] == str(tools['converter']):
+            output.write_bytes(b'\x7fELF\x01\x02')
+        elif output.suffix == '.obj':
+            assembled.append(Path(argv[-1]).read_bytes().decode())
+        else:
+            output.write_text('\tdiv\t$2,$4,$5\n\tj\t$31\n')
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(subprocess, 'run', run)
+    sn_compile(**tools, source=src, output=out, include=tmp_path, flags=['-O2', '-mno-check-zero-division'])
+    cc1 = next(argv for argv in seen if argv[1] == str(tools['cc']))
+    assert '-O2' in cc1 and '-mno-check-zero-division' not in cc1
+    assert assembled == ['\tdiv\t$4,$5\r\n\tmflo\t$2\r\n\tj\t$31\r\n']
+    seen.clear(), assembled.clear()
+    sn_compile(**tools, source=src, output=out, include=tmp_path, flags=['-O2'])
+    assert assembled == ['\tdiv\t$2,$4,$5\r\n\tj\t$31\r\n']  # without it, asn64 gets cc1's macro and adds the checks
+
+
+def test_the_pass_dump_command_leaves_out_the_drivers_own_option(tmp_path):
+    from decompnet.app.compiler_diagnostics import driver_cc1_words
+    cfg = compiler_config(tmp_path, {'compiler': {'toolchain': 'sn-n64-281',
+                                                  'flags': ['-O2', '-mfp32', '-mno-check-zero-division']}})
+    words = driver_cc1_words(cfg)
+    if words is None:
+        pytest.skip('this configuration runs no cc1 through the driver')
+    assert '-mfp32' in words and '-mno-check-zero-division' not in words
+
+
+@pytest.mark.parametrize('tid', ['sn-n64-281', 'sn-n64-272-0001', 'sn-n64-272-0001-as0004', 'sn-n64-272-0004', 'sn-n64-272-0006'])
+def test_original_sn64_divides_without_checks_under_the_drivers_option(tmp_path, tid):
+    """asn64 checks every division cc1n64 writes; with the option the object has the bare `div $0` and `mflo` an N64
+    game's own code has (and still has the checks without it)."""
+    if any(toolchains.installed(t) is None for t in [tid, 'wibo', 'psyq-obj-parser']):
+        pytest.skip('needs accepted local SN64 compilers, wibo and the pinned converter')
+    if not all((toolchains.require(tid) / name).is_file() for name in ['cc1n64.exe', 'cppn64.exe', 'asn64.exe']):
+        pytest.skip('older compiler-only pack needs reinstalling with its preprocessor and assembler')
+    source = 'int probe(int a, int b){return a / b;}\nunsigned rest(unsigned a, unsigned b){return a % b;}'
+    words = {}
+    for name, extra in (('plain', []), ('bare', ['-mno-check-zero-division'])):
+        cfg = compiler_config(tmp_path, {'compiler': {'toolchain': tid,
+                                                      'flags': [*toolchains.get(tid).flags, *extra]}})
+        result = compile_source(cfg, '', source)
+        assert result.ok, result.log
+        words[name] = {fn: [int.from_bytes(code[i:i + 4], 'big') for i in range(0, len(code), 4)]
+                       for fn in ('probe', 'rest') for code in [extract_function(result.obj, fn).code]}
+    is_break = lambda w: w >> 26 == 0 and w & 63 == 0x0D  # noqa: E731
+    assert any(is_break(w) for w in words['plain']['probe']) and any(is_break(w) for w in words['plain']['rest'])
+    assert not any(is_break(w) for fn in ('probe', 'rest') for w in words['bare'][fn])
+    assert words['bare']['probe'][:2] == [0x0085001A, 0x00001012]  # div $zero, $a0, $a1; mflo $v0
+    assert words['bare']['rest'][:2] == [0x0085001B, 0x00001010]   # divu $zero, $a0, $a1; mfhi $v0

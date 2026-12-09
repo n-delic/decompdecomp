@@ -33,6 +33,31 @@ def native_cpp(cpp: Path, native: Path | None) -> Path | None:
     return native if verified else None
 
 
+# A driver option, never given to cc1n64 (which refuses it): divide without the assembler's traps. cc1n64 writes every
+# division as the three-operand macro (`div rd,rs,rt`, `rem rd,rs,rt`), and asn64 expands each one with a
+# `bnez rt; break 7` divide-by-zero check and, for a signed one, the `-1`/`0x80000000`/`break 6` overflow check; even
+# `div $0,rs,rt` gets them. The game code of an N64 game built with SN GCC 2.8.1 has 124 bare divisions (`div $0,rs,rt;
+# mflo rd`, neither check) while its library's keep both (37 of them): its build divided without traps. The two-operand machine
+# instruction (`div rs,rt`) is the only form asn64 leaves alone, so the driver writes that and the move from LO or HI.
+NO_DIVIDE_CHECKS = '-mno-check-zero-division'
+DRIVER_FLAGS = frozenset({NO_DIVIDE_CHECKS})
+
+_DIVISION = re.compile(r'^([ \t]*)(d?)(div|rem)(u?)([ \t]+)(\$\w+),[ \t]*(\$\w+),[ \t]*(\$\w+)[ \t]*$', re.M)
+
+
+def untrapped_divisions(text: str) -> str:
+    """Each three-operand `div`/`divu`/`rem`/`remu` (and the doubleword `d` forms) as the bare two-operand
+    instruction and its `mflo` (a quotient) or `mfhi` (a remainder) into the destination, which asn64 leaves without
+    the divide-by-zero and overflow checks."""
+    def bare(match: re.Match) -> str:
+        indent, double, kind, unsigned, space, rd, rs, rt = match.groups()
+        line = f'{indent}{double}div{unsigned}{space}{rs},{rt}'
+        if rd in ('$0', '$zero'):
+            return line
+        return f"{line}\n{indent}{'mflo' if kind == 'div' else 'mfhi'}{space}{rd}"
+    return _DIVISION.sub(bare, text.replace('\r\n', '\n'))
+
+
 def assembler_input(text: str) -> str:
     # SN's assembler predates GNU's ELF metadata directives. Function extent is
     # recovered by the ELF reader from adjacent symbols after conversion.
@@ -58,7 +83,7 @@ def compile_source(cc: Path, cpp: Path, assembler: Path, converter: Path, runner
     assembly = output.with_suffix('.sn.s')
     obj = output.with_suffix('.sn.obj')
     defines = [f for f in flags if f.startswith(('-D', '-U', '-I'))]
-    compiler_flags = [f for f in flags if f not in defines]
+    compiler_flags = [f for f in flags if f not in defines and f not in DRIVER_FLAGS]
     cxx = source.suffix.lower() in ('.cpp', '.cc', '.cxx') and cc.name.lower() == 'cc1pln64.exe'
     language = ['-D_LANGUAGE_C_PLUS_PLUS', '-D__cplusplus=1'] if cxx else ['-D_LANGUAGE_C']
     arguments = ['-P', '-undef', '-nostdinc', *language, '-D__GNUC__=2',
@@ -71,7 +96,10 @@ def compile_source(cc: Path, cpp: Path, assembler: Path, converter: Path, runner
     else:
         run([runner, cpp, *arguments])
     run([runner, cc, '-quiet', *compiler_flags, preprocessed, '-o', assembly])
-    assembly.write_bytes(assembler_input(assembly.read_text(encoding='utf-8', errors='replace')).encode('utf-8'))
+    text = assembly.read_text(encoding='utf-8', errors='replace')
+    if NO_DIVIDE_CHECKS in flags:
+        text = untrapped_divisions(text)
+    assembly.write_bytes(assembler_input(text).encode('utf-8'))
     run([runner, assembler, '-mips3', '-I', include, '-o', obj, assembly])
     run([converter, obj, '-o', output, '-b', '-n'])
     if not output.is_file() or output.read_bytes()[:6] != b'\x7fELF\x01\x02':

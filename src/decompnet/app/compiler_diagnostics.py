@@ -121,10 +121,13 @@ def driver_cc1_words(cfg):
     compile's own command, so an agent can rerun the compiler proper on the preprocessed C with other dump flags.
     The driver keeps -D/-U/-I for the preprocessor and gives cc1 the rest (consoles/n64/sn64.py). None when the
     command has no --cc."""
+    # the options the driver acts on itself, never cc1's (-mno-check-zero-division)
+    from ..consoles.n64.sn64 import DRIVER_FLAGS
     words = list(cfg.cmd)
     if '--cc' not in words or '{include}' not in words:
         return None
-    flags = [w for w in words[words.index('{include}') + 1:] if not w.startswith(('-D', '-U', '-I'))]
+    flags = [w for w in words[words.index('{include}') + 1:]
+             if not w.startswith(('-D', '-U', '-I')) and w not in DRIVER_FLAGS]
     runner = words[words.index('--runner') + 1] if '--runner' in words else None
     return [*([runner] if runner else []), words[words.index('--cc') + 1], '-quiet', *flags, 'IN.i', '-o', 'OUT.s']
 

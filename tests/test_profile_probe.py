@@ -1042,3 +1042,39 @@ def test_a_refused_apply_leaves_the_note_and_the_settings(monkeypatch):
     profile_probe.run(search, None, PROJ, FN, 'C')
     assert not applied and any('being worked on' in line for line in search.log)
     assert search.notes and 'Nothing was changed' in search.notes[0][0]
+
+
+DIV_A0_A1 = 0x0085001A    # div $zero, $a0, $a1
+DIVU_A0_A1 = 0x0085001B   # divu $zero, $a0, $a1
+MFLO_V0 = 0x00001012
+BNEZ_A1 = 0x14A00002      # bnez $a1, +2
+BREAK_7 = 0x0007000D
+
+
+def test_a_division_without_its_break_is_one_built_without_the_checks():
+    assert evidence.divides_without_traps([DIV_A0_A1, MFLO_V0, JR, NOP]) is True
+    assert evidence.divides_without_traps([DIVU_A0_A1, MFLO_V0, JR, NOP]) is True
+    # asn64's expansion (div; bnez; nop; break 7) and GNU as's (bnez; div; break 7)
+    assert evidence.divides_without_traps([DIV_A0_A1, BNEZ_A1, NOP, BREAK_7, MFLO_V0, JR, NOP]) is False
+    assert evidence.divides_without_traps([BNEZ_A1, DIVU_A0_A1, BREAK_7, MFLO_V0, JR, NOP]) is False
+    assert evidence.divides_without_traps([MFLO_V0, JR, NOP]) is False
+
+
+def test_an_sn_function_dividing_bare_leads_with_the_drivers_option():
+    words = [DIV_A0_A1, MFLO_V0, JR, NOP]
+    plan = profile_probe.plan(N64, facts(words=words))
+    own_flags = ' '.join(SN['flags'])
+    assert keys(plan)[0] == ('sn-n64-281', own_flags + ' -mno-check-zero-division', 'no_divide_checks')
+    # the SN 2.7.2 packs an epilogue points to get it too: none of them divides bare without it
+    nop_end = [DIV_A0_A1, MFLO_V0, 0x8FBF0014, ADDIU_SP, JR, NOP]
+    for item in profile_probe.plan(N64, facts(words=nop_end)):
+        if item['family'] == 'sn272':
+            assert item['flags'][-1] == '-mno-check-zero-division'
+    # checked divisions, a function already built with it, and a pack the driver doesn't write for say nothing
+    checked = [DIV_A0_A1, BNEZ_A1, NOP, BREAK_7, MFLO_V0, JR, NOP]
+    assert all('no_divide' not in p['family'] for p in profile_probe.plan(N64, facts(words=checked)))
+    built = dict(SN, flags=[*SN['flags'], '-mno-check-zero-division'])
+    assert all('no_divide' not in p['family'] for p in profile_probe.plan(N64, facts(own=built, words=words)))
+    for own in (KMC_O1, {'toolchain': 'sn-n64-272-970404', 'flags': ['-O2']}, {'toolchain': 'gcc-2.8.1-pm-sn-as', 'flags': ['-O2']}):
+        plan = profile_probe.plan(N64, facts(own=own, words=words))
+        assert all('-mno-check-zero-division' not in p['flags'] for p in plan), own
