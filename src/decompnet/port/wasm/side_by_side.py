@@ -54,6 +54,7 @@ html,body{margin:0;height:100%;background:#111;color:#bbb;font:13px system-ui}
 .side{flex:1;min-width:0;text-align:center}
 canvas{display:block;width:100%;image-rendering:pixelated;background:#000;aspect-ratio:4/3}
 h2{margin:0 0 6px;font-size:14px;font-weight:600}p{text-align:center;margin:6px}
+.desc{color:#8ab}
 </style></head><body><div class=row>
 <div class=side><h2>Port</h2><canvas id=p width=320 height=240></canvas><p id=ps></p></div>
 <div class=side><h2>Console (mupenRE)</h2><canvas id=e width=320 height=240></canvas><p id=es></p></div></div>
@@ -133,6 +134,14 @@ el('markmsg').textContent=m.message;}
 const going=!!m.replaying;el('cancel').hidden=el('prog').hidden=!going;if(!going)el('cancel').disabled=false;
 else if(m.replaying.total){el('prog').max=m.replaying.total;el('prog').value=m.replaying.done;}
 if(replayed&&!going)heard=-1;replayed=going;for(const b of ['run','step','speed'])el(b).disabled=going;}
+function renderLines(entries,fallback){const f=document.createDocumentFragment();
+if(entries&&entries.length){const hex=n=>n.toString(16).toUpperCase().padStart(8,'0');
+entries.forEach((e,i)=>{if(i)f.appendChild(document.createTextNode('\n'));
+const sym=e.symbol?' ('+e.symbol+')':'';
+f.appendChild(document.createTextNode(hex(e.start)+'-'+hex(e.end)+'  first '+hex(e.first)+sym+': '+e.port+' vs '+e.console));
+if(e.description){const s=document.createElement('span');s.className='desc';s.textContent='  \u2014 '+e.description;f.appendChild(s);}});}
+else if(fallback&&fallback.length){f.appendChild(document.createTextNode(fallback.join('\n')));}
+return f;}
 async function status(){try{const r=await fetch('/state');const d=await r.json();marks(d);
 if(d.lockstep){document.getElementById('hud').hidden=false;document.getElementById('diff').hidden=false;
 document.getElementById('run').textContent=d.running?'Pause':'Resume';running=d.running;
@@ -140,7 +149,11 @@ if(document.activeElement!==speed&&!speedSending)speed.value=Math.round(d.speed*
 document.getElementById('vi').textContent=(d.port_vi===d.vi?'retrace '+d.vi:'console retrace '+d.vi+', port '+d.port_vi)+' · '+d.blocks+' differing 256-byte blocks'+(d.first_vi?' · first seen at retrace '+d.first_vi:'');
 const going=d.marks&&d.marks.replaying;
 if(going){document.getElementById('vi').textContent='replaying: retrace '+going.done+' of '+going.total;document.getElementById('diff').textContent='';}
-else document.getElementById('diff').textContent=(d.new.length?'new at this retrace:\n'+d.new.join('\n')+'\n\n':'')+'regions (port vs console):\n'+d.regions.join('\n')+(d.note?'\n\n'+d.note:'');}}catch(e){}setTimeout(status,250);}
+else{const diff=document.getElementById('diff'),f=document.createDocumentFragment();
+if((d.new_entries&&d.new_entries.length)||d.new.length){f.appendChild(document.createTextNode('new at this retrace:\n'));f.appendChild(renderLines(d.new_entries,d.new));f.appendChild(document.createTextNode('\n\n'));}
+f.appendChild(document.createTextNode('regions (port vs console):\n'));f.appendChild(renderLines(d.region_entries,d.regions));
+if(d.note)f.appendChild(document.createTextNode('\n\n'+d.note));
+diff.replaceChildren(f);}}}catch(e){}setTimeout(status,250);}
 status();
 document.getElementById('run').onclick=()=>fetch('/control?run='+(running?0:1),{method:'POST'});
 document.getElementById('step').onclick=()=>fetch('/control?step=1',{method:'POST'});
@@ -243,25 +256,39 @@ def differing_blocks(a: bytes, b: bytes, ranges: list[tuple[int, int]] | None = 
 
 
 class Symbols:
-    """Names for addresses: (address, size, name) entries, looked up as `name+0xN` inside an entry's size (an entry with no
-    size covers up to 0x100 bytes, a function's usual reach for a label)."""
+    """Names (and optional plain-English descriptions) for addresses: (address, size, name[, description]) entries,
+    looked up as `name+0xN` inside an entry's size (an entry with no size covers up to 0x100 bytes, a function's usual
+    reach for a label)."""
 
     def __init__(self, entries=()):
-        self.entries = sorted(set((int(a) & 0xFFFFFFFF, int(n or 0), str(name)) for a, n, name in entries))
+        by_key: dict[tuple[int, int, str], str] = {}
+        for entry in entries:
+            a, n, name = entry[0], entry[1], entry[2]
+            desc = " ".join(str(entry[3]).split()) if len(entry) > 3 and entry[3] else ""
+            key = (int(a) & 0xFFFFFFFF, int(n or 0), str(name))
+            if desc or key not in by_key:
+                by_key[key] = desc
+        self.entries = sorted((a, n, name, desc) for (a, n, name), desc in by_key.items())
         self.starts = [e[0] for e in self.entries]
 
     def __bool__(self) -> bool:
         return bool(self.entries)
 
-    def name(self, address: int) -> str:
+    def lookup(self, address: int) -> tuple[str, str]:
         i = bisect.bisect_right(self.starts, address) - 1
         if i < 0:
-            return ""
-        start, size, name = self.entries[i]
+            return "", ""
+        start, size, name, desc = self.entries[i]
         offset = address - start
         if offset >= (size or 0x100):
-            return ""
-        return f"{name}+0x{offset:X}" if offset else name
+            return "", ""
+        return (f"{name}+0x{offset:X}" if offset else name), desc
+
+    def name(self, address: int) -> str:
+        return self.lookup(address)[0]
+
+    def description(self, address: int) -> str:
+        return self.lookup(address)[1]
 
     @classmethod
     def from_file(cls, path: Path) -> "Symbols":
@@ -274,9 +301,9 @@ class Symbols:
         return cls(out)
 
 
-def regions(blocks: list[int], a: bytes, b: bytes, limit: int = 12, symbols: Symbols | None = None) -> list[str]:
-    """Runs of differing blocks as text lines: the address range and the first word that differs in each, with both
-    values, and the symbol that word is in when the project's names are known."""
+def region_entries(blocks: list[int], a: bytes, b: bytes, limit: int = 12, symbols: Symbols | None = None) -> list[dict]:
+    """Runs of differing blocks as structured entries: address range, first differing word, both values, and the
+    symbol name and description when known."""
     out, i = [], 0
     while i < len(blocks) and len(out) < limit:
         j = i
@@ -284,11 +311,35 @@ def regions(blocks: list[int], a: bytes, b: bytes, limit: int = 12, symbols: Sym
             j += 1
         start, end = blocks[i], blocks[j] + BLOCK
         w = next(o for o in range(start, end, 4) if a[o:o + 4] != b[o:o + 4])
-        where = symbols.name(0x80000000 + w) if symbols else ""
-        out.append(f"{0x80000000 + start:08X}-{0x80000000 + end:08X}  first {0x80000000 + w:08X}"
-                   f"{f' ({where})' if where else ''}: {a[w:w + 4].hex().upper()} vs {b[w:w + 4].hex().upper()}")
+        where, desc = symbols.lookup(0x80000000 + w) if symbols else ("", "")
+        entry: dict = {
+            "start": 0x80000000 + start,
+            "end": 0x80000000 + end,
+            "first": 0x80000000 + w,
+            "port": a[w:w + 4].hex().upper(),
+            "console": b[w:w + 4].hex().upper(),
+        }
+        if where:
+            entry["symbol"] = where
+            if desc:
+                entry["description"] = desc
+        out.append(entry)
         i = j + 1
     return out
+
+
+def format_region(entry: dict) -> str:
+    where = entry.get("symbol", "")
+    desc = entry.get("description", "")
+    line = (f"{entry['start']:08X}-{entry['end']:08X}  first {entry['first']:08X}"
+            f"{f' ({where})' if where else ''}: {entry['port']} vs {entry['console']}")
+    return f"{line}  — {desc}" if desc else line
+
+
+def regions(blocks: list[int], a: bytes, b: bytes, limit: int = 12, symbols: Symbols | None = None) -> list[str]:
+    """Runs of differing blocks as text lines: the address range and the first word that differs in each, with both
+    values, and the symbol (and description) that word is in when the project's names are known."""
+    return [format_region(entry) for entry in region_entries(blocks, a, b, limit, symbols)]
 
 
 class Lockstep:
@@ -310,6 +361,8 @@ class Lockstep:
         self.pad, self.sent_pad = (0, 0, 0), None
         self.held: dict[int, int] = {}  # button bit: retraces it stays down at least (a tap shorter than a game's poll is still seen)
         self.vi, self.blocks, self.first_vi, self.new, self.regions, self.note = 0, 0, 0, [], [], "starting"
+        self.new_entries: list[dict] = []
+        self.region_entries: list[dict] = []
         self.previous: set[int] = set()
         self.history = []
         self.lock = threading.Condition()
@@ -383,8 +436,10 @@ class Lockstep:
         self.vi, self.blocks = n, len(blocks)
         if blocks and not self.first_vi:
             self.first_vi = n
-        self.new = regions(new, port, emu, 6, self.symbols)
-        self.regions = regions(blocks, port, emu, 12, self.symbols)
+        self.new_entries = region_entries(new, port, emu, 6, self.symbols)
+        self.region_entries = region_entries(blocks, port, emu, 12, self.symbols)
+        self.new = [format_region(entry) for entry in self.new_entries]
+        self.regions = [format_region(entry) for entry in self.region_entries]
 
     def _run(self) -> None:
         self.n = self.p = 1  # the retrace each side is parked before: the console's (but for the offset), and the port's
@@ -529,6 +584,7 @@ class Lockstep:
         self.first_vi = mark.get("first_vi", 0) if mark else first_vi
         self._compare(self.n, *both)
         self.new = []  # (nothing was compared on the way, so none of it is new here)
+        self.new_entries = []
         self._show_port()
         if mark:
             off = [f"{name} ({n} blocks differ)" for name, ram in zip(("port", "console"), both)
@@ -544,7 +600,7 @@ class Lockstep:
 
     def state(self) -> dict:
         return {"lockstep": True, "running": self.running, "speed": self.speed, "port_vi": self.port_vi, "vi": self.vi, "blocks": self.blocks, "first_vi": self.first_vi,
-                "new": self.new, "regions": self.regions, "note": self.note}
+                "new": self.new, "regions": self.regions, "new_entries": self.new_entries, "region_entries": self.region_entries, "note": self.note}
 
     def close(self) -> None:
         self.stop = True

@@ -46,19 +46,23 @@ class Region:
     size: int  # bytes of one element
     count: int = 1
     fields: list[Field] = field(default_factory=list)  # none: read as words
+    description: str = ""
 
     def __post_init__(self) -> None:
         if not self.fields:
             self.fields = [Field(f"+0x{o:X}", o, 4) for o in range(0, self.size - self.size % 4, 4)]
 
     def to_json(self) -> dict:
-        return {"name": self.name, "address": self.address, "size": self.size, "count": self.count,
-                "fields": [f.to_json() for f in self.fields]}
+        out = {"name": self.name, "address": self.address, "size": self.size, "count": self.count,
+               "fields": [f.to_json() for f in self.fields]}
+        if self.description:
+            out["description"] = self.description
+        return out
 
     @staticmethod
     def from_json(data: dict) -> Region:
         return Region(data["name"], data["address"], data["size"], data.get("count", 1),
-                      [Field(**f) for f in data.get("fields", [])])
+                      [Field(**f) for f in data.get("fields", [])], data.get("description", ""))
 
 
 def layout_fields(layout) -> list[Field]:
@@ -78,10 +82,11 @@ def layout_fields(layout) -> list[Field]:
 LINE = re.compile(r"^\s*([A-Za-z_][\w.]*)\s*(?:[:=@ ]\s*)?(\S+)\s+(\S+)(?:\s+(?:x\s*)?(\d+))?\s*$")
 
 
-def parse_regions(text: str, resolve=None, layout_for=None) -> list[Region]:
+def parse_regions(text: str, resolve=None, layout_for=None, describe_for=None) -> list[Region]:
     """Regions from lines of `name address size [count]` (`player gPlayer 0x80 4`; `#` starts a comment; the address is
     hex or a symbol `resolve(name)` knows, the size may be left as `-` to take the layout's). `layout_for(address)` gives
-    the recovered struct layout at that address, or None. Raises NetworkError saying which line is wrong."""
+    the recovered struct layout at that address, or None. `describe_for(address, where)` gives the plain-English
+    description of the symbol at that address/name, or empty string. Raises NetworkError saying which line is wrong."""
     regions: list[Region] = []
     for number, raw in enumerate(text.splitlines(), 1):
         line = raw.split("#", 1)[0].strip()
@@ -109,7 +114,9 @@ def parse_regions(text: str, resolve=None, layout_for=None) -> list[Region]:
         count = int(count_text) if count_text else 1
         if not 4 <= size <= MAX_REGION_BYTES or not 1 <= count <= 4096 or size * count > MAX_REGION_BYTES:
             raise NetworkError(f"Line {number}: a region is at most {MAX_REGION_BYTES:#x} bytes (size times count)")
-        regions.append(Region(name, address & 0xFFFFFFFF, size, count, [f for f in fields if f.offset + f.size <= size]))
+        desc = " ".join(str(describe_for(address & 0xFFFFFFFF, where) or "").split()) if describe_for else ""
+        regions.append(Region(name, address & 0xFFFFFFFF, size, count, [f for f in fields if f.offset + f.size <= size],
+                              description=desc))
     names = [r.name for r in regions]
     if len(set(names)) != len(names):
         raise NetworkError("Two regions have the same name: give each its own")
@@ -190,13 +197,17 @@ def diff(regions: list[Region], console: dict[int, dict[str, int]], port: dict[i
                 continue
             total += 1
             differing.add(n)
-            slot = by_region.setdefault(r.name, {"differences": 0, "first_frame": n})
+            slot = by_region.setdefault(r.name, {"differences": 0, "first_frame": n,
+                                                 **({"description": r.description} if r.description else {})})
             slot["differences"] += 1
             if len(found) < shown:
-                found.append({"frame": n, "key": k, "region": r.name, "index": i, "field": f.name, "offset": i * r.size + f.offset,
-                              "address": (r.address + i * r.size + f.offset) & 0xFFFFFFFF, "kind": f.kind,
-                              "console": "-" if x is None else show(x, f), "port": "-" if y is None else show(y, f),
-                              "console_raw": x, "port_raw": y})
+                entry = {"frame": n, "key": k, "region": r.name, "index": i, "field": f.name, "offset": i * r.size + f.offset,
+                         "address": (r.address + i * r.size + f.offset) & 0xFFFFFFFF, "kind": f.kind,
+                         "console": "-" if x is None else show(x, f), "port": "-" if y is None else show(y, f),
+                         "console_raw": x, "port_raw": y}
+                if r.description:
+                    entry["description"] = r.description
+                found.append(entry)
     return {"frames": len(common), "differing_frames": len(differing), "differences": total,
             "first": found[0] if found else None, "list": found, "by_region": by_region,
             "only": sorted(set(console) ^ set(port))[:50]}
@@ -205,5 +216,6 @@ def diff(regions: list[Region], console: dict[int, dict[str, int]], port: dict[i
 def describe(difference: dict) -> str:
     """The first difference in a sentence."""
     d = difference
-    return (f"Frame {d['frame']}: {d['key']} (0x{d['address']:08X}) is {d['console']} on the console "
+    desc = f" — {d['description']}" if d.get("description") else ""
+    return (f"Frame {d['frame']}: {d['key']} (0x{d['address']:08X}{desc}) is {d['console']} on the console "
             f"and {d['port']} in the port")

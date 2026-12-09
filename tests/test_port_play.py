@@ -242,7 +242,7 @@ def test_the_viewer_names_addresses_from_the_projects_symbols_and_functions():
     class Store:
         def all(self, sql, *args):
             if "FROM symbols" in sql:
-                return [{"name": "gScore", "address": 0x80100000, "size": 4}]
+                return [{"name": "gScore", "address": 0x80100000, "size": 4, "description": "Current player score"}]
             return [{"name": "func_80001000", "vram": 0x80001000, "size": 0x20}]
 
     class Net:
@@ -260,6 +260,8 @@ def test_the_viewer_names_addresses_from_the_projects_symbols_and_functions():
 
     names = play.project_symbols(Net(), "game")
     assert names.name(0x80100000) == "gScore" and names.name(0x80001008) == "func_80001000+0x8"
+    assert names.description(0x80100000) == "Current player score"
+    assert names.description(0x80001008) == ""
 
 
 def test_the_dev_boot_is_offered_beside_the_console_too():

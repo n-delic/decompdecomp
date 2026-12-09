@@ -117,3 +117,47 @@ def test_summary_is_what_the_porting_tab_gets(tmp_path):
     s = state_check.summary(tmp_path)
     assert s["sentence"] == "Frame 5: x.+0x0 (0x80100000) is 1 on the console and 2 in the port"
     assert (s["frames"], s["differing_frames"], s["differences"]) == (1, 1, 1)
+
+
+def test_region_descriptions_propagate_through_parse_diff_log_and_summary(tmp_path):
+    descs = state_check.SymbolDescriptions([
+        {"name": "gPlayer", "address": 0x80200000, "size": 0x20, "description": "Active player state"},
+        {"name": "gScore", "address": 0x80100000, "size": 0x8, "description": "Current\nscore"},
+    ])
+    regions = sl.parse_regions(
+        "player gPlayer 0x10 2\nscore 80100000 8\nunnamed 80300000 4",
+        {"gPlayer": 0x80200000}.get,
+        describe_for=descs.get,
+    )
+    assert [r.description for r in regions] == ["Active player state", "Current score", ""]
+    sl.write(tmp_path / "log.json", regions, {1: {"player[0].+0x0": 1}})
+    back_regions, _ = sl.read(tmp_path / "log.json")
+    assert [r.description for r in back_regions] == ["Active player state", "Current score", ""]
+    assert "description" not in back_regions[2].to_json()
+
+    result = sl.diff(
+        regions,
+        {10: {"player[0].+0x0": 1, "score.+0x0": 2, "unnamed.+0x0": 3}},
+        {10: {"player[0].+0x0": 9, "score.+0x0": 8, "unnamed.+0x0": 7}},
+    )
+    assert result["first"]["description"] == "Active player state"
+    assert result["list"][1]["description"] == "Current score"
+    assert "description" not in result["list"][2]
+    assert result["by_region"]["player"]["description"] == "Active player state"
+    assert result["by_region"]["score"]["description"] == "Current score"
+    assert "description" not in result["by_region"]["unnamed"]
+    assert sl.describe(result["first"]) == (
+        "Frame 10: player[0].+0x0 (0x80200000 — Active player state) is 1 on the console and 9 in the port"
+    )
+
+    # Saved results without descriptions are enriched when summary() receives current symbol descriptions
+    plain_regions = sl.parse_regions("score 80100000 8")
+    plain_result = sl.diff(plain_regions, {5: {"score.+0x4": 1}}, {5: {"score.+0x4": 2}})
+    path = state_check.results_file(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"at": 1.0, "settings": {}, "result": plain_result}))
+    enriched = state_check.summary(tmp_path, descriptions=descs)
+    assert enriched["first"]["description"] == "Current score"
+    assert enriched["list"][0]["description"] == "Current score"
+    assert enriched["by_region"]["score"]["description"] == "Current score"
+    assert "Current score" in enriched["sentence"]

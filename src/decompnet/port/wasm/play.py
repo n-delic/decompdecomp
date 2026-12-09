@@ -387,14 +387,14 @@ def library_c(net, slug: str) -> dict:
 
 
 def project_symbols(net, slug: str):
-    """The project's names for addresses (its symbols and functions), for the side-by-side viewer's difference list."""
+    """The project's names (and plain-English descriptions) for addresses, for the side-by-side viewer's difference list."""
     from .side_by_side import Symbols
 
     with net.progress.view():
         proj = net._project(slug)
     store = net.project_store(proj["id"])
-    rows = [(r["address"], r["size"], r["name"]) for r in
-            store.all("SELECT name, address, size FROM symbols WHERE project_id=? AND address IS NOT NULL", proj["id"])]
+    rows = [(r["address"], r["size"], r["name"], r["description"] if "description" in r.keys() else "") for r in
+            store.all("SELECT name, address, size, description FROM symbols WHERE project_id=? AND address IS NOT NULL", proj["id"])]
     rows += [(r["vram"], r["size"], r["name"]) for r in
              store.all("SELECT name, vram, size FROM functions WHERE project_id=? AND vram IS NOT NULL", proj["id"])]
     return Symbols(rows)

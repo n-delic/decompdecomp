@@ -1340,14 +1340,14 @@ function openPortState(state) {
     + `${state.list.length < state.differences ? `The first ${state.list.length} of ${state.differences.toLocaleString()} are listed. ` : ""}</p>`
     + `<table class="data-table"><thead><tr>${cols.map(([k, t]) => `<th scope="col" aria-sort="none"><button class="ghost small-btn" type="button" data-sort="${k}">${t}</button></th>`).join("")}</tr></thead><tbody></tbody></table>`
     + `<h3>Where each struct first goes wrong</h3><ul>${Object.entries(state.by_region).map(([name, r]) =>
-      `<li>${esc(name)}: frame ${r.first_frame}, ${r.differences.toLocaleString()} differences</li>`).join("")}</ul>`);
+      `<li>${esc(name)}${r.description ? ` <span class="small muted">— ${esc(r.description)}</span>` : ""}: frame ${r.first_frame}, ${r.differences.toLocaleString()} differences</li>`).join("")}</ul>`);
   const draw = () => {
     const rows = [...state.list].sort((a, b) => {
       const x = value(a, sort[0]), y = value(b, sort[0]);
       if (x == null) return 1; if (y == null) return -1;
       return (typeof x === "number" ? x - y : String(x).localeCompare(String(y), undefined, {numeric: true})) * sort[1];
     });
-    drawer.querySelector("tbody").innerHTML = rows.map((d) => `<tr><td>${d.frame}</td><td>${esc(d.key)}</td>`
+    drawer.querySelector("tbody").innerHTML = rows.map((d) => `<tr><td>${d.frame}</td><td>${esc(d.key)}${d.description ? `<div class="small muted">${esc(d.description)}</div>` : ""}</td>`
       + `<td>0x${d.address.toString(16).toUpperCase().padStart(8, "0")}</td><td>${esc(d.console)}</td><td>${esc(d.port)}</td></tr>`).join("");
     drawer.querySelectorAll("th").forEach((th) => th.setAttribute("aria-sort", th.querySelector("[data-sort]").dataset.sort === sort[0] ? (sort[1] > 0 ? "ascending" : "descending") : "none"));
   };

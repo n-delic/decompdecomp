@@ -131,8 +131,11 @@ def _pictures(net, proj) -> dict | None:
 
 def _state(net, proj) -> dict | None:
     """The last Check state (app/state_check.py): the first difference in the game's structs against the console's. Never run here."""
-    from ..app.state_check import summary
-    return summary(Path(proj["root"]))
+    from ..app.state_check import results_file, summary, symbol_descriptions
+    root = Path(proj["root"])
+    if not results_file(root).is_file():
+        return None
+    return summary(root, descriptions=symbol_descriptions(net, proj["id"]))
 
 
 def _sound(net, proj) -> dict | None:

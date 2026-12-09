@@ -244,6 +244,46 @@ def test_addresses_are_named_from_the_symbols_and_the_difference_list_says_so(tm
     assert "(" not in sbs.regions([0x100], bytes(a), bytes(b))[0].split("first")[1].split(":")[0]  # none known: no name
 
 
+def test_symbol_descriptions_appear_on_ram_diff_entries_and_lines():
+    symbols = sbs.Symbols([
+        (0x80000100, 0x40, "gScore", "Current player\nscore"),
+        (0x80000200, 0x40, "gFlags", ""),
+    ])
+    assert symbols.lookup(0x80000104) == ("gScore+0x4", "Current player score")
+    assert symbols.description(0x80000100) == "Current player score"
+    assert symbols.description(0x80000200) == ""
+    a, b = bytearray(0x400), bytearray(0x400)
+    b[0x100:0x104] = b"\x00\x00\x00\x01"
+    b[0x200:0x204] = b"\x00\x00\x00\x02"
+    entries = sbs.region_entries([0x100, 0x200], bytes(a), bytes(b), symbols=symbols)
+    # 0x100 and 0x200 are consecutive 256-byte blocks -> one region starting at 0x100 (gScore)
+    assert entries == [{
+        "start": 0x80000100,
+        "end": 0x80000300,
+        "first": 0x80000100,
+        "port": "00000000",
+        "console": "00000001",
+        "symbol": "gScore",
+        "description": "Current player score",
+    }]
+    line = sbs.regions([0x100, 0x200], bytes(a), bytes(b), symbols=symbols)[0]
+    assert line == "80000100-80000300  first 80000100 (gScore): 00000000 vs 00000001  — Current player score"
+    # A symbol without a description omits the description key and suffix
+    no_desc = sbs.region_entries([0x200], bytes(a), bytes(b), symbols=symbols)[0]
+    assert no_desc["symbol"] == "gFlags" and "description" not in no_desc
+    assert "—" not in sbs.regions([0x200], bytes(a), bytes(b), symbols=symbols)[0]
+    # Lockstep._compare populates both text lines and structured entries for /state
+    ls = sbs.Lockstep.__new__(sbs.Lockstep)
+    ls.ranges, ls.symbols, ls.previous, ls.first_vi = None, symbols, set(), 0
+    ls.running, ls.speed, ls.port_vi, ls.note = True, 1.0, 1, ""
+    ls._compare(5, bytes(a), bytes(b))
+    state = ls.state()
+    assert state["region_entries"][0]["description"] == "Current player score"
+    assert state["new_entries"][0]["description"] == "Current player score"
+    assert "Current player score" in state["regions"][0]
+    assert "e.description" in sbs.PAGE
+
+
 def test_the_port_and_emulator_have_the_same_memory(tmp_path, monkeypatch):
     seen = {}
 
