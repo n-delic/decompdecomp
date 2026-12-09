@@ -173,7 +173,13 @@ def test_tool_scope_rom_only_and_no_sync(project, monkeypatch):
 
     net = project
     monkeypatch.setattr(net.progress, "sync", lambda *a, **k: pytest.fail("playthrough agents must not sync saved progress"))
-    assert playthrough_agents.configure(net, "game", {"task": "playthrough"}, 1) == {"task": "playthrough"}
+    configured = playthrough_agents.configure(net, "game", {"task": "playthrough"}, 1)
+    assert configured == {
+        "task": "playthrough",
+        "session_tool_limit": playthrough_agents.SESSION_TOOL_LIMIT,
+        "session_char_limit": playthrough_agents.SESSION_CHAR_LIMIT,
+        "per_session": playthrough_agents.DEFAULT_PER_SESSION,
+    }
     agent = start(net, "player")
 
     visible = set(tool_policy.visible(net, "game", list(HANDLERS), agent))

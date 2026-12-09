@@ -52,6 +52,9 @@ PROMPT = (
 )
 
 WAIT = 90  # seconds a tool call waits for a headless run before returning "still running"
+SESSION_TOOL_LIMIT = 250
+SESSION_CHAR_LIMIT = 500_000
+DEFAULT_PER_SESSION = 12
 _jobs: dict[tuple, dict] = {}
 _lock = threading.Lock()
 
@@ -73,7 +76,11 @@ def configure(net, slug, options, count):
         _project(net, slug)
     if playthrough.read(net, slug)["complete"]:
         raise ValueError("This game's playthrough script is already marked complete. Reset it first to record another.")
-    return options
+    out = dict(options)
+    out.setdefault("session_tool_limit", SESSION_TOOL_LIMIT)
+    out.setdefault("session_char_limit", SESSION_CHAR_LIMIT)
+    out.setdefault("per_session", DEFAULT_PER_SESSION)
+    return out
 
 
 def bind(net, session, agent):
@@ -295,7 +302,7 @@ def prompt(net, session) -> str:
     with net.progress.view():
         title = project_facts(net, session.slug).get("title") or session.slug
         wish = net.instructions(session.slug)
-    text = PROMPT.format(title=title, count=session.options.get("per_session", 5))
+    text = PROMPT.format(title=title, count=session.options.get("per_session", DEFAULT_PER_SESSION))
     if wish:
         text += f"\nThe user's instructions for this project (they come first):\n{wish}\n"
     return text
