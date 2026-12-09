@@ -6,14 +6,17 @@ second of pure Python per publish, most of it encoding the manifest, and it ran 
 interpreter lock, so tool calls, the window and saves elsewhere waited for it. Every publish renders, partial ones
 too (the manifest is always rebuilt).
 
-These processes do the rendering: each opens the same databases as the tool reader does (store.ATTACH_ONLY, no
-saved-progress sync, caches dropped when the database's revisions move) and answers one render at a time. The app
-keeps everything else: it checks that the render is still current (folder signature, baseline, dirty generation,
-settings) and writes the files, exactly as before. When no worker can answer (none started yet, one died, a render
-took too long, an error the app doesn't expect from a render) it renders on its own thread as it always did.
+Incremental renders (`full=False`, the hot path during matching) are handled directly in Rust by
+`decomp-mcp-gateway render-saves` (read-only SQLite + zlib `text_payloads`/`header_blobs` decompression), producing
+byte-for-byte identical `.c`, `.h`, and `decompdecomp.json` output without ever spawning a Python worker process.
+`DECOMP_RUST_RENDER_WORKER=off` (`0`/`false`/`no`) opts out.
 
-DECOMP_RENDER_WORKERS=0 turns them off; any other number is how many run (two by default: renders of different
-projects go side by side; one project renders one at a time anyway).
+When a request is `full=True`, a fork project, or hits an edge case Rust declines (`{"ok": false, "fallback": true}`),
+the render falls back to a lazily spawned `py-render-worker` Python subprocess (`render_worker_child.py`) that opens
+the same databases read-only (`store.ATTACH_ONLY`) and shuts down automatically after `IDLE_SECONDS` of idleness so
+normal matching keeps zero `py-render-worker` processes alive.
+
+DECOMP_RENDER_WORKERS=0 turns them off; any other number is how many Python fallback workers may run (two by default).
 """
 from __future__ import annotations
 
@@ -28,13 +31,17 @@ import time
 from pathlib import Path
 
 from ..hostenv import NO_WINDOW
-from . import frontend_reload, process_names
+from . import frontend_reload, mcp_gateway, process_names
 
 log = logging.getLogger("decompdecomp")
 WORKERS = 2
 LIMIT_SECONDS = 120.0  # a render that takes longer is done here instead (and the worker replaced)
 START_SECONDS = 60.0
+IDLE_SECONDS = 30.0  # shut down idle py-render-worker fallback processes to reclaim RSS
 WORKER_SOURCE = Path(__file__).with_name("render_worker_child.py")
+_DISABLED = ("0", "off", "false", "no")
+_PROBE_CACHE: dict[tuple[str, int], bool] = {}
+_PROBE_LOCK = threading.Lock()
 
 
 class Unavailable(Exception):
@@ -51,14 +58,135 @@ def count() -> int:
         return WORKERS
 
 
+def rust_enabled() -> bool:
+    """Whether Rust incremental save rendering (`decomp-mcp-gateway render-saves`) is enabled."""
+    return os.environ.get("DECOMP_RUST_RENDER_WORKER", "").strip().lower() not in _DISABLED
+
+
+def _supports_render_saves(exe: Path) -> bool:
+    try:
+        key = (str(exe), exe.stat().st_mtime_ns)
+    except OSError:
+        return False
+    with _PROBE_LOCK:
+        cached = _PROBE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    ok = False
+    try:
+        proc = subprocess.run(
+            [str(exe), "render-saves", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+            creationflags=NO_WINDOW,
+        )
+        ok = proc.returncode == 0 and "render_partial" in proc.stdout
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    with _PROBE_LOCK:
+        _PROBE_CACHE[key] = ok
+    return ok
+
+
+def _gateway_exe() -> Path | None:
+    if not rust_enabled():
+        return None
+    exe = mcp_gateway.program()
+    if exe is None or not _supports_render_saves(exe):
+        return None
+    return exe
+
+
+class _RustWorker:
+    """Persistent `decomp-mcp-gateway render-saves` process; one request at a time."""
+
+    def __init__(self, db_path: str, internal: Path):
+        self.db_path = db_path
+        self.internal = Path(internal)
+        self.process: subprocess.Popen | None = None
+        self.exe: Path | None = None
+        self.lock = threading.Lock()
+
+    def _start_locked(self, exe: Path) -> subprocess.Popen:
+        log_path = self.internal / "logs" / "render-saves-rust.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("ab") as errors:
+            return subprocess.Popen(
+                [str(exe), "render-saves", self.db_path],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                bufsize=1 << 20,
+                creationflags=NO_WINDOW,
+            )
+
+    def ask(self, request: dict) -> dict | None:
+        exe = _gateway_exe()
+        if exe is None:
+            return None
+        with self.lock:
+            if self.process is None or self.process.poll() is not None or self.exe != exe:
+                self._stop_locked()
+                try:
+                    self.process = self._start_locked(exe)
+                    self.exe = exe
+                except OSError:
+                    return None
+            process = self.process
+            answer: list[bytes] = []
+            try:
+                process.stdin.write((json.dumps(request) + "\n").encode())
+                process.stdin.flush()
+            except OSError:
+                self._stop_locked()
+                return None
+            reader = threading.Thread(
+                target=lambda: answer.append(process.stdout.readline()),
+                daemon=True,
+                name="render-saves-rust-reply",
+            )
+            reader.start()
+            reader.join(LIMIT_SECONDS)
+            if not answer or not answer[0]:
+                self._stop_locked()
+                return None
+            try:
+                return json.loads(answer[0])
+            except ValueError:
+                self._stop_locked()
+                return None
+
+    def _stop_locked(self) -> None:
+        process, self.process = self.process, None
+        self.exe = None
+        if process is not None and process.poll() is None:
+            try:
+                if process.stdin is not None:
+                    process.stdin.write(b'{"cmd":"shutdown"}\n')
+                    process.stdin.flush()
+                    process.stdin.close()
+                process.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                process.kill()
+                process.wait()
+
+    def stop(self) -> None:
+        with self.lock:
+            self._stop_locked()
+
+
 class _Worker:
-    """One render process; one request at a time."""
+    """One Python fallback render process; lazily spawned, one request at a time, reaped when idle."""
 
     def __init__(self, net, internal: Path, number: int):
         self.net, self.internal, self.number = net, Path(internal), number
         self.process: subprocess.Popen | None = None
         self.revision = None
         self.lock = threading.Lock()  # held for a whole request: one at a time
+        self.last_used = 0.0
+        self._idle_timer: threading.Timer | None = None
 
     def _start(self) -> subprocess.Popen:
         log_path = self.internal / "logs" / "render-worker.log"
@@ -79,8 +207,39 @@ class _Worker:
             raise Unavailable(f"the render worker didn't start ({ready[0][:200] if ready else 'no answer'!r})")
         return process
 
+    def _cancel_idle_timer(self) -> None:
+        timer, self._idle_timer = self._idle_timer, None
+        if timer is not None:
+            timer.cancel()
+
+    def _arm_idle_timer(self) -> None:
+        self._cancel_idle_timer()
+        delay = IDLE_SECONDS
+        if delay <= 0 or self.process is None or self.process.poll() is not None:
+            return
+        timer = threading.Timer(delay, self._reap_idle)
+        timer.daemon = True
+        timer.name = f"render-worker-idle-{self.number}"
+        self._idle_timer = timer
+        timer.start()
+
+    def _reap_idle(self) -> None:
+        if not self.lock.acquire(blocking=False):
+            return
+        try:
+            if (
+                self.process is not None
+                and self.process.poll() is None
+                and IDLE_SECONDS > 0
+                and time.monotonic() - self.last_used >= IDLE_SECONDS
+            ):
+                self._stop()
+        finally:
+            self.lock.release()
+
     def ask(self, request: dict, source_revision) -> dict:
         with self.lock:
+            self._cancel_idle_timer()
             # Read the revision after waiting: a queued save can outlive a source update.
             revision = source_revision()
             if self.process is None or self.process.poll() is not None or self.revision != revision:
@@ -106,9 +265,12 @@ class _Worker:
                 process.kill()  # (hung or ended: the next request starts another)
                 self.process = None
                 raise Unavailable("the render worker didn't answer in time" if not answer else "the render worker ended")
+            self.last_used = time.monotonic()
+            self._arm_idle_timer()
             return json.loads(answer[0])
 
     def _stop(self) -> None:
+        self._cancel_idle_timer()
         process, self.process = self.process, None
         if process is not None and process.poll() is None:
             try:
@@ -128,8 +290,10 @@ class Renderers:
 
     def __init__(self, net, internal: Path, workers: int):
         self.workers = [_Worker(net, internal, n) for n in range(workers)]
+        self.rust_worker = _RustWorker(str(net.store.path), internal)
         self.ids = itertools.count(1)
         self.served = self.fallbacks = 0
+        self.rust_served = self.rust_fallbacks = 0
         self.busy_seconds = 0.0
         self.watch_source = frontend_reload.enabled()
         self.update_generation = 0
@@ -157,9 +321,30 @@ class Renderers:
     def render(self, slug: str, folder: Path, *, full: bool, names=(), headers: bool = False, readme_key=None):
         """(files, counts) as saves._render / _render_partial return them (write_readme=False)."""
         from ..network import NetworkError
-        request = {"id": next(self.ids), "slug": slug, "folder": str(folder), "full": full, "names": list(names),
-                   "headers": headers, "readme_key": list(readme_key) if readme_key is not None else None}
+        req_id = next(self.ids)
+        names_list = list(names)
         began = time.monotonic()
+
+        if not full and rust_enabled():
+            rust_req = {
+                "cmd": "render_partial",
+                "id": req_id,
+                "slug": slug,
+                "folder": str(folder),
+                "names": names_list,
+                "headers": bool(headers),
+            }
+            rust_reply = self.rust_worker.ask(rust_req)
+            if rust_reply is not None and rust_reply.get("ok"):
+                self.served += 1
+                self.rust_served += 1
+                self.busy_seconds += time.monotonic() - began
+                return rust_reply["files"], rust_reply["counts"]
+            if rust_reply is not None:
+                self.rust_fallbacks += 1
+
+        request = {"id": req_id, "slug": slug, "folder": str(folder), "full": full, "names": names_list,
+                   "headers": headers, "readme_key": list(readme_key) if readme_key is not None else None}
         try:
             reply = self._pick().ask(request, self._source_revision)
         except Unavailable:
@@ -182,6 +367,7 @@ class Renderers:
         return reply["files"], reply["counts"]
 
     def stop(self) -> None:
+        self.rust_worker.stop()
         for worker in self.workers:
             worker.stop()
 

@@ -105,6 +105,7 @@ def test_reload_finishes_the_save_and_preserves_the_running_agent(project, tmp_p
     new_source = original.replace(before_reply, f"        Path({str(updated)!r}).touch()\n{before_reply}")
     source, staged, revision = worker_checkouts(tmp_path, worker_path, old_source, new_source)
     monkeypatch.setattr(render_worker, "WORKER_SOURCE", source / worker_path)
+    monkeypatch.setenv("DECOMP_RUST_RENDER_WORKER", "off")
     monkeypatch.setenv("DECOMP_LIVE_RELOAD", "0" if update_kind == "source-update" else "1")
     monkeypatch.setattr(source_runtime.edition, "CHECKOUT_ROOT", source)
     monkeypatch.setattr(source_runtime, "validate", lambda *args: (source, "git"))
@@ -176,3 +177,184 @@ def test_reload_finishes_the_save_and_preserves_the_running_agent(project, tmp_p
     finally:
         renderers.stop()
         net.progress.renderers = None
+
+
+def _strip_saved_at(manifest_text: str) -> str:
+    lines = manifest_text.splitlines(keepends=True)
+    return "".join(line for line in lines if not line.startswith(' "saved_at": '))
+
+
+def test_rust_render_saves_byte_for_byte_parity(workers, monkeypatch):
+    net, folder, renderers = workers
+    monkeypatch.delenv("DECOMP_MCP_GATEWAY", raising=False)
+    if render_worker._gateway_exe() is None:
+        pytest.skip("decomp-mcp-gateway render-saves not built")
+    proj = net._project("game")
+    pid = proj["id"]
+    agent, _ = net.local_agent("parity-agent")
+    store = net.project_store(pid)
+    big_matched = "/* " + ("m" * 700) + " */\nint big_m(void) { return 42; }"
+    big_best = "/* " + ("b" * 700) + " */\nint big_b(void) { return 7; }\n"
+    long_name = "templ_" + ("x" * 250)
+    with store.tx() as db:
+        db.execute(
+            "UPDATE functions SET best_source='int f(void) { return 1; }', best_score=7, best_agent_id=? WHERE name='f'",
+            (agent.id,),
+        )
+        db.execute(
+            "UPDATE functions SET status='matched', matched_source=?, matched_agent_id=?, readable=1, best_source=NULL "
+            "WHERE name='g'",
+            (big_matched, agent.id),
+        )
+        db.execute(
+            "INSERT INTO functions(project_id,name,unit,vram,size,target,relocs,status,best_source,best_score,best_agent_id,meta) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (pid, long_name, "local_source_t", 0x80002000, 16, b"\x00" * 16, "[]", "open", big_best, 12, agent.id, "{}"),
+        )
+        db.execute(
+            "INSERT INTO functions(project_id,name,unit,vram,size,target,relocs,status,meta) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (pid, "asm_fn", "main", 0x80003000, 12, b"\x00" * 12, "[]", "asm",
+             json.dumps({"asm_code": True, "not_c": "hand-written", "gone": True, "ignored": 1})),
+        )
+        db.execute(
+            "INSERT INTO functions(project_id,name,unit,rom_offset,vram,size,target,relocs,status,meta) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (pid, "rec_fn", "main", 0x100, 0x80004000, 8, b"\x01\x02\x03\x04\x05\x06\x07\x08", "[]", "open",
+             json.dumps({"found_after_split": True})),
+        )
+        # Private unit context + updated common context.
+        next_ver = (db.execute("SELECT COALESCE(MAX(version),0) FROM context_versions WHERE project_id=?", (pid,)).fetchone()[0]) + 1
+        db.execute(
+            "INSERT INTO context_versions(project_id,version,header,agent_id,message,created_at,unit) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (pid, next_ver, "typedef int local_t;\n", agent.id, "local", 1700000001.5, "local_source_t"),
+        )
+        # Notes with Unicode, floats, and handoff_inputs.
+        g_id = db.execute("SELECT id FROM functions WHERE project_id=? AND name='g'", (pid,)).fetchone()[0]
+        db.execute(
+            "INSERT INTO notes(project_id,function_id,agent_id,text,created_at,score_before,score_after,handoff_inputs) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (pid, g_id, agent.id, "caf\u00e9 \u2014 \u2713 \U0001f600", 1700000002.25, 100, 0, "hint-1"),
+        )
+        # Custom symbol, auto symbol, global type & description.
+        db.execute(
+            "INSERT INTO symbols(project_id,name,address,size,kind,c_type,type_source,description,polished) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (pid, "gPlayer", 0x80010000, 4, "data", "s32", "manual", "Player state", 1),
+        )
+        db.execute(
+            "INSERT INTO symbols(project_id,name,address,size,kind) VALUES(?,?,?,?,?)",
+            (pid, "D_80010004", 0x80010004, 4, "data"),
+        )
+        # Accepted knowledge + support/evidence.
+        db.execute(
+            "INSERT INTO knowledge(project_id,text,status,created_at) VALUES(?,?,?,?)",
+            (pid, "Use s32 for loop counters", "accepted", 1700000003.0),
+        )
+        kid = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        db.execute(
+            "INSERT INTO knowledge_support(knowledge_id,agent_id,model,created_at) VALUES(?,?,?,?)",
+            (kid, agent.id, "gpt-5", 1700000003.0),
+        )
+        db.execute(
+            "INSERT INTO knowledge_evidence(knowledge_id,agent_id,text,created_at) VALUES(?,?,?,?)",
+            (kid, agent.id, "Verified on g", 1700000003.0),
+        )
+        # Verification bundle entry (packed via large_text_storage).
+        from decompnet import match_bundle
+        db.execute(match_bundle.SCHEMA)
+        from decompnet.large_text_storage import install
+        install(db, ("verified_matches",))
+        details = {
+            "format": 1,
+            "verdict": "exact",
+            "source_sha256": match_bundle.digest(big_matched),
+            "header_sha256": match_bundle.digest("typedef int s32;\n"),
+            "compiler": {"toolchain": "gcc-2.7.2-kmc"},
+            "recorded_at": 1700000004.5,
+        }
+        db.execute(
+            "INSERT INTO verified_matches VALUES(?,?,?,?,?)",
+            (g_id, 1, json.dumps(details), big_matched, "typedef int s32;\n"),
+        )
+
+    names = ["f", "g", long_name]
+    for headers in (False, True):
+        with net.progress.view():
+            py_files, py_counts = saves._render_partial(
+                net, net._project("game"), folder, names, headers=headers, write_readme=False,
+            )
+        rs_files, rs_counts = renderers.render("game", folder, full=False, names=names, headers=headers)
+        assert rs_counts == py_counts
+        assert set(rs_files.keys()) == set(py_files.keys())
+        for key in py_files:
+            if key == saves.MANIFEST:
+                assert _strip_saved_at(rs_files[key]) == _strip_saved_at(py_files[key])
+                # Also verify split files (decompdecomp.json, notes.json, verification.json) byte-for-byte.
+                py_split = saves.split_manifest(py_files[key])
+                rs_split = saves.split_manifest(rs_files[key])
+                assert set(rs_split.keys()) == set(py_split.keys())
+                for sname in py_split:
+                    if sname == saves.MANIFEST:
+                        assert _strip_saved_at(rs_split[sname]) == _strip_saved_at(py_split[sname])
+                    else:
+                        assert rs_split[sname] == py_split[sname]
+            else:
+                assert rs_files[key] == py_files[key]
+
+    assert renderers.rust_served == 2
+    assert renderers.rust_fallbacks == 0
+    # Zero py-render-worker Python fallback processes were ever spawned!
+    assert all(w.process is None for w in renderers.workers)
+
+
+def test_rust_render_worker_opt_out_and_full_fallback(workers, monkeypatch):
+    net, folder, renderers = workers
+    monkeypatch.delenv("DECOMP_MCP_GATEWAY", raising=False)
+    if render_worker._gateway_exe() is None:
+        pytest.skip("decomp-mcp-gateway render-saves not built")
+    change(net)
+
+    # Default on: partial render runs in Rust without spawning py-render-worker.
+    files, counts = renderers.render("game", folder, full=False, names=["g"])
+    assert saves.MANIFEST in files and "src/g.c" in files
+    assert counts["matched"] == 1
+    assert renderers.rust_served == 1
+    assert renderers.workers[0].process is None
+
+    # full=True falls back lazily to py-render-worker.
+    full_files, full_counts = renderers.render("game", folder, full=True)
+    assert saves.MANIFEST in full_files and full_counts == counts
+    assert renderers.workers[0].process is not None
+    assert renderers.rust_served == 1
+
+    # Opt-out via DECOMP_RUST_RENDER_WORKER=off routes even partial renders to py-render-worker.
+    monkeypatch.setenv("DECOMP_RUST_RENDER_WORKER", "off")
+    off_files, off_counts = renderers.render("game", folder, full=False, names=["f"])
+    assert "best/f.c" in off_files and off_counts == counts
+    assert renderers.rust_served == 1
+
+
+def test_python_fallback_worker_shuts_down_when_idle(workers, monkeypatch):
+    net, folder, renderers = workers
+    monkeypatch.setattr(render_worker, "IDLE_SECONDS", 0.25)
+    change(net)
+
+    # Full render spawns py-render-worker lazily.
+    renderers.render("game", folder, full=True)
+    proc = renderers.workers[0].process
+    assert proc is not None and proc.poll() is None
+
+    # Idle timer reaps the Python worker once IDLE_SECONDS elapse.
+    deadline = time.monotonic() + 3.0
+    while (renderers.workers[0].process is not None or proc.poll() is None) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert renderers.workers[0].process is None
+    assert proc.poll() is not None
+
+    # A subsequent full render transparently respawns a fresh worker.
+    files, _ = renderers.render("game", folder, full=True)
+    assert saves.MANIFEST in files
+    assert renderers.workers[0].process is not None
+    assert renderers.workers[0].process.pid != proc.pid

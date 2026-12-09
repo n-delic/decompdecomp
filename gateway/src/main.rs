@@ -54,6 +54,7 @@ mod mips_rom;
 mod mips_uso;
 mod mips_batch;
 mod rom_project;
+mod render_saves;
 mod sn64;
 mod verifier;
 mod window;
@@ -1210,6 +1211,9 @@ fn main() {
     }
     if args.first().map(String::as_str) == Some("similarity") {
         std::process::exit(similarity::serve(&args[1..]));
+    }
+    if args.first().map(String::as_str) == Some("render-saves") {
+        std::process::exit(render_saves::serve(&args[1..]));
     }
     gateway_main(args);
 }
