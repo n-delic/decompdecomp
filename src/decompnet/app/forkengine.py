@@ -237,14 +237,18 @@ class _CrossProcessLock:
     @contextmanager
     def _fg_priority_wait(self, wait=None):
         p = self._lock_path
-        if p is None:
+        # Reentrant acquire: this thread already holds the gate, so never yield for a
+        # foreground waiter (which would deadlock until the 60s stale timeout) or write a sentinel.
+        if p is None or getattr(self._gate.local, "depth", 0):
             with self._gate.hold(wait=wait):
                 yield
             return
         if self._is_background():
             # Yield politely while any foreground helper is waiting for the lock.
             while self._fg_waiters_present():
-                time.sleep(0.2)
+                if wait is not None:
+                    wait()
+                time.sleep(0.05)
             with self._gate.hold(wait=wait):
                 yield
             return

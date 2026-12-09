@@ -50,4 +50,46 @@ def test_foreground_cleans_sentinel_on_acquire(tmp_path):
     fg._is_background = staticmethod(lambda: False)
     with fg.hold():
         assert list(tmp_path.glob("*.wait")) == []
+        with fg.hold():
+            assert list(tmp_path.glob("*.wait")) == []
     assert list(tmp_path.glob("*.wait")) == []
+
+
+def test_background_reentrant_acquire_does_not_deadlock_on_foreground_sentinel(tmp_path):
+    lock_path = tmp_path / "build"
+    bg = _CrossProcessLock(lock_path)
+    bg._is_background = staticmethod(lambda: True)
+
+    sentinel = tmp_path / "build.fg.4321.9999.wait"
+    with bg:
+        # A foreground helper arrives while this background worker already holds the lock.
+        sentinel.write_bytes(b"")
+        t0 = time.monotonic()
+        with bg:
+            pass
+        assert time.monotonic() - t0 < 1.0
+    sentinel.unlink(missing_ok=True)
+
+
+def test_background_yield_invokes_wait_callback_for_cancellation(tmp_path):
+    lock_path = tmp_path / "build"
+    bg = _CrossProcessLock(lock_path)
+    bg._is_background = staticmethod(lambda: True)
+
+    sentinel = tmp_path / "build.fg.4321.1111.wait"
+    sentinel.write_bytes(b"")
+
+    class Cancelled(Exception):
+        pass
+
+    def cancel():
+        raise Cancelled()
+
+    try:
+        try:
+            with bg.hold(wait=cancel):
+                raise AssertionError("should have cancelled before acquiring")
+        except Cancelled:
+            pass
+    finally:
+        sentinel.unlink(missing_ok=True)
