@@ -293,6 +293,29 @@ def trim_inputs_before(inputs: str, start_vi: int) -> str:
     return ",".join(f"{vi}:{tok}" for vi, tok in kept)
 
 
+_SAVED_PREFIX_RE = re.compile(r"^SAVED(?:@(\d+))?(?:[,\n]\s*(.*))?$", re.IGNORECASE | re.DOTALL)
+
+
+def expand_saved_prefix(net, slug: str, inputs: str, *, playthrough_id: str = DEFAULT_ID) -> str:
+    """Expand leading `SAVED` or `SAVED@<vi>` shorthand using the playthrough's saved script."""
+    raw = str(inputs or "").strip()
+    if not raw:
+        return ""
+    m = _SAVED_PREFIX_RE.match(raw)
+    if not m:
+        return raw
+    base = read(net, slug, playthrough_id)["inputs"]
+    if m.group(1) is not None:
+        cutoff = int(m.group(1))
+        if cutoff > MAX_VI:
+            raise NetworkError(f"`SAVED@{cutoff}` exceeds max VI {MAX_VI}.")
+        base = trim_inputs_before(base, cutoff)
+    tail = (m.group(2) or "").strip().lstrip(",").strip()
+    if base and tail:
+        return f"{base},{tail}"
+    return base or tail
+
+
 def save_recording(
     net,
     slug: str,
@@ -410,7 +433,8 @@ def add_visual_issue(
     if sev not in VALID_SEVERITIES:
         raise NetworkError("`severity` must be 'low', 'medium', or 'high'.")
     pid = _clean_id(playthrough_id)
-    norm_inputs = _normalize_inputs(inputs) if str(inputs or "").strip() else read(net, slug, pid)["inputs"]
+    expanded = expand_saved_prefix(net, slug, inputs, playthrough_id=pid) if str(inputs or "").strip() else read(net, slug, pid)["inputs"]
+    norm_inputs = _normalize_inputs(expanded) if expanded else ""
 
     with net.progress.view():
         proj = _project(net, slug)
@@ -702,6 +726,8 @@ def _normalize_inputs(inputs: str) -> str:
             )
         prev_vi = vi
         rest = rest.strip()
+        if rest == "-":
+            rest = ""
         if rest:
             tokens = [t.strip().upper() for t in rest.split("+") if t.strip()]
             for tok in tokens:
@@ -867,8 +893,9 @@ def _pages_changed(a: bytes, b: bytes) -> int:
     return sum(1 for off in range(0, min(len(a), len(b)), PAGE) if a[off:off + PAGE] != b[off:off + PAGE])
 
 
-def _prepare(net, slug, inputs, runner_factory, big_endian) -> tuple[str, list[str], object]:
+def _prepare(net, slug, inputs, runner_factory, big_endian, *, playthrough_id: str = DEFAULT_ID) -> tuple[str, list[str], object]:
     """Validate (and, for a conditional script, resolve) `inputs`; returns (script, notes, runner or None)."""
+    inputs = expand_saved_prefix(net, slug, inputs, playthrough_id=playthrough_id)
     if not is_conditional(inputs):
         return _normalize_inputs(inputs), [], None
     runner = runner_factory()
@@ -954,6 +981,7 @@ def test_script(
     run=None,
     log=print,
     sample_range: str = "",
+    playthrough_id: str = DEFAULT_ID,
 ) -> dict:
     """Run a controller script headless, sample RAM at `sample_vis`, and return watched global values & diffs.
 
@@ -972,7 +1000,7 @@ def test_script(
             cache.append(_pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log))
         return cache[0]
 
-    norm_inputs, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian)
+    norm_inputs, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian, playthrough_id=playthrough_id)
     dumps = runner_factory()(norm_inputs, points)
 
     series: list[dict] = []
@@ -1059,7 +1087,7 @@ def record_milestone(
             cache.append(_pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log))
         return cache[0]
 
-    norm_inputs, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian)
+    norm_inputs, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian, playthrough_id=playthrough_id)
     runner = runner_factory()
     dumps = runner(norm_inputs, [vi])
     ram = dumps.get(vi)
@@ -1177,6 +1205,7 @@ def probe_input(
     run=None,
     log=print,
     limit: int = 25,
+    playthrough_id: str = DEFAULT_ID,
 ) -> dict:
     """What does pressing `button` at `at_vi` change in RAM? Two runs of `inputs` (up to `at_vi`): one as is, one
     with `button` held for `hold` VIs; the RAM of both is compared `settle` VIs after the release, and the words that
@@ -1202,7 +1231,7 @@ def probe_input(
             cache.append(_pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log))
         return cache[0]
 
-    norm, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian)
+    norm, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian, playthrough_id=playthrough_id)
     runner = runner_factory()
     prefix = [e for e in norm.split(",") if e and int(e.split(":", 1)[0]) < at_vi]
     sample = min(MAX_VI, at_vi + hold + settle)
@@ -1291,7 +1320,8 @@ def capture_frames(
         raise NetworkError(f"`from_vi` must be an integer between 0 and {MAX_VI}.")
     with net.progress.view():
         proj = _project(net, slug)
-    script = _normalize_inputs(inputs) if str(inputs or "").strip() else read(net, slug, playthrough_id)["inputs"]
+    raw_inputs = expand_saved_prefix(net, slug, inputs, playthrough_id=playthrough_id) if str(inputs or "").strip() else read(net, slug, playthrough_id)["inputs"]
+    script = _normalize_inputs(raw_inputs) if raw_inputs else ""
     from_seconds = round(from_vi / 60.0, 2) if from_vi else 0.0
     runner = capture_fn or screenshot_sheet.capture
     kwargs = {"count": count, "interval": interval, "cols": cols, "inputs": script, "log": log}

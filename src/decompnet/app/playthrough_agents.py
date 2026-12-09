@@ -39,15 +39,17 @@ PROMPT = (
     "probe_input_effect(inputs, button, at_vi): it runs the game with and without that press and names the RAM that "
     "changed. That finds the menu/level variables faster than reading code; read callers with get_function only for "
     "exact enum constants.\n"
-    "3. Extend the controller script. Plain entries are numeric VIs in ascending order, e.g. "
-    "`\"120:START,150:,240:A+SX=60,270:\"` (the number before `:` is the VI when those buttons start being held; an "
-    "empty right-hand side releases all; buttons: A B Z START L R UP DOWN LEFT RIGHT CU CD CL CR, stick SX=n SY=n, "
-    "n -80..80; never write literal `vi:`). Prefer CONDITIONAL entries over guessed timings: "
-    "`until(gMenuState==2;max=600):A` waits for the RAM check to hold (the first VI where it does), and `+30:` means "
-    "30 VIs after the previous entry. The app resolves them to absolute VIs and shows them to you; the saved script is "
-    "always the absolute one. Run test_controller_script(inputs, sample_vis, watch_globals, target) to observe RAM at "
-    "sampled VIs; `sample_range='100-400/20'` adds evenly spaced samples. Its report lists RAM activity between samples "
-    "and warns when the game looks frozen or stuck: when it does, change the input, don't take screenshots.\n"
+    "3. Extend the controller script. Start `inputs` with `SAVED` instead of repeating the saved script every call: "
+    "`\"SAVED\"` runs the saved script as-is, `\"SAVED,4000:A,4015:\"` or `\"SAVED,+100:A,+15:\"` appends to it, and "
+    "`\"SAVED@2000,2100:START,2115:\"` keeps saved inputs up to VI 2000 and branches from there. Plain entries are "
+    "numeric VIs in ascending order, e.g. `\"120:START,150:,240:A+SX=60,270:\"` (the number before `:` is the VI when "
+    "those buttons start being held; an empty right-hand side releases all; buttons: A B Z START L R UP DOWN LEFT "
+    "RIGHT CU CD CL CR, stick SX=n SY=n, n -80..80; never write literal `vi:`). Prefer CONDITIONAL entries over guessed "
+    "timings: `until(gMenuState==2;max=600):A` waits for the RAM check to hold (the first VI where it does), and "
+    "`+30:` means 30 VIs after the previous entry. The app resolves them to absolute VIs and shows them to you; the "
+    "saved script is always the absolute one. Run test_controller_script(inputs, sample_vis, watch_globals, target) to "
+    "observe RAM at sampled VIs; `sample_range='100-400/20'` adds evenly spaced samples. Its report lists RAM activity "
+    "between samples and warns when the game looks frozen or stuck: when it does, change the input, don't take screenshots.\n"
     "4. Use target='emulator' (the reference emulator: fast, headless, exact) for RAM and timing work, and "
     "target='port' to check the port's behaviour and its frames. When a milestone is reached, call "
     "record_playthrough_milestone(name, inputs, vi, checks, note=..., final=..., cross_check=true) with concrete RAM "
@@ -289,7 +291,8 @@ def test_script(
     """Run a controller script headless and return watched RAM global values across `sample_vis`."""
     with net.progress.view():
         _project(net, slug)
-    key = ("test", slug, target, bool(expansion_pak), inputs, tuple(sample_vis or ()), tuple(watch_globals or ()), sample_range)
+    pid = _playthrough_id(net, agent)
+    key = ("test", slug, pid, target, bool(expansion_pak), inputs, tuple(sample_vis or ()), tuple(watch_globals or ()), sample_range)
     res, waiting = _run_background(
         key,
         lambda: playthrough.test_script(
@@ -302,6 +305,7 @@ def test_script(
             expansion_pak=expansion_pak,
             run=run,
             sample_range=sample_range,
+            playthrough_id=pid,
         ),
         "Still running: the headless playthrough test is in progress. Call test_controller_script again with the same arguments shortly.",
     )
@@ -412,12 +416,13 @@ def probe_input(
     """What RAM does pressing `button` at `at_vi` change? (two runs, compared, changed words named by symbol)"""
     with net.progress.view():
         _project(net, slug)
-    key = ("probe", slug, target, bool(expansion_pak), inputs, button, at_vi, hold, settle)
+    pid = _playthrough_id(net, agent)
+    key = ("probe", slug, pid, target, bool(expansion_pak), inputs, button, at_vi, hold, settle)
     res, waiting = _run_background(
         key,
         lambda: playthrough.probe_input(
             net, slug, inputs, button, at_vi, hold=hold, settle=settle, target=target,
-            expansion_pak=expansion_pak, run=run,
+            expansion_pak=expansion_pak, run=run, playthrough_id=pid,
         ),
         "Still running: the probe is in progress. Call probe_input_effect again with the same arguments shortly.",
     )

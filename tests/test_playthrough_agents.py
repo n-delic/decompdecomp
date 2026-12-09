@@ -492,6 +492,39 @@ def test_trim_inputs_before_and_start_vi_cutoff(project, tmp_path):
     updated = playthrough.read(net, "game", created["id"])
     assert [m["name"] for m in updated["milestones"]] == ["m1"]
 
+
+def test_saved_prefix_shorthand_expands_across_tools(project):
+    net = project
+    # Seed a saved playthrough script on a named playthrough.
+    created = playthrough.create(net, "game", "Story run")
+    saved = playthrough.read(net, "game", created["id"])
+    saved["inputs"] = "454:START,458:-,900:A,930:-"
+    playthrough.store(net, "game", saved, playthrough_id=created["id"])
+
+    pid = created["id"]
+    assert playthrough.expand_saved_prefix(net, "game", "SAVED", playthrough_id=pid) == "454:START,458:-,900:A,930:-"
+    assert (
+        playthrough.expand_saved_prefix(net, "game", "SAVED,1200:B,1215:-", playthrough_id=pid)
+        == "454:START,458:-,900:A,930:-,1200:B,1215:-"
+    )
+    assert (
+        playthrough.expand_saved_prefix(net, "game", "SAVED@600,700:START,715:-", playthrough_id=pid)
+        == "454:START,458:-,700:START,715:-"
+    )
+    # Relative +N entries after SAVED resolve against the last VI of the saved script (930).
+    seen_scripts: list[str] = []
+
+    def fake_run(inputs: str, points: list[int]) -> dict[int, bytes]:
+        seen_scripts.append(inputs)
+        return {p: b"\x00" * 0x1000 for p in points}
+
+    res = playthrough.test_script(
+        net, "game", "SAVED,+70:START,+15:-", [1050], ["0x80000500"],
+        run=fake_run, playthrough_id=pid,
+    )
+    assert seen_scripts[-1] == "454:START,458:,900:A,930:,1000:START,1015:"
+    assert "0x80000500" in res["text"]
+
 def _menu_game(press_vi_by_script=None):
     """A fake game: gGameMode becomes 1 at VI 130 once START is held at VI 100 (any script that has it)."""
     def run(inputs, points):

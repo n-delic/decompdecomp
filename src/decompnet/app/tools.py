@@ -1823,7 +1823,8 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
                                      watch_globals: list[str] | None = None, target: str = "port",
                                      expansion_pak: bool = False, sample_range: str = "") -> str:
         """Playthrough agents: run a controller script headless and inspect watched RAM globals at each sampled VI.
-        `inputs` may use `until(gSymbol==2;max=600):A` and `+30:A` entries; `sample_range` is `start-end/step`."""
+        `inputs` may start with `SAVED` or `SAVED@<vi>` to extend/branch the saved script, and may use
+        `until(gSymbol==2;max=600):A` and `+30:A` entries; `sample_range` is `start-end/step`."""
         return await run(ctx, "test_controller_script", inputs=inputs, sample_vis=sample_vis,
                          watch_globals=watch_globals, target=target, expansion_pak=expansion_pak,
                          sample_range=sample_range)
@@ -1831,8 +1832,8 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
     @tool
     async def probe_input_effect(ctx: Context, inputs: str, button: str, at_vi: int, hold: int = 6, settle: int = 20,
                                  target: str = "port", expansion_pak: bool = False) -> str:
-        """Playthrough agents: press `button` at `at_vi` after `inputs` and name the RAM that changed, against the same
-        run without it. Finds the variables a button drives."""
+        """Playthrough agents: press `button` at `at_vi` after `inputs` (may start with `SAVED` or `SAVED@<vi>`) and
+        name the RAM that changed, against the same run without it. Finds the variables a button drives."""
         return await run(ctx, "probe_input_effect", inputs=inputs, button=button, at_vi=at_vi, hold=hold,
                          settle=settle, target=target, expansion_pak=expansion_pak)
 
@@ -1842,7 +1843,8 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
                                            expansion_pak: bool = False, cross_check: bool = False,
                                            verify_repeat: int = 2) -> str:
         """Playthrough agents: verify RAM assertions at `vi` (run `verify_repeat` times, must agree) and save the
-        cumulative controller script and milestone. `cross_check` also runs the other target and notes a mismatch."""
+        cumulative controller script and milestone (`inputs` may start with `SAVED` or `SAVED@<vi>`). `cross_check`
+        also runs the other target and notes a mismatch."""
         return await run(ctx, "record_playthrough_milestone", name=name, inputs=inputs, vi=vi, checks=checks,
                          note=note, final=final, target=target, expansion_pak=expansion_pak,
                          cross_check=cross_check, verify_repeat=verify_repeat)
