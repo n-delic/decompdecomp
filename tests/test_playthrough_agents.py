@@ -393,3 +393,76 @@ def test_compact_context_persists_conversation_across_restarts(project):
     # Completing a turn or restarting keeps focus_conversation intact (unlike non-persistent tasks).
     session_recovery.completed(sess, net)
     assert sess.options["focus_conversation"] == cid
+
+
+def test_parse_and_save_human_playthrough_recording(project, tmp_path):
+    net = project
+    # 1. Recording a new playthrough parses entries, deduplicates, and appends a trailing release.
+    rec1 = tmp_path / "rec1.log"
+    rec1.write_text(
+        "900:A:1\n900:A+START:1\n920:A+START:1\n930:-:1\n1200:UP+SY=80:1\n",
+        encoding="utf-8",
+    )
+    parsed = playthrough.parse_recording(rec1)
+    assert parsed["inputs"] == "900:A+START,930:-,1200:UP+SY=80,1201:-"
+    assert parsed["live_events"] == 4
+    assert parsed["first_live_vi"] == 900
+    assert parsed["max_vi"] == 1201
+
+    created = playthrough.create(net, "game", "Human run")
+    res = playthrough.save_recording(net, "game", rec1, playthrough_id=created["id"], extend=False)
+    assert res["saved"] is True
+    saved = playthrough.read(net, "game", created["id"])
+    assert saved["inputs"] == "900:A+START,930:-,1200:UP+SY=80,1201:-"
+    assert any(n.startswith("Human recorded 4 input changes up to VI 1201") for n in saved["notes"])
+
+    # 2. Extending an existing playthrough without pressing any live buttons does NOT overwrite it.
+    saved["milestones"] = [
+        {"name": "past-modal", "vi": 950, "checks": []},
+        {"name": "later-menu", "vi": 1500, "checks": []},
+    ]
+    playthrough.store(net, "game", saved, playthrough_id=created["id"])
+    rec_replay_only = tmp_path / "rec_replay.log"
+    rec_replay_only.write_text("900:A+START:0\n930:-:0\n", encoding="utf-8")
+    no_live = playthrough.save_recording(net, "game", rec_replay_only, playthrough_id=created["id"], extend=True)
+    assert no_live["saved"] is False
+    assert playthrough.read(net, "game", created["id"])["inputs"] == "900:A+START,930:-,1200:UP+SY=80,1201:-"
+
+    # 3. Extending with live input at VI 1300 preserves earlier milestones (VI 950) and trims later ones (VI 1500).
+    rec_extend = tmp_path / "rec_extend.log"
+    rec_extend.write_text(
+        "900:A+START:0\n930:-:0\n1300:START:1\n1320:-:1\n",
+        encoding="utf-8",
+    )
+    ext = playthrough.save_recording(net, "game", rec_extend, playthrough_id=created["id"], extend=True)
+    assert ext["saved"] is True
+    updated = playthrough.read(net, "game", created["id"])
+    assert updated["inputs"] == "900:A+START,930:-,1300:START,1320:-"
+    assert [m["name"] for m in updated["milestones"]] == ["past-modal"]
+    assert sum(1 for n in updated["notes"] if n.startswith("Human recorded ")) == 1
+
+
+def test_play_stop_with_recording_finalizes_and_cleans_up(project, tmp_path):
+    from decompnet.port.wasm import play
+
+    net = project
+    created = playthrough.create(net, "game", "Live capture")
+    rec_dir = tmp_path / "rec-session"
+    rec_dir.mkdir()
+    rec_file = rec_dir / "recording.log"
+    rec_file.write_text("600:START:1\n615:-:1\n", encoding="utf-8")
+
+    with play._lock:
+        play._recordings["game"] = {
+            "net": net,
+            "playthrough_id": created["id"],
+            "name": created["name"],
+            "extend": False,
+            "file": rec_file,
+            "dir": rec_dir,
+        }
+    stopped, summary = play.stop_with_recording("game")
+    assert stopped is False
+    assert summary is not None and summary["saved"] is True
+    assert not rec_dir.exists()
+    assert playthrough.read(net, "game", created["id"])["inputs"] == "600:START,615:-"

@@ -1654,6 +1654,63 @@ function renderPlaythrough(report) {
   if (box) box.value = pt.inputs || "";
   if (apply) apply.hidden = !hasScript;
   if (reset) reset.hidden = !hasScript && !milestones.length && !notes.length && !issues.length && !all.length;
+  const activeRec = report?.play?.recording || null;
+  const recBtn = $("portPlaythroughRecordBtn"), recStop = $("portPlaythroughRecordStop");
+  const recActive = $("portPlaythroughRecordActive"), recForm = $("portPlaythroughRecordForm");
+  if (recBtn) recBtn.hidden = !!activeRec;
+  if (recStop) recStop.hidden = !activeRec;
+  if (recForm && activeRec) recForm.hidden = true;
+  if (recActive) {
+    recActive.hidden = !activeRec;
+    if (activeRec) {
+      recActive.textContent = `● Recording into "${activeRec.name}" — play in the game window, then close it or click Stop & save recording.`;
+    }
+  }
+}
+
+function updatePlaythroughRecordForm() {
+  const modeSel = $("portPlaythroughRecordMode"), nameIn = $("portPlaythroughRecordName"), hint = $("portPlaythroughRecordHint");
+  if (!modeSel || !nameIn || !hint) return;
+  const isCreate = modeSel.value === "create";
+  nameIn.hidden = !isCreate;
+  if (isCreate) {
+    hint.textContent = "Starts from a fresh boot and records your keyboard or gamepad inputs into a new playthrough.";
+    nameIn.focus();
+  } else {
+    const all = lastPortReport?.playthrough?.playthroughs || [];
+    const cur = all.find((p) => p.id === modeSel.value);
+    hint.textContent = cur?.inputs?.trim()
+      ? "Replays the existing script from boot first; press any button to take over and extend it."
+      : "Starts from a fresh boot and records your keyboard or gamepad inputs into this playthrough.";
+  }
+}
+
+function openPlaythroughRecordForm() {
+  const form = $("portPlaythroughRecordForm"), modeSel = $("portPlaythroughRecordMode"), nameIn = $("portPlaythroughRecordName");
+  if (!form || !modeSel || !nameIn) return;
+  const all = lastPortReport?.playthrough?.playthroughs || [];
+  const opts = all.map((p) => `<option value="${esc(p.id)}" ${p.id === activePlaythroughId ? "selected" : ""}>Add to: ${esc(p.name)}</option>`);
+  opts.push(`<option value="create"${all.length ? "" : " selected"}>+ Create new playthrough…</option>`);
+  modeSel.innerHTML = opts.join("");
+  nameIn.value = all.length ? "" : "Main playthrough";
+  form.hidden = false;
+  updatePlaythroughRecordForm();
+}
+
+async function submitPlaythroughRecordForm(e) {
+  e.preventDefault();
+  const slug = S.slug, modeSel = $("portPlaythroughRecordMode"), nameIn = $("portPlaythroughRecordName"), form = $("portPlaythroughRecordForm");
+  if (!slug || !modeSel) return;
+  const isCreate = modeSel.value === "create";
+  const name = (nameIn?.value || "").trim();
+  if (isCreate && name.length < 2) {
+    toast("Give the new playthrough a name (at least 2 characters).", "err");
+    nameIn?.focus();
+    return;
+  }
+  const recPayload = isCreate ? { mode: "create", name } : { mode: "extend", id: modeSel.value };
+  if (form) form.hidden = true;
+  await playGame(null, false, recPayload);
 }
 
 function startPlaythroughAgent() {
@@ -1760,7 +1817,7 @@ function playStopLabel() {
   $("portStop").textContent = playJob ? "Stop the build" : "Stop the game";
 }
 
-async function playGame(existing = null, beside = false) {
+async function playGame(existing = null, beside = false, recordPlaythrough = null) {
   if (playJob || (!existing && !portBuildAvailable())) return;
   const slug = S.slug, log = $("portPlayLog");
   playJob = existing ? existing.id : "starting";
@@ -1771,8 +1828,9 @@ async function playGame(existing = null, beside = false) {
   $("portStop").hidden = false; $("portStop").disabled = false; playStopLabel();
   let playing = false;
   try {
-    let result = existing ? { job: existing.id }
-      : await api("/api/play", { method: "POST", body: { slug, ...portBuildRequest(), ...(beside ? { compare: true } : {}) } });
+    const body = { slug, ...portBuildRequest(), ...(beside ? { compare: true } : {}),
+      ...(recordPlaythrough ? { record_playthrough: recordPlaythrough } : {}) };
+    let result = existing ? { job: existing.id } : await api("/api/play", { method: "POST", body });
     if (result.job) { playJob = result.job; result = await followJob(result.job, log, null, () => S.slug === slug); }
     if (result?.native) {
       log.append("\nThe game opened in the RT64 window.");
@@ -1781,6 +1839,11 @@ async function playGame(existing = null, beside = false) {
       const link = document.createElement("a");
       link.href = result.url; link.target = "_blank"; link.rel = "noopener"; link.textContent = result.url;
       if (result.compare) log.append("\nThe port and the console run side by side in one page (the port on the left, the console on the right, one pad for both, the RAM that differs listed below). ");
+      if (result.recording) {
+        activePlaythroughId = result.recording.playthrough_id;
+        LZ.playthroughSlug = null;
+        log.append(`\nRecording inputs into "${result.recording.name}". Close the game window or click Stop & save recording when done.`);
+      }
       if (result.window) log.append("\nThe game opened in its own window; closing it stops the game. Or play in the browser at ", link, ".");
       else { log.append("\nThe game runs at ", link, " (opened in your browser)."); window.open(result.url, "_blank", "noopener"); }
       playing = true;
@@ -1791,25 +1854,38 @@ async function playGame(existing = null, beside = false) {
     playJob = null; finish();
     updatePortBuildActions();
     $("portStop").hidden = !playing; $("portStop").disabled = false; playStopLabel();
+    if (recordPlaythrough && S.slug === slug) loadPortReadiness();
   }
 }
 
 async function stopGame() {
-  const slug = S.slug, stop = $("portStop");
+  const slug = S.slug, stop = $("portStop"), recStop = $("portPlaythroughRecordStop");
   stop.disabled = true;
+  if (recStop) recStop.disabled = true;
   if (playJob) {
     stop.textContent = "Stopping the build…";
     // the build ends at its next step or file, and playGame's finally gives the buttons back
     try { if (playJob !== "starting") await api("/api/job/cancel", { method: "POST", body: { id: playJob } }); }
     catch (error) { showJobError($("portPlayLog"), error.message); stop.disabled = false; playStopLabel(); }
+    finally { if (recStop) recStop.disabled = false; }
     return;
   }
   stop.textContent = "Stopping the game…";
   try {
-    await api("/api/play", { method: "POST", body: { slug, stop: true } });
+    const res = await api("/api/play", { method: "POST", body: { slug, stop: true } });
     stop.hidden = true;
+    if (res?.recording) {
+      LZ.playthroughSlug = null;
+      if (res.recording.saved) {
+        activePlaythroughId = res.recording.playthrough_id;
+        toast(`Saved "${esc(res.recording.name)}" (${plural(res.recording.live_events, "input change")} up to VI ${res.recording.max_vi}).`, "match");
+      } else {
+        toast(esc(res.recording.reason || "No inputs were recorded."), "err");
+      }
+      if (S.slug === slug) loadPortReadiness();
+    }
   } catch (error) { showJobError($("portPlayLog"), error.message); }
-  finally { stop.disabled = false; playStopLabel(); }
+  finally { stop.disabled = false; if (recStop) recStop.disabled = false; playStopLabel(); }
 }
 
 /* Export options belong to the project. The server owns the batch and continues it across navigation. */
@@ -2311,6 +2387,11 @@ if ($("portPanel")) {
   if ($("portPlaythroughNewBtn")) $("portPlaythroughNewBtn").onclick = () => openPlaythroughNameForm("create");
   if ($("portPlaythroughNameForm")) $("portPlaythroughNameForm").onsubmit = submitPlaythroughNameForm;
   if ($("portPlaythroughNameCancel")) $("portPlaythroughNameCancel").onclick = () => { $("portPlaythroughNameForm").hidden = true; playthroughNameMode = null; };
+  if ($("portPlaythroughRecordBtn")) $("portPlaythroughRecordBtn").onclick = openPlaythroughRecordForm;
+  if ($("portPlaythroughRecordStop")) $("portPlaythroughRecordStop").onclick = stopGame;
+  if ($("portPlaythroughRecordMode")) $("portPlaythroughRecordMode").onchange = updatePlaythroughRecordForm;
+  if ($("portPlaythroughRecordForm")) $("portPlaythroughRecordForm").onsubmit = submitPlaythroughRecordForm;
+  if ($("portPlaythroughRecordCancel")) $("portPlaythroughRecordCancel").onclick = () => { $("portPlaythroughRecordForm").hidden = true; };
   $("portAssets").onclick = writeAssetMap;
   $("portDrafts").onclick = draftPortData;
   $("portCompile").onclick = compileForPc;

@@ -416,26 +416,55 @@ def register(app: App) -> None:
         background; Stop ends it."""
         from ...port.wasm import play
         if data.get("stop"):
-            return {"stopped": play.stop(slug)}
+            stopped, recording = play.stop_with_recording(slug)
+            return {"stopped": stopped, **({"recording": recording} if recording is not None else {})}
         runtime = data.get("runtime", "wasm")
         if data.get("build_mode", "compatibility") != "compatibility":
             require_port_build(data)
         adapter = play.native_adapter(net, slug, runtime) if runtime != "wasm" else None
         compare = bool(data.get("compare"))  # beside the console: port/wasm/side_by_side.py
+        rec_req = data.get("record_playthrough")
         if (view := play.running_result(slug)):
-            if bool(adapter) == view.get("native", False) and compare == view.get("compare", False):
+            if bool(adapter) == view.get("native", False) and compare == view.get("compare", False) and bool(rec_req) == bool(view.get("recording")):
                 return view
-            raise NetworkError("Stop the running game before switching runtimes or playing beside the console.")
+            raise NetworkError("Stop the running game before switching runtimes, playing beside the console, or recording a playthrough.")
         if (building := jobs.active(("play",), project=slug)):  # a second click, or another window: the same build
             return {"job": building["id"]}
         boot = bool(data.get("dev_boot"))  # start in the recorded dev boot's state (port/dev_boot.py)
+        record_cfg = None
+        if isinstance(rec_req, dict):
+            from ...port import playthrough
+            mode = str(rec_req.get("mode") or "extend").strip().lower()
+            if mode == "create":
+                existing_list = playthrough.list_playthroughs(net, slug)
+                req_name = str(rec_req.get("name") or "").strip() or (
+                    playthrough.DEFAULT_NAME if not existing_list else "Recorded playthrough"
+                )
+                created = playthrough.create(net, slug, req_name)
+                record_cfg = {
+                    "playthrough_id": created["id"],
+                    "name": created["name"],
+                    "extend": False,
+                    "existing_inputs": "",
+                }
+            elif mode == "extend":
+                pid = str(rec_req.get("id") or playthrough.DEFAULT_ID)
+                existing = playthrough.read(net, slug, pid)
+                record_cfg = {
+                    "playthrough_id": existing["id"],
+                    "name": existing["name"],
+                    "extend": True,
+                    "existing_inputs": existing.get("inputs") or "",
+                }
+            else:
+                raise NetworkError("record_playthrough.mode must be 'extend' or 'create'.")
 
         def launch(log):
             if adapter:
                 return play.play(net, slug, log, adapter=adapter, dev_boot=boot)
             if compare:
                 return play.play(net, slug, log, compare=True, dev_boot=boot)
-            return play.play(net, slug, log, dev_boot=boot)
+            return play.play(net, slug, log, dev_boot=boot, record_playthrough=record_cfg)
 
         return {"job": jobs.start("play", launch, project=slug)}
 
@@ -857,7 +886,9 @@ def register(app: App) -> None:
         else:
             report = readiness(net, slug)
             view_cache.save(net, proj, "port-readiness", report)
-        report["play"] = {"job": jobs.active(("play",), project=slug), "url": play.running(slug),
+        running_view = play.running_result(slug)
+        report["play"] = {"job": jobs.active(("play",), project=slug), "url": running_view["url"] if running_view else None,
+                          "recording": running_view.get("recording") if running_view else None,
                           "export_job": jobs.active(("play-export",), project=slug),
                           "behaviour_job": jobs.active(("behaviour-check",), project=slug),
                           "trace_job": jobs.active(("function-trace",), project=slug),

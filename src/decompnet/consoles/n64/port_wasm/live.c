@@ -72,6 +72,8 @@ static const uint8_t *gate_ram; /* RDRAM, given by the host at each park */
 static int16_t ring[RING * 2];
 static unsigned long long ring_end; /* frames written so far */
 static uint32_t ring_hz = 22050;
+__attribute__((weak)) unsigned long port_vi_now(void) { return 0; }
+__attribute__((weak)) int port_input_recording_state(void) { return 0; }
 
 static const char page[] =
     "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width'>"
@@ -80,7 +82,7 @@ static const char page[] =
     "background:#000}canvas:fullscreen{width:auto;height:100vh;margin:auto;object-fit:contain}"
     "p{text-align:center;margin:4px}</style></head><body><canvas id=c width=320 height=240></canvas>"
     "<p>Arrows steer &middot; X: A &middot; Z: B &middot; Enter: Start &middot; Space: Z &middot; Q/W: L/R &middot; "
-    "I/J/K/L: C buttons &middot; or a gamepad &middot; <button id=snd>Sound on</button> <button id=fs>Full screen</button></p><p id=s></p><script>\n"
+    "I/J/K/L: C buttons &middot; or a gamepad &middot; <button id=snd>Sound on</button> <button id=fs>Full screen</button></p><p id=rec style='color:#ff6b6b;font-weight:600;display:none'></p><p id=s></p><script>\n"
     "const c=document.getElementById('c'),g=c.getContext('2d'),s=document.getElementById('s');let last=-1,shown=0,t0=performance.now();\n"
     "const keys={ArrowUp:0x0800,ArrowDown:0x0400,ArrowLeft:0x0200,ArrowRight:0x0100,KeyX:0x8000,KeyZ:0x4000,KeyC:0x4000,"
     "Enter:0x1000,Space:0x2000,KeyQ:0x0020,KeyW:0x0010,KeyI:0x0008,KeyK:0x0004,KeyJ:0x0002,KeyL:0x0001};\n"
@@ -114,6 +116,11 @@ static const char page[] =
     "const src=ac.createBufferSource();src.buffer=buf;src.connect(ac.destination);"
     "if(next<ac.currentTime+0.02||next>ac.currentTime+0.5)next=ac.currentTime+0.08;src.start(next);next+=n/hz;}}"
     "catch(e){}setTimeout(sound,40);}\n"
+    "const rec=document.getElementById('rec');async function recPoll(){try{const d=await (await fetch('/record-status')).json();"
+    "if(!d.state){rec.style.display='none';return;}rec.style.display='block';"
+    "rec.textContent=d.state===1?('\\u25cf Recording playthrough \\u00b7 VI '+d.vi+' (replaying existing script \\u2014 press any button to take over)'):"
+    "('\\u25cf Recording playthrough \\u00b7 VI '+d.vi+' (recording your inputs \\u2014 close window or Stop & save when done)');}catch(e){}"
+    "setTimeout(recPoll,500);}recPoll();\n"
     "</script></body></html>";
 
 static void reply(sock_t fd, const char *type, const void *body, size_t n) {
@@ -198,6 +205,11 @@ static void *serve(void *arg) {
             pthread_mutex_unlock(&live_lock);
             reply(fd, "application/octet-stream", copy ? (const void *)copy : "", copy ? 0x800000 : 0);
             free(copy);
+        } else if (!strncmp(req, "GET /record-status", 18)) {
+            char text[96];
+            int st = port_input_recording_state();
+            int k = snprintf(text, sizeof text, "{\"state\":%d,\"vi\":%lu}", st, port_vi_now());
+            reply(fd, "application/json", text, (size_t)k);
         } else if (!strncmp(req, "POST /input", 11)) {
             const char *b = strstr(req, "b="), *x = strstr(req, "x="), *y = strstr(req, "y=");
             pthread_mutex_lock(&live_lock);

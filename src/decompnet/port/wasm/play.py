@@ -15,8 +15,10 @@ import atexit
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -28,6 +30,7 @@ _running: dict[str, tuple[subprocess.Popen, str]] = {}
 _native: set[str] = set()
 _windows: dict[str, subprocess.Popen] = {}  # each game's own window, closed when the game stops
 _sessions: dict = {}  # each game played beside the console: its side-by-side viewer (side_by_side.Session)
+_recordings: dict[str, dict] = {}  # active human playthrough recordings keyed by project slug
 _lock = threading.Lock()
 
 
@@ -58,15 +61,37 @@ def _answers(url_port: int) -> bool:
 
 def running_result(slug: str) -> dict | None:
     """The live view and window type of a running game."""
+    rec_to_finish = None
     with _lock:
         entry = _running.get(slug)
         if entry and entry[0].poll() is None:
             view = {"url": entry[1], "native": True} if slug in _native else {"url": entry[1]}
-            return {**view, "compare": True} if slug in _sessions else view
+            if slug in _sessions:
+                view = {**view, "compare": True}
+            if rec := _recordings.get(slug):
+                view = {**view, "recording": {"playthrough_id": rec["playthrough_id"], "name": rec["name"],
+                                              "extend": rec["extend"]}}
+            return view
         _running.pop(slug, None)
         _native.discard(slug)
+        rec_to_finish = _recordings.pop(slug, None)
         _end_session(slug)
+    if rec_to_finish is not None:
+        _finish_recording(slug, rec_to_finish)
+    return None
+
+
+def _finish_recording(slug: str, rec: dict) -> dict | None:
+    from .. import playthrough
+    try:
+        return playthrough.save_recording(
+            rec["net"], slug, rec["file"],
+            playthrough_id=rec["playthrough_id"], extend=rec["extend"],
+        )
+    except Exception:  # noqa: BLE001
         return None
+    finally:
+        shutil.rmtree(rec["dir"], ignore_errors=True)
 
 
 def _end_session(slug: str) -> None:
@@ -104,18 +129,26 @@ def end(proc: subprocess.Popen, grace: float = 3.0) -> None:
         proc.wait(timeout=grace)
 
 
-def stop(slug: str) -> bool:
+def stop_with_recording(slug: str) -> tuple[bool, dict | None]:
     with _lock:
         entry = _running.pop(slug, None)
         _native.discard(slug)
         win = _windows.pop(slug, None)
+        rec = _recordings.pop(slug, None)
     _end_session(slug)
     if win is not None and win.poll() is None:
         win.terminate()
+    stopped = False
     if entry and entry[0].poll() is None:
         end(entry[0])
-        return True
-    return False
+        stopped = True
+    summary = _finish_recording(slug, rec) if rec is not None else None
+    return stopped, summary
+
+
+def stop(slug: str) -> bool:
+    stopped, _ = stop_with_recording(slug)
+    return stopped
 
 
 @atexit.register
@@ -400,7 +433,8 @@ def project_symbols(net, slug: str):
     return Symbols(rows)
 
 
-def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: bool = False, dev_boot: bool = False) -> dict:
+def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: bool = False, dev_boot: bool = False,
+         record_playthrough: dict | None = None) -> dict:
     """Build the project's game for the PC if anything changed, start it with its live view, and return its address
     once it answers: {"url": ...}. `compare`: play it beside the console (side_by_side.py): the game and the reversing
     emulator run in lockstep in one page, one pad for both, and the RAM that differs is listed; the address is that page's.
@@ -410,6 +444,8 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
 
     if view := running_result(slug):
         return view
+    if record_playthrough and (compare or adapter):
+        raise NetworkError("Recording a playthrough uses the standard browser/window port (not RT64 or Play beside).")
     if compare:
         from ...consoles.n64 import emulator
         with net.progress.view():
@@ -436,6 +472,33 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
     env.pop("PORT_RT64", None)
     env.pop("PORT_RECOMP_UI", None)
     env.pop("PORT_DEV_BOOT", None)
+    env.pop("PORT_INPUT", None)
+    env.pop("PORT_INPUT_RECORD", None)
+    rec_meta = None
+    if record_playthrough:
+        rec_dir = Path(tempfile.mkdtemp(prefix=f"decomp-rec-{slug}-"))
+        rec_file = rec_dir / "recording.log"
+        # Use fresh save files so recorded inputs replay identically from a clean boot in headless checks & agents.
+        env.update(
+            PORT_SAVE=str(rec_dir / "game.eep"),
+            PORT_SRAM=str(rec_dir / "game.sra"),
+            PORT_FLASH=str(rec_dir / "game.fla"),
+            PORT_INPUT_CLOCK="vi",
+            PORT_INPUT_RECORD=str(rec_file),
+        )
+        if record_playthrough.get("extend") and str(record_playthrough.get("existing_inputs") or "").strip():
+            env["PORT_INPUT"] = str(record_playthrough["existing_inputs"]).strip()
+            log(f"Recording playthrough '{record_playthrough['name']}': replaying existing script first — press any button to take over.")
+        else:
+            log(f"Recording new playthrough '{record_playthrough['name']}' from VI 0.")
+        rec_meta = {
+            "net": net,
+            "playthrough_id": record_playthrough["playthrough_id"],
+            "name": record_playthrough["name"],
+            "extend": bool(record_playthrough.get("extend")),
+            "file": rec_file,
+            "dir": rec_dir,
+        }
     if dev_boot:
         from .. import dev_boot as recipe
         env.update(recipe.environment(net, slug, out))
@@ -487,6 +550,8 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
     except BaseException:
         if proc.poll() is None:
             end(proc)
+        if rec_meta is not None:
+            shutil.rmtree(rec_meta["dir"], ignore_errors=True)
         raise
     title = f"{cfg['rom'].get('title') or slug} (PC port)"
     if compare:
@@ -510,11 +575,16 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
         _running[slug] = (proc, url)
         if adapter:
             _native.add(slug)
+        if rec_meta is not None:
+            _recordings[slug] = rec_meta
     if adapter:
         log("Playing in the RT64 Metal window.")
         return {"url": url, "native": True}
     log(f"playing at {url}")
-    return {"url": url, "window": _open_window(slug, url, proc.pid, title), **({"compare": True} if compare else {})}
+    rec_view = {"recording": {"playthrough_id": rec_meta["playthrough_id"], "name": rec_meta["name"],
+                              "extend": rec_meta["extend"]}} if rec_meta is not None else {}
+    return {"url": url, "window": _open_window(slug, url, proc.pid, title),
+            **({"compare": True} if compare else {}), **rec_view}
 
 
 def unlisted_entries(net, slug: str) -> list[int]:

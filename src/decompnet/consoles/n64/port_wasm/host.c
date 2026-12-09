@@ -1311,10 +1311,52 @@ void port_live_pump(void); /* live.c: the main thread's turn at the window (PORT
 void port_live_app(const char *argv0); /* live.c: an exported app's settings, when no ROM is named */
 const char *port_live_rom(void);        /* live.c: the ROM the player chooses in the window */
 static void script_input(void);
+static int live_took_over;
+static FILE *rec_file;
+static int rec_checked;
+static const struct { const char *name; uint16_t bit; } pad_names[] = {
+    {"A", 0x8000}, {"B", 0x4000}, {"Z", 0x2000}, {"START", 0x1000}, {"UP", 0x0800}, {"DOWN", 0x0400},
+    {"LEFT", 0x0200}, {"RIGHT", 0x0100}, {"L", 0x0020}, {"R", 0x0010}, {"CU", 0x0008}, {"CD", 0x0004},
+    {"CL", 0x0002}, {"CR", 0x0001}};
+
+static void rec_init(void) {
+    if (rec_checked) return;
+    rec_checked = 1;
+    const char *path = getenv("PORT_INPUT_RECORD");
+    if (path && *path) rec_file = fopen(path, "a");
+}
+
+int port_input_recording_state(void) {
+    rec_init();
+    if (!rec_file) return 0;
+    const char *s = getenv("PORT_INPUT");
+    return (!live_took_over && s && *s) ? 1 : 2;
+}
+
+static void format_pad_state(char *buf, size_t cap, uint16_t b, int8_t sx, int8_t sy) {
+    size_t pos = 0;
+    for (size_t i = 0; i < sizeof pad_names / sizeof *pad_names; i++) {
+        if (b & pad_names[i].bit)
+            pos += (size_t)snprintf(buf + pos, pos < cap ? cap - pos : 0, "%s%s", pos ? "+" : "", pad_names[i].name);
+    }
+    if (sx) pos += (size_t)snprintf(buf + pos, pos < cap ? cap - pos : 0, "%sSX=%d", pos ? "+" : "", (int)sx);
+    if (sy) pos += (size_t)snprintf(buf + pos, pos < cap ? cap - pos : 0, "%sSY=%d", pos ? "+" : "", (int)sy);
+    if (!pos) snprintf(buf, cap, "-");
+}
+
 static void scripted_input(void) {
     uint16_t b; int8_t x, y;
+    rec_init();
+    if (rec_file && live_took_over) {
+        buttons = 0; stick_x = stick_y = 0;
+        if (port_live_input(&b, &x, &y)) { buttons = b; stick_x = x; stick_y = y; }
+        return;
+    }
     script_input();
-    if (port_live_input(&b, &x, &y) && (b || x || y)) { buttons = b; stick_x = x; stick_y = y; } /* a key held wins */
+    if (port_live_input(&b, &x, &y) && (b || x || y)) {
+        if (rec_file) live_took_over = 1;
+        buttons = b; stick_x = x; stick_y = y;
+    } /* a key held wins */
 }
 static void script_input(void) {
     static const char *script;
@@ -1327,10 +1369,6 @@ static void script_input(void) {
     }
     buttons = 0; stick_x = stick_y = 0;
     if (!script) return;
-    static const struct { const char *name; uint16_t bit; } names[] = {
-        {"A", 0x8000}, {"B", 0x4000}, {"Z", 0x2000}, {"START", 0x1000}, {"UP", 0x0800}, {"DOWN", 0x0400},
-        {"LEFT", 0x0200}, {"RIGHT", 0x0100}, {"L", 0x0020}, {"R", 0x0010}, {"CU", 0x0008}, {"CD", 0x0004},
-        {"CL", 0x0002}, {"CR", 0x0001}};
     const char *p = script;
     while (*p) { /* the last entry at or before this frame wins */
         char *end;
@@ -1342,8 +1380,8 @@ static void script_input(void) {
             size_t n = strcspn(p, "+,");
             if (!strncmp(p, "SX=", 3)) sx = atoi(p + 3);
             else if (!strncmp(p, "SY=", 3)) sy = atoi(p + 3);
-            else for (size_t i = 0; i < sizeof names / sizeof *names; i++)
-                if (strlen(names[i].name) == n && !strncmp(p, names[i].name, n)) b |= names[i].bit;
+            else for (size_t i = 0; i < sizeof pad_names / sizeof *pad_names; i++)
+                if (strlen(pad_names[i].name) == n && !strncmp(p, pad_names[i].name, n)) b |= pad_names[i].bit;
             p += n;
             if (*p == '+') p++;
         }
@@ -1354,6 +1392,21 @@ static void script_input(void) {
 void w2c_env_osContGetReadData(struct w2c_env *e, u32 pad) {
     (void)e;
     scripted_input();
+    /* PORT_INPUT_RECORD=file: record every effective pad change as "<vi>:<PORT_INPUT token>:<live>" so human play can
+       be saved directly as a deterministic playthrough script (or extend an existing one). */
+    if (rec_file) {
+        static int rec_has_last;
+        static uint16_t rec_last_b;
+        static int8_t rec_last_sx, rec_last_sy;
+        if ((!rec_has_last && (buttons || stick_x || stick_y))
+            || (rec_has_last && (buttons != rec_last_b || stick_x != rec_last_sx || stick_y != rec_last_sy))) {
+            char tok[160];
+            rec_has_last = 1; rec_last_b = buttons; rec_last_sx = stick_x; rec_last_sy = stick_y;
+            format_pad_state(tok, sizeof tok, buttons, stick_x, stick_y);
+            fprintf(rec_file, "%lu:%s:%d\n", vi_count, tok, live_took_over ? 1 : 0);
+            fflush(rec_file);
+        }
+    }
     /* PORT_PAD_LOG=file: "PAD <task> <buttons>" at the first read that returns each change of the pad (the emulator's EMU_PAD_LOG, for
        finding how many tasks later the game sees an edge on each side) */
     static uint16_t last_shown = 0xFFFF;

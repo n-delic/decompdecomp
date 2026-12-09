@@ -218,6 +218,107 @@ def reset(net, slug: str, playthrough_id: str = DEFAULT_ID) -> dict:
     return _empty_state(pid)
 
 
+def parse_recording(path: Path) -> dict:
+    """Parse a host `PORT_INPUT_RECORD` file (`<vi>:<token>:<live>`) into a clean `PORT_INPUT` script."""
+    raw_entries: list[tuple[int, str, bool]] = []
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.strip().split(":")
+            if len(parts) < 2:
+                continue
+            try:
+                vi = int(parts[0])
+            except ValueError:
+                continue
+            token = parts[1].strip() or "-"
+            live = len(parts) >= 3 and parts[2].strip() == "1"
+            if vi < 0:
+                continue
+            if raw_entries and raw_entries[-1][0] == vi:
+                raw_entries[-1] = (vi, token, raw_entries[-1][2] or live)
+            else:
+                raw_entries.append((vi, token, live))
+
+    cleaned: list[tuple[int, str, bool]] = []
+    for vi, token, live in raw_entries:
+        if cleaned and cleaned[-1][1] == token:
+            continue
+        cleaned.append((vi, token, live))
+
+    if cleaned and cleaned[-1][1] != "-":
+        cleaned.append((cleaned[-1][0] + 1, "-", cleaned[-1][2]))
+
+    live_events = sum(1 for _, _, live in cleaned if live)
+    first_live_vi = next((vi for vi, _, live in cleaned if live), None)
+    max_vi = cleaned[-1][0] if cleaned else 0
+
+    parts_out: list[str] = []
+    total_len = 0
+    for vi, token, _ in cleaned:
+        piece = f"{vi}:{token}"
+        add_len = len(piece) + (1 if parts_out else 0)
+        if total_len + add_len > MAX_INPUT_CHARS:
+            break
+        parts_out.append(piece)
+        total_len += add_len
+
+    return {
+        "inputs": ",".join(parts_out),
+        "events": len(parts_out),
+        "live_events": live_events,
+        "first_live_vi": first_live_vi,
+        "max_vi": max_vi,
+    }
+
+
+def save_recording(
+    net,
+    slug: str,
+    path: Path,
+    *,
+    playthrough_id: str = DEFAULT_ID,
+    extend: bool = False,
+) -> dict:
+    """Save a finished human play recording into a playthrough JSON (preserving prior milestones when extending)."""
+    pid = _clean_id(playthrough_id)
+    parsed = parse_recording(path)
+    saved = read(net, slug, pid)
+    if parsed["live_events"] == 0:
+        return {
+            "saved": False,
+            "reason": "No new button or stick inputs were pressed before stopping.",
+            "playthrough_id": pid,
+            "name": saved["name"],
+            **parsed,
+        }
+
+    saved["inputs"] = parsed["inputs"]
+    saved["target"] = "port"
+    saved["complete"] = False
+    if extend and parsed["first_live_vi"] is not None:
+        cutoff = parsed["first_live_vi"]
+        saved["milestones"] = [m for m in (saved.get("milestones") or []) if int(m.get("vi") or 0) <= cutoff]
+    elif not extend:
+        saved["milestones"] = []
+
+    note = (
+        f"Human recorded {parsed['live_events']} input changes up to VI {parsed['max_vi']}. "
+        f"Continue exploring from around VI {parsed['max_vi']}."
+    )
+    notes = [n for n in (saved.get("notes") or []) if not n.startswith("Human recorded ")]
+    notes.append(note)
+    saved["notes"] = notes[-40:]
+
+    stored = store(net, slug, saved, playthrough_id=pid)
+    return {
+        "saved": True,
+        "playthrough_id": stored["id"],
+        "name": stored["name"],
+        "playthrough": stored,
+        **parsed,
+    }
+
+
 def _trim_text(text: str, limit: int) -> str:
     clean = " ".join(str(text or "").split())
     if len(clean) <= limit:
