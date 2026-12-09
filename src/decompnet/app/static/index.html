@@ -690,6 +690,19 @@
         </div>
       </div>
     </details>
+    <details class="panel settings-disclosure" id="portPlaythroughPanel" hidden>
+      <summary class="panel-head"><h2>Playthrough script</h2><span class="disclosure-context muted small" id="portPlaythroughContext">No verified controller script yet</span></summary>
+      <div class="pad port-body">
+        <p class="small muted">AI agents can use polished RAM globals to script controller inputs through menus and levels, verifying each milestone against RAM.</p>
+        <ul class="small" id="portPlaythroughMilestones" hidden></ul>
+        <label class="field" id="portPlaythroughScriptWrap" hidden><span>Verified controller script</span><textarea id="portPlaythroughScript" rows="2" readonly spellcheck="false"></textarea></label>
+        <div class="row port-actions">
+          <button class="primary small-btn" id="portPlaythroughStart" type="button">Start playthrough agent</button>
+          <button class="ghost small-btn" id="portPlaythroughApply" type="button" hidden title="Copy this verified controller script into Screenshot sheet, Render scan, Check behaviour, Check byte order, and Function trace">Use in porting checks</button>
+          <button class="ghost small-btn" id="portPlaythroughReset" type="button" hidden>Reset script</button>
+        </div>
+      </div>
+    </details>
     <details class="panel settings-disclosure" id="traceCard" hidden>
       <summary class="panel-head"><h2>Function trace</h2><span class="disclosure-context muted small" id="traceContext"></span></summary>
       <div class="pad port-body">

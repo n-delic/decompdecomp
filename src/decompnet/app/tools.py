@@ -825,6 +825,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
     "record_playthrough_milestone": lambda net, agent, slug, name, inputs, vi, checks, note="", final=False,
         target="port", expansion_pak=False: _playthrough_agents().record_milestone(
             net, agent, slug, name, inputs, vi, checks, note, final, target, expansion_pak),
+    "capture_playthrough_frames": lambda net, agent, slug, inputs="", count=4, interval=2.0, cols=2:
+        _playthrough_agents().capture_frames(net, agent, slug, inputs, count, interval, cols),
     "guess_struct": lambda net, agent, slug, function, argument="arg0": net.guess_struct(slug, function, argument),
     "redraft": lambda net, agent, slug, function, context="", **reference: _redraft(net, slug, function, context, agent, **reference),
     "compiler_map": lambda net, agent, slug, survey=False, check_ranges=False:
@@ -899,7 +901,7 @@ REPAIR_CAPTURE_TOOLS = frozenset({'compile_and_diff', 'compile_patch', 'compile_
                                  'edit_file', 'edit_context', 'redraft'})
 
 
-ROM_ONLY = {"get_dev_boot","record_dev_boot","set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_global","polish_global","release_global","get_playthrough","list_polished_globals","test_controller_script","record_playthrough_milestone","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
+ROM_ONLY = {"get_dev_boot","record_dev_boot","set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_global","polish_global","release_global","get_playthrough","list_polished_globals","test_controller_script","record_playthrough_milestone","capture_playthrough_frames","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
             # GCC pass dumps and the standalone judge worker are ROM-mode (compiler_passes.py, score_permutations.py)
             "compiler_passes", "score_permutations", "prove_chain", "search_rom"}
 FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done", "tidy_file",
@@ -1821,6 +1823,12 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
         """Playthrough agents: verify RAM assertions at `vi` and save the cumulative controller script and milestone."""
         return await run(ctx, "record_playthrough_milestone", name=name, inputs=inputs, vi=vi, checks=checks,
                          note=note, final=final, target=target, expansion_pak=expansion_pak)
+
+    @tool
+    async def capture_playthrough_frames(ctx: Context, inputs: str = "", count: int = 4, interval: float = 2.0,
+                                         cols: int = 2) -> str:
+        """Playthrough agents: capture a contact sheet PNG of frames from the headless port running `inputs`."""
+        return await run(ctx, "capture_playthrough_frames", inputs=inputs, count=count, interval=interval, cols=cols)
 
     @tool
     async def claim_port_fix(ctx: Context, function: str = "") -> str:

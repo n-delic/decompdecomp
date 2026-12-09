@@ -153,6 +153,15 @@ def _screenshot_sheet(proj) -> dict | None:
     return summary(Path(proj["root"]))
 
 
+def _playthrough(net, slug: str) -> dict | None:
+    """Saved RAM-verified controller script and milestones (port/playthrough.py). Never run here."""
+    from . import playthrough
+    try:
+        return playthrough.read(net, slug)
+    except Exception:  # noqa: BLE001 - optional porting card data
+        return None
+
+
 def _assets(net, slug: str) -> dict | None:
     """The asset map as it would be written now (port/asset_map.py), and whether the project's folder has it."""
     from .asset_map import current
@@ -310,6 +319,8 @@ def _readiness(net, slug: str) -> dict:
         "shiftability_available": rom_mode and console.emulator is not None and "export" in console.features,
         "screenshot_sheet": _screenshot_sheet(proj) if rom_mode else None,
         "screenshot_sheet_available": rom_mode and kit is not None and kit.wasm is not None,
+        "playthrough": _playthrough(net, slug) if rom_mode else None,
+        "playthrough_available": rom_mode and (kit is not None or console.emulator is not None),
     }
     report["blockers"] = blockers(report)
     report["ready"] = not report["blockers"]

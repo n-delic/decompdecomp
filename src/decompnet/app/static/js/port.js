@@ -186,6 +186,7 @@ function renderPortReadiness(report) {
   renderPortSteps(report);
   renderPortNextAction(report);
   renderScreenshotSheet(report);
+  renderPlaythrough(report);
   renderRecompileDiscoveries(report.recomp);
   portRenderedSlug = S.slug;
   attachPlay(report.play);
@@ -1599,6 +1600,63 @@ async function stopScreenshotSheet() {
   catch (error) { showJobError($("portSheetLog"), error.message); stop.disabled = false; stop.textContent = "Stop capturing"; }
 }
 
+function renderPlaythrough(report) {
+  const panel = $("portPlaythroughPanel");
+  if (!panel) return;
+  const available = !!report?.playthrough_available;
+  panel.hidden = !available;
+  if (!available) return;
+  const pt = report.playthrough || { inputs: "", milestones: [], complete: false };
+  const milestones = pt.milestones || [];
+  const ctx = $("portPlaythroughContext"), list = $("portPlaythroughMilestones");
+  const wrap = $("portPlaythroughScriptWrap"), box = $("portPlaythroughScript");
+  const apply = $("portPlaythroughApply"), reset = $("portPlaythroughReset");
+  if (ctx) {
+    ctx.textContent = milestones.length
+      ? `${plural(milestones.length, "verified milestone")}${pt.complete ? " · complete" : ""}`
+      : "No verified controller script yet";
+  }
+  if (list) {
+    list.hidden = !milestones.length;
+    list.innerHTML = milestones.map((m) =>
+      `<li><span class="mono dim">VI ${esc(String(m.vi))}</span> · <b>${esc(m.name)}</b>${m.final ? ` <span class="st polished">final</span>` : ""}${m.note ? ` — ${esc(m.note)}` : ""}</li>`).join("");
+  }
+  const hasScript = !!(pt.inputs && pt.inputs.trim());
+  if (wrap) wrap.hidden = !hasScript;
+  if (box) box.value = pt.inputs || "";
+  if (apply) apply.hidden = !hasScript;
+  if (reset) reset.hidden = !hasScript && !milestones.length;
+}
+
+function startPlaythroughAgent() {
+  LZ.task = "playthrough";
+  showLaunch();
+}
+
+function applyPlaythroughScript() {
+  const script = ($("portPlaythroughScript")?.value || "").trim();
+  if (!script) return;
+  const targets = ["portSheetInput", "portScanInput", "portBehaviourInput", "portByteOrderInput", "traceInput"];
+  let filled = 0;
+  for (const id of targets) {
+    const el = $(id);
+    if (el) { el.value = script; filled++; }
+  }
+  toast(`Copied verified playthrough script into ${filled} porting check inputs.`, "match");
+}
+
+async function resetPlaythroughScript() {
+  const slug = S.slug;
+  if (!slug) return;
+  try {
+    await api(`/api/playthrough?slug=${encodeURIComponent(slug)}`, { method: "DELETE" });
+    toast("Playthrough script cleared.", "match");
+    if (S.slug === slug) loadPortReadiness();
+  } catch (error) {
+    toast(esc(error.message), "err");
+  }
+}
+
 async function fixRenamedCalls() {
   const slug = S.slug, log = $("portRenameLog");
   log.hidden = false; log._showJobProgress = true;
@@ -2180,6 +2238,9 @@ if ($("portPanel")) {
   if ($("portShiftabilityStop")) $("portShiftabilityStop").onclick = stopShiftability;
   if ($("portSheetRun")) $("portSheetRun").onclick = () => captureScreenshotSheet();
   if ($("portSheetStop")) $("portSheetStop").onclick = stopScreenshotSheet;
+  if ($("portPlaythroughStart")) $("portPlaythroughStart").onclick = startPlaythroughAgent;
+  if ($("portPlaythroughApply")) $("portPlaythroughApply").onclick = applyPlaythroughScript;
+  if ($("portPlaythroughReset")) $("portPlaythroughReset").onclick = resetPlaythroughScript;
   $("portAssets").onclick = writeAssetMap;
   $("portDrafts").onclick = draftPortData;
   $("portCompile").onclick = compileForPc;

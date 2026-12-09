@@ -501,3 +501,35 @@ def record_milestone(
             + "\n".join(detail_lines)
         ),
     }
+
+
+def capture_frames(
+    net,
+    slug: str,
+    inputs: str = "",
+    count: int = 4,
+    interval: float = 2.0,
+    cols: int = 2,
+    *,
+    capture_fn=None,
+    log=print,
+) -> dict:
+    """Capture a contact sheet PNG of frames from the port running `inputs` (defaults to saved playthrough script)."""
+    from . import screenshot_sheet
+
+    with net.progress.view():
+        proj = _project(net, slug)
+    script = _normalize_inputs(inputs) if str(inputs or "").strip() else read(net, slug)["inputs"]
+    runner = capture_fn or screenshot_sheet.capture
+    result = runner(net, slug, count=count, interval=interval, cols=cols, inputs=script, log=log)
+    png_path = screenshot_sheet.sheet_path(Path(proj["root"]))
+    path_str = str(png_path) if png_path else str(screenshot_sheet.folder(Path(proj["root"])) / "sheet.png")
+    tiles = result.get("tiles", count)
+    width = result.get("width", 0)
+    height = result.get("height", 0)
+    text = (
+        f"Captured {tiles} frame(s) ({result.get('cols', cols)}×{result.get('rows', 1)}, {width}×{height}px) "
+        f"every {interval}s into `{path_str}`.\n"
+        "You can inspect this PNG with a vision/file-reading tool or view it in Porting → Screenshot sheet."
+    )
+    return {**result, "path": path_str, "text": text}

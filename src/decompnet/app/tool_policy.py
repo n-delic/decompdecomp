@@ -38,7 +38,7 @@ OTHER_TASKS = frozenset({'claim_asset_region', 'inspect_asset_region', 'preview_
                          'make_readable', 'polish_function', 'get_dev_boot', 'record_dev_boot',
                          'claim_global', 'polish_global', 'release_global',
                          'get_playthrough', 'list_polished_globals', 'test_controller_script',
-                         'record_playthrough_milestone'})
+                         'record_playthrough_milestone', 'capture_playthrough_frames'})
 
 
 def matching_helper(net, agent):

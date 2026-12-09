@@ -182,3 +182,20 @@ def test_tool_scope_rom_only_and_no_sync(project, monkeypatch):
     assert "Playthrough status: in progress" in _invoke_once(net, agent, "game", "get_playthrough", {})
     text = playthrough_agents.prompt(net, SimpleNamespace(options={"per_session": 4}, slug="game"))
     assert "list_polished_globals" in text and "record_playthrough_milestone" in text and "up to 4 milestones" in text
+    assert "capture_playthrough_frames" in text
+
+
+def test_capture_playthrough_frames_uses_saved_script_and_returns_path(project):
+    net = project
+    agent = start(net, "player")
+    playthrough.store(net, "game", {"inputs": "120:START,150:", "target": "port", "milestones": [], "complete": False})
+    seen = {}
+
+    def fake_capture(_net, _slug, *, count, interval, cols, inputs, log=print):
+        seen.update(count=count, interval=interval, cols=cols, inputs=inputs)
+        return {"tiles": count, "cols": cols, "rows": 2, "width": 640, "height": 480}
+
+    out = playthrough_agents.capture_frames(net, agent, "game", count=4, interval=1.5, cols=2, capture_fn=fake_capture)
+    assert seen == {"count": 4, "interval": 1.5, "cols": 2, "inputs": "120:START,150:"}
+    assert "Captured 4 frame(s)" in out and "sheet.png" in out
+    assert net._session_diagnostic_compiles[agent.id] == 1

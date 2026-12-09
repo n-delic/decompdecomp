@@ -19,7 +19,7 @@ from ..port import playthrough
 TASK = "playthrough"
 TOOLS = frozenset({
     "project_info", "get_playthrough", "list_polished_globals",
-    "test_controller_script", "record_playthrough_milestone",
+    "test_controller_script", "record_playthrough_milestone", "capture_playthrough_frames",
     "get_function", "get_callers", "get_context", "read_data",
     "resolve_addresses", "watch_in_emulator", "guide",
 })
@@ -37,7 +37,8 @@ PROMPT = (
     "3. Iteratively extend the controller script (`vi:BUTTON+BUTTON,vi:...` — buttons: A B Z START L R UP DOWN LEFT "
     "RIGHT CU CD CL CR, stick: SX=n SY=n where n is -80..80, empty after `:` releases all inputs). Call "
     "test_controller_script(inputs, sample_vis, watch_globals, target='port') to run headless and observe exact RAM "
-    "values at each sampled VI.\n"
+    "values at each sampled VI. Optionally call capture_playthrough_frames(inputs, count=4, interval=2.0, cols=2) "
+    "to capture a contact sheet PNG of what is on screen (e.g. to inspect menus or 3D scenes).\n"
     "4. Once your script reliably reaches a meaningful checkpoint (past title screen, file select, level start, "
     "objective/boss, next level, or game completion), call record_playthrough_milestone(name, inputs, vi, checks, "
     "note=..., final=...) with concrete RAM assertions (`[{{\"symbol\": \"gLevelId\", \"op\": \"==\", \"value\": 1}}]`). "
@@ -256,6 +257,36 @@ def record_milestone(
         counts = net.__dict__.setdefault("_session_diagnostic_compiles", {})
         counts[agent.id] = counts.get(agent.id, 0) + 1
     return res["message"]
+
+
+def capture_frames(
+    net,
+    agent,
+    slug: str,
+    inputs: str = "",
+    count: int = 4,
+    interval: float = 2.0,
+    cols: int = 2,
+    *,
+    capture_fn=None,
+) -> str:
+    """Capture a contact sheet PNG of frames from the port running `inputs`."""
+    with net.progress.view():
+        _project(net, slug)
+    key = ("frames", slug, inputs, int(count), float(interval), int(cols))
+    res, waiting = _run_background(
+        key,
+        lambda: playthrough.capture_frames(
+            net, slug, inputs=inputs, count=count, interval=interval, cols=cols, capture_fn=capture_fn
+        ),
+        "Still capturing screenshots: the headless port run is in progress. Call capture_playthrough_frames again shortly.",
+    )
+    if waiting:
+        return waiting
+    if agent is not None and scope(net, agent):
+        counts = net.__dict__.setdefault("_session_diagnostic_compiles", {})
+        counts[agent.id] = counts.get(agent.id, 0) + 1
+    return res["text"]
 
 
 def prompt(net, session) -> str:
