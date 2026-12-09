@@ -2436,6 +2436,7 @@ class Manager:
         stderr_thread.start()
         saw_tool = False
         said: collections.deque = collections.deque(maxlen=20)
+        spoke: collections.deque = collections.deque(maxlen=20)
         state: dict = {}
         last_error = refused = ""
         for line in proc.stdout:
@@ -2456,7 +2457,11 @@ class Manager:
                 # What the helper does (tool calls with their arguments, its thinking) isn't what the provider
                 # said: a polishing helper writing "usage limit counter" into a global's description was read as
                 # the account's usage limit, and its plain words as a sign-in failure.
-                if kind not in ('tool', 'think'):
+                # The helper's own words (kind "text") are kept apart: when it did real work, its closing summary
+                # ("stopped, as the session limit asked") is about its own task, not the provider's limit.
+                if kind == 'text':
+                    spoke.append(text)
+                elif kind not in ('tool', 'think'):
                     said.append(text)
                 if kind == "error":
                     last_error = text
@@ -2483,7 +2488,9 @@ class Manager:
         said.extend(stream_errors)
         for failure in stream_errors:
             s.push('error', failure)
-        everything = " ".join([*said, *errors])
+        # A provider's refusal arrives as an error or, from some CLIs, as the only words of a session that did
+        # nothing: a session that called tools ran, so what it said is not a limit, a credit or a sign-in notice.
+        everything = " ".join([*said, *([] if saw_tool else spoke), *errors])
         if (k.focus_resume and code and (s.options.get('resume_conversation') or s.options.get('focus_conversation'))
                 and re.search(r'(?:no (?:session|conversation|thread) found|(?:session|conversation|thread).{0,100}(?:not found|does not exist|could not be found))', everything, re.I)):
             s.options.pop('resume_conversation', None)

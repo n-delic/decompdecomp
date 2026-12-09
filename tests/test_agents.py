@@ -2505,3 +2505,34 @@ def test_codex_quota_cooldown_requires_provider_error(tmp_path, monkeypatch, fai
         assert session_followups.active_limit(manager, helper)
     else:
         assert session_followups.cooldown(manager, helper) is None
+
+
+@pytest.mark.parametrize('calls_tool,said,expected', [
+    (True, 'I polished 10 globals and then stopped, as the session limit asked.', False),
+    (True, 'Set a usage limit counter global: out of credits text in my own notes.', False),
+    (False, "You've hit your limit · resets 3pm", True),
+])
+def test_claude_closing_words_after_real_work_are_not_a_provider_limit(tmp_path, monkeypatch, calls_tool, said, expected):
+    """A globals polisher ended its session saying it stopped 'as the session limit asked' (its own per-session
+    cap) and was parked as out of usage until a reset, though Claude was fine and Retry worked. A session that ran
+    tools is judged by what the provider said (errors), not by the helper's closing summary; a session that did
+    nothing and said only the refusal is still a limit."""
+    _no_agent_settings(monkeypatch)
+    manager = agents.Manager(_game(tmp_path), tmp_path, URL)
+    monkeypatch.setattr(manager, '_preflight_tools', lambda *a, **kw: True)
+    helper = manager._record('game', 'claude', 'helper', 'helper', {'model': 'claude-haiku-5-5'})
+    agent, token = manager.net.local_agent(helper.agent_name)
+    content = ([{'type': 'tool_use', 'name': 'mcp__decomp__project_info', 'input': {}}] if calls_tool else []) \
+        + [{'type': 'text', 'text': said}]
+    events = [{'type': 'assistant', 'message': {'content': content}},
+              {'type': 'result', 'is_error': False, 'num_turns': 2, 'total_cost_usd': 0.01}]
+    output = '\n'.join(map(json.dumps, events))
+    command = [sys.executable, '-c', f'print({output!r})']
+
+    def launch(*args):
+        manager.net._pending_tool_handshakes.discard((agent.id, helper.slug))
+        return command, dict(os.environ), ''
+
+    monkeypatch.setattr(manager, '_command', launch)
+    manager._run_cli(helper, token, tmp_path)
+    assert helper.limited is expected
