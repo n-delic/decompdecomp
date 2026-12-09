@@ -162,7 +162,7 @@ function sortAgentCards(sessions, board, mode, now = Date.now() / 1000) {
       : mode === "model" ? (a.model || a.agent).localeCompare(b.model || b.agent)
       : mode === "efficiency" ? (agentTokenRate(a, x) ?? Infinity) - (agentTokenRate(b, y) ?? Infinity)
       : STATE_ORDER[a.state] - STATE_ORDER[b.state];
-    const rank={assets:1,boundary:2,readable:3,globals:4,data:5};
+    const rank={assets:1,boundary:2,readable:3,globals:4,data:5,playthrough:6};
     return (rank[a.task]||0)-(rank[b.task]||0) || value || a.label.localeCompare(b.label);
   });
 }
@@ -367,7 +367,7 @@ function renderSessions(sessions, refreshCosts = true) {
   $("removePaused").textContent = paused.length ? `Remove paused (${paused.length})` : "Remove paused";
   // decompiling helpers, then polishing ones (task "readable"), each group under its heading when both are at work
   const sorted = sortAgentCards(sessions, board, agentSort);
-  const taskGroup=s=>s.task==='assets'?'Discovering assets':s.task==='data'?'Writing data as C':s.task==='boundary'?'Reviewing boundaries':s.task==='readable'?'Polishing functions':s.task==='globals'?'Polishing globals':s.task==='boot'?'Finding the dev boot':'Decompiling';
+  const taskGroup=s=>s.task==='assets'?'Discovering assets':s.task==='data'?'Writing data as C':s.task==='boundary'?'Reviewing boundaries':s.task==='readable'?'Polishing functions':s.task==='globals'?'Polishing globals':s.task==='playthrough'?'Scripting playthroughs':s.task==='boot'?'Finding the dev boot':'Decompiling';
   const both=new Set(sorted.map(taskGroup)).size>1;
   const html = sorted.map((s, i) => {
     const group=taskGroup(s);

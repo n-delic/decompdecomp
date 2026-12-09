@@ -19,6 +19,9 @@ env.renderSessions(sessions,false);
 assert(html.includes('data-group-toggle="Decompiling"')&&html.includes('data-group-toggle="Polishing"'));
 assert(html.includes('title="a"')&&html.includes('title="b"'));
 assert(html.includes('aria-expanded="true"'));
+// Playthrough helpers have their own group too.
+env.renderSessions([...sessions,{id:'d',label:'D',agent:'d',state:'stopped',task:'playthrough',kind_name:'x'}],false);
+assert(html.includes('data-group-toggle=\"Scripting playthroughs\"'));
 // Fold Decompiling: its card goes, its heading and Polishing stay.
 env.agentGroupsCollapsed.add('Decompiling');
 env.renderSessions(sessions,false);
