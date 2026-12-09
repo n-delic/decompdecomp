@@ -53,7 +53,7 @@ function helperState(s, claim) {
     return `Starting: ${esc(s.startup_stage)} · ${seconds}s in this stage`;
   }
   if (s.state === "working") {
-    if (!claim) return "Working: picking its next function";
+    if (!claim) return s.task === "globals" ? "Working: picking its next global" : "Working: picking its next function";
     const pct = claim.n_insns > 0 ? pctOf(claim.best_score, claim.n_insns) : null;
     const facts = [pct == null ? "match unknown" : `${pctText(pct)} match`, claim.n_insns == null ? "instruction count unknown" : `${Number(claim.n_insns).toLocaleString()} instructions`];
     return `Working on ${fnLink(claim.name)} (${facts.join(" · ")})${claim.attempts ? "" : ` · ${reading(claim)}`}`;
@@ -140,6 +140,7 @@ async function renderCosts(force = false) {
 function helperResults(stats, task) {
   if (task === "assets") return `<b>Asset discovery · review findings in ROM Explorer</b>`;
   if (task === "readable") return `<b class="ok">${stats?.polished || 0} polished</b>`;
+  if (task === "globals") return `<b class="ok">${stats?.polished || 0} globals polished</b>`;
   return `<b class="ok">${stats?.matched || 0} matched</b> · <span title="Distinct functions where this agent beat the previous best matching score. Includes matches; repeated improvements to the same function count once. An initial candidate must improve on 0%.">${stats?.improved || 0} improved</span>`;
 }
 
@@ -161,7 +162,7 @@ function sortAgentCards(sessions, board, mode, now = Date.now() / 1000) {
       : mode === "model" ? (a.model || a.agent).localeCompare(b.model || b.agent)
       : mode === "efficiency" ? (agentTokenRate(a, x) ?? Infinity) - (agentTokenRate(b, y) ?? Infinity)
       : STATE_ORDER[a.state] - STATE_ORDER[b.state];
-    const rank={assets:1,boundary:2,readable:3,data:4};
+    const rank={assets:1,boundary:2,readable:3,globals:4,data:5};
     return (rank[a.task]||0)-(rank[b.task]||0) || value || a.label.localeCompare(b.label);
   });
 }
@@ -231,11 +232,11 @@ function agentMetrics(s, stats) {
   const elapsed = agentRuntime(s);
   const runtime = LIVE.includes(s.state) ? `${Math.floor(elapsed / 3600)}h ${Math.floor(elapsed % 3600 / 60)}m` : "Not running";
   const metric = (kind,count) => `<button type="button" class="agent-metric-link" data-agent-results="${esc(s.id)}" data-result-kind="${kind}" ${count ? '' : 'disabled'} aria-label="View ${count} ${kind} functions for ${esc(s.label)}"><strong>${count}</strong><span>${kind === "worked" ? "worked on" : kind} <span aria-hidden="true">↗</span></span></button>`;
-  const polishing = s.task === 'readable';
+  const polishing = s.task === 'readable' || s.task === 'globals';
   const last = polishing ? stats?.last_polish : stats?.last_improvement;
   const seconds = last ? Math.max(0, Date.now() / 1000 - last) : null;
   const ago = seconds == null ? "None yet" : seconds < 60 ? `${Math.floor(seconds)}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`;
-  return `<div class="agent-results-summary">${s.task === 'readable' ? `<span><strong>${stats?.polished || 0}</strong> polished</span>` : metric('matched',stats?.matched || 0)}${metric('improved',stats?.improved || 0)}${metric('worked',stats?.worked || 0)}</div>
+  return `<div class="agent-results-summary">${s.task === 'globals' ? `<span><strong>${stats?.polished || 0}</strong> globals polished</span>` : s.task === 'readable' ? `<span><strong>${stats?.polished || 0}</strong> functions polished</span>` : metric('matched',stats?.matched || 0) + metric('improved',stats?.improved || 0) + metric('worked',stats?.worked || 0)}</div>
     ${s.task === "boundary" ? `<p class="small"><b>Boundary investigation:</b> ${esc(s.boundary_function || "selected function")} · advice only · no compilation or layout edits</p>` : ""}
     ${s.focus_function ? `<p class="small"><b>Focused:</b> ${esc(s.focus_function)}${s.focus_converted ? " · switched automatically: a stuck near-match; returns to normal rotation afterwards" : ""}${s.focus_max_tries ? ` · ${esc(s.focus_tries_used || 0)} of ${esc(s.focus_max_tries)} tries used` : ""}${s.focus_until ? ` · deadline ${esc(new Date(s.focus_until*1000).toLocaleTimeString())}` : ""}</p>` : ""}
     <div class="agent-timing"><span>${runtime} <span class="muted">since latest start</span></span><span><span class="muted">${polishing ? 'Last polish' : 'Last improvement'}</span> ${ago === 'None yet' ? ago : ago + ' ago'}</span></div>`;
@@ -366,7 +367,7 @@ function renderSessions(sessions, refreshCosts = true) {
   $("removePaused").textContent = paused.length ? `Remove paused (${paused.length})` : "Remove paused";
   // decompiling helpers, then polishing ones (task "readable"), each group under its heading when both are at work
   const sorted = sortAgentCards(sessions, board, agentSort);
-  const taskGroup=s=>s.task==='assets'?'Discovering assets':s.task==='data'?'Writing data as C':s.task==='boundary'?'Reviewing boundaries':s.task==='readable'||s.task==='globals'?'Polishing':s.task==='boot'?'Finding the dev boot':'Decompiling';
+  const taskGroup=s=>s.task==='assets'?'Discovering assets':s.task==='data'?'Writing data as C':s.task==='boundary'?'Reviewing boundaries':s.task==='readable'?'Polishing functions':s.task==='globals'?'Polishing globals':s.task==='boot'?'Finding the dev boot':'Decompiling';
   const both=new Set(sorted.map(taskGroup)).size>1;
   const html = sorted.map((s, i) => {
     const group=taskGroup(s);
@@ -379,7 +380,7 @@ function renderSessions(sessions, refreshCosts = true) {
     const dot = s.state === "paused" ? "err" : s.state === "working" ? "on" : s.state === "stopped" ? "" : "work";
     const live = LIVE.includes(s.state), id = esc(s.id), b = s.metrics || board.get(s.agent);
     const account = s.account_label || s.account_name;
-    const facts = [s.task === "assets" ? `<b>discovering assets</b>` : s.task === "data" ? `<b>writing data as C</b>` : s.task === "globals" ? `<b>polishing globals</b>` : s.task === "playthrough" ? `<b>scripting playthrough</b>` : s.task === "port" ? `<b>fixing C for the PC</b>` : s.task === "boot" ? `<b>finding the dev boot</b>` : s.task === "readable" ? `<b>polishing</b>` : "", esc(s.kind_name), account ? `account: ${esc(account)}` : "", s.model ? esc(s.model) : "its default model", s.task === "readable" ? helperResults(b, s.task) : "", b ? `${plural(b.compiles, "compile")} submitted by this agent` : "",
+    const facts = [s.task === "assets" ? `<b>discovering assets</b>` : s.task === "data" ? `<b>writing data as C</b>` : s.task === "globals" ? `<b>polishing globals</b>` : s.task === "playthrough" ? `<b>scripting playthrough</b>` : s.task === "port" ? `<b>fixing C for the PC</b>` : s.task === "boot" ? `<b>finding the dev boot</b>` : s.task === "readable" ? `<b>polishing functions</b>` : "", esc(s.kind_name), account ? `account: ${esc(account)}` : "", s.model ? esc(s.model) : "its default model", s.task === "readable" || s.task === "globals" ? helperResults(b, s.task) : """", b ? `${plural(b.compiles, "compile")} submitted by this agent` : "",
       s.usd ? money(s.usd) : s.tokens ? `${(s.tokens / 1000).toFixed(0)}k tokens` : "", s.runs ? plural(s.runs, "session") : "",
       s.restarts ? `started again ${plural(s.restarts, "time")}` : "", live && s.started_at ? `since ${hhmm(s.started_at)}` : ""].filter(Boolean);
     const todo = s.todo ? `${sentence(s.todo.replace(/\.$/, ""))}.${s.state === "paused" && !s.configuration_error ? " Then press Start again." : ""}` : "";
