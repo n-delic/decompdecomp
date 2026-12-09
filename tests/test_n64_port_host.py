@@ -1056,13 +1056,16 @@ def test_scripted_input_can_be_timed_in_retraces(tmp_path):
     if not cc:
         pytest.skip("no C compiler")
     source = tmp_path / "t.c"
+    host_text = HOST.read_text()
+    pad_names = host_text[host_text.index("static const struct { const char *name; uint16_t bit; } pad_names[]"):]
+    pad_names = pad_names[:pad_names.index("};") + 2]
     source.write_text("""#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 static uint16_t buttons; static int8_t stick_x, stick_y;
 static unsigned long vi_count = 12, swaps = 6, gfx_tasks = 9;
-""" + _function(HOST.read_text(), "script_input") + """
+""" + pad_names + "\n" + _function(host_text, "script_input") + """
 int main(void) { script_input(); printf("%04X\\n", buttons); return 0; }
 """)
     subprocess.run([cc, "-o", str(tmp_path / "t"), str(source)], check=True, capture_output=True)
@@ -1279,7 +1282,7 @@ def test_the_host_defines_the_libm_functions_the_port_says_it_provides():
 
     text = HOST.read_text()
     sigs = {line.split("\t")[0] for line in (HOST.parent / "libultra.sigs").read_text().splitlines()}
-    for name in ("sqrtf", "sinf", "cosf", "ldexpf", "frexpf"):
+    for name in ("sqrtf", "fabs", "fabsf", "sinf", "cosf", "ldexpf", "frexpf"):
         assert port._sdk_group(name) == "replaced", name
         assert re.search(rf"\bw2c_env_{name}\(struct w2c_env", text), name
         assert name in sigs, name
@@ -1844,3 +1847,31 @@ def test_both_sides_can_log_the_polls_that_first_show_each_pad_change():
     assert "EMU_PAD_LOG" in plugin and '"PAD %u %04X' in plugin
     host = HOST.read_text()
     assert "PORT_PAD_LOG" in _function(host, "w2c_env_osContGetReadData")
+
+
+def test_port_fiber_swap_retires_stale_fiber_when_context_reinitialized():
+    """When a game kills cooperative tasks externally (e.g. scene teardown) and recycles their context structs with a
+    new entry PC, port_fiber_swap retires the stale STOPPED fiber instead of resuming the dead scene's task."""
+    body = _function(HOST.read_text(), "port_fiber_swap")
+    assert "0xFFFFFFFFu" in body
+    assert "target->fiber_ctx = 0;" in body
+    assert "target->state = DONE;" in body
+    assert "wbe32(to_ctx, 0xFFFFFFFFu);" in body
+
+
+def test_undeclared_libm_prototypes_declares_missing_math_calls_only():
+    """Under -ffreestanding, clang compiles undeclared sqrtf/fabs calls as implicit `int(double)`, turning float
+    returns into ~1e9 integers (collapsing guLookAtF camera matrices). Missing prototypes are injected only when the
+    file calls the function and neither the file nor its shared header declares it."""
+    from decompnet.port.wasm.build import undeclared_libm_prototypes
+
+    src = '#include "common.h"\nvoid f(float x) { float r = sqrtf(x); double d = fabs(x); }\n'
+    out = undeclared_libm_prototypes(src, "typedef float f32;\n")
+    assert "extern float sqrtf(float);" in out
+    assert "extern double fabs(double);" in out
+    assert out.index('#include "common.h"') < out.index("extern float sqrtf(float);")
+
+    # Already declared in header or source or macro -> untouched
+    assert undeclared_libm_prototypes(src, "extern float sqrtf(float);\n#define fabs(x) ((x) < 0 ? -(x) : (x))\n") == src
+    with_local = '#include "common.h"\nextern f32 sqrtf(f32);\nvoid f(float x) { float r = sqrtf(x); }\n'
+    assert undeclared_libm_prototypes(with_local, "") == with_local

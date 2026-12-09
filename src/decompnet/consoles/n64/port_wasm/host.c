@@ -434,9 +434,20 @@ void port_fiber_swap(uint32_t to_ctx, uint32_t from_ctx, uint32_t entry) {
     if (!self->fiber_ctx) self->fiber_ctx = from_ctx;
     PortThread *target = find_fiber(to_ctx);
     if (target == self) { pthread_mutex_unlock(&lock); return; }
+    /* If a game killed a task externally (e.g. scene teardown) and re-initialized its context struct with a new
+       entry PC, retire the stale STOPPED fiber instead of resuming the dead scene's task! */
+    if (target && target->fiber_ctx == to_ctx) {
+        uint32_t cur = entry ? entry : be32(to_ctx);
+        if (cur && cur != 0xFFFFFFFFu && (!entry || cur != target->entry)) {
+            target->fiber_ctx = 0;
+            target->state = DONE;
+            target = NULL;
+        }
+    }
     if (!target) {
         uint32_t fn = entry ? entry : be32(to_ctx);
-        if (!fn) { pthread_mutex_unlock(&lock); return; }
+        if (!fn || fn == 0xFFFFFFFFu) { pthread_mutex_unlock(&lock); return; }
+        if (!entry) wbe32(to_ctx, 0xFFFFFFFFu);
         target = calloc(1, sizeof *target);
         pthread_cond_init(&target->turn, NULL);
         target->fiber_ctx = to_ctx;
@@ -1802,6 +1813,8 @@ u32 w2c_env_0x5Fbcmp(struct w2c_env *e, u32 a, u32 b, u32 n) { return w2c_env_bc
    declarations must agree with the game's) */
 void w2c_env_0x5F_osSetHWIntrRoutine(struct w2c_env *e, u32 irq, u32 handler) { (void)e; (void)irq; (void)handler; }
 f32 w2c_env_sqrtf(struct w2c_env *e, f32 x) { (void)e; return sqrtf(x); }
+f64 w2c_env_fabs(struct w2c_env *e, f64 x) { (void)e; return fabs(x); }
+f32 w2c_env_fabsf(struct w2c_env *e, f32 x) { (void)e; return fabsf(x); }
 /* libm, which port.py's _LIBC says the host provides: without these an import of sinf/cosf was built as an empty
    stub ("sinf: not implemented, skipped"), so a game's rotation matrices came out as NaN (as did its models' and
    cameras'), and a display list built from them could be wrong or never finish. */

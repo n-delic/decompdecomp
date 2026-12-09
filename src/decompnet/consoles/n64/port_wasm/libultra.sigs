@@ -120,6 +120,8 @@ osEPiWriteIo	i32	ptr, i32, i32
 osSetIntMask	i32	i32
 sinf	float	float
 cosf	float	float
+fabs	double	double
+fabsf	float	float
 ldexpf	float	float, i32
 frexpf	float	float, ptr
 __osGetTLBHi	i32	i32

@@ -689,6 +689,57 @@ def original_code(host: Path, manifest: dict, fixed: list[str]) -> set[str]:
             if kind == "func" and int(address, 16) in addresses}
 
 
+_LIBM_PROTOTYPES = {
+    "sqrtf": "extern float sqrtf(float);",
+    "fabsf": "extern float fabsf(float);",
+    "sinf": "extern float sinf(float);",
+    "cosf": "extern float cosf(float);",
+    "ldexpf": "extern float ldexpf(float, int);",
+    "frexpf": "extern float frexpf(float, int *);",
+    "fabs": "extern double fabs(double);",
+    "sqrt": "extern double sqrt(double);",
+    "sin": "extern double sin(double);",
+    "cos": "extern double cos(double);",
+    "floor": "extern double floor(double);",
+    "floorf": "extern float floorf(float);",
+    "ceil": "extern double ceil(double);",
+    "ceilf": "extern float ceilf(float);",
+}
+_C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+
+
+def undeclared_libm_prototypes(source: str, header_text: str = "") -> str:
+    """Declare standard libm functions called without a prototype. Under -ffreestanding, clang treats an undeclared
+    call like sqrtf(x) (even in libultra's guLookAtF.c) or fabs(x) as implicit `int f(double)`, so the port's thunk
+    bitcasts the float return into an i32 and the caller converts that integer bit pattern (~1e9) to double."""
+    clean_src = _C_COMMENT.sub(" ", source)
+    combined = None
+    needed = []
+    for name, proto in _LIBM_PROTOTYPES.items():
+        if not re.search(rf"(?<![.\w>]){name}\s*\(", clean_src):
+            continue
+        if combined is None:
+            combined = clean_src + "\n" + _C_COMMENT.sub(" ", header_text)
+        if re.search(rf"^\s*#\s*define\s+{name}\b", combined, re.M):
+            continue
+        if re.search(
+            rf"^\s*(?:extern\s+|static\s+|inline\s+|__inline__\s+)*"
+            rf"(?!return\b|else\b|case\b|goto\b|sizeof\b|if\b|while\b|for\b|switch\b)"
+            rf"[A-Za-z_]\w*(?:\s+[\w*]+)*\s+\*?\b{name}\s*\([^;{{}}]*\)\s*[;{{]",
+            combined,
+            re.M,
+        ):
+            continue
+        needed.append(proto)
+    if not needed:
+        return source
+    decls = "\n".join(needed) + "\n"
+    m = re.search(r'^#include "common(_\w+)?\.h"[^\n]*\n', source, re.M)
+    if m:
+        return source[:m.end()] + decls + source[m.end():]
+    return decls + source
+
+
 def gather(repo: Path, out: Path, leave_out=(), function_headers=None, *, ensure_host_import=False, manifest=None,
            rewritten: dict | None = None) -> dict[str, Path]:
     """The C the build compiles, in out/src (one file per function, the shared header included) and out/include.
@@ -709,7 +760,9 @@ def gather(repo: Path, out: Path, leave_out=(), function_headers=None, *, ensure
     # The decomp compiles every function with the shared header, or with its part's own when the save names one
     # (a function from the game's own source files: common_<part>.h, the manifest's function_headers).
     units = (manifest.get("function_headers") or {}) | (function_headers or {})
-    headers = {h.name for folder in (progress / "include", port / "include") for h in folder.glob("*.h")}
+    header_texts = {h.name: h.read_text(encoding="utf-8")
+                    for folder in (progress / "include", port / "include") for h in folder.glob("*.h")}
+    headers = set(header_texts)
     texts = own_functions(chosen, {name: kr_varargs(source.read_text(encoding="utf-8")) for name, source in chosen.items()})
     for name in chosen:
         text = texts[name]
@@ -719,6 +772,10 @@ def gather(repo: Path, out: Path, leave_out=(), function_headers=None, *, ensure
         header = f"common_{unit}.h" if unit and f"common_{unit}.h" in headers else "common.h"
         if not re.search(r'^#include "common(_\w+)?\.h"', text, re.M):
             text = f'#include "{header}"\n' + text
+        included_hdr = header_texts.get(header, "")
+        if header != "common.h":
+            included_hdr = included_hdr + "\n" + header_texts.get("common.h", "")
+        text = undeclared_libm_prototypes(text, included_hdr)
         before = ido_c(text)
         after = big_endian_bitfields(before)
         if rewritten is not None and after != before:
