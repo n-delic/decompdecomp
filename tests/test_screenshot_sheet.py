@@ -67,3 +67,53 @@ def test_compose_sheet_and_summary(tmp_path: Path):
     )
     loaded = screenshot_sheet.summary(tmp_path)
     assert loaded is not None and loaded["tiles"] == 5 and screenshot_sheet.sheet_path(tmp_path) == out_png
+
+
+def test_capture_fast_forwards_when_from_seconds_set(tmp_path: Path, monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from decompnet.port import frame_compare
+    from decompnet.port.wasm import build as wasm_build
+    from decompnet.port.wasm import play as wasm_play
+
+    rom = tmp_path / "game.z64"
+    rom.write_bytes(b"\x00" * 64)
+    prog = tmp_path / "game"
+    prog.write_bytes(b"")
+    seen_env: dict[str, str] = {}
+
+    class FakeProc:
+        def __init__(self, cmd, cwd, env, **_kw):
+            seen_env.update(env)
+            fdir = Path(env["PORT_FRAMES"])
+            for i in range(3):
+                _write_rgb_png(fdir / f"frame_{i:05d}.png", 8, 8, (10 * i, 20, 30))
+
+        def poll(self):
+            return 0
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    net = SimpleNamespace(
+        progress=SimpleNamespace(view=lambda: nullcontext()),
+        project_row=lambda slug: {"root": str(tmp_path)},
+        is_rom=lambda proj: True,
+        console=lambda proj: SimpleNamespace(name="N64", port_kit=SimpleNamespace(wasm=tmp_path)),
+    )
+    monkeypatch.setattr(wasm_play, "game", lambda n, s: (tmp_path, {"platform": "n64"}, rom))
+    monkeypatch.setattr(wasm_play, "inputs", lambda n, s, log=print: {})
+    monkeypatch.setattr(wasm_build, "build", lambda *a, **kw: prog)
+    monkeypatch.setattr(frame_compare, "retraces_per_second", lambda r: 60)
+    monkeypatch.setattr(screenshot_sheet.subprocess, "Popen", FakeProc)
+
+    res = screenshot_sheet.capture(net, "game", count=3, interval=2.0, cols=3, inputs="900:A,910:-", from_seconds=5000 / 60.0)
+    assert res["tiles"] == 3
+    assert seen_env["PORT_FAST_FORWARD_UNTIL"] == "5000"
+    assert seen_env["PORT_FRAME_FROM_VI"] == "5000"
+    assert seen_env["PORT_INPUT"] == "900:A,910:-"
+    assert seen_env["PORT_INPUT_CLOCK"] == "vi"

@@ -2625,17 +2625,21 @@ static void vi_gamma(uint8_t *rgb, int w, int h) {
 
 int port_live_active(void); /* live.c */
 void port_live_frame(const uint8_t *rgb, int w, int h);
+__attribute__((weak)) unsigned long port_vi_now(void) { return 0; }
 /* The frame the VI shows next (osViSwapBuffer): saved when PORT_FRAMES names a folder, and shown live (PORT_LIVE). */
 void port_frame_shown(uint32_t fb, unsigned long n) {
     make_tables();
     static const char *dir;
     static long every = -1;
+    static unsigned long from_vi, seen_after;
     if (every < 0) {
         dir = getenv("PORT_FRAMES");
         every = getenv("PORT_FRAME_EVERY") ? atol(getenv("PORT_FRAME_EVERY")) : 1;
         if (every < 1) every = 1;
+        from_vi = getenv("PORT_FRAME_FROM_VI") ? strtoul(getenv("PORT_FRAME_FROM_VI"), NULL, 10) : 0;
     }
-    int save = dir && n % (unsigned long)every == 0;
+    int save = dir && (!from_vi ? (n % (unsigned long)every == 0)
+                                : (port_vi_now() >= from_vi && (seen_after++ % (unsigned long)every == 0)));
     if (!save && !port_live_active()) return;
     R = port_memory();
     uint32_t addr = fb & 0x1FFFFFFF;
