@@ -70,8 +70,12 @@ def test_list_polished_globals_and_search(project):
     hits = playthrough.list_globals(net, "game", query="coordinate")
     assert [r["name"] for r in hits] == ["gPlayerX"]
 
+    # Space-separated multi-keyword OR search finds both globals in one call.
+    multi = playthrough.list_globals(net, "game", query="mode coordinate")
+    assert {r["name"] for r in multi} == {"gGameMode", "gPlayerX"}
+
     table = playthrough_agents.list_globals(net, "game", query="mode")
-    assert "`gGameMode`" in table and "0=title" in table
+    assert "`gGameMode`" in table and "0=title" in table and len(table) < 200
 
 
 def test_script_sampling_and_milestone_verification(project):

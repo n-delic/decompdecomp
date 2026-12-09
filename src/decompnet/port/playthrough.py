@@ -125,19 +125,34 @@ def infer_width(c_type: str = "", size: int = 0) -> int | str:
     return "s32"
 
 
-def list_globals(net, slug: str, query: str = "", limit: int = 60, polished_only: bool = False) -> list[dict]:
-    """List polished (and optionally other named) data globals for RAM-guided scripting."""
+STATE_KEYWORDS = (
+    "mode", "state", "menu", "screen", "level", "stage", "player", "cursor",
+    "select", "score", "health", "pos", "frame", "timer", "input", "pad", "scene", "task",
+)
+
+
+def _state_score(name: str, desc: str) -> int:
+    hay = f"{name} {desc}".lower()
+    return sum(1 for kw in STATE_KEYWORDS if kw in hay)
+
+
+def list_globals(net, slug: str, query: str = "", limit: int = 25, polished_only: bool = False) -> list[dict]:
+    """List polished (and optionally other named) data globals for RAM-guided scripting.
+
+    Supports space-separated multi-keyword OR queries (e.g. `menu state title level`), ranking rows that match more
+    keywords first and deprioritizing auto-cataloged SDK globals (`type_source='sdk'`).
+    """
     with net.progress.view():
         proj = _project(net, slug)
         rows = net.project_store(proj["id"]).all(
-            "SELECT s.name, s.address, s.size, s.kind, s.c_type, s.description, s.polished "
+            "SELECT s.name, s.address, s.size, s.kind, s.c_type, s.type_source, s.description, s.polished "
             "FROM symbols s WHERE s.project_id=? AND s.kind<>'func' AND s.kind<>'jtbl' "
             "AND NOT EXISTS (SELECT 1 FROM functions f WHERE f.project_id=s.project_id AND f.name=s.name) "
-            "ORDER BY COALESCE(s.polished, 0) DESC, (s.description IS NOT NULL) DESC, s.address",
+            "ORDER BY COALESCE(s.polished, 0) DESC, (s.type_source='sdk') ASC, (s.description IS NOT NULL) DESC, s.address",
             proj["id"],
         )
-    q = (query or "").strip().lower()
-    out = []
+    terms = [t for t in (query or "").strip().lower().split() if t]
+    scored = []
     for r in rows:
         is_polished = bool(r["polished"])
         if polished_only and not is_polished:
@@ -146,27 +161,32 @@ def list_globals(net, slug: str, query: str = "", limit: int = 60, polished_only
         orig = f"D_{r['address']:08X}"
         desc = r["description"] or ""
         c_type = r["c_type"] or ""
-        if q and not (
-            q in name.lower()
-            or q in orig.lower()
-            or q in f"{r['address']:08x}"
-            or q in desc.lower()
-            or q in c_type.lower()
-        ):
+        is_sdk = (r["type_source"] or "") == "sdk"
+        hay = f"{name} {orig} {r['address']:08x} {desc} {c_type}".lower()
+        hits = sum(1 for t in terms if t in hay) if terms else 0
+        if terms and hits == 0:
             continue
-        out.append({
-            "name": name,
-            "original": orig,
-            "address": r["address"],
-            "size": r["size"] or 0,
-            "c_type": c_type,
-            "width": infer_width(c_type, r["size"] or 0),
-            "description": desc,
-            "polished": is_polished,
-        })
-        if len(out) >= max(1, min(int(limit), 200)):
-            break
-    return out
+        scored.append((
+            -hits,
+            0 if is_polished else 1,
+            1 if is_sdk else 0,
+            -_state_score(name, desc) if not terms else 0,
+            r["address"],
+            {
+                "name": name,
+                "original": orig,
+                "address": r["address"],
+                "size": r["size"] or 0,
+                "c_type": c_type,
+                "width": infer_width(c_type, r["size"] or 0),
+                "description": desc,
+                "polished": is_polished,
+                "sdk": is_sdk,
+            },
+        ))
+    scored.sort(key=lambda item: item[:5])
+    cap = max(1, min(int(limit), 60))
+    return [item[5] for item in scored[:cap]]
 
 
 def _resolve_symbol_or_addr(store, project_id: int, spec: str) -> dict:

@@ -32,8 +32,9 @@ PROMPT = (
     "The game's code is private: never publish it.\n"
     "Workflow:\n"
     "1. Call get_playthrough() to see the current saved controller script and verified milestones so far.\n"
-    "2. Call list_polished_globals(query=...) to find the RAM variables that track game mode, menus, player position, "
-    "health, level/stage ID, score, timers, and flags (and read their callers with get_function if needed).\n"
+    "2. Call list_polished_globals(query='menu state title level player') with space-separated keywords (OR search) "
+    "to find the key RAM variables in 1-2 calls (avoid spamming many separate searches, which burns context budget). "
+    "Read callers with get_function only when you need exact button/enum constants.\n"
     "3. Iteratively extend the controller script (`vi:BUTTON+BUTTON,vi:...` — buttons: A B Z START L R UP DOWN LEFT "
     "RIGHT CU CD CL CR, stick: SX=n SY=n where n is -80..80, empty after `:` releases all inputs). Call "
     "test_controller_script(inputs, sample_vis, watch_globals, target='port') to run headless and observe exact RAM "
@@ -118,23 +119,21 @@ def get(net, slug: str) -> str:
     return "\n".join(lines)
 
 
-def list_globals(net, slug: str, query: str = "", limit: int = 60, polished_only: bool = False) -> str:
-    """List polished and named globals with their RAM addresses, types, and plain-English descriptions."""
+def list_globals(net, slug: str, query: str = "", limit: int = 25, polished_only: bool = False) -> str:
+    """List polished and named globals compactly (1 line per global) to conserve session context budget."""
     rows = playthrough.list_globals(net, slug, query=query, limit=limit, polished_only=polished_only)
     if not rows:
         return (
             f"No globals matched query `{query}`." if query
             else "No polished globals recorded yet (try polished_only=false or run a Polish globals agent)."
         )
-    lines = [
-        "| Global | Address | Width | Type | Polished | Description |",
-        "|---|---|---|---|---|---|",
-    ]
+    lines = []
     for r in rows:
-        lines.append(
-            f"| `{r['name']}` | `0x{r['address']:08X}` | `{r['width']}` | `{r['c_type'] or '—'}` | "
-            f"{'yes' if r['polished'] else 'no'} | {r['description'] or '—'} |"
-        )
+        desc = r["description"] or "—"
+        if len(desc) > 95:
+            desc = desc[:92].rstrip() + "…"
+        tag = " [SDK]" if r.get("sdk") else ""
+        lines.append(f"- `{r['name']}` (0x{r['address']:08X}, `{r['c_type'] or r['width']}`){tag}: {desc}")
     return "\n".join(lines)
 
 
