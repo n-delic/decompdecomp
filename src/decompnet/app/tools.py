@@ -817,7 +817,7 @@ HANDLERS: dict[str, Callable[..., str]] = {
         _global_polish().polish(net, agent, slug, name, description, new_name, c_type, bool(claim_next)),
     "release_global": lambda net, agent, slug, name, note="", inside="", container_size=0:
         _global_polish().release(net, agent, slug, name, note, inside, container_size),
-    "get_playthrough": lambda net, agent, slug: _playthrough_agents().get(net, slug),
+    "get_playthrough": lambda net, agent, slug: _playthrough_agents().get(net, slug, agent=agent),
     "list_polished_globals": lambda net, agent, slug, query="", limit=60, polished_only=False:
         _playthrough_agents().list_globals(net, slug, query, limit, polished_only),
     "test_controller_script": lambda net, agent, slug, inputs, sample_vis, watch_globals=None, target="port",

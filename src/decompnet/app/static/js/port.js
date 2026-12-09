@@ -1600,13 +1600,25 @@ async function stopScreenshotSheet() {
   catch (error) { showJobError($("portSheetLog"), error.message); stop.disabled = false; stop.textContent = "Stop capturing"; }
 }
 
+let activePlaythroughId = "default";
+let playthroughNameMode = null;  // "rename" | "create" | null
+
 function renderPlaythrough(report) {
   const panel = $("portPlaythroughPanel");
   if (!panel) return;
   const available = !!report?.playthrough_available;
   panel.hidden = !available;
   if (!available) return;
-  const pt = report.playthrough || { inputs: "", milestones: [], notes: [], issues: [], complete: false };
+  const raw = report.playthrough || { inputs: "", milestones: [], notes: [], issues: [], playthroughs: [], complete: false };
+  const all = raw.playthroughs || [];
+  if (all.length && !all.some((p) => p.id === activePlaythroughId)) activePlaythroughId = all[0].id;
+  const pt = all.find((p) => p.id === activePlaythroughId) || raw;
+  const bar = $("portPlaythroughBar"), sel = $("portPlaythroughSelect");
+  if (bar && sel) {
+    bar.hidden = !all.length;
+    sel.innerHTML = all.map((p) =>
+      `<option value="${esc(p.id)}" ${p.id === pt.id ? "selected" : ""}>${esc(p.name)} (${plural((p.milestones || []).length, "milestone")})</option>`).join("");
+  }
   const milestones = pt.milestones || [];
   const notes = pt.notes || [];
   const issues = pt.issues || [];
@@ -1617,6 +1629,7 @@ function renderPlaythrough(report) {
   const apply = $("portPlaythroughApply"), reset = $("portPlaythroughReset");
   if (ctx) {
     const parts = [];
+    if (all.length > 1) parts.push(`${all.length} playthroughs`);
     if (milestones.length) parts.push(`${plural(milestones.length, "verified milestone")}${pt.complete ? " · complete" : ""}`);
     if (issues.length) parts.push(plural(issues.length, "visual issue"));
     if (!parts.length && notes.length) parts.push(plural(notes.length, "saved finding"));
@@ -1640,12 +1653,48 @@ function renderPlaythrough(report) {
   if (wrap) wrap.hidden = !hasScript;
   if (box) box.value = pt.inputs || "";
   if (apply) apply.hidden = !hasScript;
-  if (reset) reset.hidden = !hasScript && !milestones.length && !notes.length && !issues.length;
+  if (reset) reset.hidden = !hasScript && !milestones.length && !notes.length && !issues.length && !all.length;
 }
 
 function startPlaythroughAgent() {
   LZ.task = "playthrough";
+  LZ.playthroughSlug = null;
+  LZ.playthroughId = activePlaythroughId || "default";
   showLaunch();
+}
+
+function openPlaythroughNameForm(mode) {
+  playthroughNameMode = mode;
+  const form = $("portPlaythroughNameForm"), input = $("portPlaythroughNameInput"), save = $("portPlaythroughNameSave");
+  if (!form || !input) return;
+  const all = lastPortReport?.playthrough?.playthroughs || [];
+  const cur = all.find((p) => p.id === activePlaythroughId);
+  input.value = mode === "rename" ? (cur?.name || "") : "";
+  input.placeholder = mode === "rename" ? "New name for this playthrough" : "Name for new playthrough";
+  if (save) save.textContent = mode === "rename" ? "Rename" : "Create";
+  form.hidden = false;
+  input.focus();
+}
+
+async function submitPlaythroughNameForm(e) {
+  e.preventDefault();
+  const slug = S.slug, input = $("portPlaythroughNameInput"), form = $("portPlaythroughNameForm");
+  const name = (input?.value || "").trim();
+  if (!slug || !name || !playthroughNameMode) return;
+  try {
+    const body = playthroughNameMode === "rename"
+      ? { slug, action: "rename", id: activePlaythroughId, name }
+      : { slug, action: "create", name };
+    const res = await api("/api/playthrough", { method: "POST", body });
+    if (res?.playthrough?.id) activePlaythroughId = res.playthrough.id;
+    LZ.playthroughSlug = null;
+    if (form) form.hidden = true;
+    playthroughNameMode = null;
+    toast(body.action === "rename" ? `Renamed playthrough to "${esc(name)}".` : `Created playthrough "${esc(name)}".`, "match");
+    if (S.slug === slug) loadPortReadiness();
+  } catch (error) {
+    toast(esc(error.message), "err");
+  }
 }
 
 function applyPlaythroughScript() {
@@ -1664,8 +1713,9 @@ async function resetPlaythroughScript() {
   const slug = S.slug;
   if (!slug) return;
   try {
-    await api(`/api/playthrough?slug=${encodeURIComponent(slug)}`, { method: "DELETE" });
-    toast("Playthrough script cleared.", "match");
+    await api(`/api/playthrough?slug=${encodeURIComponent(slug)}&id=${encodeURIComponent(activePlaythroughId || "default")}`, { method: "DELETE" });
+    LZ.playthroughSlug = null;
+    toast("Playthrough cleared.", "match");
     if (S.slug === slug) loadPortReadiness();
   } catch (error) {
     toast(esc(error.message), "err");
@@ -2256,6 +2306,11 @@ if ($("portPanel")) {
   if ($("portPlaythroughStart")) $("portPlaythroughStart").onclick = startPlaythroughAgent;
   if ($("portPlaythroughApply")) $("portPlaythroughApply").onclick = applyPlaythroughScript;
   if ($("portPlaythroughReset")) $("portPlaythroughReset").onclick = resetPlaythroughScript;
+  if ($("portPlaythroughSelect")) $("portPlaythroughSelect").onchange = (e) => { activePlaythroughId = e.target.value; if (lastPortReport) renderPlaythrough(lastPortReport); };
+  if ($("portPlaythroughRenameBtn")) $("portPlaythroughRenameBtn").onclick = () => openPlaythroughNameForm("rename");
+  if ($("portPlaythroughNewBtn")) $("portPlaythroughNewBtn").onclick = () => openPlaythroughNameForm("create");
+  if ($("portPlaythroughNameForm")) $("portPlaythroughNameForm").onsubmit = submitPlaythroughNameForm;
+  if ($("portPlaythroughNameCancel")) $("portPlaythroughNameCancel").onclick = () => { $("portPlaythroughNameForm").hidden = true; playthroughNameMode = null; };
   $("portAssets").onclick = writeAssetMap;
   $("portDrafts").onclick = draftPortData;
   $("portCompile").onclick = compileForPc;

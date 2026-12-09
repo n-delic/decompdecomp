@@ -78,14 +78,36 @@ def configure(net, slug, options, count):
         return options
     with net.progress.view():
         _project(net, slug)
-    if playthrough.read(net, slug)["complete"]:
-        raise ValueError("This game's playthrough script is already marked complete. Reset it first to record another.")
     out = dict(options)
+    new_name = str(out.pop("playthrough_new_name", "") or "").strip()
+    base_id = str(out.pop("playthrough_base_id", "") or "").strip()
+    if new_name or out.get("playthrough_id") == "__new__":
+        if not new_name:
+            existing = playthrough.list_playthroughs(net, slug)
+            new_name = f"Playthrough {len(existing) + 1}"
+        created = playthrough.create(net, slug, new_name, base_id=base_id)
+        pid = created["id"]
+    else:
+        pid = str(out.get("playthrough_id") or playthrough.DEFAULT_ID).strip() or playthrough.DEFAULT_ID
+    if playthrough.read(net, slug, pid)["complete"]:
+        raise ValueError(
+            f"Playthrough `{pid}` is already marked complete. Reset it or create a new playthrough instead."
+        )
+    out["playthrough_id"] = pid
     out.setdefault("compact_context", True)
     out.setdefault("session_tool_limit", SESSION_TOOL_LIMIT)
     out.setdefault("session_char_limit", SESSION_CHAR_LIMIT)
     out.setdefault("per_session", DEFAULT_PER_SESSION)
     return out
+
+
+def _playthrough_id(net, agent=None, playthrough_id: str = "") -> str:
+    if playthrough_id:
+        return playthrough_id
+    sess = scope(net, agent)
+    if sess is not None:
+        return str(sess.options.get("playthrough_id") or playthrough.DEFAULT_ID)
+    return playthrough.DEFAULT_ID
 
 
 def bind(net, session, agent):
@@ -102,20 +124,22 @@ def guard(net, agent, slug, name, args):
         raise NetworkError(f"Playthrough agents script controller inputs: {name} isn't one of their tools.")
 
 
-def left(net, slug: str) -> int:
+def left(net, slug: str, playthrough_id: str = playthrough.DEFAULT_ID) -> int:
     with net.progress.view():
         _project(net, slug)
-    return 0 if playthrough.read(net, slug)["complete"] else 1
+    return 0 if playthrough.read(net, slug, playthrough_id)["complete"] else 1
 
 
-def get(net, slug: str) -> str:
-    """Return the saved playthrough script, verified milestones, and polished-global count."""
+def get(net, slug: str, agent=None, playthrough_id: str = "") -> str:
+    """Return the saved playthrough script, verified milestones, notes, issues, and polished-global count."""
     with net.progress.view():
         _project(net, slug)
-    saved = playthrough.read(net, slug)
+    pid = _playthrough_id(net, agent, playthrough_id)
+    saved = playthrough.read(net, slug, pid)
     polished = playthrough.list_globals(net, slug, limit=200, polished_only=True)
     lines = [
-        f"Playthrough status: {'complete' if saved['complete'] else 'in progress'} "
+        f"Playthrough: **{saved['name']}** (`{saved['id']}`)",
+        f"Status: {'complete' if saved['complete'] else 'in progress'} "
         f"({len(saved['milestones'])} verified milestone(s), target: {saved['target']}).",
         f"Polished RAM globals available: {len(polished)}"
         + ("" if polished else " (tip: run a Polish globals agent or inspect symbols with get_function/read_data)."),
@@ -157,7 +181,8 @@ def save_note(net, agent, slug: str, note: str) -> str:
     """Save a concise playthrough finding so it survives context compaction and session restarts."""
     with net.progress.view():
         _project(net, slug)
-    saved = playthrough.add_note(net, slug, note)
+    pid = _playthrough_id(net, agent)
+    saved = playthrough.add_note(net, slug, note, playthrough_id=pid)
     return f"Saved playthrough note ({len(saved['notes'])} total)."
 
 
@@ -174,7 +199,8 @@ def report_issue(
     """Record a potential rendering/visual bug observed in a playthrough screenshot."""
     with net.progress.view():
         _project(net, slug)
-    res = playthrough.add_visual_issue(net, slug, title, description, vi, inputs=inputs, severity=severity)
+    pid = _playthrough_id(net, agent)
+    res = playthrough.add_visual_issue(net, slug, title, description, vi, inputs=inputs, severity=severity, playthrough_id=pid)
     iss = res["issue"]
     snap = f" (saved snapshot `{iss['snapshot']}`)" if iss.get("snapshot") else ""
     return f"Logged visual issue `{iss['title']}` at VI {iss['vi']} [{iss['severity']}]{snap} ({res['total']} total)."
@@ -284,9 +310,11 @@ def record_milestone(
             checks = json.loads(checks)
         except ValueError:
             raise NetworkError("`checks` must be a JSON array of {symbol, op, value, width?} objects.") from None
+    pid = _playthrough_id(net, agent)
     key = (
         "milestone",
         slug,
+        pid,
         name,
         target,
         bool(expansion_pak),
@@ -308,6 +336,7 @@ def record_milestone(
             final=final,
             target=target,
             expansion_pak=expansion_pak,
+            playthrough_id=pid,
             run=run,
         ),
         "Still verifying milestone: the headless run is in progress. Call record_playthrough_milestone again with the same arguments shortly.",
@@ -337,11 +366,13 @@ def capture_frames(
     """Capture a contact sheet PNG of frames from the port running `inputs`, optionally starting after `from_vi`."""
     with net.progress.view():
         _project(net, slug)
-    key = ("frames", slug, inputs, int(count), float(interval), int(cols), int(from_vi))
+    pid = _playthrough_id(net, agent)
+    key = ("frames", slug, pid, inputs, int(count), float(interval), int(cols), int(from_vi))
     res, waiting = _run_background(
         key,
         lambda: playthrough.capture_frames(
-            net, slug, inputs=inputs, count=count, interval=interval, cols=cols, from_vi=from_vi, capture_fn=capture_fn
+            net, slug, inputs=inputs, count=count, interval=interval, cols=cols, from_vi=from_vi,
+            playthrough_id=pid, capture_fn=capture_fn,
         ),
         "Still capturing screenshots: the headless port run is in progress. Call capture_playthrough_frames again shortly.",
     )
@@ -359,10 +390,11 @@ def prompt(net, session) -> str:
     with net.progress.view():
         title = project_facts(net, session.slug).get("title") or session.slug
         wish = net.instructions(session.slug)
+    pid = str(session.options.get("playthrough_id") or playthrough.DEFAULT_ID)
     text = PROMPT.format(title=title, count=session.options.get("per_session", DEFAULT_PER_SESSION))
-    saved = playthrough.read(net, session.slug)
-    if saved["inputs"] or saved["milestones"] or saved.get("notes"):
-        text += "\n\nCurrent saved playthrough state (from previous sessions):\n" + get(net, session.slug) + "\n"
+    saved = playthrough.read(net, session.slug, pid)
+    if saved["inputs"] or saved["milestones"] or saved.get("notes") or saved.get("issues") or pid != playthrough.DEFAULT_ID:
+        text += "\n\nCurrent saved playthrough state (from previous sessions):\n" + get(net, session.slug, playthrough_id=pid) + "\n"
     if wish:
         text += f"\nThe user's instructions for this project (they come first):\n{wish}\n"
     return text

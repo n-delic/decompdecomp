@@ -708,6 +708,16 @@
       <summary class="panel-head"><h2>Playthrough script</h2><span class="disclosure-context muted small" id="portPlaythroughContext">No verified controller script yet</span></summary>
       <div class="pad port-body">
         <p class="small muted">AI agents can use polished RAM globals to script controller inputs through menus and levels, verifying each milestone against RAM.</p>
+        <div class="row port-actions" id="portPlaythroughBar" hidden>
+          <select id="portPlaythroughSelect" aria-label="Choose playthrough"></select>
+          <button class="ghost small-btn" id="portPlaythroughRenameBtn" type="button">Rename</button>
+          <button class="ghost small-btn" id="portPlaythroughNewBtn" type="button">New playthrough</button>
+        </div>
+        <form class="row port-actions" id="portPlaythroughNameForm" hidden autocomplete="off">
+          <input id="portPlaythroughNameInput" type="text" maxlength="80" placeholder="Playthrough name">
+          <button class="primary small-btn" type="submit" id="portPlaythroughNameSave">Save</button>
+          <button class="ghost small-btn" type="button" id="portPlaythroughNameCancel">Cancel</button>
+        </form>
         <ul class="small" id="portPlaythroughMilestones" hidden></ul>
         <div id="portPlaythroughNotesWrap" hidden>
           <p class="small muted" style="margin:6px 0 4px"><b>Saved findings</b></p>

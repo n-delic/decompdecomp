@@ -157,10 +157,12 @@ def _screenshot_sheet(proj) -> dict | None:
 
 
 def _playthrough(net, slug: str) -> dict | None:
-    """Saved RAM-verified controller script and milestones (port/playthrough.py). Never run here."""
+    """Saved RAM-verified controller scripts and milestones (port/playthrough.py). Never run here."""
     from . import playthrough
     try:
-        return playthrough.read(net, slug)
+        items = playthrough.list_playthroughs(net, slug)
+        active = items[0] if items else playthrough.read(net, slug)
+        return {**active, "playthroughs": items}
     except Exception:  # noqa: BLE001 - optional porting card data
         return None
 

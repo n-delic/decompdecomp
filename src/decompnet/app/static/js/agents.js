@@ -756,6 +756,14 @@ async function startAgents(a, model, count, btn, extra = {}, models = []) {
     else if (effortOf(a) && !model && !models.length) throw new Error("pick a model to set its effort");
     if (LZ.per) options.per_session = LZ.per;
     if (LZ.task) options.task = LZ.task;
+    if (LZ.task === "playthrough" && !replacement) {
+      if (LZ.playthroughId === "__new__") {
+        if ((LZ.playthroughNewName || "").trim()) options.playthrough_new_name = LZ.playthroughNewName.trim();
+        else options.playthrough_id = "__new__";
+      } else if (LZ.playthroughId) {
+        options.playthrough_id = LZ.playthroughId;
+      }
+    }
     if(LZ.task==='assets' && !replacement){
       const scope=LZ.assetSlug===slug?LZ.assetScope:{mode:'unknown'};
       let run=LZ.assetSlug===slug?LZ.assetRun:'';
@@ -905,8 +913,30 @@ function renderLauncher(box, compact = true) {
     availableTasks.map(([k, label, what]) => `<button type="button" role="radio" aria-checked="${LZ.task === k}" class="${LZ.task === k ? "on" : ""}" data-task="${k}" title="${what}">${label}</button>`).join("")}</div>
     <span class="muted small">${esc(TASKS.find(([k]) => k === LZ.task)[2])}</span></div>` : "";
   if (!tasks && !LZ.replacement) LZ.task = "";
+  let playthroughPicker = "";
+  if (ready && LZ.task === "playthrough" && !LZ.replacement) {
+    if (LZ.playthroughSlug !== S.slug && !LZ.playthroughLoading) {
+      LZ.playthroughLoading = true;
+      const slugNow = S.slug;
+      api(`/api/playthrough?slug=${encodeURIComponent(slugNow)}`).then((res) => {
+        LZ.playthroughSlug = slugNow;
+        LZ.playthroughList = res?.playthroughs || [];
+        if (!LZ.playthroughId) LZ.playthroughId = LZ.playthroughList[0]?.id || "__new__";
+      }).catch(() => { LZ.playthroughSlug = slugNow; LZ.playthroughList = []; })
+        .finally(() => { LZ.playthroughLoading = false; if (S.slug === slugNow && LZ.task === "playthrough") renderLauncher(box, compact); });
+    }
+    const pts = LZ.playthroughList || [];
+    const sel = LZ.playthroughId || (pts[0]?.id || "__new__");
+    LZ.playthroughId = sel;
+    playthroughPicker = `<div class="field"><span>Playthrough</span><select data-f="playthrough-id">
+      ${pts.map((p) => `<option value="${esc(p.id)}" ${sel === p.id ? "selected" : ""}>Extend: ${esc(p.name)} (${plural((p.milestones || []).length, "milestone")})</option>`).join("")}
+      <option value="__new__" ${sel === "__new__" ? "selected" : ""}>+ Create new playthrough…</option>
+    </select>
+    ${sel === "__new__" ? `<input data-f="playthrough-new-name" type="text" maxlength="80" placeholder="Playthrough name (e.g. Main story, Minigame 1)" value="${esc(LZ.playthroughNewName || "")}">` : ""}
+    </div>`;
+  }
   const workSettingsOpen = ready && !LZ.task && !LZ.replacement && box.querySelector("[data-launch-selection]")?.open;
-  box.innerHTML = `${LZ.replacement ? `<p>Replace <b>${esc(LZ.replacement.label)}</b> with the chosen model. Its task, account and work settings are kept. The original stops after the replacement is created; its history stays in Agents.</p>` : `${tasks}<div class="lz-kinds">${kinds}</div>`}
+  box.innerHTML = `${LZ.replacement ? `<p>Replace <b>${esc(LZ.replacement.label)}</b> with the chosen model. Its task, account and work settings are kept. The original stops after the replacement is created; its history stays in Agents.</p>` : `${tasks}${playthroughPicker}<div class="lz-kinds">${kinds}</div>`}
     <div class="lz-body">${body}
       ${ready && !LZ.task && !LZ.replacement ? `<details data-launch-selection ${workSettingsOpen ? "open" : ""}>
         <summary>Agent work settings</summary>
@@ -936,6 +966,10 @@ function renderLauncher(box, compact = true) {
   const account = box.querySelector('[data-f="account"]');
   if (account) account.onchange = () => { LZ.account = account.value; renderLauncher(box, compact); };
   const rerender = () => renderLauncher(box, compact);
+  const ptSel = box.querySelector('[data-f="playthrough-id"]');
+  if (ptSel) ptSel.onchange = () => { LZ.playthroughId = ptSel.value; rerender(); };
+  const ptNew = box.querySelector('[data-f="playthrough-new-name"]');
+  if (ptNew) ptNew.oninput = () => { LZ.playthroughNewName = ptNew.value; };
   box.querySelectorAll("[data-task]").forEach((b) => { b.onclick = () => { LZ.task = b.dataset.task; rerender(); }; });
   box.querySelectorAll(".lz-kind").forEach((b) => { b.onclick = () => {
     LZ.byKind[LZ.kind] = { model: LZ.model, customModel: LZ.customModel, apiSingleModel: LZ.apiSingleModel,

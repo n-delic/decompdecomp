@@ -874,8 +874,27 @@ def register(app: App) -> None:
     def p_playthrough(slug, request, data):
         from ...port import playthrough
         if request.method == "DELETE":
-            return playthrough.reset(net, slug)
-        return playthrough.read(net, slug)
+            pid = request.query_params.get("id") or playthrough.DEFAULT_ID
+            return playthrough.reset(net, slug, pid)
+        if request.method == "POST":
+            action = str((data or {}).get("action") or "").strip().lower()
+            if action == "create":
+                created = playthrough.create(
+                    net, slug, str((data or {}).get("name") or ""),
+                    base_id=str((data or {}).get("base_id") or ""),
+                )
+                return {"playthrough": created, "playthroughs": playthrough.list_playthroughs(net, slug)}
+            if action == "rename":
+                renamed = playthrough.rename(
+                    net, slug, str((data or {}).get("id") or playthrough.DEFAULT_ID),
+                    str((data or {}).get("name") or ""),
+                )
+                return {"playthrough": renamed, "playthroughs": playthrough.list_playthroughs(net, slug)}
+            raise NetworkError("action must be 'create' or 'rename'")
+        pid = request.query_params.get("id") or playthrough.DEFAULT_ID
+        items = playthrough.list_playthroughs(net, slug)
+        active = playthrough.read(net, slug, pid)
+        return {**active, "playthroughs": items}
 
     def p_rom_explorer(slug, request, data):
         with net.progress.view():
@@ -2019,7 +2038,7 @@ def register(app: App) -> None:
         "/api/shiftability-check/image": (g_shiftability_image, ["GET"]),
         "/api/screenshot-sheet": (p_screenshot_sheet, ["POST"]),
         "/api/screenshot-sheet/image": (g_screenshot_sheet_image, ["GET"]),
-        "/api/playthrough": (p_playthrough, ["GET", "DELETE"]),
+        "/api/playthrough": (p_playthrough, ["GET", "POST", "DELETE"]),
         "/api/compilermap": (p_compilermap, ["GET", "POST"]),
         "/api/verification": (p_verification, ["POST"]),
     }

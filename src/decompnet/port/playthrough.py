@@ -48,29 +48,63 @@ VALID_WIDTHS = {
 }
 
 
+DEFAULT_ID = "default"
+DEFAULT_NAME = "Main playthrough"
+_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
 def folder(root: Path) -> Path:
     return Path(root) / "build" / "playthrough"
 
 
-def script_file(root: Path) -> Path:
-    return folder(root) / "script.json"
+def runs_folder(root: Path) -> Path:
+    return folder(root) / "runs"
 
 
-def _project(net, slug: str):
-    if net.fork_slug(slug):
-        raise NetworkError("Playthrough scripting is for ROM projects.")
-    proj = net._project(slug)
-    if not net.is_rom(proj):
-        raise NetworkError("Playthrough scripting is for ROM projects.")
-    return proj
+def _clean_id(playthrough_id: str | None) -> str:
+    pid = str(playthrough_id or "").strip().lower()
+    if not pid or pid == DEFAULT_ID:
+        return DEFAULT_ID
+    if not _ID_RE.match(pid):
+        raise NetworkError(f"Invalid playthrough id `{playthrough_id}`.")
+    return pid
 
 
-def read(net, slug: str) -> dict:
-    """Read the saved playthrough script, milestones, persistent notes, and visual issues for a project."""
-    with net.progress.view():
-        proj = _project(net, slug)
-    path = script_file(Path(proj["root"]))
-    default = {"inputs": "", "target": "port", "milestones": [], "notes": [], "issues": [], "complete": False}
+def script_file(root: Path, playthrough_id: str = DEFAULT_ID) -> Path:
+    pid = _clean_id(playthrough_id)
+    if pid == DEFAULT_ID:
+        return folder(root) / "script.json"
+    return runs_folder(root) / f"{pid}.json"
+
+
+def _slugify_id(name: str, existing: set[str]) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:48] or "playthrough"
+    if base == DEFAULT_ID:
+        base = "playthrough"
+    candidate = base
+    n = 2
+    while candidate in existing:
+        candidate = f"{base}-{n}"
+        n += 1
+    return candidate
+
+
+def _empty_state(playthrough_id: str = DEFAULT_ID, name: str | None = None) -> dict:
+    pid = _clean_id(playthrough_id)
+    return {
+        "id": pid,
+        "name": name or (DEFAULT_NAME if pid == DEFAULT_ID else pid),
+        "inputs": "",
+        "target": "port",
+        "milestones": [],
+        "notes": [],
+        "issues": [],
+        "complete": False,
+    }
+
+
+def _load_file(path: Path, playthrough_id: str) -> dict:
+    default = _empty_state(playthrough_id)
     if not path.is_file():
         return default
     try:
@@ -78,6 +112,8 @@ def read(net, slug: str) -> dict:
         if not isinstance(data, dict):
             return default
         return {
+            "id": _clean_id(playthrough_id),
+            "name": _trim_text(data.get("name") or default["name"], 80) or default["name"],
             "inputs": str(data.get("inputs") or ""),
             "target": str(data.get("target") or "port"),
             "milestones": list(data.get("milestones") or []),
@@ -89,25 +125,97 @@ def read(net, slug: str) -> dict:
         return default
 
 
-def store(net, slug: str, data: dict) -> dict:
-    """Atomically write the playthrough state to `<project_root>/build/playthrough/script.json`."""
+def _project(net, slug: str):
+    if net.fork_slug(slug):
+        raise NetworkError("Playthrough scripting is for ROM projects.")
+    proj = net._project(slug)
+    if not net.is_rom(proj):
+        raise NetworkError("Playthrough scripting is for ROM projects.")
+    return proj
+
+
+def list_playthroughs(net, slug: str) -> list[dict]:
+    """List all saved playthroughs for a project (default `script.json` plus any named `runs/<id>.json`)."""
     with net.progress.view():
         proj = _project(net, slug)
-    path = script_file(Path(proj["root"]))
+    root = Path(proj["root"])
+    out: list[dict] = []
+    default_path = script_file(root, DEFAULT_ID)
+    if default_path.is_file():
+        out.append(_load_file(default_path, DEFAULT_ID))
+    rdir = runs_folder(root)
+    if rdir.is_dir():
+        for p in sorted(rdir.glob("*.json")):
+            pid = p.stem.lower()
+            if _ID_RE.match(pid) and pid != DEFAULT_ID:
+                out.append(_load_file(p, pid))
+    return out
+
+
+def read(net, slug: str, playthrough_id: str = DEFAULT_ID) -> dict:
+    """Read a saved playthrough's script, milestones, persistent notes, and visual issues."""
+    with net.progress.view():
+        proj = _project(net, slug)
+    pid = _clean_id(playthrough_id)
+    return _load_file(script_file(Path(proj["root"]), pid), pid)
+
+
+def store(net, slug: str, data: dict, playthrough_id: str = DEFAULT_ID) -> dict:
+    """Atomically write a playthrough's state to disk."""
+    with net.progress.view():
+        proj = _project(net, slug)
+    pid = _clean_id(playthrough_id or data.get("id"))
+    payload = {
+        "id": pid,
+        "name": _trim_text(data.get("name") or (DEFAULT_NAME if pid == DEFAULT_ID else pid), 80),
+        "inputs": str(data.get("inputs") or ""),
+        "target": str(data.get("target") or "port"),
+        "milestones": list(data.get("milestones") or []),
+        "notes": [str(n) for n in (data.get("notes") or []) if str(n).strip()],
+        "issues": [i for i in (data.get("issues") or []) if isinstance(i, dict)],
+        "complete": bool(data.get("complete", False)),
+    }
+    path = script_file(Path(proj["root"]), pid)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     os.replace(tmp, path)
-    return data
+    return payload
 
 
-def reset(net, slug: str) -> dict:
-    """Clear the saved playthrough script, milestones, notes, and visual issues."""
+def create(net, slug: str, name: str, *, base_id: str = "") -> dict:
+    """Create a new named playthrough (optionally cloning starting inputs/notes from `base_id`)."""
+    clean_name = _trim_text(name, 80)
+    if len(clean_name) < 2:
+        raise NetworkError("Give the new playthrough a name (at least 2 characters).")
+    existing = {p["id"] for p in list_playthroughs(net, slug)}
+    pid = DEFAULT_ID if (not existing and not base_id) else _slugify_id(clean_name, existing | {DEFAULT_ID})
+    state = read(net, slug, base_id) if base_id else _empty_state(pid, clean_name)
+    state["id"] = pid
+    state["name"] = clean_name
+    state["complete"] = False
+    return store(net, slug, state, playthrough_id=pid)
+
+
+def rename(net, slug: str, playthrough_id: str, new_name: str) -> dict:
+    """Rename an existing playthrough (keeps its stable id so active agents stay bound)."""
+    clean_name = _trim_text(new_name, 80)
+    if len(clean_name) < 2:
+        raise NetworkError("Playthrough name must be at least 2 characters.")
+    pid = _clean_id(playthrough_id)
+    state = read(net, slug, pid)
+    state["name"] = clean_name
+    return store(net, slug, state, playthrough_id=pid)
+
+
+def reset(net, slug: str, playthrough_id: str = DEFAULT_ID) -> dict:
+    """Clear/delete a saved playthrough."""
     with net.progress.view():
         proj = _project(net, slug)
-    path = script_file(Path(proj["root"]))
+    pid = _clean_id(playthrough_id)
+    path = script_file(Path(proj["root"]), pid)
     path.unlink(missing_ok=True)
-    return {"inputs": "", "target": "port", "milestones": [], "notes": [], "issues": [], "complete": False}
+    return _empty_state(pid)
 
 
 def _trim_text(text: str, limit: int) -> str:
@@ -118,16 +226,16 @@ def _trim_text(text: str, limit: int) -> str:
     return (cut if len(cut) >= limit // 2 else clean[:limit - 1]) + "…"
 
 
-def add_note(net, slug: str, note: str) -> dict:
+def add_note(net, slug: str, note: str, *, playthrough_id: str = DEFAULT_ID) -> dict:
     """Persist a concise playthrough finding (controls, menu timings, RAM states) across context compaction."""
     text = _trim_text(note, 600)
     if len(text) < 5:
         raise NetworkError("Write a concise factual note (at least 5 characters).")
-    saved = read(net, slug)
+    saved = read(net, slug, playthrough_id)
     notes = [n for n in saved.get("notes") or [] if n != text]
     notes.append(text)
     saved["notes"] = notes[-40:]
-    return store(net, slug, saved)
+    return store(net, slug, saved, playthrough_id=playthrough_id)
 
 
 VALID_SEVERITIES = frozenset({"low", "medium", "high"})
@@ -141,6 +249,8 @@ def add_visual_issue(
     vi: int,
     inputs: str = "",
     severity: str = "medium",
+    *,
+    playthrough_id: str = DEFAULT_ID,
 ) -> dict:
     """Record a potential rendering/visual bug spotted in screenshots for future port investigation."""
     from . import screenshot_sheet
@@ -154,7 +264,8 @@ def add_visual_issue(
     sev = str(severity or "medium").strip().lower()
     if sev not in VALID_SEVERITIES:
         raise NetworkError("`severity` must be 'low', 'medium', or 'high'.")
-    norm_inputs = _normalize_inputs(inputs) if str(inputs or "").strip() else read(net, slug)["inputs"]
+    pid = _clean_id(playthrough_id)
+    norm_inputs = _normalize_inputs(inputs) if str(inputs or "").strip() else read(net, slug, pid)["inputs"]
 
     with net.progress.view():
         proj = _project(net, slug)
@@ -162,7 +273,8 @@ def add_visual_issue(
     snapshot_name = ""
     sheet = screenshot_sheet.sheet_path(root)
     if sheet is not None:
-        dest = folder(root) / f"issue_vi{vi}.png"
+        prefix = "" if pid == DEFAULT_ID else f"{pid}_"
+        dest = folder(root) / f"{prefix}issue_vi{vi}.png"
         dest.parent.mkdir(parents=True, exist_ok=True)
         try:
             shutil.copy2(sheet, dest)
@@ -179,14 +291,14 @@ def add_visual_issue(
         "snapshot": snapshot_name,
         "at": round(time.time(), 1),
     }
-    saved = read(net, slug)
+    saved = read(net, slug, pid)
     issues = [
         i for i in saved.get("issues") or []
         if not (str(i.get("title") or "").lower() == clean_title.lower() and i.get("vi") == vi)
     ]
     issues.append(entry)
     saved["issues"] = issues[-50:]
-    store(net, slug, saved)
+    store(net, slug, saved, playthrough_id=pid)
     return {"issue": entry, "total": len(saved["issues"])}
 
 
@@ -601,6 +713,7 @@ def record_milestone(
     final: bool = False,
     target: str = "port",
     expansion_pak: bool = False,
+    playthrough_id: str = DEFAULT_ID,
     run=None,
     log=print,
 ) -> dict:
@@ -637,7 +750,7 @@ def record_milestone(
             "message": f"Refused milestone `{milestone_name}` at VI {vi} — RAM checks failed:\n" + "\n".join(detail_lines),
         }
 
-    saved = read(net, slug)
+    saved = read(net, slug, playthrough_id)
     entry = {
         "name": milestone_name,
         "vi": vi,
@@ -652,7 +765,7 @@ def record_milestone(
     saved["target"] = target
     saved["milestones"] = milestones
     saved["complete"] = bool(final) or any(m.get("final") for m in milestones)
-    store(net, slug, saved)
+    store(net, slug, saved, playthrough_id=playthrough_id)
     return {
         "accepted": True,
         "milestone": entry,
@@ -673,6 +786,7 @@ def capture_frames(
     cols: int = 2,
     from_vi: int = 0,
     *,
+    playthrough_id: str = DEFAULT_ID,
     capture_fn=None,
     log=print,
 ) -> dict:
@@ -683,7 +797,7 @@ def capture_frames(
         raise NetworkError(f"`from_vi` must be an integer between 0 and {MAX_VI}.")
     with net.progress.view():
         proj = _project(net, slug)
-    script = _normalize_inputs(inputs) if str(inputs or "").strip() else read(net, slug)["inputs"]
+    script = _normalize_inputs(inputs) if str(inputs or "").strip() else read(net, slug, playthrough_id)["inputs"]
     from_seconds = round(from_vi / 60.0, 2) if from_vi else 0.0
     runner = capture_fn or screenshot_sheet.capture
     kwargs = {"count": count, "interval": interval, "cols": cols, "inputs": script, "log": log}

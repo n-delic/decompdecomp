@@ -176,6 +176,7 @@ def test_tool_scope_rom_only_and_no_sync(project, monkeypatch):
     configured = playthrough_agents.configure(net, "game", {"task": "playthrough"}, 1)
     assert configured == {
         "task": "playthrough",
+        "playthrough_id": "default",
         "compact_context": True,
         "session_tool_limit": playthrough_agents.SESSION_TOOL_LIMIT,
         "session_char_limit": playthrough_agents.SESSION_CHAR_LIMIT,
@@ -192,7 +193,7 @@ def test_tool_scope_rom_only_and_no_sync(project, monkeypatch):
     with pytest.raises(NetworkError, match="isn't one of their tools"):
         _dispatch(net, agent, "game", "claim_function", {})
 
-    assert "Playthrough status: in progress" in _invoke_once(net, agent, "game", "get_playthrough", {})
+    assert "Status: in progress" in _invoke_once(net, agent, "game", "get_playthrough", {})
     text = playthrough_agents.prompt(net, SimpleNamespace(options={"per_session": 4}, slug="game"))
     assert "list_polished_globals" in text and "record_playthrough_milestone" in text and "up to 4 milestones" in text
     assert "capture_playthrough_frames" in text
@@ -345,3 +346,35 @@ def test_from_vi_tile_labels_600_char_notes_and_visual_issues(project):
     assert len(saved["issues"]) == 1
     assert (playthrough.folder(Path(proj["root"])) / "issue_vi1920.png").is_file()
     assert "Reported visual issues:" in playthrough_agents.get(net, "game")
+
+
+def test_multiple_playthroughs_create_extend_rename_and_isolate(project):
+    net = project
+    # First playthrough created via configure(playthrough_new_name=...) becomes default.
+    opt1 = playthrough_agents.configure(net, "game", {"task": "playthrough", "playthrough_new_name": "Main story"}, 1)
+    assert opt1["playthrough_id"] == "default"
+    assert playthrough.read(net, "game", "default")["name"] == "Main story"
+
+    # Second playthrough gets its own id under build/playthrough/runs/<id>.json.
+    opt2 = playthrough_agents.configure(net, "game", {"task": "playthrough", "playthrough_new_name": "Minigame 1"}, 1)
+    assert opt2["playthrough_id"] == "minigame-1"
+    all_pts = playthrough.list_playthroughs(net, "game")
+    assert [(p["id"], p["name"]) for p in all_pts] == [("default", "Main story"), ("minigame-1", "Minigame 1")]
+
+    # Bind two agents to separate playthroughs and verify complete isolation.
+    a1, _ = net.local_agent("pt1")
+    a2, _ = net.local_agent("pt2")
+    playthrough_agents.bind(net, SimpleNamespace(options=opt1, slug="game"), a1)
+    playthrough_agents.bind(net, SimpleNamespace(options=opt2, slug="game"), a2)
+
+    playthrough_agents.save_note(net, a1, "game", "Main story note only")
+    playthrough_agents.save_note(net, a2, "game", "Minigame 1 note only")
+    assert "Main story note only" in playthrough_agents.get(net, "game", agent=a1)
+    assert "Minigame 1 note only" not in playthrough_agents.get(net, "game", agent=a1)
+    assert "Minigame 1 note only" in playthrough_agents.get(net, "game", agent=a2)
+
+    # Rename keeps stable id and preserves notes.
+    renamed = playthrough.rename(net, "game", "minigame-1", "EuroReptarland Run")
+    assert renamed["id"] == "minigame-1" and renamed["name"] == "EuroReptarland Run"
+    assert "EuroReptarland Run" in playthrough_agents.get(net, "game", agent=a2)
+    assert "Minigame 1 note only" in playthrough_agents.get(net, "game", agent=a2)
