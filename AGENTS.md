@@ -186,6 +186,8 @@ linting). In short:
   issue you open (`gh issue create`) gets `--label` for its kind (`bug`, `enhancement`, `documentation`, `question`)
   and for each console (`n64`, `psx`, `ps2`, `gc`, `wii`, `pc`, `ds`, `new-console`) and system (`linux`, `windows`)
   it's about: `gh label list` has them all.
+- A pull request's description has the sections of `.github/pull_request_template.md`: `gh pr create --body`
+  (or `--body-file`) doesn't fill them in, so write them yourself.
 - Releases bump the version in four places together: `pyproject.toml`, `src/decompnet/__init__.py`,
   `site/public/install.sh`, `uv.lock`; `packaging/release.sh X.Y.Z "what users get"` does that, commits, tags and
   pushes (a tag pushed before the bump fails release.yml's version check). Commit subjects read
