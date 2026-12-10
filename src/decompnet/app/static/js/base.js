@@ -73,6 +73,17 @@ function since(t) {
 function duration(h) { return h < 1 ? `${Math.max(1, Math.round(h * 60))}\u00a0min` : h < 48 ? `${h.toFixed(h < 10 ? 1 : 0)}\u00a0h` : `${Math.round(h / 24)}\u00a0days`; }
 function bytes(n) { return n >= MIB ? `${(n / MIB).toFixed(1)} MB` : n >= KIB ? `${(n / KIB).toFixed(1)} KB` : `${n} bytes`; }
 function money(usd) { return usd >= 10 ? `$${usd.toFixed(0)}` : `$${usd.toFixed(2)}`; }
+/* A project's helper agents' tokens, as its overview's `spend` gives them (app/agents.py: what each agent reported
+   for the sessions it ran). The dollars are the agents' own estimate of what their tokens cost at their models'
+   prices, there to compare models with; agents that report no price aren't in them. decompdecomp takes no payment:
+   with an API key the provider bills the tokens, about this much, and with a subscription nobody does. A user
+   signed in through a subscription, with no API key, read "$14 spent" as a charge on their card, so the lines that
+   show the figure say what it is, and say where it comes from on hover. */
+const TOKEN_COST_ABOUT = "An estimate of what the helper agents' tokens cost, as each agent reports it; "
+  + "agents that report no price aren't in it. decompdecomp takes no payment. With an API key your provider "
+  + "bills the tokens, about this much; with a subscription the plan's limits apply, and the figure only says "
+  + "what the tokens would cost.";
+const tokenCost = (usd) => `≈\u00a0${money(usd)} in tokens`;
 
 async function api(path, { method = "GET", body, raw } = {}) {
   const opts = { method, headers: {} };

@@ -82,6 +82,16 @@ def test_a_projects_header_shows_the_compiler_name_its_overview_gives():
                    capture_output=True, text=True, encoding='utf-8', timeout=GUI_TIMEOUT_SECONDS)
 
 
+def test_the_agents_dollar_figure_is_the_cost_of_tokens_not_a_charge():
+    """A user on a subscription, with no API key, read the overview's "$14 spent" as a charge on their card. The
+    figure is what the helper agents report for the tokens they used: the overview's Agents card and the agents
+    panel's header say so, with a tooltip on where it comes from, and neither says "spent"."""
+    if NODE is None:
+        pytest.skip("needs node to run the GUI's scripts")
+    subprocess.run([NODE, str(Path(__file__).with_name("gui_spend.js"))], check=True,
+                   capture_output=True, text=True, encoding="utf-8", timeout=GUI_TIMEOUT_SECONDS)
+
+
 def test_launcher_keeps_single_and_multiple_model_modes_for_every_provider():
     if NODE is None:
         pytest.skip("needs node to run the GUI's scripts")

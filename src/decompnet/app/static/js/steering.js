@@ -95,8 +95,9 @@ function decompClose() {
 function renderSteering(ov) {
   const sp = ov.spend;
   const n = ov.helper_matches || 0;
-  $("spendLine").textContent = sp && sp.usd ? `· ${money(sp.usd)} spent${n ? ` · ${money(sp.usd / n)}/match` : ""}`
+  $("spendLine").textContent = sp && sp.usd ? `· ${tokenCost(sp.usd)}${n ? ` · ${money(sp.usd / n)}/match` : ""}`
     : sp && sp.tokens ? `· ${(sp.tokens / 1000).toFixed(0)}k tokens` : "";
+  $("spendLine").title = sp && sp.usd ? TOKEN_COST_ABOUT : "";
   $("instrState").textContent = ov.instructions ? "agents get these" : "none yet";
   // a project-mode game's matched C is its own git project's files: Save now writes its best attempts (#43)
   $("saveTitle").textContent = ov.kind === "fork" ? "Save the closest attempts" : "Save your progress";

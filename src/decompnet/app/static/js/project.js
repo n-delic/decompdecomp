@@ -431,8 +431,9 @@ function renderAgentsKpi(ov) {
   const names = [...w.running.map((s) => s.label), ...w.outside];
   $("agSub").textContent = names.length ? names.slice(0, 4).join(", ") + (names.length > 4 ? ` +${names.length - 4}` : "") : "none working right now";
   const sp = ov.spend, n = ov.helper_matches || 0, budget = S.st?.settings?.budget_usd || 0;
-  $("spendSub").textContent = sp && sp.usd ? `${money(sp.usd)} spent${n ? ` · ${money(sp.usd / n)} per match` : ""}${budget ? ` · budget ${money(budget)}` : ""}`
+  $("spendSub").textContent = sp && sp.usd ? `${tokenCost(sp.usd)}${n ? ` · ${money(sp.usd / n)} per match` : ""}${budget ? ` · budget ${money(budget)}` : ""}`
     : sp && sp.tokens ? `${(sp.tokens / 1000).toFixed(0)}k tokens used` : budget ? `budget ${money(budget)}` : "";
+  $("spendSub").title = sp && sp.usd ? TOKEN_COST_ABOUT : "";
 }
 
 /* The compiler, as one line: which one builds the game, how many parts another one does, and whether a change waits

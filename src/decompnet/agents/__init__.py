@@ -317,8 +317,8 @@ def error_text(err) -> str:
 
 
 def usage_item(**counts) -> tuple[str, str] | None:
-    """A `usage` feed item: what a session spent (usd), its tokens (input, output, cache_read, cache_write; or
-    `tokens` when the agent only reports a total) and turns. None when it says nothing."""
+    """A `usage` feed item: what a session reports its tokens cost (usd), its tokens (input, output, cache_read,
+    cache_write; or `tokens` when the agent only reports a total) and turns. None when it says nothing."""
     said = {k: v for k, v in counts.items() if isinstance(v, (int, float)) and not isinstance(v, bool) and v}
     return ("usage", json.dumps(said)) if said else None
 

@@ -1242,6 +1242,23 @@ def test_a_helper_stops_when_all_that_is_open_is_what_it_said_no_c_makes(tmp_pat
     assert m._ruled_out("game", "api-m-2") == 0  # (another helper's sessions go on)
 
 
+def test_a_helper_over_the_budget_says_the_figure_is_what_the_agents_report_for_tokens(tmp_path, monkeypatch):
+    """A user on a subscription read "$14 spent" as a charge on their card. The budget is checked against the same
+    figure, what the agents report for their tokens, so the helper that stops at it says that, not "spent"."""
+    _no_agent_settings(monkeypatch)
+    net = _game(tmp_path)
+    m = agents.Manager(net, tmp_path, URL)
+    m.prompt = lambda s: "task"
+    m.budget = lambda: 20.0
+    net.add_spend("game", 20.5, 2400000)
+    s = m._record("game", "api", "api-m-1", "box #1", {"base_url": "http://mock/v1", "model": "m"})
+    s.stop = Quick()
+    m._run(s)
+    assert s.state == "stopped" and s.stopped_by == agents.BY_ITSELF and s.runs == 0
+    assert s.why == "the agents on this project report ≈ $20.00 in tokens, its budget (Setup)"
+    assert "spent" not in s.why
+
+
 def test_the_api_helper_folds_each_finished_function_into_a_line(tmp_path, monkeypatch):
     """Ridge Racer V's API helper used 240K tokens per match: it trimmed old tool output wherever the conversation grew,
     so every request changed near its start and the provider's prompt cache never served it. Now what led up to a

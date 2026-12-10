@@ -356,7 +356,7 @@ class Session:
     thread: threading.Thread | None = None
     proc: subprocess.Popen | None = None
     pid_start: int | None = None
-    usd: float = 0.0  # what the agent's provider charged, as the agent reports it
+    usd: float = 0.0  # what the agent reports for its tokens, at its model's prices: an estimate, not a bill
     tokens: int = 0
     usage: dict = field(default_factory=_fresh_usage)  # this session's counts (helper_sessions)
     signed_out: bool = False  # the agent CLI isn't signed in: trying again won't help
@@ -1009,7 +1009,7 @@ class Manager:
         return [dict(r) for r in rows if r["kind"] in supported]
 
     def over_budget(self, slug: str) -> float | None:
-        """The budget (USD) when the project's agents have spent it, else None."""
+        """The budget (USD) once what the project's agents report for their tokens reaches it, else None."""
         cap = self.budget()
         spent = (self.net.spend(slug) or {}).get("usd", 0)
         return cap if cap and spent >= cap else None
@@ -1082,7 +1082,7 @@ class Manager:
                                 "or start a helper of another model to look")
                 break
             if (cap := self.over_budget(s.slug)) is not None:
-                self._finish(s, f"the agents on this project have spent the ${cap:.2f} budget (Setup)")
+                self._finish(s, f"the agents on this project report ≈ ${cap:.2f} in tokens, its budget (Setup)")
                 break
             if self._room_away(s):
                 continue
