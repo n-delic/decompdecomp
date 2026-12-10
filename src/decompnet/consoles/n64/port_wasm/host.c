@@ -178,10 +178,11 @@ void *port_func_as(uint32_t address, const char *type) {
             unsigned mid = (lo + hi) / 2;
             if (port_funcs[mid].address < names[k]) lo = mid + 1; else hi = mid;
         }
-        if (lo < port_func_count && port_funcs[lo].address == names[k]) {
+        for (; lo < port_func_count && port_funcs[lo].address == names[k]; lo++) {
             const PortFunc *pf = &port_funcs[lo];
             /* Guard against overlays loaded at the same VRAM: if the entry recorded its first two ROM instruction
-               words and RAM at `address` holds a different overlay's words, fall through to the MIPS interpreter. */
+               words and RAM at `address` holds a different overlay's words, keep scanning for another overlay entry
+               at the same address before falling through to the MIPS interpreter. */
             if ((!pf->w0 && !pf->w1)
                 || (M && address >= 0x80000000u && address < 0x807FFFF8u
                     && be32(address) == pf->w0 && be32(address + 4) == pf->w1))
