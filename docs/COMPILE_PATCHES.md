@@ -45,8 +45,8 @@ and an already matching function itself, must remain matched. An exact candidate
 in a completed, linked unit must also pass whole-game verification.
 
 A preview restores the original source bytes and rebuilds its output in `finally`,
-even for an exact match, failed compile or comparison exception. It does not record
-attempts, alter claims, update match status, commit or share a result with a room.
+even for an exact match, failed compile or comparison exception. It does not update
+match status or the best attempt, commit or share a result with a room.
 An unsuccessful restoration build is reported explicitly. Trial diffs are returned
 in the response; `last_diff` continues to describe the last ordinary compile.
 
@@ -54,6 +54,13 @@ With `apply=true`, the strictly better winner is submitted again through the nor
 keeping attempt. An exact preview is therefore not an accepted match until this
 fresh attempt succeeds. Equal scores leave the source alone. Normal project-build
 memory/time limits apply to each build; a trial also rebuilds the original unit.
+
+Both tools are held to the claim's compile limit, as `compile_and_diff` is (#286):
+`compile_patch` is an ordinary compile, and past the limit neither tool builds
+anything. A batch of recipes claims the function as a compile does, and one that
+keeps nothing (a preview, or no better recipe) counts as one compile of the claim,
+recorded with the current definition's score and never as its best. A winner that
+is applied counts once, as the judge's own compile.
 
 Revisions compare content, including the entire unit, local headers, tools/config
 and harness inputs, build configuration and the target object. Only platform, version, compiler and compiler-range settings enter the revision;
