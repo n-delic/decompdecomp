@@ -109,6 +109,7 @@ def _empty_state(playthrough_id: str = DEFAULT_ID, name: str | None = None) -> d
         "name": name or (DEFAULT_NAME if pid == DEFAULT_ID else pid),
         "inputs": "",
         "target": "port",
+        "dev_boot": False,
         "milestones": [],
         "notes": [],
         "issues": [],
@@ -130,6 +131,7 @@ def _load_file(path: Path, playthrough_id: str) -> dict:
             "name": _trim_text(data.get("name") or default["name"], 80) or default["name"],
             "inputs": str(data.get("inputs") or ""),
             "target": str(data.get("target") or "port"),
+            "dev_boot": bool(data.get("dev_boot", False)),
             "milestones": list(data.get("milestones") or []),
             "notes": [str(n) for n in (data.get("notes") or []) if str(n).strip()],
             "issues": [i for i in (data.get("issues") or []) if isinstance(i, dict)],
@@ -185,6 +187,7 @@ def store(net, slug: str, data: dict, playthrough_id: str = DEFAULT_ID) -> dict:
         "name": _trim_text(data.get("name") or (DEFAULT_NAME if pid == DEFAULT_ID else pid), 80),
         "inputs": str(data.get("inputs") or ""),
         "target": str(data.get("target") or "port"),
+        "dev_boot": bool(data.get("dev_boot", False)),
         "milestones": list(data.get("milestones") or []),
         "notes": [str(n) for n in (data.get("notes") or []) if str(n).strip()],
         "issues": [i for i in (data.get("issues") or []) if isinstance(i, dict)],
@@ -199,7 +202,7 @@ def store(net, slug: str, data: dict, playthrough_id: str = DEFAULT_ID) -> dict:
     return payload
 
 
-def create(net, slug: str, name: str, *, base_id: str = "") -> dict:
+def create(net, slug: str, name: str, *, base_id: str = "", dev_boot: bool | None = None) -> dict:
     """Create a new named playthrough (optionally cloning starting inputs/notes from `base_id`)."""
     clean_name = _trim_text(name, 80)
     if len(clean_name) < 2:
@@ -209,6 +212,15 @@ def create(net, slug: str, name: str, *, base_id: str = "") -> dict:
     state = read(net, slug, base_id) if base_id else _empty_state(pid, clean_name)
     state["id"] = pid
     state["name"] = clean_name
+    if dev_boot is not None:
+        state["dev_boot"] = bool(dev_boot)
+    if state["dev_boot"]:
+        from . import dev_boot as dev_boot_mod
+        if not dev_boot_mod.read(net, slug)["recipe"]:
+            raise NetworkError(
+                "This game has no dev boot yet: Porting → Dev boot → Find the dev boot starts an agent that "
+                "finds one and records it once a run proves it reaches gameplay."
+            )
     state["complete"] = False
     state["dead_end"] = False
     return store(net, slug, state, playthrough_id=pid)
@@ -922,7 +934,7 @@ def _prepare(net, slug, inputs, runner_factory, big_endian, *, playthrough_id: s
     return script, notes, runner
 
 
-def port_runner(net, slug: str, log=print):
+def port_runner(net, slug: str, *, use_dev_boot: bool = False, log=print):
     """Build (reusing cache) and return a callable `run(inputs, points) -> {vi: ram_bytes}` for the PC/Wasm port."""
     from . import frame_compare
     from .wasm import build, play
@@ -933,6 +945,10 @@ def port_runner(net, slug: str, log=print):
     )
     work = program.parent / "playthrough-work"
     work.mkdir(exist_ok=True)
+    dev_boot_env = {}
+    if use_dev_boot:
+        from . import dev_boot as dev_boot_mod
+        dev_boot_env = dev_boot_mod.environment(net, slug, work)
 
     stderr_log = work / "port.log"
 
@@ -942,6 +958,7 @@ def port_runner(net, slug: str, log=print):
             "PORT_SRAM": str(work / "game.sra"),
             "PORT_FLASH": str(work / "game.fla"),
             "PORT_SAMPLE": "1",
+            **dev_boot_env,
         }
         if points:
             # Fast-forward straight to the furthest sample VI instead of waiting in real time.
@@ -994,7 +1011,7 @@ def _project_rom_path(net, proj) -> Path | None:
     return None
 
 
-def emulator_runner(net, slug: str, expansion_pak: bool = False, log=print):
+def emulator_runner(net, slug: str, expansion_pak: bool = False, *, use_dev_boot: bool = False, log=print):
     """Return a callable `run(inputs, points) -> {vi: ram_bytes}` using the console's reference emulator."""
     with net.progress.view():
         proj = _project(net, slug)
@@ -1005,29 +1022,45 @@ def emulator_runner(net, slug: str, expansion_pak: bool = False, log=print):
     rom_path = _project_rom_path(net, proj)
     if rom_path is None:
         raise NetworkError("Original ROM file not found for this project.")
+    patches: dict[int, int] | None = None
+    writes: tuple = ()
+    if use_dev_boot:
+        from . import dev_boot as dev_boot_mod
+        recipe = dev_boot_mod.read(net, slug)["recipe"]
+        if not recipe:
+            raise NetworkError(
+                "This game has no dev boot yet: Porting → Dev boot → Find the dev boot starts an agent that "
+                "finds one and records it once a run proves it reaches gameplay."
+            )
+        p_map, w_list = dev_boot_mod.emulator_start(recipe)
+        patches = p_map or None
+        writes = tuple(w_list)
 
     def run(inputs: str, points: list[int]) -> dict[int, bytes]:
         with tempfile.TemporaryDirectory(prefix="playthrough-emu-") as td:
             dump_paths = {vi: Path(td) / f"vi_{vi}.ram" for vi in points}
-            emu.run(
-                rom_path,
-                max(points) + 1,
-                inputs=inputs,
-                dumps=dump_paths,
-                expansion_pak=expansion_pak,
-            )
+            emu_kwargs = {
+                "inputs": inputs,
+                "dumps": dump_paths,
+                "expansion_pak": expansion_pak,
+            }
+            if patches:
+                emu_kwargs["patches"] = patches
+            if writes:
+                emu_kwargs["writes"] = writes
+            emu.run(rom_path, max(points) + 1, **emu_kwargs)
             return {vi: p.read_bytes() for vi, p in dump_paths.items() if p.is_file()}
 
     return run
 
 
-def _pick_runner(net, slug: str, target: str, expansion_pak: bool = False, run=None, log=print):
+def _pick_runner(net, slug: str, target: str, expansion_pak: bool = False, *, use_dev_boot: bool = False, run=None, log=print):
     if run is not None:
         return run
     if target == "emulator":
-        return emulator_runner(net, slug, expansion_pak=expansion_pak, log=log)
+        return emulator_runner(net, slug, expansion_pak=expansion_pak, use_dev_boot=use_dev_boot, log=log)
     if target == "port":
-        return port_runner(net, slug, log=log)
+        return port_runner(net, slug, use_dev_boot=use_dev_boot, log=log)
     raise NetworkError("`target` must be 'port' or 'emulator'.")
 
 
@@ -1055,11 +1088,12 @@ def test_script(
     wanted = list(sample_vis or []) + (expand_sample_range(sample_range) if sample_range else [])
     points = _normalize_vis(wanted)
     watched = resolve_watch(net, slug, watch_globals)
+    use_dev_boot = bool(read(net, slug, playthrough_id).get("dev_boot"))
     cache: list = []
 
     def runner_factory():
         if not cache:
-            cache.append(_pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log))
+            cache.append(_pick_runner(net, slug, target, expansion_pak=expansion_pak, use_dev_boot=use_dev_boot, run=run, log=log))
         return cache[0]
 
     norm_inputs, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian, playthrough_id=playthrough_id)
@@ -1136,6 +1170,7 @@ def _capture_milestone_screenshot(
     vi: int,
     playthrough_id: str,
     capture_fn=None,
+    use_dev_boot: bool = False,
 ) -> str:
     """Best-effort 1-frame screenshot at `vi`, copied to `build/playthrough/<prefix>milestone_vi<vi>.png`."""
     from . import screenshot_sheet
@@ -1145,7 +1180,10 @@ def _capture_milestone_screenshot(
     dest = folder(root) / f"{prefix}milestone_vi{vi}.png"
     try:
         fn = capture_fn or screenshot_sheet.capture
-        fn(net, slug, count=1, interval=0.5, cols=1, inputs=norm_inputs, from_seconds=vi / 60.0)
+        kwargs = {"count": 1, "interval": 0.5, "cols": 1, "inputs": norm_inputs, "from_seconds": vi / 60.0}
+        if use_dev_boot:
+            kwargs["dev_boot"] = True
+        fn(net, slug, **kwargs)
         sheet = screenshot_sheet.sheet_path(root)
         if sheet is None:
             return ""
@@ -1190,11 +1228,12 @@ def record_milestone(
         proj = _project(net, slug)
         big_endian = bool(proj["big_endian"])
     parsed = parse_checks(net, slug, checks)
+    use_dev_boot = bool(read(net, slug, playthrough_id).get("dev_boot"))
     cache: list = []
 
     def runner_factory():
         if not cache:
-            cache.append(_pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log))
+            cache.append(_pick_runner(net, slug, target, expansion_pak=expansion_pak, use_dev_boot=use_dev_boot, run=run, log=log))
         return cache[0]
 
     norm_inputs, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian, playthrough_id=playthrough_id)
@@ -1241,7 +1280,7 @@ def record_milestone(
     if cross_check:
         other = "emulator" if target == "port" else "port"
         try:
-            other_runner = cross_run or _pick_runner(net, slug, other, expansion_pak=expansion_pak, log=log)
+            other_runner = cross_run or _pick_runner(net, slug, other, expansion_pak=expansion_pak, use_dev_boot=use_dev_boot, log=log)
             other_ram = other_runner(norm_inputs, [vi]).get(vi)
             if not other_ram:
                 extra.append(f"Cross-check on `{other}` skipped: no RAM dump at VI {vi}.")
@@ -1261,7 +1300,7 @@ def record_milestone(
     shot = ""
     if run is None or capture_fn is not None:
         shot = _capture_milestone_screenshot(
-            net, slug, Path(proj["root"]), norm_inputs, vi, playthrough_id, capture_fn=capture_fn
+            net, slug, Path(proj["root"]), norm_inputs, vi, playthrough_id, capture_fn=capture_fn, use_dev_boot=use_dev_boot
         )
     entry = {
         "name": milestone_name,
@@ -1343,11 +1382,12 @@ def probe_input(
     for tok in tokens:
         if tok not in VALID_BUTTONS and not _STICK_RE.match(tok):
             raise NetworkError(f"Unknown button `{tok}`. Valid buttons: {', '.join(sorted(VALID_BUTTONS))}, SX=<n>, SY=<n>.")
+    use_dev_boot = bool(read(net, slug, playthrough_id).get("dev_boot"))
     cache: list = []
 
     def runner_factory():
         if not cache:
-            cache.append(_pick_runner(net, slug, target, expansion_pak=expansion_pak, run=run, log=log))
+            cache.append(_pick_runner(net, slug, target, expansion_pak=expansion_pak, use_dev_boot=use_dev_boot, run=run, log=log))
         return cache[0]
 
     norm, resolved, _ = _prepare(net, slug, inputs, runner_factory, big_endian, playthrough_id=playthrough_id)
@@ -1439,13 +1479,17 @@ def capture_frames(
         raise NetworkError(f"`from_vi` must be an integer between 0 and {MAX_VI}.")
     with net.progress.view():
         proj = _project(net, slug)
-    raw_inputs = expand_saved_prefix(net, slug, inputs, playthrough_id=playthrough_id) if str(inputs or "").strip() else read(net, slug, playthrough_id)["inputs"]
+    saved = read(net, slug, playthrough_id)
+    use_dev_boot = bool(saved.get("dev_boot"))
+    raw_inputs = expand_saved_prefix(net, slug, inputs, playthrough_id=playthrough_id) if str(inputs or "").strip() else saved["inputs"]
     script = _normalize_inputs(raw_inputs) if raw_inputs else ""
     from_seconds = round(from_vi / 60.0, 2) if from_vi else 0.0
     runner = capture_fn or screenshot_sheet.capture
     kwargs = {"count": count, "interval": interval, "cols": cols, "inputs": script, "log": log}
     if from_seconds > 0:
         kwargs["from_seconds"] = from_seconds
+    if use_dev_boot:
+        kwargs["dev_boot"] = True
     result = runner(net, slug, **kwargs)
     png_path = screenshot_sheet.sheet_path(Path(proj["root"]))
     path_str = str(png_path) if png_path else str(screenshot_sheet.folder(Path(proj["root"])) / "sheet.png")

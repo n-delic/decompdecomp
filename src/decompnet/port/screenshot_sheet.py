@@ -102,7 +102,7 @@ def compose_sheet(frame_paths: list[Path], out_png: Path, *, cols: int = DEFAULT
 
 
 def capture(net, slug: str, *, count: int = DEFAULT_COUNT, interval: float = DEFAULT_INTERVAL,
-            cols: int = DEFAULT_COLS, inputs: str = "", from_seconds: float = 0.0, log=print) -> dict:
+            cols: int = DEFAULT_COLS, inputs: str = "", from_seconds: float = 0.0, dev_boot: bool = False, log=print) -> dict:
     """Build (reusing cache) and run the port headless to capture a contact sheet PNG."""
     from . import frame_compare
     from .wasm import build as wasm_build
@@ -146,8 +146,11 @@ def capture(net, slug: str, *, count: int = DEFAULT_COUNT, interval: float = DEF
             "PORT_FRAME_EVERY": str(every),
             "PORT_VTIME": "0",
         }
-        for key in ("PORT_LIVE", "PORT_WINDOW", "PORT_RT64", "PORT_FAST_FORWARD_UNTIL", "PORT_FRAME_FROM_VI"):
+        for key in ("PORT_LIVE", "PORT_WINDOW", "PORT_RT64", "PORT_FAST_FORWARD_UNTIL", "PORT_FRAME_FROM_VI", "PORT_DEV_BOOT"):
             env.pop(key, None)
+        if dev_boot:
+            from . import dev_boot as dev_boot_mod
+            env.update(dev_boot_mod.environment(net, slug, work))
         if start_vi > 0:
             # Fast-forward straight to start_vi (skipping wall-clock sleep and PNG writes before start_vi) so high-VI
             # captures (e.g. from_vi=5000) finish in seconds instead of waiting in real time or slicing past 30fps swaps.

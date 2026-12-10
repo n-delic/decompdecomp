@@ -161,11 +161,17 @@ def _screenshot_sheet(proj) -> dict | None:
 
 def _playthrough(net, slug: str) -> dict | None:
     """Saved RAM-verified controller scripts and milestones (port/playthrough.py). Never run here."""
-    from . import playthrough
+    from . import dev_boot, playthrough
     try:
         items = playthrough.list_playthroughs(net, slug)
         active = items[0] if items else playthrough.read(net, slug)
-        return {**active, "playthroughs": items}
+        recipe = dev_boot.read(net, slug).get("recipe")
+        return {
+            **active,
+            "playthroughs": items,
+            "has_dev_boot": bool(recipe),
+            "dev_boot_state": str(recipe.get("state") or "") if recipe else "",
+        }
     except Exception:  # noqa: BLE001 - optional porting card data
         return None
 

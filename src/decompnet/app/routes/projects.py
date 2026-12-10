@@ -468,7 +468,9 @@ def register(app: App) -> None:
                 req_name = str(rec_req.get("name") or "").strip() or (
                     playthrough.DEFAULT_NAME if not existing_list else "Recorded playthrough"
                 )
-                created = playthrough.create(net, slug, req_name)
+                use_boot = boot or bool(rec_req.get("dev_boot"))
+                created = playthrough.create(net, slug, req_name, dev_boot=use_boot)
+                boot = use_boot
                 record_cfg = {
                     "playthrough_id": created["id"],
                     "name": created["name"],
@@ -480,6 +482,7 @@ def register(app: App) -> None:
             elif mode == "extend":
                 pid = str(rec_req.get("id") or playthrough.DEFAULT_ID)
                 existing = playthrough.read(net, slug, pid)
+                boot = boot or bool(existing.get("dev_boot"))
                 record_cfg = {
                     "playthrough_id": existing["id"],
                     "name": existing["name"],
@@ -935,7 +938,7 @@ def register(app: App) -> None:
         return report
 
     def p_playthrough(slug, request, data):
-        from ...port import playthrough
+        from ...port import dev_boot, playthrough
         if request.method == "DELETE":
             pid = request.query_params.get("id") or playthrough.DEFAULT_ID
             return playthrough.reset(net, slug, pid)
@@ -945,6 +948,7 @@ def register(app: App) -> None:
                 created = playthrough.create(
                     net, slug, str((data or {}).get("name") or ""),
                     base_id=str((data or {}).get("base_id") or ""),
+                    dev_boot=bool((data or {}).get("dev_boot", False)),
                 )
                 return {"playthrough": created, "playthroughs": playthrough.list_playthroughs(net, slug)}
             if action == "rename":
@@ -957,7 +961,13 @@ def register(app: App) -> None:
         pid = request.query_params.get("id") or playthrough.DEFAULT_ID
         items = playthrough.list_playthroughs(net, slug)
         active = playthrough.read(net, slug, pid)
-        return {**active, "playthroughs": items}
+        recipe = dev_boot.read(net, slug).get("recipe")
+        return {
+            **active,
+            "playthroughs": items,
+            "has_dev_boot": bool(recipe),
+            "dev_boot_state": str(recipe.get("state") or "") if recipe else "",
+        }
 
     def p_rom_explorer(slug, request, data):
         with net.progress.view():

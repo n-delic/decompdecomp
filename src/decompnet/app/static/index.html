@@ -713,14 +713,16 @@
           <button class="ghost small-btn" id="portPlaythroughRenameBtn" type="button">Rename</button>
           <button class="ghost small-btn" id="portPlaythroughNewBtn" type="button">New playthrough</button>
         </div>
-        <form class="row port-actions" id="portPlaythroughNameForm" hidden autocomplete="off">
+        <form class="row port-actions" id="portPlaythroughNameForm" hidden autocomplete="off" style="flex-wrap:wrap">
           <input id="portPlaythroughNameInput" type="text" maxlength="80" placeholder="Playthrough name">
+          <label class="small muted" id="portPlaythroughNameDevBootWrap" hidden style="display:inline-flex;align-items:center;gap:4px"><input id="portPlaythroughNameDevBoot" type="checkbox"> <span id="portPlaythroughNameDevBootLabel">Start from dev boot</span></label>
           <button class="primary small-btn" type="submit" id="portPlaythroughNameSave">Save</button>
           <button class="ghost small-btn" type="button" id="portPlaythroughNameCancel">Cancel</button>
         </form>
         <form class="row port-actions" id="portPlaythroughRecordForm" hidden autocomplete="off" style="flex-wrap:wrap">
           <select id="portPlaythroughRecordMode" aria-label="Recording target"></select>
           <input id="portPlaythroughRecordName" type="text" maxlength="80" placeholder="Name for new playthrough" hidden>
+          <label class="small muted" id="portPlaythroughRecordDevBootWrap" hidden style="display:inline-flex;align-items:center;gap:4px"><input id="portPlaythroughRecordDevBoot" type="checkbox"> <span id="portPlaythroughRecordDevBootLabel">Start from dev boot</span></label>
           <select id="portPlaythroughRecordPreset" aria-label="Jump to frame preset" hidden></select>
           <label class="small muted" style="display:inline-flex;align-items:center;gap:4px">Start VI <input id="portPlaythroughRecordStartVi" type="number" min="0" max="36000" step="1" value="0" style="width:86px"></label>
           <button class="primary small-btn" type="submit" id="portPlaythroughRecordGo">Start recording</button>

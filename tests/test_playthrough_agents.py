@@ -765,3 +765,71 @@ def test_repeated_failures_tell_the_agent_to_log_blocked(project):
 def test_probe_tool_is_registered():
     assert "probe_input_effect" in HANDLERS and "probe_input_effect" in playthrough_agents.TOOLS
     assert "probe_input_effect" in set(tool_names(fork=False))
+
+
+def _store_dev_boot_recipe(net, slug: str = "game"):
+    from decompnet.port import dev_boot
+
+    recipe = dev_boot.parse({
+        "state": "gameplay",
+        "redirect": {"from": "0x80100000", "to": "0x80100100"},
+        "writes": [{"address": "0x80020000", "size": 4, "value": "0x00000002", "at": 10}],
+        "reach": {"vi": 120, "checks": [{"address": "0x80020000", "size": 4, "equals": "0x00000002"}]},
+        "note": "skip title",
+    })
+    dev_boot.store(net, slug, recipe, {"status": "accepted", "vi": 120, "at": 1})
+    return recipe
+
+
+def test_dev_boot_playthrough_requires_recipe_and_persists(project):
+    net = project
+    with pytest.raises(NetworkError, match="no dev boot"):
+        playthrough.create(net, "game", "Fast run", dev_boot=True)
+
+    _store_dev_boot_recipe(net, "game")
+    created = playthrough.create(net, "game", "Fast run", dev_boot=True)
+    assert created["dev_boot"] is True
+    loaded = playthrough.read(net, "game", created["id"])
+    assert loaded["dev_boot"] is True
+
+    opts = playthrough_agents.configure(
+        net, "game",
+        {"task": "playthrough", "playthrough_id": "__new__", "playthrough_new_name": "Agent dev boot", "playthrough_dev_boot": True},
+        1,
+    )
+    assert "playthrough_dev_boot" not in opts
+    agent_pt = playthrough.read(net, "game", opts["playthrough_id"])
+    assert agent_pt["dev_boot"] is True
+
+    summary = playthrough_agents.get(net, "game", playthrough_id=opts["playthrough_id"])
+    assert "starts from dev boot" in summary
+    assert "gameplay" in summary and "VI 120" in summary
+
+
+def test_dev_boot_playthrough_threads_flag_into_runners_and_capture(project, monkeypatch):
+    net = project
+    _store_dev_boot_recipe(net, "game")
+    pt = playthrough.create(net, "game", "Fast run", dev_boot=True)
+
+    picked = []
+
+    def fake_pick(net_, slug_, target_, expansion_pak=False, *, use_dev_boot=False, run=None, log=print):
+        picked.append((target_, use_dev_boot))
+        return lambda inputs, points: {vi: _ram_with({DATA: ("s32", 2)}) for vi in points}
+
+    monkeypatch.setattr(playthrough, "_pick_runner", fake_pick)
+    playthrough.test_script(net, "game", "10:A", [60], ["gGameMode"], playthrough_id=pt["id"])
+    assert picked[-1] == ("port", True)
+
+    captured = []
+
+    def fake_capture(net_, slug_, **kwargs):
+        captured.append(kwargs)
+        return {"tiles": 1, "cols": 1, "rows": 1, "width": 320, "height": 240}
+
+    playthrough.capture_frames(net, "game", inputs="10:A", count=1, playthrough_id=pt["id"], capture_fn=fake_capture)
+    assert captured[-1].get("dev_boot") is True
+
+    normal = playthrough.create(net, "game", "Normal run", dev_boot=False)
+    playthrough.capture_frames(net, "game", inputs="10:A", count=1, playthrough_id=normal["id"], capture_fn=fake_capture)
+    assert "dev_boot" not in captured[-1]

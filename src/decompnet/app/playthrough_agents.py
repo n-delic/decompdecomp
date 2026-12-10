@@ -110,11 +110,12 @@ def configure(net, slug, options, count):
     out = dict(options)
     new_name = str(out.pop("playthrough_new_name", "") or "").strip()
     base_id = str(out.pop("playthrough_base_id", "") or "").strip()
+    use_dev_boot = bool(out.pop("playthrough_dev_boot", False))
     if new_name or out.get("playthrough_id") == "__new__":
         if not new_name:
             existing = playthrough.list_playthroughs(net, slug)
             new_name = f"Playthrough {len(existing) + 1}"
-        created = playthrough.create(net, slug, new_name, base_id=base_id)
+        created = playthrough.create(net, slug, new_name, base_id=base_id, dev_boot=use_dev_boot)
         pid = created["id"]
     else:
         pid = str(out.get("playthrough_id") or playthrough.DEFAULT_ID).strip() or playthrough.DEFAULT_ID
@@ -170,10 +171,22 @@ def get(net, slug: str, agent=None, playthrough_id: str = "") -> str:
     lines = [
         f"Playthrough: **{saved['name']}** (`{saved['id']}`)",
         f"Status: {'complete' if saved['complete'] else 'in progress'} "
-        f"({len(saved['milestones'])} verified milestone(s), target: {saved['target']}).",
+        f"({len(saved['milestones'])} verified milestone(s), target: {saved['target']}"
+        + (", starts from dev boot" if saved.get("dev_boot") else "")
+        + ").",
         f"Polished RAM globals available: {len(polished)}"
         + ("" if polished else " (tip: run a Polish globals agent or inspect symbols with get_function/read_data)."),
     ]
+    if saved.get("dev_boot"):
+        from ..port import dev_boot as dev_boot_mod
+        recipe = dev_boot_mod.read(net, slug).get("recipe")
+        if recipe:
+            lines.append(
+                f"Dev boot active: boots straight into `{recipe['state']}` by VI {recipe['reach']['vi']} "
+                "(both port and emulator runs automatically apply the dev boot recipe; no need to script title/menu skips)."
+            )
+        else:
+            lines.append("Dev boot is enabled on this playthrough, but no dev boot recipe is currently recorded.")
     if saved["inputs"]:
         lines.append(f"\nCurrent verified controller script:\n```\n{saved['inputs']}\n```")
     else:

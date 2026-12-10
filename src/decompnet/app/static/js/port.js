@@ -1619,7 +1619,7 @@ function renderPlaythrough(report) {
   if (bar && sel) {
     bar.hidden = !all.length;
     sel.innerHTML = all.map((p) =>
-      `<option value="${esc(p.id)}" ${p.id === pt.id ? "selected" : ""}>${esc(p.name)} (${plural((p.milestones || []).length, "milestone")})</option>`).join("");
+      `<option value="${esc(p.id)}" ${p.id === pt.id ? "selected" : ""}>${esc(p.name)}${p.dev_boot ? " [dev boot]" : ""} (${plural((p.milestones || []).length, "milestone")})</option>`).join("");
   }
   const milestones = pt.milestones || [];
   const notes = pt.notes || [];
@@ -1632,6 +1632,7 @@ function renderPlaythrough(report) {
   if (ctx) {
     const parts = [];
     if (all.length > 1) parts.push(`${all.length} playthroughs`);
+    if (pt.dev_boot) parts.push("dev boot");
     if (milestones.length) parts.push(`${plural(milestones.length, "verified milestone")}${pt.complete ? " · complete" : pt.dead_end ? " · dead end" : ""}`);
     else if (pt.dead_end) parts.push("dead end");
     if (issues.length) parts.push(plural(issues.length, "visual issue"));
@@ -1695,16 +1696,27 @@ function playthroughEndVi(pt) {
 function updatePlaythroughRecordForm(preserveStart = false) {
   const modeSel = $("portPlaythroughRecordMode"), nameIn = $("portPlaythroughRecordName"), hint = $("portPlaythroughRecordHint");
   const presetSel = $("portPlaythroughRecordPreset"), startIn = $("portPlaythroughRecordStartVi");
+  const devBootWrap = $("portPlaythroughRecordDevBootWrap"), devBootCb = $("portPlaythroughRecordDevBoot"), devBootLbl = $("portPlaythroughRecordDevBootLabel");
   if (!modeSel || !nameIn || !hint) return;
   const isCreate = modeSel.value === "create";
+  const hasDevBoot = !!lastPortReport?.playthrough?.has_dev_boot;
+  const devBootState = lastPortReport?.playthrough?.dev_boot_state || "";
   nameIn.hidden = !isCreate;
+  if (devBootWrap) {
+    devBootWrap.hidden = !(isCreate && hasDevBoot);
+    if (devBootLbl) devBootLbl.textContent = devBootState ? `Start from dev boot (${devBootState})` : "Start from dev boot";
+    if (!preserveStart && devBootCb) devBootCb.checked = false;
+  }
   if (isCreate) {
     if (presetSel) presetSel.hidden = true;
     if (startIn && !preserveStart) startIn.value = "0";
     const sv = parseInt(startIn?.value || "0", 10) || 0;
+    const usingBoot = hasDevBoot && !!devBootCb?.checked;
     hint.textContent = sv > 0
-      ? `Fast-forwards to VI ${sv}, then records your keyboard or gamepad inputs into a new playthrough.`
-      : "Starts from a fresh boot and records your keyboard or gamepad inputs into a new playthrough.";
+      ? `Fast-forwards to VI ${sv}${usingBoot ? " (from dev boot)" : ""}, then records your keyboard or gamepad inputs into a new playthrough.`
+      : usingBoot
+        ? "Starts from the project's dev boot and records your keyboard or gamepad inputs into a new playthrough."
+        : "Starts from a fresh boot and records your keyboard or gamepad inputs into a new playthrough.";
     if (!preserveStart) nameIn.focus();
   } else {
     const all = lastPortReport?.playthrough?.playthroughs || [];
@@ -1721,9 +1733,10 @@ function updatePlaythroughRecordForm(preserveStart = false) {
       if (startIn) startIn.value = String(endVi);
     }
     const sv = parseInt(startIn?.value || "0", 10) || 0;
+    const bootNote = cur?.dev_boot ? " (starts from dev boot)" : "";
     hint.textContent = sv > 0
-      ? `Fast-forwards and replays saved inputs up to VI ${sv}, then hands control to you (press any button earlier to take over).`
-      : "Starts from VI 0 and records your keyboard or gamepad inputs into this playthrough.";
+      ? `Fast-forwards and replays saved inputs up to VI ${sv}${bootNote}, then hands control to you (press any button earlier to take over).`
+      : `Starts from VI 0${bootNote} and records your keyboard or gamepad inputs into this playthrough.`;
   }
 }
 
@@ -1752,8 +1765,9 @@ async function submitPlaythroughRecordForm(e) {
     return;
   }
   const startVi = Math.max(0, parseInt(startIn?.value || "0", 10) || 0);
+  const devBoot = isCreate && !!lastPortReport?.playthrough?.has_dev_boot && !!$("portPlaythroughRecordDevBoot")?.checked;
   const recPayload = isCreate
-    ? { mode: "create", name, start_vi: startVi }
+    ? { mode: "create", name, start_vi: startVi, ...(devBoot ? { dev_boot: true } : {}) }
     : { mode: "extend", id: modeSel.value, start_vi: startVi };
   if (form) form.hidden = true;
   await playGame(null, false, recPayload);
@@ -1769,12 +1783,20 @@ function startPlaythroughAgent() {
 function openPlaythroughNameForm(mode) {
   playthroughNameMode = mode;
   const form = $("portPlaythroughNameForm"), input = $("portPlaythroughNameInput"), save = $("portPlaythroughNameSave");
+  const devBootWrap = $("portPlaythroughNameDevBootWrap"), devBootCb = $("portPlaythroughNameDevBoot"), devBootLbl = $("portPlaythroughNameDevBootLabel");
   if (!form || !input) return;
   const all = lastPortReport?.playthrough?.playthroughs || [];
   const cur = all.find((p) => p.id === activePlaythroughId);
   input.value = mode === "rename" ? (cur?.name || "") : "";
   input.placeholder = mode === "rename" ? "New name for this playthrough" : "Name for new playthrough";
   if (save) save.textContent = mode === "rename" ? "Rename" : "Create";
+  if (devBootWrap) {
+    const hasDevBoot = !!lastPortReport?.playthrough?.has_dev_boot;
+    const state = lastPortReport?.playthrough?.dev_boot_state || "";
+    devBootWrap.hidden = !(mode === "create" && hasDevBoot);
+    if (devBootLbl) devBootLbl.textContent = state ? `Start from dev boot (${state})` : "Start from dev boot";
+    if (devBootCb) devBootCb.checked = false;
+  }
   form.hidden = false;
   input.focus();
 }
@@ -1785,9 +1807,10 @@ async function submitPlaythroughNameForm(e) {
   const name = (input?.value || "").trim();
   if (!slug || !name || !playthroughNameMode) return;
   try {
+    const devBoot = playthroughNameMode === "create" && !!lastPortReport?.playthrough?.has_dev_boot && !!$("portPlaythroughNameDevBoot")?.checked;
     const body = playthroughNameMode === "rename"
       ? { slug, action: "rename", id: activePlaythroughId, name }
-      : { slug, action: "create", name };
+      : { slug, action: "create", name, ...(devBoot ? { dev_boot: true } : {}) };
     const res = await api("/api/playthrough", { method: "POST", body });
     if (res?.playthrough?.id) activePlaythroughId = res.playthrough.id;
     LZ.playthroughSlug = null;
@@ -2442,6 +2465,7 @@ if ($("portPanel")) {
   if ($("portPlaythroughRecordMode")) $("portPlaythroughRecordMode").onchange = () => updatePlaythroughRecordForm(false);
   if ($("portPlaythroughRecordPreset")) $("portPlaythroughRecordPreset").onchange = (e) => { if ($("portPlaythroughRecordStartVi")) $("portPlaythroughRecordStartVi").value = e.target.value; updatePlaythroughRecordForm(true); };
   if ($("portPlaythroughRecordStartVi")) $("portPlaythroughRecordStartVi").oninput = () => updatePlaythroughRecordForm(true);
+  if ($("portPlaythroughRecordDevBoot")) $("portPlaythroughRecordDevBoot").onchange = () => updatePlaythroughRecordForm(true);
   if ($("portPlaythroughRecordForm")) $("portPlaythroughRecordForm").onsubmit = submitPlaythroughRecordForm;
   if ($("portPlaythroughRecordCancel")) $("portPlaythroughRecordCancel").onclick = () => { $("portPlaythroughRecordForm").hidden = true; };
   $("portAssets").onclick = writeAssetMap;
