@@ -9,9 +9,13 @@ import pytest
 
 from decompnet.app import saves
 from decompnet.app.engine import RomNetwork
+from decompnet.consoles.gba import GBA, header
+from decompnet.consoles.gba import split as gba_split
 from decompnet.network import NetworkError
+from decompnet.rom.split import Segment, SplitResult
 
 from .test_app_engine import CLAMP
+from .test_gba import _header
 from .test_rom import ROM, built  # noqa: F401  (fixture that builds the demo ROM)
 
 
@@ -335,3 +339,108 @@ def test_a_project_mode_games_save_writes_its_closest_attempts(tmp_path):
     best = (root / "progress" / "best" / "f.c").read_text()
     assert "97.0% match" in best and "claude-sonnet-5-5-1" in best and "src/auto/u.c" in best and "return 1;" in best
     assert not (root / "progress" / "best" / "g.c").exists() and (root / "progress" / "README.md").exists()
+
+
+def _tiny_gba(tmp_path, monkeypatch) -> tuple:
+    """A tiny GBA game (no game's bytes) whose import finds only `real` and `other`: Thumb code at 0x100 it misses,
+    which returns early and goes on, and a literal-pool word after `real` that no function holds."""
+    base = header.BASE
+    rom = bytearray(_header() + bytes(0x200))
+    rom[0xC0:0xC4] = bytes.fromhex("00b500bd")  # real: push {lr}; pop {pc}
+    rom[0xC4:0xC8] = (base + 0x123).to_bytes(4, "little")
+    rom[0x100:0x10C] = bytes.fromhex("00b5002800d000bd012000bd")  # push; cmp r0, #0; beq; pop {pc}; movs; pop {pc}
+    rom[0x140:0x144] = bytes.fromhex("10b510bd")  # other: push {r4, lr}; pop {r4, pc}
+    game = tmp_path / "game.gba"
+    game.write_bytes(rom)
+    found = [gba_split.GbaFunction(name, base + off, off, bytes(rom[off:off + 4]), f"\tthumb_func_start {name}\n", 2,
+                                   True, [], False, "rom") for name, off in (("real", 0xC0), ("other", 0x140))]
+    result = SplitResult(found, [], [Segment("rom", 0, len(rom), base)], {}, tmp_path / "functions.cfg", "", "", "gba",
+                         0, "")
+    monkeypatch.setattr(GBA, "split_game", lambda *args, **kwargs: result)
+    return game, bytes(rom)
+
+
+def _restore_tiny_gba(tmp_path, game, change) -> tuple:
+    """Save the tiny game's project, `change` the save's layout, and open the save as another computer would."""
+    net = RomNetwork(tmp_path / "app.db", tmp_path)
+    slug = net.import_rom(game, confirmed=True, log=lambda *_: None)
+    saves.save(net, slug, tmp_path / "save")
+    manifest = json.loads((tmp_path / "save" / saves.MANIFEST).read_text())
+    change(manifest["layout"])
+    (tmp_path / "save" / saves.MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n")
+    fresh = RomNetwork(tmp_path / "fresh.db", tmp_path / "fresh")
+    said: list[str] = []
+    saves.restore(fresh, str(tmp_path / "save"), game, log=said.append)
+    return fresh, said
+
+
+def _functions(net) -> dict:
+    return {r["name"]: (r["vram"], r["size"], r["target"], r["status"])
+            for r in net.store.all("SELECT name, vram, size, target, status FROM functions")}
+
+
+def test_a_restore_puts_back_a_saved_function_this_import_did_not_find(tmp_path, monkeypatch):
+    """#401: a function an agent added where the import found none is in the save's layout. Opening the save reads it
+    from the game's bytes over its saved extent (past its early return), not to the first return."""
+    game, rom = _tiny_gba(tmp_path, monkeypatch)
+    fresh, said = _restore_tiny_gba(tmp_path, game, lambda layout: layout.append(
+        {"name": "added", "vram": header.BASE + 0x100, "size": 12, "status": "open"}))
+    assert _functions(fresh)["added"] == (header.BASE + 0x100, 12, rom[0x100:0x10C], "open")
+    assert fresh.store.one("SELECT size FROM symbols WHERE name='added' AND kind='func'")["size"] == 12
+    assert "put back 1 saved function(s) this import didn't find" in said
+    assert not any(line.startswith("left") for line in said), said
+
+
+def test_a_restore_leaves_out_a_saved_function_whose_bytes_another_function_holds(tmp_path, monkeypatch):
+    """A saved function outside every function here that runs into `other` is left out with a line naming both, and
+    `other` keeps its bytes. A saved split inside a function is still a split, with no such line."""
+    game, rom = _tiny_gba(tmp_path, monkeypatch)
+    fresh, said = _restore_tiny_gba(tmp_path, game, lambda layout: layout.extend([
+        {"name": "late", "vram": header.BASE + 0x13C, "size": 8, "status": "open"},
+        {"name": "real_tail", "vram": header.BASE + 0xC2, "size": 2, "status": "open"}]))
+    functions = _functions(fresh)
+    assert "late" not in functions and functions["other"] == (header.BASE + 0x140, 4, rom[0x140:0x144], "open")
+    assert functions["real"][:2] == (header.BASE + 0xC0, 2) and functions["real_tail"][:2] == (header.BASE + 0xC2, 2)
+    assert [line for line in said if line.startswith("left")] == [
+        "left out the saved function late at 0x0800013C: other holds some of its bytes"]
+
+
+def test_a_restore_runs_a_function_on_to_its_saved_end_over_bytes_no_function_holds(tmp_path, monkeypatch):
+    """A saved `real` that takes the pool word after it gets those bytes back. A saved end that runs into another
+    function, or a matched function's, is left with a line saying why."""
+    game, rom = _tiny_gba(tmp_path, monkeypatch)
+
+    def longer(layout):
+        next(entry for entry in layout if entry["name"] == "real")["size"] = 8
+
+    fresh, said = _restore_tiny_gba(tmp_path, game, longer)
+    assert _functions(fresh)["real"] == (header.BASE + 0xC0, 8, rom[0xC0:0xC8], "open")
+    assert "ran 1 function(s) on to their saved end" in said
+    slug = fresh.store.one("SELECT slug FROM projects")["slug"]
+    with fresh.store.tx() as db:
+        db.execute("UPDATE functions SET status='matched' WHERE name='other'")
+    said = []
+    fresh.apply_remote_layout(slug, [{"name": "real", "vram": header.BASE + 0xC0, "size": 0x84},
+                                     {"name": "other", "vram": header.BASE + 0x140, "size": 8}], [], said.append)
+    assert said == ["left real at 0x080000C0 ending at 0x080000C8, not at its saved end 0x08000144: other holds the "
+                    "bytes up to it",
+                    "left other at 0x08000140 ending at 0x08000144, not at its saved end 0x08000148: it's matched"]
+    assert [_functions(fresh)[name][1] for name in ("real", "other")] == [8, 4]
+
+
+def test_a_room_guest_takes_the_hosts_function_its_import_did_not_find(tmp_path, monkeypatch):
+    """#107: the host's layout is authoritative. A function the host's agent added where the import found none comes
+    to a guest whose import missed it too, as the room's layout (collab.py's `functions` and `symbols`)."""
+    game, rom = _tiny_gba(tmp_path, monkeypatch)
+    host = RomNetwork(tmp_path / "host.db", tmp_path / "host")
+    host_slug = host.import_rom(game, confirmed=True, log=lambda *_: None)
+    agent, _ = host.local_agent("host-agent")
+    said = host.split_function(agent, host_slug, "real", f"0x{header.BASE + 0x100:08X}", "added")
+    assert said.startswith("✅ new function"), said
+    pid = host.project_row(host_slug)["id"]
+    functions = [dict(r) for r in host.store.all("SELECT name, vram, size FROM functions WHERE project_id=? "
+                                                  "ORDER BY vram", pid)]
+    guest = RomNetwork(tmp_path / "guest.db", tmp_path / "guest")
+    guest_slug = guest.import_rom(game, confirmed=True, log=lambda *_: None)
+    guest.apply_remote_layout(guest_slug, functions, host.layout_symbols(pid))
+    assert _functions(guest)["added"] == _functions(host)["added"]

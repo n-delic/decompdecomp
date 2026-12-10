@@ -151,10 +151,10 @@ class PlayStation3(Console):
 
         return split_function(fn, at, new_name)
 
-    def function_at(self, rom: bytes, addr: int, limit: int, name: str):
+    def function_at(self, rom: bytes, addr: int, limit: int, name: str, exact: bool = False):
         from .split import function_at
 
-        return function_at(rom, addr, limit, name)
+        return function_at(rom, addr, limit, name, exact)
 
     def join_saved_functions(self, rows: list[dict], start: int, end: int, read):
         from .split import join_saved_functions

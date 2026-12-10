@@ -303,8 +303,10 @@ class Console:
 
         return split.split_function(self.function_from_row(fn), at, new_name)
 
-    def function_at(self, rom: bytes, addr: int, limit: int, name: str):
-        """ROM mode: a function the splitter missed, at `addr`, or None when the bytes there aren't code."""
+    def function_at(self, rom: bytes, addr: int, limit: int, name: str, exact: bool = False):
+        """ROM mode: a function the splitter missed, at `addr`, or None when the bytes there aren't code. It ends where
+        the console reads the code's end (GBA: its first return), at most at `limit`; with `exact`, at `limit` (a
+        saved function's end, which a restore puts back)."""
         return None
 
     def join_saved_functions(self, rows: list[dict], start: int, end: int, read):
