@@ -2446,22 +2446,31 @@ def test_whole_functions_and_exception_funclets_are_not_pieces():
 TEXT = 0x401000
 
 
-def _tiny_exe(code: bytes) -> bytes:
-    """A 32-bit Windows program whose .text (at 0x401000) is `code`: just what read_pe and delink.py read."""
+def _tiny_exe(code: bytes, data: bytes = b"", directories: dict[int, tuple[int, int]] | None = None) -> bytes:
+    """A 32-bit Windows program whose .text (at 0x401000) is `code`, with .rdata (at 0x402000) `data` when given, and
+    these data directories (number -> (address relative to the image base, size)): just what read_pe and delink.py
+    read."""
     pe_at, opt_bytes, raw_at = 0x40, 0xE0, 0x200
     head = bytearray(raw_at)
     head[:2] = b"MZ"
     struct.pack_into("<I", head, 0x3C, pe_at)
     head[pe_at:pe_at + 4] = b"PE\0\0"
-    struct.pack_into("<HHIIIHH", head, pe_at + 4, 0x14C, 1, 0, 0, 0, opt_bytes, 0x102)
+    struct.pack_into("<HHIIIHH", head, pe_at + 4, 0x14C, 2 if data else 1, 0, 0, 0, opt_bytes, 0x102)
     opt = pe_at + 24
     struct.pack_into("<H", head, opt, 0x10B)
     struct.pack_into("<I", head, opt + 16, TEXT - 0x400000)  # entry
     struct.pack_into("<I", head, opt + 28, 0x400000)  # image base
-    struct.pack_into("<I", head, opt + 56, 0x2000)  # image size
+    struct.pack_into("<I", head, opt + 56, 0x3000 if data else 0x2000)  # image size
+    for number, (rva, size) in (directories or {}).items():
+        struct.pack_into("<II", head, opt + 96 + 8 * number, rva, size)
     struct.pack_into("<8sIIIIIIHHI", head, opt + opt_bytes, b".text", len(code), TEXT - 0x400000, len(code), raw_at,
                      0, 0, 0, 0, 0x60000020)
-    return bytes(head) + code
+    if not data:
+        return bytes(head) + code
+    data_at = raw_at + -(-len(code) // raw_at) * raw_at  # (each section in its own 0x200 bytes of the file)
+    struct.pack_into("<8sIIIIIIHHI", head, opt + opt_bytes + 40, b".rdata", len(data), 0x2000,
+                     -(-len(data) // raw_at) * raw_at, data_at, 0, 0, 0, 0, 0x40000040)
+    return bytes(head) + code.ljust(data_at - raw_at, b"\0") + data.ljust(-(-len(data) // raw_at) * raw_at, b"\0")
 
 
 def _row(start: int, end: int) -> dict:
@@ -2706,16 +2715,19 @@ def test_the_padding_the_linker_aligns_every_function_with_doesnt_end_a_source_f
     assert files([aligned] * 300) == [list(range(0, 0x1000, 0x10)), list(range(0x1000, 0x12C0, 0x10))]  # (4 KiB)
 
 
-def _project(tmp_path: Path, program: bytes, rows: list[dict], unit_bytes: int = 0x1000) -> Path:
-    """A PC project's config and delinked objects for a hand-made program, as create writes them (no compiler)."""
+def _project(tmp_path: Path, program: bytes, rows: list[dict], unit_bytes: int = 0x1000,
+             exe: bytes | None = None) -> Path:
+    """A PC project's config and delinked objects for a hand-made program (`exe`: the program whole; else what
+    _tiny_exe makes of `program`), as create writes them (no compiler)."""
     root = tmp_path / "proj"
     (root / "orig").mkdir(parents=True)
-    (root / "orig" / "game.exe").write_bytes(_tiny_exe(program))
-    pe = scratch_pe.read_pe(_tiny_exe(program))
+    exe = exe or _tiny_exe(program)
+    (root / "orig" / "game.exe").write_bytes(exe)
+    pe = scratch_pe.read_pe(exe)
     groups = {}
     for f in scratch_pe.analyse(pe, rows):  # (one source file per function, to move pieces between them)
         groups[f"text_{f.addr:08X}"] = [scratch_pe._entry(pe, f)]
-    info = {"exe": "orig/game.exe", "sha1": hashlib.sha1(_tiny_exe(program)).hexdigest(), "image_base": 0x400000,
+    info = {"exe": "orig/game.exe", "sha1": hashlib.sha1(exe).hexdigest(), "image_base": 0x400000,
             "units": groups}
     (root / "config" / "game").mkdir(parents=True)
     (root / "config" / "game" / "functions.json").write_text(json.dumps(info))
@@ -3046,6 +3058,185 @@ def test_a_project_made_before_gets_its_import_thunks_cut_out_named_and_set_asid
     monkeypatch.setattr(scratch_pe, "_template_tool", lambda name: rebuild)
     assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
     assert scratch_pe.name_import_thunks(root, "game") == 0  # (done)
+
+
+# a method a game's DLL exports (App::start), as the DLL's import table names it: Visual C++'s decorated name, as
+# its 32-bit compiler spells it (its 64-bit compiler's spells the same method CPP_IMPORT64: `this` is 8 bytes there)
+CPP_IMPORT = "?start@App@@QAEXXZ"
+CPP_IMPORT64 = "?start@App@@QEAAXXZ"
+
+
+def _import_table(rva: int, width: int, dll: str, names: list[str | int]) -> tuple[bytes, dict[str, int]]:
+    """What a program imports from `dll`, as its import directory lies in a section the image maps at `rva`: a
+    descriptor, a zero one, a lookup table and an address table (`width` bytes an entry), the DLL's name and each
+    function's (a 2-byte hint, then its name). `names`: each function's name as the DLL exports it, or its ordinal.
+    (The directory; each import's slot, by its name or ordinal, from the directory's start.)"""
+    table = bytearray(40 + 2 * width * (len(names) + 1))
+    lookup, iat = 40, 40 + width * (len(names) + 1)
+    struct.pack_into("<IIIII", table, 0, rva + lookup, 0, 0, rva + len(table), rva + iat)
+    table += dll.encode() + b"\0"
+    ordinal, form = (1 << 63, "<Q") if width == 8 else (scratch_pe.BY_ORDINAL, "<I")
+    slots = {}
+    for k, name in enumerate(names):
+        if isinstance(name, int):
+            value = ordinal | name
+        else:
+            value, table = rva + len(table), table + b"\0\0" + name.encode() + b"\0"
+        for at in (lookup, iat):
+            struct.pack_into(form, table, at + width * k, value)
+        slots[name] = iat + width * k
+    return bytes(table), slots
+
+
+def _cpp_importing(cpp: str = CPP_IMPORT) -> tuple[bytes, list[dict], dict[str, int]]:
+    """A 32-bit program importing App::start (or `cpp`), Sleep and ordinal 12 from a game's engine.dll (_import_table
+    in its .rdata): 0x401000 calls App::start through the import table and 0x401007 Sleep (`call dword ptr
+    [__imp_...]`; ret), as code whose headers declare the class __declspec(dllimport) does, and 0x40100E is the
+    linker's thunk for App::start (Ghidra's rows, the thunk marked as Ghidra marks one). (The program, the rows, each
+    import's slot.)"""
+    table, slots = _import_table(0x2000, 4, "engine.dll", [cpp, "Sleep", 12])
+    slots = {n: TEXT + 0x1000 + s for n, s in slots.items()}
+    code = b"".join(bytes.fromhex("ff15") + struct.pack("<I", slots[n]) + b"\xc3" for n in (cpp, "Sleep")) + \
+        bytes.fromhex("ff25") + struct.pack("<I", slots[cpp])
+    rows = [_row(TEXT, TEXT + 7), _row(TEXT + 7, TEXT + 14),
+            {**_row(TEXT + 14, TEXT + 20), "name": cpp, "source": "IMPORTED", "thunk": True}]
+    return _tiny_exe(code, table, {scratch_pe.IMPORTS: (0x2000, 40)}), rows, slots
+
+
+def test_an_import_a_dll_exports_by_a_decorated_name_keeps_it_as_its_symbol():
+    """A game's DLL exports C++ classes, and its .exe calls their methods through the import table where its headers
+    declare them __declspec(dllimport). The import's name is Visual C++'s decorated one (?start@App@@QAEXXZ is
+    App::start), which isn't a C identifier, so it went by its DLL and index (the slot was __imp__engine_0): nobody
+    could tell which method was called. It's kept, spelled as the compiler spells it: one underscore after __imp_ on
+    32-bit x86 too, as a decorated name has no leading underscore to double. A thunk for it is named as its import
+    library names it; a C import's symbol and an ordinal's are as before."""
+    exe, rows, slots = _cpp_importing()
+    pe = scratch_pe.read_pe(exe)
+    assert pe.imports == {slots[CPP_IMPORT]: CPP_IMPORT, slots["Sleep"]: "Sleep", slots[12]: "engine_12"} and \
+        pe.dlls == ["engine.dll"]
+    assert [scratch_pe.import_symbol(pe, n) for n in (CPP_IMPORT, "Sleep")] == [f"__imp_{CPP_IMPORT}", "__imp__Sleep"]
+    found = scratch_pe.analyse(pe, rows)
+    assert [(f.addr - TEXT, f.name) for f in found] == [(0, "_func_00401000"), (7, "_func_00401007"), (14, CPP_IMPORT)]
+    assert [f.relocs for f in found] == [[(2, scratch_pe.DIR32, f"__imp_{CPP_IMPORT}", 0)],
+                                         [(2, scratch_pe.DIR32, "__imp__Sleep", 0)],
+                                         [(2, scratch_pe.DIR32, f"__imp_{CPP_IMPORT}", 0)]]
+
+
+def test_a_thunk_for_a_cpp_import_is_set_aside_under_the_method_s_name_and_the_project_rebuilds(tmp_path):
+    """The thunk is a function of its own, set aside as the linker's, with its import's name as its symbol; its real
+    name is the method's, as tools/names.py reads a DLL's exports, so a call to the method (C++ written without
+    dllimport) pairs with it. functions.json and the delinked object keep the decorated name whole, and the rebuild
+    finds the slot for it, by the name the compiler refers to it by."""
+    exe, rows, slots = _cpp_importing()
+    root = _project(tmp_path, b"", rows, exe=exe)
+    assert scratch_pe.name_import_thunks(root, "game") == 1
+    config = root / "config" / "game" / "functions.json"
+    info = json.loads(config.read_text())
+    entries = {fn["name"]: fn for fns in info["units"].values() for fn in fns}
+    assert entries[CPP_IMPORT]["generated"] == f"an import thunk the linker adds for calls to {CPP_IMPORT}, " \
+        "a DLL's function: no C of its own makes it"
+    assert entries[CPP_IMPORT]["relocs"] == [[2, scratch_pe.DIR32, f"__imp_{CPP_IMPORT}", 0]]
+    assert info["names"] == {f"func_{TEXT + 14:08X}": "App::start"}
+    names = _template_tool("names")
+    thunk = f"func_{TEXT + 14:08X}".encode()
+    assert names.address_of(CPP_IMPORT.encode(), names.real_names(info)) == thunk
+    _delink(root)
+    thunk_object = (root / "build" / "game" / "target" / f"text_{TEXT + 14:08X}.obj").read_bytes()
+    assert f"__imp_{CPP_IMPORT}".encode() in thunk_object  # (COFF's string table keeps a long name whole)
+    rebuild = _template_tool("rebuild")
+    program = rebuild.Program(info, (root / "orig" / "game.exe").read_bytes())
+    assert program.address(f"__imp_{CPP_IMPORT}") == slots[CPP_IMPORT]
+    assert program.address("__imp__Sleep") == slots["Sleep"]
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
+@pytest.mark.parametrize("cpp, real", [("??0App@@QAE@XZ", "App::App"), ("??1App@@UAE@XZ", "App::~App"),
+                                       ("??4App@@QAEAAV0@ABV0@@Z", None)])
+def test_a_thunk_for_a_cpp_constructor_gets_its_real_name_and_an_operators_none(tmp_path, cpp, real):
+    """A class a DLL exports exports its constructor, its destructor and its operator= too. tools/names.py reads a
+    constructor's decorated name as App::App and a destructor's as App::~App, so those are the thunk's real names,
+    and a call to them pairs with it. An operator's has no real name to give (nor a template's): "names" gets none,
+    not the decorated name (it isn't one), and a call to it pairs by its symbol, spelled as the thunk's is."""
+    exe, rows, _ = _cpp_importing(cpp)
+    root = _project(tmp_path, b"", rows, exe=exe)
+    assert scratch_pe.name_import_thunks(root, "game") == 1
+    info = json.loads((root / "config" / "game" / "functions.json").read_text())
+    thunk = f"func_{TEXT + 14:08X}"
+    assert info["names"] == ({thunk: real} if real else {})
+    names = _template_tool("names")
+    assert names.address_of(cpp.encode(), names.real_names(info)) == (thunk.encode() if real else None)
+    _delink(root)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
+def test_a_project_made_before_still_rebuilds_and_a_caller_of_a_cpp_import_comes_from_c(tmp_path):
+    """functions.json written before the analysis kept a C++ import's name says __imp__engine_0 for its slot, and
+    names its thunk _engine_0. A project's tools reach it on their own (tools_version), so the new rebuild.py must
+    still find the slot by the old name: else its rebuild check would break, and the tools be taken back at every
+    start. What src/ compiles to names the import as the compiler does (__imp_?start@App@@QAEXXZ: a method declared
+    __declspec(dllimport)), which the rebuild couldn't place before, so no function calling through it could come
+    from C."""
+    exe, rows, _ = _cpp_importing()
+    root = _project(tmp_path, b"", rows, exe=exe)
+    config = root / "config" / "game" / "functions.json"
+    info = json.loads(config.read_text())
+    # (engine.dll's first import: its slot and its thunk, as named then)
+    old, new = "__imp__engine_0", f"__imp_{CPP_IMPORT}"
+    for fns in info["units"].values():
+        for fn in fns:
+            fn["relocs"] = [[off, kind, old if name == new else name, addend]
+                            for off, kind, name, addend in fn["relocs"]]
+            fn["name"] = "_engine_0" if fn["name"] == CPP_IMPORT else fn["name"]
+    info["names"] = {f"func_{TEXT + 14:08X}": "engine_0"}
+    config.write_text(json.dumps(info))
+    _delink(root)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+    # what a compile of 0x401000's file makes, as a stand-in for the compiler's object: the same code, naming the
+    # import as a method declared __declspec(dllimport) makes the compiler name it
+    caller = info["units"][f"text_{TEXT:08X}"][0]
+    compiled = _template_tool("delink").coff([{**caller, "relocs": [[2, scratch_pe.DIR32, new, 0]]}],
+                                             (root / "orig" / "game.exe").read_bytes())
+    (root / "build" / "game" / "src" / "auto").mkdir(parents=True)
+    (root / "build" / "game" / "src" / "auto" / f"text_{TEXT:08X}.obj").write_bytes(compiled)
+    report = _template_tool("rebuild").rebuild(Path("config/game/functions.json"), Path("build/game"), root)
+    assert report["identical"] and report["c"] == ["_func_00401000"], report["differ"]
+
+
+def test_a_64_bit_program_keeps_a_cpp_imports_decorated_name_too():
+    """The same on x64, where no C name has an underscore in front (and the compiler spells a method's decoration
+    its own way: ?start@App@@QEAAXXZ): the import's slot is __imp_?start@App@@QEAAXXZ (a C import's __imp_Sleep), a
+    thunk for it is ?start@App@@QEAAXXZ as its import library names it, and tools/rebuild.py finds the slot by the
+    name the compiler refers to it by."""
+    cpp = CPP_IMPORT64
+    table, slots = _import_table(0x2000, 8, "engine.dll", ["Sleep", cpp])
+    # (a rip-relative displacement from the instruction at `at` to an import's slot)
+    slot = lambda at, name: struct.pack(  # noqa: E731
+        "<i", X64_BASE + 0x2000 + slots[name] - (X64_BASE + 0x1000 + at + 6))
+    code = bytes.fromhex("ff15") + slot(0, cpp) + b"\xc3"  # call qword ptr [App::start]; ret (7 bytes)
+    code += bytes.fromhex("ff25") + slot(7, cpp)  # its thunk at 0x140001007: jmp qword ptr [__imp_?start@App@@QEAAXXZ]
+    data = bytearray(0x100)
+    data[:len(table)] = table
+    struct.pack_into("<IIII", data, 0x80, 0x1000, 0x1007, 0x20A0, 0)  # .pdata: the caller (a thunk is a leaf: none)
+    struct.pack_into("<BBBB", data, 0xA0, 0x01, 0, 0, 0)  # its unwind info: nothing to unwind
+    exe = _tiny_exe64(code, bytes(data), {scratch_pe.IMPORTS: (0x2000, 40), scratch_pe.EXCEPTIONS: (0x2080, 12)})
+    pe = scratch_pe.read_pe(exe)
+    assert pe.imports == {X64_BASE + 0x2000 + slots["Sleep"]: "Sleep", X64_BASE + 0x2000 + slots[cpp]: cpp}
+    assert [scratch_pe.import_symbol(pe, n) for n in ("Sleep", cpp)] == ["__imp_Sleep", f"__imp_{cpp}"]
+    functions = scratch_pe.analyse(pe, [])
+    assert [(f.addr - X64_BASE, f.name) for f in functions] == [(0x1000, "func_140001000"), (0x1007, cpp)]
+    assert [f.relocs for f in functions] == [[(2, scratch_pe.REL32_64, f"__imp_{cpp}", 0)]] * 2
+    program = _template_tool("rebuild").Program({"units": {}}, exe)
+    assert program.address(f"__imp_{cpp}") == X64_BASE + 0x2000 + slots[cpp] and \
+        program.address("__imp_Sleep") == X64_BASE + 0x2000 + slots["Sleep"]
+
+
+def test_a_dlls_thunk_for_a_cpp_import_the_program_has_too_goes_by_its_address():
+    """The .exe and a DLL both have a thunk for one C++ import, each analysed as the import's name: the later
+    program's goes by its address, bare (a decorated name has no decoration to keep), and its calls with it."""
+    F = scratch_pe.Function
+    thunk, caller = F(0x10001000, 6, CPP_IMPORT), F(0x10001010, 9, "_func_10001010", [(1, 20, CPP_IMPORT, 0)])
+    scratch_pe.own_symbols([thunk, caller], {CPP_IMPORT, "_func_00401000"})
+    assert (thunk.name, caller.relocs) == ("func_10001000", [(1, 20, "func_10001000", 0)])
 
 
 def test_only_the_frame_helpers_shapes_set_a_frame():

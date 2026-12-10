@@ -421,10 +421,11 @@ typedef int code(...);
 #endif
 """
 # What no C stands for: registers Ghidra saw read before they're set (other than ecx: `this`), its stack and
-# segment views, imports through their pointers, partial variables (`local_4._1_3_`), the flag helpers
+# segment views, imports through their pointers (a C++ import's too: __imp_?start@App@@QAEXXZ), partial variables
+# (`local_4._1_3_`), the flag helpers
 _UNWRITABLE = re.compile(r"\b(unaff_\w+|in_stack_\w+|extraout_\w+|in_FS_OFFSET|in_GS_OFFSET|in_E[ABD]X|in_E[SD]I|"
-                         r"in_EBP|in_ESP|stack0x\w+|_+imp_\w+|halt_baddata|swi|LOCK|UNLOCK|CARRY\d|SCARRY\d|SBORROW\d|"
-                         r"POPCOUNT|_alloca_probe)\b|\.\_\d+_\d+_")
+                         r"in_EBP|in_ESP|stack0x\w+|_+imp_[\w?@$]+|halt_baddata|swi|LOCK|UNLOCK|CARRY\d|SCARRY\d|"
+                         r"SBORROW\d|POPCOUNT|_alloca_probe)\b|\.\_\d+_\d+_")
 _GHIDRA_SYMBOL = re.compile(r"\b_*(func|D)_([0-9A-Fa-f]{8,16})(?:_\d+)?\b")
 _HEAD = re.compile(r"^(?P<ret>[^\n;{}]*?)\s*\b(?P<conv>__cdecl|__stdcall|__fastcall|__thiscall)?\s*"
                    r"(?P<name>\w*func_(?P<addr>[0-9A-Fa-f]{8,16})\w*)\s*\((?P<params>[^()]*)\)\s*\{", re.M)
