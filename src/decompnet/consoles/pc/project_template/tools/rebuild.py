@@ -7,7 +7,9 @@ Every function's code goes back to its address in the program: what src/ compile
 <unit>.obj) where that is the game's code once its relocations are filled in, else the function as tools/delink.py
 cut it out of your copy (build/<version>/target/<unit>.obj), its relocations filled in again. Relocations are filled
 in from the project's own symbols: every function's address (functions.json), data by the address in its name
-(D_00402034), imports by their slot. A constant the C has of its own (a string, a float) is used where your copy has
+(D_00402034), imports by their slot; a call the game's code makes through one of its thunks (a program Visual C++
+linked incrementally starts with a `jmp` to each function, which it calls through; functions.json's "thunks") goes to
+the thunk again, as the game's does. A constant the C has of its own (a string, a float) is used where your copy has
 the same bytes, at the address the game's code reads it from. The rest of the program (its headers, data, imports
 and resources) is your copy's: only the code is decompiled so far, and the program is rebuilt at the addresses the
 game has, which is what lets it come out identical (a linker would have to place every object, library and resource
@@ -85,6 +87,11 @@ class Program:
         self.where = {fn["name"]: fn["addr"] for fns in info["units"].values() for fn in fns}
         self.where.update(self._imports(exe, at, base))
         self.where.setdefault("__ImageBase", base)
+        # a function's address -> the thunks the game's code calls it through (functions.json's "thunks" has them the
+        # other way about); a project made before the analysis found them has none
+        self.thunk_of = {}
+        for thunk, function in (info.get("thunks") or {}).items():
+            self.thunk_of.setdefault(int(function, 16), []).append(int(thunk, 16))
 
     def offset(self, addr: int) -> int | None:
         return next((offset + addr - va for va, size, offset in self.sections if va <= addr < va + size), None)
@@ -163,6 +170,21 @@ class Program:
             return at + off + 4 if kind == REL32 else 0
         return self.base if kind == ADDR32NB else at + off + 4 + kind - REL32_64 if kind >= REL32_64 else 0
 
+    def reached(self, target: int, kind: int, at: int, off: int) -> int:
+        """Where a call or jump to the function at `target` goes in the game's code, for the relocation of kind `kind`
+        at `off` of the function placed at `at`: through one of its thunks when the game's instruction there goes so.
+        A program Visual C++ linked incrementally (/INCREMENTAL, on with /DEBUG) starts its code with a `jmp` to each
+        function and calls it through that; the analysis names such a call after the function, and it goes to the thunk
+        again here, in the delinked function and in C's call alike, or neither would be the game's bytes. A call
+        straight to the function is as it is. (Such a program takes a function's address through the table too:
+        `push offset`, x64's `lea`. The analysis doesn't name those after the function yet, so none comes here.)"""
+        thunks, end = self.thunk_of.get(target), self.relative(at, off, kind)
+        if thunks and end:
+            to = end + struct.unpack("<i", self.read(at + off, 4).ljust(4, b"\0"))[0]  # where the game's code goes
+            if to in thunks:
+                return to
+        return target
+
 
 def fill(code: bytearray, at: int, off: int, kind: int, address: int) -> None:
     """A relocation at `off` of the code placed at `at`, filled in with the address it names (32-bit x86's; a 64-bit
@@ -187,6 +209,8 @@ def delinked(program: Program, obj: bytes) -> list[tuple[str, int, bytes]]:
             if target is None:
                 code = None
                 break
+            if section == 0:
+                target = program.reached(target, kind, start, off)  # (a call through a thunk: to the thunk again)
             program.fill(code, start, off, kind, target + program.inline(code, off, kind))
         out.append((name, start, None if code is None else bytes(code)))
     return out
@@ -240,7 +264,7 @@ def from_c(program: Program, obj: bytes, extents: dict[str, int]) -> dict[str, b
             elif target is None:
                 break  # a symbol the program has no address for
             else:
-                program.fill(code, at, off, kind, target + inline)
+                program.fill(code, at, off, kind, program.reached(target, kind, at, off) + inline)
         else:
             if bytes(code) == program.read(at, end):
                 out[name] = bytes(code)
