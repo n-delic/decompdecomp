@@ -3,18 +3,25 @@
 A /GL object holds the compiler's intermediate code, so the project links each unit with a driver and stand-ins into
 a DLL with /LTCG (the template's tools/ltcg.py, Visual C++'s linker through wine), and tools/dll2coff.py cuts the
 unit's functions back out into the object objdiff compares, with an address mapping check objdiff doesn't make. The
-unit tests here run dll2coff on a hand-made DLL; the end-to-end tests import the LTCG build of the Xbox demo
-(projects/demo-xbox, `build.py ltcg`), where the linker passes arguments in registers, and run only where Visual C++,
-wibo, wine, Ghidra and objdiff are installed.
+unit tests here run dll2coff on a hand-made DLL; others build a harness-mode project by ninja with compilers, wine
+and wibo that write down what they were given (how the build runs its tools); the end-to-end tests import the LTCG
+build of the Xbox demo (projects/demo-xbox, `build.py ltcg`), where the linker passes arguments in registers, and
+run only where Visual C++, wibo, wine, Ghidra and objdiff are installed.
 """
 
+import ast
 import importlib.util
+import io
 import json
+import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -218,6 +225,290 @@ def test_tools_brought_up_to_date_keep_a_projects_ltcg_setting(tmp_path):
     (root / "config" / "v").mkdir(parents=True)
     assert "tools/ltcg.py" in scratch_pe.write_tools(root, "v")
     assert "\nLTCG = True\n" in cfg.read_text()
+
+
+# ----------------------------------------------------------------- how the harness build runs its tools
+
+# a driver that defines its entry: its unit is built in harness mode
+ENTRY_DRIVER = 'extern "C" __declspec(dllexport) void HarnessEntry(void)\n{\n}\n'
+
+
+def test_a_harness_compile_goes_through_the_files_runner_as_a_plain_units_does(tmp_path, monkeypatch):
+    """The ltcg_cc rule runs tools/compile.py with the runner configure.py gives the unit's version, the words a plain
+    unit's cl rule gets (--wrapper, --wine, nothing on Windows). It put wibo in front of cl.exe for every version,
+    whatever runs it, so a file Visual C++ 2017 compiled could never build in harness mode. compile.py gives the file
+    its compiler's DLL folders itself when it builds, and doesn't rename the object (--no-rename): the harness links
+    it with a driver and stand-ins that name the unit's functions as the sources do, and dll2coff finds them so in
+    the link's map."""
+    monkeypatch.chdir(tmp_path)
+    runners = {"old": ["--wrapper", "/tools/wibo"], "new": ["--wine"], "cross": ["--wrapper", "/tools/wibo"],
+               "win": []}
+    compilers = {"old": "/msvc/7.1/Bin/cl.exe", "new": "/msvc2015/14.16/Bin/cl.exe",
+                 "cross": "/msvc2005/9.0/Bin/x86_amd64/cl.exe", "win": "C:\\VS\\VC\\bin\\cl.exe"}
+    (tmp_path / "include").mkdir()
+    (tmp_path / "src/auto").mkdir(parents=True)
+    (tmp_path / "harness").mkdir()
+    for unit in ("plain", *runners):
+        (tmp_path / f"src/auto/{unit}.cpp").write_text("int f(void) { return 1; }\n")
+        (tmp_path / f"harness/{unit}.drv.cpp").write_text(ltcg.DRIVER.format(unit=unit))  # (its entry commented out)
+    for unit in runners:
+        (tmp_path / f"harness/{unit}.drv.cpp").write_text(ENTRY_DRIVER)
+
+    def compiler_of(source):
+        unit = Path(source).stem
+        return compilers[unit], [f"/packs/{unit}/Include"], ["/nologo", "/c", "/O2"], runners[unit]
+
+    text = io.StringIO()
+    done, files = template_ltcg.write_rules(_tool("ninja_syntax").Writer(text), units=["plain", *runners],
+                                             source_of=lambda unit: f"src/auto/{unit}.cpp", build=Path("build/v"),
+                                             config=Path("config/v/functions.json"), compiler_of=compiler_of,
+                                             py="'/py thon'", headers=["include/common.h"])
+    written = re.sub(r" \$\n *", " ", text.getvalue())  # (the writer wraps its lines)
+    assert re.search(r"^rule ltcg_cc\n  command = (.*)$", written, re.M)[1] == (
+        "'/py thon' tools/compile.py $runner --config config/v/functions.json $includes --output $out "
+        "--source $in --no-rename --compiler \"$cl\" -- $flags")
+    builds = {obj: dict(re.findall(r"^  (\w+) = (.*)$", variables, re.M))
+              for obj, variables in re.findall(r"^build (\S+): ltcg_cc .*\n((?:  .*\n)*)", written, re.M)}
+    objects = [f"build/v/ltcg/{u}/{i:02d}_{u}{'_drv' if i else ''}.obj" for u in runners for i in (0, 1)]
+    assert sorted(builds) == sorted(objects)
+    for unit, runner in (("old", "--wrapper /tools/wibo"), ("new", "--wine"), ("cross", "--wrapper /tools/wibo"),
+                         ("win", "")):
+        for i in (0, 1):  # the unit's source, then its driver
+            build = builds[f"build/v/ltcg/{unit}/{i:02d}_{unit}{'_drv' if i else ''}.obj"]
+            assert (build["cl"], build["runner"]) == (compilers[unit], runner)
+            # harness/ before the compiler's own header folders, for a stand-in's headers
+            assert build["includes"] == f"--include harness --include /packs/{unit}/Include"
+            assert build["flags"] == "/nologo /c /O2 /GL"
+    # the compile's own code among what makes an object out of date, as the cl rule has
+    assert written.count("| include/common.h tools/compile.py\n") == 8
+    assert re.search(r"^rule ltcg_support\n  command = (.*)$", written, re.M)[1] == (
+        "'/py thon' tools/ltcg.py support $out --cl \"$cl\" --lib \"$lib\" $runner")
+    [support] = re.findall(r"^build build/v/ltcg/support.lib: ltcg_support .*\n((?:  .*\n)*)", written, re.M)
+    assert dict(re.findall(r"^  (\w+) = (.*)$", support, re.M)) == {  # one for every unit, by the first unit's
+        "cl": compilers["old"], "lib": str(Path("/msvc/7.1/Bin/lib.exe")), "runner": "--wrapper /tools/wibo"}
+    assert done == {f"src/auto/{u}.cpp" for u in runners}  # (plain's driver defines no entry: a plain unit)
+    assert files == sorted(f"harness/{u}.drv.cpp" for u in ("plain", *runners))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows runs every Visual C++ itself")
+def test_a_harness_build_runs_each_file_through_its_own_runner_with_its_compilers_dll_folders(tmp_path, monkeypatch):
+    """A harness-mode project configured and built by ninja, with compilers, wine and wibo that write down what they
+    were given and make what was asked of them: every file compiles as a plain unit's does (tools/compile.py). A
+    file Visual C++ 2017 compiled runs through wine, never wibo (which can't run it), with its paths as wine reads
+    them; a cross-hosted cl.exe gets the folder of its mspdb*.dll on WINEPATH, and so do the linker and the librarian
+    beside it (wine starts none of the three without it); Visual C++ 7.1's files still compile under wibo with
+    nothing added; support.lib is built the same ways, by the first unit's Visual C++; and names.py renames a plain
+    unit's object only."""
+    from decompnet.forks.project import ForkProject
+
+    root = tmp_path / "Project with spaces ü"
+    shutil.copytree(TOOLS, root / "tools")
+    harness = ("cross", "old", "new")  # (the cross first: the first unit's Visual C++ builds support.lib)
+    for unit in (*harness, "plain"):
+        (root / f"src/auto/{unit}.cpp").parent.mkdir(parents=True, exist_ok=True)
+        (root / f"src/auto/{unit}.cpp").write_text("int f(void) { return 1; }\n")
+    (root / "harness").mkdir()
+    for unit in harness:
+        (root / f"harness/{unit}.drv.cpp").write_text(ENTRY_DRIVER)
+    config = root / "config/TEST/functions.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"exe": "orig/test.exe", "units": {u: {} for u in (*harness, "plain")}}))
+    config.with_name("file_compilers.json").write_text(json.dumps({
+        "src/auto/cross.cpp": "9.0", "src/auto/new.cpp": "14.16", "src/auto/old.cpp": "7.1",
+        "src/auto/plain.cpp": "7.1"}))
+    (root / "include").mkdir()
+    cfg = root / "tools/configure.py"
+    cfg.write_text(cfg.read_text().replace("\nLTCG = False\n", "\nLTCG = True\n"))
+    # what the build's last steps do isn't this test's: each leaves a mark
+    (root / "tools/names.py").write_text(
+        'import os, sys\n'
+        'open(os.environ["DECOMP_TEST_NAMES"], "a").write(sys.argv[2] + "\\n")\n')
+    (root / "tools/dll2coff.py").write_text(
+        'import sys\nfrom pathlib import Path\nout = Path(sys.argv[5])\n'
+        'out.parent.mkdir(parents=True, exist_ok=True)\nout.write_text("cut from the DLL")\n'
+        'out.with_suffix(".ltcg.json").write_text("{}")\n')
+    # the packs as decompdecomp installs them, a folder each: the one a version is in says whether wine runs it
+    packs = tmp_path / "Compiler & tools"
+    for pack, version, folder in (("msvc", "7.1", "Bin"), ("msvc2015", "14.16", "Bin"),
+                                  ("msvc2005", "9.0", "Bin/x86_amd64")):
+        for exe in ("cl.exe", "link.exe", "lib.exe"):
+            (packs / pack / version / folder / exe).parent.mkdir(parents=True, exist_ok=True)
+            (packs / pack / version / folder / exe).write_text("")
+        (packs / pack / version / "Include").mkdir()
+    (packs / "msvc2015/14.16/Bin/mspdb140.dll").write_text("")  # beside 2017's tools: nothing to look for elsewhere
+    (packs / "msvc2005/9.0/Bin/mspdb80.dll").write_text("")  # the parent bin: not beside the cross tools
+    # wine and wibo write down what they were given, then make what was asked of the program they ran
+    fakes, prefix = tmp_path / "fake runners", tmp_path / "prefix ü"
+    fakes.mkdir()
+    for name in ("wine", "wibo", "wineserver"):
+        (fakes / name).write_text('#!/usr/bin/env python3\nimport os, sys\nfrom pathlib import Path\n'
+                                  f'with open({str(root / "ran.txt")!r}, "a") as f:\n'
+                                  '    f.write(repr([Path(sys.argv[0]).name, os.environ.get("WINEPREFIX"), '
+                                  'os.environ.get("WINEPATH"), *sys.argv[1:]]) + "\\n")\n'
+                                  'program = Path(sys.argv[1]).name.lower()\n'
+                                  'if program == "cl.exe":\n'
+                                  '    out = next(a[3:] for a in sys.argv if a.startswith("/Fo"))\n'
+                                  'elif program in ("link.exe", "lib.exe"):\n'
+                                  '    out = next(a[5:] for a in sys.argv if a.lower().startswith("/out:"))\n'
+                                  '    if program == "link.exe":\n'
+                                  '        Path(next(a[5:] for a in sys.argv if a.lower().startswith("/map:"))'
+                                  '.replace("\\\\", "/")).write_text("")\n'
+                                  'else:\n'
+                                  '    sys.exit(0)  # (wineserver: only asked to stay)\n'
+                                  'out = Path(out.replace("\\\\", "/"))\n'
+                                  'out.parent.mkdir(parents=True, exist_ok=True)\n'
+                                  'out.write_text("made by " + program)\n')
+        (fakes / name).chmod(0o755)
+    for name, value in {"DECOMPNET_WINE": str(fakes / "wine"), "DECOMPNET_WINE_PREFIX": str(prefix),
+                        "DECOMPNET_WINE_PACKS": str(packs / "msvc2015"),
+                        "DECOMP_TEST_NAMES": str(root / "names.txt")}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("WINEPATH", raising=False)
+    cross = packs / "msvc2005/9.0"
+    subprocess.run([sys.executable, str(cfg), "TEST", "--msvc", str(packs / "msvc"), "--msvc", str(packs / "msvc2005"),
+                    "--msvc", str(packs / "msvc2015"), "--wibo", str(fakes / "wibo"), "--own",
+                    f"9.0=wibo,{cross / 'Bin/x86_amd64/cl.exe'},{cross / 'Include'}"], cwd=root, check=True,
+                   capture_output=True, timeout=30)
+    ok, output = ForkProject(root).run(["ninja", "all_source"], log=lambda _: None, timeout=120)
+    assert ok, output
+
+    # each line of the record: [who ran it, the wine prefix, WINEPATH, the program, its switches, the source last]
+    def tool(r):
+        return Path(r[3]).name.lower()
+
+    def args(r):
+        return r[4:]
+
+    def switch(r, start):  # what the switch names, as a path
+        return next(a[len(start):].replace("\\", "/") for a in args(r) if a.lower().startswith(start))
+
+    def compiled(part):  # the compiles whose object has `part` in its path, in the order of their objects
+        return sorted((r for r in ran if tool(r) == "cl.exe" and part in switch(r, "/fo")),
+                      key=lambda r: switch(r, "/fo"))
+
+    def z(path):  # as wine reads it
+        return "Z:" + str(path).replace("/", "\\")
+
+    ran = [ast.literal_eval(line) for line in (root / "ran.txt").read_text().splitlines()]
+    assert ["wineserver", str(prefix), None, "-p600"] in ran
+    new = compiled("/ltcg/new/")
+    assert len(new) == 2 and {r[0] for r in new} == {"wine"} and {r[1] for r in new} == {str(prefix)}
+    # every path as wine reads it: Z:\ for the compiler's headers, relative ones with backslashes
+    assert [a for a in args(new[0]) if a.startswith("/I")] == [
+        "/Iinclude", "/Iharness", "/I" + z(packs / "msvc2015/14.16/Include")]
+    assert [switch(r, "/fo") for r in new] == ["build/TEST/ltcg/new/00_new.obj", "build/TEST/ltcg/new/01_new_drv.obj"]
+    assert [args(r)[-1] for r in new] == ["src\\auto\\new.cpp", "harness\\new.drv.cpp"]
+    old = compiled("/ltcg/old/")
+    # under wibo as before, and nothing added to the environment
+    assert len(old) == 2 and {r[0] for r in old} == {"wibo"} and {r[2] for r in old} == {None}
+    # (configure.py looks for CL.EXE first: a Mac's disk finds cl.exe by that name)
+    assert {r[3].lower() for r in old} == {str(packs / "msvc/7.1/Bin/cl.exe").lower()}
+    cross_ran = compiled("/ltcg/cross/")
+    assert len(cross_ran) == 2 and {r[0] for r in cross_ran} == {"wibo"}
+    assert {r[2] for r in cross_ran} == {z(packs / "msvc2005/9.0/Bin")}
+    stubs = compiled("/ltcg/support/")
+    assert len(stubs) == len(template_ltcg.CRT_STUBS) and {r[0] for r in stubs} == {"wibo"}  # the first unit's
+    assert {r[2] for r in stubs} == {z(packs / "msvc2005/9.0/Bin")}
+    assert {r[3].lower() for r in stubs} == {str(cross / "Bin/x86_amd64/cl.exe").lower()}
+    [lib] = [r for r in ran if tool(r) == "lib.exe"]
+    assert lib[:3] == ["wine", str(prefix), z(packs / "msvc2005/9.0/Bin")]
+    assert lib[3].lower() == str(cross / "Bin/x86_amd64/lib.exe").lower()
+    links = {switch(r, "/out:").split("/")[-2]: r for r in ran if tool(r) == "link.exe"}
+    assert {unit: (r[0], r[2]) for unit, r in links.items()} == {
+        "cross": ("wine", z(packs / "msvc2005/9.0/Bin")), "old": ("wine", None), "new": ("wine", None)}
+    assert (root / "build/TEST/src/auto/new.obj").read_text() == "cut from the DLL"
+    [plain] = compiled("/src/auto/plain")
+    assert plain[0] == "wibo" and plain[2] is None
+    # (names.py ran for the plain unit's object alone: a harness object keeps the names the sources gave it)
+    assert (root / "names.txt").read_text().splitlines() == ["build/TEST/src/auto/plain.obj"]
+
+
+def test_on_windows_a_harness_builds_tools_get_their_dll_folders_on_the_path(tmp_path, monkeypatch):
+    """Windows runs cl.exe, link.exe and lib.exe by itself, and looks for their DLLs on PATH, not WINEPATH (compile.py's
+    _with_dll_dirs, told here it's Windows). A harness compile through compile.py, and the environment ltcg.py gives
+    the linker and the librarian, have a cross-hosted copy's mspdb*.dll folder at the front of PATH; and the compile
+    is the one program it runs: names.py's run isn't made."""
+    compile_py = template_ltcg.compiler_runner
+    # (the layout of test_kits.py's test_a_cross_hosted_cl_puts_its_mspdb_folder_and_common7_on_the_path)
+    bin_, ide = tmp_path / "VC" / "bin", tmp_path / "Common7" / "IDE"
+    (bin_ / "x86_amd64").mkdir(parents=True)
+    ide.mkdir(parents=True)
+    for exe in ("cl.exe", "link.exe", "lib.exe"):
+        (bin_ / "x86_amd64" / exe).write_bytes(b"")
+    (bin_ / "mspdb80.dll").write_bytes(b"")  # mspdb is in the parent bin, not beside the cross tools
+    monkeypatch.setattr(compile_py, "_with_dll_dirs", partial(compile_py._with_dll_dirs, platform="win32"))
+    ran = []
+
+    def run(cmd, **kwargs):
+        ran.append((cmd, kwargs.get("env")))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(compile_py, "subprocess", SimpleNamespace(run=run, DEVNULL=subprocess.DEVNULL))
+    monkeypatch.chdir(tmp_path)
+    cl, include = str(bin_ / "x86_amd64" / "cl.exe"), str(tmp_path / "VC/include")
+    monkeypatch.setattr(sys, "argv", ["compile.py", "--compiler", cl, "--include", include, "--config", "unused.json",
+                                      "--output", "build/o.obj", "--source", "f.c", "--no-rename", "--", "/c", "/GL"])
+    assert compile_py.main() == 0
+    path = f"{bin_};{ide};{os.environ.get('PATH', '')}"
+    assert ran == [([cl, "/c", "/GL", "/Iinclude", f"/I{include}", "/Fobuild/o.obj", "f.c"],
+                   {**os.environ, "PATH": path})]
+
+    env = template_ltcg._env_for(str(bin_ / "x86_amd64" / "link.exe"), None)
+    assert env == {**os.environ, "PATH": path}
+    assert template_ltcg._env_for(str(bin_ / "x86_amd64" / "lib.exe"), None) == env
+    (bin_ / "x86_amd64" / "mspdb80.dll").write_bytes(b"")  # beside the tools now: the build's own environment
+    assert template_ltcg._env_for(str(bin_ / "x86_amd64" / "link.exe"), None) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows runs every Visual C++ itself")
+def test_where_the_packs_are_the_cross_cl_and_the_2017_cl_build_through_the_harness_rules(tmp_path, monkeypatch):
+    """For real: tools/compile.py --no-rename, the ltcg_cc rule's command, compiles a file with /GL by the 2008
+    x86_amd64 cross cl.exe under wibo, which can't load the mspdb80.dll of its parent bin unless that folder is on
+    WINEPATH, and by Visual C++ 2017 through wine, which wibo can't run (the rule ran every compiler under wibo, with
+    no folder added); each object then links through wine, and the cross copy's linker needs the folder as its
+    compiler does. Skips without the packs, or without wine for the 2017 half."""
+    monkeypatch.chdir(tmp_path)
+    packs, made = toolchains.root(), False
+    wibo = toolchains.path("wibo") / "wibo" if toolchains.installed("wibo") is not None else None
+    wine_bin = wine.find() or shutil.which("wine")
+
+    def compiled(name, cl: Path, include: Path, *runner: str) -> tuple[bool, str]:
+        """Whether compile.py, run as the rule runs it, makes `name`.obj from `name`.c with `cl`, and what it said."""
+        (tmp_path / f"{name}.c").write_text("int f(void) { return 0; }\n")
+        (tmp_path / f"{name}.obj").unlink(missing_ok=True)
+        done = subprocess.run([sys.executable, str(TOOLS / "compile.py"), *runner, "--compiler", str(cl), "--include",
+                               str(include), "--config", "unused.json", "--output", f"{name}.obj",
+                               "--source", f"{name}.c", "--no-rename", "--", "/c", "/GL"], cwd=tmp_path,
+                              capture_output=True, text=True, errors="replace", timeout=300)
+        return done.returncode == 0 and (tmp_path / f"{name}.obj").is_file(), done.stdout + done.stderr
+
+    def linked(name, link: Path) -> int:
+        """tools/ltcg.py's link step on `name`.obj: 0 when it made the DLL."""
+        dll, mapf = f"{name}.dll", f"{name}.map"
+        return template_ltcg.link(dll, f"{name}.link.txt",
+                                  [str(link), *template_ltcg.LINK_FLAGS, f"/MAP:{mapf}", f"/OUT:{dll}", f"{name}.obj"])
+
+    if wibo is not None and wibo.is_file():  # (a compiler of the user's own: configure.py's --own)
+        cross = packs / "msvc2005/9.0"
+        if (cross / "Bin/x86_amd64/cl.exe").is_file():
+            made = True
+            ok, said = compiled("x", cross / "Bin/x86_amd64/cl.exe", cross / "Include", "--wrapper", str(wibo))
+            assert ok, said
+            if wine_bin:
+                monkeypatch.setenv("DECOMPNET_WINE", wine_bin)
+                monkeypatch.setenv("DECOMPNET_WINE_PREFIX", str(tmp_path / "prefix"))  # (the test's own: wine makes it)
+                assert linked("x", cross / "Bin/x86_amd64/link.exe") == 0
+    newer = packs / "msvc2015/14.16"
+    if wine_bin and (newer / "Bin/cl.exe").is_file():
+        made = True
+        monkeypatch.setenv("DECOMPNET_WINE", wine_bin)
+        monkeypatch.setenv("DECOMPNET_WINE_PREFIX", str(tmp_path / "prefix"))
+        ok, said = compiled("f", newer / "Bin/cl.exe", newer / "Include", "--wine")
+        assert ok, said
+        assert linked("f", newer / "Bin/link.exe") == 0
+    if not made:
+        pytest.skip("needs Visual C++ 2008's x86_amd64 cross compiler (the msvc2005 pack) with wibo, or Visual C++ "
+                    "2017 (the msvc2015 pack) with wine")
 
 
 # A program for the detection: C takes `this` in ESI (LTCG's choice) and one stack argument (ret 4); A loads ESI and
