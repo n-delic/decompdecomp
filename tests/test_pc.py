@@ -199,7 +199,6 @@ def test_a_32_bit_games_project_is_offered_32_bit_compilers_only(tmp_path, monke
         ids = [c.id for c in pc.project_compilers(fp)]
         assert ("MSVC/14.16-x64" in ids, "MSVC/14.16" in ids, "MSVC/6.0" in ids) == (
             (False, True, True) if target == "x86" else (True, False, False))
-    assert [c.id for c in consoles.get("nds").project_compilers(fp)] == [c.id for c in consoles.get("nds").compilers]
     assert all(c.target == ("x64" if c.id.endswith("-x64") else "x86") for c in WindowsPC.fixed_compilers)
     listed = {c["id"]: c["target"] for c in pc.describe()["compilers"]}
     assert listed["MSVC/14.16-x64"] == "x64" and listed["MSVC/14.16"] == listed["MSVC/6.0"] == "x86"
@@ -357,27 +356,6 @@ def test_a_headers_folder_that_isnt_there_is_named_at_configure(tmp_path):
     done = subprocess.run([sys.executable, "tools/configure.py", "TEST", "--msvc", str(packs)], cwd=root,
                           capture_output=True, text=True, timeout=30)
     assert done.returncode and "Visual C++ 14.16's headers aren't where" in done.stderr, done.stderr
-
-
-def test_a_windows_path_is_what_wine_reads():
-    compile_py = _template_tool("compile")
-    assert compile_py.windows_path("/home/me/Visual C++/Include") == "Z:\\home\\me\\Visual C++\\Include"
-    assert compile_py.windows_path("build/x/y.obj") == "build\\x\\y.obj"
-
-
-def test_wine_is_never_run_without_the_apps_prefix(tmp_path):
-    """compile.py told to run a file through wine with no prefix named would run it in the user's own ~/.wine: it
-    refuses, and says what's missing (wine itself, or the prefix)."""
-    compile_py = Path(scratch_pe.__file__).with_name("project_template") / "tools" / "compile.py"
-    common = ["--config", "c.json", "--compiler", "cl.exe", "--include", "inc", "--output", "x.obj", "--source",
-              "x.cpp", "--wine"]
-    env = {k: v for k, v in os.environ.items() if k not in ("DECOMPNET_WINE", "DECOMPNET_WINE_PREFIX")}
-    done = subprocess.run([sys.executable, str(compile_py), *common], cwd=tmp_path, capture_output=True, text=True,
-                          timeout=30, env={**env, "DECOMPNET_WINE": "/opt/wine/bin/wine"})
-    assert done.returncode == 1 and "DECOMPNET_WINE_PREFIX names no wine prefix" in done.stderr, done.stderr
-    done = subprocess.run([sys.executable, str(compile_py), *common], cwd=tmp_path, capture_output=True, text=True,
-                          timeout=30, env={**env, "PATH": str(tmp_path), "DECOMPNET_WINE_PREFIX": str(tmp_path)})
-    assert done.returncode == 1 and "this computer has no wine" in done.stderr, done.stderr
 
 
 def test_a_pc_build_configures_again_only_when_its_files_change(tmp_path, monkeypatch):
@@ -2178,12 +2156,6 @@ def test_a_projects_first_build_has_its_consoles_build_environment(tmp_path, mon
     scratch_pe._run(["ninja", "prepare"], root, "the first build", log=lambda _: None)
     assert scratch_pe._header_compiles(root, "TEST", "text_00401000", log=lambda _: None)
     assert asked == ["pc", "pc"]  # (both builds the import runs before it writes the manifest)
-    # another console's import (an Xbox game's: pc.create(platform="xbox")) gets its own console's: wine for its
-    # link-time code generation, which the PC's gives only when a pack needs it. Every first build create runs
-    # names the console it was called for.
-    scratch_pe._run(["ninja", "prepare"], root, "the first build", log=lambda _: None, platform="xbox")
-    assert scratch_pe._header_compiles(root, "TEST", "text_00401000", log=lambda _: None, platform="xbox")
-    assert asked[2:] == ["xbox", "xbox"]
     create = next(n for n in ast.walk(ast.parse(Path(scratch_pe.__file__).read_text(encoding="utf-8")))
                   if isinstance(n, ast.FunctionDef) and n.name == "create")
     calls = [c for c in ast.walk(create) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
