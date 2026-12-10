@@ -24,7 +24,7 @@ jobs:
       - name: Build and smoke test relocated portable EXE
         shell: pwsh
         run: packaging/windows/build.ps1 -PortableOnly
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: decompdecomp-windows-x64-portable
           path: dist/*-windows-x64-portable.zip
