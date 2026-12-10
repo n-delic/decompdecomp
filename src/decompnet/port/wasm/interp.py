@@ -366,6 +366,10 @@ def generate(game_h: str, fixed: list[str], hosts: list[Path], library_names=Non
     for m in IMPORT.finditer(game_h):
         name, ret, c, params = m.groups()
         vram = _vram(name, imports)
+        if vram is None:
+            ovl_m = re.fullmatch(r"func_([0-9A-Fa-f]{8})_ovl(?:_\w+)?", name)
+            if ovl_m:
+                vram = int(ovl_m.group(1), 16)
         lib = library_names.get(name, name)
         # Do not skip just because `vram in table`: overlays share VRAMs, and a renamed/aliased
         # import (e.g. `func_80121BDC_raw_slot_04`) still needs a `w2c_env_*` bridge when another

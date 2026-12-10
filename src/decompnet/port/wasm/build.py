@@ -740,8 +740,108 @@ def undeclared_libm_prototypes(source: str, header_text: str = "") -> str:
     return decls + source
 
 
+_OVL_CALL_RE = re.compile(r"(?<![.\w>])([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+
+
+def cross_overlay_targets(manifest: dict | None, code_offsets: dict | None) -> tuple[dict[str, int], dict[str, tuple[int, int]]]:
+    """Identify functions whose VRAM lies in an overlay region (overlapped by another `vram - rom_offset` segment).
+
+    Returns `(deltas, overlay_callees)` where `deltas[name] = vram - rom_offset` for every function with a known ROM
+    offset, and `overlay_callees[name] = (vram, delta)` for functions in an overlapping overlay region.
+    """
+    rom_offsets = (code_offsets or {}).get("offsets") or {}
+    layout = (manifest or {}).get("layout") or []
+    deltas: dict[str, int] = {}
+    meta: dict[str, tuple[int, int, int]] = {}
+    spans: dict[int, list[tuple[int, int]]] = {}
+    for entry in layout:
+        name = entry.get("name")
+        vram = entry.get("vram")
+        if not name or vram is None:
+            continue
+        ro = rom_offsets.get(name)
+        if ro is None:
+            ro = entry.get("rom") if entry.get("rom") is not None else entry.get("rom_offset")
+        if ro is None:
+            continue
+        size = max(int(entry.get("size") or 4), 4)
+        delta = int(vram) - int(ro)
+        deltas[name] = delta
+        meta[name] = (int(vram), delta, size)
+        spans.setdefault(delta, []).append((int(vram), int(vram) + size))
+    if len(spans) < 2:
+        return deltas, {}
+    seg_ranges = {d: (min(a for a, _ in xs), max(b for _, b in xs)) for d, xs in spans.items()}
+    overlay_deltas = {
+        d for d, (lo, hi) in seg_ranges.items()
+        if any(od != d and lo < ohi and olo < hi for od, (olo, ohi) in seg_ranges.items())
+    }
+    overlay_callees: dict[str, tuple[int, int]] = {
+        name: (vram, delta) for name, (vram, delta, _) in meta.items() if delta in overlay_deltas
+    }
+    return deltas, overlay_callees
+
+
+def guard_cross_overlay_calls(
+    caller: str,
+    source: str,
+    header_text: str,
+    deltas: dict[str, int],
+    overlay_callees: dict[str, tuple[int, int]],
+) -> str:
+    """Redirect direct calls from `caller` to an overlay function in a different `vram - rom_offset` segment.
+
+    When decompilation names a call target by VRAM and two overlays share that VRAM range (e.g. `runRacerTask` in one
+    overlay calling `spawnScaledHudSprite` from another overlay at `0x8011FDA0`), linking directly to the wrong
+    overlay's compiled C corrupts memory at runtime. Rewriting such calls to `func_<VRAM>_ovl_<caller>` routes them
+    through `interp.py`'s `port_mips_run(vram, ...)` bridge, which dispatches whichever overlay is actually loaded in
+    RAM. Non-call references (such as taking a function's address into a task pointer) are left untouched.
+    """
+    caller_delta = deltas.get(caller)
+    if caller_delta is None or not overlay_callees:
+        return source
+    clean = _C_COMMENT.sub(" ", source)
+    mismatched: list[tuple[str, int]] = []
+    for callee in sorted(set(_OVL_CALL_RE.findall(clean))):
+        if callee == caller or callee not in overlay_callees:
+            continue
+        tv, td = overlay_callees[callee]
+        if td != caller_delta:
+            mismatched.append((callee, tv))
+    if not mismatched:
+        return source
+    out = source
+    extra_decls: list[str] = []
+    for callee, tv in mismatched:
+        alias = f"func_{tv:08X}_ovl_{caller}"
+        pat = re.compile(rf"(?<![.\w>]){re.escape(callee)}(?=\s*\()")
+        # Replace direct calls and prototypes in source lines, skipping preprocessor `#define` lines.
+        lines = out.splitlines(keepends=True)
+        out = "".join(ln if re.match(r"^\s*#\s*define\b", ln) else pat.sub(alias, ln) for ln in lines)
+        # If the callee was declared only in the shared header (not in source), clone its prototype for the alias.
+        proto_re = re.compile(
+            rf"^[ \t]*(?:extern[ \t]+)?[A-Za-z_][\w\s\*]*\b{re.escape(alias)}\s*\([^;{{}}]*\)\s*;",
+            re.M,
+        )
+        if not proto_re.search(out):
+            hdr_proto = re.search(
+                rf"^[ \t]*((?:extern[ \t]+)?[A-Za-z_][\w\s\*]*\b){re.escape(callee)}(\s*\([^;{{}}]*\)\s*;)",
+                header_text,
+                re.M,
+            )
+            if hdr_proto:
+                extra_decls.append(f"{hdr_proto.group(1)}{alias}{hdr_proto.group(2)}")
+            else:
+                extra_decls.append(f"extern int {alias}();")
+    if extra_decls:
+        decls = "\n".join(extra_decls) + "\n"
+        m = re.search(r'^#include "common(_\w+)?\.h"[^\n]*\n', out, re.M)
+        out = (out[:m.end()] + decls + out[m.end():]) if m else (decls + out)
+    return out
+
+
 def gather(repo: Path, out: Path, leave_out=(), function_headers=None, *, ensure_host_import=False, manifest=None,
-           rewritten: dict | None = None) -> dict[str, Path]:
+           rewritten: dict | None = None, code_offsets: dict | None = None) -> dict[str, Path]:
     """The C the build compiles, in out/src (one file per function, the shared header included) and out/include.
     `leave_out`: more matched files to leave out than exclude.txt names (play.library). `function_headers`: the
     project's own {function: part} (play.function_headers), over the save's, which an older save lacks. Returns
@@ -764,6 +864,7 @@ def gather(repo: Path, out: Path, leave_out=(), function_headers=None, *, ensure
                     for folder in (progress / "include", port / "include") for h in folder.glob("*.h")}
     headers = set(header_texts)
     texts = own_functions(chosen, {name: kr_varargs(source.read_text(encoding="utf-8")) for name, source in chosen.items()})
+    ovl_deltas, ovl_callees = cross_overlay_targets(manifest, code_offsets)
     for name in chosen:
         text = texts[name]
         unit = units.get(name[:-2])
@@ -776,6 +877,7 @@ def gather(repo: Path, out: Path, leave_out=(), function_headers=None, *, ensure
         if header != "common.h":
             included_hdr = included_hdr + "\n" + header_texts.get("common.h", "")
         text = undeclared_libm_prototypes(text, included_hdr)
+        text = guard_cross_overlay_calls(name[:-2], text, included_hdr, ovl_deltas, ovl_callees)
         before = ido_c(text)
         after = big_endian_bitfields(before)
         if rewritten is not None and after != before:
@@ -1441,7 +1543,7 @@ def _build(repo: Path, *, console: str, log, steps, leave_out, universal: bool =
     leave_out = set(leave_out) | original
     rewritten: dict = {}
     sources = gather(repo, out, leave_out, function_headers, ensure_host_import=ensure_host_import, manifest=manifest,
-                     rewritten=rewritten)
+                     rewritten=rewritten, code_offsets=code_offsets)
     from . import bitfield_layout, fibers
     fiber_image = (Path(runtime_image) if runtime_image
                    else Path(code_offsets["image"]) if (code_offsets or {}).get("image")

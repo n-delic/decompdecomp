@@ -883,3 +883,72 @@ def test_import_sharing_vram_with_exported_overlay_still_gets_interp_bridge():
     assert counts["imports"] == 1
     assert "void w2c_env_func_80121BDC_raw_slot_04(struct w2c_env *e, u32 a0)" in text
     assert "port_mips_run(0x80121BDCu, r, f)" in text
+
+
+def test_cross_overlay_direct_calls_redirected_to_runtime_vram_bridge():
+    """Direct calls from one overlay (or base code) to a compiled function in a different `vram - rom_offset` overlay
+    segment must be redirected to `func_<VRAM>_ovl_<caller>` so interp.py routes them through port_mips_run(vram),
+    while same-overlay calls and address-of references remain untouched."""
+    from decompnet.port.wasm import build
+
+    manifest = {
+        "layout": [
+            {"name": "baseFunc", "vram": 0x80001000, "size": 0x40},
+            {"name": "runRacerTask", "vram": 0x80121DBC, "size": 0x200},
+            {"name": "sameOvlHelper", "vram": 0x80121000, "size": 0x40},
+            {"name": "spawnScaledHudSprite", "vram": 0x8011FDA0, "size": 0x60},
+            {"name": "otherOvlEntry", "vram": 0x80122000, "size": 0x100},
+        ]
+    }
+    code_offsets = {
+        "offsets": {
+            "baseFunc": 0x1C00,             # delta 0x7FFFF400 (non-overlapping base)
+            "runRacerTask": 0x76E6C,        # delta 0x800AAF50 (overlay A)
+            "sameOvlHelper": 0x760B0,       # delta 0x800AAF50 (overlay A)
+            "spawnScaledHudSprite": 0x852B0,  # delta 0x8009AAF0 (overlay B, overlaps A)
+            "otherOvlEntry": 0x87510,       # delta 0x8009AAF0 (overlay B)
+        }
+    }
+    deltas, ovl_callees = build.cross_overlay_targets(manifest, code_offsets)
+    assert "baseFunc" not in ovl_callees
+    assert "spawnScaledHudSprite" in ovl_callees
+    assert "runRacerTask" in ovl_callees
+
+    # Cross-overlay direct call is redirected; same-overlay call & base call stay direct.
+    src = (
+        '#include "common.h"\n'
+        "void spawnScaledHudSprite(void *, u16);\n"
+        "void sameOvlHelper(void);\n"
+        "void baseFunc(void);\n"
+        "void runRacerTask(void *obj) {\n"
+        "    baseFunc();\n"
+        "    sameOvlHelper();\n"
+        "    spawnScaledHudSprite(obj, 1);\n"
+        "}\n"
+    )
+    out = build.guard_cross_overlay_calls("runRacerTask", src, "", deltas, ovl_callees)
+    assert "void func_8011FDA0_ovl_runRacerTask(void *, u16);" in out
+    assert "func_8011FDA0_ovl_runRacerTask(obj, 1);" in out
+    assert "sameOvlHelper();" in out
+    assert "baseFunc();" in out
+
+    # Address-of references (e.g. sceneTask = spawnScaledHudSprite;) are NOT rewritten.
+    addr_src = (
+        '#include "common.h"\n'
+        "extern u8 spawnScaledHudSprite[];\n"
+        "void *baseFunc(void) { return spawnScaledHudSprite; }\n"
+    )
+    assert build.guard_cross_overlay_calls("baseFunc", addr_src, "", deltas, ovl_callees) == addr_src
+
+    # interp.generate emits a port_mips_run(0x8011FDA0u, ...) bridge for the _ovl_ import.
+    game_h = (
+        "/* export: 'spawnScaledHudSprite' */\n"
+        "void w2c_game_spawnScaledHudSprite(w2c_game*, u32, u32);\n"
+        "/* import: 'env' 'func_8011FDA0_ovl_runRacerTask' */\n"
+        "void w2c_env_func_8011FDA0_ovl_runRacerTask(struct w2c_env*, u32, u32);\n"
+    )
+    text, counts = interp.generate(game_h, ["spawnScaledHudSprite 0x8011FDA0 func"], [])
+    assert counts["imports"] == 1
+    assert "void w2c_env_func_8011FDA0_ovl_runRacerTask(struct w2c_env *e, u32 a0, u32 a1)" in text
+    assert "port_mips_run(0x8011FDA0u, r, f)" in text
+
