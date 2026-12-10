@@ -383,6 +383,43 @@ def test_an_omp_nobody_signed_in_to_stops_and_says_so(tmp_path, monkeypatch, cha
     assert s.signed_out and "isn't signed in" in s.error and "omp login" in s.error
 
 
+def test_why_a_helper_stopped_is_read_before_it_is_judged(tmp_path, monkeypatch):
+    """omp says it isn't signed in on stderr and exits at once. The stderr reader is its own thread: when it is
+    slow (a busy machine), the line must still reach the sign-in check, or the helper is retried as if it had
+    failed for some other reason. Here a slow reader makes that race happen every time."""
+    manager = agents.Manager(RomNetwork(tmp_path / "app.db", tmp_path), tmp_path, "http://127.0.0.1:9/mcp")
+    code = "import sys; print('No default model selected. Use /login, set an API key environment variable'," \
+           " file=sys.stderr); raise SystemExit(1)"
+    monkeypatch.setattr(manager, "_command",
+                        lambda s, token, workdir: ([sys.executable, "-c", code], dict(os.environ), ""))
+    clean = ohmy.OhMyPi.clean_stderr
+
+    def slow_clean(self, line):
+        time.sleep(0.5)
+        return clean(self, line)
+    monkeypatch.setattr(ohmy.OhMyPi, "clean_stderr", slow_clean)
+    s = agents.Session("omp-1", "omp", "Oh My Pi #1", "game", "omp-1", {})
+    assert manager._run_cli(s, "token", tmp_path) is False
+    assert s.signed_out and "isn't signed in" in s.error
+
+
+def test_a_process_left_holding_stderr_does_not_hold_up_the_helper(tmp_path, monkeypatch):
+    """A process the helper started can outlive it with stderr still open (opencode 2's `opencode serve --service`
+    does). The wait for the last of stderr gives up after STDERR_WAIT, and what was read by then still counts."""
+    manager = agents.Manager(RomNetwork(tmp_path / "app.db", tmp_path), tmp_path, "http://127.0.0.1:9/mcp")
+    code = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)'], " \
+           "stdout=subprocess.DEVNULL); print('No default model selected. Use /login', file=sys.stderr); " \
+           "raise SystemExit(1)"
+    monkeypatch.setattr(manager, "_command",
+                        lambda s, token, workdir: ([sys.executable, "-c", code], dict(os.environ), ""))
+    monkeypatch.setattr(agents, "STDERR_WAIT", 0.5)
+    s = agents.Session("omp-1", "omp", "Oh My Pi #1", "game", "omp-1", {})
+    started = time.monotonic()
+    assert manager._run_cli(s, "token", tmp_path) is False
+    assert time.monotonic() - started < 2.5  # not the 3 seconds the leftover process holds stderr open
+    assert s.signed_out and "isn't signed in" in s.error
+
+
 def test_opencode_2_starts_and_its_quota_error_says_so(tmp_path, monkeypatch):
     """opencode 2.0 takes `--log-level error` only, earlier versions `ERROR` only, and either stops the other at once
     (an `InvalidValue` stack trace, shown with "run opencode auth login" though the user was signed in). The command
