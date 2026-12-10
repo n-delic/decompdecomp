@@ -367,7 +367,10 @@ def generate(game_h: str, fixed: list[str], hosts: list[Path], library_names=Non
         name, ret, c, params = m.groups()
         vram = _vram(name, imports)
         lib = library_names.get(name, name)
-        if (vram is None or vram in table or c in defined or _demangle(c[len("w2c_env_"):]) in hosted
+        # Do not skip just because `vram in table`: overlays share VRAMs, and a renamed/aliased
+        # import (e.g. `func_80121BDC_raw_slot_04`) still needs a `w2c_env_*` bridge when another
+        # function already claimed `table[vram]`, otherwise `stubs.py` replaces it with a no-op stub.
+        if (vram is None or c in defined or _demangle(c[len("w2c_env_"):]) in hosted
                 or lib in hosted or name in left_out or lib in left_out or replaced(lib) or replaced(name)):
             continue
         types = _types(params)

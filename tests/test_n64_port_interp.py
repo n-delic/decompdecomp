@@ -863,3 +863,23 @@ def test_function_table_emits_rom_words_for_overlay_guard(tmp_path):
         code_offsets={"image": str(rom), "offsets": {"spawnScaledHudSprite": 0x200}},
     )
     assert "{0x8011FDA0u, 0x27BDFFD8u, 0xAFBF0024u, (void *)port_v_w2c_game_spawnScaledHudSprite}" in text
+
+
+def test_import_sharing_vram_with_exported_overlay_still_gets_interp_bridge():
+    """An unresolved import whose VRAM collides with an exported overlay function must still get a
+    port_mips_run bridge instead of being skipped (which would leave stubs.py to emit a no-op stub)."""
+    game_h = (
+        "/* export: 'refreshCounterDisplay' */\n"
+        "void w2c_game_refreshCounterDisplay(w2c_game*, u32);\n"
+        "/* import: 'env' 'func_80121BDC_raw_slot_04' */\n"
+        "void w2c_env_func_80121BDC_raw_slot_04(struct w2c_env*, u32);\n"
+    )
+    fixed = [
+        "refreshCounterDisplay 0x80121BDC func",
+        "func_80121BDC_raw_slot_04 0x80121BDC func",
+    ]
+    text, counts = interp.generate(game_h, fixed, [])
+    assert counts["game"] == 1
+    assert counts["imports"] == 1
+    assert "void w2c_env_func_80121BDC_raw_slot_04(struct w2c_env *e, u32 a0)" in text
+    assert "port_mips_run(0x80121BDCu, r, f)" in text
