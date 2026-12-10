@@ -2998,6 +2998,103 @@ def test_each_pc_source_file_can_have_its_own_visual_cpp(tmp_path):
     assert first not in scratch_pe.file_compilers(root, "game")
 
 
+# twelve steps of 0x10 bytes, each a function of 9 padded with nops. A project whose game's debug information named
+# its files has them as APART_FILES says: game.cpp's at 0x401000 and 0x401040, lib.cpp's at 0x401010, 0x401030 and
+# 0x401060 between and after them (the linker placed them there), and a file of the five neighbours from 0x401070;
+# the code at 0x401020 and 0x401050 is in no file yet (the first analysis found no function there)
+STEP = FRAME_RET.ljust(0x10, b"\x90")
+APART = STEP * 12
+APART_ROWS = [_row(TEXT + 0x10 * k, TEXT + 9 + 0x10 * k) for k in range(12)]
+APART_FILES = {"game": (0x401000, 0x401040), "lib": (0x401010, 0x401030, 0x401060),
+               "text_00401070": (0x401070, 0x401080, 0x401090, 0x4010A0, 0x4010B0)}
+
+
+def _replace_json(path: Path, data) -> None:
+    """Write a JSON file whole in one step: the app's indexer (a thread _registered starts) may be reading it."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data))
+    os.replace(tmp, path)
+
+
+def _apart(root: Path) -> Path:
+    """A PC project of APART (_project) with APART_FILES for its source files, and its objects delinked for them."""
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    one = {fns[0]["addr"]: fns[0] for fns in info["units"].values()}
+    info["units"] = {unit: [one[addr] for addr in addrs] for unit, addrs in APART_FILES.items()}
+    _replace_json(path, info)
+    for unit in APART_FILES:
+        (root / "src" / "auto" / f"{unit}.cpp").write_text('#include "common.h"\n')
+    _delink(root)
+    return root
+
+
+def test_a_source_files_code_in_several_places_is_several_spans(tmp_path, monkeypatch):
+    """Where the game's debug information names a source file's functions wherever the linker placed them, other
+    files' between, the file's code is a span per stretch of it, not one from its first function to its last: the
+    compiler set for an address range, _file_of and the compiler map go by where each file's code is (game.cpp's one
+    span took lib.cpp's in, and its compiler with it). A file of neighbouring functions the linker pads stays one
+    span; without the program to read the padding in, each is one."""
+    from decompnet.app.forkengine import ForkEngine
+
+    net, root = _registered(tmp_path, monkeypatch, APART, APART_ROWS)
+    _apart(root)
+    scratch_pe.compilers_file(root, "game").write_text("{}")
+    pc = consoles.get("pc")
+    fp = net.forks.get("p")[1]
+    game, lib, whole = ("src/auto/game.cpp", "src/auto/lib.cpp", "src/auto/text_00401070.cpp")
+    code = lambda *addrs: [(a, a + 0x10) for a in addrs]  # noqa: E731  (analyse takes each function's nops in)
+    apart = {game: code(0x401000, 0x401040), lib: code(0x401010, 0x401030, 0x401060), whole: [(0x401070, 0x4010B9)]}
+    assert pc.file_ranges(fp) == apart
+    switched = []
+    monkeypatch.setattr(ForkEngine, "set_file_compiler_by_hand",
+                        lambda self, slug, source, compiler: switched.append(source))
+    assert net.forks.set_compiler_ranges("p", [[0x401030, 0x401040]], "MSVC/7.1") == "1 source file built with Visual C++ 7.1."
+    assert switched == [lib]
+    assert net.filecompilers._file_of("p", 0x401030) == lib and net.filecompilers._file_of("p", 0x401020) is None
+    assert sorted(net.filecompilers.build("p").of) == [0x401000, 0x401010, 0x401030, 0x401040, 0x401060, 0x401070]
+    assert "3 source files, 0 of them with another compiler." in net.compiler_map_text("p")
+    # the last file's functions as the linker pads them: 9 bytes each, 7 of nops before the next (APART's bytes)
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    for fn in info["units"]["text_00401070"]:
+        fn["size"] = len(FRAME_RET)
+    _replace_json(path, info)
+    padded = [(0x401070 + 0x10 * k, 0x401070 + 0x10 * k + len(FRAME_RET)) for k in range(5)]
+    assert pc.file_ranges(fp)[whole] == [(0x401070, 0x4010B9)]  # one file: the nops between are its linker's padding
+    (root / "orig" / "game.exe").unlink()
+    assert pc.file_ranges(fp) == {**apart, whole: padded}  # no copy to read them in: every gap ends a span
+
+
+def test_a_small_function_of_another_file_between_two_functions_ends_a_span():
+    """Six bytes of another file's code between two of game.cpp's functions, before an aligned start: by its size
+    the gap could be the linker's padding (under 16 bytes, up to an aligned start), and units() reads what's in it."""
+    F = scratch_pe.Function
+    code = FRAME_RET + bytes.fromhex("ff2500000000") + b"\x90" + STEP * 4
+    files = {"game": [F(0x401000, len(FRAME_RET), "_a"), F(0x401010, len(FRAME_RET), "_b")], "crt": [F(0x401009, 6, "_c")],
+             "text_00401020": [F(0x401020 + 0x10 * k, len(FRAME_RET), f"_{k}") for k in range(4)]}
+    spans = scratch_pe.unit_spans(files, {"": scratch_pe.read_pe(_tiny_exe(code))})
+    assert spans == {"game": [(0x401000, 0x401009), (0x401010, 0x401019)], "crt": [(0x401009, 0x40100F)],
+                     "text_00401020": [(0x401020, 0x401059)]}
+
+
+def test_a_reimport_puts_a_new_function_in_the_file_whose_code_is_around_it(tmp_path):
+    """Reimport on a project whose files' functions the linker placed apart: a function the new analysis finds
+    between two of lib.cpp's goes to lib.cpp (it went to game.cpp, whose span ran from its first function to its last
+    over lib.cpp's), one between a function of game.cpp's and one of lib.cpp's gets a file of its own, and the game
+    still rebuilds byte for byte."""
+    root = _apart(_project(tmp_path, APART, APART_ROWS))
+    assert scratch_pe.reanalyse_program(root, "game", {"": APART_ROWS}) == (
+        "12 functions (it had 10), 2 of them new or with another extent, 1 new source files; its 0 matched functions kept")
+    units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]
+    assert {u: [fn["addr"] for fn in fns] for u, fns in units.items()} == {
+        "game": [0x401000, 0x401040], "lib": [0x401010, 0x401020, 0x401030, 0x401060], "text_00401050": [0x401050],
+        "text_00401070": [0x401070, 0x401080, 0x401090, 0x4010A0, 0x4010B0]}
+    assert (root / "src" / "auto" / "text_00401050.cpp").is_file()
+    _delink(root)
+    assert scratch_pe.check_code(root, "game", log=lambda *_: None)["identical"]
+
+
 # a function that calls an import through its thunk, the thunks (RtlUnwind's, closesocket's), then a function that
 # calls the second thunk; the import address table's slots are at the end of the code
 SLOTS = {0x401F00: "RtlUnwind", 0x401F04: "closesocket"}
@@ -3974,6 +4071,130 @@ def test_the_survey_confirms_another_visual_cpp_and_its_neighbouring_file_applie
     assert "1 functions confirmed in 3 files" in text and "#1 0x401020-0x401030 Visual C++ 7.1: confirmed by" in text
     answer = net.compiler_answer("p")
     assert answer["checks"][0]["status"] == "confirmed" and answer["survey"]["confirmed"] == 1
+
+
+def test_a_functions_brief_says_when_the_map_says_its_file_looks_built_by_another_compiler(tmp_path, monkeypatch):
+    """get_function's line from the compiler map: a file between two the survey confirmed built with 7.1 looks built
+    by it too, and its functions' briefs say so (the map is asked at the span the function is in); one in a file the
+    map doesn't doubt says nothing."""
+    net, root, switched = _file_compiler_project(tmp_path, monkeypatch,
+                                                 {**_only_with("00401020"), **_only_with("00401040")})
+    with net.store.tx() as db:
+        db.execute("UPDATE functions SET best_source='int f(void);' WHERE project_id=?", (net.project_row("p")["id"],))
+    assert net.filecompilers.survey("p")["confirmed"] == 2
+    source = "src/auto/text_00401030.cpp"
+    assert net.filecompilers.brief("p", net._function("_func_00401030", "p"), source) == [
+        f"The compiler map says {source} looks built by Visual C++ 7.1: if it won't match, "
+        'try_compiler("_func_00401030", "MSVC/7.1").']
+    assert net.filecompilers.brief("p", net._function("_func_00401000", "p"), "src/auto/text_00401000.cpp") == []
+
+
+def test_a_file_with_code_in_two_places_is_not_its_own_neighbour_in_a_range_check():
+    """A range check walks out from its file over the files around it (Console.file_ranges, a span per stretch of a
+    file's code): the file's own other stretch is no neighbour confirming it, so game.cpp's judge confirmation and
+    lib.cpp's neutral verdict leave the check waiting, not confirmed over lib.cpp."""
+    from types import SimpleNamespace
+
+    from decompnet.app.filecompilers import FileCompilers
+
+    files = [(0x401000, 0x401010, "game.cpp", "MSVC/6.0"), (0x401010, 0x401020, "lib.cpp", "MSVC/6.0"),
+             (0x401020, 0x401030, "game.cpp", "MSVC/6.0")]
+    verdicts, done = {"game.cpp": "confirmed", "lib.cpp": "neutral"}, {}
+    fake = SimpleNamespace(_files=lambda slug: files, verdict=lambda slug, source, tc: verdicts[source],
+                           _wait=lambda slug, c, said: done.update(status="waiting"),
+                           _save=lambda slug, c, said, *_: done.update(status=c["status"]),
+                           _finish=lambda slug, c, status, start, end: done.update(status=status))
+    check = {"origin": "game.cpp", "spans": [[0x401000, 0x401010]], "toolchain": "MSVC/7.1", "evidence": {},
+             "tasks": []}
+    FileCompilers._weigh(fake, "p", check)
+    assert done == {"status": "waiting"}
+
+
+def _map_files(confirmed: dict[str, str]):
+    """A FileCompilers with game.cpp's code in two places, lib.cpp's between, and end.cpp after (Visual C++ 6.0 all),
+    and the judge's confirmations `confirmed` ({function: compiler}) for its map."""
+    from types import SimpleNamespace
+
+    from decompnet.app.filecompilers import FileCompilers
+
+    files = [(0x401000, 0x401010, "game.cpp", "MSVC/6.0"), (0x401010, 0x401020, "lib.cpp", "MSVC/6.0"),
+             (0x401020, 0x401030, "game.cpp", "MSVC/6.0"), (0x401030, 0x401040, "end.cpp", "MSVC/6.0")]
+    rows = {"game.cpp": [{"name": "_a", "vram": 0x401000, "status": "open"},
+                         {"name": "_b", "vram": 0x401020, "status": "open"}],
+            "lib.cpp": [{"name": "_l", "vram": 0x401010, "status": "open"}],
+            "end.cpp": [{"name": "_e", "vram": 0x401030, "status": "open"}]}
+    net = SimpleNamespace(project_row=lambda slug: {}, cfg=lambda proj: {"file_survey": {"confirmed": confirmed}})
+    files_of = SimpleNamespace(net=net, _files=lambda slug: files, _rows_by_file=lambda proj: rows)
+    files_of._items = lambda slug: FileCompilers._items(files_of, slug)
+    files_of.build = lambda slug, items=None: FileCompilers.build(files_of, slug, items)
+    return FileCompilers, files_of
+
+
+def test_a_files_judge_evidence_is_where_its_function_is_not_at_each_of_its_stretches():
+    """The compiler map takes the judge's evidence for a stretch of a file's code from the functions in it: game.cpp's
+    7.1 confirmation is where _a is, not at its second stretch too, where with lib.cpp between them it made lib.cpp
+    look built by 7.1 on evidence that was never its own."""
+    FileCompilers, files_of = _map_files({"_a": "MSVC/7.1"})
+    assert [said for *_, said in FileCompilers._items(files_of, "p")] == ["MSVC/7.1", None, None, None]
+    assert files_of.build("p").of[0x401010][0] == "MSVC/6.0"
+
+
+def test_a_run_of_the_map_counts_a_file_with_code_in_several_places_once():
+    """A run of the map over both of game.cpp's stretches and lib.cpp's between is 2 source files, 1 of them confirmed
+    by the judge (the map's own counts are of stretches: 3, and 2 confirmed)."""
+    FileCompilers, files_of = _map_files({"_a": "MSVC/7.1", "_b": "MSVC/7.1"})
+    ((run, files_in, sure),) = FileCompilers.elsewhere(files_of, "p")
+    assert (run.start, run.end, run.label[0]) == (0x401000, 0x401030, "MSVC/7.1")
+    assert (files_in, sure) == (2, 1) and (run.functions, run.confirmed) == (3, 2)
+
+
+def test_a_function_suggests_its_compiler_for_its_own_stretch_of_its_file():
+    """suggest(function=...) without ranges: the stretch of the function's file it's in, not every stretch of the
+    file, which a confirmed check widened into one range over lib.cpp between them; a function in none of its file's
+    code is refused, not suggested for the whole project."""
+    from types import SimpleNamespace
+
+    from decompnet.network import NetworkError
+
+    FileCompilers, files_of = _map_files({})
+    found = {"_b": {"vram": 0x401020}, "_x": {"vram": None}}
+    files_of.net.forks = SimpleNamespace(_fn=lambda slug, name: found[name], _meta=lambda fn: {"source": "game.cpp"})
+    assert FileCompilers._function_spans(files_of, "p", "_b") == [[0x401020, 0x401030]]
+    with pytest.raises(NetworkError, match="_x isn't in any of game.cpp's code"):
+        FileCompilers._function_spans(files_of, "p", "_x")
+
+
+def test_a_range_check_starts_at_the_stretch_of_its_file_it_is_about():
+    """A check on game.cpp's second stretch walks out from there: end.cpp after it confirms it, with game.cpp's own
+    confirmation, though lib.cpp before it is unknown (from game.cpp's first stretch, the walk stopped at lib.cpp)."""
+    from types import SimpleNamespace
+
+    from decompnet.app.filecompilers import FileCompilers
+
+    files = [(0x401000, 0x401010, "game.cpp", "MSVC/6.0"), (0x401010, 0x401020, "lib.cpp", "MSVC/6.0"),
+             (0x401020, 0x401030, "game.cpp", "MSVC/6.0"), (0x401030, 0x401040, "end.cpp", "MSVC/6.0")]
+    verdicts, done = {"game.cpp": "confirmed", "lib.cpp": "unknown", "end.cpp": "confirmed"}, {}
+    fake = SimpleNamespace(_files=lambda slug: files, verdict=lambda slug, source, tc: verdicts[source],
+                           _wait=lambda slug, c, said: done.update(status="waiting"),
+                           _save=lambda slug, c, said, *_: done.update(status=c["status"]),
+                           _finish=lambda slug, c, status, start, end: done.update(status=status, range=(start, end)))
+    check = {"origin": "game.cpp", "spans": [[0x401020, 0x401030]], "toolchain": "MSVC/7.1", "evidence": {},
+             "tasks": []}
+    FileCompilers._weigh(fake, "p", check)
+    assert done == {"status": "confirmed", "range": (0x401020, 0x401040)}
+
+
+def test_a_program_whose_headers_are_cut_short_leaves_its_files_ranges_without_its_padding(tmp_path, monkeypatch):
+    """file_ranges reads each program for the linker's padding; one too short to move to its base (rebase reads its
+    headers with struct) is read as no copy: every gap ends a span, and no struct.error."""
+    import struct
+
+    root = _apart(_project(tmp_path, APART, APART_ROWS))
+    monkeypatch.setattr(scratch_pe, "program", lambda *a: (_ for _ in ()).throw(struct.error("cut short")))
+    code = lambda *addrs: [(a, a + 0x10) for a in addrs]  # noqa: E731
+    assert scratch_pe.file_ranges(root, "game") == {
+        "src/auto/game.cpp": code(0x401000, 0x401040), "src/auto/lib.cpp": code(0x401010, 0x401030, 0x401060),
+        "src/auto/text_00401070.cpp": [(0x401070, 0x4010B9)]}
 
 
 def test_a_suggested_file_compiler_both_neighbours_refute_is_a_quirk(tmp_path, monkeypatch):
