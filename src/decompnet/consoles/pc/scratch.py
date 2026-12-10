@@ -57,6 +57,7 @@ from decompnet.hostenv import NO_WINDOW
 from ... import kits, toolchains, wine
 from ...arch import x86 as x86_arch
 from ...forks.project import ForkError, ForkProject, mark_ninja_stale
+from ...kits.visualcpp import VC14_BUILDS, VISUAL_STUDIO, product_name, rich_version
 from . import debuginfo
 
 UNIT_BYTES = 0x1000
@@ -84,18 +85,9 @@ RICH_COMPILERS = (
     ("12.0", (0xE0, 0xE1, 0xF2, 0xF3), (*range(0xE4, 0xEB), *range(0xF6, 0xFD))),
     ("14", (0x104, 0x105), range(0x108, 0x10F)),  # 2015 and every version since: the build says which
 )
-# Visual C++ 2015 to 2026 share their tools' ids: the first build of each (comp_id.txt)
-VC14_BUILDS = ((35503, "14.5"), (30401, "14.3"), (27508, "14.2"), (25017, "14.1"), (0, "14.0"))
-VISUAL_STUDIO = {"2.0": "2.0", "4.0": "4.0", "4.1": "4.1", "4.2": "4.2", "5.0": "5.0", "6.0": "6.0", "7.0": ".NET 2002", "7.1": ".NET 2003", "8.0": "2005", "9.0": "2008", "10.0": "2010",
-                 "11.0": "2012", "12.0": "2013", "14.0": "2015", "14.1": "2017", "14.2": "2019", "14.3": "2022",
-                 "14.4": "2022", "14.5": "2026"}
-# the release each common build is (comp_id.txt), so the import says "2008 SP1": each update generates other code
-RELEASES = {("6.0", 8447): "SP3", ("6.0", 8799): "SP4", ("6.0", 8966): "SP5", ("6.0", 9044): "SP5 Processor Pack",
-            ("6.0", 9782): "SP6", ("7.1", 6030): "SP1", ("9.0", 30729): "SP1", ("10.0", 40219): "SP1",
-            ("11.0", 51106): "Update 1", ("11.0", 60315): "Update 2", ("11.0", 60610): "Update 3",
-            ("11.0", 61030): "Update 4", ("12.0", 30501): "Update 2", ("12.0", 30723): "Update 3",
-            ("12.0", 31101): "Update 4", ("12.0", 40629): "Update 5", ("14.0", 23506): "Update 1",
-            ("14.0", 23918): "Update 2", ("14.0", 24210): "Update 3", ("14.0", 24215): "Update 3.1"}
+# What a version and build number name (VISUAL_STUDIO, RELEASES: "9.0", 30729 is 2008 SP1), and a copy's c2.dll build
+# in those terms (rich_version), is in kits/visualcpp.py: a game's compiler and a copy of the user's own are named by
+# the same tables
 # The compiler packs' Visual C++ (consoles/pc MSVC_VERSIONS) by the version and build the Rich header names: each update
 # generates other code, so a game builds with its own build's. 2005's RTM and SP1 are both build 50727 (the Rich
 # header keeps no more of the version), so an import takes SP1; RTM ("8.0") is chosen by file, with try_compiler.
@@ -462,11 +454,9 @@ class Build:
         """Its name, release and build: "Visual C++ 2008 SP1 (9.0, build 30729)"."""
         if self.version is None:
             return "a compiler it doesn't name"
-        year = VISUAL_STUDIO[self.version]
-        release = RELEASES.get((self.version, self.build))
-        detail = [self.version] if year != self.version else []
+        detail = [self.version] if VISUAL_STUDIO[self.version] != self.version else []
         detail.append(f"build {self.build}" if self.build else "by its linker's version")
-        return f"Visual C++ {year}{' ' + release if release else ''} ({', '.join(detail)})"
+        return f"{product_name(self.version, self.build)} ({', '.join(detail)})"
 
     @property
     def packed(self) -> bool:
@@ -588,22 +578,6 @@ def _nearest(version: str, builds: dict = RICH_BUILDS) -> tuple[str, int]:
     """The key of `builds` (RICH_BUILDS: the packs' 32-bit compilers) nearest a Visual C++ by year (a tie: the newer),
     its newest build."""
     return min(builds, key=lambda vb: (abs(_year(vb[0]) - _year(version)), -_year(vb[0]), -vb[1]))
-
-
-def rich_version(build: str) -> tuple[str, int]:
-    """The Rich header's version and build number of a compiler's c2.dll file version, which is cl.exe's (Visual C++
-    6.0's is 12.0.8168, .NET 2003's 13.10.3077, 2008's 15.0.30729, 2017's 19.16.27023): ("6.0", 8168), ("7.1", 3077),
-    ("9.0", 30729), ("14.1", 27023), 2015 and newer by their build as the Rich header's are (VC14_BUILDS)."""
-    major, minor, number = (int(part) for part in build.split(".")[:3])
-    if major >= 19:
-        return next(v for first, v in VC14_BUILDS if number >= first), number
-    if major == 13:
-        return ("7.1" if minor else "7.0"), number
-    if major == 9:  # Visual C++ 2.x (32-bit); 1.x (cl 8, 16-bit) has none
-        return "2.0", number
-    if major == 10:  # 4.0, 4.1, 4.2: cl 10.00, 10.10, 10.20
-        return f"4.{min(minor // 10, 2)}", number
-    return ("5.0" if major == 11 else f"{major - 6}.0"), number
 
 
 def own_copy(version: str | None, number: int | None, target: str) -> kits.OwnCompiler | None:

@@ -189,7 +189,7 @@ def test_an_x64_only_copy_is_offered_and_verified_on_any_platform(tmp_path, monk
     kit = kits.get("visualcpp")
     x64 = [c for c in kit.compilers(copy.resolve()) if c.version.endswith("-x64")]
     assert len(x64) == 1 and x64[0].build == "15.0.30729.1"  # offered, not refused
-    assert kit.verify(copy.resolve()) == "Visual C++ 15.0.30729.1"  # the build name, no platform/runner reason
+    assert kit.verify(copy.resolve()) == "Visual C++ 2008 SP1 (15.0.30729.1)"  # no platform/runner reason
 
 
 @pytest.mark.parametrize("here", ["linux", "win32"])
@@ -200,13 +200,13 @@ def test_setup_says_when_a_copy_has_no_64_bit_compiler(tmp_path, monkeypatch, he
     kit = kits.get("visualcpp")
     x86_only = make_vc(tmp_path / "vs2005", "14.0.50727.42", "VC/bin")
     said = kit.verify(x86_only)
-    assert said.startswith("Visual C++ 14.0.50727.42; it has no 64-bit compiler")
+    assert said.startswith("Visual C++ 2005 (14.0.50727.42); it has no 64-bit compiler")
     assert "64-bit games can't use it" in said
     assert "bin/x86_amd64" in said and "wibo" not in said and "wine" not in said
     for x64 in ("VC/bin/x86_amd64", "VC/bin/amd64"):  # (the same copy with its x64 compilers: nothing to say)
         both = make_vc(tmp_path / x64.replace("/", "-"), "14.0.50727.42", "VC/bin")
         make_vc(both.parent, "14.0.50727.42", x64)
-        assert kit.verify(both) == "Visual C++ 14.0.50727.42"
+        assert kit.verify(both) == "Visual C++ 2005 (14.0.50727.42)"
     unread = make_vc(tmp_path / "vs2005-unread", "14.0.50727.42", "VC/bin")  # (an x64 c2.dll with no version:
     (unread / "bin" / "x86_amd64").mkdir()  # compilers() can't read it, so no 64-bit compiler, and Setup says why)
     (unread / "bin" / "x86_amd64" / "cl.exe").write_bytes(b"")
@@ -216,7 +216,31 @@ def test_setup_says_when_a_copy_has_no_64_bit_compiler(tmp_path, monkeypatch, he
     assert "its 64-bit compiler (bin/x86_amd64) has a c2.dll with no version resource" in said
     assert "64-bit games can't use it" in said
     vc6 = make_vc(tmp_path / "vs6", "12.0.8168.0", "VC98/bin")  # (before 2005 Microsoft had no 64-bit compiler)
-    assert kit.verify(vc6) == "Visual C++ 12.0.8168.0"
+    assert kit.verify(vc6) == "Visual C++ 6.0 (12.0.8168.0)"
+
+
+@pytest.mark.parametrize("layout,c2,version,product", [
+    ("MSVC20/BIN", "9.0.2196.0", "own-9.0.2196", "Visual C++ 2.0"),  # 2.0 (c2.dll 9.x is 2.0's, as 9.0 is 2008's)
+    ("VC98/bin", "12.0.8168.0", "own-12.0.8168", "Visual C++ 6.0"),  # 6.0
+    ("VC/bin", "14.0.50727.42", "own-14.0.50727", "Visual C++ 2005"),  # 2005, its 32-bit compiler
+    ("VC/bin/x86_amd64", "14.0.50727.42", "own-14.0.50727-x64", "Visual C++ 2005"),  # 2005, its 64-bit one
+    ("VC/bin", "14.0.50727.762", "own-14.0.50727", "Visual C++ 2005 SP1"),  # 2005 SP1: its revision says so
+    ("VC/bin", "14.0.50727.4035", "own-14.0.50727", "Visual C++ 2005 SP1"),  # a hotfix of SP1: a later revision
+    ("VC/bin", "15.0.30729.1", "own-15.0.30729", "Visual C++ 2008 SP1"),  # 2008 SP1
+    ("VC/Tools/MSVC/14.16.27023/bin/Hostx86/x86", "19.16.27023.0", "own-19.16.27023", "Visual C++ 2017")])  # 2017
+def test_a_copy_of_the_users_own_is_named_by_its_visual_cpp_product(tmp_path, layout, c2, version, product):
+    """A copy given in Setup was named by its code generator's file version ("your Visual C++ 14.0.50727.42", "your
+    Visual C++ 15.0.21022.8"): nobody calls a 2005 "14.0", and beside the import's "Visual C++ 2005 (8.0, build
+    50727)" it read as another compiler, or as if only newer ones were found (a user listing their 2005, 2008 and
+    2017 copies read the list as "only modern compilers"). It is named as the import names a game's compiler, with
+    its exact build; and 2005's service pack, which no Rich header tells from its RTM, by the copy's own revision
+    (a hotfix of SP1 has a later revision than 762, and is SP1 too).
+    The id stays, as projects' manifests and tools/configure.py --own store it."""
+    copy = make_vc(tmp_path / "vs", c2, layout)
+    [own] = kits.get("visualcpp").compilers(copy)
+    assert own.version == version and own.build == c2
+    assert own.name == f"your {product} ({c2}{', 64-bit' if version.endswith('-x64') else ''})"
+    assert kits.get("visualcpp").verify(copy).startswith(f"{product} ({c2})")  # Setup's sentence for the copy
 
 
 def _pc_compile_module():
@@ -319,7 +343,7 @@ def test_a_2017_copy_finds_the_windows_sdk_beside_it_and_says_when_it_cant(tmp_p
     [own] = kit.compilers(copy)
     assert own.includes[1:] == (inc / "ucrt", inc / "um", inc / "shared")
     said = kit.verify(copy)  # (only Hostx86/x86: Setup also says it has no 64-bit compiler)
-    assert said.startswith("Visual C++ 19.16.27023.0; it has no 64-bit compiler") and "Windows SDK" not in said
+    assert said.startswith("Visual C++ 2017 (19.16.27023.0); it has no 64-bit compiler") and "Windows SDK" not in said
 
 
 def test_setup_lists_every_kit_a_console_takes():
@@ -600,7 +624,7 @@ def test_a_2005_to_2013_copy_with_both_x64_compilers_takes_the_cross_one_wibo_ru
         assert own.exe == copy / "bin" / kept / "cl.exe" and own.runner == ("wine" if kept == "amd64" else "wibo")
         # (an x64-only copy: its build and Setup's line read the folder compilers() takes)
         assert kits.get("visualcpp").build(copy) == "15.0.30729.1"
-        assert kits.get("visualcpp").verify(copy).startswith("Visual C++ 15.0.30729.1")
+        assert kits.get("visualcpp").verify(copy).startswith("Visual C++ 2008 SP1 (15.0.30729.1)")
 
 
 def test_setup_names_the_other_toolsets_of_a_visual_studio(tmp_path, monkeypatch):

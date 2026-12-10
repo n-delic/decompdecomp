@@ -126,7 +126,8 @@ class WindowsPC(Console):
         """With the pack each Visual C++ version's games build with (by what the Rich header or the linker names; "":
         none), and where 2015 and newer's builds start, for the drop zone (home.js pcPack): no numbers of its own. A
         64-bit game's pack is `pack_x64`, whichever version built it (the packs have one 64-bit compiler)."""
-        from .scratch import MSVC_DEFAULT, VC14_BUILDS, VISUAL_STUDIO, X64_DEFAULT, X86, Build, compiler_pack
+        from ...kits.visualcpp import VC14_BUILDS, VISUAL_STUDIO
+        from .scratch import MSVC_DEFAULT, X64_DEFAULT, X86, Build, compiler_pack
 
         return {**super().describe(), "vc14_builds": [list(b) for b in VC14_BUILDS],
                 "pack_by_version": {"": compiler_pack(MSVC_DEFAULT),
