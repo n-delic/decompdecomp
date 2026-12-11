@@ -45,9 +45,8 @@ class PackReader:
 
 
 def own_slot_data(net, project, function):
-    """The data after the RAM-slot bank that holds `function` (split.slot_data), as loaded images: the other banks of
-    the slot share those addresses, so a bank's data is read for its own functions only. The Rust reader takes it
-    from `slot_images` (checked before segments, matching core.py), which this function's inputs alone carry."""
+    """The data scoped to `function` by its ROM offset. The Rust reader receives exactly these
+    bank and validated jump-table ranges through `slot_images`, matching core.py."""
     from ..app.engine.core import _slot_images
 
     offset = function["rom_offset"] if function is not None and "rom_offset" in function.keys() else None

@@ -364,6 +364,81 @@ def slot_data(cfg: dict, rom: bytes, *, big_endian: bool = True) -> list[tuple[i
     return out + unrelocated_data(entries, rom, big_endian=big_endian)
 
 
+def validated_tail_tables(cfg: dict, rom: bytes, *, big_endian: bool = True, occupied=()
+                          ) -> list[tuple[int, int, int, int, int]]:
+    """Recover only bounded jump tables in the final unmapped ROM tail, scoped to their source code.
+
+    A code image can end with a raw bin containing both loaded data and
+    assets. Prove a dispatch and every destination inside its code span
+    before exposing the exact word range. Established mappings take priority.
+    """
+    from ..arch.mips_indirect import jump_table
+
+    segments = cfg.get("segments", [])
+    if len(segments) < 3 or segments[-1] != [len(rom)]:
+        return []
+    tail = segments[-2]
+    if not isinstance(tail, dict) or tail.get("type") != "bin" or tail.get("vram") is not None:
+        return []
+    tail_start = tail.get("start")
+    if not isinstance(tail_start, int) or not 0 <= tail_start < len(rom):
+        return []
+
+    parents = segments_from_config_data(cfg)
+    last = next((parent for parent in reversed(parents) if parent.rom_end == tail_start), None)
+    if last is None or last.exclusive_ram_id:
+        return []
+    delta = last.vram - last.rom_start
+    by_start = {parent.rom_start: parent for parent in parents}
+    mapped = [(parent.vram, parent.vram + parent.rom_end - parent.rom_start) for parent in parents]
+    mapped.extend(occupied)
+    for item, following in zip(segments, segments[1:]):
+        if not isinstance(item, dict) or item.get("type") == "code" or not isinstance(item.get("vram"), int):
+            continue
+        end = following.get("start") if isinstance(following, dict) else (
+            following[0] if isinstance(following, list) and following else None)
+        if isinstance(end, int) and isinstance(start := item.get("start"), int) and end > start:
+            mapped.append((item["vram"], item["vram"] + end - start))
+
+    def read(address, size):
+        offset = address - delta
+        if tail_start <= offset and offset + size <= len(rom):
+            return rom[offset:offset + size]
+        return None
+
+    order = "big" if big_endian else "little"
+    out = set()
+    previous_start = tail_start
+    for item in reversed(segments[:-2]):
+        if not isinstance(item, dict) or item.get("type") != "code":
+            break
+        owner = by_start.get(item.get("start"))
+        if (owner is None or owner.exclusive_ram_id or owner.rom_end != previous_start
+                or owner.vram - owner.rom_start != delta):
+            break
+        previous_start = owner.rom_start
+        subsegments = item.get("subsegments") or []
+        for i, sub in enumerate(subsegments):
+            if not isinstance(sub, list) or len(sub) < 2 or sub[1] not in ("c", "asm", "hasm"):
+                continue
+            start = sub[0]
+            following = subsegments[i+1] if i+1 < len(subsegments) else []
+            end = following[0] if isinstance(following, list) and following else owner.rom_end
+            if not (isinstance(start, int) and isinstance(end, int) and
+                    owner.rom_start <= start < end <= owner.rom_end and start % 4 == end % 4 == 0):
+                continue
+            for address, branch in _indexed_table_sites(rom, start, end, big_endian):
+                if not tail_start <= address - delta < len(rom):
+                    continue
+                witness = jump_table(rom, start, end, start + delta, branch, order, reader=read)
+                if not witness or witness["state"] != "validated" or witness["table_address"] != address:
+                    continue
+                limit = address + 4*witness["entry_count"]
+                if not any(lo < limit and address < hi for lo, hi in mapped):
+                    out.add((start, end, address - delta, address, limit))
+    return sorted(out)
+
+
 KSEG0 = 0x80000000
 
 
@@ -459,6 +534,12 @@ def _indexed_tables(rom: bytes, start: int, end: int, big_endian: bool):
     """The jump tables the code in rom[start:end] dispatches through, both of GCC's forms: `lui` of the table, `addu`
     of the scaled case and `lw %lo(table)`, or `lui`/`addiu` of the table, `addu` and `lw 0`, then `jr` to the entry.
     Unlike `_jump_tables` it forgets a register once something else writes it, so a stale `lui` proves nothing."""
+    for address, _ in _indexed_table_sites(rom, start, end, big_endian):
+        yield address
+
+
+def _indexed_table_sites(rom: bytes, start: int, end: int, big_endian: bool):
+    """Conservatively recognize an indexed table and the ROM offset of its indirect jump."""
     order = ">" if big_endian else "<"
     uppers, tables, loaded = {}, {}, {}
     for i, w in enumerate(struct.unpack_from(f"{order}{(end - start) // 4}I", rom, start)):
@@ -480,7 +561,7 @@ def _indexed_tables(rom: bytes, start: int, end: int, big_endian: bool):
         elif op == 35 and w & 0xffff == 0 and table and len(table) == 3 and i - table[1] <= 4:
             loaded[rt] = (table[0], i)
         elif w & 0xfc1fffff == 8 and rs != 31 and (table := loaded.get(rs)) and i - table[1] <= 4:
-            yield table[0]
+            yield table[0], start + 4*i
 
 
 def code_ranges(path: Path) -> list[tuple[int, int, int]]:

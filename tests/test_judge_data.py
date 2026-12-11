@@ -272,3 +272,66 @@ def test_a_banks_raw_bytes_its_switches_dont_prove_stay_unread():
     rom, cfg = _slot_game()
     cfg["segments"][5]["vram"] = 0x80200100  # a resident segment at the data's addresses: not the slot's
     assert split.slot_data(cfg, rom) == []
+
+
+def _bounded_tail_switch(table_offset=0x1140):
+    """A guarded switch builds the complete table base before adding its case offset."""
+    rom = bytearray(0x3000)
+    table = 0x80200000 + table_offset - 0x1000
+    words = [
+        0x2C430003, 0x1060000C, 0x00024080,  # three cases, scale the index in the branch delay slot
+        0x3C010000 | (table + 0x8000) >> 16, 0x24210000 | table & 0xFFFF,
+        0x00284821, 0x8D220000, 0x00400008, 0,  # add the full base, load, jump
+    ]
+    rom[0x1000:0x1000 + 4*len(words)] = b"".join(w.to_bytes(4, "big") for w in words)
+    cases = b"".join(w.to_bytes(4, "big") for w in (0x80200024, 0x80200030, 0x80200038))
+    rom[table_offset:min(table_offset + len(cases), len(rom))] = cases[:len(rom) - table_offset]
+    cfg = {"segments": [
+        {"name": "main", "type": "code", "start": 0x1000, "vram": 0x80200000,
+         "subsegments": [[0x1000, "c", "dispatch"], [0x1080, "c", "neighbor"]]},
+        {"type": "bin", "start": 0x1100}, [len(rom)],
+    ]}
+    return rom, cfg, cases
+
+
+def test_the_judge_recovers_only_the_validated_tail_table_for_its_dispatch(tmp_path):
+    from types import SimpleNamespace
+
+    from decompnet.rom.verifier_link import PackReader
+
+    rom, cfg, cases = _bounded_tail_switch()
+    assert split.load_images(cfg, rom) == []
+    table = 0x80200140
+    assert split.validated_tail_tables(cfg, rom) == [(0x1000, 0x1080, 0x1140, table, table + 12)]
+
+    (tmp_path / "rom.z64").write_bytes(rom)
+    (tmp_path / "game.yaml").write_text(yaml.safe_dump(cfg))
+    segs = [vars(s) for s in split.segments_from_config_data(cfg)]
+    engine = _Engine({"segments": segs, "rom": {"file": "rom.z64", "sha1": "unused"}})
+    _Engine._roms = {}
+    proj = {"id": 1, "root": str(tmp_path)}
+    function = {"rom_offset": 0x1000}
+    read = RomNetwork.reader(engine, proj, function)
+    assert read(table, 12) == cases
+    assert read(table - 1, 1) is None
+    assert read(table + 12, 1) is None
+    assert read(table, 13) is None
+    assert RomNetwork.reader(engine, proj, {"rom_offset": 0x1080})(table, 12) is None
+    assert RomNetwork.reader(engine, proj)(table, 12) is None
+    symbols = SimpleNamespace(by_name={}, by_addr={})
+    assert PackReader(engine, proj, function).inputs(symbols)["slot_images"] == [(0x1140, table, table + 12)]
+    assert PackReader(engine, proj, {"rom_offset": 0x1080}).inputs(symbols)["slot_images"] == []
+
+
+def test_tail_table_recovery_rejects_unmapped_destinations_truncation_and_ambiguity():
+    rom, cfg, _ = _bounded_tail_switch()
+    rom[0x1148:0x114C] = (0x80200180).to_bytes(4, "big")
+    assert split.validated_tail_tables(cfg, rom) == []
+
+    rom, cfg, _ = _bounded_tail_switch(0x2FF8)
+    assert split.validated_tail_tables(cfg, rom) == []
+
+    rom, cfg, _ = _bounded_tail_switch()
+    assert split.validated_tail_tables(cfg, rom, occupied=[(0x80200148, 0x80200149)]) == []
+    cfg["segments"].insert(0, {"name": "other", "type": "code", "start": 0x800, "vram": 0x80200148})
+    assert split.validated_tail_tables(cfg, rom) == []

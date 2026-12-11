@@ -404,7 +404,7 @@ class Core(Network):
                 observed = runtime_memory.reader(rom, evidence, function, cached[proj['id']])
 
         images = _load_images(self, proj) if rooted else []
-        # a RAM-slot bank's own data, for its own functions only (split.slot_data: other banks share the addresses)
+        # Restrict bank data and recovered tables to the code ranges that established their mappings.
         banks = [bank for bank in (_slot_images(self, proj) if rooted and offset is not None else [])
                  if bank[0] <= offset < bank[1]]
 
@@ -607,7 +607,7 @@ class Core(Network):
 
 
 def _slot_images(net, proj) -> list[tuple[int, int, int, int, int]]:
-    """The data after each RAM-slot bank of the ROM project's splat config (split.slot_data), cached like the images."""
+    """Owner-scoped ROM data inferred from banks and bounded jump-table dispatches."""
     cache = net.__dict__.setdefault("_slot_images", OrderedDict())
     rom_entry = id(net._rom(proj))
     key = proj["root"]
@@ -621,7 +621,12 @@ def _slot_images(net, proj) -> list[tuple[int, int, int, int, int]]:
                 continue
             if isinstance(data, dict) and isinstance(data.get("segments"), list):
                 if (data.get("options") or {}).get("target_path") in (None, net.cfg(proj)["rom"].get("file")):
-                    banks = split.slot_data(data, net._rom(proj)[0], big_endian=bool(net.cfg(proj).get("big_endian", True)))
+                    rom = net._rom(proj)[0]
+                    big_endian = bool(net.cfg(proj).get("big_endian", True))
+                    banks = split.slot_data(data, rom, big_endian=big_endian)
+                    occupied = [(vram, end) for _, vram, end in _load_images(net, proj)]
+                    occupied.extend((vram, end) for _, _, _, vram, end in banks)
+                    banks.extend(split.validated_tail_tables(data, rom, big_endian=big_endian, occupied=occupied))
                 break
         if isinstance(cache, OrderedDict):
             _lru_put(cache, key, (rom_entry, banks), MAX_IMAGES)
