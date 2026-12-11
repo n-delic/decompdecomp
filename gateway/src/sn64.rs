@@ -562,9 +562,6 @@ pub(crate) fn lf_to_crlf_bytes(data: &[u8]) -> Vec<u8> {
 }
 
 fn native_cc1(cc: &Path, source: &Path) -> Option<PathBuf> {
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        return None;
-    }
     let (frontend, companion, expected) = if is_cpp_source(source) {
         (
             "cc1pln64.exe",
@@ -581,14 +578,21 @@ fn native_cc1(cc: &Path, source: &Path) -> Option<PathBuf> {
     if !cc.file_name()?.to_str()?.eq_ignore_ascii_case(frontend) {
         return None;
     }
-    let native = cc.with_file_name(companion);
-    if native.is_file() && sha256_file_hex(cc).ok()?.as_str() == expected {
+    native_tool(cc, companion, expected)
+}
+
+fn native_tool(original: &Path, companion: &str, expected: &str) -> Option<PathBuf> {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return None;
+    }
+    let native = original.with_file_name(companion);
+    if native.is_file() && sha256_file_hex(original).ok()?.as_str() == expected {
         return Some(native);
     }
     None
 }
 
-fn remove_assembly(path: &Path) -> Result<(), StepError> {
+fn remove_output(path: &Path) -> Result<(), StepError> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -603,18 +607,39 @@ fn compile_assembly(
     assembly: &Path,
     opts: &StepOpts<'_>,
 ) -> Result<(), StepError> {
-    if let Some(native) = native_cc1(cc, source) {
-        remove_assembly(assembly)?;
+    run_with_fallback(argv, native_cc1(cc, source), assembly, b"", opts)
+}
+
+const ASN278_SHA256: &str = "53e3a9f8b7b9a06c8f5a781f01074441df3469e6bbe2df5438ba4e2d8fcf3819";
+
+fn valid_native_output(output: &Path, magic: &[u8]) -> bool {
+    let Ok(mut file) = File::open(output) else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() > magic.len() as u64) {
+        return false;
+    }
+    let mut header = [0; 4];
+    file.read_exact(&mut header[..magic.len()]).is_ok() && &header[..magic.len()] == magic
+}
+
+fn run_with_fallback(
+    argv: &mut [OsString],
+    native: Option<PathBuf>,
+    output: &Path,
+    magic: &[u8],
+    opts: &StepOpts<'_>,
+) -> Result<(), StepError> {
+    if let Some(native) = native {
+        remove_output(output)?;
         let runner = std::mem::replace(&mut argv[0], native.into_os_string());
         match run_step(argv, STEP_TIMEOUT, opts) {
-            Ok(()) if fs::metadata(assembly).is_ok_and(|m| m.is_file() && m.len() != 0) => {
-                return Ok(());
-            }
+            Ok(()) if valid_native_output(output, magic) => return Ok(()),
             Err(error @ StepError::Aborted(_)) => return Err(error),
             _ => {}
         }
         argv[0] = runner;
-        remove_assembly(assembly)?;
+        remove_output(output)?;
     }
     run_step(argv, STEP_TIMEOUT, opts)
 }
@@ -734,7 +759,7 @@ fn compile_source(
     };
     fs::write(&assembly, converted.as_bytes()).map_err(|e| e.to_string())?;
 
-    let as_argv: Vec<OsString> = vec![
+    let mut as_argv: Vec<OsString> = vec![
         runner.as_os_str().to_os_string(),
         assembler.as_os_str().to_os_string(),
         "-mips3".into(),
@@ -744,7 +769,8 @@ fn compile_source(
         obj.as_os_str().to_os_string(),
         assembly.as_os_str().to_os_string(),
     ];
-    run_step(&as_argv, STEP_TIMEOUT, opts)?;
+    let native = native_tool(assembler, "asn64-native", ASN278_SHA256);
+    run_with_fallback(&mut as_argv, native, &obj, b"LNK\x02", opts)?;
 
     let conv_argv: Vec<OsString> = vec![
         converter.as_os_str().to_os_string(),
@@ -897,7 +923,7 @@ fn compile_gcc_source(
     let converted = assembler_input(&asm_text);
     fs::write(&assembly, converted.as_bytes()).map_err(|e| e.to_string())?;
 
-    let as_argv: Vec<OsString> = vec![
+    let mut as_argv: Vec<OsString> = vec![
         runner.as_os_str().to_os_string(),
         assembler.as_os_str().to_os_string(),
         "-mips3".into(),
@@ -907,7 +933,8 @@ fn compile_gcc_source(
         obj.as_os_str().to_os_string(),
         assembly.as_os_str().to_os_string(),
     ];
-    run_step(&as_argv, STEP_TIMEOUT, opts)?;
+    let native = native_tool(assembler, "asn64-native", ASN278_SHA256);
+    run_with_fallback(&mut as_argv, native, &obj, b"LNK\x02", opts)?;
 
     let conv_argv: Vec<OsString> = vec![
         converter.as_os_str().to_os_string(),

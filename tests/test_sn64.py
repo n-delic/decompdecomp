@@ -91,6 +91,40 @@ def test_sn281_native_cc1_fallback(tmp_path, monkeypatch, native_result, source_
     assert sn64.native_cc1(cc, source) is None
 
 
+@pytest.mark.parametrize('native_result', ['object', 'failure', 'missing', 'invalid'])
+def test_asn278_native_fallback(tmp_path, monkeypatch, native_result):
+    import hashlib
+
+    assembler = tmp_path / 'asn64.exe'
+    assembler.write_bytes(b'preserved assembler')
+    native = tmp_path / 'asn64-native'
+    native.touch()
+    runner = tmp_path / 'wibo'
+    assembly, obj = tmp_path / 'candidate.s', tmp_path / 'candidate.obj'
+    obj.write_bytes(b'stale')
+    monkeypatch.setattr(sn64.sys, 'platform', 'darwin')
+    monkeypatch.setattr(sn64.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(sn64, 'ASN278_SHA256', hashlib.sha256(assembler.read_bytes()).hexdigest())
+    calls = []
+
+    def run(argv):
+        calls.append(argv[:2])
+        assert not obj.exists()
+        if argv[0] == runner or native_result == 'object':
+            obj.write_bytes(b'LNK\x02object')
+        elif native_result != 'missing':
+            obj.write_bytes(b'partial')
+            if native_result == 'failure':
+                raise subprocess.CalledProcessError(125, argv)
+
+    sn64.assemble(assembler, runner, assembly, obj, tmp_path, run)
+    expected = [[native, assembler]]
+    if native_result != 'object':
+        expected.append([runner, assembler])
+    assert calls == expected
+    assert obj.read_bytes() == b'LNK\x02object'
+
+
 def test_sn64_pipeline_order_and_failed_steps(tmp_path, monkeypatch):
     tools = {key: tmp_path / key for key in ['cc', 'cpp', 'assembler', 'converter', 'runner']}
     for tool in tools.values():

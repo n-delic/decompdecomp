@@ -42,16 +42,19 @@ SN281_FRONTENDS = {
 
 def native_cc1(cc: Path, source: Path) -> Path | None:
     """Use a locally installed ARM64 frontend only with its exact preserved compiler."""
-    if sys.platform != 'darwin' or platform.machine() != 'arm64':
-        return None
     cxx = source.suffix.lower() in ('.cpp', '.cc', '.cxx')
     frontend = 'cc1pln64.exe' if cxx else 'cc1n64.exe'
     if cc.name.lower() != frontend:
         return None
-    name, expected = SN281_FRONTENDS[frontend]
-    native = cc.with_name(name)
+    return native_tool(cc, *SN281_FRONTENDS[frontend])
+
+
+def native_tool(original: Path, companion: str, expected: str) -> Path | None:
+    if sys.platform != 'darwin' or platform.machine() != 'arm64':
+        return None
+    native = original.with_name(companion)
     try:
-        if native.is_file() and hashlib.sha256(cc.read_bytes()).hexdigest() == expected:
+        if native.is_file() and hashlib.sha256(original.read_bytes()).hexdigest() == expected:
             return native
     except OSError:
         pass
@@ -59,17 +62,32 @@ def native_cc1(cc: Path, source: Path) -> Path | None:
 
 
 def compile_assembly(cc: Path, runner: Path, source: Path, assembly: Path, arguments: list, run) -> None:
-    native = native_cc1(cc, source)
+    run_with_fallback(native_cc1(cc, source), cc, runner, assembly, arguments, run)
+
+
+ASN278_SHA256 = '53e3a9f8b7b9a06c8f5a781f01074441df3469e6bbe2df5438ba4e2d8fcf3819'
+PSYQ_OBJECT_MAGIC = b'LNK\x02'
+
+
+def assemble(assembler: Path, runner: Path, assembly: Path, obj: Path, include: Path, run) -> None:
+    native = native_tool(assembler, 'asn64-native', ASN278_SHA256)
+    run_with_fallback(native, assembler, runner, obj, ['-mips3', '-I', include, '-o', obj, assembly], run,
+                      PSYQ_OBJECT_MAGIC)
+
+
+def run_with_fallback(native, original, runner, output, arguments, run, magic=b'') -> None:
     if native is not None:
-        assembly.unlink(missing_ok=True)
+        output.unlink(missing_ok=True)
         try:
-            run([native, cc, *arguments])
-            if assembly.is_file() and assembly.stat().st_size:
-                return
+            run([native, original, *arguments])
+            if output.stat().st_size > len(magic):
+                with output.open('rb') as result:
+                    if result.read(len(magic)) == magic:
+                        return
         except (OSError, subprocess.SubprocessError):
             pass
-        assembly.unlink(missing_ok=True)
-    run([runner, cc, *arguments])
+        output.unlink(missing_ok=True)
+    run([runner, original, *arguments])
 
 
 # A driver option, never given to cc1n64 (which refuses it): divide without the assembler's traps. cc1n64 writes every
@@ -170,7 +188,7 @@ def compile_source(cc: Path, cpp: Path, assembler: Path, converter: Path, runner
     if NO_DIVIDE_CHECKS in flags:
         text = untrapped_divisions(text)
     assembly.write_bytes(assembler_input(text).encode('utf-8'))
-    run([runner, assembler, '-mips3', '-I', include, '-o', obj, assembly])
+    assemble(assembler, runner, assembly, obj, include, run)
     run([converter, obj, '-o', output, '-b', '-n'])
     if not output.is_file() or output.read_bytes()[:6] != b'\x7fELF\x01\x02':
         raise ValueError('The SN64 converter did not produce a big-endian ELF32 object.')
@@ -208,15 +226,13 @@ def compile_gcc_source(gcc: Path, assembler: Path, converter: Path, runner: Path
     # ASN under wibo must receive absolute host/guest paths in exported relative builds.
     source, output, include = source.resolve(), output.resolve(), include.resolve()
     assembly, obj = output.with_suffix('.sn.s'), output.with_suffix('.sn.obj')
-    commands = [
-        [gcc, '-B' + str(gcc.parent) + '/', '-S', *flags, '-I' + str(include.resolve()), source, '-o', assembly],
-        [runner, assembler, '-mips3', '-I', include, '-o', obj, assembly],
-        [converter, obj, '-o', output, '-b', '-n'],
-    ]
-    for index, argv in enumerate(commands):
+    def run(argv):
         subprocess.run([str(a) for a in argv], check=True, timeout=30)
-        if index == 0:
-            assembly.write_bytes(assembler_input(assembly.read_text(encoding='utf-8')).encode('utf-8'))
+
+    run([gcc, '-B' + str(gcc.parent) + '/', '-S', *flags, '-I' + str(include), source, '-o', assembly])
+    assembly.write_bytes(assembler_input(assembly.read_text(encoding='utf-8')).encode('utf-8'))
+    assemble(assembler, runner, assembly, obj, include, run)
+    run([converter, obj, '-o', output, '-b', '-n'])
     if not output.is_file() or output.read_bytes()[:6] != b'\x7fELF\x01\x02':
         raise ValueError('The GCC/SN pairing did not produce a big-endian ELF32 object.')
 

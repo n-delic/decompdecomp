@@ -24,7 +24,7 @@ shared staging path; the real end-to-end validation for this addition was on App
 The converter's source and dependency licenses stay in its installation directory. No original game
 code, data or compiler executable is added to this repository.
 
-## Local native frontends on Apple Silicon
+## Local native tools on Apple Silicon
 
 The SN64 2.8.1 profile can use optional local ARM64 static recompilations of
 its pinned frontends. Place the trusted `cc1-native` beside `cc1n64.exe` in
@@ -37,8 +37,15 @@ assembly to the requested `-o` path and exits nonzero if compilation fails.
 The regular judge and Rust Deep Permuter select the frontend for the source
 language on Apple Silicon when the original compiler's SHA-256 matches.
 Wibo runs the preserved frontend if the native executable is absent, fails,
-or produces no assembly. Wibo also runs the original assembler. The native
-frontends are supplied separately from the app's pinned downloads.
+or produces no assembly.
+
+For the pinned ASN64 2.78 assembler, place the trusted ARM64
+`asn64-native` beside `asn64.exe` in the installed `sn-n64-281`
+directory. It takes the preserved PE path followed by the original ASN64
+arguments and writes a PsyQ object. Both drivers retry through Wibo if the
+native assembler fails or fails to emit an object with the PsyQ header.
+Other assembler builds keep their original runner. The native tools are
+supplied separately from the app's pinned downloads.
 
 ## Setup
 
