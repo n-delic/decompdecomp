@@ -322,3 +322,62 @@ def test_cascading_caller_then_callee_pass_and_unmatched_separation(project, mon
     final_helper = net._function("helper", "game")["matched_source"]
     assert "void helper(void *v) {" in final_helper
     assert "draw_hud(v);" in final_helper
+
+
+def test_unwrap_bad_port_float_swap_reverts_signature_only_float_int_wrappers():
+    orig = (
+        "#ifndef M2C_DEFINES\n#define M2C_DEFINES\ntypedef int s32;\ntypedef float f32;\n#endif\n"
+        "void grTranslateF(void *mtx, f32 x, f32 y, f32 z) {\n"
+        "    setIdentityMtx(mtx);\n"
+        "    M2C_FIELD(mtx, f32 *, 0x30) = x;\n"
+        "    M2C_FIELD(mtx, f32 *, 0x34) = y;\n"
+        "    M2C_FIELD(mtx, f32 *, 0x38) = z;\n"
+        "}\n"
+    )
+    bad_port = orig.replace("void *mtx, f32 x, f32 y, f32 z", "s32 * mtx, s32 x, s32 y, s32 z")
+    wrapped = call_fixes.behind_port(orig, bad_port)
+    unwrapped = call_fixes.unwrap_bad_port_float_swap(wrapped, "grTranslateF")
+    assert unwrapped is not None
+    assert "#if defined(PORT)" not in unwrapped
+    assert "void grTranslateF(void *mtx, f32 x, f32 y, f32 z)" in unwrapped
+
+    # Int -> float parameter swap with identical body is also unwrapped.
+    orig_int = "void initTrack(void *t, s32 a) {\n    *(s32 *)t = a;\n}\n"
+    bad_int = "void initTrack(void *t, f32 a) {\n    *(s32 *)t = a;\n}\n"
+    assert call_fixes.unwrap_bad_port_float_swap(call_fixes.behind_port(orig_int, bad_int), "initTrack") == orig_int.rstrip("\n")
+
+    # Return-type float <-> int swap with identical body is also unwrapped.
+    orig_ret = "f32 getAngle(void *p) {\n    return *(f32 *)p;\n}\n"
+    bad_ret = "s32 getAngle(void *p) {\n    return *(f32 *)p;\n}\n"
+    assert call_fixes.unwrap_bad_port_float_swap(call_fixes.behind_port(orig_ret, bad_ret), "getAngle") == orig_ret.rstrip("\n")
+
+    # Legitimate non-float wrapper (e.g. s32 -> u16) is preserved.
+    ok_port = "void loadSfx(u16 idx) {\n    doLoad(idx);\n}\n"
+    ok_orig = "void loadSfx(s32 idx) {\n    doLoad(idx);\n}\n"
+    assert call_fixes.unwrap_bad_port_float_swap(call_fixes.behind_port(ok_orig, ok_port), "loadSfx") is None
+
+    # A deliberate PORT wrapper that ALSO rewrites the body (e.g. explicit bitcast) is preserved.
+    custom_port = orig.replace("void *mtx, f32 x, f32 y, f32 z", "void *mtx, s32 x, s32 y, s32 z").replace(
+        "= x;", "= M2C_BITS_F32(x);")
+    assert call_fixes.unwrap_bad_port_float_swap(call_fixes.behind_port(orig, custom_port), "grTranslateF") is None
+
+
+def test_wasm_gather_unwraps_stale_port_float_swap(tmp_path):
+    from decompnet.port.wasm import build as wasm_build
+
+    repo = tmp_path / "repo"
+    (repo / "progress" / "src").mkdir(parents=True)
+    (repo / "progress" / "include").mkdir(parents=True)
+    (repo / "port" / "wasm").mkdir(parents=True)
+    (repo / "progress" / "include" / "common.h").write_text("typedef int s32;\ntypedef float f32;\n")
+    (repo / "progress" / "decompdecomp.json").write_text(json.dumps({"game": {"platform": "n64"}}))
+
+    orig = "void grTranslateF(void *mtx, f32 x) {\n    *(f32 *)mtx = x;\n}\n"
+    bad = "void grTranslateF(s32 * mtx, s32 x) {\n    *(f32 *)mtx = x;\n}\n"
+    (repo / "progress" / "src" / "grTranslateF.c").write_text(call_fixes.behind_port(orig, bad) + "\n")
+
+    out = tmp_path / "build"
+    wasm_build.gather(repo, out)
+    staged = (out / "src" / "grTranslateF.c").read_text()
+    assert "#if defined(PORT)" not in staged
+    assert "void grTranslateF(void *mtx, f32 x)" in staged

@@ -865,8 +865,12 @@ def gather(repo: Path, out: Path, leave_out=(), function_headers=None, *, ensure
     headers = set(header_texts)
     texts = own_functions(chosen, {name: kr_varargs(source.read_text(encoding="utf-8")) for name, source in chosen.items()})
     ovl_deltas, ovl_callees = cross_overlay_targets(manifest, code_offsets)
+    from .. import call_fixes as _call_fixes
     for name in chosen:
         text = texts[name]
+        unwrapped = _call_fixes.unwrap_bad_port_float_swap(text, name[:-2])
+        if unwrapped is not None:
+            text = unwrapped
         unit = units.get(name[:-2])
         # a part the save has no header for compiles with the shared one, as the app compiles it (_effective_unit):
         # older saves named such a part anyway, and the build stopped at the missing header

@@ -332,6 +332,67 @@ def behind_port(old: str, new: str) -> str:
     return f"#if defined(PORT) || defined(PORT_WASM)\n{new.rstrip()}\n#else\n{old.rstrip()}\n#endif"
 
 
+_PORT_WRAPPER_START = re.compile(r"^[ \t]*#if\s+defined\(PORT\)\s*\|\|\s*defined\(PORT_WASM\)[ \t]*$")
+_PP_IF = re.compile(r"^[ \t]*#\s*if(?:n?def)?\b")
+_PP_ELSE = re.compile(r"^[ \t]*#\s*else\b")
+_PP_ENDIF = re.compile(r"^[ \t]*#\s*endif\b")
+
+
+def unwrap_bad_port_float_swap(source: str, name: str) -> str | None:
+    """Unwrap a stale `#if defined(PORT) || defined(PORT_WASM)` wrapper whose port branch only swaps a float/double
+    scalar with an integer/pointer type without rewriting the body (which inserts silent sitofp/fptosi conversions).
+
+    Returns the unwrapped `#else` (console-matched) source, or None when `source` has no such broken wrapper.
+    """
+    if "defined(PORT_WASM)" not in source or "#else" not in source:
+        return None
+    lines = source.splitlines(keepends=True)
+    start_idx = next((i for i, ln in enumerate(lines) if _PORT_WRAPPER_START.match(ln)), None)
+    if start_idx is None:
+        return None
+    depth = 1
+    else_idx = None
+    end_idx = None
+    for i in range(start_idx + 1, len(lines)):
+        ln = lines[i]
+        if _PP_IF.match(ln):
+            depth += 1
+        elif _PP_ENDIF.match(ln):
+            depth -= 1
+            if depth == 0:
+                end_idx = i
+                break
+        elif depth == 1 and else_idx is None and _PP_ELSE.match(ln):
+            else_idx = i
+    if else_idx is None or end_idx is None:
+        return None
+    port_branch = "".join(lines[start_idx + 1:else_idx])
+    orig_branch = "".join(lines[else_idx + 1:end_idx])
+    port_def = definition(port_branch, name)
+    orig_def = definition(orig_branch, name)
+    if port_def is None or orig_def is None:
+        return None
+    p_ret, p_params, (_, _, _, p_body, p_end) = port_def
+    o_ret, o_params, (_, _, _, o_body, o_end) = orig_def
+    if port_branch[p_body:p_end] != orig_branch[o_body:o_end]:
+        return None
+    ret_swapped = _is_float_scalar(p_ret) != _is_float_scalar(o_ret)
+    param_swapped = any(
+        _is_float_scalar(_param_type(pp)) != _is_float_scalar(_param_type(op))
+        for pp, op in zip(p_params, o_params)
+    )
+    if not (ret_swapped or param_swapped):
+        return None
+    prefix = "".join(lines[:start_idx])
+    suffix = "".join(lines[end_idx + 1:])
+    unwrapped = prefix + orig_branch.rstrip("\n")
+    if suffix:
+        unwrapped += "\n" + suffix
+    elif source.endswith("\n"):
+        unwrapped += "\n"
+    return unwrapped
+
+
 def _callee_prototype(callee_source: str, callee: str, caller_text: str) -> str | None:
     """An `extern` prototype for `callee` from its actual definition, with types `caller_text` can name, or None."""
     found = definition(callee_source, callee)
@@ -545,6 +606,18 @@ def fix(net, slug: str, log=print) -> dict:
     kept: dict[int, str] = {}
     kept_callees: set[int] = set()
     behind_all: set[int] = set()
+
+    # Repair any stale `#if defined(PORT) || defined(PORT_WASM)` wrappers (written before float/int swaps were
+    # forbidden) that changed a float/double scalar to/from an integer or pointer without rewriting the body.
+    repaired_wrappers = 0
+    for name, row in sorted(rows.items()):
+        unwrapped = unwrap_bad_port_float_swap(row["matched_source"], name)
+        if unwrapped is not None:
+            kept[row["id"]] = unwrapped
+            repaired_wrappers += 1
+    if repaired_wrappers:
+        log(f"Unwrapped {repaired_wrappers:,} stale #ifdef PORT float/int "
+            f"{'wrapper' if repaired_wrappers == 1 else 'wrappers'} back to console-matched C")
 
     def live_rows() -> dict:
         return {name: ({**r, "matched_source": kept[r["id"]]} if r["id"] in kept else r) for name, r in rows.items()}
