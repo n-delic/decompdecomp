@@ -2821,3 +2821,40 @@ def test_two_unentered_zero_words_at_the_start_of_a_code_mapping(case):
     result = repair(functions, data, image, consoles.get('n64'), segments, log=lambda _: None)
     assert (BASE+8 in {fn.vram for fn in result}) is (case != 'padding')
     assert BASE+16 in {fn.vram for fn in result}
+
+
+@pytest.mark.parametrize('case', ['copied', 'pointer', 'interior_branch', 'same_delay', 'different_copy', 'uncalled_next'])
+def test_import_keeps_copied_prefix_out_of_the_next_function(case):
+    # The copied words end at a branch-likely. Completing its delay slot from
+    # the ROM borrowed the first instruction of an independently called entry.
+    from decompnet.rom.automatic_boundaries import overlapping_stale_prefixes
+
+    prefix = [0x14400003, 0x28a20401, 0x08000428, 0x24a5f800, 0x50400001]
+    donor = [0x27bdffe8, *prefix, 0x24050400, 0x03e00008, 0x27bd0018]
+    ghost = prefix.copy()
+    if case == 'different_copy':
+        ghost[1] ^= 1
+    if case == 'same_delay':
+        donor[6] = BODY[0]
+    call = lambda offset: 0x0c000000 | ((BASE + offset) >> 2 & 0x3ffffff)
+    caller = [call(0), 0, call(88), 0, 0x03e00008, 0]
+    image, functions, _ = fixture(donor + BODY + ghost + BODY + caller, cuts=(0, 36, 68, 88, 120, 144))
+    fragment, after = functions[2:4]
+    functions[2] = replace(fragment, lines=fragment.lines + after.lines[:1])
+    segments = [Segment('first', 0, 68, BASE), Segment('second', 68, 144, BASE+68)]
+    references = {BASE: {(120, 'second')}, after.vram: {(128, 'second')}}
+    if case == 'interior_branch':
+        references[fragment.vram+4] = {(124, 'second')}
+    if case == 'pointer':
+        image += (fragment.vram+4).to_bytes(4, 'big')
+    calls = {BASE, after.vram} if case != 'uncalled_next' else {BASE}
+    console = consoles.get('n64')
+    result = overlapping_stale_prefixes(functions, image, 'big', console, segments,
+                                        lambda fn: (int(fn.rom >= 68), ''), set(), references, calls, [])
+    assert result == ({(fragment.rom, fragment.vram)} if case == 'copied' else set())
+    if case == 'copied':
+        data = []
+        imported = repair(functions, data, image, console, segments)
+        assert all(fn.rom != fragment.rom for fn in imported)
+        assert any(fn.rom == after.rom and fn.lines == after.lines for fn in imported)
+        assert [(item.rom, item.size) for item in data if item.boundary_proven] == [(fragment.rom, 20)]

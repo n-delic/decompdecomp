@@ -1379,10 +1379,16 @@ def repair(functions, data, image, console, segments, *, symbols=(), log=print, 
     for fn in functions:
         if (fn.rom, fn.vram) in distant:
             data.append(DataSymbol(fn.name, fn.vram, fn.rom, fn.size, 'data', boundary_proven=True))
-    stale |= distant
+    copied_prefixes = overlapping_stale_prefixes(functions, image, order, console, segments,
+                                                 owner, explicit | pointers, references, direct_calls, data)
+    for fn in functions:
+        if (fn.rom, fn.vram) in copied_prefixes:
+            data.append(DataSymbol(fn.name, fn.vram, fn.rom, fn.size-4, 'data', boundary_proven=True))
+    stale |= distant | copied_prefixes
     if stale:
         removed_sources = {line.rom for fn in functions if (fn.rom, fn.vram) in stale for line in fn.lines}
         functions = [fn for fn in functions if (fn.rom, fn.vram) not in stale]
+        removed_sources.difference_update(line.rom for fn in functions for line in fn.lines)
         for target in list(references):
             references[target] = {(source, unit) for source, unit in references[target] if source not in removed_sources}
             if not references[target]:
@@ -3262,6 +3268,53 @@ def stale_code_copies(functions, image, order, console, segments, owner, explici
                     break
             if (fn.rom, fn.vram) in stale:
                 break
+    return stale
+
+
+def overlapping_stale_prefixes(functions, image, order, console, segments, owner, explicit, references, calls, data):
+    """Leave a copied conditional tail as raw bytes when it borrowed a called entry's first word."""
+    ordered = sorted(functions, key=lambda fn: fn.rom)
+    called = [fn for fn in ordered if fn.vram in calls and owner(fn)[0] >= 0]
+    stale = set()
+    data_index = _DataIntervalIndex(data)
+    for before, fn, after in zip(ordered, ordered[1:], ordered[2:]):
+        if (fn.size != 24 or before.size < 8 or before.lines[-2].word != JR_RA
+                or before.rom + before.size != fn.rom or fn.rom+20 != after.rom
+                or before.vram-before.rom != fn.vram-fn.rom or fn.vram+20 != after.vram
+                or owner(fn)[0] < 0 or owner(after) != owner(fn)
+                or sum(s.contains(fn.vram, fn.size) for s in segments) != 1
+                or after.vram not in calls or data_index.overlaps(fn.rom, after.rom)):
+            continue
+        first, _, jump, _, likely, borrowed = (line.word for line in fn.lines)
+        # A branch over a tail jump reaches a branch-likely whose slot runs only
+        # on the taken path. Splat may complete that slot with the next entry.
+        if (first >> 26 not in (4, 5) or first & 0xffff != 3 or jump >> 26 != 2
+                or likely >> 26 not in (20, 21, 22, 23) or likely & 0xffff != 1
+                or borrowed != after.lines[0].word or not _has_delay_slot(likely)):
+            continue
+        if any(address in explicit or _has_aligned_word(image, address.to_bytes(4, order))
+               or any(not fn.rom <= source < after.rom for source, _ in references.get(address, ()))
+               for address in range(fn.vram, after.vram, 4)):
+            continue
+        if not any(0 <= source <= len(image)-4 and not fn.rom <= source < after.rom+after.size
+                   and int.from_bytes(image[source:source+4], order) >> 26 == 3
+                   for source, _ in references.get(after.vram, ())):
+            continue
+        prefix = b''.join(line.word.to_bytes(4, order) for line in fn.lines[:-1])
+        if image[fn.rom:after.rom] != prefix:
+            continue
+        hits = _find_aligned_hits(image, prefix, limit=3)
+        if len(hits) != 2 or fn.rom not in hits:
+            continue
+        original = next(hit for hit in hits if hit != fn.rom)
+        if (image[original+20:original+24] == borrowed.to_bytes(4, order)
+                or not any(body.rom < original and original+24 <= body.rom+body.size
+                           and body.vram-body.rom == fn.vram-fn.rom for body in called)):
+            continue
+        if called_extent(image, after.rom, after.rom+after.size, after.vram,
+                         big_endian=console.big_endian, cpu=console.cpu_variant,
+                         asm_check=console.asm_reason) == after.size:
+            stale.add((fn.rom, fn.vram))
     return stale
 
 
