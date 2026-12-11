@@ -339,12 +339,10 @@ def try_recipes(net, agent, slug, function, revision, recipes, apply=False):
         if (over := _hold(net, agent, fn, function, slug)):
             return over
         baseline = preview(engine, agent, slug, function, source)
-        if baseline['score'] is None:
-            _count(net, agent, fn, source, None)
-            return 'Baseline could not be judged; no recipes applied.\n' + _compact(baseline, True)
+        judged = baseline['score'] is not None
         best, winner = baseline['score'], None
         rows = ['Baseline: ' + _compact(baseline, True)]
-        for name, candidate in variants:
+        for name, candidate in variants if judged else ():
             result = preview(engine, agent, slug, function, candidate)
             rows.append(name + ': ' + _compact(result, True))
             if result['score'] is not None and result['score'] < best:
@@ -352,12 +350,15 @@ def try_recipes(net, agent, slug, function, revision, recipes, apply=False):
             if result['matched']:
                 break
         changed = snapshot(engine, slug, function)[2] != revision
-        if changed or winner is None or not apply:  # (an applied winner counts as the judge's own compile)
-            _count(net, agent, fn, source, baseline['score'])
-        if changed:
-            raise NetworkError('Project inputs changed during trials; no winner applied. Refresh function_brief.')
-    # Release the batch lock before applying: compile_patch reacquires the current unit's appropriate locks and
+    # Release the batch lock before counting or applying. Counting records an attempt, which may read the project's
+    # progress and needs none of the batch's locks; compile_patch reacquires the current unit's appropriate locks and
     # rechecks the revision. A different unit can finish/link while the batch is running.
+    if changed or winner is None or not apply:  # (an applied winner counts as the judge's own compile)
+        _count(net, agent, fn, source, baseline['score'])
+    if not judged:
+        return 'Baseline could not be judged; no recipes applied.\n' + _compact(baseline, True)
+    if changed:
+        raise NetworkError('Project inputs changed during trials; no winner applied. Refresh function_brief.')
     if winner is None:
         rows.append('No strictly better candidate; source unchanged.')
     elif apply:
