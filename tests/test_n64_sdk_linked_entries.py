@@ -117,3 +117,51 @@ def test_reviewed_entries_split_a_verified_merged_body(monkeypatch):
     result.functions[:] = [fn]
     sdk_linked.split_reviewed_entries(result, image[:-1] + b'\x01')
     assert result.functions == [fn]
+
+
+_GULTRA_ROM_2_0I_IMAGE = '697c1e895fc840826fcb6a6f37411a2af6d6f47c'
+
+
+@pytest.mark.parametrize(('digest', 'size', 'name'), [
+    ('2a48b9dba76d8ed53ed50067cc9dcee1239c34b5fc0fe374be01b0a31263a710', 1396, '__osException'),
+    ('704d06051a19db1ef97ee8625745852427385dd9249f0fa312e35646cc453029', 16, '__osExceptionPreamble'),
+    ('99e1c92e7cf1cfd232fb522c66a37541e9d9b158eb8bc51dbe469bcafb89512b', 1380, '__osException'),
+    ('22cb00283a6371d22f5c66c95bee0c6907e2182048fa28faecd18239db396281', 240, 'send_mesg'),
+    ('37b1b2db0090e965a0bb4fb1acebc15cb2299d8215ef47c375894c493d6331eb', 264, '__osEnqueueAndYield'),
+    ('25155223a339f4ca8df1be9adbd22688b0d1b77dfaf66ac651edcd5817da64ad', 380, '__osDispatchThread'),
+    ('b9d4d1bc3ad8f7c05af98115b5828f6c53aaa75bdc5fd0c5339ff9c1e5b8da76', 12, '__osCleanupThread'),
+    ('012c65c7bddb3281b60ae206830c42c12b75e3da9acbeaeae50a7536211d62b1', 160, 'osSetIntMask'),
+])
+def test_libgultra_rom_2_0i_exception_code_is_sdk_assembly_bound_to_its_image(monkeypatch, digest, size, name):
+    """An N64 game's relocated exceptasm.s and setintmask.s routines were set aside only as plain assembly."""
+    monkeypatch.setattr(sdk_linked.hashlib, 'sha256', lambda _: SimpleNamespace(hexdigest=lambda: digest))
+    proof = sdk_linked.identify(bytes(size), _GULTRA_ROM_2_0I_IMAGE)
+    assert proof['name'] == name and not proof['from_c'] and proof['bytes'] == size
+    assert proof['corpus'] == 'libultra handwritten assembly' and proof['reference'].endswith('.s')
+    assert size in sdk_linked.SIZES
+    assert sdk_linked.identify(bytes(size), '0'*40) is None
+    assert sdk_linked.identify(bytes(size + 4), _GULTRA_ROM_2_0I_IMAGE) is None
+
+
+def test_relocated_linked_sdk_assembly_is_classified_as_sdk_with_its_name(monkeypatch):
+    """The classifier Check again and import use (known_proof) names relocated SDK assembly from the image's table,
+    before the processor's asm_reason files it as the game's own assembly."""
+    import json
+
+    from decompnet import consoles
+    from decompnet.app import sdk_assembly
+
+    digest = '012c65c7bddb3281b60ae206830c42c12b75e3da9acbeaeae50a7536211d62b1'
+    monkeypatch.setattr(sdk_linked.hashlib, 'sha256', lambda _: SimpleNamespace(hexdigest=lambda: digest))
+    config = {'kind': 'rom', 'platform': 'n64', 'big_endian': True, 'compiler': {'toolchain': 'gcc-2.7.2-kmc', 'flags': []},
+              'rom': {'sha1': _GULTRA_ROM_2_0I_IMAGE, 'analysis_sha1': _GULTRA_ROM_2_0I_IMAGE}}
+    proj = {'config': json.dumps(config)}
+    fn = {'target': bytes(160), 'size': 160, 'vram': 0x80073D40, 'rom_offset': 0x6ED40, 'name': 'func_80073D40', 'meta': '{}',
+          'relocs': json.dumps([[8, 5, 0x8008C830], [12, 6, 0x8008C830]])}
+    proof = sdk_assembly.known_proof(consoles.get('n64'), proj, fn)
+    assert proof['name'] == 'osSetIntMask' and proof['kind'] == 'sdk' and proof['image_sha1'] == _GULTRA_ROM_2_0I_IMAGE
+    meta = {}
+    status, meta = sdk_assembly.classify_recovered(consoles.get('n64'), proj, fn, 'open', meta)
+    assert status == 'asm' and meta['sdk_display']['name'] == 'osSetIntMask'
+    config['rom']['analysis_sha1'] = '0' * 40
+    assert sdk_assembly.known_proof(consoles.get('n64'), {'config': json.dumps(config)}, fn) is None

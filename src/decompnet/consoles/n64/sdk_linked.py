@@ -198,6 +198,31 @@ _LIBULTRA['28629c79a40c2b06d321d062dd080c3c9630a4be'] = {
         ('__LeoBootGame2', 828, True, _LEO_REFERENCE),
 }
 _LIBULTRA['5fa5edaba83fc7f19b6e365b50fc6e14392baabf'] = _LIBULTRA['28629c79a40c2b06d321d062dd080c3c9630a4be']
+# An N64 game linked with libgultra_rom 2.0I (GCC-built libultra; its __udivmoddi4 is in _KNOWN above): exceptasm.s
+# and setintmask.s, compared word by word with the exceptasm.o and setintmask.o of the SDK's own libgultra_rom
+# archives (2.0H, 2.0J and 2.0L). Every differing word is a relocated field in the game or the object, except one:
+# __osException writes SP_CLR_INTR|SP_CLR_SIG3 (`ori t1, zero, 0x8008`) to SP_STATUS where 2.0H writes SP_CLR_INTR
+# alone, which is ultralib's exceptasm.s for 2.0I. The split keeps the 16-byte preamble at the start of the
+# handler's unit (1396 bytes); the preamble and the handler alone are listed too, and so are the dispatcher and the
+# cleanup stub, which share a unit with alignment filler and __osLeoInterrupt (its C is named by library detection).
+_LIBULTRA['697c1e895fc840826fcb6a6f37411a2af6d6f47c'] = {
+    '2a48b9dba76d8ed53ed50067cc9dcee1239c34b5fc0fe374be01b0a31263a710':
+        ('__osException', 1396, False, 'os/exceptasm.s'),
+    '704d06051a19db1ef97ee8625745852427385dd9249f0fa312e35646cc453029':
+        ('__osExceptionPreamble', 16, False, 'os/exceptasm.s'),
+    '99e1c92e7cf1cfd232fb522c66a37541e9d9b158eb8bc51dbe469bcafb89512b':
+        ('__osException', 1380, False, 'os/exceptasm.s'),
+    '22cb00283a6371d22f5c66c95bee0c6907e2182048fa28faecd18239db396281':
+        ('send_mesg', 240, False, 'os/exceptasm.s'),
+    '37b1b2db0090e965a0bb4fb1acebc15cb2299d8215ef47c375894c493d6331eb':
+        ('__osEnqueueAndYield', 264, False, 'os/exceptasm.s'),
+    '25155223a339f4ca8df1be9adbd22688b0d1b77dfaf66ac651edcd5817da64ad':
+        ('__osDispatchThread', 380, False, 'os/exceptasm.s'),
+    'b9d4d1bc3ad8f7c05af98115b5828f6c53aaa75bdc5fd0c5339ff9c1e5b8da76':
+        ('__osCleanupThread', 12, False, 'os/exceptasm.s'),
+    '012c65c7bddb3281b60ae206830c42c12b75e3da9acbeaeae50a7536211d62b1':
+        ('osSetIntMask', 160, False, 'os/setintmask.s'),
+}
 # Reviewed linked entries: the exception block agrees with a known SDK build,
 # and the memory copy, LookAt and RDB helpers agree with their library sources.
 _REVIEWED_IMAGE = '9672fa010a06adf01074c9720ee46031f5d9e101'
