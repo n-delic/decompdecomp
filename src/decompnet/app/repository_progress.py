@@ -43,8 +43,9 @@ def owned(manifest, folder=None):
                  for name, value in manifest['functions'].items())
     paths.update('include/' + name for name in manifest['headers'].values())
     if folder is not None:
-        from . import data_saves
+        from . import data_saves, playthrough_saves
         paths |= data_saves.owned(Path(folder))
+        paths |= playthrough_saves.owned(Path(folder))
     return paths
 
 
@@ -74,6 +75,11 @@ def manifest_blobs(prefix, manifest):
 def data_saves_owned(folder):
     from . import data_saves
     return data_saves.owned(Path(folder))
+
+
+def playthrough_saves_owned(folder):
+    from . import playthrough_saves
+    return playthrough_saves.owned(Path(folder))
 
 
 def recover_missing_sources(net, slug, folder, manifest, missing, log):
@@ -177,7 +183,7 @@ def snapshot(net, slug, root, log, *, recover=True, allow_unrelated_edits=False,
             for name in visuals:
                 if (folder/name).is_file():
                     files[name] = (folder/name).read_bytes().decode('utf-8')
-            data_paths = data_saves_owned(folder)
+            data_paths = data_saves_owned(folder) | playthrough_saves_owned(folder)
             required.update(data_paths)
             for name in data_paths:
                 item = repository_sync.inside(folder, name)
@@ -264,8 +270,8 @@ def commit_snapshot(root, files, paths, log, *, expected_head=_ANY_HEAD, expecte
             blobs.append(str(blob))
             progress = getattr(log, 'progress', None)
             if progress:progress({'phase': 'Capturing progress files', 'finished': number+1, 'total': len(names)})
-        hashes = git(root, 'hash-object', '-w', '--no-filters', '--stdin-paths',
-                     input=('\n'.join(blobs)+'\n').encode()).splitlines()
+        hashes = (git(root, 'hash-object', '-w', '--no-filters', '--stdin-paths',
+                      input=('\n'.join(blobs)+'\n').encode()).splitlines() if blobs else [])
         records = [f'100644 {oid}\t{name}\0' for name, oid in zip(names, hashes)]
         zero = '0' * len(git(root, 'hash-object', '--stdin', input=b''))
         records.extend(f'0 {zero}\t{name}\0' for name in sorted(paths - files.keys()))

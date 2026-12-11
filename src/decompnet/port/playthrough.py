@@ -177,7 +177,7 @@ def read(net, slug: str, playthrough_id: str = DEFAULT_ID) -> dict:
     return _load_file(script_file(Path(proj["root"]), pid), pid)
 
 
-def store(net, slug: str, data: dict, playthrough_id: str = DEFAULT_ID) -> dict:
+def store(net, slug: str, data: dict, playthrough_id: str = DEFAULT_ID, *, publish: bool = True) -> dict:
     """Atomically write a playthrough's state to disk."""
     with net.progress.view():
         proj = _project(net, slug)
@@ -199,6 +199,9 @@ def store(net, slug: str, data: dict, playthrough_id: str = DEFAULT_ID) -> dict:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     os.replace(tmp, path)
+    if publish:
+        from ..app import playthrough_saves
+        playthrough_saves.saved(net, slug)
     return payload
 
 
@@ -244,6 +247,8 @@ def reset(net, slug: str, playthrough_id: str = DEFAULT_ID) -> dict:
     pid = _clean_id(playthrough_id)
     path = script_file(Path(proj["root"]), pid)
     path.unlink(missing_ok=True)
+    from ..app import playthrough_saves
+    playthrough_saves.saved(net, slug)
     return _empty_state(pid)
 
 

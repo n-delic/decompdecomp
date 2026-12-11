@@ -222,6 +222,8 @@ def save(net, slug: str, folder: Path | None = None) -> dict:
                 net.progress.sync(slug, force=True)  # a contributor wrote meanwhile: apply it, don't overwrite it
         from .data_saves import publish as publish_data  # the data's C (app/data_saves.py)
         publish_data(net, slug, target)
+        from .playthrough_saves import publish as publish_playthroughs  # playthrough scripts (app/playthrough_saves.py)
+        publish_playthroughs(net, slug, target)
         _remember_folder(net, proj["id"], target.resolve(), chosen=chosen)
         if chosen:
             # Local-only receipt: distinguish an untouched app backup from contributor edits.
@@ -324,7 +326,7 @@ def _publish(folder: Path, files: dict[str, str], previous: dict[str, str] | Non
         path = Path(name)
         if path.is_absolute() or ".." in path.parts or path.as_posix() != name:
             raise NetworkError("Progress contains an unsafe file path. Fix its manifest before saving again.")
-        if name not in (*TOP_FILES, "README.md", "data.json") and not name.startswith(("src/", "best/", "include/", "data/")):
+        if name not in (*TOP_FILES, "README.md", "data.json", "playthroughs.json") and not name.startswith(("src/", "best/", "include/", "data/", "playthrough/")):
             raise NetworkError("Progress contains an unsupported file path. Fix its manifest before saving again.")
         target = folder / path
         for parent in (target, *target.parents):
@@ -1328,7 +1330,14 @@ def _restore(net, source: str, game: Path | None, log) -> dict:
                     result = progress.results.pop(slug, None) or _restore_counts(net, slug)
                     from .data_saves import restore as restore_data  # the data's C, judged again
                     data_result = restore_data(net, slug, live, log)
-                    return result | {"slug": slug, "project_folder": bool(manifest.get("project_folder"))} | ({"data": data_result} if data_result["saved"] else {})
+                    from .playthrough_saves import restore as restore_playthroughs
+                    pt_result = restore_playthroughs(net, slug, live, log)
+                    return (
+                        result
+                        | {"slug": slug, "project_folder": bool(manifest.get("project_folder"))}
+                        | ({"data": data_result} if data_result["saved"] else {})
+                        | ({"playthroughs": pt_result} if pt_result["saved"] else {})
+                    )
             except Exception:
                 # #101 review: importing and splitting happened before the save could be applied. A restore that
                 # fails (a missing compiler, a cancelled judge) leaves no half-open project, as a failed room join
@@ -2253,6 +2262,9 @@ class Autosave:
         if cfg.get('score_commits', {}).get('enabled'):
             from . import score_commits
             score_commits.process(self.net, slug, output)
+        if cfg.get('auto_commit_matches') or cfg.get('auto_commit_polished') or cfg.get('score_commits', {}).get('enabled'):
+            from . import playthrough_saves
+            playthrough_saves.commit_pending(self.net, slug, output)
 
     def _loop(self) -> None:
         from .workers import lower_priority
