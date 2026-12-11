@@ -67,6 +67,12 @@ same pinned preprocessor as 2.8.1, so it uses the same native companion.
 Build 0004's profile supplies the C frontend and the pinned ASN64 2.81
 assembler. Both can fall back to their preserved builds through Wibo.
 
+Build 0006 supports the same three native stages for C and C++. Place
+`cc1-native`, `cc1plus-native`, `cppn64-native`, and `asn64-native` beside
+their matching PE files in `sn-n64-272-0006`. The assembler companion
+targets the exact ASN64 2.72 in this pack. Wibo can retry each stage
+independently.
+
 The native tools are supplied separately from the app's pinned downloads.
 
 ## Setup

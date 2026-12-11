@@ -42,11 +42,13 @@ NATIVE_FRONTENDS = {
         'd90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c',
         'f19bab2b617b50ab949e437284f3e2a6b19fe69e6f2e9d54b2994e801bbb5179',
         '17b0d9dc6a80b2aaec90f912bb442321ec8bc5cecaf7071f5bd187e1d6525d49',
+        'b214ac010442ce04d00f6b7dd854a8f057b71a8d1c4348b8a65b0c5b9903b1c6',
     ),
     'cc1pln64.exe': (
         'cc1plus-native',
         '85e3e9fa05640af67115279a992a616a1a1fec8cf56b2e58191196fbbc51853a',
         '2af528d5351819421e3286550f89cc01c6a8b9d734765c831ed670e27d58974a',
+        'b6ddeb966b6df90e9f7ed67f06c7ff338cd3ed87eed7c2a621c1f762cd6b5398',
     ),
 }
 
@@ -79,21 +81,25 @@ def compile_assembly(cc: Path, runner: Path, source: Path, assembly: Path, argum
 ASN278_SHA256 = '53e3a9f8b7b9a06c8f5a781f01074441df3469e6bbe2df5438ba4e2d8fcf3819'
 ASN256_0001_SHA256 = 'bd3a745f4c6948ce2f1637b07c9bef52ae072b1b22db59f973ea3f89e767bc55'
 ASN_0004_SHA256 = '1e04e1195f6504fe711c3db67ad94eb50d47f2a0f21e87dbbe20cbac4d83db39'
+ASN_0006_SHA256 = 'fa347c452077ad88e4a89e8a25eda60a464750622f4098032cf30242f978e693'
 PSYQ_OBJECT_MAGIC = b'LNK\x02'
 
 
 def assemble(assembler: Path, runner: Path, assembly: Path, obj: Path, include: Path, run) -> None:
-    native = native_tool(assembler, 'asn64-native', ASN278_SHA256, ASN256_0001_SHA256, ASN_0004_SHA256)
+    native = native_tool(assembler, 'asn64-native', ASN278_SHA256, ASN256_0001_SHA256, ASN_0004_SHA256, ASN_0006_SHA256)
     run_with_fallback(native, assembler, runner, obj, ['-mips3', '-I', include, '-o', obj, assembly], run,
                       PSYQ_OBJECT_MAGIC)
 
 
 CPP281_SHA256 = '277f1db571ab963df68a07af8b128995493208776dd68a69979809e45d912595'
 
+CPP272_0006_SHA256 = 'c319b3e5e31496df543d4b9f2e698e1a772cb576640afbff233df18167098904'
+
 
 def preprocess(cpp: Path, runner: Path, output: Path, arguments: list, run,
                reconstructed: Path | None = None) -> None:
-    if (native := native_tool(cpp, 'cppn64-native', CPP281_SHA256, CPP272_0001_SHA256)) is not None:
+    native = native_tool(cpp, 'cppn64-native', CPP281_SHA256, CPP272_0001_SHA256, CPP272_0006_SHA256)
+    if native is not None:
         run_with_fallback(native, cpp, runner, output, arguments, run, magic=None)
     elif (native := native_cpp(cpp, reconstructed)) is not None:
         run([native, *arguments])

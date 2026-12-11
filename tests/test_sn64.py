@@ -168,6 +168,10 @@ def test_cpp281_native_fallback(tmp_path, monkeypatch, native_result):
     ('asn64.exe', 'asn64-native', 'bd3a745f4c6948ce2f1637b07c9bef52ae072b1b22db59f973ea3f89e767bc55', 'func.s'),
     ('cc1n64.exe', 'cc1-native', '17b0d9dc6a80b2aaec90f912bb442321ec8bc5cecaf7071f5bd187e1d6525d49', 'func.c'),
     ('asn64.exe', 'asn64-native', '1e04e1195f6504fe711c3db67ad94eb50d47f2a0f21e87dbbe20cbac4d83db39', 'func.s'),
+    ('cc1n64.exe', 'cc1-native', 'b214ac010442ce04d00f6b7dd854a8f057b71a8d1c4348b8a65b0c5b9903b1c6', 'func.c'),
+    ('cc1pln64.exe', 'cc1plus-native', 'b6ddeb966b6df90e9f7ed67f06c7ff338cd3ed87eed7c2a621c1f762cd6b5398', 'func.cpp'),
+    ('cppn64.exe', 'cppn64-native', 'c319b3e5e31496df543d4b9f2e698e1a772cb576640afbff233df18167098904', 'func.c'),
+    ('asn64.exe', 'asn64-native', 'fa347c452077ad88e4a89e8a25eda60a464750622f4098032cf30242f978e693', 'func.s'),
 ])
 def test_sn272_selects_its_native_tools(tmp_path, monkeypatch, original, companion, digest, source):
     pe = tmp_path / original
