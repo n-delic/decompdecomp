@@ -3050,6 +3050,98 @@ def test_a_small_function_of_another_file_between_two_functions_ends_a_span():
                      "text_00401020": [(0x401020, 0x401059)]}
 
 
+# five functions in a row (STEP: one function and its padding each); Ghidra's rows for them, and what its Function
+# ID matched (DecompWtfFunctions.java): two overloads of one method, an operator, a conflict, and a third overload
+LIBRARY = STEP * 4 + FRAME_RET
+LIBRARY_ROWS = [_row(0x401000 + 0x10 * k, 0x401000 + 0x10 * k + len(FRAME_RET)) for k in range(5)]
+MATCHES = {0x401000: ("single", "?Get@CFoo@@QAEHXZ", "Visual Studio 2003 Release"),
+           0x401010: ("same", "?Get@CFoo@@QAEHH@Z", "Visual Studio 2003 Debug, Visual Studio 2003 Release"),
+           0x401020: ("single", "??4CFoo@@QAEAAV0@ABV0@@Z", ""),
+           0x401030: ("different", "", "Visual Studio 2017 Release"),
+           0x401040: ("single", "?Get@CFoo@@QAEHM@Z", "Visual Studio 2003 Release")}
+
+
+def _matched(rows: list[dict]) -> list[dict]:
+    """Ghidra's rows with what Function ID said about each of MATCHES."""
+    return [{**r, **({"library_match": MATCHES[r["entry"]][0], "library": MATCHES[r["entry"]][1],
+                      "library_from": MATCHES[r["entry"]][2]} if r["entry"] in MATCHES else {})} for r in rows]
+
+
+def test_function_ids_matches_are_named_and_set_aside_as_library_code(tmp_path):
+    """Ghidra's Function ID names the C runtime, MFC and ATL linked into a game, and decompdecomp dropped the names
+    (an ANALYSIS name isn't the game's): each match is named now where nothing named it before, one name a function
+    (a second CFoo::Get is CFoo::Get_<address>), and every match is set aside in set_aside.json with the library
+    function in its reason. An operator (no real name pairs with it) and a conflict (several names: a guess) are set
+    aside without a name. Writing it again keeps the user's own entries and drops Function ID's old ones."""
+    root = _project(tmp_path, LIBRARY, LIBRARY_ROWS)
+    conf = root / "config" / "game"
+    info = json.loads((conf / "functions.json").read_text())
+    _replace_json(conf / "functions.json", {**info, "names": {"func_00401000": "UpdateTown"}})  # (its .map's)
+    (conf / "set_aside.json").write_text(json.dumps({"ranges": [{"from": "0x401050", "to": "0x401060"}], "functions": {
+        "0x00401050": "middleware the user named", "0x00401060": f"library code: gone, {scratch_pe.FUNCTION_ID_WHY}"}}))
+    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (2, 5)
+    assert json.loads((conf / "functions.json").read_text())["names"] == {
+        "func_00401000": "UpdateTown", "func_00401010": "CFoo::Get", "func_00401040": "CFoo::Get_00401040"}
+    why = scratch_pe.FUNCTION_ID_WHY
+    assert json.loads((conf / "set_aside.json").read_text()) == {
+        "ranges": [{"from": "0x401050", "to": "0x401060"}], "functions": {
+            "0x00401000": f"library code: CFoo::Get (Visual Studio 2003 Release), {why}",
+            "0x00401010": f"library code: CFoo::Get (Visual Studio 2003 Debug, Visual Studio 2003 Release), {why}",
+            "0x00401020": f"library code: ??4CFoo@@QAEAAV0@ABV0@@Z, {why}",
+            "0x00401030": f"library code: one of several library functions of the same code (Visual Studio 2017 "
+                          f"Release), {why}",
+            "0x00401040": f"library code: CFoo::Get (Visual Studio 2003 Release), {why}",
+            "0x00401050": "middleware the user named"}}
+    # again (a reimport): nothing new to name, the same set aside; with no match left, only the user's stay
+    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (0, 5)
+    assert scratch_pe.name_library_functions(root, "game", LIBRARY_ROWS) == (0, 0)
+    assert json.loads((conf / "set_aside.json").read_text())["functions"] == {"0x00401050": "middleware the user named"}
+    # a 64-bit program's C names aren't decorated (x64 has one calling convention); C++ names and templates are
+    assert scratch_pe.library_name("_fpmath", x64=True) == "_fpmath"
+    assert scratch_pe.library_name("__fpmath", x64=False) == "_fpmath"
+    assert scratch_pe.library_name("_lstrlenA@4", x64=False) == "lstrlenA"
+    assert scratch_pe.library_name("??$_Pop_heap@PAH@std@@YAXPAH0@Z", x64=False) is None
+    assert scratch_pe.library_name("?push_back@?$vector@H@std@@QAEXABH@Z", x64=False) is None
+
+
+def test_a_function_no_c_of_its_own_makes_keeps_its_reason_over_function_ids(tmp_path):
+    """A match on an exception-handling stub or an import thunk (`generated`) stays as it is: set aside already, for
+    what it is."""
+    root = _project(tmp_path, LIBRARY, LIBRARY_ROWS)
+    path = root / "config" / "game" / "functions.json"
+    info = json.loads(path.read_text())
+    info["units"]["text_00401000"][0]["generated"] = "an import thunk"
+    _replace_json(path, info)
+    assert scratch_pe.name_library_functions(root, "game", _matched(LIBRARY_ROWS)) == (2, 4)
+    assert "0x00401000" not in json.loads((root / "config" / "game" / "set_aside.json").read_text())["functions"]
+
+
+def test_a_reimport_names_and_sets_aside_library_code_and_the_game_still_rebuilds(tmp_path, monkeypatch):
+    """A project made before Function ID's matches were kept gets them by Reimport, though its functions are the
+    same: the matches named (not over the user's own name), set aside for agents and progress while the project
+    covers the game's own code, open for the whole program, and the game rebuilds byte for byte as before (a
+    set-aside function builds from its delinked object, as every function without matching C does)."""
+    net, root = _registered(tmp_path, monkeypatch, LIBRARY, LIBRARY_ROWS)
+    fp = net.forks.get("p")[1]
+    consoles.get("pc").rename_symbol(fp, "game", "_func_00401040", "MyGet")  # (the user's name)
+    monkeypatch.setattr(scratch_pe, "ensure_ghidra", lambda log: None)
+    monkeypatch.setattr(ghidra, "functions", lambda program, timeout=3600: _matched(LIBRARY_ROWS))
+    said = net.forks.reimport("p", root / "orig" / "game.exe", log=lambda *_: None)
+    assert said["said"] == ("5 functions are library code Ghidra's Function ID knows (Visual C++'s runtime, MFC, "
+                            "ATL): set aside, 2 of them named after their library function")
+    names = json.loads((root / "config" / "game" / "functions.json").read_text())["names"]
+    assert names == {"func_00401000": "CFoo::Get", "func_00401010": "CFoo::Get_00401010", "func_00401040": "MyGet"}
+    assert json.loads((root / ".decomp.wtf.json").read_text())["rebuild"]["identical"]
+    statuses = {r["name"]: r["status"] for r in net.store.all("SELECT name, status FROM functions")}
+    assert set(statuses.values()) == {"asm"} and net.summary("p")["set_aside"] == 5
+    why = json.loads(net.store.one("SELECT meta FROM functions WHERE name='_func_00401000'")["meta"])["asm_code"]
+    assert why == f"library code: CFoo::Get (Visual Studio 2003 Release), {scratch_pe.FUNCTION_ID_WHY}"
+    net.forks.set_scope("p", "program", log=lambda *_: None)
+    assert {r["status"] for r in net.store.all("SELECT status FROM functions")} == {"open"}
+    assert net.forks.reimport("p", root / "orig" / "game.exe", log=lambda *_: None)["said"].startswith(
+        "the new analysis changed nothing")
+
+
 def test_a_reimport_puts_a_new_function_in_the_file_whose_code_is_around_it(tmp_path):
     """Reimport on a project whose files' functions the linker placed apart: a function the new analysis finds
     between two of lib.cpp's goes to lib.cpp (it went to game.cpp, whose span ran from its first function to its last

@@ -370,6 +370,29 @@ def test_set_aside_code_is_kept_from_agents_for_the_game_and_open_for_the_whole_
         net.forks.set_scope(slug, "everything", log=lambda *_: None)
 
 
+def test_library_code_given_back_to_the_agents_stays_open_and_counts(tmp_path, monkeypatch):
+    """Give it back (network.reopen) on a library function the import set aside: the next sync read set_aside.json
+    again and set it aside again, so a match the user thought wrong had no way out. It stays open now, counts as the
+    game's own, and its page gives no reason; the rest of the library code stays set aside."""
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path / "ws")
+    root = tmp_path / "ws" / "p"
+    root.mkdir(parents=True)
+    slug = _project(net, root, monkeypatch)
+    net.forks.sync(slug, log=lambda *_: None)
+    assert _sums(net) == (2, 1)
+    net.reopen("lib_b", slug)
+    m = net.forks.sync(slug, log=lambda *_: None)
+    assert _statuses(net) == {"game_a": "matched", "game_b": "open", "lib_a": "matched", "lib_b": "open",
+                              "lib_c": "nosource"}
+    assert _sums(net) == (3, 1)  # the game's own two and lib_b
+    assert (m["total_functions"], m["set_aside_functions"]) == (3, 2)
+    row = net.store.one("SELECT status, meta FROM functions WHERE name='lib_b'")
+    assert set_aside(row) == {} and json.loads(row["meta"])["reopened"]
+    net.forks.set_scope(slug, "program", log=lambda *_: None)  # (and the scope's switch, both ways)
+    net.forks.set_scope(slug, "game", log=lambda *_: None)
+    assert _statuses(net)["lib_b"] == "open" and _sums(net) == (3, 1)
+
+
 def _unanalysed(monkeypatch, left: list[str]) -> list[str]:
     """The project's console says its import left `left[0]` unanalysed (Console.unanalysed) until a new analysis
     brings it in (analyse_unanalysed); returns the slugs analysed."""

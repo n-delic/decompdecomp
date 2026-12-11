@@ -2353,6 +2353,76 @@ def name_import_thunks(root: Path, version: str, keep: set[str] = frozenset()) -
     return marked
 
 
+SET_ASIDE_FILE = "set_aside.json"  # (config/<version>/: forkengine._set_aside reads it)
+# the end of the reason for every function name_library_functions sets aside: a reimport replaces those, and keeps
+# the entries the user wrote
+FUNCTION_ID_WHY = "as Ghidra's Function ID matches it"
+
+
+def library_name(symbol: str, x64: bool) -> str | None:
+    """A real name for the library function Function ID matched, by its decorated name: CFoo::Get for
+    ?Get@CFoo@@QAEHXZ, strlen for _strlen; None for an operator's or a template's (debuginfo.plain_name). A 64-bit
+    program's C names aren't decorated: its _fpmath is _fpmath, where a 32-bit program's is fpmath."""
+    if x64 and not symbol.startswith("?"):
+        return symbol if debuginfo.REAL_NAME.fullmatch(symbol) else None
+    return debuginfo.plain_name(symbol)
+
+
+def name_library_functions(root: Path, version: str, rows: list[dict]) -> tuple[int, int]:
+    """The project's library functions as Ghidra's Function ID found them (`rows`: Ghidra's functions of the program
+    and its DLLs, at the addresses the project gives them, module_rows), named and set aside. Function ID matches a
+    function against its databases of Visual C++'s libraries (the C and C++ runtime, MFC, ATL, from 6.0 to 2019, 32-
+    and 64-bit), so its code is the library's, which the game's authors didn't write, and agents would spend compiles
+    on code they can't match without the library's own build.
+
+    Each match gets a real name in functions.json's "names" where the function has none (debug information, exports
+    and the user's own names come first): one name, or several of one name ("same"). Several different names
+    (Ghidra's FID_conflict) give none: which one it is is a guess. Every match is set aside, in set_aside.json, its
+    reason naming the library function: every name Function ID gave in study 39 was library code, right or not, and
+    a project of the whole program keeps it open (forkengine.sync). A function no C of its own makes (`generated`:
+    an exception-handling stub, an import thunk) stays as it is. A reimport writes set_aside.json again from its rows,
+    keeping the entries the user wrote (FUNCTION_ID_WHY ends ours). Returns (functions named, functions set aside)."""
+    path = root / "config" / version / "functions.json"
+    info = json.loads(path.read_text(encoding="utf-8"))
+    x64 = info.get("machine") == "x64"
+    entries = {fn["addr"]: fn for fns in info["units"].values() for fn in fns}
+    names = dict(info.get("names") or {})
+    taken = {re.sub(r"^[_@]|@\d+$", "", fn["name"]) for fn in entries.values()} | set(names.values())
+    aside, named = {}, 0
+    for r in sorted(rows, key=lambda r: r["entry"]):
+        fn = entries.get(r["entry"])
+        if not r.get("library_match") or fn is None or fn.get("generated"):
+            continue
+        symbol = r.get("library") or ""  # ("" for several different names: DecompWtfFunctions.java)
+        real = library_name(symbol, x64) if symbol else None
+        if real is not None and (key := f"func_{fn['addr']:08X}") not in names:
+            names[key] = debuginfo._key(real, taken, fn["addr"])
+            named += 1
+        what = real or symbol or "one of several library functions of the same code"
+        where = f" ({r['library_from']})" if r.get("library_from") else ""
+        aside[f"0x{fn['addr']:08X}"] = f"library code: {what}{where}, {FUNCTION_ID_WHY}"
+    if named:
+        path.write_text(json.dumps({**info, "names": dict(sorted(names.items()))}, indent=1), encoding="utf-8")
+    listed = root / "config" / version / SET_ASIDE_FILE
+    try:
+        was = json.loads(listed.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        was = {}
+    theirs = {a: why for a, why in (was.get("functions") or {}).items() if not str(why).endswith(FUNCTION_ID_WHY)}
+    now = {**was, "functions": dict(sorted({**aside, **theirs}.items()))}
+    if not now["functions"]:
+        del now["functions"]
+    if now != was:
+        listed.write_text(json.dumps(now, indent=1), encoding="utf-8")
+    return named, len(aside)
+
+
+def library_said(named: int, aside: int) -> str:
+    """What name_library_functions did, as the import's log and a reimport's sentence say it."""
+    return (f"{aside} functions are library code Ghidra's Function ID knows (Visual C++'s runtime, MFC, ATL): set "
+            f"aside, {named} of them named after their library function")
+
+
 def function_extent(root: Path, version: str, name: str) -> tuple[int, int] | None:
     """(address, size) of a function of the project by its symbol, or None."""
     info = json.loads((root / "config" / version / "functions.json").read_text(encoding="utf-8"))
@@ -2413,7 +2483,9 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
     function (`keep`) keeps its extent, and what the new analysis has there yields to it; each function goes to the
     source file whose code held its address, so agents' C stays where it is; code no file held gets files of its own
     (in its program's folder). A program not in `found` keeps its functions. The real names and each file's compiler
-    stay. Returns what changed, as a sentence; None: nothing did."""
+    stay; the library functions Ghidra's Function ID knows get names where they have none, and are set aside again
+    (name_library_functions), on a project whose functions didn't change too. Returns what changed, as a sentence;
+    None: nothing did."""
     path, info, pes, old = _project_functions(root, version)
     # matched functions, and those of a program not analysed again, stay as they are, in their files
     kept = [f for f in old if f.name in keep or unit_module(f.unit) not in found]
@@ -2428,8 +2500,12 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
     new = sorted([f for f in new if not any(f.addr < k.addr + k.size and k.addr < f.addr + f.size for k in kept)]
                  + kept, key=lambda f: f.addr)
     # (relocations too: the same extents can be read with other relocations, as by the base relocation table)
+    rows = [r for program_rows in found.values() for r in program_rows]
     if [(f.addr, f.size, f.name, f.relocs) for f in new] == [(f.addr, f.size, f.name, f.relocs) for f in old]:
-        return None
+        # (the same functions: a project made before Function ID's matches were kept gets them all the same)
+        was = _library_state(root, version)
+        library = name_library_functions(root, version, rows)
+        return library_said(*library) if _library_state(root, version) != was else None
     # where each file's code is: its runs of neighbouring functions, as file_ranges has them (a file's debug
     # information puts its functions wherever the linker placed them, so one from its first to its last function
     # took in other files' code between). A new function no run holds goes to the file of the functions just before
@@ -2469,13 +2545,23 @@ def reanalyse_program(root: Path, version: str, found: dict[str, list[dict]], ke
     _save_functions(path, info, pes, new)
     mark_exception_stubs(root, version)
     name_import_thunks(root, version, keep)
+    library = name_library_functions(root, version, rows)
     before = {(f.addr, f.size): f.relocs for f in old}
     changed = sum((f.addr, f.size) not in before for f in new)
     relocated = sum(before.get((f.addr, f.size), f.relocs) != f.relocs for f in new)
     return (f"{len(new):,} functions (it had {len(old):,}), {changed:,} of them new or with another extent"
             + (f", {relocated:,} with other relocations" if relocated else "")
             + (f", {len(added)} new source files" if added else "")
-            + f"; its {sum(f.name in keep for f in kept)} matched functions kept")
+            + f"; its {sum(f.name in keep for f in kept)} matched functions kept"
+            + (f"; {library_said(*library)}" if library[1] else ""))
+
+
+def _library_state(root: Path, version: str) -> tuple[str, str]:
+    """functions.json's names and set_aside.json as they are, to tell whether name_library_functions changed them."""
+    conf = root / "config" / version
+    names = json.loads((conf / "functions.json").read_text(encoding="utf-8")).get("names")
+    listed = conf / SET_ASIDE_FILE
+    return json.dumps(names, sort_keys=True), listed.read_text(encoding="utf-8") if listed.is_file() else ""
 
 
 def _source(root: Path, unit: str) -> str:
@@ -3278,6 +3364,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     real = debug_names(debug.info, [f for fns in groups.values() for f in fns]) if debug is not None else {}
     taken = {re.sub(r"^[_@]|@\d+$", "", f.name) for fns in groups.values() for f in fns} | set(real.values())
     symbols = {f.name for fns in groups.values() for f in fns}
+    rows_found = list(found)  # (every program's Ghidra rows, at the project's addresses: name_library_functions)
     for m in modules:
         pes[m.name] = m.pe
         moved = m.pe.image_base - m.preferred
@@ -3286,6 +3373,7 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
                  "so it's moved by its base relocations, as Windows moves it")
         log(f"analysing {m.rel} with Ghidra: {m.built.summary()}, {where}")
         rows = module_rows(ghidra, m.path, moved)
+        rows_found += rows
         found_debug = debuginfo.find(m.path, m.pe.data, HEADER_NAMES, log=log)  # (read at its address in the project)
         if found_debug is not None:
             log(f"{m.rel}: {found_debug.source}: {found_debug.info.summary()}")
@@ -3362,6 +3450,8 @@ def create(root: Path, game: Path, *, compiler: str | None = None, log=print, in
     if thunks := name_import_thunks(root, version):
         log(f"{thunks} of them are import thunks the linker adds for calls to DLLs' functions: named after the "
             "function each calls, and set aside")
+    if (library := name_library_functions(root, version, rows_found))[1]:
+        log(library_said(*library))
     if frames := set_frame_flags(root, version):
         log(f"{frames} of {len(groups)} source files keep an ebp frame in most of their functions: they build "
             f"with {FRAME_FLAG} (Visual C++ keeps the frame pointer)")
