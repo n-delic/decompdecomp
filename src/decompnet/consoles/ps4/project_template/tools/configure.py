@@ -78,6 +78,9 @@ def main() -> None:
     headers = [str(p) for p in files("include", (".h", ".hpp"))]
     ninja_text = io.StringIO()  # the writer goes to memory, then one atomic rename
     n = ninja_syntax.Writer(ninja_text)
+    # ninja's own log and deps (.ninja_log, .ninja_deps), rewritten on every build, go with the built objects:
+    # decompdecomp keeps that folder in memory when it has a compile folder there (forks/memory.py)
+    n.variable("builddir", str(BUILD / "src"))
     n.rule("delink", f"{PY} tools/delink.py {CONFIG} {BUILD / 'target'}", restat=True)
     compiler = [PYTHON, "tools/compile.py", "--compiler", str(CLANG), "--include", "include",
                 "--config", str(CONFIG)]

@@ -188,6 +188,36 @@ def test_decomp_wtfs_own_tries_leave_no_claim_behind(fork):
 
 
 @needs_tools
+def test_a_try_leaves_a_hold_that_is_long_enough_as_it_is(fork):
+    """Each try wrote its claim's hold again: a database commit for every variant a permuter tried, on the disk, and a
+    Deep permuter search's longer hold was cut back to the agents' 30 minutes, so the search wrote its own back on the
+    next variant."""
+    import time
+
+    net, slug, _ = fork
+    searcher, _ = net.local_agent("deep-permuter")
+    name = "checksum_save"
+    fn = net.store.one("SELECT id, status FROM functions WHERE name=?", name)
+    if fn["status"] != "open" or net.store.one("SELECT 1 FROM claims WHERE function_id=?", fn["id"]):
+        pytest.skip("checksum_save isn't open and free in this run")
+    far = time.time() + 2 * 3600
+    with net.store.tx() as db:
+        db.execute("INSERT INTO claims VALUES(?,?,?,?)", (fn["id"], searcher.id, time.time(), far))
+    try:
+        variant = _ref(name).replace("return", "return 1 +", 1)
+        net.forks.attempt(searcher, slug, name, variant, keep=False, quiet=0)
+        assert net.store.one("SELECT expires_at FROM claims WHERE function_id=?", fn["id"])["expires_at"] == far
+        with net.store.tx() as db:  # a hold about to run out is made longer, as before
+            db.execute("UPDATE claims SET expires_at=? WHERE function_id=?", (time.time() + 60, fn["id"]))
+        net.forks.attempt(searcher, slug, name, variant, keep=False, quiet=0)
+        held = net.store.one("SELECT expires_at FROM claims WHERE function_id=?", fn["id"])["expires_at"]
+        assert held > time.time() + net.claim_ttl - 60
+    finally:
+        with net.store.tx() as db:
+            db.execute("DELETE FROM claims WHERE function_id=?", (fn["id"],))
+
+
+@needs_tools
 def test_near_miss_gets_a_diff_and_release_restores_the_best(fork):
     net, slug, agent = fork
     root = Path(net.project_row(slug)["root"])
