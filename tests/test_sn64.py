@@ -67,7 +67,7 @@ def test_sn281_native_cc1_fallback(tmp_path, monkeypatch, native_result, source_
     runner = tmp_path / 'wibo'
     monkeypatch.setattr(sn64.sys, 'platform', 'darwin')
     monkeypatch.setattr(sn64.platform, 'machine', lambda: 'arm64')
-    monkeypatch.setitem(sn64.SN281_FRONTENDS, original, (companion, hashlib.sha256(cc.read_bytes()).hexdigest()))
+    monkeypatch.setitem(sn64.NATIVE_FRONTENDS, original, (companion, hashlib.sha256(cc.read_bytes()).hexdigest()))
     calls = []
 
     def run(argv):
@@ -158,6 +158,38 @@ def test_cpp281_native_fallback(tmp_path, monkeypatch, native_result):
         expected.append([runner, cpp])
     assert calls == expected
     assert output.read_bytes() == (b'' if native_result == 'empty' else b'int n;\r\n')
+
+
+@pytest.mark.parametrize(('original', 'companion', 'digest', 'source'), [
+    ('cc1n64.exe', 'cc1-native', 'f19bab2b617b50ab949e437284f3e2a6b19fe69e6f2e9d54b2994e801bbb5179', 'func.c'),
+    ('cc1pln64.exe', 'cc1plus-native', '2af528d5351819421e3286550f89cc01c6a8b9d734765c831ed670e27d58974a', 'func.cpp'),
+    ('cppn64.exe', 'cppn64-native', 'fbf093aef34cb064efab32ab7c1e897f5dc025bac0b6f95456f949f1316a36b7', 'func.c'),
+    ('asn64.exe', 'asn64-native', 'bd3a745f4c6948ce2f1637b07c9bef52ae072b1b22db59f973ea3f89e767bc55', 'func.s'),
+])
+def test_sn272_0001_selects_its_native_tools(tmp_path, monkeypatch, original, companion, digest, source):
+    pe = tmp_path / original
+    pe.touch()
+    native = tmp_path / companion
+    native.touch()
+    runner = tmp_path / 'wibo'
+    output = tmp_path / 'output'
+    monkeypatch.setattr(sn64.sys, 'platform', 'darwin')
+    monkeypatch.setattr(sn64.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(sn64.hashlib, 'sha256', lambda _: SimpleNamespace(hexdigest=lambda: digest))
+    calls = []
+
+    def run(argv):
+        calls.append(argv[:2])
+        output.write_bytes(b'LNK\x02object')
+
+    input_path = tmp_path / source
+    if original == 'cppn64.exe':
+        sn64.preprocess(pe, runner, output, [], run)
+    elif original == 'asn64.exe':
+        sn64.assemble(pe, runner, input_path, output, tmp_path, run)
+    else:
+        sn64.compile_assembly(pe, runner, input_path, output, [], run)
+    assert calls == [[native, pe]]
 
 
 def test_sn64_pipeline_order_and_failed_steps(tmp_path, monkeypatch):

@@ -52,8 +52,16 @@ For the pinned ASN64 2.78 assembler, place the trusted ARM64
 directory. It takes the preserved PE path followed by the original ASN64
 arguments and writes a PsyQ object. Both drivers retry through Wibo if the
 native assembler fails or fails to emit an object with the PsyQ header.
-Other assembler builds keep their original runner. The native tools are
-supplied separately from the app's pinned downloads.
+Other assembler builds keep their original runner.
+
+SN64 GCC 2.7.2 build 0001 also supports all three native stages. Place the
+matching `cc1-native`, `cc1plus-native`, `cppn64-native`, and `asn64-native`
+beside their preserved PE files in the installed `sn-n64-272-0001` directory.
+The assembler companion is for the exact ASN64 2.56 in that pack. Each
+companion receives its matching PE and the original arguments. If a native
+stage fails, that stage is retried through Wibo.
+
+The native tools are supplied separately from the app's pinned downloads.
 
 ## Setup
 

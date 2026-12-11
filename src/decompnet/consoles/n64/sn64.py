@@ -14,12 +14,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+CPP272_0001_SHA256 = 'fbf093aef34cb064efab32ab7c1e897f5dc025bac0b6f95456f949f1316a36b7'
+
 # The cppn64.exe builds whose output the reconstructed SN64 GCC's native cpp (sn-n64-272-970404) reproduces byte for
 # byte once its LF line ends are made CRLF: build 0001's, compared on 3,290 C sources of an N64 game (matched,
 # saved, seeds and the latest attempts) with -P and the game's include folder. Under wibo on a Mac (Rosetta), each
 # Windows program costs about 0.07 s of processor just to start, which was all of cppn64's time and a fifth of a
 # compile's. Builds 0004 and 0006 ship other cppn64.exe files: they keep theirs until compared the same way.
-NATIVE_CPP = {'fbf093aef34cb064efab32ab7c1e897f5dc025bac0b6f95456f949f1316a36b7'}
+NATIVE_CPP = {CPP272_0001_SHA256}
 
 
 def native_cpp(cpp: Path, native: Path | None) -> Path | None:
@@ -34,9 +36,17 @@ def native_cpp(cpp: Path, native: Path | None) -> Path | None:
     return native if verified else None
 
 
-SN281_FRONTENDS = {
-    'cc1n64.exe': ('cc1-native', 'd90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c'),
-    'cc1pln64.exe': ('cc1plus-native', '85e3e9fa05640af67115279a992a616a1a1fec8cf56b2e58191196fbbc51853a'),
+NATIVE_FRONTENDS = {
+    'cc1n64.exe': (
+        'cc1-native',
+        'd90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c',
+        'f19bab2b617b50ab949e437284f3e2a6b19fe69e6f2e9d54b2994e801bbb5179',
+    ),
+    'cc1pln64.exe': (
+        'cc1plus-native',
+        '85e3e9fa05640af67115279a992a616a1a1fec8cf56b2e58191196fbbc51853a',
+        '2af528d5351819421e3286550f89cc01c6a8b9d734765c831ed670e27d58974a',
+    ),
 }
 
 
@@ -46,15 +56,15 @@ def native_cc1(cc: Path, source: Path) -> Path | None:
     frontend = 'cc1pln64.exe' if cxx else 'cc1n64.exe'
     if cc.name.lower() != frontend:
         return None
-    return native_tool(cc, *SN281_FRONTENDS[frontend])
+    return native_tool(cc, *NATIVE_FRONTENDS[frontend])
 
 
-def native_tool(original: Path, companion: str, expected: str) -> Path | None:
+def native_tool(original: Path, companion: str, *expected: str) -> Path | None:
     if sys.platform != 'darwin' or platform.machine() != 'arm64':
         return None
     native = original.with_name(companion)
     try:
-        if native.is_file() and hashlib.sha256(original.read_bytes()).hexdigest() == expected:
+        if native.is_file() and hashlib.sha256(original.read_bytes()).hexdigest() in expected:
             return native
     except OSError:
         pass
@@ -66,11 +76,12 @@ def compile_assembly(cc: Path, runner: Path, source: Path, assembly: Path, argum
 
 
 ASN278_SHA256 = '53e3a9f8b7b9a06c8f5a781f01074441df3469e6bbe2df5438ba4e2d8fcf3819'
+ASN256_0001_SHA256 = 'bd3a745f4c6948ce2f1637b07c9bef52ae072b1b22db59f973ea3f89e767bc55'
 PSYQ_OBJECT_MAGIC = b'LNK\x02'
 
 
 def assemble(assembler: Path, runner: Path, assembly: Path, obj: Path, include: Path, run) -> None:
-    native = native_tool(assembler, 'asn64-native', ASN278_SHA256)
+    native = native_tool(assembler, 'asn64-native', ASN278_SHA256, ASN256_0001_SHA256)
     run_with_fallback(native, assembler, runner, obj, ['-mips3', '-I', include, '-o', obj, assembly], run,
                       PSYQ_OBJECT_MAGIC)
 
@@ -80,7 +91,7 @@ CPP281_SHA256 = '277f1db571ab963df68a07af8b128995493208776dd68a69979809e45d91259
 
 def preprocess(cpp: Path, runner: Path, output: Path, arguments: list, run,
                reconstructed: Path | None = None) -> None:
-    if (native := native_tool(cpp, 'cppn64-native', CPP281_SHA256)) is not None:
+    if (native := native_tool(cpp, 'cppn64-native', CPP281_SHA256, CPP272_0001_SHA256)) is not None:
         run_with_fallback(native, cpp, runner, output, arguments, run, magic=None)
     elif (native := native_cpp(cpp, reconstructed)) is not None:
         run([native, *arguments])

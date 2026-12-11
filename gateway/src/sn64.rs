@@ -18,11 +18,11 @@ use sha2::{Digest, Sha256};
 
 const STEP_TIMEOUT: Duration = Duration::from_secs(30);
 
+const CPP272_0001_SHA256: &str = "fbf093aef34cb064efab32ab7c1e897f5dc025bac0b6f95456f949f1316a36b7";
+
 /// `cppn64.exe` SHA-256 digests whose output the reconstructed SN64 GCC's native `cpp`
 /// (`sn-n64-272-970404`) reproduces byte-for-byte once LF line endings become CRLF.
-const NATIVE_CPP_HASHES: &[&str] = &[
-    "fbf093aef34cb064efab32ab7c1e897f5dc025bac0b6f95456f949f1316a36b7",
-];
+const NATIVE_CPP_HASHES: &[&str] = &[CPP272_0001_SHA256];
 
 const ELF32_BE_MAGIC: &[u8; 6] = b"\x7fELF\x01\x02";
 
@@ -566,27 +566,33 @@ fn native_cc1(cc: &Path, source: &Path) -> Option<PathBuf> {
         (
             "cc1pln64.exe",
             "cc1plus-native",
-            "85e3e9fa05640af67115279a992a616a1a1fec8cf56b2e58191196fbbc51853a",
+            [
+                "85e3e9fa05640af67115279a992a616a1a1fec8cf56b2e58191196fbbc51853a",
+                "2af528d5351819421e3286550f89cc01c6a8b9d734765c831ed670e27d58974a",
+            ],
         )
     } else {
         (
             "cc1n64.exe",
             "cc1-native",
-            "d90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c",
+            [
+                "d90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c",
+                "f19bab2b617b50ab949e437284f3e2a6b19fe69e6f2e9d54b2994e801bbb5179",
+            ],
         )
     };
     if !cc.file_name()?.to_str()?.eq_ignore_ascii_case(frontend) {
         return None;
     }
-    native_tool(cc, companion, expected)
+    native_tool(cc, companion, &expected)
 }
 
-fn native_tool(original: &Path, companion: &str, expected: &str) -> Option<PathBuf> {
+fn native_tool(original: &Path, companion: &str, expected: &[&str]) -> Option<PathBuf> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return None;
     }
     let native = original.with_file_name(companion);
-    if native.is_file() && sha256_file_hex(original).ok()?.as_str() == expected {
+    if native.is_file() && expected.contains(&sha256_file_hex(original).ok()?.as_str()) {
         return Some(native);
     }
     None
@@ -611,6 +617,8 @@ fn compile_assembly(
 }
 
 const ASN278_SHA256: &str = "53e3a9f8b7b9a06c8f5a781f01074441df3469e6bbe2df5438ba4e2d8fcf3819";
+
+const ASN256_0001_SHA256: &str = "bd3a745f4c6948ce2f1637b07c9bef52ae072b1b22db59f973ea3f89e767bc55";
 
 fn valid_native_output(output: &Path, magic: Option<&[u8]>) -> bool {
     let Some(magic) = magic else {
@@ -658,7 +666,7 @@ fn preprocess_original(
     output: &Path,
     opts: &StepOpts<'_>,
 ) -> Result<(), StepError> {
-    let exact = native_tool(cpp, "cppn64-native", CPP281_SHA256);
+    let exact = native_tool(cpp, "cppn64-native", &[CPP281_SHA256, CPP272_0001_SHA256]);
     if exact.is_none() {
         if let Some(native) = native_cpp(cpp, reconstructed) {
             let mut argv = vec![native.into_os_string()];
@@ -784,7 +792,7 @@ fn compile_source(
         obj.as_os_str().to_os_string(),
         assembly.as_os_str().to_os_string(),
     ];
-    let native = native_tool(assembler, "asn64-native", ASN278_SHA256);
+    let native = native_tool(assembler, "asn64-native", &[ASN278_SHA256, ASN256_0001_SHA256]);
     run_with_fallback(&mut as_argv, native, &obj, Some(b"LNK\x02"), opts)?;
 
     let conv_argv: Vec<OsString> = vec![
@@ -948,7 +956,7 @@ fn compile_gcc_source(
         obj.as_os_str().to_os_string(),
         assembly.as_os_str().to_os_string(),
     ];
-    let native = native_tool(assembler, "asn64-native", ASN278_SHA256);
+    let native = native_tool(assembler, "asn64-native", &[ASN278_SHA256, ASN256_0001_SHA256]);
     run_with_fallback(&mut as_argv, native, &obj, Some(b"LNK\x02"), opts)?;
 
     let conv_argv: Vec<OsString> = vec![
