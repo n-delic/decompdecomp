@@ -292,6 +292,12 @@ pub fn untrapped_divisions(text: &str) -> String {
 /// and `rounded_casts`.
 pub const ROUND_DEFINE: &str = "-D__builtin_sn_round_w_s(x)=({ __asm__ volatile(\"#SNROUND\"); (int)(x); })";
 
+/// `__builtin_sn_round_w_s_to(dst, x)`: the rounded float stored in `dst` through an asm whose integer output is the
+/// store (`round.w.s $f0,$f0; mfc1 $r,$f0; sh $r,...`), the register shape the cast form cannot give. The same as
+/// `sn64.py`'s `ROUND_STORE_DEFINE`.
+pub const ROUND_STORE_DEFINE: &str =
+    "-D__builtin_sn_round_w_s_to(d,x)=({ float __snr; __asm__(\"round.w.s %1,%1\\n\\tmfc1 %0,%1\" : \"=r\"(d), \"=f\"(__snr) : \"1\"(x)); })";
+
 pub fn rounded_casts(text: &str) -> String {
     static RE_MARK: OnceLock<Regex> = OnceLock::new();
     static RE_TRUNC: OnceLock<Regex> = OnceLock::new();
@@ -734,6 +740,7 @@ fn compile_source(
         }
         arguments.push("-D__GNUC__=2".into());
         arguments.push(ROUND_DEFINE.into());
+        arguments.push(ROUND_STORE_DEFINE.into());
         let mut inc_flag = OsString::from("-I");
         inc_flag.push(include.as_os_str());
         arguments.push(inc_flag);
@@ -1169,6 +1176,7 @@ pub(crate) fn prepare_prelude(
     base_args.push("-D_LANGUAGE_C".into());
     base_args.push("-D__GNUC__=2".into());
     base_args.push(ROUND_DEFINE.into());
+    base_args.push(ROUND_STORE_DEFINE.into());
     let mut inc_flag = OsString::from("-I");
     inc_flag.push(include.as_os_str());
     base_args.push(inc_flag);

@@ -1,4 +1,5 @@
 """The original SN pipeline feeds ELF objects to the ordinary MIPS judge."""
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -840,3 +841,29 @@ def test_sn281_round_intrinsic_emits_round_w_s_and_keeps_the_cast_schedule(tmp_p
     assert len(a) == len(b) and len(diff) == 1
     # trunc.w.s is function 0x0D, round.w.s function 0x0C of the COP1 word
     assert a[diff[0] + 3] & 0x3F == 0x0D and b[diff[0] + 3] & 0x3F == 0x0C, (a.hex(), b.hex())
+
+
+def test_round_store_define_is_the_same_in_the_gateway():
+    rust = (Path(__file__).resolve().parents[1] / 'gateway' / 'src' / 'sn64.rs').read_text()
+    line = re.search(r'pub const ROUND_STORE_DEFINE: &str =\s*"((?:[^"\\]|\\.)*)";', rust)
+    assert line, 'gateway/src/sn64.rs has no ROUND_STORE_DEFINE'
+    assert line.group(1).replace('\\"', '"').replace('\\\\', '\\') == sn64.ROUND_STORE_DEFINE
+
+
+def test_sn281_round_store_intrinsic_rounds_in_place_into_the_stored_register(tmp_path):
+    if any(toolchains.installed(t) is None for t in ['sn-n64-281', 'wibo', 'psyq-obj-parser']):
+        pytest.skip('needs accepted local SN64 compilers, wibo and the pinned converter')
+    cfg = compiler_config(tmp_path, {'compiler': {'toolchain': 'sn-n64-281', 'flags': ['-O2', '-G0', '-mips3']}})
+    body = 'void f(float *v, short *o){ __builtin_sn_round_w_s_to(o[0], v[0]); }'
+    result = compile_source(cfg, '', body)
+    assert result.ok, result.log
+    words = [int.from_bytes(w, 'big') for w in (lambda c: [c[i:i + 4] for i in range(0, len(c), 4)])(
+        extract_function(result.obj, 'f').code)]
+    cop1 = [w for w in words if w >> 26 == 0x11]
+    rounds = [w for w in cop1 if (w >> 21) & 0x1F == 0x10 and w & 0x3F == 0x0C]   # round.w.s
+    moves = [w for w in cop1 if (w >> 21) & 0x1F == 0x00]                          # mfc1
+    assert len(rounds) == 1 and len(moves) == 1, [hex(w) for w in words]
+    fs, fd = (rounds[0] >> 11) & 0x1F, (rounds[0] >> 6) & 0x1F
+    assert fs == fd == (moves[0] >> 11) & 0x1F   # rounded in place, moved out from the same register
+    rt = (moves[0] >> 16) & 0x1F
+    assert any(w >> 26 == 0x29 and (w >> 16) & 0x1F == rt for w in words)   # sh of the moved register

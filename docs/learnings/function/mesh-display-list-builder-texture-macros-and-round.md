@@ -33,11 +33,23 @@ The source change, and the measured result before and after (scores, the judge u
   in `fp`; ours gives batch the `t9` and the gamma table `s1`). `alloc_roles.py --whatif` asks for the face pointer's
   priority x0.85 and the spilled last-texture halfword's x1.15.
 
+- Later (2026-12-11, fast judge with `-mno-check-zero-division`), from 3346 to 230, all of it registers but one
+  `andi`: the round blocks as `__builtin_sn_round_w_s_to(v->x, p->x);` (finding sn281-round-store-intrinsic; the cast
+  form gives 2761); both vertex flushes through one function-level `DLCmd *g; g = batch; Vertex(g, start, count, 0);`
+  (CSE keeps the copy of a variable that outlives the block, giving the target's `move $a1,$s1`); the TLUT tail written
+  in both size arms of the 4-bit path (2606 -> 1621 once the rest was right: decomp-repair's
+  `block_tail_into_if_arms`); `img` kept only in the 32-bit same-size arm and the 4-bit else arm, the other two arms
+  indexing `D_8002C1B0[tex]` directly (1621 -> 775); `s16 tex` for the helper's parameter and the outer variable
+  (735); the `u8 mode` parameter passed straight to the helper's `s32 mode` (500); the locals in the order
+  `s16 lastTex = -1; u8 count = 32; DLCmd *batch = NULL;` (230). Left: the hoisted zero-extension of `mode` keeps an
+  `andi` the target lacks, the face pointer in `t7` (target `t8`), the `G_VTX` word's temporaries, and the base-first
+  `addu` of the two `img` arms (finding gcc28-pointer-local-address-operand-order).
+
 Failed experiments that would otherwise be repeated:
 
 `u8 mode` as the helper's parameter (frame becomes 0x48, 4257); `s32 mode` (3861); a local `s32 m = mode` (3981);
 the last texture through a pointer (6738: `lh` where the target has `lhu; sll; sra`); the TLUT tail duplicated per
-arm (7790, not cross-jumped); `u8`/`u16` texture index (3486-3866); counting faces up (`for (i = 0; i < nfaces; ...)`,
+arm (7790, not cross-jumped, while the rest of the source was further off: it helped later); `u8`/`u16` texture index (3486-3866); counting faces up (`for (i = 0; i < nfaces; ...)`,
 4416); the batch NULL test inside the flush helper (no change); a `long long` union `Gfx` (no change);
 `-fno-thread-jumps`/`-fno-inline-functions` (no change), other `-fno-*` flags all worse.
 

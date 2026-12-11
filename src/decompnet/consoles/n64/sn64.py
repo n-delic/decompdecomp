@@ -152,6 +152,15 @@ def untrapped_divisions(text: str) -> str:
 # scheduling barrier for cc1n64 (volatile asm), so use it only where the target has the instruction.
 ROUND_INTRINSIC = '__builtin_sn_round_w_s'
 ROUND_DEFINE = ('-D' + ROUND_INTRINSIC + '(x)=({ __asm__ volatile("#SNROUND"); (int)(x); })')
+# `__builtin_sn_round_w_s_to(dst, x)` stores the rounded float in `dst` (an integer lvalue) the way the target does
+# when the round is an asm whose integer output is the store itself: the float is rounded in its own register
+# (`round.w.s $f0,$f0`) and moved out with `mfc1` straight into the register the store uses (a spilled destination
+# goes through reload's register, `mfc1 $s4,$f0; sh $s4,...`). The cast form above rounds into a second FPU
+# register and leaves the integer to the allocator, so it cannot give that shape. A plain asm, not volatile: no
+# scheduling barrier.
+ROUND_STORE_INTRINSIC = '__builtin_sn_round_w_s_to'
+ROUND_STORE_DEFINE = ('-D' + ROUND_STORE_INTRINSIC + '(d,x)=({ float __snr; '
+                      '__asm__("round.w.s %1,%1\\n\\tmfc1 %0,%1" : "=r"(d), "=f"(__snr) : "1"(x)); })')
 _ROUND_MARK = re.compile(r'^[ \t]*#APP\n[ \t]*#SNROUND[ \t]*\n[ \t]*#NO_APP\n', re.M)
 _TRUNC = re.compile(r'^([ \t]*)trunc\.w\.([sd])\b', re.M)
 
@@ -200,7 +209,7 @@ def compile_source(cc: Path, cpp: Path, assembler: Path, converter: Path, runner
     compiler_flags = [f for f in flags if f not in defines and f not in DRIVER_FLAGS]
     cxx = source.suffix.lower() in ('.cpp', '.cc', '.cxx') and cc.name.lower() == 'cc1pln64.exe'
     language = ['-D_LANGUAGE_C_PLUS_PLUS', '-D__cplusplus=1'] if cxx else ['-D_LANGUAGE_C']
-    arguments = ['-P', '-undef', '-nostdinc', *language, '-D__GNUC__=2', ROUND_DEFINE,
+    arguments = ['-P', '-undef', '-nostdinc', *language, '-D__GNUC__=2', ROUND_DEFINE, ROUND_STORE_DEFINE,
                  '-I' + str(include.resolve()), *defines, source, '-o', preprocessed]
     preprocess(cpp, runner, preprocessed, arguments, run, None if cxx else native)
     compile_assembly(cc, runner, source, assembly,
