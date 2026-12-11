@@ -82,7 +82,7 @@ void port_render_rdp_list(const uint8_t *cmds, size_t bytes); /* render.c: a lis
 
 /* ---------------------------------------------------------------- the game's functions by address */
 
-typedef struct { unsigned address; unsigned w0, w1; void *func; } PortFunc;
+typedef struct { unsigned address; unsigned w0, w1; uint64_t hash; void *func; } PortFunc;
 extern const PortFunc port_funcs[];
 extern const unsigned port_func_count;
 void port_trace(void);
@@ -157,6 +157,14 @@ uint32_t port_tlb_canon(uint32_t a); /* below, with the TLB windows */
 uint32_t port_tlb_call(uint32_t a);
 uint32_t port_tlb_spelled(uint32_t a);
 extern unsigned port_tlb_n;
+static uint64_t port_code_hash8(uint32_t address) {
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned i = 0; i < 8u; i++) {
+        h ^= be32(address + i * 4u);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
 void *port_func_as(uint32_t address, const char *type) {
     /* LLVM calls some functions through the table when the call's types differ from the function's only as
        pointer and integer: an index, never a console address (those are 0x80000000 and up) */
@@ -180,12 +188,12 @@ void *port_func_as(uint32_t address, const char *type) {
         }
         for (; lo < port_func_count && port_funcs[lo].address == names[k]; lo++) {
             const PortFunc *pf = &port_funcs[lo];
-            /* Guard against overlays loaded at the same VRAM: if the entry recorded its first two ROM instruction
-               words and RAM at `address` holds a different overlay's words, keep scanning for another overlay entry
-               at the same address before falling through to the MIPS interpreter. */
+            /* Guard against overlays loaded at the same VRAM: check both the first two ROM instruction words and the
+               8-word FNV-1a code hash so distinct overlay functions sharing a common MIPS prologue never collide. */
             if ((!pf->w0 && !pf->w1)
                 || (M && address >= 0x80000000u && address < 0x807FFFF8u
-                    && be32(address) == pf->w0 && be32(address + 4) == pf->w1))
+                    && be32(address) == pf->w0 && be32(address + 4) == pf->w1
+                    && (!pf->hash || (address < 0x807FFFE0u && port_code_hash8(address) == pf->hash))))
                 return pf->func;
         }
     }

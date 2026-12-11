@@ -1293,13 +1293,19 @@ def function_table(header: str, fixed: list[str], idle_random: str | None = None
     rom_image_path = Path(code_offsets["image"]) if (code_offsets or {}).get("image") else None
     rom_bytes = rom_image_path.read_bytes() if rom_image_path and rom_image_path.is_file() else b""
 
-    def _code_words(fn_name: str) -> tuple[int, int]:
+    def _code_sig(fn_name: str) -> tuple[int, int, int]:
         if not rom_bytes:
-            return 0, 0
+            return 0, 0, 0
         off = rom_offsets.get(fn_name)
         if off is None or off < 0 or off + 8 > len(rom_bytes):
-            return 0, 0
-        return struct.unpack_from(">2I", rom_bytes, off)
+            return 0, 0, 0
+        w0, w1 = struct.unpack_from(">2I", rom_bytes, off)
+        h = 0
+        if off + 32 <= len(rom_bytes):
+            h = 14695981039346656037
+            for word in struct.unpack_from(">8I", rom_bytes, off):
+                h = ((h ^ word) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        return w0, w1, h
 
     entries, wrappers, invokers = [], [], []
     for m in re.finditer(r"/\* export: '([^']+)' \*/\n(\w+) (w2c_game_\w+)\(w2c_game\*([^)]*)\);", header):
@@ -1316,14 +1322,15 @@ def function_table(header: str, fixed: list[str], idle_random: str | None = None
             wrappers.append(f"static u32 port_v_{c}(w2c_game* g{args}) {{ {c}(g"
                             + "".join(f", a{i}" for i in range(len(types))) + "); return port_v0(g); }")
             c = f"port_v_{c}"
-        w0, w1 = _code_words(name)
-        entries.append((address, w0, w1, c, name))
+        w0, w1, h = _code_sig(name)
+        entries.append((address, w0, w1, h, c, name))
     entries.sort()
-    lines = ['#include "game.h"', "/* The game's functions by their console address (generated). */",
-             "typedef struct { unsigned address; unsigned w0, w1; void *func; } PortFunc;",
+    lines = ['#include <stdint.h>', '#include "game.h"', "/* The game's functions by their console address (generated). */",
+             "typedef struct { unsigned address; unsigned w0, w1; uint64_t hash; void *func; } PortFunc;",
              "static u32 port_v0(w2c_game* g) { u32 v; __builtin_memcpy(&v, g->w2c_memory.data + "
              f"0x{REGS + 16:X}u, 4); return __builtin_bswap32(v); }}", *wrappers, "const PortFunc port_funcs[] = {"]
-    lines += [f"    {{0x{a:08X}u, 0x{w0:08X}u, 0x{w1:08X}u, (void *){c}}}, /* {n} */" for a, w0, w1, c, n in entries]
+    lines += [f"    {{0x{a:08X}u, 0x{w0:08X}u, 0x{w1:08X}u, 0x{h:016X}ULL, (void *){c}}}, /* {n} */"
+              for a, w0, w1, h, c, n in entries]
     lines += ["};", f"const unsigned port_func_count = {len(entries)};",
               f"const unsigned port_idle_random_address = 0x{idle_random_address(fixed, idle_random):08X}u; "
               f"/* {IDLE_RANDOM}, or 0 */"]

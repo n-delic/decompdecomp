@@ -1880,9 +1880,14 @@ def test_undeclared_libm_prototypes_declares_missing_math_calls_only():
 
 def test_port_func_as_scans_all_overlay_entries_at_shared_vram():
     """Multiple overlays can export compiled functions at the same VRAM in port_funcs[], each guarded by its first two
-    ROM instruction words (w0, w1). port_func_as must scan every entry sharing that address rather than stopping after
-    the first mismatch."""
+    ROM instruction words (w0, w1) and 8-word FNV-1a code hash so distinct overlays sharing a common MIPS prologue
+    (e.g. `addiu $sp, -0x18; sw $s0, 0x10($sp)`) never falsely collide."""
     text = HOST.read_text()
     body = text[text.index("void *port_func_as("):text.index("void *port_func(")]
     assert "for (; lo < port_func_count && port_funcs[lo].address == names[k]; lo++)" in body
+    assert "port_code_hash8(address) == pf->hash" in body
+
+    mips_text = (HOST.parent / "mips.c").read_text()
+    assert "code_hash8(vram)" in mips_text
+    assert "e->hash == ram_h" in mips_text
 

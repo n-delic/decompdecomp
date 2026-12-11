@@ -59,7 +59,7 @@ __attribute__((weak)) const uint32_t port_mips_regs = 0x00090000u;
 
 /* interp.c's: every function with C, by console address, and how to call it with o32's registers */
 typedef void (*PortMipsCall)(uint64_t *r, uint32_t *f);
-typedef struct { uint32_t vram; uint32_t w0, w1; PortMipsCall call; } PortMipsEntry;
+typedef struct { uint32_t vram; uint32_t w0, w1; uint64_t hash; PortMipsCall call; } PortMipsEntry;
 __attribute__((weak)) const PortMipsEntry port_mips_calls[1] = {{0, 0, 0, 0}};
 __attribute__((weak)) const unsigned port_mips_call_count = 0;
 
@@ -159,7 +159,7 @@ void port_mips_sw(uint32_t a, uint32_t v) { if (!M) M = port_memory(); sw(a, v);
 /* ---------------------------------------------------------------- the functions that have C */
 
 #define CACHE 1024
-static struct { uint32_t vram, w0, w1; PortMipsCall call; } found[CACHE]; /* the last looked up, hit or miss */
+static struct { uint32_t vram, w0, w1; uint64_t hash; PortMipsCall call; } found[CACHE]; /* the last looked up, hit or miss */
 static PortMipsCall with_pattern(uint32_t vram) {
     if ((vram & 3u) || vram < 0x80000000u || vram >= 0x80800000u) return 0;
     PortMipsCall match = 0;
@@ -599,10 +599,19 @@ static PortMipsCall with_c(uint32_t vram, int shapes) {
     uint32_t name = port_tlb_spelled(vram);
     return name != vram ? with_c_at(name, 0) : 0;
 }
+static uint64_t code_hash8(uint32_t vram) {
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned i = 0; i < 8u; i++) {
+        h ^= fetch(vram + i * 4u);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
 static PortMipsCall with_c_at(uint32_t vram, int shapes) {
     uint32_t slot = (vram >> 2) & (CACHE - 1);
     uint32_t ram0 = fetch(vram), ram1 = fetch(vram + 4);
-    if (found[slot].vram == vram && found[slot].w0 == ram0 && found[slot].w1 == ram1
+    uint64_t ram_h = code_hash8(vram);
+    if (found[slot].vram == vram && found[slot].w0 == ram0 && found[slot].w1 == ram1 && found[slot].hash == ram_h
         && (found[slot].call || (!port_mips_pattern_count && !port_mips_shape_count)))
         return found[slot].call;
     unsigned lo = 0, hi = port_mips_call_count;
@@ -610,13 +619,14 @@ static PortMipsCall with_c_at(uint32_t vram, int shapes) {
     PortMipsCall c = 0;
     if (lo < port_mips_call_count && port_mips_calls[lo].vram == vram) {
         const PortMipsEntry *e = &port_mips_calls[lo];
-        /* Guard against overlays loaded at the same VRAM: if the entry recorded its first two ROM instruction words,
-           only dispatch to its compiled C when RAM at `vram` currently holds those same words. */
-        if ((!e->w0 && !e->w1) || (e->w0 == ram0 && e->w1 == ram1)) c = e->call;
+        /* Guard against overlays loaded at the same VRAM: check both the first two ROM instruction words and the
+           8-word FNV-1a code hash so distinct overlay functions sharing a common MIPS prologue never collide. */
+        if ((!e->w0 && !e->w1) || (e->w0 == ram0 && e->w1 == ram1 && (!e->hash || e->hash == ram_h))) c = e->call;
     }
     found[slot].vram = vram;
     found[slot].w0 = ram0;
     found[slot].w1 = ram1;
+    found[slot].hash = ram_h;
     found[slot].call = c;
     if (c) return c;
     PortMipsCall p = with_pattern(vram);
