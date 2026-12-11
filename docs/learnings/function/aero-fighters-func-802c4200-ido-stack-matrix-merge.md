@@ -4,8 +4,7 @@ kind: function
 compiler: ido-7.1 -O2 -mips2 -G 0 -non_shared -Xcpluscomm -Wab,-r4300_mul -woff 649,838,712
 evidence: observation
 date: 2026-12-11
-families:
-  - ido_stack_matrix_merge
+families: ido_stack_matrix_merge
 ---
 
 ## What the function looked like and the exact compiler and flags
