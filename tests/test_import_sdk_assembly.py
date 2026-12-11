@@ -472,6 +472,10 @@ def test_a_relocated_libgcc_division_body_requires_its_exact_image():
     digest = '60dc6824fb66c1585b13f58d6368f935695e171b2d3e35bc0d4ae73eddea0266'
     assert sdk_linked._KNOWN[image][digest] == ('__udivmoddi4', 1596)
     assert 1596 in sdk_linked.SIZES
+    new_image = '697c1e895fc840826fcb6a6f37411a2af6d6f47c'
+    new_digest = '580f39f841f6ccea3e50bed12168ca82ae577a0864bd0307f200de25c4ed8ffb'
+    assert sdk_linked._KNOWN[new_image][new_digest] == ('__udivmoddi4', 1596)
+    assert new_digest not in sdk_linked._KNOWN[image]
 
 
 def test_owned_linked_runtime_identity_and_changed_bytes():
@@ -483,7 +487,11 @@ def test_owned_linked_runtime_identity_and_changed_bytes():
     if not source:
         pytest.skip('Set DECOMP_TEST_LINKED_RUNTIME_IMAGE and DECOMP_TEST_LINKED_RUNTIME_OFFSET for the owned image.')
     data = Path(source).read_bytes()
-    assert hashlib.sha1(data).hexdigest() == image
+    actual_image = hashlib.sha1(data).hexdigest()
+    if actual_image == '697c1e895fc840826fcb6a6f37411a2af6d6f47c':
+        image = actual_image
+        digest = '580f39f841f6ccea3e50bed12168ca82ae577a0864bd0307f200de25c4ed8ffb'
+    assert actual_image == image
     offset = int(os.environ['DECOMP_TEST_LINKED_RUNTIME_OFFSET'], 0)
     body = data[offset:offset+1596]
     assert hashlib.sha256(body).hexdigest() == digest

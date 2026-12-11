@@ -43,6 +43,12 @@ _KNOWN = {
     'd2fb7f03a895a0c2c61de58c63af9b2db2439c75': {
         'e84a336c930ad662e6d7934775bf971486654b8051a1c107e9f0aaf5aa3e99a8': ('__udivmoddi4', 1596),
     },
+    # Another linked build agrees with both the first and the SN builds across all 399 words:
+    # nine internal jumps keep their relative destinations, and three address pairs resolve
+    # to the same 256-byte clz table as in the known builds.
+    '697c1e895fc840826fcb6a6f37411a2af6d6f47c': {
+        '580f39f841f6ccea3e50bed12168ca82ae577a0864bd0307f200de25c4ed8ffb': ('__udivmoddi4', 1596),
+    },
     # An N64 racing game's SN GCC 2.7.2 build (0001, -O2): rebuilt from libgcc2.c's __udivmoddi4 with SN cc1n64 and
     # asn64, all 399 words agree apart from the unlinked jumps and clz-table addresses, and the referenced 256-byte
     # table is the known one. Its umul_ppmm is a multu/mflo/mfhi asm (mflo before mfhi), which no C reproduces, so
