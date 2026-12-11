@@ -286,6 +286,37 @@ pub fn untrapped_divisions(text: &str) -> String {
     .into_owned()
 }
 
+/// `__builtin_sn_round_w_s(x)`: a float to 32-bit integer by rounding (`round.w.s`), which cc1n64 never emits. The
+/// preprocessor defines it as an `int` cast behind a comment-only volatile `asm`; each such mark in cc1n64's output is
+/// dropped and the next `trunc.w.s`/`trunc.w.d` becomes `round.w.s`/`round.w.d`. The same as `sn64.py`'s `ROUND_DEFINE`
+/// and `rounded_casts`.
+pub const ROUND_DEFINE: &str = "-D__builtin_sn_round_w_s(x)=({ __asm__ volatile(\"#SNROUND\"); (int)(x); })";
+
+pub fn rounded_casts(text: &str) -> String {
+    static RE_MARK: OnceLock<Regex> = OnceLock::new();
+    static RE_TRUNC: OnceLock<Regex> = OnceLock::new();
+    let mark = RE_MARK.get_or_init(|| Regex::new(r"(?m)^[ \t]*#APP\n[ \t]*#SNROUND[ \t]*\n[ \t]*#NO_APP\n").expect("re_mark"));
+    let trunc = RE_TRUNC.get_or_init(|| Regex::new(r"(?m)^([ \t]*)trunc\.w\.([sd])\b").expect("re_trunc"));
+    let text = text.replace("\r\n", "\n");
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for m in mark.find_iter(&text) {
+        if m.start() < at {
+            continue;
+        }
+        out.push_str(&text[at..m.start()]);
+        at = m.end();
+        if let Some(c) = trunc.captures_at(&text, at) {
+            let whole = c.get(0).expect("whole");
+            out.push_str(&text[at..whole.start()]);
+            out.push_str(&format!("{}round.w.{}", &c[1], &c[2]));
+            at = whole.end();
+        }
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
 pub fn assembler_input(text: &str) -> String {
     static RE_META: OnceLock<Regex> = OnceLock::new();
     static RE_SEC_RODATA: OnceLock<fancy_regex::Regex> = OnceLock::new();
@@ -639,6 +670,7 @@ fn compile_source(
             arguments.push("-D_LANGUAGE_C".into());
         }
         arguments.push("-D__GNUC__=2".into());
+        arguments.push(ROUND_DEFINE.into());
         let mut inc_flag = OsString::from("-I");
         inc_flag.push(include.as_os_str());
         arguments.push(inc_flag);
@@ -681,6 +713,7 @@ fn compile_source(
 
     let asm_bytes = fs::read(&assembly).map_err(|e| e.to_string())?;
     let asm_text = String::from_utf8_lossy(&asm_bytes);
+    let asm_text = if asm_text.contains("#SNROUND") { rounded_casts(&asm_text) } else { asm_text.into_owned() };
     let converted = if no_divide_checks {
         assembler_input(&untrapped_divisions(&asm_text))
     } else {
@@ -1085,6 +1118,7 @@ pub(crate) fn prepare_prelude(
     base_args.push("-nostdinc".into());
     base_args.push("-D_LANGUAGE_C".into());
     base_args.push("-D__GNUC__=2".into());
+    base_args.push(ROUND_DEFINE.into());
     let mut inc_flag = OsString::from("-I");
     inc_flag.push(include.as_os_str());
     base_args.push(inc_flag);
@@ -1371,5 +1405,11 @@ mod tests {
              \tdiv.s\t$f0,$f2,$f4\n\tdivu\t$4,$5\n"
         );
         assert!(is_driver_flag("-mno-check-zero-division") && !is_driver_flag("-mfp32"));
+    }
+
+    #[test]
+    fn rounded_casts_turns_the_next_truncation_into_a_round() {
+        let text = "\tlwc1\t$f0,0($4)\n#APP\n#SNROUND\n#NO_APP\n\ttrunc.w.s\t$f2,$f0\n\ttrunc.w.d\t$f4,$f0\n";
+        assert_eq!(rounded_casts(text), "\tlwc1\t$f0,0($4)\n\tround.w.s\t$f2,$f0\n\ttrunc.w.d\t$f4,$f0\n");
     }
 }

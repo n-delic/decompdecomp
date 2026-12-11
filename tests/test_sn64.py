@@ -9,7 +9,7 @@ import pytest
 from decompnet import toolchains
 from decompnet.compiler import compile_source
 from decompnet.consoles.n64 import N64, sn64
-from decompnet.consoles.n64.sn64 import assembler_input, untrapped_divisions
+from decompnet.consoles.n64.sn64 import assembler_input, rounded_casts, untrapped_divisions
 from decompnet.consoles.n64.sn64 import compile_source as sn_compile
 from decompnet.elfobj import extract_function
 from decompnet.project import compiler_config
@@ -716,3 +716,26 @@ def test_original_sn64_divides_without_checks_under_the_drivers_option(tmp_path,
     assert not any(is_break(w) for fn in ('probe', 'rest') for w in words['bare'][fn])
     assert words['bare']['probe'][:2] == [0x0085001A, 0x00001012]  # div $zero, $a0, $a1; mflo $v0
     assert words['bare']['rest'][:2] == [0x0085001B, 0x00001010]   # divu $zero, $a0, $a1; mfhi $v0
+
+
+def test_rounded_casts_turns_the_next_truncation_into_a_round():
+    mark = '#APP\n#SNROUND\n#NO_APP\n'
+    text = f'\tlwc1\t$f0,0($4)\n{mark}\ttrunc.w.s\t$f2,$f0\n\ttrunc.w.s\t$f4,$f0\n{mark}\ttrunc.w.d\t$f6,$f0\n'
+    assert rounded_casts(text) == ('\tlwc1\t$f0,0($4)\n\tround.w.s\t$f2,$f0\n\ttrunc.w.s\t$f4,$f0\n'
+                                   '\tround.w.d\t$f6,$f0\n')
+    assert rounded_casts('\ttrunc.w.s\t$f2,$f0\n') == '\ttrunc.w.s\t$f2,$f0\n'
+
+
+def test_sn281_round_intrinsic_emits_round_w_s_and_keeps_the_cast_schedule(tmp_path):
+    if any(toolchains.installed(t) is None for t in ['sn-n64-281', 'wibo', 'psyq-obj-parser']):
+        pytest.skip('needs accepted local SN64 compilers, wibo and the pinned converter')
+    cfg = compiler_config(tmp_path, {'compiler': {'toolchain': 'sn-n64-281', 'flags': ['-O2', '-G0', '-mips3']}})
+    body = 'void f(float *v, int *o, int n){ int i; for(i=0;i<n;i++){ o[i]=%s(v[i]*2.0f); } }'
+    plain = compile_source(cfg, '', body % '(int)')
+    rounded = compile_source(cfg, '', body % '__builtin_sn_round_w_s')
+    assert plain.ok and rounded.ok, rounded.log
+    a, b = (extract_function(r.obj, 'f').code for r in (plain, rounded))
+    diff = [i for i in range(0, len(a), 4) if a[i:i + 4] != b[i:i + 4]]
+    assert len(a) == len(b) and len(diff) == 1
+    # trunc.w.s is function 0x0D, round.w.s function 0x0C of the COP1 word
+    assert a[diff[0] + 3] & 0x3F == 0x0D and b[diff[0] + 3] & 0x3F == 0x0C, (a.hex(), b.hex())

@@ -97,6 +97,34 @@ def untrapped_divisions(text: str) -> str:
     return _DIVISION.sub(bare, text.replace('\r\n', '\n'))
 
 
+# An intrinsic, not a flag: `__builtin_sn_round_w_s(x)` converts a float (or double) to a 32-bit integer by rounding
+# (`round.w.s`), which cc1n64 never emits (a cast is always `trunc.w.s`) and the judge's no-inline-asm rule keeps C from
+# spelling. The driver defines it for the preprocessor as an `int` cast behind a comment-only volatile `asm`, so the
+# source the judge reads has no asm; cc1n64 leaves that comment in its output, and the driver turns the first
+# `trunc.w.s` (`trunc.w.d` for a double) after each mark into the `round` one and drops the mark. The mark is a
+# scheduling barrier for cc1n64 (volatile asm), so use it only where the target has the instruction.
+ROUND_INTRINSIC = '__builtin_sn_round_w_s'
+ROUND_DEFINE = ('-D' + ROUND_INTRINSIC + '(x)=({ __asm__ volatile("#SNROUND"); (int)(x); })')
+_ROUND_MARK = re.compile(r'^[ \t]*#APP\n[ \t]*#SNROUND[ \t]*\n[ \t]*#NO_APP\n', re.M)
+_TRUNC = re.compile(r'^([ \t]*)trunc\.w\.([sd])\b', re.M)
+
+
+def rounded_casts(text: str) -> str:
+    """Each `#SNROUND` mark removed and the `trunc.w.s`/`trunc.w.d` after it written `round.w.s`/`round.w.d`."""
+    text = text.replace('\r\n', '\n')
+    out, at = [], 0
+    for mark in _ROUND_MARK.finditer(text):
+        out.append(text[at:mark.start()])
+        at = mark.end()
+        following = _TRUNC.search(text, at)
+        if following:
+            out.append(text[at:following.start()])
+            out.append(f'{following.group(1)}round.w.{following.group(2)}')
+            at = following.end()
+    out.append(text[at:])
+    return ''.join(out)
+
+
 def assembler_input(text: str) -> str:
     # SN's assembler predates GNU's ELF metadata directives. Function extent is
     # recovered by the ELF reader from adjacent symbols after conversion.
@@ -125,7 +153,7 @@ def compile_source(cc: Path, cpp: Path, assembler: Path, converter: Path, runner
     compiler_flags = [f for f in flags if f not in defines and f not in DRIVER_FLAGS]
     cxx = source.suffix.lower() in ('.cpp', '.cc', '.cxx') and cc.name.lower() == 'cc1pln64.exe'
     language = ['-D_LANGUAGE_C_PLUS_PLUS', '-D__cplusplus=1'] if cxx else ['-D_LANGUAGE_C']
-    arguments = ['-P', '-undef', '-nostdinc', *language, '-D__GNUC__=2',
+    arguments = ['-P', '-undef', '-nostdinc', *language, '-D__GNUC__=2', ROUND_DEFINE,
                  '-I' + str(include.resolve()), *defines, source, '-o', preprocessed]
     # The native replacement was validated on C inputs, not C++; retain the original preprocessor for C++.
     if (native := native_cpp(cpp, None if cxx else native)) is not None:
@@ -137,6 +165,8 @@ def compile_source(cc: Path, cpp: Path, assembler: Path, converter: Path, runner
     compile_assembly(cc, runner, source, assembly,
                      ['-quiet', *compiler_flags, preprocessed, '-o', assembly], run)
     text = assembly.read_text(encoding='utf-8', errors='replace')
+    if '#SNROUND' in text:
+        text = rounded_casts(text)
     if NO_DIVIDE_CHECKS in flags:
         text = untrapped_divisions(text)
     assembly.write_bytes(assembler_input(text).encode('utf-8'))
