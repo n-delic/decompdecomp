@@ -607,12 +607,16 @@ fn compile_assembly(
     assembly: &Path,
     opts: &StepOpts<'_>,
 ) -> Result<(), StepError> {
-    run_with_fallback(argv, native_cc1(cc, source), assembly, b"", opts)
+    run_with_fallback(argv, native_cc1(cc, source), assembly, Some(b""), opts)
 }
 
 const ASN278_SHA256: &str = "53e3a9f8b7b9a06c8f5a781f01074441df3469e6bbe2df5438ba4e2d8fcf3819";
 
-fn valid_native_output(output: &Path, magic: &[u8]) -> bool {
+fn valid_native_output(output: &Path, magic: Option<&[u8]>) -> bool {
+    let Some(magic) = magic else {
+        // A translation unit with no enabled tokens can preprocess to an empty file.
+        return output.is_file();
+    };
     let Ok(mut file) = File::open(output) else {
         return false;
     };
@@ -627,7 +631,7 @@ fn run_with_fallback(
     argv: &mut [OsString],
     native: Option<PathBuf>,
     output: &Path,
-    magic: &[u8],
+    magic: Option<&[u8]>,
     opts: &StepOpts<'_>,
 ) -> Result<(), StepError> {
     if let Some(native) = native {
@@ -642,6 +646,32 @@ fn run_with_fallback(
         remove_output(output)?;
     }
     run_step(argv, STEP_TIMEOUT, opts)
+}
+
+const CPP281_SHA256: &str = "277f1db571ab963df68a07af8b128995493208776dd68a69979809e45d912595";
+
+fn preprocess_original(
+    cpp: &Path,
+    runner: &Path,
+    reconstructed: Option<&Path>,
+    arguments: Vec<OsString>,
+    output: &Path,
+    opts: &StepOpts<'_>,
+) -> Result<(), StepError> {
+    let exact = native_tool(cpp, "cppn64-native", CPP281_SHA256);
+    if exact.is_none() {
+        if let Some(native) = native_cpp(cpp, reconstructed) {
+            let mut argv = vec![native.into_os_string()];
+            argv.extend(arguments);
+            run_step(&argv, STEP_TIMEOUT, opts)?;
+            // The reconstructed preprocessor writes LF, unlike the original and its static recompilation.
+            let data = fs::read(output).map_err(|e| e.to_string())?;
+            return fs::write(output, lf_to_crlf_bytes(&data)).map_err(|e| e.to_string().into());
+        }
+    }
+    let mut argv = vec![runner.as_os_str().to_os_string(), cpp.as_os_str().to_os_string()];
+    argv.extend(arguments);
+    run_with_fallback(&mut argv, exact, output, None, opts)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -706,22 +736,7 @@ fn compile_source(
         arguments.push("-o".into());
         arguments.push(preprocessed.as_os_str().to_os_string());
 
-        // The native replacement was validated on C inputs, not C++; retain the original preprocessor for C++.
-        if let Some(native_bin) = native_cpp(cpp, if cxx { None } else { native }) {
-            let mut argv = Vec::with_capacity(1 + arguments.len());
-            argv.push(native_bin.into_os_string());
-            argv.extend(arguments);
-            run_step(&argv, STEP_TIMEOUT, opts)?;
-            // cc1n64 reads what cppn64.exe would have written, line ends included.
-            let data = fs::read(&preprocessed).map_err(|e| e.to_string())?;
-            fs::write(&preprocessed, lf_to_crlf_bytes(&data)).map_err(|e| e.to_string())?;
-        } else {
-            let mut argv = Vec::with_capacity(2 + arguments.len());
-            argv.push(runner.as_os_str().to_os_string());
-            argv.push(cpp.as_os_str().to_os_string());
-            argv.extend(arguments);
-            run_step(&argv, STEP_TIMEOUT, opts)?;
-        }
+        preprocess_original(cpp, runner, if cxx { None } else { native }, arguments, &preprocessed, opts)?;
     }
 
     let mut cc_argv: Vec<OsString> = Vec::with_capacity(6 + compiler_flags.len());
@@ -770,7 +785,7 @@ fn compile_source(
         assembly.as_os_str().to_os_string(),
     ];
     let native = native_tool(assembler, "asn64-native", ASN278_SHA256);
-    run_with_fallback(&mut as_argv, native, &obj, b"LNK\x02", opts)?;
+    run_with_fallback(&mut as_argv, native, &obj, Some(b"LNK\x02"), opts)?;
 
     let conv_argv: Vec<OsString> = vec![
         converter.as_os_str().to_os_string(),
@@ -934,7 +949,7 @@ fn compile_gcc_source(
         assembly.as_os_str().to_os_string(),
     ];
     let native = native_tool(assembler, "asn64-native", ASN278_SHA256);
-    run_with_fallback(&mut as_argv, native, &obj, b"LNK\x02", opts)?;
+    run_with_fallback(&mut as_argv, native, &obj, Some(b"LNK\x02"), opts)?;
 
     let conv_argv: Vec<OsString> = vec![
         converter.as_os_str().to_os_string(),
@@ -1163,7 +1178,7 @@ pub(crate) fn prepare_prelude(
         quiet: true,
     };
 
-    let build_argv = |extra: Option<&str>, out_path: &Path| -> Option<(Vec<OsString>, bool)> {
+    let preprocess = |extra: Option<&str>, out_path: &Path| -> Option<()> {
         let mut arguments = Vec::with_capacity(base_args.len() + 4);
         if let Some(flag) = extra {
             arguments.push(flag.into());
@@ -1177,34 +1192,22 @@ pub(crate) fn prepare_prelude(
             let mut argv = Vec::with_capacity(1 + arguments.len());
             argv.push(cpp.as_os_str().to_os_string());
             argv.extend(arguments);
-            Some((argv, false))
-        } else if let Some(native_bin) = native_cpp(cpp, parsed.native_cpp.as_deref()) {
-            let mut argv = Vec::with_capacity(1 + arguments.len());
-            argv.push(native_bin.into_os_string());
-            argv.extend(arguments);
-            Some((argv, true))
+            run_step(&argv, STEP_TIMEOUT, &opts).ok()
         } else {
             let runner = parsed.runner.as_deref()?;
             if !runner.is_file() {
                 return None;
             }
-            let mut argv = Vec::with_capacity(2 + arguments.len());
-            argv.push(runner.as_os_str().to_os_string());
-            argv.push(cpp.as_os_str().to_os_string());
-            argv.extend(arguments);
-            Some((argv, false))
+            preprocess_original(cpp, runner, parsed.native_cpp.as_deref(), arguments, out_path, &opts).ok()
         }
     };
 
     // 1. Preprocess prelude -> prelude.sn.i
-    let (pre_argv, needs_crlf_fix) = build_argv(None, &probe_i)?;
-    run_step(&pre_argv, STEP_TIMEOUT, &opts).ok()?;
-    let raw_i = fs::read(&probe_i).ok()?;
-    let prelude_bytes = if needs_crlf_fix { lf_to_crlf_bytes(&raw_i) } else { raw_i };
+    preprocess(None, &probe_i)?;
+    let prelude_bytes = fs::read(&probe_i).ok()?;
 
     // 2. Collect all defined macro names via `-dM`
-    let (dm_argv, _) = build_argv(Some("-dM"), &probe_dm)?;
-    run_step(&dm_argv, STEP_TIMEOUT, &opts).ok()?;
+    preprocess(Some("-dM"), &probe_dm)?;
     let dm_bytes = fs::read(&probe_dm).ok()?;
     let macros = crate::deep_judge::parse_defined_macros(&dm_bytes);
 

@@ -125,6 +125,41 @@ def test_asn278_native_fallback(tmp_path, monkeypatch, native_result):
     assert obj.read_bytes() == b'LNK\x02object'
 
 
+@pytest.mark.parametrize('native_result', ['output', 'empty', 'failure', 'missing'])
+def test_cpp281_native_fallback(tmp_path, monkeypatch, native_result):
+    import hashlib
+
+    cpp = tmp_path / 'cppn64.exe'
+    cpp.write_bytes(b'preserved preprocessor')
+    native = tmp_path / 'cppn64-native'
+    native.touch()
+    runner = tmp_path / 'wibo'
+    output = tmp_path / 'candidate.i'
+    output.write_bytes(b'stale')
+    monkeypatch.setattr(sn64.sys, 'platform', 'darwin')
+    monkeypatch.setattr(sn64.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(sn64, 'CPP281_SHA256', hashlib.sha256(cpp.read_bytes()).hexdigest())
+    calls = []
+
+    def run(argv):
+        calls.append(argv[:2])
+        assert not output.exists()
+        if argv[0] == runner or native_result == 'output':
+            output.write_bytes(b'int n;\r\n')
+        elif native_result == 'empty':
+            output.touch()
+        elif native_result == 'failure':
+            output.write_bytes(b'partial')
+            raise subprocess.CalledProcessError(125, argv)
+
+    sn64.preprocess(cpp, runner, output, ['-P'], run)
+    expected = [[native, cpp]]
+    if native_result in ('failure', 'missing'):
+        expected.append([runner, cpp])
+    assert calls == expected
+    assert output.read_bytes() == (b'' if native_result == 'empty' else b'int n;\r\n')
+
+
 def test_sn64_pipeline_order_and_failed_steps(tmp_path, monkeypatch):
     tools = {key: tmp_path / key for key in ['cc', 'cpp', 'assembler', 'converter', 'runner']}
     for tool in tools.values():

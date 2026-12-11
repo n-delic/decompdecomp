@@ -75,12 +75,30 @@ def assemble(assembler: Path, runner: Path, assembly: Path, obj: Path, include: 
                       PSYQ_OBJECT_MAGIC)
 
 
+CPP281_SHA256 = '277f1db571ab963df68a07af8b128995493208776dd68a69979809e45d912595'
+
+
+def preprocess(cpp: Path, runner: Path, output: Path, arguments: list, run,
+               reconstructed: Path | None = None) -> None:
+    if (native := native_tool(cpp, 'cppn64-native', CPP281_SHA256)) is not None:
+        run_with_fallback(native, cpp, runner, output, arguments, run, magic=None)
+    elif (native := native_cpp(cpp, reconstructed)) is not None:
+        run([native, *arguments])
+        # The reconstructed preprocessor writes LF. The original and its static recompilation write CRLF.
+        output.write_bytes(output.read_bytes().replace(b'\n', b'\r\n'))
+    else:
+        run([runner, cpp, *arguments])
+
+
 def run_with_fallback(native, original, runner, output, arguments, run, magic=b'') -> None:
     if native is not None:
         output.unlink(missing_ok=True)
         try:
             run([native, original, *arguments])
-            if output.stat().st_size > len(magic):
+            if magic is None:
+                if output.is_file():
+                    return
+            elif output.stat().st_size > len(magic):
                 with output.open('rb') as result:
                     if result.read(len(magic)) == magic:
                         return
@@ -173,13 +191,7 @@ def compile_source(cc: Path, cpp: Path, assembler: Path, converter: Path, runner
     language = ['-D_LANGUAGE_C_PLUS_PLUS', '-D__cplusplus=1'] if cxx else ['-D_LANGUAGE_C']
     arguments = ['-P', '-undef', '-nostdinc', *language, '-D__GNUC__=2', ROUND_DEFINE,
                  '-I' + str(include.resolve()), *defines, source, '-o', preprocessed]
-    # The native replacement was validated on C inputs, not C++; retain the original preprocessor for C++.
-    if (native := native_cpp(cpp, None if cxx else native)) is not None:
-        run([native, *arguments])
-        # cc1n64 reads what cppn64.exe would have written, line ends included.
-        preprocessed.write_bytes(preprocessed.read_bytes().replace(b'\n', b'\r\n'))
-    else:
-        run([runner, cpp, *arguments])
+    preprocess(cpp, runner, preprocessed, arguments, run, None if cxx else native)
     compile_assembly(cc, runner, source, assembly,
                      ['-quiet', *compiler_flags, preprocessed, '-o', assembly], run)
     text = assembly.read_text(encoding='utf-8', errors='replace')

@@ -39,6 +39,14 @@ language on Apple Silicon when the original compiler's SHA-256 matches.
 Wibo runs the preserved frontend if the native executable is absent, fails,
 or produces no assembly.
 
+Place the trusted ARM64 `cppn64-native` beside the pinned `cppn64.exe`
+in the installed `sn-n64-281` directory. The native preprocessor takes
+the preserved PE path followed by the original arguments. It writes the
+same CRLF output as the original and supports C, C++, and the Rust judge's
+prelude and macro probes. If it fails or leaves no output file, the driver
+retries through Wibo. With all three native stages installed, successful
+SN64 2.8.1 C and C++ compilations can run without starting Wibo.
+
 For the pinned ASN64 2.78 assembler, place the trusted ARM64
 `asn64-native` beside `asn64.exe` in the installed `sn-n64-281`
 directory. It takes the preserved PE path followed by the original ASN64
