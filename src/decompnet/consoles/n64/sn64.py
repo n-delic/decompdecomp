@@ -41,6 +41,7 @@ NATIVE_FRONTENDS = {
         'cc1-native',
         'd90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c',
         'f19bab2b617b50ab949e437284f3e2a6b19fe69e6f2e9d54b2994e801bbb5179',
+        '17b0d9dc6a80b2aaec90f912bb442321ec8bc5cecaf7071f5bd187e1d6525d49',
     ),
     'cc1pln64.exe': (
         'cc1plus-native',
@@ -77,11 +78,12 @@ def compile_assembly(cc: Path, runner: Path, source: Path, assembly: Path, argum
 
 ASN278_SHA256 = '53e3a9f8b7b9a06c8f5a781f01074441df3469e6bbe2df5438ba4e2d8fcf3819'
 ASN256_0001_SHA256 = 'bd3a745f4c6948ce2f1637b07c9bef52ae072b1b22db59f973ea3f89e767bc55'
+ASN_0004_SHA256 = '1e04e1195f6504fe711c3db67ad94eb50d47f2a0f21e87dbbe20cbac4d83db39'
 PSYQ_OBJECT_MAGIC = b'LNK\x02'
 
 
 def assemble(assembler: Path, runner: Path, assembly: Path, obj: Path, include: Path, run) -> None:
-    native = native_tool(assembler, 'asn64-native', ASN278_SHA256, ASN256_0001_SHA256)
+    native = native_tool(assembler, 'asn64-native', ASN278_SHA256, ASN256_0001_SHA256, ASN_0004_SHA256)
     run_with_fallback(native, assembler, runner, obj, ['-mips3', '-I', include, '-o', obj, assembly], run,
                       PSYQ_OBJECT_MAGIC)
 

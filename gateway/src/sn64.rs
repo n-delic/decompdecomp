@@ -568,11 +568,11 @@ pub(crate) fn lf_to_crlf_bytes(data: &[u8]) -> Vec<u8> {
 }
 
 fn native_cc1(cc: &Path, source: &Path) -> Option<PathBuf> {
-    let (frontend, companion, expected) = if is_cpp_source(source) {
+    let (frontend, companion, expected): (&str, &str, &[&str]) = if is_cpp_source(source) {
         (
             "cc1pln64.exe",
             "cc1plus-native",
-            [
+            &[
                 "85e3e9fa05640af67115279a992a616a1a1fec8cf56b2e58191196fbbc51853a",
                 "2af528d5351819421e3286550f89cc01c6a8b9d734765c831ed670e27d58974a",
             ],
@@ -581,16 +581,17 @@ fn native_cc1(cc: &Path, source: &Path) -> Option<PathBuf> {
         (
             "cc1n64.exe",
             "cc1-native",
-            [
+            &[
                 "d90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c",
                 "f19bab2b617b50ab949e437284f3e2a6b19fe69e6f2e9d54b2994e801bbb5179",
+                "17b0d9dc6a80b2aaec90f912bb442321ec8bc5cecaf7071f5bd187e1d6525d49",
             ],
         )
     };
     if !cc.file_name()?.to_str()?.eq_ignore_ascii_case(frontend) {
         return None;
     }
-    native_tool(cc, companion, &expected)
+    native_tool(cc, companion, expected)
 }
 
 fn native_tool(original: &Path, companion: &str, expected: &[&str]) -> Option<PathBuf> {
@@ -625,6 +626,9 @@ fn compile_assembly(
 const ASN278_SHA256: &str = "53e3a9f8b7b9a06c8f5a781f01074441df3469e6bbe2df5438ba4e2d8fcf3819";
 
 const ASN256_0001_SHA256: &str = "bd3a745f4c6948ce2f1637b07c9bef52ae072b1b22db59f973ea3f89e767bc55";
+
+const ASN_0004_SHA256: &str = "1e04e1195f6504fe711c3db67ad94eb50d47f2a0f21e87dbbe20cbac4d83db39";
+const NATIVE_ASN_HASHES: &[&str] = &[ASN278_SHA256, ASN256_0001_SHA256, ASN_0004_SHA256];
 
 fn valid_native_output(output: &Path, magic: Option<&[u8]>) -> bool {
     let Some(magic) = magic else {
@@ -799,7 +803,7 @@ fn compile_source(
         obj.as_os_str().to_os_string(),
         assembly.as_os_str().to_os_string(),
     ];
-    let native = native_tool(assembler, "asn64-native", &[ASN278_SHA256, ASN256_0001_SHA256]);
+    let native = native_tool(assembler, "asn64-native", NATIVE_ASN_HASHES);
     run_with_fallback(&mut as_argv, native, &obj, Some(b"LNK\x02"), opts)?;
 
     let conv_argv: Vec<OsString> = vec![
@@ -963,7 +967,7 @@ fn compile_gcc_source(
         obj.as_os_str().to_os_string(),
         assembly.as_os_str().to_os_string(),
     ];
-    let native = native_tool(assembler, "asn64-native", &[ASN278_SHA256, ASN256_0001_SHA256]);
+    let native = native_tool(assembler, "asn64-native", NATIVE_ASN_HASHES);
     run_with_fallback(&mut as_argv, native, &obj, Some(b"LNK\x02"), opts)?;
 
     let conv_argv: Vec<OsString> = vec![

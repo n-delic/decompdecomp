@@ -61,6 +61,12 @@ The assembler companion is for the exact ASN64 2.56 in that pack. Each
 companion receives its matching PE and the original arguments. If a native
 stage fails, that stage is retried through Wibo.
 
+The build 0004 profile uses `cc1-native`, `cppn64-native`, and `asn64-native`
+beside the preserved PE files in `sn-n64-272-0004`. Its `cppn64.exe` is the
+same pinned preprocessor as 2.8.1, so it uses the same native companion.
+Build 0004's profile supplies the C frontend and the pinned ASN64 2.81
+assembler. Both can fall back to their preserved builds through Wibo.
+
 The native tools are supplied separately from the app's pinned downloads.
 
 ## Setup

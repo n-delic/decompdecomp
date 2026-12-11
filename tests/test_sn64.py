@@ -166,8 +166,10 @@ def test_cpp281_native_fallback(tmp_path, monkeypatch, native_result):
     ('cc1pln64.exe', 'cc1plus-native', '2af528d5351819421e3286550f89cc01c6a8b9d734765c831ed670e27d58974a', 'func.cpp'),
     ('cppn64.exe', 'cppn64-native', 'fbf093aef34cb064efab32ab7c1e897f5dc025bac0b6f95456f949f1316a36b7', 'func.c'),
     ('asn64.exe', 'asn64-native', 'bd3a745f4c6948ce2f1637b07c9bef52ae072b1b22db59f973ea3f89e767bc55', 'func.s'),
+    ('cc1n64.exe', 'cc1-native', '17b0d9dc6a80b2aaec90f912bb442321ec8bc5cecaf7071f5bd187e1d6525d49', 'func.c'),
+    ('asn64.exe', 'asn64-native', '1e04e1195f6504fe711c3db67ad94eb50d47f2a0f21e87dbbe20cbac4d83db39', 'func.s'),
 ])
-def test_sn272_0001_selects_its_native_tools(tmp_path, monkeypatch, original, companion, digest, source):
+def test_sn272_selects_its_native_tools(tmp_path, monkeypatch, original, companion, digest, source):
     pe = tmp_path / original
     pe.touch()
     native = tmp_path / companion
