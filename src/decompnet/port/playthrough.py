@@ -104,7 +104,7 @@ def _slugify_id(name: str, existing: set[str]) -> str:
 
 def _clean_clock(clock: str | None) -> str:
     val = str(clock or "vi").strip().lower()
-    return "frames" if val == "frames" else "vi"
+    return val if val in ("vi", "frames", "swaps") else "vi"
 
 
 def _empty_state(playthrough_id: str = DEFAULT_ID, name: str | None = None) -> dict:
@@ -115,6 +115,7 @@ def _empty_state(playthrough_id: str = DEFAULT_ID, name: str | None = None) -> d
         "inputs": "",
         "target": "port",
         "clock": "vi",
+        "vtime": False,
         "dev_boot": False,
         "milestones": [],
         "notes": [],
@@ -138,6 +139,7 @@ def _load_file(path: Path, playthrough_id: str) -> dict:
             "inputs": str(data.get("inputs") or ""),
             "target": str(data.get("target") or "port"),
             "clock": _clean_clock(data.get("clock")),
+            "vtime": bool(data.get("vtime", False)),
             "dev_boot": bool(data.get("dev_boot", False)),
             "milestones": list(data.get("milestones") or []),
             "notes": [str(n) for n in (data.get("notes") or []) if str(n).strip()],
@@ -195,6 +197,7 @@ def store(net, slug: str, data: dict, playthrough_id: str = DEFAULT_ID, *, publi
         "inputs": str(data.get("inputs") or ""),
         "target": str(data.get("target") or "port"),
         "clock": _clean_clock(data.get("clock")),
+        "vtime": bool(data.get("vtime", False)),
         "dev_boot": bool(data.get("dev_boot", False)),
         "milestones": list(data.get("milestones") or []),
         "notes": [str(n) for n in (data.get("notes") or []) if str(n).strip()],

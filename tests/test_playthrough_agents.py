@@ -887,12 +887,13 @@ def test_play_replay_sets_env_and_cleans_up_without_recording(project, monkeypat
         res = wasm_play.play(
             net, "game",
             replay_playthrough={"playthrough_id": "antigravity-progress", "name": "Antigravity Progress",
-                                "inputs": "300:START,320:", "clock": "frames"},
+                                "inputs": "300:START,320:", "clock": "swaps", "vtime": True},
         )
         assert res["replaying"] == {"playthrough_id": "antigravity-progress", "name": "Antigravity Progress"}
         assert "recording" not in res
         assert seen_env["PORT_INPUT"] == "300:START,320:"
-        assert seen_env["PORT_INPUT_CLOCK"] == "frames"
+        assert "PORT_INPUT_CLOCK" not in seen_env
+        assert seen_env["PORT_VTIME"] == "1"
         assert "PORT_FAST_FORWARD_UNTIL" not in seen_env
         assert "PORT_INPUT_RECORD" not in seen_env
         assert wasm_play.running_result("game")["replaying"]["name"] == "Antigravity Progress"

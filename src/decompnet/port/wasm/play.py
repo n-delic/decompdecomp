@@ -492,16 +492,26 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
         script_text = str(replay_playthrough.get("inputs") or "").strip()
         if not script_text:
             raise NetworkError("This playthrough has no saved controller script to replay.")
-        clock = "frames" if str(replay_playthrough.get("clock") or "vi").strip().lower() == "frames" else "vi"
+        clock_raw = str(replay_playthrough.get("clock") or "vi").strip().lower()
+        clock = clock_raw if clock_raw in ("vi", "frames", "swaps") else "vi"
+        use_vtime = bool(replay_playthrough.get("vtime", False))
         rep_dir = Path(tempfile.mkdtemp(prefix=f"decomp-replay-{slug}-"))
         env.update(
             PORT_SAVE=str(rep_dir / "game.eep"),
             PORT_SRAM=str(rep_dir / "game.sra"),
             PORT_FLASH=str(rep_dir / "game.fla"),
             PORT_INPUT=script_text,
-            PORT_INPUT_CLOCK=clock,
         )
-        log(f"Replaying playthrough '{replay_playthrough['name']}' at 1× speed ({clock} clock; read-only).")
+        if clock == "swaps":
+            env.pop("PORT_INPUT_CLOCK", None)
+        else:
+            env["PORT_INPUT_CLOCK"] = clock
+        if use_vtime:
+            env["PORT_VTIME"] = "1"
+        else:
+            env.pop("PORT_VTIME", None)
+        log(f"Replaying playthrough '{replay_playthrough['name']}' at 1× speed ({clock} clock"
+            + (", vtime" if use_vtime else "") + "; read-only).")
         rep_meta = {
             "playthrough_id": replay_playthrough["playthrough_id"],
             "name": replay_playthrough["name"],

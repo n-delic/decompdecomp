@@ -467,6 +467,7 @@ def register(app: App) -> None:
                 "name": existing["name"],
                 "inputs": existing["inputs"],
                 "clock": existing.get("clock") or "vi",
+                "vtime": bool(existing.get("vtime", False)),
             }
         if isinstance(rec_req, dict):
             from ...port import playthrough
