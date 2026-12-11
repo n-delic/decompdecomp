@@ -2417,6 +2417,16 @@ def name_library_functions(root: Path, version: str, rows: list[dict]) -> tuple[
     return named, len(aside)
 
 
+def function_id_named(root: Path, version: str) -> bool:
+    """Whether the project has the library functions Ghidra's Function ID knows set aside already
+    (name_library_functions, at its import or a Reimport)."""
+    try:
+        listed = json.loads((root / "config" / version / SET_ASIDE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return any(str(why).endswith(FUNCTION_ID_WHY) for why in (listed.get("functions") or {}).values())
+
+
 def library_said(named: int, aside: int) -> str:
     """What name_library_functions did, as the import's log and a reimport's sentence say it."""
     return (f"{aside} functions are library code Ghidra's Function ID knows (Visual C++'s runtime, MFC, ATL): set "

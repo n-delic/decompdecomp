@@ -3664,6 +3664,31 @@ def test_a_project_made_before_gets_its_stubs_set_aside_once(tmp_path, monkeypat
     assert net.store.one("SELECT COUNT(*) AS n FROM events WHERE project_id=? AND kind='analysis'", pid)["n"] == 1
 
 
+def test_a_project_made_before_is_told_once_that_reimport_names_its_library_code(tmp_path, monkeypatch):
+    """Function ID's matches need Ghidra's analysis again (minutes a game), too long for the app's start: a project
+    made before them gets one line in its feed saying Reimport does it, and its next start says nothing again. One a
+    Reimport already gave them is told nothing."""
+    from decompnet.consoles import pc
+
+    net, root, _ = _project_with_stubs(tmp_path, monkeypatch)
+    pid = net.project_row("p")["id"]
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    hints = "SELECT detail FROM events WHERE project_id=? AND kind='hint'"
+    assert [r["detail"] for r in net.store.all(hints, pid)] == [pc.REIMPORT_FOR_LIBRARY]
+    assert pc.REIMPORT_FOR_LIBRARY.startswith("Reimport to name and set aside library code")
+    assert json.loads((root / ".decomp.wtf.json").read_text())["analysis"] == consoles.get("pc").ANALYSIS == 8
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    assert len(net.store.all(hints, pid)) == 1
+    # Reimported (its set_aside.json has Function ID's entries) before the start that would have told it
+    fp = net.forks.get("p")[1]
+    fp.update_manifest(analysis=7)
+    (root / "config" / "v" / "set_aside.json").write_text(json.dumps(
+        {"functions": {"0x00401000": f"library code: strlen, {scratch_pe.FUNCTION_ID_WHY}"}}))
+    consoles.get("pc").on_start(net, "p", log=lambda *_: None)
+    assert len(net.store.all(hints, pid)) == 1
+    assert json.loads((root / ".decomp.wtf.json").read_text())["analysis"] == 8
+
+
 def test_a_project_without_the_program_in_it_waits_for_it(tmp_path, monkeypatch):
     net, root, stubs = _project_with_stubs(tmp_path, monkeypatch)
     (root / "orig" / "v.exe").unlink()
@@ -3779,7 +3804,7 @@ def test_a_project_made_before_2017s_rules_gets_them_at_start(tmp_path, monkeypa
     units = json.loads((root / "config" / "game" / "functions.json").read_text())["units"]["u"]
     assert units[0]["addr"] == TEXT and units[1]["addr"] == 0x401030  # (the catch block and the rest: in the first)
     assert [fn["name"] for fn in units if fn.get("generated")] == stubs
-    assert json.loads((root / ".decomp.wtf.json").read_text())["analysis"] == consoles.get("pc").ANALYSIS == 7
+    assert json.loads((root / ".decomp.wtf.json").read_text())["analysis"] == consoles.get("pc").ANALYSIS == 8
     assert net.store.one("SELECT text FROM notes WHERE project_id=?", pid)["text"].startswith("decompdecomp joined")
 
 
