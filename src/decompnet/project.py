@@ -175,6 +175,9 @@ def compiler_config(root: Path, cfg: dict) -> CompilerConfig:
                 result=[(a.replace(mark,optional[dep]) if dep in optional else "") if mark in a else a for a in result]
             return result
         cmd=resolve(base)
+        # An absent optional C++ frontend expands to an empty argument.
+        if cplusplus and "--cxx" in cmd and cmd[cmd.index("--cxx") + 1:][:1] == [""]:
+            cplusplus = False
         if not vm and not linux and not c.get("cmd") and tc.driver and len(base) >= 2 and base[0] == "{python}" and base[1] == "{driver}":
             if (rust_driver := _rust_driver_gateway(tc.driver)) is not None:
                 gw_exe, subcommand = rust_driver

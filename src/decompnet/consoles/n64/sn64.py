@@ -34,18 +34,24 @@ def native_cpp(cpp: Path, native: Path | None) -> Path | None:
     return native if verified else None
 
 
-SN281_CC1_SHA256 = 'd90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c'
+SN281_FRONTENDS = {
+    'cc1n64.exe': ('cc1-native', 'd90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c'),
+    'cc1pln64.exe': ('cc1plus-native', '85e3e9fa05640af67115279a992a616a1a1fec8cf56b2e58191196fbbc51853a'),
+}
 
 
 def native_cc1(cc: Path, source: Path) -> Path | None:
-    """Use a locally installed ARM64 frontend only with its exact preserved C compiler."""
-    if (sys.platform != 'darwin' or platform.machine() != 'arm64'
-            or source.suffix.lower() in ('.cpp', '.cc', '.cxx')
-            or cc.name.lower() != 'cc1n64.exe'):
+    """Use a locally installed ARM64 frontend only with its exact preserved compiler."""
+    if sys.platform != 'darwin' or platform.machine() != 'arm64':
         return None
-    native = cc.with_name('cc1-native')
+    cxx = source.suffix.lower() in ('.cpp', '.cc', '.cxx')
+    frontend = 'cc1pln64.exe' if cxx else 'cc1n64.exe'
+    if cc.name.lower() != frontend:
+        return None
+    name, expected = SN281_FRONTENDS[frontend]
+    native = cc.with_name(name)
     try:
-        if native.is_file() and hashlib.sha256(cc.read_bytes()).hexdigest() == SN281_CC1_SHA256:
+        if native.is_file() and hashlib.sha256(cc.read_bytes()).hexdigest() == expected:
             return native
     except OSError:
         pass
@@ -188,13 +194,14 @@ def compile_gcc_source(gcc: Path, assembler: Path, converter: Path, runner: Path
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--gcc', type=Path)
-    for option in ('cc', 'cxx', 'cpp', 'assembler'):
+    for option in ('cc', 'cpp', 'assembler'):
         parser.add_argument('--' + option, type=Path)
     for option in ('converter', 'runner', 'wrapper'):
         parser.add_argument('--' + option, type=Path)
     parser.add_argument('--native', action='store_true')
     # (empty when the reconstructed compiler isn't installed: toolchains.toml's `optional`)
     parser.add_argument('--native-cpp', type=lambda value: Path(value) if value else None)
+    parser.add_argument('--cxx', type=lambda value: Path(value) if value else None)
     parser.add_argument('source', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('include', type=Path)

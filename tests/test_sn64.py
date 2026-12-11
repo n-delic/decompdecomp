@@ -50,20 +50,24 @@ def test_untrapped_divisions_writes_the_two_operand_instruction_and_its_move():
 
 
 @pytest.mark.parametrize('native_result', ['assembly', 'failure', 'missing'])
-def test_sn281_native_cc1_fallback(tmp_path, monkeypatch, native_result):
+@pytest.mark.parametrize(('source_name', 'original', 'companion'), [
+    ('candidate.c', 'cc1n64.exe', 'cc1-native'),
+    ('candidate.cpp', 'cc1pln64.exe', 'cc1plus-native'),
+])
+def test_sn281_native_cc1_fallback(tmp_path, monkeypatch, native_result, source_name, original, companion):
     import hashlib
 
-    cc = tmp_path / 'cc1n64.exe'
+    cc = tmp_path / original
     cc.write_bytes(b'preserved compiler')
-    native = tmp_path / 'cc1-native'
+    native = tmp_path / companion
     native.touch()
-    source = tmp_path / 'candidate.c'
+    source = tmp_path / source_name
     assembly = tmp_path / 'candidate.sn.s'
     assembly.write_bytes(b'stale')
     runner = tmp_path / 'wibo'
     monkeypatch.setattr(sn64.sys, 'platform', 'darwin')
     monkeypatch.setattr(sn64.platform, 'machine', lambda: 'arm64')
-    monkeypatch.setattr(sn64, 'SN281_CC1_SHA256', hashlib.sha256(cc.read_bytes()).hexdigest())
+    monkeypatch.setitem(sn64.SN281_FRONTENDS, original, (companion, hashlib.sha256(cc.read_bytes()).hexdigest()))
     calls = []
 
     def run(argv):
@@ -81,7 +85,8 @@ def test_sn281_native_cc1_fallback(tmp_path, monkeypatch, native_result):
         expected.append([runner, cc])
     assert calls == expected
     assert assembly.read_text() == 'assembly'
-    assert sn64.native_cc1(cc, source.with_suffix('.cpp')) is None
+    other = '.c' if source.suffix == '.cpp' else '.cpp'
+    assert sn64.native_cc1(cc, source.with_suffix(other)) is None
     cc.write_bytes(b'another SN release')
     assert sn64.native_cc1(cc, source) is None
 

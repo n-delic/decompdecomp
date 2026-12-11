@@ -24,22 +24,21 @@ shared staging path; the real end-to-end validation for this addition was on App
 The converter's source and dependency licenses stay in its installation directory. No original game
 code, data or compiler executable is added to this repository.
 
-## Local native C frontend on Apple Silicon
+## Local native frontends on Apple Silicon
 
-The SN64 2.8.1 profile can use an optional local ARM64 static recompilation of
-its pinned `cc1n64.exe`. Place the trusted executable, named `cc1-native`,
-next to `cc1n64.exe` in the installed `sn-n64-281` toolchain directory.
-It receives the path to the preserved PE first, then the ordinary cc1 arguments.
-The frontend must produce assembly at the requested `-o` path and return a
-nonzero status if it cannot complete the compile. The preserved PE also supplies
-the data sections the static recompilation reads.
+The SN64 2.8.1 profile can use optional local ARM64 static recompilations of
+its pinned frontends. Place the trusted `cc1-native` beside `cc1n64.exe` in
+the installed `sn-n64-281` directory. For C++, install the separate
+`sn-n64-cxx` pack and place `cc1plus-native` beside its `cc1pln64.exe`.
+Each native frontend receives the preserved PE path, then the ordinary compiler
+arguments. The preserved PE supplies its data sections. The frontend writes
+assembly to the requested `-o` path and exits nonzero if compilation fails.
 
-The regular judge and Rust Deep Permuter select this frontend for C on Apple
-Silicon when the original compiler's SHA-256 matches the supported build. Wibo
-handles C++ and the Windows tools in the rest of the pipeline. Without the local
-frontend, or if it fails to start, fails a compile, or produces no assembly,
-the driver uses Wibo for cc1 too. This optional frontend is supplied separately
-from the app's pinned downloads.
+The regular judge and Rust Deep Permuter select the frontend for the source
+language on Apple Silicon when the original compiler's SHA-256 matches.
+Wibo runs the preserved frontend if the native executable is absent, fails,
+or produces no assembly. Wibo also runs the original assembler. The native
+frontends are supplied separately from the app's pinned downloads.
 
 ## Setup
 

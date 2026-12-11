@@ -1981,6 +1981,7 @@ subdir = "dtk-template-95a941f755919ebe50c1725a4ce73524470e7a02"
 
 ["sn-n64-281"]
 family = "gcc"
+cplusplus = true
 name = "SN Systems N64 GCC 2.8.1"
 arch = "mips"
 platform = "N64"
@@ -1988,10 +1989,11 @@ license = "proprietary"
 source = "marijnvdwerf/sn64 release 1,0,0,2"
 description = "Original SN64 GCC 2.8.1, preprocessor and ASN64 2.78. Matching uses wibo and the pinned PsyQ-to-ELF converter."
 requires = ["wibo", "psyq-obj-parser"]
+optional = ["sn-n64-cxx"]
 driver = "consoles/n64/sn64.py"
 pass_dumps = true  # its cc1 takes -da through the driver and writes the pass dumps beside the preprocessed input
 flags = ["-G0", "-mips3", "-O2", "-mgas", "-meb", "-mcpu=VR4300", "-mhard-float", "-mfp64"]
-cmd = ["{python}", "{driver}", "--cc", "{tc}/cc1n64.exe", "--cpp", "{tc}/cppn64.exe", "--assembler", "{tc}/asn64.exe", "--converter", "{tc:psyq-obj-parser}/psyq-obj-parser", "--runner", "{tc:wibo}/wibo", "{src}", "{obj}", "{include}", "{flags}"]
+cmd = ["{python}", "{driver}", "--cc", "{tc}/cc1n64.exe", "--cxx", "{tc?:sn-n64-cxx}/cc1pln64.exe", "--cpp", "{tc}/cppn64.exe", "--assembler", "{tc}/asn64.exe", "--converter", "{tc:psyq-obj-parser}/psyq-obj-parser", "--runner", "{tc:wibo}/wibo", "{src}", "{obj}", "{include}", "{flags}"]
 [["sn-n64-281".parts]]
 url = "https://github.com/marijnvdwerf/sn64/releases/download/1%2C0%2C0%2C2/cc1n64.exe"
 sha256 = "d90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c"

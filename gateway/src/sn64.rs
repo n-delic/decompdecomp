@@ -128,7 +128,10 @@ fn parse_args(args: &[String]) -> Result<ParseOutcome, String> {
             match opt {
                 "--gcc" => gcc = Some(PathBuf::from(take_val(&mut i)?)),
                 "--cc" => cc = Some(PathBuf::from(take_val(&mut i)?)),
-                "--cxx" => cxx = Some(PathBuf::from(take_val(&mut i)?)),
+                "--cxx" => {
+                    let v = take_val(&mut i)?;
+                    cxx = if v.is_empty() { None } else { Some(PathBuf::from(v)) };
+                }
                 "--cpp" => cpp = Some(PathBuf::from(take_val(&mut i)?)),
                 "--assembler" => assembler = Some(PathBuf::from(take_val(&mut i)?)),
                 "--converter" => converter = Some(PathBuf::from(take_val(&mut i)?)),
@@ -527,17 +530,28 @@ pub(crate) fn lf_to_crlf_bytes(data: &[u8]) -> Vec<u8> {
     out
 }
 
-const SN281_CC1_SHA256: &str = "d90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c";
-
 fn native_cc1(cc: &Path, source: &Path) -> Option<PathBuf> {
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        || is_cpp_source(source)
-        || !cc.file_name()?.to_str()?.eq_ignore_ascii_case("cc1n64.exe")
-    {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return None;
     }
-    let native = cc.with_file_name("cc1-native");
-    if native.is_file() && sha256_file_hex(cc).ok()?.as_str() == SN281_CC1_SHA256 {
+    let (frontend, companion, expected) = if is_cpp_source(source) {
+        (
+            "cc1pln64.exe",
+            "cc1plus-native",
+            "85e3e9fa05640af67115279a992a616a1a1fec8cf56b2e58191196fbbc51853a",
+        )
+    } else {
+        (
+            "cc1n64.exe",
+            "cc1-native",
+            "d90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c",
+        )
+    };
+    if !cc.file_name()?.to_str()?.eq_ignore_ascii_case(frontend) {
+        return None;
+    }
+    let native = cc.with_file_name(companion);
+    if native.is_file() && sha256_file_hex(cc).ok()?.as_str() == expected {
         return Some(native);
     }
     None
