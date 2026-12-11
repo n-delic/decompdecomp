@@ -105,7 +105,7 @@ def _project(net, slug):
 
 def _revision(net, proj):
     # Layout and symbols can change without changing the ROM bytes. Old reports
-    # remain visible as stale, and cannot supply previews or accept annotations.
+    # remain usable for the same image while their layout is marked stale.
     store = net.project_store(proj['id'])
     source=_source(net,proj)
     # A fork's functions carry no ROM offsets, so its own matching work never makes the map stale.
@@ -289,15 +289,15 @@ def _current(net, slug, region_id, image_hash):
     proj = _project(net,slug)
     state = _read(net,proj)
     report = state['report']
-    if not report or report['image_hash']!=image_hash or report['revision']!=_revision(net,proj):
-        raise NetworkError('This ROM map changed. Scan or reload it before inspecting or saving notes.')
+    if not report or report['image_hash']!=image_hash:
+        raise NetworkError('Open a scan of the current image before inspecting regions or saving notes.')
     row = next((r for r in report['regions'] if r['id']==region_id),None)
     if row is None:raise NetworkError('Choose a region from the current ROM map.')
     return proj,state,row
 
 
 def detail(net, slug, region_id, image_hash):
-    """Inspect a current region; previews never come from a stale engine image cache."""
+    """Inspect a saved region against the original image on disk."""
     proj,state,row = _current(net,slug,region_id,image_hash)
     path = _source(net,proj)['path']
     # Verify the on-disk image, not a potentially stale engine cache.
@@ -336,6 +336,9 @@ def annotate(net, slug, data):
     proj = _project(net,slug)
     with net.project_store(proj['id']).tx():
         proj,state,row = _current(net,slug,data.get('region'),data.get('image_hash'))
+        with _source(net,proj)['path'].open('rb') as stream:
+            if hashlib.file_digest(stream,'sha256').hexdigest()!=data['image_hash']:
+                raise NetworkError('The image changed after this scan. Restore it or reimport and scan again.')
         state['annotations'][row['id']] = dict(name=name.strip(),notes=notes.strip(),kind=kind,preview_settings=preview_settings,model_settings=geometry_settings,updated_at=time.time())
         _write(net,proj,state)
     return dict(saved=True,annotation=state['annotations'][row['id']])

@@ -118,7 +118,7 @@ async function loadRomMap() {
 }
 function drawRomMapKind(view = romView()) {
   if (S.tab !== "overview" || mapKind !== "rom" || !view.report?.available) return;
-  $("romMapNote").textContent = view.report.stale ? "The imported layout changed. Scan again in ROM Explorer before inspecting regions." : "";
+  $("romMapNote").textContent = view.report.stale ? "Showing the saved map. Scan again in ROM Explorer to update it." : "";
   $("ovRomTypeMap").hidden = false;
   drawRomTypeMap(view, OV_ROM_IDS);
   const types = romMapTypes(romTypeRows(view));

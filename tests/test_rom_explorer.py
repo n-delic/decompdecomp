@@ -279,6 +279,27 @@ def test_saved_map_preview_annotations_staleness_and_no_progress_side_effects(pr
     assert [tuple(r) for r in net.store.all('SELECT * FROM functions')]==before
 
 
+def test_layout_change_keeps_saved_regions_usable_until_image_changes(project):
+    net, pid, root = project
+    rom_explorer.run(net, 'game', Log())
+    with net.progress.view():
+        report = rom_explorer.listing(net, 'game')
+        row = next(r for r in report['regions'] if r['kind'] == 'strings')
+        packet = dict(region=row['id'], image_hash=report['image_hash'])
+        preview = packet | dict(options=dict(format='rgba5551-be', width=1, height=1))
+        with net.project_store(pid).tx() as db:
+            db.execute('UPDATE symbols SET name=? WHERE project_id=?', ('renamed_message', pid))
+
+        assert rom_explorer.listing(net, 'game')['stale']
+        assert rom_explorer.asset_preview(net, 'game', preview)['data_url'].startswith('data:image/png;base64,')
+        assert 'hello world' in rom_explorer.detail(net, 'game', row['id'], report['image_hash'])['preview']
+        assert rom_explorer.annotate(net, 'game', packet | dict(notes='Saved after the rename.'))['saved']
+
+        (root/'game.rom').write_bytes(bytes(128))
+        with pytest.raises(NetworkError, match='image changed'):
+            rom_explorer.asset_preview(net, 'game', preview)
+
+
 def test_cancelled_rescan_retains_complete_map_and_notes(project):
     net,pid,root=project
     rom_explorer.run(net,'game',Log())

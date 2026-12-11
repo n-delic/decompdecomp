@@ -54,7 +54,7 @@ function renderRomAudioBrowser(view=romView()) {
         `${esc(r.codec)}`,
         `${r.seconds==null?'—':r.seconds.toFixed(2)}${r.asset.rate_basis?' at preview rate':''}`,
         `${[...new Set([...r.direct,...r.traced])].map(n=>`<button type="button" class="link-btn" data-audio-function="${esc(n)}">${esc(n)}</button>`).join(' · ')||'None recorded'}`,
-        `${r.sample.preview_available===false?'<span class="small muted">Playback unavailable</span>':`<button type="button" class="primary small-btn" data-audio-prepare="${start+i}" ${report.stale?'disabled':''}>Prepare audio</button>`}`,
+        `${r.sample.preview_available===false?'<span class="small muted">Playback unavailable</span>':`<button type="button" class="primary small-btn" data-audio-prepare="${start+i}" >Prepare audio</button>`}`,
       ]);
       if(icons)appendRomAssetCards(host,'&#x266B;',columns,cells);
       else appendRomAssetTable(target,cells);

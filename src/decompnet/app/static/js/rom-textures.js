@@ -161,7 +161,7 @@ function renderRomTextureGallery(view=romView()) {
         if(reference)openFn(reference.dataset.textureFunction);
       };
       streamRomAssets('Texture',rows,(batch,start)=>appendRomAssetTable(target,batch.map((bank,i)=>[
-        `<button type="button" class="link-btn" data-texture-bank="${start+i}"${report.stale?' disabled':''}>${esc(bank.name)}</button>`,
+        `<button type="button" class="link-btn" data-texture-bank="${start+i}">${esc(bank.name)}</button>`,
         esc(bank.format),bank.width||'—',bank.height||'—',hex8(bank.offset),
         links(bank.direct),links(bank.traced),
       ])));
@@ -174,7 +174,7 @@ function renderRomTextureGallery(view=romView()) {
       const tasks=[],slots=[];
       for(const bank of page) {
         const card=document.createElement('article');card.className='rom-texture-card';
-        card.innerHTML=`<button type="button" class="ghost rom-texture-open" data-texture-region${report.stale ? ' disabled' : ''}><span data-texture-thumb class="rom-texture-thumb">Waiting for preview</span><b>${esc(bank.name)}</b><span class="small">${esc(bank.format)} · ${bank.width && bank.height ? `${bank.width} × ${bank.height}` : 'dimensions unavailable'} · ${hex8(bank.offset)}</span><span class="small">${bank.asset.texture_count || bank.asset.textures?.length ? (bank.asset.texture_count || bank.asset.textures.length)+' texture(s) · ':''}${bank.asset.frames || 1} frame(s) · ${bank.asset.palettes ?? '—'} palette(s)</span></button><div data-texture-usage></div>`;
+        card.innerHTML=`<button type="button" class="ghost rom-texture-open" data-texture-region><span data-texture-thumb class="rom-texture-thumb">Waiting for preview</span><b>${esc(bank.name)}</b><span class="small">${esc(bank.format)} · ${bank.width && bank.height ? `${bank.width} × ${bank.height}` : 'dimensions unavailable'} · ${hex8(bank.offset)}</span><span class="small">${bank.asset.texture_count || bank.asset.textures?.length ? (bank.asset.texture_count || bank.asset.textures.length)+' texture(s) · ':''}${bank.asset.frames || 1} frame(s) · ${bank.asset.palettes ?? '—'} palette(s)</span></button><div data-texture-usage></div>`;
         card.querySelector('[data-texture-region]').onclick=()=>openRomRegion(bank.region,bank.assetView);
         const usage=card.querySelector('[data-texture-usage]');
         const links=(names,label)=>{
@@ -193,8 +193,8 @@ function renderRomTextureGallery(view=romView()) {
           }catch(error){if(active() && !signal.aborted)slot.textContent=error.message;}
         });
       }
-      if(report.stale || thumbnailsStopped){
-        for(const slot of slots)slot.textContent=report.stale?'Refresh the map to preview this changed image.':'Open the region to preview it.';
+      if(thumbnailsStopped){
+        for(const slot of slots)slot.textContent='Open the region to preview it.';
         return;
       }
       const controller=host._textureAbort=new AbortController();const stop=$('romTextureStop'),work=$('romTextureWork');stop.hidden=false;

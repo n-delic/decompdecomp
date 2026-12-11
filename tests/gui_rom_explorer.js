@@ -256,7 +256,7 @@ function setup(){
     canvas.onkeydown({key:'Enter',preventDefault(){}});assert.deepEqual(opened,['b']);assert.equal(prevented,1);
     canvas.onclick({clientX:1,clientY:1});assert.deepEqual(opened,['b','a']);
     canvas.onclick({clientX:27,clientY:1});assert.equal(opened.length,2,'Gaps do not open adjacent regions');
-    t.run('romView().report.stale=true;drawRomTypeMap()');canvas.onkeydown({key:'Enter',preventDefault(){}});assert.equal(opened.length,2);
+    t.run('romView().report.stale=true;drawRomTypeMap()');canvas.onkeydown({key:'Enter',preventDefault(){}});assert.deepEqual(opened,['b','a','a']);
     t.run('romView().report=null;drawRomTypeMap()');assert.equal(t.context.$('romTypeMapPanel').hidden,true);
   }
   // Both maps and the legend share colours. Grouping can hide a type and free

@@ -144,7 +144,7 @@ function renderRomExplorer(view=romView()) {
   $('romLoaderItems').querySelectorAll('[data-rom-loader]').forEach(button=>button.onclick=()=>{const chain=flow.chains.find(c=>c.id===button.dataset.romLoader),row=report.regions.find(r=>r.start<=chain.source.start && chain.source.start<r.end);if(row)openRomRegion(row.id);});
   const rows=romRows(view), host=$('romResult');
   const headings=[['start','ROM offset'],['name','Name'],['size','Bytes'],['kind','Type'],['confidence','Evidence'],['used_by','Functions']];
-  host.innerHTML=`<div class="compiler-table"><table><thead><tr>${headings.map(([key,label])=>`<th scope="col" aria-sort="${view.sort===key ? view.direction===1 ? 'ascending' : 'descending' : 'none'}"><button class="table-sort" type="button" data-rom-sort="${key}">${label}${view.sort===key ? view.direction===1 ? ' ↑' : ' ↓' : ' ↕'}</button></th>`).join('')}</tr></thead><tbody>${rows.slice(0,view.limit).map(r=>`<tr><td><button type="button" class="link-btn mono" data-rom-region="${r.id}" ${report.stale ? 'disabled' : ''}>${hex8(r.start)}</button></td><td>${esc(r.annotation?.name || r.symbols[0]?.name || r.functions[0] || r.detected_asset?.resource_path || r.archive_path || r.detected_asset?.label || 'Unnamed region')}<div class="small muted">${esc(r.mappings.map(m=>m.segment).join(', ') || 'No runtime mapping')}</div></td><td>${r.size.toLocaleString()}</td><td>${esc(r.annotation?.kind || r.kind)}</td><td>${r.annotation?.kind ? 'Your annotation' : esc(r.confidence)}</td><td>${r.used_by ? `<button type="button" class="link-btn" data-rom-region="${r.id}" ${report.stale ? 'disabled' : ''}>${r.used_by} functions</button>` : 'No references found'}${r.traced_users ? `<div class="small muted">${r.traced_users} traced leads</div>` : ''}</td></tr>`).join('')}</tbody></table></div><p class="small muted">${Math.min(view.limit,rows.length)} of ${rows.length} regions</p>${rows.length>view.limit ? '<button type="button" class="ghost small-btn" data-rom-more>Show more regions</button>' : ''}`;
+  host.innerHTML=`<div class="compiler-table"><table><thead><tr>${headings.map(([key,label])=>`<th scope="col" aria-sort="${view.sort===key ? view.direction===1 ? 'ascending' : 'descending' : 'none'}"><button class="table-sort" type="button" data-rom-sort="${key}">${label}${view.sort===key ? view.direction===1 ? ' ↑' : ' ↓' : ' ↕'}</button></th>`).join('')}</tr></thead><tbody>${rows.slice(0,view.limit).map(r=>`<tr><td><button type="button" class="link-btn mono" data-rom-region="${r.id}" >${hex8(r.start)}</button></td><td>${esc(r.annotation?.name || r.symbols[0]?.name || r.functions[0] || r.detected_asset?.resource_path || r.archive_path || r.detected_asset?.label || 'Unnamed region')}<div class="small muted">${esc(r.mappings.map(m=>m.segment).join(', ') || 'No runtime mapping')}</div></td><td>${r.size.toLocaleString()}</td><td>${esc(r.annotation?.kind || r.kind)}</td><td>${r.annotation?.kind ? 'Your annotation' : esc(r.confidence)}</td><td>${r.used_by ? `<button type="button" class="link-btn" data-rom-region="${r.id}" >${r.used_by} functions</button>` : 'No references found'}${r.traced_users ? `<div class="small muted">${r.traced_users} traced leads</div>` : ''}</td></tr>`).join('')}</tbody></table></div><p class="small muted">${Math.min(view.limit,rows.length)} of ${rows.length} regions</p>${rows.length>view.limit ? '<button type="button" class="ghost small-btn" data-rom-more>Show more regions</button>' : ''}`;
   host.querySelectorAll('[data-rom-sort]').forEach(b=>b.onclick=()=>{if(view.sort===b.dataset.romSort)view.direction*=-1;else{view.sort=b.dataset.romSort;view.direction=view.sort==='size' || view.sort==='used_by' ? -1 : 1;}renderRomExplorer(view);});
   host.querySelectorAll('[data-rom-region]').forEach(b=>b.onclick=()=>openRomRegion(b.dataset.romRegion));
   const more=host.querySelector('[data-rom-more]');if(more)more.onclick=()=>{view.limit+=100;renderRomExplorer(view);};
@@ -168,7 +168,7 @@ function drawRomMap(view=romView()) {
   }
   $('romMapRange').textContent=`ROM ${hex8(lo)}–${hex8(hi)} (exclusive) · click the map to inspect a region`;
   canvas.onclick=event=>{const at=lo+(event.clientX-canvas.getBoundingClientRect().left)/width*span;
-    const row=rows.find(r=>r.start<=at && r.end>at);if(row && !report.stale)openRomRegion(row.id);};
+    const row=rows.find(r=>r.start<=at && r.end>at);if(row)openRomRegion(row.id);};
   drawRomLegend(view,types);
 }
 function romMapTypes(rows) {
@@ -204,7 +204,7 @@ function romRegionTitle(region) {
 }
 
 async function openRomRegion(id,assetView) {
-  const slug=S.slug,report=romView(slug).report,epoch=++romDetailEpoch;if(!report || report.stale)return;
+  const slug=S.slug,report=romView(slug).report,epoch=++romDetailEpoch;if(!report)return;
   const body=dialog(romRegionTitle(report.regions?.find(region=>region.id===id)),'<pre data-rom-detail-work></pre>','rom-region');
   const log=body.querySelector('[data-rom-detail-work]'),finish=beginWork(log,'Reading region',[]);
   const active=()=>S.slug===slug && epoch===romDetailEpoch && S.dialogKind==='rom-region';
@@ -269,7 +269,7 @@ function drawRomTypeMap(view=romView(),ids={panel:'romTypeMapPanel',canvas:'romT
     rows.forEach((row,i)=>{ctx.fillStyle=style.getPropertyValue(types.get(romRegionType(row)[0]).color).trim();squareMapCell(ctx,layout,i);});
     const i=view.typeSelection,x=i%layout.cols*(layout.size+layout.gap),y=Math.floor(i/layout.cols)*(layout.size+layout.gap);
     ctx.strokeStyle=style.getPropertyValue('--ink').trim();ctx.lineWidth=1.5;ctx.strokeRect(x-.5,y-.5,layout.size+1,layout.size+1);
-    $(ids.status).textContent=describe(i)+(report.stale ? ' · Refresh to inspect this changed image.' : '');
+    $(ids.status).textContent=describe(i);
   };
   const hit=event=>{
     const rect=canvas.getBoundingClientRect(),x=(event.clientX-rect.left)*width/rect.width,y=(event.clientY-rect.top)*layout.h/rect.height,step=layout.size+layout.gap;
@@ -280,11 +280,11 @@ function drawRomTypeMap(view=romView(),ids={panel:'romTypeMapPanel',canvas:'romT
   const tip=$(ids.tip),tipHtml=i=>{const row=rows[i];return `<b>${esc(row.annotation?.name || row.functions?.[0] || row.symbols?.[0]?.name || row.detected_asset?.resource_path || row.confidence)}</b><br>${row.asset_group ? 'Asset group · ' : ''}${romRegionType(row)[1]} · ${hex8(row.start)}–${hex8(row.end)}<br>${row.size.toLocaleString()} bytes${row.annotation?.kind ? ' · Your annotation' : ''}`;};
   canvas.onmousemove=event=>{const i=hit(event);if(i<0)tip.hidden=true;else showMapTip(tip,tip.parentElement,event,tipHtml(i));};
   canvas.onmouseleave=()=>{tip.hidden=true;};
-  canvas.onclick=event=>{const i=hit(event);if(i<0)return;view.typeSelection=i;paint();if(!report.stale)openRomRegion(rows[i].id);};
+  canvas.onclick=event=>{const i=hit(event);if(i<0)return;view.typeSelection=i;paint();openRomRegion(rows[i].id);};
   canvas.onkeydown=event=>{
     const moves={ArrowLeft:-1,ArrowRight:1,ArrowUp:-layout.cols,ArrowDown:layout.cols,Home:-rows.length,End:rows.length};
     if(event.key in moves){event.preventDefault();view.typeSelection=Math.max(0,Math.min(rows.length-1,view.typeSelection+moves[event.key]));paint();}
-    else if(event.key==='Enter' || event.key===' '){event.preventDefault();if(!report.stale)openRomRegion(rows[view.typeSelection].id);}
+    else if(event.key==='Enter' || event.key===' '){event.preventDefault();openRomRegion(rows[view.typeSelection].id);}
   };
   paint();
 }
