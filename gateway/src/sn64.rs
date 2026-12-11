@@ -527,6 +527,53 @@ pub(crate) fn lf_to_crlf_bytes(data: &[u8]) -> Vec<u8> {
     out
 }
 
+const SN281_CC1_SHA256: &str = "d90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c";
+
+fn native_cc1(cc: &Path, source: &Path) -> Option<PathBuf> {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        || is_cpp_source(source)
+        || !cc.file_name()?.to_str()?.eq_ignore_ascii_case("cc1n64.exe")
+    {
+        return None;
+    }
+    let native = cc.with_file_name("cc1-native");
+    if native.is_file() && sha256_file_hex(cc).ok()?.as_str() == SN281_CC1_SHA256 {
+        return Some(native);
+    }
+    None
+}
+
+fn remove_assembly(path: &Path) -> Result<(), StepError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(StepError::Failed(error.to_string())),
+    }
+}
+
+fn compile_assembly(
+    argv: &mut [OsString],
+    cc: &Path,
+    source: &Path,
+    assembly: &Path,
+    opts: &StepOpts<'_>,
+) -> Result<(), StepError> {
+    if let Some(native) = native_cc1(cc, source) {
+        remove_assembly(assembly)?;
+        let runner = std::mem::replace(&mut argv[0], native.into_os_string());
+        match run_step(argv, STEP_TIMEOUT, opts) {
+            Ok(()) if fs::metadata(assembly).is_ok_and(|m| m.is_file() && m.len() != 0) => {
+                return Ok(());
+            }
+            Err(error @ StepError::Aborted(_)) => return Err(error),
+            _ => {}
+        }
+        argv[0] = runner;
+        remove_assembly(assembly)?;
+    }
+    run_step(argv, STEP_TIMEOUT, opts)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_source(
     cc: &Path,
@@ -616,7 +663,7 @@ fn compile_source(
     cc_argv.push(preprocessed.as_os_str().to_os_string());
     cc_argv.push("-o".into());
     cc_argv.push(assembly.as_os_str().to_os_string());
-    run_step(&cc_argv, STEP_TIMEOUT, opts)?;
+    compile_assembly(&mut cc_argv, cc, &source, &assembly, opts)?;
 
     let asm_bytes = fs::read(&assembly).map_err(|e| e.to_string())?;
     let asm_text = String::from_utf8_lossy(&asm_bytes);

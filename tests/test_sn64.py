@@ -8,7 +8,7 @@ import pytest
 
 from decompnet import toolchains
 from decompnet.compiler import compile_source
-from decompnet.consoles.n64 import N64
+from decompnet.consoles.n64 import N64, sn64
 from decompnet.consoles.n64.sn64 import assembler_input, untrapped_divisions
 from decompnet.consoles.n64.sn64 import compile_source as sn_compile
 from decompnet.elfobj import extract_function
@@ -46,6 +46,44 @@ def test_untrapped_divisions_writes_the_two_operand_instruction_and_its_move():
         '\tddivu\t$4,$5\n\tmflo\t$2\n'
         '\tdiv\t$4,$5\n'                                  # (asn64 checks even `div $0,rs,rt`)
         '\tdiv.s\t$f0,$f2,$f4\n\tdivu\t$4,$5\n')          # float divisions and the bare form are left alone
+
+
+
+@pytest.mark.parametrize('native_result', ['assembly', 'failure', 'missing'])
+def test_sn281_native_cc1_fallback(tmp_path, monkeypatch, native_result):
+    import hashlib
+
+    cc = tmp_path / 'cc1n64.exe'
+    cc.write_bytes(b'preserved compiler')
+    native = tmp_path / 'cc1-native'
+    native.touch()
+    source = tmp_path / 'candidate.c'
+    assembly = tmp_path / 'candidate.sn.s'
+    assembly.write_bytes(b'stale')
+    runner = tmp_path / 'wibo'
+    monkeypatch.setattr(sn64.sys, 'platform', 'darwin')
+    monkeypatch.setattr(sn64.platform, 'machine', lambda: 'arm64')
+    monkeypatch.setattr(sn64, 'SN281_CC1_SHA256', hashlib.sha256(cc.read_bytes()).hexdigest())
+    calls = []
+
+    def run(argv):
+        calls.append(argv[:2])
+        assert not assembly.exists()
+        if argv[0] == runner or native_result == 'assembly':
+            assembly.write_text('assembly')
+        elif native_result == 'failure':
+            assembly.write_text('partial')
+            raise subprocess.CalledProcessError(125, argv)
+
+    sn64.compile_assembly(cc, runner, source, assembly, ['-quiet'], run)
+    expected = [[native, cc]]
+    if native_result != 'assembly':
+        expected.append([runner, cc])
+    assert calls == expected
+    assert assembly.read_text() == 'assembly'
+    assert sn64.native_cc1(cc, source.with_suffix('.cpp')) is None
+    cc.write_bytes(b'another SN release')
+    assert sn64.native_cc1(cc, source) is None
 
 
 def test_sn64_pipeline_order_and_failed_steps(tmp_path, monkeypatch):

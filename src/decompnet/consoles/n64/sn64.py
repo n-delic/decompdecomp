@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import platform
 import re
 import subprocess
 import sys
@@ -31,6 +32,38 @@ def native_cpp(cpp: Path, native: Path | None) -> Path | None:
     except OSError:
         return None
     return native if verified else None
+
+
+SN281_CC1_SHA256 = 'd90df1028c46d826e37146dbcc3e3385f78c59e05a9ddd952daa94c9ad379d9c'
+
+
+def native_cc1(cc: Path, source: Path) -> Path | None:
+    """Use a locally installed ARM64 frontend only with its exact preserved C compiler."""
+    if (sys.platform != 'darwin' or platform.machine() != 'arm64'
+            or source.suffix.lower() in ('.cpp', '.cc', '.cxx')
+            or cc.name.lower() != 'cc1n64.exe'):
+        return None
+    native = cc.with_name('cc1-native')
+    try:
+        if native.is_file() and hashlib.sha256(cc.read_bytes()).hexdigest() == SN281_CC1_SHA256:
+            return native
+    except OSError:
+        pass
+    return None
+
+
+def compile_assembly(cc: Path, runner: Path, source: Path, assembly: Path, arguments: list, run) -> None:
+    native = native_cc1(cc, source)
+    if native is not None:
+        assembly.unlink(missing_ok=True)
+        try:
+            run([native, cc, *arguments])
+            if assembly.is_file() and assembly.stat().st_size:
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+        assembly.unlink(missing_ok=True)
+    run([runner, cc, *arguments])
 
 
 # A driver option, never given to cc1n64 (which refuses it): divide without the assembler's traps. cc1n64 writes every
@@ -95,7 +128,8 @@ def compile_source(cc: Path, cpp: Path, assembler: Path, converter: Path, runner
         preprocessed.write_bytes(preprocessed.read_bytes().replace(b'\n', b'\r\n'))
     else:
         run([runner, cpp, *arguments])
-    run([runner, cc, '-quiet', *compiler_flags, preprocessed, '-o', assembly])
+    compile_assembly(cc, runner, source, assembly,
+                     ['-quiet', *compiler_flags, preprocessed, '-o', assembly], run)
     text = assembly.read_text(encoding='utf-8', errors='replace')
     if NO_DIVIDE_CHECKS in flags:
         text = untrapped_divisions(text)
