@@ -40,7 +40,14 @@ GH_REPO="${DECOMP_REPAIR_GH_REPO:-RetroReversing/decomp-repair}"
 setup() {
   mkdir -p "$SLOTS/.cargo"
   # Release builds under the slots are incremental (release turns it off by default); CARGO_INCREMENTAL=0 overrides.
-  printf '[profile.release]\nincremental = true\n' >"$SLOTS/.cargo/config.toml"
+  # Each build is capped at $DECOMP_REPAIR_BUILD_JOBS jobs (default: a quarter of the cores, at least 2). rustc's
+  # codegen threads take their tokens from cargo's jobserver, so the cap holds inside one crate too: uncapped, two
+  # slots' `cargo test --release` took ~12 of 18 cores, pushed the load to 40 and froze the app for 23 s at a time.
+  # CARGO_BUILD_JOBS overrides it for one command.
+  local cores jobs
+  cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 8)"
+  jobs="${DECOMP_REPAIR_BUILD_JOBS:-$(( cores / 4 > 2 ? cores / 4 : 2 ))}"
+  printf '[build]\njobs = %s\n\n[profile.release]\nincremental = true\n' "$jobs" >"$SLOTS/.cargo/config.toml"
   [ -d "$SLOTS/repo.git" ] || git clone -q --bare "$REMOTE" "$SLOTS/repo.git"
   git -C "$SLOTS/repo.git" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
 }
