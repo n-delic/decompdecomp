@@ -305,7 +305,11 @@ def _read_function_symbols(elf) -> dict[str, tuple[int, int, int]]:
                     end += 4
             if end > off:
                 out[name] = (shndx, off, end - off)
-    return {**metadata_functions(elf),**out}
+    # Drop .mdebug entries whose (section, offset, size) is already represented in .symtab
+    # (for example, after unmangle() rewrites a C++ symbol in .strtab while .mdebug keeps the mangled name).
+    covered = set(out.values())
+    extra = {name: span for name, span in metadata_functions(elf).items() if span not in covered}
+    return {**extra, **out}
 
 
 def _rust_elf_extract(action: str, data: bytes, *, name: str = "", masks: dict[str, list[int]] | None = None) -> dict | None:

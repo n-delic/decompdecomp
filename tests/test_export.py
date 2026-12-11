@@ -441,6 +441,21 @@ def test_cpp_single_definition_uses_judge_symbol_mapping(symbol):
     assert not _single_definition(obj,'unrelated')
 
 
+def test_cpp_single_definition_ignores_stale_mangled_mdebug_entry(monkeypatch):
+    from decompnet import elfobj
+    from decompnet.rom.export import _single_definition
+    from tests.mips_elf_fixture import linked_object
+    obj=linked_object('target__FifT2',0x80001000,bytes(8))
+    # Simulate MIPS .mdebug retaining the mangled name at the same (section, offset, size)
+    # after unmangle() rewrites .strtab to the game name.
+    monkeypatch.setattr(elfobj,'metadata_functions',lambda elf:{'target__FifT2':(1,0x80001000,8)})
+    assert _single_definition(obj,'target')
+    assert not _single_definition(obj,'unrelated')
+    # A second hidden function at a distinct span in .mdebug must still be rejected.
+    monkeypatch.setattr(elfobj,'metadata_functions',lambda elf:{'target__FifT2':(1,0x80001000,8),'helper':(1,0x80001008,8)})
+    assert not _single_definition(obj,'target')
+
+
 def test_cpp_overloads_are_not_hidden_by_export_name_mapping():
     import struct
     from io import BytesIO

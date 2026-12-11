@@ -58,3 +58,17 @@ def test_ncc_keeps_the_multiply_source_order_cfe_reorders(tmp_path):
     (ncc_first, ncc_second), ncc_load = _multiply("ido-7.1-ncc", tmp_path)
     assert c_first == c_load  # cfe: the indirect load first
     assert ncc_second == ncc_load and ncc_first != ncc_load  # NCC: the constant first, as written
+
+
+def test_ncc_mangled_single_definition_passes_bundle_recheck(tmp_path):
+    """Plain C++ (no extern \"C\") under ido-7.1-ncc leaves a mangled .mdebug entry beside the
+    unmangled .symtab entry; _single_definition must treat both as the same function."""
+    from decompnet.rom.export import _single_definition
+
+    if toolchains.installed("ido-7.1") is None:
+        pytest.skip("needs IDO 7.1 installed (proprietary: accepted in Setup)")
+    cfg = compiler_config(tmp_path / "ncc-mangled", {"compiler": {"toolchain": "ido-7.1-ncc"}})
+    result = compile_source(cfg, "", "int probe(int a, float b) { return a + (int)b; }\n")
+    assert result.ok, result.log
+    assert _single_definition(result.obj, "probe")
+    assert not _single_definition(result.obj, "other")
