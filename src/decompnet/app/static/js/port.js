@@ -1664,15 +1664,21 @@ function renderPlaythrough(report) {
   if (apply) apply.hidden = !hasScript;
   if (reset) reset.hidden = !hasScript && !milestones.length && !notes.length && !issues.length && !all.length;
   const activeRec = report?.play?.recording || null;
+  const activeRep = report?.play?.replaying || null;
   const recBtn = $("portPlaythroughRecordBtn"), recStop = $("portPlaythroughRecordStop");
+  const repBtn = $("portPlaythroughReplayBtn"), repStop = $("portPlaythroughReplayStop");
   const recActive = $("portPlaythroughRecordActive"), recForm = $("portPlaythroughRecordForm");
-  if (recBtn) recBtn.hidden = !!activeRec;
+  if (recBtn) recBtn.hidden = !!activeRec || !!activeRep;
   if (recStop) recStop.hidden = !activeRec;
-  if (recForm && activeRec) recForm.hidden = true;
+  if (repBtn) repBtn.hidden = !hasScript || !!activeRec || !!activeRep;
+  if (repStop) repStop.hidden = !activeRep;
+  if (recForm && (activeRec || activeRep)) recForm.hidden = true;
   if (recActive) {
-    recActive.hidden = !activeRec;
+    recActive.hidden = !activeRec && !activeRep;
     if (activeRec) {
       recActive.textContent = `● Recording into "${activeRec.name}" — play in the game window, then close it or click Stop & save recording.`;
+    } else if (activeRep) {
+      recActive.textContent = `▶ Replaying "${activeRep.name}" at 1× speed (read-only) — close the game window or click Stop replay when done.`;
     }
   }
 }
@@ -1771,6 +1777,11 @@ async function submitPlaythroughRecordForm(e) {
     : { mode: "extend", id: modeSel.value, start_vi: startVi };
   if (form) form.hidden = true;
   await playGame(null, false, recPayload);
+}
+
+async function replayPlaythrough() {
+  if (!S.slug) return;
+  await playGame(null, false, null, { id: activePlaythroughId || "default" });
 }
 
 function startPlaythroughAgent() {
@@ -1890,7 +1901,7 @@ function playStopLabel() {
   $("portStop").textContent = playJob ? "Stop the build" : "Stop the game";
 }
 
-async function playGame(existing = null, beside = false, recordPlaythrough = null) {
+async function playGame(existing = null, beside = false, recordPlaythrough = null, replayPlaythrough = null) {
   if (playJob || (!existing && !portBuildAvailable())) return;
   const slug = S.slug, log = $("portPlayLog");
   playJob = existing ? existing.id : "starting";
@@ -1902,7 +1913,8 @@ async function playGame(existing = null, beside = false, recordPlaythrough = nul
   let playing = false;
   try {
     const body = { slug, ...portBuildRequest(), ...(beside ? { compare: true } : {}),
-      ...(recordPlaythrough ? { record_playthrough: recordPlaythrough } : {}) };
+      ...(recordPlaythrough ? { record_playthrough: recordPlaythrough } : {}),
+      ...(replayPlaythrough ? { replay_playthrough: replayPlaythrough } : {}) };
     let result = existing ? { job: existing.id } : await api("/api/play", { method: "POST", body });
     if (result.job) { playJob = result.job; result = await followJob(result.job, log, null, () => S.slug === slug); }
     if (result?.native) {
@@ -1917,6 +1929,9 @@ async function playGame(existing = null, beside = false, recordPlaythrough = nul
         LZ.playthroughSlug = null;
         log.append(`\nRecording inputs into "${result.recording.name}". Close the game window or click Stop & save recording when done.`);
       }
+      if (result.replaying) {
+        log.append(`\nReplaying "${result.replaying.name}" at 1× speed (read-only). Close the game window or click Stop replay when done.`);
+      }
       if (result.window) log.append("\nThe game opened in its own window; closing it stops the game. Or play in the browser at ", link, ".");
       else { log.append("\nThe game runs at ", link, " (opened in your browser)."); window.open(result.url, "_blank", "noopener"); }
       playing = true;
@@ -1927,20 +1942,21 @@ async function playGame(existing = null, beside = false, recordPlaythrough = nul
     playJob = null; finish();
     updatePortBuildActions();
     $("portStop").hidden = !playing; $("portStop").disabled = false; playStopLabel();
-    if (recordPlaythrough && S.slug === slug) loadPortReadiness();
+    if ((recordPlaythrough || replayPlaythrough) && S.slug === slug) loadPortReadiness();
   }
 }
 
 async function stopGame() {
-  const slug = S.slug, stop = $("portStop"), recStop = $("portPlaythroughRecordStop");
+  const slug = S.slug, stop = $("portStop"), recStop = $("portPlaythroughRecordStop"), repStop = $("portPlaythroughReplayStop");
   stop.disabled = true;
   if (recStop) recStop.disabled = true;
+  if (repStop) repStop.disabled = true;
   if (playJob) {
     stop.textContent = "Stopping the build…";
     // the build ends at its next step or file, and playGame's finally gives the buttons back
     try { if (playJob !== "starting") await api("/api/job/cancel", { method: "POST", body: { id: playJob } }); }
     catch (error) { showJobError($("portPlayLog"), error.message); stop.disabled = false; playStopLabel(); }
-    finally { if (recStop) recStop.disabled = false; }
+    finally { if (recStop) recStop.disabled = false; if (repStop) repStop.disabled = false; }
     return;
   }
   stop.textContent = "Stopping the game…";
@@ -1956,9 +1972,11 @@ async function stopGame() {
         toast(esc(res.recording.reason || "No inputs were recorded."), "err");
       }
       if (S.slug === slug) loadPortReadiness();
+    } else if (lastPortReport?.play?.replaying && S.slug === slug) {
+      loadPortReadiness();
     }
   } catch (error) { showJobError($("portPlayLog"), error.message); }
-  finally { stop.disabled = false; if (recStop) recStop.disabled = false; playStopLabel(); }
+  finally { stop.disabled = false; if (recStop) recStop.disabled = false; if (repStop) repStop.disabled = false; playStopLabel(); }
 }
 
 /* Export options belong to the project. The server owns the batch and continues it across navigation. */
@@ -2462,6 +2480,8 @@ if ($("portPanel")) {
   if ($("portPlaythroughNameCancel")) $("portPlaythroughNameCancel").onclick = () => { $("portPlaythroughNameForm").hidden = true; playthroughNameMode = null; };
   if ($("portPlaythroughRecordBtn")) $("portPlaythroughRecordBtn").onclick = openPlaythroughRecordForm;
   if ($("portPlaythroughRecordStop")) $("portPlaythroughRecordStop").onclick = stopGame;
+  if ($("portPlaythroughReplayBtn")) $("portPlaythroughReplayBtn").onclick = replayPlaythrough;
+  if ($("portPlaythroughReplayStop")) $("portPlaythroughReplayStop").onclick = stopGame;
   if ($("portPlaythroughRecordMode")) $("portPlaythroughRecordMode").onchange = () => updatePlaythroughRecordForm(false);
   if ($("portPlaythroughRecordPreset")) $("portPlaythroughRecordPreset").onchange = (e) => { if ($("portPlaythroughRecordStartVi")) $("portPlaythroughRecordStartVi").value = e.target.value; updatePlaythroughRecordForm(true); };
   if ($("portPlaythroughRecordStartVi")) $("portPlaythroughRecordStartVi").oninput = () => updatePlaythroughRecordForm(true);

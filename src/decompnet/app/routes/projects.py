@@ -444,14 +444,30 @@ def register(app: App) -> None:
         adapter = play.native_adapter(net, slug, runtime) if runtime != "wasm" else None
         compare = bool(data.get("compare"))  # beside the console: port/wasm/side_by_side.py
         rec_req = data.get("record_playthrough")
+        rep_req = data.get("replay_playthrough")
         if (view := play.running_result(slug)):
-            if bool(adapter) == view.get("native", False) and compare == view.get("compare", False) and bool(rec_req) == bool(view.get("recording")):
+            if (bool(adapter) == view.get("native", False) and compare == view.get("compare", False)
+                    and bool(rec_req) == bool(view.get("recording")) and bool(rep_req) == bool(view.get("replaying"))):
                 return view
-            raise NetworkError("Stop the running game before switching runtimes, playing beside the console, or recording a playthrough.")
+            raise NetworkError("Stop the running game before switching runtimes, playing beside the console, or recording/replaying a playthrough.")
         if (building := jobs.active(("play",), project=slug)):  # a second click, or another window: the same build
             return {"job": building["id"]}
         boot = bool(data.get("dev_boot"))  # start in the recorded dev boot's state (port/dev_boot.py)
         record_cfg = None
+        replay_cfg = None
+        if isinstance(rep_req, dict):
+            from ...port import playthrough
+            pid = str(rep_req.get("id") or playthrough.DEFAULT_ID)
+            existing = playthrough.read(net, slug, pid)
+            if not str(existing.get("inputs") or "").strip():
+                raise NetworkError("This playthrough has no saved controller script to replay.")
+            boot = boot or bool(existing.get("dev_boot"))
+            replay_cfg = {
+                "playthrough_id": existing["id"],
+                "name": existing["name"],
+                "inputs": existing["inputs"],
+                "clock": existing.get("clock") or "vi",
+            }
         if isinstance(rec_req, dict):
             from ...port import playthrough
             mode = str(rec_req.get("mode") or "extend").strip().lower()
@@ -499,7 +515,7 @@ def register(app: App) -> None:
                 return play.play(net, slug, log, adapter=adapter, dev_boot=boot)
             if compare:
                 return play.play(net, slug, log, compare=True, dev_boot=boot)
-            return play.play(net, slug, log, dev_boot=boot, record_playthrough=record_cfg)
+            return play.play(net, slug, log, dev_boot=boot, record_playthrough=record_cfg, replay_playthrough=replay_cfg)
 
         return {"job": jobs.start("play", launch, project=slug)}
 
@@ -924,6 +940,7 @@ def register(app: App) -> None:
         running_view = play.running_result(slug)
         report["play"] = {"job": jobs.active(("play",), project=slug), "url": running_view["url"] if running_view else None,
                           "recording": running_view.get("recording") if running_view else None,
+                          "replaying": running_view.get("replaying") if running_view else None,
                           "export_job": jobs.active(("play-export",), project=slug),
                           "behaviour_job": jobs.active(("behaviour-check",), project=slug),
                           "trace_job": jobs.active(("function-trace",), project=slug),

@@ -833,3 +833,71 @@ def test_dev_boot_playthrough_threads_flag_into_runners_and_capture(project, mon
     normal = playthrough.create(net, "game", "Normal run", dev_boot=False)
     playthrough.capture_frames(net, "game", inputs="10:A", count=1, playthrough_id=normal["id"], capture_fn=fake_capture)
     assert "dev_boot" not in captured[-1]
+
+
+def test_playthrough_clock_persists_and_defaults_to_vi(project):
+    net = project
+    pt = playthrough.create(net, "game", "Swap clocked")
+    assert pt["clock"] == "vi"
+    pt["clock"] = "frames"
+    playthrough.store(net, "game", pt, playthrough_id=pt["id"])
+    assert playthrough.read(net, "game", pt["id"])["clock"] == "frames"
+    pt["clock"] = "invalid"
+    playthrough.store(net, "game", pt, playthrough_id=pt["id"])
+    assert playthrough.read(net, "game", pt["id"])["clock"] == "vi"
+
+
+def test_play_replay_sets_env_and_cleans_up_without_recording(project, monkeypatch, tmp_path):
+    from decompnet.port.wasm import build as wasm_build
+    from decompnet.port.wasm import play as wasm_play
+
+    net = project
+    rom = tmp_path / "game.z64"
+    rom.write_bytes(b"\x00" * 64)
+    prog = tmp_path / "out" / "game"
+    prog.parent.mkdir()
+    prog.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    monkeypatch.setattr(wasm_play, "game", lambda n, s: (tmp_path, {"rom": {"title": "Game"}}, rom))
+    monkeypatch.setattr(wasm_play, "inputs", lambda n, s, log=print: {})
+    monkeypatch.setattr(wasm_build, "build", lambda *a, **kw: prog)
+    monkeypatch.setattr(wasm_play, "unlisted_entries", lambda n, s: [])
+    monkeypatch.setattr(wasm_play, "_answers", lambda port: True)
+    monkeypatch.setattr(wasm_play, "_open_window", lambda *a, **kw: False)
+
+    seen_env = {}
+
+    class FakeProc:
+        pid = 12345
+        def __init__(self, cmd, **kw):
+            seen_env.update(kw["env"])
+            self._alive = True
+        def poll(self):
+            return None if self._alive else 0
+        def terminate(self):
+            self._alive = False
+        def wait(self, timeout=None):
+            self._alive = False
+            return 0
+        def kill(self):
+            self._alive = False
+
+    monkeypatch.setattr(wasm_play.subprocess, "Popen", FakeProc)
+    try:
+        res = wasm_play.play(
+            net, "game",
+            replay_playthrough={"playthrough_id": "antigravity-progress", "name": "Antigravity Progress",
+                                "inputs": "300:START,320:", "clock": "frames"},
+        )
+        assert res["replaying"] == {"playthrough_id": "antigravity-progress", "name": "Antigravity Progress"}
+        assert "recording" not in res
+        assert seen_env["PORT_INPUT"] == "300:START,320:"
+        assert seen_env["PORT_INPUT_CLOCK"] == "frames"
+        assert "PORT_FAST_FORWARD_UNTIL" not in seen_env
+        assert "PORT_INPUT_RECORD" not in seen_env
+        assert wasm_play.running_result("game")["replaying"]["name"] == "Antigravity Progress"
+    finally:
+        stopped, summary = wasm_play.stop_with_recording("game")
+        assert stopped is True
+        assert summary is None
+        assert wasm_play.running_result("game") is None

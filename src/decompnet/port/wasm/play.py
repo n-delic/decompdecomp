@@ -31,6 +31,7 @@ _native: set[str] = set()
 _windows: dict[str, subprocess.Popen] = {}  # each game's own window, closed when the game stops
 _sessions: dict = {}  # each game played beside the console: its side-by-side viewer (side_by_side.Session)
 _recordings: dict[str, dict] = {}  # active human playthrough recordings keyed by project slug
+_replaying: dict[str, dict] = {}  # active read-only playthrough replays keyed by project slug
 _lock = threading.Lock()
 
 
@@ -71,13 +72,18 @@ def running_result(slug: str) -> dict | None:
             if rec := _recordings.get(slug):
                 view = {**view, "recording": {"playthrough_id": rec["playthrough_id"], "name": rec["name"],
                                               "extend": rec["extend"]}}
+            if rep := _replaying.get(slug):
+                view = {**view, "replaying": {"playthrough_id": rep["playthrough_id"], "name": rep["name"]}}
             return view
         _running.pop(slug, None)
         _native.discard(slug)
         rec_to_finish = _recordings.pop(slug, None)
+        rep_to_clean = _replaying.pop(slug, None)
         _end_session(slug)
     if rec_to_finish is not None:
         _finish_recording(slug, rec_to_finish)
+    if rep_to_clean is not None and rep_to_clean.get("dir"):
+        shutil.rmtree(rep_to_clean["dir"], ignore_errors=True)
     return None
 
 
@@ -135,6 +141,7 @@ def stop_with_recording(slug: str) -> tuple[bool, dict | None]:
         _native.discard(slug)
         win = _windows.pop(slug, None)
         rec = _recordings.pop(slug, None)
+        rep = _replaying.pop(slug, None)
     _end_session(slug)
     if win is not None and win.poll() is None:
         win.terminate()
@@ -143,6 +150,8 @@ def stop_with_recording(slug: str) -> tuple[bool, dict | None]:
         end(entry[0])
         stopped = True
     summary = _finish_recording(slug, rec) if rec is not None else None
+    if rep is not None and rep.get("dir"):
+        shutil.rmtree(rep["dir"], ignore_errors=True)
     return stopped, summary
 
 
@@ -434,7 +443,7 @@ def project_symbols(net, slug: str):
 
 
 def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: bool = False, dev_boot: bool = False,
-         record_playthrough: dict | None = None) -> dict:
+         record_playthrough: dict | None = None, replay_playthrough: dict | None = None) -> dict:
     """Build the project's game for the PC if anything changed, start it with its live view, and return its address
     once it answers: {"url": ...}. `compare`: play it beside the console (side_by_side.py): the game and the reversing
     emulator run in lockstep in one page, one pad for both, and the RAM that differs is listed; the address is that page's.
@@ -444,8 +453,10 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
 
     if view := running_result(slug):
         return view
-    if record_playthrough and (compare or adapter):
-        raise NetworkError("Recording a playthrough uses the standard browser/window port (not RT64 or Play beside).")
+    if record_playthrough and (compare or adapter or replay_playthrough):
+        raise NetworkError("Recording a playthrough uses the standard browser/window port (not RT64, Play beside, or Replay).")
+    if replay_playthrough and (compare or adapter):
+        raise NetworkError("Replaying a playthrough uses the standard browser/window port (not RT64 or Play beside).")
     if compare:
         from ...consoles.n64 import emulator
         with net.progress.view():
@@ -476,6 +487,26 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
     env.pop("PORT_INPUT_RECORD", None)
     env.pop("PORT_FAST_FORWARD_UNTIL", None)
     rec_meta = None
+    rep_meta = None
+    if replay_playthrough:
+        script_text = str(replay_playthrough.get("inputs") or "").strip()
+        if not script_text:
+            raise NetworkError("This playthrough has no saved controller script to replay.")
+        clock = "frames" if str(replay_playthrough.get("clock") or "vi").strip().lower() == "frames" else "vi"
+        rep_dir = Path(tempfile.mkdtemp(prefix=f"decomp-replay-{slug}-"))
+        env.update(
+            PORT_SAVE=str(rep_dir / "game.eep"),
+            PORT_SRAM=str(rep_dir / "game.sra"),
+            PORT_FLASH=str(rep_dir / "game.fla"),
+            PORT_INPUT=script_text,
+            PORT_INPUT_CLOCK=clock,
+        )
+        log(f"Replaying playthrough '{replay_playthrough['name']}' at 1× speed ({clock} clock; read-only).")
+        rep_meta = {
+            "playthrough_id": replay_playthrough["playthrough_id"],
+            "name": replay_playthrough["name"],
+            "dir": rep_dir,
+        }
     if record_playthrough:
         from .. import playthrough
         rec_dir = Path(tempfile.mkdtemp(prefix=f"decomp-rec-{slug}-"))
@@ -568,6 +599,8 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
             end(proc)
         if rec_meta is not None:
             shutil.rmtree(rec_meta["dir"], ignore_errors=True)
+        if rep_meta is not None:
+            shutil.rmtree(rep_meta["dir"], ignore_errors=True)
         raise
     title = f"{cfg['rom'].get('title') or slug} (PC port)"
     if compare:
@@ -593,14 +626,17 @@ def play(net, slug: str, log=print, *, adapter: Path | None = None, compare: boo
             _native.add(slug)
         if rec_meta is not None:
             _recordings[slug] = rec_meta
+        if rep_meta is not None:
+            _replaying[slug] = rep_meta
     if adapter:
         log("Playing in the RT64 Metal window.")
         return {"url": url, "native": True}
     log(f"playing at {url}")
     rec_view = {"recording": {"playthrough_id": rec_meta["playthrough_id"], "name": rec_meta["name"],
                               "extend": rec_meta["extend"]}} if rec_meta is not None else {}
+    rep_view = {"replaying": {"playthrough_id": rep_meta["playthrough_id"], "name": rep_meta["name"]}} if rep_meta is not None else {}
     return {"url": url, "window": _open_window(slug, url, proc.pid, title),
-            **({"compare": True} if compare else {}), **rec_view}
+            **({"compare": True} if compare else {}), **rec_view, **rep_view}
 
 
 def unlisted_entries(net, slug: str) -> list[int]:
