@@ -212,3 +212,24 @@ def test_every_pool_constant_of_a_large_function_is_a_candidate():
     asm = 'glabel f\n' + ''.join(f'/* 0 0 0 */  lui $at, %hi(D_8000{0x1880 + 4 * i:04X})\n'
                                  f'/* 0 0 0 */  lwc1 $fv0, %lo(D_8000{0x1880 + 4 * i:04X})($at)\n' for i in range(40))
     assert len(float_literal_words.loads(asm)) == 40
+
+
+RAW_ASM = '''glabel f
+/* 0 80269000 3C010021 */  lui        $at, 0x21
+/* 4 80269004 C420E3D4 */  lwc1       $fv0, -0x1C2C($at)
+/* 8 80269008 3C010021 */  lui        $at, 0x21
+/* C 8026900C AC22E3D8 */  sw         $v0, -0x1C28($at)
+/* 10 80269010 3C010021 */  lui        $at, 0x21
+/* 14 80269014 C420E3DC */  lwc1       $fv0, -0x1C24($at)
+'''
+
+
+def test_raw_pool_loads_of_an_overlay_without_kseg0_name_their_word_by_address():
+    """#overlay: `lui $at, 0x21` / `lwc1 -0x1C2C($at)` has no symbol; the library's raw_float_loads reads
+    `D_0020E3D4` as that pair's address, so the reader supplies the word under that name (a stored word is not one)."""
+    assert float_literal_words.loads(RAW_ASM) == {'D_0020E3D4': 4, 'D_0020E3DC': 4}
+    memory = {0x20E3D4: struct.pack('>I', 0x3D4CCCCD), 0x20E3DC: struct.pack('>I', 0x40000000)}
+    net = Net(memory, {})
+    net.symbols = lambda project_id: SymbolTable([])
+    fn = {'name': 'f', 'vram': 0x80269000, 'asm': RAW_ASM}
+    assert float_literal_words.read(net, PROJ, fn) == {'D_0020E3D4': 0x3D4CCCCD, 'D_0020E3DC': 0x40000000}

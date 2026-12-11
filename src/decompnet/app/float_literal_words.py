@@ -12,7 +12,7 @@ A symbol loaded with `ldc1` the same way is a double: its eight bytes are read a
 double_literal_global (the same plausibility test: a normal finite double, not zero, magnitude 2**-64..2**64). So is a
 symbol GAS's `li.d` loads into a pair of general registers, `lui $at, %hi(S)` then `lw $s4, %lo(S)($at)` and `lw $s5,
 %lo(S+4)($at)` (a double a loop keeps in saved registers across its calls; a global read into a pair goes through its own
-destination registers, and an indexed table read has an `addu $at` between). A symbol loaded both ways is not a constant. Every MIPS ROM console with a float unit reaches it the same way (the N64, the PS2, the PSP); the PS1 has no float unit
+destination registers, and an indexed table read has an `addu $at` between). A raw `lui $at` / `lwc1` pair of an overlay linked without its KSEG0 bit names its pool word by address (`raw_loads`). A symbol loaded both ways is not a constant. Every MIPS ROM console with a float unit reaches it the same way (the N64, the PS2, the PSP); the PS1 has no float unit
 and no `lwc1`, so nothing is found there. Project-mode games read their constants from their own source, and the other
 processors (PowerPC's `lfs` from the small data, x86's `fld`) have no reader yet: ROADMAP.md."""
 import re
@@ -24,6 +24,34 @@ _LOAD = re.compile(r'\b(lwc1|ldc1)\s+\$\w+\s*,\s*%(?:lo\(\s*([A-Za-z_]\w*)\s*\)\
 
 _PAIR = re.compile(r'lw\s+\$\w+\s*,\s*%lo\(\s*([A-Za-z_]\w*)\s*\)\s*\(\s*\$at\s*\)')
 _SECOND = re.compile(r'lw\s+\$\w+\s*,\s*%lo\([^)]*\)\s*\(\s*\$at\s*\)')
+
+
+_LUI_AT = re.compile(r'lui\s+\$at\s*,\s*(-?(?:0x[0-9A-Fa-f]+|\d+))\s*$')
+_RAW = re.compile(r'(lwc1|ldc1|\w+)\s+[^,]+,\s*(-?(?:0x[0-9A-Fa-f]+|\d+))\(\$at\)\s*$')
+
+
+def raw_loads(asm: str) -> dict[str, int]:
+    """{automatic name: bytes loaded} for pool constants an N64 overlay linked without its KSEG0 bit loads as raw numbers,
+    `lui $at, 0x21` then `lwc1 $f0, -0x1C2C($at)` (no symbol, so no `%lo`): the name is the address the pair makes
+    (`D_0020E3D4`), as the library's raw_float_loads reads it. An address the code also reaches any other way through
+    `$at` (a store, a word load, `addiu`) is a variable and left out, as the library does."""
+    high = None
+    sizes: dict[str, int] = {}
+    for _, code in ((0, re.sub(r'/\*.*?\*/', ' ', line).strip()) for line in (asm or '').splitlines()):
+        if not code or code.endswith(':'):
+            continue
+        lui = _LUI_AT.match(code)
+        if lui:
+            high = (int(lui[1], 0) & 0xFFFF) << 16
+            continue
+        raw = _RAW.match(code) if high is not None else None
+        if raw is None:
+            continue
+        name = f"D_{(high + int(raw[2], 0)) & 0xFFFFFFFF:08X}"
+        size = 4 if raw[1] == 'lwc1' else 8 if raw[1] == 'ldc1' else 0
+        if sizes.setdefault(name, size) != size:
+            sizes[name] = 0
+    return {name: size for name, size in sizes.items() if size}
 
 
 def loads(asm: str) -> dict[str, int]:
@@ -42,6 +70,8 @@ def loads(asm: str) -> dict[str, int]:
     for _, name, size in sorted(found):
         if out.setdefault(name, size) != size:
             out[name] = 0
+    for name, size in raw_loads(asm).items():
+        out.setdefault(name, size)
     return {name: size for name, size in list(out.items())[:LIMIT] if size}
 
 
@@ -95,6 +125,8 @@ def _read(net, proj, fn, names):
     for name, size in names:
         # An automatic name (D_800042C0) may have no symbol: data the import never listed, its address in its name.
         address = symbols.resolve(name)
+        if not isinstance(address, int) and re.fullmatch(r'D_[0-9A-F]{8}', name):
+            address = int(name[2:], 16)  # a raw pool address (raw_loads): the name is the address
         if not isinstance(address, int) or used_by.get(address, set()) - {fn['vram']}:
             continue
         if used_by_ids is not None and used_by_ids.get(address, set()) - {fn['id']}:
