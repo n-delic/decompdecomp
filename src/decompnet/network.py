@@ -1025,9 +1025,11 @@ class Network:
 
     def reopen(self, function: str, project: str | None = None) -> None:
         """The user gives a set-aside function back to the agents (they think C makes it after all): the agents'
-        verdicts on it are forgotten, and no check sets it aside again."""
+        verdicts on it are forgotten, and no check sets it aside again. Library code the project's import set aside
+        (set_aside.json: a match the user thinks wrong) is the game's own again, and the next sync keeps it so."""
         fn = self._function(function, project)
-        meta = {k: v for k, v in json.loads(fn["meta"] or "{}").items() if k not in ("not_c", "asm_code", "asm_twin")}
+        meta = {k: v for k, v in json.loads(fn["meta"] or "{}").items()
+                if k not in ("not_c", "asm_code", "asm_twin", "set_aside")}
         with self.store.tx() as db:
             db.execute("UPDATE functions SET status='open', meta=? WHERE id=? AND status='asm'",
                        (json.dumps({**meta, "reopened": True}), fn["id"]))

@@ -342,8 +342,9 @@ def _set_aside(fp: ForkProject) -> dict[str, str]:
         return {}
     try:
         data = json.loads((fp.root / rel).read_text(encoding="utf-8"))
+        # (its ranges and its functions by address need functions.json's names; a list of symbols alone doesn't)
         info = json.loads((fp.root / rel).with_name("functions.json").read_text(encoding="utf-8")) \
-            if isinstance(data.get("ranges"), list) else {}
+            if isinstance(data.get("ranges"), list) or isinstance(data.get("functions"), dict) else {}
     except (OSError, ValueError, AttributeError):
         return {}
     return objdiff.expand_set_aside(data, info)
@@ -1307,6 +1308,7 @@ class ForkEngine:
         nth: dict[tuple[str, str], int] = defaultdict(int)  # a unit can hold two functions of the same name
         held = {u: self._held(proj, u) for u in {r["unit"] for r in all_rows if '"held"' in (r["meta"] or "")}}
         texts: dict[str, str | None] = {}  # unit -> its source, for functions that match now
+        given_back: set[str] = set()  # set-aside code the user gave back to the agents (network.reopen)
         # a function whose code moved to another file of its module (a split) keeps its row: attempts, notes, claims
         here: set[tuple[str, str, int]] = set()
         seen: dict[tuple[str, str], int] = defaultdict(int)
@@ -1352,7 +1354,10 @@ class ForkEngine:
                                  and not (k == "asm_code" and was.get("set_aside"))})  # (set aside: decided below)
                 if sym in generated and not meta.get("reopened"):  # set aside as assembly is, whatever the scope
                     meta["asm_code"] = generated[sym]
-                if sym in aside:  # code the project says isn't the game's own (library code, middleware)
+                # code the project says isn't the game's own (library code, middleware), unless the user gave it back
+                if sym in aside and meta.get("reopened"):
+                    given_back.add(sym)
+                elif sym in aside:
                     meta["asm_code"] = aside[sym]
                     meta["set_aside"] = True  # and progress takes it off, as no C code is (network.SET_ASIDE)
                 status = "matched" if fuzzy is not None and fuzzy >= 100 else "open" if u and u.source else "nosource"
@@ -1407,7 +1412,8 @@ class ForkEngine:
                         for table in ("claims", "notes", "compiler_tests"):
                             db.execute(f"DELETE FROM {table} WHERE function_id=?", (fid,))
                         db.execute("DELETE FROM functions WHERE id=?", (fid,))
-            m = objdiff.game_measures(rep, set(aside))  # % of the game's own code: set-aside code doesn't count
+            # % of the game's own code: set-aside code doesn't count (what the user gave back does)
+            m = objdiff.game_measures(rep, set(aside) - given_back)
             self.net._event(db, proj["id"], None, "sync", f"{float(m.get('matched_code_percent', 0)):.2f}% of code matches")
         log(f"{m.get('matched_functions', 0)}/{m.get('total_functions', 0)} functions match, "
             f"{float(m.get('matched_code_percent', 0)):.2f}% of code")
