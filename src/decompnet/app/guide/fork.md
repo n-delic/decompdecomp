@@ -92,4 +92,6 @@ current revision. `compile_patch(function, revision, edits)` sends exact old/new
 replacements through the normal judge. `try_recipes(function, revision, recipes)`
 previews up to eight named edit sets and restores the source; `apply=true` rejudges
 and keeps only a strictly better winner. Refresh the brief after a stale revision.
+Both count against the claim's compile limit: a patch is a compile, and a batch of
+recipes is one compile unless it applies a better winner.
 Shared declarations still belong in `edit_file`. Full details: decompdecomp's own documentation, `docs/COMPILE_PATCHES.md` (outside your project).
