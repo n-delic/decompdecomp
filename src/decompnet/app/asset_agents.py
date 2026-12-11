@@ -16,6 +16,7 @@ from . import rom_explorer
 TASK='assets'
 INSTANCE=uuid.uuid4().hex
 LEASE=900
+MIN_UNKNOWN_REGION_BYTES=64
 EVIDENCE_PAGE_CHARS=12_000
 EVIDENCE_INLINE_CHARS=8_000
 TOOLS=frozenset({'project_info','claim_asset_region','inspect_asset_region','preview_asset_region',
@@ -121,6 +122,25 @@ def _complete(store,run):
     return remaining
 
 
+def _queue_priority(row):
+    size=row['end']-row['start']
+    has_refs=bool(row.get('used_by') or row.get('function_refs'))
+    tier=0 if (size>=256 and has_refs) else 1 if size>=256 else 2 if has_refs else 3
+    return (tier,-size,-int(row.get('direct_users',0)),-int(row.get('used_by',0)),row['start'])
+
+
+def _non_code_span(report,at):
+    regions=report['regions']
+    lo,hi=regions[at]['start'],regions[at]['end']
+    i=at-1
+    while i>=0 and regions[i]['end']==lo and not regions[i]['functions'] and regions[i]['kind']!='code':
+        lo=regions[i]['start'];i-=1
+    j=at+1
+    while j<len(regions) and regions[j]['start']==hi and not regions[j]['functions'] and regions[j]['kind']!='code':
+        hi=regions[j]['end'];j+=1
+    return lo,hi
+
+
 @current
 def prepare(net,slug,value=None,identity='',resume=False):
     """A project has one active pass; repeated starts attach instead of duplicating it."""
@@ -150,17 +170,25 @@ def prepare(net,slug,value=None,identity='',resume=False):
             _fresh(dict(active),report)
             if json.loads(active['scope'])!=selected:raise NetworkError('A discovery pass with another scope is active. Stop it before changing scope.')
             return active['id']
-        rows=[]
+        boot=getattr(net.console(proj),'boot',0) or 0
+        skip_boot=selected['mode'] in ('unknown','models') and boot>0 and report['size']>boot
+        candidates=[]
         for row in listing['regions']:
             if row['functions'] or row['kind']=='code':continue
+            if skip_boot and row['end']<=boot:continue
             kind=row['annotation'].get('kind') or row['kind']
-            if selected['mode']=='unknown' and (kind not in ('unknown','repeated bytes') or row['annotation'].get('name')):continue
+            if selected['mode']=='unknown' and (kind!='unknown' or row['annotation'].get('name')):continue
             if selected['mode']=='models' and kind not in ('unknown','data','compressed','3d model'):continue
             if selected['mode']=='range' and not (selected['start']<row['end'] and row['start']<selected['end']):continue
             if selected['mode']=='function' and selected['function'] not in row.get('function_refs',[]):continue
             # Pending and accepted interpretations await review or are already known.
             previous=db.execute("SELECT f.status FROM asset_findings f JOIN asset_runs r ON r.id=f.run WHERE r.project_id=? AND f.region=? AND r.image_hash=? AND r.revision=? AND f.outcome='proposal' AND f.status IN ('pending','accepted') LIMIT 1",(proj['id'],row['id'],report['image_hash'],report['revision'])).fetchone()
-            if not previous:rows.append(row['id'])
+            if not previous:candidates.append(row)
+        if selected['mode']=='unknown':
+            substantial=[row for row in candidates if row['end']-row['start']>=MIN_UNKNOWN_REGION_BYTES]
+            if substantial:candidates=substantial
+        candidates.sort(key=_queue_priority)
+        rows=[row['id'] for row in candidates]
         if not rows:raise NetworkError('No eligible data regions in this scope. Review pending findings or choose another range or function.')
         identity=uuid.uuid4().hex;now=time.time()
         db.execute('INSERT INTO asset_runs VALUES(?,?,?,?,?,?,?,?)',(identity,proj['id'],report['image_hash'],report['revision'],json.dumps(selected),'active',now,now))
@@ -310,10 +338,15 @@ def inspect(net,agent,slug,region,claim_token,offset=None,length=256,evidence_pa
         except AssetError as exc:
             raise NetworkError(str(exc)) from None
         return json.dumps(_evidence_page(dict(region=detail,neighbours=neighbours),evidence_path,page_offset))
-    # A bounded extra window supports tables beyond the initial hex preview.
+    span_start,span_end=_non_code_span(report,at)
+    # A bounded extra window supports tables and surrounding non-code container headers.
     try:
-        start=integer(offset if offset is not None else detail['start'],'ROM offset',detail['start'],detail['end']-1)
-        length=integer(length,'Byte count',1,4096);end=min(detail['end'],start+length)
+        if offset is None:
+            start=detail['start']
+            length=integer(length,'Byte count',1,4096);end=min(detail['end'],start+length)
+        else:
+            start=integer(offset,'ROM offset',span_start,span_end-1)
+            length=integer(length,'Byte count',1,4096);end=min(span_end,start+length)
     except AssetError as exc:raise NetworkError(str(exc)) from None
     proj=rom_explorer._project(net,slug)
     with rom_explorer.image_path(net,proj).open('rb') as stream:stream.seek(start);raw=stream.read(end-start)
@@ -321,7 +354,7 @@ def inspect(net,agent,slug,region,claim_token,offset=None,length=256,evidence_pa
     with store.tx() as db:db.execute('UPDATE asset_queue SET reads=? WHERE run=? AND region=?',(json.dumps(reads),held['run'],region))
     summary=_region_summary({k:detail[k] for k in ('id','start','end','kind')} | detail)
     neighbours=[_region_summary(row,f'/neighbours/{index}') for index,row in enumerate(neighbours)]
-    return json.dumps(dict(region=summary,window=dict(start=start,end=end,hex=raw.hex(' ')),neighbours=neighbours,
+    return json.dumps(dict(region=summary,window=dict(start=start,end=end,hex=raw.hex(' ')),inspectable_span=dict(start=span_start,end=span_end),neighbours=neighbours,
                            instructions='Cite inspected ROM offsets or original instruction addresses. Submit a proposal or defer with a distinct approach and findings; then claim the next region. Do not repeat failed approaches from history.'))
 
 
@@ -404,8 +437,11 @@ def propose(net,agent,slug,region,claim_token,proposal):
         db.execute('INSERT INTO asset_findings(id,run,region,agent,author,model,outcome,body,status,created) VALUES(?,?,?,?,?,?,?,?,?,?)',
                    (identity,held['run'],region,agent.id,session.label,session.model,'proposal',json.dumps(body),'pending',time.time()))
         db.execute("UPDATE asset_queue SET state='review_queued',agent=NULL,token=NULL WHERE run=? AND region=?",(held['run'],region))
+        covered=[r['id'] for r in report['regions'] if r['id']!=region and body['start']<=r['start'] and r['end']<=body['end']]
+        if covered:
+            db.executemany("UPDATE asset_queue SET state='skipped',agent=NULL,token=NULL WHERE run=? AND region=? AND state='queued'",[(held['run'],rid) for rid in covered])
         _complete(store,held['run'])
-    return json.dumps(dict(saved=True,proposal=identity,message='Proposal saved for user review. No labels, symbols, bytes or matching status changed. Claim the next region.'))
+    return json.dumps(dict(saved=True,proposal=identity,covered_regions=len(covered),message='Proposal saved for user review. No labels, symbols, bytes or matching status changed. Claim the next region.'))
 
 
 @current

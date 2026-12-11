@@ -483,3 +483,66 @@ def test_prepare_and_configure_scan_rom_automatically_when_missing_or_stale(proj
     assert any('Scanning the ROM image' in line for line in lines)
     assert discovery.status(net,'game')['ready']
     assert net.project_store(pid).one('SELECT state FROM asset_runs WHERE id=?',first)['state']=='stale'
+
+
+def test_unknown_queue_skips_boot_repeated_and_tiny_and_prioritizes_refs_and_size(project,monkeypatch):  # noqa: F811
+    net,pid,root=project
+    rom_explorer.run(net,'game',Log())
+    saved=rom_explorer._read(net,net.project_row('game'))
+    regions=[
+        dict(id='0-10',start=0,end=16,size=16,kind='unknown',functions=[],symbols=[],annotation={},used_by=1,direct_users=1,traced_users=0,function_refs=['reader']),
+        dict(id='1000-1010',start=0x1000,end=0x1010,size=16,kind='unknown',functions=[],symbols=[],annotation={},used_by=0,direct_users=0,traced_users=0,function_refs=[]),
+        dict(id='1010-1210',start=0x1010,end=0x1210,size=512,kind='repeated bytes',functions=[],symbols=[],annotation={},used_by=0,direct_users=0,traced_users=0,function_refs=[]),
+        dict(id='1210-1290',start=0x1210,end=0x1290,size=128,kind='unknown',functions=[],symbols=[],annotation={},used_by=0,direct_users=0,traced_users=0,function_refs=[]),
+        dict(id='1290-1a90',start=0x1290,end=0x1a90,size=2048,kind='unknown',functions=[],symbols=[],annotation={},used_by=0,direct_users=0,traced_users=0,function_refs=[]),
+        dict(id='1a90-1c90',start=0x1a90,end=0x1c90,size=512,kind='unknown',functions=[],symbols=[],annotation={},used_by=2,direct_users=1,traced_users=1,function_refs=['loader','helper']),
+    ]
+    fake_report={**saved['report'],'size':0x2000,'regions':regions}
+    monkeypatch.setattr(rom_explorer,'listing',lambda *a,**k:{**fake_report,'available':True,'stale':False})
+    monkeypatch.setattr(rom_explorer,'_read',lambda *a,**k:{**saved,'report':fake_report})
+    run=discovery.prepare(net,'game',{'mode':'unknown'})
+    queued=[r['region'] for r in net.project_store(pid).all('SELECT region FROM asset_queue WHERE run=? ORDER BY rowid',run)]
+    # Boot (0-10), tiny (1000-1010), and repeated bytes (1010-1210) are excluded.
+    # Substantial referenced (1a90-1c90) comes before larger unreferenced (1290-1a90) before smaller unreferenced (1210-1290).
+    assert queued==['1a90-1c90','1290-1a90','1210-1290']
+
+
+def test_unknown_queue_falls_back_when_all_unknown_regions_are_small(project,monkeypatch):  # noqa: F811
+    net,pid,root=project
+    rom_explorer.run(net,'game',Log())
+    saved=rom_explorer._read(net,net.project_row('game'))
+    regions=[
+        dict(id='10-18',start=16,end=24,size=8,kind='unknown',functions=[],symbols=[],annotation={},used_by=0,direct_users=0,traced_users=0,function_refs=[]),
+        dict(id='18-30',start=24,end=48,size=24,kind='unknown',functions=[],symbols=[],annotation={},used_by=1,direct_users=1,traced_users=0,function_refs=['reader']),
+    ]
+    fake_report={**saved['report'],'size':64,'regions':regions}
+    monkeypatch.setattr(rom_explorer,'listing',lambda *a,**k:{**fake_report,'available':True,'stale':False})
+    monkeypatch.setattr(rom_explorer,'_read',lambda *a,**k:{**saved,'report':fake_report})
+    run=discovery.prepare(net,'game',{'mode':'unknown'})
+    queued=[r['region'] for r in net.project_store(pid).all('SELECT region FROM asset_queue WHERE run=? ORDER BY rowid',run)]
+    assert queued==['18-30','10-18']
+
+
+def test_inspect_reads_contiguous_non_code_span_and_wider_proposal_skips_covered_subregions(discovered):
+    net,pid,root,run,agent,session=discovered
+    store=net.project_store(pid)
+    queued=[r['region'] for r in store.all("SELECT region FROM asset_queue WHERE run=? AND state='queued' ORDER BY rowid",run)]
+    assert len(queued)>=2
+    packet=call(net,agent,'claim_asset_region')
+    span=packet['inspectable_span']
+    row=packet['region']
+    # Non-code span covers at least the held region and stops before the code region at 0..8.
+    assert span['start']>=8 and span['start']<=row['start'] and span['end']>=row['end']
+    assert span['end']>row['end'] or span['start']<row['start']
+    # Reading into the adjacent non-code region succeeds, while reading into code (offset 0) fails.
+    outside=row['end'] if span['end']>row['end'] else span['start']
+    extra=call(net,agent,'inspect_asset_region',region=row['id'],claim_token=packet['claim_token'],offset=outside,length=8)
+    assert extra['window']['start']==outside
+    with pytest.raises(NetworkError,match='ROM offset'):
+        discovery.inspect(net,agent,'game',row['id'],packet['claim_token'],offset=0,length=4)
+    # A wider proposal citing the adjacent offset covers and skips the enclosed queued sub-regions.
+    body={**proposal(packet),'start':span['start'],'end':span['end'],'citations':[{'offset':row['start']},{'offset':outside}]}
+    result=call(net,agent,'propose_asset_region',region=row['id'],claim_token=packet['claim_token'],proposal=body)
+    assert result['covered_regions']>=1
+    remaining=store.all("SELECT region FROM asset_queue WHERE run=? AND state='queued'",run)
+    assert not remaining

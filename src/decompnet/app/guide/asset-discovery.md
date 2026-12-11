@@ -5,8 +5,9 @@ you do not edit files, compile, rename linker symbols or accept findings. ROM st
 
 1. `claim_asset_region()` returns a region, claim_token, original previews, neighbours, symbols,
    static usage/loader evidence and previous_attempts. Recover your held claim with the same call.
-2. `inspect_asset_region(region, claim_token, offset, length)` reads another original window inside
-   that region (maximum 4096 bytes). Inspect citations before proposing them.
+2. `inspect_asset_region(region, claim_token, offset, length)` reads another original window within
+   `inspectable_span` — the held region and its contiguous non-code neighbours (maximum 4096 bytes per read).
+   Inspect citations before proposing them, including when proposing wider boundaries across adjacent data regions.
    Large fields return an `evidence_path`. Pass it to `inspect_asset_region` with the same region
    and claim token to read an evidence page. Use `next_evidence_offset` as `evidence_offset` until
    it is null. Follow nested paths the same way to read large entries.
