@@ -35,6 +35,7 @@ def fixture(monkeypatch, auto=True):
     net._check_compiler=lambda *a:'checked: matches the game'
     net.auto_adjusts=CompilerMixin.auto_adjusts.__get__(net)
     net.auto_compiler=True
+    net._in_game=CompilerMixin._in_game.__get__(net)
     net.suggest=CompilerMixin.suggest.__get__(net)
     net.resolve_suggestion=CompilerMixin.resolve_suggestion.__get__(net)
     net.local_agent=lambda name:(Agent(1,name,None),None)
