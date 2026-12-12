@@ -1486,7 +1486,9 @@ class ForkProject:
         if python:
             env['VIRTUAL_ENV'] = str(python.parent.parent)
         project_tools = [] if docker_project else console.project_tool_paths(self)
-        env.update(console.build_env())  # what its console's builds need (Console.build_env)
+        env.update(console.build_env())
+        if not docker_project:
+            env.update(console.project_build_env(self, env))
         cargo = Path.home() / ".cargo" / "bin"  # (what `cargo install` put there: pigment64, crunch64's CLI, ...)
         env["PATH"] = os.pathsep.join([*(str(d) for d in [*project_python, *_tool_dirs(), *project_tools]),
                                        env.get("PATH", ""), *([str(cargo)] if cargo.is_dir() else [])])

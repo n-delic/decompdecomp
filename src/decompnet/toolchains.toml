@@ -2429,7 +2429,7 @@ name = "MIPSpro 7.2.1 C++ frontend"
 kind = "tool"
 license = "proprietary"
 source = "SGI Varsity Update August 1998, c++_fe"
-description = "The EDG C++ frontend from MIPSpro 7.2.1. Projects combine it with an IRIX runtime and their own compiler backend."
+description = "The EDG C++ frontend from MIPSpro 7.2.1. Projects use their own backend and can use a local native companion on Apple Silicon with QEMU fallback."
 build = "sgi-inst-frontend"
 [["mipspro-7.2.1-cxx".parts]]
 url = "https://discmaster.textfiles.com/file/9077/SGI%20Varsity%20Update%201998%20August.iso/dist/c%2B%2B_fe.idb"

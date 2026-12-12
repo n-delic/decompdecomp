@@ -945,6 +945,9 @@ Native original-toolchain Mac builds and automatic VM execution of arbitrary
 imported-project builds remain gaps; see [Linux VM coverage](docs/linux-compiler-vm.md). Experimental SGI/GCC 4.4 profiles are
 explicit selections, excluded from routine installed-compiler comparisons.
 
+Public N64 project builds can use a [local native MIPSpro 7.2.1 C++ frontend](tools/mipspro721/README.md)
+on Apple Silicon, with the project’s QEMU runtime available as a fallback.
+
 GCC 2.8.1 code generation can now be paired with original SN ASN64 2.56 through
 an explicit compiler profile. Real macOS checks cover arithmetic, calls/data
 relocations, floats, branches, and seven byte-exact functions from an isolated

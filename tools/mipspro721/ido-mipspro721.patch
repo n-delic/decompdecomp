@@ -1,0 +1,145 @@
+diff --git a/libc_impl.c b/libc_impl.c
+index aeaf9b8..3b4590e 100644
+--- a/libc_impl.c
++++ b/libc_impl.c
+@@ -101,12 +101,8 @@
+ #define IOB_ADDR 0x0fb49454
+ #define ERRNO_ADDR 0x0fb49290
+ #define CTYPE_ADDR 0x0fb46db0
+-#define LIBC_ADDR 0x0fb46000
+-#define LIBC_SIZE 0x4000
+-// #define OPTERR_ADDR
+-// #define OPTIND_ADDR
+-// #define OPTOPT_ADDR
+-// #define OPTARG_ADDR
++#define LIBC_ADDR 0x0fb44000
++#define LIBC_SIZE 0x8000
+ #endif
+
+ #define STDIN_ADDR IOB_ADDR
+@@ -3115,7 +3111,11 @@ int32_t wrapper_msync(uint8_t* mem, uint32_t addr_addr, uint32_t len, int32_t fl
+
+ // https://linux.die.net/man/3/mkdir
+ int32_t wrapper_mkdir(uint8_t* mem, uint32_t path_addr, uint32_t mode) {
+-    assert(0 && "mkdir not implemented");
++    STRING(path);
++    int ret = mkdir(path, mode & 0777);
++    if (ret < 0)
++        MEM_U32(ERRNO_ADDR) = errno;
++    return ret;
+ }
+
+ // https://en.cppreference.com/w/c/io/fputc
+@@ -3137,6 +3137,10 @@ int32_t wrapper_fputc(uint8_t* mem, int32_t ch, uint32_t stream_addr) {
+
+ // https://linux.die.net/man/3/getopt
+ int32_t wrapper_getopt(uint8_t* mem, int32_t argc, uint32_t argv_addr, uint32_t optstring_addr) {
++#ifdef IDO72
++    fprintf(stderr, "MIPSpro native: getopt unsupported\n");
++    exit(125);
++#else
+     bool optargFound = false;
+     STRING(optstring);
+     int32_t ret;
+@@ -3208,6 +3212,7 @@ int32_t wrapper_getopt(uint8_t* mem, int32_t argc, uint32_t argv_addr, uint32_t
+     }
+
+     return ret;
++#endif
+ }
+
+ // https://linux.die.net/man/2/link
+@@ -3358,3 +3363,53 @@ int32_t wrapper_msgsnd(uint8_t *mem, int32_t msqid, uint32_t msgp, uint32_t msgz
+ int32_t wrapper_msgrcv(uint8_t *mem, int32_t msqid, uint32_t msgp, uint32_t msgz, int32_t msgtyp, int32_t msgflg) {
+     assert(0 && "msgrcv not implemented");
+ }
++
++void wrapper___readenv_sigfpe(uint8_t *mem) {
++    if (getenv("TRAP_FPE")) {
++        fprintf(stderr, "Unsupported IRIX TRAP_FPE setting\n");
++        exit(125);
++    }
++}
++
++uint32_t wrapper_bsearch(uint8_t *mem, uint32_t key, uint32_t base, uint32_t count, uint32_t size,
++                         fptr_trampoline callback, uint32_t compare, uint32_t sp) {
++    uint32_t low = 0, high = count;
++    while (low < high) {
++        uint32_t middle = low + (high - low) / 2;
++        uint32_t value = base + middle * size;
++        int order = (int32_t)(callback(mem, sp, key, value, 0, 0, compare) >> 32);
++        if (!order) return value;
++        if (order < 0) high = middle;
++        else low = middle + 1;
++    }
++    return 0;
++}
++int wrapper_chdir(uint8_t *mem, uint32_t path) {
++    char *host = malloc(wrapper_strlen(mem, path) + 1);
++    if (!host) return -1;
++    strcpy_mem2str(mem, host, path);
++    int result = chdir(host);
++    free(host);
++    return result;
++}
++int wrapper_closedir(uint8_t *mem, uint32_t dir) {
++    fprintf(stderr, "Unsupported IRIX closedir\n");
++    exit(125);
++}
++double wrapper_difftime(uint8_t *mem, int end, int start) {
++    return (double)end - (double)start;
++}
++uint32_t wrapper_memmove(uint8_t *mem, uint32_t dest, uint32_t source, uint32_t size) {
++    return wrapper_memcpy(mem, dest, source, size);
++}
++uint32_t wrapper_opendir(uint8_t *mem, uint32_t path) {
++    fprintf(stderr, "Unsupported IRIX opendir\n");
++    exit(125);
++}
++uint32_t wrapper_readdir(uint8_t *mem, uint32_t dir) {
++    fprintf(stderr, "Unsupported IRIX readdir\n");
++    exit(125);
++}
++void wrapper_setbuf(uint8_t *mem, uint32_t file, uint32_t buffer) {
++    wrapper_setvbuf(mem, file, buffer, buffer ? 0 : 4, buffer ? 1024 : 0);
++}
+diff --git a/libc_impl.h b/libc_impl.h
+index 2435e39..dcb2b6f 100644
+--- a/libc_impl.h
++++ b/libc_impl.h
+@@ -213,4 +213,15 @@ union FloatReg FloatReg_from_double(double d);
+ double double_from_FloatReg(union FloatReg floatreg);
+ double double_from_memory(uint8_t *mem, uint32_t address);
+
++void wrapper___readenv_sigfpe(uint8_t *mem);
++uint32_t wrapper_bsearch(uint8_t *mem, uint32_t key, uint32_t base, uint32_t count, uint32_t size,
++                         fptr_trampoline callback, uint32_t compare, uint32_t sp);
++int wrapper_chdir(uint8_t *mem, uint32_t path);
++int wrapper_closedir(uint8_t *mem, uint32_t dir);
++double wrapper_difftime(uint8_t *mem, int end, int start);
++uint32_t wrapper_memmove(uint8_t *mem, uint32_t dest, uint32_t source, uint32_t size);
++uint32_t wrapper_opendir(uint8_t *mem, uint32_t path);
++uint32_t wrapper_readdir(uint8_t *mem, uint32_t dir);
++void wrapper_setbuf(uint8_t *mem, uint32_t file, uint32_t buffer);
++
+ #endif
+diff --git a/recomp.cpp b/recomp.cpp
+index 30da734..9cb1290 100644
+--- a/recomp.cpp
++++ b/recomp.cpp
+@@ -283,6 +283,15 @@ const struct ExternFunction {
+     const char* params;
+     int flags;
+ } extern_functions[] = {
++    { "__readenv_sigfpe", "v", 0 },
++    { "bsearch", "pppuut", 0 },
++    { "chdir", "ip", 0 },
++    { "closedir", "ip", 0 },
++    { "difftime", "dii", 0 },
++    { "memmove", "pppu", 0 },
++    { "opendir", "pp", 0 },
++    { "readdir", "pp", 0 },
++    { "setbuf", "vpp", 0 },
+     { "exit", "vi", 0 }, // override exit from application
+     { "abort", "v", 0 },
+     { "sbrk", "pi", 0 },

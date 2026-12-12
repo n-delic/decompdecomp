@@ -481,6 +481,11 @@ class Nintendo64(Console):
 
         return prepare(project, command)
 
+    def project_build_env(self, project, env: dict[str, str]) -> dict[str, str]:
+        from .sgi_frontend import build_env
+
+        return build_env(project.root, env)
+
     def default_compiler(self, info: dict, splat_guess: str) -> str:
         """splat's look at the code first (it says KMC or IDO), then the ROM reader's."""
         by_guess = {c.guess: c.id for c in self.compilers if c.guess}

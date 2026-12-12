@@ -655,6 +655,10 @@ class Console:
         """Point a public build at an installed tool when this console knows its compiler declaration."""
         return command
 
+    def project_build_env(self, project, env: dict[str, str]) -> dict[str, str]:
+        """Extra environment for a specific project's host build."""
+        return {}
+
     def project_tool_paths(self, project) -> list[Path]:
         """Installed tools available only to this project's build process (never the user's global PATH)."""
         paths = arch.get(self.arch).build_tool_paths
