@@ -66,7 +66,7 @@ def register(app: App) -> None:
                         return fn(slug, request, data)  # Metadata is published by autosave, without another recheck here.
                     if request.method == "POST" and request.url.path in (
                         '/api/try', '/api/cross-game/run', '/api/reconcile-matches', '/api/reimport', '/api/code-audit', '/api/missed-functions',
-                        '/api/permuter/function', '/api/deep-permuter', '/api/play', '/api/play-export', '/api/port-export-options', '/api/port-touch', '/api/port-options', '/api/recompile',
+                        '/api/permuter/function', '/api/permuter/offload', '/api/deep-permuter', '/api/play', '/api/play-export', '/api/port-export-options', '/api/port-touch', '/api/port-options', '/api/recompile',
                     ):
                         return fn(slug, request, data)  # The worker synchronizes; return its job without waiting.
                     if request.method == "GET" or request.url.path == "/api/permuter/pass":
@@ -1686,6 +1686,36 @@ def register(app: App) -> None:
             cancel_message='Near-match pass stopped. Verified matches and pending search paths are saved.')
         return {'job':active[slug]}
 
+    def p_offload(slug, request, data):
+        """Deep Permuter → Cloud (offload.py): GET gives the worker's settings (never its token) and the running
+        cloud run; POST {action: settings|test|start} saves them, checks the worker, or sends a share of the queue."""
+        from .. import cloud_offload as offload
+        active = net.__dict__.setdefault('_offload_jobs', {})
+        if request.method == 'GET':
+            with jobs._lock:
+                last = jobs.jobs.get(active.get(slug))
+            return {'settings': offload.public_settings(net),
+                    'supported': net.cfg(net.project_row(slug, sync=False)).get('kind') != 'fork',
+                    'job': last['id'] if last and last['state'] == 'running' else None}
+        action = data.get('action', 'start')
+        if action == 'settings':
+            return {'settings': offload.save_settings(net, data.get('url', ''), data.get('token'), data.get('parallel'))}
+        if action == 'test':
+            current = offload.settings(net)
+            if not current['url'] or not current['token']:
+                raise NetworkError("Set the offload worker's address and token first.")
+            return {'health': offload.Client(current['url'], current['token']).health()}
+        if action != 'start':
+            raise ValueError('Choose settings, test or start.')
+        percent, minutes, variants = data.get('percent', 25), data.get('minutes', 10), data.get('variants', 500)
+        offload.validate(net, slug, percent, minutes, variants)
+        previous = active.get(slug)
+        if previous and jobs.jobs.get(previous, {}).get('state') == 'running':
+            return {'job': previous}
+        active[slug] = jobs.start('offload', lambda log: offload.run(net, slug, percent, minutes, variants, log), project=slug,
+                                  cancel_message='Cloud run stopped. Results already judged here are saved.')
+        return {'job': active[slug]}
+
     def p_reconcile_matches(slug, request, data):
         from .. import match_reconciliation
         seconds,attempts=data.get('seconds'),data.get('attempts')
@@ -2066,6 +2096,7 @@ def register(app: App) -> None:
         "/api/try": (p_try, ["POST"]), "/api/release": (p_release, ["POST"]), "/api/claim": (p_claim, ["POST"]), "/api/claim/handover": (p_claim_handover, ["POST"]), "/api/reopen": (p_reopen, ["POST"]), "/api/setaside": (p_set_aside, ["POST"]),
         "/api/recheck": (p_recheck, ["POST"]),
         "/api/finish-near": (p_finish_near, ["POST"]),
+        "/api/permuter/offload": (p_offload, ["GET", "POST"]),
         "/api/reconcile-matches": (p_reconcile_matches, ["POST"]),
         "/api/permuter": (p_permuter, ["POST"]),
         "/api/permuter/pass": (p_deep_sweep, ["GET", "POST"]),

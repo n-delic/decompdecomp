@@ -294,7 +294,7 @@ function setTab(tab) {
     renderLog();
     loadStats();
   }
-  if (tab === "matching") renderDeepSweep();
+  if (tab === "matching") { renderDeepSweep(); renderOffload(); }
   if (tab === "settings") { renderProjectSettings(); renderPublicProgress().catch(error => toast(esc(error.message), "err")); }
   if (tab === "variants") loadVariants(S.slug);
   if ((tab === "overview" || tab === "functions") && S.primed &&

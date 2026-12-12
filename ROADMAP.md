@@ -1097,6 +1097,7 @@ folder, `src/decompnet/consoles/<id>/`; a new console adds a column (CONTRIBUTIN
 | Consumed-constant forward switch repair | ✓ proven C32 GCC ROM profiles | — real-profile validation planned | — invocation/validation planned | — | — | — invocation/validation planned | — | — external invocation proof planned | — external invocation proof planned | — | — | — external invocation proof planned | — external invocation proof planned |
 | Branch integer-one staging / measured loop combinations | ✓ proven C32 / known frame | — profile validation planned | — profile validation planned | — | — | — profile validation planned | — | — frame/invocation proof planned | — frame/invocation proof planned | — | — | — frame/invocation proof planned | MIPS known-frame lane; invocation/other frame proof planned |
 | Permuter on near misses | ✓ | ✓ | ✓ | ✓ | — | ✓ | — | ✓ | ✓ | ✓ | ✓ shared, not run on a game | ✓ | ✓ |
+| Deep permuter in the cloud (`offload_worker.py`, docs/PERMUTER_OFFLOAD.md: a share of the queue on rented CPU, judged again here) | ✓ ROM pack, unchecked on a real host | ✓ ROM pack, unchecked | ✓ ROM pack, unchecked | ✓ ROM pack, unchecked | — packs are ROM-only | ✓ ROM pack, unchecked | ✓ ROM pack, unchecked | — packs are ROM-only | — packs are ROM-only | — packs are ROM-only | — packs are ROM-only | — packs are ROM-only | — packs are ROM-only |
 | Experimental CPU constant ranking in Deep Permuter | ✓ MIPS pairs | ✓ MIPS pairs | ✓ MIPS pairs | — | — | ✓ MIPS pairs | — | — | — | — | — | — | ✓ with MIPS target bytes |
 | Agents read compiler passes and allocation priorities (`compiler_passes`) | ✓ GCC (IDO —: no pass dumps) | — GCC unchecked | — GCC unchecked | — | — | — GCC unchecked | — | — Metrowerks prints none | — MSVC prints none | — | — | — | — own build |
 | Agents read a pass function from the compiler's installed source (`compiler_source`) | ✓ GCC, checked on KMC 2.7.2 (IDO —: no source) | ✓ GCC with a pinned source, unchecked | ✓ GCC with a pinned source, unchecked | — unchecked | — unchecked | ✓ GCC with a pinned source, unchecked | — unchecked | — Metrowerks has no source | — MSVC has no source | — MSVC has no source | — MSVC has no source | — Metrowerks has no source | ✓ GCC with a pinned source, unchecked |
@@ -1545,6 +1546,13 @@ A project can name the year its game came out (Settings, "Game release year"), a
 never offered, tried or accepted (`Compiler.released`, `Console.compilers_for`, `consoles.too_new`). Only the N64's
 compilers have their years so far; every other console's compiler counts as unrestricted ("—") until its entries get
 `released=`. Fill them in per console, and set the year automatically where a public decomp or ROM header says it.
+
+### Deep permuter in the cloud for project mode
+
+Cloud runs (`app/cloud_offload.py`) send a verification pack, which only ROM projects can make. Project-mode consoles
+(GameCube, Wii, PC, Xbox, DS, public decomps) need a pack of their build instead: the unit's objects, `objdiff.json`
+and its compiler, so the worker can run objdiff as the app does. Proprietary compilers also need a way onto the
+worker that keeps them on the owner's own account.
 
 ## Recently done
 

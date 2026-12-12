@@ -1,0 +1,238 @@
+"""The Deep Permuter's offload worker: deep searches of single functions, asked for over HTTP.
+
+    DECOMP_OFFLOAD_TOKEN=... decomp offload-worker [--port 8080] [--data DIR]
+
+The app (app/cloud_offload.py) sends a share of its Deep Permuter queue here, so the CPU cost runs on a rented machine. It
+is a plain HTTP server in a container (packaging/offload/), so any provider that runs containers can host it: Google
+Cloud Run, Cloudflare Containers, Fly.io, AWS, a VPS, or a spare computer. docs/PERMUTER_OFFLOAD.md says how.
+
+Each search runs on a scratch project built from the project's verification pack (hosted_pack.py), with the app's own
+deep search (deep_permuter.run), so the worker needs no copy of the game: the pack holds what the judge needs. The
+worker's answer is only a proposal: the app judges the returned C again with its own judge before it counts.
+
+Requests (every one needs `Authorization: Bearer <token>`):
+- GET  /health                 -> {"app": "decompdecomp-offload", "version", "toolchains": [...]}
+- HEAD /v1/packs/<sha256>      -> 200 when this instance has the pack, 404 when not
+- PUT  /v1/packs/<sha256>      body: the pack; refused when the body's SHA-256 is not <sha256>
+- POST /v1/search  {"pack": sha256, "function": name, "source": C, "score": int, "minutes": int, "variants": int}
+       -> {"function", "matched", "starting_score", "best_score", "source" (only when better), "tested", "reason"}
+          409 {"error": "pack missing"} when this instance lacks the pack: serverless instances come and go, so the
+          app uploads it again and repeats the request.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+log = logging.getLogger("decompdecomp")
+
+APP = "decompdecomp-offload"
+MAX_PACK_BYTES = 2 * 1024 * 1024 * 1024  # a large PS2 game's pack is a few hundred MB
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
+MAX_MINUTES = 60  # Cloud Run and most serverless hosts end a request after an hour
+SHA = re.compile(r"[0-9a-f]{64}")
+
+
+class Worker:
+    """The packs this instance holds and the searches it runs on them."""
+
+    def __init__(self, data: Path, token: str):
+        if len(token) < 16:
+            raise ValueError("Set DECOMP_OFFLOAD_TOKEN to a secret of at least 16 characters: "
+                             "anyone who can reach the worker could otherwise spend your money")
+        self.data, self.token = Path(data), token
+        self.packs = self.data / "packs"
+        self.cache = self.data / "scratch"
+        self.packs.mkdir(parents=True, exist_ok=True)
+        self._nets: dict[str, tuple] = {}
+        self._lock = threading.Lock()
+
+    def authorized(self, header: str | None) -> bool:
+        given = (header or "").removeprefix("Bearer ").strip()
+        return hmac.compare_digest(given.encode(), self.token.encode())
+
+    def pack_path(self, sha: str) -> Path:
+        if not SHA.fullmatch(sha):
+            raise ValueError("a pack is named by its SHA-256, 64 lowercase hex digits")
+        return self.packs / f"{sha}.sqlite3"
+
+    def store_pack(self, sha: str, stream, length: int) -> None:
+        path = self.pack_path(sha)
+        if length > MAX_PACK_BYTES:
+            raise ValueError("the pack is larger than this worker accepts")
+        part = path.with_name(f"{path.name}.{threading.get_ident()}.part")
+        digest = hashlib.sha256()
+        left = length
+        with open(part, "wb") as out:
+            while left:
+                block = stream.read(min(left, 1 << 20))
+                if not block:
+                    break
+                digest.update(block)
+                out.write(block)
+                left -= len(block)
+        if left or digest.hexdigest() != sha:
+            part.unlink(missing_ok=True)
+            raise ValueError("the pack arrived incomplete or its SHA-256 differs from its name")
+        part.replace(path)
+
+    def net(self, sha: str):
+        """The scratch project built from a pack, built once per pack."""
+        path = self.pack_path(sha)
+        if not path.is_file():
+            return None
+        with self._lock:
+            if sha not in self._nets:
+                from .hosted_pack import scratch
+                self._nets[sha] = scratch(path, self.cache)
+            return self._nets[sha]
+
+    def search(self, request: dict) -> tuple[int, dict]:
+        sha = str(request.get("pack") or "")
+        opened = self.net(sha)
+        if opened is None:
+            return 409, {"error": "pack missing"}
+        net, slug = opened
+        name = str(request.get("function") or "")
+        source = request.get("source")
+        score = request.get("score")
+        minutes = min(int(request.get("minutes") or 10), MAX_MINUTES)
+        variants = int(request.get("variants") or 500)
+        if not name or not isinstance(source, str) or not source.strip() or not isinstance(score, int):
+            return 400, {"error": "a search needs function, source (the saved C) and score (its saved score)"}
+        fn = net._function(name, slug)
+        # The scratch project starts with every function open and unscored: give this one the app's saved attempt,
+        # which the search judges again before it starts from it.
+        with net.project_store(fn["project_id"]).tx() as db:
+            db.execute("UPDATE functions SET status='open', best_source=?, best_score=? WHERE id=?", (source, score, fn["id"]))
+        from .app import deep_permuter
+        started = time.monotonic()
+        result = deep_permuter.run(net, slug, name, minutes, variants, _Log(minutes))
+        current = net._function(name, slug)
+        best = current["best_score"]
+        reply = {"function": name, "starting_score": score, "best_score": best,
+                 "matched": bool(result.get("matched")) if isinstance(result, dict) else False,
+                 "tested": int(result.get("tested") or 0) if isinstance(result, dict) else 0,
+                 "reason": str(result.get("reason") or "") if isinstance(result, dict) else "",
+                 "seconds": round(time.monotonic() - started, 1)}
+        if best is not None and best < score and current["best_source"]:
+            reply["source"] = current["best_source"]
+        return 200, reply
+
+
+class _Log:
+    """What deep_permuter.run needs of a job log, writing to this process's own log."""
+
+    def __init__(self, minutes: int):
+        self.cancel_event = threading.Event()
+        self.maximum_seconds = minutes * 60
+
+    def __call__(self, line):
+        log.info("%s", line)
+
+    def progress(self, value):
+        pass
+
+    def check_cancel(self):
+        if self.cancel_event.is_set():
+            raise RuntimeError("Cancelled")
+
+
+def handler(worker: Worker):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = APP
+
+        def log_message(self, fmt, *args):  # the access log, without query strings or headers
+            log.info("%s %s", self.command, self.path.split("?")[0])
+
+        def _reply(self, status: int, body: dict | None = None):
+            data = json.dumps(body).encode() if body is not None else b""
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+        def _guard(self) -> bool:
+            if not worker.authorized(self.headers.get("Authorization")):
+                self._reply(401, {"error": "a valid token is needed (Authorization: Bearer ...)"})
+                return False
+            return True
+
+        def _sha(self) -> str | None:
+            match = re.fullmatch(r"/v1/packs/([0-9a-f]{64})", self.path)
+            if not match:
+                self._reply(404, {"error": "no such address"})
+                return None
+            return match.group(1)
+
+        def do_GET(self):
+            if not self._guard():
+                return
+            if self.path != "/health":
+                return self._reply(404, {"error": "no such address"})
+            from . import __version__, toolchains
+            from .hosted_judge import _installed
+            installed = sorted(t for t in toolchains.registry() if _installed(toolchains, t))
+            self._reply(200, {"app": APP, "version": __version__, "toolchains": installed})
+
+        def do_HEAD(self):
+            if not self._guard() or (sha := self._sha()) is None:
+                return
+            self._reply(200 if worker.pack_path(sha).is_file() else 404)
+
+        def do_PUT(self):
+            if not self._guard() or (sha := self._sha()) is None:
+                return
+            try:
+                worker.store_pack(sha, self.rfile, int(self.headers.get("Content-Length") or 0))
+            except ValueError as error:
+                return self._reply(400, {"error": str(error)})
+            self._reply(200, {"stored": sha})
+
+        def do_POST(self):
+            if not self._guard():
+                return
+            if self.path != "/v1/search":
+                return self._reply(404, {"error": "no such address"})
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_REQUEST_BYTES:
+                return self._reply(413, {"error": "the request is too large"})
+            try:
+                request = json.loads(self.rfile.read(length) or b"{}")
+                status, body = worker.search(request)
+            except (ValueError, TypeError) as error:
+                status, body = 400, {"error": str(error)}
+            except Exception as error:  # this search only; the worker keeps serving
+                log.exception("search failed")
+                status, body = 500, {"error": f"{type(error).__name__}: {error}"}
+            self._reply(status, body)
+
+    return Handler
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="decomp offload-worker")
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT") or 8080),
+                    help="the port to listen on (default: $PORT, which Cloud Run and others set, else 8080)")
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--data", default=os.environ.get("DECOMP_OFFLOAD_DATA") or "/tmp/decomp-offload",
+                    help="where packs and scratch projects go")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(message)s")
+    worker = Worker(Path(args.data), os.environ.get("DECOMP_OFFLOAD_TOKEN", ""))
+    server = ThreadingHTTPServer((args.host, args.port), handler(worker))
+    log.info("decompdecomp offload worker on port %d", args.port)
+    server.serve_forever()
+    return 0

@@ -1039,6 +1039,28 @@
       </div>
     </details>
 
+    <details class="panel settings-disclosure" id="offloadPanel" hidden>
+      <summary class="panel-head"><h2>Deep permuter in the cloud</h2><span class="disclosure-context" id="offloadState" role="status">Not set up</span></summary>
+      <div class="pad">
+        <p class="small muted">Send part of the Deep permuter's work to rented CPU, so this computer stays free. Every C that comes back is judged again here before it counts.</p>
+        <details class="deep-sweep-help"><summary>Worker address and token</summary>
+          <p class="small muted">Run the offload worker on any container host (Cloud Run, Cloudflare Containers, Fly.io, a VPS): see docs/PERMUTER_OFFLOAD.md. Then enter its address and the token you gave it.</p>
+          <label class="field"><span>Worker address</span><input id="offloadUrl" type="url" placeholder="https://…" autocomplete="off"></label>
+          <label class="field"><span>Token</span><input id="offloadToken" type="password" autocomplete="off" placeholder="unchanged"></label>
+          <label class="field"><span>Searches at a time (1–256)</span><input id="offloadParallel" type="number" min="1" max="256" value="8"></label>
+          <button id="offloadSave" type="button" class="ghost small-btn">Save and test</button>
+        </details>
+        <div class="local-search-option-pair">
+          <label class="field"><span>Share of eligible functions (1–100%)</span><input id="offloadPercent" type="number" min="1" max="100" value="25"></label>
+          <label class="field"><span>Minutes per function (1–60)</span><input id="offloadMinutes" type="number" min="1" max="60" value="10"></label>
+        </div>
+        <label class="field"><span>Candidates per function (1–1,000,000)</span><input id="offloadVariants" type="number" min="1" max="1000000" value="2000"></label>
+        <button id="offloadStart" type="button" class="primary small-btn">Send to cloud</button>
+        <button id="offloadStop" type="button" class="primary small-btn" hidden>Stop</button>
+        <div id="offloadLog" hidden></div>
+      </div>
+    </details>
+
     <section class="panel local-search-card" id="crossGamePanel" hidden>
       <header class="panel-head local-search-head">
         <div class="local-search-title"><h2><button type="button" class="transfer-toggle" id="crossGameToggle" aria-expanded="true" aria-controls="crossGameBody"><span aria-hidden="true" class="transfer-chevron"></span>Matches from other games</button></h2><span class="local-search-state" id="crossGameState" role="status">Ready to search</span></div>
@@ -1763,6 +1785,7 @@
 <script defer src="/assets/js/repository-push.js"></script>
 <script defer src="/assets/js/pull-requests.js"></script>
 <script defer src="/assets/js/steering.js"></script>
+<script defer src="/assets/js/cloud-offload.js"></script>
 <script defer src="/assets/js/agent-proposals.js"></script>
 <script defer src="/assets/js/variants.js"></script>
 <script defer src="/assets/js/globals.js"></script>

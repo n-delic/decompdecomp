@@ -1,0 +1,6 @@
+.git
+**/__pycache__
+.venv
+gateway/target
+projects/*/build
+site

@@ -1133,6 +1133,8 @@ def main(argv: list[str] | None = None) -> int:
     jw = sub.add_parser("judge-worker", help=argparse.SUPPRESS)  # a verifier's judge (hosted_judge.py)
     jw.add_argument("--packs", help="judge from the verification packs in this folder (hosted_pack.py)")
     jw.add_argument("--cache", help="where to build their scratch projects (default: PACKS/.judge-cache)")
+    sub.add_parser("offload-worker", help="serve Deep Permuter searches over HTTP, for rented CPU (docs/PERMUTER_OFFLOAD.md)",
+                        add_help=False)
     hl = sub.add_parser("hosted-link", help="take verified matches from a hosted server into a project")
     hl.add_argument("slug", help="the project's slug here")
     hl.add_argument("--server", help="the hosted server's address, https://...")
@@ -1145,6 +1147,10 @@ def main(argv: list[str] | None = None) -> int:
     ii.add_argument("--branch", default="")
     ii.add_argument("--commit", default="")
     ii.add_argument("--repo", default="RetroReversing/decompdecomp")
+    given = sys.argv[1:] if argv is None else argv
+    if given[:1] == ["offload-worker"]:  # its own options, and its own --help
+        from ..offload_worker import main as worker
+        return worker(given[1:])
     args = ap.parse_args(argv)
     __import__("decompnet").utf8_output()
     from .. import limits

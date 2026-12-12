@@ -1,0 +1,200 @@
+"""Send a share of the Deep Permuter's work to an offload worker (offload_worker.py) on rented CPU.
+
+The user runs the worker on any container host (docs/PERMUTER_OFFLOAD.md) and gives the app its address and token
+(Deep Permuter → Cloud). A run here:
+1. writes the project's verification pack (hosted_pack.py: what the judge needs, not the game's assets) and uploads it
+   once per revision;
+2. picks the share of open functions with saved, scored C the user chose, closest first;
+3. sends one search per function, several at a time (the host starts more instances as requests arrive);
+4. judges each returned C again with this app's own judge (`net.attempt`): the worker only proposes, so a remote
+   machine can never put a match or a better score in the project by saying so.
+
+ROM projects only for now (N64, PS1, PS2, PSP): packs are built for ROM mode. Project-mode consoles have a ROADMAP item.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
+
+from ..network import NetworkError
+
+SETTINGS = "offload.json"
+PARALLEL = 8  # searches in flight at once; each is a whole function's search, so the host scales out
+MAX_MINUTES = 60
+CONNECT_SECONDS = 30
+
+
+def _settings_path(net) -> Path:
+    return Path(net.workspace) / ".decomp" / SETTINGS
+
+
+def settings(net) -> dict:
+    """{url, token, parallel}; the token is the user's secret and is never sent to the page, only whether one is set."""
+    try:
+        data = json.loads(_settings_path(net).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    return {"url": str(data.get("url") or ""), "token": str(data.get("token") or ""),
+            "parallel": int(data.get("parallel") or PARALLEL)}
+
+
+def public_settings(net) -> dict:
+    current = settings(net)
+    return {"url": current["url"], "has_token": bool(current["token"]), "parallel": current["parallel"]}
+
+
+def save_settings(net, url: str, token: str | None, parallel=None) -> dict:
+    url = (url or "").strip().rstrip("/")
+    if url and not (url.startswith("https://") or url.startswith("http://127.0.0.1") or url.startswith("http://localhost")):
+        raise NetworkError("Use the worker's https:// address (plain http only for a worker on this computer).")
+    current = settings(net)
+    parallel = current["parallel"] if parallel in (None, "") else int(parallel)
+    if not 1 <= parallel <= 256:
+        raise NetworkError("Choose from 1 to 256 searches at a time.")
+    data = {"url": url, "token": current["token"] if token is None else token.strip(), "parallel": parallel}
+    path = _settings_path(net)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(".part")
+    part.write_text(json.dumps(data), encoding="utf-8")
+    os.chmod(part, 0o600)
+    part.replace(path)
+    return public_settings(net)
+
+
+def choose(rows: list[dict], percent: int) -> list[dict]:
+    """The share of eligible functions to send, closest to matching first (the likeliest to finish there)."""
+    eligible = [r for r in rows if r["status"] == "open" and r["best_source"] and r["best_score"] is not None and r["best_score"] > 0]
+    eligible.sort(key=lambda r: (r["best_score"] / max(8, r["n_insns"] or 8), r["name"]))
+    count = (len(eligible) * percent + 99) // 100
+    return eligible[:count]
+
+
+class Client:
+    """The worker's HTTP API."""
+
+    def __init__(self, url: str, token: str, http=None):
+        import httpx
+        self.url = url.rstrip("/")
+        self.http = http or httpx.Client(headers={"Authorization": f"Bearer {token}"},
+                                         timeout=httpx.Timeout(MAX_MINUTES * 60 + 120, connect=CONNECT_SECONDS))
+
+    def _call(self, method: str, address: str, what: str, **kwargs):
+        import httpx
+        try:
+            return getattr(self.http, method)(f"{self.url}{address}", **kwargs)
+        except httpx.HTTPError as error:
+            raise NetworkError(f"Could not reach the offload worker to {what}: {error}") from error
+
+    def _check(self, response, what: str):
+        if response.status_code == 401:
+            raise NetworkError("The offload worker refused the token: check it in Deep Permuter → Cloud.")
+        if response.status_code >= 400 and response.status_code != 409:
+            try:
+                detail = response.json().get("error")
+            except ValueError:
+                detail = response.text[:200]
+            raise NetworkError(f"The offload worker could not {what}: {detail or response.status_code}")
+        return response
+
+    def health(self) -> dict:
+        return self._check(self._call("get", "/health", "check it"), "answer").json()
+
+    def ensure_pack(self, sha: str, path: Path) -> bool:
+        """Upload the pack unless the worker has it; True when it was uploaded."""
+        if self._call("head", f"/v1/packs/{sha}", "check its pack").status_code == 200:
+            return False
+        with open(path, "rb") as body:
+            self._check(self._call("put", f"/v1/packs/{sha}", "upload the project", content=body,
+                                   headers={"Content-Length": str(path.stat().st_size)}), "take the project")
+        return True
+
+    def search(self, sha: str, path: Path, request: dict) -> dict:
+        body = {"pack": sha, **request}
+        response = self._check(self._call("post", "/v1/search", "search", json=body), "search")
+        if response.status_code == 409:  # a new serverless instance without the pack
+            self.ensure_pack(sha, path)
+            response = self._check(self._call("post", "/v1/search", "search", json=body), "search")
+            if response.status_code == 409:
+                raise NetworkError("The offload worker lost the project's pack twice: give it more disk, or one instance.")
+        return response.json()
+
+
+def validate(net, slug: str, percent, minutes, variants) -> None:
+    if not settings(net)["url"] or not settings(net)["token"]:
+        raise NetworkError("Set the offload worker's address and token in Deep Permuter → Cloud first.")
+    if isinstance(percent, bool) or not isinstance(percent, int) or not 1 <= percent <= 100:
+        raise NetworkError("Choose a share from 1 to 100%.")
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or not 1 <= minutes <= MAX_MINUTES:
+        raise NetworkError(f"Choose a time limit from 1 to {MAX_MINUTES} minutes per function.")
+    if isinstance(variants, bool) or not isinstance(variants, int) or not 1 <= variants <= 1_000_000:
+        raise NetworkError("Choose a variant limit from 1 to 1,000,000.")
+    if net.cfg(net.project_row(slug, sync=False)).get("kind") == "fork":
+        raise NetworkError("Cloud runs take ROM projects (N64, PS1, PS2, PSP) for now; this project builds from its own source tree.")
+
+
+def run(net, slug: str, percent: int, minutes: int, variants: int, log, client=None) -> dict:
+    """Offload `percent` of the project's eligible functions; every returned C is judged here before it counts."""
+    validate(net, slug, percent, minutes, variants)
+    current = settings(net)
+    client = client or Client(current["url"], current["token"])
+    proj = net.project_row(slug, sync=False)
+    rows = [dict(r) for r in net.project_store(proj["id"]).all(
+        "SELECT name,status,best_source,best_score,n_insns FROM functions WHERE project_id=? AND gone_mark IS NULL", proj["id"])]
+    chosen = choose(rows, percent)
+    if not chosen:
+        return {"sent": 0, "improved": 0, "matched": 0, "reason": "No open function has saved, scored C to start from."}
+    log(f"Preparing the project for the worker ({len(chosen)} functions to send)")
+    from ..hosted_pack import digest, export_pack
+    path = Path(net.workspace) / ".decomp" / "offload" / f"{slug}.sqlite3"
+    export_pack(net, slug, path)
+    sha = digest(path)
+    log.check_cancel()
+    if client.ensure_pack(sha, path):
+        log("Uploaded the project's pack to the worker")
+    agent, _ = net.local_agent("permuter")
+    done = {"sent": 0, "improved": 0, "matched": 0, "failed": 0, "results": []}
+    lock = threading.Lock()
+
+    def one(row):
+        reply = client.search(sha, path, {"function": row["name"], "source": row["best_source"], "score": row["best_score"],
+                                          "minutes": minutes, "variants": variants})
+        outcome = {"function": row["name"], "starting_score": row["best_score"], "worker_score": reply.get("best_score"),
+                   "tested": reply.get("tested", 0)}
+        if reply.get("source"):
+            judged = net.attempt(agent, row["name"], reply["source"], slug)  # this app's judge decides
+            outcome["score"] = judged.get("score")
+            outcome["matched"] = judged.get("score") == 0
+        return outcome
+
+    with ThreadPoolExecutor(max_workers=min(current["parallel"], len(chosen))) as pool:
+        pending = {pool.submit(one, row): row for row in chosen}
+        while pending:
+            finished, _ = wait(pending, timeout=1, return_when=FIRST_COMPLETED)
+            if log.cancel_event.is_set():
+                for future in pending:
+                    future.cancel()
+                log.check_cancel()
+            for future in finished:
+                row = pending.pop(future)
+                with lock:
+                    done["sent"] += 1
+                    try:
+                        outcome = future.result()
+                    except NetworkError as error:
+                        done["failed"] += 1
+                        outcome = {"function": row["name"], "error": str(error)}
+                    improved = outcome.get("score") is not None and outcome["score"] < row["best_score"]
+                    done["improved"] += int(improved)
+                    done["matched"] += int(bool(outcome.get("matched")))
+                    done["results"].append(outcome)
+                    log(f"{row['name']}: " + (outcome.get("error") or (
+                        "matched" if outcome.get("matched") else
+                        f"{row['best_score']} → {outcome['score']}" if improved else "no improvement")))
+                    log.progress({"phase": "Searching in the cloud", "done": done["sent"], "total": len(chosen), "improved": done["improved"],
+                                  "matched": done["matched"]})
+    done["reason"] = f"{done['sent']} sent, {done['improved']} improved, {done['matched']} matched" + (
+        f", {done['failed']} failed" if done["failed"] else "")
+    return done

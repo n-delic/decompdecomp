@@ -13,7 +13,7 @@ let deepLoads = 0, settingsLoads = 0;
 const ctx = {S:{slug:"demo",ov:{kind:"rom",ready:true},map:[]}, location:{hash:"#/p/demo/matching"},
   $:()=>({hidden:false}), document:{querySelectorAll:selector=>selector.includes("data-ptab") ? tabs : panes},
   closeAll(){}, closeNav(){}, hideLaunch(){}, markNav(){}, renderOverview(){},
-  renderDeepSweep(){deepLoads++;}, renderProjectSettings(){settingsLoads++;}};
+  renderDeepSweep(){deepLoads++;}, renderOffload(){}, renderPublicProgress(){return Promise.resolve();}, renderProjectSettings(){settingsLoads++;}};
 vm.createContext(ctx);
 vm.runInContext(base.match(/const TABS = \[[^;]+;/)[0], ctx);
 vm.runInContext(project.slice(project.indexOf("function setTab("), project.indexOf('document.querySelectorAll("[data-goto]")')), ctx);

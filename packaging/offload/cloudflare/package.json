@@ -1,0 +1,2 @@
+{"name": "decomp-offload", "private": true, "type": "module",
+ "dependencies": {"@cloudflare/containers": "^0.0.28"}, "devDependencies": {"wrangler": "^4"}}

@@ -1,0 +1,16 @@
+// Cloudflare Containers: a Worker in front of the offload worker's container (docs/PERMUTER_OFFLOAD.md).
+//   npx wrangler secret put DECOMP_OFFLOAD_TOKEN && npx wrangler deploy
+{
+  "name": "decomp-offload",
+  "main": "src/index.js",
+  "compatibility_date": "2026-01-01",
+  "containers": [{
+    "class_name": "OffloadWorker",
+    "image": "../Dockerfile",
+    "image_build_context": "../../..",
+    "instance_type": "standard-4",
+    "max_instances": 8
+  }],
+  "durable_objects": {"bindings": [{"name": "OFFLOAD", "class_name": "OffloadWorker"}]},
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["OffloadWorker"]}]
+}
