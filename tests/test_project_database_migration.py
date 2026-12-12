@@ -679,3 +679,54 @@ def test_repair_baseline_category_upgrades_existing_shards_on_open(tmp_path):
         assert net.repair_feedback.listing(category='other', _metrics=False)['total'] == 0
     finally:
         close(net)
+
+
+# Tables of files that are not the database being split (hosted packs, the match library, repair archives, ports).
+OTHER_FILES = set('''analysis_payloads archive_receipts candidates cases contents contexts files games locations meta
+occurrences port_compile port_zeroed preferred_names reviews segments solutions startup_scans texts'''.split())
+
+
+def test_every_table_the_app_creates_has_a_migration_rule():
+    """A table without one refuses the whole upgrade of an older install (helper_user_messages did)."""
+    import re
+
+    import decompnet
+    from decompnet.project_partition import KNOWN
+
+    created = {name for path in Path(decompnet.__file__).parent.rglob('*.py')
+               for name in re.findall(r'CREATE (?:VIRTUAL )?TABLE (?:IF NOT EXISTS )?(?:main\.)?([a-z_]+)\b',
+                                      path.read_text(encoding='utf-8'))}
+    assert not created - KNOWN - OTHER_FILES, 'add these to project_partition.py'
+
+
+def test_newer_tables_follow_their_project_during_migration(tmp_path):
+    from decompnet.app.asset_agents import SCHEMA as ASSETS
+    from decompnet.app.global_polish import EXTENTS
+
+    path = tmp_path/'catalog.db'
+    legacy(path)
+    net = Network(path)
+    try:
+        with net.store.tx() as db:
+            for sql in (*ASSETS, EXTENTS):db.execute(sql)
+            for pid in (1, 2):
+                run = f'run{pid}'
+                db.execute('INSERT INTO asset_runs(id,project_id) VALUES(?,?)', (run, pid))
+                db.execute("INSERT INTO asset_queue(run,region) VALUES(?,'r')", (run,))
+                db.execute('INSERT INTO asset_findings(id,run) VALUES(?,?)', (run, run))
+                db.execute('INSERT INTO global_polish_extent VALUES(?,4,8)', (pid,))
+            db.execute("INSERT INTO helper_user_messages(helper_id,project,created_at,text) VALUES('1','first',1,'hi')")
+    finally:
+        close(net)
+    net = Network(path, project_databases=True)
+    try:
+        for pid, slug in ((1, 'first'), (2, 'second')):
+            store = net.project_store(slug)
+            assert [r['id'] for r in store.all('SELECT id FROM asset_runs')] == [f'run{pid}']
+            for table in ('asset_queue', 'asset_findings'):
+                assert [r['run'] for r in store.all(f'SELECT run FROM {table}')] == [f'run{pid}']
+            assert [r['project_id'] for r in store.all('SELECT project_id FROM global_polish_extent')] == [pid]
+        assert net.store.one('SELECT text FROM helper_user_messages')['text'] == 'hi'
+        assert net.store.one('SELECT COUNT(*) n FROM asset_runs')['n'] == 0
+    finally:
+        close(net)

@@ -5,6 +5,7 @@ SHARED = set('''agents helpers pairings sdk_shapes sdk_sources sdk_signatures ex
 mined_rewrites mined_rules mined_cursors
 repair_policy repair_policy_coverage repair_policy_setups repair_sequences repair_sequence_outcomes repair_promotions
 agent_tool_usage agent_tool_task_usage room_membership_effects activity_events
+helper_user_messages similar_fanout repair_sequence_costs
 variant_games game_variants logical_functions variant_bindings variant_sources variant_edit_locks variant_jobs'''.split())
 SCOPED = set('''functions agent_family_targets agent_selection agent_variant_runs attempt_hints attempts reimport_attempt_history reimport_context_history
 claims claim_routing_experiments claim_routing_samples claim_routing_focus matching_focus matching_milestones auto_match_commits candidate_rechecks compiler_tests compiler_trial_evidence context_history
@@ -16,6 +17,8 @@ notes polish_failures polish_patterns progress_dirty progress_dirty_file progres
 repair_analysis_queue repair_coverage_verdicts repair_attempt_provenance repair_attempt_settings repair_attempt_mismatches repair_cursors repair_examples repair_example_votes
 repair_frontiers repair_input_effects repair_origins repair_outcome_analysis repair_profile_evidence
 repair_proposal_progress repaired_pairs reuse_cursors reuse_runs reuse_trials reviewed_search_seeds
+asset_runs asset_queue asset_findings code_audit_candidates data_units function_trace function_trace_runs
+global_polish global_polish_extent
 profile_attempts saved_progress score_commit_baselines symbols twin_misses verification_regressions verified_matches waits'''.split())
 TRANSCRIPTS = {'helper_messages','helper_score_events'}
 COUNTERS = {'read_revisions','layout_revision','map_clock','repair_capture_groups'}
@@ -53,7 +56,8 @@ def predicate(db,table,pid,slug):
     if 'project' in columns:return 'project=?',(slug,)
     for column,parent,field in (('function_id','functions','project_id'),('attempt_id','attempts',None),
                                 ('knowledge_id','knowledge','project_id'),('example_id','repair_examples','project_id'),
-                                ('session_id','helper_sessions','project')):
+                                ('session_id','helper_sessions','project'),
+                                ('run','asset_runs','project_id')):
         if column not in columns:continue
         if field is None:
             return f'{column} IN (SELECT id FROM attempts WHERE function_id IN (SELECT id FROM functions WHERE project_id=?))',(pid,)
