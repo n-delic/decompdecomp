@@ -122,3 +122,20 @@ def test_a_real_projects_matches_are_collected(tmp_path):
     assert list(functions.values())[0]["code"] == "int x;"
     _, numbers = public_progress.collect(net, "g", False, {"kind": "none"})
     assert list(numbers.values())[0]["name"] == "" and list(numbers.values())[0]["code"] == ""
+
+
+def test_the_map_is_in_address_order_and_only_shows_published_matches(tmp_path):
+    from decompnet.app.engine import RomNetwork
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    with net.store.tx() as db:
+        db.execute("INSERT INTO projects (id,slug,name,description,arch,big_endian,root,config) "
+                   "VALUES (1,'g','G','','mips',1,?,'{}')", (str(tmp_path / "root"),))
+        for name, vram, status, meta in (("todo", 30, "open", "{}"), ("done", 10, "matched", "{}"),
+                                         ("asm", 20, "asm", "{}"),
+                                         ("sdk", 40, "asm", json.dumps({"verified_assembly": {"kind": "sdk"}}))):
+            db.execute("INSERT INTO functions (project_id, name, unit, vram, size, n_insns, status, meta) "
+                       "VALUES (1, ?, 'u', ?, 16, 4, ?, ?)", (name, vram, status, meta))
+    key = public_progress.hashlib.sha256(b"u\0done").hexdigest()[:24]
+    assert public_progress.function_map(net, "g", {key}) == "ma.s"
+    assert public_progress.function_map(net, "g", set()) == ".a.s"

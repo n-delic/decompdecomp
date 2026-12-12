@@ -26,7 +26,7 @@ async function renderPublicProgress(slug = S.slug) {
   if (!box || box.dataset.busy === slug) return;  // a followed job owns the card until it ends
   const info = await api(`/api/public-progress?slug=${encodeURIComponent(slug)}`);
   if (drawn !== publicProgressDrawn || slug !== S.slug) return;
-  box.innerHTML = `<p class="small">Show this game's matched functions on your own public page. Anyone can open it. It gets their names and sizes, never assembly or unmatched functions. With a public GitHub repository each name links to its file; with no repository the C is published too; with a private one, neither.</p>
+  box.innerHTML = `<p class="small">Show this game's matched functions on your own public page. Anyone can open it. It gets their names and sizes, never assembly, and nothing about an unmatched function but its square on the function map. With a public GitHub repository each name links to its file; with no repository the C is published too; with a private one, neither.</p>
     ${info.login ? publicProgressSignedIn(info) : publicProgressSignedOut(info)}
     <p class="small muted" role="status">${esc(info.last)}</p>
     <pre class="joblog" id="publicProgressLog" hidden></pre>`;

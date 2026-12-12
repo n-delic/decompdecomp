@@ -24,7 +24,7 @@ from urllib.parse import quote, urlencode
 
 from ..hostenv import NO_WINDOW
 from ..https import ssl_context
-from ..network import SET_ASIDE, NetworkError
+from ..network import IN_BUILD, SET_ASIDE, NetworkError
 from . import saves
 
 ADDRESS = "https://decompile.wtf"
@@ -196,6 +196,30 @@ def collect(net, slug: str, names: bool, repo: dict) -> tuple[dict, dict[str, di
     return game, functions
 
 
+MAP_CELLS = 200_000
+
+
+def function_map(net, slug: str, published: set[str]) -> str:
+    """The app's function map as one character a function, in its order (address, then file): matched (`m`), polished
+    (`p`), SDK code (`s`), otherwise set aside (`a`) or to do (`.`). No names, sizes or addresses go with it, and
+    only a match the page has is drawn as one (#6363: the page's map follows the app's)."""
+    proj = net._project(slug)
+    cells = []
+    for r in net.project_store(proj["id"]).all(
+            f"SELECT name, unit, status, readable, meta FROM functions WHERE project_id=? AND {IN_BUILD} "
+            "ORDER BY vram, unit, id LIMIT ?", proj["id"], MAP_CELLS):
+        if r["status"] == "matched":
+            identity = f"{r['unit'] or ''}\0{r['name']}"
+            key = hashlib.sha256(identity.encode()).hexdigest()[:24]
+            cells.append(("p" if r["readable"] else "m") if key in published else ".")
+        elif r["status"] == "asm":
+            proof = json.loads(r["meta"] or "{}").get("verified_assembly")
+            cells.append("s" if isinstance(proof, dict) and proof.get("kind") == "sdk" else "a")
+        else:
+            cells.append(".")
+    return "".join(cells)
+
+
 def _ask(request: urllib.request.Request, who: str) -> dict:
     try:
         with urllib.request.urlopen(request, timeout=30, context=ssl_context()) as response:
@@ -315,31 +339,32 @@ def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public
     gone = [k for k in sent if k not in functions]
     total, done = len(changed) + len(gone), 0
     log(f"{len(changed)} new or changed matches to send, {len(gone)} to take down.")
-    batches, limited, finished = list(_batches(changed, gone)), False, False
+    batches, limited = list(_batches(changed, gone)), False
     for i, (upsert, remove) in enumerate(batches):
         _progress(log, done, total)
         last = i == len(batches) - 1
-        answer = post(data["url"] + "/api/sync", data["session"],
-                      {"game": game, "upsert": upsert, "remove": remove, "done": last}) or {}
+        request = {"game": game, "upsert": upsert, "remove": remove, "done": last}
+        if last:
+            request["map"] = function_map(net, slug, (set(sent) | {f["key"] for f in upsert}) - set(remove))
+        answer = post(data["url"] + "/api/sync", data["session"], request) or {}
         taken = upsert[:int(answer.get("accepted", len(upsert)))]
         sent.update({f["key"]: digests[f["key"]] for f in taken})
         for key in remove:
             sent.pop(key, None)
         done += len(taken) + len(remove)
         _write(sent_path, {"url": data["url"], "functions": sent})
-        finished = last
         if len(taken) < len(upsert):
             limited = True
             break
     if limited:  # today's allowance is used up: still take down what stopped matching, and have the page count
         rest = [k for k in gone if k in sent]
-        if rest or not finished:
-            for _, remove in _batches([], rest):
-                post(data["url"] + "/api/sync", data["session"],
-                     {"game": game, "upsert": [], "remove": remove, "done": True})
-                for key in remove:
-                    sent.pop(key, None)
-                _write(sent_path, {"url": data["url"], "functions": sent})
+        for _, remove in _batches([], rest):
+            post(data["url"] + "/api/sync", data["session"],
+                 {"game": game, "upsert": [], "remove": remove, "done": True,
+                  "map": function_map(net, slug, set(sent) - set(remove))})
+            for key in remove:
+                sent.pop(key, None)
+            _write(sent_path, {"url": data["url"], "functions": sent})
         log("Today's limit is reached: the rest go up on later days, until the page's owner verifies your account.")
     _progress(log, done, total)
     with _lock:
