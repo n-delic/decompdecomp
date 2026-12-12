@@ -3,7 +3,6 @@
 A project revision detects appends, deletions, score corrections and function moves.
 The cache belongs to a Store, so separate homes cannot share project IDs or results.
 """
-import json
 import threading
 import weakref
 from collections import defaultdict
@@ -11,6 +10,7 @@ from collections import defaultdict
 from ..history_changes import append_only
 
 _caches = weakref.WeakKeyDictionary()
+_dates = weakref.WeakKeyDictionary()  # the map's, apart: it needs no contributor sets
 _lock = threading.Lock()
 
 
@@ -18,6 +18,7 @@ def clear_store(store) -> None:
     """Drop cached contributor rollups for a store when it is trimmed or closed."""
     with _lock:
         _caches.pop(store, None)
+        _dates.pop(store, None)
 
 
 def summary(store, project):
@@ -82,22 +83,45 @@ def summary(store, project):
 
 
 def recency(store, project, function_ids=None):
-    """Map dates need one aggregate row per function, not every contributor's attempt sets."""
-    row = store.one('SELECT revision,rewritten FROM history_revisions WHERE project_id=?', project)
-    version = tuple(row) if row else (0, 0)
-    selected = tuple(sorted(set(function_ids))) if function_ids is not None else None
-    subset = " AND f.id IN (SELECT value FROM json_each(?))" if selected is not None else ""
-    args = (project,json.dumps(selected)) if selected is not None else (project,)
-    def build():
-        rows = store.all('''WITH measured AS (
-            SELECT t.function_id,t.created_at,t.compiled,t.score,f.n_insns,
-                   MIN(CASE WHEN t.compiled AND t.score IS NOT NULL THEN t.score END)
-                   OVER (PARTITION BY t.function_id ORDER BY t.id
-                         ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous_best
-            FROM main.functions f JOIN main.attempts t ON t.function_id=f.id WHERE f.project_id=?''' + subset + '''
-        ) SELECT function_id,MAX(created_at) AS last_checked,
-                 MAX(CASE WHEN compiled AND score>=0 AND score<COALESCE(previous_best,COALESCE(n_insns,0)*100)
-                          THEN created_at END) AS last_improved
-          FROM measured GROUP BY function_id''', *args)
-        return {r['function_id']: {'last_checked':r['last_checked'], 'last_improved':r['last_improved']} for r in rows}
-    return store.read_cache.get(('map-recency', project, selected), version, build)
+    """Map dates per function, without building contributors: only attempts added since the last read are read.
+
+    One query over every attempt ran again after nearly every compile, up to 11 s on a game with 1.29M attempts."""
+    if getattr(store._local, 'in_tx', False):
+        cache, lock = {}, threading.Lock()
+    else:
+        with _lock:
+            cache, lock = _dates.setdefault(store, {}).setdefault(project, ({}, threading.Lock()))
+    with lock:
+        row = store.one('SELECT revision,rewritten FROM history_revisions WHERE project_id=?', project)
+        fingerprint = tuple(row) if row else (0, 0)
+        previous = cache.get(project)
+        if not previous or previous[0] != fingerprint:
+            cache[project] = previous = (fingerprint, *_read_dates(store, project, fingerprint, previous))
+        dates = previous[1]
+    if function_ids is None:
+        return dates
+    return {fid: dates[fid] for fid in set(function_ids) if fid in dates}
+
+
+def _read_dates(store, project, fingerprint, previous):
+    """(dates, best score per function, last attempt read), added to `previous` when nothing behind it changed."""
+    incremental = previous is not None and previous[3] is not None and append_only(
+        store, project, previous[0], fingerprint, previous[3])
+    dates, best, last_id = (dict(previous[1]), dict(previous[2]), previous[3]) if incremental else ({}, {}, None)
+    since = ' AND t.id>?' if incremental else ''
+    args = (project, last_id) if incremental else (project,)
+    for row in store.all(
+            'SELECT t.id,t.function_id,t.compiled,t.score,t.created_at,f.n_insns '
+            'FROM main.functions f JOIN main.attempts t ON t.function_id=f.id WHERE f.project_id=?' + since +
+            ' ORDER BY t.function_id,t.id', *args):
+        last_id = row['id'] if last_id is None else max(last_id, row['id'])
+        fid, score, at = row['function_id'], row['score'], row['created_at']
+        recent = dict(dates.get(fid) or {'last_checked': None, 'last_improved': None})
+        dates[fid] = recent
+        if at is not None:
+            recent['last_checked'] = max(recent['last_checked'] or at, at)
+        if row['compiled'] and score is not None:
+            if at is not None and 0 <= score < best.get(fid, (row['n_insns'] or 0) * 100):
+                recent['last_improved'] = max(recent['last_improved'] or at, at)
+            best[fid] = min(best.get(fid, score), score)
+    return dates, best, last_id

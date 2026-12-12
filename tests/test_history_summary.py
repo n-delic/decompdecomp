@@ -126,6 +126,15 @@ def test_map_recency_matches_full_history_without_building_contributors(tmp_path
     assert recency(store,1,[1]) == first
     assert recency(store,1,[]) == {}
     assert recency(store,1) is first
+    queries = []
+    reader = store._reader()
+    reader.set_trace_callback(queries.append)
+    with store.tx() as db:
+        db.execute('INSERT INTO attempts(function_id,agent_id,score,compiled,created_at) VALUES(1,1,0,1,16)')
+    assert recency(store,1)[1]['last_checked'] == 16
+    reader.set_trace_callback(None)
+    scans = [q for q in queries if 'attempts' in q and q.startswith('SELECT t.id')]
+    assert scans and all('t.id>' in q for q in scans), "a new attempt read the whole history again"
     with store.tx() as db:
         db.execute('DELETE FROM attempts WHERE score<0')
     assert recency(store,1) == summary(store,1)['recency']

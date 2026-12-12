@@ -193,6 +193,9 @@ def test_a_tool_calls_ordinary_check_does_not_queue_behind_a_running_one(project
         with progress.foreground():
             assert progress.sync("game") is False
         assert time.monotonic() - start < 1
+        assert progress.sync("game", background=True) is False
+        assert net._project("game")["slug"] == "game"  # (a lookup's own look)
+        assert time.monotonic() - start < 1, "a lookup waited for the running check"
         waiters = [threading.Thread(target=run, args=("forced", lambda: _deferred(progress, force=True))),
                    threading.Thread(target=run, args=("background", lambda: progress.sync("game")))]
         for waiter in waiters:
@@ -207,6 +210,21 @@ def test_a_tool_calls_ordinary_check_does_not_queue_behind_a_running_one(project
         waiter.join(30)
     assert set(finished) == {"forced", "background"}
     assert all(when >= released for when in finished.values())
+
+
+def test_an_unchanged_saved_revision_is_recorded_without_the_database_writer(project, monkeypatch):
+    """A sync records the manifest's revision holding the project's lock: with nothing to record it must not wait
+    for the writer (a 485 s hold with every lookup behind it)."""
+    net, folder, _, _, _ = project
+    net.progress.sync("game", force=True)
+    manifest = json.loads((folder / saves.MANIFEST).read_text(encoding="utf-8"))
+    saves._remember_revision(net, "game", manifest)
+    store = net.project_store("game")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("took the writer to record nothing")
+    monkeypatch.setattr(store, "tx", forbidden)
+    saves._remember_revision(net, "game", manifest)
 
 
 def _deferred(progress, **kwargs):

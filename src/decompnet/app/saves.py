@@ -563,6 +563,11 @@ def _remember_revision(net, slug: str, manifest: dict) -> None:
     written = _manifest_revision(manifest)
     if written <= 0:
         return
+    # Read before taking the writer: a sync calls this holding the project's lock, and one that had nothing to record
+    # still waited for the writer behind other processes, once for 485 seconds with every lookup queued behind it.
+    seen = store.one("SELECT config FROM projects WHERE slug=?", slug)
+    if seen is None or written <= _stored_revision(json.loads(seen["config"])):
+        return
     with store.tx() as db:
         row = db.execute("SELECT id,config FROM projects WHERE slug=?", (slug,)).fetchone()
         if row is None:

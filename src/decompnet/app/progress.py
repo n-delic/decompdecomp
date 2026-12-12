@@ -20,6 +20,7 @@ sync is about to write or remove.
 from __future__ import annotations
 
 import errno
+import functools
 import hashlib
 import itertools
 import json
@@ -813,9 +814,10 @@ def _merge_manifest(old, new, current, key: str = ""):
     return new
 
 
-def _reconcile_renames(store, pid, saved, rendered, disk, before, pending, removed):
+def _reconcile_renames(store, pid, saved, rendered, disk, before, pending, removed, *, local=None):
     """Carry saved files through a database rename, preserving edits under the old filename."""
-    local = json.loads(rendered[saves.MANIFEST])
+    if local is None:
+        local = json.loads(rendered[saves.MANIFEST])
     if saved["layout"] == local["layout"]:
         return False
     local_names = {entry["name"] for entry in local["layout"]}
@@ -2231,8 +2233,8 @@ class Progress:
              background: bool = False) -> bool:
         """See _sync_checked. Inside a tool call (deferring) only the first ordinary sync of a project runs.
 
-        `background` (a lookup's own look, upstream's Progress.hot) changes nothing here: which projects count as in
-        use is project_activity's to say.
+        `background` (a lookup's own look, upstream's Progress.hot) doesn't wait for a check another thread is running
+        (_sync_lock). Which projects count as in use is project_activity's to say.
 
         A forced sync another forced sync of the project already covers is skipped: one that took the project's lock
         after this one was asked for read every edit made before it and published every change committed before it.
@@ -2246,6 +2248,14 @@ class Progress:
         asked = next(self._asks)
         if force:
             self.local.began = None
+        previous = getattr(self.local, 'background', False)
+        self.local.background = background
+        try:
+            return self._sync_once(slug, force=force, logger=logger, retry=retry, asked=asked)
+        finally:
+            self.local.background = previous
+
+    def _sync_once(self, slug: str, *, force: bool, logger, retry: bool | None, asked: int) -> bool:
         synced = getattr(self.local, "synced", None) if getattr(self.local, "deferring", False) else None
         if synced is not None and not force and slug in synced:
             return False
@@ -2320,7 +2330,8 @@ class Progress:
 
     @contextmanager
     def _sync_lock(self, slug: str, force: bool):
-        """The project's lock for one check; yields False when a tool call's ordinary check need not wait for it.
+        """The project's lock for one check; yields False when an ordinary check need not wait for it: a tool call's,
+        foreground work's or a lookup's own look (`background`).
 
         An agent's claim waited almost five minutes behind the progress-commit job's sync, which held the lock while
         parsing the save manifest on a busy machine: every tool call's first engine lookup makes an ordinary
@@ -2331,7 +2342,8 @@ class Progress:
         from ..request_timing import timed_lock
         lock = self._project_lock(slug)
         if (not force and slug not in self.rechecking
-                and (getattr(self.local, 'deferring', False) or getattr(self.local, 'foreground', False))):
+                and (getattr(self.local, 'deferring', False) or getattr(self.local, 'foreground', False)
+                     or getattr(self.local, 'background', False))):
             if not lock.acquire(blocking=False):
                 yield False
                 return
@@ -2850,6 +2862,9 @@ class Progress:
         if not cfg.get("rom", {}).get("sha1") or net._context(proj["id"]) is None:
             return False  # import has not registered the game's fingerprint and shared header yet
         folder = saves.default_folder(net, slug)
+        # One parse per manifest text for everything that only reads it: parsing a large save's manifest at every use
+        # was over a third of a sync's time. Never change what this returns; _manifest and _repair parse their own.
+        parsed = functools.lru_cache(maxsize=4)(json.loads)
         self.blocked.pop(slug, None)  # a run that gets past its compiler gate clears the wait
         saves._check_progress_folder(folder, chosen=bool(cfg.get("progress_folder")))
         pid = proj["id"]
@@ -2908,7 +2923,7 @@ class Progress:
             # Check recovered identities before _repair can move a saved source or synchronization can
             # remove a missing row. Explicit restore can run discovery first; routine sync must not start it.
             try:
-                incoming = json.loads(disk[saves.MANIFEST])
+                incoming = parsed(disk[saves.MANIFEST])
                 if isinstance(incoming, dict) and incoming.get('recovered'):
                     from . import recovered_saves
                     recovered_saves.validate(incoming)
@@ -2991,12 +3006,13 @@ class Progress:
                 if (before is not None and saves.MANIFEST in rendered and previous.manifest is not None
                         and saves.MANIFEST in disk and previous.manifest != rendered[saves.MANIFEST]):
                     pending[saves.MANIFEST] = saves.manifest_text(
-                        _merge_manifest(json.loads(previous.manifest), json.loads(rendered[saves.MANIFEST]),
-                                        json.loads(disk[saves.MANIFEST])))
+                        _merge_manifest(parsed(previous.manifest), parsed(rendered[saves.MANIFEST]),
+                                        parsed(disk[saves.MANIFEST])))
                 removed = {name: None for name in previous.files
                            if name not in changed and name not in rendered}
                 reconciled_renames = _reconcile_renames(
-                    store, pid, json.loads(disk[saves.MANIFEST]), rendered, disk, before, pending, removed)
+                    store, pid, parsed(disk[saves.MANIFEST]), rendered, disk, before, pending, removed,
+                    local=parsed(rendered[saves.MANIFEST]))
                 candidate = {name: text for name, text in (disk | pending).items() if name not in removed}
                 # (the merge keeps a header entry the last sync's manifest had, after its function matched and the
                 # database's render dropped it: no file anywhere, and every sync after refused the folder)
@@ -3019,7 +3035,7 @@ class Progress:
                 input_changes = {name for name in set(candidate) | set(rendered)
                                  if input_text(candidate, name) != input_text(rendered, name)}
                 included = included_headers(rendered | candidate)
-                compared_manifest = json.loads(rendered[saves.MANIFEST])
+                compared_manifest = parsed(rendered[saves.MANIFEST])
                 affected = affected_functions(compared_manifest, merged_manifest,
                                               input_changes, function_rows, included)
                 if before is None:
@@ -3116,7 +3132,7 @@ class Progress:
             layout_by_vram: dict[int, list] = {}
             for entry in applied_manifest.get("layout", []):
                 layout_by_vram.setdefault(entry["vram"], []).append(entry)
-            restore_notes = applied_manifest.get('notes', []) != json.loads(rendered[saves.MANIFEST]).get('notes', [])
+            restore_notes = applied_manifest.get('notes', []) != parsed(rendered[saves.MANIFEST]).get('notes', [])
             if admit is not None:
                 prepared_project = dict(proj)
                 def current():
@@ -3320,7 +3336,7 @@ class Progress:
                     # an editor wrote meanwhile; leave dirty tokens for the retry
                     return self._refused(slug, folder, set(transitions) | set(obsolete), disk, dirty.token, config_key)
                 disk = _read(folder)
-                saves._remember_revision(net, slug, json.loads(rendered[saves.MANIFEST]))
+                saves._remember_revision(net, slug, parsed(rendered[saves.MANIFEST]))
                 proj = net._project(slug)
                 self.published[slug].update(transitions.keys() | obsolete.keys())
                 self.results[slug] = self.results[slug] | {
@@ -3333,7 +3349,7 @@ class Progress:
                 # Queue promotions after attribution is restored to the contributing agent.
                 from . import match_commits
                 old = json.loads(baseline.projected.manifest or '{}').get('functions', {})
-                new = json.loads(rendered[saves.MANIFEST]).get('functions', {})
+                new = parsed(rendered[saves.MANIFEST]).get('functions', {})
                 promoted_names = [name for name, info in new.items()
                                   if 'matched_by' in info and 'matched_by' not in old.get(name, {})]
                 for name in promoted_names:
