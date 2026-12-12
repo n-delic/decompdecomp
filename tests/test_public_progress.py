@@ -154,3 +154,5 @@ def test_the_header_chips_follow_the_apps():
     assert public_progress.about(net, "g") == {"console": "Nintendo 64", "code": "NABC", "region": "USA",
                                                "compiler": "IDO 7.1", "flags": "-O2 -g3"}
     assert public_progress.about(types.SimpleNamespace(), "g") == {}
+    fork = {"kind": "fork", "origin": "repository", "platform_name": "Nintendo 64"}
+    assert public_progress.about(types.SimpleNamespace(overview=lambda slug, quick: fork), "g")["public"] is True

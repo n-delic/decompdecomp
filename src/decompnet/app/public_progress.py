@@ -172,7 +172,10 @@ def about(net, slug: str) -> dict:
            "region": "" if fork else rom.get("region") or "",
            "compiler": (ov.get("compiler_label") if fork else compiler.get("name")) or "",
            "flags": "" if fork else " ".join(compiler.get("flags") or [])}
-    return {k: str(v)[:120] for k, v in out.items() if v}
+    chips = {k: str(v)[:120] for k, v in out.items() if v}
+    if fork and ov.get("origin") != "scratch":
+        chips["public"] = True  # a fork of a public decomp: the sidebar's branch icon
+    return chips
 
 
 def _count_globals(net, proj) -> int:
