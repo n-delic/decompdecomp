@@ -49,7 +49,14 @@ async function renderPublicProgress(slug = S.slug) {
       updateWorkProgress(log, state.progress);
       const code = state.progress?.code, line = $("publicProgressCode");
       line.hidden = !code;
-      if (code) line.innerHTML = `Enter <b class="mono">${esc(code)}</b> at <a class="link" href="https://github.com/login/device" target="_blank" rel="noopener">github.com/login/device</a>`;
+      // Drawn once per code: a redraw on every poll would undo a selection and the button's "Copied".
+      if (!code || line.dataset.code === code) return;
+      line.dataset.code = code;
+      line.innerHTML = `Enter <b class="mono">${esc(code)}</b> <button class="ghost" type="button" id="publicProgressCopy">Copy code</button> at <a class="link" href="https://github.com/login/device" target="_blank" rel="noopener">github.com/login/device</a>`;
+      $("publicProgressCopy").onclick = async event => {
+        const button = event.currentTarget;
+        button.textContent = await copyText(code) ? "Copied" : "Couldn't copy: select the code";
+      };
     };
     try { await followJob(job, log, seen, () => slug === S.slug); }
     catch (error) { showJobError(log, error.message); }
