@@ -1,0 +1,97 @@
+"""The public progress page (app/public_progress.py): only matches go, only what changed, and C only without a
+repository."""
+
+import json
+import subprocess
+import types
+
+from decompnet.app import public_progress
+from decompnet.store import Store
+
+
+def _net(tmp_path):
+    store = Store(tmp_path / "p.db")
+    with store.tx() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS functions (project_id, name, unit, size, meta, status)")
+    proj = {"id": 1, "slug": "g", "name": "G", "root": str(tmp_path / "root")}
+    net = types.SimpleNamespace(_project=lambda slug: proj, cfg=lambda p: {"platform": "n64"},
+                                project_store=lambda p: store, is_rom=lambda p: True)
+    return net, store
+
+
+def _git(folder, *args):
+    subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True)
+
+
+def test_only_changes_are_sent_and_lost_matches_come_down(tmp_path, monkeypatch):
+    net, _ = _net(tmp_path)
+    functions = {f"k{i}": {"key": f"k{i}", "name": f"f{i}", "size": 4, "link": "", "code": ""} for i in range(90)}
+    monkeypatch.setattr(public_progress, "collect", lambda *a: ({"title": "G", "functions": 100, "bytes": 400},
+                                                                dict(functions)))
+    monkeypatch.setattr(public_progress, "repository", lambda *a: {"kind": "none"})
+    monkeypatch.setattr(public_progress, "_folders", lambda *a: [])
+    public_progress.configure(tmp_path, "g", url="https://x.test", token="t", published=True)
+    sent = []
+    def post(url, token, data):
+        sent.append(data)
+    run = lambda: public_progress.publish(net, tmp_path, "g", lambda line: None, post=post)
+    run()
+    assert [len(d["upsert"]) for d in sent] == [40, 40, 10] and [d["done"] for d in sent] == [False, False, True]
+    sent.clear()
+    del functions["k1"]
+    functions["k2"] = {**functions["k2"], "size": 8}
+    run()
+    assert [f["key"] for f in sent[0]["upsert"]] == ["k2"] and sent[0]["remove"] == ["k1"]
+    assert "t" not in public_progress.status(tmp_path, "g").values()  # the token never reaches the page
+
+
+def test_a_pushed_file_of_a_public_repository_gets_a_link(tmp_path):
+    origin, work = tmp_path / "origin.git", tmp_path / "work"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True, capture_output=True)
+    (work / "src").mkdir()
+    for name in ("a.c", "b.c"):
+        (work / "src" / name).write_text("int a;\n")
+    _git(work, "add", ".")
+    _git(work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")
+    _git(work, "push", "-q", "-u", "origin", "HEAD")
+    _git(work, "remote", "set-url", "origin", "https://github.com/me/game.git")
+    (work / "src" / "b.c").write_text("int changed;\n")  # not pushed: no link
+    found = public_progress.repository([work], is_public=lambda url: True)
+    assert found["url"] == "https://github.com/me/game"
+    assert found["files"]["src/a.c"].startswith("https://github.com/me/game/blob/")
+    assert "src/b.c" not in found["files"]
+    assert public_progress.repository([work], is_public=lambda url: False) == {"kind": "private"}
+    assert public_progress.repository([tmp_path / "none"]) == {"kind": "none"}
+
+
+def test_the_token_is_kept_and_the_address_checked(tmp_path):
+    import pytest
+
+    from decompnet.network import NetworkError
+
+    public_progress.configure(tmp_path, "g", url="https://x.test/", token="secret")
+    public_progress.configure(tmp_path, "g", url="https://x.test", token="", published=True)
+    assert json.loads((tmp_path / "public-progress.json").read_text())["token"] == "secret"
+    with pytest.raises(NetworkError):
+        public_progress.configure(tmp_path, "g", url="ftp://x")
+
+
+def test_a_real_projects_matches_are_collected(tmp_path):
+    """The queries against the app's own tables."""
+    from decompnet.app.engine import RomNetwork
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    store = net.store
+    with store.tx() as db:
+        db.execute("INSERT INTO projects (id,slug,name,description,arch,big_endian,root,config) "
+                   "VALUES (1,'g','G','','mips',1,?,?)",
+                   (str(tmp_path / "root"), json.dumps({"kind": "rom", "platform": "n64"})))
+        for i, status in enumerate(("matched", "open", "asm")):
+            db.execute("INSERT INTO functions (project_id, name, unit, vram, size, n_insns, status, matched_source) "
+                       "VALUES (1, ?, 'u', ?, 16, 4, ?, ?)", (f"f{i}", i, status, "int x;" if status == "matched" else None))
+    game, functions = public_progress.collect(net, "g", True, {"kind": "none"})
+    assert game["functions"] == 2 and [f["name"] for f in functions.values()] == ["f0"]
+    assert list(functions.values())[0]["code"] == "int x;"
+    _, numbers = public_progress.collect(net, "g", False, {"kind": "none"})
+    assert list(numbers.values())[0]["name"] == "" and list(numbers.values())[0]["code"] == ""

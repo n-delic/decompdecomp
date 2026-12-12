@@ -49,6 +49,7 @@ from .routes import (
     life,
     pages,
     projects,
+    public_progress,
     repair_feedback,
     repository_sync,
     rooms,
@@ -246,6 +247,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
         ('Archive verified matches', lambda slug, log: net.match_library.backfill(log, only_changed=True, slug=slug)),
     ])
     startup.start()
+    from . import public_progress as progress_page
+    progress_page.start_automatic(net, home, jobs, startup.stop)
     if getattr(net, 'forks', None) is not None and hasattr(net.forks, 'watch_stale_files'):
         # files left not building (a process stopped mid-trial) put back from their last commit: ForkEngine
         threading.Thread(target=net.forks.watch_stale_files, args=(startup.stop,), daemon=True,
@@ -483,7 +486,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
                      busy=busy, quit_app=quit_app, web_login=net.web_login, headless=headless, reader=reader, error_reports=reporter)
     from . import web_login
     web_login.register(app)
-    for part in (pages, state, projects, repair_feedback, repository_sync, forks, setup, life, rooms, pairing, browser_bridge, data_directories):
+    for part in (pages, state, projects, repair_feedback, repository_sync, forks, setup, life, rooms, pairing, browser_bridge, data_directories, public_progress):
         part.register(app)
 
     security = TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=sorted(allowed_hosts),

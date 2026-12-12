@@ -1082,6 +1082,10 @@
 
   <section class="ptab" data-pane="settings">
           <details class="panel settings-disclosure" id="dataRegionReviews"><summary class="panel-head"><h2>Data region review <span class="disclosure-context" id="dataRegionContext">— Loading</span></h2><button class="disclosure-action" type="button" id="dataRegionRefresh">↻ Refresh</button></summary><div class="pad"><p class="small muted">Agent reports of data mistaken for code. Regions belong to one unit and original image. Pausing prevents new claims; existing work and saved matches continue. No entry is classified as data automatically.</p><div id="dataRegionItems" class="profile-failure-cards"></div><div id="dataRegionWork" role="status"></div></div></details>
+    <details class="panel settings-disclosure" id="publicProgressPanel">
+      <summary class="panel-head"><h2>Public progress page</h2><span class="disclosure-context small muted">Publish matched functions</span></summary>
+      <div class="pad" id="publicProgressBody"></div>
+    </details>
     <details class="panel settings-disclosure" id="codeCoveragePanel" hidden>
       <summary class="panel-head"><h2>Code coverage review</h2><span class="disclosure-context small muted" id="coverageReviewContext">Find missing code</span></summary>
       <div class="pad coverage-review">
@@ -1769,6 +1773,7 @@
 <script defer src="/assets/js/database-cleanup.js"></script>
 <script defer src="/assets/js/header-storage.js"></script>
 <script defer src="/assets/js/judge-parity.js"></script>
+<script defer src="/assets/js/public-progress.js"></script>
 <script defer src="/assets/js/pages.js"></script>
 <script defer src="/assets/js/pwa.js"></script>
 <script defer src="/assets/js/error-reports.js"></script>

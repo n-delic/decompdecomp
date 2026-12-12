@@ -176,6 +176,7 @@ window.addEventListener("error", (e) => {
     reportPageError(`Could not load ${src}`, src);
     return showPageError(`Could not load ${src}`, "");
   }
+  if (e.target && e.target !== window) return;  // a picture or a stylesheet that failed to load is no script error
   const where = `${e.filename}:${e.lineno}:${e.colno}`;
   reportPageError(e.message, where, e.error && e.error.stack);
   showPageError(e.message, where.replace(/^https?:\/\/[^/]+/, ""));

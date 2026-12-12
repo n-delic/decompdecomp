@@ -295,7 +295,7 @@ function setTab(tab) {
     loadStats();
   }
   if (tab === "matching") renderDeepSweep();
-  if (tab === "settings") renderProjectSettings();
+  if (tab === "settings") { renderProjectSettings(); renderPublicProgress().catch(error => toast(esc(error.message), "err")); }
   if (tab === "variants") loadVariants(S.slug);
   if ((tab === "overview" || tab === "functions") && S.primed &&
       (S.mapPending || Date.now() - S.lastMapFetch > MAP_EVERY_MS)) {
