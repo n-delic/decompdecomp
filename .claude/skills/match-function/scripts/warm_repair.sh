@@ -12,6 +12,7 @@
 #   warm_repair.sh git DIR BRANCH ARGS  run `git ARGS` in the slot, refused unless BRANCH still holds it: use it for
 #                                       every commit, reset, checkout and push, so a slot taken over is never touched
 #   warm_repair.sh check DIR BRANCH     succeed only while BRANCH holds the slot
+#   warm_repair.sh prune                drop old build caches in every free or stale slot (`claim` prunes its own slot)
 #   warm_repair.sh list                 show the slots and who holds them
 #   warm_repair.sh abandon DIR          for a person only: free a stale slot that still has work in it, keeping that
 #                                       work (unpushed commits, uncommitted files) on a branch stale/<branch>-<time>
@@ -154,6 +155,24 @@ check() {  # $1: slot worktree, $2: the caller's branch; fails unless that branc
   fi
 }
 
+prune_target() {  # $1: a slot's worktree; drop build caches no current build uses
+  # rustc names each incremental cache folder after a hash of the build's settings (toolchain, flags, features, the
+  # crate's own manifest) and cargo does the same for build-script output, so every such change starts a new folder
+  # and nothing removes the old ones: one slot reached 137 GB in a week (54 copies of decomprepair_core's 2.2 GB
+  # cache), all slots 1.2 TB. Keep the newest incremental folder per crate and the newest few build-script folders;
+  # the next build recompiles at most what an edit touched, as before.
+  local t="$1/target" d
+  [ -d "$t" ] || return 0
+  for d in "$t"/*/incremental; do
+    [ -d "$d" ] || continue
+    ls -t "$d" | awk '{ c = $0; sub(/-[^-]*$/, "", c); if (seen[c]++) print }' | while read -r f; do rm -rf "${d:?}/$f"; done
+  done
+  for d in "$t"/*/build/*; do
+    [ -d "$d" ] || continue
+    ls -t "$d" | tail -n +5 | while read -r f; do rm -rf "${d:?}/$f"; done
+  done
+}
+
 claim() {
   local branch="${1:?usage: warm_repair.sh claim <branch>}"
   setup
@@ -189,6 +208,7 @@ claim() {
     git -C "$slot/dr" reset -q --hard
     git -C "$slot/dr" clean -qfd -e target
     git -C "$slot/dr" checkout -q -B "$branch" origin/main
+    prune_target "$slot/dr"
     echo "$slot/dr"
     return 0
   done
@@ -247,6 +267,9 @@ list() {
 
 case "${1:-}" in
   claim) claim "${2:-}" ;;
+  prune) for n in $(seq 1 "$MAX"); do  # free slots only: a held slot may be building
+           if [ ! -d "$SLOTS/$n/.claim" ] || stale_reason "$SLOTS/$n/.claim" >/dev/null; then prune_target "$SLOTS/$n/dr"; fi
+         done ;;
   release) release "${2:-}" "${3:-}" ;;
   check) check "${2:-}" "${3:-}" ;;
   git) shift; slot_git "$@" ;;
