@@ -70,14 +70,31 @@ def report(record: logging.LogRecord, commit: str = "") -> dict | None:
         return None
     if kind is not None and EXPECTED & {c.__name__ for c in kind.__mro__}:
         return None
-    frames = [f"{_where(f.filename)}:{f.lineno} in {f.name}"
-              for f in traceback.extract_tb(tb, limit=-30)] if tb else []
+    frames = _frames(tb)
     # With values to fill in, `msg` is the code's own words; without, it may be a finished sentence.
     template = str(record.msg)[:300] if record.args else scrub(record.msg)
     name = kind.__name__ if kind else ""
     # A failed command's words are a compiler's or a tool's: they can quote the game's code.
-    said = "" if kind is None or name in ("CalledProcessError", "TimeoutExpired") else scrub(value)
+    said = "" if kind is None else _said(value)
+    # A wrapper ("unexpected tool error") says nothing alone: add what it was raised from.
+    seen = {id(value)}
+    while value is not None:
+        value = value.__cause__ or (None if value.__suppress_context__ else value.__context__)
+        if value is None or id(value) in seen:
+            break
+        seen.add(id(value))
+        frames += [f"caused by {type(value).__name__}: {_said(value)}", *_frames(value.__traceback__)]
     return _report(record.name, record.levelname, name, said, template, frames, commit)
+
+
+def _frames(tb) -> list[str]:
+    return [f"{_where(f.filename)}:{f.lineno} in {f.name}"
+            for f in traceback.extract_tb(tb, limit=-30)] if tb else []
+
+
+def _said(value: BaseException) -> str:
+    # A failed command's words are a compiler's or a tool's: they can quote the game's code.
+    return "" if type(value).__name__ in ("CalledProcessError", "TimeoutExpired") else scrub(value)
 
 
 def _report(logger: str, level: str, kind: str, message: str, template: str, frames: list[str], commit: str) -> dict:

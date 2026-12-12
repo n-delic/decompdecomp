@@ -134,3 +134,11 @@ def test_sdk_pair_rank_uses_only_this_exact_scope_and_source_header_profile(monk
         with net.store.tx() as db:db.execute('INSERT INTO reuse_trials(function_id,signature,outcome,reason,feedback) VALUES(1,?,?,?,?)',(analysis.PREFIX+key,str(score),'test',json.dumps(item)))
     put('old',pairs[0],'obsolete',0);put('new',pairs[1],'now',10)
     assert analysis.rank_pairs(net,proj,fn,pairs,{})[0]==pairs[1]
+
+
+def test_a_project_built_from_source_records_without_reading_a_rom():
+    net,proj,fn=prepared_net()
+    def no_rom(*args): raise KeyError('rom')
+    net.reader,net.is_rom=no_rom,lambda p:False
+    analysis.record(net,proj,fn,'int f(void){return 0;}','header',30,[],None)
+    assert analysis.listing(net,proj)['families']

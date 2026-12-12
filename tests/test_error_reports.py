@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sys
 
 from starlette.testclient import TestClient
 
@@ -95,3 +96,15 @@ def test_a_rust_panic_or_crash_is_reported_and_an_ordinary_end_is_not():
     assert error_reports.rust_report("gateway", [], -11)["type"] == "RustCrash"
     for code in (0, 1, -9, -15, None):
         assert error_reports.rust_report("gateway", ["decomp-mcp-gateway: closing"], code) is None
+
+
+def test_a_wrapped_errors_cause_is_reported_without_its_private_words():
+    try:
+        try:
+            raise ValueError("cannot read '/Users/someone/game.z64'")
+        except ValueError as error:
+            raise RuntimeError("Error executing tool") from error
+    except RuntimeError:
+        record = logging.LogRecord("decompdecomp", logging.ERROR, __file__, 1, "tool failed", (), sys.exc_info())
+    trace = error_reports.report(record)["trace"]
+    assert "caused by ValueError: cannot read <text>" in trace and "someone" not in trace

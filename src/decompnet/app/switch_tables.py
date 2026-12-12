@@ -71,6 +71,9 @@ def _read(net, proj, fn, *, diagnostic=False):
     """MIPS assembly records the lower case bound and table address; other ISAs keep generic repairs."""
     if proj['arch']!='mips' or not getattr(net,'is_rom',lambda p:False)(proj):
         return []
+    # A range check's rows leave the assembly out (it was most of a recheck's time): read it here, when needed.
+    if 'asm' not in fn.keys():
+        fn=net.project_store(proj['id']).one('SELECT * FROM functions WHERE id=?',fn['id'])
     asm=fn['asm'] or ''; result=[]
     for hit in re.finditer(r'%hi\(((?:jtbl_|D_)[A-Za-z0-9_]+)\)',asm):
         if diagnostic:

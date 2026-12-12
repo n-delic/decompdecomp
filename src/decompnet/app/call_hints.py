@@ -170,8 +170,11 @@ def record(net, slug: str, function: str, calls: int = CALLS, vis: int = 3600, f
     from .analysis_image import original_path
     rom = original_path(proj, net.cfg(proj))
     log(f"recording {function}'s first {calls} calls in the reversing emulator")
-    run = console.emulator.run(rom, vis, inputs=input.strip(), breaks=[fn['vram']], report_from=from_vi,
-                               expansion_pak=expansion_pak, record=(where / 'rec', calls), timeout=1500)
+    try:
+        run = console.emulator.run(rom, vis, inputs=input.strip(), breaks=[fn['vram']], report_from=from_vi,
+                                   expansion_pak=expansion_pak, record=(where / 'rec', calls), timeout=1500)
+    except console.emulator.EmulatorError as error:  # what the agent can act on, not an unexpected tool failure
+        raise NetworkError(str(error)) from error
     if not run.recorded:
         return (f"{function} wasn't called in {'VIs ' + str(from_vi) + ' to ' if from_vi else 'the first '}{run.vis} VIs of "
                 "the game: give input to reach where it runs, more VIs, or a later from_vi.")

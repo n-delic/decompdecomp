@@ -442,7 +442,8 @@ function transientPoll(error) {
    (`message` ""): a toast is gone before it's read. A fork of a repository that doesn't exist sat on "cloning …"
    for good, and a join with a wrong link showed an empty box. */
 function showJobError(logEl, message) {
-  const summary = (message || "").split("\n")[0];
+  message = String(message?.message ?? message ?? "");  // some callers pass the caught Error itself
+  const summary = message.split("\n")[0];
   if (message && logEl._workStatus) {
     logEl._workStatus.textContent = "Stopped";
     logEl._workStatus.dataset.state = "error";

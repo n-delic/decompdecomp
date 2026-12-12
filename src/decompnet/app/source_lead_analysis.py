@@ -114,7 +114,8 @@ def record(net, proj, fn, source, header, score, rows, lead=None, elapsed_ms=0, 
     if proj['arch']=='mips':
         from ..arch.mips_runtime import incoming_arguments
         comparison['entry']=incoming_arguments(fn['asm'] or '')
-    if hasattr(net,'reader'):
+    # A project built from source (a same-name donor's) has no ROM to read strings or tables from.
+    if hasattr(net,'reader') and getattr(net,'is_rom',lambda p:True)(proj):
         from .source_context_diagnostics import strings
         if hasattr(net,'symbols'):
             comparison['next_steps']+=strings(source,fn['asm'] or '',net.reader(proj,fn),net.symbols(proj['id']).resolve)

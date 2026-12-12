@@ -474,3 +474,13 @@ def test_waiting_explains_short_matches_without_discrediting_them():
     assert "minimum 12" in said and "adjoining short matches" in said and "matches remain valid" in said
     rows[0]["n_insns"] = rows[1]["n_insns"] = 20
     assert "too short" not in RangeChecks.waiting_reason(claim, rows)
+
+
+def test_switch_tables_read_the_assembly_a_range_checks_row_leaves_out():
+    from types import SimpleNamespace
+
+    from decompnet.app import switch_tables
+    read = []
+    store = SimpleNamespace(one=lambda sql, id: read.append(id) or {"asm": "", "id": id})
+    net = SimpleNamespace(is_rom=lambda p: True, project_store=lambda id: store)
+    assert switch_tables._read(net, {"arch": "mips", "id": 1}, {"id": 7}) == [] and read == [7]
