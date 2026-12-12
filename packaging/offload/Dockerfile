@@ -12,13 +12,16 @@ ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_LINK_MODE=copy
 RUN uv sync --frozen --no-dev
 
 FROM --platform=linux/amd64 debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 zstd xz-utils \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libstdc++6 zstd xz-utils g++ make zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/python /opt/python
 COPY --from=build /app /app
-# The free compilers and tools, baked into the image so a new instance starts ready. Proprietary compilers are
+COPY --from=build /usr/local/bin/uv /usr/local/bin/uv
+# Every free compiler and tool (install_free.py: all consoles, not only setup's N64 set), baked into the image so a new instance starts ready. Proprietary compilers are
 # never fetched here: decompdecomp installs them only after their owner accepts the licence in Setup.
 ENV HOME=/data DECOMP_HOME=/data/home DECOMPNET_TOOLCHAINS=/opt/toolchains DECOMP_WINDOW=0 DECOMP_TRAY=0 PATH=/app/.venv/bin:$PATH
 RUN mkdir -p /data && decomp setup
+COPY packaging/offload/install_free.py /tmp/install_free.py
+RUN python /tmp/install_free.py && rm /tmp/install_free.py
 EXPOSE 8080
 CMD ["decomp", "offload-worker"]
