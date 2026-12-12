@@ -1,5 +1,5 @@
 ---
-title: A do/while loop's notes let loop.c hoist a compare constant merged with same-valued stores; a goto loop keeps it in place
+title: A do/while loop's notes let loop.c hoist a compare constant merged with same-valued stores; a goto loop with a phony-loop body keeps it in place and the refs' loop weight
 kind: finding
 compiler: SN GCC 2.7.2 (sn-n64-272-0001), -G0 -mips3 -O2
 evidence: controlled
@@ -36,11 +36,22 @@ Failed experiments that would otherwise be repeated:
 
 - Wrapping parts of the loop body in `do { } while (0)` to change reference weights: the notes split sched1's region
   and scored 2000-5000.
-- The remaining 65 is a `$t0`/`$a3` swap between the box pointer and the box's x value: local-alloc's quantity
-  priority (`floor_log2(refs) * refs / life`) is 0.2727 for the box (tied to the `boxes` load, 10 refs over 110 half-insns)
-  against 0.25 for x (tied to its product, 5 refs over 40). That held across 59 statement orders, locals or narrow
-  types for the fields, splitting the rotated values into new variables, and staging the subtraction through a
-  negation. sched1 placed the same insns in the same order every time.
+- The remaining 65 was a `$t0`/`$a3` swap between the box pointer and the box's x value. Local-alloc's quantity
+  priority (`floor_log2(refs) * refs / life`) was 0.2727 for the box (tied to the `boxes` load, 10 refs over 110
+  half-insns) against 0.25 for x (tied to its product, 5 refs over 40). None of these changed it: 59 statement orders,
+  locals or narrow types for the fields, splitting the rotated values into new variables, or staging the subtraction
+  through a negation. sched1 placed the same insns in the same order every time.
+
+The fix for that swap is a weight fence. The goto loop's whole body goes inside `do { } while (0)`
+(`loop_top: { do { BODY } while (0); } if (p != NULL) goto loop_top;`). loop.c calls that loop phony and moves
+nothing, but flow counts every body reference at loop depth 2, as for the game's real loop. Doubling refs is not
+neutral, because `floor_log2` is nonlinear: the box becomes 4*20/110 = 0.727 and x becomes 3*10/40 = 0.75. x then
+takes `$a3` first, and the function matched: 65 -> 0, recorded by the app.
+
+- Partial fences failed. Around the straight-line box block alone it scored 1085; around the whole `if` body, 430
+  (the box swap fixed, but globals reordered). The fence must cover the whole body, as the real loop's depth did.
+
+decomp-repair `do_while_goto_loop` offers this fence (`goto_loop_weight_fence`, decomp-repair #3083).
 
 What is controlled evidence and what is one function:
 
