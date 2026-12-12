@@ -67,17 +67,22 @@ def example_details(text):
 
 
 def trial_summaries(store, pid, keys):
-    if not keys or not store.one("SELECT 1 FROM sqlite_master WHERE name='compiler_trial_evidence'"):
+    from . import compiler_trial_storage
+    if not keys:
         return {}
+    rows = compiler_trial_storage.rows(store, pid, trial_ids=keys)
+    function_ids = {row['function_id'] for row in rows}
+    names = {row['id']: row['name'] for row in store.all(
+        'SELECT id,name FROM functions WHERE project_id=? AND id IN (SELECT value FROM json_each(?))',
+        pid, json.dumps(sorted(function_ids)))}
     summaries = {}
-    for row in store.all(
-        'SELECT t.id,t.record,f.name FROM compiler_trial_evidence t JOIN functions f ON f.id=t.function_id '
-        'WHERE t.project_id=? AND t.id IN (SELECT value FROM json_each(?))', pid, json.dumps(sorted(keys))
-    ):
+    for row in rows:
+        if row['function_id'] not in names:
+            continue
         record = json.loads(row['record'])
         result = record.get('result')
         if isinstance(result, dict):
-            summaries[row['id']] = {'id':row['id'], 'function':row['name'], 'compiler':record.get('compiler'),
+            summaries[row['id']] = {'id':row['id'], 'function':names[row['function_id']], 'compiler':record.get('compiler'),
                                     'flags':record.get('flags'), 'score':result.get('score'),
                                     'exact':result.get('exact') is True}
     return summaries

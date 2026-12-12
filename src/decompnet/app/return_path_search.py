@@ -2,7 +2,7 @@
 import hashlib
 
 from ..project import compiler_for
-from . import return_path_hypotheses, reviewed_search_seeds
+from . import compiler_trial_storage, return_path_hypotheses, reviewed_search_seeds
 
 
 def roots(net,proj,fn):
@@ -25,8 +25,7 @@ def history(net,proj,fn):
     """Show bounded current-input negative diagnostics, not old candidate C."""
     import json
     store=net.project_store(proj['id'])
-    if not store.one("SELECT 1 FROM sqlite_master WHERE name='compiler_trial_evidence'"):return ''
-    rows=store.all('SELECT id,record FROM compiler_trial_evidence WHERE project_id=? AND function_id=? ORDER BY created_at DESC LIMIT 4',proj['id'],fn['id'])
+    rows = compiler_trial_storage.rows(store, proj['id'], function=fn['id'], newest=4)
     notes=[]
     for row in rows:
         try:trial=json.loads(row['record'])

@@ -5,7 +5,7 @@ import threading
 import pytest
 
 from decompnet.app import database_storage
-from decompnet.app.compiler_experiments import trial_table
+from decompnet.app.compiler_trial_storage import install_table
 from decompnet.app.transcripts import Transcripts
 from decompnet.large_text_storage import install
 from decompnet.network import Network
@@ -87,7 +87,8 @@ def test_lazy_schema_existing_reader_and_insert_column_counts(data):
         reader_ready.set();created.wait(10)
         result.append(net.store.one('SELECT record FROM compiler_trial_evidence')[0])
     thread=threading.Thread(target=reader);thread.start();assert reader_ready.wait(10)
-    trial_table(net)
+    with net.store.tx() as db:
+        install_table(db, legacy=True)
     value=json.dumps({'source':'hello'*1000})
     with net.store.tx() as db:
         db.execute('INSERT INTO compiler_trial_evidence VALUES(?,?,?,?,?,?)',('trial',pid,fid,1,value,0))

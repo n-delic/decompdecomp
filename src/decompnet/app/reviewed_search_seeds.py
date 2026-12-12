@@ -8,6 +8,7 @@ from .. import candidate_scope
 from ..match_bundle import compiler_identity
 from ..network import NetworkError
 from ..project import compiler_for
+from . import compiler_trial_storage
 from .source_next_steps import signatures
 
 LIMIT = 3
@@ -40,10 +41,8 @@ def ensure(net, project):
 
 def record(net, fn, trial_id):
     store = net.project_store(fn['project_id'])
-    if not store.one("SELECT 1 FROM sqlite_master WHERE name='compiler_trial_evidence'"):
-        raise NetworkError('Run compiler_experiments first and retain its trial ID.')
-    row = store.one('SELECT record FROM compiler_trial_evidence WHERE id=? AND function_id=? AND project_id=?',
-                        trial_id, fn['id'], fn['project_id'])
+    row = next(iter(compiler_trial_storage.rows(
+        store, fn['project_id'], function=fn['id'], trial_ids={trial_id})), None)
     if not row:
         raise NetworkError('Choose a diagnostic trial from this project and function.')
     try:

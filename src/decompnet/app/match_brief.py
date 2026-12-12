@@ -98,10 +98,8 @@ def trials(net, proj, fn) -> list[dict]:
     found = {}
     if held := profile_attempts.kept(net, fn):
         found[held["source"], held["toolchain"], tuple(held["flags"])] = held
-    recorded = store.one("SELECT 1 FROM sqlite_master WHERE name='compiler_trial_evidence'")
-    for row in [] if not recorded else store.all(
-            "SELECT record FROM compiler_trial_evidence WHERE project_id=? AND function_id=? ORDER BY created_at",
-            proj["id"], fn["id"]):
+    from . import compiler_trial_storage
+    for row in reversed(compiler_trial_storage.rows(store, proj['id'], function=fn['id'])):
         try:
             record = json.loads(row["record"])
             result, source = record["result"], record["source"]

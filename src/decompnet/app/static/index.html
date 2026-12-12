@@ -1499,7 +1499,7 @@
       <label class="field"><span>AI/manual repair examples per pattern</span><input id="repairEvidenceManual" type="number" min="0" max="1000" value="3"><small>0 keeps counts only for comparable patterns. Incomplete evidence is always retained. Disable limits to retain every new example. Changes apply to future captures; existing examples are kept.</small></label>
       <button id="repairEvidenceSave" type="button">Save repair evidence settings</button>
       <div id="repairEvidenceLog" role="status"></div>
-      <p class="small muted">Compression preserves exact text. Cleanup permanently removes only eligible source payloads. Use Compact database file under Saved C header history to return reusable space to disk when workers are idle.</p>
+      <p class="small muted">Compression preserves exact text. Cleanup permanently removes only eligible source payloads. Compact database files moves saved compiler experiments into their own database and returns reusable space to disk.</p>
     </div>
   </details>
   <details class="panel settings-disclosure" id="headerStoragePanel">

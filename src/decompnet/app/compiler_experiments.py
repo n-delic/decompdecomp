@@ -7,25 +7,19 @@ import time
 from .. import consoles
 from ..network import NetworkError
 from ..project import compiler_for
-from . import agent_targets, agent_tokens
+from . import agent_targets, agent_tokens, compiler_trial_storage
 
 
-def trial_table(net, project=None):
-    store = net.project_store(project) if project is not None else net.store
+def save_trial(net, fn, key, record):
+    project = net.project_store(fn['project_id'])
+    # Library callers can still opt into the legacy single-file layout.
+    legacy = project is net.store
+    store = project if legacy else compiler_trial_storage.sidecar(project, create=True)
     with store.tx() as db:
-        db.execute('CREATE TABLE IF NOT EXISTS compiler_trial_evidence('
-                   'id TEXT PRIMARY KEY,project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,'
-                   'function_id INTEGER NOT NULL REFERENCES functions(id) ON DELETE CASCADE,'
-                   'agent_id INTEGER NOT NULL,record TEXT NOT NULL,created_at REAL NOT NULL)')
-        from ..large_text_storage import install
-        install(db, ('compiler_trial_evidence',))
-
-
-def save_trial(net,fn,key,record):
-    trial_table(net,fn['project_id'])
-    with net.project_store(fn['project_id']).tx() as db:
+        if legacy and not compiler_trial_storage.legacy_table(project):
+            compiler_trial_storage.install_table(db, legacy=True)
         db.execute('INSERT OR IGNORE INTO compiler_trial_evidence VALUES(?,?,?,?,?,?)',
-                   (key,fn['project_id'],fn['id'],record['agent'],json.dumps(record),time.time()))
+                   (key, fn['project_id'], fn['id'], record['agent'], json.dumps(record), time.time()))
 
 
 def run(net,agent,slug,function,revision,trials):
@@ -119,9 +113,9 @@ def retrieve(net,agent,slug,function,trial_id,include_header=False):
     fn=net._function(function,slug)
     row = None
     store = net.project_store(fn['project_id']) if hasattr(net,'store') else None
-    if store is not None and store.one("SELECT 1 FROM sqlite_master WHERE name='compiler_trial_evidence'"):
-        row=store.one('SELECT record FROM compiler_trial_evidence WHERE id=? AND project_id=? AND function_id=?',
-                          trial_id,fn['project_id'],fn['id'])
+    if store is not None:
+        row = next(iter(compiler_trial_storage.rows(
+            store, fn['project_id'], function=fn['id'], trial_ids={trial_id})), None)
     record=json.loads(row['record']) if row else getattr(net,'_compiler_trials',{}).get(trial_id)
     if (not record or (record['slug'],record['function'])!=(slug,fn['name'])
         or not row and record['agent']!=agent.id):
