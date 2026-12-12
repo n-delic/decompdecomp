@@ -753,10 +753,11 @@ The console, its header check, its demo, the luvdis splitter, the ARM/Thumb judg
 merged ones, 107 of the 114 with C match through the engine, and the export rebuilds it byte for byte with 71
 functions as C. What's left:
 
-- **Compilers and ranges.** agbcc's release also has `old_agbcc` and `agbcc_arm`, but the console lists only `agbcc`:
-  selecting them per file and the compiler map/range checks/suggestions (`try_compiler`, `search_flags`) are MIPS
-  only. GBA games built with another of the three need them. The local saved-C compiler comparison works in ROM
-  mode on GBA, but project mode does not yet have this comparison panel.
+- **Compilers and ranges.** The console lists `agbcc` and `old_agbcc` (some early games, and the SDK's sound
+  engine): `try_compiler`, `search_flags`, the compiler comparison and suggestions can give a function or an address
+  range `old_agbcc`, and the export builds each function with its own. Still missing: `agbcc_arm` (ARM code) as a
+  selectable compiler, and the compiler map and its range checks, which read MIPS code only. The local saved-C
+  compiler comparison works in ROM mode on GBA, but project mode does not yet have this comparison panel.
 - **Free matches.** ARM/Thumb look-alikes and twins, and the permuter's GBA weights (`agbcc` now maps to GCC's
   weights, but it wasn't run here); twins across games need the per-function Thumb mode too.
 - **Code readers.** C++ classes (`get_class`), struct layouts (`guess_struct`, no `Arch.field_accesses` for ARM) and

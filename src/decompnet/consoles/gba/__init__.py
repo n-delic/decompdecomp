@@ -16,8 +16,12 @@ checksum; its built ROM isn't committed).
 - The ARM/Thumb judge is arch/arm.py's (`ArmTarget`, `link`): each candidate is linked at its ROM address and compared
   byte for byte.
 
-Not yet (ROADMAP.md): old_agbcc/agbcc_arm as selectable compilers and compiler ranges, ARM look-alikes/twins, the
-permuter's GBA weights, C++ classes and struct layouts, and GBA debug symbols.
+Its compilers are agbcc and old_agbcc, agbcc's older build from the same release (some early games, and the SDK's
+sound engine, which pret's projects build with it): try_compiler, the compiler comparison and suggestions can give a
+function or an address range old_agbcc, and the export builds each function with its own.
+
+Not yet (ROADMAP.md): agbcc_arm as a selectable compiler, the compiler map and its range checks, ARM look-alikes/twins,
+the permuter's GBA weights, C++ classes and struct layouts, and GBA debug symbols.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ class GameBoyAdvance(Console):
     layout = "luvdis"
     compilers = (
         Compiler("agbcc", "agbcc", "most Game Boy Advance games (pret's rebuild of GCC 2.95)", guess="AGBCC"),
+        Compiler("old_agbcc", "old_agbcc", "some early Game Boy Advance games, and the SDK's sound engine"),
     )
     kits = ("own-gba",)  # another build of one of its compilers, the user's (kits/owncompiler.py)
     guides = ("arm", "gba")

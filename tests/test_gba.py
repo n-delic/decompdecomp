@@ -179,6 +179,43 @@ def test_the_gba_tools_are_pinned_free_builds():
     assert luvdis.license == "MIT" and luvdis.commit and not luvdis.proprietary
 
 
+def test_old_agbcc_comes_from_agbccs_own_release_and_can_be_picked():
+    """old_agbcc is the older build in agbcc's release (some early games, and the SDK's sound engine): the same
+    archive, downloaded once, run the same way, and a compiler of the console beside agbcc, so try_compiler and the
+    compiler comparison can give it to a function."""
+    agbcc, old = toolchains.get("agbcc"), toolchains.get("old_agbcc")
+    assert [{k: v for k, v in part.items() if k != "keep"} for part in old.parts] == agbcc.parts
+    assert old.parts[0]["keep"] == {"bin/old_agbcc": "bin/old_agbcc", "include": "include"}  # (no bin/agbcc beside it)
+    assert old.license == agbcc.license and old.requires == agbcc.requires
+    assert old.flags == agbcc.flags and old.platform == agbcc.platform
+    script = agbcc.cmd[2].replace('"{tc}/bin/agbcc"', '"{tc}/bin/old_agbcc"')
+    assert script != agbcc.cmd[2] and old.cmd == [*agbcc.cmd[:2], script, "old_agbcc", *agbcc.cmd[4:]]
+    assert [c.id for c in consoles.get("gba").fixed_compilers] == ["agbcc", "old_agbcc"]
+
+
+@pytest.mark.skipif(toolchains.installed("old_agbcc") is None or toolchains.installed("arm-gnu") is None,
+                    reason="needs old_agbcc and the Arm GNU toolchain")
+def test_old_agbcc_loads_the_constant_before_the_memory(tmp_path):
+    """What tells old_agbcc's code from agbcc's (guides/agbcc.md): changing memory with a constant, old_agbcc puts
+    the constant in a register first and agbcc loads the memory first."""
+    from io import BytesIO
+
+    import capstone
+
+    from decompnet.compiler import compile_source
+    from decompnet.project import compiler_config
+
+    source = "struct S { int a; unsigned char flags; };\nvoid set_flag(struct S *s) { s->flags |= 0x80; }\n"
+    first = {}
+    for tc in ("agbcc", "old_agbcc"):
+        res = compile_source(compiler_config(tmp_path, {"compiler": {"toolchain": tc}}), "", source, trusted=True)
+        assert res.ok, res.log
+        text = ELFFile(BytesIO(res.obj)).get_section_by_name(".text").data()
+        insn = next(capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB).disasm(text, 0))
+        first[tc] = insn.mnemonic
+    assert first == {"agbcc": "ldrb", "old_agbcc": "movs"}
+
+
 @pytest.mark.parametrize("reason", [
     "luvdis (the GBA disassembler) ran out of memory on this ROM and was stopped",
     "luvdis (the GBA disassembler) didn't finish within 5 minutes on this ROM and was stopped",
@@ -629,7 +666,48 @@ def test_the_export_rebuilds_the_demo(gba_project):
     assert not any("no longer matches" in why for _, why in result.get("fallback", []))
 
 
+def test_the_export_builds_a_function_with_its_own_compiler(gba_project):
+    """A function given its own compiler or flags (old_agbcc, or a comparison's function-only result) is built with
+    them in the exported tree too: build.json says which, and the tree still rebuilds the demo byte for byte. The
+    flags here are agbcc's own in another order, so the function matches with both."""
+    net, slug = gba_project
+    agent, _ = net.local_agent("gba-export-own")
+    name, source = _game_function(net, slug, "abs_s32")
+    if net._function(name, slug)["status"] != "matched":
+        assert net.attempt(agent, name, source, slug)["matched"]
+    fn = net._function(name, slug)
+    own = ["-O2", "-mthumb-interwork"]
+    span = [[fn["vram"], fn["vram"] + fn["size"]]]
+    net.set_compiler_ranges(slug, span, "agbcc", own, split=True)
+    try:
+        assert net._function(name, slug)["status"] == "matched"
+        result = net.export_rom(slug, log=lambda *_: None)
+        assert result["identical"], result.get("log")
+        build = json.loads((Path(result["path"]) / "build.json").read_text(encoding="utf-8"))
+        entry = next(f for f in build["functions"] if f["name"] == name)
+        assert entry.get("c") and entry["compiler"]["toolchain"] == "agbcc" and entry["compiler"]["flags"] == own
+        assert not any("compiler" in f for f in build["functions"] if f["name"] != name)
+    finally:
+        net.set_compiler_ranges(slug, span, None)
+
+
+def test_the_exported_build_picks_each_functions_compiler(tmp_path):
+    """build.py builds a function with the compiler build.json gives it, the others with the project's."""
+    import importlib.util
+    import shutil
+
+    shutil.copyfile(Path(header.__file__).with_name("export_build.py"), tmp_path / "build.py")  # (it reads build.json)
+    (tmp_path / "build.json").write_text(json.dumps({"compiler": {"cmd": ["project-cc", "{src}"]}, "functions": []}),
+                                         encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("exported_build", tmp_path / "build.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    assert build.compiler_of({"name": "f"}).cmd == ["project-cc", "{src}"]
+    assert build.compiler_of({"name": "g", "compiler": {"cmd": ["own-cc", "{src}"]}}).cmd == ["own-cc", "{src}"]
+
+
 def test_the_permuter_uses_the_gcc_weights_for_agbcc():
     from decompnet.app.permute import weight_family
 
     assert weight_family({"compiler": {"toolchain": "agbcc"}}, None, False) == "gcc"
+    assert weight_family({"compiler": {"toolchain": "old_agbcc"}}, None, False) == "gcc"

@@ -978,6 +978,27 @@ url = "https://github.com/pret/agbcc/releases/download/release/agbcc.tar.gz"
 sha256 = "bcf0197e3e27d8e08506a142e25fa68ea7f6679a98347a6406804eb3f9ff4d29"
 platforms = ["linux-x86_64"]  # (Windows runs it inside WSL 2; the release has no macOS build)
 
+# agbcc's older build, from the same release (downloaded once: the archive is kept by name). Only its program and
+# headers are kept: a folder holding agbcc too would be read as agbcc's (kits/owncompiler.py), and it needs no more
+[old_agbcc]
+name = "old_agbcc"
+kind = "compiler"
+platform = "Game Boy Advance"
+arch = "arm"
+license = "GPL-2.0"
+source = "pret/agbcc release (2023-09-03)"
+description = "The older build of agbcc, from the same release: some early Game Boy Advance games, and the SDK's sound engine (pret's projects build it with old_agbcc). It loads a constant before the memory it changes, where agbcc loads first."
+cc = ["{tc}/bin/old_agbcc"]
+flags = ["-mthumb-interwork", "-O2"]
+requires = ["arm-gnu"]
+# like agbcc's: preprocess, compile, assemble
+cmd = ["/bin/sh", "-c", "src=\"$1\"; obj=\"$2\"; inc=\"$3\"; shift 3; \"{tc:arm-gnu}/bin/arm-none-eabi-cpp\" -nostdinc -undef -I \"{tc}/include\" -I \"$inc\" \"$src\" -o \"$obj.i\" && \"{tc}/bin/old_agbcc\" \"$@\" \"$obj.i\" -o \"$obj.s\" && \"{tc:arm-gnu}/bin/arm-none-eabi-as\" -mcpu=arm7tdmi -o \"$obj\" \"$obj.s\"", "old_agbcc", "{src}", "{obj}", "{include}", "{flags}"]
+[[old_agbcc.parts]]
+url = "https://github.com/pret/agbcc/releases/download/release/agbcc.tar.gz"
+sha256 = "bcf0197e3e27d8e08506a142e25fa68ea7f6679a98347a6406804eb3f9ff4d29"
+keep = { "bin/old_agbcc" = "bin/old_agbcc", "include" = "include" }
+platforms = ["linux-x86_64"]  # (Windows runs it inside WSL 2; the release has no macOS build)
+
 [arm-gnu]
 name = "Arm GNU Toolchain (arm-none-eabi)"
 kind = "tool"

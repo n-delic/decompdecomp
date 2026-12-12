@@ -4,6 +4,18 @@ agbcc is pret's rebuild of the GCC 2.95-era compiler most Game Boy Advance games
 `old_agbcc` for some early games and `agbcc_arm` for ARM code. Typical flags are `-mthumb-interwork -O2`; the
 project sets them, and every function is judged with them.
 
+agbcc or old_agbcc
+- Both are selectable: try_compiler(function, "old_agbcc") builds your C with the older one.
+- The tell: changing or testing memory with a constant (`s->flags |= 0x80`, `if (s->flags & 4)`), old_agbcc puts
+  the constant in a register first and then loads the memory (`mov r1, #0x80` before `ldrb r2, [r0, #4]`); agbcc
+  loads first. Seen in the target, try old_agbcc before rewriting the C.
+- old_agbcc refuses `-fprologue-bugfix`.
+- The SDK's sound engine is the usual case: pret's projects build it with old_agbcc. Tell the library by its
+  structures (a player's status, tempo and fade fields; a track's flags and modulation fields) and its constants
+  first.
+- A match proves it for that function: suggest old_agbcc for it, or for the range the library fills, never for its
+  neighbours by default. Most code around a library is the game's own, built with agbcc.
+
 What moves the output
 - Local declaration order and first use change register allocation. Reorder before rewriting.
 - Narrow types: every `u8`/`s16` local or parameter gets truncation shifts after arithmetic; `int` locals don't.
