@@ -122,12 +122,13 @@ def _prune_store(net,store,log, *, legacy=False):
 
 
 def compact(net, log, *, catalog_only=False):
-    from .compiler_trial_storage import migrate
+    from . import compiler_trial_storage, project_analysis_storage
     from .storage_files import all_files, operational
     if not catalog_only:
         for store in operational(net):
             if store is not net.store:
-                migrate(store, log)
+                compiler_trial_storage.migrate(store, log)
+                project_analysis_storage.migrate(store, log)
     stores=[net.store] if catalog_only else all_files(net)
     results = [_compact_store(net,store,log,shared=store is net.store and not catalog_only) for store in stores]
     return {key:sum(row[key] for row in results) for key in ('before_bytes','after_bytes','reclaimed_bytes')}

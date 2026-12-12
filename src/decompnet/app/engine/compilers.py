@@ -18,7 +18,7 @@ from ... import arch, compiler, compilermap, consoles, toolchains
 from ...compile_sessions import batched
 from ...network import Agent, NetworkError
 from ...project import compiler_for
-from .. import profile_attempts
+from .. import profile_attempts, project_analysis_storage
 from .common import parse_ranges
 
 
@@ -370,10 +370,11 @@ class CompilerMixin:
         return [dict(profile, flags=list(profile['flags'])) for profile in found[1]]
 
     def compiler_test_result(self, proj, fn):
-        row = self.project_store(proj['id']).one("SELECT * FROM compiler_tests WHERE function_id=?", fn["id"])
+        store = self.project_store(proj['id'])
+        row = store.one("SELECT * FROM compiler_tests WHERE function_id=?", fn["id"])
         if row is None:
             return None
-        comparison = json.loads(row["result"])
+        row, comparison = project_analysis_storage.comparison(store, row)
         candidates = self._used_comparison_candidates(proj) if comparison.get("used_profiles_only") else self._comparison_candidates(proj)
         if comparison.get("flags_only"):
             own = compiler_for(self.cfg(proj), fn["vram"], fn)
@@ -630,9 +631,7 @@ class CompilerMixin:
                              "tested": len(candidates), "exact_matches": len(matches),
                              "improved": improved, "ranked": ranked, "flags_only": flags_only, "used_profiles_only": used_profiles_only}
                 check_cancel()
-                with self.project_store(proj['id']).tx() as db:
-                    db.execute("INSERT OR REPLACE INTO compiler_tests VALUES(?,?,?,?)",
-                               (fn["id"], input_digest, time.time(), json.dumps(completed)))
+                project_analysis_storage.save_comparison(self, proj['id'], fn["id"], input_digest, completed)
                 applied = False
                 result_row = {"function": fn["name"], "before": baseline, "best": best,
                               "profile": best_profile, "improved": improved, "exact": bool(matches),
@@ -645,9 +644,7 @@ class CompilerMixin:
                     result_row["apply_error"] = completed["apply_error"] = (
                         "not applied: only m2c's machine draft scores better, and a draft follows any settings")
                     log(f"{fn['name']}: {result_row['apply_error']}.")
-                    with self.project_store(proj['id']).tx() as db:
-                        db.execute("INSERT OR REPLACE INTO compiler_tests VALUES(?,?,?,?)",
-                                   (fn["id"], input_digest, time.time(), json.dumps(completed)))
+                    project_analysis_storage.save_comparison(self, proj['id'], fn["id"], input_digest, completed)
                 # "Apply matches" takes exact C only; "apply better settings" takes partial gains too. An exact
                 # profile wins over one that merely scores 100% without matching.
                 target = matches[0] if matches and best_profile not in matches else best_profile
@@ -677,9 +674,7 @@ class CompilerMixin:
                             log(f"{fn['name']}: auto-apply skipped: {error}")
                         completed.update(applied=applied, apply_error=apply_error)
                         result_row.update(applied=applied, apply_error=apply_error)
-                        with self.project_store(proj['id']).tx() as db:
-                            db.execute("INSERT OR REPLACE INTO compiler_tests VALUES(?,?,?,?)",
-                                       (fn["id"], input_digest, time.time(), json.dumps(completed)))
+                        project_analysis_storage.save_comparison(self, proj['id'], fn["id"], input_digest, completed)
                     if apply_queue:
                         apply_queue.submit(fn['name'], apply)
                     else:

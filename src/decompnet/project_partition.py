@@ -26,7 +26,7 @@ FUNCTION_KEYS = set('''agent-stall agent-review agent-experiment agent-output-hi
 machine-draft-generation permuter-checkpoint permuter-inputs-v1 dependency-pivot repair-first'''.split())
 PROJECT_KEYS = set('''boundary-repair code-audit data-region deep-metrics-reset deep-sweep
  draft-repair-cursor free-candidate-cursor named-donor-cursor source-recovery-queue source-preparation
- room-match room-reconcile deep-room-best knowledge-review'''.split())
+ room-match room-reconcile deep-room-best knowledge-review rom-explorer rom-explorer-contracts'''.split())
 TRANSCRIPT_KEYS = {'helper-transcripts-removed','helper-transcript-session-cleared','helper-message-id-floor','helper-conversation'}
 
 

@@ -35,6 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..network import NetworkError
+from . import project_analysis_storage
 
 
 def registered_compilers():
@@ -196,16 +197,19 @@ def record(net, slug: str, funcs: list[dict], ranked: list[dict], best: str | No
     """Persist the ranking in ``compiler_tests`` (the table ROM mode uses), one identical row per sample.
 
     The table is keyed by function, so a survey shares the same shape as ROM mode's compiler test:
-    ``result`` holds the ranked list and the chosen copy, and ``input_digest`` identifies the sample.
+    Each row records the chosen copy and refers to the shared ranking.
     """
     proj = net._project(slug)
     digest = hashlib.sha256("|".join(str(fn["id"]) for fn in funcs).encode("utf-8")).hexdigest()
-    payload = json.dumps({"xdk360_survey": True, "ranked": ranked, "best": best,
-                          "original": original, "tested": len(funcs)})
-    with net.project_store(proj["id"]).tx() as db:
-        for fn in funcs:
-            db.execute("INSERT OR REPLACE INTO compiler_tests VALUES(?,?,?,?)",
-                       (fn["id"], digest, time.time(), payload))
+    result = {"xdk360_survey": True, "ranked": ranked, "best": best,
+              "original": original, "tested": len(funcs)}
+    store = net.project_store(proj["id"])
+    with store.tx() as db:
+        saved = result if store is net.store else project_analysis_storage.comparison_summary(store, result)
+        payload = json.dumps(saved)
+        db.executemany("INSERT OR REPLACE INTO compiler_tests VALUES(?,?,?,?)",
+                       ((fn["id"], digest, time.time(), payload) for fn in funcs))
+
 
 
 def _stop_requested() -> None:

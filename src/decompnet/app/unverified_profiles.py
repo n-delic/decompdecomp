@@ -49,6 +49,8 @@ def _exact_seen(net, proj, fn, entry) -> bool:
         result = json.loads(row['result'])
     except (TypeError, ValueError):
         return False
+    if 'exact_profiles' in result:
+        return any((toolchain, tuple(flags)) == _profile(entry) for toolchain, flags in result['exact_profiles'])
     return any(r.get('exact') and (r.get('toolchain'), tuple(r.get('flags') or [])) == _profile(entry)
                for r in result.get('ranked') or [])
 

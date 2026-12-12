@@ -19,9 +19,9 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 from ..network import IN_BUILD, NetworkError
-from . import rom_scan
+from . import project_analysis_storage, rom_scan
 
-PREFIX = 'rom-explorer:'
+PREFIX = project_analysis_storage.ROM_PREFIX
 CONTRACT_PREFIX='rom-explorer-contracts:'
 ANALYSIS_REVISION=33
 KINDS=('', 'unknown', 'code', 'data', 'strings', 'pointer table', 'compressed', 'image', '3d model', 'palette', 'audio', 'animation', 'collision', 'object placements', 'world grid', 'music sequence', 'demo', 'font', 'container', 'repeated bytes')
@@ -120,13 +120,31 @@ def _revision(net, proj):
 
 
 def _read(net, proj):
-    row = net.project_store(proj['id']).one('SELECT value FROM settings WHERE key=?',PREFIX+str(proj['id']))
-    return json.loads(row['value']) if row else {'report':None,'annotations':{}}
+    store = net.project_store(proj['id'])
+    key = PREFIX + str(proj['id'])
+    sql = 'SELECT value FROM settings WHERE key=?'
+    row = store.one(sql, key)
+    state = json.loads(row['value']) if row else {'report': None, 'annotations': {}}
+    if reference := state.get('report_ref'):
+        state['report'] = project_analysis_storage.load(store, reference)
+        if state['report'] is None:
+            latest = store.one(sql, key)
+            if latest and latest['value'] != row['value']:
+                state = json.loads(latest['value'])
+                if reference := state.get('report_ref'):
+                    state['report'] = project_analysis_storage.load(store, reference)
+    return state
 
 
-def _write(net, proj, state):
-    with net.project_store(proj['id']).tx() as db:
-        db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(PREFIX+str(proj['id']),json.dumps(state)))
+def _write(net, proj, state, *, new_report=False):
+    store = net.project_store(proj['id'])
+    with store.tx() as db:
+        if store is not net.store:
+            if new_report or not state.get('report_ref'):
+                state = project_analysis_storage.rom_metadata(store, state)
+            else:
+                state = {key: value for key, value in state.items() if key != 'report'}
+        db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (PREFIX + str(proj['id']), json.dumps(state)))
 
 
 def status(net, slug, jobs):
@@ -277,10 +295,11 @@ def _run(net, slug, log, scene=None):
     # Merge notes only at publication, so edits made during a rescan survive.
     with store.tx():
         state = _read(net,proj)
-        prior = state['report']
-        if not prior or prior['image_hash']!=report['image_hash']:state['annotations'] = {}
+        prior_image = (state['report'] or {}).get('image_hash', state.get('report_image'))
+        if prior_image != report['image_hash']:
+            state['annotations'] = {}
         state['report'] = report
-        _write(net,proj,state)
+        _write(net, proj, state, new_report=True)
     log(f"Mapped {report['size']:,} bytes into {len(report['regions']):,} regions. Saved labels and notes remain separate from code progress.")
     return dict(regions=len(report['regions']),size=report['size'])
 

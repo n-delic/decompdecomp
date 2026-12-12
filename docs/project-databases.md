@@ -6,9 +6,10 @@ home before starting project workers. A successful upgrade uses:
 | File | Contents |
 | --- | --- |
 | `.decomp/decomp.db` | Project catalog, global identities, helper configuration, app settings and compact notification metadata |
-| `.decomp/project-databases/<project ID>.sqlite3` | One project's functions, attempts, claims, notes, headers, compiler tests, session summaries and saved-progress state |
+| `.decomp/project-databases/<project ID>.sqlite3` | One project's functions, attempts, claims, notes, headers, compiler comparison summaries, ROM Explorer annotations, session summaries and saved-progress state |
 | `<project database>.transcripts.sqlite3` | That project's agent messages, compressed conversation payloads, resumable API conversations and cleanup receipts |
 | `<project database>.compiler-trials.sqlite3` | Saved compiler experiments and their compressed evidence. Include this file in project database backups. |
+| `<project database>.analysis.sqlite3` | Compressed compiler comparison rankings and ROM Explorer scans. Include this file in backups to retain those results. |
 | `<project database>.deep-cache.sqlite3` | That project's deep search cache: candidates the deep searches already compiled (`deep-v1`, `deep-profile-v1`), kept by the gateway (`gateway/src/deep_cache.rs`, Python's client `app/deep_cache.py`). Throwaway: delete it at any time, even while the app runs; the only cost is compiling those candidates again |
 | Existing repair evidence database | Shared immutable repair cases and content |
 | Existing match library database | Shared verified reusable functions |
@@ -22,6 +23,11 @@ New saved compiler experiments use the separate file. Existing experiments remai
 readable and move during **Compact database files** in Settings. The move commits
 in batches and resumes if stopped. Compaction then returns the freed pages in
 the main project database to disk.
+
+**Compact database files** also moves existing compiler comparison rankings and
+ROM Explorer scans into the analysis database. Input digests, exact compiler
+profiles, and ROM Explorer annotations stay with the main project. If a scan is
+missing, scanning the same image again restores the report alongside its notes.
 
 ## Automatic upgrade
 
