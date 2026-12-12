@@ -97,3 +97,12 @@ def test_stacked_labels_without_a_shared_table_entry_are_left_alone():
     for tables in ((), [(1, [0x80040030, 0x80040060, 0x800400C8])]):
         families = [family for family, _ in cheap_draft_repairs.variants(STACKED, 'f', 'mips', tables=tables)]
         assert not [family for family in families if 'case_label_copies' in family]
+
+
+def test_an_unused_local_is_also_added_to_the_record_view():
+    draft = ("void f(void *arg0) {\n    void *var_v1;\n\n    var_v1 = arg0;\n"
+             "    M2C_FIELD(var_v1, s32 *, 0) = M2C_FIELD(var_v1, s32 *, 0x44);\n}\n")
+    asm = 'glabel f\naddiu $sp, $sp, -8\naddiu $sp, $sp, 8\njr $ra\nnop\nendlabel f\n'
+    found = dict(cheap_draft_repairs.variants(draft, 'f', 'mips', asm))
+    both = found['m2c_field_record_view+unused_frame_local']
+    assert 'u8 __repair_frame[8];' in both and 'M2C_FIELD' not in both
