@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 
     from .. import agents, tool_reader, updates
     from ..engine import RomNetwork
+    from ..error_reports import Reporter
     from ..support import Jobs, Settings
 
 
@@ -59,6 +60,7 @@ class App:
     web_login: Any = None  # optional localhost cookie sessions, separate from window/agent auth
     headless: bool = False
     reader: tool_reader.Reader | None = None
+    error_reports: Reporter | None = None  # crash reports the user agreed to send
     autopilot: Callable[[str], None] | None = None  # state: start autopilot on a project
     with_project: Callable[..., Any] | None = None  # projects: a project route from fn(slug, request, data)
 

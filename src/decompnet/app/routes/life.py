@@ -66,6 +66,18 @@ def register(app: App) -> None:
         except ValueError as e:
             return fail(e)
 
+    @mcp.custom_route("/api/error-reports", methods=["GET", "POST"])
+    async def api_error_reports(request: Request) -> Response:
+        """Whether crash reports are sent (error_reports.py): the user's yes or no, POSTed."""
+        if (bad := guard(request, write=request.method == "POST")):
+            return bad
+        try:
+            if request.method == "POST":
+                await call(app.error_reports.choose, (await body(request)).get("enabled"))
+            return JSONResponse(app.error_reports.status())
+        except (ValueError, OSError) as error:
+            return fail(error)
+
     from ..source_runtime import ACTIVE, Runtime
     runtime = Runtime(app)
     app.source_runtime = runtime

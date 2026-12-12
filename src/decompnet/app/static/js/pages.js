@@ -432,8 +432,10 @@ async function showSettingsPage() {
     <div class="field"><span>Appearance</span><div class="seg" id="themeSeg">${THEMES.map(([k, l]) => `<button type="button" data-theme="${k}" class="${theme === k ? "on" : ""}">${l}</button>`).join("")}</div></div>
     <div id="dataDirectories"></div>
     <label class="check"><input type="checkbox" id="webInterfaceEnabled"><span><b>Enable web interface</b>: use the full app in a browser while the desktop window stays open.</span></label>
-    <div id="webInterfaceDetails" hidden></div>`;
+    <div id="webInterfaceDetails" hidden></div>
+    <div id="errorReportSetting"></div>`;
   renderDataDirectories();
+  renderErrorReportSetting().catch(error => toast(esc(error.message), "err"));
   const renderWebInterface = info => {
     $("webInterfaceEnabled").checked = info.enabled;
     $("webInterfaceDetails").hidden = !info.enabled;
@@ -464,7 +466,7 @@ async function showSettingsPage() {
   };
   const inst = st.install || {};
   const from = inst.channel === "branch" ? `the ${esc(inst.branch)} branch @ <code>${esc((inst.commit || "?").slice(0, 7))}</code>` : "releases on GitHub";
-  $("setAbout").innerHTML = `<p class="small">${esc(versionLine(st))} on ${esc(st.platform)}. Free and open source (AGPL-3.0): <a class="link" href="https://github.com/RetroReversing/decompdecomp" target="_blank" rel="noopener">its source</a>. Everything runs on this computer: no account, nothing sent to us.</p>
+  $("setAbout").innerHTML = `<p class="small">${esc(versionLine(st))} on ${esc(st.platform)}. Free and open source (AGPL-3.0): <a class="link" href="https://github.com/RetroReversing/decompdecomp" target="_blank" rel="noopener">its source</a>. Everything runs on this computer: no account, and nothing is sent to us unless you turn on error reports.</p>
     <p class="small muted">A continuation of <a class="link" href="https://github.com/i12bp8/decomp.wtf" target="_blank" rel="noopener">decomp.wtf</a> by Sam Wolfs, who built it up to 0.10.6. Thank you, Sam.</p>
     ${st.dev ? `<div class="field"><span>Updates</span><p class="muted small">Running from a Git checkout. Use the source launcher below to prepare main updates in the background and enable automatic updates.</p>
       <label class="check"><input type="checkbox" id="autoRestartSet" ${st.settings.auto_restart_on_code_change ? "checked" : ""}><span><b>Restart by itself for new code</b> after a <code>git pull</code> or <code>uv sync</code>, once no helper agent or task is working. Without it, a Restart button appears at the bottom of the sidebar. Agents carry on.</span></label></div>` : `

@@ -1,0 +1,72 @@
+"""Crash reports (app/error_reports.py): nothing leaves without a yes, and what leaves names nothing of the user's."""
+
+import json
+import logging
+
+from starlette.testclient import TestClient
+
+from decompnet.app import error_reports, window
+from decompnet.app.engine import RomNetwork
+from decompnet.app.server import build
+from decompnet.network import NetworkError
+
+
+def _logged(reporter, error, *args):
+    logger = logging.getLogger("decompdecomp.test-reports")
+    logger.addHandler(reporter)
+    try:
+        try:
+            raise error
+        except type(error):
+            logger.error("job %s failed: %s", *(args or ("import", "secret game words")))
+    finally:
+        logger.removeHandler(reporter)
+    reporter.waiting.join()
+
+
+def test_nothing_is_sent_until_the_user_says_yes(tmp_path):
+    sent = []
+    reporter = error_reports.Reporter(tmp_path, url="https://x.test/report", send=lambda url, data: sent.append(data))
+    assert reporter.status() == {"available": True, "enabled": None}
+    _logged(reporter, KeyError("a"))
+    reporter.choose(False)
+    _logged(reporter, KeyError("a"))
+    assert not sent
+    reporter.choose(True)
+    assert error_reports.Reporter(tmp_path, url="u").enabled is True  # remembered
+    _logged(reporter, KeyError("a"))
+    _logged(reporter, KeyError("a"))  # the same fault again
+    _logged(reporter, NetworkError("choose a ROM"))  # not a bug
+    assert len(sent) == 1 and sent[0]["type"] == "KeyError"
+    assert any("test_error_reports.py" in line for line in sent[0]["trace"].splitlines())
+
+
+def test_a_report_carries_no_path_quote_value_or_source(tmp_path):
+    sent = []
+    reporter = error_reports.Reporter(tmp_path, url="u", send=lambda url, data: sent.append(data))
+    reporter.choose(True)
+    _logged(reporter, OSError("cannot read /Users/sam/My Games/Secret Quest.z64"))
+    _logged(reporter, ValueError("no function 'secretBoss' for sam@example.org at C:\\Users\\Sam Smith\\x"))
+    text = json.dumps(sent)
+    for private in ("sam", "Sam", "Secret", "secret", "raise error"):
+        assert private not in text, private
+    assert sent[0]["template"] == "job %s failed: %s"
+
+
+def test_without_an_address_there_is_nothing_to_ask(tmp_path):
+    assert error_reports.Reporter(tmp_path, url="").status()["available"] is False
+
+
+def test_the_choice_is_made_through_the_window(tmp_path):
+    home = tmp_path / "home"
+    (home / ".decomp").mkdir(parents=True)
+    net = RomNetwork(home / ".decomp" / "decomp.db", home)
+    mcp, _, security, _ = build(net, home / ".decomp", 6498, "sec")
+    client = TestClient(mcp.streamable_http_app(transport_security=security, host="127.0.0.1"),
+                        base_url="http://127.0.0.1:6498")
+    assert client.get("/api/error-reports").status_code == 401
+    client.headers["User-Agent"] = f"{window.TOKEN_AGENT}sec"
+    assert client.get("/api/error-reports").json()["enabled"] is None
+    answer = client.post("/api/error-reports", json={"enabled": True}, headers={"X-Decomp": "1"})
+    assert answer.json()["enabled"] is True
+    assert client.post("/api/error-reports", json={"enabled": "yes"}, headers={"X-Decomp": "1"}).status_code == 400

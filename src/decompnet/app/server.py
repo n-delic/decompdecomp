@@ -79,6 +79,8 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     build_id = (build_info.commit() or updates.installed().get("commit") or "")[:12]  # a branch install: the commit it came from
     manager = agents.Manager(net, home, mcp_url)
     jobs = Jobs(home / "logs" / "decomp.log")
+    from . import error_reports
+    reporter = error_reports.install(home, build_id)
     from .startup import StartupQueue
     startup = net.startup = StartupQueue(jobs.logger)
     from .project_activity import Activity
@@ -478,7 +480,7 @@ def build(net: RomNetwork, home: Path, port: int, secret: str, *, headless: bool
     # whose autopilot and with_project they use
     app = routes.App(net, mcp, home, port, secret, mcp_url, build_id, manager, jobs, settings, allowed_hosts,
                      guard, body, call, fail, ui_call=ui_call, fast_call=fast_call, live_call=live_call, stream_call=stream_call, control_call=control_call, updater=updates.Updater(before_restart, port, secret, restart_failed=on_stay),
-                     busy=busy, quit_app=quit_app, web_login=net.web_login, headless=headless, reader=reader)
+                     busy=busy, quit_app=quit_app, web_login=net.web_login, headless=headless, reader=reader, error_reports=reporter)
     from . import web_login
     web_login.register(app)
     for part in (pages, state, projects, repair_feedback, repository_sync, forks, setup, life, rooms, pairing, browser_bridge, data_directories):
