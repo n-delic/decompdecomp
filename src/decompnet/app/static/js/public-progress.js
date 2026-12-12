@@ -8,16 +8,18 @@ async function renderPublicProgress(slug = S.slug) {
   const info = await api(`/api/public-progress?slug=${encodeURIComponent(slug)}`);
   if (drawn !== publicProgressDrawn || slug !== S.slug) return;
   box.innerHTML = `<p class="small">Show this game's matched functions on your own public page. Anyone can open it. It gets their names and sizes, never assembly or unmatched functions. With a public GitHub repository each name links to its file; with no repository the C is published too; with a private one, neither.</p>
-    <label class="field"><span>Page address</span><input id="publicProgressUrl" type="url" value="${esc(info.url)}" placeholder="https://decompdecomp-progress.you.workers.dev"></label>
-    <label class="field"><span>Upload token</span><input id="publicProgressToken" type="password" autocomplete="off" placeholder="${info.has_token ? "Saved. Leave empty to keep it" : "The page's UPLOAD_TOKEN"}"><small>The address and token are shared by all your projects.</small></label>
+    <div class="row">${info.login ? `<span class="small">Signed in as <b>${esc(info.login)}</b></span><button class="ghost" type="button" id="publicProgressSignOut">Sign out</button>` : `<button class="primary" type="button" id="publicProgressSignIn">Sign in with GitHub</button>`}</div>
+    <p class="small muted">Your GitHub name is shown beside your games. No access to your repositories is asked for. Until the page's owner verifies your account, 10 functions go up a day.</p>
+    <p class="small" id="publicProgressCode" hidden></p>
+    <label class="field"><span>Page address</span><input id="publicProgressUrl" type="url" value="${esc(info.url)}"></label>
     <label class="check"><input type="checkbox" id="publicProgressOn" ${info.published ? "checked" : ""}><span><b>Publish this project</b> and keep it up to date while you work on it.</span></label>
     <label class="check"><input type="checkbox" id="publicProgressNames" ${info.names ? "checked" : ""}><span><b>Include function names</b> and their C or links. Off: totals only.</span></label>
-    <div class="row"><button class="primary" type="button" id="publicProgressPublish">Save and publish</button><button class="ghost" type="button" id="publicProgressSave">Save</button>${info.page ? `<button class="ghost" type="button" id="publicProgressRemove">Remove from the page</button><a class="link" href="${esc(info.page)}" target="_blank" rel="noopener">Open the page</a>` : ""}<button class="ghost" type="button" id="publicProgressStop" hidden>Stop</button></div>
+    <div class="row">${info.login ? `<button class="primary" type="button" id="publicProgressPublish">Save and publish</button>` : ""}<button class="ghost" type="button" id="publicProgressSave">Save</button>${info.page ? `<button class="ghost" type="button" id="publicProgressRemove">Remove from the page</button><a class="link" href="${esc(info.page)}" target="_blank" rel="noopener">Open the page</a>` : ""}<button class="ghost" type="button" id="publicProgressStop" hidden>Stop</button></div>
     <p class="small muted" role="status">${esc(info.last)}</p>
     <pre class="joblog" id="publicProgressLog" hidden></pre>`;
-  const buttons = ["publicProgressPublish", "publicProgressSave", "publicProgressRemove"].map($).filter(Boolean);
+  const buttons = ["publicProgressSignIn", "publicProgressSignOut", "publicProgressPublish", "publicProgressSave", "publicProgressRemove"].map($).filter(Boolean);
   const send = action => api("/api/public-progress", { method: "POST", body: {
-    slug, action, url: $("publicProgressUrl").value, token: $("publicProgressToken").value,
+    slug, action, url: $("publicProgressUrl").value,
     published: $("publicProgressOn").checked, names: $("publicProgressNames").checked } });
   const follow = async job => {
     box.dataset.busy = slug;
@@ -29,9 +31,15 @@ async function renderPublicProgress(slug = S.slug) {
       try { await api("/api/job/cancel", { method: "POST", body: { id: job } }); }
       catch (error) { stop.disabled = false; toast(esc(error.message), "err"); }
     };
-    try { await followJob(job, log, (_lines, state) => updateWorkProgress(log, state.progress), () => slug === S.slug); }
+    const seen = (_lines, state) => {
+      updateWorkProgress(log, state.progress);
+      const code = state.progress?.code, line = $("publicProgressCode");
+      line.hidden = !code;
+      if (code) line.innerHTML = `Enter <b class="mono">${esc(code)}</b> at <a class="link" href="https://github.com/login/device" target="_blank" rel="noopener">github.com/login/device</a>`;
+    };
+    try { await followJob(job, log, seen, () => slug === S.slug); }
     catch (error) { showJobError(log, error.message); }
-    finally { done(); stop.hidden = true; delete box.dataset.busy; }
+    finally { done(); stop.hidden = true; $("publicProgressCode").hidden = true; delete box.dataset.busy; }
   };
   const run = async (action, button) => {
     buttons.forEach(b => { b.disabled = true; });
@@ -49,7 +57,9 @@ async function renderPublicProgress(slug = S.slug) {
     finally { button.textContent = label; buttons.forEach(b => { b.disabled = false; }); }
   };
   $("publicProgressSave").onclick = event => run("save", event.currentTarget);
-  $("publicProgressPublish").onclick = event => { $("publicProgressOn").checked = true; run("publish", event.currentTarget); };
+  if ($("publicProgressSignIn")) $("publicProgressSignIn").onclick = event => run("signin", event.currentTarget);
+  if ($("publicProgressSignOut")) $("publicProgressSignOut").onclick = event => run("signout", event.currentTarget);
+  if ($("publicProgressPublish")) $("publicProgressPublish").onclick = event => { $("publicProgressOn").checked = true; run("publish", event.currentTarget); };
   if ($("publicProgressRemove")) $("publicProgressRemove").onclick = event => run("remove", event.currentTarget);
   if (info.job) await follow(info.job);
 }

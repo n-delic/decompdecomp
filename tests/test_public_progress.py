@@ -30,7 +30,8 @@ def test_only_changes_are_sent_and_lost_matches_come_down(tmp_path, monkeypatch)
                                                                 dict(functions)))
     monkeypatch.setattr(public_progress, "repository", lambda *a: {"kind": "none"})
     monkeypatch.setattr(public_progress, "_folders", lambda *a: [])
-    public_progress.configure(tmp_path, "g", url="https://x.test", token="t", published=True)
+    public_progress.configure(tmp_path, "g", url="https://x.test", published=True)
+    _signed_in(tmp_path)
     sent = []
     def post(url, token, data):
         sent.append(data)
@@ -42,7 +43,7 @@ def test_only_changes_are_sent_and_lost_matches_come_down(tmp_path, monkeypatch)
     functions["k2"] = {**functions["k2"], "size": 8}
     run()
     assert [f["key"] for f in sent[0]["upsert"]] == ["k2"] and sent[0]["remove"] == ["k1"]
-    assert "t" not in public_progress.status(tmp_path, "g").values()  # the token never reaches the page
+    assert "s3cret" not in public_progress.status(tmp_path, "g").values()  # the session never reaches the page
 
 
 def test_a_pushed_file_of_a_public_repository_gets_a_link(tmp_path):
@@ -65,16 +66,42 @@ def test_a_pushed_file_of_a_public_repository_gets_a_link(tmp_path):
     assert public_progress.repository([tmp_path / "none"]) == {"kind": "none"}
 
 
-def test_the_token_is_kept_and_the_address_checked(tmp_path):
-    import pytest
+def _signed_in(home):
+    public_progress.sign_in(home, lambda line: None, config={"client_id": "c"}, wait=lambda s: None,
+                            github=lambda url, form: {"user_code": "AB", "device_code": "d", "access_token": "gh"},
+                            post=lambda url, session, data: {"session": "s3cret", "login": "me"})
 
-    from decompnet.network import NetworkError
 
-    public_progress.configure(tmp_path, "g", url="https://x.test/", token="secret")
-    public_progress.configure(tmp_path, "g", url="https://x.test", token="", published=True)
-    assert json.loads((tmp_path / "public-progress.json").read_text())["token"] == "secret"
-    with pytest.raises(NetworkError):
-        public_progress.configure(tmp_path, "g", url="ftp://x")
+def test_signing_in_keeps_the_pages_session_and_drops_it_for_another_page(tmp_path):
+    public_progress.configure(tmp_path, "g", url="https://x.test")
+    _signed_in(tmp_path)
+    saved = (tmp_path / "public-progress.json").read_text()
+    assert "s3cret" in saved and '"gh"' not in saved  # GitHub's token isn't kept
+    assert public_progress.status(tmp_path, "g")["login"] == "me"
+    public_progress.configure(tmp_path, "g", url="https://other.test")
+    assert public_progress.status(tmp_path, "g")["login"] == ""
+
+
+def test_todays_limit_leaves_the_rest_for_later(tmp_path, monkeypatch):
+    net, _ = _net(tmp_path)
+    functions = {f"k{i}": {"key": f"k{i}", "name": f"f{i}", "size": 4, "link": "", "code": ""} for i in range(90)}
+    monkeypatch.setattr(public_progress, "collect", lambda *a: ({"title": "G"}, dict(functions)))
+    monkeypatch.setattr(public_progress, "repository", lambda *a: {"kind": "none"})
+    monkeypatch.setattr(public_progress, "_folders", lambda *a: [])
+    public_progress.configure(tmp_path, "g", published=True)
+    _signed_in(tmp_path)
+    sent = []
+
+    def post(url, session, data):
+        sent.append(data)
+        return {"accepted": min(10, len(data["upsert"]))}
+
+    result = public_progress.publish(net, tmp_path, "g", lambda line: None, post=post)
+    assert result["published"] == 10 and result["limited"]
+    assert [len(d["upsert"]) for d in sent] == [40, 0] and sent[-1]["done"]
+    sent.clear()
+    public_progress.publish(net, tmp_path, "g", lambda line: None, post=post)
+    assert sent[0]["upsert"][0]["key"] == "k10"  # carries on where it stopped
 
 
 def test_a_real_projects_matches_are_collected(tmp_path):

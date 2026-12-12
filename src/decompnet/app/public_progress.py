@@ -1,7 +1,8 @@
 """A project's matched functions on the owner's public progress page, for the projects they chose.
 
-The page is a Cloudflare Worker of the owner's own: its address and upload token are typed into the app, and nothing
-is sent until a project is published. Only matched functions go: name and size (no name for "numbers only"), never
+The page is a Cloudflare Worker (decompile.wtf, or your own). You sign in to it with GitHub (the device flow: a code
+entered on github.com; no access to your repositories is asked for), and nothing is sent until a project is published.
+An account the page's owner hasn't verified may send a few functions a day; the rest go up on later days. Only matched functions go: name and size (no name for "numbers only"), never
 assembly or unmatched functions. A function links to its file when the project's GitHub repository is public and the
 file is pushed; a project with no repository sends the C; a private one, or one hosted elsewhere, sends neither.
 
@@ -14,17 +15,20 @@ import json
 import re
 import subprocess
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from ..hostenv import NO_WINDOW
 from ..https import ssl_context
 from ..network import SET_ASIDE, NetworkError
 from . import saves
 
+ADDRESS = "https://decompile.wtf"
+DEVICE_PAGE = "https://github.com/login/device"
 BATCH = 40  # functions a request: the Worker's limit
 BATCH_BYTES = 700_000
 CODE_BYTES = 100_000
@@ -53,8 +57,9 @@ def _write(path: Path, data: dict) -> None:
 
 def settings(home: Path) -> dict:
     data = _read(Path(home) / "public-progress.json")
-    data.setdefault("url", "")
-    data.setdefault("token", "")
+    data["url"] = data.get("url") or ADDRESS
+    data.setdefault("session", "")
+    data.setdefault("login", "")
     data.setdefault("projects", {})
     return data
 
@@ -63,12 +68,12 @@ def status(home: Path, slug: str) -> dict:
     """What the project's card shows. Never the token."""
     data = settings(home)
     project = data["projects"].get(slug, {})
-    return {"url": data["url"], "has_token": bool(data["token"]), "published": bool(project.get("published")),
+    return {"url": data["url"], "login": data["login"] if data["session"] else "", "published": bool(project.get("published")),
             "names": project.get("names", True), "page": f"{data['url']}/g/{project['id']}" if project.get("id") else "",
             "last": project.get("last", "")}
 
 
-def configure(home: Path, slug: str, *, url: str | None = None, token: str | None = None,
+def configure(home: Path, slug: str, *, url: str | None = None,
               published: bool | None = None, names: bool | None = None) -> None:
     with _lock:
         data = settings(home)
@@ -76,9 +81,9 @@ def configure(home: Path, slug: str, *, url: str | None = None, token: str | Non
             url = url.strip().rstrip("/")
             if url and not re.match(r"https://[^/\s]+$|http://(127\.0\.0\.1|localhost)(:\d+)?$", url):
                 raise NetworkError("Enter the page's address, like https://decompdecomp-progress.you.workers.dev")
-            data["url"] = url
-        if token:  # an empty box keeps the saved one
-            data["token"] = token.strip()
+            if (url or ADDRESS) != data["url"]:  # a session is one page's: never sent to another
+                data["session"] = data["login"] = ""
+            data["url"] = url or ADDRESS
         project = data["projects"].setdefault(slug, {"id": uuid.uuid4().hex})
         if published is not None:
             project["published"] = bool(published)
@@ -191,17 +196,90 @@ def collect(net, slug: str, names: bool, repo: dict) -> tuple[dict, dict[str, di
     return game, functions
 
 
-def _post(url: str, token: str, data: dict) -> None:
-    request = urllib.request.Request(url, data=json.dumps(data).encode(), method="POST", headers={
-        "Content-Type": "application/json", "Authorization": f"Bearer {token}", "User-Agent": "decompdecomp"})
+def _ask(request: urllib.request.Request, who: str) -> dict:
     try:
-        with urllib.request.urlopen(request, timeout=30, context=ssl_context()):
-            pass
+        with urllib.request.urlopen(request, timeout=30, context=ssl_context()) as response:
+            body = response.read()
     except urllib.error.HTTPError as error:
-        why = "the upload token is wrong" if error.code == 401 else f"it answered {error.code}"
-        raise NetworkError(f"The progress page refused the upload: {why}.") from error
+        said = error.read(200).decode("utf-8", "replace").strip()
+        raise NetworkError(f"{who} refused: {said or error.code}.") from error
     except OSError as error:
-        raise NetworkError(f"Could not reach the progress page: {error}") from error
+        raise NetworkError(f"Could not reach {who.lower()}: {error}") from error
+    try:
+        data = json.loads(body) if body else {}
+    except ValueError as error:
+        raise NetworkError(f"{who} gave an answer that isn't JSON. Is the address right?") from error
+    return data if isinstance(data, dict) else {}
+
+
+def _post(url: str, session: str, data: dict) -> dict:
+    headers = {"Content-Type": "application/json", "User-Agent": "decompdecomp"}
+    if session:
+        headers["Authorization"] = f"Bearer {session}"
+    return _ask(urllib.request.Request(url, data=json.dumps(data).encode(), method="POST", headers=headers),
+                "The progress page")
+
+
+def _github(url: str, form: dict) -> dict:
+    return _ask(urllib.request.Request(url, data=urlencode(form).encode(), method="POST", headers={
+        "Accept": "application/json", "User-Agent": "decompdecomp"}), "GitHub")
+
+
+def sign_in(home: Path, log, *, post=_post, github=_github, config=None, wait=time.sleep) -> dict:
+    """GitHub's device flow, then the page's own session. No scope is asked for: the page only learns who you are,
+    and GitHub's token isn't kept here either."""
+    url = settings(home)["url"]
+    if config is None:
+        config = _ask(urllib.request.Request(url + "/api/config", headers={"User-Agent": "decompdecomp"}),
+                      "The progress page")
+    client = config.get("client_id")
+    if not client:
+        raise NetworkError("Sign-in isn't set up on that page yet.")
+    started = github("https://github.com/login/device/code", {"client_id": client, "scope": ""})
+    code, device = started.get("user_code"), started.get("device_code")
+    if not (code and device):
+        raise NetworkError("GitHub didn't start the sign-in. Try again later.")
+    log(f"Enter {code} at {DEVICE_PAGE}")
+    interval = max(1, int(started.get("interval") or 5))
+    for _ in range(int(started.get("expires_in") or 900) // interval):
+        check = getattr(log, "check_cancel", None)
+        if check:
+            check()
+        report = getattr(log, "progress", None)
+        if report:
+            report({"phase": "Waiting for you to approve on GitHub", "code": code})
+        wait(interval)
+        answer = github("https://github.com/login/oauth/access_token", {
+            "client_id": client, "device_code": device,
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+        if token := answer.get("access_token"):
+            session = post(url + "/api/session", "", {"access_token": token})
+            if not session.get("session"):
+                raise NetworkError("The progress page didn't sign you in. Try again.")
+            with _lock:
+                data = settings(home)
+                data.update(url=url, session=session["session"], login=str(session.get("login") or ""))
+                _write(Path(home) / "public-progress.json", data)
+            log(f"Signed in as {session.get('login')}.")
+            return {"login": session.get("login")}
+        if answer.get("error") == "slow_down":
+            interval += 5
+        elif answer.get("error") != "authorization_pending":
+            raise NetworkError("The sign-in was declined or ran out. Try again.")
+    raise NetworkError("The sign-in ran out. Try again.")
+
+
+def sign_out(home: Path, *, post=_post) -> None:
+    data = settings(home)
+    if data["session"]:
+        try:
+            post(data["url"] + "/api/signout", data["session"], {})
+        except NetworkError:
+            pass  # forgotten here either way
+    with _lock:
+        data = settings(home)
+        data["session"] = data["login"] = ""
+        _write(Path(home) / "public-progress.json", data)
 
 
 def _batches(changed: list[dict], gone: list[str]):
@@ -221,8 +299,8 @@ def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public
     """Bring the page up to date with the project. Stopping keeps what was sent; the next run goes on."""
     data = settings(home)
     project = data["projects"].get(slug, {})
-    if not (data["url"] and data["token"] and project.get("published")):
-        raise NetworkError("Enter the page's address and upload token, and publish this project, first.")
+    if not (data["session"] and project.get("published")):
+        raise NetworkError("Sign in with GitHub and publish this project first.")
     proj = net._project(slug)
     log("Checking the project's repository…")
     repo = repository(_folders(net, proj, net.cfg(proj)), is_public)
@@ -237,22 +315,40 @@ def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public
     gone = [k for k in sent if k not in functions]
     total, done = len(changed) + len(gone), 0
     log(f"{len(changed)} new or changed matches to send, {len(gone)} to take down.")
-    batches = list(_batches(changed, gone))
+    batches, limited, finished = list(_batches(changed, gone)), False, False
     for i, (upsert, remove) in enumerate(batches):
         _progress(log, done, total)
-        post(data["url"] + "/api/sync", data["token"],
-             {"game": game, "upsert": upsert, "remove": remove, "done": i == len(batches) - 1})
-        sent.update({f["key"]: digests[f["key"]] for f in upsert})
+        last = i == len(batches) - 1
+        answer = post(data["url"] + "/api/sync", data["session"],
+                      {"game": game, "upsert": upsert, "remove": remove, "done": last}) or {}
+        taken = upsert[:int(answer.get("accepted", len(upsert)))]
+        sent.update({f["key"]: digests[f["key"]] for f in taken})
         for key in remove:
             sent.pop(key, None)
-        done += len(upsert) + len(remove)
+        done += len(taken) + len(remove)
         _write(sent_path, {"url": data["url"], "functions": sent})
+        finished = last
+        if len(taken) < len(upsert):
+            limited = True
+            break
+    if limited:  # today's allowance is used up: still take down what stopped matching, and have the page count
+        rest = [k for k in gone if k in sent]
+        if rest or not finished:
+            for _, remove in _batches([], rest):
+                post(data["url"] + "/api/sync", data["session"],
+                     {"game": game, "upsert": [], "remove": remove, "done": True})
+                for key in remove:
+                    sent.pop(key, None)
+                _write(sent_path, {"url": data["url"], "functions": sent})
+        log("Today's limit is reached: the rest go up on later days, until the page's owner verifies your account.")
     _progress(log, done, total)
     with _lock:
         data = settings(home)
-        data["projects"][slug]["last"] = f"{len(functions)} matched functions published"
+        published = sum(1 for k in functions if sent.get(k) == digests[k])
+        data["projects"][slug]["last"] = (f"{published} of {len(functions)} matched functions published: today's limit is "
+                                          "reached" if limited else f"{published} matched functions published")
         _write(Path(home) / "public-progress.json", data)
-    return {"matched": len(functions), "sent": total, "repository": repo["kind"]}
+    return {"matched": len(functions), "published": published, "limited": limited, "repository": repo["kind"]}
 
 
 def _progress(log, done: int, total: int) -> None:
@@ -268,9 +364,9 @@ def remove(home: Path, slug: str, log=print, *, post=_post) -> dict:
     """Take the game and everything of it off the page, and stop publishing it."""
     data = settings(home)
     project = data["projects"].get(slug)
-    if not project or not data["url"]:
-        raise NetworkError("This project isn't on the page.")
-    post(data["url"] + "/api/remove", data["token"], {"id": project["id"]})
+    if not project or not data["session"]:
+        raise NetworkError("Sign in with GitHub first, to take a game of yours off the page.")
+    post(data["url"] + "/api/remove", data["session"], {"id": project["id"]})
     (Path(home) / "public-progress" / f"{project['id']}.json").unlink(missing_ok=True)
     configure(home, slug, published=False)
     log("Removed from the page.")
@@ -285,7 +381,7 @@ def start_automatic(net, home: Path, jobs, stop: threading.Event) -> None:
         while not stop.wait(EVERY_SECONDS):
             data = settings(home)
             for slug, project in data["projects"].items():
-                if project.get("published") and data["token"] and active(net, slug) \
+                if project.get("published") and data["session"] and active(net, slug) \
                         and not jobs.active({"public-progress"}, slug):
                     try:
                         jobs.start("public-progress", lambda log, slug=slug: publish(net, home, slug, log),

@@ -30,8 +30,13 @@ def register(app: App) -> None:
                 action = data.get("action") if request.method == "POST" else None
                 if action == "save":
                     public_progress.configure(app.home, slug, url=str(data.get("url", "")),
-                                              token=str(data.get("token", "")), published=bool(data.get("published")),
+                                              published=bool(data.get("published")),
                                               names=bool(data.get("names")))
+                elif action == "signout":
+                    public_progress.sign_out(app.home)
+                elif action == "signin" and not app.jobs.active({"public-progress"}, slug):
+                    app.jobs.start("public-progress", lambda log: public_progress.sign_in(app.home, log), project=slug,
+                                   cancel_message="Sign-in stopped.")
                 elif action in ("publish", "remove") and not app.jobs.active({"public-progress"}, slug):
                     work = public_progress.publish if action == "publish" else public_progress.remove
                     app.jobs.start("public-progress", lambda log: work(app.net, app.home, slug, log)
