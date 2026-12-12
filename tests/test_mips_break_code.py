@@ -61,3 +61,50 @@ def test_the_repair_gives_a_breakpoint_the_targets_code():
     (family, rewritten), = repair.variants(source, "f", "mips", "jal x\nbreak 1\nnop\n")
     assert family == "mips_break_code" and "__builtin_mips_debug_break_1();" in rewritten
     assert repair.variants(source, "f", "mips", "break 9\n") == []
+
+
+SN_IDS = ("sn-n64-281", "sn-n64-272-0001", "sn-n64-272-0001-as0004", "sn-n64-272-0004", "sn-n64-272-0006")
+PAIR = "void f(int *p) { *p = 1; __builtin_mips_debug_break_1(); *p = 2; __builtin_mips_debug_break_1_7(); }"
+
+
+def test_asn64_spells_each_code_as_the_whole_field():
+    """ASN64 reads `break N` as the 20-bit code: `break 1, 7` (0x000101CD) is `break 1031`, `break 1` is `break 1024`."""
+    from decompnet.consoles.n64 import sn64_intrinsics
+    full = sn64_intrinsics.header()
+    assert '#define __builtin_mips_debug_break_1() __asm__ volatile("break 1024"' in full
+    assert '#define __builtin_mips_debug_break_1_7() __asm__ volatile("break 1031"' in full
+    assert '#define __builtin_mips_debug_break() __asm__ volatile("break 9216"' in full
+    assert full.index("break 9216") < full.index("break 9\"")  # its guard keeps the GNU as spelling out
+    used = sn64_intrinsics.header_for(PAIR)
+    assert '"break 1031"' in used and '"break 1024"' in used and "__builtin_mips_debug_break()" not in used
+    assert "__builtin_mips_debug_break_31_7()" in full and "__builtin_mips_debug_break_1_8()" not in full
+
+
+def test_gnu_as_26_gets_no_two_field_macros():
+    """The KMC pack's GNU as 2.6 refuses `break 1,7`, so its header names no pair of fields."""
+    assert "__builtin_mips_debug_break_1_7" not in mips_debug_break.header()
+    assert mips_debug_break.header_for("void f(void) { __builtin_mips_debug_break_1_7(); }") == ""
+
+
+def test_sn_toolchains_carry_the_asn64_spelling():
+    for tid in SN_IDS:
+        assert toolchains.get(tid).intrinsics == "decompnet.consoles.n64.sn64_intrinsics", tid
+
+
+def test_pair_callers_are_c():
+    check_source(PAIR)
+
+
+@pytest.mark.parametrize("tid", SN_IDS)
+def test_asn64_assembles_both_fields(tmp_path, tid):
+    if toolchains.installed(tid) is None or toolchains.installed("wibo") is None:
+        pytest.skip(f"needs installed {tid}")
+    cfg = compiler_config(tmp_path, {"compiler": {"toolchain": tid,
+                                                  "flags": ["-G0", "-mips3", "-O2", "-mgas", "-meb", "-mhard-float"]}})
+    result = compile_source(cfg, "", PAIR + "\nvoid g(void) { __builtin_mips_debug_break(); }")
+    assert result.ok, result.log
+    code = extract_function(result.obj, "f").code
+    words = struct.unpack(">" + "I" * (len(code) // 4), code)
+    assert words.count(0x0001000D) == 1 and words.count(0x000101CD) == 1  # `break 1` and `break 1, 7`
+    code = extract_function(result.obj, "g").code
+    assert 0x0009000D in struct.unpack(">" + "I" * (len(code) // 4), code)  # the library's `break 9`

@@ -16,8 +16,8 @@ from dataclasses import dataclass
 
 from . import _library, _rust
 
-CONTEXT = ('source', 'name', 'header', 'arch', 'asm', 'flags', 'words', 'callees', 'tables')
-OPTIONAL = ('words', 'callees', 'tables')
+CONTEXT = ('source', 'name', 'header', 'arch', 'asm', 'flags', 'words', 'callees', 'tables', 'rows')
+OPTIONAL = ('words', 'callees', 'tables', 'rows')  # as the library's registry.rs lists them
 LANES = ('draft', 'beam', 'local')
 DEFAULT_ORDER = 1000
 
