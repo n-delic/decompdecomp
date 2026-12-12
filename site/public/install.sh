@@ -84,7 +84,14 @@ command -v curl >/dev/null || fail "curl is required"
 CHANNEL=release BRANCH="" COMMIT="" SPEC="" SRC_DIR=""
 case "$SOURCE" in
   release)
-    SPEC="decompnet @ ${DECOMP_WHEEL:-https://github.com/$REPO/archive/refs/tags/v${VERSION}.tar.gz}" ;;
+    # #6147: releases are dated tags (v2026-Dec-9th), so VERSION's own tag may not exist: install the newest release,
+    # and fall back to VERSION's tag only when GitHub can't name one.
+    TAG=""
+    if [ -z "${DECOMP_WHEEL:-}" ]; then
+      TAG="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
+             | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1 || true)"
+    fi
+    SPEC="decompnet @ ${DECOMP_WHEEL:-https://github.com/$REPO/archive/refs/tags/${TAG:-v${VERSION}}.tar.gz}" ;;
   branch:*)
     CHANNEL=branch BRANCH="${SOURCE#branch:}"
     [ -n "$BRANCH" ] || fail "--source branch:<name> needs a branch name" ;;
