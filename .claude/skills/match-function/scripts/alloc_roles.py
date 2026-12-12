@@ -30,6 +30,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from difflib import SequenceMatcher
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -98,34 +99,57 @@ def _registers(text):
     return out
 
 
-def role_votes(asm, insns, disposition, rows):
-    """{pseudo: Counter(target register name)} from the -dp assembly, the lreg insns and the judge's rows."""
-    ours = [(row[2], row[1]) for row in rows if row[2]]
+def _instruction_shape(instruction):
+    opcode, _, operands = instruction.strip().partition(" ")
+    registers = tuple(_registers(operands))
+    if opcode == "sll" and registers == ("zero", "zero"):
+        return "nop", ()
+    if opcode in ("beq", "bne", "beql", "bnel") and len(registers) == 2 and "zero" in registers:
+        if registers[0] == registers[1]:
+            return opcode, registers
+        zero_branch = {"beq": "beqz", "bne": "bnez", "beql": "beqzl", "bnel": "bnezl"}
+        return zero_branch[opcode], tuple(reg for reg in registers if reg != "zero")
+    if opcode in ("addu", "or") and len(registers) == 3 and "zero" in registers[1:]:
+        source = next((reg for reg in registers[1:] if reg != "zero"), "zero")
+        return "move", (registers[0], source)
+    if opcode in ("addiu", "ori") and len(registers) == 2 and registers[1] == "zero":
+        return "li", registers[:1]
+    return opcode, registers
+
+
+def role_votes(asm, insns, disposition, rows, function=None):
+    """Count target register roles after aligning compiler and assembled instructions."""
+    if function:
+        label = re.search(rf"^[ \t]*{re.escape(function)}:[ \t]*$", asm, re.M)
+        if label:
+            asm = asm[label.end():]
+            end = re.search(rf"^[ \t]*\.end[ \t]+{re.escape(function)}(?:\s|$)", asm, re.M)
+            if end:
+                asm = asm[:end.start()]
     lines = []
     for line in asm.splitlines():
-        mm = re.match(r'\s+([a-z][a-z.0-9]*)\s+([^#\n]*?)\s*(?:#[^#\n]*)?#\s+(\d+) ', line)
-        if mm:
-            lines.append((mm[2], int(mm[3])))
-    votes, at = collections.defaultdict(collections.Counter), 0
-    for operands, uid in lines:
-        hard = set(_registers(operands))
-        if not hard:
-            continue
-        for k in range(at, min(at + 12, len(ours))):
-            mine = set(_registers(ours[k][0])) - {'at'}
-            if mine and mine <= hard | {'zero'} and hard - {'zero'} <= mine | {'zero'}:
-                at = k + 1
-                target = ours[k][1]
-                if target and uid in insns:
-                    a, b = _registers(ours[k][0]), _registers(target)
-                    if len(a) == len(b):
-                        pseudos = {p for p in insns[uid] if p >= FIRST_PSEUDO}
-                        for o, t in zip(a, b):
-                            owners = [p for p in pseudos if disposition.get(p) is not None and disposition[p] < 32
-                                      and NAMES[disposition[p]] == o]
-                            if len(owners) == 1:
-                                votes[owners[0]][t] += 1
-                break
+        match = re.match(r"\s+([a-z][a-z.0-9]*)\b\s*([^#]*)(?:#\s*(\d+)\s.*)?$", line)
+        if match:
+            shape = _instruction_shape(f"{match[1]} {match[2]}")
+            uid = int(match[3]) if match[3] else None
+            lines.append((shape, uid))
+    ours = [(_instruction_shape(row[2]), row[1]) for row in rows if row[2]]
+    matcher = SequenceMatcher(None, [shape for shape, _ in lines], [shape for shape, _ in ours], autojunk=False)
+    votes = collections.defaultdict(collections.Counter)
+    for left, right, size in matcher.get_matching_blocks():
+        for offset in range(size):
+            (opcode, candidate_regs), uid = lines[left + offset]
+            target = ours[right + offset][1]
+            if uid not in insns or not target:
+                continue
+            target_op, target_regs = _instruction_shape(target)
+            if opcode != target_op or len(candidate_regs) != len(target_regs):
+                continue
+            pseudos = {p for p in insns[uid] if p >= FIRST_PSEUDO and 0 <= disposition.get(p, -1) < len(NAMES)}
+            for candidate_reg, target_reg in zip(candidate_regs, target_regs):
+                owners = [p for p in pseudos if NAMES[disposition[p]] == candidate_reg]
+                if len(owners) == 1 and target_reg in NAMES:
+                    votes[owners[0]][target_reg] += 1
     return votes
 
 
@@ -197,7 +221,7 @@ def main(argv=None):
     usage, insns = parse_lreg(lreg)
     disposition, conflicts, prefs = parse_greg(greg)
     prio = {p: priority(*usage.get(p, (0, 1))) for p in conflicts}
-    votes = role_votes(asm, insns, disposition, rows)
+    votes = role_votes(asm, insns, disposition, rows, function=args.function)
     want = targets(votes, conflicts)
     replay = simulate(prio, conflicts, prefs)
     agree = sum(1 for p in conflicts if replay.get(p) == disposition.get(p))

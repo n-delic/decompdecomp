@@ -55,6 +55,24 @@ def test_votes_pair_the_assembly_lines_with_the_rows():
     assert roles.targets(votes, conflicts) == {85: 3, 72: 4, 73: 5}
 
 
+
+def test_votes_resume_after_assembler_expansion_and_skip_other_functions():
+    roles = _module()
+    asm = (
+        "other:\n\taddu\t$4,$3,$5 # 1 addsi3_internal\n\t.end other\n"
+        "draw:\n\taddiu\t$7,$0,32 # 9 movsi_internal\n"
+        + "\tnop\n" * 15
+        + "\taddu\t$4,$3,$5 # 10 addsi3_internal\n\t.end draw\n"
+    )
+    rows = [(" ", "li $a3, 0x20", "li $a3, 0x20")]
+    rows.extend([(" ", "nop", "nop")] * 15)
+    rows.extend([(">", "", "nop")] * 16)
+    rows.append(("r", "addu $v1, $a0, $a1", "addu $a0, $v1, $a1"))
+    votes = roles.role_votes(asm, {1: [86], 10: [85, 72, 73]}, {86: 4, 85: 4, 72: 3, 73: 5}, rows, function="draw")
+    assert 86 not in votes
+    assert votes[85] == {"v1": 1}
+    assert votes[72] == {"a0": 1}
+
 def test_the_what_if_names_the_priority_that_moves_a_pseudo():
     roles = _module()
     usage, _ = roles.parse_lreg(LREG)
