@@ -28,7 +28,7 @@ from pathlib import Path
 from .. import __version__
 from ..https import ssl_context
 
-URL = ""  # the deployed Worker's /report address
+URL = "https://errors.decompile.wtf/report"  # the deployed Worker (its own repository, private)
 PER_RUN = 20  # different errors sent in one run, at most: a fault in a loop stays one report
 # Errors that say what the user should do, not that the app is broken (by class name, subclasses included).
 EXPECTED = {"NetworkError", "RomError", "ToolchainError", "KeyboardInterrupt", "SystemExit", "CancelledError"}

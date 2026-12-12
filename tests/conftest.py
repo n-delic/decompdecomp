@@ -22,6 +22,7 @@ os.environ["DECOMP_HOME"] = tempfile.mkdtemp(prefix="decomp-tests-")
 # never runs one (agents.detect)
 os.environ["DECOMP_DETECT_AGENTS"] = "off"
 os.environ["DECOMP_AUTO_TOOLS"] = "off"  # no test downloads a tool (permute.ensure_available)
+os.environ["DECOMP_ERROR_REPORTS_URL"] = ""  # no test sends a crash report
 os.environ["DECOMP_RT64_AUTOBUILD"] = "0"  # nor builds the RT64 adapter in the background
 # nor runs a game in the installed mupenRE: an N64 import does (consoles/n64/code.py, looking for code loaded at run time),
 # and with 16 workers a dozen emulators booted the demo ROM at once and outlived their tests. The tests of the real
