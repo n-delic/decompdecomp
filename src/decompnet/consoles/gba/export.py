@@ -1,9 +1,10 @@
 """Export a Game Boy Advance project as a rebuildable source tree: the base for ports and mods.
 
 Like export.py for MIPS games: luvdis's assembly (with the project's names) for everything not decompiled yet, the
-matched functions as C built with agbcc, and a linker script that puts every piece at its address in the ROM. The
-build links it with the Arm GNU toolchain and checks the result against your copy, byte for byte. The assembly is
-made from the game, so it stays out of git: build.py regenerates it from your copy with luvdis.
+matched functions as C built with agbcc (or each one's own compiler: old_agbcc), and a linker script that puts every
+piece at its address in the ROM. The build links it with the Arm GNU toolchain and checks the result against your
+copy, byte for byte. The assembly is made from the game, so it stays out of git: build.py regenerates it from your
+copy with luvdis.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from ...arch import arm
 from ...limits import capped
+from ...project import compiler_for
 from ...rom.symbols import AUTO_NAME
 from .split import BASE
 
@@ -55,6 +57,8 @@ def export_gba(net, slug: str, out: Path, log=print) -> dict:
         src.parent.mkdir(exist_ok=True)
         src.write_text(f'#include "common.h"\n\n{row["matched_source"].strip()}\n', encoding="utf-8")
         f["c"] = src.relative_to(out).as_posix()
+        if (own := compiler_for(cfg, row["vram"])) != cfg["compiler"]:
+            f["compiler"] = own  # a function or range given another compiler (old_agbcc) or flags: built with them
 
     names = {f["name"] for f in functions}
     symbols = {s.name: s.address for s in syms.by_name.values() if s.name not in names and not AUTO_NAME.match(s.name)}

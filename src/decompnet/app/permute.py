@@ -63,7 +63,7 @@ HOLD_SPARE_SECONDS = 120  # a turn's hold on a function lasts this much longer t
 _EOF = object()
 # decomp-permuter's weights per compiler (its default_weights.toml), by the start of a toolchain's id
 FAMILIES = (("ido", "ido"), ("gcc", "gcc"), ("ee-gcc", "gcc"), ("psp-gcc", "gcc"), ("ps3", "gcc"), ("agbcc", "gcc"),
-            ("mwc", "mwcc"))
+            ("old_agbcc", "gcc"), ("mwc", "mwcc"))
 
 
 def weight_family(cfg: dict, vram: int | None, fork: bool) -> str:
