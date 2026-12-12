@@ -144,6 +144,7 @@ def test_the_map_is_in_address_order_and_names_only_published_matches(tmp_path):
     assert [r[3] for r in rows] == ["done", "asm", "todo", "sdk"] and rows[0][6] == key and rows[2][6] == ""
     assert [r[3] for r in public_progress.function_rows(net, "g", set(), False)["rows"]] == ["", "", "", ""]
     assert public_progress.global_rows(net, "g", False)["rows"] == []
+    assert public_progress._count_globals(net, net._project("g")) == 0
 
 
 def test_the_header_chips_follow_the_apps():

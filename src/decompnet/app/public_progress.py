@@ -175,6 +175,17 @@ def about(net, slug: str) -> dict:
     return {k: str(v)[:120] for k, v in out.items() if v}
 
 
+def _count_globals(net, proj) -> int:
+    from .globals_view import _GLOBALS_WHERE
+
+    if getattr(net, "fork_slug", None) and net.fork_slug(proj["slug"]):
+        return 0  # globals_list lists none for a project-mode game
+    try:
+        return int(net.project_store(proj["id"]).one(f"SELECT COUNT(*) AS n {_GLOBALS_WHERE}", proj["id"])["n"])
+    except Exception:  # a project with no globals table: the tab shows none
+        return 0
+
+
 def collect(net, slug: str, names: bool, repo: dict) -> tuple[dict, dict[str, dict]]:
     """The game's totals and its matched functions by key."""
     proj = net._project(slug)
@@ -204,7 +215,10 @@ def collect(net, slug: str, names: bool, repo: dict) -> tuple[dict, dict[str, di
         if len(source.encode()) <= CODE_BYTES:
             entry["code"] = source
         functions[entry["key"]] = entry
-    game = {"about": about(net, slug), "title": str(proj["name"])[:200], "platform": str(cfg.get("platform") or "")[:40],
+    chips = about(net, slug)
+    if names:
+        chips["globals"] = _count_globals(net, proj)
+    game = {"about": chips, "title": str(proj["name"])[:200], "platform": str(cfg.get("platform") or "")[:40],
             "repo": repo.get("url", ""), "functions": totals["n"], "bytes": totals["bytes"]}
     return game, functions
 
@@ -244,7 +258,7 @@ def function_rows(net, slug: str, published: set[str], names: bool) -> dict:
 
 
 def global_rows(net, slug: str, names: bool) -> dict:
-    """The Globals tab's columns that say what a global is called and where: never its value."""
+    """The Globals tab's columns: name, address, type, size, kind and description; never its value."""
     from .globals_view import globals_list
 
     if not names:
@@ -254,7 +268,8 @@ def global_rows(net, slug: str, names: bool) -> dict:
     aside = {address for address, _ in listed.get("aside", [])}
     return {"reason": listed.get("reason", ""), "rows": [
         [r[at["address"]], r[at["name"]], r[at["original"]], r[at["type"]], r[at["size"]], r[at["kind"]],
-         int(r[at["polished"]]), int(r[at["address"]] in aside)] for r in listed["rows"][:MAP_ROWS]]}
+         int(r[at["polished"]]), int(r[at["address"]] in aside), r[at["description"]]]
+        for r in listed["rows"][:MAP_ROWS]]}
 
 
 def details(net, slug: str, published: set[str], names: bool) -> dict[str, str]:
