@@ -92,6 +92,8 @@ One line each. Detail is in `docs/learnings/` (`python tools/learnings.py search
   offset).
 - **A strided table:** one record array (`Row t[]`), not parallel byte tables.
 - **`slti` versus `sltiu`:** signed versus unsigned compare; fix the type.
+- **An extra `andi rX, rY, 0x1f` feeding `sllv`/`srlv`/`srav`:** a masked shift count (`x << (n & 31)`); MIPS shifts read
+  only five bits, so drop the mask (`shift_count_mask_drop`; docs/learnings/finding/mips-shift-count-mask-is-an-extra-andi.md).
 - **Wrong global types and stale offsets in a saved best** are real source errors: fix them, the score may rise first.
 - **A twin matched already:** adapt its C, then re-read every constant and callee in yours.
 - **Known library code (zlib, libultra, libmus, libgcc):** write it from its reference source, then adjust.
