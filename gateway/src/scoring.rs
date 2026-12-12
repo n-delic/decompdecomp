@@ -1,6 +1,6 @@
 //! Architecture-agnostic instruction diffing and scoring (`scoring-diff` subcommand).
 //!
-//! Mirrors `decompnet.scoring._diff` (SCORE_VERSION = 5) over stdin/stdout JSON so
+//! Mirrors `decompnet.scoring._diff` (SCORE_VERSION = 6) over stdin/stdout JSON so
 //! instruction alignment, branch-target alignment, meaning-change classification,
 //! and reorder detection run in Rust without holding the Python GIL.
 

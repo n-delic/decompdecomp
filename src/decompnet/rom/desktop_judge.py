@@ -170,8 +170,8 @@ class RustJudge:
         # proven identical literal words here, so both batch paths agree with
         # the ordinary ROM linker without requiring a gateway update.
         from . import match
-        if row["clean"] and type(target) is match.RomTarget:
-            shown = match.equivalent_literal_relocs(canonical, candidate)
+        if type(target) is match.RomTarget:
+            shown = match.equivalent_literal_relocs(canonical, candidate, clean=row["clean"])
             if shown is not candidate:
                 candidate = shown
                 # The batch already holds a gateway slot. Do not request a second

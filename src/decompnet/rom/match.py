@@ -841,46 +841,73 @@ class _Linker:
 
 
 
-def equivalent_literal_relocs(target: FunctionObj, candidate: FunctionObj) -> FunctionObj:
-    """Show an identical linked literal with the target's automatic symbol.
+def _indexed_literal_load_address(high: int, add: int, low: int) -> int | None:
+    """Decode a LUI/ADDU/LH or LW macro expansion with one unscaled register index."""
+    register = (high >> 16) & 31
+    left, right = (add >> 21) & 31, (add >> 16) & 31
+    if (add & 0xfc0007ff != 0x21 or (add >> 11) & 31 != register
+            or register not in (left, right) or left == right or not left or not right or low >> 26 not in (33, 35)):
+        return None
+    return _adjacent_low_address(high, low)
 
-    A split can annotate a numeric constant as D_80000014 even when the
-    compiler writes the same immediate without a relocation.  Only a fixed
-    ROM target can prove those encodings equal.  Keep actual candidate relocs
-    untouched, and require identical fixed-width instructions at the same
-    position so a shifted instruction cannot inherit an unrelated annotation.
-    """
+
+def equivalent_literal_relocs(target: FunctionObj, candidate: FunctionObj, *, clean: bool = True) -> FunctionObj:
+    """Show an identical linked literal with the target's automatic symbol."""
     if (target.arch != 'mips' or candidate.arch != 'mips' or target.big_endian != candidate.big_endian
-            or len(target.code) != len(candidate.code) or len(target.code) % 4):
+            or len(target.code) % 4 or len(candidate.code) % 4):
         return candidate
+    order = 'big' if target.big_endian else 'little'
     occupied = {r.offset // 4 for r in candidate.relocs}
     existing_symbols = {r.symbol for r in candidate.relocs}
-    added = []
-    for r in target.relocs:
-        off = r.offset
-        if (r.type not in (R_MIPS_HI16, R_MIPS_LO16) or not re.fullmatch(r'D_[0-9A-Fa-f]{8}', r.symbol)
-                or r.addend or r.symbol in existing_symbols or off < 0 or off % 4
-                or off + 4 > len(target.code) or off // 4 in occupied):
+    fixed = {
+        r.offset: r for r in target.relocs
+        if (r.type in (R_MIPS_HI16, R_MIPS_LO16) and re.fullmatch(r'D_[0-9A-Fa-f]{8}', r.symbol)
+            and not r.addend and r.symbol not in existing_symbols and 0 <= r.offset <= len(target.code) - 4
+            and r.offset % 4 == 0)
+    }
+    if not fixed:
+        return candidate
+    added = {}
+    if clean and len(target.code) == len(candidate.code):
+        for off, reloc in fixed.items():
+            if off // 4 not in occupied and target.code[off:off + 4] == candidate.code[off:off + 4]:
+                added[off] = reloc
+    # An indexed absolute load is also safe to recognize after an insertion or
+    # deletion. Require all three linked words and prove the completed address.
+    target_reloc_offsets = {r.offset for r in target.relocs}
+    indexed = {}
+    for off, high in fixed.items():
+        low = fixed.get(off + 8)
+        if (high.type != R_MIPS_HI16 or low is None or low.type != R_MIPS_LO16
+                or high.symbol != low.symbol or off + 4 in target_reloc_offsets):
             continue
-        if target.code[off:off + 4] == candidate.code[off:off + 4]:
-            added.append(r)
+        sequence = target.code[off:off + 12]
+        address = _indexed_literal_load_address(*(int.from_bytes(sequence[i:i + 4], order) for i in (0, 4, 8)))
+        if address == int(high.symbol[2:], 16):
+            indexed[sequence] = high.symbol
+    for sequence, symbol in indexed.items():
+        off = candidate.code.find(sequence)
+        while off >= 0:
+            if off % 4 == 0 and not occupied.intersection(range(off // 4, off // 4 + 3)):
+                added[off] = Reloc(off, R_MIPS_HI16, symbol, 0)
+                added[off + 8] = Reloc(off + 8, R_MIPS_LO16, symbol, 0)
+            off = candidate.code.find(sequence, off + 1)
     if not added:
         return candidate
-    return replace(candidate, relocs=sorted([*candidate.relocs, *added], key=lambda r: r.offset))
+    return replace(candidate, relocs=sorted([*candidate.relocs, *added.values()], key=lambda r: r.offset))
 
 
 def _show_linked_literals(result: LinkResult, target: RomTarget, symbols: SymbolTable) -> LinkResult:
     candidate = result.candidate
-    if candidate is None or result.problems or len(target.code) != len(candidate.code):
+    if candidate is None:
         return result
-    # Most candidates have no such literal. Avoid constructing a canonical
-    # target in that common search path.
-    occupied = {r.offset // 4 for r in candidate.relocs}
-    if any(kind in (R_MIPS_HI16, R_MIPS_LO16) and off >= 0 and off % 4 == 0
-           and off + 4 <= len(target.code) and off // 4 not in occupied
-           and target.code[off:off + 4] == candidate.code[off:off + 4]
-           for off, kind, _ in target.relocs):
-        result.candidate = equivalent_literal_relocs(canonical_target(target, symbols), candidate)
+    # Most candidates have relocations for every eligible target symbol.
+    existing_symbols = {r.symbol for r in candidate.relocs}
+    if any(kind in (R_MIPS_HI16, R_MIPS_LO16)
+           and f'D_{addr:08X}' not in existing_symbols
+           for _, kind, addr in target.relocs):
+        result.candidate = equivalent_literal_relocs(
+            canonical_target(target, symbols), candidate, clean=not result.problems)
     return result
 
 

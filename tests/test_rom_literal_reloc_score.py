@@ -93,3 +93,35 @@ def test_existing_symbol_pairs_and_nonzero_addends_are_not_rewritten():
     assert match.equivalent_literal_relocs(target, existing) is existing
     addends = replace(target, relocs=[Reloc(0, match.R_MIPS_HI16, 'D_80000014', 1)])
     assert match.equivalent_literal_relocs(addends, candidate) is candidate
+
+
+def test_shifted_indexed_literal_is_recognized_with_its_signed_low_half():
+    words = bytes.fromhex('3c018011 00810821 842285bc')
+    extra = bytes.fromhex('24070001')
+    address = 0x801085BC
+    rom = match.RomTarget('f', 0x80001000, words, [(0, 5, address), (8, 6, address)])
+    target = match.canonical_target(rom, SymbolTable())
+    candidate = FunctionObj('f', 'mips', True, extra + words)
+    linked = LinkResult(candidate, False, ['jump table differs'], linked_code=candidate.code)
+    shown = match._show_linked_literals(linked, rom, SymbolTable()).candidate
+    assert shown.relocs == [Reloc(4, 5, 'D_801085BC', 0), Reloc(12, 6, 'D_801085BC', 0)]
+    assert scoring.diff(target, shown, native=False).score == scoring.PENALTY_INSERTION
+    assert not linked.exact and linked.problems == ['jump table differs']
+
+    bad_address = replace(candidate, code=candidate.code[:-4] + bytes.fromhex('842285be'))
+    different_index = replace(candidate, code=extra + bytes.fromhex('3c018011 00a10821 842285bc'))
+    middle_reloc = replace(candidate, relocs=[Reloc(8, 6, 'external', 0)])
+    for different in (bad_address, different_index, middle_reloc):
+        assert match.equivalent_literal_relocs(target, different) is different
+
+
+def test_batch_summary_rescores_shifted_indexed_literals():
+    words = bytes.fromhex('3c018011 00810821 842285bc')
+    address = 0x801085BC
+    rom = match.RomTarget('f', 0x80001000, words, [(0, 5, address), (8, 6, address)])
+    target = match.canonical_target(rom, SymbolTable())
+    row = {'code': '24070001' + words.hex(), 'relocs': [], 'exact': False, 'clean': False,
+           'score': 400, 'max_score': 300}
+    shown, diff, clean = RustJudge._summary(row, rom, target)
+    assert len(shown.relocs) == 2
+    assert diff.score == scoring.PENALTY_INSERTION and not diff.bytes_match and not clean

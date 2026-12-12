@@ -46,7 +46,7 @@ const REGISTER_MOVE: i64 = 5;
 const OPERAND_CHANGE: i64 = 10;
 const MEANING_CHANGE: i64 = 150;
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Reloc(pub(crate) i64, pub(crate) i64, pub(crate) String, pub(crate) i64);
 
 #[derive(Deserialize)]
@@ -522,6 +522,31 @@ fn is_literal_symbol(symbol: &str) -> bool {
     symbol.len() == 10 && symbol.starts_with("D_") && symbol[2..].bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// A LUI/ADDU/LH or LW macro expansion with one unscaled register index.
+fn indexed_literal_load_address(sequence: &[u8], big_endian: bool) -> Option<u32> {
+    let word = |at| {
+        let bytes: [u8; 4] = sequence[at..at + 4].try_into().unwrap();
+        if big_endian { u32::from_be_bytes(bytes) } else { u32::from_le_bytes(bytes) }
+    };
+    let (high, add, low) = (word(0), word(4), word(8));
+    let register = (high >> 16) & 31;
+    let (left, right) = ((add >> 21) & 31, (add >> 16) & 31);
+    if high >> 26 != 15
+        || register == 0
+        || add & 0xfc0007ff != 0x21
+        || (add >> 11) & 31 != register
+        || (left != register && right != register)
+        || left == right
+        || left == 0
+        || right == 0
+        || !matches!(low >> 26, 33 | 35)
+        || (low >> 21) & 31 != register
+    {
+        return None;
+    }
+    Some((high << 16).wrapping_add(low as i16 as u32))
+}
+
 const MAX_CODE: usize = 8192 * 4;
 
 pub struct PreparedComparison {
@@ -589,37 +614,61 @@ impl PreparedComparison {
         Self::new(serde_json::from_value(value.clone()).map_err(|error| error.to_string())?)
     }
 
-    /// Only for a clean link (no problems), as the app's `rom.match._show_linked_literals` and the desktop judge's `clean` row: a
-    /// link with problems keeps its plain words, so the deep judge scored such near-misses 150 per word below the app's judge.
-    /// The linked candidate with the target's `D_XXXXXXXX` %hi/%lo relocations added where its word is the target's own: a split can
-    /// name a fixed address (`D_A0000000`) that the C writes as the plain constant, and those linked words are equal. The app's
-    /// `rom.match.equivalent_literal_relocs` does the same; without it each such pair scored as two operand changes (+300).
-    fn equivalent_literals_bytes(&self, code: &[u8], relocs: &mut Vec<Reloc>) {
-        if !self.has_literal_relocs || code.len() != self.raw.len() || code.len() % 4 != 0 {
+    /// Match the ROM linker's annotations. A lone word still needs a clean link
+    /// and an unchanged offset. A complete relocation-free indexed load proves
+    /// its own address even when another part of the candidate failed to link.
+    fn equivalent_literals_bytes(&self, code: &[u8], relocs: &mut Vec<Reloc>, clean: bool) {
+        if !self.has_literal_relocs || code.len() % 4 != 0 || self.raw.len() % 4 != 0 {
             return;
         }
         let occupied: HashSet<i64> = relocs.iter().map(|reloc| reloc.0 / 4).collect();
         let symbols: HashSet<&str> = relocs.iter().map(|reloc| reloc.2.as_str()).collect();
-        let mut added = Vec::new();
-        for Reloc(offset, kind, symbol, addend) in &self.function.relocs {
-            let off = *offset;
-            if !matches!(kind, 5 | 6)
-                || !is_literal_symbol(symbol)
-                || *addend != 0
-                || symbols.contains(symbol.as_str())
-                || off < 0
-                || off % 4 != 0
-                || off as usize + 4 > code.len()
-                || occupied.contains(&(off / 4))
+        let target_offsets: HashSet<i64> = self.function.relocs.iter().map(|reloc| reloc.0).collect();
+        let fixed: HashMap<i64, &Reloc> = self.function.relocs.iter().filter_map(|reloc| {
+            let Reloc(off, kind, symbol, addend) = reloc;
+            (matches!(kind, 5 | 6) && is_literal_symbol(symbol) && *addend == 0
+                && !symbols.contains(symbol.as_str()) && *off >= 0 && *off % 4 == 0
+                && (*off as usize) < self.raw.len())
+                .then_some((*off, reloc))
+        }).collect();
+        let mut added = BTreeMap::new();
+        let mut indexed = HashMap::new();
+        for (&off, &reloc) in &fixed {
+            let at = off as usize;
+            if clean && code.len() == self.raw.len() && !occupied.contains(&(off / 4))
+                && self.raw[at..at + 4] == code[at..at + 4]
             {
+                added.insert(off, reloc.clone());
+            }
+            let Reloc(_, kind, symbol, _) = reloc;
+            if *kind != 5 || target_offsets.contains(&(off + 4)) {
                 continue;
             }
-            let at = off as usize;
-            if self.raw[at..at + 4] == code[at..at + 4] {
-                added.push(Reloc(off, *kind, symbol.clone(), *addend));
+            let Some(Reloc(_, 6, low_symbol, _)) = fixed.get(&(off + 8)).copied() else {
+                continue;
+            };
+            if low_symbol != symbol {
+                continue;
+            }
+            let sequence = &self.raw[at..at + 12];
+            if indexed_literal_load_address(sequence, self.function.big_endian)
+                .is_some_and(|address| u32::from_str_radix(&symbol[2..], 16) == Ok(address))
+            {
+                indexed.insert(sequence, symbol);
             }
         }
-        relocs.extend(added);
+        if !indexed.is_empty() {
+            for at in (0..code.len().saturating_sub(11)).step_by(4) {
+                let off = at as i64;
+                if let Some(symbol) = indexed.get(&code[at..at + 12]) {
+                    if (off / 4..off / 4 + 3).all(|word| !occupied.contains(&word)) {
+                        added.insert(off, Reloc(off, 5, (*symbol).clone(), 0));
+                        added.insert(off + 8, Reloc(off + 8, 6, (*symbol).clone(), 0));
+                    }
+                }
+            }
+        }
+        relocs.extend(added.into_values());
     }
 
     fn compare_parts(
@@ -636,9 +685,7 @@ impl PreparedComparison {
         {
             return Ok(None);
         }
-        if clean {
-            self.equivalent_literals_bytes(&code, &mut relocs);
-        }
+        self.equivalent_literals_bytes(&code, &mut relocs, clean);
         disasm::mask(&mut code, &relocs, self.function.big_endian);
         relocs.sort_unstable();
         let bytes_match = self.code == code && self.function.relocs == relocs;
@@ -768,6 +815,40 @@ mod tests {
             json!({"name": "f", "code": crate::mips_rom::hex(&code), "big_endian": big_endian, "relocs": []})
         };
         json!({"target": function(left), "candidate": function(right), "align_branches": true})
+    }
+
+    #[test]
+    fn annotates_shifted_absolute_indexed_loads_only_with_matching_linked_words() {
+        for endian in [true, false] {
+            let load = [0x3c01_8011, 0x0081_0821, 0x8422_85bc];
+            let words = |parts: &[u32]| {
+                parts.iter().flat_map(|word| {
+                    if endian { word.to_be_bytes() } else { word.to_le_bytes() }
+                }).collect::<Vec<u8>>()
+            };
+            let mut request = functions(&load, &load, endian);
+            request["target"]["relocs"] = json!([
+                [0, 5, "D_801085BC", 0], [8, 6, "D_801085BC", 0]
+            ]);
+            let prepared = PreparedComparison::from_value(&request["target"]).unwrap().unwrap();
+            let shifted = [0x2407_0001, load[0], load[1], load[2]];
+            let mut relocs = vec![];
+            prepared.equivalent_literals_bytes(&words(&shifted), &mut relocs, false);
+            assert_eq!(relocs, [
+                Reloc(4, 5, "D_801085BC".into(), 0),
+                Reloc(12, 6, "D_801085BC".into(), 0)
+            ]);
+
+            let changed = [shifted[0], load[0], load[1], 0x8422_85be];
+            relocs.clear();
+            prepared.equivalent_literals_bytes(&words(&changed), &mut relocs, false);
+            assert!(relocs.is_empty());
+
+            let real = Reloc(8, 6, "external".into(), 0);
+            relocs.push(real.clone());
+            prepared.equivalent_literals_bytes(&words(&shifted), &mut relocs, false);
+            assert_eq!(relocs, [real]);
+        }
     }
 
     #[test]
