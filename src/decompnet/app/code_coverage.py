@@ -2,6 +2,43 @@
 from ..network import IN_BUILD
 from . import code_audit_reviews
 
+# The function list's completeness verdict, after N64-Decomp-Kit's discovery audit (GPL-3.0; thresholds only): it
+# measured them on games whose function starts were verified against public trees, and on one whose list covered 7%
+# of its code while every other check passed. Progress over such a list means nothing, so the panel says so.
+INCOMPLETE_SHARE = 0.80   # detected bytes over detected plus closed candidate bytes, below this: incomplete
+DOUBTFUL_SHARE = 0.95
+CALLED_SHARE, CALLED_FLOOR = 0.01, 3      # closed candidates something calls, per detected function
+FRAMES_SHARE, FRAMES_FLOOR = 0.02, 20     # candidates found only by a stack frame and a return
+FRAME_EVIDENCE = ('frame/return pattern only', 'closed frame following a return')
+
+
+def tally(candidate, counts):
+    """Add one gap-audit candidate to the verdict's counts (record() calls it while it walks the candidates)."""
+    closed = bool(candidate.get('direct_flow_closed'))
+    counts['called'] += closed and any(i.get('kind') == 'call' for i in candidate.get('incoming') or ())
+    counts['frames'] += candidate.get('evidence') in FRAME_EVIDENCE
+    counts['closed_bytes'] += candidate.get('extent_bytes') or 0 if closed else 0
+    return counts
+
+
+def verdict(counts, functions, detected_bytes):
+    """complete, doubtful or incomplete, with the reasons, from the last scan's counts; None before one."""
+    if not counts or not functions:
+        return None
+    share = detected_bytes / ((detected_bytes + counts['closed_bytes']) or 1)
+    incomplete, doubtful = [], []
+    if share < INCOMPLETE_SHARE:
+        incomplete.append(f"detected functions cover {share:.0%} of the code found")
+    elif share < DOUBTFUL_SHARE:
+        doubtful.append(f"detected functions cover {share:.0%} of the code found")
+    if counts['called'] >= max(CALLED_FLOOR, CALLED_SHARE * functions):
+        incomplete.append(f"{counts['called']} called code regions start no detected function")
+    if counts['frames'] >= max(FRAMES_FLOOR, FRAMES_SHARE * functions):
+        doubtful.append(f"{counts['frames']} stack-frame regions lie outside every function")
+    state = 'incomplete' if incomplete else 'doubtful' if doubtful else 'complete'
+    return {'state': state, 'reasons': incomplete + doubtful, 'share': round(share, 4), **counts}
+
+
 LIMITS=('candidate_limit','mapping_limit','pointer_probe_limit','callback_scan_limit','hint_scan_limit')
 
 
@@ -90,6 +127,7 @@ def _snapshot(net,proj):
             'audit_required':supported and not report,'queue_empty':queue_empty,
             'completion_audit_required':queue_empty and supported and not report,
             'unresolved_candidates':unresolved,'search_limited':limits,
+            'completeness':verdict(report.get('completeness') if report else None,counts['total'] or 0,counts['bytes'] or 0),
             'raw_bytes':report.get('gap_bytes',0) if report else None,
             'interior_bytes':report.get('interior_bytes',0) if report else None,
             'note':'Percentages cover detected candidates. Raw regions can contain code, data or microcode. An empty queue or an identical rebuild does not establish whole-game completion.'}

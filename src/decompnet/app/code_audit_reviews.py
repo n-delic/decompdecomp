@@ -182,10 +182,14 @@ def record(net,pid,result,image,*,check=lambda:None):
     result.setdefault('input_revision',revision(net,pid))
     identity=hashlib.sha256(image).hexdigest()
     from ..arch.audit_spool import editable
+    from .code_coverage import tally
+    counts={'called':0,'frames':0,'closed_bytes':0}
     for i,r in enumerate(editable(result['candidates'])):
         if not i % 128:check()
+        tally(r,counts)
         facts=[identity,r['rom_offset'],r['vram'],r['gap_start'],r['gap_end'],r['extent_bytes']]
         r['review_id']=hashlib.sha256(json.dumps(facts).encode()).hexdigest()
+    result['completeness']=counts
     check()
     if len(result['candidates'])>PAGED_THRESHOLD:
         return _record_paged(net,pid,result,check)
