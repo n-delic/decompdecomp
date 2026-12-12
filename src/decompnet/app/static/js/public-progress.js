@@ -61,6 +61,8 @@ async function renderPublicProgress(slug = S.slug) {
     try { await followJob(job, log, seen, () => slug === S.slug); }
     catch (error) { showJobError(log, error.message); }
     finally { done(); stop.hidden = true; $("publicProgressCode").hidden = true; delete box.dataset.busy; }
+    // Here, not in the click: a card redrawn while the job ran follows it too, and must show how it ended.
+    if (!log.classList.contains("err")) await renderPublicProgress(slug);
   };
   const run = async (action, button) => {
     buttons.forEach(b => { b.disabled = true; });
@@ -70,9 +72,8 @@ async function renderPublicProgress(slug = S.slug) {
       if (action !== "save") {
         button.textContent = label;
         state = await send(action);
-        if (state.job) await follow(state.job);
+        if (state.job) return await follow(state.job);
       } else toast("Saved.");
-      if ($("publicProgressLog")?.classList.contains("err")) return;
       await renderPublicProgress(slug);
     } catch (error) { toast(esc(error.message), "err"); }
     finally { button.textContent = label; buttons.forEach(b => { b.disabled = false; }); }
