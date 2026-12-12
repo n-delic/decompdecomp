@@ -765,7 +765,7 @@ class Search(Permuter):
             tables = switch_tables.read(self.net, proj, fn)
         calls += library_registry.local_calls(library_registry.draft_context(source, name, header, arch, asm, flags,
                                                                              float_literal_words.read(self.net, proj, fn),
-                                                                             callees, tables))
+                                                                             callees, tables, rows))
         register = permuter_focus.classify(rows, arch) == 'register'
         if register:
             calls.append((L + 'identical_float_guard.variants', (source, name, header, arch)))

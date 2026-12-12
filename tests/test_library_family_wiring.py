@@ -71,6 +71,26 @@ def test_a_declared_module_runs_in_the_draft_pass_with_no_wiring(monkeypatch):
     assert library_registry.runnable('draft', 'mips') == [] and library_registry.runnable('draft', 'mips', unlimited=True) == [beam]
 
 
+def test_a_module_that_reads_the_differing_rows_runs_in_the_beam_and_the_local_lane(monkeypatch):
+    """A module that needs `rows` (the library's measured repairs, beam and local lanes) stopped every unlimited
+    draft pass with KeyError 'rows': prove_chain on a 643-instruction N64 function never got past its first step."""
+    calls = []
+
+    def variants(source, name, rows=()):
+        calls.append(list(rows))
+        return []
+
+    variants.__module__ = 'decomprepair.probe_rows'
+    probe = registry.Repair('probe_rows', ('probe_rows',), variants, ('source', 'name', 'rows'), 1, ('beam', 'local'), ())
+    monkeypatch.setattr(registry, 'all', lambda: [probe])
+    draft_repairs.variants(SOURCE, 'f', 'mips', asm='nop', labels={}, limit=None)
+    assert calls == [[]]   # no rows from the draft pass: an empty list, not a KeyError
+    rows = [['lw $v0, 0($a0)', 'lw $v1, 0($a0)']]
+    local = library_registry.local_calls(library_registry.draft_context(SOURCE, 'f', '', 'mips', '', (), rows=rows))
+    assert local == [('decomprepair.registry.run', ('probe_rows',), {'source': SOURCE, 'name': 'f', 'rows': rows})]
+    assert 'callees, tables, rows))' in inspect.getsource(deep_permuter)   # the Deep Permuter hands its own rows over
+
+
 def test_a_declared_module_is_called_once_even_when_the_app_still_names_it(monkeypatch):
     probe = registry.Repair('probe_repair', ('probe_family',), lambda source, name: [], ('source', 'name'), 1, ('draft', 'local'), ())
     monkeypatch.setattr(registry, 'all', lambda: [probe])

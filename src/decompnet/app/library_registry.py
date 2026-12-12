@@ -37,14 +37,18 @@ def families():
     return tuple(family for repair in registry.all() for family in repair.families)
 
 
-def draft_context(source, name, header, arch, asm, flags, words=None, callees='', tables=None):
+def draft_context(source, name, header, arch, asm, flags, words=None, callees='', tables=None, rows=None):
     """What the declared repairs may ask for. `words`: {symbol: the 32-bit word at its address} for the function's float
     constants (float_literal_words.read), the game data the library can't read itself. `callees`: the matched C of the
     function's callees (capture_followup_repairs.callee_evidence), a callee's own parameters for a family that changes a
-    call (missing_call_argument_local); a library older than the registry's `callees` key never asks for it."""
+    call (missing_call_argument_local); a library older than the registry's `callees` key never asks for it.
+    `rows`: the judge's differing rows for the source, which the library's measured repairs read
+    (swap_measured_mixed_width_spills, in the beam and local lanes). Always present, empty when the caller has none:
+    the registry hands a module every key it needs that isn't OPTIONAL, so without it every unlimited draft pass (the
+    beam, prove_chain) and the Deep Permuter's local lane stopped with KeyError 'rows' (a 643-instruction N64 function)."""
     return dict(source=source, name=name, header=header or '', arch=arch, asm=asm or '', flags=tuple(flags or ()),
                 words=dict(words or {}), callees=callees or '',
-                tables=[[low, list(targets)] for low, targets in tables or ()])
+                tables=[[low, list(targets)] for low, targets in tables or ()], rows=list(rows or ()))
 
 
 def local_calls(context):
