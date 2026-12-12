@@ -721,3 +721,23 @@ def test_threads_that_all_need_a_free_tool_install_it_once(tc_root, monkeypatch)
         t.join()
     assert not errors and len(downloads) == 1 and toolchains.installed("fake") is not None
     assert not list((toolchains.root() / ".downloads").glob("*.part"))  # (written beside it, then moved whole)
+
+
+def test_downloads_trust_the_computers_own_certificates(tmp_path, monkeypatch):
+    """A download is checked against the computer's own trusted certificates (truststore: the keychain on a Mac), not
+    only OpenSSL's file, which on a Mac lacks newer roots. No network: urlopen is faked, and the address is never
+    reached."""
+    import io
+
+    import truststore
+
+    seen = {}
+
+    def urlopen(req, timeout, context):
+        seen["context"] = context
+        return io.BytesIO(b"archive")
+
+    monkeypatch.setattr(toolchains.urllib.request, "urlopen", urlopen)
+    toolchains._download("https://example.invalid/x.tar.xz", tmp_path / "x.tar.xz", lambda _: None)
+    assert isinstance(seen["context"], truststore.SSLContext)
+    assert (tmp_path / "x.tar.xz").read_bytes() == b"archive"
