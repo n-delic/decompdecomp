@@ -196,28 +196,57 @@ def collect(net, slug: str, names: bool, repo: dict) -> tuple[dict, dict[str, di
     return game, functions
 
 
-MAP_CELLS = 200_000
+MAP_ROWS = 40_000     # functions, and globals, that the page's maps hold
+PART_CHARS = 400_000  # of their JSON in one request
 
 
-def function_map(net, slug: str, published: set[str]) -> str:
-    """The app's function map as one character a function, in its order (address, then file): matched (`m`), polished
-    (`p`), SDK code (`s`), otherwise set aside (`a`) or to do (`.`). No names, sizes or addresses go with it, and
-    only a match the page has is drawn as one (#6363: the page's map follows the app's)."""
+def function_rows(net, slug: str, published: set[str], names: bool) -> dict:
+    """The app's function map, in its order (address, then file): for each function its state (matched `m`, polished
+    `p`, SDK code `s`, otherwise set aside `a` or to do `.`), address, instruction count and, where the compiler map
+    has a guess, which compiler it looks like. Only a match the page has is drawn as one, with its name and page key;
+    nothing says what an unfinished function is called or how close it is."""
     proj = net._project(slug)
-    cells = []
+    compilers: list[str] = []
+    looks: dict[int, tuple[int, int]] = {}
+    if hasattr(net, "map_columns") and not (getattr(net, "fork_slug", None) and net.fork_slug(slug)):
+        for address, kind, odd in net.map_columns(slug):
+            if kind not in compilers:
+                compilers.append(kind)
+            looks[address] = (compilers.index(kind), int(odd))
+    rows = []
     for r in net.project_store(proj["id"]).all(
-            f"SELECT name, unit, status, readable, meta FROM functions WHERE project_id=? AND {IN_BUILD} "
-            "ORDER BY vram, unit, id LIMIT ?", proj["id"], MAP_CELLS):
-        if r["status"] == "matched":
-            identity = f"{r['unit'] or ''}\0{r['name']}"
-            key = hashlib.sha256(identity.encode()).hexdigest()[:24]
-            cells.append(("p" if r["readable"] else "m") if key in published else ".")
+            f"SELECT name, unit, vram, n_insns, status, readable, meta FROM functions WHERE project_id=? "
+            f"AND {IN_BUILD} ORDER BY vram, unit, id LIMIT ?", proj["id"], MAP_ROWS):
+        identity = f"{r['unit'] or ''}\0{r['name']}"
+        key = hashlib.sha256(identity.encode()).hexdigest()[:24]
+        state, name = ".", ""
+        if r["status"] == "matched" and key in published:
+            state, name = ("p" if r["readable"] else "m"), (r["name"] if names else "")
         elif r["status"] == "asm":
             proof = json.loads(r["meta"] or "{}").get("verified_assembly")
-            cells.append("s" if isinstance(proof, dict) and proof.get("kind") == "sdk" else "a")
-        else:
-            cells.append(".")
-    return "".join(cells)
+            state = "s" if isinstance(proof, dict) and proof.get("kind") == "sdk" else "a"
+        compiler, odd = looks.get(r["vram"], (-1, 0))
+        rows.append([state, r["vram"], r["n_insns"], name, compiler, odd, key if state in "mp" else ""])
+    return {"compilers": compilers, "rows": rows}
+
+
+def global_rows(net, slug: str, names: bool) -> dict:
+    """The Globals tab's columns that say what a global is called and where: never its value."""
+    from .globals_view import globals_list
+
+    if not names:
+        return {"reason": "This project publishes totals only.", "rows": []}
+    listed = globals_list(net, slug)
+    at = {key: i for i, key in enumerate(listed["keys"])}
+    aside = {address for address, _ in listed.get("aside", [])}
+    return {"reason": listed.get("reason", ""), "rows": [
+        [r[at["address"]], r[at["name"]], r[at["original"]], r[at["type"]], r[at["size"]], r[at["kind"]],
+         int(r[at["polished"]]), int(r[at["address"]] in aside)] for r in listed["rows"][:MAP_ROWS]]}
+
+
+def details(net, slug: str, published: set[str], names: bool) -> dict[str, str]:
+    return {kind: json.dumps(data, separators=(",", ":")) for kind, data in
+            (("functions", function_rows(net, slug, published, names)), ("globals", global_rows(net, slug, names)))}
 
 
 def _ask(request: urllib.request.Request, who: str) -> dict:
@@ -334,6 +363,7 @@ def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public
     remembered = _read(sent_path)
     # Another address has nothing yet.
     sent = remembered.get("functions", {}) if remembered.get("url") == data["url"] else {}
+    kept = remembered.get("details", {}) if remembered.get("url") == data["url"] else {}
     digests = {k: hashlib.sha256(json.dumps(f, sort_keys=True).encode()).hexdigest()[:16] for k, f in functions.items()}
     changed = [functions[k] for k in functions if sent.get(k) != digests[k]]
     gone = [k for k in sent if k not in functions]
@@ -343,16 +373,14 @@ def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public
     for i, (upsert, remove) in enumerate(batches):
         _progress(log, done, total)
         last = i == len(batches) - 1
-        request = {"game": game, "upsert": upsert, "remove": remove, "done": last}
-        if last:
-            request["map"] = function_map(net, slug, (set(sent) | {f["key"] for f in upsert}) - set(remove))
-        answer = post(data["url"] + "/api/sync", data["session"], request) or {}
+        answer = post(data["url"] + "/api/sync", data["session"],
+                      {"game": game, "upsert": upsert, "remove": remove, "done": last}) or {}
         taken = upsert[:int(answer.get("accepted", len(upsert)))]
         sent.update({f["key"]: digests[f["key"]] for f in taken})
         for key in remove:
             sent.pop(key, None)
         done += len(taken) + len(remove)
-        _write(sent_path, {"url": data["url"], "functions": sent})
+        _write(sent_path, {"url": data["url"], "functions": sent, "details": kept})
         if len(taken) < len(upsert):
             limited = True
             break
@@ -360,12 +388,23 @@ def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public
         rest = [k for k in gone if k in sent]
         for _, remove in _batches([], rest):
             post(data["url"] + "/api/sync", data["session"],
-                 {"game": game, "upsert": [], "remove": remove, "done": True,
-                  "map": function_map(net, slug, set(sent) - set(remove))})
+                 {"game": game, "upsert": [], "remove": remove, "done": True})
             for key in remove:
                 sent.pop(key, None)
-            _write(sent_path, {"url": data["url"], "functions": sent})
+            _write(sent_path, {"url": data["url"], "functions": sent, "details": kept})
         log("Today's limit is reached: the rest go up on later days, until the page's owner verifies your account.")
+    # The maps and the globals: sent whole, in parts, when they changed.
+    for kind, text in details(net, slug, set(sent), project.get("names", True)).items():
+        digest = hashlib.sha256(text.encode()).hexdigest()[:16]
+        if kept.get(kind) == digest:
+            continue
+        parts = [text[i:i + PART_CHARS] for i in range(0, len(text), PART_CHARS)]
+        for i, part in enumerate(parts):
+            post(data["url"] + "/api/sync", data["session"], {
+                "game": game, "upsert": [], "remove": [], "done": False,
+                "blob": {"kind": kind, "part": i, "parts": len(parts), "data": part}})
+        kept[kind] = digest
+        _write(sent_path, {"url": data["url"], "functions": sent, "details": kept})
     _progress(log, done, total)
     with _lock:
         data = settings(home)

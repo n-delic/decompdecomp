@@ -30,6 +30,7 @@ def test_only_changes_are_sent_and_lost_matches_come_down(tmp_path, monkeypatch)
                                                                 dict(functions)))
     monkeypatch.setattr(public_progress, "repository", lambda *a: {"kind": "none"})
     monkeypatch.setattr(public_progress, "_folders", lambda *a: [])
+    monkeypatch.setattr(public_progress, "details", lambda *a: {})
     public_progress.configure(tmp_path, "g", url="https://x.test", published=True)
     _signed_in(tmp_path)
     sent = []
@@ -88,6 +89,7 @@ def test_todays_limit_leaves_the_rest_for_later(tmp_path, monkeypatch):
     monkeypatch.setattr(public_progress, "collect", lambda *a: ({"title": "G"}, dict(functions)))
     monkeypatch.setattr(public_progress, "repository", lambda *a: {"kind": "none"})
     monkeypatch.setattr(public_progress, "_folders", lambda *a: [])
+    monkeypatch.setattr(public_progress, "details", lambda *a: {})
     public_progress.configure(tmp_path, "g", published=True)
     _signed_in(tmp_path)
     sent = []
@@ -124,7 +126,7 @@ def test_a_real_projects_matches_are_collected(tmp_path):
     assert list(numbers.values())[0]["name"] == "" and list(numbers.values())[0]["code"] == ""
 
 
-def test_the_map_is_in_address_order_and_only_shows_published_matches(tmp_path):
+def test_the_map_is_in_address_order_and_names_only_published_matches(tmp_path):
     from decompnet.app.engine import RomNetwork
 
     net = RomNetwork(tmp_path / "decomp.db", tmp_path)
@@ -137,5 +139,8 @@ def test_the_map_is_in_address_order_and_only_shows_published_matches(tmp_path):
             db.execute("INSERT INTO functions (project_id, name, unit, vram, size, n_insns, status, meta) "
                        "VALUES (1, ?, 'u', ?, 16, 4, ?, ?)", (name, vram, status, meta))
     key = public_progress.hashlib.sha256(b"u\0done").hexdigest()[:24]
-    assert public_progress.function_map(net, "g", {key}) == "ma.s"
-    assert public_progress.function_map(net, "g", set()) == ".a.s"
+    rows = public_progress.function_rows(net, "g", {key}, True)["rows"]
+    assert [r[0] for r in rows] == ["m", "a", ".", "s"] and [r[1] for r in rows] == [10, 20, 30, 40]
+    assert [r[3] for r in rows] == ["done", "", "", ""] and rows[0][6] == key
+    assert [r[3] for r in public_progress.function_rows(net, "g", set(), True)["rows"]] == ["", "", "", ""]
+    assert public_progress.global_rows(net, "g", False)["rows"] == []
