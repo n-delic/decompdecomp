@@ -358,3 +358,27 @@ def test_a_child_the_judge_refuses_gets_no_score_and_the_chain_goes_on():
     assert len(notes) == 1 and "0x800019C8" in notes[0]  # each distinct error is said once
     rows = prove_chain.tolerant(lambda text: (_ for _ in ()).throw(SystemExit("refused")), (None, []), log=lines.append)
     assert rows("BROKEN") == (None, [])
+
+
+def test_the_generator_asks_the_local_modules_that_read_rows_with_the_judges_rows(monkeypatch):
+    """stage_vector_subtractions and fold_measured_byte_clamp run only in the Deep Permuter's local lane, which the draft
+    pass is not: a chain never saw their children until it asked them with the judge's rows."""
+    from types import SimpleNamespace
+
+    from decompnet.app import diff_gated_repairs, draft_repairs, library_registry
+    from decomprepair import registry
+    monkeypatch.setattr(draft_repairs, "variants", lambda *a, **k: [])
+    monkeypatch.setattr(diff_gated_repairs, "proposals", lambda *a, **k: [])
+    measured = SimpleNamespace(module="measured_x", needs=("source", "name", "rows"), families=("measured_x",),
+                               arguments=lambda context: {"rows": context["rows"]})
+    plain = SimpleNamespace(module="plain_x", needs=("source", "name"), families=("plain_x",),
+                            arguments=lambda context: {})
+    monkeypatch.setattr(library_registry, "runnable", lambda lane, arch=None, **k: [measured, plain] if lane == "local" else [])
+    asked = []
+    monkeypatch.setattr(registry, "run", lambda module, **k: asked.append((module, k)) or [("measured_x", "void f(void) {}")])
+    rows = [["r", "addu $v0, $v0, $s7", "addu $v0, $v0, $s6"]]
+    judge = SimpleNamespace(arch="mips", asm="", compiler={"flags": []}, header="", request={},
+                            rows=lambda source: (None, rows))
+    found = prove_chain.generator(judge, "f")("void f(void) { g(); }")
+    assert asked == [("measured_x", {"rows": rows})]
+    assert ("measured_x", "void f(void) {}") in found

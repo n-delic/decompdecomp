@@ -397,6 +397,22 @@ def generator(judge, name, families=None):
             print(f"note: diff-gated proposals failed ({error})", file=sys.stderr)
             gated = []
         found += [pair for pair in map(tuple, gated) if pair not in seen and not seen.add(pair)]
+        # The declared modules that read those rows run in the Deep Permuter's local lane, which the draft pass above
+        # is not (stage_vector_subtractions, fold_measured_byte_clamp): ask them too, with the rows.
+        from decompnet.app import library_registry
+        from decomprepair import registry
+        context = library_registry.draft_context(source, name, judge.header, judge.arch, asm, judge.compiler["flags"],
+                                                 getattr(judge, "words", None), getattr(judge, "callees", ""),
+                                                 getattr(judge, "tables", ()), rows=rows)
+        for repair in library_registry.runnable('local', judge.arch):
+            if 'rows' not in getattr(repair, 'needs', ()) or not library_registry.wanted(repair):
+                continue
+            try:
+                measured = registry.run(repair.module, **repair.arguments(context)) or []
+            except Exception as error:  # a family's bug must not end a chain
+                print(f"note: {repair.module} failed ({error})", file=sys.stderr)
+                continue
+            found += [pair for pair in map(tuple, measured) if pair not in seen and not seen.add(pair)]
         return found
     return generate
 
