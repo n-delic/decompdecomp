@@ -468,6 +468,30 @@ def remove(home: Path, slug: str, log=print, *, post=_post) -> dict:
     return {"removed": True}
 
 
+def publish_all(net, home: Path, log, *, publish_one=None) -> dict:
+    """Publish every project in the app, one after another, and keep each one published. A project that fails is
+    reported and skipped; Stop keeps what was sent."""
+    publish_one = publish_one or (lambda slug: publish(net, home, slug, log))
+    if not settings(home)["session"]:
+        raise NetworkError("Sign in with GitHub first.")
+    projects = net.store.all("SELECT slug, name FROM projects ORDER BY name COLLATE NOCASE")
+    done, failed = 0, []
+    for i, p in enumerate(projects, 1):
+        check = getattr(log, "check_cancel", None)
+        if check:
+            check()
+        log(f"[{i}/{len(projects)}] {p['name']}")
+        configure(home, p["slug"], published=True)
+        try:
+            publish_one(p["slug"])
+            done += 1
+        except (NetworkError, OSError, ValueError) as error:
+            failed.append(p["name"])
+            log(f"  {p['name']} wasn't published: {error}")
+    log(f"{done} of {len(projects)} projects published." + (f" Not published: {', '.join(failed)}." if failed else ""))
+    return {"published": done, "failed": failed}
+
+
 def start_automatic(net, home: Path, jobs, stop: threading.Event) -> None:
     """Published projects that are in use stay up to date. An idle project is not opened for this."""
     from .project_activity import active

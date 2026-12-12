@@ -37,6 +37,9 @@ def register(app: App) -> None:
                 elif action == "signin" and not app.jobs.active({"public-progress"}, slug):
                     app.jobs.start("public-progress", lambda log: public_progress.sign_in(app.home, log), project=slug,
                                    cancel_message="Sign-in stopped.")
+                elif action == "publish-all" and not app.jobs.active({"public-progress"}, slug):
+                    app.jobs.start("public-progress", lambda log: public_progress.publish_all(app.net, app.home, log),
+                                   project=slug, cancel_message="Publishing stopped. What was sent stays on the page.")
                 elif action in ("publish", "remove") and not app.jobs.active({"public-progress"}, slug):
                     work = public_progress.publish if action == "publish" else public_progress.remove
                     app.jobs.start("public-progress", lambda log: work(app.net, app.home, slug, log)

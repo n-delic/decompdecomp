@@ -156,3 +156,24 @@ def test_the_header_chips_follow_the_apps():
     assert public_progress.about(types.SimpleNamespace(), "g") == {}
     fork = {"kind": "fork", "origin": "repository", "platform_name": "Nintendo 64"}
     assert public_progress.about(types.SimpleNamespace(overview=lambda slug, quick: fork), "g")["public"] is True
+
+
+def test_publish_all_publishes_every_project_and_reports_failures(tmp_path):
+    from decompnet.app.engine import RomNetwork
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    with net.store.tx() as db:
+        for i, name in enumerate(("B game", "A game")):
+            db.execute("INSERT INTO projects (id,slug,name,description,arch,big_endian,root,config) "
+                       "VALUES (?,?,?,'','mips',1,'','{}')", (i + 1, f"p{i}", name))
+    _signed_in(tmp_path)
+    tried = []
+
+    def one(slug):
+        tried.append(slug)
+        if slug == "p0":
+            raise public_progress.NetworkError("no")
+
+    result = public_progress.publish_all(net, tmp_path, lambda line: None, publish_one=one)
+    assert tried == ["p1", "p0"] and result == {"published": 1, "failed": ["B game"]}
+    assert public_progress.status(tmp_path, "p0")["published"] and public_progress.status(tmp_path, "p1")["published"]

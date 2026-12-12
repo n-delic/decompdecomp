@@ -14,7 +14,8 @@ function publicProgressSignedIn(info) {
     <p class="small" id="publicProgressCode" hidden></p>
     <label class="check"><input type="checkbox" id="publicProgressOn" ${info.published ? "checked" : ""}><span><b>Publish this project</b> and keep it up to date while you work on it.</span></label>
     <label class="check"><input type="checkbox" id="publicProgressNames" ${info.names ? "checked" : ""}><span><b>Include function names</b> and their C or links. Off: totals only.</span></label>
-    <div class="row"><button class="primary" type="button" id="publicProgressPublish">Save and publish</button><button class="ghost" type="button" id="publicProgressSave">Save</button>${info.page ? `<button class="ghost" type="button" id="publicProgressRemove">Remove from the page</button><a class="link" href="${esc(info.page)}" target="_blank" rel="noopener">Open the page</a>` : ""}<button class="ghost" type="button" id="publicProgressStop" hidden>Stop</button></div>`;
+    <div class="row"><button class="primary" type="button" id="publicProgressPublish">Save and publish</button><button class="ghost" type="button" id="publicProgressSave">Save</button>${info.page ? `<button class="ghost" type="button" id="publicProgressRemove">Remove from the page</button><a class="link" href="${esc(info.page)}" target="_blank" rel="noopener">Open the page</a>` : ""}<button class="ghost" type="button" id="publicProgressStop" hidden>Stop</button></div>
+    <div class="row"><button class="ghost" type="button" id="publicProgressAll">Publish all projects</button><span class="small muted">Every project in decompdecomp goes on the page and stays up to date.</span></div>`;
 }
 
 async function renderPublicProgress(slug = S.slug) {
@@ -27,7 +28,7 @@ async function renderPublicProgress(slug = S.slug) {
     ${info.login ? publicProgressSignedIn(info) : publicProgressSignedOut(info)}
     <p class="small muted" role="status">${esc(info.last)}</p>
     <pre class="joblog" id="publicProgressLog" hidden></pre>`;
-  const buttons = ["publicProgressSignIn", "publicProgressSignOut", "publicProgressPublish", "publicProgressSave", "publicProgressRemove"].map($).filter(Boolean);
+  const buttons = ["publicProgressSignIn", "publicProgressSignOut", "publicProgressPublish", "publicProgressAll", "publicProgressSave", "publicProgressRemove"].map($).filter(Boolean);
   const send = action => api("/api/public-progress", { method: "POST", body: {
     slug, action,
     // Signed out, the card has no switches: signing in must not turn the saved ones off.
@@ -79,6 +80,7 @@ async function renderPublicProgress(slug = S.slug) {
   if ($("publicProgressSignIn")) $("publicProgressSignIn").onclick = event => run("signin", event.currentTarget);
   if ($("publicProgressSignOut")) $("publicProgressSignOut").onclick = event => run("signout", event.currentTarget);
   if ($("publicProgressPublish")) $("publicProgressPublish").onclick = event => { $("publicProgressOn").checked = true; run("publish", event.currentTarget); };
+  if ($("publicProgressAll")) $("publicProgressAll").onclick = event => run("publish-all", event.currentTarget);
   if ($("publicProgressRemove")) $("publicProgressRemove").onclick = event => run("remove", event.currentTarget);
   if (info.job) await follow(info.job);
 }
