@@ -285,6 +285,23 @@ def test_early_ps1_compiler_builds_natively_on_macs(cpu, monkeypatch):
     assert tc.parts_for("linux-x86_64")[0]["url"].endswith("gcc-2.6.3-psx.tar.gz")
 
 
+@pytest.mark.parametrize("cpu", ["arm64", "x86_64"])
+def test_agbcc_builds_natively_on_macs(cpu, monkeypatch):
+    monkeypatch.setattr(toolchains.wsl, "wanted", lambda: False)
+    monkeypatch.setattr(toolchains, "current_platform", lambda: "macos-" + cpu)
+    tc = toolchains.get("agbcc")
+    assert tc.supported and not tc.proprietary
+    parts = tc.parts_for()
+    assert len(parts) == 1 and parts[0]["build"] == "agbcc"
+    assert len(parts[0]["sha256"]) == 64
+    # Linux part unchanged
+    linux_parts = tc.parts_for("linux-x86_64")
+    assert len(linux_parts) == 1
+    assert linux_parts[0]["url"].endswith("agbcc.tar.gz")
+    assert linux_parts[0]["sha256"] == "bcf0197e3e27d8e08506a142e25fa68ea7f6679a98347a6406804eb3f9ff4d29"
+    assert "build" not in linux_parts[0]
+
+
 @pytest.mark.parametrize("host,expected", [("darwin", "/Applications/Compiler App/python3.12"), ("linux", "python3")])
 def test_ps1_assembler_uses_app_python_on_mac_only(host, expected, tmp_path, monkeypatch):
     from decompnet import project

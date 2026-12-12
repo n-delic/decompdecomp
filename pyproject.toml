@@ -18,6 +18,7 @@ dependencies = [
     "spimdisasm>=1.42.4",
     "rabbitizer>=1.16.2",
     "httpx>=0.28",
+    "truststore>=0.10",  # downloads trust the computer's own certificates (toolchains._tls)
     "uvicorn>=0.30",
     "ninja>=1.11",  # builds GameCube/Wii (dtk) and other ninja-based decomp projects
     "zstandard>=0.23; sys_platform == 'linux' or sys_platform == 'win32'",  # .zst toolchains: Linux's 32-bit runtime and Windows IDO's MSYS2 runtime, without the zstd command

@@ -14,6 +14,7 @@ import os
 import platform as _platform
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -25,6 +26,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
+
+import truststore
 
 from decompnet.hostenv import NO_WINDOW, find_uv
 
@@ -382,6 +385,14 @@ def _sha256(p: Path) -> str:
     return h.hexdigest()
 
 
+def _tls() -> ssl.SSLContext:
+    """HTTPS checked against the computer's own trusted certificates: the keychain on a Mac, the certificate store on
+    Windows, the system's bundle on Linux, as pip and uv do. Python's default reads only OpenSSL's file, and macOS's
+    (/etc/ssl/cert.pem) lacks newer roots: developer.arm.com's chain ends at GlobalSign Root E46, which isn't in it,
+    so arm-gnu's download failed on Macs."""
+    return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+
 def _download(url: str, dest: Path, log) -> None:
     """The file at `url`, written beside `dest` and then moved there whole: another download of it (another
     program's) never reads half of one, nor writes into it."""
@@ -389,7 +400,7 @@ def _download(url: str, dest: Path, log) -> None:
     req = urllib.request.Request(url, headers={"User-Agent": "decompnet-toolchain-installer"})
     part = dest.with_name(f"{dest.name}.{os.getpid()}-{threading.get_ident()}.part")
     try:
-        with urllib.request.urlopen(req, timeout=120) as r, open(part, "wb") as f:
+        with urllib.request.urlopen(req, timeout=120, context=_tls()) as r, open(part, "wb") as f:
             shutil.copyfileobj(r, f)
         os.replace(part, dest)
     finally:
@@ -662,6 +673,8 @@ def _install(tid: str, *, accept_license: bool, force: bool, log, linux: bool | 
                     ("config_sub_url", "config_sub_sha256", "config.sub"),
                 ):
                     pinned.append({"url": part[url_key], "sha256": part[hash_key]})
+            elif part.get("build") == "agbcc":
+                _build_agbcc(archive, dest, part, log)
             elif part.get("binary"):  # a plain executable, not an archive
                 shutil.copyfile(archive, dest / part["binary"])
                 os.chmod(dest / part["binary"], 0o755)
@@ -947,6 +960,338 @@ def _build_psx_gcc_263(archive: Path, dest: Path, part: dict, log) -> None:
             target = dest / name
             shutil.copy2(build / binary, target)
             target.chmod(0o755)
+
+
+def _build_agbcc(archive: Path, dest: Path, part: dict, log) -> None:
+    """Build agbcc, old_agbcc, and agbcc_arm from pret's pinned source for macOS.
+
+    Host tools: Xcode's clang, make, and Homebrew's arm-none-eabi-binutils
+    (for arm-none-eabi-as and arm-none-eabi-ar). The pret/agbcc source is
+    checksum-pinned by this toolchain part.
+    """
+    if not shutil.which("/usr/bin/clang") or not shutil.which("/usr/bin/make"):
+        raise ToolchainError(
+            "Building agbcc for Game Boy Advance needs Xcode Command Line Tools. "
+            "Run `xcode-select --install`, then try again."
+        )
+    if not shutil.which("arm-none-eabi-as") or not shutil.which("arm-none-eabi-ar"):
+        raise ToolchainError(
+            "Building agbcc_arm needs Homebrew's arm-none-eabi-binutils. "
+            "Run `brew install arm-none-eabi-binutils`, then try again."
+        )
+    dest.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="decomp-agbcc-") as tmp:
+        root = Path(tmp)
+        source_root = root / "source"
+        source_root.mkdir()
+        _extract(archive, source_root, None)
+        # The archive extracts to a directory like agbcc-<commit>
+        gcc_dir = next(source_root.glob("agbcc-*/gcc"), None)
+        if gcc_dir is None:
+            raise ToolchainError("The pinned agbcc source archive has no gcc directory.")
+        source_base = gcc_dir.parent
+        gcc_arm_dir = source_base / "gcc_arm"
+        # Determine host architecture for gcc_arm build
+        import platform as _platform
+        host_arch = _platform.machine()  # "arm64" or "x86_64"
+        if host_arch == "arm64":
+            host_triplet = "aarch64-apple-darwin"
+            config_host_name = "aarch64"
+            xm_file_content = """/* Configuration for GNU C-compiler for AArch64 Darwin.  */
+
+#ifndef aarch64
+#define aarch64
+#endif
+
+#define FALSE 0
+#define TRUE 1
+
+#define HOST_BITS_PER_CHAR 8
+#define HOST_BITS_PER_SHORT 16
+#define HOST_BITS_PER_INT 32
+#define HOST_BITS_PER_LONG 64
+#define HOST_BITS_PER_LONGLONG 64
+
+#define HOST_FLOAT_FORMAT IEEE_FLOAT_FORMAT
+
+#ifndef __GNUC__
+#define USE_C_ALLOCA
+#endif
+
+#define USE_PROTOTYPES 1
+
+#include "tm.h"
+
+#define SUCCESS_EXIT_CODE 0
+#define FATAL_EXIT_CODE 33
+"""
+        else:
+            host_triplet = "x86_64-apple-darwin"
+            config_host_name = "x86_64"
+            xm_file_content = """/* Configuration for GNU C-compiler for x86_64 Darwin.  */
+
+#ifndef x86_64
+#define x86_64
+#endif
+
+#define FALSE 0
+#define TRUE 1
+
+#define HOST_BITS_PER_CHAR 8
+#define HOST_BITS_PER_SHORT 16
+#define HOST_BITS_PER_INT 32
+#define HOST_BITS_PER_LONG 64
+#define HOST_BITS_PER_LONGLONG 64
+
+#define HOST_FLOAT_FORMAT IEEE_FLOAT_FORMAT
+
+#ifndef __GNUC__
+#define USE_C_ALLOCA
+#endif
+
+#define USE_PROTOTYPES 1
+
+#include "tm.h"
+
+#define SUCCESS_EXIT_CODE 0
+#define FATAL_EXIT_CODE 33
+"""
+        # Create xm-{arch}.h for the host architecture
+        config_host_dir = gcc_arm_dir / "config" / config_host_name
+        config_host_dir.mkdir(parents=True, exist_ok=True)
+        (config_host_dir / f"xm-{config_host_name}.h").write_text(xm_file_content)
+        # Build old_agbcc first
+        log("  building old_agbcc (first install only)")
+        try:
+            res = subprocess.run(
+                limits.capped(["/usr/bin/make", "-C", str(gcc_dir), "-j1", "old"]),
+                cwd=source_root,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=300,
+                env=dict(os.environ, CC="/usr/bin/clang"),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"Couldn't build old_agbcc: {error}. Install Xcode Command Line Tools and retry.") from error
+        if res.returncode:
+            raise ToolchainError("Couldn't build old_agbcc. Install Xcode Command Line Tools and retry.\n"
+                                 + (res.stdout + res.stderr)[-4000:])
+        old_agbcc = gcc_dir / "old_agbcc"
+        if not old_agbcc.is_file():
+            raise ToolchainError("old_agbcc build did not produce old_agbcc binary.")
+        # Save old_agbcc before cleaning
+        saved_old_agbcc = root / "old_agbcc"
+        shutil.copy2(old_agbcc, saved_old_agbcc)
+        # Clean and build agbcc
+        log("  building agbcc (first install only)")
+        try:
+            res = subprocess.run(
+                limits.capped(["/usr/bin/make", "-C", str(gcc_dir), "-j1", "clean"]),
+                cwd=source_root,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=120,
+                env=dict(os.environ, CC="/usr/bin/clang"),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"Couldn't clean agbcc build: {error}. Install Xcode Command Line Tools and retry.") from error
+        if res.returncode:
+            raise ToolchainError("Couldn't clean agbcc build. Install Xcode Command Line Tools and retry.\n"
+                                 + (res.stdout + res.stderr)[-4000:])
+        try:
+            res = subprocess.run(
+                limits.capped(["/usr/bin/make", "-C", str(gcc_dir), "-j1"]),
+                cwd=source_root,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=300,
+                env=dict(os.environ, CC="/usr/bin/clang"),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"Couldn't build agbcc: {error}. Install Xcode Command Line Tools and retry.") from error
+        if res.returncode:
+            raise ToolchainError("Couldn't build agbcc. Install Xcode Command Line Tools and retry.\n"
+                                 + (res.stdout + res.stderr)[-4000:])
+        agbcc = gcc_dir / "agbcc"
+        if not agbcc.is_file():
+            raise ToolchainError("agbcc build did not produce agbcc binary.")
+        # Build agbcc_arm (ARM cross-compiler)
+        log("  building agbcc_arm (first install only)")
+        # Download modern config.guess and config.sub for host detection
+        import urllib.request
+        urllib.request.urlretrieve("https://raw.githubusercontent.com/gcc-mirror/gcc/master/config.guess", str(source_base / "config.guess"))
+        urllib.request.urlretrieve("https://raw.githubusercontent.com/gcc-mirror/gcc/master/config.sub", str(source_base / "config.sub"))
+        (source_base / "config.guess").chmod(0o755)
+        (source_base / "config.sub").chmod(0o755)
+        shutil.copy(source_base / "config.guess", gcc_arm_dir / "config.guess")
+        shutil.copy(source_base / "config.sub", gcc_arm_dir / "config.sub")
+        # Patch gcc_arm/configure to recognize host architecture and reset xm_file
+        configure = gcc_arm_dir / "configure"
+        content = configure.read_text()
+        # Add x86_64/aarch64 to cpu_type case
+        if host_arch == "arm64":
+            old_cpu = """i[34567]86-*-*)
+		cpu_type=i386
+		;;
+	hppa*-*-*)"""
+            new_cpu = """i[34567]86-*-*)
+		cpu_type=i386
+		;;
+	aarch64-*-*)
+		cpu_type=aarch64
+		;;
+	hppa*-*-*)"""
+        else:
+            old_cpu = """i[34567]86-*-*)
+		cpu_type=i386
+		;;
+	hppa*-*-*)"""
+            new_cpu = """i[34567]86-*-*)
+		cpu_type=i386
+		;;
+	x86_64-*-*)
+		cpu_type=x86_64
+		;;
+	hppa*-*-*)"""
+        if old_cpu in content:
+            content = content.replace(old_cpu, new_cpu)
+        # Add xm_file= reset at start of machine loop
+        lines = content.split("\n")
+        in_loop = False
+        for i, line in enumerate(lines):
+            if "for machine in" in line:
+                in_loop = True
+            if in_loop and "gas=" in line and "$gas_flag" in line:
+                lines.insert(i + 1, "	xm_file=")
+                break
+        content = "\n".join(lines)
+        configure.write_text(content)
+        # Configure gcc_arm for arm-elf target, hosted on current macOS arch
+        try:
+            res = subprocess.run(
+                limits.capped([str(gcc_arm_dir / "configure"), "--target=arm-elf", f"--host={host_triplet}"]),
+                cwd=gcc_arm_dir,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=120,
+                env=dict(os.environ, CC="/usr/bin/clang"),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"Couldn't configure gcc_arm: {error}. Install Xcode Command Line Tools and retry.") from error
+        if res.returncode:
+            raise ToolchainError("Couldn't configure gcc_arm.\n" + (res.stdout + res.stderr)[-4000:])
+        # Build cc1 from gcc_arm_dir
+        try:
+            res = subprocess.run(
+                limits.capped(["/usr/bin/make", "-C", str(gcc_arm_dir), "-j1", "cc1"]),
+                cwd=gcc_arm_dir,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=300,
+                env=dict(os.environ, CC="/usr/bin/clang"),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"Couldn't build agbcc_arm: {error}. Install Xcode Command Line Tools and retry.") from error
+        if res.returncode:
+            raise ToolchainError("Couldn't build agbcc_arm.\n" + (res.stdout + res.stderr)[-4000:])
+        agbcc_arm = gcc_arm_dir / "cc1"
+        if not agbcc_arm.is_file():
+            raise ToolchainError("agbcc_arm build did not produce cc1 binary.")
+        # Copy agbcc and old_agbcc to source_base for libgcc/libc builds (like build.sh does)
+        shutil.copy2(agbcc, source_base / "agbcc")
+        shutil.copy2(saved_old_agbcc, source_base / "old_agbcc")
+        # Build libgcc.a and libc.a
+        log("  building libgcc.a and libc.a (first install only)")
+        try:
+            res = subprocess.run(
+                limits.capped(["/usr/bin/make", "-C", str(source_base / "libgcc"), "-j1", "clean"]),
+                cwd=source_root,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=120,
+                env=dict(os.environ, CC="/usr/bin/clang"),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"Couldn't clean libgcc build: {error}. Install Xcode Command Line Tools and retry.") from error
+        try:
+            res = subprocess.run(
+                limits.capped(["/usr/bin/make", "-C", str(source_base / "libgcc"), "-j1"]),
+                cwd=source_root,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=300,
+                env=dict(os.environ, CC="/usr/bin/clang"),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"Couldn't build libgcc: {error}. Install Xcode Command Line Tools and retry.") from error
+        if res.returncode:
+            raise ToolchainError("Couldn't build libgcc.\n" + (res.stdout + res.stderr)[-4000:])
+        libgcc = source_base / "libgcc" / "libgcc.a"
+        if not libgcc.is_file():
+            raise ToolchainError("libgcc build did not produce libgcc.a.")
+        try:
+            res = subprocess.run(
+                limits.capped(["/usr/bin/make", "-C", str(source_base / "libc"), "-j1", "clean"]),
+                cwd=source_root,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=120,
+                env=dict(os.environ, CC="/usr/bin/clang"),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"Couldn't clean libc build: {error}. Install Xcode Command Line Tools and retry.") from error
+        try:
+            res = subprocess.run(
+                limits.capped(["/usr/bin/make", "-C", str(source_base / "libc"), "-j1"]),
+                cwd=source_root,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=300,
+                env=dict(os.environ, CC="/usr/bin/clang"),
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ToolchainError(f"Couldn't build libc: {error}. Install Xcode Command Line Tools and retry.") from error
+        if res.returncode:
+            raise ToolchainError("Couldn't build libc.\n" + (res.stdout + res.stderr)[-4000:])
+        libc = source_base / "libc" / "libc.a"
+        if not libc.is_file():
+            raise ToolchainError("libc build did not produce libc.a.")
+        # Install binaries
+        bin_dir = dest / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(agbcc, bin_dir / "agbcc")
+        (bin_dir / "agbcc").chmod(0o755)
+        shutil.copy2(saved_old_agbcc, bin_dir / "old_agbcc")
+        (bin_dir / "old_agbcc").chmod(0o755)
+        shutil.copy2(agbcc_arm, bin_dir / "agbcc_arm")
+        (bin_dir / "agbcc_arm").chmod(0o755)
+        # Install libs
+        lib_dir = dest / "lib"
+        lib_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(libgcc, lib_dir / "libgcc.a")
+        shutil.copy2(libc, lib_dir / "libc.a")
+        # Install headers: libc/include and ginclude/*
+        include_dir = dest / "include"
+        include_dir.mkdir(parents=True, exist_ok=True)
+        libc_include = source_base / "libc" / "include"
+        if libc_include.is_dir():
+            for header in libc_include.iterdir():
+                if header.is_file():
+                    shutil.copy2(header, include_dir / header.name)
+        ginclude = source_base / "ginclude"
+        if ginclude.is_dir():
+            for header in ginclude.iterdir():
+                if header.is_file():
+                    shutil.copy2(header, include_dir / header.name)
 
 
 def venv_bin(venv: Path, name: str) -> Path:

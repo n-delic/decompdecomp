@@ -90,7 +90,7 @@ softwareupdate --install-rosetta
 ```
 
 For PS2 Sony EE-GCC, run `brew install colima docker`, then choose **Prepare Linux runner** in Compilers & tools ([setup](docs/linux-compiler-vm.md)).
-Linux-only PS1 compilers need a Linux computer. Xcode Command Line Tools (`xcode-select --install`) are needed for some Mac tools.
+Linux-only PS1 compilers need a Linux computer. Xcode Command Line Tools (`xcode-select --install`) are needed for some Mac tools, including agbcc for Game Boy Advance (built from source on macOS at install time).
 
 ## Start
 Type `decomp`, or open decompdecomp from your apps menu. It opens in its own window (on a machine with no desktop, see
