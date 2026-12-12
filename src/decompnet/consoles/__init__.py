@@ -584,6 +584,8 @@ class Console:
         return None
 
     sdk_entry_stub: bool = False  # the cartridge's entry stub is SDK boot code (sdk_assembly_identity tells it by shape)
+    rom_header: tuple = ()  # ((start, end, label), ...): the image's fixed layout the console reads, never the game
+    # (the N64's cartridge header and IPL3): the ROM Explorer records these bytes instead of calling them unknown
 
     sdk_linked_sizes: tuple[int, ...] = ()
 

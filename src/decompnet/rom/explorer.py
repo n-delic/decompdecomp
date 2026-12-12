@@ -22,6 +22,8 @@ MAX_FORMAT_CLUES = 8192
 MAX_ARCHIVE_EXPANSION = 256 * 1024 * 1024
 HEADERS = re.compile(b'\x1f\x8b\x08|\x78[\x01\x5e\x9c\xda]|Yaz0|Yay0|MIO0|RNC[\x01\x02]|\x89PNG\r\n\x1a\n|RIFF|OggS|VAGp|\xff\xd8\xff')
 STRINGS = re.compile(rb'[\x20-\x7e]{8,}\x00')
+FILL = re.compile(rb'\x00{256,}|\xff{256,}')
+MAX_FILL_CUTS = 200_000  # a bound on rows for a huge, mostly empty image
 
 
 def _clue(image, offset, budget):
@@ -110,8 +112,12 @@ def _archive_clues(image, check):
     return clues
 
 
-def analyse(image, segments, functions, symbols, *, big_endian=True, progress=lambda _: None, check=lambda: None, ranges=(), assets=()):
+def analyse(image, segments, functions, symbols, *, big_endian=True, progress=lambda _: None, check=lambda: None, ranges=(), assets=(),
+            header=()):
     """Partition the entire image, retaining overlapping mappings rather than choosing an overlay.
+
+    `header` is the console's fixed layout at the image's start ((start, end, label), Console.rom_header: the N64's
+    cartridge header and IPL3), bytes the console reads and the game never does: recorded, not unknown.
 
     Large anonymous spans are display pages, not inferred asset boundaries. Function
     references use imported relocation targets, including interior addresses.
@@ -138,6 +144,7 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
         return result
 
     identity = hashlib.sha256(image).hexdigest()
+    conflicts = []
     cuts = {0, size, *range(0, size, PAGE_BYTES)}
     events = {}
 
@@ -148,6 +155,8 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
         events.setdefault(hi, []).append((False, kind, record))
 
     for i, r in enumerate(ranges):span(r['start'],r['end'],'transfer',i)
+    header = [h for h in header if 0 <= h[0] < h[1] <= size]
+    for i, h in enumerate(header):span(h[0], h[1], 'header', i)
     for i, s in enumerate(segments):span(s['rom_start'], s['rom_end'], 'mapping', i)
     for i, f in enumerate(functions):
         check()
@@ -201,8 +210,21 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
         progress(dict(phase='Reading image',done=min(size,lo+PAGE_BYTES),total=size))
     for i,c in enumerate(clues):
         span(c['offset'],min(size,c['offset']+c.get('size',16)),'clue',i)
+    # Runs of fill nothing else claims become their own rows, so padding inside an unexplained page is counted as
+    # padding (the kit's ledger: holes of zero or 0xFF fill are padding, the rest unknown).
+    claimed = sorted([(f['rom_offset'], f['rom_offset']+f['size']) for f in functions if f.get('rom_offset') is not None]
+                     + [(c['offset'], c['offset']+c.get('size',16)) for c in clues])
+    claimed_starts = [c[0] for c in claimed]
+    claimed_ends = []
+    for c in claimed:claimed_ends.append(max(claimed_ends[-1] if claimed_ends else 0, c[1]))
+    for hit in FILL.finditer(image):
+        lo, hi = hit.span()
+        i = bisect.bisect_left(claimed_starts, hi)-1
+        if i >= 0 and claimed_ends[i] > lo:continue
+        if len(cuts) > MAX_FILL_CUTS:break
+        cuts.update((lo, hi))
     ordered = sorted(cuts)
-    active = {k:set() for k in ('mapping','function','symbol','clue','transfer')}
+    active = {k:set() for k in ('mapping','function','symbol','clue','transfer','header')}
     rows = []
     for lo, hi in zip(ordered, ordered[1:]):
         check()
@@ -229,7 +251,20 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
                 reason = f'{count} possible loader source ranges overlap; inspect the loader chains for each extent.'
             evidence.append(dict(label='Loader source range', confidence='inferred', reason=reason))
         kind, confidence = 'unknown', 'unknown'
-        if owners:kind, confidence = 'code', 'recorded'
+        validated = [e for e in evidence if e.get('confidence') == 'validated' and ('preview_settings' in e or 'kind' in e)]
+        if owners and validated:
+            # The function list and a validated asset both claim these bytes; code wins the label, but one of the
+            # two is wrong (the kit's ledger drops the later claim and lists it: here both stay, as a conflict).
+            conflicts.append(dict(start=lo, end=hi, size=hi-lo, functions=owners,
+                                  asset=validated[0].get('label') or validated[0].get('kind')))
+            evidence.append(dict(label='Conflicting claims', confidence='tentative',
+                                 reason=f"Function {owners[0]} covers bytes a validated {validated[0].get('kind') or 'asset'} also claims. "
+                                        'Check the function\'s boundary or the asset\'s extent.'))
+        if active['header'] and not owners:
+            kind, confidence = 'rom header', 'recorded'
+            evidence.append(dict(label=header[min(active['header'])][2], confidence='recorded',
+                                 reason="The console's fixed layout at the image's start: read by the console, not the game."))
+        elif owners:kind, confidence = 'code', 'recorded'
         elif any('preview_settings' in e for e in evidence):
             asset=next(e for e in evidence if 'preview_settings' in e)
             kind,confidence=asset['kind'],asset['confidence']
@@ -238,6 +273,9 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
             if any(s['ambiguous'] for s in syms):confidence = 'tentative'
         elif any('kind' in e for e in evidence):
             clue=next(e for e in evidence if 'kind' in e);kind,confidence=clue['kind'],clue['confidence']
+        elif sample and len(counts)==1 and sample[0] in (0, 0xff) and image[lo:hi].count(sample[:1]) == hi-lo:
+            # The whole range, not only its sample, is one fill byte: padding, as the kit's ledger fills holes.
+            kind, confidence = 'padding', 'validated'
         elif sample and len(counts)==1:
             # This is a sample clue, never a claim that the whole range is padding.
             kind, confidence = 'repeated bytes', 'tentative'
@@ -306,10 +344,19 @@ def analyse(image, segments, functions, symbols, *, big_endian=True, progress=la
         hi=bisect.bisect_left(runtime_addresses,symbol['address']+symbol['size'])
         refs=[dict(function=name,instruction=at,target=address) for address,name,at in runtime_refs[lo:hi]]
         runtime.append(dict(symbol,references=refs))
+    # Display pages cut one overlap into several rows: report each overlap once.
+    merged = []
+    for c in conflicts:
+        if merged and merged[-1]['end'] == c['start'] and merged[-1]['functions'] == c['functions'] and merged[-1]['asset'] == c['asset']:
+            merged[-1].update(end=c['end'], size=c['end']-merged[-1]['start'])
+        else:merged.append(c)
+    conflicts = merged
     totals = Counter()
+    kinds = Counter()
     for row in rows:
         row['reference_count'] = len(row['references'])
+        kinds[row['kind']] += row['size']
         totals['recorded' if row['confidence'] in ('recorded','validated') else 'unknown' if row['confidence']=='unknown' else 'tentative'] += row['size']
-    return dict(schema=1,image_hash=identity,size=size,regions=rows,runtime_symbols=runtime,totals=dict(totals),complete=True,
+    return dict(schema=1,image_hash=identity,size=size,regions=rows,runtime_symbols=runtime,totals=dict(totals),kinds=dict(kinds),conflicts=conflicts,complete=True,
                 decoder_probes=MAX_DECODE_PROBES-budget[0],media_probes=MAX_DECODE_PROBES-budget[1],format_limit=format_limit,
                 note=('Media-validation budget reached; additional media headers were not classified. ' if not budget[1] else '')+('Format-candidate limit reached; additional signatures were not inspected. ' if format_limit else '')+'Coverage describes the analysis image, which may include expanded code. Recorded labels come from the import; validated labels confirm a bounded stream or asset structure, not runtime use. Anonymous spans are display pages, not asset boundaries. References can be incomplete; no references found does not mean unused. Pointer chains are leads, not proven data flow. Entropy and pointer sampling examine at most 4 KiB per region. No code or matching status is changed.')

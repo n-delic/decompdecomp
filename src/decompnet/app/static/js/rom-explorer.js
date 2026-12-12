@@ -3,7 +3,7 @@ const romViews=new Map();
 let romEpoch=0, romDetailEpoch=0;
 // One palette for both maps: the byte strip and the grid below it show the same
 // regions (grouped or not) in the same colours, under one legend.
-const ROM_TYPES=[['code','Function','--cc-1'],['data','Data','--faint'],['unknown','Unknown','--line'],['repeated bytes','Repeated bytes','--muted'],['image','Image','--cc-2'],['audio','Audio','--cc-3'],['3d model','3D model','--cc-4'],['compressed','Compressed','--cc-5'],['strings','Strings','--cc-6'],['animation','Animation','--cc-2'],['collision','Collision','--cc-4'],['object placements','Placements','--faint'],['world grid','World grid','--cc-1'],['music sequence','Music sequence','--cc-3'],['demo','Demo','--cc-6'],['other','Other data','--cc-7']];
+const ROM_TYPES=[['code','Function','--cc-1'],['data','Data','--faint'],['unknown','Unknown','--line'],['repeated bytes','Repeated bytes','--muted'],['padding','Padding','--muted'],['rom header','ROM header','--faint'],['image','Image','--cc-2'],['audio','Audio','--cc-3'],['3d model','3D model','--cc-4'],['compressed','Compressed','--cc-5'],['strings','Strings','--cc-6'],['animation','Animation','--cc-2'],['collision','Collision','--cc-4'],['object placements','Placements','--faint'],['world grid','World grid','--cc-1'],['music sequence','Music sequence','--cc-3'],['demo','Demo','--cc-6'],['other','Other data','--cc-7']];
 const ROM_COLORS=[...new Set(ROM_TYPES.map(([, , color])=>color).filter(color=>color.startsWith('--cc-'))),
   '--rom-color-coral','--rom-color-pink','--rom-color-lavender',
   '--rom-color-sky','--rom-color-mint','--rom-color-olive'];
@@ -128,7 +128,14 @@ function renderRomExplorer(view=romView()) {
   $('romSceneSettings').hidden=!report.runtime_scene_supported;
   $('romScenePakField').hidden=!report.runtime_controller_pak_supported;
   const totals=report.totals, total=report.size || 1;
-  $('romSummary').textContent=`${report.image_name} · ${report.size.toLocaleString()} bytes · ${((totals.recorded||0)/total*100).toFixed(1)}% recorded or validated · ${((totals.tentative||0)/total*100).toFixed(1)}% tentative · ${((totals.unknown||0)/total*100).toFixed(1)}% unknown. This is separate from code matching.`;
+  const unknownRows=report.regions.filter(r=>r.kind==='unknown'), conflicts=report.conflicts || [];
+  const pct=n=>((n||0)/total*100).toFixed(1)+'%';
+  const kinds=Object.entries(report.kinds || {}).sort((x,y)=>y[1]-x[1]).map(([k,n])=>`${esc(k)} ${pct(n)}`).join(' · ');
+  $('romSummary').innerHTML=`${esc(report.image_name)} · ${report.size.toLocaleString()} bytes · ${pct(totals.recorded)} recorded or validated · ${pct(totals.tentative)} tentative · ${unknownRows.length ? `<button type="button" class="link-btn" data-rom-unknown>${pct(totals.unknown)} unknown</button>` : pct(totals.unknown)+' unknown'}${conflicts.length ? ` · <button type="button" class="link-btn" data-rom-conflicts>${conflicts.length} conflicting claim${conflicts.length===1 ? '' : 's'}</button>` : ''}. This is separate from code matching.${kinds ? `<br><span class="small muted">By type: ${kinds}</span>` : ''}`;
+  const unknownButton=$('romSummary').querySelector('[data-rom-unknown]');
+  if(unknownButton)unknownButton.onclick=()=>romRangeDrawer('Unknown bytes','Ranges no function, symbol, asset, header or padding explains. The gap audit and asset recognisers are where to look next.',unknownRows.map(r=>({id:r.id,start:r.start,size:r.size,detail:r.evidence.map(e=>e.label).join(', ') || `entropy ${r.entropy}`})));
+  const conflictButton=$('romSummary').querySelector('[data-rom-conflicts]');
+  if(conflictButton)conflictButton.onclick=()=>romRangeDrawer('Conflicting claims','A function and a validated asset claim the same bytes. One of them is wrong: check the function\'s boundary or the asset\'s extent.',conflicts.map(c=>({id:(report.regions.find(r=>r.start<=c.start && c.start<r.end) || {}).id,start:c.start,size:c.size,detail:`${c.functions.join(', ')} · ${c.asset}`})));
   $('romStale').hidden=!report.stale;$('romNotes').textContent=report.note;
   $('romFilter').value=view.query;
   $('romFunctionFilter').textContent=view.function ? `Function and traced data: ${view.function} · Clear filter` : '';
@@ -290,3 +297,17 @@ function drawRomTypeMap(view=romView(),ids={panel:'romTypeMapPanel',canvas:'romT
 }
 
 $('romGroupAssets').onchange=()=>{const view=romView();view.groupAssets=$('romGroupAssets').checked;view.typeSelection=0;drawRomMap(view);drawRomTypeMap(view);};
+
+// Every listed range, sortable, each opening its region in the explorer (the count-is-a-button rule).
+function romRangeDrawer(title, intro, items) {
+  const state={sort:'size',direction:-1};
+  const panel=dialog(title, `<p class="small muted">${esc(intro)}</p><div data-rom-range-table></div>`);
+  const draw=()=>{
+    const rows=[...items].sort((a,b)=>(state.sort==='detail' ? String(a.detail).localeCompare(String(b.detail)) : a[state.sort]-b[state.sort])*state.direction || a.start-b.start);
+    const head=[['start','ROM offset'],['size','Bytes'],['detail','Details']];
+    panel.querySelector('[data-rom-range-table]').innerHTML=`<div class="compiler-table"><table><thead><tr>${head.map(([key,label])=>`<th scope="col" aria-sort="${state.sort===key ? state.direction===1 ? 'ascending' : 'descending' : 'none'}"><button class="table-sort" type="button" data-sort="${key}">${label}${state.sort===key ? state.direction===1 ? ' ↑' : ' ↓' : ' ↕'}</button></th>`).join('')}</tr></thead><tbody>${rows.map(r=>`<tr><td>${r.id ? `<button type="button" class="link-btn mono" data-open="${esc(r.id)}">${hex8(r.start)}</button>` : hex8(r.start)}</td><td>${r.size.toLocaleString()}</td><td>${esc(r.detail)}</td></tr>`).join('')}</tbody></table></div>`;
+    panel.querySelectorAll('[data-sort]').forEach(b=>b.onclick=()=>{if(state.sort===b.dataset.sort)state.direction*=-1;else{state.sort=b.dataset.sort;state.direction=state.sort==='size' ? -1 : 1;}draw();});
+    panel.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>openRomRegion(b.dataset.open));
+  };
+  draw();
+}

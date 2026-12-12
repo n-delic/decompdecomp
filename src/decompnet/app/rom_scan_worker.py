@@ -109,7 +109,9 @@ def scan(request, log, progress):
             if conflicts := _retain_assets(assets,request.get('previous_assets',())):
                 log(f'{conflicts} sound bank(s) had conflicting runtime locations; their samples need review.')
         report = analyse(image, segments, functions, symbols, big_endian=big_endian, progress=progress,
-                         ranges=[chain["source"] for chain in flow["chains"]], assets=assets)
+                         ranges=[chain["source"] for chain in flow["chains"]], assets=assets,
+                         # A fork's image is the game's file, not a cartridge image: its start is not the header.
+                         header=() if source["fork"] else console.rom_header)
         if observation:
             report["runtime_observation"] = observation.get("state")
         resource_catalog.attach(report)
