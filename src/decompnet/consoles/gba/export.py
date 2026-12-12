@@ -1,9 +1,10 @@
 """Export a Game Boy Advance project as a rebuildable source tree: the base for ports and mods.
 
 Like export.py for MIPS games: luvdis's assembly (with the project's names) for everything not decompiled yet, the
-matched functions as C built with agbcc, and a linker script that puts every piece at its address in the ROM. The
-build links it with the Arm GNU toolchain and checks the result against your copy, byte for byte. The assembly is
-made from the game, so it stays out of git: build.py regenerates it from your copy with luvdis.
+matched functions as C built with agbcc (or each one's own compiler: old_agbcc), and a linker script that puts every
+piece at its address in the ROM. The build links it with the Arm GNU toolchain and checks the result against your
+copy, byte for byte. The assembly is made from the game, so it stays out of git: build.py regenerates it from your
+copy with luvdis.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from ...arch import arm
 from ...limits import capped
+from ...project import compiler_for
 from ...rom.symbols import AUTO_NAME
 from .split import BASE
 
@@ -55,6 +57,8 @@ def export_gba(net, slug: str, out: Path, log=print) -> dict:
         src.parent.mkdir(exist_ok=True)
         src.write_text(f'#include "common.h"\n\n{row["matched_source"].strip()}\n', encoding="utf-8")
         f["c"] = src.relative_to(out).as_posix()
+        if (own := compiler_for(cfg, row["vram"])) != cfg["compiler"]:
+            f["compiler"] = own  # a function or range given another compiler (old_agbcc) or flags: built with them
 
     names = {f["name"] for f in functions}
     symbols = {s.name: s.address for s in syms.by_name.values() if s.name not in names and not AUTO_NAME.match(s.name)}
@@ -64,6 +68,7 @@ def export_gba(net, slug: str, out: Path, log=print) -> dict:
     build = {
         "title": proj["name"], "platform": "gba", "image": "baserom.gba", "output": "build/game.gba",
         "sha1": hashlib.sha1(image).hexdigest(), "base": BASE, "compiler": cfg["compiler"],
+        "compiler_ranges": cfg.get("compiler_ranges") or [],
         "functions": functions, "symbols": dict(sorted(symbols.items(), key=lambda kv: kv[1])),
     }
     (out / "build.json").write_text(json.dumps(build, indent=1), encoding="utf-8")
@@ -123,13 +128,14 @@ def _docs(out: Path, title: str, matched: int, total: int, fallback) -> None:
     (out / "README.md").write_text(f"""# {title} (decompilation)
 
 A matching decompilation of {title} for the Game Boy Advance, started with [decompdecomp](https://github.com/n-delic/decompdecomp).
-{matched} of {total} functions are C that agbcc compiles to exactly the original code; the rest is still assembly.
+{matched} of {total} functions are C that compiles to exactly the original code, with agbcc or the compiler
+`build.json` gives a function or its address range (old_agbcc); the rest is still assembly.
 `build.py` rebuilds the ROM from this tree and checks it against your original, byte for byte.
 
 ## Build
 
 1. Put your own copy of the game here as `baserom.gba` (it is in `.gitignore`; never commit it).
-2. `python build.py` (needs decompdecomp installed, for agbcc, luvdis and the Arm GNU toolchain).
+2. `python build.py` (needs decompdecomp installed, for its compilers, luvdis and the Arm GNU toolchain).
 
 The first build disassembles your copy with [luvdis](https://github.com/aarant/luvdis) into `asm/`, one file per
 function, using the names in `functions.cfg`.
@@ -142,7 +148,7 @@ function, using the names in `functions.cfg`.
 | `asm/` | Assembly of everything else, made from your copy by the first build. |
 | `include/common.h` | Types, structs and prototypes worked out so far. |
 | `functions.cfg` | Every function's address and name (rename here, then delete `asm/` to regenerate). |
-| `build.json`, `build.py` | What's where, and the build. `build/game.ld` puts every piece at its address. |
+| `build.json`, `build.py` | What's where (and any function or address range's own compiler), and the build. `build/game.ld` puts every piece at its address. |
 
 Keep going with any tool: write a function as `src/<name>.c`, run `python build.py check <name>`, then
 `python build.py`. When it says *identical*, the ROM still matches. This is the base for ports and mods: once
@@ -153,7 +159,8 @@ share it.{chr(10) + chr(10) + '## Notes' + notes if notes else ''}
 """, encoding="utf-8")
     (out / "AGENTS.md").write_text("""# Working on this decompilation
 
-- Goal: C that agbcc turns into exactly the original bytes. `python build.py` must end with "identical".
+- Goal: C that agbcc (or the compiler `build.json` gives the function or its address range) turns into exactly the
+  original bytes. `python build.py` must end with "identical".
 - Pick a function from `asm/`, write it as `src/<name>.c` (one function, `#include "common.h"` first), then
   `python build.py check <name>`: it compiles it, compares it with the original and records it in `build.json`.
 - Shared types and prototypes go in `include/common.h`. Never edit `baserom.gba` or `asm/` to force a match.
