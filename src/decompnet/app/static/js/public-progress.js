@@ -6,15 +6,12 @@ let publicProgressDrawn = 0;
 function publicProgressSignedOut(info) {
   return `<div class="row"><button class="primary" type="button" id="publicProgressSignIn">Sign in with GitHub</button><button class="ghost" type="button" id="publicProgressStop" hidden>Stop</button></div>
     <p class="small muted">Your GitHub name is shown beside your games. No access to your repositories is asked for. Until the page's owner verifies your account, 10 functions go up a day.</p>
-    <p class="small" id="publicProgressCode" hidden></p>
-    <details ${info.url === "https://decompile.wtf" ? "" : "open"}><summary class="small muted">Use your own page instead of decompile.wtf</summary>
-      <label class="field"><span>Page address</span><input id="publicProgressUrl" type="url" value="${esc(info.url)}"></label></details>`;
+    <p class="small" id="publicProgressCode" hidden></p>`;
 }
 
 function publicProgressSignedIn(info) {
   return `<div class="row"><span class="small">Signed in as <b>${esc(info.login)}</b></span><button class="ghost" type="button" id="publicProgressSignOut">Sign out</button></div>
     <p class="small" id="publicProgressCode" hidden></p>
-    <label class="field"><span>Page address</span><input id="publicProgressUrl" type="url" value="${esc(info.url)}"></label>
     <label class="check"><input type="checkbox" id="publicProgressOn" ${info.published ? "checked" : ""}><span><b>Publish this project</b> and keep it up to date while you work on it.</span></label>
     <label class="check"><input type="checkbox" id="publicProgressNames" ${info.names ? "checked" : ""}><span><b>Include function names</b> and their C or links. Off: totals only.</span></label>
     <div class="row"><button class="primary" type="button" id="publicProgressPublish">Save and publish</button><button class="ghost" type="button" id="publicProgressSave">Save</button>${info.page ? `<button class="ghost" type="button" id="publicProgressRemove">Remove from the page</button><a class="link" href="${esc(info.page)}" target="_blank" rel="noopener">Open the page</a>` : ""}<button class="ghost" type="button" id="publicProgressStop" hidden>Stop</button></div>`;
@@ -32,7 +29,7 @@ async function renderPublicProgress(slug = S.slug) {
     <pre class="joblog" id="publicProgressLog" hidden></pre>`;
   const buttons = ["publicProgressSignIn", "publicProgressSignOut", "publicProgressPublish", "publicProgressSave", "publicProgressRemove"].map($).filter(Boolean);
   const send = action => api("/api/public-progress", { method: "POST", body: {
-    slug, action, url: $("publicProgressUrl").value,
+    slug, action,
     // Signed out, the card has no switches: signing in must not turn the saved ones off.
     published: $("publicProgressOn")?.checked ?? info.published, names: $("publicProgressNames")?.checked ?? info.names } });
   const follow = async job => {

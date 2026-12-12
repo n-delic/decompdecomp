@@ -31,7 +31,7 @@ def test_only_changes_are_sent_and_lost_matches_come_down(tmp_path, monkeypatch)
     monkeypatch.setattr(public_progress, "repository", lambda *a: {"kind": "none"})
     monkeypatch.setattr(public_progress, "_folders", lambda *a: [])
     monkeypatch.setattr(public_progress, "details", lambda *a: {})
-    public_progress.configure(tmp_path, "g", url="https://x.test", published=True)
+    public_progress.configure(tmp_path, "g", published=True)
     _signed_in(tmp_path)
     sent = []
     def post(url, token, data):
@@ -73,13 +73,13 @@ def _signed_in(home):
                             post=lambda url, session, data: {"session": "s3cret", "login": "me"})
 
 
-def test_signing_in_keeps_the_pages_session_and_drops_it_for_another_page(tmp_path):
-    public_progress.configure(tmp_path, "g", url="https://x.test")
+def test_signing_in_keeps_the_pages_session_and_drops_it_for_another_page(tmp_path, monkeypatch):
+    public_progress.configure(tmp_path, "g")
     _signed_in(tmp_path)
     saved = (tmp_path / "public-progress.json").read_text()
     assert "s3cret" in saved and '"gh"' not in saved  # GitHub's token isn't kept
     assert public_progress.status(tmp_path, "g")["login"] == "me"
-    public_progress.configure(tmp_path, "g", url="https://other.test")
+    monkeypatch.setenv("DECOMP_PUBLIC_PROGRESS_URL", "https://other.test")
     assert public_progress.status(tmp_path, "g")["login"] == ""
 
 

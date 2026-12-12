@@ -29,7 +29,7 @@ def register(app: App) -> None:
                 app.net.project_row(slug, sync=False)  # no such project: say so
                 action = data.get("action") if request.method == "POST" else None
                 if action == "save":
-                    public_progress.configure(app.home, slug, url=str(data.get("url", "")),
+                    public_progress.configure(app.home, slug,
                                               published=bool(data.get("published")),
                                               names=bool(data.get("names")))
                 elif action == "signout":

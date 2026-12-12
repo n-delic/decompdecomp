@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import threading
@@ -57,7 +58,12 @@ def _write(path: Path, data: dict) -> None:
 
 def settings(home: Path) -> dict:
     data = _read(Path(home) / "public-progress.json")
-    data["url"] = data.get("url") or ADDRESS
+    # Always decompile.wtf; DECOMP_PUBLIC_PROGRESS_URL points a test copy of the app at a test page. A session is one
+    # page's, so it's dropped when the page changes.
+    page = (os.environ.get("DECOMP_PUBLIC_PROGRESS_URL") or ADDRESS).rstrip("/")
+    if data.get("url") and data["url"] != page:
+        data["session"] = data["login"] = ""
+    data["url"] = page
     data.setdefault("session", "")
     data.setdefault("login", "")
     data.setdefault("projects", {})
@@ -73,17 +79,9 @@ def status(home: Path, slug: str) -> dict:
             "last": project.get("last", "")}
 
 
-def configure(home: Path, slug: str, *, url: str | None = None,
-              published: bool | None = None, names: bool | None = None) -> None:
+def configure(home: Path, slug: str, *, published: bool | None = None, names: bool | None = None) -> None:
     with _lock:
         data = settings(home)
-        if url is not None:
-            url = url.strip().rstrip("/")
-            if url and not re.match(r"https://[^/\s]+$|http://(127\.0\.0\.1|localhost)(:\d+)?$", url):
-                raise NetworkError("Enter the page's address, like https://decompdecomp-progress.you.workers.dev")
-            if (url or ADDRESS) != data["url"]:  # a session is one page's: never sent to another
-                data["session"] = data["login"] = ""
-            data["url"] = url or ADDRESS
         project = data["projects"].setdefault(slug, {"id": uuid.uuid4().hex})
         if published is not None:
             project["published"] = bool(published)
