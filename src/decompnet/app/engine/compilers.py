@@ -1582,6 +1582,7 @@ class CompilerMixin:
         while (saved := checked_and_saved()) is None:
             pass
         cfg, affected, stale, broken_names = saved
+        self._sync_catalog_compiler(proj, cfg)
         if stale:
             fresh = dict(proj) | {"config": json.dumps(cfg)}
             for fid in stale:
@@ -1596,6 +1597,25 @@ class CompilerMixin:
         report({'phase':'Compiler settings saved', 'done':1, 'total':1, 'affected':len(affected)})
         log("Compiler checks passed; settings and scores saved.")
         return [fn["name"] for fn in affected if fn["status"] != "open" and fn["name"] in broken_names]
+
+    def _sync_catalog_compiler(self, proj, cfg: dict) -> None:
+        """Copy the project's default compiler into the home-wide catalog row (decomp.db's `projects`).
+
+        The project's own database owns its settings, but the catalog kept the compiler it was imported with: a
+        game switched to SN64 GCC 2.8.1 still read KMC GCC 2.7.2 there, and an agent reading the catalog reported
+        the wrong compiler for its 429 open functions. Only `compiler` is copied; nothing reads the rest from there."""
+        files = getattr(self, '_project_files', None)
+        if files is None or 'compiler' not in cfg:
+            return  # one-file layout: the catalog row is the project's own row
+        with files.catalog_write() as db:
+            row = db.execute("SELECT config FROM projects WHERE id=?", (proj["id"],)).fetchone()
+            if row is None:
+                return
+            catalog = json.loads(row["config"] or "{}")
+            if catalog.get("compiler") == cfg["compiler"]:
+                return
+            catalog["compiler"] = cfg["compiler"]
+            db.execute("UPDATE projects SET config=? WHERE id=?", (json.dumps(catalog), proj["id"]))
 
     def set_compiler(self, slug: str, toolchain: str, flags: list[str] | None = None, guard: bool = True,
                      log=lambda line: None) -> None:

@@ -494,3 +494,19 @@ def test_outliers_and_rematch_outliers_reopens_to_neighbours_profile(cleanup_net
     assert compiler_for(n.cfg(n.project_row('demo')), 0x80001010)['flags'] == ['-O2']
     notes = n.store.all('SELECT text FROM notes WHERE function_id=?', f1['id'])
     assert any('Reopened from outlier profile' in r['text'] for r in notes)
+
+
+def test_default_compiler_change_reaches_the_home_catalog_row(tmp_path, monkeypatch):
+    """The catalog kept the imported compiler after a switch, so reading it gave the wrong compiler."""
+    n = RomNetwork(tmp_path / 'catalog.db', tmp_path, project_databases=True)
+    cfg = {'kind': 'rom', 'platform': 'n64', 'compiler': {'toolchain': 'ido-5.3', 'flags': ['-O2'], 'timeout': 20}}
+    with n.project_registration(slug='demo', name='Demo', description='', arch='mips', big_endian=True,
+                                root=tmp_path, config=cfg) as (db, pid):
+        db.execute('INSERT INTO functions(project_id,name,vram,size,status,best_source,best_score) VALUES(?,?,?,?,?,?,?)',
+                   (pid, 'f0', 0x80001000, 16, 'open', 'int f0(void){return 1;}', 20))
+    monkeypatch.setattr(n, '_judge_with', lambda *a: (False, SimpleNamespace(score=500), ''))
+    monkeypatch.setattr(n, 'regression_test', lambda *a, **k: [])
+    n.set_compiler('demo', 'ido-5.3', ['-O1'])
+    catalog = json.loads(n.store.one('SELECT config FROM projects WHERE slug=?', 'demo')['config'])
+    assert catalog['compiler']['flags'] == ['-O1']
+    assert n.cfg(n.project_row('demo'))['compiler']['flags'] == ['-O1']
