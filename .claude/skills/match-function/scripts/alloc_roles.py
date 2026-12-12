@@ -6,10 +6,16 @@ For a GCC 2.x (MIPS) near-match whose rows are register rows. It compiles the ca
 `.lreg` dump gives that insn and with the judge's rows, and counts, for every pseudo, the register the target has
 where ours has the pseudo's register (its *role*). Then it replays global.c's colouring from the `.greg` dump:
 
-  allocnos in priority order (`floor_log2(refs) * refs / live`, the `Register N used R times across L insns` lines);
-  each takes its own `;; N preferences` register when free, else the first register in number order that no
-  conflicting allocno holds, is not a hard conflict and no conflicting allocno prefers, else any free one; callee-saved
-  registers nobody uses yet come last (find_reg's first pass skips them for a value that crosses no call).
+  allocnos in priority order (global.c's `allocno_compare`: the integer `floor_log2(refs) * refs / live * 10000`,
+  ties by allocno number, from the `Register N used R times across L insns` lines; `live` is already doubled for a
+  pseudo with a REG_EQUIV, update_equiv_regs); each runs find_reg's two passes. A value that crosses a call
+  (`crosses N calls`) never takes a call-clobbered register. Pass 0 takes the first register in number order that no
+  conflicting allocno holds, is not a hard conflict, was already used (the call-clobbered ones count as used, and so do
+  local-alloc's registers) and that no *lower-priority* conflicting allocno prefers (prune_preferences); pass 1 drops
+  the last two conditions. Then the allocno's own `;; N preferences` register wins if that pass left it free.
+  A replay that disagrees with the compiler on an allocno says so; the earlier, looser replay missed the call rule and
+  the integer priorities, and on a 947-instruction N64 matrix function (SN GCC 2.7.2) agreed on 106 of 127 allocnos
+  where this one agrees on all 127.
 
 On a 681-instruction decoder (KMC GCC 2.7.2) the replay gave our own assignment for 84 of 85 allocnos (the 85th was
 spilled), so its "what if" is worth reading: `--whatif N` scales one allocno's priority at a time (x0.25 .. x4) and keeps
@@ -17,6 +23,9 @@ the change that makes the most allocnos land in their target register, N rounds.
 references or a longer or shorter life, or (the usual answer there) to be one of the function's long-lived variables:
 an inner loop's temporary that the table shows in a long-lived variable's target register was that variable in the
 original (decomp-repair `block_temp_role_merge`; docs/learnings/function/bit-stream-decoder-frame-slot-and-allocation-simulator.md).
+A what-if of x0.5 on a pointer is often a REG_EQUIV the original had and the candidate lacks: a single set whose
+value cse knew as a constant (a REG_EQUAL note) has its live length doubled by update_equiv_regs, which halves its
+priority; a pointer variable computed from another variable cse had forgotten gets no note.
 
     alloc_roles.py CAND.c --slug SLUG --function FUNC [--whatif 8] [--all]
 
@@ -42,10 +51,17 @@ NAMES = ['zero', 'at', 'v0', 'v1', 'a0', 'a1', 'a2', 'a3', 't0', 't1', 't2', 't3
          's0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 't8', 't9', 'k0', 'k1', 'gp', 'sp', 'fp', 'ra']
 SAVED = (16, 17, 18, 19, 20, 21, 22, 23, 30)
 FIRST_PSEUDO = 64
+# mips.h: FIXED_REGISTERS and CALL_USED_REGISTERS for the general registers (FIRST_PSEUDO_REGISTER is 76: the
+# conflict lists also name hi, lo and the float registers, which no general allocno can take).
+FIXED = frozenset((0, 1, 26, 27, 28, 29, 31))
+CALL_USED = frozenset(range(0, 16)) | frozenset((24, 25, 26, 27, 28, 29, 31))
 
 
 def priority(refs, live):
-    return (math.floor(math.log2(refs)) if refs > 0 else 0) * refs / max(live, 1)
+    """global.c's allocno_compare key: an integer, so allocnos a hair apart tie and fall back to allocno order."""
+    if refs <= 0:
+        return 0
+    return int(math.floor(math.log2(refs)) * refs / (live if live else -1) * 10000)
 
 
 def parse_lreg(text):
@@ -60,6 +76,12 @@ def parse_lreg(text):
     return usage, insns
 
 
+def parse_calls(text):
+    """{pseudo: calls it crosses}, from the `.lreg` lines (`...; dies in 2 places; crosses 6 calls; ...`)."""
+    return {int(p): int(c) for p, c in
+            re.findall(r'^Register (\d+) used \d+ times across \d+ insns;[^\n]*?crosses (\d+) calls?', text, re.M)}
+
+
 def parse_greg(text):
     """({pseudo: hard register number}, {allocno: [conflicts]}, {allocno: [preferred registers]})."""
     disposition = {}
@@ -71,24 +93,38 @@ def parse_greg(text):
     return disposition, conflicts, prefs
 
 
-def simulate(prio, conflicts, prefs, order=None):
-    """global.c's colouring replayed: {allocno: hard register or None}."""
+def simulate(prio, conflicts, prefs, order=None, calls=None, local=()):
+    """global.c's colouring replayed (find_reg, prune_preferences): {allocno: hard register or None}.
+
+    CALLS is parse_calls' {pseudo: calls crossed} (none given: no allocno crosses a call); LOCAL the hard registers
+    local-alloc already gave other pseudos (regs_used_so_far starts with them and the call-clobbered ones)."""
+    calls = calls or {}
     order = order or sorted(conflicts, key=lambda p: (-prio.get(p, 0), p))
-    reg, used = {}, set()
+    rank = {p: i for i, p in enumerate(order)}
+    near = {p: {q for q in conflicts.get(p, ()) if q in conflicts and q != p} for p in conflicts}
+    hard = {p: {r for r in conflicts.get(p, ()) if r not in conflicts and r < 32} for p in conflicts}
+    someone = {}
+    for p in conflicts:
+        own = set(prefs.get(p, ()))
+        someone[p] = {r for q in near[p] if rank.get(q, -1) > rank.get(p, -1) for r in prefs.get(q, ()) if r not in own}
+    used_so_far = set(CALL_USED) | set(local)
+    reg = {}
     for p in order:
-        near = conflicts.get(p, ())
-        taken = {c for c in near if c < FIRST_PSEUDO} | {reg[q] for q in near if q >= FIRST_PSEUDO and reg.get(q) is not None}
-        wanted = {r for q in near if q >= FIRST_PSEUDO and q != p for r in prefs.get(q, ())}
-        first = [r for r in range(2, 26) if r not in (26, 27) and (r not in SAVED or r in used)]
-        rest = [r for r in SAVED if r not in used]
-        choice = next((r for r in prefs.get(p, ()) if r not in taken), None)
-        if choice is None:
-            choice = next((r for r in first + rest if r not in taken and r not in wanted), None)
-        if choice is None:
-            choice = next((r for r in first + rest if r not in taken), None)
+        if p not in conflicts:
+            continue
+        used1 = set(FIXED) | hard[p] | {reg[q] for q in near[p] if reg.get(q) is not None}
+        if calls.get(p, 0):
+            used1 |= CALL_USED
+        choice, used = None, used1
+        for first_pass in (True, False):
+            used = (used1 | (set(range(32)) - used_so_far) | someone[p]) if first_pass else used1
+            choice = next((r for r in range(32) if r not in used), None)
+            if choice is not None:
+                break
+        if choice is not None:
+            choice = next((r for r in prefs.get(p, ()) if r < 32 and r not in used), choice)
+            used_so_far.add(choice)
         reg[p] = choice
-        if choice in SAVED:
-            used.add(choice)
     return reg
 
 
@@ -163,10 +199,10 @@ def targets(votes, conflicts, share=0.75):
     return out
 
 
-def whatif(prio, conflicts, prefs, want, rounds):
+def whatif(prio, conflicts, prefs, want, rounds, calls=None, local=()):
     """[(allocno, factor, mismatches after)]: greedy priority scalings that bring the replay nearer the target."""
     def misses(p):
-        reg = simulate(p, conflicts, prefs)
+        reg = simulate(p, conflicts, prefs, calls=calls, local=local)
         return sum(1 for a, t in want.items() if reg.get(a) != t)
     current, base, steps = dict(prio), misses(prio), []
     for _ in range(rounds):
@@ -174,14 +210,14 @@ def whatif(prio, conflicts, prefs, want, rounds):
         for p in conflicts:
             for factor in (0.25, 0.5, 0.7, 0.85, 1.15, 1.4, 2, 4):
                 trial = dict(current)
-                trial[p] = current.get(p, 0) * factor
+                trial[p] = int(current.get(p, 0) * factor)
                 m = misses(trial)
                 if best is None or m < best[0] or (m == best[0] and abs(factor - 1) < abs(best[2] - 1)):
                     best = (m, p, factor)
         if best is None or best[0] >= base:
             break
         base = best[0]
-        current[best[1]] *= best[2]
+        current[best[1]] = int(current[best[1]] * best[2])
         steps.append((best[1], best[2], base))
     return steps
 
@@ -223,9 +259,15 @@ def main(argv=None):
     prio = {p: priority(*usage.get(p, (0, 1))) for p in conflicts}
     votes = role_votes(asm, insns, disposition, rows, function=args.function)
     want = targets(votes, conflicts)
-    replay = simulate(prio, conflicts, prefs)
+    calls = parse_calls(lreg)
+    local = {h for p, h in disposition.items() if p not in conflicts and h < 32}
+    replay = simulate(prio, conflicts, prefs, calls=calls, local=local)
     agree = sum(1 for p in conflicts if replay.get(p) == disposition.get(p))
     print(f'score {score}; replay of global.c agrees with the compiler on {agree} of {len(conflicts)} allocnos')
+    off = [p for p in conflicts if replay.get(p) != disposition.get(p)]
+    if off:
+        name = lambda h: NAMES[h] if h is not None and h < 32 else 'stack'  # noqa: E731
+        print('  the replay differs on ' + ', '.join(f'{p} ({name(disposition.get(p))}, replay {name(replay.get(p))})' for p in off[:10]))
     for p in sorted(conflicts, key=lambda p: -prio[p]):
         mine = disposition.get(p)
         name = NAMES[mine] if mine is not None and mine < 32 else 'stack'
@@ -233,9 +275,9 @@ def main(argv=None):
         misplaced = target is not None and target != mine
         if misplaced or args.all:
             mark = f'  <-- target {NAMES[target]}' if misplaced else ''
-            print(f'  pseudo {p:4d} {name:5s} priority {prio[p]:6.3f} {usage.get(p)} votes {dict(votes.get(p, {}))}{mark}')
-    for p, factor, left in whatif(prio, conflicts, prefs, want, args.whatif):
-        print(f'what-if: pseudo {p} priority x{factor} ({prio[p]:.3f}): {left} allocnos still off target')
+            print(f'  pseudo {p:4d} {name:5s} priority {prio[p]:6d} {usage.get(p)} votes {dict(votes.get(p, {}))}{mark}')
+    for p, factor, left in whatif(prio, conflicts, prefs, want, args.whatif, calls=calls, local=local):
+        print(f'what-if: pseudo {p} priority x{factor} ({prio[p]}): {left} allocnos still off target')
     judge.close()
 
 

@@ -81,3 +81,41 @@ def test_the_what_if_names_the_priority_that_moves_a_pseudo():
     # the target has 85 in $v1 and 72 in $a0: 85 must be coloured before 72
     steps = roles.whatif(prio, conflicts, prefs, {85: 3, 72: 4}, 3)
     assert steps and steps[-1][2] == 0
+
+
+
+# Four allocnos, the shape of a matrix function's address pointers (SN GCC 2.7.2). 400 and 401 tie on global.c's
+# integer priority (6 refs over 348 insns: 344), so allocno order decides; 402 crosses no call; 403
+# comes last and prefers $s0. Local-alloc already gave $s2 to 410.
+CALL_LREG = """Register 400 used 6 times across 348 insns; crosses 3 calls; GR_REGS or none; pointer.
+Register 401 used 6 times across 348 insns; dies in 2 places; crosses 1 call; GR_REGS or none; pointer.
+Register 402 used 4 times across 10 insns; GR_REGS or none.
+Register 403 used 3 times across 300 insns; crosses 2 calls; GR_REGS or none.
+"""
+CALL_GREG = """;; 400 conflicts: 400 401 402 403 2 3
+;; 401 conflicts: 400 401 402 2 3
+;; 402 conflicts: 400 401 402 403
+;; 403 conflicts: 400 402 403
+;; 403 preferences: 16
+
+;; Register dispositions:
+400 in 18  401 in 16  402 in 2  403 in 16  410 in 18
+"""
+
+
+def test_the_replay_follows_find_reg_across_calls():
+    roles = _module()
+    usage, _ = roles.parse_lreg(CALL_LREG)
+    disposition, conflicts, prefs = roles.parse_greg(CALL_GREG)
+    calls = roles.parse_calls(CALL_LREG)
+    assert calls == {400: 3, 401: 1, 403: 2}
+    prio = {p: roles.priority(*usage[p]) for p in conflicts}
+    assert prio[400] == prio[401] == 344
+    local = {h for p, h in disposition.items() if p not in conflicts and h < 32}
+    # 402 first: $v0. 400 (the lower allocno of the tie) crosses calls, so no clobbered register; its first pass skips
+    # $s0 (403, lower, prefers it) and $s1 (nobody used it yet) and takes local-alloc's $s2. 401 finds no used saved
+    # register free, so its second pass gives $s0; 403 does not meet 401 and gets its $s0 in the first pass.
+    assert roles.simulate(prio, conflicts, prefs, calls=calls, local=local) == {402: 2, 400: 18, 401: 16, 403: 16}
+    # One insn less for 401 (345) puts it first: it takes $s2, 400 falls to $s0 and 403 to $s2.
+    prio[401] = roles.priority(6, 347)
+    assert roles.simulate(prio, conflicts, prefs, calls=calls, local=local) == {402: 2, 401: 18, 400: 16, 403: 18}
