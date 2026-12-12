@@ -217,9 +217,9 @@ PART_CHARS = 400_000  # of their JSON in one request
 
 def function_rows(net, slug: str, published: set[str], names: bool) -> dict:
     """The app's function map, in its order (address, then file): for each function its state (matched `m`, polished
-    `p`, SDK code `s`, otherwise set aside `a` or to do `.`), address, instruction count and, where the compiler map
-    has a guess, which compiler it looks like. Only a match the page has is drawn as one, with its name and page key;
-    nothing says what an unfinished function is called or how close it is."""
+    `p`, SDK code `s`, otherwise set aside `a` or to do `.`), address, instruction count, name and, where the compiler
+    map has a guess, which compiler it looks like. Only a match the page has is drawn as one, with its page key (its C
+    or link); nothing says how close an unfinished one is."""
     proj = net._project(slug)
     compilers: list[str] = []
     looks: dict[int, tuple[int, int]] = {}
@@ -234,9 +234,9 @@ def function_rows(net, slug: str, published: set[str], names: bool) -> dict:
             f"AND {IN_BUILD} ORDER BY vram, unit, id LIMIT ?", proj["id"], MAP_ROWS):
         identity = f"{r['unit'] or ''}\0{r['name']}"
         key = hashlib.sha256(identity.encode()).hexdigest()[:24]
-        state, name = ".", ""
+        state, name = ".", (r["name"] if names else "")
         if r["status"] == "matched" and key in published:
-            state, name = ("p" if r["readable"] else "m"), (r["name"] if names else "")
+            state = "p" if r["readable"] else "m"
         elif r["status"] == "asm":
             proof = json.loads(r["meta"] or "{}").get("verified_assembly")
             state = "s" if isinstance(proof, dict) and proof.get("kind") == "sdk" else "a"

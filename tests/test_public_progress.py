@@ -141,8 +141,8 @@ def test_the_map_is_in_address_order_and_names_only_published_matches(tmp_path):
     key = public_progress.hashlib.sha256(b"u\0done").hexdigest()[:24]
     rows = public_progress.function_rows(net, "g", {key}, True)["rows"]
     assert [r[0] for r in rows] == ["m", "a", ".", "s"] and [r[1] for r in rows] == [10, 20, 30, 40]
-    assert [r[3] for r in rows] == ["done", "", "", ""] and rows[0][6] == key
-    assert [r[3] for r in public_progress.function_rows(net, "g", set(), True)["rows"]] == ["", "", "", ""]
+    assert [r[3] for r in rows] == ["done", "asm", "todo", "sdk"] and rows[0][6] == key and rows[2][6] == ""
+    assert [r[3] for r in public_progress.function_rows(net, "g", set(), False)["rows"]] == ["", "", "", ""]
     assert public_progress.global_rows(net, "g", False)["rows"] == []
 
 
