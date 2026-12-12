@@ -1991,7 +1991,7 @@ function renderCodeCoverage(ov) {
   const review=$("coverageReviewBtn"); review.hidden=!c.supported || !candidates;
   review.textContent=`Review ${candidates} candidate${candidates===1 ? "" : "s"}`;
   review.onclick=()=>{ $("codeAuditPanel").open=true; $("codeAuditPanel").scrollIntoView({behavior:"smooth",block:"start"}); };
-  const missed=$("missedFunctionsBtn");missed.hidden=!ov.missed_functions;
+  const missed=$("missedFunctionsBtn");missed.hidden=!ov.missed_functions;$("missedFunctionsCalledField").hidden=!ov.missed_functions;
   missed.onclick=()=>addMissedFunctions();
   $("donorCodeBtn").hidden=!ov.donor_layout;
   $("donorCodeBtn").onclick=openDonorCode;
@@ -2230,10 +2230,10 @@ async function followMissedFunctions(slug,session) {
   const button=$('missedFunctionsBtn'),stop=$('missedFunctionsStop'),log=$('missedFunctionsLog'),status=$('missedFunctionsStatus');
   status.hidden=false;status.textContent='Looking for functions the split left as data…';
   log.hidden=false;log._showJobProgress=true;showJobError(log,'');
-  const finish=beginWork(log,'Finding missed functions',[button], 'Search complete.');
+  const finish=beginWork(log,'Finding missed functions',[button,$('missedFunctionsCalled')], 'Search complete.');
   const workBar=log._workBar;
   try {
-    if (!session.job) {const {job}=await api('/api/missed-functions',{method:'POST',body:{slug}});session.job=job;}
+    if (!session.job) {const {job}=await api('/api/missed-functions',{method:'POST',body:{slug,accept_called:$('missedFunctionsCalled').checked}});session.job=job;}
     if (S.slug!==slug) return;
     showMissedFunctionsStop(slug,session);
     const result=await followJob(session.job,log,null,()=>S.slug===slug);

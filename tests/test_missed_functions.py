@@ -1312,3 +1312,56 @@ def test_executed_overlapping_candidate_keeps_existing_function(tmp_path, monkey
     monkeypatch.setattr(emulator, 'installed', lambda: None)
     assert missed_functions(config, image(), log=lambda *_: None, known_functions=known, executed_bodies=[body]) == []
     assert config.read_text() == original
+
+
+@pytest.mark.parametrize('accept', [False, True])
+def test_called_scan_candidates_are_offered_only_when_accepted(tmp_path, monkeypatch, accept):
+    from decompnet.app import code_audit_reviews
+    from decompnet.consoles.n64 import Nintendo64
+
+    net, _ = project(tmp_path)
+    body = (0x1010, 0x1020, 0x80001010)
+    monkeypatch.setattr(code_audit_reviews, 'called_candidates', lambda *_: ['called'])
+    monkeypatch.setattr(Nintendo64, 'called_audit_bodies', lambda _self, _image, rows: [body] if rows else [])
+    seen = []
+
+    def recover(self, config, image, log, known, **kwargs):
+        seen.append(kwargs.get('executed_bodies', []))
+        return []
+
+    monkeypatch.setattr(Nintendo64, 'missed_functions', recover)
+    net.find_missed_functions('game', log=lambda *_: None, accept_called=accept)
+    assert seen == [[body] if accept else []]
+
+
+def test_called_bodies_need_a_same_mapping_call_and_closed_flow():
+    from decompnet.consoles.n64.runtime_scoped import called_bodies
+
+    data = bytearray(0x2000)
+    words = [0x27BDFFE8] + [0x24020001] * 14 + [0x03E00008, 0x27BD0018]   # frame, body, jr ra, pop: 68 bytes
+    for i, w in enumerate(words):
+        data[0x1100 + 4 * i:0x1104 + 4 * i] = w.to_bytes(4, 'big')
+    image = bytes(data)
+    call = dict(function='caller', kind='call', address=0x80001000, mapping_relation='same')
+    row = dict(rom_offset=0x1100, extent_bytes=68, vram=0x80001100, direct_flow_closed=True, incoming=[call])
+    assert called_bodies(image, [row]) == [(0x1100, 0x1144, 0x80001100)]
+    assert called_bodies(image, [{**row, 'incoming': [{**call, 'mapping_relation': 'alternative'}]}]) == []
+    assert called_bodies(image, [{**row, 'incoming': [{**call, 'kind': 'branch'}]}]) == []
+    assert called_bodies(image, [{**row, 'direct_flow_closed': False}]) == []
+    assert called_bodies(image, [{**row, 'extent_bytes': 64}]) == []   # flow closes past the extent
+
+
+def test_called_candidates_skip_dismissed_and_uncalled_rows(tmp_path):
+    from decompnet.app import code_audit_reviews as reviews
+
+    net = RomNetwork(tmp_path / 'test.db', tmp_path)
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,arch,root,config) VALUES('demo','demo','mips',?,'{}')",
+                         (str(tmp_path),)).lastrowid
+    call = dict(function='f', kind='call', address=0, mapping_relation='same')
+    rows = [dict(rom_offset=o, vram=0x80000000 + o, gap_start=o, gap_end=o + 64, extent_bytes=64,
+                 direct_flow_closed=True, incoming=[call] if o != 0x300 else []) for o in (0x100, 0x200, 0x300)]
+    saved = reviews.record(net, pid, {'candidates': rows, 'gaps': 3}, bytes(0x1000))
+    dismissed = next(r for r in saved['candidates'] if r['rom_offset'] == 0x200)['review_id']
+    reviews.review(net, 'demo', dismissed, 'dismissed', 'data table')
+    assert [r['rom_offset'] for r in reviews.called_candidates(net, pid)] == [0x100]

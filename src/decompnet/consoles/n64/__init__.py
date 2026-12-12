@@ -525,6 +525,11 @@ class Nintendo64(Console):
 
         return executed_bodies(image, candidates)
 
+    def called_audit_bodies(self, image, candidates):
+        from .runtime_scoped import called_bodies
+
+        return called_bodies(image, candidates)
+
     donor_layout = True
 
     def donor_text_regions(self, image: bytes) -> list:

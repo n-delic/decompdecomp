@@ -168,13 +168,14 @@ class EditMixin:
         self._ops.pop(proj["id"], None)
         return f"✅ new function {new_name} at 0x{new.vram:08X}, {new.size} bytes."
 
-    def find_missed_functions(self, slug: str, log=print) -> dict:
-        """Keep searching as newly recovered callers make more code discoverable."""
+    def find_missed_functions(self, slug: str, log=print, *, accept_called=False) -> dict:
+        """Keep searching as newly recovered callers make more code discoverable. `accept_called` also offers the
+        gap audit's candidates a detected function calls, with closed flow (code_audit_reviews.called_candidates)."""
         added = []
         check_cancel = getattr(log, 'check_cancel', lambda: None)
         while True:
             check_cancel()
-            result = self._find_missed_functions_pass(slug, log)
+            result = self._find_missed_functions_pass(slug, log, accept_called=accept_called)
             added.extend(result['added'])
             if not result['added']:
                 if not added:
@@ -189,7 +190,7 @@ class EditMixin:
             log(result['message'])
             log('Checking again for code reachable from the newly recovered functions.')
 
-    def _find_missed_functions_pass(self, slug: str, log=print) -> dict:
+    def _find_missed_functions_pass(self, slug: str, log=print, *, accept_called=False) -> dict:
         """The user's "Find missed functions": what an import would now find in the bytes the split left as data
         (the console's missed_functions; N64: functions only a pointer the code builds reaches, frameless leaves,
         switches, and the addresses Play saw the game run), added to the project as it is, as open functions. A
@@ -242,7 +243,16 @@ class EditMixin:
             scan_image = image[:native_end]
             from ..code_audit_reviews import execution_candidates
 
-            executed = console.executable_audit_bodies(scan_image, execution_candidates(self, proj['id']))
+            def audit_bodies():
+                bodies = set(console.executable_audit_bodies(scan_image, execution_candidates(self, proj['id'])))
+                if accept_called:
+                    from ..code_audit_reviews import called_candidates
+                    called = console.called_audit_bodies(scan_image, called_candidates(self, proj['id']))
+                    # Execution evidence wins where the two disagree about one body's extent.
+                    bodies |= {b for b in called if not any(o[0] < b[1] and b[0] < o[1] for o in bodies)}
+                return sorted(bodies)
+
+            executed = audit_bodies()
             image_path = Path(proj['root']) / original_cfg['rom']['file']
             observation = console.observe_indirect_calls(image_path, scan_image,
                 [dict(name=r['name'], rom=r['rom_offset'], size=r['size'], vram=r['vram']) for r in split_rows], log)
@@ -342,8 +352,7 @@ class EditMixin:
                         or cfg.get('runtime_memory') != original_cfg.get('runtime_memory')
                         or current_symbols != original_symbols):
                     raise NetworkError('The project code or mappings changed during the search. Retry with the current project.')
-                if executed and console.executable_audit_bodies(
-                        scan_image, execution_candidates(self, proj['id'])) != executed:
+                if executed and audit_bodies() != executed:
                     raise NetworkError('The code-audit evidence changed during the search. Retry with the current review.')
                 # A verified runtime bank can replace an unowned data tail at a different address. The staged
                 # split shortened its original parent; keeping the old catalog range would make both mappings

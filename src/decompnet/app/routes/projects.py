@@ -1087,7 +1087,8 @@ def register(app: App) -> None:
         with jobs._lock:
             if active := jobs.active(('missed-functions',), project=slug):
                 return {'job': active['id']}
-            return {'job': jobs.start('missed-functions', lambda log: net.find_missed_functions(slug, log),
+            accept = bool(data.get('accept_called'))
+            return {'job': jobs.start('missed-functions', lambda log: net.find_missed_functions(slug, log, accept_called=accept),
                                       project=slug, cancel_message='Finding missed functions stopped.')}
 
     def donor_recovery(slug, request, data):

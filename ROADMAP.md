@@ -294,7 +294,9 @@
   missed functions** also sample traceable indirect calls in the reference emulator, check the complete caller, target
   body and captured bank against the original image, and retain only entries that pass the staged split. Observed bank
   bytes are bound to their accepted function and image; conflicting contexts stay ambiguous. These finite runs do not
-  establish coverage of unvisited scenes. **Add missed functions** follows calls to a fixed point and can recover
+  establish coverage of unvisited scenes. With **Include called scan candidates**, **Add missed functions** also offers
+  the scan's candidates that a detected function calls on its own mapping and whose flow closes, without runtime evidence
+  (N64; dismissed candidates are skipped, and each body still has to pass the staged split). **Add missed functions** follows calls to a fixed point and can recover
   uniquely mapped scoped bodies after a temporary export split preserves existing project entries and each new body;
   their overlay scopes and existing symbols are retained. Conflicting groups are subdivided; a stopped search
   retains its verified groups and rechecks them on resume. The cartridge split is checked separately from appended

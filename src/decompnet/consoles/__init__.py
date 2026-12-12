@@ -338,6 +338,11 @@ class Console:
         """Execution-backed audit entries safe to offer to this console's staged missed-code search."""
         return []
 
+    def called_audit_bodies(self, image, candidates):
+        """Audit entries a detected function calls, with closed flow: offered only when the user accepts called
+        candidates (Add missed functions' opt-in). [] where the console has no staged missed-code search."""
+        return []
+
     def donor_text_regions(self, image: bytes) -> list:
         """Original code regions with separate module-relative addresses."""
         return []

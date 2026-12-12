@@ -145,6 +145,26 @@ def page(net,pid,number=0,show_reviewed=False):
             'page':number,'eligible_count':total,'candidate_count':state['candidate_count']}
 
 
+def called_candidates(net, pid):
+    """Current candidates a detected function calls on its own mapping, not dismissed: the opt-in accept's input."""
+    state = load(net, pid)
+    if not state.get('report'):
+        return []
+    def called(row):
+        return bool(row.get('direct_flow_closed')) and any(
+            isinstance(i, dict) and i.get('kind') == 'call' and i.get('mapping_relation') == 'same'
+            for i in row.get('incoming') or ())
+    if state.get('paged'):
+        rows = net.project_store(pid).all(
+            "SELECT payload FROM code_audit_candidates WHERE project_id=? AND instr(payload, '\"call\"')>0 "
+            "AND (review_state IS NULL OR review_state IN ('unreviewed','confirmed_code')) ORDER BY ordinal", pid)
+        return [row for row in (json.loads(r['payload']) for r in rows) if called(row)]
+    reviews = state.get('reviews', {})
+    return [row for row in state['report'].get('candidates', [])
+            if reviews.get(row.get('review_id'), {}).get('state', 'unreviewed') in ('unreviewed', 'confirmed_code')
+            and called(row)]
+
+
 def unresolved(net,pid,state):
     if state.get('paged'):
         return net.project_store(pid).one("SELECT COUNT(*) n FROM code_audit_candidates WHERE project_id=? AND (review_state IS NULL OR review_state!='dismissed')",pid)['n']

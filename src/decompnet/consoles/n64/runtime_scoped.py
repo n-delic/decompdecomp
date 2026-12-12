@@ -64,6 +64,33 @@ def executed_bodies(image, candidates):
                                                      for other in result))
 
 
+def called_bodies(image, candidates):
+    """Closed bodies a detected function calls on its own mapping, without runtime evidence: the opt-in "accept
+    called candidates" of Add missed functions (after N64-Decomp-Kit's discovery repair, which adds islands a call
+    proves). The same bounds as executed_bodies; the call and the closed flow stand in for the capture."""
+    result = set()
+    for row in candidates:
+        if not isinstance(row, dict):
+            continue
+        start, size, address = row.get('rom_offset'), row.get('extent_bytes'), row.get('vram')
+        if (type(start) is not int or type(size) is not int or type(address) is not int or start < 0 or start % 4
+                or size < 64 or size % 4 or start + size > len(image) or address % 4
+                or not 0x80000400 <= address < address + size <= 0x80800000):
+            continue
+        if not row.get('direct_flow_closed') or not any(
+                isinstance(i, dict) and i.get('kind') == 'call' and i.get('mapping_relation') == 'same'
+                for i in row.get('incoming') or ()):
+            continue
+        body = image[start:start + size]
+        if image.find(body) != start or image.find(body, start + 1) >= 0:
+            continue
+        if (called_extent(image, start, start + size, address, cpu='vr4300') == size
+                or leaf_extent(image, start, start + size, address, cpu='vr4300') == size):
+            result.add((start, start + size, address))
+    return sorted(body for body in result if not any(other != body and other[0] < body[1] and body[0] < other[1]
+                                                     for other in result))
+
+
 def observe(root, cfg, image, segments, functions, log, *, candidates=(), checkpoint=None):
     """Sample runtime locations and scoped callers without changing the project."""
     from . import emulator, loaded_code
