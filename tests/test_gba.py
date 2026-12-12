@@ -1002,3 +1002,14 @@ def test_draft_assembly_names_a_call_to_a_bare_label_as_a_function():
     asm = ("f:\n\tbl _0801FFA4\n\tbl _08000010\n_08000010:\n\tb _08000010\n")
     wanted = asm.replace("bl _0801FFA4", "bl sub_0801FFA4")
     assert consoles.get("gba").draft_call_names(asm, lambda address: ("D_0", 4)) == wanted
+
+
+def test_a_saved_layout_joins_over_small_non_zero_gaps():
+    # #6340: an older workspace's extents span veneers and short stretches a fresh analysis assigns to nothing.
+    rows = [{"name": "f", "vram": 0x08000100, "target": b"\x70\x47", "relocs": "[]", "n_insns": 1},
+            {"name": "g", "vram": 0x08000106, "target": b"\x70\x47", "relocs": "[]", "n_insns": 1}]
+    read = lambda address, n: b"\x12\x34" * (n // 2)
+    joined = gba_split.join_saved_functions(rows, 0x08000100, 0x0800010A, read)
+    assert joined.code == b"\x70\x47\x12\x34\x12\x34\x70\x47\x12\x34"
+    with pytest.raises(ValueError):
+        gba_split.join_saved_functions(rows, 0x08000100, 0x08000108 + gba_split.MAX_SAVED_GAP + 2, read)

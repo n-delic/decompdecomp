@@ -552,8 +552,15 @@ def function_at(rom: bytes, addr: int, limit: int, name: str) -> GbaFunction | N
                        max(1, len(code) // 2), True, _refs(code, addr, literals, off, True), helper is not None, "rom")
 
 
+MAX_SAVED_GAP = 512
+
+
 def join_saved_functions(rows: list[dict], start: int, end: int, read) -> GbaFunction:
-    """Join saved pieces back into one GBA function, filling only zero padding from the game's bytes."""
+    """Join saved pieces back into one GBA function, filling small gaps from the game's bytes.
+
+    #6340: the saved layout is authoritative for the extent, and an older workspace's splits and gap registrations
+    leave veneers, literal words or short stretches that a fresh analysis assigns to no function. They are the game's
+    own bytes, so the judge is as strict as before. A larger gap is still refused."""
     import json
 
     rows = [dict(row) for row in rows]
@@ -565,7 +572,7 @@ def join_saved_functions(rows: list[dict], start: int, end: int, read) -> GbaFun
         addr = row["vram"]
         if addr > pos:
             gap = read(pos, addr - pos)
-            if gap is None or gap.strip(b"\0"):
+            if gap is None or len(gap) > MAX_SAVED_GAP:
                 raise ValueError("the saved layout crosses a gap in this analysis")
             pieces.append(gap)
             pos = addr
@@ -575,7 +582,7 @@ def join_saved_functions(rows: list[dict], start: int, end: int, read) -> GbaFun
         pos = addr + len(code)
     if pos < end:
         gap = read(pos, end - pos)
-        if gap is None or gap.strip(b"\0"):
+        if gap is None or len(gap) > MAX_SAVED_GAP:
             raise ValueError("the saved layout crosses a gap in this analysis")
         pieces.append(gap)
     code = b"".join(pieces)[:end - start]
