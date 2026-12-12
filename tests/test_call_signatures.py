@@ -95,6 +95,39 @@ def test_a_result_read_in_the_next_calls_delay_slot_is_read():
     assert not {k for k in kinds(cs.check("w", source, "", {}, {}, asm)) if k[0] == "result-unread"}
 
 
+def test_a_void_wrapper_can_forward_a_value_in_a_callers_delay_slot():
+    source = "void caller(void) {\n    value = wrapper();\n    consume();\n}\n"
+    callees = {"wrapper": "void wrapper(void) {\n    make_value();\n}\n"}
+    asm = """glabel caller
+/* */ jal wrapper
+/* */ nop
+/* */ jal consume
+/* */ sw $v0, 0($s0)
+/* */ jr $ra
+/* */ nop
+"""
+    found = cs.check("caller", source, callee_sources=callees, asm=asm)
+    assert [(item["kind"], item["callee"]) for item in found] == [("void-result-read", "wrapper")]
+    assert "Keep the result" in found[0]["text"] and "$v0" in found[0]["text"]
+
+
+def test_a_void_result_conflict_without_a_confirmed_read_asks_for_verification():
+    source = "void caller(void) {\n    value = wrapper();\n}\n"
+    callees = {"wrapper": "void wrapper(void) {\n    make_value();\n}\n"}
+    overwritten = """glabel caller
+/* */ jal wrapper
+/* */ nop
+/* */ addu $v0, $zero, $zero
+/* */ jr $ra
+/* */ nop
+"""
+    unpaired = overwritten.replace("jal wrapper", "jal another")
+    for asm in ("", overwritten, unpaired):
+        found = cs.check("caller", source, callee_sources=callees, asm=asm)
+        assert [(item["kind"], item["callee"]) for item in found] == [("void-result-used", "wrapper")]
+        assert "Verify the target call site" in found[0]["text"] and "drop" not in found[0]["text"]
+
+
 def test_a_float_result_is_not_judged_by_v0():
     """A dot product returns f32 in $f0: the target overwriting $v0 after the call does not make the used result
     "unread" (a ray test got six such findings, each telling the agent to drop a result it needs)."""

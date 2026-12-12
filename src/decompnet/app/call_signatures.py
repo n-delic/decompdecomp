@@ -239,7 +239,7 @@ CANON = {name: canon for canon, names in WIDTHS.items() for name in names}
 def return_differs(declared, defined):
     """Whether two return types make callers' code differ: a narrow (8/16-bit) or float type against another type.
     `s32`/`u32`/pointers are one width on MIPS (no extend after the call) and `void` against a value is the call sites'
-    business (result-unused / void-result-used), so neither counts; unknown spellings (M2C_UNK, a struct) do not."""
+    business (result-unused / void-result-read / void-result-used), so neither counts; unknown spellings (M2C_UNK, a struct) do not."""
     a, b = (CANON.get(' '.join(w for w in t.split() if w not in ('const', 'volatile'))) for t in (declared, defined))
     if not a or not b or a == b:
         return False
@@ -271,12 +271,17 @@ def check(name, source, header='', callee_sources=None, caller_sources=None, asm
     c_calls = calls(own, known)
     sites = call_sites(asm, aliases) if mips and asm else []
     loaded = {}  # id(call) -> the argument positions the target sets for it
+    target_results = {}  # id(call) -> result evidence from a paired machine call
     for callee in {c['callee'] for c in c_calls}:
         mine = [c for c in c_calls if c['callee'] == callee]
         theirs = [s for s in sites if s['callee'] == callee]
         for index, call in enumerate(mine):
             # without a one-to-one pairing, any of the callee's sites setting the register is reason to look
-            paired = [theirs[index]] if len(mine) == len(theirs) else theirs
+            if len(mine) == len(theirs):
+                target_results[id(call)] = theirs[index]['result']
+                paired = [theirs[index]]
+            else:
+                paired = theirs
             loaded[id(call)] = {position for site in paired for position in site['set_args']}
     for call in c_calls:
         callee, n = call['callee'], len(call['args'])
@@ -305,8 +310,15 @@ def check(name, source, header='', callee_sources=None, caller_sources=None, asm
                     f"{where} passes {n}; {callee}'s matched C takes {definition['params']}: add the missing "
                     f"argument{'s' if definition['params'] - n != 1 else ''} (the target sets them before the call).")
         if definition and definition['ret'] == 'void' and call['used']:
-            add('void-result-used', callee, call['line'],
-                f"{where}: the result is used but {callee}'s matched C returns void: drop the use.")
+            result = target_results.get(id(call))
+            if result is True:
+                add('void-result-read', callee, call['line'],
+                    f"{where}: the target reads $v0 after the call, but {callee}'s matched C returns void. "
+                    f"Keep the result and verify the callee's return type against its machine code.")
+            else:
+                add('void-result-used', callee, call['line'],
+                    f"{where}: the C uses the result of {callee}, whose matched C returns void. "
+                    f"Verify the target call site and callee return path before changing the caller.")
     for callee, definition in matched.items():
         declared = header_protos.get(callee) or (source_protos.get(callee) if not source_protos.get(callee, {}).get(
             'defined') else None)
@@ -345,7 +357,7 @@ def check(name, source, header='', callee_sources=None, caller_sources=None, asm
                 if site['result'] is True and not call['used'] and (not definition or definition['ret'] != 'void'):
                     add('result-unused', callee, call['line'],
                         f"{where}: the target reads $v0 after the call but the C ignores the result: assign or use it.")
-                if site['result'] is False and call['used']:
+                if site['result'] is False and call['used'] and (not definition or definition['ret'] != 'void'):
                     add('result-unread', callee, call['line'],
                         f"{where}: the C uses the result but the target overwrites $v0 unread: call it as a "
                         f"statement (and declare it void if no caller reads it).")
