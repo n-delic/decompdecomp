@@ -189,7 +189,7 @@ def record(net,pid,result,image,*,check=lambda:None):
         tally(r,counts)
         facts=[identity,r['rom_offset'],r['vram'],r['gap_start'],r['gap_end'],r['extent_bytes']]
         r['review_id']=hashlib.sha256(json.dumps(facts).encode()).hexdigest()
-    result['completeness']=counts
+    result['completeness']={**counts,'unmapped':result.get('unmapped_calls',0)}
     check()
     if len(result['candidates'])>PAGED_THRESHOLD:
         return _record_paged(net,pid,result,check)

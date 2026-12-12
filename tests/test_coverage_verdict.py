@@ -27,7 +27,7 @@ def test_record_counts_called_frame_and_closed_candidates(tmp_path, monkeypatch,
     reviews.record(net, pid, copy.deepcopy({'candidates': candidates, 'gaps': 3}), bytes(0x1000))
     saved = reviews.load(net, pid)['report']['completeness']
     # An unclosed call target is not counted as missing code: its extent isn't known.
-    assert saved == {'called': 1, 'frames': 1, 'closed_bytes': 0x40}
+    assert saved == {'called': 1, 'frames': 1, 'closed_bytes': 0x40, 'unmapped': 0}
 
 
 def test_verdict_thresholds():

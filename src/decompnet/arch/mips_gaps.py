@@ -6,6 +6,54 @@ from .mips import JR_RA, asm_reason, boundary_reason, is_frame, rabbitizer_categ
 
 MAX_STEPS = 4096
 MAX_CANDIDATES = 128
+KSEG1 = 0xA0000000  # the uncached view of the same physical memory as KSEG0, 0x20000000 lower
+# Placing code the game calls but no segment loads (after N64-Decomp-Kit's place_unmapped, GPL-3.0; thresholds only).
+PLACE_ANCHORS = 32       # call targets that vote; the rest only check a placement
+PLACE_MIN_VOTES = 4      # call targets that must land on one base's stack frames
+PLACE_AGREEMENT = 0.6    # share of the targets a placement maps that must land on stack frames
+PLACE_MAX_FRAMES = 1 << 16
+
+
+def place_unmapped(image, targets, regions, order, check=lambda: None):
+    """ROM ranges that could hold the code behind calls into no loaded segment: report only.
+
+    Each anchor target T and each stack-frame start p in a raw gap vote for the load base B = T - p. A base needs
+    PLACE_MIN_VOTES anchors, and of all targets it maps into p's gap, PLACE_AGREEMENT must land on frame starts (leaf
+    functions have none). A placement is evidence for a new segment, never one.
+    """
+    from collections import Counter
+    gaps = [(a, b) for a, b, kind in regions if kind == 'raw gap']
+    frames = []
+    for a, b in gaps:
+        check()
+        frames.extend(at for at in range((a+3) & ~3, b-3, 4) if is_frame(int.from_bytes(image[at:at+4], order)))
+        if len(frames) > PLACE_MAX_FRAMES:
+            return [], True
+    if not targets or not frames:
+        return [], False
+    frame_set = set(frames)
+    targets = sorted(targets)
+    step = max(1, len(targets) // PLACE_ANCHORS)
+    votes = Counter()
+    for t in targets[::step][:PLACE_ANCHORS]:
+        check()
+        votes.update(t - p for p in frames)
+    placements, taken = [], set()
+    for base, count in votes.most_common():
+        if count < PLACE_MIN_VOTES:
+            break
+        for a, b in gaps:
+            mapped = [t for t in targets if a <= t - base < b]
+            landed = [t for t in mapped if t - base in frame_set]
+            if len(landed) < PLACE_MIN_VOTES or len(landed) < PLACE_AGREEMENT * len(mapped) or (a, b) in taken:
+                continue
+            taken.add((a, b))
+            placements.append(dict(rom_start=a, rom_end=b, vram=base + a, calls=len(mapped), landed=len(landed),
+                                   examples=landed[:8]))
+        if len(placements) >= 16:
+            break
+    return placements, False
+
 
 
 def _entry_calls(image, spans, entry, order, cpu, check):
@@ -237,7 +285,7 @@ def audit(image, segments, functions, *, big_endian=True, cpu="", progress=lambd
                            'kind': 'call', 'mapping_relation': 'same'}
                 if witness not in row['incoming'] and len(row['incoming']) < 8:
                     row['incoming'].append(witness)
-    boundary_candidates=[]
+    boundary_candidates=[];unmapped=set()
     for index,fn in enumerate(functions):
         check()
         if not index % 128:progress({'phase':'Checking detected function boundaries','step':1,'steps':6,'done':index,'total':len(functions)})
@@ -275,6 +323,8 @@ def audit(image, segments, functions, *, big_endian=True, cpu="", progress=lambd
             link_branch = op == 1 and (w >> 16) & 31 in (16, 17, 18, 19)
             if op != 3 and not link_branch and fn['vram'] <= target < fn['vram'] + fn['size']:
                 continue
+            if op==3 and not any(v<=target<v+hi-lo for lo,hi,v in spans):
+                unmapped.add(target)  # a call into no loaded segment: code the mapping never placed
             for mapping in ordered_mappings:
                 row=seed(target-mapping,target,'incoming direct transfer')
                 if row is None:continue
@@ -299,6 +349,9 @@ def audit(image, segments, functions, *, big_endian=True, cpu="", progress=lambd
                 check();progress({'phase':'Checking possible references','step':3,'steps':6,'done':completed_bytes+at-lo,'total':total_bytes})
             value=int.from_bytes(image[at:at+4],order)
             if value%4:continue
+            # A pointer into KSEG1 names the same code through the uncached segment: test it as its KSEG0 address.
+            raw=value
+            if KSEG1<=value<KSEG1+0x20000000:value-=0x20000000
             for mapping in mapping_choices:
                 offset=value-mapping;region=region_at(offset)
                 if not region:continue
@@ -313,7 +366,7 @@ def audit(image, segments, functions, *, big_endian=True, cpu="", progress=lambd
                 row=seed(offset,value,'possible function-pointer reference')
                 if row is None:continue
                 pointer_count+=1
-                if len(row['pointer_references'])<8:row['pointer_references'].append({'rom_offset':at,'value':value})
+                if len(row['pointer_references'])<8:row['pointer_references'].append({'rom_offset':at,'value':raw})
         completed_bytes+=hi-lo
     # A small complete gap between known bodies can hold an uncalled leaf with
     # no frame. Keep this weaker, ABI-compatible evidence review-only: data can
@@ -387,7 +440,10 @@ def audit(image, segments, functions, *, big_endian=True, cpu="", progress=lambd
     rows.sort(key=lambda r:(not bool(r['incoming']),not r['direct_flow_closed'],
                             not any(i.get('mapping_relation')=='same' for i in r['incoming']),
                             r['rom_offset'],r['vram']))
-    return {'review_ranges':list(review_ranges),'partial':bool(review_ranges),'gaps':len(gaps),'gap_bytes':sum(b-a for a,b in gaps),'candidates':rows,'incoming_references':references,
+    placements,place_limit=place_unmapped(image,unmapped,regions,order,check) if not review_ranges else ([],False)
+    return {'unmapped_calls':len(unmapped),'unmapped_examples':sorted(unmapped)[:16],'unmapped_placements':placements,
+            'placement_limit':place_limit,
+            'review_ranges':list(review_ranges),'partial':bool(review_ranges),'gaps':len(gaps),'gap_bytes':sum(b-a for a,b in gaps),'candidates':rows,'incoming_references':references,
             'unresolved_callbacks':unresolved_callbacks,'callback_scan_limit':consumer_limit,'boundary_candidates':boundary_candidates,'interior_bytes':sum(b-a for a,b in interiors),'interior_regions':len(interiors),'pointer_references':pointer_count,'pointer_probe_limit':pointer_limit,
             'hint_scan_limit':hint_limit,'candidate_limit':overflow,'mapping_limit':not full_scan and len(mappings)>8,
             'note':'Review evidence only. Valid instructions, calls and returns can occur in data or microcode. No targets, statuses, source or compiler settings changed.'}

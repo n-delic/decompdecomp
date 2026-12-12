@@ -9,6 +9,7 @@ INCOMPLETE_SHARE = 0.80   # detected bytes over detected plus closed candidate b
 DOUBTFUL_SHARE = 0.95
 CALLED_SHARE, CALLED_FLOOR = 0.01, 3      # closed candidates something calls, per detected function
 FRAMES_SHARE, FRAMES_FLOOR = 0.02, 20     # candidates found only by a stack frame and a return
+UNMAPPED_SHARE, UNMAPPED_FLOOR = 0.01, 3  # distinct call targets in no loaded segment
 FRAME_EVIDENCE = ('frame/return pattern only', 'closed frame following a return')
 
 
@@ -33,6 +34,8 @@ def verdict(counts, functions, detected_bytes):
         doubtful.append(f"detected functions cover {share:.0%} of the code found")
     if counts['called'] >= max(CALLED_FLOOR, CALLED_SHARE * functions):
         incomplete.append(f"{counts['called']} called code regions start no detected function")
+    if counts.get('unmapped', 0) >= max(UNMAPPED_FLOOR, UNMAPPED_SHARE * functions):
+        incomplete.append(f"{counts['unmapped']} called addresses lie in no loaded segment")
     if counts['frames'] >= max(FRAMES_FLOOR, FRAMES_SHARE * functions):
         doubtful.append(f"{counts['frames']} stack-frame regions lie outside every function")
     state = 'incomplete' if incomplete else 'doubtful' if doubtful else 'complete'
