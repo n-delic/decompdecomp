@@ -34,7 +34,7 @@ from pathlib import Path
 from .. import permuter_claims
 from ..hostenv import NO_WINDOW
 from ..network import Network, NetworkError
-from . import process_names
+from . import error_reports, process_names
 
 log = logging.getLogger("decompdecomp")
 
@@ -613,6 +613,7 @@ def _readers(process, events, errors):
     def err():
         for line in process.stderr:
             errors.append(line.strip()[:300])
+        error_reports.rust_stopped('deep-permute', errors, process.wait())
 
     for target, name in ((out, 'rust-permuter-out'), (err, 'rust-permuter-err')):
         threading.Thread(target=target, daemon=True, name=name).start()
@@ -886,6 +887,7 @@ class LaneServer:
     def _err(self):
         for line in self.process.stderr:
             self.errors.append(line.strip()[:300])
+        error_reports.rust_stopped('deep-lanes', self.errors, self.process.wait())
 
     def alive(self):
         return not self.closed and self.process.poll() is None

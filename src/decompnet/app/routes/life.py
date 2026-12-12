@@ -192,6 +192,8 @@ def register(app: App) -> None:
         data = await body(request)
         await app.control(lambda: page_log.warning("page: %s (%s)\n%s", str(data.get("message", ""))[:PAGE_ERROR_CHARS],
                          str(data.get("where", ""))[:PAGE_ERROR_CHARS], str(data.get("stack", ""))[:PAGE_STACK_CHARS]))
+        app.error_reports.page(str(data.get("message", ""))[:PAGE_ERROR_CHARS], str(data.get("where", ""))[:PAGE_ERROR_CHARS],
+                               str(data.get("stack", ""))[:PAGE_STACK_CHARS])
         return JSONResponse({"ok": True})
 
     @mcp.custom_route("/api/diagnostics", methods=["POST"])

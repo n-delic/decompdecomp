@@ -69,4 +69,29 @@ def test_the_choice_is_made_through_the_window(tmp_path):
     assert client.get("/api/error-reports").json()["enabled"] is None
     answer = client.post("/api/error-reports", json={"enabled": True}, headers={"X-Decomp": "1"})
     assert answer.json()["enabled"] is True
+    pages = []
+    logging.getLogger().handlers[-1].submit = pages.append
+    client.post("/api/log", json={"message": "TypeError: x", "stack": "f@/assets/js/base.js:1:2"}, headers={"X-Decomp": "1"})
+    assert pages[0]["type"] == "TypeError"
     assert client.post("/api/error-reports", json={"enabled": "yes"}, headers={"X-Decomp": "1"}).status_code == 400
+
+
+def test_a_page_error_keeps_the_scripts_name_and_line_only():
+    for stack in ("TypeError: x\n    at openGame (http://127.0.0.1:6464/assets/js/pages.js:12:5)",
+                  "openGame@http://127.0.0.1:6464/assets/js/pages.js:12:5"):
+        data = error_reports.page_report("TypeError: no 'Secret Quest' here", "", stack)
+        assert data["type"] == "TypeError" and data["trace"] == "pages.js:12:5 in openGame"
+        assert "Secret" not in json.dumps(data) and "6464" not in json.dumps(data)
+    data = error_reports.page_report("boom", "http://127.0.0.1:6464/assets/js/base.js:3:1", "")
+    assert data["type"] == "JavaScriptError" and data["trace"] == "base.js:3:1"
+
+
+def test_a_rust_panic_or_crash_is_reported_and_an_ordinary_end_is_not():
+    lines = ["thread 'main' panicked at /Users/sam/build/gateway/src/deep_lanes.rs:12:5:",
+             "byte index 5 is out of bounds of `int secret_boss(void) {"]
+    data = error_reports.rust_report("deep-lanes", lines, -6)
+    assert data["type"] == "RustPanic" and data["trace"] == "gateway/src/deep_lanes.rs:12:5"
+    assert "secret" not in json.dumps(data) and "sam" not in json.dumps(data)
+    assert error_reports.rust_report("gateway", [], -11)["type"] == "RustCrash"
+    for code in (0, 1, -9, -15, None):
+        assert error_reports.rust_report("gateway", ["decomp-mcp-gateway: closing"], code) is None

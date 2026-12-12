@@ -1,6 +1,9 @@
 """Crash reports the user agreed to send: off until they say yes (the question is asked once, and Settings has the
 switch), so a problem can be seen without them having to send their log.
 
+Python's logged errors are caught here; the page's script errors come through /api/log (page) and the panics and
+crashes of the Rust programs from whoever runs them (rust_stopped).
+
 A report is made of what the app's own code says: the kind of error, where it happened (file, line and function),
 the logging call's text before its values were filled in, and the exception's first line with paths, addresses,
 quoted text and long tokens taken out. Never source lines, the log itself, project files or game data. The receiver
@@ -33,6 +36,8 @@ EXPECTED = {"NetworkError", "RomError", "ToolchainError", "KeyboardInterrupt", "
 _PRIVATE = (
     (re.compile(r"\b[a-z][a-z0-9+.-]*://\S+", re.I), "<url>"),
     (re.compile(r"\"[^\"\n]*\"|(?<![A-Za-z])'[^'\n]*'|`[^`\n]*`"), "<text>"),
+    # A quote left open (a message cut mid-quote, as a Rust panic's can be): all that follows it.
+    (re.compile(r"(?:[\"`]|(?<![A-Za-z])').*$"), "<text>"),
     # From a path's start to the line's end or a colon: folder names have spaces.
     (re.compile(r"(?<![\w<])(?:[A-Za-z]:\\|\\\\|~[/\\]|/)[^:\n]*"), "<path>"),
     (re.compile(r"\S+@\S+\.\w+"), "<email>"),
@@ -72,11 +77,68 @@ def report(record: logging.LogRecord, commit: str = "") -> dict | None:
     name = kind.__name__ if kind else ""
     # A failed command's words are a compiler's or a tool's: they can quote the game's code.
     said = "" if kind is None or name in ("CalledProcessError", "TimeoutExpired") else scrub(value)
-    print_ = hashlib.sha256("\n".join([name, record.name, template, *frames]).encode()).hexdigest()[:32]
+    return _report(record.name, record.levelname, name, said, template, frames, commit)
+
+
+def _report(logger: str, level: str, kind: str, message: str, template: str, frames: list[str], commit: str) -> dict:
+    print_ = hashlib.sha256("\n".join([kind, logger, template, *frames]).encode()).hexdigest()[:32]
     return {"fingerprint": print_, "version": __version__, "commit": commit[:12],
             "system": f"{platform.system()} {platform.release()} {platform.machine()}",
-            "python": platform.python_version(), "logger": record.name, "level": record.levelname,
-            "type": name, "message": said, "template": template, "trace": "\n".join(frames)[-4000:]}
+            "python": platform.python_version(), "logger": logger, "level": level,
+            "type": kind, "message": message, "template": template, "trace": "\n".join(frames)[-4000:]}
+
+
+# `at name (http://host/assets/js/x.js:1:2)` (Chromium) and `name@http://host/assets/js/x.js:1:2` (WebKit).
+_JS_FRAME = re.compile(r"^\s*(?:at (?:async )?)?(?:([\w$.<>\[\] ]{1,80}?)(?:@| \())?\S*?([\w.-]+\.js):(\d+):(\d+)\)?\s*$")
+
+
+def page_report(message: str, where: str, stack: str, commit: str = "") -> dict:
+    """An error in the page's own scripts: its frames keep the script's name, never the address it was served from."""
+    frames = []
+    for line in [*str(stack).splitlines()[:30], str(where)]:
+        if found := _JS_FRAME.match(line):
+            function, script, row, column = found.groups()
+            frames.append(f"{script}:{row}:{column}" + (f" in {function.strip()}" if function else ""))
+            if line == where and len(frames) > 1:
+                frames.pop()  # the stack already said where
+    named = re.match(r"(?:Uncaught )?([A-Za-z]*Error): (.*)", str(message), re.S)
+    kind, said = named.groups() if named else ("JavaScriptError", str(message))
+    return _report("page", "ERROR", kind, scrub(said), "", frames, commit)
+
+
+_PANIC = re.compile(r"panicked at (.+?):(\d+):(\d+)")
+# Exit codes that mean the program crashed (a signal such as SIGSEGV or SIGABRT), not that it was asked to end.
+_CRASHES = {-4, -6, -7, -8, -10, -11}
+
+
+def rust_report(program: str, lines: list[str], code: int | None, commit: str = "") -> dict | None:
+    """A Rust program's panic, from what it wrote to standard error, or its crash by its exit code. None for an
+    ordinary end."""
+    found = None
+    for i, line in enumerate(lines):
+        if at := _PANIC.search(line):
+            found = at, lines[i + 1] if i + 1 < len(lines) else ""
+    if found:
+        at, said = found
+        # The last three parts place a file in this program or a crate, without the builder's folders.
+        place = "/".join(at[1].replace("\\", "/").split("/")[-3:])
+        return _report(program, "CRITICAL", "RustPanic", scrub(said), "", [f"{place}:{at[2]}:{at[3]}"], commit)
+    if code is not None and (code in _CRASHES or code >= 0x80000000):  # (Windows: an NTSTATUS)
+        return _report(program, "CRITICAL", "RustCrash", f"exit {code}", "", [], commit)
+    return None
+
+
+def rust_stopped(program: str, lines, code: int | None = None) -> None:
+    """Tell the reporter a Rust program ended or wrote to standard error. A process without one (a worker lane's)
+    gets its own, on the same home and so the same answer."""
+    try:
+        reporter = next((h for h in logging.getLogger().handlers if isinstance(h, Reporter)), None)
+        if reporter is None:
+            from .edition import home_dir
+            reporter = install(home_dir() / ".decomp")
+        reporter.submit(rust_report(program, list(lines), code, reporter.commit))
+    except Exception:  # noqa: BLE001  reporting an error must never make another
+        pass
 
 
 def _post(url: str, data: dict) -> None:
@@ -96,6 +158,7 @@ class Reporter(logging.Handler):
         self.commit, self.send = commit, send
         self.enabled = self._read()
         self.sent: set[str] = set()
+        self.submitting = threading.Lock()
         self.waiting: queue.Queue = queue.Queue(PER_RUN)
         self.thread: threading.Thread | None = None
 
@@ -118,19 +181,32 @@ class Reporter(logging.Handler):
         return {"available": bool(self.url), "enabled": self.enabled}
 
     def emit(self, record: logging.LogRecord) -> None:
-        if not (self.enabled and self.url) or len(self.sent) >= PER_RUN:
+        if not (self.enabled and self.url):
             return
         try:
-            data = report(record, self.commit)
-            if data is None or data["fingerprint"] in self.sent:
+            self.submit(report(record, self.commit))
+        except Exception:  # noqa: BLE001  reporting an error must never make another
+            pass
+
+    def page(self, message: str, where: str, stack: str) -> None:
+        """An error from the page's scripts."""
+        try:
+            self.submit(page_report(message, where, stack, self.commit))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def submit(self, data: dict | None) -> None:
+        """Queue one report, unless the user didn't agree, it was sent already or this run sent its share."""
+        if not (self.enabled and self.url) or data is None:
+            return
+        with self.submitting:
+            if len(self.sent) >= PER_RUN or data["fingerprint"] in self.sent:
                 return
             self.sent.add(data["fingerprint"])
             self.waiting.put_nowait(data)
             if self.thread is None:
                 self.thread = threading.Thread(target=self._run, daemon=True, name="error-reports")
                 self.thread.start()
-        except Exception:  # noqa: BLE001  reporting an error must never make another
-            pass
 
     def _run(self) -> None:
         while True:

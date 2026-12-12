@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 
 from .. import compile_slots_client
-from . import process_names
+from . import error_reports, process_names
 
 log = logging.getLogger("decompnet.gateway")
 
@@ -322,6 +322,7 @@ class Gateway:
         `WINDOW <port>` after it with a window listener)."""
         window_port = (self.window_port or 0) if window_port is None else window_port
         errors = open(self.log_path, "ab") if self.log_path else subprocess.DEVNULL  # noqa: SIM115 (kept by the child)
+        self.log_start = errors.tell() if self.log_path else 0  # what this process writes starts here
         env = dict(os.environ)
         env.pop("DECOMP_GATEWAY_WINDOW_SECRET", None)
         env.pop("DECOMP_GATEWAY_STATIC_DIR", None)
@@ -434,6 +435,16 @@ class Gateway:
         log.info("MCP gateway listening on %s (app endpoint %s)", self.url, self.upstream)
         return self.url
 
+    def _said(self) -> list[str]:
+        """The end of what the last process wrote to standard error."""
+        try:
+            with open(self.log_path, "rb") as stream:
+                size = stream.seek(0, os.SEEK_END)
+                stream.seek(max(self.log_start, size - 8192))
+                return stream.read().decode("utf-8", "replace").splitlines()
+        except (OSError, TypeError):
+            return []
+
     def _watch(self) -> None:
         pause = 0.5
         while not self.stopping.is_set():
@@ -444,6 +455,7 @@ class Gateway:
             if self.stopping.is_set():
                 return
             log.warning("MCP gateway ended (exit %s); starting it again on port %s", code, self.port)
+            error_reports.rust_stopped("gateway", self._said(), code)
             while not self.stopping.is_set():
                 time.sleep(pause)
                 try:
