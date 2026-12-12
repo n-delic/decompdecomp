@@ -144,3 +144,12 @@ def test_the_map_is_in_address_order_and_names_only_published_matches(tmp_path):
     assert [r[3] for r in rows] == ["done", "", "", ""] and rows[0][6] == key
     assert [r[3] for r in public_progress.function_rows(net, "g", set(), True)["rows"]] == ["", "", "", ""]
     assert public_progress.global_rows(net, "g", False)["rows"] == []
+
+
+def test_the_header_chips_follow_the_apps():
+    ov = {"platform_name": "Nintendo 64", "rom": {"game_code": "NABC", "region": "USA"},
+          "compiler": {"name": "IDO 7.1", "flags": ["-O2", "-g3"]}}
+    net = types.SimpleNamespace(overview=lambda slug, quick: ov)
+    assert public_progress.about(net, "g") == {"console": "Nintendo 64", "code": "NABC", "region": "USA",
+                                               "compiler": "IDO 7.1", "flags": "-O2 -g3"}
+    assert public_progress.about(types.SimpleNamespace(), "g") == {}

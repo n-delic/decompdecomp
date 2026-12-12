@@ -162,6 +162,21 @@ def _folders(net, proj, cfg: dict) -> list[Path]:
 
 # ---------------------------------------------------------------- what to send
 
+def about(net, slug: str) -> dict:
+    """The project header's chips, as the app draws them: console, game ID, region, default compiler and its flags."""
+    try:
+        ov = net.overview(slug, quick=True)
+    except Exception:  # the chips never stand between the user and publishing
+        return {}
+    rom, fork = ov.get("rom") or {}, ov.get("kind") == "fork"
+    compiler = ov.get("compiler") or {}
+    out = {"console": ov.get("platform_name") or "", "code": rom.get("game_code") or "",
+           "region": "" if fork else rom.get("region") or "",
+           "compiler": (ov.get("compiler_label") if fork else compiler.get("name")) or "",
+           "flags": "" if fork else " ".join(compiler.get("flags") or [])}
+    return {k: str(v)[:120] for k, v in out.items() if v}
+
+
 def collect(net, slug: str, names: bool, repo: dict) -> tuple[dict, dict[str, dict]]:
     """The game's totals and its matched functions by key."""
     proj = net._project(slug)
@@ -191,7 +206,7 @@ def collect(net, slug: str, names: bool, repo: dict) -> tuple[dict, dict[str, di
         if len(source.encode()) <= CODE_BYTES:
             entry["code"] = source
         functions[entry["key"]] = entry
-    game = {"title": str(proj["name"])[:200], "platform": str(cfg.get("platform") or "")[:40],
+    game = {"about": about(net, slug), "title": str(proj["name"])[:200], "platform": str(cfg.get("platform") or "")[:40],
             "repo": repo.get("url", ""), "functions": totals["n"], "bytes": totals["bytes"]}
     return game, functions
 
