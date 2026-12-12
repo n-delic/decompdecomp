@@ -340,3 +340,21 @@ def test_named_families_skip_other_declared_modules(monkeypatch):
     called.clear()
     prove_chain.generator(judge, "f")("void f(void) {}\n")
     assert called == ["wanted_mod", "other_mod"]
+
+
+def test_a_child_the_judge_refuses_gets_no_score_and_the_chain_goes_on():
+    # an 1,064-instruction function's chain ended at its first batch: one child named an address several ROM
+    # overlays cover, the worker answered with an error and fast_judge raised it as SystemExit
+    def judge_score(text):
+        if text == "BROKEN":
+            raise SystemExit("NetworkError: Cannot verify bytes at 0x800019C8")
+        return score(text)
+
+    lines = []
+    tolerant_score = prove_chain.tolerant(judge_score, None, log=lines.append)
+    final, best, _ = prove_chain.prove("xyz", generate, tolerant_score, None, log=lines.append)
+    assert (final, best) == ("abc", 0)
+    notes = [line for line in lines if line.startswith("note: the judge refused")]
+    assert len(notes) == 1 and "0x800019C8" in notes[0]  # each distinct error is said once
+    rows = prove_chain.tolerant(lambda text: (_ for _ in ()).throw(SystemExit("refused")), (None, []), log=lines.append)
+    assert rows("BROKEN") == (None, [])

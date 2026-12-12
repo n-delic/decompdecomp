@@ -305,6 +305,26 @@ def _combined_step(step, current, best, best_bad, scored, cover, bad, parent_bad
     return result, family, child, (count if rows else None)
 
 
+def tolerant(judge_call, refused, log=print):
+    """`judge_call` (Judge.score or Judge.rows) that answers `refused` for a source the judge refuses with an error,
+    instead of ending the run. A child can name something the judge cannot check (a family turned a raw overlay-slot
+    read into `D_800019C8`, an address several ROM overlays cover: "Cannot verify bytes"); the worker answers such a
+    source with an error, which fast_judge raises as SystemExit, and one child of ~300 ended an 1,064-instruction
+    function's whole chain at its first batch. Each distinct error is said once."""
+    said = set()
+
+    def call(source):
+        try:
+            return judge_call(source)
+        except SystemExit as error:
+            message = str(error)
+            if message not in said:
+                said.add(message)
+                log(f"note: the judge refused a source ({message}); it gets no score and the chain goes on")
+            return refused
+    return call
+
+
 def dead_end_signal(judge):
     """prove's `rank_signal`: register_explain.dead_end over the lreg dumps of parent and child (the judge worker's
     allocation op, one diagnostic compile per source, cached). A compiler with no dumps gives no signal."""
@@ -441,9 +461,10 @@ def main(argv=None):
             for family, n in sorted(counts.items(), key=lambda row: (-row[1], row[0])):
                 print(f"{n:5}  {family}")
             return
-        final, _, _ = prove(source, generate, judge.score, families, a.steps, a.children,
-                            combine=a.combine, combine_limit=a.combine_limit,
-                            rows=None if a.no_rows else judge.rows, lookahead=a.lookahead,
+        # a refused start is still the end (prove says so, after the note naming the judge's error)
+        final, _, _ = prove(source, generate, tolerant(judge.score, None), families,
+                            a.steps, a.children, combine=a.combine, combine_limit=a.combine_limit,
+                            rows=None if a.no_rows else tolerant(judge.rows, (None, [])), lookahead=a.lookahead,
                             lookahead_children=a.lookahead_children,
                             rank_signal=None if a.no_dead_end or not a.combine else dead_end_signal(judge),
                             max_judged=a.max_judged)
