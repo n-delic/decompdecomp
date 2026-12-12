@@ -35,6 +35,42 @@ def test_first_compiler_error_and_complete_private_log(tmp_path):
     if os.name!='nt':assert path.stat().st_mode & 0o777 == 0o600
 
 
+def test_compiler_logs_expire_and_evict_oldest_on_write(tmp_path, monkeypatch):
+    monkeypatch.setattr(preparation_diagnostics, 'LOG_MAX_BYTES', 120)
+    net = SimpleNamespace(workspace=tmp_path)
+    folder = tmp_path / '.decomp/logs/source-preparation'
+    folder.mkdir(parents=True)
+    now = time.time()
+    for fn, age in ((1, 31 * 86400), (2, 100), (3, 50), (4, 25)):
+        path = folder / f'{fn}.log'
+        path.write_bytes(b'x' * 40)
+        os.utime(path, (now - age, now - age))
+    (folder / 'other.log').write_bytes(b'x' * 200)
+
+    preparation_diagnostics.compile_error(net, {'id': 5}, 'x' * 40)
+    assert {p.name for p in folder.glob('*.log')} == {'3.log', '4.log', '5.log', 'other.log'}
+
+    preparation_diagnostics.compile_error(net, {'id': 4}, 'replacement')
+    assert (folder / '4.log').read_text() == 'replacement'
+    assert (folder / '3.log').exists()
+
+
+def test_oversized_compiler_log_preserves_utf8_excerpt(tmp_path, monkeypatch):
+    monkeypatch.setattr(preparation_diagnostics, 'LOG_MAX_BYTES', 120)
+    net = SimpleNamespace(workspace=tmp_path)
+    preparation_diagnostics.compile_error(net, {'id': 1}, 'x' * 80)
+    hint = preparation_diagnostics.compile_error(net, {'id': 2}, 'error: first\n' + 'é' * 100 + 'last')
+    folder = tmp_path / '.decomp/logs/source-preparation'
+    path = folder / '2.log'
+
+    assert hint.startswith('error: first') and 'Compiler log excerpt' in hint
+    excerpt = path.read_text(encoding='utf-8')
+    assert excerpt.startswith('error: first') and excerpt.endswith('last')
+    assert 'Middle omitted' in excerpt
+    assert path.stat().st_size <= 120
+    assert not (folder / '1.log').exists()
+
+
 def test_followup_uses_saved_context_shared_budget_and_stops_when_exhausted(monkeypatch):
     current={'name':'f','status':'open','best_score':20}
     net=SimpleNamespace(project_row=lambda s:{'slug':s},_function=lambda *args:current)

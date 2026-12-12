@@ -1,8 +1,76 @@
-"""Keep actionable compiler errors and private complete logs; never put reference logs in exports."""
+"""Keep actionable compiler errors and private compiler logs; never put reference logs in exports."""
+import logging
 import os
 import re
+import stat
 import tempfile
+import time
 from pathlib import Path
+
+from ..writer_gate import WriterGate
+
+LOG_MAX_AGE = 30 * 24 * 60 * 60
+LOG_MAX_BYTES = 50 << 20
+_TRUNCATED = b"\n[Compiler output truncated. Middle omitted.]\n"
+_log = logging.getLogger(__name__)
+
+
+def _prune_logs(target, new_size):
+    cutoff = time.time() - LOG_MAX_AGE
+    retained = []
+    total = new_size
+    for path in target.parent.iterdir():
+        if path == target or not re.fullmatch(r"[0-9]+\.log", path.name):
+            continue
+        try:
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if info.st_mtime < cutoff:
+                path.unlink()
+                continue
+        except FileNotFoundError:
+            continue
+        retained.append((info.st_mtime_ns, path, info.st_size))
+        total += info.st_size
+
+    for _, path, size in sorted(retained):
+        if total <= LOG_MAX_BYTES:
+            break
+        path.unlink(missing_ok=True)
+        total -= size
+
+
+def _save_log(target, output):
+    data = output.encode("utf-8", errors="replace")
+    truncated = len(data) > LOG_MAX_BYTES
+    if truncated:
+        room = LOG_MAX_BYTES - len(_TRUNCATED)
+        head = room // 2
+        tail = room - head
+        # Drop partial UTF-8 characters at the cut points.
+        data = (
+            data[:head].decode("utf-8", errors="ignore").encode("utf-8")
+            + _TRUNCATED
+            + data[-tail:].decode("utf-8", errors="ignore").encode("utf-8")
+        )
+
+    # Worker processes share this cache. Keep replacement and eviction in the
+    # same critical section so one worker cannot evict another's fresh write.
+    with WriterGate(target.parent / "retention").hold():
+        stream = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+        temp = Path(stream.name)
+        try:
+            with stream:
+                stream.write(data)
+            os.replace(temp, target)
+        finally:
+            temp.unlink(missing_ok=True)
+        try:
+            _prune_logs(target, len(data))
+        except OSError as error:
+            _log.warning("Couldn't clean up source preparation compiler logs: %s", error)
+    return truncated
 
 
 def compile_error(net, fn, output):
@@ -16,10 +84,9 @@ def compile_error(net, fn, output):
             folder=Path(workspace)/'.decomp'/'logs'/'source-preparation'
             folder.mkdir(parents=True,exist_ok=True,mode=0o700)
             target=folder/f'{int(fn["id"])}.log'
-            with tempfile.NamedTemporaryFile(dir=folder,mode='w',encoding='utf-8',delete=False) as f:
-                f.write(output);temp=Path(f.name)
-            os.replace(temp,target)
-            summary+='\nFull compiler log: '+str(target)
+            truncated = _save_log(target, output)
+            label = 'Compiler log excerpt' if truncated else 'Full compiler log'
+            summary += f'\n{label}: {target}'
         except OSError:
             summary+='\nThe full compiler log could not be saved.'
     return summary
