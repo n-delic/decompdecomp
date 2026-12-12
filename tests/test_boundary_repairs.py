@@ -921,3 +921,61 @@ def test_extend_start_preview_apply_and_undo(tmp_path, monkeypatch):
 
     with pytest.raises(NetworkError, match='before the current function start'):
         repair.preview(net, 'game', 'fn', 'extend_start', entry=0x80001010)
+
+
+def _resplit(net, *results):
+    """What a reimport of the same image does to these decisions: every function they changed is back as the split
+    made it, the pieces they created are gone, and the histories stay."""
+    with net.store.tx() as db:
+        for result in results:
+            history=json.loads(db.execute('SELECT value FROM settings WHERE key=?',(result['key'],)).fetchone()[0])
+            for fid in history['created']:
+                name=db.execute('SELECT name FROM functions WHERE id=?',(fid,)).fetchone()
+                if name:db.execute('DELETE FROM symbols WHERE project_id=1 AND name=?',(name[0],))
+                db.execute('DELETE FROM functions WHERE id=?',(fid,))
+            for fid,saved in history['before'].items():repair._restore(db,int(fid),saved)
+            for symbol in history['symbols']:
+                db.execute('UPDATE symbols SET address=?,size=? WHERE project_id=1 AND name=?',(symbol['address'],symbol['size'],symbol['name']))
+
+
+def test_reimport_makes_reviewed_decisions_again_in_order(game):
+    """A reimport splits the game afresh: an end a person moved (and the filler they then set aside) came back as
+    one function, and was fixed by hand again (an N64 game's library routines with filler after them)."""
+    net,_=game
+    cut=decide(net,'normal','adjust',end=0x80001014)
+    filler=decide(net,'boundary_tail_80001014','padding')
+    _resplit(net,filler,cut)
+    assert net._function('normal','game')['size']==8 and not net.store.one("SELECT 1 FROM functions WHERE name='boundary_tail_80001014'")
+    lines=[]
+    replayed=repair.replay_decisions(net,'game',lines.append)
+    assert [r['action'] for r in replayed]==['adjust','padding']
+    assert net._function('normal','game')['size']==4
+    tail=net.store.one("SELECT * FROM functions WHERE name='boundary_tail_80001014'")
+    assert tail['gone_mark'] is not None and tail['target']==bytes(4)
+    history=[json.loads(r['value']) for r in net.store.all("SELECT value FROM settings WHERE key LIKE 'boundary-repair:%'")]
+    assert sum(h['evidence'].startswith(repair.REPLAY_NOTE) for h in history)==2
+    assert any('made again after the reimport' in line for line in lines)
+    assert repair.replay_decisions(net,'game',lines.append)==[]  # in effect already: nothing twice
+
+
+def test_reimport_leaves_undone_and_automatic_decisions_alone(game):
+    net,_=game
+    undone=decide(net,'normal','adjust',end=0x80001014)
+    repair.undo(net,'game',undone['key'])
+    padding=decide(net,'padding','padding')
+    with net.store.tx() as db:
+        history=json.loads(db.execute('SELECT value FROM settings WHERE key=?',(padding['key'],)).fetchone()[0])
+        history['automatic']=True  # apply_entry_fixes makes its own again
+        db.execute('UPDATE settings SET value=? WHERE key=?',(json.dumps(history),padding['key']))
+    _resplit(net,padding)
+    assert repair.replay_decisions(net,'game')==[]
+    assert net._function('normal','game')['size']==8 and net._function('padding','game')['gone_mark'] is None
+
+
+def test_reimport_leaves_a_decision_whose_bytes_changed_for_review(game):
+    net,_=game
+    cut=decide(net,'normal','adjust',end=0x80001014)
+    _resplit(net,cut)
+    with net.store.tx() as db:db.execute("UPDATE functions SET size=4,target=? WHERE name='normal'",(raw(0x03e00008),))
+    assert repair.replay_decisions(net,'game')==[]
+    assert net._function('normal','game')['size']==4

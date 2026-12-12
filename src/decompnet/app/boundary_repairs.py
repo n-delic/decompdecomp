@@ -1217,3 +1217,77 @@ def set_entry_fixes(net, slug, enabled):
     if not isinstance(enabled,bool):raise NetworkError('Choose whether to fix proven boundaries automatically.')
     net._update_cfg(slug,lambda cfg:cfg.update({ENTRY_FIX_SETTING:enabled}))
     return {'automatic':enabled}
+
+
+# ---- reviewed decisions replayed after a reimport ----
+
+REPLAY_NOTE = 'Reapplied after reimport: '
+
+
+def _saved_bytes(value):
+    return base64.b64decode(value['bytes']) if isinstance(value,dict) and 'bytes' in value else value
+
+
+def _replay_extent(history, head_id):
+    """(end, entry) to preview a saved decision with again, read from its history: where the function ended after it
+    and, for split_gap and extend_start, the other address the person gave."""
+    action=history['action'];after=history['after'].get(head_id) or {}
+    end=after['vram']+after['size'] if after.get('vram') is not None and after.get('size') is not None else None
+    if action in ('trim_start','split_end'):return history.get('entry'),None
+    if action=='split_gap':return end,history.get('entry')
+    if action=='adjust':return end,None
+    if action=='extend_start':return None,after.get('vram')
+    return None,None
+
+
+def replay_decisions(net, slug, log=print, *, preferred_entries=None):
+    """A person's boundary decisions (Review function boundaries, `decomp boundary`, an approved agent proposal) made
+    again after a reimport of the same image. A reimport splits the game afresh, so a function cut in two came back
+    whole: an N64 game's exception handler with its preamble, a dispatcher with its cleanup stub and the next routine,
+    filler at a library routine's end, each fixed by hand and each lost again. Every decision not undone and not
+    automatic (apply_entry_fixes makes those again itself) is previewed again, in the order it was made, on the
+    function at the same address when its bytes are still the ones it was decided on, and saved with the same
+    evidence, its matches checked first as for any decision. One already in effect (the function's bytes changed, a
+    piece set aside is still archived) or one that no longer applies is left as it is. Returns the replayed results.
+    ROM mode, MIPS only, like every repair here."""
+    proj=net.project_row(slug)
+    if proj['arch']!='mips' or not net.is_rom(proj):return []
+    if slug in net.rooms or net._link(slug) is not None:return []
+    try:mapped=_image(net,proj)
+    except NetworkError:return []
+    image_hash=_digest(mapped[0]);store=net.project_store(proj['id'])
+    saved=[]
+    for row in store.all('SELECT key,value FROM settings WHERE key LIKE ?',PREFIX+str(proj['id'])+':%'):
+        history=json.loads(row['value'])
+        if history.get('automatic') or history.get('undone') or history.get('image')!=image_hash:continue
+        saved.append((history.get('time') or 0,row['key'],history))
+    replayed=[]
+    for _,key,history in sorted(saved,key=lambda item:item[:2]):
+        getattr(log,'check_cancel',lambda:None)()
+        head_id,before=next(((fid,item) for fid,item in history['before'].items() if item.get('name')==history['function']),(None,None))
+        if before is None:continue
+        current=store.one('SELECT * FROM functions WHERE project_id=? AND vram=? AND rom_offset=? AND gone_mark IS NULL',
+                          proj['id'],before['vram'],before['rom_offset'])
+        if current is None or current['target']!=_saved_bytes(before['target']):continue
+        action=history['action']
+        if action=='keep' and json.loads(current['meta'] or '{}').get('boundary_override'):continue
+        end,entry=_replay_extent(history,head_id)
+        note=history.get('evidence') or ''
+        note=note if note.startswith(REPLAY_NOTE) else REPLAY_NOTE+note
+        try:
+            with _lookups(net):
+                plan=preview(net,slug,current['name'],action,end,entry=entry)
+                broken=_verify_matches(net,proj,log,only=_referring(net,proj,_spans(plan)))
+                if broken:raise NetworkError('existing matches could not be reverified: '+', '.join(n for n,_ in broken[:5]))
+                result=_commit(net,proj,plan,current['name'],action,plan['revision'],plan['image'],note,
+                               preferred_entries=preferred_entries)
+        except NetworkError as error:
+            log(f"{current['name']}: the boundary decision made before the reimport ({action}) was left for review ({error})")
+            continue
+        judge_carried(net,slug,result,log)
+        replayed.append(result)
+        log(f"{current['name']}: boundary decision made again after the reimport ({action})")
+    if replayed:
+        log(f'Made {len(replayed)} reviewed boundary decision{"" if len(replayed)==1 else "s"} again after the reimport; '
+            'each can be undone from Review function boundaries → Repair history.')
+    return replayed

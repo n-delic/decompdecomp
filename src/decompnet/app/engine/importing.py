@@ -830,7 +830,8 @@ class ImportMixin:
             self.permuter.stop(slug)
         # Starts and ends the bytes prove wrong are fixed before anything is drafted or claimed, so no agent works
         # on an extent no C can match (boundary_repairs.apply_entry_fixes; each fix undoable in Review boundaries).
-        from ..boundary_repairs import apply_entry_fixes
+        from ..boundary_repairs import apply_entry_fixes, replay_decisions
+        preferred = None
         try:
             if compatible_analysis:
                 identities=[(r['rom_offset'],r['vram'],r['size'],r['target']) for r in gone.values()
@@ -844,6 +845,13 @@ class ImportMixin:
                 apply_entry_fixes(self, slug, log)
         except NetworkError as e:
             log(f"function boundaries were not fixed automatically: {e}")
+        if reimport is not None:
+            # The fresh split brings back functions a person cut, trimmed or set aside: their saved decisions are
+            # made again (after the automatic fixes, which some of them were made on), before anything is claimed.
+            try:
+                replay_decisions(self, slug, log, preferred_entries=preferred)
+            except NetworkError as e:
+                log(f"reviewed function boundaries were not made again: {e}")
         if reimport is not None:
             recovered = _recreated_matches(self, pid, gone, compatible_analysis)
             if recovered:
