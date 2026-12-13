@@ -601,14 +601,14 @@ Where to start on a gap:
   GBA were public decomps only after the rewrite; PS1 has its package, and GBA's is back with its header check,
   its demo, its splitter, its judge and its export.
 - **macOS app**: a native Cocoa/WKWebView window with the private window user agent,
-  native open/save panels, downloads, Edit/Reload/Quit menus and the page's close confirmation. A uv source
-  installer creates a Finder app in `~/Applications`. Intel and Apple Silicon CI exercise portable regressions
-  and the hidden native window. KMC GCC/binutils require Rosetta on Apple Silicon; unavailable Linux-only
-  compilers remain unavailable. PS1 GCC 2.6.3 builds natively from pinned source on Intel and Apple Silicon Macs
-  with Xcode Command Line Tools; GCC 2.7.2, 2.7.2 CDK and 2.8.1 use pinned native Apple Silicon builds with maspsx;
-  the other PS1 GCCs and EGCS 2.91.66 need Linux, or Windows through WSL 2. The assembler helper uses the app's
-  Python rather than Apple's older system Python. Mac workers use per-thread QoS so they don't lower the whole app's
-  priority.
+  native open/save panels, downloads, Edit/Reload/Quit menus and the page's close confirmation. A uv source installer
+  creates a Finder app in `~/Applications`. Intel and Apple Silicon CI exercise portable regressions and the hidden
+  native window (Intel without the N64 demo's linker: Homebrew builds no Intel bottles). KMC GCC/binutils require
+  Rosetta on Apple Silicon; unavailable Linux-only compilers remain unavailable. PS1 GCC 2.6.3 builds natively from
+  pinned source on Intel and Apple Silicon Macs with Xcode Command Line Tools; GCC 2.7.2, 2.7.2 CDK and 2.8.1 use
+  pinned native Apple Silicon builds with maspsx; the other PS1 GCCs and EGCS 2.91.66 need Linux, or Windows through
+  WSL 2. The assembler helper uses the app's Python rather than Apple's older system Python. Mac workers use
+  per-thread QoS so they don't lower the whole app's priority.
 - **Linux packages**: a `.deb`, an `.rpm` and an AppImage with their own Python, built for each release.
 - **Windows native app**: a WebView2 window, Start menu and desktop shortcuts, and a native tray icon.
   A custom native caption follows the app's theme, with Windows resizing, snapping and drag-to-restore. Scrollbars
@@ -969,6 +969,10 @@ app stops: a list of the paired browsers, with a way to end one, would suit a se
 - **macOS signed/notarized** distribution and a menu bar tray icon.
 - **macOS CPU and file-size caps** for compiler processes (Linux uses prlimit; macOS has the memory watchdog,
   `limits.CompilerMemoryWatchdog`).
+- **Intel Macs no longer supported from August 2027.** GitHub keeps its last Intel Mac runner, `macos-15-intel`,
+  until then ([actions/runner-images#13045](https://github.com/actions/runner-images/issues/13045)), and Homebrew
+  stopped building Intel bottles in September 2026. Then the Intel job leaves `check.yml`'s matrix and the README and
+  guide drop Intel Macs; until then CI runs the Intel tests without the N64 demo's linker, so those skip.
 - **Windows memory caps** for compilers and project builds: the Job Object each one already runs in (`limits.attach_job`,
   which stops the whole tree at the time limit) can also cap its memory, as Linux's scopes and macOS's watchdog do.
 
