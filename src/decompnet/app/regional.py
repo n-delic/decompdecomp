@@ -95,14 +95,41 @@ def _summary(net, proj) -> dict:
                 matched=counts.get('matched', 0), functions=sum(counts.values()))
 
 
+def _by_release_key(net, proj, cfg, rom, key) -> list[dict]:
+    """Candidates by release key alone, read from the home's catalog: only a project whose key matches has its own
+    database opened. The Variants tab asks this on every view, and opening each of a home's 305 projects held a GUI
+    request worker for 71s while opening a project waited behind it (AGENTS.md: idle projects stay closed)."""
+    if not key:
+        return []
+    out = []
+    for row in net.store.all('SELECT * FROM projects WHERE id!=?', proj['id']):
+        ocfg = net.cfg(row)
+        orom = ocfg.get('rom') or {}
+        if ocfg.get('kind') != 'rom' or row['slug'] in net.links or ocfg.get('platform') != cfg.get('platform'):
+            continue
+        if rom.get('sha1') and orom.get('sha1') == rom.get('sha1'):
+            continue  # the same file is the same release: a room shares that work
+        if release_key(net, row) != key:
+            continue
+        try:
+            other = _row(net, row['slug'])
+        except (NetworkError, KeyError, ValueError):
+            continue
+        if _eligible(net, other) and release_key(net, other) == key:
+            out.append(_summary(net, other) | dict(evidence='game code', shared=None))
+    return sorted(out, key=lambda c: -c['matched'])
+
+
 def candidates(net, proj, *, shared=False) -> list[dict]:
     """The user's other projects that look like another release of this game, best evidence first. `shared`:
     also compare code with every ROM project of the same console (slower; release keys are instant)."""
     if not _eligible(net, proj):
         return []
-    from .shared_reuse import compatible
     cfg = net.cfg(proj)
     rom, key = cfg.get('rom') or {}, release_key(net, proj)
+    if not shared:
+        return _by_release_key(net, proj, cfg, rom, key)
+    from .shared_reuse import compatible
     out = []
     for other in compatible(net, proj):
         if not _eligible(net, other):

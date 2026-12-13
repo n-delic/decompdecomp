@@ -129,6 +129,32 @@ typedef u16 Odd;
     assert built_items("#ifndef PORT\ntypedef s32 A;\n#endif\n") == ["typedef s32 A;"]
 
 
+def test_release_candidates_leave_other_games_databases_closed(built, tmp_path):  # noqa: F811
+    """The Variants tab asks for candidates on every view: a home's other games are read from its catalog, and only
+    a project whose release key matches has its own database opened (a 305-project home held a GUI worker 71s)."""
+    from decompnet.app import regional
+    from decompnet.app.engine import RomNetwork
+
+    from .test_twins_across_games import copy_project
+
+    net = RomNetwork(tmp_path / "decomp.db", tmp_path)
+    slug = net.import_rom(ROM, confirmed=True, log=lambda *_: None)
+    copy_project(net, slug, "other-release")
+    copy_project(net, slug, "another-game")
+    for name, code, sha1 in ((slug, "NDQP", "1"), ("other-release", "NDQE", "2"), ("another-game", "NZZE", "3")):
+        net._update_cfg(name, lambda cfg, code=code, sha1=sha1: cfg["rom"].update(game_code=code, sha1=sha1 * 40))
+    other = net.project_row("other-release")
+    unrelated = net.project_row("another-game")
+    opened, store = [], net.project_store
+
+    def watched(key):
+        opened.append(key)
+        return store(key)
+    net.project_store = watched
+    assert [c["slug"] for c in regional.candidates(net, other)] == [slug]
+    assert "another-game" not in opened and unrelated["id"] not in opened
+
+
 def test_a_linked_release_gives_its_names_and_header_types(built, tmp_path):  # noqa: F811
     from decompnet.app import regional
     from decompnet.app.engine import RomNetwork
