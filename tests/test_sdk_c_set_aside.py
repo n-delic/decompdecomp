@@ -172,6 +172,28 @@ def test_detection_alone_sets_aside_without_any_archive(example):
     assert not source_assembly.verified(proj, changed)
 
 
+def test_restored_library_code_is_proved_again_not_left_as_assembly(example):
+    """A reopened save marks every set-aside proof unverified (saves.restored_aside); detection-only library code then
+    stayed "set aside" and was counted as the game's assembly, since only open functions were looked at."""
+    from decompnet.app.saves import restored_aside
+    net, fid = example
+    with net.store.tx() as db:
+        db.execute('DELETE FROM settings WHERE key=?', (sdk_assembly.PREFIX + 'Toy SDK',))
+    proj = net.project_row('game')
+    assert sdk_assembly.discover_c(net, proj, threading.Event()) == 1
+    meta = json.loads(net._function('osToyRead', 'game')['meta'])
+    restored = {**meta, **restored_aside(meta)}
+    with net.project_store(proj['id']).tx() as db:
+        db.execute('UPDATE functions SET meta=? WHERE id=?', (json.dumps(restored), fid))
+    fn = net._function('osToyRead', 'game')
+    assert fn['status'] == 'asm' and not source_assembly.verified(proj, fn) and sdk_assembly.restored_signature(fn)
+    assert sdk_assembly.discover_c(net, net.project_row('game'), threading.Event()) == 1
+    fn = net._function('osToyRead', 'game')
+    assert fn['status'] == 'asm' and source_assembly.verified(proj, fn)
+    assert not sdk_assembly.restored_signature(fn)
+    assert sdk_assembly.discover_c(net, net.project_row('game'), threading.Event()) == 0  # nothing left to prove
+
+
 def test_linked_bytes_are_preferred_to_the_signature(example):
     net, fid = example
     sdk_assembly.choose_c(net, 'game', True)

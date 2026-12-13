@@ -209,7 +209,8 @@ def save(net,proj,fn,proof):
     with net.project_store(proj['id']).tx() as db:
         fresh=db.execute('SELECT * FROM functions WHERE id=?',(fn['id'],)).fetchone()
         current=net.project_row(proj['slug'])
-        statuses=('open','asm') if proof.get('verification_method')=='builtin-sdk-digest' else ('open',) if proof.get('from_c') else ('asm',)
+        statuses=(('open','asm') if proof.get('verification_method')=='builtin-sdk-digest' or restored_signature(fresh)
+                  else ('open',) if proof.get('from_c') else ('asm',))
         if fresh['status'] not in statuses or fingerprint(current,fresh)!=proof['fingerprint']:return False
         if proof.get('from_c') and not enabled(net,current):return False
         if json.loads(fresh['meta'] or '{}').get('reopened'):return False
@@ -321,6 +322,15 @@ def detected(net,proj):
     return net.sdk_functions(proj)|confirmed(net,proj)
 
 
+def restored_signature(fn):
+    """Library code a restore brought back set aside on detection alone, its proof unverified until detection sees
+    the same function again (saves.restored_aside). Without this it stayed "set aside" for good, shown and counted as
+    the game's own assembly: an N64 racing game's osPfsDeleteFile and 36 more after reopening its saved project."""
+    proof=json.loads(fn['meta'] or '{}').get('verified_assembly') or {}
+    return (fn['status']=='asm' and isinstance(proof,dict) and proof.get('kind')=='sdk'
+            and proof.get('verification_method') in SIGNATURE_METHODS and proof.get('verified') is not True)
+
+
 def signature_proof(proj,fn,name,hint):
     """Set aside on detection alone, when no local archive links the bytes: the target's full-size
     relocation-normalised fingerprint is one library function's, now or when it was named from one (a recorded
@@ -352,8 +362,11 @@ def discover_c(net,proj,stop=None,progress=None,*,function_id=None):
     # the game's other library functions, for a helper two ultralib files define differently (ultralib.by_neighbours)
     neighbours={n for h in hints.values() for n in h.get('names') or []}|{r['name'] for r in store.all(
         "SELECT name FROM functions WHERE project_id=? AND name NOT LIKE 'func\\_%' ESCAPE '\\'",proj['id'])}
-    rows=store.all("SELECT * FROM functions WHERE project_id=? AND status='open' AND id>? AND id IN (SELECT value FROM json_each(?)) ORDER BY id",
-                   proj['id'],cursor,json.dumps(sorted(hints) if function_id is None else sorted({function_id}&hints.keys())))
+    # restored library code (saves.restored_aside) comes back set aside but unverified: detection proves it again
+    rows=store.all("SELECT * FROM functions WHERE project_id=? AND (status='open' OR status='asm' AND "
+                   "json_extract(meta,'$.verified_assembly.verification_method') IN (SELECT value FROM json_each(?)) AND "
+                   "json_extract(meta,'$.verified_assembly.verified') IS NOT 1) AND id>? AND id IN (SELECT value FROM json_each(?)) ORDER BY id",
+                   proj['id'],json.dumps(SIGNATURE_METHODS),cursor,json.dumps(sorted(hints) if function_id is None else sorted({function_id}&hints.keys())))
     count=0;started=time.monotonic();examined=cursor;finished=True
     for done,fn in enumerate(rows):
         from .maintenance import checkpoint
