@@ -22,6 +22,7 @@ import threading
 import time
 
 from ..network import NetworkError
+from ..read_cache import ReadPending
 
 log = logging.getLogger(__name__)
 
@@ -80,6 +81,10 @@ class Ahead:
                 if (agent_id, slug) not in self.unreadable:
                     self.unreadable.add((agent_id, slug))
                     log.info("Not preparing claims for helper %s: %s", agent_id, error)
+                fresh = None
+            except ReadPending:
+                # A shared read another thread is still building (the SDK prints, read_cache): this helper is left
+                # to the app until the next round. It ended the whole round with a logged traceback before.
                 fresh = None
             with self.lock:
                 if fresh is None:

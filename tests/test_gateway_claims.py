@@ -201,3 +201,25 @@ def test_a_helper_whose_project_is_gone_does_not_stop_the_others(tmp_path, caplo
     assert str(orphan.id) not in routes
     said = [r for r in caplog.records if "Not preparing claims" in r.getMessage()]
     assert len(said) == 1, "said once, not every round"
+
+
+def test_a_shared_read_still_being_built_waits_for_the_next_round(tmp_path, monkeypatch):
+    """The SDK prints another thread was still building (read_cache.ReadPending) ended the whole round with a
+    logged "Preparing claims failed"; that helper's claim is now left to the app until the next round."""
+    from decompnet.read_cache import ReadPending
+
+    net, _ = _game(tmp_path, [("a", 4, "open"), ("b", 8, "open")])
+    busy, _ = net.local_agent("busy")
+    live, _ = net.local_agent("live")
+    real = claim_ahead.prepare
+
+    def prepare(net_, agent_id, slug, taken=()):
+        if agent_id == busy.id:
+            raise ReadPending("Shared metadata is still being prepared. Try again shortly.")
+        return real(net_, agent_id, slug, taken)
+
+    monkeypatch.setattr(claim_ahead, "prepare", prepare)
+    ahead = claim_ahead.Ahead(net, lambda: {busy.id: "game", live.id: "game"})
+    ahead.tick()
+    routes = ahead.routes()
+    assert str(live.id) in routes and str(busy.id) not in routes
