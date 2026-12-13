@@ -31,6 +31,14 @@ PLATFORMS = {
 }
 
 
+def _is_decompilation(project_type) -> bool:
+    """Whether a directory entry's type is a game's decompilation. The directory spells it several ways ("Matching
+    Decompilation", "Decompilations", "Decompilation / Native Port"): 130 matching decomps were hidden while only
+    the exact word was taken. An emulator's decompilation or a port built from one isn't a game decomp to fork."""
+    words = re.split(r"\s*/\s*", str(project_type or "").strip().casefold())
+    return any(w in ("decompilation", "decompilations", "matching decompilation") for w in words)
+
+
 def _projects(data) -> list[tuple[str, dict]]:
     """The entries of the combined file: {console: {"projects": {key: entry}}}, {"projects": {key: entry}},
     {key: entry} or a list of entries."""
@@ -51,7 +59,7 @@ def parse(data) -> list[dict]:
     from .. import consoles
     out = []
     for key, p in _projects(data):
-        if str(p.get("project_type") or "").strip().casefold() != "decompilation":
+        if not _is_decompilation(p.get("project_type")):
             continue
         url = str(p.get("repository_url") or "").strip()
         names = p.get("platforms") or ([p["platform"]] if p.get("platform") else [])

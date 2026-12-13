@@ -94,3 +94,12 @@ def test_directory_still_loads_when_artwork_page_is_unavailable(monkeypatch):
 
     monkeypatch.setattr(directory.httpx, "get", get)
     assert directory.listing() == directory.parse([entry])
+
+
+def test_parse_accepts_every_spelling_of_a_decompilation():
+    types = {"Matching Decompilation": True, "Decompilations": True, "Decompilation / Native Port": True,
+             "Decompilation / Disassembly": True, "Emulator Decompilation": False, "Decompilation Port": False,
+             "Static recompilation": False}
+    data = {"projects": {t: {"name": t, "repository_url": f"https://github.com/x/{i}", "project_type": t,
+                             "platforms": ["Nintendo 64"]} for i, t in enumerate(types)}}
+    assert sorted(p["name"] for p in directory.parse(data)) == sorted(t for t, ok in types.items() if ok)
