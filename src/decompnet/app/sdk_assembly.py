@@ -347,6 +347,14 @@ def signature_proof(proj,fn,name,hint):
             'at':time.time()}
 
 
+def sdk_assembly_proof(proof):
+    """A detection proof for code already set aside as assembly: SDK assembly, not library C the project's setting
+    set aside, so turning that setting off never hands it to C matching."""
+    if not proof:return None
+    return {**proof,'from_c':False,'evidence':proof['evidence'].replace(
+        "set aside from C matching by this project's library setting","SDK assembly found by library detection")}
+
+
 def discover_c(net,proj,stop=None,progress=None,*,function_id=None):
     """Set aside the open functions library detection finds (`detected`), when the project chose that (`SETTING`).
     Where the user's own SDK archive has the function, its object is linked at the function's address and every
@@ -358,15 +366,19 @@ def discover_c(net,proj,stop=None,progress=None,*,function_id=None):
     saved=store.one('SELECT value FROM settings WHERE key=?',cursor_key)
     cursor=0 if stop is not None or function_id is not None or not saved else int(saved['value'])
     hints=detected(net,proj)
+    # set-aside code too (detected() is open functions only): SDK assembly asm_reason filed first, exceptasm's
+    # __osEnqueueAndYield (coprocessor 0), which detection names but nothing set aside as SDK
+    from .sdk_identity import identify
+    hints=identify(net,proj,{},include_asm=True)|hints
     if not hints:return 0
     # the game's other library functions, for a helper two ultralib files define differently (ultralib.by_neighbours)
     neighbours={n for h in hints.values() for n in h.get('names') or []}|{r['name'] for r in store.all(
         "SELECT name FROM functions WHERE project_id=? AND name NOT LIKE 'func\\_%' ESCAPE '\\'",proj['id'])}
-    # restored library code (saves.restored_aside) comes back set aside but unverified: detection proves it again
+    # Set-aside code without a verified proof is looked at too: restored library code (saves.restored_aside) comes
+    # back unverified, and SDK assembly the processor's rules filed first (`asm_reason`: coprocessor 0) has none.
     rows=store.all("SELECT * FROM functions WHERE project_id=? AND (status='open' OR status='asm' AND "
-                   "json_extract(meta,'$.verified_assembly.verification_method') IN (SELECT value FROM json_each(?)) AND "
                    "json_extract(meta,'$.verified_assembly.verified') IS NOT 1) AND id>? AND id IN (SELECT value FROM json_each(?)) ORDER BY id",
-                   proj['id'],json.dumps(SIGNATURE_METHODS),cursor,json.dumps(sorted(hints) if function_id is None else sorted({function_id}&hints.keys())))
+                   proj['id'],cursor,json.dumps(sorted(hints) if function_id is None else sorted({function_id}&hints.keys())))
     count=0;started=time.monotonic();examined=cursor;finished=True
     for done,fn in enumerate(rows):
         from .maintenance import checkpoint
@@ -375,6 +387,16 @@ def discover_c(net,proj,stop=None,progress=None,*,function_id=None):
             finished=False;break
         if progress:progress({'done':done,'total':len(rows),'set_aside':count,'function':fn['name']})
         examined=fn['id'];hint=hints[fn['id']]
+        if fn['status']=='asm' and not restored_signature(fn):
+            # assembly already set aside: its SDK identity comes first (AGENTS.md, "SDK code is SDK"); whether the
+            # port replaces it doesn't matter, it stays set aside either way, and never goes back to C matching
+            if store.one('SELECT 1 FROM claims WHERE function_id=?',fn['id']):continue
+            names=hint.get('names') or []
+            if len(names)!=1 or not names[0] or ' / ' in names[0]:continue
+            proof=(verify(net,proj,fn,{'names':names,'corpora':list(hint.get('corpora') or [])},publish=False)
+                   or sdk_assembly_proof(signature_proof(proj,fn,names[0],hint)))
+            if proof:count+=int(save(net,proj,fn,proof))
+            continue
         lead=_lead(net,proj,fn,hint,neighbours)
         if not lead or store.one('SELECT 1 FROM claims WHERE function_id=?',fn['id']):continue
         proof=(verify(net,proj,fn,{'names':[lead[0]],'corpora':lead[1]},publish=False,from_c=True)

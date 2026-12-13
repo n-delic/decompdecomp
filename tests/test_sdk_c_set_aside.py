@@ -194,6 +194,28 @@ def test_restored_library_code_is_proved_again_not_left_as_assembly(example):
     assert sdk_assembly.discover_c(net, net.project_row('game'), threading.Event()) == 0  # nothing left to prove
 
 
+def test_sdk_identity_wins_over_the_processors_assembly_rule(example):
+    """exceptasm's __osEnqueueAndYield uses coprocessor 0, so `asm_reason` filed it as the game's assembly before
+    library detection named it; it stayed "set aside" though detection knew it. It's SDK assembly, and stays set
+    aside when the library setting is turned off."""
+    net, fid = example
+    with net.store.tx() as db:
+        db.execute('DELETE FROM settings WHERE key=?', (sdk_assembly.PREFIX + 'Toy SDK',))
+    proj = net.project_row('game')
+    meta = json.loads(net._function('osToyRead', 'game')['meta'])
+    meta['asm_code'] = 'uses coprocessor 0 (the system\'s: mfc0, mtc0, rfe, eret): no C compiler emits it'
+    with net.project_store(proj['id']).tx() as db:
+        db.execute("UPDATE functions SET status='asm', meta=? WHERE id=?", (json.dumps(meta), fid))
+    assert sdk_assembly.discover_c(net, proj, threading.Event()) == 1
+    fn = net._function('osToyRead', 'game')
+    proof = json.loads(fn['meta'])['verified_assembly']
+    assert fn['status'] == 'asm' and source_assembly.verified(proj, fn)
+    assert proof['kind'] == 'sdk' and not proof['from_c'] and 'library setting' not in proof['evidence']
+    assert json.loads(fn['meta'])['asm_code'] == 'Verified SDK assembly; excluded from C matching.'
+    assert sdk_assembly.choose_c(net, 'game', False) == 0
+    assert net._function('osToyRead', 'game')['status'] == 'asm'
+
+
 def test_linked_bytes_are_preferred_to_the_signature(example):
     net, fid = example
     sdk_assembly.choose_c(net, 'game', True)
