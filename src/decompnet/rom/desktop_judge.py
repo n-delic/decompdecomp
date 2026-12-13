@@ -4,12 +4,12 @@ import atexit
 import hashlib
 import json
 import subprocess
+import threading
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from queue import LifoQueue
 
-from .. import scoring
+from .. import compiler, scoring
 from ..app import mcp_gateway
 from ..elfobj import FunctionObj, Reloc, unmangle
 from ..hostenv import NO_WINDOW
@@ -226,13 +226,43 @@ class RustJudge:
         return scoring.DiffResult(**result)
 
 
+class JudgePool:
+    """The direct judges, most recently used first (each keeps its last project's snapshot warm).
+
+    Sized to the compiler slots: with a fixed 4, a user's compiler comparison (4 workers) and the Deep Permuter's
+    preflights queued for judges while the compilers and the judges themselves sat idle. Background threads
+    (`compiler.is_background`) leave the last free judge for work the user started, so a click never waits behind
+    the permuter for one."""
+
+    def __init__(self, size, reserve=1, make=None):
+        self.size, self.reserve = max(1, size), max(0, min(reserve, size - 1))
+        self._make = make or RustJudge
+        self._free, self._made = [], 0
+        self._condition = threading.Condition()
+
+    def _available(self, background):
+        free = len(self._free) + (self.size - self._made)
+        return free > (self.reserve if background else 0)
+
+    def take(self, background=False):
+        with self._condition:
+            self._condition.wait_for(lambda: self._available(background))
+            if self._free:
+                return self._free.pop()
+            self._made += 1
+        judge = self._make()
+        atexit.register(judge.close)
+        return judge
+
+    def give(self, judge):
+        with self._condition:
+            self._free.append(judge)
+            self._condition.notify_all()
+
+
 # Direct checks can run on search and export threads outside the attempt-worker pool.
 # Bound the number of live processes and retain their project snapshots between checks.
-_direct_slots = LifoQueue()
-_direct_judges = [RustJudge() for _ in range(4)]
-for _judge in _direct_judges:
-    _direct_slots.put(_judge)
-    atexit.register(_judge.close)
+_direct_pool = JudgePool(compiler.concurrency_limit())
 
 
 @contextmanager
@@ -241,7 +271,7 @@ def direct_judge():
     if program is None:
         yield None
         return
-    judge = _direct_slots.get()
+    judge = _direct_pool.take(compiler.is_background())
     try:
         if judge.program != program:
             judge.close()
@@ -252,7 +282,7 @@ def direct_judge():
         judge.close()
         raise
     finally:
-        _direct_slots.put(judge)
+        _direct_pool.give(judge)
 
 
 def direct_link(obj, target, symbols, read):
