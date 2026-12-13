@@ -133,12 +133,20 @@ def test_wrong_image_is_rejected(project):
     assert not (root/sync.STATE).exists()
 
 
-def test_dirty_checkout_is_not_touched(project):
-    root,net,_=project;(root/'build.py').write_text('my edit')
+def test_dirty_checkout_is_committed_not_overwritten(project):
+    """A leftover build edit is kept in its own commit instead of stopping every sync."""
+    root,net,_=project;(root/'src/game/curated.c').write_text('my edit')
+    run(project)
+    assert (root/'src/game/curated.c').read_text()=='my edit'
+    assert text(root,'show','HEAD:src/game/curated.c')=='my edit'
+    assert text(root,'log','--format=%s').count('Keep existing checkout changes')==1
+
+
+def test_staged_index_still_stops_the_sync(project):
+    root,net,_=project;(root/'src/game/curated.c').write_text('my edit');text(root,'add','src/game/curated.c')
     with pytest.raises(NetworkError,match='existing changes') as error:run(project)
-    assert 'modified (unstaged): \"build.py\"' in str(error.value)
     assert str(root) in str(error.value)
-    assert (root/'build.py').read_text()=='my edit'
+    assert (root/'src/game/curated.c').read_text()=='my edit'
 
 
 def test_app_progress_save_does_not_block_a_sync_by_hand(project):
@@ -582,13 +590,13 @@ def test_automatic_sync_without_new_matches_commits_nothing(project, monkeypatch
     assert text(root, 'status', '--porcelain') == ''
 
 
-def test_automatic_sync_still_refuses_edits_outside_progress(project, monkeypatch):
+def test_automatic_sync_commits_edits_outside_progress_first(project, monkeypatch):
     root, net, _ = project
     source = root/'src/game/curated.c'
     source.write_text('my edit')
-    with pytest.raises(NetworkError, match='existing changes'):
-        automatic(project, monkeypatch)
+    automatic(project, monkeypatch)
     assert source.read_text() == 'my edit'
+    assert text(root, 'show', 'HEAD~1:src/game/curated.c') == 'my edit'
 
 
 def test_automatic_sync_ignores_the_live_readme_summary(project, monkeypatch):
