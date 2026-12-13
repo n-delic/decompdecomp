@@ -483,6 +483,20 @@ async function refreshFn(first) {
     const library = d.status === "matched";  // a matched function that isn't the game's own code
     $("fnSetAside").hidden = d.status !== "open" && !library;
     $("fnSetAside").textContent = library ? "Set aside: library code" : "Set aside: no C makes it";
+    const folderBtn = $("fnSourceFolder");
+    folderBtn.hidden = d.source_folder == null;  // null: a forked project keeps its own files
+    folderBtn.textContent = d.source_folder ? `Source folder: src/${d.source_folder}/` : "Source folder: segment";
+    folderBtn.onclick = async () => {
+      const folder = prompt(`Folder under src/ for ${d.name}'s C in the export (for example audio/sfx). Leave empty for its segment's folder.`, d.source_folder || "");
+      if (folder === null) return;
+      folderBtn.disabled = true; folderBtn.textContent = "Saving folder…";
+      try {
+        const r = await api("/api/source-folder", { method: "POST", body: { slug: S.slug, name: d.name, folder } });
+        toast(esc(r.said));
+        await refreshFn(false);
+      } catch (e) { toast(esc(e.message), "err"); folderBtn.textContent = d.source_folder ? `Source folder: src/${d.source_folder}/` : "Source folder: segment"; }
+      finally { folderBtn.disabled = false; }
+    };
     $("fnSetAside").onclick = async () => {
       const why = prompt(library
         ? `Why is ${d.name} not the game's own code? It leaves the matched count and polishing; Give it back to the agents undoes it.`

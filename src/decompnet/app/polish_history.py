@@ -14,4 +14,5 @@ def detail(store, fn, *, history=True):
         source = row['source'] if row else None
     # What the polishing agents said the function does (readable.py reads it from the polished C's comment).
     description = fn['description'] if 'description' in fn.keys() else None
-    return {'polished':polished, 'unpolished_source':source, 'description':description or ''}
+    folder = fn['source_folder'] if 'source_folder' in fn.keys() else None  # app/source_folders.py
+    return {'polished':polished, 'unpolished_source':source, 'description':description or '', 'source_folder':folder or ''}

@@ -1,0 +1,45 @@
+"""A function filed in a folder of the ROM export's source (app/source_folders.py)."""
+import pytest
+
+from decompnet.app import saves
+from decompnet.app.polish_history import detail
+from decompnet.app.source_folders import normalise, set_folder
+from decompnet.network import NetworkError
+
+from .test_claims import _game
+
+
+@pytest.mark.parametrize('given,want', [('audio/sfx', 'audio/sfx'), ('src/audio/', 'audio'), (' a\\b ', 'a/b'),
+                                        ('', ''), ('player.c_parts', 'player.c_parts')])
+def test_a_folder_is_normalised_under_src(given, want):
+    assert normalise(given) == want
+
+
+@pytest.mark.parametrize('bad', ['../up', 'a/../b', 'a b', '/etc/./x', 'x;rm'])
+def test_a_folder_that_could_leave_src_is_refused(bad):
+    with pytest.raises(NetworkError):
+        normalise(bad)
+
+
+def test_a_folder_is_recorded_shown_in_the_drawer_and_cleared(tmp_path):
+    net, pid = _game(tmp_path, [('f', 20, 'matched')])
+    assert 'src/audio/sfx/' in set_folder(net, 'game', 'f', 'audio/sfx')
+    fn = net._function('f', 'game')
+    assert fn['source_folder'] == 'audio/sfx'
+    assert detail(net.project_store(pid), fn, history=False)['source_folder'] == 'audio/sfx'
+    set_folder(net, 'game', 'f', '')
+    assert net._function('f', 'game')['source_folder'] is None
+
+
+def test_the_export_writes_a_filed_function_in_its_folder():
+    """export.py builds the path from the row's folder, else its segment's."""
+    from pathlib import Path
+    text = (Path(__file__).parents[1] / 'src/decompnet/rom/export.py').read_text()
+    assert 'folder = row.get("source_folder") or f["seg"]' in text
+    assert 'out / "src" / folder /' in text and 'build/src/{folder}/' in text
+
+
+def test_a_save_carries_the_folders(tmp_path):
+    net, pid = _game(tmp_path, [('f', 20, 'matched'), ('g', 20, 'matched')])
+    set_folder(net, 'game', 'f', 'audio')
+    assert saves.source_folders(net.project_store(pid), pid) == {'f': 'audio'}

@@ -734,14 +734,16 @@ def export_rom(net, slug: str, out: Path, console, log=print, *, sources=None) -
                 if shared_delay:
                     f['shared_delay'] = shared_delay
                 bases={}
-            src = out / "src" / f["seg"] / f"{f['name']}.{'cpp' if compiled.language == 'c++' else 'c'}"  # as it compiled
+            # the folder a person or polishing agent filed it in (app/source_folders.py), else its segment's
+            folder = row.get("source_folder") or f["seg"]
+            src = out / "src" / folder / f"{f['name']}.{'cpp' if compiled.language == 'c++' else 'c'}"  # as it compiled
             src.parent.mkdir(parents=True, exist_ok=True)
             include = "common.h" if not unit else f"common_{unit}.h"
             prelude = toolchains.source_prelude(toolchains.get(compiler_for(cfg, row["vram"], row)["toolchain"]), row["matched_source"]+"\n"+hdr)
             src.write_text(exported_source(prelude, include, row["matched_source"]), encoding="utf-8")
             f["kind"] = "c"
             f["src"] = src.relative_to(out).as_posix()
-            f["obj"] = f"build/src/{f['seg']}/{f['name']}.o"
+            f["obj"] = f"build/src/{folder}/{f['name']}.o"
             private += [(f["obj"], section, base) for section, base in bases.items()]
 
     overlays = []

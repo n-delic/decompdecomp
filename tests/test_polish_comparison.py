@@ -21,7 +21,7 @@ def test_polish_preserves_first_original_and_preview_shows_badge(tmp_path):
     assert net._function('f','game')['unpolished_source']==BEFORE
     with net.store.tx() as db:db.execute("UPDATE functions SET status='open',readable=0 WHERE id=1")
     assert detail(net.store,net._function('f','game'))=={'polished':False,'unpolished_source':None,
-                                                     'description':'Return the supplied value.'}
+                                                     'description':'Return the supplied value.','source_folder':''}
 
 
 def test_legacy_polish_recovers_only_pre_match_successful_history(tmp_path):
@@ -34,7 +34,7 @@ def test_legacy_polish_recovers_only_pre_match_successful_history(tmp_path):
     assert detail(net.store,fn)['unpolished_source']==BEFORE
     assert detail(net.store,fn,history=False)['unpolished_source'] is None
     with net.store.tx() as db:db.execute('DELETE FROM attempts')
-    assert detail(net.store,net._function('f','game'))=={'polished':True,'unpolished_source':None,'description':''}
+    assert detail(net.store,net._function('f','game'))=={'polished':True,'unpolished_source':None,'description':'','source_folder':''}
 
 
 def test_unpolished_snapshot_uses_shared_compressed_storage(tmp_path):

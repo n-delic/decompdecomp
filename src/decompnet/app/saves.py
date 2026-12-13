@@ -823,6 +823,12 @@ def _read_note_rows(store, pid):
     return rows
 
 
+def source_folders(store, pid) -> dict[str, str]:
+    """The folders functions were filed in for the export (app/source_folders.py), by function name."""
+    return {r["name"]: r["source_folder"] for r in store.all(
+        "SELECT name, source_folder FROM functions WHERE project_id=? AND source_folder IS NOT NULL ORDER BY name", pid)}
+
+
 def _manifest_from_rows(net, proj, cfg: dict, rows, folder: Path) -> tuple[dict, dict, set[str]]:
     """The progress manifest and its function index from function rows (with or without their source text)."""
     store = _knowledge_store(net, proj['id'])
@@ -887,6 +893,8 @@ def _manifest_from_rows(net, proj, cfg: dict, rows, folder: Path) -> tuple[dict,
                                "GROUP BY address ORDER BY address", pid)]}
            if store.one("SELECT 1 FROM symbols WHERE project_id=? AND (description IS NOT NULL OR polished=1) "
                         "AND kind<>'func' LIMIT 1", pid) else {}),
+        # the folders functions were filed in for the export (app/source_folders.py), by name
+        **({"source_folders": folders} if (folders := source_folders(net.project_store(pid), pid)) else {}),
         "notes": notes,
         # what's set aside and why: agents' verdicts that no C makes it, the user's, a boundary report's leftover
         # (the import sets aside again what it finds by itself)
@@ -1443,6 +1451,8 @@ def _apply_context(net, slug: str, folder: Path, manifest: dict, log,
         for item in manifest.get("global_types") or []:
             db.execute("UPDATE symbols SET c_type=?, type_source=? WHERE project_id=? AND address=? AND kind<>'func'",
                        (item["type"], item.get("source") or "agent", pid, item["address"]))
+        for name, where in (manifest.get("source_folders") or {}).items():
+            db.execute("UPDATE functions SET source_folder=? WHERE project_id=? AND name=?", (where or None, pid, name))
         for item in manifest.get("global_descriptions") or []:
             db.execute("UPDATE symbols SET description=?, polished=? WHERE project_id=? AND address=? AND kind<>'func'",
                        (item.get("description") or None, int(bool(item.get("polished"))), pid, item["address"]))

@@ -1384,6 +1384,11 @@ def register(app: App) -> None:
         net.set_aside_by_you(str(data.get("name", "")), slug, str(data.get("why", "")), library=data.get("library") is True)
         return {"ok": True}
 
+    def p_source_folder(slug, request, data):
+        """You file a function in a folder of the exported source (app/source_folders.py)."""
+        from ..source_folders import set_folder
+        return {"ok": True, "said": set_folder(net, slug, str(data.get("name", "")), str(data.get("folder", "")))}
+
     def p_reopen(slug, request, data):
         """You give a set-aside function back to the agents."""
         net.reopen(str(data.get("name", "")), slug)
@@ -2094,7 +2099,7 @@ def register(app: App) -> None:
         "/api/code-audit-results": (g_code_audit, ["GET"]), "/api/code-audit-review": (p_code_audit_review, ["POST"]),
         "/api/delete": (p_delete, ["POST"]),
         "/api/try/status": (g_try_status, ["GET"]),
-        "/api/try": (p_try, ["POST"]), "/api/release": (p_release, ["POST"]), "/api/claim": (p_claim, ["POST"]), "/api/claim/handover": (p_claim_handover, ["POST"]), "/api/reopen": (p_reopen, ["POST"]), "/api/setaside": (p_set_aside, ["POST"]),
+        "/api/try": (p_try, ["POST"]), "/api/release": (p_release, ["POST"]), "/api/claim": (p_claim, ["POST"]), "/api/claim/handover": (p_claim_handover, ["POST"]), "/api/reopen": (p_reopen, ["POST"]), "/api/setaside": (p_set_aside, ["POST"]), "/api/source-folder": (p_source_folder, ["POST"]),
         "/api/recheck": (p_recheck, ["POST"]),
         "/api/finish-near": (p_finish_near, ["POST"]),
         "/api/permuter/offload": (p_offload, ["GET", "POST"]),

@@ -689,6 +689,11 @@ def _compile(net: RomNetwork, agent: Agent, slug: str, function: str, source: st
     return result
 
 
+def _source_folders():
+    from . import source_folders
+    return source_folders
+
+
 def _add_note(net: RomNetwork, agent: Agent, slug: str, text: str, function: str = "") -> str:
     """A note for the next agent on one function. #25: a note without one used to become a project-wide knowledge
     proposal, which read like agreed knowledge although one model had only guessed it; that's share_knowledge's
@@ -860,6 +865,7 @@ HANDLERS: dict[str, Callable[..., str]] = {
         net.search_flags(agent, slug, function, compiler, source, flags),
     "claim_readable": lambda net, agent, slug: net.readability.claim(agent, slug),
     "polish_function": lambda net, agent, slug, function, renames="{}", comment="", types="{}", reuse=False, description="": polish_automation.structured(net.readability, agent, slug, function, renames, comment, types, reuse, description),
+    "set_source_folder": lambda net, agent, slug, function, folder: _source_folders().set_folder(net, slug, function, folder),
     "tidy_file": lambda net, agent, slug, path: polish_automation.tidy(net.readability, agent, slug, path),
     "make_readable": lambda net, agent, slug, function, source: net.readability.submit(agent, slug, function, source),
     "tidy_done": lambda net, agent, slug, unit, summary: net.readability.tidy_done(agent, slug, unit, summary),
@@ -2128,6 +2134,13 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
         Use rename_symbol for shared names, make_readable for complex scopes or larger edits."""
         return await run(ctx, "polish_function", function=function, renames=renames, comment=comment, types=types,
                          reuse=reuse, description=description)
+
+    @tool
+    async def set_source_folder(ctx: Context, function: str, folder: str) -> str:
+        """ROM projects: file a function in a folder of the exported source, such as "audio/sfx" (src/audio/sfx/<name>.c),
+        grouping functions by what they do; "" puts it back in its segment's folder. Only the folder changes: it
+        still compiles alone. Use it while polishing, once you know what the function belongs to."""
+        return await run(ctx, "set_source_folder", function=function, folder=folder)
 
     @tool
     async def tidy_file(ctx: Context, path: str) -> str:

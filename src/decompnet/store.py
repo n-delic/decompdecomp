@@ -332,6 +332,7 @@ MIGRATIONS = [
     ("functions", "last_checked", "REAL"),                    # latest attempt, including failed compiles
     ("functions", "last_improved", "REAL"),                   # latest compiled attempt that improved the score
     ("functions", "description", "TEXT"),                     # what it does, from its polished C's comment (readable.py)
+    ("functions", "source_folder", "TEXT"),                   # folder under src/ the ROM export writes its C to (app/source_folders.py)
     ("functions", "description_source", "TEXT"),              # who wrote it: "agent" (readable.py), "sdk" (sdk_functions.py)
     ("symbols", "c_type", "TEXT"),                            # a data symbol's C type, once known (app/globals_view.py)
     ("symbols", "type_source", "TEXT"),                       # who said so: "agent", "emulator", ...

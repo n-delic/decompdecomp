@@ -1639,6 +1639,13 @@ worker that keeps them on the owner's own account.
   its classes named by RTTI, and its functions match from their C++. The drop zone takes a 64-bit .exe and
   offers its pack.
 
+### Source folders for ROM functions
+A ROM project's function can be filed in a folder of the exported source (`src/audio/sfx/<name>.c` instead of
+`src/<segment>/<name>.c`), from the function drawer's Source folder button or by polishing agents with
+`set_source_folder`; saves carry it. Each function still compiles alone. Project-mode games keep their own
+repository's files (—). Next: join functions that share a path into one C file, checked against the ROM, since
+file-level statics and function order can change the code.
+
 ### Save folders watched instead of read file by file
 
 Before and after every tool call that touches a project, the app checked whether its save folder changed by
