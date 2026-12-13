@@ -243,6 +243,14 @@ def test_a_transaction_inside_another_joins_it(tmp_path):
     assert store.one("SELECT 1 FROM settings WHERE key='e'")
 
 
+def test_the_database_waits_for_the_disk_only_at_checkpoints(tmp_path):
+    """synchronous=NORMAL in WAL mode: a commit isn't a forced write to the SSD (store.SYNCHRONOUS)."""
+    from decompnet.store import Store
+
+    store = Store(tmp_path / "app.db")
+    assert store.conn.execute("PRAGMA synchronous").fetchone()[0] == 1  # NORMAL
+    assert store.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
 def test_a_function_is_found_by_its_address_from_an_index(tmp_path):
     """The room looks up a function by address for every match the host sends. Without an index each lookup read
     every function's assembly: 89 ms for 18,800 functions, hours for a room that has to catch up."""
@@ -261,3 +269,63 @@ def test_a_note_is_found_by_its_function_and_text_from_an_index(tmp_path):
     store = Store(tmp_path / "s.db")
     plan = store.all("EXPLAIN QUERY PLAN SELECT 1 FROM notes WHERE project_id=? AND text=? AND function_id IS ?", 1, "x", 5)
     assert "idx_notes_lookup" in " ".join(str(r[3]) for r in plan)
+
+
+def _headers(net, versions):
+    """A project with these (unit, header) versions, in order, and a second project with no header at all."""
+    with net.store.tx() as db:
+        pid = db.execute("INSERT INTO projects(slug,name,root,config) VALUES('game','Game','.','{}')").lastrowid
+        db.execute("INSERT INTO projects(slug,name,root,config) VALUES('bare','Bare','.','{}')")
+        for version, (unit, header) in enumerate(versions, 1):
+            db.execute("INSERT INTO context_versions(project_id,version,header,created_at,unit) VALUES(?,?,?,0,?)",
+                       (pid, version, header, unit))
+    return pid
+
+
+def test_the_latest_header_is_the_same_row_the_old_query_gave(tmp_path):
+    """_context looks the unit's header up, then the project-wide one, in an index: the row must be the one the
+    single query that sorted every version gave, for a unit with its own header, one without, and no header at all."""
+    net = Network(tmp_path / "t.db")
+    versions = [("" if n % 3 else "a.c", f"header {n}") for n in range(300)] + [("", "last project-wide")]
+    pid = _headers(net, versions)
+    bare = net.store.one("SELECT id FROM projects WHERE slug='bare'")["id"]
+
+    def old(project_id, unit):
+        unit = unit or ""
+        return net.store.one("SELECT * FROM context_versions WHERE project_id=? AND unit IN (?, '') "
+                             "ORDER BY unit=? DESC, version DESC LIMIT 1", project_id, unit, unit)
+
+    for unit in ("", None, "a.c", "b.c"):
+        assert tuple(net._context(pid, unit)) == tuple(old(pid, unit))
+        assert net._context(bare, unit) is None and old(bare, unit) is None
+    assert net._context(pid, "a.c")["header"] == "header 297"  # the unit's newest, though project-wide ones are newer
+    assert net._context(pid, "b.c")["header"] == net._context(pid)["header"] == "last project-wide"
+    assert tuple(net._context(pid, "a.c", "unit,version")) == ("a.c", 298)
+
+
+def test_header_versions_are_read_from_an_index(tmp_path):
+    """A busy project has thousands of header versions, each the whole header: the latest one, the units that have
+    one and their newest versions are found in the index on (project_id, unit, version), not by reading every
+    version (and `unit` comes after the header's text in the row, so all of it)."""
+    net = Network(tmp_path / "t.db")
+    pid = _headers(net, [("", "int a;"), ("a.c", "int b;")])
+    seen = []
+    net.store.conn.set_trace_callback(seen.append)
+    with net.store.tx() as db:  # (inside a transaction reads go through this connection, so the trace sees them)
+        net._context(pid, "b.c")
+        net._context(pid, "a.c", "unit,version")
+        net._unit_contexts(pid)
+        net._latest_version(db, pid, "a.c")
+        net._next_version(db, pid)
+    net.store.conn.set_trace_callback(None)
+    queries = [q for q in seen if "FROM context_versions" in q]
+    # app/progress.py, a restore: the units it has, read inside a transaction every other write waits for
+    queries.append(f"SELECT DISTINCT unit FROM context_versions WHERE project_id={pid}")
+    assert len(queries) == 7
+    for query in queries:
+        plan = " ".join(str(r[3]) for r in net.store.all("EXPLAIN QUERY PLAN " + query))
+        assert "SCAN" not in plan and "TEMP B-TREE" not in plan, (query, plan)
+        if "SELECT *" not in query:  # (only _context with every column reads the row itself)
+            assert "COVERING INDEX" in plan, (query, plan)
+        else:
+            assert "idx_context_latest" in plan, (query, plan)
