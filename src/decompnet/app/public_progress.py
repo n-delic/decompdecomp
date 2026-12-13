@@ -23,6 +23,8 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
+from .. import consoles
+from ..forks.project import _file_sha1
 from ..hostenv import NO_WINDOW
 from ..https import ssl_context
 from ..network import IN_BUILD, SET_ASIDE, NetworkError
@@ -432,24 +434,77 @@ def _batches(changed: list[dict], gone: list[str]):
 
 
 def rom_sha1(net, proj: dict, cfg: dict) -> str:
-    """The SHA-1 of the game a project decompiles: a ROM project's own record of it, else (a fork) the original the
-    project reads, as placed in its folder (a disc's folder: its largest file). "" when there's none yet."""
+    """The SHA-1 of the game a project decompiles: a ROM project's own record of it, else (a fork) the original in
+    its folder. "" when there's none."""
     sha1 = str((cfg.get("rom") or {}).get("sha1") or "").lower()
     forks = getattr(net, "forks", net)  # (the app's network reaches forks through its fork engine)
-    if not sha1 and cfg.get("kind") == "fork" and hasattr(forks, "needs"):
+    if not sha1 and cfg.get("kind") == "fork" and hasattr(forks, "get"):
         try:
-            need = forks.needs(proj["slug"])
-            path = Path(proj["root"]) / need["path"] if need.get("path") else None
-            if path and path.is_dir():
-                path = max((f for f in path.iterdir() if f.is_file()), key=lambda f: f.stat().st_size, default=None)
-            if path and path.is_file():
-                from ..forks.project import _file_sha1
-                sha1 = _file_sha1(path)
-            else:
-                sha1 = str(need.get("sha1") or "").lower()
+            _, fp, fcfg = forks.get(proj["slug"])
+            need = forks.needs(proj["slug"]) if hasattr(forks, "needs") else {}
+            sha1 = fork_rom_sha1(Path(proj["root"]), consoles.get(fcfg.get("platform")), need, fp)
         except (NetworkError, OSError, KeyError, TypeError, ValueError):
             sha1 = ""
-    return sha1 if re.fullmatch(r"[0-9a-f]{40}", sha1) else ""
+    return sha1 if re.fullmatch(r"[0-9a-f]{40}", sha1 or "") else ""
+
+
+SKIPPED = {".git", "node_modules", "extracted", "expected", "asm", "src", "include", "assets", "tools"}
+PICK_FILES = 20_000  # a folder's files looked at for its original
+
+
+def fork_rom_sha1(root: Path, console, need: dict, fp=None) -> str:
+    """A fork's original: the file its build reads when that is named and placed; else, in its folder, the file the
+    console recognises as a game whose hash is one the project expects (an edition's `.sha1`); else the likeliest
+    one (`baserom*` first, then outside `build/`, a decompressed image last); else the one hash the project expects,
+    when it expects just one. A fork already built names no file to provide, and a fork's named edition isn't
+    always the one placed."""
+    def ident(path: Path) -> str:
+        try:
+            return (console.identity(path) or _file_sha1(path)).lower()
+        except (OSError, ValueError):
+            return ""
+
+    expected: set[str] = set()
+    if fp is not None and hasattr(console, "fork_game_versions"):
+        try:
+            expected = {str(v).lower() for v in console.fork_game_versions(fp).values() if v}
+        except (OSError, ValueError, KeyError, TypeError):
+            expected = set()
+    if need.get("sha1"):
+        expected.add(str(need["sha1"]).lower())
+    named = root / need["path"] if need.get("path") else None
+    if named and named.is_dir():
+        named = max((f for f in named.iterdir() if f.is_file()), key=lambda f: f.stat().st_size, default=None)
+    if named and named.is_file():
+        return ident(named)
+    candidates = []
+    for i, path in enumerate(_walk(root)):
+        if i >= PICK_FILES:
+            break
+        try:
+            size = path.stat().st_size
+            if size >= 1 << 20 and console.library_candidate(path, size):
+                candidates.append(path)
+        except OSError:
+            continue
+    def likely(path: Path):
+        rel = path.relative_to(root).parts
+        return ("decompress" in path.name.lower(), "build" in rel or ".decomp-wtf" in rel,
+                not path.name.lower().startswith("baserom"), len(rel), -path.stat().st_size)
+    hashes = [(p, ident(p)) for p in sorted(candidates, key=likely)]
+    for _, digest in hashes:
+        if digest in expected:
+            return digest
+    if hashes and not expected:
+        return hashes[0][1]
+    return next(iter(expected)) if len(expected) == 1 else (hashes[0][1] if hashes else "")
+
+
+def _walk(root: Path):
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIPPED]
+        for name in files:
+            yield Path(folder) / name
 
 
 def _rom_id(home: Path, data: dict, slug: str, sha1: str, log, post) -> dict:

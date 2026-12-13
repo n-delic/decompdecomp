@@ -233,11 +233,23 @@ def test_a_rom_projects_page_is_named_by_the_roms_sha1(tmp_path):
 
 
 def test_a_forks_page_is_named_by_the_rom_in_its_folder(tmp_path):
+    """A built fork names no file to provide: its folder is searched, an expected hash first, a decompressed image
+    and build output last."""
     import hashlib
-    (tmp_path / "baserom.z64").write_bytes(b"rom")
-    net = types.SimpleNamespace(needs=lambda slug: {"path": "baserom.z64", "sha1": None})
-    proj = {"slug": "f", "root": str(tmp_path)}
-    assert public_progress.rom_sha1(net, proj, {"kind": "fork"}) == hashlib.sha1(b"rom").hexdigest()
+    big = lambda tag: tag * (1 << 20)
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "out.z64").write_bytes(big(b"b"))
+    (tmp_path / "baserom-decompressed.z64").write_bytes(big(b"d"))
+    (tmp_path / "game.z64").write_bytes(big(b"g"))
+    console = types.SimpleNamespace(identity=lambda p: None, library_candidate=lambda p, n: True)
+    digest = lambda tag: hashlib.sha1(big(tag)).hexdigest()
+    assert public_progress.fork_rom_sha1(tmp_path, console, {}) == digest(b"g")
+    assert public_progress.fork_rom_sha1(tmp_path, console, {"sha1": digest(b"b")}) == digest(b"b")
+    assert public_progress.fork_rom_sha1(tmp_path, console, {"path": "build/out.z64"}) == digest(b"b")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert public_progress.fork_rom_sha1(empty, console, {"sha1": "AB" * 20}) == "ab" * 20  # not placed yet
+    assert public_progress.fork_rom_sha1(empty, console, {}) == ""
 
 
 def test_two_projects_of_one_rom_are_one_page(tmp_path, monkeypatch):
