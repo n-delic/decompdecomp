@@ -81,10 +81,15 @@ class Admission:
 
     @property
     def limit(self):
-        return max([self.default, *(count + reserve for count, reserve in self.requests.values())])
+        # Read under the condition: a deep search's progress reads the limit while its lanes open and close
+        # capacities, and iterating the dict as one changed ended the search ("dictionary changed size during
+        # iteration"). The condition's lock is reentrant, so callers already holding it may read it too.
+        with self.condition:
+            return max([self.default, *(count + reserve for count, reserve in self.requests.values())])
 
     def _background_limit(self):
-        return max([self.default, *(count for count, _ in self.requests.values())])
+        with self.condition:
+            return max([self.default, *(count for count, _ in self.requests.values())])
 
     def group(self, limit):
         name = f"g-{os.getpid()}-{next(self._group_ids)}"
