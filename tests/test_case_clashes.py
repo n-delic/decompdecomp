@@ -92,3 +92,17 @@ def test_a_leftover_file_spelled_with_other_capitals_moves_to_unlisted(automatic
     assert 'best/F.c' not in repaired
     assert (folder/'unlisted/best/F.c').read_text() == 'void f(void) { /* former spelling */ }\n'
     assert any('moved to unlisted/' in line for line in lines)
+
+
+def test_renaming_to_a_name_the_address_already_has_merges_them(named):
+    """A global polished to the other name its address already had (an alias row in symbols) stopped with
+    `UNIQUE constraint failed: symbols.project_id, symbols.name` instead of renaming."""
+    net, _, _, agent = named
+    pid = net.project_row('game')['id']
+    with net.store.tx() as db:
+        db.execute("INSERT INTO symbols(project_id,name,address,size,kind) VALUES(?,?,?,?,'func')", (pid, 'g_alias', 4100, 4))
+    net._syms.pop(pid, None)
+    net.rename_symbol(agent, 'game', 'g', 'g_alias')
+    assert names(net) == {'f', 'g_alias'}
+    rows = net.store.all("SELECT name FROM symbols WHERE project_id=? AND address=4100", pid)
+    assert [r['name'] for r in rows] == ['g_alias']

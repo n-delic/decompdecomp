@@ -823,7 +823,17 @@ class EditMixin:
         with self.project_store(proj['id']).tx() as db:
             for old, new in pairs:
                 addr = addresses[old]
-                if db.execute("UPDATE symbols SET name=? WHERE project_id=? AND name=?", (new, proj["id"], old)).rowcount == 0:
+                # The address may already go by the new name too (an alias row, as an overlay twin or an imported
+                # global has): renaming onto it hit symbols' UNIQUE(project_id,name) and the polish stopped. The
+                # address keeps that row and loses the old name. A row at another address means the symbol table
+                # the checks above read was stale: refuse, as they would have.
+                held = None if new == old else db.execute(
+                    "SELECT address FROM symbols WHERE project_id=? AND name=?", (proj["id"], new)).fetchone()
+                if held is not None:
+                    if held["address"] != addr:
+                        raise NetworkError(f"`{new}` already names 0x{held['address']:08X}")
+                    db.execute("DELETE FROM symbols WHERE project_id=? AND name=?", (proj["id"], old))
+                elif db.execute("UPDATE symbols SET name=? WHERE project_id=? AND name=?", (new, proj["id"], old)).rowcount == 0:
                     s = trial.by_name[new]
                     db.execute("INSERT OR REPLACE INTO symbols(project_id,name,address,size,kind) VALUES(?,?,?,?,?)",
                                (proj["id"], new, s.address, s.size, s.kind))
