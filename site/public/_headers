@@ -10,3 +10,7 @@
 
 /data/*
   Cache-Control: public, max-age=3600
+
+/kmc/worker.mjs
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'

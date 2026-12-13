@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KMC GCC 2.7.2 · decompdecomp</title>
+<meta name="description" content="Compile C to Nintendo 64 MIPS assembly and ELF objects with KMC GCC 2.7.2 in your browser.">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="compiler.css">
+<script type="module" src="page.mjs"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="mark" href="../" aria-label="decompdecomp home"><span>decomp<em>decomp</em></span></a>
+</header>
+<main class="compiler-page" id="main">
+  <div class="compiler-intro">
+    <p class="eyebrow">Nintendo 64</p>
+    <h1>KMC GCC 2.7.2</h1>
+    <p>Compile a self-contained C file to MIPS assembly and an N64 ELF object in your browser.</p>
+    <p><code>-G0 -mips3 -mgp32 -mfp32 -O2</code></p>
+  </div>
+  <noscript>This compiler needs JavaScript and WebAssembly.</noscript>
+  <div class="compiler-grid">
+    <section class="compiler-panel" aria-labelledby="source-label">
+      <h2 id="source-label"><label for="source">C source</label></h2>
+      <textarea id="source" maxlength="131072" rows="16" spellcheck="false" autocomplete="off" autocapitalize="off">int clamp(int value, int low, int high) {
+    if (value &lt; low) return low;
+    if (value &gt; high) return high;
+    return value;
+}
+</textarea>
+    </section>
+    <section class="compiler-panel" aria-labelledby="assembly-label">
+      <h2 id="assembly-label">MIPS assembly</h2>
+      <pre id="assembly" tabindex="0" aria-labelledby="assembly-label"></pre>
+    </section>
+  </div>
+  <div class="compiler-actions">
+    <button class="btn" id="compile" type="button" disabled>Compile</button>
+    <a class="copy" id="download" download="input.o" hidden>Download object</a>
+    <progress id="activity" aria-label="Compiling" hidden></progress>
+    <output id="status" role="status"></output>
+  </div>
+  <div class="compiler-reference" id="reference-group" hidden>
+    <label for="reference">Compare with a reference ELF object</label>
+    <input type="file" id="reference" accept=".o,.elf">
+    <output id="comparison" role="status"></output>
+  </div>
+  <pre id="diagnostics" aria-label="Compiler diagnostics" hidden></pre>
+  <footer class="compiler-footer">
+    <a href="source.html">Compiler source and build instructions</a>
+  </footer>
+</main>
+</body>
+</html>

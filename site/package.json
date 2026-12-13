@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
+    "test": "node --test tools/kmc.test.mjs",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {

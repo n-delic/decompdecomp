@@ -947,6 +947,9 @@ Native original-toolchain Mac builds and automatic VM execution of arbitrary
 imported-project builds remain gaps; see [Linux VM coverage](docs/linux-compiler-vm.md). Experimental SGI/GCC 4.4 profiles are
 explicit selections, excluded from routine installed-compiler comparisons.
 
+The website’s KMC GCC 2.7.2 demo compiles self-contained C to N64 assembly and ELF in a Web Worker.
+It can compare a local reference object byte for byte. [Browser compiler build](site/tools/README.md)
+
 Public N64 project builds can use a [local native MIPSpro 7.2.1 C++ frontend](tools/mipspro721/README.md)
 on Apple Silicon, with the project’s QEMU runtime available as a fallback.
 
