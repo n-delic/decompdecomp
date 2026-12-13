@@ -23,6 +23,35 @@ _LOCK = threading.Lock()
 _RUNNING = Counter()  # this sync's runs by project, scheduled or by hand, including those queued for the repository
 
 
+def _own_checkout(net, slug):
+    """The full rebuildable repository of the project's own, or None: the one its progress is saved into, else one
+    Git checkout directly inside its folder (the rebuildable export of an N64 game lives in `<project>/source`). A
+    project needs no folder chosen to get its build and ByteMatch report kept current: a game whose folder settings
+    were empty never had its build synced, though its matches were committed there."""
+    try:
+        from . import repository_setup, saves
+        root = repository_setup.root_at(saves.default_folder(net, slug).resolve())
+    except (NetworkError, OSError):
+        root = None
+    if root is not None and rebuildable_repository.full(Path(root)):
+        return Path(root)
+    proj = net.project_row(slug)
+    folder = Path(proj['root']) if proj is not None and proj['root'] else None
+    try:
+        inside = sorted(path for path in folder.iterdir() if (path/'.git').exists()) if folder and folder.is_dir() else []
+    except OSError:
+        return None
+    full = [path for path in inside if rebuildable_repository.full(path)]
+    return full[0] if len(full) == 1 else None  # (two: which one is the user's to choose)
+
+
+def checkout(net, slug, cfg):
+    """The checkout the build sync works in: automatic match commits', the last repository sync's, else the
+    project's own repository."""
+    name = cfg.get('auto_commit_folder') or cfg.get('repository_sync_folder')
+    return Path(name).expanduser() if name else _own_checkout(net, slug)
+
+
 def _state(cfg):
     return cfg.get(SETTING) if isinstance(cfg.get(SETTING), dict) else {}
 
@@ -34,7 +63,7 @@ def status(net, proj):
               (('paused', False), ('phase', ''), ('error', ''), ('last_run', 0), ('last_commit', ''),
                ('accepted', 0), ('skipped', 0))}
     # The saved matches and the build's C are different files: show when the build is behind.
-    root = cfg.get('auto_commit_folder') or cfg.get('repository_sync_folder')
+    root = checkout(net, proj['slug'], cfg)
     if root and rebuildable_repository.full(Path(root)) and (count := build_tools.in_c(root)) is not None:
         matched = net.project_store(proj['id']).one(
             "SELECT COUNT(*) n FROM functions WHERE project_id=? AND status='matched'", proj['id'])['n']
@@ -73,10 +102,10 @@ def due(net, slug, now=None):
         return None
     cfg = net.cfg(proj)
     state = _state(cfg)
-    if not cfg.get('auto_commit_matches') or not cfg.get('auto_commit_folder') or state.get('paused'):
+    if not cfg.get('auto_commit_matches') or state.get('paused'):
         return None
-    root = Path(cfg['auto_commit_folder'])
-    if not rebuildable_repository.full(root):
+    root = checkout(net, slug, cfg)
+    if root is None or not rebuildable_repository.full(root):
         return None
     if (committed_matches(store, proj['id']) == state.get('synced_matches')
             and (state.get('build_tools') == build_tools.version() or not build_tools.outdated(root))):
@@ -140,15 +169,14 @@ def process(net, slug, output=lambda message: None, check_cancel=lambda: None):
 
 def folder(net, slug, chosen=''):
     """The full rebuildable checkout to sync: the one chosen, else automatic match commits', else the last
-    repository sync's."""
+    repository sync's, else the project's own repository."""
     proj = net.project_row(slug)
     if not net.is_rom(proj):
         raise NetworkError('This project already works in its checkout. Commit its source there; no build sync is needed.')
     cfg = net.cfg(proj)
-    name = chosen or cfg.get('auto_commit_folder') or cfg.get('repository_sync_folder')
-    if not name:
+    root = Path(chosen).expanduser() if chosen else checkout(net, slug, cfg)
+    if root is None:
         raise NetworkError('Choose the rebuildable repository checkout to sync (--folder).')
-    root = Path(name).expanduser()
     if not rebuildable_repository.full(root):
         raise NetworkError(f'{root} is not a full rebuildable repository (build.json, build.py and progress/).')
     return root

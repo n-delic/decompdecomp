@@ -185,3 +185,34 @@ def test_a_failed_sync_no_longer_counts_as_running(project, monkeypatch):
         with pytest.raises(RuntimeError):
             sync(net, 'game')
         assert not auto_repository_sync.running('game')
+
+
+def test_a_project_saving_into_its_own_repository_needs_no_folder_chosen(project):
+    """A game whose matches were committed into its own repository never had its build or ByteMatch report synced:
+    no automatic-commit or sync folder had been recorded."""
+    import subprocess
+    net, pid, repository, calls = project
+    subprocess.run(['git', 'init', '-q', str(repository)], check=True)
+    net._update_cfg('game', lambda cfg: cfg.update(auto_commit_folder=None, repository_sync_folder=None,
+                                                   progress_folder=str(repository / 'progress')))
+    assert auto_repository_sync.due(net, 'game') == repository
+    assert auto_repository_sync.folder(net, 'game') == repository
+    assert auto_repository_sync.process(net, 'game')['accepted'] == ['f']
+    assert calls[-1]['folder'] == str(repository)
+    # A progress folder in no repository still has nothing to sync.
+    net._update_cfg('game', lambda cfg: cfg.update(progress_folder=None))
+    assert auto_repository_sync.due(net, 'game', now=1e12) is None
+
+
+def test_a_rebuildable_repository_inside_the_project_folder_is_found(project, tmp_path):
+    import shutil
+    import subprocess
+    net, pid, repository, calls = project
+    inside = tmp_path / 'game' / 'source'
+    shutil.copytree(repository, inside)
+    subprocess.run(['git', 'init', '-q', str(inside)], check=True)
+    net._update_cfg('game', lambda cfg: cfg.update(auto_commit_folder=None, repository_sync_folder=None))
+    assert auto_repository_sync.due(net, 'game') == inside
+    # Two candidates: the user picks one.
+    shutil.copytree(inside, tmp_path / 'game' / 'other')
+    assert auto_repository_sync.due(net, 'game') is None
