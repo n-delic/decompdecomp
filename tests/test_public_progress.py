@@ -344,8 +344,15 @@ def _bundle_net(tmp_path, monkeypatch):
         for name, unit, at, _ in rows:
             db.execute("INSERT INTO functions (project_id, name, unit, vram, size, meta, status) "
                        "VALUES (1, ?, ?, ?, 4, '{}', 'matched')", (name, unit, at))
-    monkeypatch.setattr(public_progress.saves, "_function_rows", lambda net, pid, sources, names: [
-        {"name": n, "unit": u, "vram": a, "status": "matched", "matched_source": c} for n, u, a, c in rows if n in names])
+        db.execute("INSERT INTO functions (project_id, name, unit, vram, size, meta, status, best_score) "
+                   "VALUES (1, 'f3', 'src/c', 768, 4, '{}', 'open', 12)")
+
+    def function_rows(net, pid, sources, names):
+        out = [{"name": n, "unit": u, "vram": a, "status": "matched", "matched_source": c} for n, u, a, c in rows]
+        out.append({"name": "f3", "unit": "src/c", "vram": 0x300, "status": "open", "matched_source": None,
+                    "best_source": "int f3(void) { return 0; }", "best_score": 12})
+        return [r for r in out if r["name"] in names]
+    monkeypatch.setattr(public_progress.saves, "_function_rows", function_rows)
     proj = {"id": 1, "slug": "g", "name": "G", "root": str(tmp_path)}
     net = types.SimpleNamespace(_project=lambda slug: proj, project_store=lambda pid: store,
                                 _context=lambda pid, unit: {"header": "typedef int s32;"} if unit == "" else None)
@@ -357,7 +364,7 @@ def test_a_bundle_goes_up_once_and_comes_back_whole(tmp_path, monkeypatch):
     """Others' matches for a ROM: content-named parts, sent once, checked on the way back."""
     net, keys = _bundle_net(tmp_path, monkeypatch)
     parts, manifest = public_progress.bundle(net, "g", keys)
-    assert manifest["functions"] == 2 and sorted(parts) == manifest["parts"]
+    assert manifest["functions"] == 2 and manifest["attempts"] == 1 and sorted(parts) == manifest["parts"]
     page = {}
 
     def get(url):
@@ -368,6 +375,8 @@ def test_a_bundle_goes_up_once_and_comes_back_whole(tmp_path, monkeypatch):
     page.update(parts)
     found = public_progress.download("https://x", "ab" * 20, get=get)
     assert sorted(f["name"] for f in found["functions"]) == ["f1", "f2"] and found["headers"] == {"": "typedef int s32;"}
+    assert [(f["name"], f["score"]) for f in found["attempts"]] == [("f3", 12)]
+    assert len(parts) == 3  # matches, attempts and headers each in parts of their own
     import base64
     import gzip
     forged = base64.b64encode(gzip.compress(b'{"functions":[{"name":"f1","vram":256,"code":"evil"}]}')).decode()
@@ -388,15 +397,21 @@ def test_adopting_judges_every_function_here(tmp_path, monkeypatch):
     sha1 = "cd" * 20
     store = Store(tmp_path / "a.db")
     with store.tx() as db:
-        for name, at in (("f1", 0x100), ("mine", 0x200), ("f3", 0x300)):
-            db.execute("INSERT INTO functions (project_id, name, unit, vram, size, meta, status) "
-                       "VALUES (1, ?, '', ?, 4, '{}', 'open')", (name, at))
+        for name, at, best in (("f1", 0x100, None), ("mine", 0x200, None), ("f3", 0x300, None),
+                               ("a1", 0x400, 50), ("a2", 0x500, 5)):
+            db.execute("INSERT INTO functions (project_id, name, unit, vram, size, meta, status, best_score) "
+                       "VALUES (1, ?, '', ?, 4, '{}', 'open', ?)", (name, at, best))
     judged = []
 
     def attempt(agent, name, code, slug):
         judged.append(name)
         if name == "f3":
             raise public_progress.NetworkError("no verdict")
+        with store.tx() as db:
+            if code == "good":
+                db.execute("UPDATE functions SET status='matched' WHERE name=?", (name,))
+            elif code.startswith("try"):
+                db.execute("UPDATE functions SET best_score=? WHERE name=?", (int(code[3:]), name))
         return {"matched": code == "good"}
 
     proj = {"id": 1, "slug": "g", "root": str(tmp_path)}
@@ -406,7 +421,10 @@ def test_adopting_judges_every_function_here(tmp_path, monkeypatch):
                                 _next_version=lambda db, pid: 1)
     found = {"functions": [{"name": "f1", "vram": 0x100, "code": "good"},
                            {"name": "f2", "vram": 0x200, "code": "good"},  # renamed here: found by its address
-                           {"name": "f3", "vram": 0x300, "code": "bad"}], "headers": {}}
+                           {"name": "f3", "vram": 0x300, "code": "bad"}], "headers": {},
+             "attempts": [{"name": "a1", "vram": 0x400, "code": "try20", "score": 20},  # beats ours (50)
+                          {"name": "a2", "vram": 0x500, "code": "try9", "score": 9},  # ours is better (5)
+                          {"name": "f1", "vram": 0x100, "code": "try3", "score": 3}]}  # matched just above
     monkeypatch.setattr(public_progress, "download", lambda url, s, get=None: found)
     result = public_progress.adopt(net, tmp_path, "g", lambda line: None)
-    assert judged == ["f1", "mine", "f3"] and result == {"matched": 2, "tried": 3}
+    assert judged == ["f1", "mine", "f3", "a1"] and result == {"matched": 2, "tried": 4, "improved": 1}

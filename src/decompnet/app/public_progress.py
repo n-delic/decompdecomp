@@ -338,48 +338,68 @@ BUNDLE_VERSION = 1
 
 
 def bundle(net, slug: str, published: set[str]) -> tuple[dict[str, str], dict]:
-    """A ROM project's published matches, for anyone who imports the same ROM: each function's C, name, address and
-    file, and the files' headers (the C needs their types). Split by source file into parts named by their content,
-    so a new match changes one part and the page stores and serves each part once. Returns {digest: compressed part}
-    and the manifest that lists them."""
+    """A ROM project's published matches and its best attempts at the rest, for anyone who imports the same ROM:
+    each function's C, name, address and file (an attempt with its score), and the files' headers (the C needs
+    their types). Matches and attempts go in parts of their own, split by source file and named by their content,
+    so a new match or a better attempt changes one part and the page stores and serves each part once. Attempts
+    are only in the bundle, never shown on the page as work done. Returns {digest: compressed part} and the
+    manifest that lists them."""
     import base64
     import gzip
 
     proj = net._project(slug)
-    names = [r["name"] for r in net.project_store(proj["id"]).all(
+    store = net.project_store(proj["id"])
+    names = [r["name"] for r in store.all(
         f"SELECT name, unit FROM functions WHERE project_id=? AND status='matched' AND NOT {SET_ASIDE}", proj["id"])
         if hashlib.sha256(f"{r['unit'] or ''}\0{r['name']}".encode()).hexdigest()[:24] in published]
-    by_file: dict[str, list] = {}
+    tried = [r["name"] for r in store.all(
+        f"SELECT name FROM functions WHERE project_id=? AND status='open' AND best_score IS NOT NULL "
+        f"AND NOT {SET_ASIDE}", proj["id"])]
+    files: dict[str, dict[str, list]] = {"functions": {}, "attempts": {}}
     units: set[str] = {""}
-    for start in range(0, len(names), 400):
-        for r in saves._function_rows(net, proj["id"], sources=True, names=names[start:start + 400]):
-            if r["status"] == "matched" and r["matched_source"] and len(r["matched_source"]) <= CODE_BYTES:
-                unit = r["unit"] or ""
-                units.add(unit)
-                by_file.setdefault(unit or saves._source_file(r["name"]), []).append(
-                    {"name": r["name"], "vram": r["vram"], "unit": unit, "code": r["matched_source"]})
+    wanted = names + tried
+    for start in range(0, len(wanted), 400):
+        for r in saves._function_rows(net, proj["id"], sources=True, names=wanted[start:start + 400]):
+            unit = r["unit"] or ""
+            if r["status"] == "matched" and r.get("matched_source") and len(r["matched_source"]) <= CODE_BYTES:
+                entry, kind = {"name": r["name"], "vram": r["vram"], "unit": unit, "code": r["matched_source"]}, "functions"
+            elif r["status"] == "open" and r.get("best_source") and r.get("best_score") is not None \
+                    and len(r["best_source"]) <= CODE_BYTES:
+                entry, kind = {"name": r["name"], "vram": r["vram"], "unit": unit, "code": r["best_source"],
+                               "score": r["best_score"]}, "attempts"
+            else:
+                continue
+            units.add(unit)
+            files[kind].setdefault(unit or saves._source_file(r["name"]), []).append(entry)
     headers = {}
     for unit in sorted(units):
         context = net._context(proj["id"], unit)
         if context is not None and context["header"]:
             headers[unit] = context["header"]
-    total = sum(len(json.dumps(v)) for v in by_file.values()) + len(json.dumps(headers))
-    buckets = 1
-    while total / buckets > BUNDLE_RAW:
-        buckets *= 2  # (a power of two: a part's files stay together until the game doubles)
-    grouped: list[dict] = [{"functions": [], "headers": {}} for _ in range(buckets)]
-    for file in sorted(by_file):
-        grouped[int(hashlib.sha256(file.encode()).hexdigest(), 16) % buckets]["functions"].extend(by_file[file])
-    for unit, header in headers.items():
-        grouped[int(hashlib.sha256(f"header\0{unit}".encode()).hexdigest(), 16) % buckets]["headers"][unit] = header
+    groups: list[dict] = []
+    for kind, by_file in (*files.items(), ("headers", {u: [h] for u, h in headers.items()})):
+        total = sum(len(json.dumps(v)) for v in by_file.values())
+        buckets = 1
+        while total / buckets > BUNDLE_RAW:
+            buckets *= 2  # (a power of two: a part's files stay together until its kind doubles)
+        mine = [{"functions": [], "attempts": [], "headers": {}} for _ in range(buckets)]
+        for file in sorted(by_file):
+            group = mine[int(hashlib.sha256(f"{kind}\0{file}".encode()).hexdigest(), 16) % buckets]
+            if kind == "headers":
+                group["headers"][file] = by_file[file][0]
+            else:
+                group[kind].extend(by_file[file])
+        groups += mine
     parts = {}
-    for group in grouped:
-        if not group["functions"] and not group["headers"]:
+    for group in groups:
+        group = {k: v for k, v in group.items() if v}
+        if not group:
             continue
         raw = json.dumps(group, sort_keys=True, separators=(",", ":")).encode()
         packed = base64.b64encode(gzip.compress(raw, mtime=0)).decode()
         parts[hashlib.sha256(raw).hexdigest()[:32]] = packed
-    manifest = {"version": BUNDLE_VERSION, "parts": sorted(parts), "functions": len(names)}
+    manifest = {"version": BUNDLE_VERSION, "parts": sorted(parts), "functions": len(names),
+                "attempts": sum(len(v) for v in files["attempts"].values())}
     return parts, manifest
 
 
@@ -431,7 +451,7 @@ def download(url: str, sha1: str, *, get=_get) -> dict | None:
     manifest = get(f"{url}/g/{sha1}/bundle")
     if not isinstance(manifest, dict) or manifest.get("version") != BUNDLE_VERSION:
         return None
-    out = {"functions": [], "headers": {}}
+    out = {"functions": [], "attempts": [], "headers": {}}
     for digest in manifest.get("parts") or []:
         if not re.fullmatch(r"[0-9a-f]{32}", str(digest)):
             continue
@@ -444,6 +464,8 @@ def download(url: str, sha1: str, *, get=_get) -> dict | None:
             continue
         group = json.loads(raw)
         out["functions"].extend(f for f in group.get("functions") or [] if isinstance(f, dict))
+        out["attempts"].extend(f for f in group.get("attempts") or [] if isinstance(f, dict)
+                               and isinstance(f.get("score"), int) and f["score"] > 0)
         out["headers"].update({k: v for k, v in (group.get("headers") or {}).items() if isinstance(v, str)})
     return out
 
@@ -461,14 +483,10 @@ def adopt(net, home: Path, slug: str, log, *, get=_get) -> dict:
     except NetworkError as error:  # the page is down or busy: the import itself is fine
         log(f"Couldn't get matches from the page: {error}")
         return {"matched": 0, "tried": 0}
-    if not found or not found["functions"]:
+    if not found or not (found["functions"] or found["attempts"]):
         log("No one has published matches for this game yet.")
         return {"matched": 0, "tried": 0}
     pid, store = proj["id"], net.project_store(proj["id"])
-    rows = {r["name"]: r for r in store.all("SELECT name, vram, status FROM functions WHERE project_id=?", pid)}
-    at = {}
-    for r in rows.values():
-        at.setdefault(r["vram"], []).append(r["name"])
     with store.tx() as db:
         for unit, header in found["headers"].items():
             versions = db.execute("SELECT count(*) AS n FROM context_versions WHERE project_id=? AND unit=?",
@@ -479,33 +497,51 @@ def adopt(net, home: Path, slug: str, log, *, get=_get) -> dict:
                                                      net.attribution_agent("decompile.wtf").id,
                                                      "from decompile.wtf", time.time(), unit))
     net._syms.pop(pid, None)
-    agent, matched, tried = net.attribution_agent("decompile.wtf"), 0, 0
-    todo = []
-    for f in found["functions"]:
-        name = f.get("name")
-        if not (name in rows and rows[name]["vram"] == f.get("vram")):  # renamed here: its address says which
-            here = at.get(f.get("vram")) or []
-            name = here[0] if len(here) == 1 else None
-        if name and rows[name]["status"] != "matched" and isinstance(f.get("code"), str):
-            todo.append((name, f["code"]))
-    log(f"{len(todo)} functions others matched in this game: judging each here.")
+    agent = net.attribution_agent("decompile.wtf")
     check = getattr(log, "check_cancel", None)
-    for i, (name, code) in enumerate(todo, 1):
-        if check:
-            check()
-        tried += 1
-        try:
-            result = net.attempt(agent, name, code, slug)
-            matched += bool(result.get("matched"))
-        except (NetworkError, toolchains.ToolchainError):
-            pass  # claimed by a helper meanwhile, or no verdict: left for them
-        finally:
-            with store.tx() as db:
-                db.execute("DELETE FROM claims WHERE agent_id=?", (agent.id,))
-        if i % 25 == 0 or i == len(todo):
-            log(f"{i}/{len(todo)} judged, {matched} match here")
-    log(f"{matched} of {tried} functions from decompile.wtf match this game.")
-    return {"matched": matched, "tried": tried}
+
+    def rows():
+        return {r["name"]: r for r in store.all(
+            "SELECT name, vram, status, best_score FROM functions WHERE project_id=?", pid)}
+
+    def here(f, now):
+        name = f.get("name")
+        if not (name in now and now[name]["vram"] == f.get("vram")):  # renamed here: its address says which
+            same = [n for n, r in now.items() if r["vram"] == f.get("vram")]
+            name = same[0] if len(same) == 1 else None
+        return name if name and isinstance(f.get("code"), str) else None
+
+    def judge(todo, what):
+        done = 0
+        log(f"{len(todo)} {what}: judging each here.")
+        for i, (name, code) in enumerate(todo, 1):
+            if check:
+                check()
+            try:
+                done += bool(net.attempt(agent, name, code, slug).get("matched"))
+            except (NetworkError, toolchains.ToolchainError):
+                pass  # claimed by a helper meanwhile, or no verdict: left for them
+            finally:
+                with store.tx() as db:
+                    db.execute("DELETE FROM claims WHERE agent_id=?", (agent.id,))
+            if i % 25 == 0 or i == len(todo):
+                log(f"{i}/{len(todo)} judged, {done} match here")
+        return done
+
+    now = rows()
+    todo = [(n, f["code"]) for f in found["functions"] if (n := here(f, now)) and now[n]["status"] != "matched"]
+    matched = judge(todo, "functions others matched in this game")
+    # Then others' best attempts at what is still open, where one beats this project's own (lower is better):
+    # the judge scores each again and keeps it only as a better starting point; it never counts as a match.
+    now = rows()
+    better = [(n, f["code"]) for f in found["attempts"] if (n := here(f, now)) and now[n]["status"] == "open"
+              and (now[n]["best_score"] is None or f["score"] < now[n]["best_score"])]
+    matched += judge(better, "best attempts by others that beat this project's own")
+    after = rows()
+    improved = sum(1 for n, _ in better if after[n]["status"] == "open" and after[n]["best_score"] is not None
+                   and (now[n]["best_score"] is None or after[n]["best_score"] < now[n]["best_score"]))
+    log(f"From decompile.wtf: {matched} functions match this game, {improved} start from a better attempt.")
+    return {"matched": matched, "tried": len(todo) + len(better), "improved": improved}
 
 
 def _ask(request: urllib.request.Request, who: str) -> dict:
