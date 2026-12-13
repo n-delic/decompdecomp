@@ -1069,3 +1069,45 @@ def test_rising_numbers_that_are_not_files_stay_unknown():
     # Without padding, offsets from 0 are only read from the table itself, never from a guessed base.
     rows=analyse(unpadded,[],[],[])['regions']
     assert not any(r['kind']=='archive file' and r['start']==data for r in rows)
+
+
+def _lzhuf_pack(data):
+    """A minimal LZHUF encoder (literals only) that keeps the decoder's adaptive tree."""
+    from decompassets.lzhuf import R, T, Tree
+    tree, bits = Tree(), []
+    for c in data:
+        path, node = [], tree.prnt[c + T]
+        while True:  # as lzhuf.c's EncodeChar: a node's parity is the side it hangs from
+            path.append(node & 1)
+            node = tree.prnt[node]
+            if node == R:
+                break
+        bits += reversed(path)
+        tree.update(c)
+    bits += [0] * (-len(bits) % 8)
+    return bytes(int(''.join(map(str, bits[k:k+8])), 2) for k in range(0, len(bits), 8))
+
+
+def test_offset_table_files_that_are_lzhuf_streams_are_validated_with_their_expanded_size():
+    # The puzzle game's files are each an expanded size, then LZHUF: 3.7 MB expanding to 8 MB.
+    import random
+    rng=random.Random(3);files=[]
+    for n in range(10):
+        data=bytes(rng.choice(b'bubble pop! ') for _ in range(20000))
+        stream=struct.pack('>I',len(data))+_lzhuf_pack(data)
+        files.append(stream+bytes(8+(-len(stream))%8))
+    offsets=[0]
+    for f in files:offsets.append(offsets[-1]+len(f))
+    data_at=0x1000
+    image=bytearray(data_at+offsets[-1]+64)
+    struct.pack_into(f'>{len(offsets)}I',image,TABLE_AT,*[data_at+o for o in offsets])
+    image[data_at:data_at+offsets[-1]]=b''.join(files)
+    rows=analyse(bytes(image),[],[],[])['regions']
+    named=[r for r in rows if r['archive_path']]
+    assert named and all(r['kind']=='compressed' and r['confidence']=='validated' for r in named)
+    clue=next(e for e in named[0]['evidence'] if e.get('archive_path'))
+    assert clue['label'].endswith('(LZHUF)') and clue['expanded_size']==20000
+    # Random files of the same table stay archive files: no stream ends at their end.
+    image[data_at:data_at+offsets[-1]]=bytes(rng.randrange(1,256) for _ in range(offsets[-1]))
+    rows=analyse(bytes(image),[],[],[])['regions']
+    assert {r['kind'] for r in rows if r['archive_path']}=={'archive file'}

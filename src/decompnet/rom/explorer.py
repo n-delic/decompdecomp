@@ -27,6 +27,7 @@ MAX_FILL_CUTS = 200_000  # a bound on rows for a huge, mostly empty image
 MIN_TABLE_FILES = 8  # fewer rising offsets are too easily a coincidence
 MIN_TABLE_BYTES = 64 * 1024  # what the files of one table must span, at least
 MAX_BASE_SEARCHES = 4  # tables per scan whose base is looked for in the image
+MAX_LZHUF_EXPANSION = 32 * 1024 * 1024  # what the tables' LZHUF files may expand to per scan (pure Python: ~5 s)
 
 
 def _clue(image, offset, budget):
@@ -157,8 +158,8 @@ def _offset_table_clues(image, functions, big_endian, check):
         # readings that make files, keep the one whose files most often begin right after padding.
         readings=[(start,values,0)] if values[0] else [(start+4,values[1:],0),(start,values,start)]
         found=[(padded(f),-n,s,v,b,f) for n,(s,v,b) in enumerate(readings) if (f:=files_at(s,v,b)) is not None]
-        # Dropping the 0 is the speculative reading: it needs the padding to back it.
-        found=[c for c in found if c[2]==start or c[0]>=0.6*len(c[5])]
+        # Dropping the 0 is the speculative reading: beside another reading, it needs the padding to back it.
+        if len(found)>1:found=[c for c in found if c[2]==start or c[0]>=0.6*len(c[5])]
         if not values[0] and searches[0] and max((c[0]/len(c[5]) for c in found),default=0)<0.6:
             searches[0]-=1  # each search reads the whole image: a few per scan
             if (base:=_padded_base(image,values,check)) is not None and (f:=files_at(start,values,base)):
@@ -173,10 +174,14 @@ def _offset_table_clues(image, functions, big_endian, check):
                     confidence='tentative',reason=f'{len(values):,} rising, aligned offsets, counted from {origin}, that '
                     'divide the image into files outside the table and any function. Inferred from the words alone: '
                     'the code that reads the table has not been found.')]
-        return clues+[dict(offset=lo,size=hi-lo,kind='archive file',label=f'{name}, file {i}',archive_path=f'{name}/{i}',
-                           confidence='tentative',reason=f'Entry {i} of the offset table at {start:#x} begins this file and '
-                           'the next entry ends it. Its format is unidentified (often compressed).')
-                      for i,(lo,hi) in enumerate(files)]
+        clues+=[dict(offset=lo,size=hi-lo,kind='archive file',label=f'{name}, file {i}',archive_path=f'{name}/{i}',
+                     confidence='tentative',reason=f'Entry {i} of the offset table at {start:#x} begins this file and '
+                     'the next entry ends it. Its format is unidentified (often compressed).')
+                for i,(lo,hi) in enumerate(files)]
+        _lzhuf_files(image,clues[1:],fmt,budget)
+        return clues
+
+    budget=[MAX_LZHUF_EXPANSION]
 
     clues=[];run=0
     for i,v in enumerate(words):
@@ -187,6 +192,34 @@ def _offset_table_clues(image, functions, big_endian, check):
         else:run+=1
     if run>MIN_TABLE_FILES:clues+=table(4*(len(words)-run),words[len(words)-run:])
     return clues
+
+
+def _lzhuf_files(image,files,fmt,budget):
+    """Validate the files of one table that are an expanded size and an LZHUF stream (decompassets.lzhuf).
+
+    The puzzle game's resources are each a 32-bit expanded size, then LZHUF; nothing else marks them, so a file counts
+    only when the stream ends within 16 bytes of the file's end. A table whose first two files aren't LZHUF isn't tried
+    further; MAX_LZHUF_EXPANSION bounds the work per scan.
+    """
+    from decompassets.lzhuf import unpack
+
+    from .asset_formats import MAX_BYTES, AssetError
+    misses=0
+    for n,clue in enumerate(files):
+        if misses==2 and n==2 or budget[0]<=0:return
+        lo,size=clue['offset'],clue['size']
+        expected=struct.unpack_from(f'{fmt}I',image,lo)[0] if size>8 else 0
+        if not 0<expected<=min(MAX_BYTES,budget[0],size*64):  # tiny files can shrink: 128 bytes held 119
+            misses+=1;continue
+        budget[0]-=expected
+        try:_,used=unpack(image[lo+4:lo+size],expected)
+        except AssetError:used=-1
+        if not 0<=size-4-used<=16:
+            misses+=1;continue
+        clue.update(kind='compressed',confidence='validated',label=clue['label']+' (LZHUF)',expanded_size=expected,
+                    reason=clue['reason'].replace('Its format is unidentified (often compressed).',
+                                                  f'An expanded size, then an LZHUF stream that expands to it and ends '
+                                                  f'{size-4-used} bytes before the file does.'))
 
 
 def _padded_base(image,values,check):
