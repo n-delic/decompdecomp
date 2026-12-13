@@ -33,9 +33,10 @@ class LayoutChanged(NetworkError):
     """The last checkpoint's functions differ from the project's. `renamed` holds (old, new) pairs when every
     function kept its address and size, so only names moved: polishing or another release's names."""
 
-    def __init__(self, message, renamed=()):
+    def __init__(self, message, renamed=(), moved=()):
         super().__init__(message)
         self.renamed = list(renamed)
+        self.moved = list(moved)
 
 
 def layout_change(base, current, then):
@@ -52,7 +53,7 @@ def layout_change(base, current, then):
     moved = sorted({after[key] for key in after.keys() - before.keys()} | {before[key] for key in before.keys() - after.keys()})
     shown = ', '.join(moved[:3]) + (f' and {len(moved)-3:,} more' if len(moved) > 3 else '')
     return LayoutChanged(f'Functions were split, joined or resized since the last progress checkpoint ({shown}). '
-                         f'Commit saved progress to save the new layout, {then}.')
+                         f'Commit saved progress to save the new layout, {then}.', moved=moved)
 
 
 def status(net, proj):
@@ -412,14 +413,20 @@ def process(net, slug, output=log.info):
                     try:
                         files, paths, head = scoped_snapshot(net, proj, root, job, log, cache)
                     except LayoutChanged as changed:
-                        if not changed.renamed:
-                            raise
-                        # Only names moved, through checked renames: every match still verifies, so the commits
-                        # save the checkpoint they need themselves, then commit this function on top of it.
-                        count = len(changed.renamed)
-                        log(f'Saving a progress checkpoint with {count:,} renamed functions…')
+                        # Renames, splits, joins and resizes all go through the app's own checks, and the
+                        # checkpoint judges every saved match again, as Commit saved progress does. So the commits
+                        # save the checkpoint they need themselves, then commit this function on top of it: a game
+                        # whose agents cut a few boundaries kept 937 matches waiting for a click nobody knew to make.
+                        if changed.renamed:
+                            count = len(changed.renamed)
+                            what = f'{count:,} renamed function{"s" * (count != 1)}'
+                        else:
+                            count = len(changed.moved)
+                            what = f'the new layout of {count:,} function{"s" * (count != 1)}'
+                        log(f'Saving a progress checkpoint with {what}…')
                         repository_setup.checkpoint(net, slug, root, saves.default_folder(net, slug).resolve(), log,
-                                                    message=f'Save {count:,} renamed function{"s" * (count != 1)}')
+                                                    message=f'Save {what}')
+                        cache.pop('head', None)
                         files, paths, head = scoped_snapshot(net, proj, root, job, log, cache)
                     # The captured bytes are private. Let judges record results while Git builds its index.
                     capture_lock.close()
