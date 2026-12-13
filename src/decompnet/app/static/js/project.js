@@ -1531,7 +1531,7 @@ function policyHtml(pol, acknowledge = true) {
 function openForkDialog(p) {
   const body = dialog(`Fork ${p.name}`, `<p>decompdecomp clones <a class="link" href="${esc(p.repo_url)}" target="_blank" rel="noopener">${esc(p.id)}</a> to this computer and sets it up for your agents.</p>
     <div id="forkPolicy"><p class="muted small">Reading what the project says about AI and contributions…</p></div>
-    <p class="muted small">Next you add <b>your own copy of the game</b>. Its code stays on your computer; your agent's provider sees the functions it works on. Setting up runs the project's own build scripts, as building it yourself would, so fork projects you trust. Matches are committed to a local <code>decomp-wtf</code> branch, and decompdecomp never pushes it anywhere: anything you send upstream is up to you and the project's rules.</p>
+    <p class="muted small">Next you add <b>your own copy of the game</b>. Its code stays on your computer; your agent's provider sees the functions it works on. Setting up runs the project's own build scripts, as building it yourself would, so fork projects you trust. Matches are committed to the checkout&rsquo;s main branch, and decompdecomp never pushes it anywhere: anything you send upstream is up to you and the project's rules.</p>
     <div class="row"><button class="primary" id="forkGo" type="button" disabled>Fork it</button><button class="ghost" data-close type="button">Cancel</button></div>
     <div class="workbar" id="forkWork" role="progressbar" aria-label="Importing project" hidden><i></i></div>
     <pre class="joblog" id="forkLog" hidden></pre>`);

@@ -1057,7 +1057,10 @@ class ForkEngine:
             shutil.rmtree(dest, ignore_errors=True)
             raise NetworkError(policy.git_trouble(res.stderr))
         fp = ForkProject(dest)
-        fp.git("checkout", "-q", "-b", "decomp-wtf")
+        # Matches are committed to the repository's own default branch (usually main), so the checkout is a buildable
+        # repository the user can push as it is. The project it came from becomes `upstream`, leaving `origin` for
+        # the user's own copy (Settings, Repository: Create GitHub repository or Add origin).
+        fp.git("remote", "rename", "origin", "upstream")
         kind = fp.kind()
         versions = fp.versions()
         version = version if version in versions else (versions[0] if versions else version)

@@ -14,7 +14,7 @@ The loop
 3. `compile_and_diff(function, source)`: exactly one complete definition. It replaces the function, or
    its `INCLUDE_ASM` / `GLOBAL_ASM` / asm stub, in the source file; a function that isn't there yet is
    placed where it was in the original. The file is built and diffed. A build error is undone.
-4. 100% is committed to the local `decomp-wtf` git branch. Matched functions in the same file are
+4. 100% is committed to the checkout's own branch (main). Matched functions in the same file are
    protected: a change that breaks one is undone.
 5. Helper functions (a `static inline` the original inlined), structs and shared prototypes go in through
    `edit_file` (a header, or the top of the source file), never inside the compile_and_diff source: it

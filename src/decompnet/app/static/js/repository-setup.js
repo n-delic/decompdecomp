@@ -34,6 +34,13 @@ function renderRepositoryInit() {
     button.textContent = run.stopping ? "Stopping…" : "Stop";
     return;
   }
+  if (state && !state.portable) {
+    // A fork is its own buildable source tree: the button moves its matches onto main and frees origin for the user's copy.
+    button.hidden = !state.fork_upgrade;
+    button.disabled = repositorySetupBusy;
+    button.textContent = "Make buildable repository on main";
+    return;
+  }
   button.hidden = !!(state?.rebuildable && state?.repository) || !state?.portable;
   button.disabled = repositorySetupBusy || !!(state?.portable && $("saveFolder").value.trim() !== state.folder);
   button.textContent = state?.repository ? "Upgrade to rebuildable repository" : "Create rebuildable repository";

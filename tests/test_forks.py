@@ -335,7 +335,7 @@ def test_agent_matches_a_new_function_and_commits(fork):
     text = (Path(net.project_row(slug)["root"]) / "src" / "game.c").read_text()
     # placed where it was in the original: after add_score, before the later player_take_damage
     assert text.index("void add_score(") < text.index("lerp(") < text.index("void player_take_damage(")
-    log = _git(Path(net.project_row(slug)["root"]), "log", "--oneline", "decomp-wtf")
+    log = _git(Path(net.project_row(slug)["root"]), "log", "--oneline", "HEAD")
     assert "Match lerp" in log
     assert net.overview(slug)["matched"] == 5
 

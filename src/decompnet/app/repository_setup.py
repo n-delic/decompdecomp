@@ -48,7 +48,54 @@ def status(net, slug):
             'root': str(root) if root else '', 'repository': bool(root),
             'github_create': True, 'origin': origin, 'checkpoint': checkpoint, 'portable': net.is_rom(proj),
             'linked': path == saves.default_folder(net, slug).resolve(),
-            'build_folder': str(build or ''), 'rebuildable': bool(build and (build/'progress'/saves.MANIFEST).is_file())}
+            'build_folder': str(build or ''), 'rebuildable': bool(build and (build/'progress'/saves.MANIFEST).is_file()),
+            'fork_upgrade': bool(root and not net.is_rom(proj) and fork_upgrade(root, net.cfg(proj)))}
+
+
+OLD_FORK_BRANCH = 'decomp-wtf'
+
+
+def fork_upgrade(root, cfg):
+    """What still keeps a fork from being a buildable repository of the user's own: its matches on the old local
+    `decomp-wtf` branch instead of main, or `origin` still naming the public project it was cloned from."""
+    branch = git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD', missing=True)
+    origin = git(root, 'remote', 'get-url', 'origin', missing=True) if 'origin' in git(root, 'remote').splitlines() else None
+    upstream = (cfg.get('repo_url') or '').removesuffix('.git').rstrip('/')
+    return branch == OLD_FORK_BRANCH or bool(origin and upstream and origin.removesuffix('.git').rstrip('/') == upstream)
+
+
+def upgrade_fork(root, cfg, log):
+    """Make a fork's checkout buildable from main: move the matches committed on `decomp-wtf` onto main (main must
+    be where that branch started, so no commit is lost), and rename the cloned project's remote to `upstream`."""
+    branch = git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD', missing=True)
+    if branch == OLD_FORK_BRANCH:
+        if git(root, 'status', '--porcelain', '--untracked-files=no'):
+            raise NetworkError('This checkout has uncommitted changes to tracked files. Commit or discard them, then retry.')
+        if git(root, 'rev-parse', '--verify', '--quiet', 'refs/heads/main', missing=True):
+            if subprocess_ok(root, 'merge-base', '--is-ancestor', 'main', OLD_FORK_BRANCH):
+                git(root, 'checkout', '-q', 'main')
+                git(root, 'merge', '-q', '--ff-only', OLD_FORK_BRANCH)
+                git(root, 'branch', '-q', '-d', OLD_FORK_BRANCH)
+            else:
+                raise NetworkError('main has commits that decomp-wtf does not. Merge them yourself, then retry: nothing was changed.')
+        else:
+            git(root, 'branch', '-m', OLD_FORK_BRANCH, 'main')
+        log('Moved the matched work onto main.')
+    if fork_upgrade(root, cfg):
+        remotes = git(root, 'remote').splitlines()
+        if 'upstream' in remotes:
+            git(root, 'remote', 'remove', 'origin')
+        else:
+            git(root, 'remote', 'rename', 'origin', 'upstream')
+        log('The project this was forked from is now the upstream remote. Add your own repository as origin, or create one on GitHub.')
+
+
+def subprocess_ok(root, *args):
+    try:
+        git(root, *args)
+        return True
+    except NetworkError:
+        return False
 
 
 
@@ -194,8 +241,12 @@ def run(net, slug, action, origin, log, *, github_name="", visibility="private")
                     proj = net.project_row(slug)
                 elif action == 'checkpoint':
                     rebuildable_repository.refresh(net, slug, build, log)
+            if action == 'init' and not net.is_rom(proj):
+                # A fork is already its own buildable source tree: make it one the user can push from main.
+                if not root:raise NetworkError('This source folder is not a Git repository.')
+                upgrade_fork(root, net.cfg(proj), log)
+                return status(net, slug)
             if action == 'init':
-                if not net.is_rom(proj):raise NetworkError('Imported projects use their existing source checkout.')
                 root = root or path.parent
                 if not (root/'.git').exists():
                     try:
