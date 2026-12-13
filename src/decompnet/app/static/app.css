@@ -473,7 +473,7 @@ a.ghost, a.primary { text-decoration: none; }
 /* ------------------------------------------------------------------ agents */
 .agents-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 #launchPopBody { padding: 14px; display: grid; gap: 12px; }
-.lz-kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.lz-kinds { display: block; }
 .lz-kind {
   position: relative; display: grid; gap: 2px; text-align: left; padding: 10px 12px; border-radius: var(--r);
   border: 1px solid var(--line); background: var(--raise); min-width: 0;

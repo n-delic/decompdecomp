@@ -27,6 +27,14 @@ class Element {
   querySelector() { return null; }
 }
 
+// the launcher's agent dropdown, the way the cards were picked: choose it, then fire its change
+function pickKind(box, id) {
+  const kind = box.querySelector('[data-f="kind"]');
+  requireOk(kind && kind.options.includes(id), `the agent dropdown should offer ${id}`);
+  kind.value = id;
+  kind.onchange();
+}
+
 class Box extends Element {
   elements = [];
   set innerHTML(html) {
@@ -133,8 +141,7 @@ function requireOk(test, message) { if (!test) throw new Error(message); }
   choices[0].checked = true;
   choices[0].onchange();
   const apiBefore = box.html;
-  const cliTile = box.querySelectorAll(".lz-kind").find((tile) => tile.dataset.k === "claude");
-  cliTile.onclick();
+  pickKind(box, "claude");
   requireOk(box.html.includes("Opus") && box.html.includes("Multiple models"), "CLI provider must show known models and the shared multiple mode");
   const cliSelect = box.querySelector('[data-f="model"]');
   requireOk(cliSelect.options.includes("opus") && cliSelect.options.includes("sonnet"), "single dropdown must contain known CLI models");
@@ -143,8 +150,7 @@ function requireOk(test, message) { if (!test) throw new Error(message); }
   const cliChoices = box.querySelectorAll("[data-model-choice]");
   cliChoices[0].checked = true;
   cliChoices[0].onchange();
-  const apiTile = box.querySelectorAll(".lz-kind").find((tile) => tile.dataset.k === "api");
-  apiTile.onclick();
+  pickKind(box, "api");
   requireOk(box.html === apiBefore || box.html.includes("checked"), "switching providers should retain API model selection");
   const workSettings = box.querySelector("[data-launch-selection]");
   requireOk(workSettings && !Object.hasOwn(workSettings.attributes, "open"), "agent work settings start collapsed");
@@ -192,8 +198,7 @@ function requireOk(test, message) { if (!test) throw new Error(message); }
   requireOk(calls.filter((call) => call.url === "/api/agents/start" && call.body.kind === "api").length === 2,
     "deselecting the selected API endpoint must prevent starting against it");
 
-  const manualTile = box.querySelectorAll(".lz-kind").find((tile) => tile.dataset.k === "manual");
-  manualTile.onclick();
+  pickKind(box, "manual");
   requireOk(box.querySelector('[data-f="model"]') && box.html.includes("Another model"), "provider without a model list keeps single-model fallback");
   const manualMode = box.querySelector('[data-f="model"]');
   manualMode.value = "__other";
@@ -206,8 +211,7 @@ function requireOk(test, message) { if (!test) throw new Error(message); }
   const cliSingleCall = calls.find((call) => call.url === "/api/agents/start" && call.body.kind === "manual");
   requireOk(cliSingleCall.body.options.model === "manual-cli-model", "CLI single-model fallback must start the typed name");
 
-  const manualTileAgain = box.querySelectorAll(".lz-kind").find((tile) => tile.dataset.k === "manual");
-  manualTileAgain.onclick();
+  pickKind(box, "manual");
   const manualMultiSelect = box.querySelector('[data-f="model"]');
   manualMultiSelect.value = "__multiple";
   manualMultiSelect.onchange();
@@ -282,18 +286,18 @@ function requireOk(test, message) { if (!test) throw new Error(message); }
   console.log("launcher model selections passed");
   ctx.S.st.settings.agent_accounts = [{ id: "a1", kind: "claude", name: "Personal" },
     { id: "a2", kind: "claude", name: "Work" }];
-  box.querySelectorAll(".lz-kind").find((tile) => tile.dataset.k === "claude").onclick();
+  pickKind(box, "claude");
   let account = box.querySelector('[data-f="account"]');
   requireOk(account.options.includes("a1") && account.options.includes("a2"), "named accounts must appear in the launcher");
   account.value = "a2"; account.onchange();
   await box.querySelector('[data-act="start"]').onclick();
   requireOk(calls.at(-1).body.options.account_id === "a2", "selected account must accompany the model choices");
   requireOk(ctx.S.st.settings.launcher.account_id === "a2", "launcher must remember the selected account");
-  box.querySelectorAll(".lz-kind").find((tile) => tile.dataset.k === "manual").onclick();
+  pickKind(box, "manual");
   requireOk(!box.querySelector('[data-f="account"]'), "agents without account support must not show a picker");
   await box.querySelector('[data-act="start"]').onclick();
   requireOk(!calls.at(-1).body.options.account_id, "another agent must not inherit a Claude account");
-  box.querySelectorAll(".lz-kind").find((tile) => tile.dataset.k === "claude").onclick();
+  pickKind(box, "claude");
   account = box.querySelector('[data-f="account"]');
   requireOk(account.value === "a2", "switching agents must retain the account choice");
   account.value = ""; account.onchange();

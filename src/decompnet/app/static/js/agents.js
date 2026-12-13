@@ -839,9 +839,11 @@ function renderLauncher(box, compact = true) {
   launcherInit();
   const list = S.st.agents.filter(a=>!LZ.replacement || a.id===LZ.kind).sort((x, y) => y.recommended - x.recommended);
   const a = list.find((x) => x.id === LZ.kind) || list[0];
-  const kinds = list.map((x) => `<button type="button" class="lz-kind ${x.id === a.id ? "on" : ""}" data-k="${esc(x.id)}">
-      <b>${esc(x.name)}</b><span>${x.uses_endpoints ? `${x.recommended ? "Recommended · " : ""}any model with an API key` : x.installed ? esc(x.version ? x.version.replace(/\s*\(.*\)/, "") : x.vendor) : "not installed"}</span>
-      ${x.installed || x.uses_endpoints ? "" : `<em>install</em>`}</button>`).join("");
+  // a dropdown: with ten agents the grid of cards pushed the settings below the fold
+  const kindNote = (x) => x.uses_endpoints ? `${x.recommended ? "recommended · " : ""}any model with an API key`
+    : x.installed ? (x.version ? x.version.replace(/\s*\(.*\)/, "") : x.vendor) : "not installed";
+  const kinds = `<label class="field"><span>Agent</span><select data-f="kind" aria-label="Agent">${list.map((x) =>
+    `<option value="${esc(x.id)}" ${x.id === a.id ? "selected" : ""}>${esc(x.name)} — ${esc(kindNote(x))}</option>`).join("")}</select></label>`;
   let body = "";
   if (!a.installed) {
     body = `<p class="small"><b>${esc(a.name)}</b> isn't installed on this computer.${a.needs ? ` It needs ${esc(a.needs)} first.` : ""}</p>
@@ -911,9 +913,9 @@ function renderLauncher(box, compact = true) {
   // helpers can also polish matched C (app/readable.py), once half the game matches
   const availableTasks=TASKS.filter(([key])=>!key || key==='readable'&&polishOffered(S.ov) || key==='globals'&&!!S.ov&&S.ov.kind!=='fork' || key==='filing'&&polishOffered(S.ov)&&S.ov.kind!=='fork' || key==='playthrough'&&!!S.ov&&S.ov.kind!=='fork' || key==='assets'&&!!S.ov&&S.ov.kind!=='fork' || key==='data'&&polishOffered(S.ov)&&S.ov.kind!=='fork' || key==='boot'&&!!S.ov&&S.ov.kind!=='fork'&&LZ.task==='boot');
   if(!LZ.replacement && !availableTasks.some(([key])=>key===LZ.task))LZ.task="";
-  const tasks = !LZ.replacement && availableTasks.length>1 ?`<div class="field"><span>What they do</span><div class="seg" role="radiogroup" aria-label="What they do">${
-    availableTasks.map(([k, label, what]) => `<button type="button" role="radio" aria-checked="${LZ.task === k}" class="${LZ.task === k ? "on" : ""}" data-task="${k}" title="${what}">${label}</button>`).join("")}</div>
-    <span class="muted small">${esc(TASKS.find(([k]) => k === LZ.task)[2])}</span></div>` : "";
+  const tasks = !LZ.replacement && availableTasks.length>1 ?`<label class="field"><span>What they do</span><select data-f="task" aria-label="What they do">${
+    availableTasks.map(([k, label]) => `<option value="${k}" ${LZ.task === k ? "selected" : ""}>${label}</option>`).join("")}</select>
+    <span class="muted small">${esc(TASKS.find(([k]) => k === LZ.task)[2])}</span></label>` : "";
   if (!tasks && !LZ.replacement) LZ.task = "";
   let playthroughPicker = "";
   if (ready && LZ.task === "playthrough" && !LZ.replacement) {
@@ -978,11 +980,13 @@ function renderLauncher(box, compact = true) {
   if (ptNew) ptNew.oninput = () => { LZ.playthroughNewName = ptNew.value; };
   const ptBoot = box.querySelector('[data-f="playthrough-dev-boot"]');
   if (ptBoot) ptBoot.onchange = () => { LZ.playthroughDevBoot = ptBoot.checked; };
-  box.querySelectorAll("[data-task]").forEach((b) => { b.onclick = () => { LZ.task = b.dataset.task; rerender(); }; });
-  box.querySelectorAll(".lz-kind").forEach((b) => { b.onclick = () => {
+  const taskSel = box.querySelector('select[data-f="task"]');
+  if (taskSel) taskSel.onchange = () => { LZ.task = taskSel.value; rerender(); };
+  const kindSel = box.querySelector('select[data-f="kind"]');
+  if (kindSel) kindSel.onchange = () => {
     LZ.byKind[LZ.kind] = { model: LZ.model, customModel: LZ.customModel, apiSingleModel: LZ.apiSingleModel,
       apiCustomModel: LZ.apiCustomModel, models: LZ.models, multiple: LZ.multiple, eps: LZ.eps };
-    LZ.kind = b.dataset.k;
+    LZ.kind = kindSel.value;
     const cached = LZ.byKind[LZ.kind];
     if (cached) {
       Object.assign(LZ, cached);
@@ -996,7 +1000,7 @@ function renderLauncher(box, compact = true) {
     LZ.models = saved.kind === LZ.kind && Array.isArray(saved.models) ? saved.models.map((m) => typeof m === "string" ? m : ({ endpoint: String(m.endpoint), model: String(m.model) })) : [];
     LZ.multiple = saved.kind === LZ.kind && !!(saved.multiple || LZ.models.length);
     rerender();
-  }; });
+  };
   const sel = box.querySelector('select[data-f="model"]'), custom = box.querySelector('[data-f="custom"]');
   const apiSel = box.querySelector('[data-f="api-model"]');
   const label = () => {
