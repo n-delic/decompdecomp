@@ -141,12 +141,23 @@ def repository(folders: list[Path], is_public=_is_public) -> dict:
             private = True
             continue
         files = {}
-        if branch:
-            tracked = set((_git(root, "ls-tree", "-r", "--name-only", upstream) or "").splitlines())
-            changed = set((_git(root, "diff", "--name-only", upstream) or "").splitlines())
+        ref, at = upstream, branch
+        if not branch:
+            # A fork works on its own branch (decomp-wtf), with no upstream: its files link to the commit it left the
+            # GitHub repository's default branch at, which GitHub has. Without this no fork's function had a link.
+            default = (_git(root, "rev-parse", "--abbrev-ref", f"{remote}/HEAD") or "").strip()
+            candidates = [default] if default and default != f"{remote}/HEAD" else [f"{remote}/main", f"{remote}/master"]
+            for candidate in candidates:
+                base = (_git(root, "merge-base", "HEAD", candidate) or "").strip()
+                if base:
+                    ref, at = base, base
+                    break
+        if at:
+            tracked = set((_git(root, "ls-tree", "-r", "--name-only", ref) or "").splitlines())
+            changed = set((_git(root, "diff", "--name-only", ref) or "").splitlines())
             prefix = (_git(folder, "rev-parse", "--show-prefix") or "").strip()
             for path in tracked - changed:
-                link = f"{address}/blob/{quote(branch)}/{quote(path)}"
+                link = f"{address}/blob/{quote(at)}/{quote(path)}"
                 files[path] = link
                 if prefix and path.startswith(prefix):
                     files.setdefault(path[len(prefix):], link)

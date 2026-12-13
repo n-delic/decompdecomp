@@ -65,6 +65,12 @@ def test_a_pushed_file_of_a_public_repository_gets_a_link(tmp_path):
     assert "src/b.c" not in found["files"]
     assert public_progress.repository([work], is_public=lambda url: False) == {"kind": "private"}
     assert public_progress.repository([tmp_path / "none"]) == {"kind": "none"}
+    # A fork's own branch, with no upstream: links at the commit it left the default branch at.
+    base = subprocess.run(["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    _git(work, "checkout", "-q", "-b", "decomp-wtf")
+    found = public_progress.repository([work], is_public=lambda url: True)
+    assert found["files"]["src/a.c"] == f"https://github.com/me/game/blob/{base}/src/a.c"
+    assert "src/b.c" not in found["files"]
 
 
 def _signed_in(home):
