@@ -205,3 +205,27 @@ def test_a_busy_page_is_waited_out_not_given_up(monkeypatch):
         assert "Another account" in str(error)
     else:
         raise AssertionError("a refusal is not retried")
+
+
+def test_a_rom_projects_page_is_named_by_the_roms_sha1(tmp_path):
+    """An existing page is renamed on the site; a second project of the same ROM keeps its own id."""
+    sha1 = "ab" * 20
+    public_progress.configure(tmp_path, "g", published=True)
+    public_progress.configure(tmp_path, "h", published=True)
+    _signed_in(tmp_path)
+    data = public_progress.settings(tmp_path)
+    old = data["projects"]["g"]["id"]
+    sent = tmp_path / "public-progress" / f"{old}.json"
+    sent.parent.mkdir(exist_ok=True)
+    sent.write_text("{}")
+    calls = []
+    post = lambda url, token, body: calls.append((url.rsplit("/", 1)[1], body))
+    cfg = {"rom": {"sha1": sha1.upper()}}
+    project = public_progress._rom_id(tmp_path, data, "g", cfg, print, post)
+    assert project["id"] == sha1 and calls == [("rename", {"from": old, "to": sha1})]
+    assert (sent.parent / f"{sha1}.json").exists() and not sent.exists()
+    assert public_progress.settings(tmp_path)["projects"]["g"]["id"] == sha1
+    data = public_progress.settings(tmp_path)
+    keep = data["projects"]["h"]["id"]
+    assert public_progress._rom_id(tmp_path, data, "h", cfg, print, post)["id"] == keep
+    assert public_progress._rom_id(tmp_path, data, "h", {}, print, post)["id"] == keep  # no ROM: a fork

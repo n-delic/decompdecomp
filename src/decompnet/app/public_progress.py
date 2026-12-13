@@ -393,6 +393,32 @@ def _batches(changed: list[dict], gone: list[str]):
     yield upsert, remove
 
 
+def _rom_id(home: Path, data: dict, slug: str, cfg: dict, log, post) -> dict:
+    """A ROM project's page is named by the ROM's SHA-1, so anyone can find a game's page from the ROM they have.
+    Projects with no ROM (forks of public decomps), and a second project of the same ROM, keep their random id.
+    A page already up under the old id is renamed on the site, not sent again."""
+    project = data["projects"][slug]
+    sha1 = str((cfg.get("rom") or {}).get("sha1") or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{40}", sha1) or project["id"] == sha1:
+        return project
+    if any(p.get("id") == sha1 for other, p in data["projects"].items() if other != slug):
+        return project
+    old = Path(home) / "public-progress" / f"{project['id']}.json"
+    if old.exists():
+        try:
+            post(data["url"] + "/api/rename", data["session"], {"from": project["id"], "to": sha1})
+        except NetworkError as error:
+            log(f"The page keeps its old address: {error}")
+            return project
+        old.rename(old.with_name(f"{sha1}.json"))
+    with _lock:
+        fresh = settings(home)
+        fresh["projects"].setdefault(slug, project)["id"] = sha1
+        _write(Path(home) / "public-progress.json", fresh)
+    project["id"] = sha1
+    return project
+
+
 def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public) -> dict:
     """Bring the page up to date with the project. Stopping keeps what was sent; the next run goes on."""
     data = settings(home)
@@ -403,6 +429,7 @@ def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public
     log("Checking the project's repository…")
     repo = repository(_folders(net, proj, net.cfg(proj)), is_public)
     game, functions = collect(net, slug, project.get("names", True), repo)
+    project = _rom_id(home, data, slug, net.cfg(proj), log, post)
     game["id"] = project["id"]
     sent_path = Path(home) / "public-progress" / f"{project['id']}.json"
     remembered = _read(sent_path)
