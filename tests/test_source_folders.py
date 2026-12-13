@@ -84,3 +84,16 @@ def test_the_function_list_carries_a_filed_functions_folder(tmp_path):
     for quick in (False, True):
         rows = {r['name']: r for r in net.function_map('game', quick=quick)}
         assert rows['f']['folder'] == 'audio/sfx' and 'folder' not in rows['g']
+
+
+def test_a_filing_helpers_card_counts_the_functions_it_filed(tmp_path):
+    from types import SimpleNamespace
+
+    from decompnet.app import agent_metrics, filing_agents
+    net, pid = _game(tmp_path, [('f', 20, 'matched'), ('g', 20, 'matched')])
+    agent, _ = net.local_agent('filer')
+    with net.project_store(pid).tx() as db:
+        db.execute("UPDATE functions SET readable=1")
+    filing_agents.set_many(net, agent, 'game', '{"f": "audio", "g": "player"}')
+    row = agent_metrics.results(net, 'game', [SimpleNamespace(agent_name=agent.name, options={})])[agent.name]
+    assert row['polished'] == 2 and row['last_polish'] is not None and row['matched'] == 0
