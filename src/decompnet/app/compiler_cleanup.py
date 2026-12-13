@@ -266,6 +266,14 @@ def compare(net, slug, source_profile, target_profile=None, log=print):
     return state
 
 
+# Why a function that isn't matched stays on its profile in a cleanup (the count alone used to say "busy or shared-address"
+# when most were assembly set aside or still open).
+SKIP_REASONS = {
+    'asm': 'Set aside as hand-written assembly: no C to recompile under another profile.',
+    'open': 'Not matched yet: there is no matched C to recompile.',
+}
+
+
 def cleanup(net, slug, log=print, source_profile=None, target_profile=None, shrink=False, repair=False):
     """Find the fewest compiler profiles that keep every match byte-identical.
 
@@ -302,9 +310,27 @@ def cleanup(net, slug, log=print, source_profile=None, target_profile=None, shri
         repaired_count = 0
         skipped_ids = set()
 
+        skipped_reasons: dict[int, dict] = {}
+
+        def why_not(fn):
+            """The reason a function can't be tried under another profile, or '' when it can."""
+            if fn['status'] != 'matched':
+                return SKIP_REASONS.get(fn['status'], f"Not matched ({fn['status']}): there is no matched C to recompile.")
+            if not fn['matched_source']:
+                return 'Matched without saved C, so it cannot be recompiled under another profile.'
+            if addresses[fn['vram']] != 1:
+                return 'Shares its address with a function in another overlay; a range would move both.'
+            if net.project_store(proj['id']).one('SELECT 1 FROM claims WHERE function_id=?', fn['id']):
+                return 'Claimed by an agent right now.'
+            return ''
+
         def movable(fn):
-            return (fn['status'] == 'matched' and fn['matched_source'] and addresses[fn['vram']] == 1
-                    and not net.project_store(proj['id']).one('SELECT 1 FROM claims WHERE function_id=?', fn['id']))
+            reason = why_not(fn)
+            if reason and fn['id'] not in skipped_reasons:
+                source = current[fn['id']]
+                skipped_reasons[fn['id']] = {'function': fn['name'], 'status': fn['status'], 'reason': reason,
+                                             'profile': f'{source[0]} {" ".join(source[1])}'.strip()}
+            return not reason
 
         def fits(fn, target):
             """Return `(ok, repaired_source, family)`."""
@@ -357,7 +383,9 @@ def cleanup(net, slug, log=print, source_profile=None, target_profile=None, shri
             blocked = [fn for fn in group if not movable(fn)]
             skipped_ids.update(fn['id'] for fn in blocked)
             if blocked and not partial and not shrink:
-                log(f'Profile {number}/{len(sources)} ({label}) stays: {len(blocked)} of its {len(group)} functions are unmatched, busy or share an overlay address.')
+                reasons = Counter(skipped_reasons[fn['id']]['reason'] for fn in blocked)
+                log(f'Profile {number}/{len(sources)} ({label}) stays: {len(blocked)} of its {len(group)} functions cannot move: '
+                    + '; '.join(f'{n} × {r}' for r, n in reasons.most_common()))
                 continue
             plan = []
             holdouts = len(blocked)
@@ -424,6 +452,7 @@ def cleanup(net, slug, log=print, source_profile=None, target_profile=None, shri
             'repaired': repaired_count,
             'tested': tested,
             'skipped': skipped,
+            'skipped_functions': sorted((skipped_reasons[i] for i in skipped_ids), key=lambda r: r['function']),
             'profiles_before': len(counts),
             'profiles_after': len(after),
             'ranges_before': len(config.get('compiler_ranges', [])),

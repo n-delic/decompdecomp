@@ -2117,6 +2117,24 @@ $("compilerAnswer").addEventListener("click", e => {
   const fn = e.target.closest("[data-compiler-function]");
   if (fn) openFn(fn.dataset.compilerFunction);
 });
+// The count of functions a cleanup left where they were opens each one with its reason (assembly set aside, not
+// matched yet, no saved C, an overlay twin at its address, or claimed), instead of one vague total.
+function cleanupSkippedButton(out) {
+  const rows = out.skipped_functions || [];
+  const label = `${(out.skipped || 0).toLocaleString()} ${out.skipped === 1 ? "function" : "functions"}`;
+  if (!rows.length) return label;
+  const button = document.createElement("button");
+  button.type = "button"; button.className = "ghost small-btn"; button.textContent = label;
+  button.title = "Show each function that stayed on its profile, and why";
+  button.onclick = () => openPortTable(`${rows.length.toLocaleString()} functions that stayed on their compiler profile`,
+    "The cleanup can only move a match it can recompile and judge on its own. These could not be tried; a profile that holds one of them stays.",
+    rows, [
+      {label: "Function", get: (r) => r.function},
+      {label: "Status", get: (r) => r.status},
+      {label: "Profile", get: (r) => r.profile},
+      {label: "Reason", get: (r) => r.reason}]);
+  return button;
+}
 $("compilerCleanupGo").onclick = async () => {
   const slug = S.slug, button = $("compilerCleanupGo"), log = $("compilerCleanupLog"), result = $("compilerCleanupResult");
   const shrink = Boolean($("compilerCleanupShrink")?.checked);
@@ -2129,7 +2147,8 @@ $("compilerCleanupGo").onclick = async () => {
     if (S.slug !== slug) return;
     const repairedText = out.repaired ? ` (${out.repaired} via local repair)` : "";
     const overridesText = out.overrides_before != null ? ` · ${out.overrides_before} → ${out.overrides_after} overrides` : "";
-    result.textContent = `${out.changed.length} functions moved${repairedText} · ${out.profiles_before} → ${out.profiles_after} used profiles · ${out.ranges_before} → ${out.ranges_after} ranges${overridesText} · ${out.tested} trial comparisons · ${out.unchanged} unchanged · ${out.skipped} busy or shared-address functions skipped`;
+    result.textContent = `${out.changed.length} functions moved${repairedText} · ${out.profiles_before} → ${out.profiles_after} used profiles · ${out.ranges_before} → ${out.ranges_after} ranges${overridesText} · ${out.tested} trial comparisons · ${out.unchanged} unchanged · `;
+    result.append(cleanupSkippedButton(out), " that could not move");
     await loadCompilerAnswer();
   } catch (error) { if (S.slug === slug) showJobError(log, error.message); }
   finally { finish(); }
@@ -2253,7 +2272,7 @@ async function compareProfileWithDefault(button) {
       item.message = lines[lines.length - 1] || "Comparing against default…";
       if (S.slug === slug) renderCompilerParts(compilerPartsAnswer);
     });
-    item.message = `${out.changed.length} moved to default · ${out.unchanged} kept their settings · ${out.skipped} busy/shared-address skips · ${out.tested} comparisons`;
+    item.message = `${out.changed.length} moved to default · ${out.unchanged} kept their settings · ${out.skipped} could not move · ${out.tested} comparisons`;
     if (S.slug === slug) toast(esc(item.message), out.changed.length ? "match" : undefined);
   } catch (error) { item.message = error.message; }
   finally {
@@ -2348,7 +2367,7 @@ async function compareProfileWithAnother(button) {
   move.onclick = async () => {
     const out = await run('move', 'Rechecking and moving matches', [start, move]);
     if (!out) return;
-    if (active()) { move.hidden = true; verdict.textContent = `${out.changed.length} moved · ${out.unchanged} kept their settings · ${out.skipped} busy or shared-address skips.`; }
+    if (active()) { move.hidden = true; verdict.textContent = `${out.changed.length} moved · ${out.unchanged} kept their settings · `; verdict.append(cleanupSkippedButton(out), " could not move."); }
     if (S.slug === slug) await loadCompilerAnswer();
   };
 }

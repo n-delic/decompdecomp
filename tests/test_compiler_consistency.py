@@ -219,6 +219,24 @@ def test_cleanup_skips_shared_overlay_addresses(cleanup_net, monkeypatch):
     out = compiler_cleanup.cleanup(n, 'demo', log=lambda _: None)
     assert out['skipped'] == 2 and out['changed'] == []
     assert n.project_row('demo')['config'] == before
+    assert {r['function'] for r in out['skipped_functions']} == {'f0', 'f1'}
+    assert all('another overlay' in r['reason'] for r in out['skipped_functions'])
+
+
+def test_cleanup_names_why_each_skipped_function_stays(cleanup_net, monkeypatch):
+    """A game whose only holdouts are set-aside assembly used to be told they were busy or shared-address."""
+    from decompnet.app import compiler_cleanup
+    n = cleanup_net
+    with n.store.tx() as db:
+        db.execute("UPDATE functions SET status='asm' WHERE name='f1'")
+    monkeypatch.setattr(n, '_judge_with', lambda *args: (True, None, ''))
+    lines = []
+    out = compiler_cleanup.cleanup(n, 'demo', log=lines.append, shrink=False)
+    rows = {r['function']: r for r in out['skipped_functions']}
+    assert out['skipped'] == len(rows) and 'f1' in rows
+    assert rows['f1']['status'] == 'asm' and 'assembly' in rows['f1']['reason']
+    assert rows['f1']['profile'] == 'ido-5.3 -O1'
+    assert any('assembly' in line and 'cannot move' in line for line in lines)
 
 
 def test_matched_function_cannot_apply_partial_profile_even_with_override(net, monkeypatch):
