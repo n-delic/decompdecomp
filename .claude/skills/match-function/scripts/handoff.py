@@ -16,7 +16,8 @@ note from the session itself and makes both calls with every argument:
 
 `--source` defaults to the session's saved best (`/tmp/dd-HOLDER/start/best.c`). `--dry-run` prints the note and calls
 nothing. Without `--no-release` it then calls `release_function(function, notes, claim_token)` and `setup.py release
-HOLDER`; run `setup.py stop HOLDER` after. The app accepts the release once `clock.py` allows a hand-off (SKILL.md 5c).
+HOLDER`; run `setup.py stop HOLDER` after. A release the app refuses (the function is still in `get_claims`) is
+reported with the app's reason, leaves the session holding it and exits 1. The app accepts the release once `clock.py` allows a hand-off (SKILL.md 5c).
 """
 import argparse
 import sys
@@ -45,8 +46,9 @@ def note_text(function, source_path, score, rows, explanation, tried, findings="
     return "\n".join(out)
 
 
-def claim_token(gateway, function):
-    return next((c.get("claim_token") or "" for c in setup.claims(gateway) if c.get("function") == function), None)
+def claim_token(gateway, function, heard=None):
+    held = setup.claims(gateway, heard=heard)
+    return next((c.get("claim_token") or "" for c in held if c.get("function") == function), None)
 
 
 def handoff(holder, tried, source="", findings="", dry_run=False, release=True, gateway=None, judge=None,
@@ -86,8 +88,17 @@ def handoff(holder, tried, source="", findings="", dry_run=False, release=True, 
         if token is None:
             write(f"{function} is not claimed by this session any more: the note is written, nothing to release")
             return 1
-        write(gateway.call("release_function", {"function": function, "claim_token": token,
-                                                "notes": f"handed off at {score}: see the note ({len(tried)} approaches tried)"}))
+        said = gateway.call("release_function", {"function": function, "claim_token": token,
+                                                "notes": f"handed off at {score}: see the note ({len(tried)} approaches tried)"})
+        write(said)
+        # A refusal ("Not released yet: ...") is an ordinary reply, and a busy app only answers "accepted": the claim
+        # list says what happened. Marking a held function released left it claimed with nobody renewing or knowing.
+        heard = []
+        if claim_token(gateway, function, heard) is not None:
+            reason = "\n".join(heard) or said  # what a release left in the background answered comes with get_claims
+            write(f"RELEASE FAILED: {function} is still claimed by this session, so it stays unreleased here. "
+                  f"The app said:\n{reason}\nDo what it asks, then run the same command again.")
+            return 1
     except setup.McpError as error:
         write(f"hand-off stopped: {error}")
         return 1

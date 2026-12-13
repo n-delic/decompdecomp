@@ -35,6 +35,7 @@ class FakeApp:
     def __init__(self, home):
         self.claims, self.revokes, self.status, self.creates, self.busy = [], [], "open", [], 0
         self.busy_is_error = False
+        self.refuse_revoke = ""  # when set, the window API refuses a connection's revoke with this reason
         self.drops = 0  # the next N tools/call requests get HTTP 503 (an overloaded app)
         self.owner = ""  # when set, claim_function refuses: someone else holds the function
         self.calls, self.answers = [], ["ok"]  # the other tools' calls, and what they answer (the last repeats)
@@ -69,6 +70,8 @@ class FakeApp:
                     self.reply({"id": 7, "name": "manual-abc", "slug": body["slug"], "token": "bearer-s3cret"})
                 else:
                     outer.revokes.append(body)
+                    if outer.refuse_revoke:
+                        return self.reply({"error": outer.refuse_revoke}, 400)
                     self.reply({"ok": True})
 
         class Mcp(Window):
@@ -243,6 +246,19 @@ def test_reclaim_after_a_match_starts_the_renewal_again(world):
         assert {c.get("function") for c in app.claims[mark:]} == {"func_9100"}
     finally:
         setup.main(["stop", "claude-t3r"])
+
+
+def test_stop_keeps_the_session_when_the_app_refuses_the_revoke(world, capsys):
+    setup, app, home, primary = world
+    assert start(setup, home, primary, "--holder", "claude-t9") == 0
+    root = setup.session_dir("claude-t9")
+    app.refuse_revoke = "the database is busy"
+    assert setup.main(["stop", "claude-t9"]) == 1
+    out = capsys.readouterr().out
+    assert "STOP FAILED" in out and "the database is busy" in out
+    assert json.loads((root / "connection.json").read_text())["function"] == "func_8001"
+    app.refuse_revoke = ""
+    assert setup.main(["stop", "claude-t9"]) == 0 and not root.exists()
 
 
 def test_a_failed_claim_revokes_the_connection_and_leaves_nothing_behind(world, monkeypatch):

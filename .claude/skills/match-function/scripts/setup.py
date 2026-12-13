@@ -35,6 +35,7 @@ read a function's status.
                                                         refused; the previous function's start/ files are removed
     setup.py stop HOLDER                                stop the renewal (SIGTERM, then SIGKILL, checked gone), revoke the connection (that frees its
                                                         claim, even with no compile yet), remove /tmp/dd-HOLDER/
+                                                        (a refused revoke keeps the folder and exits 1: run it again)
 
 What it makes in /tmp/dd-HOLDER/:
     repo/              a git worktree (detached) at the latest origin/main; `git switch -c <type>/<name>` there
@@ -296,10 +297,11 @@ def claim(gateway, function="", strategy="random", max_insns=0, wait=None):
 CLAIMS_TRIES = 5
 
 
-def claims(gateway, tries=CLAIMS_TRIES):
+def claims(gateway, tries=CLAIMS_TRIES, heard=None):
     """This connection's live claims (`get_claims`). The gateway puts the answer to a call it had only acknowledged (a
     busy app's release_function) at the top of the next reply, so the JSON is looked for inside the text, and a reply
-    without it is asked for again: a `done` once failed on exactly that and worked when run a second time."""
+    without it is asked for again: a `done` once failed on exactly that and worked when run a second time.
+    `heard` (a list) collects that text before the answer."""
     text = ""
     for attempt in range(tries):
         if attempt:
@@ -311,6 +313,8 @@ def claims(gateway, tries=CLAIMS_TRIES):
             except ValueError:
                 continue
             if isinstance(value, dict) and isinstance(value.get("claims"), list):
+                if heard is not None and text[:found.start()].strip():
+                    heard.append(text[:found.start()].strip())
                 return value["claims"]
     raise McpError(f"get_claims gave no list of claims in {tries} tries: {text[:200]}")
 
@@ -916,6 +920,12 @@ def stop_session(holder, remote_ok=True):
             revoked = revoke_connection(judge.App(info["home"]), info["connection_id"])
         except SystemExit as error:  # the app is gone: nothing to revoke
             revoked = {"error": str(error)}
+        else:
+            if not revoked.get("ok"):  # refused: the claim is still held, and only this folder knows the connection
+                print(f"STOP FAILED: the app didn't revoke {holder}'s connection, so its claim may still be held: "
+                      f"{revoked.get('error') or revoked}\nThe renewal is stopped and {root} is kept: run `setup.py stop "
+                      f"{holder}` again.", flush=True)
+                return 1
     primary = info.get("primary")
     if primary and (root / "repo").exists():
         subprocess.run(["git", "-C", primary, "worktree", "remove", "--force", str(root / "repo")], capture_output=True)
