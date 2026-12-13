@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -709,6 +710,25 @@ def test_a_mac_head_tail_shim_reads_gnus_long_spellings_and_negative_counts(tmp_
     assert lines.stdout == b"a\nb\n"
     first = subprocess.run(f'printf "a\\nb\\nc\\n" | "{folder}/head" -2', shell=True, capture_output=True)
     assert first.stdout == b"a\nb\n"
+
+
+@pytest.mark.skipif(not Path("/usr/bin/shasum").is_file(), reason="needs the Mac's shasum")
+def test_a_mac_sha256sum_shim_checks_with_gnus_status_flag(tmp_path, monkeypatch):
+    import subprocess
+
+    tools = tmp_path / "pinned"
+    tools.mkdir()
+    (tools / "mips-ps2-decompals-ld").write_text("#!/bin/sh\n")
+    monkeypatch.setattr(mips_tools.toolchains, "installed", lambda tid: {"id": tid})
+    monkeypatch.setattr(mips_tools.toolchains, "require", lambda tid: tools)
+    monkeypatch.setattr(mips_tools.sys, "platform", "darwin")
+    monkeypatch.setattr(mips_tools.shutil, "which", lambda name: None)
+    folder = mips_tools.build_paths(SimpleNamespace(root=tmp_path / "project"))[0]
+    (tmp_path / "f").write_bytes(b"abc")
+    good = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    check = f'cd "{tmp_path}" && echo "{{}}  f" | "{folder}/sha256sum" --check --status'
+    assert subprocess.run(check.format(good), shell=True).returncode == 0
+    assert subprocess.run(check.format("0" * 64), shell=True).returncode != 0
 
 
 def test_a_prerequisites_target_that_builds_tools_and_assets_runs_before_the_build():

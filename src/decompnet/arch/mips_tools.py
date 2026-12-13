@@ -153,6 +153,12 @@ if count and count[1].startswith("-") and name == "head":
     sys.exit(0)
 os.execv(real, [name, *out, *(count or ()), *files])
 '''
+# macOS's sha256sum and sha1sum are BSD's, without GNU's --status or --strict (a project's toolchain script checks its
+# downloads with `sha256sum --check --status`, and the usage message stopped its setup). Perl's shasum, on every Mac,
+# reads GNU's spellings and its "HASH  FILE" lists.
+_SHA_SUM_SHIM = '''#!/bin/sh
+exec /usr/bin/shasum -a {bits} "$@"
+'''
 _ASSEMBLER_DRIVER = '''#!{python}
 import os, subprocess, sys, tempfile
 args, out, sources, cpp, asm = sys.argv[1:], None, [], [], []
@@ -509,4 +515,11 @@ def build_paths(project) -> list[Path]:
                 if real and Path(real).parent != folder and not tool.exists():
                     tool.write_text(_HEAD_TAIL_SHIM.format(python=sys.executable, real=real, name=name), encoding="utf-8")
                     tool.chmod(0o755)
+            if Path("/usr/bin/shasum").is_file():
+                for bits in ("1", "224", "256", "384", "512"):
+                    tool = folder / f"sha{bits}sum"
+                    text = _SHA_SUM_SHIM.format(bits=bits)
+                    if not tool.exists() or tool.read_text(errors="replace") != text:
+                        tool.write_text(text, encoding="utf-8")
+                        tool.chmod(0o755)
     return [folder, source]
