@@ -76,3 +76,11 @@ def test_the_filing_helper_lists_unfiled_polished_functions_and_files_a_batch(tm
         filing_agents.set_many(net, agent, 'game', '{"g": "../out"}')
     with pytest.raises(ValueError):
         filing_agents.configure(net, 'game', {'task': 'filing'}, 1)
+
+
+def test_the_function_list_carries_a_filed_functions_folder(tmp_path):
+    net, pid = _game(tmp_path, [('f', 20, 'matched'), ('g', 20, 'matched')])
+    set_folder(net, 'game', 'f', 'audio/sfx')
+    for quick in (False, True):
+        rows = {r['name']: r for r in net.function_map('game', quick=quick)}
+        assert rows['f']['folder'] == 'audio/sfx' and 'folder' not in rows['g']

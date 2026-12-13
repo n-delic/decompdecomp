@@ -260,9 +260,13 @@ def test_a_helper_going_between_waiting_and_working_does_not_reorder_the_rows(gu
 def test_searching_functions_looks_at_names_and_addresses_before_the_segment(gui):
     """Searching "ma" listed every function of the segment "main". A ROM's segment counts only when no name or address
     has the text; a fork's source file is shown in the list, so it always counts there."""
-    rom_ma, fork_main, _, nothing = gui["checks"]["search"]
+    rom_ma, fork_main, _, nothing, folder, filed, unfiled = gui["checks"]["search"]
     assert rom_ma == ["main_loop"]
     assert fork_main == ["func_80000400", "lerp", "main_loop"] and nothing == []
+    # a ROM function filed in a folder shows, and is found by, its exported file, as a fork's does
+    assert folder == ["play_sfx"]
+    assert "src/audio/sfx/play_sfx.c" in filed and "80000700" in filed.upper()
+    assert "src/" not in unfiled
 
 
 def test_the_project_can_choose_which_functions_helpers_take_first(gui):

@@ -351,9 +351,9 @@ const settle = async () => { for (let i = 0; i < SETTLE_TICKS; i++) await tick()
     }),
     search: (() => {
       const fns = [{ name: "func_80000400", vram: 0x80000400, unit: "main" }, { name: "lerp", vram: 0x80000500, unit: "main" },
-                   { name: "main_loop", vram: 0x80000600, unit: "main" }];
-      return [searchFunctions(fns, "ma", false), searchFunctions(fns, "main", true), searchFunctions(fns, "mai", false).length,
-              searchFunctions(fns, "zzz", false)].map((r) => (Array.isArray(r) ? r.map((f) => f.name) : r));
+                   { name: "main_loop", vram: 0x80000600, unit: "main" }, { name: "play_sfx", vram: 0x80000700, unit: "main", folder: "audio/sfx" }];
+      return [searchFunctions(fns.slice(0, 3), "ma", false), searchFunctions(fns.slice(0, 3), "main", true), searchFunctions(fns, "mai", false).length,
+              searchFunctions(fns, "zzz", false), searchFunctions(fns, "audio/", false), romWhere(fns[3]), romWhere(fns[0])].map((r) => (Array.isArray(r) ? r.map((f) => f.name) : r));
     })(),
     // Polish is offered once half the game's own code matches: set-aside functions count on neither side
     polish: [{ functions: 274, set_aside: 241, matched: 33 }, { functions: 274, set_aside: 0, matched: 33 },

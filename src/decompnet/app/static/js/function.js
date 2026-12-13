@@ -966,10 +966,19 @@ const STATE_RANK = { boundary: -1, working: 0, tried: 1, open: 2, matched: 3, sd
 /* The functions a search (lowercase) finds: by name or address. A fork's list shows each function's source file, so
    the file counts there too; a ROM's segment only when no name or address has the text ("ma" found every function of
    the segment "main"). */
+/* A ROM function's place in the list: the exported file once it's filed in a folder (app/source_folders.py), as a
+   fork shows its source file, with the address under it; else the address. */
+function romWhere(f) {
+  if (!f.folder) return hex8(f.vram);
+  const path = `src/${f.folder}/${f.name}.c`;
+  return `<span title="${esc(path)}">${esc(path)}</span><br><small>${hex8(f.vram)}</small>`;
+}
+
 function searchFunctions(fns, q, fork) {
   if (!q) return fns;
   const inUnit = (f) => (f.unit || "").toLowerCase().includes(q);
-  const found = fns.filter((f) => (f.name.toLowerCase().includes(q) || (f.display_name || "").toLowerCase().includes(q)) || hex8(f.vram).toLowerCase().includes(q) || (fork && inUnit(f)));
+  const inFolder = (f) => !!f.folder && `src/${f.folder}/`.toLowerCase().includes(q);
+  const found = fns.filter((f) => (f.name.toLowerCase().includes(q) || (f.display_name || "").toLowerCase().includes(q)) || hex8(f.vram).toLowerCase().includes(q) || (fork && inUnit(f)) || inFolder(f));
   return found.length || fork ? found : fns.filter(inUnit);
 }
 
@@ -1014,6 +1023,7 @@ function renderList() {
   });
   L.rows = rows;
   const fork = S.ov && S.ov.kind === "fork";
+  if (!fork) $("thAddr").textContent = S.map.some((f) => f.folder) ? "File · address" : "Address";
   setHtmlIfChanged($("fnRows"), rows.slice(0, L.limit).map((f) => {
     const st = fnState(f), p = pctOf(f.best, f.insns);
     const best = st === "matched" ? `<span class="ok">100%</span>` : p == null ? `<span class="dim">–</span>` : pctText(p);
@@ -1021,7 +1031,7 @@ function renderList() {
       : st === "tried" ? `<span class="st tried">tried</span>` : `<span class="st">to do</span>`;
     const on = starred(f), open = f.status !== "matched" && f.status !== "asm";
     const starCell = !star ? "" : `<td class="star-col">${open || on ? `<button type="button" class="star-btn${on ? " on" : ""}" data-star="${esc(f.name)}" aria-pressed="${on}" aria-label="${on ? "Agents take it first: click to stop" : "Agents take it first"}" title="${on ? "Agents take it first (click to stop)" : "Agents take it first"}">${on ? "★" : "☆"}</button>` : ""}</td>`;
-    return `<tr data-fn="${esc(f.name)}" class="${S.fn === f.name ? "sel" : ""}" tabindex="0">${starCell}<td class="mono dim">${fork ? esc(f.unit || "") : hex8(f.vram)}</td>
+    return `<tr data-fn="${esc(f.name)}" class="${S.fn === f.name ? "sel" : ""}" tabindex="0">${starCell}<td class="mono dim">${fork ? esc(f.unit || "") : romWhere(f)}</td>
       <td class="mono name">${esc(f.display_name || f.name)}${f.display_name && f.display_name !== f.name ? ` <small class="dim">${esc(f.name)}</small>` : ""}${sdkBadge(f)}${f.boundary_review ? `<span class="badge" title="${esc(f.boundary_review)}">boundary review</span>` : ""}</td><td class="r mono">${f.insns.toLocaleString()}</td><td class="r mono">${best}</td>
       <td class="r mono">${f.attempts || `<span class="dim">0</span>`}</td><td class="fn-age-improved">${functionAge(f.last_improved)}</td><td class="fn-age-checked">${functionAge(f.last_checked)}</td><td>${status}</td>${trace ? `<td class="small">${runsAt(trace, f)}</td>` : ""}</tr>`;
   }).join("") || `<tr class="none"><td colspan="${trace ? 10 : 9}">${L.filter === "first" && !q ? "No function is starred. ☆ one and agents take it before the others." : `No function matches${q ? ` “${esc(L.q)}”` : ""}.`}</td></tr>`);
