@@ -2471,3 +2471,6 @@ tr[data-gname]:hover, tr[data-gname]:focus-visible { background: var(--bg-alt); 
 .map-panel:not([data-kind="function"]) .fn-only { display: none !important; }
 .map-tip-host { position: relative; }
 .map-hint-inline { margin: 0 0 8px; }
+
+/* The polishing agents' plain-English description of a function, under its name in the drawer. */
+.fn-description { margin: 4px 0 0; max-width: 72ch; color: var(--ink); line-height: 1.4; }

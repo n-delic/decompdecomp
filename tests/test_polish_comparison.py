@@ -16,10 +16,12 @@ def test_polish_preserves_first_original_and_preview_shows_badge(tmp_path):
     preview=net.function_preview('game','f')
     assert preview['polished'] and preview['unpolished_source']==BEFORE
     assert preview['source']==AFTER
+    assert preview['description']=='Return the supplied value.'  # the function drawer shows it under the name
     net.readability._readable(proj,net._function('f','game'),agent,AFTER+'\n/* More context. */',original=AFTER)
     assert net._function('f','game')['unpolished_source']==BEFORE
     with net.store.tx() as db:db.execute("UPDATE functions SET status='open',readable=0 WHERE id=1")
-    assert detail(net.store,net._function('f','game'))=={'polished':False,'unpolished_source':None}
+    assert detail(net.store,net._function('f','game'))=={'polished':False,'unpolished_source':None,
+                                                     'description':'Return the supplied value.'}
 
 
 def test_legacy_polish_recovers_only_pre_match_successful_history(tmp_path):
@@ -32,7 +34,7 @@ def test_legacy_polish_recovers_only_pre_match_successful_history(tmp_path):
     assert detail(net.store,fn)['unpolished_source']==BEFORE
     assert detail(net.store,fn,history=False)['unpolished_source'] is None
     with net.store.tx() as db:db.execute('DELETE FROM attempts')
-    assert detail(net.store,net._function('f','game'))=={'polished':True,'unpolished_source':None}
+    assert detail(net.store,net._function('f','game'))=={'polished':True,'unpolished_source':None,'description':''}
 
 
 def test_unpolished_snapshot_uses_shared_compressed_storage(tmp_path):
@@ -62,3 +64,12 @@ def test_repolishing_legacy_source_does_not_invent_an_original(tmp_path):
         db.execute("UPDATE functions SET status='matched',readable=1,matched_source=? WHERE id=1",(AFTER,))
     net.readability._readable(net._project('game'),net._function('f','game'),agent,AFTER+'\n/* Refined. */',original=AFTER)
     assert net.function_preview('game','f')['unpolished_source'] is None
+
+
+def test_function_drawer_shows_the_description_as_text():
+    from pathlib import Path
+    static = Path(__file__).parents[1]/'src/decompnet/app/static'
+    assert 'id="fnDescription"' in (static/'index.html').read_text()
+    js = (static/'js/function.js').read_text()
+    assert '$("fnDescription").textContent = d.description || ""' in js  # text, never HTML: agents wrote it
+    assert '$("fnDescription").hidden = !d.description' in js

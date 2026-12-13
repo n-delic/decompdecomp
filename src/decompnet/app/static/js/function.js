@@ -259,6 +259,7 @@ async function openFn(name) {
     $("fnName").textContent = name;
     $("fnAddr").textContent = "";
     $("fnNaming").hidden = true;
+    $("fnDescription").hidden = true; $("fnDescription").textContent = "";
     $("fnSdkEvidence").hidden = true; $("fnSdkEvidence").open = false;
     $("fnSdkEvidenceText").textContent = "";
     $("fnStatus").textContent = "";
@@ -399,6 +400,8 @@ async function refreshFn(first) {
       ? `Name inferred from ${d.naming.source_project} · exact code match`
       : d.renamed ? `Renamed from ${d.naming.original_name}` : d.named ? "Named function" : "Generated name";
     if (d.display_name && d.display_name !== d.name) $("fnNaming").textContent = `Source symbol: ${d.name} · SDK display name only`;
+    $("fnDescription").hidden = !d.description;
+    $("fnDescription").textContent = d.description || "";
     const sdk = $("fnSdkEvidence");
     sdk.hidden = !d.sdk;
     $("fnSdkEvidenceText").textContent = sdkEvidenceText(d.sdk) + (d.assembly_verification ? "\n" + JSON.stringify(d.assembly_verification, null, 2) : "");

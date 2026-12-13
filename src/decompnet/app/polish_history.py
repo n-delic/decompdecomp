@@ -12,4 +12,6 @@ def detail(store, fn, *, history=True):
                         'AND created_at<=? AND (source_hash IS NOT NULL OR source IS NOT NULL) '
                         'ORDER BY id LIMIT 1', fn['id'], fn['matched_at'])
         source = row['source'] if row else None
-    return {'polished':polished, 'unpolished_source':source}
+    # What the polishing agents said the function does (readable.py reads it from the polished C's comment).
+    description = fn['description'] if 'description' in fn.keys() else None
+    return {'polished':polished, 'unpolished_source':source, 'description':description or ''}
