@@ -239,6 +239,18 @@ def test_cleanup_names_why_each_skipped_function_stays(cleanup_net, monkeypatch)
     assert any('assembly' in line and 'cannot move' in line for line in lines)
 
 
+def test_cleanup_calls_sdk_code_sdk_not_assembly(cleanup_net, monkeypatch):
+    from decompnet.app import compiler_cleanup
+    n = cleanup_net
+    meta = json.dumps({'verified_assembly': {'kind': 'sdk', 'verification_method': 'sdk-signature', 'verified': True}})
+    with n.store.tx() as db:
+        db.execute("UPDATE functions SET status='asm', meta=? WHERE name='f1'", (meta,))
+    monkeypatch.setattr(n, '_judge_with', lambda *args: (True, None, ''))
+    out = compiler_cleanup.cleanup(n, 'demo', log=lambda _: None, shrink=False)
+    row = next(r for r in out['skipped_functions'] if r['function'] == 'f1')
+    assert row['status'] == 'SDK' and 'SDK library code' in row['reason'] and 'assembly' not in row['reason']
+
+
 def test_matched_function_cannot_apply_partial_profile_even_with_override(net, monkeypatch):
     before = net.project_row('demo')['config']
     monkeypatch.setattr(net, '_judge_with', lambda *a: (False, SimpleNamespace(score=1), ''))

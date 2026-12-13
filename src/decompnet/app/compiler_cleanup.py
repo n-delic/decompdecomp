@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from collections import Counter
 from concurrent.futures import as_completed
 
@@ -314,6 +315,8 @@ def cleanup(net, slug, log=print, source_profile=None, target_profile=None, shri
 
         def why_not(fn):
             """The reason a function can't be tried under another profile, or '' when it can."""
+            if fn['status'] == 'asm' and (json.loads(fn['meta'] or '{}').get('verified_assembly') or {}).get('kind') == 'sdk':
+                return 'SDK library code, set aside: a port replaces it, so there is no C to recompile.'
             if fn['status'] != 'matched':
                 return SKIP_REASONS.get(fn['status'], f"Not matched ({fn['status']}): there is no matched C to recompile.")
             if not fn['matched_source']:
@@ -328,7 +331,8 @@ def cleanup(net, slug, log=print, source_profile=None, target_profile=None, shri
             reason = why_not(fn)
             if reason and fn['id'] not in skipped_reasons:
                 source = current[fn['id']]
-                skipped_reasons[fn['id']] = {'function': fn['name'], 'status': fn['status'], 'reason': reason,
+                kind = 'SDK' if reason.startswith('SDK') else fn['status']
+                skipped_reasons[fn['id']] = {'function': fn['name'], 'status': kind, 'reason': reason,
                                              'profile': f'{source[0]} {" ".join(source[1])}'.strip()}
             return not reason
 
