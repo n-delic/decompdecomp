@@ -80,7 +80,9 @@ RESERVE = 3  # compiles left in a search's allowance before one more profile: it
 # v8: the draft's float-bit arguments and switch width are judged under -O1 too (draft_constants)
 # v9: ... and its unsigned-to-double conversions
 # v10: kept other-profile attempts, missing draft externs, and clean_rewrite under -O0/-O1
-SIGNATURE = 'profile-probe-v10:'
+# v11: a clearly closer project profile is searched under too (climb_keys), so passes that only noted one
+# run again (cached verdicts need no compile) and hand it to the search
+SIGNATURE = 'profile-probe-v11:'
 FP_FLAGS = ('-mfp32', '-mfp64')
 # libultra's own names: osXxx, __osXxx, __rmon*, __sc*, the routines whose compiler was the library's, not the game's
 LIBRARY_NAME = re.compile(r'^_{0,2}(?:os[A-Z]|rmon|sc[A-Z])')
@@ -303,6 +305,16 @@ def with_levels(planned, levels) -> list[dict]:
             seen.add(key(item))
             out.append(item)
     return out
+
+
+CLIMB_FAMILIES = ('project',)  # (a closer neighbours profile is adopted outright: adopt_neighbours)
+
+
+def climb_keys(planned, levels) -> set:
+    """The profiles a clearly closer score is searched under: every -O level, and the project's most used profiles. An IDO game whose default is 7.1 had 90 functions proven under 5.3, and over twenty open near-misses
+    scored 2-10 under 5.3 against 30-215 under their own settings; the probe only noted them, since a profile other
+    than a level was never searched, and the C that is exact under 5.3 is spelled differently from the 7.1 best."""
+    return {key(item) for item in levels} | {key(item) for item in planned if item.get('family') in CLIMB_FAMILIES}
 
 
 def closer_level(scores, level_keys, own_score, draft_own) -> list[dict]:
@@ -586,7 +598,7 @@ def run(search, agent, proj, fn, source, *, climb=True) -> bool:
             return False
         levels = level_probes(facts) if hasattr(net, '_judge_with') else []  # (an engine with a judge)
         planned = with_levels(plan(console, facts), levels)
-        level_keys = {key(item) for item in levels}
+        level_keys = climb_keys(planned, levels)
     except Exception:  # noqa: BLE001 - a planning fault must never stand between a function and its search
         import logging
         logging.getLogger('decompdecomp').exception('profile probe planning failed for %s', fn['name'])

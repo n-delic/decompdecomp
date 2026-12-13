@@ -1078,3 +1078,35 @@ def test_an_sn_function_dividing_bare_leads_with_the_drivers_option():
     for own in (KMC_O1, {'toolchain': 'sn-n64-272-970404', 'flags': ['-O2']}, {'toolchain': 'gcc-2.8.1-pm-sn-as', 'flags': ['-O2']}):
         plan = profile_probe.plan(N64, facts(own=own, words=words))
         assert all('-mno-check-zero-division' not in p['flags'] for p in plan), own
+
+
+def test_a_closer_project_profile_is_searched_under_like_a_level(monkeypatch):
+    # an IDO 7.1 game with 90 functions proven under 5.3: the saved C scores 5 there against 215 under its own settings,
+    # which was only noted; the climb now repairs it under 5.3
+    from decompnet.app import deep_profiles, profile_climb
+    search, _ = arrange(monkeypatch, {})
+    other = {'toolchain': 'ido-5.3', 'flags': ['-O2', '-mips2'], 'family': 'project', 'why': '90 functions'}
+    search.net._judge_with = lambda *a: None
+    monkeypatch.setattr(profile_probe, 'plan', lambda console, f: [other])
+    monkeypatch.setattr(profile_probe, 'level_probes', lambda f: [])
+
+    def probe(search_, agent, proj, fn, source, profile, **kw):
+        search_.tested += 1
+        return 5
+    monkeypatch.setattr(deep_profiles, 'probe', probe)
+    climbed = []
+
+    def explore(search_, agent, proj, fn, leads):
+        climbed.extend(leads)
+        search_.tested += 1
+        return False
+    monkeypatch.setattr(profile_climb, 'explore_level', explore)
+    assert profile_probe.run(search, None, PROJ, {**FN, 'best_score': 215}, 'C') is False
+    assert [(p['toolchain'], s) for p, _, s in climbed] == [('ido-5.3', 5)]
+    assert json.loads(search.stored[-1][4])['searched'] is True
+
+
+def test_a_closer_profile_of_an_unsearched_family_is_only_noted():
+    planned = [{'toolchain': 'gcc', 'flags': ['-mfp32'], 'family': 'fp'},
+               {'toolchain': 'ido-5.3', 'flags': ['-O2'], 'family': 'project'}]
+    assert profile_probe.climb_keys(planned, []) == {profile_probe.key(planned[1])}
