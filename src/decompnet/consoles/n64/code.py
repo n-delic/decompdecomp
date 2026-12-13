@@ -770,6 +770,7 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
         extend_startup_descriptor,
         extend_startup_trap,
         extend_startup_trap_nop,
+        map_resident_data,
         mark_boot_version,
         recover,
     )
@@ -784,6 +785,7 @@ def add_segments(config: Path, workdir: Path, image: str, log=print, *, skip_rep
     extend_startup_descriptor(config, rom, log)
     extend_startup_data(config, rom, log, found=found)
     mark_boot_version(config, rom, log)
+    map_resident_data(config, rom, log)
     if not packed and taken and (slots := shared_dma.read(original_rom, taken, found)):
         if shared_dma.add(config, original_rom, taken, found, slots, log):
             return original

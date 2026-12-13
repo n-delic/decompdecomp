@@ -433,3 +433,56 @@ def mark_boot_version(config: Path, rom: bytes, log=print) -> bool:
     config.write_text(yaml.safe_dump(cfg,sort_keys=False,default_flow_style=None),encoding='utf-8')
     log('Kept the version stamp following the boot trap in read-only data.')
     return True
+
+
+MIN_DATA_REFERENCES = 4  # addresses the following code builds into the raw bytes before they count as its data
+
+
+def map_resident_data(config: Path, rom: bytes, log=print) -> bool:
+    """Give the raw bytes between the boot segments and the code an address, as the data segment they are.
+
+    An N64 puzzle game's 0.5 MB of tables (bubble paths, its resource offset table) sit between a 12-byte version
+    stamp and its code: one `bin` that `follows_vram: main`, loaded at 0x80000420 and running straight into the code
+    at 0x80080F10. With no address, the ROM Explorer showed it as 93 unknown regions and nothing could name a symbol
+    there. Each such `bin` becomes a code segment holding one data subsegment when it lies back to back with the
+    segment it follows and the code after it at one ROM-to-RAM offset, that code builds addresses into it, and it
+    holds no stack frame. 16 of 317 N64 games changed, none with a frame among those bytes.
+    """
+    from ...arch.mips_references import references
+
+    cfg = yaml.safe_load(config.read_text(encoding='utf-8'))
+    rows = cfg.get('segments', [])
+    layout = {segment.name: segment for segment in segments_from_config_data(cfg)}
+
+    def start_of(row):
+        return row[0] if isinstance(row, list) else row.get('start') if isinstance(row, dict) else None
+
+    changed = False
+    for i, row in enumerate(rows):
+        if not isinstance(row, dict) or row.get('type') != 'bin' or 'vram' in row:
+            continue
+        before = layout.get(row.get('follows_vram'))
+        after = next((r for r in rows[i+1:] if start_of(r) is not None), None)
+        start = start_of(row)
+        if (before is None or not isinstance(start, int) or before.rom_end != start or not isinstance(after, dict)
+                or after.get('type') != 'code' or after.get('name') not in layout):
+            continue
+        code = layout[after['name']]
+        vram = before.vram + start - before.rom_start
+        if code.vram - code.rom_start != vram - start or code.rom_end > len(rom) or (code.rom_start - start) % 4:
+            continue
+        # A stack frame there is code the import missed, which data would hide from the function list.
+        if any(is_frame(word) for word, in struct.iter_unpack('>I', rom[start:code.rom_start])):
+            continue
+        hits = sum(vram <= target < code.vram for target, _, _ in references(rom, code.rom_start, code.rom_end,
+                                                                              code.vram))
+        if hits < MIN_DATA_REFERENCES:
+            continue
+        name = f'data_{vram:08X}'
+        rows[i] = dict(name=name, type='code', start=start, vram=vram, subsegments=[[start, 'data', name]])
+        log(f'Gave the {code.rom_start - start:,} bytes before {after["name"]} their address ({vram:#010x}) as data: '
+            f'its code builds {hits:,} addresses into them.')
+        changed = True
+    if changed:
+        config.write_text(yaml.safe_dump(cfg, sort_keys=False, default_flow_style=None), encoding='utf-8')
+    return changed

@@ -390,3 +390,53 @@ def test_post_trap_nop_stays_in_boot_before_unreferenced_return_stubs(tmp_path, 
         assert not preserved_startup_trap_nop(updated, bytes(image), at, address, 8)
         struct.pack_into('>I', image, 0x1090, address)
         assert not preserved_startup_trap_nop(updated, bytes(image), at, address, 4)
+
+
+def _resident_data_layout(tmp_path, *, references=6, gap=0, follows='main', frame=False):
+    """entry, a 12-byte version stamp, then 0x400 bytes of `bin` that follows it and code that builds addresses there."""
+    data_at, code_at = 0x1020, 0x1420 + gap
+    vram = 0x80000420
+    code = b''
+    for i in range(references):  # lui at,%hi(D); addiu at,at,%lo(D)
+        target = vram + 0x40 * i
+        code += struct.pack('>2I', 0x3c010000 | ((target + 0x8000) >> 16), 0x24210000 | (target & 0xffff))
+    code += struct.pack('>2I', 0x03e00008, 0)
+    rom = bytearray(bytes(code_at) + code + bytes(0x40))
+    if frame:  # addiu sp,sp,-0x18: a function the import missed
+        struct.pack_into('>I', rom, data_at + 0x100, 0x27bdffe8)
+    rom = bytes(rom)
+    cfg = {'options': {'platform': 'n64'}, 'segments': [
+        {'name': 'entry', 'type': 'code', 'start': 0x1000, 'vram': 0x80000400, 'subsegments': [[0x1000, 'hasm']]},
+        {'name': 'main', 'type': 'code', 'start': 0x1014, 'vram': 0x80000414, 'follows_vram': 'entry',
+         'subsegments': [[0x1014, 'rodata', 'boot_version']]},
+        {'type': 'bin', 'start': data_at, 'follows_vram': follows},
+        {'name': 'code_80000820', 'type': 'code', 'start': code_at, 'vram': 0x80000820,
+         'subsegments': [[code_at, 'c', 'code_80000820']]}, [len(rom)]]}
+    path = tmp_path / 'game.yaml'
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    return path, rom
+
+
+def test_raw_bytes_between_the_boot_stamp_and_the_code_are_mapped_as_its_data(tmp_path):
+    # An N64 puzzle game's 0.5 MB of tables sat in a `bin` after its version stamp with no address: 93 unknown regions.
+    from decompnet.consoles.n64.boot_mapping import map_resident_data
+
+    path, rom = _resident_data_layout(tmp_path)
+    assert map_resident_data(path, rom, log=lambda _: None)
+    data = next(s for s in segments_from_config(path) if s.name == 'data_80000420')
+    assert (data.rom_start, data.rom_end, data.vram) == (0x1020, 0x1420, 0x80000420)
+    row = next(r for r in yaml.safe_load(path.read_text())['segments'] if isinstance(r, dict)
+               and r.get('name') == 'data_80000420')
+    assert row['subsegments'] == [[0x1020, 'data', 'data_80000420']]
+    assert not map_resident_data(path, rom, log=lambda _: None)
+
+
+@pytest.mark.parametrize('case', ['unreferenced', 'another offset', 'unknown parent', 'missed code'])
+def test_raw_bytes_the_code_does_not_prove_loaded_stay_raw(tmp_path, case):
+    from decompnet.consoles.n64.boot_mapping import map_resident_data
+
+    path, rom = _resident_data_layout(tmp_path, references=2 if case == 'unreferenced' else 6,
+                                      gap=0x10 if case == 'another offset' else 0,
+                                      follows='nothing' if case == 'unknown parent' else 'main',
+                                      frame=case == 'missed code')
+    assert not map_resident_data(path, rom, log=lambda _: None)
