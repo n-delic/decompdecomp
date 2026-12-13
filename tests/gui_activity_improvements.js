@@ -30,3 +30,10 @@ for (const line of lines.slice(2)) {
   assert.equal(line[3],undefined);
 }
 assert.equal(groups.length,1,'saved rechecks do not enter agent work groups');
+
+// The Deep Permuter shows what it's working on itself: only its improvements reach the feed (no "working on" line).
+const before=groups.length, shown=lines.length;
+ctx.addActivity([], [{...attempt,id:9,agent:'permuter-377957125401',score_improved:0,score:120},
+  {...attempt,id:10,agent:'permuter-377957125401-lane-2'}], false);
+assert.equal(groups.length,before,'permuter attempts make no working-on line');
+assert.equal(lines.length,shown+1,'a permuter improvement is still shown');

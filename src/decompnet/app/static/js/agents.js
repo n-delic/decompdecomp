@@ -1396,6 +1396,7 @@ function improvementActivityHtml(attempt) {
   return `<span class="ok">↗</span> ${whoHtml(attempt.agent)} improved ${fnLink(attempt.function)} <span class="score activity-improvement">score ${esc(attempt.score_before)} → <b>${esc(attempt.score)}</b> <span class="muted">(−${esc(attempt.score_before-attempt.score)}; lower is better)</span></span>`;
 }
 
+const DEEP_PERMUTER_AGENT = /^@?permuter-\d+(?:-lane-\d+)?$/;  // deep_permuter.py names its runs permuter-<function id>
 function addActivity(events, attempts, first) {
   const items = [...events.map((e) => ({ t: e.created_at, ev: e })), ...attempts.map((a) => ({ t: a.created_at, at: a }))];
   // in the same second, the attempt before its match: else the match closed the line and the attempt opened a new one
@@ -1420,6 +1421,8 @@ function addActivity(events, attempts, first) {
       autopilotLine(it.t, first, it.ev && it.ev.kind === "autopilot" ? it.ev.detail : null);
       continue;
     }
+    // The Deep Permuter shows what it's working on itself: the feed keeps only its improvements (above).
+    if (it.at && DEEP_PERMUTER_AGENT.test(it.at.agent || "")) continue;
     if (it.at) {
       const at = it.at;
       touchGroup(at.agent, at.function, it.t, (g) => {
