@@ -68,7 +68,8 @@ class Core(Network):
         self._judged_symbols = threading.local()  # (judging_symbols)
         # one build of a project's symbol table at a time: a deep lane starts about 30 turns at once, and each built the
         # whole table itself while the cache was empty (~40 s of one lane's CPU on an N64 game)
-        self._syms_build = threading.Lock()
+        self._syms_lock = threading.Lock()
+        self._syms_builds = {}
         # project id -> held by one rename at a time, from reading the symbols to writing the new name: two at once
         # replaced each other's trial symbol table and checked sources the other had just changed.
         self._rename_locks: dict[int, threading.RLock] = {}
@@ -324,32 +325,42 @@ class Core(Network):
             return judged[project_id]
         if project_id in self._sym_override:
             return self._sym_override[project_id]
-        if project_id in self._syms:
-            with self.__dict__.setdefault('_syms_build', threading.Lock()):
-                if project_id in self._syms:
-                    if isinstance(self._syms, OrderedDict):
-                        self._syms.move_to_end(project_id)
-                    return self._syms[project_id]
-        with self.__dict__.setdefault('_syms_build', threading.Lock()):
+        # One lock used to guard every project's table, cached reads included. Cross-game reuse visits more
+        # games than the cache keeps (MAX_SYMS), so it rebuilt tables all the time, and opening any project waited
+        # behind another game's build. A read now takes only the cache's own short lock; a build locks its project.
+        cache_lock = self.__dict__.setdefault('_syms_lock', threading.Lock())
+        with cache_lock:
+            table = self._syms.get(project_id)
+            if table is not None:
+                if isinstance(self._syms, OrderedDict):
+                    self._syms.move_to_end(project_id)
+                return table
+            build = self.__dict__.setdefault('_syms_builds', {}).setdefault(project_id, threading.Lock())
+        with build:
             return self._build_symbols(project_id)
 
     def _build_symbols(self, project_id: int) -> SymbolTable:
-        if project_id not in self._syms:
-            rows = self.project_store(project_id).all(
-                "SELECT s.name, s.address, s.size, s.kind, f.id IS NOT NULL AS fn FROM symbols s "
-                "LEFT JOIN functions f ON f.project_id=s.project_id AND f.name=s.name "
-                "WHERE s.project_id=?", project_id)
-            table = SymbolTable([Symbol(r["name"], r["address"], r["size"], r["kind"]) for r in rows])
-            for row in rows:
-                if row["fn"] and row["name"] not in table.by_name:
-                    table.alias(Symbol(row["name"], row["address"], row["size"], row["kind"]))
+        cache_lock = self.__dict__.setdefault('_syms_lock', threading.Lock())
+        with cache_lock:
+            table = self._syms.get(project_id)  # (built by the thread this one waited for)
+            if table is not None:
+                if isinstance(self._syms, OrderedDict):
+                    self._syms.move_to_end(project_id)
+                return table
+        rows = self.project_store(project_id).all(
+            "SELECT s.name, s.address, s.size, s.kind, f.id IS NOT NULL AS fn FROM symbols s "
+            "LEFT JOIN functions f ON f.project_id=s.project_id AND f.name=s.name "
+            "WHERE s.project_id=?", project_id)
+        table = SymbolTable([Symbol(r["name"], r["address"], r["size"], r["kind"]) for r in rows])
+        for row in rows:
+            if row["fn"] and row["name"] not in table.by_name:
+                table.alias(Symbol(row["name"], row["address"], row["size"], row["kind"]))
+        with cache_lock:
             if isinstance(self._syms, OrderedDict):
                 _lru_put(self._syms, project_id, table, MAX_SYMS)
             else:
                 self._syms[project_id] = table
-        elif isinstance(self._syms, OrderedDict):
-            self._syms.move_to_end(project_id)
-        return self._syms[project_id]
+        return table
 
     def _rom(self, proj) -> tuple[bytes, list[split.Segment]]:
         pid = proj["id"]
