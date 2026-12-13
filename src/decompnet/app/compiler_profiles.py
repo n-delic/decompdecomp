@@ -16,13 +16,14 @@ def check_profiles(net, proj, fn, candidates, source, cancel):
     history/settings; the normal compiler resource gates still limit subprocesses.
     """
     stopped = threading.Event()
+    background = compiler.is_background()  # the workers compile at the priority of the job that started them
     def check_cancel():
         cancel()
         if stopped.is_set():
             raise NetworkError('Compiler comparison stopped.')
     def check(profile):
         tc, flags = profile
-        with compiler.cancellable(check_cancel), compile_sessions.session(), \
+        with compiler.scheduled_as(background), compiler.cancellable(check_cancel), compile_sessions.session(), \
                 net.progress.view() if hasattr(net, 'progress') else nullcontext():
             check_cancel()
             return net._judge_with(proj, fn, tc, list(flags), source)

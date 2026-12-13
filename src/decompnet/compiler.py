@@ -82,6 +82,24 @@ def background_thread():
     _SCHEDULING.background = True
 
 
+def is_background() -> bool:
+    """Whether this thread's compiles queue behind user-started work."""
+    return getattr(_SCHEDULING, 'background', False)
+
+
+@contextmanager
+def scheduled_as(background: bool):
+    """Run this thread's compiles at another thread's priority. Pool threads are shared lane threads that keep the
+    mark of whatever ran on them last: a user-started compiler comparison's workers waited behind the Deep
+    Permuter's preflights because an earlier background job had marked them."""
+    previous = is_background()
+    _SCHEDULING.background = background
+    try:
+        yield
+    finally:
+        _SCHEDULING.background = previous
+
+
 @contextmanager
 def _slot():
     acquired = []

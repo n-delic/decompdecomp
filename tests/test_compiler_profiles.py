@@ -59,3 +59,29 @@ def test_worker_failure_is_not_saved_as_a_completed_check():
     with pytest.raises(TimeoutError, match='judge timed out'):
         list(check_profiles(SimpleNamespace(_judge_with=judge), {}, {},
                             [('compiler',())], 'C', lambda:None))
+
+
+def test_workers_compile_at_the_starting_jobs_priority():
+    """Shared lane threads keep a background mark from earlier work; a user-started comparison's compiles must
+    not queue behind the Deep Permuter because of it."""
+    from decompnet import compiler
+    seen = []
+    def judge(proj, fn, tc, flags, source):
+        seen.append(compiler.is_background())
+        return False, None, ''
+    net = SimpleNamespace(_judge_with=judge)
+    profiles = [('compiler', (str(i),)) for i in range(6)]
+    def mark_lanes():  # a background job ran on the lane threads first
+        from decompnet.app.purpose_work import Executor
+        pool = Executor(purpose='earlier', max_workers=4)
+        for future in [pool.submit(compiler.background_thread) for _ in range(8)]:
+            future.result()
+        pool.shutdown(wait=True)
+    mark_lanes()
+    with compiler.scheduled_as(False):
+        list(check_profiles(net, {}, {}, profiles, 'C', lambda: None))
+    assert seen and not any(seen)
+    seen.clear()
+    with compiler.scheduled_as(True):
+        list(check_profiles(net, {}, {}, profiles, 'C', lambda: None))
+    assert all(seen)
