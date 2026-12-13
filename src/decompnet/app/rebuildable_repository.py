@@ -162,7 +162,7 @@ def refresh(net, slug, root, log):
     return True
 
 
-def _export_again(net, slug, root, record, hashes, log):
+def _export_again(net, slug, root, record, hashes, log, carry=None):
     net.progress.sync(slug, force=True, logger=log)
     if net.progress.errors.get(slug):raise NetworkError(net.progress.errors[slug])
     proj = net.project_row(slug)
@@ -174,6 +174,7 @@ def _export_again(net, slug, root, record, hashes, log):
         if not result.get('identical'):
             raise NetworkError('The new export did not reproduce the original game bytes. '+str(result.get('log', ''))[-800:])
         getattr(log, 'check_cancel', lambda: None)()
+        kept = carry(stage) if carry else set()
         bytematch.write_workflow(stage, json.loads((stage/'build.json').read_text(encoding='utf-8')), slug)
         # The repository's own documents stay; only what its README says about the build follows the export.
         count = COUNT.search((stage/'README.md').read_text(encoding='utf-8'))
@@ -187,7 +188,7 @@ def _export_again(net, slug, root, record, hashes, log):
             readme = readme.replace(OLD_BUILD_STEP, BUILD_STEPS.replace('\n', newline))
         (stage/'README.md').write_bytes(readme.encode('utf-8'))
         managed = {p.relative_to(stage).as_posix(): repository_sync.digest(p) for p in (stage/'src').rglob('*')
-                   if p.suffix in ('.c', '.cpp')}
+                   if p.suffix in ('.c', '.cpp') and p.relative_to(stage).as_posix() not in kept}
         (stage/repository_sync.STATE).write_text(json.dumps({'format':1, 'owned':managed, 'accepted':[], 'verified_build':True}, indent=1)+'\n', encoding='utf-8')
         generated = {p.relative_to(stage).as_posix() for p in stage.rglob('*')
                      if p.is_file() and p.relative_to(stage).parts[0] not in ('build', 'progress')}
@@ -216,6 +217,95 @@ def _export_again(net, slug, root, record, hashes, log):
             files.add(name)
         repository_sync.publish(root, stage, files, baseline, log)
     log(f'The build now has {result.get("matched", len(managed))} function(s) in C.')
+    return files
+
+
+def boundaries_behind(net, slug, root):
+    """How many of the app's matches have no function in the repository's build: the app split or moved function
+    boundaries after the build was exported (a 31 KB "function" of an N64 game later cut into dozens), and the build
+    sync, which only replaces a function's C, skipped every one of them as having no repository boundary."""
+    try:
+        manifest = json.loads((Path(root)/'build.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return 0
+    places = {(f.get('vram'), f.get('rom')) for f in manifest.get('functions') or []}
+    vrams = {vram for vram, _ in places}
+    proj = net.project_row(slug)
+    rows = net.project_store(slug).all(
+        "SELECT vram, rom_offset FROM functions WHERE project_id=? AND status='matched' AND matched_source IS NOT NULL "
+        "AND matched_source!=''", proj['id'])
+    return sum(1 for row in rows if (row['vram'], row['rom_offset']) not in places
+               and not (row['rom_offset'] is None and row['vram'] in vrams))
+
+
+def reexport(net, slug, root, log):
+    """Export a committed repository's build again, with the app's current function boundaries, and commit it.
+
+    Only build files the sync manages, or that are unchanged since they were committed, are replaced (Git keeps
+    every earlier version). C committed by hand, which the sync doesn't own, is kept: its function keeps its C in
+    the new build where its boundary is unchanged, and the whole image must still rebuild byte for byte, or nothing
+    changes. Returns the new commit, or None when nothing changed."""
+    from .. import hostenv
+    from . import repository_git, repository_operations, repository_sync_build
+    root = Path(root)
+    check = getattr(log, 'check_cancel', None) or (lambda: None)
+    with repository_operations.push(root, slug, log, check, label='Exporting the build with new function boundaries',
+                                    background=True) as output:
+        blocking = lambda paths: any(repository_sync._build_path(p) for p in paths)
+        repository_sync.keep_existing(root, blocking, output)  # (as the sync does: nothing left behind is lost)
+        repository_sync.checkout(root, blocking=blocking)
+        head = repository_sync.git(root, 'rev-parse', 'HEAD')
+        tracked = [p for p in filter(None, repository_sync.git(root, 'ls-files', '-z').decode().split('\0'))
+                   if repository_sync._build_path(p)]
+        state = json.loads((root/repository_sync.STATE).read_text(encoding='utf-8')) if (root/repository_sync.STATE).is_file() else {}
+        owned = state.get('owned') or {}
+        old = json.loads((root/'build.json').read_text(encoding='utf-8'))
+        # Every tracked build file is clean (checkout above): replacing one loses nothing Git doesn't keep.
+        hashes = {name: repository_sync.digest(repository_sync.inside(root, name)) for name in tracked}
+        hand = {f['c']: f for f in old.get('functions', []) if f.get('c') and f['c'] not in owned}
+
+        def carry(stage):
+            manifest = json.loads((stage/'build.json').read_text(encoding='utf-8'))
+            by_place = {(f['vram'], f['rom']): f for f in manifest['functions']}
+            kept = set()
+            for relative, before in hand.items():
+                fn = by_place.get((before['vram'], before['rom']))
+                if fn is None:
+                    raise NetworkError(f'{relative} was written by hand for a function whose boundary changed. '
+                                       'Move its C to the new function, then sync again.')
+                if fn.get('c') == relative and repository_sync.digest(stage/relative) == repository_sync.digest(root/relative):
+                    continue
+                if fn.get('c') and fn['c'] != relative:
+                    continue  # (the app has its own match for it now)
+                target = repository_sync.inside(stage, relative)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(repository_sync.inside(root, relative), target)
+                fn['c'], fn['own'] = relative, before.get('own') or {}
+                kept.add(relative)
+            for name in tracked:  # (headers hand-written C includes)
+                if name.startswith('include/') and not (stage/name).exists():
+                    (stage/name).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(repository_sync.inside(root, name), stage/name)
+            if kept:
+                (stage/'build.json').write_text(json.dumps(manifest, indent=1)+'\n', encoding='utf-8')
+                output('Rebuilding the whole image with the C written by hand kept…')
+                code, text = repository_sync.command(stage, [hostenv.console_python(), 'build.py'], output)
+                if code:
+                    raise NetworkError('The build with the hand-written C kept did not build. Nothing was changed.\n'+text[-800:])
+                repository_sync_build.verify_image(stage, manifest, repository_sync.inside)
+            return kept
+
+        record = json.loads((root/MARKER).read_text(encoding='utf-8')) if (root/MARKER).is_file() else {}
+        files = _export_again(net, slug, root, record, hashes, output, carry=carry)
+        if repository_sync.git(root, 'rev-parse', 'HEAD') != head:
+            raise NetworkError('The checkout changed during the export. Retry after its edits finish.')
+        # (the game's own extracted files the export also wrote stay local, as Git's ignore list says)
+        files = {name for name in files if repository_sync._build_path(name) and (public(name) or name in hashes)}
+        commit = repository_git.commit_files(root, files, output,
+            'Export the build again with the current function boundaries\n\n'
+            'Matches whose function the app split or moved had no place in the earlier build. The whole image '
+            'rebuilt identically.')
+        return None if commit == head else commit
 
 
 def prepare(net, slug, path, root, log):

@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..network import NetworkError
+from ..rom.export import ExportError
 from . import auto_push, build_tools, rebuildable_repository, repository_operations, repository_sync
 
 INTERVAL = 3600
@@ -198,8 +199,21 @@ def _sync(net, slug, root, output, check_cancel, echo=None):
     log = _Log(net, slug, output, check_cancel)
     if echo is not None:  # (by hand: the job's own log shows each message as it is, and follows its progress)
         log = _Echo(log, echo)
+    reexported = None
     try:
+        # (a failed export is tried again only once there are new matches: each one takes minutes)
+        if (rebuildable_repository.boundaries_behind(net, slug, root)
+                and _state(net.cfg(proj)).get('reexport_failed') != matches):
+            # Matches whose function the app split or moved have no place in the build until it is exported again.
+            _update(net, slug, phase='Exporting the build again with the current function boundaries…')
+            try:
+                reexported = rebuildable_repository.reexport(net, slug, root, log)
+            except (NetworkError, ExportError) as error:
+                _update(net, slug, reexport_failed=matches)
+                log(f'Kept the build as it is; matches with new function boundaries wait for the next sync. {error}')
         result = repository_sync.run(net, slug, str(root), log, commit_push=True, automatic=True)
+        if reexported and not result.get('committed'):
+            result = {**result, 'committed': reexported}
     except repository_operations.Yielded:
         _update(net, slug, phase='', error='')  # still due (synced_matches unchanged): the next run picks it up
         raise

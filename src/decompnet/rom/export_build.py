@@ -1918,7 +1918,12 @@ def check_function(name: str, inputs: dict, include_dirs=None) -> tuple[bool, st
     from decompnet.rom.export import _needs_entry_only, _section_bases, _single_definition
     _,problem=_section_bases(linked.placements)
     # As the export decides: a library call only this function's own target names (sqrtf) has no address to link to.
-    if _needs_entry_only(linked, problem, _single_definition(compiled,symbol), False) or fn.get('shared_delay'):
+    # Constants read through a reviewed data mapping already sit in the game's data, which the rebuild keeps: the C
+    # supplies the code only, or its own copy of them landed on that data and the image differed.
+    mapped = any(m['vram'] <= address < m['vram'] + m['rom_end'] - m['rom_start']
+                 for address, *_ in getattr(linked, 'required_data_reads', ()) for m in B.get('data_mappings') or ())
+    if (_needs_entry_only(linked, problem, _single_definition(compiled,symbol), False) or fn.get('shared_delay')
+            or mapped):
         # A full-image rebuild still has to pass before this becomes accepted C.
         fn['entry_only']=True
         fn['own']={}

@@ -268,6 +268,72 @@ def _checks(stage, names, log):
                 yield name, *command(stage, [hostenv.console_python(), 'build.py', 'check', name], log)
 
 
+UNVERIFIED = re.compile(r'unverified constant at 0x([0-9A-Fa-f]+) \((\d+) bytes\)')
+
+
+def mapping_candidates(manifest, image_size, address, size):
+    """Where a constant the build can't read may be in the game file: at the same offset as the code just after it,
+    then the code just before it (a game's read-only data sits beside the code that reads it, linked with it).
+    Each is only a candidate: it stays only when `build.py check` then finds exactly the compiled bytes there."""
+    code = [s for s in manifest.get('segments', []) if s.get('kind') == 'code' and s.get('vram') is not None
+            and s.get('end') is not None and s['end'] > s['start']]
+    after = sorted((s for s in code if s['vram'] >= address + size), key=lambda s: s['vram'])[:1]
+    before = sorted((s for s in code if s['vram'] + s['end'] - s['start'] <= address), key=lambda s: -s['vram'])[:1]
+    found = []
+    for s in after + before:
+        start = address - s['vram'] + s['start']
+        # (never inside a code segment's own bytes: those are already mapped, and code is not this data)
+        if 0 <= start and start + size <= image_size and not any(c['start'] < start + size and start < c['end'] for c in code):
+            found.append({'rom_start': start, 'rom_end': start + size, 'vram': address})
+    return found
+
+
+def _retry_with_proven_mappings(stage, manifest_path, rejected, checking, skipped, files, accepted, rollbacks, log):
+    """Check again the functions rejected only for constants in data the build has no mapping for (a jump table in a
+    game's read-only data), with a mapping taken from the code beside it. The check compares every one of those
+    constants with the game's bytes, so a mapping is kept only once it is proven, never guessed."""
+    trial = json.loads(manifest_path.read_text(encoding='utf-8'))
+    image_size = inside(stage, trial['image']).stat().st_size
+    reasons = {entry['function']: entry for entry in skipped}
+    for attempt in range(2):  # (the code after the data, then the code before it)
+        waiting = {}
+        for name in rejected:
+            row = checking[name][0]
+            entry = reasons.get(row['name'])
+            constants = [(int(a, 16), int(n)) for a, n in UNVERIFIED.findall(entry['reason'])] if entry else []
+            if not constants:
+                continue
+            mappings = []
+            for address, size in constants:
+                options = mapping_candidates(trial, image_size, address, size)
+                if len(options) <= attempt:
+                    break
+                mappings.append(options[attempt])
+            else:
+                waiting[name] = mappings
+        if not waiting:
+            return
+        log(f'Checking {len(waiting)} function(s) again with their data mapped beside the code that reads it…')
+        base = trial.get('data_mappings', [])
+        for name, mappings in waiting.items():
+            trial['data_mappings'] = base + mappings
+            manifest_path.write_text(json.dumps(trial, indent=1)+'\n', encoding='utf-8')
+            (_, code, text), = _checks(stage, [name], log)
+            if code:
+                reasons[checking[name][0]['name']]['reason'] = text[-1200:]
+                continue
+            base = trial['data_mappings']  # (proven: kept for the next ones)
+            row, relative, header, _, rollback = checking[name]
+            skipped.remove(reasons.pop(row['name']))
+            rejected.remove(name)
+            rollbacks[name] = rollback
+            files.update((relative, header))
+            accepted.append(row['name'])
+            log(row['name']+': matched with its read-only data mapped and checked against the game.')
+        trial['data_mappings'] = base
+        manifest_path.write_text(json.dumps(trial, indent=1)+'\n', encoding='utf-8')
+
+
 def integrate(net, proj, root, stage, log, *, rows=None, stop_if_broken=False, parallel=False):
     """Check additions independently; preserve curated C and update only files owned by a prior sync. `parallel`
     prepares several matches at once, for a caller that doesn't hold the project's lock (the workers may need it)."""
@@ -429,6 +495,15 @@ def integrate(net, proj, root, stage, log, *, rows=None, stop_if_broken=False, p
             # its file before it was filed: the sync wrote it and nobody edited it, so it goes (a move in Git)
             inside(stage,old).unlink(missing_ok=True)
             files.add(old);rollback['moved_from']=old
+    if rejected and not (stop_if_broken and crashes and not completed):
+        before_retry=set(rejected)
+        _retry_with_proven_mappings(stage, manifest_path, rejected, checking, skipped, files, accepted, rollbacks, log)
+        for name in before_retry-set(rejected):  # (accepted now: moved like the others)
+            _,relative,_,_,rollback=checking[name]
+            old=moved.get(name)
+            if old and old!=relative and old in owned and digest(inside(root,old))==owned[old]:
+                inside(stage,old).unlink(missing_ok=True)
+                files.add(old);rollback['moved_from']=old
     if stop_if_broken and crashes and not completed:
         raise NetworkError('The repository’s `build.py check` stopped with an error instead of checking any function: '
                            f'{crashes[-1][:500]} Update build.py and export_entry.py together from a current export. '
