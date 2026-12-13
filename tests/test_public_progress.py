@@ -31,6 +31,7 @@ def test_only_changes_are_sent_and_lost_matches_come_down(tmp_path, monkeypatch)
     monkeypatch.setattr(public_progress, "repository", lambda *a: {"kind": "none"})
     monkeypatch.setattr(public_progress, "_folders", lambda *a: [])
     monkeypatch.setattr(public_progress, "details", lambda *a: {})
+    monkeypatch.setattr(public_progress, "send_bundle", lambda *a: None)
     public_progress.configure(tmp_path, "g", published=True)
     _signed_in(tmp_path)
     sent = []
@@ -96,6 +97,7 @@ def test_todays_limit_leaves_the_rest_for_later(tmp_path, monkeypatch):
     monkeypatch.setattr(public_progress, "repository", lambda *a: {"kind": "none"})
     monkeypatch.setattr(public_progress, "_folders", lambda *a: [])
     monkeypatch.setattr(public_progress, "details", lambda *a: {})
+    monkeypatch.setattr(public_progress, "send_bundle", lambda *a: None)
     public_progress.configure(tmp_path, "g", published=True)
     _signed_in(tmp_path)
     sent = []
@@ -315,6 +317,7 @@ def test_two_projects_of_one_rom_are_one_page(tmp_path, monkeypatch):
     monkeypatch.setattr(public_progress, "repository", lambda *a: {"kind": "none"})
     monkeypatch.setattr(public_progress, "_folders", lambda *a: [])
     monkeypatch.setattr(public_progress, "details", lambda *a: {})
+    monkeypatch.setattr(public_progress, "send_bundle", lambda *a: None)
     _signed_in(tmp_path)
     for slug in ("a", "b"):
         public_progress.configure(tmp_path, slug, published=True)
@@ -331,3 +334,79 @@ def test_two_projects_of_one_rom_are_one_page(tmp_path, monkeypatch):
     names = {f["name"] for kind, body in sent if kind == "sync" for f in body["upsert"]}
     assert names == {"x3"}  # f1/f2 were sent already; x1 is at f1's address; x3 is new
     assert all(body["game"]["id"] == sha1 for kind, body in sent if kind == "sync")
+
+
+def _bundle_net(tmp_path, monkeypatch):
+    import hashlib
+    store = Store(tmp_path / "b.db")
+    rows = [("f1", "src/a", 0x100, "int f1(void) { return 1; }"), ("f2", "src/b", 0x200, "int f2(void) { return 2; }")]
+    with store.tx() as db:
+        for name, unit, at, _ in rows:
+            db.execute("INSERT INTO functions (project_id, name, unit, vram, size, meta, status) "
+                       "VALUES (1, ?, ?, ?, 4, '{}', 'matched')", (name, unit, at))
+    monkeypatch.setattr(public_progress.saves, "_function_rows", lambda net, pid, sources, names: [
+        {"name": n, "unit": u, "vram": a, "status": "matched", "matched_source": c} for n, u, a, c in rows if n in names])
+    proj = {"id": 1, "slug": "g", "name": "G", "root": str(tmp_path)}
+    net = types.SimpleNamespace(_project=lambda slug: proj, project_store=lambda pid: store,
+                                _context=lambda pid, unit: {"header": "typedef int s32;"} if unit == "" else None)
+    keys = {hashlib.sha256(f"{u}\0{n}".encode()).hexdigest()[:24] for n, u, _, _ in rows}
+    return net, keys
+
+
+def test_a_bundle_goes_up_once_and_comes_back_whole(tmp_path, monkeypatch):
+    """Others' matches for a ROM: content-named parts, sent once, checked on the way back."""
+    net, keys = _bundle_net(tmp_path, monkeypatch)
+    parts, manifest = public_progress.bundle(net, "g", keys)
+    assert manifest["functions"] == 2 and sorted(parts) == manifest["parts"]
+    page = {}
+
+    def get(url):
+        if url.endswith("/bundle"):
+            return manifest
+        return {"data": page.get(url.rsplit("/", 1)[1], "")}
+
+    page.update(parts)
+    found = public_progress.download("https://x", "ab" * 20, get=get)
+    assert sorted(f["name"] for f in found["functions"]) == ["f1", "f2"] and found["headers"] == {"": "typedef int s32;"}
+    import base64
+    import gzip
+    forged = base64.b64encode(gzip.compress(b'{"functions":[{"name":"f1","vram":256,"code":"evil"}]}')).decode()
+    page.update({d: forged for d in parts})  # not what the list names: not used
+    assert public_progress.download("https://x", "ab" * 20, get=get)["functions"] == []
+    sent, kept = [], {}
+    post = lambda url, session, body: sent.append(body) or {}
+    data = {"url": "https://x", "session": "s"}
+    public_progress.send_bundle(net, "g", data, {"id": "g"}, keys, kept, post, lambda: None)
+    assert sent and sent[-1]["keep"] == manifest["parts"] and sent[-1]["blob"]["kind"] == "bundle"
+    sent.clear()
+    public_progress.send_bundle(net, "g", data, {"id": "g"}, keys, kept, post, lambda: None)
+    assert sent == []  # nothing changed: nothing sent
+
+
+def test_adopting_judges_every_function_here(tmp_path, monkeypatch):
+    """Downloaded C counts only when this game's judge says it matches; a failing one doesn't stop the rest."""
+    sha1 = "cd" * 20
+    store = Store(tmp_path / "a.db")
+    with store.tx() as db:
+        for name, at in (("f1", 0x100), ("mine", 0x200), ("f3", 0x300)):
+            db.execute("INSERT INTO functions (project_id, name, unit, vram, size, meta, status) "
+                       "VALUES (1, ?, '', ?, 4, '{}', 'open')", (name, at))
+    judged = []
+
+    def attempt(agent, name, code, slug):
+        judged.append(name)
+        if name == "f3":
+            raise public_progress.NetworkError("no verdict")
+        return {"matched": code == "good"}
+
+    proj = {"id": 1, "slug": "g", "root": str(tmp_path)}
+    net = types.SimpleNamespace(_project=lambda slug: proj, cfg=lambda p: {"rom": {"sha1": sha1}},
+                                project_store=lambda pid: store, attempt=attempt, _syms={},
+                                attribution_agent=lambda name: types.SimpleNamespace(id=7),
+                                _next_version=lambda db, pid: 1)
+    found = {"functions": [{"name": "f1", "vram": 0x100, "code": "good"},
+                           {"name": "f2", "vram": 0x200, "code": "good"},  # renamed here: found by its address
+                           {"name": "f3", "vram": 0x300, "code": "bad"}], "headers": {}}
+    monkeypatch.setattr(public_progress, "download", lambda url, s, get=None: found)
+    result = public_progress.adopt(net, tmp_path, "g", lambda line: None)
+    assert judged == ["f1", "mine", "f3"] and result == {"matched": 2, "tried": 3}

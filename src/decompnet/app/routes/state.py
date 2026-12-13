@@ -523,6 +523,11 @@ def register(app: App) -> None:
                     result["repository_warning"] = warning
             settings.data["last_project"] = slug
             settings.save()
+            if new_roms:
+                # Matches others published for this ROM on decompile.wtf: judged here, in the background.
+                from .. import public_progress
+                jobs.start("public-progress", lambda log: public_progress.adopt(net, home, slug, log), project=slug,
+                           cancel_message="Stopped. What matched so far stays.")
             autopilot(slug)
             return result
         try:

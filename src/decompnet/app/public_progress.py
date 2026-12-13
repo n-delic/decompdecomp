@@ -23,7 +23,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from .. import consoles
+from .. import consoles, toolchains
 from ..forks.project import _file_sha1
 from ..hostenv import NO_WINDOW
 from ..https import ssl_context
@@ -331,6 +331,183 @@ def _retire(home: Path, data: dict, slug: str, project: dict, post, log) -> None
         log("  Its own page was taken down: it is part of the other project's page now.")
 
 
+# ---------------------------------------------------------------- the matches, for others to start from
+
+BUNDLE_RAW = 150_000  # characters of a part's JSON before compression (about 30 KB compressed)
+BUNDLE_VERSION = 1
+
+
+def bundle(net, slug: str, published: set[str]) -> tuple[dict[str, str], dict]:
+    """A ROM project's published matches, for anyone who imports the same ROM: each function's C, name, address and
+    file, and the files' headers (the C needs their types). Split by source file into parts named by their content,
+    so a new match changes one part and the page stores and serves each part once. Returns {digest: compressed part}
+    and the manifest that lists them."""
+    import base64
+    import gzip
+
+    proj = net._project(slug)
+    names = [r["name"] for r in net.project_store(proj["id"]).all(
+        f"SELECT name, unit FROM functions WHERE project_id=? AND status='matched' AND NOT {SET_ASIDE}", proj["id"])
+        if hashlib.sha256(f"{r['unit'] or ''}\0{r['name']}".encode()).hexdigest()[:24] in published]
+    by_file: dict[str, list] = {}
+    units: set[str] = {""}
+    for start in range(0, len(names), 400):
+        for r in saves._function_rows(net, proj["id"], sources=True, names=names[start:start + 400]):
+            if r["status"] == "matched" and r["matched_source"] and len(r["matched_source"]) <= CODE_BYTES:
+                unit = r["unit"] or ""
+                units.add(unit)
+                by_file.setdefault(unit or saves._source_file(r["name"]), []).append(
+                    {"name": r["name"], "vram": r["vram"], "unit": unit, "code": r["matched_source"]})
+    headers = {}
+    for unit in sorted(units):
+        context = net._context(proj["id"], unit)
+        if context is not None and context["header"]:
+            headers[unit] = context["header"]
+    total = sum(len(json.dumps(v)) for v in by_file.values()) + len(json.dumps(headers))
+    buckets = 1
+    while total / buckets > BUNDLE_RAW:
+        buckets *= 2  # (a power of two: a part's files stay together until the game doubles)
+    grouped: list[dict] = [{"functions": [], "headers": {}} for _ in range(buckets)]
+    for file in sorted(by_file):
+        grouped[int(hashlib.sha256(file.encode()).hexdigest(), 16) % buckets]["functions"].extend(by_file[file])
+    for unit, header in headers.items():
+        grouped[int(hashlib.sha256(f"header\0{unit}".encode()).hexdigest(), 16) % buckets]["headers"][unit] = header
+    parts = {}
+    for group in grouped:
+        if not group["functions"] and not group["headers"]:
+            continue
+        raw = json.dumps(group, sort_keys=True, separators=(",", ":")).encode()
+        packed = base64.b64encode(gzip.compress(raw, mtime=0)).decode()
+        parts[hashlib.sha256(raw).hexdigest()[:32]] = packed
+    manifest = {"version": BUNDLE_VERSION, "parts": sorted(parts), "functions": len(names)}
+    return parts, manifest
+
+
+def send_bundle(net, slug: str, data: dict, game: dict, published: set[str], kept: dict, post, save) -> None:
+    """Send the parts the page doesn't have, then the list of them (the page drops parts no longer listed)."""
+    parts, manifest = bundle(net, slug, published)
+    on_page = set(kept.get("bundle_parts") or [])
+    waiting, size = [], 0
+    for digest in sorted(parts):
+        if digest in on_page:
+            continue
+        if waiting and size + len(parts[digest]) > PART_CHARS:
+            post(data["url"] + "/api/sync", data["session"], {"game": game, "parts": waiting})
+            on_page.update(p["digest"] for p in waiting)
+            kept["bundle_parts"] = sorted(on_page)
+            save()
+            waiting, size = [], 0
+        waiting.append({"digest": digest, "data": parts[digest]})
+        size += len(parts[digest])
+    text = json.dumps(manifest, separators=(",", ":"))
+    digest = hashlib.sha256(text.encode()).hexdigest()[:16]
+    if not waiting and kept.get("bundle") == digest:
+        return
+    post(data["url"] + "/api/sync", data["session"], {
+        "game": game, "parts": waiting, "keep": manifest["parts"],
+        "blob": {"kind": "bundle", "part": 0, "parts": 1, "data": text}})
+    kept["bundle_parts"], kept["bundle"] = manifest["parts"], digest
+    save()
+
+
+def _get(url: str) -> dict | None:
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "decompdecomp"}),
+                                    timeout=60, context=ssl_context()) as response:
+            return json.loads(response.read() or b"null")
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return None
+        raise NetworkError(f"The progress page refused: {error.code}.") from error
+    except (OSError, ValueError) as error:
+        raise NetworkError(f"Could not reach the progress page: {error}") from error
+
+
+def download(url: str, sha1: str, *, get=_get) -> dict | None:
+    """The matches the page has for a game, by its ROM's SHA-1: {"functions": [...], "headers": {...}}, or None."""
+    import base64
+    import gzip
+
+    manifest = get(f"{url}/g/{sha1}/bundle")
+    if not isinstance(manifest, dict) or manifest.get("version") != BUNDLE_VERSION:
+        return None
+    out = {"functions": [], "headers": {}}
+    for digest in manifest.get("parts") or []:
+        if not re.fullmatch(r"[0-9a-f]{32}", str(digest)):
+            continue
+        part = get(f"{url}/g/{sha1}/bundle/{digest}")
+        try:
+            raw = gzip.decompress(base64.b64decode((part or {}).get("data", "")), )
+        except (ValueError, OSError):
+            continue
+        if hashlib.sha256(raw).hexdigest()[:32] != digest:  # not what was listed: not used
+            continue
+        group = json.loads(raw)
+        out["functions"].extend(f for f in group.get("functions") or [] if isinstance(f, dict))
+        out["headers"].update({k: v for k, v in (group.get("headers") or {}).items() if isinstance(v, str)})
+    return out
+
+
+def adopt(net, home: Path, slug: str, log, *, get=_get) -> dict:
+    """Start a project from the matches others published for the same ROM. Every function is judged here, like
+    an agent's attempt: only C that compiles to this game's exact bytes counts, so nothing on the page is trusted.
+    A header is taken only for a file whose header this project has not changed since it was imported."""
+    proj = net._project(slug)
+    sha1 = rom_sha1(net, proj, net.cfg(proj))
+    if not sha1:
+        return {"matched": 0, "tried": 0}
+    try:
+        found = download(settings(home)["url"], sha1, get=get)
+    except NetworkError as error:  # the page is down or busy: the import itself is fine
+        log(f"Couldn't get matches from the page: {error}")
+        return {"matched": 0, "tried": 0}
+    if not found or not found["functions"]:
+        log("No one has published matches for this game yet.")
+        return {"matched": 0, "tried": 0}
+    pid, store = proj["id"], net.project_store(proj["id"])
+    rows = {r["name"]: r for r in store.all("SELECT name, vram, status FROM functions WHERE project_id=?", pid)}
+    at = {}
+    for r in rows.values():
+        at.setdefault(r["vram"], []).append(r["name"])
+    with store.tx() as db:
+        for unit, header in found["headers"].items():
+            versions = db.execute("SELECT count(*) AS n FROM context_versions WHERE project_id=? AND unit=?",
+                                  (pid, unit)).fetchone()["n"]
+            if versions <= 1:
+                db.execute("INSERT INTO context_versions(project_id,version,header,agent_id,message,created_at,unit) "
+                           "VALUES(?,?,?,?,?,?,?)", (pid, net._next_version(db, pid), header,
+                                                     net.attribution_agent("decompile.wtf").id,
+                                                     "from decompile.wtf", time.time(), unit))
+    net._syms.pop(pid, None)
+    agent, matched, tried = net.attribution_agent("decompile.wtf"), 0, 0
+    todo = []
+    for f in found["functions"]:
+        name = f.get("name")
+        if not (name in rows and rows[name]["vram"] == f.get("vram")):  # renamed here: its address says which
+            here = at.get(f.get("vram")) or []
+            name = here[0] if len(here) == 1 else None
+        if name and rows[name]["status"] != "matched" and isinstance(f.get("code"), str):
+            todo.append((name, f["code"]))
+    log(f"{len(todo)} functions others matched in this game: judging each here.")
+    check = getattr(log, "check_cancel", None)
+    for i, (name, code) in enumerate(todo, 1):
+        if check:
+            check()
+        tried += 1
+        try:
+            result = net.attempt(agent, name, code, slug)
+            matched += bool(result.get("matched"))
+        except (NetworkError, toolchains.ToolchainError):
+            pass  # claimed by a helper meanwhile, or no verdict: left for them
+        finally:
+            with store.tx() as db:
+                db.execute("DELETE FROM claims WHERE agent_id=?", (agent.id,))
+        if i % 25 == 0 or i == len(todo):
+            log(f"{i}/{len(todo)} judged, {matched} match here")
+    log(f"{matched} of {tried} functions from decompile.wtf match this game.")
+    return {"matched": matched, "tried": tried}
+
+
 def _ask(request: urllib.request.Request, who: str) -> dict:
     try:
         with urllib.request.urlopen(request, timeout=30, context=ssl_context()) as response:
@@ -630,6 +807,9 @@ def publish(net, home: Path, slug: str, log, *, post=_post, is_public=_is_public
                 "blob": {"kind": kind, "part": i, "parts": len(parts), "data": part}})
         kept[kind] = digest
         _write(sent_path, {"url": data["url"], "functions": sent, "details": kept})
+    if net.is_rom(proj) and project.get("names", True) and repo["kind"] == "none":
+        send_bundle(net, slug, data, game, set(sent), kept, post,
+                    lambda: _write(sent_path, {"url": data["url"], "functions": sent, "details": kept}))
     _progress(log, done, total)
     with _lock:
         data = settings(home)
