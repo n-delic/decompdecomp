@@ -45,6 +45,25 @@ compiler build is now the less likely explanation. More likely the game's source
 values (another construct that the back end lowers to a bounds check and a four-word table, not yet found) or the
 objects were altered after compiling. The next step is to compare the 22 functions for a shared source shape.
 
+Later still, constructs and front ends (2026-12-13, IDO 7.1 `cc -O2 -mips2 -G 0 -non_shared`, objects compared
+directly):
+
+- The rule in IDO's C front end, `cfe`: a table needs at least 5 labels over a dense range. A fifth label the selector
+  type cannot hold (256, 0x1000 on a `u8`) does not count and only makes the switch sparse; -1 or -2 widen the table
+  (`addiu`, `sltiu 5/6`). uopt passes `Uxjp` through unchanged (cadmic/ido's decompiled uopt), so the decision is in
+  `cfe`, which nobody has decompiled. 21 C shapes still chain: `& 3`, `>> 6`, a 2-bit bitfield, `u16`, `long long`
+  and `s32` selectors; `default` first, middle or with code; merged labels, large arms, fall-through, return values;
+  the switch in a loop, in an `if`, a case label inside an `if`, `goto` arms; an explicit `if (t < 4)` around a
+  5-label switch keeps both checks. 17 front-end options (`-ansi`, `-xansi`, `-ansiposix`, `-cckr`, `-float`,
+  `-prototypes`, `-wlint`, `-Xfullwarn`, `-dollar`, several `-Wf,...`) change nothing.
+- IDO's Pascal front end (`upas`, shipped with IDO 7.1 and 5.3) does table four cases: `case a^.kind of` over a
+  packed record reproduces the first dispatcher's 31 instructions, table, block order and delay slots, all but one
+  register. The selector is loaded into `$v0`; the target and every C switch load it into `$t6`, at 4 and 5 cases
+  alike, and 23 Pascal spellings (casts, a local, `with`, subranges, `-O1`/`-O3`, ido-5.3's upas) keep `$v0`.
+
+So the game's code has C's register pattern with Pascal's threshold: most likely C compiled by a `cfe` build that
+tables four cases, which none of the pinned or downloadable IDO builds is. Pascal is ruled out by the register.
+
 Failed experiments that would otherwise be repeated:
 
 Selector casts and local copies, `default:` arms, `return` arms, every optimisation level, IDO 4.1/5.2/5.3/6.0/6.2,
