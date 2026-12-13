@@ -689,6 +689,11 @@ def _compile(net: RomNetwork, agent: Agent, slug: str, function: str, source: st
     return result
 
 
+def _filing_agents():
+    from . import filing_agents
+    return filing_agents
+
+
 def _source_folders():
     from . import source_folders
     return source_folders
@@ -865,6 +870,8 @@ HANDLERS: dict[str, Callable[..., str]] = {
         net.search_flags(agent, slug, function, compiler, source, flags),
     "claim_readable": lambda net, agent, slug: net.readability.claim(agent, slug),
     "polish_function": lambda net, agent, slug, function, renames="{}", comment="", types="{}", reuse=False, description="": polish_automation.structured(net.readability, agent, slug, function, renames, comment, types, reuse, description),
+    "list_unfiled": lambda net, agent, slug, limit=40: _filing_agents().list_unfiled(net, slug, limit),
+    "set_source_folders": lambda net, agent, slug, folders: _filing_agents().set_many(net, agent, slug, folders),
     "set_source_folder": lambda net, agent, slug, function, folder: _source_folders().set_folder(net, slug, function, folder),
     "tidy_file": lambda net, agent, slug, path: polish_automation.tidy(net.readability, agent, slug, path),
     "make_readable": lambda net, agent, slug, function, source: net.readability.submit(agent, slug, function, source),
@@ -918,7 +925,7 @@ REPAIR_CAPTURE_TOOLS = frozenset({'compile_and_diff', 'compile_patch', 'compile_
                                  'edit_file', 'edit_context', 'redraft'})
 
 
-ROM_ONLY = {"get_dev_boot","record_dev_boot","set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_global","polish_global","release_global","get_playthrough","list_polished_globals","test_controller_script","probe_input_effect","record_playthrough_milestone","capture_playthrough_frames","save_playthrough_note","report_visual_issue","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
+ROM_ONLY = {"set_source_folder","list_unfiled","set_source_folders","get_dev_boot","record_dev_boot","set_global_type","watch_in_emulator","get_function_trace","get_call_hints","compare_behaviour","compare_candidate_behaviour","get_data_unit","compile_data","claim_data","release_data","claim_global","polish_global","release_global","get_playthrough","list_polished_globals","test_controller_script","probe_input_effect","record_playthrough_milestone","capture_playthrough_frames","save_playthrough_note","report_visual_issue","claim_port_fix","release_port_fix","check_for_pc","fix_for_pc","claim_asset_region","inspect_asset_region","preview_asset_region","propose_asset_region","defer_asset_region","review_search_seed","get_boundary_evidence", "suggest_boundary", "get_context", "edit_context", "split_function", "redraft", "search_flags",
             # GCC pass dumps and the standalone judge worker are ROM-mode (compiler_passes.py, score_permutations.py)
             "compiler_passes", "score_permutations", "prove_chain", "search_rom"}
 FORK_ONLY = {"read_file", "search_code", "edit_file", "file_status", "split_file", "join_functions", "tidy_done", "tidy_file",
@@ -1177,6 +1184,7 @@ def _dispatch(net,agent,slug,name,args, *, count_usage=True):
     asset_agents.guard(net,agent,slug,name,args)
     _data_agents().guard(net,agent,slug,name,args)
     _global_polish().guard(net,agent,slug,name,args)
+    _filing_agents().guard(net,agent,slug,name,args)
     _playthrough_agents().guard(net, agent, slug, name, args)
     _port_agents().guard(net,agent,slug,name,args)
     _boot_agents().guard(net,agent,slug,name,args)
@@ -2134,6 +2142,18 @@ def build_mcp(net: RomNetwork, agent_of: Callable[[Context], tuple[Agent, str]],
         Use rename_symbol for shared names, make_readable for complex scopes or larger edits."""
         return await run(ctx, "polish_function", function=function, renames=renames, comment=comment, types=types,
                          reuse=reuse, description=description)
+
+    @tool
+    async def list_unfiled(ctx: Context, limit: int = 40) -> str:
+        """ROM projects: a batch of polished functions with no source folder, in address order, each with its
+        description and the folders its ROM neighbours went in, plus the folders already in use."""
+        return await run(ctx, "list_unfiled", limit=limit)
+
+    @tool
+    async def set_source_folders(ctx: Context, folders: str) -> str:
+        """ROM projects: file many functions at once. folders is a JSON object mapping function names to folders
+        under src/ ("audio/sfx"); "" puts one back in its segment's folder. Code is unchanged."""
+        return await run(ctx, "set_source_folders", folders=folders)
 
     @tool
     async def set_source_folder(ctx: Context, function: str, folder: str) -> str:

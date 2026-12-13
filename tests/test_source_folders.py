@@ -54,3 +54,25 @@ def test_agents_see_the_folders_already_in_use(tmp_path):
     set_folder(net, 'game', 'h', 'player')
     assert 'audio (2)' in answer
     assert listing(net.project_store(pid), pid).endswith('audio (2), player (1).')
+
+
+def test_the_filing_helper_lists_unfiled_polished_functions_and_files_a_batch(tmp_path):
+    from decompnet.app import filing_agents
+    net, pid = _game(tmp_path, [('f', 20, 'matched'), ('g', 20, 'matched'), ('h', 20, 'matched')])
+    agent, _ = net.local_agent('filer')
+    with net.project_store(pid).tx() as db:
+        for i, name in enumerate('fgh'):
+            db.execute("UPDATE functions SET readable=1, vram=?, description=? WHERE name=?",
+                       (0x80001000 + i * 0x100, f'does {name}', name))
+    assert filing_agents.left(net, 'game') == 3
+    set_folder(net, 'game', 'f', 'audio')
+    listing = filing_agents.list_unfiled(net, 'game')
+    assert '2 polished functions' in listing and 'audio (1)' in listing
+    assert '- g @ 0x80001100 neighbours: audio: does g' in listing
+    answer = filing_agents.set_many(net, agent, 'game', '{"g": "audio", "h": "player", "nope": "x"}')
+    assert answer.startswith('Filed 2 functions; 0 polished') and 'nope' in answer
+    assert 'Nothing left' in filing_agents.list_unfiled(net, 'game')
+    with pytest.raises(NetworkError):
+        filing_agents.set_many(net, agent, 'game', '{"g": "../out"}')
+    with pytest.raises(ValueError):
+        filing_agents.configure(net, 'game', {'task': 'filing'}, 1)

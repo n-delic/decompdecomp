@@ -50,6 +50,7 @@ def writers(net, helpers: dict) -> list[int]:
         boundary_investigations,
         data_agents,
         dev_boot_agents,
+        filing_agents,
         focused_agents,
         global_polish,
         playthrough_agents,
@@ -62,6 +63,7 @@ def writers(net, helpers: dict) -> list[int]:
             agent = Agent(int(agent_id), "", "", False)
             if (asset_agents.scope(net, agent) or boundary_investigations.scope(net, agent) or data_agents.scope(net, agent)
                     or global_polish.scope(net, agent) or playthrough_agents.scope(net, agent)
+                    or filing_agents.scope(net, agent)
                     or port_agents.scope(net, agent) or dev_boot_agents.scope(net, agent)
                     or focused_agents.scope(net, agent)
                     or automatic_assignment.enabled(net, agent)):

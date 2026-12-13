@@ -968,6 +968,12 @@ def api_tool_schemas(fork: bool = False, names: list[str] | None = None) -> list
                             s(function=st("function", True), renames=st("JSON object: old local name to new name"),
                               comment=st("one-line description"), types=st("JSON object: old type to existing header type"),
                               reuse=bo("use the suggested verified pattern"))),
+        "set_source_folder": ("ROM projects: file a function in a folder of the exported source (src/<folder>/<name>.c); \"\" puts it back in its segment's folder. Code is unchanged.",
+                              s(function=st("function", True), folder=st("folder under src/, such as audio/sfx", True))),
+        "list_unfiled": ("ROM projects: a batch of polished functions with no source folder, with descriptions, neighbours' folders and the folders in use.",
+                         s()),
+        "set_source_folders": ("ROM projects: file many functions at once from a JSON object of function name to folder under src/.",
+                               s(folders=st("JSON object: function name to folder", True))),
         "tidy_file": ("Remove duplicate includes/extern declarations through build verification and rollback; review semantic tidying before tidy_done.",
                       s(path=st("source/header path", True))),
         "make_readable": ("A readable rewrite of a matched function (names, types, a comment); kept only if it still "
