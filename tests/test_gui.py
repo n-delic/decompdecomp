@@ -34,7 +34,8 @@ def test_local_matching_owns_search_tools_and_settings_keeps_configuration():
         assert f'id="{panel}"' in matching
         assert f'id="{panel}"' not in settings
         assert html.count(f'id="{panel}"') == 1
-    assert 'id="releasePanel"' in settings
+    variants = html.split('data-pane="variants"', 1)[1].split('</section>\n\n', 1)[0]
+    assert 'id="releasePanel"' in variants and 'id="releasePanel"' not in settings
     steering = (static / "js" / "steering.js").read_text(encoding="utf-8")
     settings_render = steering.split("async function renderProjectSettings(", 1)[1].split("function renderScope(", 1)[0]
     assert "renderDeepSweep()" not in settings_render
