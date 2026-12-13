@@ -850,7 +850,10 @@ class GuiMixin:
             "(SELECT attempts FROM project_totals WHERE project_id=?1) AS attempts, "
             "(SELECT MAX(id) FROM events WHERE project_id=?1) AS event, "
             "(SELECT MAX(version) FROM context_versions WHERE project_id=?1 AND unit='') AS context, "
-            "(SELECT COUNT(*) || ':' || COALESCE(SUM(c.function_id * 1000003 + COALESCE(c.agent_id, 0)), 0) || ':' || "
+            # Row ids carry the project's namespace in their high bits (shard_ids): folded below 2**31 first, as
+            # the plain product overflowed SQLite's SUM once two claims were summed ("integer overflow").
+            "(SELECT COUNT(*) || ':' || "
+            " COALESCE(SUM((c.function_id % 2147483647) * 1000003 + COALESCE(c.agent_id, 0) % 2147483647), 0) || ':' || "
             " COALESCE(MAX(c.claimed_at), 0) || ':' || COALESCE(SUM(c.expires_at < ?2), 0) "
             " FROM claims c JOIN functions f ON f.id=c.function_id WHERE f.project_id=?1) AS claims", proj['id'], time.time())
         from ..function_searches import active

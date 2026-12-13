@@ -202,3 +202,23 @@ def test_agent_log_keeps_each_line_once():
     if shutil.which("node") is None:
         pytest.skip("node isn't installed")
     subprocess.run(["node", "tests/gui_agent_log.js"], check=True, capture_output=True, text=True)
+
+
+def test_live_signature_survives_large_row_ids(app):
+    """Row ids carry the project's namespace in their high bits (shard_ids): the claims token summed them times
+    1000003, and two claims in a project with a high namespace stopped the live stream with "integer overflow"."""
+    _, net, _ = app
+    proj = tiny_game(net, "signature-wide")
+    aid = net.local_agent("wide")[0].id
+    big = 1900 << 32
+    with net.store.tx() as db:
+        fids = [r["id"] for r in db.execute("SELECT id FROM functions WHERE project_id=? LIMIT 2", (proj["id"],))]
+        for n, fid in enumerate(fids):
+            db.execute("UPDATE functions SET id=? WHERE id=?", (big + n, fid))
+            db.execute("INSERT INTO claims(function_id, agent_id, claimed_at, expires_at) VALUES(?,?,?,?)",
+                       (big + n, aid, time.time(), time.time() + 600))
+    assert len(fids) == 2
+    claimed = net.live_signature("signature-wide")
+    with net.store.tx() as db:
+        db.execute("UPDATE claims SET agent_id=? WHERE function_id=?", (aid + 1, big))
+    assert changed(claimed, net.live_signature("signature-wide")) == ["claims"]
